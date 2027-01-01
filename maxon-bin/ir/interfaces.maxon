@@ -151,6 +151,7 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 			panic("lower: '{name}' gives a value where its requirement lends a place to be changed (check.meetsResult)")
 		end 'value'
 		if givesWords(p, ms: ms, f: method) then method = ast.addressStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, target: method, owner: concrete)
+		method = receiverStub(p, ms: ms, method: method, owner: concrete)
 		methods.push(method)
 	end 'methods'
 	var head = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}{ast.carriedSuffix(p, tt: ms.types, reads: p.types, ws: witness)}"
@@ -158,6 +159,16 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 	let made = WitnessTable.make(held.linkName(head, parts: parts), concrete: boxedTy, iface: wanted, methods: methods)
 	return HeldTable.make(made, head: head, parts: parts)
 end 'witnessTable'
+
+// receiverStub is what a table of a value of owner calls for method, or for the stub of it: a stub that frees the box that the interface
+// value keeps a receiver held in place in, which a call that consumes the interface value gives away and method only reads. A stub that
+// the table has already frees it itself.
+function receiverStub(p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, owner ast.TypeID) returns ast.FuncID
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	if entry.adapts != ast.noFunc or not ast.ownsValue(entry.selfConv) or not ast.heldInPlace(ms.types, reads: p.types, t: owner) then return method
+	let lends = lendsByAddressIn(p, ms: ms, f: method)
+	return ast.boxStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, method: method, owner: owner, lendsByAddress: lends)
+end 'receiverStub'
 
 // ownedType is the type that the table of a box that owns a value of the type t is of.
 function ownedType(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
@@ -446,7 +457,9 @@ function lentValueAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'lentValueAt'
 
 // lowerAdapterStub is the IR of a stub that calls another function in its place (ast.FuncEntry.adapts): it passes what it is given
-// to that function as it was given. An address stub (ast.addressStub) gives what the function does. A widening stub (ast.widenStub)
+// to that function as it was given, but for the box of a receiver held in place that it consumes (ast.takesReceiverBox), which it lends
+// the function the words of and frees once the function has run, or failed. An address stub (ast.addressStub) and a box stub
+// (ast.boxStub) give what the function does. A widening stub (ast.widenStub)
 // puts the value the method gives in a new box on the heap, with the table of its type as the stub's interface, which it gives; a
 // load stub (ast.loadStub) gives the value in the place whose address the method gives. A function that fails fails the stub with
 // its error, which is the requirement's, and has dropped what it took.
@@ -455,33 +468,48 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	var args = RegList.create(0)
 	var index = 0 as Count
-	if stub.hasReceiver 'receiver'
+	// The stub of a stub gives the box on.
+	let takesBox = ast.takesReceiverBox(ms.types, reads: p.types, entry: stub)
+	let freesBox = takesBox and not ast.takesReceiverBox(ms.types, reads: p.types, entry: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub.adapts))
+	let mark = l.pending.count()
+	if takesBox 'boxed'
+		let box = paramReg(l, index: index, form: RegForm.managed)
+		if freesBox then putInFlight(l, p: p, ms: ms, v: box, t: stub.ownerTy)
+		args.push(box)
+		index = table.successor(index)
+	end 'boxed' else if stub.hasReceiver 'receiver'
 		let byAddress = takesSelfByAddress(p, ms: ms, f: fn)
-		args.push(passedParam(l, p: p, ms: ms, index: index, conv: stub.selfConv, byAddress: byAddress, t: stub.ownerTy))
+		args.push(passedParam(l, p: p, ms: ms, index: index, byAddress: byAddress, t: stub.ownerTy))
 		index = table.successor(index)
 	end 'receiver'
 	for param in stub.params 'params'
-		args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty))
+		args.push(passedParam(l, p: p, ms: ms, index: index, byAddress: ast.isByAddress(param.conv), t: param.ty))
 		index = table.successor(index)
 	end 'params'
-	let handsOn = givesWords(p, ms: ms, f: stub.adapts) and stub.widenedFrom == ast.noType
-	let from = stub.retTy if handsOn else stub.widenedFrom
-	let loads = from == ast.noType
+	let widens = stub.widenedFrom != ast.noType
+	let lendsPlace = lendsByAddressIn(p, ms: ms, f: stub.adapts)
+	let loads = lendsPlace and not lendsByAddressIn(p, ms: ms, f: fn)
+	let from = stub.widenedFrom if widens else stub.retTy
 	var v = noReg
-	if from != p.builtins.voidTy then v = newFormReg(l, form: RegForm.address if loads else formOf(l, p: p, ms: ms, t: from))
+	if from != p.builtins.voidTy then v = newFormReg(l, form: RegForm.address if lendsPlace else formOf(l, p: p, ms: ms, t: from))
 	emitCallHandingOn(l, p: p, ms: ms, dst: v, target: stub.adapts, args: args, errTy: stub.errTy)
 	var result as Reg
-	if handsOn 'handed'
-		result = placedResult(l, p: p, ms: ms, v: v, t: from)
-	end 'handed' else if loads 'load'
+	if loads 'load'
 		// Only after the failure is passed on: a method that failed gave no address.
 		let lent = lentValueAt(l, p: p, ms: ms, addr: v, t: stub.retTy)
 		result = placedResult(l, p: p, ms: ms, v: lent, t: stub.retTy)
-	end 'load' else 'box'
+	end 'load' else if widens 'box'
 		let made = widenedTable(p, ms: ms, stub: stub)
 		let checked = checkedTable(l, p: p, ms: ms, t: made)
 		result = boxWith(l, p: p, ms: ms, t: checked, v: v, ty: from)
-	end 'box'
+	end 'box' else 'handed'
+		result = placedResult(l, p: p, ms: ms, v: v, t: from)
+	end 'handed'
+	if freesBox 'freed'
+		popPending(l, n: mark)
+		let ty = dropType(l, p: p, ms: ms, t: stub.ownerTy)
+		emitDropReg(l, p: p, ms: ms, src: argAt(args, index: 0), ty: ty)
+	end 'freed'
 	return finishStub(l, p: p, ms: ms, fn: fn, result: result, instances: instances)
 end 'lowerAdapterStub'
 
@@ -508,19 +536,9 @@ function placedResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return area
 end 'placedResult'
 
-// passedForm is what the register is made as that a function is given for a parameter of the type t that it takes as conv: the
-// address of the caller's place where it takes it byAddress, the box of a value held in place that it consumes, which its
-// caller boxed (argValue), and otherwise the value's own.
-function passedForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, conv ast.Convention, byAddress bool, t ast.TypeID) returns RegForm
-	if byAddress then return RegForm.address
-	if conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs 'consumed'
-		return holderForm(l, p: p, ms: ms, t: t)
-	end 'consumed'
-	return formOf(l, p: p, ms: ms, t: t)
-end 'passedForm'
-
-// passedParam is the register of the parameter at index, of the type t, which a function takes as conv.
-function passedParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, conv ast.Convention, byAddress bool, t ast.TypeID) returns Reg
-	let form = passedForm(l, p: p, ms: ms, conv: conv, byAddress: byAddress, t: t)
+// passedParam is the register of the parameter at index, of the type t: the address of the caller's place where the function takes it
+// byAddress, and otherwise the value.
+function passedParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, byAddress bool, t ast.TypeID) returns Reg
+	let form = RegForm.address if byAddress else formOf(l, p: p, ms: ms, t: t)
 	return paramReg(l, index: index, form: form)
 end 'passedParam'

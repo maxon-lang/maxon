@@ -1235,14 +1235,6 @@ function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	return builtinCall(l, p: p, ms: ms, op: op, c: site, receiver: receiver, mark: mark, places: places)
 end 'lowerBuiltinWitness'
 
-// givenReceiver is the receiver recv, the value of e (0 for none), as a method that takes it as conv gets it: a method that consumes it
-// drops it, so a value held in place is given in a box of its own, in flight until the call takes it. iface is the interface of a
-// receiver whose method its table names, which holds a box already, or none. A start body is given the box.
-function givenReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, recv Reg, e ast.NodeID, conv ast.Convention, iface ast.TypeID) returns Reg
-	if e == 0 or conv != ast.Convention.convConsumes or iface != ast.noType or recv == l.given.subject then return recv
-	return boxedInFlight(l, p: p, ms: ms, v: recv, t: exprType(p, module: l.module, node: e))
-end 'givenReceiver'
-
 // callOn lowers the call c on the receiver held (holdReceiver). mark and places are the pending drops and the write-backs
 // from before the receiver was held.
 function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, receiver HeldReceiver, mark Count, places Count) returns Reg
@@ -1256,10 +1248,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		return lowerBuiltinWitness(l, p: p, ms: ms, c: c, target: target, receiver: receiver, mark: mark, places: places)
 	end 'builtin'
 	let base = l.args.count()
-	if recv != noReg 'receiver'
-		let given = givenReceiver(l, p: p, ms: ms, recv: recv, e: c.receiver, conv: c.info(p).selfConv, iface: iface)
-		pushArg(l, v: given)
-	end 'receiver'
+	if recv != noReg then pushArg(l, v: recv)
 	pushCountAndArgs(l, p: p, ms: ms, c: c, target: target)
 	// The method a bound call runs may give the address of the place it lends where the requirement, and so the call, gives
 	// the value there.
@@ -1316,7 +1305,7 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
 		let area = pushWitnessArea(l, p: p, ms: ms, args: rest, result: conv, t: result)
 		let sig = requirementSignature(l, p: p, ms: ms, params: c.info(p).paramSpecs, conv: conv, result: result, byAddress: lendsByAddressAt(l, p: p, ms: ms, node: c.node))
-		let owns = requirementOwnership(l, info: c.info(p))
+		let owns = requirementOwnership(l, p: p, ms: ms, info: c.info(p))
 		let instr = l.b.callWitness(dst, conv: receiverConv(c.info(p).selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: instr)
 		madeIn(l, v: dst, area: area)
@@ -1360,11 +1349,12 @@ end 'requirementPlaces'
 
 // requirementOwnership is what a call through the table of an interface value says of ownership, the value the box holds
 // being its first argument, by the requirement's conventions, which every method that meets it has.
-function requirementOwnership(mutates l Lowerer, info ast.CallInfo) returns table.ArgSet
+function requirementOwnership(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo) returns table.ArgSet
 	let places = requirementPlaces(info)
 	var owns = ownershipOf(info.selfConv, places: places, wide: l.b.f.wideArgs)
 	for i in 0 upto info.paramSpecs.count() 'params'
-		owns = withArgument(owns, place: i + 1, places: places, conv: info.paramSpecs.get(i).conv, wide: l.b.f.wideArgs)
+		let t = applyType(l, p: p, ms: ms, t: info.paramSpecs.get(i).ty)
+		owns = withArgument(owns, place: i + 1, places: places, tt: ms.types, reads: p.types, conv: info.paramSpecs.get(i).conv, t: t, wide: l.b.f.wideArgs)
 	end 'params'
 	return owns
 end 'requirementOwnership'
@@ -1508,7 +1498,7 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let takes = spec.callerLocation == ast.CallerLocation.none and spec.conv == ast.Convention.convConsumes
 	if spec.callerLocation == ast.CallerLocation.none and l.inStored 'nested'
 		if let v = try storedDefault(l, p: p, ms: ms, site: site, code: code, takes: takes) 'stub'
-			return boxedInFlight(l, p: p, ms: ms, v: v, t: ty) if takes else v
+			return v
 		end 'stub'
 	end 'nested'
 	let reader = bindStored(l, p: p, ms: ms, node: node, code: code, args: args)
@@ -1518,7 +1508,7 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let defaulted = enterDefault(l, p: p, e: written)
 	let elsewhere = exchange(l.writtenElsewhere, value: true)
 	let v = match spec.callerLocation 'location'
-		none gives consumedDefault(l, p: p, ms: ms, e: code.node, t: ty) if takes else lowerConverted(l, p: p, ms: ms, e: code.node, target: ty)
+		none gives takenDefault(l, p: p, ms: ms, e: code.node, t: ty) if takes else lowerConverted(l, p: p, ms: ms, e: code.node, target: ty)
 		line gives callerLineReg(l, p: p, ms: ms, module: callerIndex, node: node)
 		file gives strReg(l, value: ast.callerFilePath(p.moduleAt(callerIndex), offset: callSiteOffset(p, module: callerIndex, node: node)))
 	end 'location'
@@ -1529,12 +1519,6 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	restoreBindings(l, saved: reader)
 	return v
 end 'lowerDefault'
-
-// consumedDefault is the default e, of the type t, as what consumes it takes it, in flight until then.
-function consumedDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns Reg
-	let v = takenDefault(l, p: p, ms: ms, e: e, t: t)
-	return boxedInFlight(l, p: p, ms: ms, v: v, t: t)
-end 'consumedDefault'
 
 // takenDefault is the default e, lowered as a value of the type t that what takes it owns, in flight until then. What e makes is
 // given to that owner, whether the ownership pass checked e as one that is consumed or, for a let parameter, as one that is lent
@@ -1564,7 +1548,8 @@ function isTaken(l Lowerer, p ast.Project, e ast.NodeID) returns bool
 	end 'taken'
 end 'isTaken'
 
-// boxedInFlight is v, a value of the type t in flight, as what consumes it takes it: one held in place in a box, which is in flight then.
+// boxedInFlight is v, a value of the type t in flight, as what keeps it past the frame takes it: one held in place in a box, which is
+// in flight then.
 function boxedInFlight(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	let held = boxed(l, p: p, ms: ms, v: v, t: t)
 	if held != v then putInFlight(l, p: p, ms: ms, v: held, t: t)
@@ -1681,18 +1666,18 @@ function builtinArgument(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	if form == OperandForm.place then return address(l, p: p, ms: ms, e: c.info(p).orderedAt(index))
 	if c.info(p).orderedAt(index) == 0 then return konst(l, value: try c.info(p).paramSpecAt(index).defaultCase as Word otherwise panic("ir: a case index is out of range"))
 	if ownsWords and c.info(p).paramSpecAt(index).conv == ast.Convention.convConsumes then return lowerConverted(l, p: p, ms: ms, e: c.info(p).orderedAt(index), target: c.info(p).paramSpecAt(index).ty)
-	return argValue(l, p: p, ms: ms, c: c, index: index)
+	let v = argValue(l, p: p, ms: ms, c: c, index: index)
+	if c.info(p).paramSpecAt(index).conv != ast.Convention.convConsumes then return v
+	let t = takenType(l, p: p, ms: ms, c: c, index: index)
+	return boxedInFlight(l, p: p, ms: ms, v: v, t: t)
 end 'builtinArgument'
 
-// argValue is the value of the argument at index of a call, which its parameter takes by value: converted to the
-// parameter's type, and, where the parameter consumes it, a value held in place in a box of its own, since the callee owns
-// what it consumes past the caller's frame (a coroutine's, a behaviour's).
+// argValue is the value of the argument at index of a call, which its parameter takes by value, converted to the parameter's type.
+// A value held in place is the address of its words, also where the parameter consumes it: the callee copies them as it
+// starts (adoptPlaced).
 function argValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg
 	let lowered = lowerExpr(l, p: p, ms: ms, e: c.info(p).orderedAt(index))
-	let v = convertedArgument(l, p: p, ms: ms, c: c, index: index, v: lowered)
-	let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.info(p).orderedAt(index)))
-	if c.info(p).paramSpecAt(index).conv != ast.Convention.convConsumes then return v
-	return boxedInFlight(l, p: p, ms: ms, v: v, t: t)
+	return convertedArgument(l, p: p, ms: ms, c: c, index: index, v: lowered)
 end 'argValue'
 
 // convertedArgument is v, the value of the argument at index of the call c, as its parameter's type takes it.

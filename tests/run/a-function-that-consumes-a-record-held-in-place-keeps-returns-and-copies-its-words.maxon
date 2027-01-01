@@ -1,0 +1,147 @@
+// What a function does with the words of a record held in place that it consumes: it keeps them in a record, a union, an array and a
+// closure, moves them to a variable that it changes, gives them back, reads them from a parallel loop and freezes them.
+// unsupported-targets: wasm32-wasi
+//> 10 5/5/2
+//> 10 1/5/2
+//> 7 10 2/9/2
+//> 17
+//> 2 1/9/2 10/1/2 10/1/2
+//> 11 12/1/2 13/1/2
+//> 1/1/2 15/1/2
+//> 15/1/2
+//> 18/1/2
+
+typealias Num = int(0 to 1000000)
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+type Wide
+	var a as Num
+	var b as Num
+	let c as Num
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: 1, c: 2}
+	end 'from'
+
+	function bump(mutates self, by Num) returns Num
+		self.a = (self.a + by) mod 1000
+		sleep(1)
+		self.b = (self.b + by) mod 1000
+		return (self.a + self.b) mod 1000
+	end 'bump'
+
+	function replace(mutates self, consumes next Wide) returns Num
+		self.a = next.b
+		return (self.a + next.a) mod 1000
+	end 'replace'
+
+	function swapped(consumes self) returns Wide
+		return Wide{a: self.b, b: self.a, c: self.c}
+	end 'swapped'
+
+	function kept(consumes self, into Num) returns Box
+		return Box.make(self, n: into)
+	end 'kept'
+
+	export function toString() returns String
+		return "{self.a}/{self.b}/{self.c}"
+	end 'toString'
+end 'Wide'
+
+typealias Nums = Array with Num
+
+typealias Wides = Array with Wide
+
+type Box
+	export var w as Wide
+	export let n as Num
+	export var more as Wides
+
+	static function make(consumes w Wide, n Num) returns Self
+		let again = w.clone()
+		return Self{w: w, n: n, more: [again]}
+	end 'make'
+end 'Box'
+
+union Slot
+	empty
+	full(w Wide, n Num)
+end 'Slot'
+
+function slotted(consumes w Wide, n Num) returns Slot
+	if n > 1000 then return slotted(w, n: n mod 1000)
+	return Slot.full(w, n: n)
+end 'slotted'
+
+function captured(consumes w Wide) returns Num
+	let f = function() gives try w.a + 1 otherwise 0
+	return try f() + f() otherwise 0
+end 'captured'
+
+function varied(consumes w Wide, n Num) returns Wide
+	var v = w
+	v.a = n
+	for i in 0 upto 3 'each'
+		v = v.swapped()
+		v.b = (v.b + i) mod 1000
+	end 'each'
+	return v
+end 'varied'
+
+function fanned(consumes w Wide, consumes o Wide) returns Num
+	var out = [0, 0, 0, 0] as Nums
+	parallel (i, x) in out.enumerated() 'par'
+		x = (w.a + o.b + i mod 10) mod 1000
+	end 'par'
+	return ((try out.get(0) otherwise 0) + (try out.get(3) otherwise 0)) mod 1000
+end 'fanned'
+
+function seen(w Slot) returns Num
+	return match w 's'
+		empty gives 0
+		full(x, n) gives (x.a + n) mod 1000
+	end 's'
+end 'seen'
+
+function pushed(consumes w Wide, mutates into Wides)
+	into.push(w)
+end 'pushed'
+
+function frozenOf(consumes w Wide) returns Num
+	let f = freeze(w)
+	return f.a
+end 'frozenOf'
+
+function choose(flag bool, consumes a Wide, consumes b Wide) returns Wide
+	return a if flag else b
+end 'choose'
+
+function thrownIn(consumes w Wide, n Num) returns Wide throws Oops
+	if n == 0 then throw Oops.bad
+	return w
+end 'thrownIn'
+
+function main() returns ExitCode
+	var t = Wide.from(1)
+	print("{await async t.bump(4)} {t}\n")
+	print("{await async t.replace(Wide.from(9))} {t}\n")
+	print("{seen(slotted(Wide.from(3), n: 2004))} {captured(Wide.from(4))} {varied(Wide.from(5), n: 7)}\n")
+	print("{fanned(Wide.from(6), o: Wide.from(7))}\n")
+	var all = Wides.create(0)
+	pushed(Wide.from(8), into: all)
+	all.push(Wide.from(9).swapped())
+	let b = Wide.from(10).kept(3)
+	print("{all.count()} {try all.get(1) otherwise Wide.from(0)} {b.w} {try b.more.get(0) otherwise Wide.from(0)}\n")
+	print("{frozenOf(Wide.from(11))} {choose(true, a: Wide.from(12), b: Wide.from(13))} {choose(false, a: Wide.from(12), b: Wide.from(13))}\n")
+	let c = try thrownIn(Wide.from(14), n: 0) otherwise Wide.from(15)
+	let d = try thrownIn(c, n: 1) otherwise Wide.from(15)
+	print("{Wide.from(1)} {d}\n")
+	let p = async choose(true, a: d, b: Wide.from(16))
+	print("{await p}\n")
+	let q = async thrownIn(Wide.from(17), n: 0)
+	print("{try await q otherwise Wide.from(18)}\n")
+	return 0
+end 'main'

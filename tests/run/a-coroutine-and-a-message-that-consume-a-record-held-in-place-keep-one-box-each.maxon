@@ -1,0 +1,65 @@
+// A coroutine and a message that consume a record held in place keep the words past the caller's frame, each in one box, which is freed
+// once the function has run.
+// unsupported-targets: wasm32-wasi
+// native-only: heapCounts
+//> a coroutine: 1, 6
+//> a message: 1 more than one of a number, 7
+
+typealias Num = int(0 to 1000000)
+
+// Wide is held in place.
+type Wide
+	let a as Num
+	let b as Num
+	let c as Num
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: 1, c: 2}
+	end 'from'
+end 'Wide'
+
+service Sink has stopPolicy Drain
+	var total as Num
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function take(mutates self, consumes w Wide)
+		self.total = (self.total + w.a) mod 1000
+	end 'take'
+
+	export function plain(mutates self, a Num)
+		self.total = (self.total + a) mod 1000
+	end 'plain'
+
+	export function read() returns Num
+		return self.total
+	end 'read'
+end 'Sink'
+
+function taken(consumes w Wide, n Num) returns Num
+	if n > 1000 then return taken(w, n: n mod 1000)
+	return (w.a + w.c + n) mod 1000
+end 'taken'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+function main() returns ExitCode
+	let n = (CommandLine.args().count() mod 2) + 2001
+	var before = HeapStats.threadAllocations()
+	let p = async taken(Wide.from(n), n: n)
+	let sum = await p
+	print("a coroutine: {since(before)}, {sum}\n")
+	let sink = spawn Sink.create()
+	before = HeapStats.threadAllocations()
+	try sink.plain(5) otherwise panic("a running service takes the send")
+	let alone = since(before)
+	before = HeapStats.threadAllocations()
+	try sink.take(Wide.from(n)) otherwise panic("a running service takes the send")
+	print("a message: {try since(before) - alone otherwise 99} more than one of a number, {try await sink.read() otherwise 99}\n")
+	sink.stop()
+	return 0
+end 'main'

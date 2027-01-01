@@ -1,0 +1,101 @@
+// A call through an interface value of a method that consumes a receiver held in place runs a stub that frees the box of the words once
+// the method has read them, whatever the method gives: a number, a tuple, a word of a parameter, a place it lends, another interface
+// value, a float or nothing, and where it throws.
+// unsupported-targets: wasm32-wasi
+//> 5 1
+//> 2 9
+//> 99 16
+//> picked 16
+//> 79
+//> noted 10
+//> 1.5
+//> 12 1
+//> 79
+
+typealias Num = int(0 to 1000000)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Names = Array with String
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+interface Shown
+	function shown(consumes self) returns Num
+end 'Shown'
+
+interface Parts
+	function split(consumes self) returns (Num, Num)
+	function counted(consumes self, mutates n Num, fail bool) returns Num throws Oops
+	function shown(consumes self) returns Num
+	function picked(consumes self, names Names) returns borrowed String
+	function next(consumes self) returns Shown
+	function noted(consumes self)
+	function real(consumes self, x Real) returns Real
+end 'Parts'
+
+type Wide implements Parts, Shown
+	let a as Num
+	let b as Num
+	let c as Num
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: 1, c: 2}
+	end 'from'
+
+	function split(consumes self) returns (Num, Num)
+		return (self.a, self.b)
+	end 'split'
+
+	function counted(consumes self, mutates n Num, fail bool) returns Num throws Oops
+		n = (n + self.a) mod 1000
+		if fail then throw Oops.bad
+		return self.c
+	end 'counted'
+
+	function shown(consumes self) returns Num
+		return (self.a + self.c) mod 1000
+	end 'shown'
+
+	function picked(consumes self, names Names) returns borrowed String
+		return try names.get(self.b as ElementIndex) otherwise panic("range")
+	end 'picked'
+
+	function next(consumes self) returns Shown
+		return Wide.from(77)
+	end 'next'
+
+	function noted(consumes self)
+		print("noted {self.a}\n")
+	end 'noted'
+
+	function real(consumes self, x Real) returns Real
+		return x
+	end 'real'
+end 'Wide'
+
+function of(n Num) returns Parts
+	if n > 1000 then return of(n mod 1000)
+	return Wide.from(n)
+end 'of'
+
+function main() returns ExitCode
+	let (a, b) = of(5).split()
+	print("{a} {b}\n")
+	var n = 3 as Num
+	print("{try of(6).counted(n, fail: false) otherwise 99} {n}\n")
+	print("{try of(7).counted(n, fail: true) otherwise 99} {n}\n")
+	let names = ["x", "picked {n}"] as Names
+	print("{of(8).picked(names)}\n")
+	print("{of(9).next().shown()}\n")
+	of(10).noted()
+	print("{of(11).real(1.5)}\n")
+	let p = async of(12).split()
+	let (c, d) = await p
+	print("{c} {d}\n")
+	let q = async of(13).next()
+	print("{(await q).shown()}\n")
+	return 0
+end 'main'

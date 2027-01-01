@@ -47,23 +47,55 @@ end 'paramWords'
 export function paramWordAccess(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, word Count) returns ParamAccess
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
 	let leading = ast.leadingParams(entry)
-	if word < leading then return leadingAccess(entry)
-	let declared = word - leading
-	if declared < entry.params.count() then return conventionAccess(entry.paramAt(declared).conv)
-	// The words after the declared parameters are the result's area and the reply cell, which the function writes.
-	requireParamWord(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, word: word)
-	return ParamAccess.changes
+	let (conv, t) = try wordValue(entry, word: word) otherwise 'other'
+		if word < leading then return leadingAccess(entry)
+		// The words after the declared parameters are the result's area and the reply cell, which the function writes.
+		requireParamWord(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, word: word)
+		return ParamAccess.changes
+	end 'other'
+	return givenAccess(tt, reads: reads, entry: entry, word: word, conv: conv, t: t)
 end 'paramWordAccess'
+
+// givenAccess is paramWordAccess of the word `word` of entry, which is a value of the type t, an instance's, that it takes as conv.
+function givenAccess(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry, word Count, conv ast.Convention, t ast.TypeID) returns ParamAccess
+	return conventionAccess(conv) if givenBox(tt, reads: reads, entry: entry, word: word) else valueAccess(tt, reads: reads, conv: conv, t: t)
+end 'givenAccess'
+
+// wordValue is the convention and the type of the value that the word `word` of entry is: a receiver or a declared parameter.
+function wordValue(entry ast.FuncEntry, word Count) returns (ast.Convention, ast.TypeID) throws Miss
+	let leading = ast.leadingParams(entry)
+	if word < leading 'leading'
+		if entry.hasReceiver then return (entry.selfConv, entry.ownerTy)
+		throw Miss.notFound
+	end 'leading'
+	let declared = word - leading
+	if declared >= entry.params.count() then throw Miss.notFound
+	return (entry.paramAt(declared).conv, entry.paramTypeAt(declared))
+end 'wordValue'
+
+// givenBox is whether the word `word` of entry is a value in the box that keeps it past a caller's frame, which entry owns: an
+// argument of a send stub, whose message keeps it, and the receiver that a stub of a table takes out of an interface value.
+function givenBox(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry, word Count) returns bool
+	if word < ast.leadingParams(entry) then return ast.takesReceiverBox(tt, reads: reads, entry: entry)
+	return entry.sendsTo != ast.noFunc
+end 'givenBox'
+
+// valueAccess is what a function that takes a value of the type t, an instance's, as conv does with the word it is given. One held
+// in place that it consumes is the address of the caller's words, as one it is lent is: nothing in them is to drop, and the function
+// never changes them, but copies them as it starts (adoptPlaced). Whoever keeps them past the caller's frame keeps a box and frees it.
+function valueAccess(tt ast.TypeSlot, reads ast.TypeTable, conv ast.Convention, t ast.TypeID) returns ParamAccess
+	let access = conventionAccess(conv)
+	if access != ParamAccess.owns or not ast.heldInPlace(tt, reads: reads, t: t) then return access
+	requireNothingToDrop(tt, reads: reads, t: t)
+	return ParamAccess.reads
+end 'valueAccess'
 
 // paramWordDrops is whether the function f drops what its parameter word `word` is given: it owns a value there that holds
 // something to drop. It drops it itself once it runs, and the coroutine of an async call that never runs it drops it instead.
 export function paramWordDrops(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID, word Count) returns bool
-	if paramWordAccess(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, word: word) != ParamAccess.owns then return false
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f)
-	let leading = ast.leadingParams(entry)
-	// The one leading word that a function may own is a method's receiver (leadingAccess).
-	let t = entry.ownerTy if word < leading else entry.paramTypeAt(word - leading)
-	return holderDrops(tt, reads: reads, t: t)
+	let (conv, t) = try wordValue(entry, word: word) otherwise return false
+	return givenAccess(tt, reads: reads, entry: entry, word: word, conv: conv, t: t) == ParamAccess.owns and holderDrops(tt, reads: reads, t: t)
 end 'paramWordDrops'
 
 // paramWordParam is the declared parameter whose word `word` of the function f is: the leading word, the result's area and
@@ -84,11 +116,15 @@ function requireParamWord(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot,
 end 'requireParamWord'
 
 // closureAccesses are the accesses of every parameter word of the body f of a closure, in order: those that its declaration says,
-// and that of the area of its result, which only the body knows of (IrFunction.takesArea).
+// and that of the area of its result, which only the body knows of (IrFunction.takesArea). A closure in generic code declares its
+// parameters by the type parameters of the code around it, so what it consumes is its own only where the body says so
+// (IrFunction.ownedParams).
 export function closureAccesses(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns ParamAccessList
 	var accesses = ParamAccessList.create(0)
 	for word in 0 upto declaredWords(ast.funcEntry(ft, funcReads: funcReads, f: f.decl)) 'words'
-		accesses.push(paramWordAccess(tt, reads: reads, ft: ft, funcReads: funcReads, f: f.decl, word: word))
+		let access = paramWordAccess(tt, reads: reads, ft: ft, funcReads: funcReads, f: f.decl, word: word)
+		let owns = access != ParamAccess.owns or table.hasArg(f.ownedParams, place: word, wide: f.wideArgs)
+		accesses.push(access if owns else ParamAccess.reads)
 	end 'words'
 	if f.takesArea then accesses.push(ParamAccess.changes)
 	return accesses

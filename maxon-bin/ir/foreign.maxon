@@ -126,7 +126,7 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	for (i, param) in entry.params.enumerated() 'fields'
 		let index = i as Count
 		let slot = try owned.get(i) otherwise panic("ir: a parameter without the slot that was made for it")
-		let value = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: false, t: param.ty) if slot == noSlot else movedOut(l, slot: slotIndex(slot))
+		let value = passedParam(l, p: p, ms: ms, index: index, byAddress: false, t: param.ty) if slot == noSlot else movedOut(l, slot: slotIndex(slot))
 		placeField(l, p: p, ms: ms, obj: box, owner: made, layout: layout, index: index, t: param.ty, v: value, borrow: false)
 	end 'fields'
 	leaveGiving(l, p: p, ms: ms, v: box, t: entry.retTy)
@@ -159,8 +159,7 @@ end 'declaredLibraries'
 // lowerForeignClose ends the worker, and then drops self, whose fields and box go as any record's.
 function lowerForeignClose(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
-	let slot = slotIndex(adoptOwned(l, p: p, ms: ms, index: 0, t: owner))
-	let value = load(l, slot: slot)
+	let value = givenParam(l, p: p, ms: ms, index: 0, conv: ast.Convention.convConsumes, t: owner)
 	let worker = readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar, place: rawAccess())
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignClose, args: argsOf1(worker), routine: ast.noFunc)
 	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
@@ -211,9 +210,7 @@ function lowerForeignRequest(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	var given = RegList.create(0)
 	for (i, param) in entry.params.enumerated() 'params'
 		// A receiver comes before the parameters. What is consumed gets its owner here, so that it ends however the request does.
-		let index = table.successor(i as Count)
-		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: param.ty) if ast.ownsValue(param.conv) else noSlot
-		given.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: false, t: param.ty) if slot == noSlot else load(l, slot: slotIndex(slot)))
+		given.push(givenParam(l, p: p, ms: ms, index: table.successor(i as Count), conv: param.conv, t: param.ty))
 	end 'params'
 	enterForeign(l, worker: worker)
 	var request = callOfHolds(l, p: p, ms: ms, entry: entry, worker: worker)
@@ -243,6 +240,13 @@ function lowerForeignRequest(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	failForeign(l, p: p, ms: ms, call: request, thrown: entry.errTy)
 end 'lowerForeignRequest'
 
+// givenParam is the value of the parameter at index, of the type t, that a member takes as conv, and owns from here on where it
+// consumes one that has something to drop.
+function givenParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, conv ast.Convention, t ast.TypeID) returns Reg
+	let slot = adoptOwned(l, p: p, ms: ms, index: index, t: t) if ast.ownsValue(conv) else noSlot
+	return passedParam(l, p: p, ms: ms, index: index, byAddress: ast.isByAddress(conv), t: t) if slot == noSlot else load(l, slot: slotIndex(slot))
+end 'givenParam'
+
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
 function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
 	let value = selfOf(l, p: p, ms: ms, entry: entry)
@@ -252,12 +256,12 @@ end 'workerOfSelf'
 // firstArgument is what the member entry is given after its receiver.
 function firstArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
 	let param = entry.paramAt(0).clone()
-	return passedParam(l, p: p, ms: ms, index: 1, conv: param.conv, byAddress: false, t: param.ty)
+	return passedParam(l, p: p, ms: ms, index: 1, byAddress: false, t: param.ty)
 end 'firstArgument'
 
 // selfOf is the box of the receiver of the member entry, which the caller keeps.
 function selfOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
-	return passedParam(l, p: p, ms: ms, index: 0, conv: entry.selfConv, byAddress: false, t: entry.ownerTy)
+	return passedParam(l, p: p, ms: ms, index: 0, byAddress: false, t: entry.ownerTy)
 end 'selfOf'
 
 // lowerForeignAbandon drops self, a foreign pointer, which is no more than its box: what C has at its address is C's.
@@ -279,7 +283,7 @@ end 'lowerForeignAddress'
 function lowerForeignTaking(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let param = entry.paramAt(0).clone()
-	let given = passedParam(l, p: p, ms: ms, index: 0, conv: param.conv, byAddress: false, t: param.ty)
+	let given = passedParam(l, p: p, ms: ms, index: 0, byAddress: false, t: param.ty)
 	let number = lentPart(l, p: p, ms: ms, record: given, t: param.ty, index: ast.pointerWorkerField)
 	let address = lentPart(l, p: p, ms: ms, record: given, t: param.ty, index: ast.pointerAddressField)
 	let owner = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).name.clone()
@@ -305,7 +309,7 @@ end 'lowerForeignEquality'
 
 // pointerWordsAt are the words of the foreign pointer that the member entry of one is lent at index, its receiver first.
 function pointerWordsAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry, index Count) returns ForeignPointerWords
-	let box = passedParam(l, p: p, ms: ms, index: index, conv: ast.Convention.convLet, byAddress: false, t: entry.ownerTy)
+	let box = passedParam(l, p: p, ms: ms, index: index, byAddress: false, t: entry.ownerTy)
 	return ForeignPointerWords.of(l, p: p, ms: ms, box: box, t: entry.ownerTy)
 end 'pointerWordsAt'
 
@@ -479,8 +483,7 @@ function foreignArguments(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	for (i, param) in entry.params.enumerated() 'params'
 		// A receiver comes before the parameters.
 		let index = table.successor(i as Count)
-		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: param.ty) if ast.ownsValue(param.conv) else noSlot
-		let given = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty) if slot == noSlot else load(l, slot: slotIndex(slot))
+		let given = givenParam(l, p: p, ms: ms, index: index, conv: param.conv, t: param.ty)
 		arguments.push(ForeignArgument.make(param, crossing: ast.foreignParameter(p, ms: ms, from: from, library: entry.ownerTy, param: param), given: given, at: argumentAt(l, index: i as Count)))
 	end 'params'
 	return arguments

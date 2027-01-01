@@ -58,6 +58,7 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	if v.problems.count() == 0 then v.returnsOneKind(f)
 	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
 	if v.problems.count() == 0 then v.closuresStayFramed(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+	if v.problems.count() == 0 then v.lentWordsStay(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(p, f: f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
 	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
 	if optimized and v.problems.count() == 0 then v.originsKept(f)
@@ -120,12 +121,14 @@ end 'strayDefinitions'
 // executable's data. The frame's addresses are those of its slots and boxes, which only the compiler makes; a frame area is
 // also what __Raw.frameBuffer gives the program, whose address the program may give on as any number of raw memory's. The
 // data's are those of the datums (a module constant) and what a use projects out of one. A static box's are the values of the
-// functions that capture nothing (FuncValue, BodyValue) and the copies of them, which nothing counts, writes or frees.
-export enum Derivation
+// functions that capture nothing (FuncValue, BodyValue) and the copies of them, which nothing counts, writes or frees. The words' are
+// those of the parameter words of a set of wide.
+export union Derivation
 	ofFrame
 	ofCaller
 	ofData
 	ofStaticBox
+	ofWords(words table.ArgSet, wide table.WideArgs)
 end 'Derivation'
 
 // ParamJoin is when derivedRegs flags a block's parameter: when any value an edge passes it is flagged, which says what the
@@ -221,6 +224,7 @@ function derives(f IrFunction, x Instr, from Derivation, join ParamJoin, flags A
 		ofCaller gives offsetsAddress(x, flags: flags) or x.op == Opcode.opLoadParam or (x.op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (x.op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
 		ofData gives x.op == Opcode.opDatum or tagsAddress(x, flags: flags) or projectsDatum(f, x: x, flags: flags, calls: calls, reads: reads)
 		ofStaticBox gives x.op == Opcode.opFuncValue or x.op == Opcode.opBodyValue or (x.op == Opcode.opCopy and regFlag(flags, r: copySrc(x)))
+		ofWords(words, wide) gives offsetsAddress(x, flags: flags) or (x.op == Opcode.opLoadParam and table.hasArg(words, place: loadParamParam(x), wide: wide))
 	end 'from'
 end 'derives'
 
@@ -289,6 +293,36 @@ function changesDatum(use OperandUse) returns bool
 		offered gives true
 	end 'use'
 end 'changesDatum'
+
+// FlaggedUse is what the instruction instr of the block block does to the register reg, one that a set of registers holds.
+type FlaggedUse
+	let block as Count
+	let instr as Count
+	let reg as Reg
+	let use as OperandUse
+
+	static function make(block Count, instr Count, reg Reg, use OperandUse) returns Self
+		return Self{block: block, instr: instr, reg: reg, use: use}
+	end 'make'
+
+	function at(f IrFunction) returns String
+		return "instruction {self.instr} of b{self.block}, a {f.instrAt(self.instr).op.name}"
+	end 'at'
+end 'FlaggedUse'
+
+typealias FlaggedUses = Array with FlaggedUse
+
+// consumedWords are those of f.lentWords that a parameter or a receiver consumes, a set of wide.
+function consumedWords(f IrFunction, ft ast.FuncSlot, funcReads ast.FuncTable, mutates wide table.WideArgs) returns table.ArgSet
+	var consumed = table.noArgs
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f.decl)
+	for word in 0 upto f.paramCount 'words'
+		if not table.hasArg(f.lentWords, place: word, wide: f.wideArgs) then continue 'words'
+		let (conv, _) = try wordValue(entry, word: word) otherwise panic("ir: a word lent that is no parameter")
+		if ast.ownsValue(conv) then consumed = table.withArg(consumed, place: word, places: f.paramCount, wide: wide)
+	end 'words'
+	return consumed
+end 'consumedWords'
 
 // isStore is whether the instruction x writes a register to memory at an address.
 function isStore(x Instr) returns bool
@@ -856,22 +890,53 @@ type Verifier
 		calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 		calls.learnLentValues(p, f: f, ft: ft, funcReads: funcReads)
 		let datums = derivedRegs(f, from: Derivation.ofData, calls: calls, join: ParamJoin.any)
-		for blk in 0 upto f.blocks.count() 'blocks'
-			for k in f.blocks.get(blk).first upto f.blocks.get(blk).endAt 'instrs'
-				let x = f.instrAt(k)
+		for used in self.usesOf(f, flags: datums) 'uses'
+			if changesDatum(used.use) then self.problem("{used.at(f)}, {used.use.name} %{used.reg}, a datum, which is frozen")
+		end 'uses'
+		for (blk, block) in f.blocks.enumerated() 'returns'
+			if block.term.kind == TermKind.termRet and regFlag(datums, r: retValue(block.term)) and not lends then self.problem("b{blk} returns %{retValue(block.term)}, a datum, from a function that lends nothing")
+		end 'returns'
+	end 'datumsStayFrozen'
+
+	// usesOf is each use that an instruction of f makes of a register that flags holds, in order, as calls answers it.
+	function usesOf(mutates self, f IrFunction, flags Array with bool) returns FlaggedUses
+		var found = FlaggedUses.create(0)
+		for (blk, block) in f.blocks.enumerated() 'blocks'
+			for k in block.first upto block.endAt 'instrs'
 				scratch.clear()
-				instrReads(f, x: x, out: scratch)
+				instrReads(f, x: f.instrAt(k), out: scratch)
 				for i in 0 upto scratch.count() 'reads'
-					let r = try scratch.get(i) otherwise panic("scratch: index out of range")
-					if not regFlag(datums, r: r) then continue 'reads'
-					let use = operandUse(f, x: x, operand: Operand.read(i), calls: calls)
-					if changesDatum(use) then self.problem("instruction {k} of b{blk}, a {x.op.name}, {use.name} %{r}, a datum, which is frozen")
+					let r = scratch.get(i)
+					if r == noReg or not regFlag(flags, r: r) then continue 'reads'
+					found.push(FlaggedUse.make(blk as Count, instr: k, reg: r, use: operandUse(f, x: f.instrAt(k), operand: Operand.read(i), calls: calls)))
 				end 'reads'
 			end 'instrs'
-			let t = f.blocks.get(blk).term.clone()
-			if t.kind == TermKind.termRet and regFlag(datums, r: retValue(t)) and not lends then self.problem("b{blk} returns %{retValue(t)}, a datum, from a function that lends nothing")
 		end 'blocks'
-	end 'datumsStayFrozen'
+		return found
+	end 'usesOf'
+
+	// lentWordsStay checks that f only reads the words that its caller lends it (IrFunction.lentWords): that no use writes into them,
+	// changes or takes them, and, of those that a parameter consumes, that their address ends with the call too, neither returned nor
+	// stored, since the caller gives their room to other words once the call is over. A function may lend its caller a place in what a let
+	// parameter lent it.
+	function lentWordsStay(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		if f.lentWords == table.noArgs then return
+		var wide = table.WideArgs.none
+		let consumed = consumedWords(f, ft: ft, funcReads: funcReads, wide: wide)
+		calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+		let lent = derivedRegs(f, from: Derivation.ofWords(f.lentWords, wide: f.wideArgs.clone()), calls: calls, join: ParamJoin.any)
+		let ending = derivedRegs(f, from: Derivation.ofWords(consumed, wide: wide), calls: calls, join: ParamJoin.any)
+		for used in self.usesOf(f, flags: lent) 'uses'
+			let op = f.instrAt(used.instr).op
+			// A store that takes the address, a number, takes nothing of the words.
+			let holds = used.use == OperandUse.takes and (isStore(f.instrAt(used.instr)) or op == Opcode.opStoreSlot)
+			if changesDatum(used.use) and not holds then self.problem("{used.at(f)}, {used.use.name} %{used.reg}, words that the caller lends to be read")
+			if regFlag(ending, r: used.reg) and (used.use == OperandUse.keeps or holds) then self.problem("{used.at(f)}, keeps %{used.reg}, the address of words that a parameter consumes, which end with the call")
+		end 'uses'
+		for (blk, block) in f.blocks.enumerated() 'returns'
+			if block.term.kind == TermKind.termRet and regFlag(ending, r: retValue(block.term)) then self.problem("b{blk} returns %{retValue(block.term)}, the address of words that a parameter consumes, which end with the call")
+		end 'returns'
+	end 'lentWordsStay'
 
 	// reducible checks that every loop is entered at its header alone, as lowering makes it and as the loop passes and the
 	// backend's loops require: no edge goes back to a segment that does not dominate its source.

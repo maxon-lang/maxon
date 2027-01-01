@@ -19,16 +19,20 @@ function expectMasks(label String, f IrFunction, x Instr, float Count, taken Cou
 	if floats != "[{float}]" then panic("{label}: the call's floats are {floats}, not [{float}]")
 end 'expectMasks'
 
-test 'a call says which places it takes'
+test 'a call says which places it takes: none of the words of a record held in place, which a parameter that consumes it is lent'
+	var p = irProject()
+	let text = p.builtins.stringTy
+	let spot = plainRecord(p, name: "Spot", fields: ast.TypeIDList from [p.builtins.countTy, p.builtins.countTy])
+	let taken = [(ast.Convention.convLet, text), (ast.Convention.convDestructs, text), (ast.Convention.convMutates, text), (ast.Convention.convConsumes, text), (ast.Convention.convConsumes, spot), (ast.Convention.convLet, spot)]
 	var wide = table.WideArgs.none
-	var owns = ownershipOf(ast.Convention.convConsumes, places: 4, wide: wide)
-	owns = withArgument(owns, place: 1 as Count, places: 4, conv: ast.Convention.convLet, wide: wide)
-	owns = withArgument(owns, place: 2 as Count, places: 4, conv: ast.Convention.convDestructs, wide: wide)
-	owns = withArgument(owns, place: 3 as Count, places: 4, conv: ast.Convention.convMutates, wide: wide)
-	let text = table.argsText(owns, wide: wide)
-	if text != "[0, 2]" then panic("the places are {text}")
+	var owns = ownershipOf(ast.Convention.convConsumes, places: 7, wide: wide)
+	for (i, param) in taken.enumerated() 'params'
+		let (conv, t) = param
+		owns = withArgument(owns, place: table.successor(i as Count), places: 7, tt: ast.TypeSlot.none(), reads: p.types, conv: conv, t: t, wide: wide)
+	end 'params'
+	table.assertEqStr(table.argsText(owns, wide: wide), expected: "[0, 2, 4]", label: "the places")
 	if ownershipOf(ast.Convention.convLet, places: 1, wide: wide) != table.noArgs then panic("a call that takes nothing has a set that holds a place")
-end 'a call says which places it takes'
+end 'a call says which places it takes: none of the words of a record held in place, which a parameter that consumes it is lent'
 
 // The inliner appends a function's pools to another's and moves each instruction there, and rotation copies a call to a
 // range of arguments of its own: what a call says of them goes with the arguments.

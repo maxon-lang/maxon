@@ -1,0 +1,45 @@
+// A function keeps the words of a record held in place that it consumes in an area of its own, which its prologue fills from the address
+// that came in. The parameter shows them at the function's first stop and after another value of its type was boxed.
+let ConsumedWordsProgramSource = "typealias Num = int(0 to 1000000)\n\ninterface Summed\n\tfunction sum() returns Num\nend 'Summed'\n\ntype Wide implements Summed\n\tlet a as Num\n\tlet b as Num\n\tlet c as Num\n\n\tstatic function from(n Num) returns Self\n\t\treturn Self\{a: n, b: (n + 1) mod 1000, c: (n + 2) mod 1000\}\n\tend 'from'\n\n\tfunction sum() returns Num\n\t\treturn (self.a + self.b + self.c) mod 1000\n\tend 'sum'\n\n\tfunction ended(consumes self, n Num) returns Num\n\t\tif n > 1000 then return self.ended(n mod 1000)\n\t\tlet other = boxed(n)\n\t\treturn (self.sum() + other.sum()) mod 1000\n\tend 'ended'\nend 'Wide'\n\nfunction boxed(n Num) returns Summed\n\tif n > 1000 then return boxed(n mod 1000)\n\treturn Wide.from(n + 7)\nend 'boxed'\n\nfunction taken(consumes w Wide, consumes v Wide, n Num) returns Num\n\tif n > 1000 then return taken(w, v: v, n: n mod 1000)\n\tlet other = boxed(n)\n\treturn (w.sum() + v.sum() + other.sum()) mod 1000\nend 'taken'\n\nfunction main() returns ExitCode\n\tprint(\"\{taken(Wide.from(40), v: Wide.from(60), n: 2)\} \{Wide.from(50).ended(2)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let ConsumedWordsEventStart = "\{\"event\":\"locals\""
+
+// expectConsumedWords builds the program with the extra arguments and holds the first local of each stop, at the start of a function and of
+// a method and at the end of each, to the words that the caller gave.
+function expectConsumedWords(caseDirName String, extraArguments StringArray) throws TestFailure
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(caseDirName, source: ConsumedWordsProgramSource, extraArguments: extraArguments)
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	let afterParameter = sourceLineStarting(ConsumedWordsProgramSource, text: "return (w.sum()")
+	let afterReceiver = sourceLineStarting(ConsumedWordsProgramSource, text: "return (self.sum()")
+	let commands = "--commands=break export::taken;break main.maxon:{afterParameter};break export::Wide.ended;break main.maxon:{afterReceiver};run;locals;continue;locals;continue;locals;continue;locals"
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", commands, executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let shown = eventLines(session.stdout, start: ConsumedWordsEventStart)
+	let expected = [consumedWordsText("taken", name: "w", words: [40, 41, 42]), consumedWordsText("Wide.ended", name: "self", words: [50, 51, 52])]
+	try Expect.equal(shown.count(), expected: 4, message: "the session did not list locals at each stop. {said}")
+	for (at, event) in shown.enumerated() 'events'
+		try Expect.contains(event, needle: try expected.get((at / 2) as ElementIndex) otherwise panic("two stops for each function"), message: "the words at event {at}. {said}")
+	end 'events'
+end 'expectConsumedWords'
+
+typealias ConsumedWords = Array with Count
+
+// consumedWordsText is the start of the locals of the function named, whose first is the record name of the words words.
+function consumedWordsText(called String, name String, words ConsumedWords) returns String
+	var fields = StringArray.create(0)
+	for (i, field) in ["a", "b", "c"].enumerated() 'fields'
+		fields.push("\{\"name\":\"{field}\",\"type\":\"Num\",\"kind\":\"IntRanged\",\"display\":\"{try words.get(i) otherwise panic("a word for each field")}\"\}")
+	end 'fields'
+	return "\"function\":\"export::{called}\",\"locals\":[\{\"name\":\"{name}\",\"type\":\"Wide\",\"kind\":\"Struct\",\"display\":\"\{…\}\",\"children\":[{fields.joined(separator: ",")}]\}"
+end 'consumedWordsText'
+
+test 'a record that a plain build passes to a function that consumes it shows its words at each stop there'
+	try expectConsumedWords("cli-debug-consumed-words-of-plain-build", extraArguments: ["--verify-ir"])
+end 'a record that a plain build passes to a function that consumes it shows its words at each stop there'
+
+test 'a record that a sanitized build passes to a function that consumes it shows its words at each stop there'
+	try expectConsumedWords("cli-debug-consumed-words-of-sanitized-build", extraArguments: ["--verify-ir", "--sanitize"])
+end 'a record that a sanitized build passes to a function that consumes it shows its words at each stop there'

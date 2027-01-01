@@ -1,0 +1,94 @@
+// A closure in generic code that consumes a value of a type parameter owns it where the instance's type owns something, and has nothing
+// of it to end at an instance of a number or of a record held in place, whether it is called or started as a coroutine.
+// unsupported-targets: wasm32-wasi
+//> a number 3 3
+//> a record held in place 4 4
+//> a record in a box 5 5
+//> read 9
+
+typealias Num = int(0 to 1000000)
+
+interface Summed
+	function sum() returns Num
+end 'Summed'
+
+type Quad implements Summed
+	let a as Num
+	let b as Num
+
+	static function make(a Num, b Num) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+
+	function sum() returns Num
+		return try self.a + self.b otherwise 0
+	end 'sum'
+end 'Quad'
+
+type Named implements Summed
+	let text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function sum() returns Num
+		return self.text.count() mod 1000
+	end 'sum'
+end 'Named'
+
+type Holder uses T where T implements Droppable
+	typealias Taking = function(consumes T) returns Num
+	let plus as Num
+
+	static function make(plus Num) returns Self
+		return Self{plus: plus}
+	end 'make'
+
+	function dropping() returns Taking
+		let p = self.plus
+		return function(consumes _ T) gives p
+	end 'dropping'
+
+	function used(consumes x T) returns Num
+		let t = self.dropping()
+		return t(x)
+	end 'used'
+
+	function started(consumes x T) returns Num
+		let t = self.dropping()
+		let p = async t(x)
+		return await p
+	end 'started'
+end 'Holder'
+
+type Summer uses T where T implements Summed and Droppable
+	typealias Taking = function(consumes T) returns Num
+	let plus as Num
+
+	static function make(plus Num) returns Self
+		return Self{plus: plus}
+	end 'make'
+
+	function summing() returns Taking
+		let p = self.plus
+		return function(consumes x T) gives try x.sum() + p otherwise 0
+	end 'summing'
+
+	function used(consumes x T) returns Num
+		let t = self.summing()
+		return t(x)
+	end 'used'
+end 'Summer'
+
+function main() returns ExitCode
+	let numbers = Holder.make(3) as Holder with Num
+	print("a number {numbers.used(5)} {numbers.started(5)}\n")
+	let records = Holder.make(4) as Holder with Quad
+	print("a record held in place {records.used(Quad.make(1, b: 2))} {records.started(Quad.make(1, b: 2))}\n")
+	let named = Holder.make(5) as Holder with Named
+	print("a record in a box {named.used(Named.make("one {1 + 1}"))} {named.started(Named.make("one {1 + 1}"))}\n")
+	let sums = Summer.make(6) as Summer with Quad
+	print("read {sums.used(Quad.make(1, b: 2))}\n")
+	return 0
+end 'main'

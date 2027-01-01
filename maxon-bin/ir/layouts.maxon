@@ -29,6 +29,26 @@ export function holderDrops(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) 
 	end 'kind'
 end 'holderDrops'
 
+// requireNothingToDrop holds a type t that is held in place (ast.heldInPlace) to own nothing, so that a function that consumes a
+// value of it has nothing of it to end: nobody would drop a part that owns something.
+function requireNothingToDrop(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID)
+	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return
+	if ast.hasDestructor(tt, reads: reads, t: t) or ast.hasNativeDrop(tt, reads: reads, t: t) then panic("ir: a '{ast.typeName(tt, reads: reads, t: t)}' is held in place, and its end runs code that a function which consumes it would leave out")
+	let fields = ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: t)).fields.count()
+	for index in 0 upto fields 'fields'
+		let field = ast.fieldTypeIn(tt, reads: reads, owner: t, index: index)
+		match ast.fieldKind(tt, reads: reads, t: field, owner: t, index: index) 'kind'
+			word or
+			packed then continue 'fields'
+			inPlace then requireNothingToDrop(tt, reads: reads, t: field)
+			box or
+			text or
+			tagged then panic("ir: a '{ast.typeName(tt, reads: reads, t: t)}' is held in place, and its field of the type '{ast.typeName(tt, reads: reads, t: field)}' is to drop, which a function that consumes it would leave out")
+			address panic("ir: a field that holds the address of words elsewhere")
+		end 'kind'
+	end 'fields'
+end 'requireNothingToDrop'
+
 // elementIsBoxed is whether an array holds an element of the type t as one pointer to its box. No target answers otherwise: what it
 // changes of an element is a byte or a word (ast.packsByte).
 export function elementIsBoxed(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns bool

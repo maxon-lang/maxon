@@ -1,0 +1,174 @@
+// A call that consumes a record held in place is lent its words, so the caller makes no box for it and the callee frees none, whichever
+// way the call is made and however it ends. The callee copies the words to an area of its own. Each callee calls itself, so that it is
+// not copied into its callers.
+// expect-ir: byName has no alloc
+// expect-ir: byTuple has no alloc
+// expect-ir: byMethod has no alloc
+// expect-ir: byInterface has no alloc
+// expect-ir: byValue has no alloc
+// expect-ir: forwarded has no alloc
+// expect-ir: byDefault has no alloc
+// expect-ir: afterThrow has no alloc
+// expect-ir: byThrower has no alloc
+// expect-ir: byField has no alloc
+// expect-ir: byConstant has no alloc
+// expect-ir: taken has no drop
+// expect-ir: taken has no alloc
+// expect-ir: rowed has no drop
+// expect-ir: rowed has no alloc
+// expect-ir: Wide.ended has no drop
+// expect-ir: Wide.ended has no alloc
+// expect-ir: Giver.given has no drop
+// expect-ir: Giver.given has no alloc
+// expect-ir: throws has no drop
+// expect-ir: throws has no alloc
+// expect-ir: defaulted has no drop
+// expect-ir: defaulted has no alloc
+// expect-ir: started has 1 alloc
+//> 11 7 11 11 9
+//> 11 17 1 1 11 18 11
+
+typealias Num = int(0 to 1000000)
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+// Wide is held in place.
+type Wide
+	let a as Num
+	let b as Num
+	let c as Num
+	let d as Num
+	let e as Num
+	let f as Num
+	let g as Num
+	let h as Num
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7}
+	end 'from'
+
+	function ended(consumes self, n Num) returns Num
+		if n > 1000 then return self.ended(n mod 1000)
+		return (self.a + self.h + n) mod 1000
+	end 'ended'
+end 'Wide'
+
+typealias Row = (Num, Num, Num, Num)
+
+typealias Taking = function(consumes Wide) returns Num
+
+interface Takes
+	function given(consumes w Wide, n Num) returns Num
+end 'Takes'
+
+type Giver implements Takes
+	let plus as Num
+
+	static function make(plus Num) returns Self
+		return Self{plus: plus}
+	end 'make'
+
+	function given(consumes w Wide, n Num) returns Num
+		if n > 1000 then return self.given(w, n: n mod 1000)
+		return (w.a + w.h + n + self.plus) mod 1000
+	end 'given'
+end 'Giver'
+
+type Holder
+	let wide as Wide
+	let n as Num
+
+	static function make(n Num) returns Self
+		return Self{wide: Wide.from(n), n: n}
+	end 'make'
+end 'Holder'
+
+let Constant = Wide.from(9)
+
+function taken(consumes w Wide, n Num) returns Num
+	if n > 1000 then return taken(w, n: n mod 1000)
+	return (w.a + w.h + n) mod 1000
+end 'taken'
+
+function rowed(consumes r Row, n Num) returns Num
+	if n > 1000 then return rowed(r, n: n mod 1000)
+	return (r.0 + r.3 + n) mod 1000
+end 'rowed'
+
+function throws(consumes w Wide, n Num) returns Num throws Oops
+	if n > 1000 then return try throws(w, n: n mod 1000)
+	if n == 3 then throw Oops.bad
+	return (w.a + w.h + n) mod 1000
+end 'throws'
+
+function may(n Num) returns Num throws Oops
+	if n > 1000 then return try may(n mod 1000)
+	if n == 3 then throw Oops.bad
+	return n
+end 'may'
+
+function defaulted(n Num, consumes w Wide = Wide.from(8)) returns Num
+	if n > 1000 then return defaulted(n mod 1000, w: w)
+	return (w.a + w.h + n) mod 1000
+end 'defaulted'
+
+function byName(n Num) returns Num
+	return taken(Wide.from(n), n: n)
+end 'byName'
+
+function byTuple(n Num) returns Num
+	return rowed((n, 1, 2, 3), n: n)
+end 'byTuple'
+
+function byMethod(n Num) returns Num
+	return Wide.from(n).ended(n)
+end 'byMethod'
+
+function byInterface(t Takes, n Num) returns Num
+	return t.given(Wide.from(n), n: n)
+end 'byInterface'
+
+function byValue(f Taking, n Num) returns Num
+	return f(Wide.from(n))
+end 'byValue'
+
+function forwarded(consumes w Wide, n Num) returns Num
+	if n > 1000 then return forwarded(w, n: n mod 1000)
+	return taken(w, n: n)
+end 'forwarded'
+
+function byDefault(n Num) returns Num
+	return defaulted(n)
+end 'byDefault'
+
+function afterThrow(n Num) returns Num
+	return taken(Wide.from(n), n: try may(n) otherwise return 1)
+end 'afterThrow'
+
+function byThrower(n Num) returns Num
+	return try throws(Wide.from(n), n: n) otherwise 1
+end 'byThrower'
+
+function byField(consumes h Holder) returns Num
+	return taken(h.wide, n: h.n)
+end 'byField'
+
+function byConstant(n Num) returns Num
+	return taken(Constant.clone(), n: n)
+end 'byConstant'
+
+function started(n Num) returns Num
+	let p = async taken(Wide.from(n), n: n)
+	return await p
+end 'started'
+
+function main() returns ExitCode
+	let n = (CommandLine.args().count() mod 2) + 2001
+	let g = Giver.make(n mod 2)
+	let m = n mod 7
+	print("{byName(n)} {byTuple(n)} {byMethod(n)} {byInterface(g, n: n)} {byValue(function(consumes w Wide) gives taken(w, n: m), n: n)}\n")
+	print("{forwarded(Wide.from(n), n: n)} {byDefault(n)} {afterThrow(3)} {byThrower(3)} {byField(Holder.make(n))} {byConstant(n)} {started(n)}\n")
+	return 0
+end 'main'

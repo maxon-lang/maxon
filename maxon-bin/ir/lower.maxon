@@ -30,12 +30,13 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	end 'declared' else if l.b.keepsSpans 'made'
 		l.b.pos = undeclaredSpan(l.b.f.origins, module: l.module)
 	end 'made'
-	let owned = declaredOwned(l, p: p, ms: ms, fn: fn, places: paramCount)
-	l.b.f.ownedParams = owned
+	takeDeclared(l, p: p, ms: ms, fn: fn, places: paramCount)
 	l.selfByAddress = l.enclosingSelfByAddress or takesSelfByAddress(p, ms: ms, f: fn)
 	let locals = functionLocals(l, p: p, ms: ms)
 	declareSlots(l, p: p, ms: ms, ids: locals)
 	l.cur = l.b.newBlock()
+	let entered = enterConsumed(l, p: p, ms: ms)
+	l.entered = entered
 	if l.words.count() > 0 then holdWords(l, p: p, ms: ms)
 	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 end 'begin'
@@ -53,15 +54,22 @@ function givesResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	l.b.f.passesTupleWords = true
 end 'givesResult'
 
-// declaredOwned is which of the places parameter words of the function fn hold a value that its declaration gives it to own
-// (IrFunction.ownedParams).
-function declaredOwned(mutates l Lowerer, p ast.Project, ms ast.ModuleState, fn ast.FuncID, places Count) returns table.ArgSet
+// takeDeclared says which of the places parameter words of the function fn hold a value that its declaration gives it to own, and which
+// the words of one that it only reads (IrFunction.ownedParams, IrFunction.lentWords).
+function takeDeclared(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, places Count)
 	var owned = table.noArgs
+	var lent = table.noArgs
 	for word in 0 upto declaredWords(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)) 'words'
-		if paramWordDrops(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn, word: word) then owned = table.withArg(owned, place: word, places: places, wide: l.b.f.wideArgs)
+		let (conv, declared) = try wordValue(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), word: word) otherwise continue 'words'
+		// The instance around a closure binds the type parameters that its declaration names.
+		let t = applyType(l, p: p, ms: ms, t: declared)
+		let access = givenAccess(ms.types, reads: p.types, entry: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), word: word, conv: conv, t: t)
+		if access == ParamAccess.owns and holderDrops(ms.types, reads: p.types, t: t) then owned = table.withArg(owned, place: word, places: places, wide: l.b.f.wideArgs)
+		if access == ParamAccess.reads and ast.heldInPlace(ms.types, reads: p.types, t: t) then lent = table.withArg(lent, place: word, places: places, wide: l.b.f.wideArgs)
 	end 'words'
-	return owned
-end 'declaredOwned'
+	l.b.f.ownedParams = owned
+	l.b.f.lentWords = lent
+end 'takeDeclared'
 
 // functionLocals are the locals of the function whose body the lowerer is lowering, by handle: none for a value stub, whose
 // value declares its own (enterValue).
@@ -271,7 +279,20 @@ function adoptParams(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'each'
 end 'adoptParams'
 
-// adoptOwned gives the parameter at index of the type t, which the function owns, a slot that owns it from here on: the
+// enterConsumed is the address that each parameter word held in place and consumed came in with, and noReg for every other word. All are
+// read before any other code: the debug entry of what came in stands at the function's start (DebugEntry.entered), and the sanitizer's
+// check of a read ends the first block.
+function enterConsumed(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns RegList
+	var wide = l.b.f.wideArgs.clone()
+	let consumed = consumedWords(l.b.f, ft: ms.funcs, funcReads: p.funcs, wide: wide)
+	var entered = RegList.filled(l.b.f.paramCount, value: noReg)
+	for word in 0 upto l.b.f.paramCount 'words'
+		if table.hasArg(consumed, place: word, wide: wide) then table.setItemAt(entered, at: word, value: paramReg(l, index: word, form: RegForm.address))
+	end 'words'
+	return entered
+end 'enterConsumed'
+
+// adoptOwned gives the parameter at index of the type t, which the function consumes, a slot that owns it from here on: the
 // frame area of a value held in place, the parameter's own word where it owns what it holds, and none (noSlot) for a word
 // of nothing to drop.
 function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Index
@@ -294,23 +315,42 @@ function adopt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ind
 	return ownedSlot(l, p: p, ms: ms, v: v, t: t)
 end 'adopt'
 
-// ownedSlot is a new slot that owns v, a value of the type t, and drops it when its scope ends.
+// ownedSlot is a new slot that owns v, a word that keeps a value of the type t, and drops it when its scope ends.
 function ownedSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Count
-	let slot = l.b.f.newFormSlot(regForm(l, v: v))
+	let form = regForm(l, v: v)
+	let slot = l.b.f.newFormSlot(form)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
-	ownLocal(l, p: p, ms: ms, slot: slot, t: t)
+	if not owning(form.kind()) then return slot
+	let ty = dropType(l, p: p, ms: ms, t: t)
+	dropWithBlock(l, slot: slot, ty: ty)
 	return slot
 end 'ownedSlot'
 
-// adoptPlaced takes the box of a consumes parameter held in place, the parameter at index, out to a frame area of its own,
-// whose address a new slot holds, and drops the box: the caller boxes what a callee consumes (argValue).
+// adoptPlaced copies the words of a consumes parameter held in place, the parameter at index, whose address the function is lent for
+// the call, to a frame area of the function's own, whose address a new slot holds: an area's address is made again before a use
+// where the register of an incoming word is held over a loop.
 function adoptPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
-	let box = paramReg(l, index: index, form: RegForm.managed)
-	let area = unboxed(l, p: p, ms: ms, v: box, t: t)
+	let words = table.itemAt(l.entered, at: index)
+	if words == noReg then panic("lower: a record held in place that is consumed, at a word that is not known to hold one")
+	let applied = applyType(l, p: p, ms: ms, t: t)
+	let area = placedCopy(l, p: p, ms: ms, v: words, t: applied)
 	let slot = l.b.f.newFormSlot(RegForm.address)
+	if l.b.keepsSpans then holdParamIn(l, param: index, slot: slot, entered: words)
 	emit(l, i: newStoreSlot(slot, src: area, borrow: true))
 	return slot
 end 'adoptPlaced'
+
+// holdParamIn says for the debug info that slot holds the parameter at param of the function being lowered from the store that fills it,
+// and that the register entered, what came in, holds it until then.
+function holdParamIn(mutates l Lowerer, param Count, slot Count, entered Reg)
+	for i in 0 upto l.b.f.debug.count() 'entries'
+		if l.b.f.debugAt(i).kind != DebugKind.debugLocal or l.b.f.debugAt(i).param != param then continue 'entries'
+		(try l.b.f.debug.get(i) otherwise panic("lower: a debug entry past the list")).slot = slot
+		l.b.f.debug.push(DebugEntry.entered(i, reg: entered, param: param))
+		slotNames(l.b.f, names: l.slotBindings)
+		return
+	end 'entries'
+end 'holdParamIn'
 
 // ownerOf is the slot that owns a consumes parameter, or noSlot for a local that no slot owns.
 function ownerOf(l Lowerer, id ast.LocalID, isSelf bool) returns Index
@@ -1427,8 +1467,6 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		collection = lowerRead(l, p: p, ms: ms, e: source)
 	end 'read'
 	if info.hasFactory 'factory'
-		let iface = dispatchedInterface(p, ms: ms, info: info.factory, bindParams: l.bindParams, bindArgs: l.bindArgs)
-		collection = givenReceiver(l, p: p, ms: ms, recv: collection, e: source, conv: info.factory.selfConv, iface: iface)
 		// The factory has a collection it consumes now, and drops it itself.
 		popPending(l, n: mark)
 		// A cursor held in place lives in the slot's frame area, which drops nothing.
@@ -1562,7 +1600,7 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		var rest = RegList.create(0)
 		if text != noReg then rest.push(text)
 		let area = pushWitnessArea(l, p: p, ms: ms, args: rest, result: info.result, t: given)
-		let owns = requirementOwnership(l, info: info)
+		let owns = requirementOwnership(l, p: p, ms: ms, info: info)
 		let call = l.b.callWitness(result, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: call)
 		madeIn(l, v: result, area: area)

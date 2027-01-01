@@ -1264,7 +1264,7 @@ function dropNativeRecord(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, 
 end 'dropNativeRecord'
 
 // dropBorrowingBox frees the box of a cursor or of a view of an array, which borrows what it
-// walks or sees and owns nothing else. A view is boxed where a callee consumes it.
+// walks or sees and owns nothing else. A view that a call consumes is boxed where a coroutine or a message keeps it.
 function dropBorrowingBox(mutates u CodeUnit, a ast.TargetArch)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	endDrop(u, a: a, done: done)
@@ -2375,22 +2375,25 @@ type StartedCode
 	end 'make'
 end 'StartedCode'
 
-// StartedDrop is the argument at place of a coroutine, of the type ty, that its thunk ends: one that the async call moved in
-// for a let parameter (moved), once the code has run or where it never does, and one that the code owns only where it never does.
+// StartedDrop is the argument at place of a coroutine, of the type ty, that its thunk ends: one that the async call moved in and the
+// code only borrows (moved), for a let parameter or the box of a value held in place, once the code has run or where it never does, and
+// one that the code owns only where it never does.
 type StartedDrop
 	var place as Count
 	var ty as ast.TypeID
 	var moved as bool
+	// array is the type of the array that the box of a view owns beside its words (ir.viewBox), or noType.
+	var array as ast.TypeID
 
-	static function make(place Count, ty ast.TypeID, moved bool) returns StartedDrop
-		return StartedDrop{place: place, ty: ty, moved: moved}
+	static function make(place Count, ty ast.TypeID, moved bool, array ast.TypeID = ast.noType) returns StartedDrop
+		return StartedDrop{place: place, ty: ty, moved: moved, array: array}
 	end 'make'
 end 'StartedDrop'
 
 typealias StartedDrops = Array with StartedDrop
 
 // startedFunction is the function callee, whose link name is symbol, as a coroutine runs it that owns the arguments whose places
-// owns holds, a set of wide, which the async call moved in for let parameters (ir.callOwnership).
+// owns holds, a set of wide, which the async call moved in and callee only borrows (ir.callOwnership).
 function startedFunction(p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, consumes symbol String, owns table.ArgSet, wide table.WideArgs) returns StartedCode
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
 	let fails = entry.errTy != ast.noType
@@ -2406,7 +2409,10 @@ function startedFunction(p ast.Project, mutates ms ast.ModuleState, callee ast.F
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
 		let moved = table.hasArg(owns, place: place, wide: wide)
 		let consumed = ir.paramWordDrops(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee, word: place)
-		if moved or consumed then drops.push(StartedDrop.make(place, ty: ty, moved: moved))
+		// A view that a parameter consumes sees an array that is another's, and one that the coroutine owns for a let parameter its own.
+		let keepsArray = moved and not ast.ownsValue(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramAt(i).conv) and ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayViewOrigin
+		let array = ast.withElementOf(ms.types, reads: p.types, wrapper: ty, origin: p.builtins.arrayOrigin) if keepsArray else ast.noType
+		if moved or consumed then drops.push(StartedDrop.make(place, ty: ty, moved: moved, array: array))
 	end 'places'
 	return StartedCode.make(symbol, start: ir.GreenStart.running(callee), layout: calleeArguments(p, ms: ms, callee: callee), floats: floats, floatResult: sig.result, stringResult: sig.passes.result == ir.Representation.string, fails: fails, placed: placed, drops: drops)
 end 'startedFunction'
@@ -2426,7 +2432,7 @@ end 'startedBody'
 // calls the code that the async call starts with the coroutine's argument words, each in the place the convention passes
 // its parameter in (a float's bits in a vector register), keeps what the code failed with in the coroutine for the
 // await, and gives back what it returned as a word, a float's bits among them. Once the code returns it drops the
-// arguments that the async call moved in for let parameters. Every unit that starts a function writes its thunk, and the link
+// arguments that the async call moved in and the code only borrowed. Every unit that starts a function writes its thunk, and the link
 // keeps one, as it does an instance.
 function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, started StartedCode, instance bool)
 	var unrecorded = ast.TargetReads.none()
@@ -2569,17 +2575,16 @@ function dropResult(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	RoutineOp.bind(none).emit(u, a: a)
 end 'dropResult'
 
-// dropOwnedArguments ends the arguments drops of a coroutine that holds them as layout says: those the async call moved in for let
-// parameters, and, for a coroutine whose promise was cancelled before it started, those its code owns, which code that ran
+// dropOwnedArguments ends the arguments drops of a coroutine that holds them as layout says: those the async call moved in and its code
+// only borrows, and, for a coroutine whose promise was cancelled before it started, those its code owns, which code that ran
 // ended itself. The rest the caller lent, and keeps. The promises that the drops queued are settled once every argument is
 // dropped.
 function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, drops StartedDrops, layout ast.BodyLayout, started bool)
 	var settles = false
 	for drop in drops 'drops'
 		if drop.moved 'moved'
-			dropMovedArgument(u, a: a, p: p, ms: ms, layout: layout, place: drop.place, ty: drop.ty)
-			let owned = movedArgumentType(p, ms: ms, ty: drop.ty)
-			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: owned)
+			dropMovedArgument(u, a: a, p: p, ms: ms, layout: layout, drop: drop)
+			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: drop.ty if drop.array == ast.noType else drop.array)
 		end 'moved' else if not started 'consumed'
 			loadArgsBase(u, a: a, layout: layout, dst: rThunkBase)
 			dropPart(u, a: a, p: p, ms: ms, base: rThunkBase, start: argumentsBase(layout), layout: layout, index: drop.place, ty: drop.ty)
@@ -2589,32 +2594,23 @@ function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 	if settles then RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncSettleDrops)).emit(u, a: a)
 end 'dropOwnedArguments'
 
-// movedArgumentType is the type of what an argument moved in for a let parameter of the type ty owns: the array that a view sees,
-// or the value itself.
-function movedArgumentType(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ast.TypeID
-	if ast.originOf(ms.types, reads: p.types, t: ty) != p.builtins.arrayViewOrigin then return ty
-	return ast.withElementOf(ms.types, reads: p.types, wrapper: ty, origin: p.builtins.arrayOrigin)
-end 'movedArgumentType'
-
 // ownedArgumentAt is where the coroutine or its image holds the argument at place that a drop ends.
 function ownedArgumentAt(layout ast.BodyLayout, place Count) returns Count
 	return try argumentsBase(layout) + ownedPartOffset(layout, index: place) otherwise panic("routines: a coroutine past memory")
 end 'ownedArgumentAt'
 
-// dropMovedArgument drops the argument at place of a coroutine that its async call moved into it for a let parameter of the
-// type ty: a value as a consumes parameter's, and for a view the box of its words, which owns the array it sees
-// (ir.viewBox).
-function dropMovedArgument(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, layout ast.BodyLayout, place Count, ty ast.TypeID)
+// dropMovedArgument drops the argument drop of a coroutine that its async call moved into it and its function only borrows: a value,
+// and a value held in place in its box, as its type is dropped, and of a view that owns its array the array and then the box.
+function dropMovedArgument(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, layout ast.BodyLayout, drop StartedDrop)
 	loadArgsBase(u, a: a, layout: layout, dst: rThunkBase)
-	let owned = movedArgumentType(p, ms: ms, ty: ty)
-	if owned == ty 'value'
-		dropPart(u, a: a, p: p, ms: ms, base: rThunkBase, start: argumentsBase(layout), layout: layout, index: place, ty: ty)
+	if drop.array == ast.noType 'value'
+		dropPart(u, a: a, p: p, ms: ms, base: rThunkBase, start: argumentsBase(layout), layout: layout, index: drop.place, ty: drop.ty)
 		return
 	end 'value'
-	RoutineOp.load(rThunkBase, base: rThunkBase, disp: imm32Of(ownedArgumentAt(layout, place: place))).emit(u, a: a)
-	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ast.viewSourceOffset, ty: owned)
+	RoutineOp.load(rThunkBase, base: rThunkBase, disp: imm32Of(ownedArgumentAt(layout, place: drop.place))).emit(u, a: a)
+	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ast.viewSourceOffset, ty: drop.array)
 	// The drop's call leaves no register as it was, so the box's address is read again.
-	freeCoroutineArgument(u, a: a, layout: layout, place: place)
+	freeCoroutineArgument(u, a: a, layout: layout, place: drop.place)
 end 'dropMovedArgument'
 
 // freeCoroutineArgument frees the box whose address is the argument at place of a coroutine.

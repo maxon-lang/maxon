@@ -52,7 +52,7 @@ function newService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let count = konst(l, value: try words as Word otherwise panic("ir: more pending words than a word"))
 		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNewPending, kind: IrKind.kindScalar, args: argsOf3(state, b: count, c: name))
 	end 'pending'
-	let finish = stateFinish(l, p: p, ms: ms, stateTy: applied)
+	let finish = finishOfBox(l, p: p, ms: ms, stateTy: applied)
 	if finish != ast.noFunc 'ends'
 		emitEntry(l, p: p, site: site, dst: noReg, symbol: Rt.rtServiceEnding, args: argsOf1(handle), routine: finish)
 	end 'ends'
@@ -735,17 +735,14 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	l.b.terminate(l.cur, t: newJump(done))
 end 'replacePending'
 
-// messageArgs are the arguments of the message c, each of which the message owns: a value held in place that a let parameter
-// borrows goes in a box of its own as a consumed one does (argValue), since the body runs past this frame.
+// messageArgs are the arguments of the message c, each of which the message owns: a value held in place goes in a box of its own,
+// since the body runs past this frame, whether the handler borrows or consumes it (callLending).
 function messageArgs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns RegList
 	let base = l.args.count()
 	pushOrderedArgs(l, p: p, ms: ms, c: c)
 	var args = argsSince(l, base: base)
 	for i in 0 upto args.count() 'args'
-		if c.info(p).paramSpecAt(i).conv == ast.Convention.convLet 'lent'
-			let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.info(p).orderedAt(i)))
-			args.set(i, value: boxed(l, p: p, ms: ms, v: args.get(i), t: t))
-		end 'lent'
+		args.set(i, value: boxedInFlight(l, p: p, ms: ms, v: args.get(i), t: c.info(p).paramSpecAt(i).ty))
 	end 'args'
 	popArgs(l, n: base)
 	return args
@@ -753,7 +750,7 @@ end 'messageArgs'
 
 // lowerServiceBody lowers the behaviour that runs a factory or a handler on the service, as a body of the function around
 // it: it is given the address of the state, then each argument, which it owns, then the reply's cell where the sender keeps
-// one. It calls the function with the arguments, by value, and drops each that a let parameter only borrowed. A factory's
+// one. It calls the function with the arguments, by value, and drops each that the function did not take over (callLending). A factory's
 // value becomes the state; a handler's goes into the cell, or is dropped with what it failed with. The behaviour of a
 // pending word (pendingSlot) is given the state alone, and moves the arguments out of the box it takes from the word, which
 // it drops once the handler has run. The factory of a one-shot then stops the service, its end queued by the function shot
@@ -833,8 +830,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		end 'dropped'
 	end 'deferred'
 	let err = errorRegOf(inner, p: p, ms: ms, errTy: fn.errTy)
-	emitCall(inner, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
-	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: owned)
+	callLending(inner, l: l, p: p, ms: ms, dst: dst, target: target, args: args, lent: owned, err: err)
 	if factory 'store'
 		let held = boxed(inner, p: p, ms: ms, v: dst, t: resultTy)
 		let place = formPlace(inner, p: p, ms: ms, t: resultTy)
@@ -989,7 +985,7 @@ end 'lowerReplyLater'
 
 // lowerReplyAnswer is `pending.answer(value)`: the value goes to the sender's await as a handler's reply does, and is
 // dropped where the sender dropped the reply. The answer consumes the Reply and the value, which its argument is already
-// given in as a holder keeps it (argValue).
+// given in as a holder keeps it (builtinArgument).
 function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	let t = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
@@ -1094,6 +1090,16 @@ function stateFinish(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	if declared == ast.noFunc then return ast.noFunc
 	return instanceCallee(l, p: p, ms: ms, method: declared, stateTy: stateTy)
 end 'stateFinish'
+
+// finishOfBox is stateFinish as what has the box of the state calls it: of a state held in place the stub that frees the box
+// (receiverStub), which the module lowers.
+function finishOfBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns ast.FuncID
+	let finish = stateFinish(l, p: p, ms: ms, stateTy: stateTy)
+	if finish == ast.noFunc then return ast.noFunc
+	let called = receiverStub(p, ms: ms, method: finish, owner: stateTy)
+	if called != finish then needStub(l, stub: called)
+	return called
+end 'finishOfBox'
 
 // declaredFinish is the finish that the service type of stateTy declares where it implements Ends, and noFunc where it does not.
 function declaredFinish(p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns ast.FuncID
@@ -1202,7 +1208,7 @@ function dropStateIfLast(mutates inner Lowerer, mutates l Lowerer, p ast.Project
 	emit(inner, i: newMoveAt(value, addr: state, place: place))
 	let empty = nothing(inner, form: RegForm.address)
 	emit(inner, i: newStoreAt(state, src: empty, place: place))
-	let finish = stateFinish(inner, p: p, ms: ms, stateTy: stateTy)
+	let finish = finishOfBox(inner, p: p, ms: ms, stateTy: stateTy)
 	if finish != ast.noFunc 'finish'
 		// finish is given the state, which it ends: what it leaves, a Reply among it, is dropped where it returns.
 		emitCall(inner, p: p, ms: ms, dst: noReg, target: finish, args: argsOf1(value), err: noReg)
@@ -1634,7 +1640,7 @@ function runUnrun(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutat
 		args.push(v)
 	end 'params'
 	// The state is lent once the arguments are out of a pending box: one may be a handle to this service, which holds it.
-	callOnState(inner, p: p, ms: ms, target: target, stateTy: unhandled.written, state: state, args: args)
+	callOnState(inner, l: l, p: p, ms: ms, target: target, stateTy: unhandled.written, state: state, args: args)
 	if boxTy != ast.noType then dropOuter(inner, l: l, p: p, ms: ms, v: box, t: boxTy)
 end 'runUnrun'
 
@@ -1773,8 +1779,7 @@ function postedCaseCall(mutates inner Lowerer, mutates l Lowerer, p ast.Project,
 end 'postedCaseCall'
 
 // postedHandler calls method, the handler or the unrun body of the message of the case caseIndex of the union, of the service of
-// the state type written, with the arguments the case's box holds, which move out of it before it is dropped, and the state. An unrun body owns
-// every argument it is given, so none is dropped after it.
+// the state type written, with the arguments the case's box holds, which move out of it before it is dropped, and the state.
 function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, written ast.TypeID, messages ast.TypeID, caseIndex Count, method ast.FuncID, state Reg, box Reg)
 	let handler = instanceCallee(inner, p: p, ms: ms, method: method, stateTy: written)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
@@ -1787,16 +1792,16 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 		args.push(takeField(inner, box: box, offset: ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: j), kind: kindOfParam, place: place))
 	end 'params'
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
-	callOnState(inner, p: p, ms: ms, target: handler, stateTy: written, state: state, args: args)
-	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: args)
+	callOnState(inner, l: l, p: p, ms: ms, target: handler, stateTy: written, state: state, args: args)
 end 'postedHandler'
 
-// callOnState calls target, which returns and throws nothing, with the state of the type stateTy at state, lent to it, and then args.
-function callOnState(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, stateTy ast.TypeID, state Reg, args RegList)
+// callOnState calls target, which returns and throws nothing, with the state of the type stateTy at state, lent to it, and then args,
+// and drops those that target did not take over (callLending).
+function callOnState(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, stateTy ast.TypeID, state Reg, args RegList)
 	let place = formPlace(inner, p: p, ms: ms, t: stateTy)
 	var all = args.clone()
 	all.insert(0, value: lentWordAt(inner, addr: state, kind: IrKind.kindManaged, place: place))
-	emitCall(inner, p: p, ms: ms, dst: noReg, target: target, args: all, err: noReg)
+	callLending(inner, l: l, p: p, ms: ms, dst: noReg, target: target, args: all, lent: args, err: noReg)
 end 'callOnState'
 
 // dropOuter drops v in the body that inner lowers, where l, the lowerer around it, names its type t.
@@ -1805,15 +1810,19 @@ function dropOuter(mutates inner Lowerer, mutates l Lowerer, p ast.Project, muta
 	emitDropReg(inner, p: p, ms: ms, src: v, ty: ty)
 end 'dropOuter'
 
-// dropLent drops, after a behaviour called the handler fn with values, each of them that a let parameter only borrowed.
-function dropLent(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncEntry, values RegList)
+// callLending calls target, a handler or an unrun body, with args in a behaviour, which owns lent, those of them that the parameters of
+// target are given, and then drops each that target did not take over: what a let parameter borrowed, and the box of a value held in
+// place, whose words a parameter that consumes it is lent too (valueAccess).
+function callLending(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, lent RegList, err Reg)
+	emitCall(inner, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
+	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
 	for i in 0 upto fn.params.count() 'borrowed'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
-		if fn.params.get(i).conv == ast.Convention.convLet and holderOwns(l, p: p, ms: ms, t: ty) 'lent'
-			dropOuter(inner, l: l, p: p, ms: ms, v: try values.get(i) otherwise panic("values: index out of range"), t: ty)
+		if not takesArgument(valueAccess(ms.types, reads: p.types, conv: fn.params.get(i).conv, t: ty)) and holderOwns(l, p: p, ms: ms, t: ty) 'lent'
+			dropOuter(inner, l: l, p: p, ms: ms, v: table.itemAt(lent, at: i), t: ty)
 		end 'lent'
 	end 'borrowed'
-end 'dropLent'
+end 'callLending'
 
 // lowerServicePost makes `h.post(m)`: the record of a posted message to the service of h, carrying m, in the library's
 // PostedMessage, which a source of posted messages takes.

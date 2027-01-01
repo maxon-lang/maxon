@@ -56,8 +56,8 @@ union Crossing
 	lent(param Count)
 	// kept: it is a value of the type ty that the call only borrows and the body owns.
 	kept(param Count, ty ast.TypeID)
-	// unboxes: it is a value of the type ty that a built-in takes the words of, in the box it crossed in.
-	unboxes(param Count, ty ast.TypeID)
+	// words: it is a value of the type ty held in place that the call consumes, in a box that the body owns, as what takes it has it.
+	words(param Count, ty ast.TypeID)
 	// boxed: it is the words of the box of an interface value, from param, of which the body makes a box of its own (CrossingBoxes).
 	boxed(param Count)
 	// vector: it is the 64-bit lanes of a vector of the kind kind, in the parameters from param.
@@ -70,7 +70,7 @@ union Crossing
 			word(_) gives false
 			lent(_) gives false
 			byteAt(_) gives false
-			unboxes(_, _) gives false
+			words(_, _) gives false
 			boxed(_) gives false
 			vector(_, _) gives false
 		end 'crossing'
@@ -83,7 +83,7 @@ union Crossing
 			word(_) gives false
 			lent(_) gives false
 			kept(_, _) gives false
-			unboxes(_, _) gives false
+			words(_, _) gives false
 			boxed(_) gives false
 			vector(_, _) gives false
 		end 'crossing'
@@ -97,7 +97,7 @@ union Crossing
 			made gives false
 			word(_) gives false
 			byteAt(_) gives false
-			unboxes(_, _) gives false
+			words(_, _) gives false
 			boxed(_) gives false
 			vector(_, _) gives false
 		end 'crossing'
@@ -405,8 +405,8 @@ function crossSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if ast.ownsValue(c.info(p).selfConv) 'consumed'
 		let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs)
 		let v = lowerRead(l, p: p, ms: ms, e: subject)
-		let given = v if iface != ast.noType else boxedInFlight(l, p: p, ms: ms, v: v, t: ty)
-		return Crossing.word(words.add(given, ty: applied, access: accessOfOwner(l, v: given)))
+		if iface == ast.noType and heldInPlace(l, p: p, ms: ms, t: applied) then return Crossing.words(ownedWords(l, p: p, ms: ms, words: words, v: v, ty: applied), ty: applied)
+		return Crossing.word(words.add(v, ty: applied, access: accessOfOwner(l, v: v)))
 	end 'consumed'
 	if held and heldInPlace(l, p: p, ms: ms, t: applied) then return crossKept(l, p: p, ms: ms, e: subject, words: words)
 	// A copy of a frozen value is of the value, as the call's lowering takes it, where any other call reads what it holds.
@@ -504,13 +504,15 @@ function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		var info = c.info(p).clone()
 		(try info.paramSpecs.get(index) otherwise panic("lower: a default past the parameters")).conv = ast.Convention.convConsumes
 		let v = lowerDefault(l, p: p, ms: ms, node: c.node, info: info, place: index)
-		return Crossing.kept(words.add(v, ty: ty, access: accessOfOwner(l, v: v)), ty: ty)
+		return keptWordsAs(l, p: p, ms: ms, words: words, v: v, ty: ty)
 	end 'default'
 	if not ast.ownsValue(spec.conv) then return crossLent(l, p: p, ms: ms, e: e, c: c, index: index, words: words, temporaries: temporaries, held: held)
 	let v = functionArgument(l, p: p, ms: ms, c: c, index: index)
 	if isVectorKind(regKind(l, v: v)) then return crossVector(l, words: words, v: v)
-	let param = words.add(v, ty: ty, access: accessOfOwner(l, v: v))
-	return Crossing.unboxes(param, ty: ty) if taker.keepsWords() else Crossing.word(param)
+	// A built-in that keeps no words of its own is given the box they came in (builtinArgument).
+	let takesWords = heldInPlace(l, p: p, ms: ms, t: ty) and (taker.keepsWords() or not taker.isBuiltIn())
+	let word = ownedWords(l, p: p, ms: ms, words: words, v: v, ty: ty)
+	return Crossing.words(word, ty: ty) if takesWords else Crossing.word(word)
 end 'crossArgument'
 
 // crossLent gives the body the let argument at index of the call c of the async call e, or its default, which the call only borrows. Where it lies in what
@@ -683,7 +685,7 @@ function receive(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c
 		byteAt(param) gives crossed(l, param: param)
 		lent(param) gives crossed(l, param: param)
 		kept(param, ty) gives keptValue(l, p: p, ms: ms, param: param, ty: ty)
-		unboxes(param, ty) gives crossedWords(l, p: p, ms: ms, param: param, ty: ty)
+		words(param, ty) gives keptValue(l, p: p, ms: ms, param: param, ty: ty)
 		boxed(param) gives crossedBox(l, first: param)
 		vector(param, kind) gives crossedVector(l, first: param, kind: kind)
 	end 'crossing'
@@ -722,30 +724,26 @@ function keptSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		word or
 		lent or
 		byteAt or
-		unboxes or
+		words or
 		boxed or
 		vector gives panic("lower: a start body keeps no such argument")
 	end 'crossing'
 end 'keptSlot'
-
-function crossedWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, ty ast.TypeID) returns Reg
-	let box = crossed(l, param: param)
-	return unboxed(l, p: p, ms: ms, v: box, t: ty)
-end 'crossedWords'
 
 function crossed(mutates l Lowerer, param Count) returns Reg
 	let form = table.itemAt(l.given.forms, at: param)
 	return paramReg(l, index: param, form: form)
 end 'crossed'
 
-// keepCrossed is a slot of the body that owns the parameter param, a value of the type ty, and drops it when the body is left. A
-// value that owns nothing at the types of the instance is only held there.
+// keepCrossed is a slot of the body that owns the parameter param, a value of the type ty, and drops it when the body is left: one
+// held in place as the box it crossed in, whose address is that of its words. A value that owns nothing at the types of the
+// instance is only held there.
 function keepCrossed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, ty ast.TypeID) returns Count
 	let form = table.itemAt(l.given.forms, at: param)
-	if owning(form.kind()) then return slotIndex(adoptOwned(l, p: p, ms: ms, index: param, t: ty))
+	let v = crossed(l, param: param)
+	if owning(form.kind()) then return ownedSlot(l, p: p, ms: ms, v: v, t: ty)
 	let applied = applyType(l, p: p, ms: ms, t: ty)
 	let slot = l.b.f.newFormSlot(form, bits: variableBits(p, ms: ms, t: applied, kind: form.kind()))
-	let v = crossed(l, param: param)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	return slot
 end 'keepCrossed'

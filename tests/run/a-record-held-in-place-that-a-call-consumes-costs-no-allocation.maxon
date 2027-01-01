@@ -1,0 +1,225 @@
+// A call that consumes a record held in place allocates nothing for it, whichever way the call is made and however it ends: the callee is
+// lent the words. An interface value, which keeps the words past its maker's frame, has one box of them beside its own, and a call that
+// consumes it frees both.
+// native-only: heapCounts
+//> by name: 0, 11
+//> a tuple: 0, 7
+//> a receiver: 0, 11
+//> an interface value's parameter: 0, 11
+//> a function value: 0, 11
+//> a closure that forwards: 0, 9
+//> forwarded: 0, 11
+//> a default: 0, 17
+//> a later argument that throws: 0, 1
+//> a callee that throws: 0, 1
+//> a field of a moved local: 0, 11
+//> a constant: 0, 18
+//> an interface value that the call consumes: 2, 11
+//> one whose call throws: 2, 1
+
+typealias Num = int(0 to 1000000)
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+// Wide is held in place.
+type Wide implements Ending
+	let a as Num
+	let b as Num
+	let c as Num
+	let d as Num
+	let e as Num
+	let f as Num
+	let g as Num
+	let h as Num
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7}
+	end 'from'
+
+	function ended(consumes self, n Num) returns Num
+		if n > 1000 then return self.ended(n mod 1000)
+		return (self.a + self.h + n) mod 1000
+	end 'ended'
+
+	function last(consumes self, n Num) returns Num throws Oops
+		if n > 1000 then return try self.last(n mod 1000)
+		if n == 3 then throw Oops.bad
+		return (self.a + self.h + n) mod 1000
+	end 'last'
+end 'Wide'
+
+typealias Row = (Num, Num, Num, Num)
+
+typealias Taking = function(consumes Wide) returns Num
+
+interface Ending
+	function last(consumes self, n Num) returns Num throws Oops
+end 'Ending'
+
+interface Takes
+	function given(consumes w Wide, n Num) returns Num
+end 'Takes'
+
+type Giver implements Takes
+	let plus as Num
+
+	static function make(plus Num) returns Self
+		return Self{plus: plus}
+	end 'make'
+
+	function given(consumes w Wide, n Num) returns Num
+		if n > 1000 then return self.given(w, n: n mod 1000)
+		return (w.a + w.h + n + self.plus) mod 1000
+	end 'given'
+end 'Giver'
+
+type Holder
+	let wide as Wide
+	let n as Num
+
+	static function make(n Num) returns Self
+		return Self{wide: Wide.from(n), n: n}
+	end 'make'
+end 'Holder'
+
+let Constant = Wide.from(9)
+
+function taken(consumes w Wide, n Num) returns Num
+	if n > 1000 then return taken(w, n: n mod 1000)
+	return (w.a + w.h + n) mod 1000
+end 'taken'
+
+function rowed(consumes r Row, n Num) returns Num
+	if n > 1000 then return rowed(r, n: n mod 1000)
+	return (r.0 + r.3 + n) mod 1000
+end 'rowed'
+
+function throws(consumes w Wide, n Num) returns Num throws Oops
+	if n > 1000 then return try throws(w, n: n mod 1000)
+	if n == 3 then throw Oops.bad
+	return (w.a + w.h + n) mod 1000
+end 'throws'
+
+function may(n Num) returns Num throws Oops
+	if n > 1000 then return try may(n mod 1000)
+	if n == 3 then throw Oops.bad
+	return n
+end 'may'
+
+function defaulted(n Num, consumes w Wide = Wide.from(8)) returns Num
+	if n > 1000 then return defaulted(n mod 1000, w: w)
+	return (w.a + w.h + n) mod 1000
+end 'defaulted'
+
+function byName(n Num) returns Num
+	return taken(Wide.from(n), n: n)
+end 'byName'
+
+function byTuple(n Num) returns Num
+	return rowed((n, 1, 2, 3), n: n)
+end 'byTuple'
+
+function byMethod(n Num) returns Num
+	return Wide.from(n).ended(n)
+end 'byMethod'
+
+function byInterface(t Takes, n Num) returns Num
+	return t.given(Wide.from(n), n: n)
+end 'byInterface'
+
+function byValue(f Taking, n Num) returns Num
+	return f(Wide.from(n))
+end 'byValue'
+
+function forwarded(consumes w Wide, n Num) returns Num
+	if n > 1000 then return forwarded(w, n: n mod 1000)
+	return taken(w, n: n)
+end 'forwarded'
+
+function byDefault(n Num) returns Num
+	return defaulted(n)
+end 'byDefault'
+
+function afterThrow(n Num) returns Num
+	return taken(Wide.from(n), n: try may(n) otherwise return 1)
+end 'afterThrow'
+
+function byThrower(n Num) returns Num
+	return try throws(Wide.from(n), n: n) otherwise 1
+end 'byThrower'
+
+function byField(consumes h Holder) returns Num
+	return taken(h.wide, n: h.n)
+end 'byField'
+
+function byConstant(n Num) returns Num
+	return taken(Constant.clone(), n: n)
+end 'byConstant'
+
+function boxed(n Num) returns Num
+	let e = Wide.from(n) as Ending
+	return try e.last(n) otherwise 1
+end 'boxed'
+
+function shown(what String, before HeapCount, v Num)
+	let made = try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+	print("{what}: {made}, {v}\n")
+end 'shown'
+
+function main() returns ExitCode
+	let n = (CommandLine.args().count() mod 2) + 2001
+	let m = n mod 7
+	let t = Giver.make(m) as Takes
+	let f = taken2 as Taking
+	let g = function(consumes w Wide) gives taken(w, n: m)
+	var before = HeapStats.threadAllocations()
+	before = HeapStats.threadAllocations()
+	let v0 = byName(n)
+	shown("by name", before: before, v: v0)
+	before = HeapStats.threadAllocations()
+	let v1 = byTuple(n)
+	shown("a tuple", before: before, v: v1)
+	before = HeapStats.threadAllocations()
+	let v2 = byMethod(n)
+	shown("a receiver", before: before, v: v2)
+	before = HeapStats.threadAllocations()
+	let v3 = byInterface(t, n: n)
+	shown("an interface value's parameter", before: before, v: v3)
+	before = HeapStats.threadAllocations()
+	let v4 = byValue(f, n: n)
+	shown("a function value", before: before, v: v4)
+	before = HeapStats.threadAllocations()
+	let v5 = byValue(g, n: n)
+	shown("a closure that forwards", before: before, v: v5)
+	before = HeapStats.threadAllocations()
+	let v6 = forwarded(Wide.from(n), n: n)
+	shown("forwarded", before: before, v: v6)
+	before = HeapStats.threadAllocations()
+	let v7 = byDefault(n)
+	shown("a default", before: before, v: v7)
+	before = HeapStats.threadAllocations()
+	let v8 = afterThrow(3)
+	shown("a later argument that throws", before: before, v: v8)
+	before = HeapStats.threadAllocations()
+	let v9 = byThrower(3)
+	shown("a callee that throws", before: before, v: v9)
+	before = HeapStats.threadAllocations()
+	let v10 = byField(Holder.make(n))
+	shown("a field of a moved local", before: before, v: v10)
+	before = HeapStats.threadAllocations()
+	let v11 = byConstant(n)
+	shown("a constant", before: before, v: v11)
+	before = HeapStats.threadAllocations()
+	let v12 = boxed(n)
+	shown("an interface value that the call consumes", before: before, v: v12)
+	before = HeapStats.threadAllocations()
+	let v13 = boxed(3)
+	shown("one whose call throws", before: before, v: v13)
+	return 0
+end 'main'
+
+function taken2(consumes w Wide) returns Num
+	return taken(w, n: 2002)
+end 'taken2'

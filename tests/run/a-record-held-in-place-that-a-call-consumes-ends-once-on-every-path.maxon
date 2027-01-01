@@ -1,0 +1,365 @@
+// A call that consumes a record held in place is lent its words, and whoever keeps the words past the caller's frame (a coroutine, a
+// message, an interface value) keeps them in a box that it frees once, after the call, on every way out of it: a return, a throw, a
+// cancel before the start and one while the function waits, and a stop that drops the message. Each function reads the words after
+// another value of the record's type was boxed, which a box that was freed too early would be given to.
+// unsupported-targets: wasm32-wasi
+// schedules: 3
+//> direct 111
+//> throws 1
+//> later argument throws 1
+//> method 127
+//> bound 133 1
+//> tuple 123
+//> default 21
+//> value 135 147
+//> value started 146
+//> turned 54321
+//> turned 12345
+//> deep 12015
+//> interface 60
+//> interface throws 1
+//> interface later argument throws 1
+//> interface gives words 75
+//> interface takes another label 3 80
+//> interface started 89
+//> parameter 100
+//> parameter started 106
+//> started 161 167 170
+//> fails 1
+//> body 181
+//> body throws 1
+//> generic body 191 1
+//> default 18
+//>   ended with 195
+//> deep 12015
+//> message 645
+//> message throws 1
+//> message after the latest 1365
+//> message after the interface 2100
+//> unrun 310
+//> unrun 315
+//> unrun plain 320
+//> refused 3
+
+typealias Num = int(0 to 1000000)
+
+typealias Depth = int(0 to 100000)
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+interface Taken
+	function taken(consumes self, n Num, fail bool) returns Num throws Oops
+	function turned(consumes self) returns Wide
+	function named(consumes self, consumes label String) returns String
+end 'Taken'
+
+interface Given
+	function given(consumes w Wide, n Num) returns Num
+end 'Given'
+
+// Wide is held in place.
+type Wide implements Taken
+	let a as Num
+	let b as Num
+	let c as Num
+	let d as Num
+	let e as Num
+
+	static function make(a Num, b Num, c Num, d Num, e Num) returns Self
+		return Self{a: a, b: b, c: c, d: d, e: e}
+	end 'make'
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: (n + 1) mod 1000, c: (n + 2) mod 1000, d: (n + 3) mod 1000, e: (n + 4) mod 1000}
+	end 'from'
+
+	function sum() returns Num
+		return ((self.a + self.b) mod 100000 + (self.c + self.d) mod 100000 + self.e) mod 100000
+	end 'sum'
+
+	function taken(consumes self, n Num, fail bool) returns Num throws Oops
+		if n > 1000 then return try self.taken(n mod 1000, fail: fail)
+		stir(n)
+		if fail then throw Oops.bad
+		return (self.sum() + n) mod 100000
+	end 'taken'
+
+	function turned(consumes self) returns Wide
+		return Wide.make(self.e, b: self.d, c: self.c, d: self.b, e: self.a)
+	end 'turned'
+
+	function named(consumes self, consumes label String) returns String
+		stir(self.a)
+		return "{label} {self.sum()}"
+	end 'named'
+end 'Wide'
+
+typealias Row = (Num, Num, Num)
+
+typealias Taking = function(consumes Wide) returns Num
+
+typealias Waiting = function(consumes Wide, Num) returns Num
+
+union Kept
+	nothing
+	one(w Wide)
+end 'Kept'
+
+type Giver implements Given
+	let plus as Num
+
+	static function make(plus Num) returns Self
+		return Self{plus: plus}
+	end 'make'
+
+	function given(consumes w Wide, n Num) returns Num
+		if n > 1000 then return self.given(w, n: n mod 1000)
+		stir(n)
+		return (w.sum() + n + self.plus) mod 100000
+	end 'given'
+end 'Giver'
+
+type Runner uses T where T implements Taken and Droppable
+	static function run(consumes t T, n Num, fail bool) returns Num throws Oops
+		return try t.taken(n, fail: fail)
+	end 'run'
+
+	static function started(consumes t T, n Num) returns Num
+		let p = async t.taken(n, fail: n > 5)
+		return try await p otherwise 1
+	end 'started'
+end 'Runner'
+
+typealias WideRunner = Runner with Wide
+
+function kept(n Num) returns Kept
+	if n > 1000 then return kept(n mod 1000)
+	return Kept.one(Wide.from(n)) if n > 0 else Kept.nothing
+end 'kept'
+
+function shown(w Wide, least Num)
+	if w.sum() > least then print("{w.sum()}\n")
+end 'shown'
+
+// stir boxes another value of the record's type and frees it.
+function stir(n Num)
+	match kept(n mod 7 + 1) 'other'
+		nothing then panic("a value was asked for")
+		one(w) then shown(w, least: 99999)
+	end 'other'
+end 'stir'
+
+function may(n Num, fail bool) returns Num throws Oops
+	if fail then throw Oops.bad
+	return n
+end 'may'
+
+function taken(consumes w Wide, n Num, fail bool) returns Num throws Oops
+	if n > 1000 then return try taken(w, n: n mod 1000, fail: fail)
+	stir(n)
+	if fail then throw Oops.bad
+	return (w.sum() + n) mod 100000
+end 'taken'
+
+function rowed(consumes r Row, n Num) returns Num
+	if n > 1000 then return rowed(r, n: n mod 1000)
+	let (a, b, c) = r
+	return ((a * 100) mod 10000 + (b * 10) mod 1000 + c + n) mod 100000
+end 'rowed'
+
+function defaulted(n Num, consumes w Wide = Wide.make(1, b: 2, c: 3, d: 4, e: 5)) returns Num
+	if n > 1000 then return defaulted(n mod 1000, w: w)
+	return (w.sum() + n) mod 100000
+end 'defaulted'
+
+// waited holds the words over a wait.
+function waited(consumes w Wide, n Num) returns Num throws Oops
+	stir(n)
+	sleep(1)
+	stir(n)
+	if n > 5 then throw Oops.bad
+	return (w.sum() + n) mod 100000
+end 'waited'
+
+function waitedIn(consumes w Wide, n Num) returns Num
+	return try waited(w, n: n) otherwise 2
+end 'waitedIn'
+
+function dawdles(consumes w Wide) returns Num
+	sleep(60000)
+	stir(1)
+	print("  ended with {w.sum()}\n")
+	return 1
+end 'dawdles'
+
+// deep passes its own words on at every level, over more stack than a thread starts with.
+function deep(consumes w Wide, left Depth) returns Num
+	if left == 0 'end'
+		sleep(1)
+		return w.sum()
+	end 'end'
+	let a = w.a
+	return (deep(w, left: left - 1) + a + (left mod 3)) mod 100000
+end 'deep'
+
+function turned(consumes w Wide) returns Wide
+	return Wide.make(w.e, b: w.d, c: w.c, d: w.b, e: w.a)
+end 'turned'
+
+function forwarding(n Num) returns Taking
+	return function(consumes w Wide) gives try taken(w, n: n, fail: false) otherwise 2
+end 'forwarding'
+
+function interfaceValues()
+	var held = Wide.from(10) as Taken
+	print("interface {try held.taken(2000, fail: false) otherwise 1}\n")
+	held = Wide.from(11) as Taken
+	print("interface throws {try held.taken(3, fail: true) otherwise 1}\n")
+	held = Wide.from(12) as Taken
+	print("interface later argument throws {try held.taken(try may(3, fail: true), fail: false) otherwise 1}\n")
+	held = Wide.from(13) as Taken
+	print("interface gives words {held.turned().sum()}\n")
+	held = Wide.from(14) as Taken
+	print("interface takes another {held.named("label {3}")}\n")
+	held = Wide.from(15) as Taken
+	let p = async held.taken(4, fail: false)
+	print("interface started {try await p otherwise 1}\n")
+	held = Wide.from(16) as Taken
+	let q = async held.taken(4, fail: false)
+	q.cancel()
+	let giver = Giver.make(5) as Given
+	print("parameter {giver.given(Wide.from(17), n: 3000)}\n")
+	let r = async giver.given(Wide.from(18), n: 1)
+	print("parameter started {await r}\n")
+end 'interfaceValues'
+
+function calls()
+	let n = CommandLine.args().count() mod 2
+	let w = Wide.from(20)
+	print("direct {try taken(w, n: n + 2000, fail: false) otherwise 1}\n")
+	print("throws {try taken(Wide.from(21), n: 1, fail: true) otherwise 1}\n")
+	print("later argument throws {try taken(Wide.from(22), n: try may(1, fail: true), fail: false) otherwise 1}\n")
+	print("method {try Wide.from(23).taken(2, fail: false) otherwise 1}\n")
+	print("bound {try WideRunner.run(Wide.from(24), n: 3, fail: false) otherwise 1} {try WideRunner.run(Wide.from(24), n: 3, fail: true) otherwise 1}\n")
+	print("tuple {rowed((1, 2, 3), n: 4000)}\n")
+	print("default {defaulted(6)}\n")
+	let f = function(consumes x Wide) gives x.sum()
+	print("value {f(Wide.from(25))} {forwarding(7)(Wide.from(26))}\n")
+	let g = waitedIn as Waiting
+	let started = async g(Wide.from(27), 1)
+	print("value started {await started}\n")
+	var r = Wide.make(1, b: 2, c: 3, d: 4, e: 5)
+	r = turned(r)
+	print("turned {r.a}{r.b}{r.c}{r.d}{r.e}\n")
+	r = r.turned()
+	print("turned {r.a}{r.b}{r.c}{r.d}{r.e}\n")
+	print("deep {deep(r, left: 6000)}\n")
+end 'calls'
+
+function coroutines()
+	var w = Wide.from(30)
+	let first = async waited(w, n: 1)
+	w = Wide.from(31)
+	let second = async waited(w, n: 2)
+	w = Wide.from(32)
+	print("started {try await first otherwise 1} {try await second otherwise 1} {w.sum()}\n")
+	let fails = async waited(w, n: 9)
+	print("fails {try await fails otherwise 1}\n")
+	let never = async taken(Wide.from(33), n: 1, fail: false)
+	never.cancel()
+	let body = async Wide.from(34).taken(1, fail: false)
+	print("body {try await body otherwise 1}\n")
+	let fallen = async Wide.from(34).taken(1, fail: true)
+	print("body throws {try await fallen otherwise 1}\n")
+	let neverBody = async Wide.from(35).taken(1, fail: false)
+	neverBody.cancel()
+	print("generic body {WideRunner.started(Wide.from(36), n: 1)} {WideRunner.started(Wide.from(36), n: 9)}\n")
+	let left = async defaulted(3)
+	print("default {await left}\n")
+	let slow = async dawdles(Wide.from(37))
+	sleep(5)
+	slow.cancel()
+	let depth = async deep(Wide.from(1), left: 6000)
+	print("deep {await depth}\n")
+end 'coroutines'
+
+service Sink has stopPolicy Discard
+	var total as Num
+
+	static function create(consumes w Wide) returns Self
+		stir(1)
+		return Self{total: w.sum()}
+	end 'create'
+
+	export function add(mutates self, consumes w Wide, lent Wide, fail bool) returns Num throws Oops
+		stir(2)
+		if fail then throw Oops.bad
+		self.total = (self.total + w.sum() + lent.sum()) mod 100000
+		return self.total
+	end 'add'
+
+	export function latest(mutates self, consumes w Wide) has backlogPolicy Latest
+		stir(3)
+		self.total = (self.total + w.sum()) mod 100000
+	end 'latest' unrun 'dropped'
+		stir(4)
+		print("unrun {w.sum()}\n")
+	end 'dropped'
+
+	export function plain(mutates self, consumes w Wide)
+		self.total = (self.total + w.sum()) mod 100000
+	end 'plain' unrun 'dropped'
+		stir(4)
+		print("unrun plain {w.sum()}\n")
+	end 'dropped'
+
+	export function halts()
+		try self.handle.latest(Wide.from(60)) otherwise panic("its own service runs")
+		try self.handle.latest(Wide.from(61)) otherwise panic("its own service runs")
+		try self.handle.plain(Wide.from(62)) otherwise panic("its own service runs")
+		self.handle.requestStop()
+	end 'halts'
+end 'Sink'
+
+interface Adds
+	function plain(mutates self, consumes w Wide)
+end 'Adds'
+
+extension Sink implements Adds
+end 'Sink'
+
+function messages()
+	let sink = spawn Sink.create(Wide.from(40))
+	print("message {try await sink.add(Wide.from(41), lent: Wide.from(42), fail: false) otherwise 1}\n")
+	print("message throws {try await sink.add(Wide.from(43), lent: Wide.from(44), fail: true) otherwise 1}\n")
+	try sink.latest(Wide.from(45)) otherwise ignore
+	print("message after the latest {try await sink.add(Wide.from(46), lent: Wide.from(47), fail: false) otherwise 1}\n")
+	let through = sink.handle as Adds.handle
+	try through.plain(Wide.from(48)) otherwise ignore
+	print("message after the interface {try await sink.add(Wide.from(46), lent: Wide.from(47), fail: false) otherwise 1}\n")
+	let ended = sink.stopped()
+	try sink.halts() otherwise panic("a running service takes the send")
+	await ended
+	var refused = 0 as Num
+	try sink.plain(Wide.from(49)) otherwise 'refused'
+		refused = refused + 1
+	end 'refused'
+	try through.plain(Wide.from(50)) otherwise 'refused'
+		refused = refused + 1
+	end 'refused'
+	try sink.latest(Wide.from(51)) otherwise 'refused'
+		refused = refused + 1
+	end 'refused'
+	print("refused {refused}\n")
+	sink.stop()
+end 'messages'
+
+function main() returns ExitCode
+	calls()
+	interfaceValues()
+	coroutines()
+	messages()
+	return 0
+end 'main'

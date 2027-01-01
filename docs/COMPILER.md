@@ -5331,6 +5331,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   none until something gives it one, whatever is in the place (`DebugEntry.awaiting`). Where paths meet, such a name has a
   value only where every path gave it one, for a slot in registers too, whose block parameter then may stand for no value of
   the source (`Unassigned`, `opt/unassigned.maxon`).
+  A parameter that consumes a value held in place is a local in the slot that holds the address of the function's own copy of the words
+  (`ir.holdParamIn`), from the store that fills the slot in the function's first statement, and until then, in the prologue and while the words are copied, the
+  address that came in, of the caller's words.
   A `mutates` parameter whose word the function gives back in a register (`ir.WordPlan`) is a local in a slot of its own, by value, from
   its entry on. While a call of such a function runs, the caller's variable still holds what it passed, so a
   `debugLent` entry behind the call says that the callee has the variable's value, and a place that is no variable (a field, an
@@ -6465,8 +6468,7 @@ what a later pass such as reference counting or an optimization changes.
   as the record's drop routine does (`ir.recordDrops`: no destructor, no field that is an instance over the
   record's parameters); SSA construction runs again and makes the slots registers. A caller of a factory that throws
   (`Label.checked("abc")`, `tests/ir/a-record-a-caller-only-reads-has-no-box.maxon`) that reads the record allocates
-  nothing, and a `for` over `text.bytes()` walks the String in place: the view and the iterator are such boxes, and so is
-  the box a record held in place is passed in to a `consumes` parameter, once the call is copied.
+  nothing, and a `for` over `text.bytes()` walks the String in place: the view and the iterator are such boxes.
 - **Arrays made frame areas** (`maxon-bin/opt/arrayframes.maxon`): after the boxes, each array or byte array that a function
   makes (`rt.array.new`, `rt.bytes.new`) with a room of one constant count (the `reserve` that `create(n)` and a
   `FixedArray`'s `create()` lower to) of at most `maxFrameArrayBytes` (1024) bytes of elements, that nothing but element
@@ -6998,7 +7000,9 @@ what a later pass such as reference counting or an optimization changes.
   lends its result or as a value that holds it, and none is stored through an address its caller gave (a parameter or what one
   leads to), such as the area a result held in place is written to (`Verifier.frameStaysHome`). A frame area is left out, being
   also what `__Raw.frameBuffer` gives the program, as is a word that a function lending nothing returns, which raw memory's
-  `__Raw.addressOf` may make of a slot. A closure in the frame (`frameclosure`) it holds to its one owner (`ir.framedFaults`,
+  `__Raw.addressOf` may make of a slot. The words that a caller lends a function to read, of a value held in place that a `let` parameter
+  borrows or a `consumes` one takes (`IrFunction.lentWords`), no use writes into, changes or takes, and the address of those that are
+  consumed is neither returned nor stored nor kept (`Verifier.lentWordsStay`). A closure in the frame (`frameclosure`) it holds to its one owner (`ir.framedFaults`,
   `maxon-bin/ir/framedclosures.maxon`): one `endclosure` of its body ends it on each path that made it, before its frame boxes
   are filled again and before the function is left, and no instruction keeps or takes it; in IR as lowered, only calls are
   given it, besides its `endclosure`. An access is held to its place (see "Accesses and places"), and each register to what it says it
@@ -7087,7 +7091,8 @@ what a later pass such as reference counting or an optimization changes.
   operand is not asked.
 - **What a call takes, and who owns its result** (`maxon-bin/ir/callownership.maxon`, `maxon-bin/ir/uses.maxon`). Every
   `callvalue` and `callwitness` states the arguments it takes, a set of their places (below), which the printer writes as
-  ` takes [1, 2]`, and an `async` those its coroutine owns besides what its callee consumes, ` owns [1]`. A `callwitness`
+  ` takes [1, 2]`, and an `async` those its coroutine owns besides what its callee owns, ` owns [1]`. The set is made by the type of each argument too:
+  a value held in place that a parameter consumes is not taken (`ir.valueAccess`). A `callwitness`
   whose result the method lends says so with its flag `Lends`, ` lends`; a function type gives its result to the caller, so
   a `callvalue` lends nothing. Either says with the flag `OwnedResult`, ` gives owned`, that it gives its caller a value to own, and so does a
   call of a runtime entry, whether or not it still has a register for it, and a `callwitness` of a method that throws says so with `Fallible`,
@@ -7424,6 +7429,10 @@ tuple's borrows likewise
 the checker holds while they are lent. The variable of
 a loop that lends its element to change holds the element's address (`bindsToChange`). A `let` parameter is the address of the caller's words, and a `mutates` one
 the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
+`consumes` parameter and a `consumes self` are given the address of the caller's words too (`ir.valueAccess`): nothing in them is to drop, which
+`requireNothingToDrop` holds the type to, and nothing changes them between the argument and the call's entry, so no call makes a box for
+them, by its name, through a function value or for a parameter of a method in a table. The function copies them at its entry to a frame area
+of its own (`adoptPlaced`), whose address a loop makes again where it would hold an incoming one in a register. A
 function whose result is held in place, and which does not lend it, takes the address of an area after its arguments,
 writes the result there before its scopes end and returns the address (`resultWords`, `returnPlaced`); every caller passes
 one, so the function has no other way out and costs what its reads do. A closure's declaration writes its result over the
@@ -7464,11 +7473,17 @@ answers, in one place built from these predicates, how a holder (`ast.Holder`) k
 info match on all of its answers.
 Every other holder keeps the value as a managed word, the address of a box of its words that it owns, as every record was
 held before: a payload, a half of a map's pair, a capture of a closure, an argument
-of a message, the contents of an interface value or of a frozen value, and an argument that a
-parameter consumes, since a callee may keep what it consumes past the caller's frame (a coroutine, a behaviour): the value
+of a message, the contents of an interface value or of a frozen value, and an argument that a coroutine owns: the value
 goes into the holder as a copy of its words into a new box (`boxed`), is read from it as the box's address, which is the address of
-its words, and leaves it, by a remove, a take or the start of a function that consumes it, as a copy in a frame area and a
-drop of the box (`unboxed`, `adoptPlaced`). `exchange` copies the place's words out and the new ones in.
+its words, and leaves it, by a remove or a take, as a copy in a frame area and a
+drop of the box (`unboxed`). `exchange` copies the place's words out and the new ones in.
+
+What keeps the words of a consumed argument past the caller's frame frees their box itself, once the function that was lent them has returned or
+thrown: the thunk of a coroutine, whose `async` names the argument among those it owns, also where the function never starts
+(`dropOwnedArguments`); a start body, by the slot that it keeps the box in (`keepCrossed`); and the behaviour of a message (`callLending`).
+A call through a table that consumes an interface value (`callwitness.moved`) gives away the box of the receiver's words, which the
+table alone knows the type of, so the table holds a stub of such a method (`ast.boxStub`, `receiverStub`), which lends the method the words
+and then frees the box. The `finish` of a service's state, which the runtime calls with the state's box, is called by the same stub (`finishOfBox`).
 
 ### Accesses and places
 
@@ -8130,7 +8145,9 @@ since it calls a **widening stub** (`ast.widenStub`) where the conformance's own
 lends by address and its requirement gives the value (a `let` receiver's lend of a place in `self`), the table's entry is
 a **load stub** (`ast.loadStub`), which calls the method and gives the value at the address as a borrow, loading it only
 after a failure is passed on: a call through a table cannot know which method it runs, while a call that does, through a
-bound or a `for`'s protocol call, loads the value itself. Both stubs are lowered by `ir.lowerAdapterStub`, are of the module of
+bound or a `for`'s protocol call, loads the value itself. Where a method consumes a receiver held in place, the entry is a **box stub**
+(`ast.boxStub`), or the other stub of the method, which frees the box of the receiver's words once the method has run or failed
+(`ast.takesReceiverBox`, `ir.receiverStub`). The stubs are lowered by `ir.lowerAdapterStub`, are of the module of
 the function they call and are named for it (`ast.adapterStub`), so every module that makes one makes the same. A box that owns a
 frozen value has the table of the frozen type (`table stdlib::frozen with export::Square as shapes::Shape by export`): its
 drop entry is the frozen value's drop routine, which lowers the count, its copy entry shares it, the entry that names its
@@ -8154,7 +8171,7 @@ the address it is, and the interpreter passes the address of the box's cell to a
 | `%r = framecopy %b in frame box n` | an interface value in the function's frame box `n` with the table and the value of the interface value `%b`; it owns nothing and lends what `%b` lends |
 | `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` is lent the value |
 | `%r = callwitness.place n(%b, %x)` | the same for a receiver that is `mutates`, which is lent the value as a record's is, or given the address of the box's value word where it takes `self` by address |
-| `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed |
+| `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed; the method, or for a value held in place the stub that the table holds of it, takes the value |
 | `%r = istype %b T` | 1 when `%b` holds a value of the type `T`: the entry that names its type gives the address of the word of data named for `T` (`type` and its link name), which every unit that names it defines and the link keeps once |
 
 A value only borrowed as an interface value is boxed in the caller's frame, as a closure that is only lent is (see
@@ -8904,7 +8921,8 @@ the end of a scope serves every path to it and no analysis of paths is needed.
   the temporaries it makes: they are dropped when it ends, newest first, and a jump that leaves several scopes drops all of them
   (`ir.pushScope`, `popScope`, `unwind`). A condition drops its temporaries before it branches.
 - **Sink parameters** are copied into a slot at entry (`OwnerSlot`), which owns them from there, so the callee can move on or
-  drop them like a local. A `consumes _` parameter is dropped too.
+  drop them like a local. A `consumes _` parameter is dropped too. Of a value held in place the slot holds the address of the
+  function's own copy, which nothing drops.
 - **A string is owned like any value.** A literal and the name of a case are never freed (its word does not own its bytes, so a drop of one is a
   no-op), but an interpolation makes a new string, and so does `clone()` of a string that is not a
   literal; the copy of a literal is the literal.
@@ -9322,7 +9340,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   access of word i of a function (and `ir.paramWordParam` which declared parameter it is) from its declaration alone, so a pass can ask it at a call of a function of any module,
   lowered or not, by the callee a `Call` or an `Async` names (a `CallValue`'s and a `CallWitness`'s callee is found only when
   it runs); the interpreter keeps each function's list of them (`ir.paramAccesses`). A `let` parameter reads, even one passed by address; `mutates` changes,
-  as do the area of a result and the reply cell of a message that defers; `consumes` and `destructs` own; and the box of a
+  as do the area of a result and the reply cell of a message that defers; `consumes` and `destructs` own, but for a value held in place, whose words they only read (`ir.valueAccess`); and the box of a
   closure changes when its function type mutates its captures. Two words that only read may reach one place. Whether a word
   is an address, an object or a scalar decides only what it reaches, and a closure reaches the variables whose addresses it
   captured.

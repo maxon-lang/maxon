@@ -8,7 +8,7 @@
 // where no function's code alone makes the call (needsStartBody). Its arguments are lowered as the call's would be: by
 // address where the parameter takes its argument's place, and by value otherwise; what a consumes parameter takes, and a
 // value of a let parameter that the coroutine owns (ast.Typing.asyncOwned), moves into the coroutine, which owns it from
-// here on.
+// here on: one held in place in a box, which the function is lent the words of and the coroutine frees once it has run.
 function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let node = ast.asyncExprCall(p.moduleAt(l.mi).tree, id: e)
 	let c = callSite(l, p: p, node: node)
@@ -36,6 +36,22 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	pushCountAndArgs(l, p: p, ms: ms, c: started, target: target)
 	var args = argsSince(l, base: base)
 	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
+	// The arguments that the coroutine frees itself, by their place among the call's, after the leading ones.
+	var owns = table.noArgs
+	let declared = started.info(p).paramSpecs.count()
+	let ownsPlaces = try leading + declared otherwise panic("lower: an async call's arguments past memory")
+	// Every argument is lowered by now, so nothing fails between a box and the async that takes it.
+	for i in 0 upto declared 'places'
+		let at = try leading + i otherwise panic("lower: an argument past memory")
+		let spec = started.info(p).paramSpecAt(i).clone()
+		let placed = ast.ownsValue(spec.conv) and heldInPlace(l, p: p, ms: ms, t: spec.ty)
+		if placed 'boxed'
+			let given = try args.get(at) otherwise panic("lower: an async call's argument past its list")
+			let box = boxed(l, p: p, ms: ms, v: given, t: spec.ty)
+			try args.set(at, value: box) otherwise panic("lower: an async call's argument past its list")
+		end 'boxed'
+		if placed or startOwns(l, p: p, owned: owned, place: i) then owns = table.withArg(owns, place: at, places: ownsPlaces, wide: l.b.f.wideArgs)
+	end 'places'
 	for i in 0 upto started.info(p).ordered.count() 'words'
 		// The coroutine reads a view after the statement has ended what it was read from. The frame that holds the copy outlives
 		// the coroutine, whose promise is tied (check.givesFrameWords). One that the coroutine owns is in a box of its own.
@@ -48,7 +64,6 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	for i in 0 upto started.info(p).ordered.count() 'views'
 		let viewTy = try viewTypes.get(i) otherwise panic("lower: an async call's argument past its parameters")
 		if viewTy != ast.noType 'view'
-			// Every argument is lowered by now, so nothing fails between the box and the async that takes it.
 			let at = try leading + i otherwise panic("lower: an argument past memory")
 			let arr = try args.get(at) otherwise panic("lower: an async call's argument past its list")
 			let arrTy = started.info(p).paramSpecAt(i).ty
@@ -57,14 +72,6 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		end 'view'
 	end 'views'
 	pushStartArea(l, p: p, ms: ms, args: args, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result, given: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy)
-	// The arguments its coroutine owns, by their place among the call's, after the leading ones.
-	var owns = table.noArgs
-	let declared = started.info(p).paramSpecs.count()
-	let ownsPlaces = try leading + declared otherwise panic("lower: an async call's arguments past memory")
-	for i in 0 upto declared 'places'
-		if not startOwns(l, p: p, owned: owned, place: i) then continue 'places'
-		owns = table.withArg(owns, place: try leading + i otherwise panic("lower: an argument past memory"), places: ownsPlaces, wide: l.b.f.wideArgs)
-	end 'places'
 	keepOwed(l, p: p, ms: ms, e: e, mark: places)
 	let promise = newReg(l, kind: IrKind.kindManaged)
 	let instr = l.b.asyncInstr(promise, target: target, args: args, owns: owns)
