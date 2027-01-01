@@ -6,7 +6,7 @@
 // which each value must fit, or, where it states none, what the values that values gathers join at (check/joined.maxon).
 type LiteralColumn
 	var stated as bool
-	var ty as ast.TypeID
+	var ty as JoinedAt
 	var label as String
 	// brand is the brand of the place each element goes to, which a refusal names it by.
 	var brand as ast.Branding
@@ -19,22 +19,27 @@ type LiteralColumn
 	static function make(p ast.Project, mutates ms ast.ModuleState, want Want, hinted bool, brand ast.Branding, noun String, consumes label String) returns Self
 		var hint = Want.anything
 		var stated = false
-		var ty = ast.noType
+		var ty = JoinedAt.nothing
 		if let told = try want.known() 'told'
 			if hinted and holdsMessages(p, ms: ms, t: told) 'sibling'
 				hint = want.clone()
 			end 'sibling' else 'place'
 				stated = true
-				ty = told
+				ty = JoinedAt.oneType(told)
 			end 'place'
 		end 'told'
 		let place = JoinPlace.make(JoinSite.elements(noun.clone()), hint: hint)
 		return Self{stated: stated, ty: ty, label: label, brand: brand.clone() if stated else ast.Branding.unbranded, place: place, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0)}
 	end 'make'
 
+	// valueType is the type of each value, which the column has once its values are joined.
+	function valueType() returns ast.TypeID
+		return try ty.ty() otherwise panic("check: a column of a literal whose values are not joined is asked for its type")
+	end 'valueType'
+
 	// closed is the column as the values that go into it at its type and how one that does not is refused.
 	function closed() returns ClosedColumn
-		return ClosedColumn.make(nodes.clone(), at: ty, wrong: Mismatch.argument(label.clone(), element: true))
+		return ClosedColumn.make(nodes.clone(), at: valueType(), wrong: Mismatch.argument(label.clone(), element: true))
 	end 'closed'
 end 'LiteralColumn'
 
@@ -95,8 +100,10 @@ end 'checkArrayLit'
 
 // joinColumn gives an open column what its values join at, and is whether they do.
 function joinColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates col LiteralColumn, mutates errs diag.ErrorList) returns bool
-	col.ty = joinedType(c, p: p, ms: ms, values: col.values, nodes: col.nodes, place: col.place, errs: errs)
-	return col.ty != ast.noType
+	let at = joinedType(c, p: p, ms: ms, values: col.values, nodes: col.nodes, place: col.place, errs: errs)
+	if at == ast.failedType then return false
+	col.ty = JoinedAt.oneType(at)
+	return true
 end 'joinColumn'
 
 // isLibraryMap is whether t is an instance of the standard library's Map, the type of a map literal.
@@ -257,15 +264,16 @@ function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if not col.stated 'open'
 		return readValue(c, p: p, ms: ms, values: col.values, node: node, slot: slot, place: col.place, errs: errs)
 	end 'open'
-	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: Want.typed(col.ty), noun: "literal", errs: errs, brand: col.brand)
+	let want = col.valueType()
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: Want.typed(want), noun: "literal", errs: errs, brand: col.brand)
 	if t == ast.failedType then return false
-	if ast.isTupleType(ms.types, reads: p.types, t: t) and isScalarKind(kindOfType(p, ms: ms, t: col.ty)) 'tuple'
+	if ast.isTupleType(ms.types, reads: p.types, t: t) and isScalarKind(kindOfType(p, ms: ms, t: want)) 'tuple'
 		// maxon converts each element to a stated scalar element as a cast does, which a tuple is no number for.
-		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errUnsafeCast, msg: diag.invalidCast(tupleKindWords(p, ms: ms, t: t), target: castWord(p, ms: ms, t: col.ty, side: CastSide.source)), errs: errs)
+		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errUnsafeCast, msg: diag.invalidCast(tupleKindWords(p, ms: ms, t: t), target: castWord(p, ms: ms, t: want, side: CastSide.source)), errs: errs)
 		return false
 	end 'tuple'
-	if takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: col.ty) then return true
-	return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs, brand: col.brand)
+	if takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: want) then return true
+	return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: want, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs, brand: col.brand)
 end 'addToColumn'
 
 // isScalarKind is whether a type of the kind is a number or a bool.
@@ -321,11 +329,12 @@ end 'requireCommonWord'
 // they span, so that they fit any alias that holds all of them; a literal inside another takes the whole word instead, since
 // no alias could be told apart from its siblings.
 function columnType(p ast.Project, mutates ms ast.ModuleState, col LiteralColumn, wide bool) returns ast.TypeID
-	if col.stated or not ast.isIntType(ms.types, reads: p.types, t: col.ty) or typeIsNamedInt(ms.types, reads: p.types, t: col.ty) 'named'
-		return col.ty
+	let t = col.valueType()
+	if col.stated or not ast.isIntType(ms.types, reads: p.types, t: t) or typeIsNamedInt(ms.types, reads: p.types, t: t) 'named'
+		return t
 	end 'named'
-	if wide then return storedType(p, ms: ms, t: col.ty)
-	return spanningRange(p, ms: ms, a: col.ty, b: col.ty)
+	if wide then return storedType(p, ms: ms, t: t)
+	return spanningRange(p, ms: ms, a: t, b: t)
 end 'columnType'
 
 // bareRange is the range that a bare number spans, which a column of elements holds in place of the number; any other type

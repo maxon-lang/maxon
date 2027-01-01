@@ -696,7 +696,7 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let t = ast.nodeType(c.typing, node: value)
 	// maxon refuses a float operand of an intrinsic of __Builtins by one sentence for the whole surface, at its name (E3005),
 	// where any other function's integer parameter refuses a float as a lossy conversion (E3009).
-	if builtinsOperand(callee) and t != ast.noType and ast.isAnyFloat(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty) 'builtinFloat'
+	if builtinsOperand(callee) and t != ast.failedType and ast.isAnyFloat(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty) 'builtinFloat'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{callee}' requires an integer, but its argument is {ast.floatPrimitive(precisionOf(p, ms: ms, t: t)).word()}", errs: errs)
 		return false
 	end 'builtinFloat'
@@ -704,8 +704,11 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// An array, and a view of one, which carries its array's brand (callBrand), is held to the brand of its parameter
 	// before the shortcuts below, which a built-in's ByteArray parameter takes (ByteBuffer, takesView): a fixed array there
 	// carries no brand and stays exempt.
-	let origin = ast.originOf(ms.types, reads: p.types, t: t) if t != ast.noType else ast.noType
-	let array = t != ast.noType and (origin == p.builtins.arrayOrigin or origin == p.builtins.arrayViewOrigin)
+	var array = false
+	if t != ast.failedType 'typed'
+		let origin = ast.originOf(ms.types, reads: p.types, t: t)
+		array = origin == p.builtins.arrayOrigin or origin == p.builtins.arrayViewOrigin
+	end 'typed'
 	let expected = paramBrand(c, p: p, ms: ms, call: call, spec: spec)
 	if array and refusesArgumentBrand(c, p: p, ms: ms, call: call, value: value, expected: expected, spec: spec, callee: callee, at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'arrayBrand'
 		return false
@@ -746,7 +749,7 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 			let got = names.second
 			let wrong = argumentMismatch(spec, callee: callee, element: false)
 			var msg = wrong.words(expected, got: got, advice: MismatchAdvice.none)
-			if t != ast.noType and ast.isSubtypeOf(ms.types, reads: p.types, sub: t, sup: spec.ty) 'subtype'
+			if t != ast.failedType and ast.isSubtypeOf(ms.types, reads: p.types, sub: t, sup: spec.ty) 'subtype'
 				msg = "{msg}: the callee may write any '{expected}' through a by-reference parameter, which a '{got}' variable cannot hold. Declare the variable or field it names as {expected}, or pass a {expected} local"
 			end 'subtype' else if isNumberType(p, ms: ms, t: t) and isNumberType(p, ms: ms, t: spec.ty) 'numbers'
 				msg = "{msg}: the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as {expected}, or pass a {expected} variable and copy it back"
@@ -796,13 +799,13 @@ end 'coerceArg'
 // the call's receiver is a constant, whose word (ast.concreteType) binds `Self` and holds no value of t, and is whether it did:
 // the word is the constant's choice, which the refusal names with the cast that chooses another.
 function refusesConstantReceiverWord(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, value ast.NodeID, t ast.TypeID, spec ast.ParamSpec, mutates errs diag.ErrorList) returns bool
-	if t == ast.noType or not c.typing.calls.has(call as Count) then return false
+	if t == ast.failedType or not c.typing.calls.has(call as Count) then return false
 	let info = c.typing.calls.expect(call as Count, what: "call")
 	if info.fn == ast.noFunc then return false
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
 	if receiver == 0 then return false
 	let receiverTy = ast.nodeType(c.typing, node: receiver)
-	if receiverTy == ast.noType or ast.typeKind(ms.types, reads: p.types, t: receiverTy) != ast.TypeKind.constInt then return false
+	if receiverTy == ast.failedType or ast.typeKind(ms.types, reads: p.types, t: receiverTy) != ast.TypeKind.constInt then return false
 	if spec.ty != ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: receiverTy) then return false
 	let at = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramRoster().positionOfName(spec.name) otherwise return false
 	if not typeHasKind(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramAt(at).ty, kind: ast.TypeKind.typeParam) then return false
@@ -843,7 +846,7 @@ end 'argumentOffset'
 // fixedBytes is whether a type is a FixedArray of bytes, of any count (an argument after the element), which a built-in's byte buffer takes as it takes a
 // ByteArray: both are an array's box.
 function fixedBytes(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	if t == ast.noType or ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.fixedArrayOrigin then return false
+	if t == ast.failedType or ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.fixedArrayOrigin then return false
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
 	return entry.typeArgs.count() > 0 and ast.sameType(ms.types, reads: p.types, a: entry.typeArgs.get(0), b: p.builtins.byteTy)
 end 'fixedBytes'
@@ -908,7 +911,7 @@ function partsGiven(p ast.Project, ms ast.ModuleState, param ast.TypeID, declare
 end 'partsGiven'
 
 function addParts(p ast.Project, ms ast.ModuleState, param ast.TypeID, declared ast.TypeID, arg ast.TypeID, mutates met ast.TypeIDList, mutates parts ast.TypeIDList)
-	if declared == ast.noType or arg == ast.noType then return
+	if declared == ast.noType or arg == ast.failedType then return
 	if declared == param 'named'
 		parts.push(arg)
 		return
