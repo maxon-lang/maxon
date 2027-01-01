@@ -1633,3 +1633,139 @@ end 'liftedReads'
 test 'the steps of the analysis grow as the differences that are judged again do'
 	expectLinear("lifted differences", small: rangesOf(liftedReads(250)), large: rangesOf(liftedReads(1000)), proven: 250)
 end 'the steps of the analysis grow as the differences that are judged again do'
+
+// GuardOfMany is how a guard over the lengths of many arrays is written (guardedReads).
+enum GuardOfMany
+	whole
+	// oneLeftOut leaves the last length out.
+	oneLeftOut
+	// joined leads to the reads from both edges of the last length's test, past a block that one of them alone leads to.
+	joined
+	// loose lets the index be the bound that the guard tests.
+	loose
+	// stepped reads at the word after the index, which is below a number that is below the bound.
+	stepped
+end 'GuardOfMany'
+
+// guardedReads tests a bound against n lengths and the index against the bound, and then reads at the index of each length.
+function guardedReads(n ReadCount, guard GuardOfMany) returns ir.IrFunction
+	var s = FitStart.start("guardedReads")
+	let exit = s.b.newBlock()
+	returnFrom(s, block: exit)
+	var lengths = ir.RegList.create(0)
+	for i in 0 as Count upto n as Count 'lengths'
+		let length = fitsParam(s.b, block: s.entry, param: i + 2)
+		lengths.push(length)
+	end 'lengths'
+	let last = table.predecessor(n as Count)
+	var at = s.entry
+	for (i, length) in lengths.enumerated() 'tests'
+		if i == last and guard == GuardOfMany.oneLeftOut then continue 'tests'
+		let passed = s.b.newBlock()
+		let next = s.b.newBlock() if i == last and guard == GuardOfMany.joined else passed
+		fitsBranch(s.b, block: at, op: ir.CmpOp.cmpGt, left: s.length, right: length, ifTrue: exit if next == passed else next, ifFalse: passed)
+		if next != passed then s.b.terminate(passed, t: ir.newJump(next))
+		at = next
+	end 'tests'
+	let reads = s.b.newBlock()
+	if guard == GuardOfMany.stepped 'stepped'
+		let most = fitsParam(s.b, block: at, param: sum(n as Count, b: 2))
+		let small = s.b.newBlock()
+		below(s, block: at, value: most, limit: 1000, yes: small, no: exit)
+		let after = plus(s, block: small, value: most, by: 1)
+		let ordered = s.b.newBlock()
+		fitsBranch(s.b, block: small, op: ir.CmpOp.cmpLe, left: after, right: s.length, ifTrue: ordered, ifFalse: exit)
+		fitsBranch(s.b, block: ordered, op: ir.CmpOp.cmpLt, left: s.index, right: most, ifTrue: reads, ifFalse: exit)
+		let next = plus(s, block: reads, value: s.index, by: 1)
+		readEach(s, block: reads, index: next, lengths: lengths)
+		return s.b.finish()
+	end 'stepped'
+	fitsBranch(s.b, block: at, op: ir.CmpOp.cmpGt if guard == GuardOfMany.loose else ir.CmpOp.cmpGe, left: s.index, right: s.length, ifTrue: exit, ifFalse: reads)
+	readEach(s, block: reads, index: s.index, lengths: lengths)
+	return s.b.finish()
+end 'guardedReads'
+
+// readEach ends block after a read at index below each length.
+function readEach(mutates s FitStart, block ir.BlockID, index ir.Reg, lengths ir.RegList)
+	for length in lengths 'reads'
+		sumsBounds(s.b, block: block, index: index, length: length)
+	end 'reads'
+	returnFrom(s, block: block)
+end 'readEach'
+
+test 'a guard over many lengths takes the check at each of them, and no check at one that it does not bound'
+	for n in [1, 4, 5, 8, 16, 64] as Array with ReadCount 'sizes'
+		for (guard, left) in [(GuardOfMany.whole, 0), (GuardOfMany.oneLeftOut, 1), (GuardOfMany.joined, 1), (GuardOfMany.loose, n as Count), (GuardOfMany.stepped, 0)] 'guards'
+			let got = rangesOf(guardedReads(n, guard: guard)).removed
+			if sum(got, b: left) != n as Count then panic("{n} lengths, guard {guard.name}: {got} bounds checks went, and not all but {left}")
+		end 'guards'
+	end 'sizes'
+end 'a guard over many lengths takes the check at each of them, and no check at one that it does not bound'
+
+test 'the steps of the analysis grow as the lengths under one guard do'
+	expectLinear("guarded lengths", small: rangesOf(guardedReads(64, guard: GuardOfMany.whole)), large: rangesOf(guardedReads(256, guard: GuardOfMany.whole)), proven: 64)
+	expectLinear("guarded lengths after a step", small: rangesOf(guardedReads(64, guard: GuardOfMany.stepped)), large: rangesOf(guardedReads(256, guard: GuardOfMany.stepped)), proven: 64)
+	expectLinear("lengths under a loose guard", small: rangesOf(guardedReads(64, guard: GuardOfMany.loose)), large: rangesOf(guardedReads(256, guard: GuardOfMany.loose)), proven: 0)
+end 'the steps of the analysis grow as the lengths under one guard do'
+
+// readPastSiblings tests the bound against the length and more others, then against the length for equality in siblings blocks that
+// each of two edges leads past, and reads at the index at last.
+function readPastSiblings(mutates s FitStart, siblings Count)
+	let exit = s.b.newBlock()
+	returnFrom(s, block: exit)
+	let bound = fitsParam(s.b, block: s.entry, param: 2)
+	var at = s.b.newBlock()
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLe, left: bound, right: s.length, ifTrue: at, ifFalse: exit)
+	for i in 0 as Count upto maxBelowSteps 'others'
+		let other = fitsParam(s.b, block: at, param: i + 3)
+		let next = s.b.newBlock()
+		fitsBranch(s.b, block: at, op: ir.CmpOp.cmpLe, left: bound, right: other, ifTrue: next, ifFalse: exit)
+		at = next
+	end 'others'
+	for _ in 0 as Count upto siblings 'siblings'
+		let same = s.b.newBlock()
+		let apart = s.b.newBlock()
+		let next = s.b.newBlock()
+		fitsBranch(s.b, block: at, op: ir.CmpOp.cmpEq, left: bound, right: s.length, ifTrue: same, ifFalse: apart)
+		s.b.terminate(same, t: ir.newJump(next))
+		s.b.terminate(apart, t: ir.newJump(next))
+		at = next
+	end 'siblings'
+	let read = s.b.newBlock()
+	fitsBranch(s.b, block: at, op: ir.CmpOp.cmpLt, left: s.index, right: bound, ifTrue: read, ifFalse: exit)
+	sumsBounds(s.b, block: read, index: s.index, length: s.length)
+	returnFrom(s, block: read)
+end 'readPastSiblings'
+
+test 'a fact about a bound and a length is found past those of blocks that do not lead to the question'
+	for siblings in [0, 1, maxEnclosingSteps, maxEnclosingSteps * 2] as Array with Count 'counts'
+		expectProofs("{siblings} blocks", removed: 1, shape: function(mutates s FitStart) gives readPastSiblings(s, siblings: siblings))
+	end 'counts'
+end 'a fact about a bound and a length is found past those of blocks that do not lead to the question'
+
+// readAtSteps reads 5 past the index below the length, which the ranges alone prove, and then at the index and 1 and 2 past it below a
+// length that is at least that one, or, where turned says so, at most it.
+function readAtSteps(mutates s FitStart, turned bool)
+	let exit = s.b.newBlock()
+	let wide = s.b.newBlock()
+	let small = s.b.newBlock()
+	let read = s.b.newBlock()
+	returnFrom(s, block: exit)
+	let longer = fitsParam(s.b, block: s.entry, param: 2)
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpGe if turned else ir.CmpOp.cmpLe, left: s.length, right: longer, ifTrue: wide, ifFalse: exit)
+	below(s, block: wide, value: s.length, limit: 10, yes: exit, no: small)
+	below(s, block: small, value: s.index, limit: 4, yes: read, no: exit)
+	let far = plus(s, block: read, value: s.index, by: 5)
+	sumsBounds(s.b, block: read, index: far, length: s.length)
+	sumsBounds(s.b, block: read, index: s.index, length: longer)
+	for by in [1, 2] as ir.WordList 'steps'
+		let next = plus(s, block: read, value: s.index, by: by)
+		sumsBounds(s.b, block: read, index: next, length: longer)
+	end 'steps'
+	returnFrom(s, block: read)
+end 'readAtSteps'
+
+test 'a check that the ranges took still leads from its index to what its length is at most'
+	expectProofs("a longer length", removed: 4, shape: function(mutates s FitStart) gives readAtSteps(s, turned: false))
+	expectProofs("a shorter length", removed: 1, shape: function(mutates s FitStart) gives readAtSteps(s, turned: true))
+end 'a check that the ranges took still leads from its index to what its length is at most'

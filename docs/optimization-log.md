@@ -4521,3 +4521,35 @@ for whole arrays. The empty case needs a comparison with −3,000,000,001, which
 The runs alternated the two executables for 11 pairs. Each total is the median of the sums within individual runs.
 The in-cache run primed two mirrored blocks of 250 elements at a time. The cold run swept 48 MiB before each operation
 on the whole array. Timing excluded the cache preparation and the checks of the sum, original and reversed elements.
+
+### Result — 2027-01-01, a guard over many arrays takes the index tests of each (#1265)
+
+A question about an index follows at most 8 bounds, and a guard over the counts of four arrays or more used them up on the counts of the
+others. Now each step also asks for a fact about the one pair, the register and the length, which a binary search finds
+([COMPILER.md](COMPILER.md), the phase `ranges`).
+
+Index tests left in a function that tests `n` against the count of each of its arrays, `k` against `n`, and reads each array at `k`:
+
+| Arrays | Before | After |
+|---:|---:|---:|
+| 3 | 0 | 0 |
+| 4 | 3 | 0 |
+| 5 | 5 | 0 |
+| 8 | 8 | 0 |
+| 16 | not counted | 0 |
+
+x64-linux, a cloud machine of 4 cores, 4e62baf0 against the change. The phase `ranges` in a build of such a function and the library with it, in
+milliseconds, the least and the most of 4 runs by turns:
+
+| Arrays | Before | After |
+|---:|---|---|
+| 50 | 30.7 to 34.9 | 32.8 to 34.3 |
+| 100 | 30.0 to 31.5 | 28.6 to 33.6 |
+| 200 | 30.1 to 33.8 | 32.8 to 37.3 |
+| 400 | 24.9 to 32.4 | 30.6 to 31.9 |
+
+The library takes nearly all of that time, so the runs show no cost of the function itself; that the steps grow as the lengths do is held by
+opt/valueranges.maxtest.
+
+Of 149 random programs of guards, one has more compares left than before (17 against 9): a test that is always true is decided only when
+equal blocks are merged a second time, and that second merge runs only where a check went and a loop is left. The change empties the loop sooner.

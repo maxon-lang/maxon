@@ -57,7 +57,8 @@ let loweringPasses = 2 as Count
 // maxBelowSteps is the most nodes that a question follows bounds through.
 let maxBelowSteps = 8 as Count
 
-// maxEnclosingSteps is the most facts that nodeAt climbs out of, past which it gives the definition.
+// maxEnclosingSteps is the most facts that nodeAt and isToldBelow climb out of, past which the one gives the definition and the
+// other finds none.
 let maxEnclosingSteps = 8 as Count
 
 // greatestSlack is more slack than an index needs, and little enough that no step of a question overflows.
@@ -654,6 +655,15 @@ type ValueRanges
 	var floors as ir.RegList
 	var floorsAsked as bool
 	var factsOf as table.Csr
+	// The facts that may bound a register by another, by that other one: a row has those of one register together, in the order of
+	// the walk. boundsGrouped is whether a question had them grouped yet (groupBounds).
+	var boundsBy as table.Csr
+	var boundsGrouped as bool
+	// boundOther and boundFact are what groupBounds makes the rows of.
+	var boundOther as Array with Count
+	var boundFact as Array with Count
+	// By fact of boundsBy: 0, or the place plus 1 of the latest one before it about the same two registers that holds where it does.
+	var boundBefore as Array with Count
 	// The inputs of each join, a chain by its register: the node, and the place it reads it at. watched is whether the join is
 	// read again where the other register of its bound rises at that place.
 	var inputHead as Array with Count
@@ -683,6 +693,11 @@ type ValueRanges
 	var pendingNeed as ir.WordList
 	// By fact: whether the questions pass over it (passOver).
 	var passedOver as Array with bool
+	// By fact: 0, or the node plus 1 that a question's first walk goes on to in its place (passOver). leavesBases is whether the walk
+	// is the first, and leftBase whether it went past such a fact.
+	var baseBefore as Array with Count
+	var leavesBases as bool
+	var leftBase as bool
 	// The condition learn is asked of, and what a rule reads and gives.
 	var fact as Condition
 	var a as ValueRange
@@ -692,7 +707,7 @@ type ValueRanges
 	var otherBound as UpperBound
 
 	static function new() returns ValueRanges
-		return ValueRanges{removed: 0, decided: 0, settled: 0, freed: Array.create(0), described: 0, tested: Array.create(0), orderings: Array.create(0), comparedAt: Array.create(0), conditions: Array.create(0), isAny: Array.create(0), isGiven: Array.create(0), isLessened: Array.create(0), questionLeft: Array.create(0), questionRight: Array.create(0), steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), editing: false, edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), questionPlaces: Array.create(0), here: 0, upTo: 0, defOf: Array.create(0), questionOfBranch: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factOffset: Array.create(0), factWraps: Array.create(0), factJudged: Array.create(0), judgedInstr: Array.create(0), judgedLeft: Array.create(0), judgedRight: Array.create(0), liftedAt: Array.create(0), liftedInstr: Array.create(0), liftedDepth: Array.create(0), liftedSlot: Array.create(0), floors: ir.RegList.create(0), floorsAsked: false, factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
+		return ValueRanges{removed: 0, decided: 0, settled: 0, freed: Array.create(0), described: 0, tested: Array.create(0), orderings: Array.create(0), comparedAt: Array.create(0), conditions: Array.create(0), isAny: Array.create(0), isGiven: Array.create(0), isLessened: Array.create(0), questionLeft: Array.create(0), questionRight: Array.create(0), steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), editing: false, edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), questionPlaces: Array.create(0), here: 0, upTo: 0, defOf: Array.create(0), questionOfBranch: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factOffset: Array.create(0), factWraps: Array.create(0), factJudged: Array.create(0), judgedInstr: Array.create(0), judgedLeft: Array.create(0), judgedRight: Array.create(0), liftedAt: Array.create(0), liftedInstr: Array.create(0), liftedDepth: Array.create(0), liftedSlot: Array.create(0), floors: ir.RegList.create(0), floorsAsked: false, factsOf: table.Csr.new(), boundsBy: table.Csr.new(), boundsGrouped: false, boundOther: Array.create(0), boundFact: Array.create(0), boundBefore: Array.create(0), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), baseBefore: Array.create(0), leavesBases: false, leftBase: false, fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
 	end 'new'
 
 	// asks is whether f has a question that the ranges may answer, by scans of it that need no flow. An operand can be told from
@@ -808,7 +823,6 @@ type ValueRanges
 		self.walk(f, analysis: analysis, asking: true)
 		if questions.count() == 0 then return false
 		self.solve(f, analysis: analysis)
-		ir.resetFlags(passedOver, n: factReg.count())
 		editing = false
 		for i in 0 upto questions.count() 'questions'
 			self.answer(f, i: i, analysis: analysis)
@@ -839,7 +853,7 @@ type ValueRanges
 			editor.remove(k)
 			removed = table.successor(removed)
 			freed.push(table.itemAt(questionSegs, at: i))
-			self.passOver(ir.regIndex(ir.boundsIndex(f.instrAt(k))), s: table.successor(table.itemAt(questionSegs, at: i)), analysis: analysis)
+			self.passOver(f, r: ir.regIndex(ir.boundsIndex(f.instrAt(k))), s: table.successor(table.itemAt(questionSegs, at: i)), analysis: analysis)
 		end 'bounds' else if op == ir.Opcode.opCmp 'compared'
 			self.answerCompare(f, i: i, analysis: analysis)
 		end 'compared' else if op == ir.Opcode.opGuard 'guard'
@@ -1010,6 +1024,9 @@ type ValueRanges
 			end 'leave'
 		end 'pending'
 		factsOf.buildIndexes(factReg, nodes: regs)
+		boundsGrouped = false
+		ir.resetFlags(passedOver, n: factReg.count())
+		table.resetCounts(baseBefore, n: factReg.count())
 	end 'walk'
 
 	function enter(mutates self, f ir.IrFunction, s Count, analysis Analysis, asking bool)
@@ -1382,17 +1399,8 @@ type ValueRanges
 	// nodeAt is the latest node of register r at place, which the definition of r dominates, or an earlier one that holds
 	// there too.
 	function nodeAt(r Count, place Count, analysis Analysis) returns Count
-		let start = factsOf.rowStart(r)
-		var from = start
-		var to = factsOf.rowEnd(r)
-		let at = table.itemAt(number, at: place)
-		while from < to 'search'
-			let middle = from + (to - from) / 2
-			let before = table.itemAt(number, at: table.itemAt(factPlace, at: factsOf.entryAt(middle))) <= at
-			from = table.successor(middle) if before else from
-			to = to if before else middle
-		end 'search'
-		if from == start then return r
+		let from = self.pastLatest(factsOf, row: r, about: r, place: place)
+		if from == factsOf.rowStart(r) then return r
 		var node = sum(regs, b: factsOf.entryAt(table.predecessor(from)))
 		for _ in 0 upto maxEnclosingSteps 'enclosing'
 			if node < regs or self.covers(table.itemAt(factPlace, at: node - regs), place: place, analysis: analysis) then return node
@@ -1400,6 +1408,23 @@ type ValueRanges
 		end 'enclosing'
 		return r
 	end 'nodeAt'
+
+	// pastLatest is the entry of a row of rows past the last one that is of a fact about a register below about, or about that one
+	// at place or before it in the walk. The row has its facts by register, and those of one in the order of the walk.
+	function pastLatest(rows table.Csr, row Count, about Count, place Count) returns Count
+		var from = rows.rowStart(row)
+		var to = rows.rowEnd(row)
+		let at = table.itemAt(number, at: place)
+		while from < to 'search'
+			let middle = from + (to - from) / 2
+			let i = rows.entryAt(middle)
+			let of = table.itemAt(factReg, at: i)
+			let before = of < about or (of == about and table.itemAt(number, at: table.itemAt(factPlace, at: i)) <= at)
+			from = table.successor(middle) if before else from
+			to = to if before else middle
+		end 'search'
+		return from
+	end 'pastLatest'
 
 	// covers is whether what holds from the place from on holds at place: it dominates it, as an edge does nothing but itself, and a
 	// place behind a read what the walk came to later in its segment.
@@ -2050,6 +2075,15 @@ type ValueRanges
 	// where the most that it can be, or a register that it is at most by one bound after another, leaves by below the least
 	// that limit can be or below its register.
 	function isAtMostBy(mutates self, f ir.IrFunction, one Count, limit Count, by ir.Word, place Count, analysis Analysis) returns bool
+		leavesBases = true
+		leftBase = false
+		if self.followsTo(f, one: one, limit: limit, by: by, place: place, analysis: analysis) then return true
+		leavesBases = false
+		return leftBase and self.followsTo(f, one: one, limit: limit, by: by, place: place, analysis: analysis)
+	end 'isAtMostBy'
+
+	// followsTo is one walk of isAtMostBy.
+	function followsTo(mutates self, f ir.IrFunction, one Count, limit Count, by ir.Word, place Count, analysis Analysis) returns bool
 		let register = self.regOf(limit)
 		let (under, above) = self.limitBase(f, register: register, place: place, analysis: analysis)
 		states.load(limit, into: b)
@@ -2066,6 +2100,12 @@ type ValueRanges
 			states.load(n, into: a)
 			if a.never then continue 'steps'
 			if isAtMost(a.most, need: need, limit: b.least) or (self.regOf(n) == under and need <= above) then return true
+			if self.isToldBelow(self.regOf(n), other: register, need: need, place: place, analysis: analysis) then return true
+			if under != register 'behind'
+				// No bound has a slack below 0, so that a need below it finds no more than 0 does.
+				let more = 0 if need <= above else try need - above otherwise panic("opt: a limit below what it is the sum of")
+				if self.isToldBelow(self.regOf(n), other: under, need: more, place: place, analysis: analysis) then return true
+			end 'behind'
 			self.pendBehind(f, n: n, need: need, place: place, analysis: analysis)
 			states.loadBound(n, into: bound)
 			if not bound.stands then continue 'steps'
@@ -2075,7 +2115,66 @@ type ValueRanges
 			if n >= regs then self.pend(self.telling(table.itemAt(factBefore, at: n - regs)), need: need)
 		end 'steps'
 		return false
-	end 'isAtMostBy'
+	end 'followsTo'
+
+	// isToldBelow is whether one fact that holds at place puts register r and need more at most the register other. It looks at the
+	// facts about those two alone, so what else r is bounded by costs it nothing.
+	function isToldBelow(mutates self, r Count, other Count, need ir.Word, place Count, analysis Analysis) returns bool
+		if not boundsGrouped then self.groupBounds(analysis)
+		steps = table.successor(steps)
+		let past = self.pastLatest(boundsBy, row: other, about: r, place: place)
+		if past == boundsBy.rowStart(other) then return false
+		let newest = boundsBy.entryAt(table.predecessor(past))
+		if table.itemAt(factReg, at: newest) != r then return false
+		var link = table.successor(newest)
+		for _ in 0 upto maxEnclosingSteps 'enclosing'
+			if link == 0 then return false
+			let i = table.predecessor(link)
+			steps = table.successor(steps)
+			states.loadBound(sum(regs, b: i), into: bound)
+			if bound.stands and ir.regIndex(bound.other) == other and need <= bound.slack and self.covers(table.itemAt(factPlace, at: i), place: place, analysis: analysis) then return true
+			link = table.itemAt(boundBefore, at: i)
+		end 'enclosing'
+		return false
+	end 'isToldBelow'
+
+	// groupBounds fills boundsBy from factsOf, whose rows come by register and each in the order of the walk, which the rows it
+	// makes keep. What a fact holds for is one run of the walk, so one that does not hold where a later one does holds nowhere
+	// after that either: each is looked past once. A fact that puts its register above another is no bound on it.
+	function groupBounds(mutates self, analysis Analysis)
+		boundOther.clear()
+		boundFact.clear()
+		for r in 0 upto regs 'registers'
+			for e in factsOf.rowStart(r) upto factsOf.rowEnd(r) 'facts'
+				let i = factsOf.entryAt(e)
+				let other = table.itemAt(factOther, at: i)
+				let op = table.itemAt(factOp, at: i)
+				if other == noNode or op == ir.CmpOp.cmpGt or op == ir.CmpOp.cmpGe then continue 'facts'
+				boundOther.push(self.regOf(table.predecessor(other)))
+				boundFact.push(i)
+			end 'facts'
+		end 'registers'
+		boundsBy.build(boundOther, targets: boundFact, nodes: regs)
+		table.resetCounts(boundBefore, n: factReg.count())
+		for other in 0 upto regs 'rows'
+			var link = 0 as Count
+			for e in boundsBy.rowStart(other) upto boundsBy.rowEnd(other) 'facts'
+				let i = boundsBy.entryAt(e)
+				while link != 0 and not self.encloses(table.predecessor(link), of: i, analysis: analysis) 'left'
+					steps = table.successor(steps)
+					link = table.itemAt(boundBefore, at: table.predecessor(link))
+				end 'left'
+				table.setItemAt(boundBefore, at: i, value: link)
+				link = table.successor(i)
+			end 'facts'
+		end 'rows'
+		boundsGrouped = true
+	end 'groupBounds'
+
+	// encloses is whether the fact i is about the register that the fact of is about, and holds where that one does.
+	function encloses(i Count, of Count, analysis Analysis) returns bool
+		return table.itemAt(factReg, at: i) == table.itemAt(factReg, at: of) and self.covers(table.itemAt(factPlace, at: i), place: table.itemAt(factPlace, at: of), analysis: analysis)
+	end 'encloses'
 
 	// limitBase is a register that the register of a limit is that far above at place: its own, by 0, or the one that it
 	// is the sum of with a constant, where that sum cannot wrap.
@@ -2107,20 +2206,39 @@ type ValueRanges
 
 	// passOver has the questions pass over the fact that a check which went gave its index r in the segment s after it: they
 	// find what proved it by themselves, and a register that is read at against many lengths would show them those facts alone.
-	// The questions come in the order of the walk, so the facts before this one that they pass over are known.
-	function passOver(mutates self, r Count, s Count, analysis Analysis)
+	// The fact that the check gave what r is the sum of with a constant (learnBase) only the first walk of a question passes
+	// over, since the ranges may have proved the check, and then no bound leads where that fact does.
+	// The questions come in the order of the walk, so the facts before these that they pass over are known.
+	function passOver(mutates self, f ir.IrFunction, r Count, s Count, analysis Analysis)
+		leavesBases = false
+		if let own = try self.factOfCheck(r, s: s, analysis: analysis) 'own'
+			table.setItemAt(passedOver, at: own, value: true)
+			let told = self.telling(table.itemAt(factBefore, at: own))
+			table.setItemAt(factBefore, at: own, value: told)
+		end 'own'
+		let (base, _, _) = try self.sumBehind(f, r: r, analysis: analysis) otherwise return
+		let ofBase = try self.factOfCheck(ir.regIndex(base), s: s, analysis: analysis) otherwise return
+		leavesBases = true
+		let told = self.telling(table.itemAt(factBefore, at: ofBase))
+		table.setItemAt(baseBefore, at: ofBase, value: table.successor(told))
+	end 'passOver'
+
+	// factOfCheck is the fact that the check before the segment s gave the register r.
+	function factOfCheck(r Count, s Count, analysis Analysis) returns Count throws Miss
 		var node = self.nodeAt(r, place: s, analysis: analysis)
 		while node >= regs and table.itemAt(factJudged, at: node - regs) > 0 'judged'
 			node = table.itemAt(factBefore, at: node - regs)
 		end 'judged'
-		if node < regs or table.itemAt(factPlace, at: node - regs) != s then return
-		table.setItemAt(passedOver, at: node - regs, value: true)
-		table.setItemAt(factBefore, at: node - regs, value: self.telling(table.itemAt(factBefore, at: node - regs)))
-	end 'passOver'
+		if node < regs or table.itemAt(factPlace, at: node - regs) != s then throw Miss.notFound
+		return node - regs
+	end 'factOfCheck'
 
-	// telling is node n, or the one before it where the questions pass over n.
-	function telling(n Count) returns Count
-		return n if n < regs or not table.itemAt(passedOver, at: n - regs) else table.itemAt(factBefore, at: n - regs)
+	// telling is node n, or the one before it that the questions go on to where they pass over n.
+	function telling(mutates self, n Count) returns Count
+		let node = n if n < regs or not table.itemAt(passedOver, at: n - regs) else table.itemAt(factBefore, at: n - regs)
+		if not leavesBases or node < regs or table.itemAt(baseBefore, at: node - regs) == 0 then return node
+		leftBase = true
+		return table.predecessor(table.itemAt(baseBefore, at: node - regs))
 	end 'telling'
 
 	// pend has node n looked at too, unless it is.

@@ -1,0 +1,400 @@
+// The functions that every proof program runs, in `guardedCounts`, which guard a number against the counts of several arrays and
+// then read each at an index below the number. Most guard every array. The others leave one or two with a guard that says too
+// little: none, one off by one or the wrong way round, one on a way that joins again before the read, on one side of a branch
+// or after a read, or one whose array is changed after it. The arrays are as long as one another, longer, shorter or empty. The
+// interpreter gives what each must read.
+
+let guardedName = "guardedCounts"
+
+let guardedFunctions = 6 as Count
+
+let guardedArraysLeast = 2 as Count
+
+let guardedArraysExtra = 11 as Count
+
+let guardedOneFaultPercent = 45 as Count
+
+let guardedTwoFaultsPercent = 20 as Count
+
+let guardedStrongerPercent = 20 as Count
+
+// guardedSwappedPercent is how often a guard is written with the count on its left.
+let guardedSwappedPercent = 30 as Count
+
+let guardedNextReadPercent = 35 as Count
+
+let guardedWalkPercent = 50 as Count
+
+let guardedChangeOnOneWayPercent = 50 as Count
+
+// guardedShapes is how many sets of arrays a function is called with. In the first, an array whose guard says too little of it
+// is shorter than the others, unless it is changed, which shortens it.
+let guardedShapes = 3 as Count
+
+let guardedLengthLeast = 1 as Count
+
+let guardedLengthExtra = 4 as Count
+
+let guardedSameLengthPercent = 60 as Count
+
+let guardedLongerExtra = 2 as Count
+
+// guardedPast is how many numbers from the common length on a function is called with, past the longest array.
+let guardedPast = 4 as Count
+
+// guardedNothing is the first of the numbers that a read outside an array gives, past every element.
+let guardedNothing = 2000 as Count
+
+// GuardKind is how a function guards one of its arrays. Only `right` and `stronger` say enough of every read.
+enum GuardKind
+	right
+	stronger
+	countPlusOne
+	indexOnly
+	reversed
+	omitted
+	joinedBack
+	oneSide
+	afterRead
+	changed
+
+	function saysEnough() returns bool
+		return match self 'kind'
+			right or
+			stronger gives true
+			countPlusOne or
+			indexOnly or
+			reversed or
+			omitted or
+			joinedBack or
+			oneSide or
+			afterRead or
+			changed gives false
+		end 'kind'
+	end 'saysEnough'
+
+	// inMainGuard is whether the array's test is one of those that every read of the function stands behind.
+	function inMainGuard() returns bool
+		return match self 'kind'
+			right or
+			stronger or
+			countPlusOne or
+			indexOnly or
+			reversed or
+			changed gives true
+			omitted or
+			joinedBack or
+			oneSide or
+			afterRead gives false
+		end 'kind'
+	end 'inMainGuard'
+end 'GuardKind'
+
+typealias GuardKinds = Array with GuardKind
+
+// GuardOp is how a guard's number stands to its limit where the reads may run.
+enum GuardOp
+	atMost
+	under
+	atLeast
+
+	function text(passing bool, swapped bool) returns String
+		return match self 'op'
+			atMost gives guardSpelled(passing, swapped: swapped, spellings: ["<=", ">=", ">", "<"] as StringList)
+			under gives guardSpelled(passing, swapped: swapped, spellings: ["<", ">", ">=", "<="] as StringList)
+			atLeast gives guardSpelled(passing, swapped: swapped, spellings: [">=", "<=", "<", ">"] as StringList)
+		end 'op'
+	end 'text'
+end 'GuardOp'
+
+// guardSpelled picks the spelling of a test: the one that passes, the same with its sides swapped, then the two that fail.
+function guardSpelled(passing bool, swapped bool, spellings StringList) returns String
+	let first = 0 if passing else 2
+	let at = first + (1 if swapped else 0)
+	let spelled = try spellings.get(at) otherwise panic("fuzz: a test with no spelling")
+	return spelled.clone()
+end 'guardSpelled'
+
+// GuardForm is how the tests of a function are written.
+enum GuardForm
+	combined
+	separate
+	nested
+	conjoined
+end 'GuardForm'
+
+// IndexGuard is the test of the index that the arrays are read at.
+enum IndexGuard
+	below
+	atMost
+	nextBelow
+	untested
+end 'IndexGuard'
+
+typealias IndexGuards = Array with IndexGuard
+
+type GuardedGen
+	var rng as Rand
+	var out as StringList
+	// calls is the body of guardedCounts.
+	var calls as StringList
+	// reads is how many reads the function being written has.
+	var reads as Count
+	// kinds are the guards of the arrays of the function being written.
+	var kinds as GuardKinds
+
+	static function new(seed Count) returns GuardedGen
+		return GuardedGen{rng: Rand.new((seed mod maxWord) + ProofPart.guarded.rawValue), out: StringList.create(0), calls: StringList.create(0), reads: 0, kinds: GuardKinds.create(0)}
+	end 'new'
+
+	function kind(i Count) returns GuardKind
+		return try self.kinds.get(i) otherwise panic("fuzz: an array with no guard")
+	end 'kind'
+
+	// array is the name that the function guards and reads the array by.
+	function array(i Count) returns String
+		return "w{i}" if self.kind(i) == GuardKind.changed else "a{i}"
+	end 'array'
+
+	function read(mutates self, i Count, place String) returns String
+		self.reads = table.successor(self.reads)
+		let outside = try guardedNothing + self.reads otherwise panic("fuzz: a read past memory")
+		return proofFoldedRead(self.array(i), place: place, outside: outside)
+	end 'read'
+
+	function test(mutates self, i Count, op GuardOp, passing bool) returns String
+		let kind = self.kind(i)
+		let count = "{self.array(i)}.count()"
+		let number = "k" if kind == GuardKind.indexOnly else "n"
+		let limit = "({kwTry} {count} + 1 {kwOtherwise} 0)" if kind == GuardKind.countPlusOne else count
+		let swapped = self.rng.chance(guardedSwappedPercent)
+		let spelled = op.text(passing, swapped: swapped)
+		return "{limit} {spelled} {number}" if swapped else "{number} {spelled} {limit}"
+	end 'test'
+
+	function mainTest(mutates self, i Count, passing bool) returns String
+		let op = match self.kind(i) 'kind'
+			right or
+			countPlusOne or
+			indexOnly or
+			changed gives GuardOp.atMost
+			stronger gives GuardOp.under
+			reversed gives GuardOp.atLeast
+			omitted or
+			joinedBack or
+			oneSide or
+			afterRead gives panic("fuzz: an array outside the main guard has no test there")
+		end 'kind'
+		return self.test(i, op: op, passing: passing)
+	end 'mainTest'
+
+	function early(mutates self, i Count) returns String
+		return "{kwIf} {self.test(i, op: GuardOp.atMost, passing: false)} {kwThen} {kwReturn} sum"
+	end 'early'
+
+	// joinedGuard tests the array on a way that comes back to the reads.
+	function joinedGuard(mutates self, i Count) returns StringList
+		if self.rng.chance(50) then return labelled("{kwIf} k > 1", label: "some{i}", body: [self.early(i)] as StringList)
+		let failing = self.test(i, op: GuardOp.atMost, passing: false)
+		return labelled("{kwIf} {failing}", label: "noted{i}", body: ["sum = mix(sum, v: {i})"] as StringList)
+	end 'joinedGuard'
+
+	function change(mutates self, i Count) returns StringList
+		let array = self.array(i)
+		let changes = ["{kwTry} {array}.pop() {kwOtherwise} {kwIgnore}", "_ = {kwTry} {array}.remove(0) {kwOtherwise} 0", "{array}.truncate(k)", "{array}.clear()", "{array}.push(n)"] as StringList
+		let line = [chosen(self.rng, from: changes)] as StringList
+		if not self.rng.chance(guardedChangeOnOneWayPercent) then return line
+		return labelled("{kwIf} k > 0", label: "changed{i}", body: line)
+	end 'change'
+
+	function arrayReads(mutates self, i Count, places StringList) returns StringList
+		var plain = StringList.create(0)
+		for place in places 'places'
+			plain.push(self.read(i, place: place))
+		end 'places'
+		if self.kind(i) != GuardKind.oneSide then return plain
+		var other = StringList.create(0)
+		for place in places 'others'
+			other.push(self.read(i, place: place))
+		end 'others'
+		let passing = self.test(i, op: GuardOp.atMost, passing: true)
+		var lines = ["{kwIf} {passing} 'side{i}'"] as StringList
+		lines.append(indented(plain))
+		lines.push("{kwEnd} 'side{i}' {kwElse} 'other{i}'")
+		lines.append(indented(other))
+		lines.push("{kwEnd} 'other{i}'")
+		return lines
+	end 'arrayReads'
+
+	// body is what runs behind the main guard.
+	function body(mutates self, nextRead bool) returns StringList
+		var lines = StringList.create(0)
+		for i in 0 upto self.kinds.count() 'late'
+			if self.kind(i) == GuardKind.afterRead 'after'
+				lines.push(self.read(i, place: "k"))
+				lines.push(self.early(i))
+			end 'after'
+		end 'late'
+		for i in 0 upto self.kinds.count() 'changes'
+			if self.kind(i) == GuardKind.changed then lines.append(self.change(i))
+		end 'changes'
+		let places = ["k", "next"] as StringList if nextRead else ["k"] as StringList
+		for i in 0 upto self.kinds.count() 'reads'
+			lines.append(self.arrayReads(i, places: places))
+		end 'reads'
+		if not self.rng.chance(guardedWalkPercent) then return lines
+		var walk = StringList.create(0)
+		for i in 0 upto self.kinds.count() 'walked'
+			walk.push(self.read(i, place: "j"))
+		end 'walked'
+		lines.append(labelled("{kwFor} j {kwIn} 0 {kwUpto} n", label: "walk", body: walk))
+		return lines
+	end 'body'
+
+	// guardedBy is the lines of inner behind the tests of the arrays and of the index, written in the form.
+	function guardedBy(mutates self, form GuardForm, index IndexGuard, inner StringList) returns StringList
+		let passing = match form 'form'
+			combined or
+			separate gives false
+			nested or
+			conjoined gives true
+		end 'form'
+		var tests = StringList.create(0)
+		for i in 0 upto self.kinds.count() 'arrays'
+			if self.kind(i).inMainGuard() then tests.push(self.mainTest(i, passing: passing))
+		end 'arrays'
+		if index != IndexGuard.untested then tests.push(indexTest(index, passing: passing))
+		return match form 'written'
+			combined gives joined(["{kwIf} {tests.joined(separator: " {kwOr} ")} {kwThen} {kwReturn} sum"] as StringList, after: inner)
+			separate gives joined(earlyReturns(tests), after: inner)
+			nested gives nestedIn(tests, inner: inner)
+			conjoined gives labelled("{kwIf} {tests.joined(separator: " {kwAnd} ")}", label: "all", body: inner)
+		end 'written'
+	end 'guardedBy'
+
+	function draw(mutates self)
+		let arrays = self.rng.atLeast(guardedArraysLeast, extra: guardedArraysExtra)
+		self.kinds = GuardKinds.create(0)
+		for _ in 0 upto arrays 'arrays'
+			self.kinds.push(GuardKind.stronger if self.rng.chance(guardedStrongerPercent) else GuardKind.right)
+		end 'arrays'
+		let roll = self.rng.intn(100)
+		var faults = 0 as Count
+		if roll < guardedOneFaultPercent + guardedTwoFaultsPercent then faults = 1
+		if roll < guardedTwoFaultsPercent then faults = 2
+		var faulty = GuardKinds.create(0)
+		for kind in GuardKind.allCases 'kinds'
+			if not kind.saysEnough() then faulty.push(kind)
+		end 'kinds'
+		for _ in 0 upto faults 'faults'
+			let kind = chosen(self.rng, from: faulty)
+			try self.kinds.set(self.rng.intn(arrays), value: kind) otherwise panic("fuzz: a fault past the arrays")
+		end 'faults'
+	end 'draw'
+
+	function guarded(mutates self, number Count)
+		self.reads = 0
+		self.draw()
+		let form = chosen(self.rng, from: GuardForm.allCases)
+		let index = chosen(self.rng, from: [IndexGuard.below, IndexGuard.below, IndexGuard.below, IndexGuard.atMost, IndexGuard.nextBelow, IndexGuard.nextBelow, IndexGuard.untested] as IndexGuards)
+		let nextRead = index == IndexGuard.nextBelow or self.rng.chance(guardedNextReadPercent)
+		var lines = ["{kwVar} sum = {number} {kwAs} Count"] as StringList
+		for i in 0 upto self.kinds.count() 'copies'
+			if self.kind(i) == GuardKind.changed then lines.push("{kwVar} {self.array(i)} = a{i}.clone()")
+		end 'copies'
+		if nextRead then lines.push("{kwLet} next = {kwTry} k + 1 {kwOtherwise} 0")
+		for i in 0 upto self.kinds.count() 'joins'
+			if self.kind(i) == GuardKind.joinedBack then lines.append(self.joinedGuard(i))
+		end 'joins'
+		let inner = self.body(nextRead)
+		lines.append(self.guardedBy(form, index: index, inner: inner))
+		lines.push("{kwReturn} sum")
+		var params = StringList.create(0)
+		var args = StringList.create(0)
+		for i in 0 upto self.kinds.count() 'params'
+			params.push("a{i} Counts")
+			args.push("a0" if i == 0 else "a{i}: a{i}")
+		end 'params'
+		let name = "guarded{number}"
+		self.out.append(block("{kwFunction} {name}({params.joined(separator: ", ")}, n Count, k Count) {kwReturns} Count", label: name, body: lines))
+		self.out.push("")
+		self.sweep(number, params: params, args: args)
+		self.shapes(number)
+	end 'guarded'
+
+	// sweep writes the function that calls one of them with every number and index below a limit.
+	function sweep(mutates self, number Count, params StringList, args StringList)
+		let call = "guarded{number}({args.joined(separator: ", ")}, n: n, k: k)"
+		let inner = labelled("{kwFor} k {kwIn} 0 {kwUpto} limit", label: "ks", body: ["total = mix(total, v: {call})"] as StringList)
+		var lines = ["{kwVar} total = 1 {kwAs} Count"] as StringList
+		lines.append(labelled("{kwFor} n {kwIn} 0 {kwUpto} limit", label: "ns", body: inner))
+		lines.push("{kwReturn} total")
+		let name = "sweep{number}"
+		self.out.append(block("{kwFunction} {name}({params.joined(separator: ", ")}, limit Count) {kwReturns} Count", label: name, body: lines))
+		self.out.push("")
+	end 'sweep'
+
+	function length(mutates self, i Count, shape Count, common Count) returns Count
+		let kind = self.kind(i)
+		let shorter = try common - 1 otherwise panic("fuzz: a common length of nothing")
+		if shape == 0 and not kind.saysEnough() and kind != GuardKind.changed then return shorter
+		if self.rng.chance(guardedSameLengthPercent) then return common
+		let longer = self.rng.atLeast(table.successor(common), extra: guardedLongerExtra)
+		if shape == 0 then return longer
+		return chosen(self.rng, from: [shorter, longer, 0] as project.CountList)
+	end 'length'
+
+	function shapes(mutates self, number Count)
+		for shape in 0 upto guardedShapes 'each'
+			let common = self.rng.atLeast(guardedLengthLeast, extra: guardedLengthExtra)
+			var args = StringList.create(0)
+			for i in 0 upto self.kinds.count() 'arrays'
+				let made = "fresh({self.length(i, shape: shape, common: common)}, salt: {i})"
+				args.push(made.clone() if i == 0 else "a{i}: {made}")
+			end 'arrays'
+			let limit = try common + guardedPast otherwise panic("fuzz: a length past memory")
+			let call = "sweep{number}({args.joined(separator: ", ")}, limit: {limit})"
+			self.calls.push(printedText("guarded{number} {braced(call)}"))
+		end 'each'
+	end 'shapes'
+end 'GuardedGen'
+
+function indexTest(index IndexGuard, passing bool) returns String
+	return match index 'index'
+		below gives "k < n" if passing else "k >= n"
+		atMost gives "k <= n" if passing else "k > n"
+		nextBelow gives "next < n" if passing else "next >= n"
+		untested gives panic("fuzz: an index that nothing tests has no test")
+	end 'index'
+end 'indexTest'
+
+// earlyReturns is a return for each test that fails.
+function earlyReturns(tests StringList) returns StringList
+	var lines = StringList.create(0)
+	for failing in tests 'tests'
+		lines.push("{kwIf} {failing} {kwThen} {kwReturn} sum")
+	end 'tests'
+	return lines
+end 'earlyReturns'
+
+// nestedIn is inner inside one block for each test, the first outermost.
+function nestedIn(tests StringList, inner StringList) returns StringList
+	var lines = inner.clone()
+	var at = tests.count()
+	while at > 0 'tests'
+		at = table.predecessor(at)
+		let passing = try tests.get(at) otherwise panic("fuzz: a test past its list")
+		lines = labelled("{kwIf} {passing}", label: "g{at}", body: lines)
+	end 'tests'
+	return lines
+end 'nestedIn'
+
+// guardedText declares the functions of the seed's program and `guardedCounts`, which calls each.
+function guardedText(seed Count) returns String
+	var g = GuardedGen.new(seed)
+	for number in 0 upto guardedFunctions 'functions'
+		g.guarded(number)
+	end 'functions'
+	g.out.append(block("{kwFunction} {guardedName}()", label: guardedName, body: g.calls.clone()))
+	return g.out.joined(separator: "\n")
+end 'guardedText'
