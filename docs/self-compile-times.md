@@ -2512,6 +2512,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 03:36:53 | a8deb4ec | The debugger keeps a local's value past a select and past a threaded test, and never shows a stale one | 504505 | 8761 | 7827 | 6546 | 22221504 | 1549.2 | 1582.5 | eric-pc x64-windows | Peak MB +3.0% since 440f6b71, Lint +0.8% | 4350 | 127895 | 1.3 | 2.2 | 0.9 | 27509 | — | 239176724686 (index 89.830333, 6b006e4d) |
 | 2027-01-01 03:46:09 | 5f2a60dd | Common subexpression elimination leaves indexes below lengths and passed sums to the ranges of values (#1247) | 504425 | 8687 | 7790 | 6593 | 22184064 | 1544.3 | 1582.6 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +0.2% since a8deb4ec, Instructions +1.12% | 4385 | 127895 | 2.0 | 1.1 | 0.7 | 27336 | — | 237960449318 (index 90.520727, 6b006e4d) |
 | 2027-01-01 03:51:36 | 4a75da2f | The case of a hot loop refused beside another is over x64's registers again (#1247) | 505242 | 8647 | 7906 | 6600 | 22220096 | 1546.2 | 1583.8 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +1.1%, Instructions +1.09% since 5f2a60dd | 4383 | 127895 | 1.4 | 0.5 | 0.1 | 27623 | — | 238876904622 (index 90.490825, 6b006e4d) |
+| 2027-01-01 04:08:29 | 92179ec8 | A read leaves a loop whose stores do not touch what it reads (#947) | 505669 | 8841 | 7940 | 6639 | 22246912 | 1549.9 | 1588.0 | eric-pc x64-windows | Peak MB +2.8% since 440f6b71, Lint +0.4% since 4a75da2f, Instructions +0.88% since 5f2a60dd | 4348 | 127895 | 4.2 | 1.4 | 0.1 | 27435 | — | 241703250940 (index 90.309067, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4221,6 +4222,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 03:36:53 | a8deb4ec | eric-pc x64-windows | 6 | 36372160 | 8644.1 | 66750 | 1007.1 | 1.996 | 5.99 | 4.41 | — | 25933816 | 2.001 |
 | 2027-01-01 03:46:09 | 5f2a60dd | eric-pc x64-windows | 6 | 36372556 | 8646.2 | 65531 | 1007.4 | 1.996 | 6.01 | 4.39 | — | 25933816 | 2.001 |
 | 2027-01-01 03:51:36 | 4a75da2f | eric-pc x64-windows | 6 | 36615220 | 8687.3 | 65578 | 1007.5 | 1.996 | 5.66 | 4.33 | — | 25935220 | 2.001 |
+| 2027-01-01 04:08:29 | 92179ec8 | eric-pc x64-windows | 6 | 36394554 | 8723.7 | 65250 | 1006.4 | 1.996 | 5.99 | 4.38 | — | 24855563 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
