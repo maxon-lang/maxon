@@ -1,16 +1,26 @@
 // What the places of statements that wrote no code take to name their unsettled locals (statements.maxon).
 
-// deadStatements is a selector that has harvested a function of count statements with no code, each of which gives a local
-// the parameter: one local for all, or one of its own each.
-function deadStatements(mutates p ast.Project, count Count, ownLocals bool) returns Selector
+// DeadLocals is which locals the statements of deadStatements give the parameter: one for all, one of its own each, or
+// its own and then the one for all.
+enum DeadLocals
+	shared
+	own
+	both
+end 'DeadLocals'
+
+// deadStatements is a selector that has harvested a function of count statements with no code.
+function deadStatements(mutates p ast.Project, count Count, locals DeadLocals) returns Selector
 	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
 	(var b, let span, let v) = paramFunction(p, name: "dead")
-	var binding = ir.declaredLocal(b.f, name: "dead", slot: ir.noBinding)
+	let shared = ir.declaredLocal(b.f, name: "dead", slot: ir.noBinding)
 	for i in 0 upto count 'statements'
-		if ownLocals then binding = ir.declaredLocal(b.f, name: "dead{i}", slot: ir.noBinding)
 		let delta = try (i + 1) as diag.U32 otherwise panic("a statement past a span")
 		b.f.debug.push(ir.DebugEntry.statement(ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta), block: 0, offset: 1))
-		ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
+		if locals != DeadLocals.shared 'own'
+			let binding = ir.declaredLocal(b.f, name: "dead{i}", slot: ir.noBinding)
+			ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
+		end 'own'
+		if locals != DeadLocals.own then ir.holdIn(b.f, binding: shared, r: v, block: 0, offset: 1)
 	end 'statements'
 	spannedReturn(b, r: v, span: span)
 	return harvested(p, f: b.f, symbol: "dead")
@@ -18,9 +28,9 @@ end 'deadStatements'
 
 // placeSteps is what the walks of deadStatements read, and is held to have a place for every statement but the one that the
 // return's code stands for.
-function placeSteps(count Count, ownLocals bool) returns Count
+function placeSteps(count Count, locals DeadLocals) returns Count
 	var p = ir.irProject()
-	let sel = deadStatements(p, count: count, ownLocals: ownLocals)
+	let sel = deadStatements(p, count: count, locals: locals)
 	let places = sel.u.debugPlaces.count()
 	if places + 1 < count then panic("{count} statements with no code have {places} places")
 	return sel.allocator.spiller.clock.placeSteps
@@ -31,17 +41,23 @@ let deadSize = 300
 
 let deadSteps = 10
 
-test 'the places over the definitions of one local take a few steps each'
+function heldToFewSteps(locals DeadLocals)
 	for count in [deadSize, deadSize * 2] 'sizes'
-		let steps = placeSteps(count, ownLocals: false)
+		let steps = placeSteps(count, locals: locals)
 		if steps > count * deadSteps then panic("{count} statements with no code took {steps} steps: more than {deadSteps} each")
 	end 'sizes'
+end 'heldToFewSteps'
+
+test 'the places over the definitions of one local take a few steps each'
+	heldToFewSteps(DeadLocals.shared)
 end 'the places over the definitions of one local take a few steps each'
 
 // With a local each, the places name half of the square of the statements, which they share, so that naming them reads little.
 test 'the places over the definitions of many locals take a few steps each'
-	for count in [deadSize, deadSize * 2] 'sizes'
-		let steps = placeSteps(count, ownLocals: true)
-		if steps > count * deadSteps then panic("{count} statements with no code took {steps} steps: more than {deadSteps} each")
-	end 'sizes'
+	heldToFewSteps(DeadLocals.own)
 end 'the places over the definitions of many locals take a few steps each'
+
+// The local for all is given a value after each local of one statement, so it stands among the names of every place.
+test 'the places over many locals and one that each statement stores take a few steps each'
+	heldToFewSteps(DeadLocals.both)
+end 'the places over many locals and one that each statement stores take a few steps each'
