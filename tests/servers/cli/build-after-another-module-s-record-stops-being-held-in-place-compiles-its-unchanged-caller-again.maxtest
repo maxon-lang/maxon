@@ -1,0 +1,64 @@
+let HeldRecordCaseDirName = "cli-build-after-a-record-stops-being-held-in-place"
+
+let BoxedRecordCaseDirName = "cli-build-after-a-record-starts-being-held-in-place"
+
+let HeldRecordMain = "main.maxon"
+
+let HeldRecordShapes = "shapes/shapes.maxon"
+
+// Reading is held in place while every field of it is a number, and the calls of main, which no edit here changes, give what
+// consumes one the address of its words. With a String for its private field it is a box, which they give away.
+let HeldRecordShapesSource = "export typealias Num = int(0 to 1000000)\n\nexport type Reading\n\tvar raw as Num\n\texport var seen as Num\n\n\texport static function make(n Num) returns Self\n\t\treturn Self\{raw: n, seen: n\}\n\tend 'make'\n\n\texport function shown() returns String\n\t\treturn \"\{self.raw\}/\{self.seen\}\"\n\tend 'shown'\n\n\texport function closed(consumes self, left Num) returns String\n\t\tif left > 1000 then return self.closed(left mod 1000)\n\t\treturn \"closed \{self.raw\}/\{self.seen\} \{left\}\"\n\tend 'closed'\nend 'Reading'\n\nexport function take(consumes r Reading, left Num) returns String\n\tif left > 1000 then return take(r, left: left mod 1000)\n\treturn \"took \{r.shown()\} \{left\}\"\nend 'take'\n\nexport function passed(consumes r Reading, left Num) returns Reading\n\tif left > 1000 then return passed(r, left: left mod 1000)\n\treturn r\nend 'passed'\n"
+
+let HeldRecordMainSource = "typealias Taking = function(consumes shapes.Reading, shapes.Num) returns String\n\nfunction handed(n shapes.Num) returns String\n\treturn shapes.take(shapes.Reading.make(n), left: n)\nend 'handed'\n\nfunction kept(n shapes.Num) returns String\n\tvar r = shapes.Reading.make(n)\n\tr = shapes.passed(r, left: n mod 2 + 2000)\n\tlet first = r.shown()\n\treturn \"\{first\} then \{shapes.take(r, left: n)\}\"\nend 'kept'\n\nfunction forwarded(consumes r shapes.Reading, n shapes.Num) returns String\n\tif n > 1000 then return forwarded(r, n: n mod 1000)\n\treturn shapes.take(r, left: n)\nend 'forwarded'\n\nfunction through(f Taking, n shapes.Num) returns String\n\treturn f(shapes.Reading.make(n), n)\nend 'through'\n\nfunction main() returns ExitCode\n\tlet n = (CommandLine.args().count() mod 2) as shapes.Num\n\tlet f = function(consumes r shapes.Reading, left shapes.Num) gives forwarded(r, n: left)\n\tprint(\"\{handed(n)\}\\n\")\n\tprint(\"\{kept(n)\}\\n\")\n\tprint(\"\{forwarded(shapes.Reading.make(n), n: n)\}\\n\")\n\tprint(\"\{through(f, n: n)\}\\n\")\n\tprint(\"\{shapes.Reading.make(n).closed(n)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let HeldRecordOutput = "took 1/1 1\n1/1 then took 1/1 1\ntook 1/1 1\ntook 1/1 1\nclosed 1/1 1\n"
+
+let BoxedRecordOutput = "took number 1 of a text long enough for the heap/1 1\nnumber 1 of a text long enough for the heap/1 then took number 1 of a text long enough for the heap/1 1\ntook number 1 of a text long enough for the heap/1 1\ntook number 1 of a text long enough for the heap/1 1\nclosed number 1 of a text long enough for the heap/1 1\n"
+
+// A build whose caller was not compiled again fails here by its exit code where it leaks.
+let HeldRecordCountFlag = "--count-allocations"
+
+function heldRecordBoxed(shapes String) returns String
+	var boxed = shapes.clone()
+	for (before, after) in [("\tvar raw as Num\n", "\tvar raw as String\n"), ("raw: n, seen: n", "raw: \"number \{n\} of a text long enough for the heap\", seen: n")] 'edits'
+		if not boxed.contains(before) then panic("the gate could not run — the source of shapes does not hold `{before}`")
+		boxed = boxed.replace(before, with: after)
+	end 'edits'
+	return boxed
+end 'heldRecordBoxed'
+
+// expectHeldRecord builds the program with shapes as the other module's text over the cache of the builds before it, and runs it.
+function expectHeldRecord(program BuildCase, shapes String, output String, when String) throws TestFailure
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(HeldRecordShapes)), content: shapes)
+	let built = program.build([HeldRecordCountFlag])
+	try Expect.isTrue(built.succeeded(), message: "{when}, the build over the cache failed. It wrote to stderr: {built.stderr}")
+	let ran = harness.spawnIn(Executable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output.path}")
+	try Expect.isTrue(ran.succeeded(), message: "{when}, the program built over the cache failed. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: output, message: "{when}, the program built over the cache printed other than it should.")
+end 'expectHeldRecord'
+
+function stagedHeldRecord(caseDirName String) returns BuildCase
+	let program = BuildCase.stagedIn(caseDirName)
+	_ = harness.stagingDir("{program.programDir.join("shapes").path}")
+	harness.writeStagedFile(program.programDir.join(HeldRecordMain), content: HeldRecordMainSource)
+	return program
+end 'stagedHeldRecord'
+
+test 'a build after an edit of another module that has its record no longer held in place compiles the unchanged caller that consumes one again'
+	let program = stagedHeldRecord(HeldRecordCaseDirName)
+	let held = HeldRecordShapesSource
+	try expectHeldRecord(program, shapes: held, output: HeldRecordOutput, when: "at first")
+	try expectHeldRecord(program, shapes: heldRecordBoxed(held), output: BoxedRecordOutput, when: "with a String for the record's private field")
+	try expectHeldRecord(program, shapes: held, output: HeldRecordOutput, when: "with the number back")
+	program.discard()
+end 'a build after an edit of another module that has its record no longer held in place compiles the unchanged caller that consumes one again'
+
+test 'a build after an edit of another module that has its record held in place compiles the unchanged caller that consumes one again'
+	let program = stagedHeldRecord(BoxedRecordCaseDirName)
+	let held = HeldRecordShapesSource
+	try expectHeldRecord(program, shapes: heldRecordBoxed(held), output: BoxedRecordOutput, when: "at first")
+	try expectHeldRecord(program, shapes: held, output: HeldRecordOutput, when: "with a number for the record's private field")
+	try expectHeldRecord(program, shapes: heldRecordBoxed(held), output: BoxedRecordOutput, when: "with the String back")
+	program.discard()
+end 'a build after an edit of another module that has its record held in place compiles the unchanged caller that consumes one again'

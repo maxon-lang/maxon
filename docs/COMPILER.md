@@ -10366,6 +10366,20 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   gave, so a read that takes another store's value prints another line. It is written to be accepted, and runs as an executable
   as the lane runs the others. `--keep` holds that of a failed seed as `seed<N>-aliased.maxon`.
 
+  One seed in eight also has a program of its own (`maxon-bin/dev/fuzz/consumedrecords.maxon`), drawn from a stream of its own, of
+  a record held in place that a call consumes; the standard lane's seeds have it too. The record has from one to five fields, each
+  a number, a narrow number, a `bool` or a record of numbers, and the program passes it to a consuming parameter by every kind of
+  call: by name, a method that is given it, a method that consumes it as `self`, a method called through a bound, a requirement of
+  an interface value that is given it, an interface value of it that a call consumes, a function value, a closure that passes it on,
+  a default that the call leaves out and a message. Each is made as it is, given back by the callee, awaited at once, started with
+  `async` and awaited or cancelled, and for some failing, as far as its kind can be written so. Between the call and the reads the
+  argument's variable is given another record, so the words that the callee was given are written over: a coroutine or a message
+  that still reads them, or a callee that gives back where its argument lay instead of a copy, prints another number than the
+  generator computed, and a box that nothing frees is a leak. Each callee calls itself on some depth, so that it is not copied into
+  its callers, and one that gives the record back is called on a depth on which it does not. It is written to be accepted, and runs
+  as an executable as the lane runs the others. `maxon-bin/dev/fuzz/consumedrecords.maxtest` holds the listed seeds to every form.
+  `--keep` holds that of a failed seed as `seed<N>-consumed.maxon`.
+
   `--seed=N --count=1` runs the seed alone and `--dump` prints its program in every form. The gate runs 200 seeds natively on the sanitized runtime
   (`fuzz --ownership --native --sanitize --count=200 --awaited=8 --branched=32`), where `--awaited=N` has the awaited form
   and `--branched=N` the two branched ones judged of the programs whose seed N divides alone, since the awaited form takes as

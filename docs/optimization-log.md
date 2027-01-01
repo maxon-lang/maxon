@@ -3810,3 +3810,35 @@ A loop that both forms refuse is now judged by its copies too, whatever its size
 | arm64, with it | 16 and 24 | 21 | 20 | 19 | 18 |
 
 The judgement of the copies changes none of these. Where a function with a loop of a few rounds is refused, its emit selects it twice more.
+
+### Result — 2027-01-01, a record held in place that a direct call consumes costs no heap allocation (#655)
+
+A call gives the address of the record's words, and the callee copies them at entry into a frame area of its own, where the caller made a box for them and the callee freed it. 969a0b57 against the change, on x64-linux in a virtual machine of 4 processors: a loop of 10 million calls of a function that is not inlined, median of seven alternating runs, ns per iteration, the loop itself about 5 to 7 of them.
+
+| what the loop calls | boxes a call | ns before | ns after |
+|---|---:|---:|---:|
+| consumes 2 words | 1, 0 | 6.93 | 6.72 |
+| consumes 4 words | 1, 0 | 7.86 | 6.73 |
+| consumes 8 words | 1, 0 | 11.22 | 6.75 |
+| consumes 16 words | 1, 0 | 19.20 | 8.63 |
+| is lent 2, 4, 8 and 16 words | 0, 0 | 6.71, 6.71, 6.74, 7.67 | 6.73, 6.72, 6.76, 7.86 |
+| consumes 4 words and passes them on | 2, 0 | 15.38 | 6.82 |
+| consumes 16 words and passes them on | 2, 0 | 34.90 | 15.27 |
+| a closure that passes on 4 words | 2, 0 | 14.23 | 6.74 |
+| a closure that passes on 16 words | 2, 0 | 33.09 | 13.95 |
+| a factory that keeps 4 words in the boxed record it returns | 2, 1 | 23.36 | 16.57 |
+| a factory that keeps 16 words in the boxed record it returns | 2, 1 | 40.99 | 27.89 |
+
+A coroutine and a message still make the one box that keeps the words past the caller's frame. The self build, both compilers building the parent's `maxon-bin/`, runs 2.1% fewer instructions (243.5 against 238.4 G, medians of three), and 1.4% fewer with `--verify-ir`.
+
+**Why the callee copies.** Reading the words where they lie was measured first, a `let` parameter standing for it. An incoming address holds a register that the spiller does not make again, where a frame area's is made again before each use, so a loop that reads one field of each of K records a pass and stores beside them computes fewer words before `E5001`:
+
+| K, records of 4 words | x64, own area | x64, address | arm64, own area | arm64, address |
+|---:|---:|---:|---:|---:|
+| 1 | 10 | 9 | 20 | 19 |
+| 2 | 10 | 8 | 20 | 18 |
+| 3 | 10 | 7 | 20 | 17 |
+| 4 | 10 | 7 | 20 | 16 |
+| 5 | 10 | 7 | 20 | 15 |
+
+With no store in the loop the address holds as many words or more, and a hot loop over 8, 16 or 32 words takes the same time either way. With the callee's copy, each of the 224 programs of the search computes as many words as before the change.

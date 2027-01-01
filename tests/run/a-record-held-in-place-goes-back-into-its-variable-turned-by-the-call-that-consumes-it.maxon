@@ -1,0 +1,151 @@
+// A call consumes a record held in place and gives its words back in another order to the variable, element or field that it came
+// from. Each callee calls itself, so that it is not copied into its callers and the call is given the words by their address.
+// unsupported-targets: wasm32-wasi
+//> direct 23451
+//> direct 34512
+//> direct 45123
+//> method 51234
+//> nested 32154
+//> chained 15432
+//> in a method 43215
+//> throws, given back 32154
+//> throws, fallback 45678
+//> element 67895 beside 12345
+//> element nested 43215 beside 67895
+//> field 23451
+//> field exchanged 34512
+//> tuple 231
+//> tuple 312
+//> the copy made before 12345
+
+typealias Num = int(0 to 1000000)
+
+typealias Depth = int(0 to 100000)
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+// Wide is held in place.
+type Wide
+	let a as Num
+	let b as Num
+	let c as Num
+	let d as Num
+	let e as Num
+
+	static function make(a Num, b Num, c Num, d Num, e Num) returns Self
+		return Self{a: a, b: b, c: c, d: d, e: e}
+	end 'make'
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: (n + 1) mod 1000, c: (n + 2) mod 1000, d: (n + 3) mod 1000, e: (n + 4) mod 1000}
+	end 'from'
+
+	function rotated(consumes self, depth Depth) returns Wide
+		if depth > 1000 then return self.rotated(depth mod 1000)
+		return Wide.make(self.b, b: self.c, c: self.d, d: self.e, e: self.a)
+	end 'rotated'
+
+	// spun turns its own words twice through a variable of its own.
+	function spun(consumes self, depth Depth) returns Wide
+		if depth > 1000 then return self.spun(depth mod 1000)
+		var v = self
+		v = turned(v, depth: depth + 2000)
+		v = turned(v, depth: depth + 2000)
+		return v
+	end 'spun'
+
+	export function toString() returns String
+		return "{self.a}{self.b}{self.c}{self.d}{self.e}"
+	end 'toString'
+end 'Wide'
+
+typealias Row = (Num, Num, Num)
+
+typealias Wides = Array with Wide
+
+type Holder
+	export var held as Wide
+
+	static function make(consumes held Wide) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function turn(mutates self, depth Depth)
+		self.held = turned(self.held.clone(), depth: depth)
+	end 'turn'
+
+	function turnExchanged(mutates self, depth Depth)
+		let old = exchange(self.held, value: Wide.from(depth mod 1000))
+		self.held = turned(old, depth: depth)
+	end 'turnExchanged'
+end 'Holder'
+
+function turned(consumes w Wide, depth Depth) returns Wide
+	if depth > 1000 then return turned(w, depth: depth mod 1000)
+	return Wide.make(w.b, b: w.c, c: w.d, d: w.e, e: w.a)
+end 'turned'
+
+function flipped(consumes w Wide, depth Depth) returns Wide
+	if depth > 1000 then return flipped(w, depth: depth mod 1000)
+	return Wide.make(w.e, b: w.d, c: w.c, d: w.b, e: w.a)
+end 'flipped'
+
+function checked(consumes w Wide, depth Depth, fail bool) returns Wide throws Oops
+	if depth > 1000 then return try checked(w, depth: depth mod 1000, fail: fail)
+	if fail then throw Oops.bad
+	return turned(w, depth: depth + 2000)
+end 'checked'
+
+function rolled(consumes r Row, depth Depth) returns Row
+	if depth > 1000 then return rolled(r, depth: depth mod 1000)
+	let (a, b, c) = r
+	return (b, c, a)
+end 'rolled'
+
+function elements(n Num, depth Depth)
+	var all = [Wide.from(n), Wide.from((n + 4) mod 1000)] as Wides
+	try all.set(1, value: turned(try all.get(1).clone() otherwise panic("no second element"), depth: depth)) otherwise panic("no second element")
+	let first = try all.get(0) otherwise panic("no first element")
+	print("element {try all.get(1) otherwise panic("no second element")} beside {first}\n")
+	try all.set(0, value: turned(flipped(try all.get(0).clone() otherwise panic("no first element"), depth: depth), depth: depth)) otherwise panic("no first element")
+	let second = try all.get(1) otherwise panic("no second element")
+	print("element nested {try all.get(0) otherwise panic("no first element")} beside {second}\n")
+end 'elements'
+
+function main() returns ExitCode
+	let n = CommandLine.args().count() mod 2
+	let depth = n + 2000
+	var r = Wide.from(n)
+	let before = r.clone()
+	for _ in 0 upto 3 'passes'
+		r = turned(r, depth: depth)
+		print("direct {r}\n")
+	end 'passes'
+	r = r.rotated(depth)
+	print("method {r}\n")
+	r = turned(flipped(r, depth: depth), depth: depth)
+	print("nested {r}\n")
+	r = r.rotated(depth).rotated(depth)
+	print("chained {r}\n")
+	r = r.spun(depth)
+	print("in a method {r}\n")
+	r = try checked(r, depth: depth, fail: false) otherwise Wide.from((n + 6) mod 1000)
+	print("throws, given back {r}\n")
+	r = try checked(r, depth: depth, fail: true) otherwise Wide.from((n + 3) mod 1000)
+	print("throws, fallback {r}\n")
+	elements(n, depth: depth)
+	var holder = Holder.make(Wide.from(n))
+	holder.turn(depth)
+	print("field {holder.held}\n")
+	holder.turnExchanged(depth)
+	print("field exchanged {holder.held}\n")
+	var row = (n, (n + 1) mod 1000, (n + 2) mod 1000) as Row
+	row = rolled(row, depth: depth)
+	print("tuple {row.0}{row.1}{row.2}\n")
+	row = rolled(row, depth: depth)
+	print("tuple {row.0}{row.1}{row.2}\n")
+	print("the copy made before {before}\n")
+	return 0
+end 'main'

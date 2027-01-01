@@ -1,0 +1,118 @@
+// A function that consumes a record held in place passes its own parameter on, thousands of frames deep: as it is, turned, by a
+// method that consumes its receiver and through a function value, in main, in a coroutine and in a service. Every level reads the
+// words it was given and gives them on, and the sum of what the levels read says that each had them. Where stacks move
+// (MAXON_MOVE_STACKS: the gate's step of moved stacks runs it), the recursion runs over a stack that moves under it.
+// unsupported-targets: wasm32-wasi
+//> summed 9015
+//> method 3015
+//> walked 45123
+//> through a function value 9016
+//> in a coroutine 9015
+//> in a service 12020
+//> after 12345
+
+typealias Num = int(0 to 1000000)
+
+typealias Depth = int(0 to 100000)
+
+typealias Stepping = function(consumes Wide) returns Wide
+
+// Wide is held in place.
+type Wide
+	let a as Num
+	let b as Num
+	let c as Num
+	let d as Num
+	let e as Num
+
+	static function make(a Num, b Num, c Num, d Num, e Num) returns Self
+		return Self{a: a, b: b, c: c, d: d, e: e}
+	end 'make'
+
+	static function from(n Num) returns Self
+		return Self{a: n, b: (n + 1) mod 1000, c: (n + 2) mod 1000, d: (n + 3) mod 1000, e: (n + 4) mod 1000}
+	end 'from'
+
+	function sum() returns Num
+		return ((self.a + self.b) mod 100000 + (self.c + self.d) mod 100000 + self.e) mod 100000
+	end 'sum'
+
+	function turned(consumes self) returns Wide
+		return Wide{a: self.b, b: self.c, c: self.d, d: self.e, e: self.a}
+	end 'turned'
+
+	function summed(consumes self, left Depth) returns Num
+		if left == 0 'end'
+			sleep(1)
+			return self.sum()
+		end 'end'
+		let first = self.a
+		return (self.summed(left - 1) + first) mod 100000
+	end 'summed'
+
+	export function toString() returns String
+		return "{self.a}{self.b}{self.c}{self.d}{self.e}"
+	end 'toString'
+end 'Wide'
+
+function summed(consumes w Wide, left Depth) returns Num
+	if left == 0 'end'
+		sleep(1)
+		return w.sum()
+	end 'end'
+	let a = w.a
+	return (summed(w.turned(), left: left - 1) + a) mod 100000
+end 'summed'
+
+// walked gives the words back from the bottom, turned at every other level and passed on as they are at the rest.
+function walked(consumes w Wide, left Depth) returns Wide
+	if left == 0 'end'
+		sleep(1)
+		return w
+	end 'end'
+	if left mod 2 == 1 then return walked(w, left: left - 1)
+	return walked(w.turned(), left: left - 1)
+end 'walked'
+
+function flipped(consumes w Wide) returns Wide
+	return Wide.make(w.e, b: w.d, c: w.c, d: w.b, e: w.a)
+end 'flipped'
+
+function stepped(consumes w Wide, left Depth, step Stepping) returns Num
+	if left == 0 'end'
+		sleep(1)
+		return w.sum()
+	end 'end'
+	let a = w.a
+	return (stepped(step(w), left: left - 1, step: step) + a) mod 100000
+end 'stepped'
+
+service Sink has stopPolicy Drain
+	var total as Num
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, consumes w Wide, left Depth) returns Num
+		self.total = (self.total + summed(w, left: left)) mod 100000
+		return self.total
+	end 'add'
+end 'Sink'
+
+function main() returns ExitCode
+	let n = CommandLine.args().count() mod 2
+	let depth = n * 3000
+	let w = Wide.from(n)
+	print("summed {summed(w.clone(), left: depth)}\n")
+	print("method {w.clone().summed(depth)}\n")
+	print("walked {walked(w.clone(), left: depth + 6)}\n")
+	print("through a function value {stepped(w.clone(), left: depth + 1, step: flipped)}\n")
+	let p = async summed(w.clone(), left: depth)
+	print("in a coroutine {await p}\n")
+	let sink = spawn Sink.create()
+	print("in a service {try await sink.add(Wide.from(n + 1), left: depth) otherwise 0}\n")
+	sink.stop()
+	print("after {w}\n")
+	return 0
+end 'main'

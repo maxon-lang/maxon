@@ -2,6 +2,8 @@
 // place that says of each which lane's seeds have it, who writes it, what it is kept and told as and how it ends: a run generates,
 // records, judges and lists them by it. A generator may say more of how one of its programs ends (GeneratedProgram.ending).
 
+typealias FuzzLanes = Array with FuzzLane
+
 // BesideProgram is one of them, in the order they are listed. It is written to be accepted and to end as it and its generator
 // say, so whatever else comes of it is a fault. Its raw value ends the name it is kept under.
 enum BesideProgram
@@ -20,9 +22,10 @@ enum BesideProgram
 	reals = "-reals"
 	aliased = "-aliased"
 	ranged = "-ranged"
+	consumed = "-consumed"
 
-	// lane is the lane whose seeds have it.
-	function lane() returns FuzzLane
+	// lanes are the lanes whose seeds have it.
+	function lanes() returns FuzzLanes
 		return match self 'program'
 			emptied or
 			parted or
@@ -35,12 +38,13 @@ enum BesideProgram
 			lawful or
 			discarded or
 			reals or
-			ranged gives FuzzLane.standard
+			ranged gives [FuzzLane.standard]
 			words or
 			narrowed or
-			aliased gives FuzzLane.ownership
+			aliased gives [FuzzLane.ownership]
+			consumed gives [FuzzLane.standard, FuzzLane.ownership]
 		end 'program'
-	end 'lane'
+	end 'lanes'
 
 	// generated is the program of the seed. It throws on a seed that takes none.
 	function generated(seed Count) returns dev.fuzz.GeneratedProgram throws dev.fuzz.Miss
@@ -60,6 +64,7 @@ enum BesideProgram
 			reals gives try dev.fuzz.generateReals(seed)
 			aliased gives try dev.fuzz.generateAliased(seed)
 			ranged gives try dev.fuzz.generateRanged(seed)
+			consumed gives try dev.fuzz.generateConsumedRecords(seed)
 		end 'program'
 	end 'generated'
 
@@ -81,6 +86,7 @@ enum BesideProgram
 			reals gives "of floats of one format"
 			aliased gives "of spots that two names reach"
 			ranged gives "of tested ranges"
+			consumed gives "of records that calls consume"
 		end 'program'
 	end 'told'
 
@@ -101,7 +107,8 @@ enum BesideProgram
 			discarded or
 			reals or
 			aliased or
-			ranged gives false
+			ranged or
+			consumed gives false
 			parted gives true
 		end 'program'
 	end 'endsInPanic'
@@ -124,7 +131,8 @@ enum BesideProgram
 			discarded or
 			reals or
 			aliased or
-			ranged gives false
+			ranged or
+			consumed gives false
 		end 'program'
 	end 'untries'
 
@@ -145,7 +153,8 @@ enum BesideProgram
 			lawful or
 			reals or
 			aliased or
-			ranged gives false
+			ranged or
+			consumed gives false
 			discarded gives true
 		end 'program'
 	end 'fixedByLint'
@@ -168,7 +177,7 @@ end 'FormJudge'
 function besidePrograms(lane FuzzLane, seed Count) returns FormPrograms
 	var programs = FormPrograms.create(0)
 	for beside in BesideProgram.allCases 'programs'
-		if beside.lane() != lane then continue 'programs'
+		if not beside.lanes().contains(lane) then continue 'programs'
 		let program = try beside.generated(seed) otherwise continue 'programs'
 		programs.push(FormProgram.beside(beside, program: program))
 	end 'programs'
@@ -191,7 +200,7 @@ end 'withLintFixed'
 function besideKept(lane FuzzLane) returns String
 	var kept = ast.StringList.create(0)
 	for beside in BesideProgram.allCases 'programs'
-		if beside.lane() != lane then continue 'programs'
+		if not beside.lanes().contains(lane) then continue 'programs'
 		kept.push("the program {beside.told()} as seed<N>{beside.rawValue}.maxon")
 		if beside.fixedByLint() then kept.push("what `lint --fix` leaves of that one as seed<N>{beside.rawValue}{fixedMark}.maxon")
 	end 'programs'
