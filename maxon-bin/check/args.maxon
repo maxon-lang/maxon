@@ -280,15 +280,18 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let e = ordered.get(i)
 		if e == 0 then continue 'each'
 		let hint = hintAt(hints, index: i)
+		let isHinted = hint.isKnown()
 		let literal = isWrittenForItsPlace(c, p: p, ms: ms, e: e)
 		let kind = ms.tree().kindOf(ast.through(ms.tree(), e: e))
 		let called = kind == ast.NodeKind.callExpr
-		if hint == ast.noType and (literal or called) 'stated'
+		if not isHinted and (literal or called) 'stated'
 			let want = statedWant(p, ms: ms, spec: table.itemAt(specs, at: i), params: params, known: known)
-			if want != ast.noType and readsAsStated(c, p: p, ms: ms, call: call, e: e, want: want, parts: parts, slot: i, errs: errs) then continue 'each'
+			if let told = try want.known() 'told'
+				if readsAsStated(c, p: p, ms: ms, call: call, e: e, want: told, parts: parts, slot: i, errs: errs) then continue 'each'
+			end 'told'
 			if failedSince(errs, mark: mark) then break 'each'
 		end 'stated'
-		if hint == ast.noType and literal 'literal'
+		if not isHinted and literal 'literal'
 			// One that has no type alone waits for the other arguments to say it, and a lone one, which has none, is read
 			// as any value, which tells what is wrong with it.
 			if typesAlone(c, p: p, ms: ms, e: e, parts: parts, slot: i) or ordered.count() > 1 'kept'
@@ -298,27 +301,27 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			_ = try parts.pop() otherwise panic("checkedArgs: typesAlone added no part")
 		end 'literal'
 		// What the parameter takes whatever the arguments are, for a value that may have no type but its place's.
-		let wanted = ast.noType if hint != ast.noType or literal or hasOneType(kind) else atKnown(p, ms: ms, declared: argumentWant(table.itemAt(specs, at: i)), params: params, args: placed)
+		let wanted = Want.anything if isHinted or literal or hasOneType(kind) else atKnown(p, ms: ms, want: argumentWant(table.itemAt(specs, at: i)), params: params, args: placed)
 		let closes = writesClosure(p, ms: ms, e: e, want: wanted) and not (params.contains(result) and isFixedAlone(c, p: p, ms: ms, param: result, specs: specs, ordered: ordered, isRead: false))
 		// A closure that names no type for its parameters is refused for that only where the other arguments join.
-		let awaitsJoin = kind == ast.NodeKind.closureExpr and wanted == ast.noType and hint == ast.noType and ordered.count() > 1 and namesAny(p, ms: ms, t: table.itemAt(specs, at: i).ty, params: params)
+		let awaitsJoin = kind == ast.NodeKind.closureExpr and not wanted.isKnown() and not isHinted and ordered.count() > 1 and namesAny(p, ms: ms, t: table.itemAt(specs, at: i).ty, params: params)
 		var marks = ReadingStart.unkept
 		if let before = try marksBefore(c, ms: ms, node: e, joins: joins or (called and places)) 'again'
 			marks = ReadingStart.since(before)
 		end 'again'
-		var t = ast.noType
+		var t as ast.TypeID
 		if closes 'closure'
-			t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: Want.typed(wanted), errs: errs)
-		end 'closure' else if wanted == ast.noType and not awaitsJoin 'standing'
-			t = checkExpecting(c, p: p, ms: ms, e: e, want: Want.ofType(hint), errs: errs, isHint: true)
+			t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: wanted.clone(), errs: errs)
+		end 'closure' else if not wanted.isKnown() and not awaitsJoin 'standing'
+			t = checkExpecting(c, p: p, ms: ms, e: e, want: hint.clone(), errs: errs, isHint: true)
 		end 'standing' else 'placeable'
-			t = try readsAlone(c, p: p, ms: ms, e: e, hint: Want.ofType(hint), keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise 'waits'
+			t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint.clone(), keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise 'waits'
 				if awaitsJoin then (try parts.last() otherwise panic("checkedArgs: readsAlone added no part")).untyped = true
 				continue 'each'
 			end 'waits'
 		end 'placeable'
 		let erred = failedSince(errs, mark: mark)
-		if t != ast.noType and hint == ast.noType and not erred 'read'
+		if t != ast.failedType and not isHinted and not erred 'read'
 			match consumes marks 'marked'
 				since(from) then _ = noteRead(c, p: p, ms: ms, parts: parts, e: e, t: t, from: from, slot: i)
 				unkept then noteOnce(c, p: p, ms: ms, parts: parts, e: e, t: t, joins: joins, slot: i)
@@ -326,7 +329,7 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'each'
 		end 'read'
 		if joins then notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: marks, erred: erred, slot: i)
-		if t != ast.noType then continue 'each'
+		if t != ast.failedType then continue 'each'
 		if failedSince(errs, mark: mark) then break 'each'
 		untyped = true
 	end 'each'
@@ -337,8 +340,9 @@ end 'checkedArgs'
 // writesClosure is whether e, an argument whose place says that its parameter takes want, a function type, is read for that at
 // once: a closure that names its parameters' types, or a conditional or a match that gives one, whose result only want says
 // (checkClosure).
-function writesClosure(p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID) returns bool
-	if want == ast.noType or not isFunction(p, ms: ms, t: want) then return false
+function writesClosure(p ast.Project, ms ast.ModuleState, e ast.NodeID, want Want) returns bool
+	let told = try want.known() otherwise return false
+	if not isFunction(p, ms: ms, t: told) then return false
 	var isWritten = false
 	for value in ast.leafValues(ms.tree(), e: e) 'values'
 		if leavesParamTypes(ms.tree(), e: value) then return false
@@ -537,13 +541,14 @@ end 'checkRefusedArg'
 // checkArgsExpecting types each of the arguments ordered of call that is given as a value of the type of its parameter, one of
 // specs, up to the first that is refused, and is whether none was. In a reading whose errors are dropped (readsAlone) an
 // argument that such a reading found wrong there before is not read again, which is counted (Checker.failuresUntold). parts
-// are those of the call's arguments that are read already or wait among ordered (typesAlone).
-function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
+// are those of the call's arguments that are read already or wait among ordered (typesAlone), and untold the places of those
+// that are not told the type of their parameter.
+function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList, untold table.Places = table.Places.create(0)) returns bool
 	for i in 0 upto specs.count() 'each'
 		let e = try ordered.get(i) otherwise panic("ordered: index out of range")
 		if e == 0 then continue 'each'
 		let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
-		let want = Want.typed(specs.get(i).ty)
+		let want = Want.anything if untold.contains(i) else Want.typed(specs.get(i).ty)
 		if c.trials > 0 and failedAs(c, p: p, ms: ms, e: e, want: want, brand: brand) 'known'
 			c.failuresUntold = table.successor(c.failuresUntold)
 			return false
@@ -579,7 +584,7 @@ function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'refused'
 		if not argsChecked 'type'
 			let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
-			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: Want.ofType(argumentWant(specs.get(i))), errs: errs, brand: brand) == ast.failedType 'failed'
+			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: argumentWant(specs.get(i)), errs: errs, brand: brand) == ast.failedType 'failed'
 				return false
 			end 'failed'
 		end 'type'
@@ -663,12 +668,12 @@ function isLetLocal(c Checker, ms ast.ModuleState, local ast.LocalID) returns bo
 	return ms.tree().kindOf(c.typing.localAt(local as Count).definedAt) == ast.NodeKind.letStmt
 end 'isLetLocal'
 
-// argumentWant is the type an argument is checked expecting: its parameter's, but none for a parameter that the
+// argumentWant is what an argument is checked expecting: its parameter's type, but nothing for a parameter that the
 // check of a built-in judges (ast.ParamFlag.judged), whose type is a placeholder, so that a bare array literal there takes the type it has
 // alone, as maxon's: [10, 20] is an array of int, hashed as its words, not as the placeholder's bytes.
-function argumentWant(spec ast.ParamSpec) returns ast.TypeID
-	if spec.has(ast.ParamFlag.judged) then return ast.noType
-	return spec.ty
+function argumentWant(spec ast.ParamSpec) returns Want
+	if spec.has(ast.ParamFlag.judged) then return Want.anything
+	return Want.typed(spec.ty)
 end 'argumentWant'
 
 // builtinsOperand is whether callee, as a call names it, is an intrinsic of __Builtins.

@@ -243,8 +243,7 @@ function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let mark = errs.count()
 	for i in 0 upto count 'each'
 		let node = ms.tree().listAt(elemsRef, index: i) as ast.NodeID
-		var wanted = ast.noType
-		if given.count() == count then wanted = given.get(i)
+		let wanted = Want.typed(given.get(i)) if given.count() == count else Want.anything
 		let t = checkTupleElement(c, p: p, ms: ms, node: node, wanted: wanted, want: want, hinted: hinted, index: i, wide: wide, errs: errs)
 		if t == ast.failedType 'failed'
 			if c.pastPlaces and failsForPlaceAlone(errs, mark: mark) then continue 'each'
@@ -270,18 +269,14 @@ end 'checkTupleLit'
 // checkTupleElement types one element of a tuple literal and gives the type it has in the tuple. wanted is what the type want
 // that is expected of the tuple gives it: where that is the type of a tuple beside this one (hinted), an element that holds
 // messages has its own, which the join of the two judges.
-function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, want Want, hinted bool, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: Want.ofType(wanted), noun: "tuple", errs: errs, isHint: hinted)
+function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted Want, want Want, hinted bool, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted.clone(), noun: "tuple", errs: errs, isHint: hinted)
 	if t == ast.failedType then return ast.failedType
-	if hinted and keepsOwnType(c, p: p, ms: ms, t: t, hint: wanted) then return t
-	if wanted != ast.noType 'stated'
-		let holder = try want.known() otherwise panic("check: an element of a tuple is told its type where no tuple is expected")
-		if not takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: wanted) and not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: storedMember(p, ms: ms, holder: holder, name: "{index}"), errs: errs) 'badType'
-			return ast.failedType
-		end 'badType'
-		return wanted
-	end 'stated'
-	return tupleElementType(p, ms: ms, t: t, wide: wide)
+	let told = try wanted.known() otherwise return tupleElementType(p, ms: ms, t: t, wide: wide)
+	if hinted and keepsOwnType(c, p: p, ms: ms, t: t, hint: told) then return t
+	let holder = try want.known() otherwise panic("check: an element of a tuple is told its type where no tuple is expected")
+	if not takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: told) and not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: told, wrong: storedMember(p, ms: ms, holder: holder, name: "{index}"), errs: errs) then return ast.failedType
+	return told
 end 'checkTupleElement'
 
 // tupleElementType is the type that an element written with the type t has in a tuple that states none: bare numbers keep

@@ -41,12 +41,12 @@ end 'LiteralColumn'
 // expectedElement is the element type that the context expects of an array literal: the element of the array it
 // expects, or of the view of an array that the literal is lent as, since the literal is the array the view borrows, and
 // none otherwise.
-function expectedElement(p ast.Project, ms ast.ModuleState, want ast.TypeID) returns ast.TypeID
-	if want == ast.noType then return ast.noType
-	let kind = ast.typeKind(ms.types, reads: p.types, t: want)
-	if kind != ast.TypeKind.builtinArray and kind != ast.TypeKind.builtinView then return ast.noType
-	if ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() != 1 then return ast.noType
-	return ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0)
+function expectedElement(p ast.Project, ms ast.ModuleState, want Want) returns Want
+	let told = try want.known() otherwise return Want.anything
+	let kind = ast.typeKind(ms.types, reads: p.types, t: told)
+	if kind != ast.TypeKind.builtinArray and kind != ast.TypeKind.builtinView then return Want.anything
+	if ast.typeEntry(ms.types, reads: p.types, t: told).typeArgs.count() != 1 then return Want.anything
+	return Want.typed(ast.typeArgAt(ms.types, reads: p.types, t: told, index: 0))
 end 'expectedElement'
 
 function checkCollectionLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
@@ -72,10 +72,9 @@ end 'checkCollectionLit'
 
 function checkArrayLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want Want, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
-	var expectedOfElement = Want.anything
+	let expectedOfElement = expectedElement(p, ms: ms, want: want)
 	var brand = ast.Branding.unbranded
 	if let told = try want.known() 'told'
-		expectedOfElement = Want.ofType(expectedElement(p, ms: ms, want: told))
 		brand = elemBrandOf(p, ms: ms, through: Through.make(c.expectBrand, ty: told))
 	end 'told'
 	var elems = LiteralColumn.make(p, ms: ms, want: expectedOfElement, hinted: c.expectIsHint, brand: brand, noun: "elements", label: "'value'")

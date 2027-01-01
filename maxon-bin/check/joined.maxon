@@ -148,7 +148,7 @@ function readValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		values.numbers.add(t, p: p, ms: ms)
 		return true
 	end 'number'
-	values.parts.push(JoinedPart.make(node, ty: t, reading: FirstReading.unkept, settled: true, slot: slot, statedAt: ast.noType))
+	values.parts.push(JoinedPart.make(node, ty: t, reading: FirstReading.unkept, settled: true, slot: slot))
 	return true
 end 'readValue'
 
@@ -240,7 +240,7 @@ function joinedBesideWaiting(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	var hidden = diag.ErrorList.create(0)
 	for part in values.parts 'waiting'
 		if not part.waits.isWaiting() then continue 'waiting'
-		let told = toldReadAs(c, p: p, ms: ms, part: part, want: at)
+		let told = toldReadAs(c, p: p, ms: ms, part: part, want: Want.typed(at))
 		if told.isEmpty() then continue 'waiting'
 		isRefused = true
 		if hidden.isEmpty() then hidden = toldBothWays(c, p: p, ms: ms, part: part, placed: told)
@@ -257,7 +257,7 @@ end 'joinedBesideWaiting'
 // wrong whatever its place takes.
 function toldBothWays(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, placed diag.ErrorList) returns diag.ErrorList
 	let outer = exchange(c.pastPlaces, value: true)
-	let alone = toldReadAs(c, p: p, ms: ms, part: part, want: ast.noType)
+	let alone = toldReadAs(c, p: p, ms: ms, part: part, want: Want.anything)
 	c.pastPlaces = outer
 	var both = diag.ErrorList.create(0)
 	for one in placed 'placed'
@@ -301,7 +301,7 @@ function outgrows(p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, at
 end 'outgrows'
 
 // toldReadAs is what is told of the value of part, which waits, read as want. The reading is forgotten.
-function toldReadAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, want ast.TypeID) returns diag.ErrorList
+function toldReadAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, consumes want Want) returns diag.ErrorList
 	var read = part.clone()
 	read.want = want
 	let from = leftNow(c)
@@ -314,7 +314,7 @@ end 'toldReadAs'
 // wantJoined makes at what each of parts wants, which their place joined them at.
 function wantJoined(mutates parts JoinedParts, at ast.TypeID)
 	for i in 0 upto parts.count() 'want'
-		parts.get(i).want = at
+		parts.get(i).want = Want.typed(at)
 		parts.get(i).joined = true
 	end 'want'
 end 'wantJoined'
@@ -401,7 +401,7 @@ end 'goingsAmong'
 // that is one, and tells told what is wrong with it.
 function readUnwanted(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, call ast.NodeID, mutates told diag.ErrorList)
 	var alone = part.clone()
-	alone.want = ast.noType
+	alone.want = Want.anything
 	if call != 0 then alone.stands = JoinStand.argument(call)
 	_ = readStanding(c, p: p, ms: ms, part: alone, errs: told)
 end 'readUnwanted'
@@ -631,11 +631,12 @@ end 'readForJoin'
 // numbers is built again where it is coerced.
 function readsAgain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, place JoinPlace) returns bool
 	if part.waits.isWaiting() or part.ty == p.builtins.neverTy then return false
-	if place.converts() and isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: part.want) then return false
-	if waitsFor(p, ms: ms, t: part.ty, want: part.want, targetReads: c.reads) then return true
-	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: part.want) or constantLiteral(c, p: p, ms: ms, node: part.node) != 0 then return false
-	if becomes(p, ms: ms, t: part.ty, target: part.want) then return false
-	return part.literal or not goesInto(p, ms: ms, t: part.ty, target: part.want, outer: Goings.create(0), targetReads: c.reads)
+	let want = try part.want.known() otherwise panic("readsAgain: a value that no join wants anything of")
+	if place.converts() and isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: want) then return false
+	if waitsFor(p, ms: ms, t: part.ty, want: want, targetReads: c.reads) then return true
+	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: want) or constantLiteral(c, p: p, ms: ms, node: part.node) != 0 then return false
+	if becomes(p, ms: ms, t: part.ty, target: want) then return false
+	return part.literal or not goesInto(p, ms: ms, t: part.ty, target: want, outer: Goings.create(0), targetReads: c.reads)
 end 'readsAgain'
 
 // isConvertedAtMerge is whether a branch of the type t is a number that is converted to the float type at as it is stored
@@ -663,7 +664,8 @@ function readWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'waiting'
 		end 'other'
 		var part = table.itemAt(parts, at: i).clone()
-		if not typed and isBareNumber(p, ms: ms, t: part.want) then part.want = ast.noType
+		let want = try part.want.known() otherwise panic("readWaiting: a value that no join wants anything of")
+		if not typed and isBareNumber(p, ms: ms, t: want) then part.want = Want.anything
 		let t = readAsWanted(c, p: p, ms: ms, part: part, readings: readings, errs: errs)
 		if t == ast.failedType or refusesNoValue(c, p: p, ms: ms, node: part.node, t: t, place: place, errs: errs) then return false
 		moved.add(try readings.last() otherwise panic("readWaiting: a reading that was not added"))
@@ -724,7 +726,7 @@ function coerceColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		var goes = true
 		let isOpen = holdsMessages(p, ms: ms, t: src) and joinsOpen(p, ms: ms, a: src, b: column.at, targetReads: c.reads) and not assignable(p, ms: ms, src: src, dst: column.at, targetReads: c.reads)
 		if isOpen 'open'
-			failUnclosed(c, p: p, ms: ms, parts: parts, part: partOf(parts, node: node), site: place.site, errs: told)
+			failUnclosed(c, p: p, ms: ms, parts: parts, part: partOf(parts, node: node), want: column.at, site: place.site, errs: told)
 			goes = false
 		end 'open' else 'other'
 			goes = coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: src, target: column.at, wrong: column.wrong, errs: told)
@@ -889,7 +891,7 @@ function readBranchPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if not branches.stated.isKnown() then return readValue(c, p: p, ms: ms, values: branches.values, node: node, slot: slot, place: branches.place, errs: errs)
 	let t = checkPart(c, p: p, ms: ms, value: node, want: branches.stated.clone(), hinted: false, errs: errs)
 	if t == ast.failedType then return false
-	branches.values.parts.push(JoinedPart.make(node, ty: t, reading: FirstReading.unkept, settled: true, slot: slot, statedAt: ast.noType))
+	branches.values.parts.push(JoinedPart.make(node, ty: t, reading: FirstReading.unkept, settled: true, slot: slot))
 	return true
 end 'readBranchPart'
 
@@ -992,11 +994,13 @@ end 'changesNumber'
 // type, nor does it wait for its type or hold a message that is still open.
 function goesAsRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart) returns bool
 	if part.waits.isWaiting() then return false
-	if part.ty == p.builtins.neverTy or isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: part.want) then return true
-	if waitsFor(p, ms: ms, t: part.ty, want: part.want, targetReads: c.reads) then return false
-	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: part.want) then return true
+	if part.ty == p.builtins.neverTy then return true
+	let want = try part.want.known() otherwise panic("goesAsRead: a value that no join wants anything of")
+	if isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: want) then return true
+	if waitsFor(p, ms: ms, t: part.ty, want: want, targetReads: c.reads) then return false
+	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: want) then return true
 	let outer = goingsAmong(c, p: p, ms: ms, values: MetValues from [MetValue.make(part.node, own: part.ty, form: part.ty, given: part.ty)])
-	return not part.literal and goesInto(p, ms: ms, t: part.ty, target: part.want, outer: outer, targetReads: c.reads)
+	return not part.literal and goesInto(p, ms: ms, t: part.ty, target: want, outer: outer, targetReads: c.reads)
 end 'goesAsRead'
 
 // boxBranches makes each value of branches that an interface at their place holds in a box a value of the interface, and is

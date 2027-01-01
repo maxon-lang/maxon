@@ -336,7 +336,7 @@ end 'PartRefusal'
 // what the place joined them at. reading is its first reading where another may give it another type, settled is whether the
 // value is judged no further, as that reading reported an error, for which it is not made again, or the place took the value as
 // what it is not, an interface that boxes it say, and slot is the parameter the value is for, or its place in the order of the
-// source among the values of a literal. statedAt is the type that the value was read for already in place of its first reading (readStated), or noType, and
+// source among the values of a literal. statedAt is what the value was read for already in place of its first reading (readStated), and
 // waits where a value that has no type alone, and so none here, is to stand once it is read (readsAlone). literal is
 // whether it is an argument written for its place (isWrittenForItsPlace) or one that waits to be told its type by its
 // parameter (waitingAlone), which is read for that place where it is no value of what the place wants. refusedAlone is
@@ -346,12 +346,12 @@ end 'PartRefusal'
 type JoinedPart
 	var node as ast.NodeID
 	var ty as ast.TypeID
-	var want as ast.TypeID
+	var want as Want
 	var reading as FirstReading
 	var stands as JoinStand
 	var settled as bool
 	var slot as Count
-	var statedAt as ast.TypeID
+	var statedAt as Want
 	var waits as PartWait
 	var literal as bool
 	var refusedAlone as bool
@@ -359,12 +359,12 @@ type JoinedPart
 	var refused as PartRefusal
 	var joined as bool
 
-	static function make(node ast.NodeID, ty ast.TypeID, consumes reading FirstReading, settled bool, slot Count, statedAt ast.TypeID) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: PartWait.read, literal: false, refusedAlone: false, untyped: false, refused: PartRefusal.unrefused, joined: false}
+	static function make(node ast.NodeID, ty ast.TypeID, consumes reading FirstReading, settled bool, slot Count, consumes statedAt Want = Want.anything) returns Self
+		return Self{node: node, ty: ty, want: Want.anything, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: PartWait.read, literal: false, refusedAlone: false, untyped: false, refused: PartRefusal.unrefused, joined: false}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
-		var part = Self.make(node, ty: ast.noType, reading: FirstReading.unkept, settled: true, slot: slot, statedAt: ast.noType)
+		var part = Self.make(node, ty: ast.noType, reading: FirstReading.unkept, settled: true, slot: slot)
 		part.waits = PartWait.waits(stood)
 		return part
 	end 'waiting'
@@ -434,10 +434,11 @@ end 'noteLiteral'
 
 // isOfBareLiteral is whether want is a type of bare numbers that a literal among parts has by itself: no place states it, so
 // a literal that has no type alone is not read for it, which would tell of a range that nothing written names.
-function isOfBareLiteral(c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
-	if not holdsBareNumbers(p, ms: ms, t: want) then return false
+function isOfBareLiteral(c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, want Want) returns bool
+	let t = try want.known() otherwise return false
+	if not holdsBareNumbers(p, ms: ms, t: t) then return false
 	for part in parts 'literals'
-		if part.ty == want and isWrittenForItsPlace(c, p: p, ms: ms, e: part.node) then return true
+		if part.ty == t and isWrittenForItsPlace(c, p: p, ms: ms, e: part.node) then return true
 	end 'literals'
 	return false
 end 'isOfBareLiteral'
@@ -563,18 +564,19 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var again = table.Places.create(0)
 	var readings = Readings.create(0)
 	for i in 0 upto parts.count() 'waiting'
-		let want = parts.get(i).want
-		let stated = parts.get(i).statedAt
-		if stated != ast.noType and stated == want 'stated'
+		let want = parts.get(i).want.clone()
+		let isStated = parts.get(i).statedAt.isKnown()
+		if isStated and parts.get(i).statedAt.tellsAlike(want) 'stated'
 			parts.get(i).ty = ast.nodeType(c.typing, node: parts.get(i).node)
 			if parts.get(i).joined then withdrawHeld(c, ms: ms, value: parts.get(i).node, from: 0)
 			continue 'waiting'
 		end 'stated'
 		// What was read as another type than its place wants of it now is read for that, whatever else is so of it.
-		if stated == ast.noType 'first'
+		if not isStated 'first'
 			if parts.get(i).settled then continue 'waiting'
-			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: parts.get(i).ty, dst: want, targetReads: c.reads)
-			if not misfits and not waitsFor(p, ms: ms, t: parts.get(i).ty, want: want, targetReads: c.reads) then continue 'waiting'
+			let wanted = try want.known() otherwise continue 'waiting'
+			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: parts.get(i).ty, dst: wanted, targetReads: c.reads)
+			if not misfits and not waitsFor(p, ms: ms, t: parts.get(i).ty, want: wanted, targetReads: c.reads) then continue 'waiting'
 		end 'first'
 		let first = exchange(parts.get(i).reading, value: FirstReading.unkept)
 		match consumes first 'reading'
@@ -599,7 +601,7 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'again'
 		end 'refused'
 		errs.append(told)
-		c.partsStated.push(StatedPart.make(part.node, first: part.ty, want: part.want))
+		c.partsStated.push(StatedPart.make(part.node, first: part.ty, want: part.want.clone()))
 		(try parts.get(i) otherwise panic("joins: a part past the last")).ty = t
 	end 'again'
 	placeReadings(c, readings: made, at: stood)
@@ -618,12 +620,12 @@ end 'readAsWanted'
 // readStanding types the value of part as what it wants, where it stands.
 function readStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, mutates errs diag.ErrorList) returns ast.TypeID
 	match part.stands 'stands'
-		plain then return checkExpecting(c, p: p, ms: ms, e: part.node, want: Want.ofType(part.want), errs: errs)
-		argument(call) then return checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: Want.ofType(part.want), errs: errs)
+		plain then return checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want.clone(), errs: errs)
+		argument(call) then return checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: part.want.clone(), errs: errs)
 		arms(innermost) then enterArms(c, innermost: innermost)
 		tried(names) then beginCatching(c, names: names)
 	end 'stands'
-	let t = checkExpecting(c, p: p, ms: ms, e: part.node, want: Want.ofType(part.want), errs: errs)
+	let t = checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want.clone(), errs: errs)
 	match part.stands 'stood'
 		plain or
 		argument then break
@@ -661,16 +663,16 @@ function leaveArms(mutates c Checker, innermost Count)
 	end 'arms'
 end 'leaveArms'
 
-// failUnclosed refuses the join of parts for part, one of them, which is no value of what it wants: where that names an instance
+// failUnclosed refuses the join of parts for part, one of them, which is no value of want, what they join at: where that names an instance
 // and part holds messages of none, at the message that names it, and otherwise at part, by the two types.
-function failUnclosed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, part JoinedPart, site JoinSite, mutates errs diag.ErrorList)
+function failUnclosed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, part JoinedPart, want ast.TypeID, site JoinSite, mutates errs diag.ErrorList)
 	var source = part.node
 	var msg as String
-	if let apart = try messagesApart(p, ms: ms, a: part.want, b: part.ty, how: Apart.secondOpen, targetReads: c.reads) 'open'
-		source = messageAmong(c, p: p, ms: ms, parts: parts, open: part, t: apart.first)
+	if let apart = try messagesApart(p, ms: ms, a: want, b: part.ty, how: Apart.secondOpen, targetReads: c.reads) 'open'
+		source = messageAmong(c, p: p, ms: ms, parts: parts, open: part, want: want, t: apart.first)
 		msg = openPlaceText(c, p: p, ms: ms, node: source, src: apart.first, place: holderWord(p, ms: ms, t: part.ty))
 	end 'open' else 'closed'
-		let names = clashTypes(p, ms: ms, a: part.want, b: part.ty)
+		let names = clashTypes(p, ms: ms, a: want, b: part.ty)
 		msg = diag.expectedGot(names.first, got: names.second)
 	end 'closed'
 	match site 'site'
@@ -706,8 +708,8 @@ end 'WrittenMessage'
 
 // messageAmong is where parts name the instance whose messages are of the union t, which open, one of them, holds none of: the
 // message of it that one writes after a typealias of the instance (caseHeadNaming), the one whose name sorts first of
-// several, or the first message of it that one writes, or the first part of the type they join at, a variable say.
-function messageAmong(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, open JoinedPart, t ast.TypeID) returns ast.NodeID
+// several, or the first message of it that one writes, or the first part of the type want that they join at, a variable say.
+function messageAmong(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, open JoinedPart, want ast.TypeID, t ast.TypeID) returns ast.NodeID
 	var found = WrittenMessage.unwritten
 	for part in parts 'written'
 		let message = try messageAt(c, p: p, ms: ms, e: part.node, t: t) otherwise continue 'written'
@@ -724,7 +726,7 @@ function messageAmong(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		unwritten then break
 	end 'message'
 	for part in parts 'held'
-		if part.ty == open.want then return part.node
+		if part.ty == want then return part.node
 	end 'held'
 	return open.node
 end 'messageAmong'
@@ -833,40 +835,43 @@ function atFixed(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, params
 	return ast.substituteType(ms.types, reads: p.types, t: t, params: fixed, args: given)
 end 'atFixed'
 
+typealias Wants = Array with Want
+
 // hintedArguments are, for each of the parameters specs of a call that is to give result, the type that what the context
-// expects of the result gives it where that holds messages, and noType where it holds none or leaves open one of params, the
+// expects of the result gives it where that holds messages, and nothing where it holds none or leaves open one of params, the
 // type parameters that the call is to fix. It is empty where the context gives no parameter any. An argument read with what
 // its messages are to be is not read again for it.
-function hintedArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, result ast.TypeID) returns ast.TypeIDList
-	var hints = ast.TypeIDList.create(0)
+function hintedArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, result ast.TypeID) returns Wants
+	var hints = Wants.create(0)
 	let want = try c.expect.known() otherwise return hints
 	if not holdsMessages(p, ms: ms, t: want) then return hints
 	var args = openArgs(params.count())
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
 	for spec in specs 'specs'
-		hints.push(hintOf(p, ms: ms, declared: argumentWant(spec), params: params, args: args))
+		hints.push(hintOf(p, ms: ms, want: argumentWant(spec), params: params, args: args))
 	end 'specs'
 	return hints
 end 'hintedArguments'
 
 // hintAt is the one of hints, which hintedArguments gave, for the parameter at index.
-function hintAt(hints ast.TypeIDList, index Count) returns ast.TypeID
-	return ast.noType if hints.isEmpty() else table.itemAt(hints, at: index)
+function hintAt(hints Wants, index Count) returns Want
+	return Want.anything if hints.isEmpty() else table.itemAt(hints, at: index).clone()
 end 'hintAt'
 
-// atKnown is the type declared with params replaced by args, or noType where args leaves open one that it names.
-function atKnown(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, params ast.TypeIDList, args FixedArgs) returns ast.TypeID
-	if declared == ast.noType then return ast.noType
+// atKnown is want with params replaced by args, and nothing where args leaves open one that it names.
+function atKnown(p ast.Project, mutates ms ast.ModuleState, want Want, params ast.TypeIDList, args FixedArgs) returns Want
+	let declared = try want.known() otherwise return Want.anything
 	for (i, arg) in args.enumerated() 'args'
-		if not arg.isFixed() and ast.mentionsType(ms.types, reads: p.types, t: declared, target: table.itemAt(params, at: i as Count)) then return ast.noType
+		if not arg.isFixed() and ast.mentionsType(ms.types, reads: p.types, t: declared, target: table.itemAt(params, at: i as Count)) then return Want.anything
 	end 'args'
-	return atFixed(p, ms: ms, t: declared, params: params, args: args)
+	return Want.typed(atFixed(p, ms: ms, t: declared, params: params, args: args))
 end 'atKnown'
 
-// hintOf is atKnown where that holds messages, or noType.
-function hintOf(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, params ast.TypeIDList, args FixedArgs) returns ast.TypeID
-	let hint = atKnown(p, ms: ms, declared: declared, params: params, args: args)
-	return hint if holdsMessages(p, ms: ms, t: hint) else ast.noType
+// hintOf is atKnown where that holds messages, and nothing otherwise.
+function hintOf(p ast.Project, mutates ms ast.ModuleState, want Want, params ast.TypeIDList, args FixedArgs) returns Want
+	let hint = atKnown(p, ms: ms, want: want, params: params, args: args)
+	let t = try hint.known() otherwise return Want.anything
+	return hint if holdsMessages(p, ms: ms, t: t) else Want.anything
 end 'hintOf'
 
 // closeArguments reads again each of parts, the arguments of the call that were read before its type arguments were known,
@@ -874,16 +879,16 @@ end 'hintOf'
 // and reads the literals that had no type alone, and is whether each has a type.
 function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates parts JoinedParts, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
 	var waiting = ast.NodeIDList.create(specs.count())
-	var stated = specs.clone()
+	var untold = table.Places.create(0)
 	for i in 0 upto parts.count() 'each'
 		let slot = parts.get(i).slot
 		parts.get(i).want = argumentWant(table.itemAt(specs, at: slot))
 		parts.get(i).stands = JoinStand.argument(call)
 		if not parts.get(i).literal or not parts.get(i).waits.isWaiting() then continue 'each'
 		table.setItemAt(waiting, at: slot, value: parts.get(i).node)
-		if isOfBareLiteral(c, p: p, ms: ms, parts: parts, want: parts.get(i).want) then (try stated.get(slot) otherwise panic("closeArguments: no parameter for a literal")).ty = ast.noType
+		if isOfBareLiteral(c, p: p, ms: ms, parts: parts, want: parts.get(i).want) then untold.push(slot)
 	end 'each'
-	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: stated, ordered: waiting, parts: parts, errs: errs) then return false
+	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs, untold: untold) then return false
 	rereadParts(c, p: p, ms: ms, parts: parts, errs: errs)
 	let unmade = unmadeOf(parts)
 	if unmade.isEmpty() then return true

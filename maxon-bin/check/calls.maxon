@@ -1688,11 +1688,10 @@ function expectedFor(specs ast.ParamSpecList, slot Count, given Count) returns W
 	return Want.anything
 end 'expectedFor'
 
-// expectedFrozenContents is what the frozen value the context states holds, or none where it states no frozen value.
-function expectedFrozenContents(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	let stated = try statedExpect(c).known() otherwise return ast.noType
-	if ast.typeKind(ms.types, reads: p.types, t: stated) != ast.TypeKind.builtinFrozen then return ast.noType
-	if ast.typeEntry(ms.types, reads: p.types, t: stated).typeArgs.count() == 0 then return ast.noType
+// expectedFrozenContents is what the frozen value the context states holds.
+function expectedFrozenContents(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID throws ast.Miss
+	let stated = try wantedOfKind(p, ms: ms, want: statedExpect(c), kind: ast.TypeKind.builtinFrozen)
+	if ast.typeEntry(ms.types, reads: p.types, t: stated).typeArgs.count() == 0 then throw ast.Miss.notFound
 	return ast.typeEntry(ms.types, reads: p.types, t: stated).typeArgAt(0)
 end 'expectedFrozenContents'
 
@@ -1728,8 +1727,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if not hasGiven and intrinsic == ast.Intrinsic.intrFreeze 'expected'
 		// The type the context expects reaches through freeze to its operand, which is checked against the frozen value's
 		// contents: a value is boxed into the interface that a `frozen with I` holds, as a parameter of type I boxes it.
-		let wanted = expectedFrozenContents(c, p: p, ms: ms)
-		if wanted != ast.noType 'frozen'
+		if let wanted = try expectedFrozenContents(c, p: p, ms: ms) 'frozen'
 			instanced = true
 			args = ast.TypeIDList.create(0)
 			args.push(wanted)
