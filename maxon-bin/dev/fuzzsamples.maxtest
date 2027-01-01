@@ -107,6 +107,9 @@ let pressureWidestSeeds = [7221022 as Count, 7233063 as Count, 7222097 as Count,
 // pressureWidestShapes is what the text of each of those seeds has, in their order, where it still draws its loop.
 let pressureWidestShapes = ["crowdPair", "crowdPair", "crowdStacked", "crowdStacked", "crowdUnrolled", "f63: kept."]
 
+// Seeds of the programs of compare's generator of ownership: one written to be accepted, and three with a rule broken.
+let comparedOwnedSampleSeeds = [1 as Count, 4 as Count, 10 as Count, 13 as Count]
+
 // SampleVerdict judges what a program of a seed came to.
 typealias SampleVerdict = function(JudgedProgram, FuzzOptions, Count)
 
@@ -451,3 +454,18 @@ test 'the widest loops of register pressure fit the registers of each architectu
 	process.ended()
 	if refused != "" then panic("fuzz: shapes of register pressure are refused:{refused}")
 end 'the widest loops of register pressure fit the registers of each architecture'
+
+test 'programs of the ownership generator of compare are accepted, or refused where they are written to break a rule'
+	var process = driver.TestProcess.start()
+	let options = interpreterOptions(process.options(driver.checkoutHome()))
+	let library = try libraryText(driver.checkoutHome(), name: CompareGenerator.ownership.libraryFile()) otherwise panic("fuzz: compare's generator of ownership has no library")
+	for seed in comparedOwnedSampleSeeds 'seeds'
+		let program = CompareGenerator.ownership.drawn(seed, library: library)
+		var errs = diag.ErrorList.create(0)
+		_ = driver.CompileStart.fromNothing(options).lowered(driver.ProgramSource.held(generatedPath, text: program.source.clone()), errs: errs)
+		if let wrong = try misjudgement(program.expected, accepts: errs.count() == 0) 'wrong'
+			panic("fuzz: seed {seed} is {wrong.rawValue}: {program.expected.writtenAs()}: {driver.joinErrors(errs)}")
+		end 'wrong'
+	end 'seeds'
+	process.ended()
+end 'programs of the ownership generator of compare are accepted, or refused where they are written to break a rule'

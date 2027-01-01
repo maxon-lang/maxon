@@ -363,6 +363,8 @@ A newer undecided verdict gets its own NOTE. A red verdict or a failed inquiry i
   again with the sanitizer's checks and run it once more, whatever its directives, and fail it for a `sanitizer:` line (exit 66)
   or a timeout. A report is a defect of the compiler or of the program, or a false positive of the pass, and the change that
   meets it fixes it. The run is native, so compute-heavy library code needs no marker for it.
+- **After a change of the checker that should change no answer** (a rewrite, a speed-up), run `maxon-dev compare
+  --base=<maxon of the base>` by hand before it lands (COMPILER.md, "Comparing the answers of two compilers"); no gate runs it.
 - **A bug in what a program does is a gap in the oracles too.** For a wrong value, a memory error, a leak, a hang or a
   race that the compiler let through, run the failing program under `maxon-dev interp` with the fix undone. If the
   interpreter reports it, no program had the shape: the fix's test is one, and `fuzz` gets the shape, shown by a run of its

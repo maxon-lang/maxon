@@ -1,0 +1,135 @@
+// The repair of a program that a compiler refused, so that what is left of it reaches the later stages: what the error names
+// is taken out, a statement at a time. It reads the program as its generator writes it, a statement on a line and each block
+// closed by an `end` with its label.
+
+// removedBlock is the program with the block that begins at the line of index replaced by a statement that does nothing.
+function removedBlock(lines StringList, index Count) returns String throws Miss
+	let head = try lines.get(index) otherwise throw Miss.notFound
+	let text = head.trim()
+	let label = try labelOf(text) otherwise throw Miss.notFound
+	if text.startsWith("{kwFunction} ") then throw Miss.notFound
+	var closing = "{kwEnd} '{label}'"
+	var last = index
+	for at in try index + 1 otherwise throw Miss.notFound upto lines.count() 'rest'
+		let line = lines.get(at)
+		let trimmed = line.trim()
+		if not trimmed.startsWith(closing) then continue 'rest'
+		last = at
+		// An `else` on the line that ends the block goes on to the block it names.
+		if trimmed.startsWith("{closing} {kwElse} ") 'goesOn'
+			closing = "{kwEnd} '{try labelOf(trimmed) otherwise panic("fuzz: an else with no label")}'"
+			continue 'rest'
+		end 'goesOn'
+		break 'rest'
+	end 'rest'
+	if last == index then throw Miss.notFound
+	return replacedLines(lines, first: index, last: last, by: "{indentOf(head)}{printNothing}")
+end 'removedBlock'
+
+// labelOf is the label that ends the line.
+function labelOf(line String) returns String throws Miss
+	let opened = try line.cutSuffix("'") otherwise throw Miss.notFound
+	let parts = opened.split("'")
+	if parts.count() < 2 then throw Miss.notFound
+	let label = parts.get(parts.count() - 1)
+	return label.clone()
+end 'labelOf'
+
+function indentOf(line String) returns String
+	var tabs = ""
+	var rest = line.clone()
+	while rest.startsWith("\t") 'tabs'
+		rest = (try rest.cutPrefix("\t") otherwise panic("fuzz: a line that starts with a tab has none to cut")).clone()
+		tabs = "{tabs}\t"
+	end 'tabs'
+	return tabs
+end 'indentOf'
+
+function replacedLines(lines StringList, first Count, last Count, by String) returns String
+	var kept = StringList.create(0)
+	for (at, line) in lines.enumerated() 'lines'
+		if at as Count == first then kept.push(by.clone())
+		if at as Count < first or at as Count > last then kept.push(line.clone())
+	end 'lines'
+	return kept.joined(separator: "\n")
+end 'replacedLines'
+
+// declarationOf is the line that declares the name.
+function declarationOf(lines StringList, name String) returns Count throws Miss
+	for (at, line) in lines.enumerated() 'lines'
+		let text = line.trim()
+		for opening in ["{kwLet} {name} ", "{kwVar} {name} ", "{kwFor} {name} "] as StringList 'openings'
+			if text.startsWith(opening) then return at as Count
+		end 'openings'
+	end 'lines'
+	throw Miss.notFound
+end 'declarationOf'
+
+// quotedName is the first name that the message quotes.
+function quotedName(message String) returns String throws Miss
+	let parts = message.split("'")
+	if parts.count() < 3 then throw Miss.notFound
+	let name = parts.get(1)
+	return name.clone()
+end 'quotedName'
+
+// removedStatement is the program without the statement at the line of index.
+function removedStatement(lines StringList, index Count) returns String throws Miss
+	let line = try lines.get(index) otherwise throw Miss.notFound
+	let text = line.trim()
+	if text.startsWith("{kwEnd} ") 'ends'
+		let label = try labelOf(text) otherwise throw Miss.notFound
+		return try removedBlock(lines, index: try headOf(lines, label: label, before: index))
+	end 'ends'
+	if text.endsWith("'") then return try removedBlock(lines, index: index)
+	let halves = text.split(" {kwThen} ")
+	if halves.count() == 2 'arm'
+		let pattern = halves.get(0)
+		let replaced = "{indentOf(line)}{pattern} {kwThen} {printNothing}"
+		if replaced != line then return replacedLines(lines, first: index, last: index, by: replaced)
+	end 'arm'
+	let replaced = "{indentOf(line)}{printNothing}"
+	if replaced != line and halves.count() != 2 then return replacedLines(lines, first: index, last: index, by: replaced)
+	return try removedBlock(lines, index: try enclosing(lines, index: index))
+end 'removedStatement'
+
+// headOf is the line that begins the block of the label, before the line of index.
+function headOf(lines StringList, label String, before Count) returns Count throws Miss
+	var at = before
+	while at > 0 'back'
+		at = at - 1
+		let line = try lines.get(at) otherwise panic("fuzz: a line past the program")
+		let text = line.trim()
+		if text.endsWith("'{label}'") and not text.startsWith("{kwEnd} '{label}'") then return at
+	end 'back'
+	throw Miss.notFound
+end 'headOf'
+
+// enclosing is the line that begins the block that holds the line of index.
+function enclosing(lines StringList, index Count) returns Count throws Miss
+	let line = try lines.get(index) otherwise throw Miss.notFound
+	let depth = indentOf(line).byteLength()
+	var at = index
+	while at > 0 'back'
+		at = at - 1
+		let above = try lines.get(at) otherwise panic("fuzz: a line past the program")
+		if above.trim().endsWith("'") and indentOf(above).byteLength() < depth then return at
+	end 'back'
+	throw Miss.notFound
+end 'enclosing'
+
+// repaired is the program without what the error at the line refuses, where the error has the code and says the message: the
+// statement there, or, where a value is left that had to be ended, the statement that declares it. It throws Miss where there
+// is nothing that it can take out.
+export function repaired(source String, code String, line Count, message String) returns String throws Miss
+	let lines = source.split("\n") as StringList
+	let index = try line - 1 otherwise throw Miss.notFound
+	if code == diag.errNotDroppable or code == diag.errTiedPromise 'ending'
+		if let name = try quotedName(message) 'named'
+			if let declared = try declarationOf(lines, name: name) 'declared'
+				return try removedStatement(lines, index: declared)
+			end 'declared'
+		end 'named'
+	end 'ending'
+	return try removedStatement(lines, index: index)
+end 'repaired'

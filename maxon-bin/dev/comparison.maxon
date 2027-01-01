@@ -1,0 +1,128 @@
+// What `maxon-dev compare` holds two compilers' answers about one program to: the same exit, the same diagnostics word for
+// word, no panic and no deadline of either, and the same IR of a program that both accept. Answers that are alike are held
+// to what the program was written to be.
+
+// CompilerAnswer is what a compiler answered about a program: what it said and exited with, or, where it did not come to an
+// answer, how it broke.
+union CompilerAnswer
+	answered(code ExitInt, said String)
+	broke(report String)
+
+	function accepted() returns bool
+		return match self 'answer'
+			answered(code, _) gives code == 0
+			broke(_) gives false
+		end 'answer'
+	end 'accepted'
+
+	// shown is the answer as a difference reports it.
+	function shown() returns String
+		return match self 'answer'
+			answered(code, said) gives "exit {code}\n{said}"
+			broke(report) gives "broke: {report}\n"
+		end 'answer'
+	end 'shown'
+
+	// identity is what of the answer a smaller program has to keep: its exit and the codes it names, or how it broke.
+	function identity() returns String
+		return match self 'answer'
+			answered(code, said) gives "{code}{answeredCodes(said)}"
+			broke(report) gives findingIdentity(FindingEvidence.death(WorkerRun.ofExit("", said: report)))
+		end 'answer'
+	end 'identity'
+end 'CompilerAnswer'
+
+// answeredCodes are the codes of the errors that said lists, each after a space.
+function answeredCodes(said String) returns String
+	let errs = try diag.errorsSaid(said) otherwise return " ?"
+	var codes = ""
+	for e in errs 'errors'
+		codes = "{codes} {e.code}"
+	end 'errors'
+	return codes
+end 'answeredCodes'
+
+// Difference is what the two compilers' answers differ by.
+type Difference
+	// identity is what a reduction of the program keeps.
+	export var identity as String
+	export var shown as String
+
+	static function make(consumes identity String, consumes shown String) returns Difference
+		return Difference{identity: identity, shown: shown}
+	end 'make'
+end 'Difference'
+
+// Same says that the two answers are one.
+enum Same implements Error
+	same
+end 'Same'
+
+// answerDifference is how the answers differ. An answer of a compiler that broke differs from every answer, its own twin too.
+function answerDifference(base CompilerAnswer, other CompilerAnswer) returns Difference throws Same
+	let same = match base 'base'
+		broke(_) gives false
+		answered(code, said) gives match other 'other'
+			broke(_) gives false
+			answered(otherCode, otherSaid) gives code == otherCode and said == otherSaid
+		end 'other'
+	end 'base'
+	if same then throw Same.same
+	return Difference.make("answers {base.identity()} / {other.identity()}", shown: "base: {base.shown()}other: {other.shown()}")
+end 'answerDifference'
+
+// Expected is what a generator wrote a program to be.
+union Expected
+	accepted
+	refused(rule String)
+
+	function breaksARule() returns bool
+		return match self 'expected'
+			accepted gives false
+			refused(_) gives true
+		end 'expected'
+	end 'breaksARule'
+
+	function writtenAs() returns String
+		return match self 'expected'
+			accepted gives "written to be accepted"
+			refused(rule) gives "written to break {rule}"
+		end 'expected'
+	end 'writtenAs'
+end 'Expected'
+
+// Misjudgement is an answer of both compilers that is not what the program was written for.
+enum Misjudgement
+	validRefused = "valid and refused"
+	brokenAccepted = "broken and accepted"
+end 'Misjudgement'
+
+// Met says that the answer is the one the program was written for.
+enum Met implements Error
+	met
+end 'Met'
+
+// misjudgement is what is wrong with accepting, or with refusing, a program that was written to be expected.
+function misjudgement(expected Expected, accepts bool) returns Misjudgement throws Met
+	if accepts != expected.breaksARule() then throw Met.met
+	return Misjudgement.brokenAccepted if accepts else Misjudgement.validRefused
+end 'misjudgement'
+
+// irDifference is the first line at which the two IR texts differ, below the last line of each that begins no indented one.
+function irDifference(base String, other String) returns Difference throws Same
+	if base == other then throw Same.same
+	let baseLines = base.split("\n")
+	let otherLines = other.split("\n")
+	var heading = ""
+	var at = 0 as Count
+	while at < baseLines.count() and at < otherLines.count() 'common'
+		let line = baseLines.get(at)
+		let there = otherLines.get(at)
+		if line != there then break 'common'
+		if not line.isEmpty() and not line.startsWith(" ") and not line.startsWith("\t") then heading = line.clone()
+		at = at + 1
+	end 'common'
+	let first = try baseLines.get(at) otherwise "(the end)"
+	let second = try otherLines.get(at) otherwise "(the end)"
+	return Difference.make("ir", shown: "the IR differs at line {at + 1 as Count}, in {heading}\nbase:  {first}\nother: {second}\n")
+end 'irDifference'

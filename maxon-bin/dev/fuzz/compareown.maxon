@@ -1,0 +1,1732 @@
+// The generator of ownership and lends of `maxon-dev compare`. A program is the library of compareown.txt, one to three
+// functions of random statements over what is owned, borrowed and lent to a coroutine, and a main that calls each once. It is
+// written to be accepted, or with one rule broken (OwnedBreak): the writer keeps for every name what may be done with it, so a
+// program does nothing that the rules refuse but the one thing it is broken by. Only what compilers say of a program is
+// compared, so nothing in one need end, find what it asks for or succeed when run.
+
+let ownedMaxFunctions = 3 as Count
+
+let ownedLeastStatements = 10 as Count
+
+let ownedExtraStatements = 12 as Count
+
+let ownedMaxDepth = 3 as Count
+
+// ownedTries is how many kinds of statement are drawn that have nothing to work on before a declaration is written.
+let ownedTries = 6 as Count
+
+let ownedBrokenPercent = 50 as Count
+
+// ownedEvenPercent is the chance of each of two forms of a statement.
+let ownedEvenPercent = 50 as Count
+
+let ownedLeavePercent = 30 as Count
+
+let ownedEndInArmPercent = 40 as Count
+
+// ownedRuleSeed keeps the draws that say what a seed breaks apart from those that write its program.
+let ownedRuleSeed = 1000000007 as Count
+
+// OwnedBreak is a rule that a program is written to break.
+export enum OwnedBreak
+	// useGone uses what was moved, ended or awaited.
+	useGone
+	// useStaleView uses a borrow after what it borrows from changed.
+	useStaleView
+	useLent
+	// changeHeld changes what a loop or a closure holds.
+	changeHeld
+	moveBorrowed
+	// moveInLoop moves a value of outside a loop in it and assigns no other.
+	moveInLoop
+	// leaveDue leaves a value that has to be ended at an exit or at the end of its scope.
+	leaveDue
+	// endInOneArm leaves an arm without the ending that another arm has.
+	endInOneArm
+	captureDue
+	// aliasChanged gives a call a place to change and another way to it.
+	aliasChanged
+	viewOutlives
+	// readUnset reads a variable that is assigned on one path only.
+	readUnset
+end 'OwnedBreak'
+
+typealias OwnedBreaks = Array with OwnedBreak
+
+// OwnedBroken is what a program is written to break.
+export union OwnedBroken
+	nothing
+	rule(broken OwnedBreak)
+end 'OwnedBroken'
+
+// OwnedProgram is a program of this generator.
+export type OwnedProgram
+	export var source as String
+	export var broken as OwnedBroken
+
+	static function make(consumes source String, consumes broken OwnedBroken) returns OwnedProgram
+		return OwnedProgram{source: source, broken: broken}
+	end 'make'
+end 'OwnedProgram'
+
+// ChanceTaken is which of the chances to break a rule a writer takes, counted as they pass.
+union ChanceTaken
+	none
+	at(index Count)
+end 'ChanceTaken'
+
+enum OwnedKind
+	text
+	pair
+	names
+	pairs
+	db
+	ledger
+	shape
+	closure
+	promise
+end 'OwnedKind'
+
+typealias OwnedKinds = Array with OwnedKind
+
+// OwnedState is where a name stands.
+enum OwnedState
+	// emptied is an array whose elements were all taken and ended.
+	emptied
+	held
+	// stale is a borrow whose lender changed.
+	stale
+	// parted is a pair whose left was moved out.
+	parted
+	// gone is what was moved, ended or awaited.
+	gone
+	unset
+
+	// rank orders the states as they meet where paths join: the higher one is what holds after.
+	function rank() returns Count
+		return match self 'state'
+			emptied gives 0
+			held gives 1
+			stale gives 2
+			parted gives 3
+			gone gives 4
+			unset gives 5
+		end 'state'
+	end 'rank'
+end 'OwnedState'
+
+// OwnedReply is what calling a closure or awaiting a promise gives.
+enum OwnedReply
+	number
+	text
+	nothing
+	db
+end 'OwnedReply'
+
+// OwnedUse is what a statement does with a name.
+enum OwnedUse
+	read
+	change
+	// mutate changes the value that the name holds, where change may also assign it one.
+	mutate
+	move
+end 'OwnedUse'
+
+// OwnedStatement is a kind of statement.
+enum OwnedStatement
+	declare
+	view
+	start
+	settle
+	inlineAwait
+	read
+	move
+	change
+	capture
+	attempt
+	deferred
+	branch
+	cases
+	loop
+	walk
+	late
+
+	function weight() returns Count
+		return match self 'statement'
+			declare or
+			read or
+			change or
+			branch gives 6
+			start or
+			move gives 5
+			settle gives 4
+			view or
+			capture or
+			attempt or
+			cases or
+			loop or
+			walk gives 3
+			inlineAwait gives 2
+			deferred or
+			late gives 1
+		end 'statement'
+	end 'weight'
+
+	function nests() returns bool
+		return match self 'statement'
+			branch or
+			cases or
+			loop or
+			walk or
+			late gives true
+			declare or
+			view or
+			start or
+			settle or
+			inlineAwait or
+			read or
+			move or
+			change or
+			capture or
+			attempt or
+			deferred gives false
+		end 'statement'
+	end 'nests'
+end 'OwnedStatement'
+
+// OwnedName is a variable, a parameter or a binding of the program being written.
+type OwnedName
+	export var name as String
+	export var kind as OwnedKind
+	export var state as OwnedState
+	export var mutable as bool
+	// owns is false for what is only borrowed, which nothing moves.
+	export var owns as bool
+	// view is a borrow that lasts until its last use, so that no loop reads one from outside it.
+	export var view as bool
+	// holds keeps its lenders as they are while it is in scope: a closure, or what a loop over them walks.
+	export var holds as bool
+	// lenders are what it borrows or, of a promise, what its coroutine reads, and written what that one changes.
+	export var lenders as StringList
+	export var written as StringList
+	export var reply as OwnedReply
+	export var depth as Count
+	export var loops as Count
+
+	static function make(consumes name String, kind OwnedKind) returns OwnedName
+		return OwnedName{name: name, kind: kind, state: OwnedState.held, mutable: false, owns: true, view: false, holds: false, lenders: StringList.create(0), written: StringList.create(0), reply: OwnedReply.number, depth: 0, loops: 0}
+	end 'make'
+
+	function firstLender() returns String
+		let lender = try lenders.get(0) otherwise panic("fuzz: a view of nothing")
+		return lender.clone()
+	end 'firstLender'
+
+	function hasToBeEnded() returns bool
+		return match self.kind 'kind'
+			db gives self.owns and self.state == OwnedState.held
+			ledger or
+			promise gives self.state == OwnedState.held
+			text or
+			pair or
+			names or
+			pairs or
+			shape or
+			closure gives false
+		end 'kind'
+	end 'hasToBeEnded'
+
+	// endedState is what an ending leaves.
+	function endedState() returns OwnedState
+		return OwnedState.emptied if self.kind == OwnedKind.ledger else OwnedState.gone
+	end 'endedState'
+end 'OwnedName'
+
+typealias OwnedNames = Array with OwnedName
+
+// OwnedRead is an expression that reads a String, and what whoever keeps it is lent.
+type OwnedRead
+	export var text as String
+	export var lends as StringList
+
+	static function make(consumes text String, consumes lends StringList) returns OwnedRead
+		return OwnedRead{text: text, lends: lends}
+	end 'make'
+end 'OwnedRead'
+
+typealias OwnedReads = Array with OwnedRead
+
+// OwnedArm is a block as written: its lines, what the names are after it, and whether it leaves rather than falls through.
+type OwnedArm
+	export var body as StringList
+	export var after as OwnedNames
+	export var leaves as bool
+
+	static function make(consumes body StringList, consumes after OwnedNames, leaves bool) returns OwnedArm
+		return OwnedArm{body: body, after: after, leaves: leaves}
+	end 'make'
+end 'OwnedArm'
+
+typealias OwnedArms = Array with OwnedArm
+
+// tagged is a String literal that no other program part can share: the prefix and the flag.
+function tagged(prefix String) returns String
+	return inQuotes("{prefix} {openBrace}flag{closeBrace}")
+end 'tagged'
+
+typealias OwnedWanted = function(OwnedName) returns bool
+
+// borrower is a name of the kind that reads the lender's value and owns none.
+function borrower(consumes name String, kind OwnedKind, consumes lender String) returns OwnedName
+	var made = OwnedName.make(name, kind: kind)
+	made.owns = false
+	made.lenders.push(lender)
+	return made
+end 'borrower'
+
+// interpolated is the String literal that holds the value of the expression.
+function interpolated(expression String) returns String
+	return inQuotes("{openBrace}{expression}{closeBrace}")
+end 'interpolated'
+
+function reported(expression String) returns String
+	return "{printCall}{interpolated(expression)}{printClose}"
+end 'reported'
+
+function printedAs(expression String) returns String
+	return "{printCall}{expression}{printClose}"
+end 'printedAs'
+
+type OwnedWriter
+	var rng as Rand
+	var lines as StringList
+	var env as OwnedNames
+	var depth as Count
+	var loops as Count
+	// serial numbers the names and the labels, each of which is used once.
+	var serial as Count
+	var budget as Count
+	// assigned are the names that the body of the innermost loop has assigned so far, whose move there is lawful.
+	var assigned as StringList
+	// movedForGood holds once a value of outside a loop has been moved in it.
+	var movedForGood as bool
+	var chances as OwnedBreaks
+	var taken as ChanceTaken
+
+	static function make(seed Count, consumes taken ChanceTaken) returns OwnedWriter
+		return OwnedWriter{rng: Rand.new(seed), lines: StringList.create(0), env: OwnedNames.create(0), depth: 0, loops: 0, serial: 0, budget: 0, assigned: StringList.create(0), movedForGood: false, chances: OwnedBreaks.create(0), taken: taken}
+	end 'make'
+
+	function fresh(mutates self, prefix String) returns String
+		self.serial = try self.serial + 1 otherwise panic("fuzz: more names than a Count")
+		return "{prefix}{self.serial}"
+	end 'fresh'
+
+	function put(mutates self, consumes line String)
+		self.lines.push(line)
+	end 'put'
+
+	function even(mutates self) returns bool
+		return self.rng.chance(ownedEvenPercent)
+	end 'even'
+
+	function introducer(mutates self, mutable bool) returns String
+		return kwVar if mutable else kwLet
+	end 'introducer'
+
+	function flagAbove(mutates self) returns String
+		return "flag > {self.rng.intn(4)}"
+	end 'flagAbove'
+
+	// takes counts a chance to break a rule, and says whether it is the one this program takes.
+	function takes(mutates self, rule OwnedBreak) returns bool
+		let index = self.chances.count()
+		self.chances.push(rule)
+		return match self.taken 'taken'
+			none gives false
+			at(chosen) gives chosen == index
+		end 'taken'
+	end 'takes'
+
+	// declared adds a name of the block being written.
+	function declared(mutates self, consumes declaredName OwnedName)
+		var name = declaredName
+		name.depth = self.depth
+		name.loops = self.loops
+		self.env.push(name)
+	end 'declared'
+
+	function named(name String) returns OwnedName
+		for each in self.env 'each'
+			if each.name == name then return each.clone()
+		end 'each'
+		panic("fuzz: a program names what it has not declared")
+	end 'named'
+
+	function setState(mutates self, name String, state OwnedState)
+		for mutates each in self.env 'each'
+			if each.name == name then each.state = state
+		end 'each'
+	end 'setState'
+
+	// spoil makes stale every borrow of the name, which has been changed or moved.
+	function spoil(mutates self, name String)
+		for mutates each in self.env 'each'
+			if each.view and each.name != name and each.lenders.contains(name) then each.state = OwnedState.stale
+		end 'each'
+	end 'spoil'
+
+	function lentToRead(name String) returns bool
+		for each in self.env 'each'
+			if each.kind == OwnedKind.promise and each.state == OwnedState.held and each.lenders.contains(name) then return true
+		end 'each'
+		return false
+	end 'lentToRead'
+
+	function lentToChange(name String) returns bool
+		for each in self.env 'each'
+			if each.kind == OwnedKind.promise and each.state == OwnedState.held and each.written.contains(name) then return true
+		end 'each'
+		return false
+	end 'lentToChange'
+
+	function lent(name String) returns bool
+		return self.lentToRead(name) or self.lentToChange(name)
+	end 'lent'
+
+	function pinned(name String) returns bool
+		for each in self.env 'each'
+			if each.holds and each.state == OwnedState.held and each.lenders.contains(name) then return true
+		end 'each'
+		return false
+	end 'pinned'
+
+	function allows(each OwnedName, doing OwnedUse) returns bool
+		return match doing 'doing'
+			read gives (each.state == OwnedState.held or each.state == OwnedState.parted) and not self.lentToChange(each.name) and (not each.view or each.loops == self.loops)
+			change gives each.mutable and (each.state != OwnedState.stale or each.view) and not self.lent(each.name) and not self.pinned(each.name) and self.mayBeAssigned(each)
+			mutate gives each.state == OwnedState.held and self.allows(each, doing: OwnedUse.change)
+			move gives each.owns and each.state == OwnedState.held and each.loops == self.loops and not self.lent(each.name) and not self.pinned(each.name)
+		end 'doing'
+	end 'allows'
+
+	// mayBeAssigned says no of a view whose source may not be read, which can be given nothing else, and of a Db or a ledger
+	// of outside a loop that holds nothing, which a `break` would leave with something to end.
+	function mayBeAssigned(each OwnedName) returns bool
+		if each.view then return self.allows(self.named(each.firstLender()), doing: OwnedUse.read)
+		return (each.kind != OwnedKind.db and each.kind != OwnedKind.ledger) or each.state == OwnedState.held or each.loops == self.loops
+	end 'mayBeAssigned'
+
+	// candidates are the names of the kind that the statement may work on.
+	function candidates(doing OwnedUse, kind OwnedKind) returns StringList
+		return self.namesAllowing(doing, wanted: function(each OwnedName) gives each.kind == kind)
+	end 'candidates'
+
+	function namesAllowing(doing OwnedUse, wanted OwnedWanted) returns StringList
+		var found = StringList.create(0)
+		for each in self.env 'each'
+			if wanted(each) and self.allows(each, doing: doing) then found.push(each.name.clone())
+		end 'each'
+		return found
+	end 'namesAllowing'
+
+	function oneOf(mutates self, names StringList) returns String throws Miss
+		if names.count() == 0 then throw Miss.notFound
+		let at = self.rng.intn(names.count())
+		let found = try names.get(at) otherwise panic("fuzz: a draw past its list")
+		return found.clone()
+	end 'oneOf'
+
+	function chosen(mutates self, doing OwnedUse, kind OwnedKind) returns String throws Miss
+		let found = self.candidates(doing, kind: kind)
+		return try self.oneOf(found)
+	end 'chosen'
+
+	function textReads() returns OwnedReads
+		var found = OwnedReads.create(0)
+		for each in self.env 'each'
+			if not self.allows(each, doing: OwnedUse.read) then continue
+			var lends = each.lenders.clone()
+			lends.push(each.name.clone())
+			if each.kind == OwnedKind.text then found.push(OwnedRead.make(each.name.clone(), lends: lends.clone()))
+			if each.kind != OwnedKind.pair then continue
+			if each.state == OwnedState.held then found.push(OwnedRead.make("{each.name}.left", lends: lends.clone()))
+			found.push(OwnedRead.make("{each.name}.right", lends: lends.clone()))
+		end 'each'
+		return found
+	end 'textReads'
+
+	function textRead(mutates self) returns OwnedRead throws Miss
+		let found = self.textReads()
+		if found.count() == 0 then throw Miss.notFound
+		let at = self.rng.intn(found.count())
+		let read = try found.get(at) otherwise panic("fuzz: a draw past its list")
+		return read.clone()
+	end 'textRead'
+
+	// useLine is a statement of one line that reads the name, or awaits it.
+	function useLine(mutates self, name String) returns String
+		let each = self.named(name)
+		return match each.kind 'kind'
+			text gives self.textUse(name)
+			pair gives self.pairUse(each)
+			names gives reported("held({name})")
+			pairs or
+			ledger gives reported("{name}.count()")
+			db gives reported("{name}.peek()" if self.even() else "{name}.n")
+			shape gives reported("sized({name})")
+			closure gives printedAs("{name}()") if each.reply == OwnedReply.text else reported("{name}()")
+			promise gives self.awaitLine(each)
+		end 'kind'
+	end 'useLine'
+
+	function textUse(mutates self, name String) returns String
+		let form = self.rng.intn(5)
+		if form == 0 then return reported("work({name})")
+		if form == 1 then return reported("perhaps(flag, s: {name})")
+		if form == 2 then return printedAs("{name}.clone() {kwIf} flag > 1 {kwElse} \"other\"")
+		if form == 3 'two'
+			if let other = try self.textRead() 'other'
+				return reported("two({name}, b: {other.text})")
+			end 'other'
+		end 'two'
+		return printedAs(name)
+	end 'textUse'
+
+	function pairUse(mutates self, each OwnedName) returns String
+		if each.state == OwnedState.parted then return printedAs("{each.name}.right")
+		let form = self.rng.intn(4)
+		if form == 0 then return printedAs("{each.name}.left")
+		if form == 1 then return printedAs("{each.name}.right")
+		if form == 2 then return reported("held({each.name}.items)")
+		return reported("whole({each.name})")
+	end 'pairUse'
+
+	function awaitLine(mutates self, each OwnedName) returns String
+		return match each.reply 'reply'
+			number or
+			text gives reported("{kwAwait} {each.name}")
+			nothing gives "{kwAwait} {each.name}"
+			db gives "sink({kwAwait} {each.name})"
+		end 'reply'
+	end 'awaitLine'
+
+	// changeLine is a statement of one line that changes what the name holds or assigns it.
+	function changeLine(mutates self, name String) returns String
+		let line = self.changeOf(name)
+		if line.startsWith("{name} = ") then self.assigned.push(name.clone())
+		return line
+	end 'changeLine'
+
+	function changeOf(mutates self, name String) returns String
+		let each = self.named(name)
+		self.spoil(name)
+		return match each.kind 'kind'
+			text gives self.textChange(each)
+			pair gives self.pairChange(each)
+			names gives self.namesChange(name)
+			pairs gives self.pairsChange(name)
+			db gives self.dbChange(each)
+			ledger gives self.ledgerChange(name)
+			shape gives self.shapeChange(name)
+			closure or
+			promise gives panic("fuzz: a closure or a promise is not changed")
+		end 'kind'
+	end 'changeOf'
+
+	function textChange(mutates self, each OwnedName) returns String
+		let name = each.name.clone()
+		if each.view and self.allows(self.named(each.firstLender()), doing: OwnedUse.read) 'view'
+			let source = each.firstLender()
+			self.setState(name, state: OwnedState.held)
+			return "{name} = {kwTry} {source}.get(anyIndex(flag)) {kwOtherwise} \"none\""
+		end 'view'
+		let grows = each.state == OwnedState.held and self.even()
+		self.setState(name, state: OwnedState.held)
+		return "{name} = {inQuotes("{openBrace}{name}{closeBrace} more")}" if grows else "{name} = {tagged("back")}"
+	end 'textChange'
+
+	function pairChange(mutates self, each OwnedName) returns String
+		let name = each.name.clone()
+		let form = self.rng.intn(4)
+		if each.state == OwnedState.gone 'revived'
+			self.setState(name, state: OwnedState.held)
+			return "{name} = Pair.make({tagged("l")}, right: \"r\")"
+		end 'revived'
+		if form == 0 or each.state == OwnedState.parted 'left'
+			self.setState(name, state: OwnedState.held)
+			return "{name}.left = {tagged("z")}"
+		end 'left'
+		if form == 1 then return "{name}.items.push({tagged("x")})"
+		if form == 2 then return "{name}.right = \"z\""
+		return reported("rename({name}, to: \"to\")")
+	end 'pairChange'
+
+	function namesChange(mutates self, name String) returns String
+		let form = self.rng.intn(4)
+		if self.named(name).state == OwnedState.gone or form == 0 'new'
+			self.setState(name, state: OwnedState.held)
+			return "{name} = Names.create(0)"
+		end 'new'
+		if form == 1 then return reported("grow({name})")
+		if form == 2 'both'
+			if let other = try self.textApartFrom(name) 'other'
+				return reported("both({name}, s: {other})")
+			end 'other'
+		end 'both'
+		return "{name}.push({tagged("q")})"
+	end 'namesChange'
+
+	// textApartFrom is a String that no way leads from into the name.
+	function textApartFrom(mutates self, name String) returns String throws Miss
+		var apart = StringList.create(0)
+		for read in self.textReads() 'reads'
+			if not read.lends.contains(name) then apart.push(read.text.clone())
+		end 'reads'
+		return try self.oneOf(apart)
+	end 'textApartFrom'
+
+	function pairsChange(mutates self, name String) returns String
+		let form = self.rng.intn(3)
+		if self.named(name).state == OwnedState.gone 'revived'
+			self.setState(name, state: OwnedState.held)
+			return "{name} = Pairs.create(0)"
+		end 'revived'
+		if form == 0 then return "{name}.clear()"
+		if form == 1 then return "{kwTry} {name}.set(anyIndex(flag), value: Pair.make(\"c\", right: \"d\")) {kwOtherwise} {kwIgnore}"
+		return "{name}.push(Pair.make(\"a\", right: {tagged("b")}))"
+	end 'pairsChange'
+
+	function dbChange(mutates self, each OwnedName) returns String
+		if each.state == OwnedState.gone 'revived'
+			self.setState(each.name, state: OwnedState.held)
+			return "{each.name} = Db.make(flag)"
+		end 'revived'
+		return "{each.name}.n = flag"
+	end 'dbChange'
+
+	function ledgerChange(mutates self, name String) returns String
+		self.setState(name, state: OwnedState.held)
+		return "{name}.push(Db.make(flag))"
+	end 'ledgerChange'
+
+	function shapeChange(mutates self, name String) returns String
+		self.setState(name, state: OwnedState.held)
+		return "{name} = Shape.named({tagged("again")})"
+	end 'shapeChange'
+
+	// giveLine is a statement of one line that moves the name away.
+	function giveLine(mutates self, name String) returns String
+		let each = self.named(name)
+		self.setState(name, state: OwnedState.gone)
+		self.spoil(name)
+		return match each.kind 'kind'
+			text gives "take({name})"
+			pair gives "eat({name})"
+			db gives "sink({name})" if self.even() else "{name}.abandon()"
+			names or
+			pairs or
+			ledger or
+			shape or
+			closure or
+			promise gives "{kwLet} {self.fresh("kept")} = {name}"
+		end 'kind'
+	end 'giveLine'
+
+	// mayGive is a name that a statement of one line can move away.
+	function mayGive(mutates self) returns String throws Miss
+		var found = self.candidates(OwnedUse.move, kind: OwnedKind.text)
+		found.append(self.candidates(OwnedUse.move, kind: OwnedKind.pair))
+		found.append(self.candidates(OwnedUse.move, kind: OwnedKind.db))
+		return try self.oneOf(found)
+	end 'mayGive'
+
+	// usable is every name that may be read, but for the promises, which settle awaits.
+	function usable() returns StringList
+		return self.namesAllowing(OwnedUse.read, wanted: function(each OwnedName) gives each.kind != OwnedKind.promise)
+	end 'usable'
+
+	function changeable() returns StringList
+		return self.namesAllowing(OwnedUse.change, wanted: function(each OwnedName) gives each.kind != OwnedKind.promise and each.kind != OwnedKind.closure)
+	end 'changeable'
+
+	// targetOf is a name that a statement could break the rule on, of those rules that a statement breaks.
+	function targetOf(mutates self, rule OwnedBreak) returns String throws Miss
+		var found = StringList.create(0)
+		for each in self.env 'each'
+			if self.breaks(each, rule: rule) then found.push(each.name.clone())
+		end 'each'
+		return try self.oneOf(found)
+	end 'targetOf'
+
+	function breaks(each OwnedName, rule OwnedBreak) returns bool
+		let isHeld = each.state == OwnedState.held
+		return match rule 'rule'
+			useGone gives (each.state == OwnedState.gone and each.kind != OwnedKind.closure) or each.state == OwnedState.parted
+			useStaleView gives each.state == OwnedState.stale
+			useLent gives isHeld and (self.lentToChange(each.name) or (self.lentToRead(each.name) and (each.mutable or (each.owns and (each.kind == OwnedKind.text or each.kind == OwnedKind.pair)))))
+			changeHeld gives isHeld and each.mutable and self.pinned(each.name)
+			moveBorrowed gives isHeld and not each.owns and not self.lentToChange(each.name)
+			moveInLoop gives isHeld and each.owns and each.loops < self.loops and not self.assigned.contains(each.name) and not self.lent(each.name) and not self.pinned(each.name) and (each.kind == OwnedKind.text or each.kind == OwnedKind.pair or each.kind == OwnedKind.db)
+			captureDue gives isHeld and each.hasToBeEnded() and each.kind != OwnedKind.ledger
+			aliasChanged gives isHeld and each.kind == OwnedKind.names and self.allows(each, doing: OwnedUse.change)
+			viewOutlives gives isHeld and each.view and each.mutable and not self.lent(each.name)
+			leaveDue or
+			endInOneArm or
+			readUnset gives false
+		end 'rule'
+	end 'breaks'
+
+	// planted writes the broken statement, where this is the chance that the program takes.
+	function planted(mutates self) returns bool
+		for rule in OwnedBreak.allCases 'rules'
+			let target = try self.targetOf(rule) otherwise continue 'rules'
+			if self.takes(rule) 'take'
+				self.breakWith(rule, name: target)
+				return true
+			end 'take'
+		end 'rules'
+		return false
+	end 'planted'
+
+	function breakWith(mutates self, rule OwnedBreak, name String)
+		match rule 'rule'
+			useGone then self.useGoneName(name)
+			useStaleView then self.put(self.useLine(name))
+			useLent then self.useLentName(name)
+			changeHeld then self.put(self.changeLine(name))
+			moveBorrowed then self.moveBorrowedName(name)
+			moveInLoop then self.moveForGood(name)
+			captureDue then self.capturedDue(name)
+			aliasChanged then self.aliased(name)
+			viewOutlives then self.outlived(name)
+			leaveDue or
+			endInOneArm or
+			readUnset then panic("fuzz: a rule that no statement of its own breaks")
+		end 'rule'
+	end 'breakWith'
+
+	function moveForGood(mutates self, name String)
+		self.movedForGood = true
+		self.put(self.giveLine(name))
+		for mutates each in self.env 'each'
+			if each.name == name then each.mutable = false
+		end 'each'
+	end 'moveForGood'
+
+	function useGoneName(mutates self, name String)
+		let each = self.named(name)
+		if each.state == OwnedState.parted 'parted'
+			self.put(reported("whole({name})") if self.even() else "eat({name})")
+			return
+		end 'parted'
+		self.put(self.useLine(name))
+	end 'useGoneName'
+
+	function useLentName(mutates self, name String)
+		let each = self.named(name)
+		if self.lentToChange(name) 'changed'
+			self.put(self.useLine(name))
+		end 'changed' else if each.mutable 'mutable'
+			self.put(self.changeLine(name))
+		end 'mutable' else 'owned'
+			self.put(self.giveLine(name))
+		end 'owned'
+	end 'useLentName'
+
+	function moveBorrowedName(mutates self, name String)
+		let each = self.named(name)
+		if each.kind == OwnedKind.names and self.even() 'element'
+			self.put("take({kwTry} {name}.get(0) {kwOtherwise} \"none\")")
+			return
+		end 'element'
+		self.put(self.giveLine(name))
+		self.setState(name, state: OwnedState.held)
+	end 'moveBorrowedName'
+
+	function capturedDue(mutates self, name String)
+		let each = self.named(name)
+		let closure = self.fresh("c")
+		let body = "{kwAwait} {name}" if each.kind == OwnedKind.promise else "{name}.n"
+		self.put("{kwLet} {closure} = {kwFunction}() {kwGives} {body}")
+		self.put(reported("{closure}()"))
+	end 'capturedDue'
+
+	function aliased(mutates self, name String)
+		let second = "first({name})" if self.even() else "{kwTry} {name}.get(0) {kwOtherwise} \"none\""
+		self.put(reported("both({name}, s: {second})"))
+	end 'aliased'
+
+	function outlived(mutates self, name String)
+		let each = self.named(name)
+		let source = try each.lenders.get(0) otherwise panic("fuzz: a view of nothing")
+		let local = self.fresh("n")
+		self.put("{kwLet} {local} = {tagged("n")}")
+		self.put("{name} = {kwTry} {source}.get(anyIndex(flag)) {kwOtherwise} {local}")
+		self.put(printedAs(name))
+	end 'outlived'
+
+	function declare(mutates self)
+		let form = self.rng.intn(10)
+		if form < 3 'text'
+			self.declareBound("s", kind: OwnedKind.text, value: tagged("s"))
+		end 'text' else if form == 3 'pair'
+			self.declareBound("p", kind: OwnedKind.pair, value: "Pair.make({tagged("l")}, right: {tagged("r")})")
+		end 'pair' else if form < 6 'names'
+			self.declareNames()
+		end 'names' else if form == 6 'pairs'
+			self.declarePairs()
+		end 'pairs' else if form == 7 'db'
+			self.declareBound("d", kind: OwnedKind.db, value: "Db.make(flag)")
+		end 'db' else if form == 8 'ledger'
+			self.declareLedger()
+		end 'ledger' else 'shape'
+			self.declareShape()
+		end 'shape'
+	end 'declare'
+
+	// declareBound declares a name of the kind, mutable by chance, that is bound to the value.
+	function declareBound(mutates self, prefix String, kind OwnedKind, value String)
+		let name = self.fresh(prefix)
+		var made = OwnedName.make(name.clone(), kind: kind)
+		made.mutable = self.even()
+		self.put("{self.introducer(made.mutable)} {name} = {value}")
+		self.declared(made)
+	end 'declareBound'
+
+	function declareNames(mutates self)
+		let name = self.fresh("a")
+		var made = OwnedName.make(name.clone(), kind: OwnedKind.names)
+		made.mutable = true
+		self.put("{kwVar} {name} = Names.create(0)")
+		self.put("{name}.push({tagged("x")})")
+		self.declared(made)
+	end 'declareNames'
+
+	function declarePairs(mutates self)
+		let name = self.fresh("rs")
+		var made = OwnedName.make(name.clone(), kind: OwnedKind.pairs)
+		made.mutable = true
+		self.put("{kwVar} {name} = Pairs.create(0)")
+		self.put("{name}.push(Pair.make(\"a\", right: \"b\"))")
+		self.declared(made)
+	end 'declarePairs'
+
+	function declareLedger(mutates self)
+		let name = self.fresh("dbs")
+		var made = OwnedName.make(name.clone(), kind: OwnedKind.ledger)
+		made.mutable = true
+		self.put("{kwVar} {name} = Dbs.create(0)")
+		if self.even() then self.put("{name}.push(Db.make(flag))")
+		self.declared(made)
+	end 'declareLedger'
+
+	function declareShape(mutates self)
+		let name = self.fresh("sh")
+		var made = OwnedName.make(name.clone(), kind: OwnedKind.shape)
+		made.mutable = self.even()
+		let value = "Shape.dot" if self.rng.intn(3) == 0 else "Shape.named({tagged("n")})"
+		self.put("{self.introducer(made.mutable)} {name} = {value}")
+		self.declared(made)
+	end 'declareShape'
+
+	// borrowing draws an array of the kind from that may be read, and gives it with a new name that borrows an element of it.
+	function borrowing(mutates self, from OwnedKind, prefix String, kind OwnedKind) returns (String, OwnedName) throws Miss
+		let array = try self.chosen(OwnedUse.read, kind: from)
+		let made = borrower(self.fresh(prefix), kind: kind, lender: array.clone())
+		return (array, made)
+	end 'borrowing'
+
+	function declareView(mutates self) throws Miss
+		var (source, made) = try self.borrowing(OwnedKind.names, prefix: "v", kind: OwnedKind.text)
+		let name = made.name.clone()
+		made.view = true
+		if self.even() 'fallback'
+			made.mutable = self.even()
+			self.put("{self.introducer(made.mutable)} {name} = {kwTry} {source}.get(anyIndex(flag)) {kwOtherwise} {tagged("first")}")
+		end 'fallback' else 'borrowed'
+			self.put("{kwLet} {name} = first({source})")
+		end 'borrowed'
+		self.declared(made)
+	end 'declareView'
+
+	// startedCall writes the call of an `async` and gives the promise it makes, which the caller names and declares or
+	// awaits at once.
+	function startedCall(mutates self) returns (String, OwnedName) throws Miss
+		var promise = OwnedName.make("", kind: OwnedKind.promise)
+		let form = self.rng.intn(10)
+		if form < 3 'texts'
+			let call = try self.textCall(form, promise: promise)
+			return (call, promise)
+		end 'texts'
+		if form == 3 then return ("later(flag)", promise)
+		if form == 4 'made'
+			promise.reply = OwnedReply.db
+			return ("Db.make(flag)", promise)
+		end 'made'
+		if form == 5 'grown'
+			let names = try self.chosen(OwnedUse.mutate, kind: OwnedKind.names)
+			self.spoil(names)
+			promise.written.push(names.clone())
+			return ("grow({names})", promise)
+		end 'grown'
+		if form == 6 'counted'
+			let names = try self.chosen(OwnedUse.read, kind: OwnedKind.names)
+			promise.lenders.push(names.clone())
+			return ("held({names})", promise)
+		end 'counted'
+		if form == 7 'renamed'
+			let pair = try self.chosen(OwnedUse.mutate, kind: OwnedKind.pair)
+			if self.named(pair).state != OwnedState.held then throw Miss.notFound
+			let to = try self.textApartFrom(pair)
+			self.spoil(pair)
+			promise.written.push(pair.clone())
+			self.lendRead(to, promise: promise)
+			return ("rename({pair}, to: {to})", promise)
+		end 'renamed'
+		if form == 8 'eaten'
+			let pair = try self.chosen(OwnedUse.move, kind: OwnedKind.pair)
+			self.setState(pair, state: OwnedState.gone)
+			self.spoil(pair)
+			promise.reply = OwnedReply.nothing
+			return ("eat({pair})", promise)
+		end 'eaten'
+		let pair = try self.chosen(OwnedUse.read, kind: OwnedKind.pair)
+		if self.named(pair).state != OwnedState.held then throw Miss.notFound
+		promise.lenders.push(pair.clone())
+		return ("whole({pair})" if self.even() else "held({pair}.items)", promise)
+	end 'startedCall'
+
+	// textCall is a call of work, two or three over Strings, which the promise reads.
+	function textCall(mutates self, more Count, mutates promise OwnedName) returns String throws Miss
+		var arguments = StringList.create(0)
+		for i in 0 upto try more + 1 otherwise panic("fuzz: arguments past a Count") 'arguments'
+			let read = try self.textRead()
+			promise.lenders.append(read.lends.clone())
+			arguments.push(read.text.clone() if i == 0 else "{"b" if i == 1 else "c"}: {read.text}")
+		end 'arguments'
+		let name = "work" if more == 0 else "two" if more == 1 else "three"
+		return "{name}({arguments.joined(separator: ", ")})"
+	end 'textCall'
+
+	// lendRead adds to what the promise reads the name that the expression reads, and what that borrows.
+	function lendRead(expression String, mutates promise OwnedName)
+		for read in self.textReads() 'reads'
+			if read.text == expression then promise.lenders.append(read.lends.clone())
+		end 'reads'
+	end 'lendRead'
+
+	function startPromise(mutates self) throws Miss
+		var (call, promise) = try self.startedCall()
+		let name = self.fresh("q")
+		promise.name = name.clone()
+		self.put("{kwLet} {name} = {kwAsync} {call}")
+		self.declared(promise)
+	end 'startPromise'
+
+	function settle(mutates self) throws Miss
+		var found = StringList.create(0)
+		for each in self.env 'each'
+			if each.kind == OwnedKind.promise and each.state == OwnedState.held and each.loops == self.loops then found.push(each.name.clone())
+		end 'each'
+		let name = try self.oneOf(found)
+		let each = self.named(name)
+		if each.reply == OwnedReply.db and self.even() 'kept'
+			let database = self.fresh("d")
+			self.put("{kwLet} {database} = {kwAwait} {name}")
+			self.setState(name, state: OwnedState.gone)
+			self.declared(OwnedName.make(database, kind: OwnedKind.db))
+			return
+		end 'kept'
+		if each.lenders.count() == 0 and each.written.count() == 0 and self.even() 'renamed'
+			var moved = each.clone()
+			moved.name = self.fresh("q")
+			self.put("{kwLet} {moved.name} = {name}")
+			self.setState(name, state: OwnedState.gone)
+			self.declared(moved)
+			return
+		end 'renamed'
+		for line in self.endingLines(each) 'lines'
+			self.put(line.clone())
+		end 'lines'
+		self.setState(name, state: OwnedState.gone)
+	end 'settle'
+
+	function inlineAwait(mutates self) throws Miss
+		var (call, promise) = try self.startedCall()
+		let awaited = "{kwAwait} {kwAsync} {call}"
+		if promise.reply == OwnedReply.db 'database'
+			self.put("sink({awaited})")
+		end 'database' else if promise.reply == OwnedReply.nothing 'nothing'
+			self.put(awaited)
+		end 'nothing' else if self.even() 'printed'
+			self.put(reported(awaited))
+		end 'printed' else 'bound'
+			let number = self.fresh("m")
+			self.put("{kwLet} {number} = {awaited}")
+			self.put(reported(number))
+		end 'bound'
+	end 'inlineAwait'
+
+	function readOne(mutates self) throws Miss
+		let found = self.usable()
+		let name = try self.oneOf(found)
+		if self.named(name).kind != OwnedKind.shape or self.even() 'line'
+			self.put(self.useLine(name))
+			return
+		end 'line'
+		let label = self.fresh("m")
+		let binding = self.fresh("t")
+		self.put("{kwMatch} {name} '{label}'")
+		self.put("\tnamed({binding}) {kwThen} {printedAs(binding)}")
+		self.put("\tdot {kwThen} {printNothing}")
+		self.put("{kwEnd} '{label}'")
+	end 'readOne'
+
+	function moveOne(mutates self) throws Miss
+		if self.loops > 0 and self.even() 'carried'
+			try self.moveAndAssign()
+			return
+		end 'carried'
+		var found = self.candidates(OwnedUse.move, kind: OwnedKind.text)
+		for kind in [OwnedKind.pair, OwnedKind.names, OwnedKind.pairs, OwnedKind.db, OwnedKind.ledger, OwnedKind.shape] as OwnedKinds 'kinds'
+			found.append(self.candidates(OwnedUse.move, kind: kind))
+		end 'kinds'
+		let name = try self.oneOf(found)
+		let each = self.named(name)
+		match each.kind 'kind'
+			text then self.moveText(each)
+			pair then self.movePair(each)
+			db then self.moveDb(name)
+			shape then self.moveShape(name)
+			names or
+			pairs or
+			ledger then self.rebind(each)
+			closure or
+			promise then panic("fuzz: a closure or a promise is not among what is moved")
+		end 'kind'
+	end 'moveOne'
+
+	// moveAndAssign moves a String of outside the loop and assigns another where it was.
+	function moveAndAssign(mutates self) throws Miss
+		var found = StringList.create(0)
+		for each in self.env 'each'
+			if each.kind == OwnedKind.text and each.owns and each.mutable and each.state == OwnedState.held and not self.lent(each.name) and not self.pinned(each.name) then found.push(each.name.clone())
+		end 'each'
+		let name = try self.oneOf(found)
+		self.put("take({name})")
+		self.spoil(name)
+		self.put("{name} = {tagged("again")}")
+		self.assigned.push(name.clone())
+	end 'moveAndAssign'
+
+	// rebind moves the value of the name to a new one.
+	function rebind(mutates self, each OwnedName)
+		var moved = each.clone()
+		moved.name = self.fresh("kept")
+		moved.mutable = each.kind == OwnedKind.ledger
+		self.put("{self.introducer(moved.mutable)} {moved.name} = {each.name}")
+		self.setState(each.name, state: OwnedState.gone)
+		self.spoil(each.name)
+		self.declared(moved)
+	end 'rebind'
+
+	// pushed moves the name into an array of the kind, and says whether there is one to take it.
+	function pushed(mutates self, name String, into OwnedKind) returns bool
+		let array = try self.chosen(OwnedUse.mutate, kind: into) otherwise return false
+		self.put("{array}.push({name})")
+		self.spoil(array)
+		self.setState(name, state: OwnedState.gone)
+		self.spoil(name)
+		return true
+	end 'pushed'
+
+	function moveText(mutates self, each OwnedName)
+		let form = self.rng.intn(5)
+		if form == 3 'chosen'
+			let made = OwnedName.make(self.fresh("kept"), kind: OwnedKind.text)
+			self.put("{kwLet} {made.name} = {each.name} {kwIf} flag > 1 {kwElse} \"other\"")
+			self.setState(each.name, state: OwnedState.gone)
+			self.spoil(each.name)
+			self.declared(made)
+			return
+		end 'chosen'
+		if form == 0 and self.pushed(each.name, into: OwnedKind.names) then return
+		if form == 1 'built'
+			let pair = self.fresh("p")
+			self.put("{kwVar} {pair} = Pair.make({each.name}, right: \"r\")")
+			self.setState(each.name, state: OwnedState.gone)
+			self.spoil(each.name)
+			var made = OwnedName.make(pair, kind: OwnedKind.pair)
+			made.mutable = true
+			self.declared(made)
+			return
+		end 'built'
+		if form == 2 'bound'
+			self.rebind(each)
+			return
+		end 'bound'
+		self.put(self.giveLine(each.name))
+	end 'moveText'
+
+	function movePair(mutates self, each OwnedName)
+		let form = self.rng.intn(4)
+		if form == 0 and self.pushed(each.name, into: OwnedKind.pairs) then return
+		if form == 1 'bound'
+			self.rebind(each)
+			return
+		end 'bound'
+		if form == 2 'field'
+			self.put("take({each.name}.left)")
+			self.spoil(each.name)
+			if each.mutable and self.even() 'back'
+				self.put("{each.name}.left = {tagged("new")}")
+			end 'back' else 'gone'
+				self.setState(each.name, state: OwnedState.parted)
+			end 'gone'
+			return
+		end 'field'
+		self.put(self.giveLine(each.name))
+	end 'movePair'
+
+	function moveDb(mutates self, name String)
+		let form = self.rng.intn(4)
+		if form == 0 'pushed'
+			if let ledger = try self.ledgerTaking() 'ledger'
+				self.put("{ledger}.push({name})")
+				self.setState(ledger, state: OwnedState.held)
+				self.setState(name, state: OwnedState.gone)
+				return
+			end 'ledger'
+		end 'pushed'
+		if form == 1 'bound'
+			self.rebind(self.named(name))
+			return
+		end 'bound'
+		self.put(self.giveLine(name))
+	end 'moveDb'
+
+	function ledgerTaking(mutates self) returns String throws Miss
+		var found = StringList.create(0)
+		for each in self.env 'each'
+			if each.kind == OwnedKind.ledger and (each.state == OwnedState.held or each.state == OwnedState.emptied) and each.loops == self.loops then found.push(each.name.clone())
+		end 'each'
+		return try self.oneOf(found)
+	end 'ledgerTaking'
+
+	function moveShape(mutates self, name String)
+		if self.even() 'bound'
+			self.rebind(self.named(name))
+			return
+		end 'bound'
+		let label = self.fresh("m")
+		let binding = self.fresh("t")
+		self.put("{kwMatch} {kwConsumes} {name} '{label}'")
+		self.put("\tnamed({binding}) {kwThen} take({binding})")
+		self.put("\tdot {kwThen} {printNothing}")
+		self.put("{kwEnd} '{label}'")
+		self.setState(name, state: OwnedState.gone)
+		self.spoil(name)
+	end 'moveShape'
+
+	function changeOne(mutates self) throws Miss
+		let found = self.changeable()
+		let name = try self.oneOf(found)
+		let each = self.named(name)
+		if each.kind == OwnedKind.ledger and each.state == OwnedState.gone then throw Miss.notFound
+		self.put(self.changeLine(name))
+	end 'changeOne'
+
+	// captured writes a closure over a String or an array of them: it takes over what it owns and borrows the rest.
+	function captureOne(mutates self) throws Miss
+		var found = self.candidates(OwnedUse.read, kind: OwnedKind.text)
+		found.append(self.candidates(OwnedUse.read, kind: OwnedKind.names))
+		let name = try self.oneOf(found)
+		let each = self.named(name)
+		if each.owns and not self.allows(each, doing: OwnedUse.move) then throw Miss.notFound
+		let reply = OwnedReply.text if each.kind == OwnedKind.text else OwnedReply.number
+		let body = interpolatedCapture(name) if each.kind == OwnedKind.text else "held({name})"
+		if each.owns 'taken'
+			self.setState(name, state: OwnedState.gone)
+			self.spoil(name)
+		end 'taken'
+		if each.kind == OwnedKind.text and self.even() 'inline'
+			self.put(reported("run({kwFunction}() {kwGives} {body})"))
+			return
+		end 'inline'
+		let closure = self.fresh("c")
+		var made = OwnedName.make(closure.clone(), kind: OwnedKind.closure)
+		made.reply = reply
+		if not each.owns 'borrows'
+			made.holds = true
+			made.lenders = each.lenders.clone()
+			made.lenders.push(name.clone())
+		end 'borrows'
+		self.put("{kwLet} {closure} = {kwFunction}() {kwGives} {body}")
+		self.declared(made)
+		self.put(self.useLine(closure))
+	end 'captureOne'
+
+	function attempt(mutates self)
+		let form = self.rng.intn(4)
+		if form == 0 'ignored'
+			self.put("{kwTry} check(flag) {kwOtherwise} {kwIgnore}")
+		end 'ignored' else if form == 1 and not self.anyDue() 'passed'
+			self.put("{kwTry} check(flag)")
+		end 'passed' else if form == 2 'handled'
+			self.handled()
+		end 'handled' else 'bound'
+			self.boundTry()
+		end 'bound'
+	end 'attempt'
+
+	function anyDue() returns bool
+		for each in self.env 'each'
+			if each.hasToBeEnded() then return true
+		end 'each'
+		return false
+	end 'anyDue'
+
+	// handled is a `try` whose handler leaves the function.
+	function handled(mutates self)
+		let value = self.fresh("t")
+		let label = self.fresh("h")
+		let before = self.env.clone()
+		let outer = self.open()
+		self.put(printedAs("e.message()"))
+		self.endDues(0, fromLoops: 0)
+		self.put("{kwReturn} 2")
+		let body = self.close(outer)
+		self.env = before
+		self.put("{kwLet} {value} = {kwTry} risky(flag) {kwOtherwise} (e) '{label}'")
+		self.lines.append(indented(body))
+		self.put("{kwEnd} '{label}'")
+		self.put(reported(value))
+	end 'handled'
+
+	function boundTry(mutates self)
+		let value = self.fresh("t")
+		let label = self.fresh("il")
+		var first = self.arm(false, statements: self.rng.intn(2))
+		first.body.insert(0, value: reported(value))
+		var arms = OwnedArms.create(0)
+		arms.push(first)
+		arms.push(OwnedArm.make(StringList.create(0), after: self.env.clone(), leaves: false))
+		self.endWhereEnded(arms)
+		self.mergeStates(arms)
+		self.conditional("{kwIf} {kwLet} {value} = {kwTry} risky(flag)", label: label, arms: arms)
+	end 'boundTry'
+
+	function deferred(mutates self) throws Miss
+		let read = try self.textRead()
+		if self.even() 'lazy'
+			self.put(reported("perhaps(flag, s: {read.text})"))
+			return
+		end 'lazy'
+		let truth = self.fresh("z")
+		self.put("{kwLet} {truth} = flag > 2 {kwAnd} work({read.text}) > 1")
+		self.put(printedAs("{read.text}.clone() {kwIf} {truth} {kwElse} \"other\""))
+	end 'deferred'
+
+	// open begins a block and gives the lines of the one around it, which close takes back.
+	function open(mutates self) returns StringList
+		self.depth = try self.depth + 1 otherwise panic("fuzz: blocks past a Count")
+		return exchange(self.lines, value: StringList.create(0))
+	end 'open'
+
+	function close(mutates self, consumes outer StringList) returns StringList
+		var kept = OwnedNames.create(0)
+		for each in self.env 'each'
+			if each.depth < self.depth then kept.push(each.clone())
+		end 'each'
+		self.env = kept
+		self.depth = try self.depth - 1 otherwise panic("fuzz: a block closed that was not opened")
+		if self.lines.count() == 0 then self.put(printNothing)
+		return exchange(self.lines, value: outer)
+	end 'close'
+
+	function endingLines(mutates self, each OwnedName) returns StringList
+		let name = each.name.clone()
+		if each.kind == OwnedKind.db then return ["sink({name})" if self.even() else "{name}.abandon()"] as StringList
+		if each.kind == OwnedKind.ledger 'drained'
+			let element = self.fresh("e")
+			let label = self.fresh("w")
+			let ending = "sink({element})" if self.even() else "{element}.abandon()"
+			return labelled("{kwFor} {element} {kwIn} {name}.drain()", label: label, body: [ending] as StringList)
+		end 'drained'
+		if each.reply != OwnedReply.db and self.even() then return ["{name}.cancel()"] as StringList
+		return [self.awaitLine(each)] as StringList
+	end 'endingLines'
+
+	// endDues ends every value that has to be, of those declared at fromDepth or deeper and in fromLoops loops or more:
+	// the coroutines first, which hold what they are lent.
+	function endDues(mutates self, fromDepth Count, fromLoops Count)
+		var due = OwnedNames.create(0)
+		for each in self.env 'promises'
+			if each.kind == OwnedKind.promise and each.hasToBeEnded() and each.depth >= fromDepth and each.loops >= fromLoops then due.push(each.clone())
+		end 'promises'
+		for each in self.env 'others'
+			if each.kind != OwnedKind.promise and each.hasToBeEnded() and each.depth >= fromDepth and each.loops >= fromLoops then due.push(each.clone())
+		end 'others'
+		for each in due 'due'
+			if self.takes(OwnedBreak.leaveDue) then continue
+			let ending = self.endingLines(each)
+			self.lines.append(ending)
+			self.setState(each.name, state: each.endedState())
+		end 'due'
+	end 'endDues'
+
+	// leave writes an exit of the block, after the endings it asks for.
+	function leave(mutates self)
+		let form = self.rng.intn(4 if self.loops > 0 else 2)
+		if form >= 2 'loop'
+			self.endDues(0, fromLoops: self.loops)
+			self.put(kwBreak if form == 2 else kwContinue)
+			return
+		end 'loop'
+		self.endDues(0, fromLoops: 0)
+		self.put("{kwThrow} Failure.broke" if form == 1 else "{kwReturn} 1")
+	end 'leave'
+
+	// arm writes a block of its own that starts with the names introduced.
+	function arm(mutates self, mayLeave bool, statements Count, introduced OwnedNames = OwnedNames.create(0)) returns OwnedArm
+		let before = self.env.clone()
+		let outer = self.open()
+		for name in introduced 'introduced'
+			self.declared(name.clone())
+		end 'introduced'
+		self.statements(statements)
+		let leaves = mayLeave and not self.movedForGood and self.rng.chance(ownedLeavePercent)
+		if leaves 'leaves'
+			self.leave()
+		end 'leaves' else 'falls'
+			self.endDues(self.depth, fromLoops: 0)
+		end 'falls'
+		let body = self.close(outer)
+		let after = exchange(self.env, value: before)
+		return OwnedArm.make(body, after: after, leaves: leaves)
+	end 'arm'
+
+	// endWhereEnded writes, in each arm that falls through, the ending of what another one does not have to end: one that
+	// ended it, or one that was not assigned it.
+	function endWhereEnded(mutates self, mutates arms OwnedArms)
+		for i in 0 upto self.env.count() 'names'
+			if not endedInSome(arms, at: i) then continue
+			for mutates arm in arms 'arms'
+				if arm.leaves then continue
+				let there = try arm.after.get(i) otherwise panic("fuzz: an arm that lost a name")
+				if not there.hasToBeEnded() then continue
+				if (there.kind != OwnedKind.ledger or goneInSome(arms, at: i)) and self.takes(OwnedBreak.endInOneArm) then continue
+				let ending = self.endingLines(there)
+				arm.body.append(ending)
+				var ended = there.clone()
+				ended.state = there.endedState()
+				try arm.after.set(i, value: ended) otherwise panic("fuzz: an arm that lost a name")
+			end 'arms'
+		end 'names'
+	end 'endWhereEnded'
+
+	function nameAt(index Count) returns OwnedName
+		let found = try self.env.get(index) otherwise panic("fuzz: a name past the names")
+		return found.clone()
+	end 'nameAt'
+
+	// mergeStates gives every name what it is where the arms that fall through meet.
+	function mergeStates(mutates self, arms OwnedArms)
+		for i in 0 upto self.env.count() 'names'
+			var merged = self.nameAt(i)
+			var first = true
+			for arm in arms 'arms'
+				if arm.leaves then continue
+				let there = try arm.after.get(i) otherwise panic("fuzz: an arm that lost a name")
+				if first or there.state.rank() > merged.state.rank() then merged.state = there.state
+				first = false
+			end 'arms'
+			self.env.set(i, value: merged)
+		end 'names'
+	end 'mergeStates'
+
+	function branch(mutates self)
+		let condition = self.flagAbove()
+		let first = self.fresh("b")
+		var one = self.arm(true, statements: self.rng.atLeast(1, extra: 3))
+		if self.rng.chance(ownedEndInArmPercent) then self.endInArm(one)
+		let other = self.even()
+		var two = OwnedArm.make(StringList.create(0), after: self.env.clone(), leaves: false)
+		if other then two = self.arm(not one.leaves, statements: self.rng.atLeast(1, extra: 3))
+		var arms = OwnedArms.create(0)
+		arms.push(one)
+		arms.push(two)
+		self.endWhereEnded(arms)
+		self.mergeStates(arms)
+		self.conditional("{kwIf} {condition}", label: first, arms: arms)
+	end 'branch'
+
+	// conditional writes the if of the header over the first of the two arms, and the second as its else.
+	function conditional(mutates self, header String, label String, arms OwnedArms)
+		let whenTrue = try arms.get(0) otherwise panic("fuzz: an arm that was pushed")
+		let whenFalse = try arms.get(1) otherwise panic("fuzz: an arm that was pushed")
+		self.put("{header} '{label}'")
+		self.lines.append(indented(whenTrue.body))
+		if whenFalse.body.count() == 0 'alone'
+			self.put("{kwEnd} '{label}'")
+			return
+		end 'alone'
+		let second = self.fresh("b")
+		self.put("{kwEnd} '{label}' {kwElse} '{second}'")
+		self.lines.append(indented(whenFalse.body))
+		self.put("{kwEnd} '{second}'")
+	end 'conditional'
+
+	// endInArm ends in the arm one value from outside it that has to be ended.
+	function endInArm(mutates self, mutates arm OwnedArm)
+		if arm.leaves then return
+		var found = project.CountList.create(0)
+		for (i, each) in arm.after.enumerated() 'names'
+			if each.hasToBeEnded() and each.loops == self.loops then found.push(i as Count)
+		end 'names'
+		if found.count() == 0 then return
+		let pick = self.rng.intn(found.count())
+		let at = try found.get(pick) otherwise panic("fuzz: a draw past its list")
+		let each = try arm.after.get(at) otherwise panic("fuzz: a name past the names")
+		var ended = each.clone()
+		let ending = self.endingLines(ended)
+		arm.body.append(ending)
+		ended.state = ended.endedState()
+		try arm.after.set(at, value: ended) otherwise panic("fuzz: a name past the names")
+	end 'endInArm'
+
+	function cases(mutates self)
+		if self.even() 'shape'
+			if let shape = try self.shapeToMatch() 'matched'
+				self.matchShape(shape)
+				return
+			end 'matched'
+		end 'shape'
+		self.matchMode()
+	end 'cases'
+
+	function shapeToMatch(mutates self) returns String throws Miss
+		return try self.chosen(OwnedUse.read, kind: OwnedKind.shape)
+	end 'shapeToMatch'
+
+	// matchMode is a match of three arms of one statement each, which may all end the same value.
+	function matchMode(mutates self)
+		let label = self.fresh("m")
+		var due = ""
+		if self.even() then due = try self.chosen(OwnedUse.move, kind: OwnedKind.db) otherwise ""
+		var arms = OwnedArms.create(0)
+		var left = false
+		for pattern in ["one", "two", "three"] 'arms'
+			let before = self.env.clone()
+			var line = printNothing
+			var leaves = false
+			if due != "" 'ends'
+				if pattern != "one" and self.takes(OwnedBreak.endInOneArm) 'kept'
+					line = printNothing
+				end 'kept' else 'ended'
+					line = self.giveLine(due)
+				end 'ended'
+			end 'ends' else if not left and pattern != "three" and not self.anyDue() and self.rng.chance(ownedLeavePercent) 'leaves'
+				line = "{kwThrow} Failure.broke" if self.even() else "{kwReturn} 1"
+				leaves = true
+				left = true
+			end 'leaves' else 'works'
+				line = self.oneLiner()
+			end 'works'
+			let after = exchange(self.env, value: before)
+			let body = ["\t{pattern} {kwThen} {line}"] as StringList
+			arms.push(OwnedArm.make(body, after: after, leaves: leaves))
+		end 'arms'
+		self.mergeStates(arms)
+		self.put("{kwMatch} mode '{label}'")
+		for arm in arms 'lines'
+			self.lines.append(arm.body.clone())
+		end 'lines'
+		self.put("{kwEnd} '{label}'")
+	end 'matchMode'
+
+	// oneLiner is a statement of one line that declares nothing and leaves nothing to end elsewhere.
+	function oneLiner(mutates self) returns String
+		let form = self.rng.intn(3)
+		if form == 0 'change'
+			if let line = try self.changeAny() 'changed'
+				return line
+			end 'changed'
+		end 'change'
+		if form == 1 'give'
+			if let name = try self.mayGive() 'given'
+				if self.named(name).kind != OwnedKind.db then return self.giveLine(name)
+			end 'given'
+		end 'give'
+		let found = self.usable()
+		let name = try self.oneOf(found) otherwise return printNothing
+		return self.useLine(name)
+	end 'oneLiner'
+
+	function changeAny(mutates self) returns String throws Miss
+		let found = self.changeable()
+		let name = try self.oneOf(found)
+		let each = self.named(name)
+		if (each.kind == OwnedKind.ledger or each.kind == OwnedKind.db) and each.state != OwnedState.held then throw Miss.notFound
+		return self.changeLine(name)
+	end 'changeAny'
+
+	function matchShape(mutates self, shape String)
+		let label = self.fresh("m")
+		let binding = self.fresh("t")
+		let moves = self.even() and self.allows(self.named(shape), doing: OwnedUse.move)
+		var bound = OwnedName.make(binding.clone(), kind: OwnedKind.text)
+		bound.owns = moves
+		bound.depth = self.depth
+		bound.loops = self.loops
+		if not moves 'lends'
+			bound.holds = true
+			bound.lenders.push(shape.clone())
+		end 'lends'
+		let before = self.env.clone()
+		if moves 'takes'
+			self.setState(shape, state: OwnedState.gone)
+			self.spoil(shape)
+		end 'takes'
+		let start = self.env.clone()
+		self.env.push(bound)
+		var line = printNothing
+		if not moves and self.takes(OwnedBreak.moveBorrowed) 'broken'
+			line = "take({binding})"
+		end 'broken' else if moves and self.even() 'moved'
+			line = "take({binding})"
+		end 'moved' else 'read'
+			line = self.useLine(binding)
+		end 'read'
+		_ = try self.env.pop() otherwise panic("fuzz: a binding that was pushed")
+		let first = exchange(self.env, value: start.clone())
+		let other = self.oneLiner()
+		let second = exchange(self.env, value: before)
+		var arms = OwnedArms.create(0)
+		arms.push(OwnedArm.make(StringList.create(0), after: first, leaves: false))
+		arms.push(OwnedArm.make(StringList.create(0), after: second, leaves: false))
+		self.mergeStates(arms)
+		self.put("{kwMatch} {"{kwConsumes} " if moves else ""}{shape} '{label}'")
+		self.put("\tnamed({binding}) {kwThen} {line}")
+		self.put("\tdot {kwThen} {other}")
+		self.put("{kwEnd} '{label}'")
+	end 'matchShape'
+
+	// repeated writes a loop of the header over an arm that starts with the names introduced.
+	function repeated(mutates self, header String, introduced OwnedNames)
+		let label = self.fresh("l")
+		self.loops = try self.loops + 1 otherwise panic("fuzz: loops past a Count")
+		let around = exchange(self.assigned, value: StringList.create(0))
+		let body = self.arm(false, statements: self.rng.atLeast(1, extra: 3), introduced: introduced)
+		self.loops = try self.loops - 1 otherwise panic("fuzz: a loop ended that had not begun")
+		self.assigned.append(around)
+		var arms = OwnedArms.create(0)
+		arms.push(body)
+		arms.push(OwnedArm.make(StringList.create(0), after: self.env.clone(), leaves: false))
+		self.mergeStates(arms)
+		let written = arms.get(0)
+		self.lines.append(labelled(header, label: label, body: written.body.clone()))
+	end 'repeated'
+
+	function loop(mutates self)
+		if self.even() 'while'
+			self.repeated("{kwWhile} {self.flagAbove()}", introduced: OwnedNames.create(0))
+			return
+		end 'while'
+		let index = self.fresh("i")
+		self.repeated("{kwFor} {index} {kwIn} 0 {kwUpto} 3", introduced: OwnedNames.create(0))
+	end 'loop'
+
+	// walk is a loop over the elements of an array: borrowed from it, or taken out of it.
+	function walk(mutates self) throws Miss
+		let form = self.rng.intn(3)
+		if form == 2 'drains'
+			try self.drainNames()
+			return
+		end 'drains'
+		var (array, made) = try self.borrowing(OwnedKind.names if form == 0 else OwnedKind.pairs, prefix: "e", kind: OwnedKind.text if form == 0 else OwnedKind.pair)
+		let element = made.name.clone()
+		made.holds = true
+		var introduced = OwnedNames.create(0)
+		introduced.push(made)
+		self.repeated("{kwFor} {element} {kwIn} {array}", introduced: introduced)
+	end 'walk'
+
+	function drainNames(mutates self) throws Miss
+		let array = try self.chosen(OwnedUse.mutate, kind: OwnedKind.names)
+		let element = self.fresh("e")
+		var introduced = OwnedNames.create(0)
+		introduced.push(OwnedName.make(element.clone(), kind: OwnedKind.text))
+		self.spoil(array)
+		self.setState(array, state: OwnedState.stale)
+		self.repeated("{kwFor} {element} {kwIn} {array}.drain()", introduced: introduced)
+		self.setState(array, state: OwnedState.held)
+	end 'drainNames'
+
+	// late declares a variable without a value, assigns it in the arms of an if and reads it.
+	function late(mutates self)
+		let name = self.fresh("u")
+		let first = self.fresh("b")
+		self.put("{kwVar} {name} {kwAs} String")
+		let both = not self.takes(OwnedBreak.readUnset)
+		self.put("{kwIf} {self.flagAbove()} '{first}'")
+		self.put("\t{name} = {tagged("one")}")
+		if both 'both'
+			let second = self.fresh("b")
+			self.put("{kwEnd} '{first}' {kwElse} '{second}'")
+			self.put("\t{name} = \"two\"")
+			self.put("{kwEnd} '{second}'")
+		end 'both' else 'alone'
+			self.put("{kwEnd} '{first}'")
+		end 'alone'
+		var made = OwnedName.make(name.clone(), kind: OwnedKind.text)
+		made.mutable = true
+		made.state = OwnedState.held if both else OwnedState.unset
+		self.declared(made)
+		self.put(printedAs(name))
+	end 'late'
+
+	function drawStatement(mutates self) returns OwnedStatement
+		let nesting = self.depth < ownedMaxDepth and self.budget > 0
+		var total = 0 as Count
+		for kind in OwnedStatement.allCases 'weights'
+			if nesting or not kind.nests() then total = try total + kind.weight() otherwise panic("fuzz: weights past a Count")
+		end 'weights'
+		var left = self.rng.intn(total)
+		for kind in OwnedStatement.allCases 'kinds'
+			if not nesting and kind.nests() then continue
+			if left < kind.weight() then return kind
+			left = try left - kind.weight() otherwise panic("fuzz: a draw below its weight")
+		end 'kinds'
+		panic("fuzz: a draw past the weights")
+	end 'drawStatement'
+
+	function write(mutates self, kind OwnedStatement) throws Miss
+		match kind 'kind'
+			declare then self.declare()
+			view then try self.declareView()
+			start then try self.startPromise()
+			settle then try self.settle()
+			inlineAwait then try self.inlineAwait()
+			read then try self.readOne()
+			move then try self.moveOne()
+			change then try self.changeOne()
+			capture then try self.captureOne()
+			attempt then self.attempt()
+			deferred then try self.deferred()
+			branch then self.branch()
+			cases then self.cases()
+			loop then self.loop()
+			walk then try self.walk()
+			late then self.late()
+		end 'kind'
+	end 'write'
+
+	function statement(mutates self)
+		if self.planted() then return
+		for _ in 0 upto ownedTries 'tries'
+			let kind = self.drawStatement()
+			try self.write(kind) otherwise continue 'tries'
+			return
+		end 'tries'
+		self.declare()
+	end 'statement'
+
+	function statements(mutates self, count Count)
+		var written = 0 as Count
+		while written < count and self.budget > 0 'each'
+			self.budget = self.budget - 1
+			self.statement()
+			written = written + 1
+		end 'each'
+	end 'statements'
+
+	function function(mutates self, name String) returns StringList
+		self.env = OwnedNames.create(0)
+		var names = OwnedName.make("names", kind: OwnedKind.names)
+		names.owns = false
+		self.env.push(names)
+		var database = OwnedName.make("lent", kind: OwnedKind.db)
+		database.owns = false
+		self.env.push(database)
+		var given = OwnedName.make("given", kind: OwnedKind.text)
+		given.owns = false
+		self.env.push(given)
+		self.lines = StringList.create(0)
+		self.budget = self.rng.atLeast(ownedLeastStatements, extra: ownedExtraStatements)
+		for _ in 0 upto self.rng.atLeast(2, extra: 3) 'declarations'
+			self.declare()
+		end 'declarations'
+		self.statements(self.budget)
+		self.endDues(0, fromLoops: 0)
+		self.put("{kwReturn} 0")
+		let header = "{kwFunction} {name}(flag Num, mode Mode, names Names, lent Db, given String) {kwReturns} Num {kwThrows} Failure"
+		return block(header, label: name, body: self.lines.clone())
+	end 'function'
+
+	// program is the library, the functions and the main that calls each.
+	function program(mutates self, library String) returns String
+		var body = StringList.create(0)
+		var calls = ["{kwVar} names = Names.create(0)", "names.push(\"a\")", "{kwLet} d = Db.make(1)"] as StringList
+		for number in 0 upto self.rng.atLeast(1, extra: ownedMaxFunctions) 'functions'
+			let name = "f{number}"
+			body.append(self.function(name))
+			body.push("")
+			let call = "{kwTry} {name}(2, mode: Mode.one, names: names, lent: d, given: \"g\") {kwOtherwise} 7"
+			calls.push(reported(call))
+		end 'functions'
+		calls.push("d.abandon()")
+		calls.push("{kwReturn} 0")
+		body.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
+		return programText(library, body: body.joined(separator: "\n"))
+	end 'program'
+end 'OwnedWriter'
+
+// interpolatedCapture is the body of a closure that gives a String made of the name.
+function interpolatedCapture(name String) returns String
+	return inQuotes("<{openBrace}{name}{closeBrace}>")
+end 'interpolatedCapture'
+
+function endedInSome(arms OwnedArms, at Count) returns bool
+	for arm in arms 'arms'
+		if arm.leaves then continue
+		let each = try arm.after.get(at) otherwise panic("fuzz: an arm that lost a name")
+		if not each.hasToBeEnded() then return true
+	end 'arms'
+	return false
+end 'endedInSome'
+
+function goneInSome(arms OwnedArms, at Count) returns bool
+	for arm in arms 'arms'
+		if arm.leaves then continue
+		let each = try arm.after.get(at) otherwise panic("fuzz: an arm that lost a name")
+		if each.state == OwnedState.gone then return true
+	end 'arms'
+	return false
+end 'goneInSome'
+
+// generateOwned is the program of the seed. About half break no rule. The others break one: the program is written once to
+// count the chances it has, then again taking one of them, a rule first and then one of that rule's chances, so that a rule
+// with few chances is broken as often as one with many.
+export function generateOwned(seed Count, library String) returns OwnedProgram
+	var whole = OwnedWriter.make(seed, taken: ChanceTaken.none)
+	var source = whole.program(library)
+	var draws = Rand.new(try seed + ownedRuleSeed otherwise panic("fuzz: a seed past 64 bits"))
+	let chances = whole.chances.clone()
+	if not draws.chance(ownedBrokenPercent) or chances.count() == 0 then return OwnedProgram.make(source, broken: OwnedBroken.nothing)
+	var rules = OwnedBreaks.create(0)
+	for each in chances 'rules'
+		if not rules.contains(each) then rules.push(each)
+	end 'rules'
+	let pick = draws.intn(rules.count())
+	let rule = try rules.get(pick) otherwise panic("fuzz: a draw past its list")
+	var places = project.CountList.create(0)
+	for (i, each) in chances.enumerated() 'places'
+		if each == rule then places.push(i as Count)
+	end 'places'
+	let chance = draws.intn(places.count())
+	let place = try places.get(chance) otherwise panic("fuzz: a draw past its list")
+	var broken = OwnedWriter.make(seed, taken: ChanceTaken.at(place))
+	return OwnedProgram.make(broken.program(library), broken: OwnedBroken.rule(rule))
+end 'generateOwned'

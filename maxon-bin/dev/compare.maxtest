@@ -1,0 +1,72 @@
+// comparedRefusal is an answer that refuses a program with the diagnostic of the code at the line.
+function comparedRefusal(code String, line Count) returns CompilerAnswer
+	return CompilerAnswer.answered(1, said: "error {code}: main.maxon:{line}:9: use of moved value 's'\n")
+end 'comparedRefusal'
+
+function requireDifference(base CompilerAnswer, other CompilerAnswer, identity String) throws TestFailure
+	let difference = try answerDifference(base, other: other) otherwise panic("compare: the two answers are read as one")
+	try Expect.equal(difference.identity, expected: identity)
+end 'requireDifference'
+
+test 'answers that say the same are no difference'
+	if let difference = try answerDifference(comparedRefusal("E3102", line: 8), other: comparedRefusal("E3102", line: 8)) 'alike'
+		try Expect.fail("two answers alike differ: {difference.shown}")
+	end 'alike'
+end 'answers that say the same are no difference'
+
+test 'answers differ by a word of a diagnostic, by the exit, or because a compiler broke, its twin too'
+	try requireDifference(comparedRefusal("E3102", line: 8), other: comparedRefusal("E3102", line: 9), identity: "answers 1 E3102 / 1 E3102")
+	try requireDifference(comparedRefusal("E3102", line: 8), other: CompilerAnswer.answered(0, said: ""), identity: "answers 1 E3102 / 0")
+	let died = CompilerAnswer.broke("signal 11\n")
+	try requireDifference(died.clone(), other: died.clone(), identity: "answers {died.identity()} / {died.identity()}")
+end 'answers differ by a word of a diagnostic, by the exit, or because a compiler broke, its twin too'
+
+test 'an answer that both give is a finding where it is not the one the program was written for'
+	let lawful = Expected.accepted
+	let unlawful = Expected.refused("leaveDue")
+	let refused = try misjudgement(lawful, accepts: false) otherwise panic("compare: a valid program that is refused is taken for met")
+	try Expect.equal(refused.rawValue, expected: "valid and refused")
+	let accepted = try misjudgement(unlawful, accepts: true) otherwise panic("compare: a broken program that is accepted is taken for met")
+	try Expect.equal(accepted.rawValue, expected: "broken and accepted")
+	if let wrong = try misjudgement(lawful, accepts: true) 'accepted'
+		try Expect.fail("a valid program that is accepted is {wrong.rawValue}")
+	end 'accepted'
+	if let wrong = try misjudgement(unlawful, accepts: false) 'refused'
+		try Expect.fail("a broken program that is refused is {wrong.rawValue}")
+	end 'refused'
+end 'an answer that both give is a finding where it is not the one the program was written for'
+
+test 'the difference of two texts of IR is their first line apart, in the function that holds it'
+	let base = "func @f0\n  b0:\n    add\nfunc @main\n"
+	if let difference = try irDifference(base, other: base) 'alike'
+		try Expect.fail("one text differs from itself: {difference.shown}")
+	end 'alike'
+	let changed = try irDifference(base, other: "func @f0\n  b0:\n    sub\nfunc @main\n") otherwise panic("compare: two texts of IR are read as one")
+	try Expect.equal(changed.identity, expected: "ir")
+	try Expect.equal(changed.shown, expected: "the IR differs at line 3, in func @f0\nbase:      add\nother:     sub\n")
+	let longer = try irDifference("func @f0", other: "func @f0\nfunc @main") otherwise panic("compare: a text and a longer one are read as one")
+	try Expect.equal(longer.shown, expected: "the IR differs at line 2, in func @f0\nbase:  (the end)\nother: func @main\n")
+end 'the difference of two texts of IR is their first line apart, in the function that holds it'
+
+// requireRefusedFlag requires that the command does not take the flags.
+function requireRefusedFlag(flags StringArray) throws TestFailure
+	if let options = try readCompareOptions(flags) 'taken'
+		try Expect.fail("{flags.joined(separator: " ")} is taken, with {options.generators.count()} generators")
+	end 'taken'
+end 'requireRefusedFlag'
+
+test 'seeds take the generators in turn, and --generator= takes the name of one of them alone'
+	let every = try readCompareOptions(["compare", "--base=maxon"] as StringArray) otherwise panic("compare: its flags are refused")
+	try Expect.equal(every.generators.count(), expected: CompareGenerator.allCases.count())
+	var seed = 0 as Count
+	for generator in CompareGenerator.allCases 'generators'
+		try Expect.equal(every.generatorOf(seed).name, expected: generator.name)
+		try Expect.equal(every.generatorOf(seed + every.generators.count()).name, expected: generator.name)
+		let one = try readCompareOptions(["compare", "--base=maxon", "--generator={generator.name}"] as StringArray) otherwise panic("compare: the name of a generator is refused")
+		try Expect.equal(one.generators.count(), expected: 1)
+		try Expect.equal(one.generatorOf(seed).name, expected: generator.name)
+		seed = seed + 1
+	end 'generators'
+	try requireRefusedFlag(["compare", "--base=maxon", "--generator=nothing"] as StringArray)
+	try requireRefusedFlag(["compare"] as StringArray)
+end 'seeds take the generators in turn, and --generator= takes the name of one of them alone'

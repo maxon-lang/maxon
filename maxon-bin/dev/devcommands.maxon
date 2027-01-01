@@ -9,10 +9,20 @@ type DevCommands implements driver.ProgramCommands
 		let fuzz = [fuzzCommandName]
 		let lanes = fuzzLaneFlags() if described else ""
 		var commands = commandline.CommandEntries.create(0)
-		commands.push(commandline.CommandEntry.make(fuzzCommandName, output: commandline.CommandOutput.ordinary, arguments: "", summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone. Choose one lane per run with one of {lanes}.{commandline.paragraphSeparator}Exit 0 every seed passed; 1 every seed was judged and one failed; 2 the run judged nothing it can be held to: the command line is refused, or the run could not be carried out.", forTheCompiler: true, buildCache: commandline.BuildCache.untaken, compiling: commandline.Compiling.always, least: 0, most: commandline.MostWords.atMost(0), verbs: commandline.Verbs.without, refused: commandline.answeringRefusedExitCode).asRunner())
+		commands.push(generatingCommand(fuzzCommandName, summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone. Choose one lane per run with one of {lanes}.{commandline.paragraphSeparator}Exit 0 every seed passed; 1 every seed was judged and one failed; 2 the run judged nothing it can be held to: the command line is refused, or the run could not be carried out."))
 		let kinds = driver.fileKinds(driver.SourceKinds.run) if described else ""
 		commands.push(commandline.CommandEntry.make(waitscanCommandName, output: commandline.CommandOutput.ordinary, arguments: "<file|directory>...", summary: "Report the loops that sleep or yield or end on time alone, in programs, tests and spec cases.", detail: "A directory is walked for files with these suffixes: {kinds}. A loop is reported when its body, its nested blocks and the closures written in it included, or the condition of a `while` holds a call that sleeps or yields by name, or a call of a function of the same file that makes one; a call that `async` starts runs beside the loop and does not count. A `while` is also reported when it ends on time alone: every way out of it lies under clock readings and values that the loop cannot change, and at least one under a clock; a call that the scan cannot see into is a way out on a state. Of a spec file, the cases that some target runs are read, and a program that claims a compile error is not. Each loop is named by its function, method, test or spec case and by its label. Also reported: each name of `tests/support/runtime/` that `runtime/` declares too, and how many calls that sleep stand in no loop. A text that does not parse is listed as skipped, with each error.{commandline.paragraphSeparator}Exit 0 when the scan ran, whatever it found; 1 a path cannot be read, or the command line is wrong.", forTheCompiler: true, buildCache: commandline.BuildCache.untaken, compiling: commandline.Compiling.never, least: 1, most: commandline.MostWords.unlimited, verbs: commandline.Verbs.without, refused: commandline.refusedExitCode))
+		let generators = compareGeneratorNames() if described else ""
+		commands.push(generatingCommand(compareCommandName, summary: "Give random programs to two compilers and report every difference between their answers.", detail: "Each program is written once and both compilers check that file, and build its IR where they accept it. Compared are the exit, the diagnostics word for word and the IR; a panic or a deadline of either is a difference, of both too. A program that both refuse alike is repaired, by taking out what the message names, and compared again. A difference is reported with its seed, both answers and the program, reduced. Answers that are alike and are not what the program was written for, a program written to be accepted that is refused or one written to break a rule that is accepted, are findings too.{commandline.paragraphSeparator}Exit 0 nothing was found; 1 something was; 2 the command line is refused, or the run could not be carried out."))
+		let compare = [compareCommandName]
 		var options = commandline.OptionEntries.create(0)
+		options.push(commandline.OptionEntry.make(compareBaseFlag, value: "<path>", description: "The compiler to hold the other to, which the run copies once.", commands: compare))
+		options.push(commandline.OptionEntry.make(compilerFlag, value: "<path>", description: "The other compiler, in place of the running program.", commands: compare))
+		options.push(commandline.OptionEntry.make(compareGeneratorFlag, value: "<name>", description: "Draw the programs of the one generator that <name> names ({generators}); without it each seed takes the next of them.", commands: compare))
+		options.push(commandline.OptionEntry.make(fuzzSeedFlag, value: "<n>", description: "The first seed of the run.", commands: compare))
+		options.push(commandline.OptionEntry.make(fuzzCountFlag, value: "<n>", description: "How many programs the run compares.", commands: compare))
+		options.push(commandline.OptionEntry.make(fuzzKeepFlag, value: "<dir>", description: "Keep the programs that differ in <dir>.", commands: compare))
+		options.push(commandline.OptionEntry.make(fuzzDumpFlag, value: "", description: "Print the program of --seed and run nothing.", commands: compare))
 		options.push(commandline.OptionEntry.make(fuzzSeedFlag, value: "<n>", description: "The first seed of the run.", commands: fuzz))
 		options.push(commandline.OptionEntry.make(fuzzCountFlag, value: "<n>", description: "How many programs the run writes.", commands: fuzz))
 		options.push(commandline.OptionEntry.make(fuzzSchedulesFlag, value: "<n>", description: "How many schedules each program of {fuzzConcurrentFlag} runs under.", commands: fuzz))
@@ -55,6 +65,7 @@ type DevCommands implements driver.ProgramCommands
 
 	function run(command String, rest StringArray, options driver.Options) returns ExitCode throws ast.OutputRefusal
 		if command == fuzzCommandName then return fuzzCommand(rest, given: options)
+		if command == compareCommandName then return compareCommand(rest, given: options)
 		if command == waitscanCommandName then return waitscanCommand(rest)
 		if command == corpusCommandName then return try testCommand(rest, given: options, mode: TestMode.corpus)
 		if command == commandline.specTestCommandName then return try testCommand(rest, given: options, mode: TestMode.specs)
@@ -67,6 +78,11 @@ type DevCommands implements driver.ProgramCommands
 		return try runFixes(paths, checkOnly: checkOnly, options: options, choices: choices)
 	end 'fixSpecFiles'
 end 'DevCommands'
+
+// generatingCommand is the row of a command that writes its own programs: it reads no words, and compiles them.
+function generatingCommand(name String, summary String, detail String) returns commandline.CommandEntry
+	return commandline.CommandEntry.make(name, output: commandline.CommandOutput.ordinary, arguments: "", summary: summary, detail: detail, forTheCompiler: true, buildCache: commandline.BuildCache.untaken, compiling: commandline.Compiling.always, least: 0, most: commandline.MostWords.atMost(0), verbs: commandline.Verbs.without, refused: commandline.answeringRefusedExitCode).asRunner()
+end 'generatingCommand'
 
 // fuzzLaneFlags lists the flags that choose a lane.
 function fuzzLaneFlags() returns String
