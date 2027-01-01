@@ -795,9 +795,9 @@ function recordWalk(c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.
 	let method = current.info.signature()
 	var cursor = source.brand.clone()
 	var cursorTy = source.ty.clone()
-	if factory.found 'made'
+	if let made = try factory.given() 'made'
 		cursor = calledBrand(c, p: p, ms: ms, method: factory.info.signature(), receiver: source)
-		cursorTy = SeenType.holding(factory.result)
+		cursorTy = SeenType.holding(made)
 	end 'made'
 	var element = ast.Branding.unbranded
 	if let bounded = try cursorBound(c, p: p, ms: ms, source: source, factory: factory, method: method) 'throughBound'
@@ -813,7 +813,7 @@ end 'recordWalk'
 // cursorBound is what the cursor that a bound's factory makes of source is read through: the bound that its interface puts on
 // it, where there is one. method is what is called on the cursor.
 function cursorBound(c Checker, p ast.Project, mutates ms ast.ModuleState, source Through, factory ProtocolCall, method ast.FuncID) returns Through throws ast.Miss
-	if not factory.found or factory.info.kind != ast.CallKind.callBound then throw ast.Miss.notFound
+	if not factory.found() or factory.info.kind != ast.CallKind.callBound then throw ast.Miss.notFound
 	let want = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, fn: method)).ownerTy
 	return try madeCursorThrough(c, p: p, ms: ms, collection: source, factory: declaredFunc(p, ms: ms, fn: factory.info.signature()), want: want)
 end 'cursorBound'
@@ -949,10 +949,10 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let walked = brandOf(c, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
 	// What the type declares outranks what its extensions add: its own factory is called though an extension makes it a cursor.
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
-	if not isCursor(c, p: p, ms: ms, t: t, extended: false) and (own.found or not isCursor(c, p: p, ms: ms, t: t, extended: true)) 'factory'
+	if not isCursor(c, p: p, ms: ms, t: t, extended: false) and (own.found() or not isCursor(c, p: p, ms: ms, t: t, extended: true)) 'factory'
 		if refusedHook(c, p: p, ms: ms, node: s, t: t, name: createIteratorMethod, errs: errs) then return ast.failedType
-		factory = own if own.found else extendedProtocolCall(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
-		if not factory.found 'none'
+		factory = own if own.found() else extendedProtocolCall(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
+		let made = try factory.given() otherwise 'none'
 			failNotIterable(c, p: p, ms: ms, s: s, t: typed, errs: errs)
 			return ast.failedType
 		end 'none'
@@ -963,7 +963,7 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			end 'otherError'
 		end 'throws'
 		if refuseUnclaimed(c, p: p, ms: ms, s: s, t: t, call: factory, name: createIteratorMethod, errs: errs) then return ast.failedType
-		cursor = ast.contentType(ms.types, reads: p.types, t: factory.result)
+		cursor = ast.contentType(ms.types, reads: p.types, t: made)
 		if not isCursor(c, p: p, ms: ms, t: cursor, extended: true) 'notCursor'
 			failNotIterable(c, p: p, ms: ms, s: s, t: cursor, errs: errs)
 			return ast.failedType
@@ -979,8 +979,8 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	refuseTakenCursor(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, fix: "declare '{advanceMethod}(mutates self)', so that it moves the cursor on in place", errs: errs)
 	var info = ast.IterationInfo.make(cursor, current: current.info.clone(), advance: advance.info.clone())
 	var generic = current.generic or advance.generic
-	let lends = factory.found and factory.info.result == ast.ResultConv.resultBorrowed
-	if factory.found and not lends 'withFactory'
+	let lends = factory.found() and factory.info.result == ast.ResultConv.resultBorrowed
+	if factory.found() and not lends 'withFactory'
 		if refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: current.info, name: currentMethod, errs: errs) or refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: advance.info, name: advanceMethod, errs: errs) 'supplied'
 			return ast.failedType
 		end 'supplied'
@@ -993,7 +993,7 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'hidden'
 	if isFrozenType(p, ms: ms, t: typed) 'frozen'
 		// The loop calls the factory on the value, or, with none, the cursor's methods, on the value itself.
-		if factory.found 'made'
+		if factory.found() 'made'
 			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: factory, name: createIteratorMethod, errs: errs) then return ast.failedType
 		end 'made' else 'itself'
 			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, errs: errs) then return ast.failedType
@@ -1008,17 +1008,18 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	queueProtocolBounds(c, p: p, ms: ms, off: off, call: current, own: cursorBrand)
 	queueProtocolBounds(c, p: p, ms: ms, off: off, call: advance, own: cursorBrand)
 	if generic then recordUse(c, call: s)
-	return current.result
+	return try current.given() otherwise panic("check: a for walks a cursor whose current() it did not find")
 end 'checkIteration'
 
 // walkLentCursor makes the call of factory on what the for s walks the source of the for, as if the source had written it, so
 // that every rule and the lowering take the cursor it lends as the place a written call lends. It is recordCall's answer.
 function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, factory ProtocolCall, mutates errs diag.ErrorList) returns bool
+	let made = try factory.given() otherwise panic("check: a for lends the cursor of a factory that it did not find")
 	let source = ast.forStmtFrom(ms.tree(), id: s)
 	let start = ms.tree().reportStartOf(source)
 	let call = ast.newMethodCall(ms.ownTree, obj: source, nameRef: 0 as diag.U32, memberStart: start, callStart: start)
 	ast.setForStmtFrom(ms.ownTree, id: s, value: call)
-	ast.setNodeType(c.typing, node: call, ty: factory.result)
+	ast.setNodeType(c.typing, node: call, ty: made)
 	if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.lender(freeze(factory.info.clone())), errs: errs) then return false
 	if factory.generic then recordUse(c, call: call)
 	return true
@@ -1044,7 +1045,7 @@ end 'requireReadingWalk'
 // refuseTakenCursor refuses the for s whose call of the cursor's method name, at every pass, takes the cursor as its
 // receiver, which leaves the next call of the protocol on that one cursor nothing to call it on.
 function refuseTakenCursor(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, call ProtocolCall, name String, fix String, mutates errs diag.ErrorList)
-	if not call.found or not ast.ownsValue(call.info.selfConv) then return
+	if not call.found() or not ast.ownsValue(call.info.selfConv) then return
 	failAt(c, p: p, ms: ms, node: s, code: diag.errCursorTaken, msg: "this for calls '{name}()' on its one cursor at every pass, and '{name}' takes the cursor ('consumes self' or 'destructs self'), which leaves the protocol's next call no cursor; {fix}", errs: errs)
 end 'refuseTakenCursor'
 
@@ -1110,7 +1111,7 @@ function failIteration(c Checker, p ast.Project, mutates ms ast.ModuleState, t a
 	let mayFactory = refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(createIteratorMethod.clone()))
 	let mayCurrent = refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(currentMethod.clone()))
 	let mayAdvance = refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(advanceMethod.clone()))
-	let mayCursor = (mayCurrent or mayAdvance) and (mayCurrent or extendedProtocolCall(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false).found) and (mayAdvance or extendedProtocolCall(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false).found)
+	let mayCursor = (mayCurrent or mayAdvance) and (mayCurrent or extendedProtocolCall(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false).found()) and (mayAdvance or extendedProtocolCall(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false).found())
 	if mayFactory or mayCursor 'refused'
 		diag.pushConsequence(errs, code: diag.errUnsupportedFeature, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
 		return
@@ -1122,7 +1123,7 @@ end 'failIteration'
 // requirement that call runs, names an associated type that the value does not say, as a written call of it is refused
 // (E3120, see witnessCall), and says whether it did.
 function refuseUnclaimed(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, t ast.TypeID, call ProtocolCall, name String, mutates errs diag.ErrorList) returns bool
-	if not call.found then return false
+	if not call.found() then return false
 	var unclaimed as String
 	match call.unclaimed 'unclaimed'
 		unclaimed(name) then unclaimed = name.clone()
@@ -1145,7 +1146,8 @@ end 'requireProtocolVisible'
 function isCursor(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, extended bool) returns bool
 	let current = extendedProtocolCall(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false) if extended else protocolCallTaking(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false)
 	let advance = extendedProtocolCall(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false) if extended else protocolCallTaking(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false)
-	return current.found and advance.found and current.result != p.builtins.voidTy and current.thrown.isNothing() and advance.thrown.isOnly(p.builtins.iterationErrorTy)
+	let given = try current.given() otherwise return false
+	return advance.found() and given != p.builtins.voidTy and current.thrown.isNothing() and advance.thrown.isOnly(p.builtins.iterationErrorTy)
 end 'isCursor'
 
 // NamedAssociated is the associated type that a requirement called through a value of a bare interface names (unclaimedIn),
@@ -1181,24 +1183,50 @@ union Thrown
 	end 'isOnly'
 end 'Thrown'
 
+// ProtocolResult is what the method that a protocol's call runs gives, where there is a method to call.
+union ProtocolResult
+	noMethod
+	typed(ty ast.TypeID)
+end 'ProtocolResult'
+
 // ProtocolCall is how a for calls a method of the iteration protocol, which takes no arguments, on a value of a type: the
 // call, the type it gives and the error it throws.
 type ProtocolCall
-	var found as bool
 	var info as ast.CallInfo
-	var result as ast.TypeID
+	var result as ProtocolResult
 	var thrown as Thrown
 	var generic as bool
 	var unclaimed as NamedAssociated
 
 	static function none() returns ProtocolCall
-		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), result: ast.noType, thrown: Thrown.nothing, generic: false, unclaimed: NamedAssociated.claimed}
+		return ProtocolCall{info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), result: ProtocolResult.noMethod, thrown: Thrown.nothing, generic: false, unclaimed: NamedAssociated.claimed}
 	end 'none'
+
+	// given is the type that the method gives. It misses where there is no method to call.
+	function given() returns ast.TypeID throws ast.Miss
+		return match result 'result'
+			noMethod throws ast.Miss.notFound
+			typed(ty) gives ty
+		end 'result'
+	end 'given'
+
+	function found() returns bool
+		return match result 'result'
+			noMethod gives false
+			typed(_) gives true
+		end 'result'
+	end 'found'
+
+	// returnsOnly is whether there is a method and t is what it gives.
+	function returnsOnly(t ast.TypeID) returns bool
+		let ty = try given() otherwise return false
+		return ty == t
+	end 'returnsOnly'
 
 	// ownMethodRun is the type's own method, or the one that an extension adds, that the call runs. It misses where nothing is
 	// found, and for a call through a requirement, which runs whichever method meets it.
 	function ownMethodRun() returns ast.FuncID throws ast.Miss
-		if not found or info.kind == ast.CallKind.callBound then throw ast.Miss.notFound
+		if not found() or info.kind == ast.CallKind.callBound then throw ast.Miss.notFound
 		return info.fn
 	end 'ownMethodRun'
 end 'ProtocolCall'
@@ -1222,9 +1250,8 @@ end 'protocolCallTaking'
 function ownProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, method ast.FuncID) returns ProtocolCall
 	var out = ProtocolCall.none()
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return out
-	out.found = true
 	out.info = methodCall(p, ms: ms, recv: t, method: method)
-	out.result = methodResult(p, ms: ms, recv: t, method: method)
+	out.result = ProtocolResult.typed(methodResult(p, ms: ms, recv: t, method: method))
 	out.thrown = try Thrown.raises(try callErrorType(p, ms: ms, info: out.info)) otherwise Thrown.nothing
 	out.generic = isGeneric(p, ms: ms, f: method)
 	return out
@@ -1241,9 +1268,8 @@ function requirementProtocolCall(p ast.Project, mutates ms ast.ModuleState, rece
 	let sig = found.get(0).sig
 	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: receiver, req: found.get(0))
 	var info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: at.specs.clone())
-	out.found = true
 	out.info = info
-	out.result = at.result
+	out.result = ProtocolResult.typed(at.result)
 	out.thrown = Thrown.nothing if at.thrown == ast.noType else Thrown.raises(at.thrown)
 	out.generic = generic
 	if not generic then out.unclaimed = try NamedAssociated.unclaimed(try unclaimedIn(ms, p: p, iface: receiver, req: found.get(0))) otherwise NamedAssociated.claimed
@@ -1281,7 +1307,7 @@ end 'addRequirement'
 // calls the `toString()` that a library's extension gives a built-in record, which declares none of its own.
 function extendedProtocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: takesText)
-	if own.found or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
+	if own.found() or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
 	let added = try uniqueMethod(c, p: p, ms: ms, t: t, name: name) otherwise return own
 	if not fitsProtocol(p, ms: ms, f: added, takesText: takesText) then return own
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).extendedIface == ast.noType then return ownProtocolCall(p, ms: ms, t: t, method: added)
@@ -1294,8 +1320,8 @@ end 'extendedProtocolCall'
 function addedProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, method ast.FuncID, consumes args ast.TypeIDList) returns ProtocolCall
 	var call = ownProtocolCall(p, ms: ms, t: t, method: method)
 	bindCallArguments(p, ms: ms, info: call.info, args: args)
-	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
-	call.result = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy, params: generics, args: call.info.typeArgs)
+	let result = resultAt(p, ms: ms, method: method, args: call.info.typeArgs)
+	if call.found() then call.result = ProtocolResult.typed(result)
 	return call
 end 'addedProtocolCall'
 
@@ -1365,11 +1391,15 @@ end 'methodCall'
 
 // methodResult is the type that a method of the type recv returns, with the type's arguments for its parameters.
 function methodResult(p ast.Project, mutates ms ast.ModuleState, recv ast.TypeID, method ast.FuncID) returns ast.TypeID
-	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy
-	if not isGeneric(p, ms: ms, f: method) then return result
-	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
-	return ast.substituteType(ms.types, reads: p.types, t: result, params: generics, args: givenOnInstance(p, ms: ms, target: method, instance: recv))
+	if not isGeneric(p, ms: ms, f: method) then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy
+	return resultAt(p, ms: ms, method: method, args: givenOnInstance(p, ms: ms, target: method, instance: recv))
 end 'methodResult'
+
+// resultAt is the type that method returns with args for its type parameters.
+function resultAt(p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, args ast.TypeIDList) returns ast.TypeID
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
+	return ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy, params: generics, args: args)
+end 'resultAt'
 
 // forVariableType is the type of the variable of a for: the alias of a bound that has one, else the range from the first
 // value of the lower bound to the last of the upper.
