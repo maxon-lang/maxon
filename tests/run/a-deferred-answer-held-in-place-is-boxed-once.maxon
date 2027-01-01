@@ -1,0 +1,147 @@
+// A deferred reply's value is consumed by `answer`, which boxes a value held in place, and that one box goes to the
+// sender or is dropped where the sender dropped the reply. Beside it: a reply at once, a throw, an owned value and a Reply
+// that is never answered.
+//> record 7 9
+//> nested 7 2 5 7
+//> tuple 7 8
+//> parked 3 7 1 4
+//> at once 7 4
+//> threw 1
+//> owned seven 7
+//> never answered 2
+typealias Count = int(0 to u64.max)
+
+type Pair
+	export let a as Count
+	export let b as Count
+
+	static function make(a Count, b Count) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+end 'Pair'
+
+type Nest
+	export let first as Pair
+	export let second as Pair
+
+	static function make(n Count) returns Self
+		return Self{first: Pair.make(n, b: 2), second: Pair.make(5, b: n)}
+	end 'make'
+end 'Nest'
+
+type Named
+	export let name as String
+	export let n as Count
+
+	static function make(consumes name String, n Count) returns Self
+		return Self{name: name, n: n}
+	end 'make'
+end 'Named'
+
+enum Bad implements Error
+	bad
+
+	function message() returns String
+		return "bad"
+	end 'message'
+end 'Bad'
+
+typealias Waiting = Array with Reply with Pair
+
+service Keeper has stopPolicy Drain
+	var held as Count
+	var waiting as Waiting
+	var kept as Waiting
+
+	static function create() returns Self
+		return Self{held: 7, waiting: Waiting.create(0), kept: Waiting.create(0)}
+	end 'create'
+
+	export function record(mutates self) returns Pair throws ReplyStopped
+		let pending = reply.later()
+		pending.answer(Pair.make(self.held, b: 9))
+	end 'record'
+
+	export function nested(mutates self) returns Nest throws ReplyStopped
+		let pending = reply.later()
+		pending.answer(Nest.make(self.held))
+	end 'nested'
+
+	export function tuple(mutates self) returns (Count, Count) throws ReplyStopped
+		let pending = reply.later()
+		pending.answer((self.held, 8))
+	end 'tuple'
+
+	export function park(mutates self) returns Pair throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+	end 'park'
+
+	export function release(mutates self) returns Count
+		var released = 0 as Count
+		while self.waiting.count() > 0 'each'
+			let pending = self.waiting.pop()
+			pending.answer(Pair.make(released, b: self.held))
+			released = try released + 1 otherwise 0
+		end 'each'
+		return released
+	end 'release'
+
+	export function atOnce(mutates self) returns Pair
+		return Pair.make(self.held, b: 4)
+	end 'atOnce'
+
+	export function refused(mutates self) returns Pair throws Bad
+		if self.held > 0 then throw Bad.bad
+		return Pair.make(self.held, b: 0)
+	end 'refused'
+
+	export function owned(mutates self) returns Named throws ReplyStopped
+		let pending = reply.later()
+		pending.answer(Named.make("seven", n: self.held))
+	end 'owned'
+
+	export function keep(mutates self) returns Pair throws ReplyStopped
+		let pending = reply.later()
+		self.kept.push(pending)
+	end 'keep'
+
+	export function forget(mutates self)
+		self.kept.clear()
+	end 'forget'
+end 'Keeper'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	let record = try await keeper.record() otherwise panic("record")
+	print("record {record.a} {record.b}\n")
+	let nest = try await keeper.nested() otherwise panic("nested")
+	print("nested {nest.first.a} {nest.first.b} {nest.second.a} {nest.second.b}\n")
+	let (x, y) = try await keeper.tuple() otherwise panic("tuple")
+	print("tuple {x} {y}\n")
+	// The second reply is cancelled while the messages that answer it wait to run, and the last is discarded as it is sent.
+	let first = try keeper.park() otherwise panic("park")
+	var second = try keeper.park() otherwise panic("park")
+	let third = try keeper.park() otherwise panic("park")
+	_ = try keeper.park() otherwise panic("park")
+	let releasing = try keeper.release() otherwise panic("release")
+	second.cancel()
+	let released = await releasing
+	let a = try await first otherwise panic("first")
+	let c = try await third otherwise panic("third")
+	print("parked {a.a} {a.b} {c.a} {released}\n")
+	let atOnce = try await keeper.atOnce() otherwise panic("atOnce")
+	print("at once {atOnce.a} {atOnce.b}\n")
+	let refused = try await keeper.refused() otherwise Pair.make(1, b: 1)
+	print("threw {refused.a}\n")
+	let named = try await keeper.owned() otherwise panic("owned")
+	print("owned {named.name} {named.n}\n")
+	let unanswered = try keeper.keep() otherwise panic("keep")
+	try keeper.forget() otherwise panic("forget")
+	let lost = try await unanswered otherwise Pair.make(2, b: 2)
+	print("never answered {lost.a}\n")
+	keeper.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
