@@ -311,7 +311,8 @@ waiting run. A run already testing the code finishes. On any other branch a newe
 
 `.github/workflows/window-trial.yml` is a trial, outside `ci/main-verdict`: it builds `examples/window` for every native target and runs
 `window check` on each, every night, on demand, on a push to `main` or `trial/window` that changes the example, the
-foreign parts of the library or runtime, or the workflow, and a newer run of a branch replaces the older one.
+foreign parts of the library or runtime, or the workflow, and a newer run of a branch replaces the older one. `trial/window` is pushed
+for a try and deleted after it.
 
 **Release branches pause main's lanes** to leave the macOS runners to the release. On a push to `main` or a dispatch on
 `main` with `resume=true`, the job `lanes` runs `bin/ci pause <owner/repo>` before making the matrices. It asks GitHub for

@@ -23,7 +23,7 @@ Run these from the directory that holds `examples/`. A key makes the picture mov
 | Linux | `libX11.so.6` and an X server with 24-bit colour, which `DISPLAY` names. A Wayland desktop has one in Xwayland | on x64, Ubuntu 22.04 under WSL, whose X server is Xwayland. On arm64, Ubuntu with the X server Xvfb, which shows its screen to nobody |
 | macOS | the library of `window.m`, made by `clang` | on arm64 |
 
-Not tried yet: on Windows the key, and a second screen of another scale; on Linux and macOS a look at the picture by a person.
+Not tried yet: a second screen of another scale, and on Linux and macOS a look at the picture by a person.
 
 On Windows:
 
@@ -56,6 +56,16 @@ The program looks for `libwindow.dylib` beside itself and then in the current di
 function, the program says so, prints the `clang` command and exits with 1.
 
 A target without foreign calls, `wasm32-wasi`, has no window: the program says so and exits with 1.
+
+## How it ends
+
+| What happens | What the program does |
+|---|---|
+| the close button; Quit in the Dock on macOS; a log-off on Windows, where that leaves it the time | it closes the window and exits with 0 |
+| the X server ends, or cuts the program off, as `xkill` has it do | Xlib ends the library, so the program says that the window was lost and exits with 1 |
+
+On macOS a log-out quits every program, and the answer that lets this one close by itself stops the log-out: the window is gone, and
+the person logs out once more.
 
 ## window check
 

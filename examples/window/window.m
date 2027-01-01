@@ -1,6 +1,4 @@
-// A window of AppKit behind a plain C interface, which macos.maxon declares. Make its library beside the program:
-//
-//   clang -dynamiclib -fobjc-arc -O2 -framework AppKit -framework QuartzCore examples/window/window.m -o examples/window/libwindow.dylib
+// A window of AppKit behind a plain C interface, which macos.maxon declares. README.md has the command that makes its library.
 //
 // Sizes are in pixels, as on the other systems. AppKit's own are in points, of which a Retina display has two pixels each way.
 
@@ -12,8 +10,10 @@ enum { keyEvent = 1, resizedEvent = 2, postedEvent = 3, closedEvent = 4 };
 
 typedef void (*Report)(int32_t kind, int32_t first, int32_t second);
 
+@class WindowDelegate;
+
 static NSWindow *window;
-static id<NSWindowDelegate> delegate;
+static WindowDelegate *delegate;
 static Report report;
 
 static void reportSize(void) {
@@ -21,7 +21,7 @@ static void reportSize(void) {
 	report(resizedEvent, (int32_t)size.width, (int32_t)size.height);
 }
 
-@interface WindowDelegate : NSObject <NSWindowDelegate>
+@interface WindowDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @end
 
 @implementation WindowDelegate
@@ -39,7 +39,20 @@ static void reportSize(void) {
 	report(closedEvent, 0, 0);
 	return NO;
 }
+
+// Quit, in the Dock or at a log-out, which this answer stops. To say yes would end the process within the call that the program waits for.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+	report(closedEvent, 0, 0);
+	return NSTerminateCancel;
+}
 @end
+
+void window_resize(int32_t width, int32_t height) {
+	@autoreleasepool {
+		CGFloat scale = window.backingScaleFactor;
+		[window setContentSize:NSMakeSize(width / scale, height / scale)];
+	}
+}
 
 // A quiet window lies behind all others and takes neither the keyboard nor the mouse.
 void window_open(const char *title, int32_t width, int32_t height, bool quiet, Report onEvent) {
@@ -47,19 +60,23 @@ void window_open(const char *title, int32_t width, int32_t height, bool quiet, R
 	@autoreleasepool {
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:quiet ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+		report = onEvent;
+		delegate = [WindowDelegate new];
+		NSApp.delegate = delegate;
 		[NSApp finishLaunching];
 
-		CGFloat scale = NSScreen.mainScreen.backingScaleFactor;
-		window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width / scale, height / scale)
+		window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
 			styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
 			backing:NSBackingStoreBuffered defer:NO];
 		window.releasedWhenClosed = NO;
 		window.title = @(title);
 		window.contentView.wantsLayer = YES;
-		report = onEvent;
-		delegate = [WindowDelegate new];
-		window.delegate = delegate;
+
+		// Only a window that is on its screen knows how many pixels a point has.
 		[window center];
+		window_resize(width, height);
+		[window center];
+		window.delegate = delegate;
 
 		if (quiet) {
 			window.ignoresMouseEvents = YES;
@@ -121,13 +138,6 @@ void window_post(int32_t number) {
 	}
 }
 
-void window_resize(int32_t width, int32_t height) {
-	@autoreleasepool {
-		CGFloat scale = window.backingScaleFactor;
-		[window setContentSize:NSMakeSize(width / scale, height / scale)];
-	}
-}
-
 // Does what a click on the close button does.
 void window_ask_to_close(void) {
 	@autoreleasepool {
@@ -137,6 +147,7 @@ void window_ask_to_close(void) {
 
 void window_close(void) {
 	@autoreleasepool {
+		NSApp.delegate = nil;
 		window.delegate = nil;
 		[window close];
 		window = nil;

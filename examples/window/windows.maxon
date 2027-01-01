@@ -7,6 +7,7 @@
 	enum MessageKind
 		size = 0x0005
 		close = 0x0010
+		sessionEnd = 0x0016 // WM_ENDSESSION
 		character = 0x0102
 		posted = 0x8000 // WM_APP, the first that is a program's own
 	end 'MessageKind'
@@ -210,11 +211,10 @@
 		// The edges and the title are the difference between the two rectangles.
 		function resize(mutates self, width Number, height Number) throws ForeignError
 			var outer = Rectangle.empty()
-			var inner = Rectangle.empty()
 			if (try self.GetWindowRect(self.opened, rectangle: outer)) == 0 then self.refused("GetWindowRect")
-			if (try self.GetClientRect(self.opened, rectangle: inner)) == 0 then self.refused("GetClientRect")
-			let across = (outer.right - outer.left) - inner.right + width
-			let down = (outer.bottom - outer.top) - inner.bottom + height
+			let (innerWidth, innerHeight) = try self.clientSize(self.opened.clone())
+			let across = (outer.right - outer.left) - innerWidth + width
+			let down = (outer.bottom - outer.top) - innerHeight + height
 			try self.place(aboveAll, width: try across as CInt otherwise panic("a window is no wider than an int says"), height: try down as CInt otherwise panic("a window is no higher than an int says"), flags: keepsPlace + keepsOrder + staysInactive)
 		end 'resize'
 
@@ -235,12 +235,18 @@
 			if (try self.PostMessageW(self.opened, kind: kind, wide: wide, long: 0)) == 0 then self.refused("PostMessageW")
 		end 'send'
 
-		// While CreateWindowExW runs, Windows sends messages to a window whose handle the program does not have yet.
-		function reportSize(mutates self, handle ForeignPointer) throws ForeignError
+		// Gives the width and the height of the window without its edges and its title.
+		function clientSize(mutates self, handle ForeignPointer) returns (Number, Number) throws ForeignError
 			var inner = Rectangle.empty()
 			if (try self.GetClientRect(handle, rectangle: inner)) == 0 then self.refused("GetClientRect")
 			let width = try inner.right as Number otherwise panic("a client area starts at 0")
 			let height = try inner.bottom as Number otherwise panic("a client area starts at 0")
+			return (width, height)
+		end 'clientSize'
+
+		// While CreateWindowExW runs, Windows sends messages to a window whose handle the program does not have yet.
+		function reportSize(mutates self, handle ForeignPointer) throws ForeignError
+			let (width, height) = try self.clientSize(handle)
 			if (try self.IsIconic(handle)) == 0 then self.events.append(Event.resized(width, height: height))
 		end 'reportSize'
 
@@ -250,10 +256,16 @@
 			self.events.append(Event.failed("{call} failed with Windows error {code}"))
 		end 'refused'
 
+		// Windows asked every window first whether the person may log off, and DefWindowProcW said yes. With 0 another program said no.
+		function endSession(mutates self, ends CUint64)
+			if ends != 0 then self.events.append(Event.closed)
+		end 'endSession'
+
 		function takes(mutates self, handle ForeignPointer, kind MessageKind, wide CUint64) throws ForeignError
 			match kind 'kind'
 				size then try self.reportSize(handle)
 				close then self.events.append(Event.closed)
+				sessionEnd then self.endSession(wide)
 				character then self.events.append(Event.key(wide mod 65536))
 				posted then self.events.append(Event.posted(wide mod 2147483648))
 			end 'kind'
@@ -265,10 +277,7 @@
 		// Gives what the window's own surface holds, which is whole where other windows cover it. What the desktop then makes of it is
 		// not covered.
 		function readBack(mutates self) returns Picture throws ForeignError
-			var inner = Rectangle.empty()
-			if (try self.GetClientRect(self.opened, rectangle: inner)) == 0 then self.refused("GetClientRect")
-			let width = try inner.right as Number otherwise panic("a client area starts at 0")
-			let height = try inner.bottom as Number otherwise panic("a client area starts at 0")
+			let (width, height) = try self.clientSize(self.opened.clone())
 			var shown = emptyPicture(width, height: height)
 			let context = try self.GetDC(self.opened)
 			if context == ForeignPointer.none then self.refused("GetDC")

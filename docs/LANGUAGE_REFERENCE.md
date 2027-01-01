@@ -12551,6 +12551,7 @@ Measured, each the best of five batches:
 | Machine | A call | 8 MiB lent | 8 MiB lent, which C copies | 8 MiB lent with `mutates` | 8 MiB by `writeBlock` |
 |---------|--------|------------|----------------------------|---------------------------|-----------------------|
 | Apple M3, macOS | 5.6 µs | 0.16 ms | 0.32 ms | 0.30 ms | 0.36 ms |
+| AMD Ryzen 7 5800X, Windows 11 | 9.0 µs | 0.36 ms | 0.74 ms | 0.84 ms | 0.83 ms |
 
 A call that C makes of the program costs less: [For One Call](#for-one-call).
 
