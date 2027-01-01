@@ -49,19 +49,10 @@ Line numbers are of wip/1091-c (225bf54c10). Not traced: `RequireSide.ty`, `Pend
 Held by ir: `rawTypeOf`, `familyOfSelf`, `messageUnionOf`. Eight lines of opens, joins and args wait for `NodeTypes.at`, `ParamSpec.ty`,
 `FuncEntry` and `familyOfSelf`.
 
-## The last landing still owes
+## The last landing
 
-1. The one review, over all commits above. Its first half, the guards that 484dd0ce took out, is done and clean (at the end of this file).
-   The second half, every other commit, was under way when this was written; where no second half stands at the end of this file, make it. What it asks:
-   - Section 8 took out some 30 guards against type 0 because the test behind each answers the same for type 0. Is that so for each, and does
-     an ABSENT type (not a failed one) still reach any? Then that guard was hiding a place to fix.
-   - May a function type with a failed parameter now join where it did not before? Its author could not reach it, and did not prove that
-     nothing can.
-   - The new panics: a value that is read has a type; a part whose place has joined wants one; the owner of the message union of an
-     instance has a type (check/context). They rest on reading and on the cases that ran.
-   - Does any program reach the new miss in the two readers of `fieldPathType` (check/ownership_expr, ownership_stmts)?
-2. The cost: the two commits to compare are 4291e7f3 (main before 8e48af38) and the task's last commit.
-3. `gate land --completes=...`: the waits ledger and the other steps that `--earlier` leaves out have not run.
+92c456d7, made with `--completes=` over every commit of the table: the full focused gate passed. What the review was asked and found stands below.
+A later landing of slices A to D is a task of its own, with its own review.
 
 ## Checks made
 
@@ -191,22 +182,6 @@ Each source is beside its `.diff` in `p2/m1/`. Both compilers panic alike.
 
 ## After the review
 
-- The suspicion of the second half about joins of failed parts is mended: two guards in check/joins (`joinShapes`, `joinPosition`), local commit ac233b41e7, being landed with `--completes=` over every commit of the table. 720 programs with a failed part: the same output as base.
+- The suspicion of the second half about joins of failed parts is mended: two guards in check/joins (`joinShapes`, `joinPosition`), on main as 92c456d7, landed with `--completes=` over every commit of the table. 720 programs with a failed part: the same output as base.
 - The three older crashes are maxon#1270, not of this task.
-- Left: that landing, if main does not have "Types with a part whose check failed join at nothing"; the files that the second half did not read; then slices A to D.
-
-```diff
-diff --git a/maxon-bin/check/joins.maxon b/maxon-bin/check/joins.maxon
-index e6ff1b5fa8..7a136b36fd 100644
---- a/maxon-bin/check/joins.maxon
-+++ b/maxon-bin/check/joins.maxon
-@@ -84,2 +84,4 @@ function joinShapes(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDL
- 	let first = table.itemAt(given, at: 0)
-+	// A failed part was reported where it failed, and joins with none, itself included.
-+	if first == ast.failedType then throw ast.Miss.notFound
- 	if given.count() == 1 then return first
-@@ -160,2 +162,3 @@ function joinPosition(p ast.Project, mutates ms ast.ModuleState, types ast.TypeI
- 	end 'same'
-+	if isSame and first == ast.failedType then throw ast.Miss.notFound
- 	if isSame then return first
-```
+- Left: the files that the second half of the review did not read (its list); then slices A to D.
