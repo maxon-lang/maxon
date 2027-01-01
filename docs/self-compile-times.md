@@ -2592,6 +2592,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 20:23:15 | cca7c6f4 | Share the storage warnings' type walks and consume each acceptance once | 525363 | 8906 | 8241 | 7133 | 22781120 | 1497.8 | 1517.5 | eric-pc x64-windows | Lint +2.3% since 562b0364, Instructions +2.05% since b44d5d37 | 4524 | 128758 | 0.8 | 1.1 | 0.6 | 27074 | — | 250236662716 (index 89.252640, e9dc14e9) |
 | 2027-01-01 20:30:30 | 4b21481f | Three tests state what two earlier changes made of the program | 525363 | 8938 | 8453 | 7073 | 22781120 | 1509.6 | 1528.3 | eric-pc x64-windows | Lint +1.6% since 562b0364, Instructions +1.93% since b44d5d37 | 4529 | 128758 | 3.9 | 2.2 | 0.2 | 26895 | — | 251408056464 (index 89.153665, e9dc14e9) |
 | 2027-01-01 20:57:06 | 8cd3f218 | Switches, fixes of errors and statement places are found in time that no longer grows with the square of a function | 525699 | 9358 | 9512 | 7480 | 22798336 | 1504.1 | 1521.2 | eric-pc x64-windows | C2 +9.6%, Lint +2.8% since 562b0364, Instructions +1.62% since b44d5d37 | 4553 | 128758 | 3.3 | 1.5 | 0.6 | 27210 | — | 249277824116 (index 88.879104, e9dc14e9) |
+| 2027-01-01 21:11:36 | 3f425811 | A lint refuses a factory only for what a check refuses it for | 525783 | 9218 | 9304 | 7242 | 22799168 | 1510.9 | 1529.3 | eric-pc x64-windows | C2 +6.1% since 8cd3f218, Lint +3.6%, Instructions +2.14% since b44d5d37 | 4549 | 128758 | 2.8 | 1.7 | 0.8 | 27420 | — | 248930465499 (index 89.335517, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4386,6 +4387,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 20:23:15 | cca7c6f4 | eric-pc x64-windows | 6 | 51371352 | 10939.5 | 18156 | 1309.2 | 1.995 | 2.33 | 1.86 | — | 36063576 | 1.999 |
 | 2027-01-01 20:30:30 | 4b21481f | eric-pc x64-windows | 6 | 51371352 | 10939.5 | 18421 | 1302.7 | 1.995 | 2.66 | 1.89 | — | 36063576 | 1.999 |
 | 2027-01-01 20:57:06 | 8cd3f218 | eric-pc x64-windows | 6 | 51387396 | 10942.6 | 20546 | 1302.2 | 1.995 | 1.23 | 1.63 | — | 36069735 | 1.999 |
+| 2027-01-01 21:11:36 | 3f425811 | eric-pc x64-windows | 6 | 51394058 | 10942.8 | 17984 | 1306.1 | 1.995 | 2.18 | 1.81 | — | 36075577 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
