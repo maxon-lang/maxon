@@ -142,6 +142,22 @@ test 'functions that are left out'
 	expectGenerated("leftouts", cTarget: cheader.CTarget.x64Linux)
 end 'functions that are left out'
 
+test 'an optional pointer to a record that no `type` can be is a `ForeignPointer`, and any other such pointer leaves its function out'
+	let cTarget = cheader.CTarget.arm64Macos
+	expectGenerated("optional", cTarget: cTarget)
+	let file = generatedText("optional.h", text: headerFixture("optional.h"), cTarget: cTarget)
+	let undeclared = "may be null, and points at a record that has no declaration: pass `ForeignPointer.none`, or the address of memory of C's\n"
+	let assumed = notesText(file.assumptions)
+	for part in ["optional, in", "optional, out", "optional, both", "by_typedef, whole", "by_typedef, flags", "by_typedef, ref", "by_typedef, packed", "arrays, pair", "arrays, many", "arrays, filled"] 'parts'
+		try Expect.contains(assumed, needle: "{part}: {undeclared}")
+	end 'parts'
+	let left = notesText(file.leftNotes())
+	for line in ["required: names `union value`, which is a union\n", "unsaid: names `union value`, which is a union\n", "behind: names `union value`, which is a union\n", "required_typedef: names `struct flags`, which has a bit field, 'low'\n", "mixed: names `union value`, which is a union\n", "union value: is a union\n", "large_t: is a union\n", "struct flags: has a bit field, 'low'\n", "struct tight: is packed\n"] 'left'
+		try Expect.contains(left, needle: line)
+	end 'left'
+	expectSettles("optional", cTarget: cTarget)
+end 'an optional pointer to a record that no `type` can be is a `ForeignPointer`, and any other such pointer leaves its function out'
+
 // Settled is a text whose marks are each settled by one of their choices, with the user's own declarations that those name.
 type Settled
 	var text as String
@@ -755,6 +771,17 @@ test 'a hinted function is declared under another name, and a method under its o
 		expectAgreement(CheckedProgram.on(cTarget, source: file.text), source: file.text, header: header, file: file, label: "the hints on {cTarget.rawValue}")
 	end 'targets'
 end 'a hinted function is declared under another name, and a method under its own returns its outputs'
+
+test 'the method of a hinted function passes on the address of an optional record that no `type` can be'
+	let cTarget = cheader.CTarget.x64Linux
+	let header = "#define _In_opt_\nunion value \{ int i; float f; \};\nint count_of(_In_opt_ union value *v, int *count);\n"
+	let file = writtenBy(hintedBy(header, hints: [hintNamed("count_of", outputs: ["count"])], cTarget: cTarget))
+	for written in ["\t// v: the address of `union value`\n\tforeign function raw_count_of(v ForeignPointer, mutates count CInt) returns CInt has symbol \"count_of\"\n", "function count_of(mutates self, v ForeignPointer)"] 'written'
+		try Expect.contains(file.text, needle: written)
+	end 'written'
+	expectCompiles(file.text, cTarget: cTarget)
+	expectAgreement(CheckedProgram.on(cTarget, source: file.text), source: file.text, header: header, file: file, label: "a hinted function with an optional record")
+end 'the method of a hinted function passes on the address of an optional record that no `type` can be'
 
 // additionsWith is what a run with hints finds that declarations lack of the header text on x64 Linux.
 function additionsWith(declarations String, text String, hints safeffigen.FunctionHints) returns safeffigen.GeneratedAdditions

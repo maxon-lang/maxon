@@ -1242,7 +1242,8 @@ Where the header does not settle a reading and a wrong one would run and be wron
 place of a type, `DecidePointer`, `DecideOwner`, `DecideCallback` or `DecideType`, which names no type: replace each by
 one of its choices, and until then the file does not compile. The comment above a declaration is its C prototype and
 then one line for each parameter or result that has a mark, `names: String | mutates Array with CInt8 | mutates CInt8`,
-and the file's first comment says what each form means. Bytes that C gives a sign, `signed char` and `unsigned char`,
+or that is [the address of a record with no declaration](#a-pointer-to-a-record-that-no-type-can-be), and the file's
+first comment says what each form of a mark means. Bytes that C gives a sign, `signed char` and `unsigned char`,
 may be text: where the header does not settle them, `String` is among the choices, and `safeffi check` answers `agrees
 if the bytes are text in UTF-8` for it. A reading that the header does not settle and that fails safely is taken and
 said as an **assumption**. What cannot be written is **left out**, and said with its reason in
@@ -1262,6 +1263,22 @@ character data handler does, is a `ForeignPointer` too: a call of `memcpy` copie
 CUint8` of that length. A `String` reaches C in UTF-8. A function that reads its text in the system's code page, as
 `fopen` and zlib's `gzopen` do on Windows, gets another name for a text that is not ASCII: call its wide counterpart
 with a `WideText` (`gzopen_w`).
+
+#### A pointer to a record that no `type` can be
+
+Some records of a library's headers have no `type` in Maxon, a union and a struct with bit fields or with packed fields
+among them. The report lists each under `left out:` with its reason, and a function that needs one is left out too. A
+parameter that points at one and that the header says may be null is different: `_In_opt_`, `_Out_opt_`, `_Inout_opt_`,
+`_Nullable` and the like. Its function is written, with `ForeignPointer` for the parameter, an array parameter included,
+and the comment above it names the record:
+
+```text
+	// int total_of(const union value *start);
+	// start: the address of `union value`
+```
+
+Pass `ForeignPointer.none`, or the address of memory of C's, as the report's assumption says. A parameter that may not
+be null, or that no word of the header speaks of, leaves its function out, as does a result or a pointer to a pointer.
 
 #### Pointer constants
 

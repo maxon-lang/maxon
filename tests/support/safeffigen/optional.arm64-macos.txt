@@ -1,0 +1,51 @@
+// optional.h as liblib.dylib gives it on arm64-macos, written by Maxon.
+//
+// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in
+// the comment above it gives, which `|` separates. The file does not compile before.
+//
+// What a choice means, where `T` stands for a type:
+// - a function type of this file: C calls it during this call only
+// - `ForeignPointer` for a function: C keeps it, or it may be null or a constant of C's: `keep(f).pointer()`, `ForeignPointer.none` or `ForeignPointer.constant(n)`
+//
+// Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the
+// call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what
+// the type holds, choose `ForeignPointer` and give it memory of C's.
+
+let libLibrary = "/usr/lib/liblib.dylib"
+
+// struct point, 8 bytes
+type point
+	var x as CInt
+	var y as CInt
+
+	static function create() returns Self
+		return Self{x: 0, y: 0}
+	end 'create'
+end 'point'
+
+// void (*seen_fn)(union value *v)
+typealias seen_fn = function(mutates Lib, ForeignPointer)
+
+foreign type Lib has library libLibrary
+	// int optional(const union value *in, union value *out, union value *both);
+	// in: the address of `union value`
+	// out: the address of `union value`
+	// both: the address of `union value`
+	foreign function optional(in ForeignPointer, out ForeignPointer, both ForeignPointer) returns CInt
+	// int by_typedef(const large_t *whole, flags_t *flags, flags_ref ref, struct tight *packed);
+	// whole: the address of `large_t`
+	// flags: the address of `struct flags`
+	// ref: the address of `struct flags`
+	// packed: the address of `struct tight`
+	foreign function by_typedef(whole ForeignPointer, flags ForeignPointer, ref ForeignPointer, packed ForeignPointer) returns CInt
+	// int arrays(union value pair[2], const union value *many, union value *filled, int n);
+	// pair: the address of `union value`
+	// many: the address of `union value`
+	// filled: the address of `union value`
+	foreign function arrays(pair ForeignPointer, many ForeignPointer, filled ForeignPointer, n CInt) returns CInt
+	// void writable(const struct point *at);
+	foreign function writable(at ForeignMaybeNull with point)
+	// void watch(seen_fn seen);
+	// seen: seen_fn | ForeignPointer
+	foreign function watch(seen DecideCallback)
+end 'Lib'

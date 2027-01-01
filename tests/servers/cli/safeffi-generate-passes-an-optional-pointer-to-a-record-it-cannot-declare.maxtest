@@ -1,0 +1,43 @@
+let OptionalCaseDirName = "cli-safeffi-generate-optional-pointers"
+
+let OptionalHeader = "#define _In_\n#define _In_opt_\n#define _Out_opt_\n#define _Inout_opt_\nunion value \{ int i; float f; \};\ntypedef union \{ long long whole; double part; \} large_t;\nint total(_In_opt_ union value *in, _Out_opt_ union value *out, _Inout_opt_ union value *both);\nint total_of_every_row(_In_ union value *rows);\nint total_weak(_In_opt_ const large_t *v);\n"
+
+let OptionalFlags = ["--library=../libtotal-elf-x64.so", "--type=Total", "--output=decls.maxon", "--tests"]
+
+let TotalOnly = "// rows.h as libtotal-elf-x64.so gives it on x64-linux, written by Maxon.\n\nlet totalLibrary = \"libtotal-elf-x64.so\"\n\nforeign type Total has library totalLibrary\n\t// int total(union value *in, union value *out, union value *both);\n\t// in: the address of `union value`\n\t// out: the address of `union value`\n\t// both: the address of `union value`\n\tforeign function total(in ForeignPointer, out ForeignPointer, both ForeignPointer) returns CInt\nend 'Total'\n"
+
+let AddedWeak = "\t// int total_weak(const large_t *v);\n\t// v: the address of `large_t`\n\tforeign function total_weak(v ForeignPointer) returns CInt\n"
+
+let WeakCall = "\tlet result = try lib.total_weak(decideV) otherwise (failure) 'failed'\n"
+
+let UndeclaredAssumed = "assumptions:\n- may be null, and points at a record that has no declaration: pass `ForeignPointer.none`, or the address of memory of C's\n"
+
+let OtherTarget = "for another target, run `maxon safeffi check <dir> --header=rows.h --target=<arch>-<os>`\n"
+
+function totalAddressSaid() returns String
+	return "wrote decls.maxon: `Total`, 1 function of rows.h for x64-linux\nwrote decls.maxtest: a test that the library has every function of `Total`; no test holds the layout of a record: libtotal-elf-x64.so has no debug information\nwrote decls_calls.maxtest: a test of each function for you to finish, where each `decide` name stands\n{UndeclaredAssumed}    total(in), total(out), total(both)\n{OtherTarget}"
+end 'totalAddressSaid'
+
+function weakAddressSaid() returns String
+	return "added 1 function of rows.h to `Total` in decls.maxon, for x64-linux:\n    total_weak\nadded to decls_calls.maxtest a test of the added function for you to finish, where each `decide` name stands\n{UndeclaredAssumed}    total_weak(v)\nleft out:\n- names `union value`, which is a union\n    total_of_every_row\n{OtherTarget}"
+end 'weakAddressSaid'
+
+test 'safeffi generate declares an optional pointer to a union as an address, in a second run too, and safeffi check takes it'
+	let generating = SafeffiCase.stagedAlone(OptionalCaseDirName, files: [harness.TreeFile.make("rows.h", content: OptionalHeader)], libraries: ["libtotal-elf-x64.so"])
+	var flags = OptionalFlags.clone()
+	flags.push("--only=total")
+	let first = generating.generate("rows.h", flags: flags, target: LinuxFlag)
+	try Expect.equal(harness.withoutCarriageReturns(first.stdout), expected: totalAddressSaid())
+	try Expect.isTrue(first.status.exitedWith(0), message: "the first run {first.status.description()}: {first.stderr}")
+	try Expect.equal(harness.fileText(generating.treeCase.tree.join("decls.maxon")), expected: TotalOnly)
+	let second = generating.generate("rows.h", flags: OptionalFlags, target: LinuxFlag)
+	let secondOut = harness.withoutCarriageReturns(second.stdout)
+	try Expect.isTrue(secondOut.endsWith(weakAddressSaid()), message: "the second run said: {second.stdout}{second.stderr}")
+	try Expect.isTrue(second.status.exitedWith(0), message: "the second run {second.status.description()}: {second.stderr}")
+	try Expect.equal(harness.fileText(generating.treeCase.tree.join("decls.maxon")), expected: TotalOnly.replace("end 'Total'\n", with: "{AddedWeak}end 'Total'\n"))
+	try Expect.contains(harness.fileText(generating.treeCase.tree.join("decls_calls.maxtest")), needle: WeakCall)
+	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, ".", "--header=rows.h", "--library=../libtotal-elf-x64.so", LinuxFlag], staged: generating.treeCase.tree)
+	try Expect.isTrue(harness.withoutCarriageReturns(checked.stdout).contains("\n2 agree\n"), message: "`maxon safeffi check` said: {checked.stdout}{checked.stderr}")
+	try Expect.isTrue(checked.status.exitedWith(0), message: "the check {checked.status.description()}: {checked.stderr}")
+	generating.discard()
+end 'safeffi generate declares an optional pointer to a union as an address, in a second run too, and safeffi check takes it'

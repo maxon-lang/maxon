@@ -44,6 +44,8 @@ let nullableForm = "`ForeignMaybeNull with` its type"
 
 let mayBeNullText = "may be null: pass `ForeignPointer.none`, or `ForeignPointer.constant(n)` where C gives a number a meaning"
 
+let undeclaredRecordText = "may be null, and points at a record that has no declaration: pass `ForeignPointer.none`, or the address of memory of C's"
+
 // ExactName is a name by which a header says how wide a number is. Its alias of Maxon's has that width.
 enum ExactName
 	int8 = "int8_t"
@@ -843,6 +845,11 @@ extension Shapes
 		let f = table.itemAt(d.functions, at: id)
 		let parameter = self.seenParameter(id, at: at, reach: reach)
 		let made = MadeName.inFunction(f.name, part: name)
+		let said = Said.of((try f.parameterAnnotations.get(at) otherwise cheader.CAnnotations.create(0)).clone())
+		// Ahead of the arrays: one of a written size is a pointer too, which may be null.
+		if let address = try self.optionalAddress(parameter.typeId, said: said, reach: reach) 'unwritable'
+			return address.clone()
+		end 'unwritable'
 		if d.types.isArray(parameter.written) 'array'
 			match try self.sizedArray(parameter, key: ItemKey.of(ItemKind.arrayRecord, number: id, at: at), made: made, reach: reach) 'sized'
 				asRecord(part) then return part.clone()
@@ -855,10 +862,27 @@ extension Shapes
 			end 'record'
 			return ForeignPart.plain(try self.valueText(parameter.typeId, made: made, reach: reach))
 		end 'value'
-		let said = Said.of((try f.parameterAnnotations.get(at) otherwise cheader.CAnnotations.create(0)).clone())
 		let key = self.callbackKey(parameter.written, other: ItemKey.of(ItemKind.callbackOf, number: id, at: at))
 		return try self.pointerPart(to, said: said, key: key, made: made, place: parameter.place, nulls: nulls, reach: reach)
 	end 'parameterPart'
+
+	// optionalAddress is a parameter that may be null and points at a record of the library's own that no `type` can be. Any
+	// other is a miss.
+	function optionalAddress(id cheader.CTypeId, said Said, mutates reach Reach) returns ForeignPart throws Miss
+		if not said.saysNullElsewhere() then throw Miss.notFound
+		let record = try self.pointedRecord(id)
+		if self.isForeign(record) then throw Miss.notFound
+		return match self.verdictOf(record, reach: reach) 'verdict'
+			fits throws Miss.notFound
+			refused gives ForeignPart.addressOf(self.recordText(record), typeText: pointerText.clone(), assumption: undeclaredRecordText.clone())
+		end 'verdict'
+	end 'optionalAddress'
+
+	// pointedRecord is the record that a pointer of the type is at. A type that is no pointer to one is a miss.
+	function pointedRecord(id cheader.CTypeId) returns cheader.CRecordId throws Miss
+		let to = try d.types.pointedAt(id) otherwise throw Miss.notFound
+		return try d.types.recordOf(to) otherwise throw Miss.notFound
+	end 'pointedRecord'
 
 	// seenParameter is the parameter at a place of a function, with the typedefs that it is written by seen.
 	function seenParameter(id Count, at Count, mutates reach Reach) returns cheader.CParameter
