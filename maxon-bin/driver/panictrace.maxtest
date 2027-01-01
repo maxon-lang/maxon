@@ -52,12 +52,12 @@ let unmappedAddress = "0x1000000000000"
 // failsInTheDump is a test of the runtime whose dump, which main asks for once it has done claimed, faults: the list of green threads,
 // which the dump reads last, leads to an address that no system maps.
 function failsInTheDump(claimed String) returns String
-	return "function main() returns ExitCode\n\tsleepMs(0)\n\tlet scheduler = schedulerOfThread()\n{claimed}\t__Raw.storeWord(scheduler, offset: schedAllGreensOffset, value: {unmappedAddress})\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
+	return "function main() returns ExitCode\n\tsleepMs(0)\n\tlet scheduler = schedulerOfThread()\n{claimed}\t__Raw.storeAddress(scheduler, offset: schedAllGreensOffset, value: __Raw.addressFromBits({unmappedAddress}))\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
 end 'failsInTheDump'
 
 // claimHeld has main take the exit claim for good, as a thread that the freeze stopped in its own ending has it. No stop may move main
 // between the read of its thread's context and the claim.
-let claimHeld = "\ttestHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)\n\ttakeExitClaim(__Raw.threadContext())\n"
+let claimHeld = "\ttestHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)\n\ttakeExitClaim(__Raw.threadContextRecord())\n"
 
 test 'a fault inside the dump writes its line and ends the program, whoever holds the exit claim'
 	for (i, claimed) in ["", claimHeld].enumerated() 'programs'
@@ -73,11 +73,11 @@ function listsUnmapped(raised String) returns String
 end 'listsUnmapped'
 
 // threadRaised moves the top of the thread's own stack above the address, so that the walk of the chain faults.
-let threadRaised = "\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: farTop)\n"
+let threadRaised = "\t__Raw.storeAddress(__Raw.threadContextRecord(), offset: contextStackRootOffset, value: __Raw.addressFromBits(farTop))\n"
 
 // greenRaised has the list of green threads lead to the address, which a fatal error on a green thread reads after its own calls. The
 // chain of a green thread's stack ends at it: both bounds of that stack come from one word (switchedStackSpan), so its top is never far off.
-let greenRaised = "\tsleepMs(0)\n\t__Raw.storeWord(schedulerOfThread(), offset: schedAllGreensOffset, value: unmapped)\n"
+let greenRaised = "\tsleepMs(0)\n\t__Raw.storeAddress(schedulerOfThread(), offset: schedAllGreensOffset, value: __Raw.addressFromBits(unmapped))\n"
 
 test 'a fault while the calls are listed ends the program with one list'
 	for (i, raised) in [threadRaised, greenRaised].enumerated() 'programs'
@@ -131,7 +131,7 @@ test 'a fault in a function with a frame lists its caller unmarked'
 end 'a fault in a function with a frame lists its caller unmarked'
 
 // A top of the stack below the stack pointer puts that pointer in neither stack.
-let strayFaults = "function faulting(nowhere Count) returns Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: 16)\n\treturn __Raw.loadWord(nowhere, offset: 0)\nend 'faulting'\n"
+let strayFaults = "function faulting(nowhere Count) returns Count\n\t__Raw.storeAddress(__Raw.threadContextRecord(), offset: contextStackRootOffset, value: __Raw.addressFromBits(16))\n\treturn __Raw.loadWord(nowhere, offset: 0)\nend 'faulting'\n"
 
 test 'a fault with its stack pointer in neither stack lists the pc, and says that a caller may be missing'
 	let run = runtimeTraced("stray-fault", source: faultingSource(strayFaults, starts: ""))
@@ -149,7 +149,7 @@ end 'only the return that a stack starts with names the instruction itself'
 
 // changedReturn is a test of the runtime that panics under a function whose return the runtime has changed (stopAtReturn), as an ask
 // of the monitor's does that lands in a call it makes.
-let changedReturn = "function main() returns ExitCode\n\tsleepMs(0)\n\treturn 0 if changed(1) == 1 else 1\nend 'main'\n\nfunction changed(n Count) returns Count\n\tlet own = callersFrame()\n\tlet context = __Raw.threadContext()\n\tvar framed = __Raw.codeAddress(\"parallelRunUpTo\")\n\twhile codeKindAt(framed) == codeLeaf 'check'\n\t\tframed = __Raw.wrappingAdd(framed, right: 1)\n\tend 'check'\n\tframed = __Raw.wrappingAdd(framed, right: 4)\n\tlet link = __Raw.frameBuffer(8)\n\t__Raw.storeWord(link, offset: 0, value: framed)\n\tif not stopAtReturn(context, g: greenCurrent(), instruction: framed, stackPointer: own, framePointer: own, link: link) then return 3\n\treturn __Raw.wrappingAdd(failing(n), right: n)\nend 'changed'\n\nfunction failing(n Count) returns Count\n\tif n == 1 then panic(\"failed\")\n\treturn n\nend 'failing'\n\nfunction callersFrame() returns Count\n\treturn __Raw.onWorkerStack(__Raw.codeAddress(\"frameAbove\"), arg1: 0)\nend 'callersFrame'\n\nfunction frameAbove(word Count, frame Count) returns Count\n\treturn __Raw.loadWord(frame, offset: word)\nend 'frameAbove'\n"
+let changedReturn = "function main() returns ExitCode\n\tsleepMs(0)\n\treturn 0 if changed(1) == 1 else 1\nend 'main'\n\nfunction changed(n Count) returns Count\n\tlet own = callersFrame()\n\tlet context = __Raw.threadContext()\n\tvar framed = __Raw.codeAddress(\"parallelRunUpTo\")\n\twhile codeKindAt(framed) == codeLeaf 'check'\n\t\tframed = __Raw.wrappingAdd(framed, right: 1)\n\tend 'check'\n\tframed = __Raw.wrappingAdd(framed, right: 4)\n\tlet link = __Raw.frameBuffer(8)\n\t__Raw.storeWord(link, offset: 0, value: framed)\n\tif not stopAtReturn(context, g: __Raw.addressBits(greenCurrent()), instruction: framed, stackPointer: own, framePointer: own, link: link) then return 3\n\treturn __Raw.wrappingAdd(failing(n), right: n)\nend 'changed'\n\nfunction failing(n Count) returns Count\n\tif n == 1 then panic(\"failed\")\n\treturn n\nend 'failing'\n\nfunction callersFrame() returns Count\n\treturn __Raw.onWorkerStack(__Raw.codeAddress(\"frameAbove\"), arg1: 0)\nend 'callersFrame'\n\nfunction frameAbove(word Count, frame Count) returns Count\n\treturn __Raw.loadWord(frame, offset: word)\nend 'frameAbove'\n"
 
 test 'a panic under a changed return lists the caller it was to'
 	let run = runtimeTraced("changed-return", source: changedReturn)
@@ -220,7 +220,7 @@ end 'a fault in the system\'s code that a function on the worker stack called li
 // fillingAreas is a test of the runtime whose recursion on the worker's stack fills that stack's area. Each level says that the blocks linked
 // so far take all that an area may, so the one after the first ends the program, long before the memory is taken.
 function fillingAreas() returns String
-	return "{leavingMain("1")}function between(n Count) returns Count\n\treturn __Raw.wrappingAdd(filling(n), right: 1)\nend 'between'\n\nfunction filling(n Count) returns Count\n\tlet first = __Raw.frameBuffer(4096)\n\tlet second = __Raw.frameBuffer(4096)\n\t__Raw.storeWord(first, offset: 0, value: second)\n\t__Raw.storeWord(second, offset: 0, value: first)\n\tlet block = __Raw.loadWord(threadSwitch(__Raw.threadContext()), offset: stackRecordAreaBlockOffset)\n\tif block != noAreaBlock then __Raw.storeWord(areaHeader(block), offset: areaTotalOffset, value: areaLimitBytes)\n\treturn __Raw.wrappingAdd(filling(__Raw.wrappingAdd(n, right: 1)), right: __Raw.loadWord(first, offset: 0))\nend 'filling'\n"
+	return "{leavingMain("1")}function between(n Count) returns Count\n\treturn __Raw.wrappingAdd(filling(n), right: 1)\nend 'between'\n\nfunction filling(n Count) returns Count\n\tlet first = __Raw.frameBuffer(4096)\n\tlet second = __Raw.frameBuffer(4096)\n\t__Raw.storeWord(first, offset: 0, value: second)\n\t__Raw.storeWord(second, offset: 0, value: first)\n\tlet block = __Raw.loadWordAt(threadSwitch(__Raw.threadContextRecord()), offset: stackRecordAreaBlockOffset)\n\tif block != noAreaBlock then __Raw.storeWord(areaHeader(block), offset: areaTotalOffset, value: areaLimitBytes)\n\treturn __Raw.wrappingAdd(filling(__Raw.wrappingAdd(n, right: 1)), right: __Raw.loadWord(first, offset: 0))\nend 'filling'\n"
 end 'fillingAreas'
 
 test 'a recursion on the worker stack that fills its area lists its calls before the callers of the green thread'
@@ -294,7 +294,7 @@ end 'a list says that a caller may be missing where its frame records end early,
 let descendsForGood = "function descends(n Count) returns Count\n\tvar here = n\n\treturn __Raw.wrappingAdd(descends(__Raw.loadWord(__Raw.addressOf(here), offset: 0)), right: here)\nend 'descends'\n\n"
 
 // spendsOffThread is a test of the runtime that has a thread off the scheduler's make a call, which spends the thread's stack.
-let spendsOffThread = "function main() returns ExitCode\n\tlet call = offcallNew(__Raw.codeAddress(\"spends\"), drop: __Raw.codeAddress(\"dropped\"), names: __Raw.codeAddress(\"told\"), bytes: 8)\n\treturn 0 if offthreadCall(call, deadline: eventNoDeadline) == eventReady else 1\nend 'main'\n\nfunction spends(call Count) returns Count\n\treturn __Raw.wrappingAdd(descends(call), right: 1)\nend 'spends'\n\nfunction dropped(_ Count) returns Count\n\treturn 0\nend 'dropped'\n\nfunction told(line Count, at Count) returns Count\n\treturn dumpText(line, at: at, text: \"the call of a test\")\nend 'told'\n\n"
+let spendsOffThread = "function main() returns ExitCode\n\tlet call = offcallNew(__Raw.codeAddress(\"spends\"), drop: __Raw.codeAddress(\"dropped\"), names: __Raw.codeAddress(\"told\"), bytes: 8)\n\treturn 0 if offthreadCall(call, deadline: eventNoDeadline) == eventReady else 1\nend 'main'\n\nfunction spends(call Count) returns Count\n\treturn __Raw.wrappingAdd(descends(call), right: 1)\nend 'spends'\n\nfunction dropped(_ Count) returns Count\n\treturn 0\nend 'dropped'\n\nfunction told(line __Address, at Count) returns Count\n\treturn dumpText(line, at: at, text: \"the call of a test\")\nend 'told'\n\n"
 
 test 'an overflow of a thread\'s own stack lists the innermost calls and the outermost, whichever thread it is of'
 	let offThread = runtimeTraced("offthread-overflow", source: "{spendsOffThread}{descendsForGood}")

@@ -34,11 +34,11 @@ service Watched has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function record() returns Count
-		return runningService()
+	export function record() returns __Address
+		return __Raw.addressFromBits(runningService())
 	end 'record'
 
-	export function hold(held Count, goes Count)
+	export function hold(held __Address, goes __Address)
 		inCallUntilSet(held, goes: goes)
 	end 'hold'
 end 'Watched'
@@ -72,7 +72,7 @@ service Watcher has stopPolicy Drain
 		panic("a watcher was told of the end of a service that runs")
 	end 'stayingEnded'
 
-	export function hold(held Count, goes Count)
+	export function hold(held __Address, goes __Address)
 		inCallUntilSet(held, goes: goes)
 	end 'hold'
 end 'Watcher'
@@ -80,30 +80,30 @@ end 'Watcher'
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let stays = spawn Watched.create()
-	let staysAt = try await stays.record() otherwise panic("a running service answers")
+	let staysAt = try await stays.record() otherwise __Raw.addressFromBits(panic("a running service answers"))
 	for round in 0 upto rounds 'rounds'
 		let words = alloc(roundBytes)
-		__Raw.storeWord(words, offset: watchedHeldOffset, value: unset)
-		__Raw.storeWord(words, offset: firstHeldOffset, value: unset)
-		__Raw.storeWord(words, offset: secondHeldOffset, value: unset)
-		__Raw.storeWord(words, offset: watchedGoesOffset, value: unset)
-		__Raw.storeWord(words, offset: watchersGoOffset, value: unset)
+		__Raw.storeWordAt(words, offset: watchedHeldOffset, value: unset)
+		__Raw.storeWordAt(words, offset: firstHeldOffset, value: unset)
+		__Raw.storeWordAt(words, offset: secondHeldOffset, value: unset)
+		__Raw.storeWordAt(words, offset: watchedGoesOffset, value: unset)
+		__Raw.storeWordAt(words, offset: watchersGoOffset, value: unset)
 		let watched = spawn Watched.create()
 		let first = spawn Watcher.create()
 		let second = spawn Watcher.create()
 		_ = try await first.watch(watched.handle, peer: second.handle, stays: stays.handle) otherwise panic("a running service answers")
 		_ = try await second.watch(watched.handle, peer: first.handle, stays: stays.handle) otherwise panic("a running service answers")
-		let watchedGoes = __Raw.wrappingAdd(words, right: watchedGoesOffset)
-		let watchersGo = __Raw.wrappingAdd(words, right: watchersGoOffset)
-		let watchedHeld = __Raw.wrappingAdd(words, right: watchedHeldOffset)
-		let firstHeld = __Raw.wrappingAdd(words, right: firstHeldOffset)
-		let secondHeld = __Raw.wrappingAdd(words, right: secondHeldOffset)
+		let watchedGoes = __Raw.displace(words, bytes: watchedGoesOffset)
+		let watchersGo = __Raw.displace(words, bytes: watchersGoOffset)
+		let watchedHeld = __Raw.displace(words, bytes: watchedHeldOffset)
+		let firstHeld = __Raw.displace(words, bytes: firstHeldOffset)
+		let secondHeld = __Raw.displace(words, bytes: secondHeldOffset)
 		try watched.hold(watchedHeld, goes: watchedGoes) otherwise panic("a running service takes the send")
 		try first.hold(firstHeld, goes: watchersGo) otherwise panic("a running service takes the send")
 		try second.hold(secondHeld, goes: watchersGo) otherwise panic("a running service takes the send")
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: watchedHeld)
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: firstHeld)
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: secondHeld)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(watchedHeld))
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(firstHeld))
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(secondHeld))
 		let watchedEnded = watched.stopped()
 		let firstEnded = first.stopped()
 		let secondEnded = second.stopped()
@@ -124,15 +124,15 @@ function main() returns ExitCode
 		second.stop()
 		free(words)
 	end 'rounds'
-	if __Raw.loadAcquire(staysAt, offset: serviceWatchesOffset) != noWatch then panic("a watch of an ended watcher was left")
+	if __Raw.loadAddressAcquire(staysAt, offset: serviceWatchesOffset) != __Raw.nullAddress() then panic("a watch of an ended watcher was left")
 	stays.stop()
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	print("{rounds} rounds: no watcher was told twice, and no watch was left\n")
 	return 0
 end 'main'
 
-function letGo(goes Count)
-	__Raw.storeRelease(goes, offset: 0, value: set)
+function letGo(goes __Address)
+	__Raw.storeReleaseAt(goes, offset: 0, value: set)
 	testStateChanged(schedulerOfThread())
 end 'letGo'
 

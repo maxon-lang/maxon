@@ -51,36 +51,36 @@ end 'refusing'
 // program's own copy closed.
 function pipeAfterChild() returns String
 	let ends = allocUncounted(pipeFdsBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: ends, arg2: linuxOpenCloseOnExec or linuxOpenNonblock)) then panic("the test cannot make a pipe")
-	let writer = pipeFd(ends, writeEnd: true)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(ends), arg2: linuxOpenCloseOnExec or linuxOpenNonblock)) then panic("the test cannot make a pipe")
+	let writer = pipeFd(__Raw.addressBits(ends), writeEnd: true)
 	let list = allocUncounted((highWriters + 2) * wordBytes)
-	__Raw.storeWord(list, offset: 0, value: highWriters + 1)
-	__Raw.storeWord(list, offset: wordBytes, value: writer)
+	__Raw.storeWordAt(list, offset: 0, value: highWriters + 1)
+	__Raw.storeWordAt(list, offset: wordBytes, value: writer)
 	for index in 0 upto highWriters 'copies'
 		let fd = mostDescriptors - highWriters + index
 		if fdCopiedFrom(writer, lowest: fd) != fd then panic("the test cannot copy the writer up to the descriptor limit")
-		__Raw.storeWord(list, offset: (index + 2) * wordBytes, value: fd)
+		__Raw.storeWordAt(list, offset: (index + 2) * wordBytes, value: fd)
 	end 'copies'
 	let argv = bytesWithOwnBox()
 	token(argv, text: ownPath())
 	token(argv, text: childVerb)
-	let blob = collectionData(argv)
+	let blob = __Raw.addressBits(collectionData(argv))
 	let request = newRunRequest(blob, programLength: terminatedLength(blob), blob: blob, argc: 2, inputKind: spawnStdinNone, outputKind: spawnOutputInherit, flags: 0)
-	let run = allocUncounted(runRecordBytes)
-	keepInChild(run, list: list)
+	let run = __Raw.addressBits(allocUncounted(runRecordBytes))
+	keepInChild(run, list: __Raw.addressBits(list))
 	if startRequest(request, run: run) != 0 then panic("the run of the test did not start")
 	dropBytes(argv)
 	for index in 1 upto highWriters + 2 'writers'
-		closeFd(wordAt(list, offset: index * wordBytes))
+		closeFd(wordAt(__Raw.addressBits(list), offset: index * wordBytes))
 	end 'writers'
 	freeUncounted(list)
-	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: greenCurrent())
-	let readEnd = pipeFd(ends, writeEnd: false)
-	let got = readRetrying(readEnd, buffer: ends, length: 1)
+	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: __Raw.addressBits(greenCurrent()))
+	let readEnd = pipeFd(__Raw.addressBits(ends), writeEnd: false)
+	let got = readRetrying(readEnd, buffer: __Raw.addressBits(ends), length: 1)
 	closeFd(readEnd)
 	freeUncounted(ends)
 	freeStreams(run)
 	finishRun(run)
-	freeUncounted(run)
+	freeUncounted(__Raw.addressFromBits(run))
 	return "the pipe has ended" if got == 0 else "a writer is left: {errnoOf(got)}"
 end 'pipeAfterChild'

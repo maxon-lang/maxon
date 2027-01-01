@@ -46,29 +46,29 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	_ = schedPin()
-	let pages = newArena(noArena, count: testFreedPages)
+	let pages = newArena(__Raw.nullAddress(), count: testFreedPages)
 	pagesMonitored(pages)
 	// The pages from the header's end to a group's start, so that each run below starts one.
-	let header = headerPages(__Raw.loadWord(pages, offset: arenaPagesOffset))
+	let header = headerPages(__Raw.loadWordAt(pages, offset: arenaPagesOffset))
 	_ = pageAlloc(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: header), zeroFrom: 0, zeroTo: 0)
 	let shared = alloc(sharedBytes)
-	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
+	__Raw.storeAddress(shared, offset: sharedPagesOffset, value: pages)
 	holdMonitor(scheduler)
-	let thread = startTestThread(scheduler, code: __Raw.codeAddress("scavenger"), argument: shared)
+	let thread = startTestThread(scheduler, code: __Raw.codeOf("scavenger"), argument: shared)
 	testHoldsChange(scheduler, clear: testPieceAwayHeld, add: testHoldPieceAway)
-	__Raw.storeRelease(shared, offset: sharedGoOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: sharedGoOffset, value: set)
 	testStateChanged(scheduler)
-	holdUntil(scheduler, hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
 	let lockFree = pagesLockIsFree(pages)
 	var away = false
 	var fresh = false
 	if lockFree 'free'
-		let committed = __Raw.loadAcquire(pages, offset: pagesAwayOffset)
+		let committed = __Raw.loadAcquireAt(pages, offset: pagesAwayOffset)
 		away = committed > 0 and committed <= releasePiecePages
-		let past = __Raw.loadWord(shared, offset: sharedEndOffset)
-		let piece = __Raw.wrappingSub(past, right: runBytes(releasePiecePages))
+		let past = __Raw.loadAddress(shared, offset: sharedEndOffset)
+		let piece = __Raw.displaceBack(past, bytes: runBytes(releasePiecePages))
 		let taken = pageAlloc(pages, count: testTakenPages, zeroFrom: 0, zeroTo: 0)
-		let below = __Raw.wrappingAdd(taken, right: runBytes(testTakenPages))
+		let below = __Raw.displace(taken, bytes: runBytes(testTakenPages))
 		let extended = pageExtend(pages, run: taken, count: testTakenPages, more: __Raw.wrappingAdd(pageIndex(below, address: piece), right: 1))
 		let made = pageAlloc(pages, count: testFreshPages, zeroFrom: 0, zeroTo: 0)
 		fresh = below <= piece and not extended and made >= past
@@ -76,7 +76,7 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: testHoldPieceAway, add: 0)
 	awaitStopped(thread)
 	releaseMonitor(scheduler)
-	let given = __Raw.loadAcquire(shared, offset: sharedGivenOffset)
+	let given = __Raw.loadAcquireAt(shared, offset: sharedGivenOffset)
 	free(shared)
 	print("lock free while a piece is away {lockFree}\n")
 	print("away within a piece {away}\n")
@@ -85,20 +85,20 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function scavenger(context Count) returns Count
+function scavenger(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
-	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedGoOffset))
-	let runs = __Raw.frameBuffer(testRuns * wordBytes)
+	let pages = __Raw.loadAddress(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: sharedGoOffset)))
+	let runs = __Raw.frameBufferAt(testRuns * wordBytes)
 	for at in 0 upto testRuns 'take'
-		__Raw.storeWord(runs, offset: at * wordBytes, value: pageAlloc(pages, count: testRunPages, zeroFrom: 0, zeroTo: 0))
+		__Raw.storeAddress(runs, offset: at * wordBytes, value: pageAlloc(pages, count: testRunPages, zeroFrom: 0, zeroTo: 0))
 	end 'take'
-	__Raw.storeWord(shared, offset: sharedEndOffset, value: __Raw.wrappingAdd(__Raw.loadWord(runs, offset: (testRuns - 1) * wordBytes), right: runBytes(testRunPages)))
+	__Raw.storeAddress(shared, offset: sharedEndOffset, value: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.loadWordAt(runs, offset: (testRuns - 1) * wordBytes), right: runBytes(testRunPages))))
 	for at in 0 upto testRuns 'free'
-		pageFree(pages, run: __Raw.loadWord(runs, offset: at * wordBytes), count: testRunPages)
+		pageFree(pages, run: __Raw.loadAddress(runs, offset: at * wordBytes), count: testRunPages)
 	end 'free'
-	__Raw.storeRelease(shared, offset: sharedGivenOffset, value: scavengeNow(pages))
+	__Raw.storeReleaseAt(shared, offset: sharedGivenOffset, value: scavengeNow(pages))
 	endTestThread(context)
 	return 0
 end 'scavenger'

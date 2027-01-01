@@ -6,12 +6,12 @@
 #if os(Windows)
 	// restrictToTwoProcessors keeps the two lowest processors of the process's affinity mask and says whether it could.
 	function restrictToTwoProcessors() returns bool
-		var mask = 0 as Count
+		var mask = __Raw.nullAddress()
 		var systemMask = 0 as Count
 		let process = __Raw.callImport0("GetCurrentProcess")
-		if dword(__Raw.callImport3("GetProcessAffinityMask", arg1: process, arg2: __Raw.addressOf(mask), arg3: __Raw.addressOf(systemMask))) == 0 then return false
-		let lowest = mask and __Raw.wrappingSub(0, right: mask)
-		let rest = mask and not lowest
+		if dword(__Raw.importCall3("GetProcessAffinityMask", arg1: process, arg2: __Raw.localAddress(mask), arg3: __Raw.addressOf(systemMask))) == 0 then return false
+		let lowest = __Raw.addressBits(mask) and __Raw.wrappingSub(0, right: __Raw.addressBits(mask))
+		let rest = __Raw.addressBits(mask) and not lowest
 		let second = rest and __Raw.wrappingSub(0, right: rest)
 		return dword(__Raw.callImport2("SetProcessAffinityMask", arg1: process, arg2: lowest or second)) != 0
 	end 'restrictToTwoProcessors'
@@ -23,19 +23,19 @@
 		let mask = alloc(affinityMaskBytes)
 		let kept = alloc(affinityMaskBytes)
 		var restricted = false
-		let filled = __Raw.syscall3(linuxSysSchedGetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: mask)
+		let filled = __Raw.syscall3(linuxSysSchedGetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: __Raw.addressBits(mask))
 		if not failed(filled) 'read'
 			var found = 0 as Count
 			for i in 0 upto filled 'bytes'
-				let byte = __Raw.loadByte(mask, offset: i) as Count
+				let byte = __Raw.loadByteAt(mask, offset: i) as Count
 				for bit in 0 upto bitsPerMaskByte 'bits'
 					if found < 2 and ((byte shr bit) and lowBit) != 0 'taken'
-						__Raw.storeByte(kept, offset: i, value: ((__Raw.loadByte(kept, offset: i) as Count or (lowBit shl bit)) and maskByteBits) as Byte)
+						__Raw.storeByteAt(kept, offset: i, value: ((__Raw.loadByteAt(kept, offset: i) as Count or (lowBit shl bit)) and maskByteBits) as Byte)
 						found = __Raw.wrappingAdd(found, right: 1)
 					end 'taken'
 				end 'bits'
 			end 'bytes'
-			restricted = not failed(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: kept))
+			restricted = not failed(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: __Raw.addressBits(kept)))
 		end 'read'
 		free(mask)
 		free(kept)

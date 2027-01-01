@@ -82,26 +82,26 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function pipe2(pair Count, flags Count) returns Count
-	return __Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: flags)
+function pipe2(pair __Address, flags Count) returns Count
+	return __Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: flags)
 end 'pipe2'
 
 // made is a pipe, whose ends may not wait where quick says so. Its two words are the caller's to free.
-function made(quick bool) returns Count
+function made(quick bool) returns __Address
 	let pair = alloc(pairBytes)
 	if failed(pipe2(pair, flags: linuxOpenCloseOnExec or linuxOpenNonblock if quick else linuxOpenCloseOnExec)) then panic("a pipe was not made")
 	return pair
 end 'made'
 
-function dropped(pair Count)
+function dropped(pair __Address)
 	closeIt(readerOf(pair))
 	closeIt(writerOf(pair))
 	free(pair)
 end 'dropped'
 
-function writeWord(pair Count) returns Count
-	let value = __Raw.frameBuffer(wordBytes)
-	__Raw.storeWord(value, offset: 0, value: testWord)
+function writeWord(pair __Address) returns Count
+	let value = __Raw.frameBufferAt(wordBytes)
+	__Raw.storeWordAt(value, offset: 0, value: testWord)
 	return writeFrom(writerOf(pair), buffer: value, count: wordBytes)
 end 'writeWord'
 
@@ -115,7 +115,7 @@ function creations()
 	let reader = readerOf(quick)
 	let writer = writerOf(quick)
 	dropped(quick)
-	let refused = pipe2(faultingAddress, flags: 0)
+	let refused = pipe2(__Raw.addressFromBits(faultingAddress), flags: 0)
 	let next = made(true)
 	print("pipe2: fds to an address that is not mapped: {answerName(refused)}, and they are the next ones given: {readerOf(next) == reader and writerOf(next) == writer}\n")
 	dropped(next)
@@ -137,7 +137,7 @@ end 'dup3'
 function places()
 	let pair = made(true)
 	let other = made(true)
-	let value = __Raw.frameBuffer(wordBytes)
+	let value = __Raw.frameBufferAt(wordBytes)
 	let placed = dup3(writerOf(other), to: writerOf(pair), flags: linuxOpenCloseOnExec)
 	let ended = readTo(readerOf(pair), buffer: value, count: wordBytes)
 	_ = writeWord(pair)
@@ -152,18 +152,18 @@ end 'places'
 
 function reads()
 	let pair = made(true)
-	let value = __Raw.frameBuffer(2 * wordBytes)
-	__Raw.storeWord(value, offset: 0, value: testWord)
+	let value = __Raw.frameBufferAt(2 * wordBytes)
+	__Raw.storeWordAt(value, offset: 0, value: testWord)
 	_ = writeFrom(writerOf(pair), buffer: value, count: shortBytes)
-	_ = writeFrom(writerOf(pair), buffer: __Raw.wrappingAdd(value, right: shortBytes), count: restBytes)
-	__Raw.storeWord(value, offset: 0, value: 0)
+	_ = writeFrom(writerOf(pair), buffer: __Raw.displace(value, bytes: shortBytes), count: restBytes)
+	__Raw.storeWordAt(value, offset: 0, value: 0)
 	let first = readTo(readerOf(pair), buffer: value, count: shortBytes)
-	let rest = readTo(readerOf(pair), buffer: __Raw.wrappingAdd(value, right: shortBytes), count: wordBytes)
-	print("read: what was written comes in order, over the ends of the writes: {answerName(first)}, {answerName(rest)}, {__Raw.loadWord(value, offset: 0) == testWord}\n")
+	let rest = readTo(readerOf(pair), buffer: __Raw.displace(value, bytes: shortBytes), count: wordBytes)
+	print("read: what was written comes in order, over the ends of the writes: {answerName(first)}, {answerName(rest)}, {__Raw.loadWordAt(value, offset: 0) == testWord}\n")
 	print("read: of an empty pipe that may not wait: {answerName(readTo(readerOf(pair), buffer: value, count: wordBytes))}\n")
 	print("read: no bytes, of an empty pipe: {answerName(readTo(readerOf(pair), buffer: value, count: 0))}\n")
 	_ = writeWord(pair)
-	let refused = readTo(readerOf(pair), buffer: faultingAddress, count: wordBytes)
+	let refused = readTo(readerOf(pair), buffer: __Raw.addressFromBits(faultingAddress), count: wordBytes)
 	print("read: into an address that is not mapped takes nothing: {answerName(refused)}, {answerName(readTo(readerOf(pair), buffer: value, count: wordBytes))}\n")
 	_ = writeWord(pair)
 	closeIt(writerOf(pair))
@@ -174,7 +174,7 @@ function reads()
 end 'reads'
 
 // filled writes whole pages to a pipe that may not wait until it has room for no more, and is how many bytes went.
-function filled(pair Count, page Count, pageBytes Count) returns Count
+function filled(pair __Address, page __Address, pageBytes Count) returns Count
 	var bytes = 0 as Count
 	while true 'pages'
 		let written = writeFrom(writerOf(pair), buffer: page, count: pageBytes)
@@ -191,7 +191,7 @@ function writes()
 	let unread = made(true)
 	closeIt(readerOf(unread))
 	print("write: no bytes: {answerName(nothing)}, and to a pipe with no reader: {answerName(writeFrom(writerOf(unread), buffer: page, count: 0))}\n")
-	print("write: from an address that is not mapped: {answerName(writeFrom(writerOf(pair), buffer: faultingAddress, count: wordBytes))}\n")
+	print("write: from an address that is not mapped: {answerName(writeFrom(writerOf(pair), buffer: __Raw.addressFromBits(faultingAddress), count: wordBytes))}\n")
 	_ = readTo(readerOf(pair), buffer: page, count: pageBytes)
 	_ = filled(pair, page: page, pageBytes: pageBytes)
 	print("write: a full pipe that may not wait: {answerName(writeFrom(writerOf(pair), buffer: page, count: 1))}\n")
@@ -221,7 +221,7 @@ function sizes()
 	_ = writeWord(pair)
 	_ = writeWord(pair)
 	let value = __Raw.frameBuffer(wordBytes)
-	_ = readTo(readerOf(pair), buffer: value, count: shortBytes)
+	_ = readTo(readerOf(pair), buffer: __Raw.addressFromBits(value), count: shortBytes)
 	__Raw.storeWord(value, offset: 0, value: 0)
 	let answer = held(readerOf(pair), address: value)
 	print("ioctl: FIONREAD gives the bytes that no read has taken: {answerName(answer)}, {__Raw.loadWord(value, offset: 0) == 2 * wordBytes - shortBytes}\n")
@@ -234,7 +234,7 @@ end 'sizes'
 
 function reports()
 	let pair = made(true)
-	let value = __Raw.frameBuffer(wordBytes)
+	let value = __Raw.frameBufferAt(wordBytes)
 	let readable = queueOf(readerOf(pair), events: linuxEpollIn or linuxEpollRdhup)
 	let writable = queueOf(writerOf(pair), events: linuxEpollOut)
 	let quiet = reported(readable) == 0
@@ -273,7 +273,7 @@ function waits()
 	_ = startWait(reading(), record: first)
 	_ = writeWord(pair)
 	let answer = awaitWait(first)
-	print("read: a read that waits ends with what is written: {answerName(answer)}, {__Raw.loadWord(value, offset: 0) == testWord}\n")
+	print("read: a read that waits ends with what is written: {answerName(answer)}, {__Raw.loadWordAt(value, offset: 0) == testWord}\n")
 	free(first)
 	let second = transferRecord(readerOf(pair), buffer: value, count: wordBytes)
 	_ = startWait(reading(), record: second)
@@ -312,7 +312,7 @@ function brokenPart()
 	let thread = startWait(writing(), record: record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("write: a write that waits, of which a part went, ends with the part where a handler with SA_RESTART breaks it off: {result == capacity and __Raw.loadWord(record, offset: waitHandledOffset) == 1}\n")
+	print("write: a write that waits, of which a part went, ends with the part where a handler with SA_RESTART breaks it off: {result == capacity and __Raw.loadWordAt(record, offset: waitHandledOffset) == 1}\n")
 	free(record)
 	dropped(pair)
 end 'brokenPart'
@@ -339,7 +339,7 @@ function brokenRead()
 	let thread = startWait(reading(), record: record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("read: a read of a pipe that a handler without SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	print("read: a read of a pipe that a handler without SA_RESTART broke off: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	free(record)
 	dropped(pair)
 end 'brokenRead'
@@ -354,7 +354,7 @@ function leftByItsReader()
 	_ = startWait(writing(), record: record)
 	closeIt(readerOf(pair))
 	let result = awaitWait(record)
-	print("write: a write that waits as the last reader closes ends with the part that went, and SIGPIPE: {result == capacity}, {__Raw.loadWord(record, offset: waitHandledOffset)} handler\n")
+	print("write: a write that waits as the last reader closes ends with the part that went, and SIGPIPE: {result == capacity}, {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler\n")
 	free(record)
 	closeIt(writerOf(pair))
 	free(pair)

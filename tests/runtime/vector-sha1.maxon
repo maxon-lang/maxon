@@ -102,7 +102,7 @@ function main() returns ExitCode
 end 'main'
 
 // testRun compresses the blocks into the state by the loop below or by the runtime's routine, which writes the groups out.
-function testRun(state Count, data Count, blocks Count, schedule Count, routine bool)
+function testRun(state __Address, data __Address, blocks Count, schedule __Address, routine bool)
 	if routine 'written'
 		sha1Compress(state, source: data, blocks: blocks)
 	end 'written' else 'loop'
@@ -163,10 +163,10 @@ end 'testAgreement'
 	// in the highest lane of another, a block's words each four in a vector in reverse, the words from the 16th on each four
 	// by sha1msg1, an exclusive or and sha1msg2, and for each group of four rounds sha1nexte (E, which is the A that the
 	// group before rotated, added to the group's words) and sha1rnds4.
-	function testCompress(state Count, data Count, blocks Count, schedule Count)
+	function testCompress(state __Address, data __Address, blocks Count, schedule __Address)
 		let reverse = __Raw.vectorOfWords(testReverseLow, high: testReverseHigh)
-		var abcd = __Raw.vectorShuffleDwords(__Raw.vectorLoad(state, offset: 0), order: 0x1B)
-		let initialE = __Raw.loadWord32(state, offset: testEOffset) as TestWord
+		var abcd = __Raw.vectorShuffleDwords(__Raw.vectorLoadAt(state, offset: 0), order: 0x1B)
+		let initialE = __Raw.loadWord32At(state, offset: testEOffset) as TestWord
 		var e = __Raw.vectorOfWords(0, high: (initialE shl testWordShift) as Count)
 		var at = data
 		var left = blocks
@@ -174,16 +174,16 @@ end 'testAgreement'
 			let savedAbcd = abcd
 			let savedE = e
 			for group in 0 upto testLoadedGroups 'load'
-				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: group * testVectorBytes), picks: reverse))
+				__Raw.vectorStoreAt(schedule, offset: group * testVectorBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: group * testVectorBytes), picks: reverse))
 			end 'load'
 			for group in testLoadedGroups upto testGroups 'extend'
-				let mixed = __Raw.vectorXor(__Raw.vectorSha1Message1(__Raw.vectorLoad(schedule, offset: (group - 4) * testVectorBytes), right: __Raw.vectorLoad(schedule, offset: (group - 3) * testVectorBytes)), right: __Raw.vectorLoad(schedule, offset: (group - 2) * testVectorBytes))
-				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorSha1Message2(mixed, right: __Raw.vectorLoad(schedule, offset: (group - 1) * testVectorBytes)))
+				let mixed = __Raw.vectorXor(__Raw.vectorSha1Message1(__Raw.vectorLoadAt(schedule, offset: (group - 4) * testVectorBytes), right: __Raw.vectorLoadAt(schedule, offset: (group - 3) * testVectorBytes)), right: __Raw.vectorLoadAt(schedule, offset: (group - 2) * testVectorBytes))
+				__Raw.vectorStoreAt(schedule, offset: group * testVectorBytes, value: __Raw.vectorSha1Message2(mixed, right: __Raw.vectorLoadAt(schedule, offset: (group - 1) * testVectorBytes)))
 			end 'extend'
 			var previous = abcd
-			var words = __Raw.vectorAddLanes32(e, right: __Raw.vectorLoad(schedule, offset: 0))
+			var words = __Raw.vectorAddLanes32(e, right: __Raw.vectorLoadAt(schedule, offset: 0))
 			for group in 0 upto testGroups 'groups'
-				if group > 0 then words = __Raw.vectorSha1NextE(previous, right: __Raw.vectorLoad(schedule, offset: group * testVectorBytes))
+				if group > 0 then words = __Raw.vectorSha1NextE(previous, right: __Raw.vectorLoadAt(schedule, offset: group * testVectorBytes))
 				previous = abcd
 				if group < testFunctionGroups 'choose'
 					abcd = __Raw.vectorSha1Rounds4(abcd, words: words, logic: testChoose)
@@ -197,37 +197,37 @@ end 'testAgreement'
 			end 'groups'
 			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
 			e = __Raw.vectorSha1NextE(previous, right: savedE)
-			at = __Raw.wrappingAdd(at, right: testBlockBytes)
+			at = __Raw.displace(at, bytes: testBlockBytes)
 			left = left - 1
 		end 'blocks'
-		__Raw.vectorStore(state, offset: 0, value: __Raw.vectorShuffleDwords(abcd, order: 0x1B))
-		__Raw.storeWord32(state, offset: testEOffset, value: (__Raw.vectorWord(e, lane: 1) shr testWordShift) and testWordMask)
+		__Raw.vectorStoreAt(state, offset: 0, value: __Raw.vectorShuffleDwords(abcd, order: 0x1B))
+		__Raw.storeWord32At(state, offset: testEOffset, value: (__Raw.vectorWord(e, lane: 1) shr testWordShift) and testWordMask)
 	end 'testCompress'
 #elseif arch(arm64)
 	// testCompress is Go's sha1block for arm64: the state's A to D as they are laid out, E in the lowest lane of another
 	// vector, a block's words each four in a vector with each word's bytes swapped, the words from the 16th on each four by
 	// sha1su0 and sha1su1, and for each group of four rounds sha1c, sha1p or sha1m of the words with the group's constant
 	// added, and sha1h of the state's A from before it, which is the E of the next group.
-	function testCompress(state Count, data Count, blocks Count, schedule Count)
+	function testCompress(state __Address, data __Address, blocks Count, schedule __Address)
 		let swap = __Raw.vectorOfWords(testLaneSwapLow, high: testLaneSwapHigh)
-		var abcd = __Raw.vectorLoad(state, offset: 0)
-		var e = __Raw.vectorOfWords(__Raw.loadWord32(state, offset: testEOffset) as Count, high: 0)
+		var abcd = __Raw.vectorLoadAt(state, offset: 0)
+		var e = __Raw.vectorOfWords(__Raw.loadWord32At(state, offset: testEOffset) as Count, high: 0)
 		var at = data
 		var left = blocks
 		while left > 0 'blocks'
 			let savedAbcd = abcd
 			let savedE = e
 			for group in 0 upto testLoadedGroups 'load'
-				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: group * testVectorBytes), picks: swap))
+				__Raw.vectorStoreAt(schedule, offset: group * testVectorBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: group * testVectorBytes), picks: swap))
 			end 'load'
 			for group in testLoadedGroups upto testGroups 'extend'
-				let partial = __Raw.vectorSha1Su0(__Raw.vectorLoad(schedule, offset: (group - 4) * testVectorBytes), second: __Raw.vectorLoad(schedule, offset: (group - 3) * testVectorBytes), third: __Raw.vectorLoad(schedule, offset: (group - 2) * testVectorBytes))
-				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorSha1Su1(partial, second: __Raw.vectorLoad(schedule, offset: (group - 1) * testVectorBytes)))
+				let partial = __Raw.vectorSha1Su0(__Raw.vectorLoadAt(schedule, offset: (group - 4) * testVectorBytes), second: __Raw.vectorLoadAt(schedule, offset: (group - 3) * testVectorBytes), third: __Raw.vectorLoadAt(schedule, offset: (group - 2) * testVectorBytes))
+				__Raw.vectorStoreAt(schedule, offset: group * testVectorBytes, value: __Raw.vectorSha1Su1(partial, second: __Raw.vectorLoadAt(schedule, offset: (group - 1) * testVectorBytes)))
 			end 'extend'
 			for group in 0 upto testGroups 'groups'
 				let k = testConstantOf(group)
 				let both = (k or (k shl testWordShift)) as Count
-				let words = __Raw.vectorAddLanes32(__Raw.vectorLoad(schedule, offset: group * testVectorBytes), right: __Raw.vectorOfWords(both, high: both))
+				let words = __Raw.vectorAddLanes32(__Raw.vectorLoadAt(schedule, offset: group * testVectorBytes), right: __Raw.vectorOfWords(both, high: both))
 				let copy = abcd
 				if group < testFunctionGroups 'choose'
 					abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
@@ -242,11 +242,11 @@ end 'testAgreement'
 			end 'groups'
 			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
 			e = __Raw.vectorAddLanes32(e, right: savedE)
-			at = __Raw.wrappingAdd(at, right: testBlockBytes)
+			at = __Raw.displace(at, bytes: testBlockBytes)
 			left = left - 1
 		end 'blocks'
-		__Raw.vectorStore(state, offset: 0, value: abcd)
-		__Raw.storeWord32(state, offset: testEOffset, value: __Raw.vectorWord(e, lane: 0) and testWordMask)
+		__Raw.vectorStoreAt(state, offset: 0, value: abcd)
+		__Raw.storeWord32At(state, offset: testEOffset, value: __Raw.vectorWord(e, lane: 0) and testWordMask)
 	end 'testCompress'
 
 	// testConstantOf is the round constant of a group of four rounds.
@@ -257,52 +257,52 @@ end 'testAgreement'
 		return testK3
 	end 'testConstantOf'
 #else
-	function testCompress(state Count, data Count, blocks Count, schedule Count)
-		panic("WebAssembly has no SHA-1 instructions: {state} {data} {blocks} {schedule}")
+	function testCompress(state __Address, data __Address, blocks Count, schedule __Address)
+		panic("WebAssembly has no SHA-1 instructions: {__Raw.addressBits(state)} {__Raw.addressBits(data)} {blocks} {__Raw.addressBits(schedule)}")
 	end 'testCompress'
 #endif
 
 // testPadMessage writes a message of the length (byte i i * 7 + 3 modulo 256) padded as SHA-1 pads it, and gives its blocks.
-function testPadMessage(data Count, length Count) returns Count
+function testPadMessage(data __Address, length Count) returns Count
 	let blocks = (try length + testPaddingBytes + testBlockBytes - 1 otherwise panic("a message past memory")) shr testBlockShift
 	let padded = blocks shl testBlockShift
 	for i in 0 upto padded 'bytes'
 		var value = 0 as Count
 		if i < length then value = (try i * testPatternStep + testPatternStart otherwise panic("a message past memory")) and testByteMask
 		if i == length then value = testMarker
-		__Raw.storeByte(data, offset: i, value: value as Byte)
+		__Raw.storeByteAt(data, offset: i, value: value as Byte)
 	end 'bytes'
 	let lengthBits = try length * testBitsPerByte otherwise panic("a message past memory")
 	for k in 0 upto testLengthBytes 'length'
 		let at = padded - 1 - k
-		__Raw.storeByte(data, offset: at, value: ((lengthBits shr (k * testBitsPerByte)) and testByteMask) as Byte)
+		__Raw.storeByteAt(data, offset: at, value: ((lengthBits shr (k * testBitsPerByte)) and testByteMask) as Byte)
 	end 'length'
 	return blocks
 end 'testPadMessage'
 
 // testSetAbc writes "abc" padded into the one block at the address.
-function testSetAbc(data Count)
-	__Raw.storeWord(data, offset: 0, value: 0x80636261)
+function testSetAbc(data __Address)
+	__Raw.storeWordAt(data, offset: 0, value: 0x80636261)
 	for i in 8 upto testBlockBytes - testLengthBytes 'zeros'
-		__Raw.storeByte(data, offset: i, value: 0)
+		__Raw.storeByteAt(data, offset: i, value: 0)
 	end 'zeros'
-	__Raw.storeWord(data, offset: testBlockBytes - testLengthBytes, value: 0x1800000000000000)
+	__Raw.storeWordAt(data, offset: testBlockBytes - testLengthBytes, value: 0x1800000000000000)
 end 'testSetAbc'
 
 // testFillState writes SHA-1's initial state, a to e, each a little-endian 32-bit word.
-function testFillState(at Count)
-	__Raw.storeWord(at, offset: 0, value: 0xEFCDAB8967452301)
-	__Raw.storeWord(at, offset: 8, value: 0x1032547698BADCFE)
-	__Raw.storeWord32(at, offset: testEOffset, value: 0xC3D2E1F0)
+function testFillState(at __Address)
+	__Raw.storeWordAt(at, offset: 0, value: 0xEFCDAB8967452301)
+	__Raw.storeWordAt(at, offset: 8, value: 0x1032547698BADCFE)
+	__Raw.storeWord32At(at, offset: testEOffset, value: 0xC3D2E1F0)
 end 'testFillState'
 
-function testSameState(at Count, other Count) returns bool
-	return testStateIs(at, w0: __Raw.loadWord(other, offset: 0), w1: __Raw.loadWord(other, offset: 8), e: __Raw.loadWord32(other, offset: testEOffset))
+function testSameState(at __Address, other __Address) returns bool
+	return testStateIs(at, w0: __Raw.loadWordAt(other, offset: 0), w1: __Raw.loadWordAt(other, offset: 8), e: __Raw.loadWord32At(other, offset: testEOffset))
 end 'testSameState'
 
 // testStateIs is whether the five words at the address are those of the state of the digest.
-function testStateIs(at Count, w0 Count, w1 Count, e Count) returns bool
-	return __Raw.loadWord(at, offset: 0) == w0 and __Raw.loadWord(at, offset: 8) == w1 and __Raw.loadWord32(at, offset: testEOffset) == e
+function testStateIs(at __Address, w0 Count, w1 Count, e Count) returns bool
+	return __Raw.loadWordAt(at, offset: 0) == w0 and __Raw.loadWordAt(at, offset: 8) == w1 and __Raw.loadWord32At(at, offset: testEOffset) == e
 end 'testStateIs'
 
 function testCheck(name String, ok bool)

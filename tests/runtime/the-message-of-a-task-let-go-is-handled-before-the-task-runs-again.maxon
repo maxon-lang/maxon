@@ -17,27 +17,27 @@ service Receiver has stopPolicy Drain
 	end 'create'
 
 	// hold names the service's record in the word at record, and keeps the service from the messages behind it until goes is set.
-	export function hold(record Count, called Count, goes Count)
-		__Raw.storeWord(record, offset: 0, value: runningService())
+	export function hold(record __Address, called __Address, goes __Address)
+		__Raw.storeWordAt(record, offset: 0, value: runningService())
 		inCallUntilSet(called, goes: goes)
 	end 'hold'
 
 	export function fill()
 	end 'fill'
 
-	export function step(ran Count)
-		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	export function step(ran __Address)
+		_ = __Raw.atomicAddAt(ran, offset: 0, value: 1)
 	end 'step'
 end 'Receiver'
 
 // Round is one receiver and the words that main shares with it and with the task.
 type Round
 	let owner as Receiver.owner
-	let record as Count
-	let task as Count
-	let ran as Count
-	let called as Count
-	let goes as Count
+	let record as __Address
+	let task as __Address
+	let ran as __Address
+	let called as __Address
+	let goes as __Address
 
 	static function start() returns Self
 		return Self{owner: spawn Receiver.create(), record: newWord(), task: newWord(), ran: newWord(), called: newWord(), goes: newWord()}
@@ -45,26 +45,26 @@ type Round
 
 	// holds holds the receiver, which has left every message before, in one until goes is set, with as many messages behind it.
 	function holds(behind Count)
-		__Raw.storeWord(self.called, offset: 0, value: unset)
-		__Raw.storeWord(self.goes, offset: 0, value: unset)
+		__Raw.storeWordAt(self.called, offset: 0, value: unset)
+		__Raw.storeWordAt(self.goes, offset: 0, value: unset)
 		try self.owner.hold(self.record, called: self.called, goes: self.goes) otherwise panic("a running service takes the send")
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: self.called)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(self.called))
 		for _ in 0 upto behind 'fill'
 			try self.owner.fill() otherwise panic("a running service takes the send")
 		end 'fill'
 	end 'holds'
 
-	function service() returns Count
-		return __Raw.loadWord(self.record, offset: 0)
+	function service() returns __Address
+		return __Raw.loadAddress(self.record, offset: 0)
 	end 'service'
 
 	function green() returns Count
-		return __Raw.loadAcquire(self.task, offset: 0)
+		return __Raw.loadAcquireAt(self.task, offset: 0)
 	end 'green'
 
 	function ends(consumes self, fate String)
 		self.owner.stop()
-		if __Raw.loadAcquire(self.ran, offset: 0) != 1 then panic("the receiver handled another number of the task's messages than one")
+		if __Raw.loadAcquireAt(self.ran, offset: 0) != 1 then panic("the receiver handled another number of the task's messages than one")
 		free(self.record)
 		free(self.task)
 		free(self.ran)
@@ -99,23 +99,23 @@ function handledFirst(round Round)
 	Scheduler.yield()
 	awaitSlowed(round.green())
 	letGo(round.goes)
-	watchUntil(__Raw.codeAddress("isStepped"), argument: round.ran)
-	watchUntil(__Raw.codeAddress("holdsNothing"), argument: round.service())
+	watchUntil(__Raw.codeAddress("isStepped"), argument: __Raw.addressBits(round.ran))
+	watchUntil(__Raw.codeAddress("holdsNothing"), argument: __Raw.addressBits(round.service()))
 	if waitsOn(round.service(), g: round.green()) then panic("a task whose message was handled still waits")
 end 'handledFirst'
 
-function isStepped(ran Count) returns Count
-	return unset if __Raw.loadAcquire(ran, offset: 0) == 0 else set
+function isStepped(ran __Address) returns Count
+	return unset if __Raw.loadAcquireAt(ran, offset: 0) == 0 else set
 end 'isStepped'
 
 // holdsNothing is whether a service's gate counts no place, parked or queued, and no flag.
-function holdsNothing(svc Count) returns Count
-	return set if __Raw.loadAcquire(svc, offset: serviceGateOffset) == 0 else unset
+function holdsNothing(svc __Address) returns Count
+	return set if __Raw.loadAcquireAt(svc, offset: serviceGateOffset) == 0 else unset
 end 'holdsNothing'
 
 // sends is the task: its one send is slowed, and where more is set it holds that a second fails, the receiver having stopped.
-function sends(consumes r Receiver.handle, task Count, ran Count, more bool)
-	__Raw.storeRelease(task, offset: 0, value: greenCurrent())
+function sends(consumes r Receiver.handle, task __Address, ran __Address, more bool)
+	__Raw.storeAddressRelease(task, offset: 0, value: greenCurrent())
 	try r.step(ran) otherwise panic("the send of a task let go lost its place")
 	if not more then return
 	try r.step(ran) otherwise (e) 'refused'
@@ -127,8 +127,8 @@ function sends(consumes r Receiver.handle, task Count, ran Count, more bool)
 	panic("a stopped receiver took a send")
 end 'sends'
 
-function letGo(word Count)
-	__Raw.storeRelease(word, offset: 0, value: set)
+function letGo(word __Address)
+	__Raw.storeReleaseAt(word, offset: 0, value: set)
 	testStateChanged(schedulerOfThread())
 end 'letGo'
 

@@ -43,30 +43,30 @@ let testRecordBytes = 32 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
 
 function testCoordinator(g Count) returns Count
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let scheduler = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextSchedulerOffset)
 	testHoldsChange(scheduler, clear: 0, add: testWatch)
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testFlagOffset, value: 0)
-	__Raw.storeWord(shared, offset: testSpinningOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testFlagOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testSpinningOffset, value: 0)
 	var asks = testAsks(scheduler)
-	let stops = __Raw.loadAcquire(scheduler, offset: schedPreemptStopsOffset)
+	let stops = __Raw.loadAcquireAt(scheduler, offset: schedPreemptStopsOffset)
 	var start = osClockNanos()
-	__Raw.storeWord(shared, offset: testBaselineOffset, value: asks)
-	__Raw.storeWord(shared, offset: testMinimumOffset, value: __Raw.wrappingAdd(start, right: testBlockMillis * nanosPerMilli))
+	__Raw.storeWordAt(shared, offset: testBaselineOffset, value: asks)
+	__Raw.storeWordAt(shared, offset: testMinimumOffset, value: __Raw.wrappingAdd(start, right: testBlockMillis * nanosPerMilli))
 	let blocker = greenSpawn(__Raw.codeAddress("testBlocker"))
-	greenSetArgument(blocker, index: 0, value: shared)
-	greenReady(blocker)
+	greenSetArgument(blocker, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(blocker))
 	_ = greenAwait(blocker)
 	let blockAsks = __Raw.wrappingSub(testAsks(scheduler), right: asks)
 	let blockElapsed = __Raw.wrappingSub(osClockNanos(), right: start)
 	testCheckPace(blockAsks, elapsed: blockElapsed, procs: 1, what: "the raw call")
-	let blockStops = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedPreemptStopsOffset), right: stops)
+	let blockStops = __Raw.wrappingSub(__Raw.loadAcquireAt(scheduler, offset: schedPreemptStopsOffset), right: stops)
 	let mostStops = __Raw.wrappingAdd(blockElapsed / reaskLongestNanos, right: testReaskSlack)
 	if blockStops > mostStops 'flooded'
 		panic("the monitor signalled the raw call {blockStops} times in {blockElapsed / nanosPerMilli} ms, more than once each {reaskLongestNanos / nanosPerMicro} us: at most {mostStops}")
@@ -76,8 +76,8 @@ function testCoordinator(g Count) returns Count
 	start = osClockNanos()
 	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
 	let ticker = greenSpawn(__Raw.codeAddress("testTicker"))
-	greenSetArgument(ticker, index: 0, value: shared)
-	greenReady(ticker)
+	greenSetArgument(ticker, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(ticker))
 	_ = greenAwait(ticker)
 	_ = lotAwaited(spinning, count: spinners)
 	testCheckPace(__Raw.wrappingSub(testAsks(scheduler), right: asks), elapsed: __Raw.wrappingSub(osClockNanos(), right: start), procs: spinners, what: "the spinners")
@@ -89,8 +89,8 @@ end 'testCoordinator'
 
 // testAsks reads the monitor's count. Only the monitor writes it, a word at a time, so a read sees a whole count that is
 // never ahead of the asks made, and the asks that a window holds are at most those the check allows for.
-function testAsks(scheduler Count) returns Count
-	return __Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset)
+function testAsks(scheduler __Address) returns Count
+	return __Raw.loadAcquireAt(scheduler, offset: schedPreemptAsksOffset)
 end 'testAsks'
 
 // testCheckPace stops the test when the monitor asked more often than once a slice for each busy processor, and one more
@@ -106,7 +106,7 @@ end 'testCheckPace'
 // monitor has asked it to stop and the least time has passed.
 function testBlocker(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let scheduler = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextSchedulerOffset)
 	let baseline = __Raw.loadWord(shared, offset: testBaselineOffset)
 	let minimum = __Raw.loadWord(shared, offset: testMinimumOffset)
 	while osClockNanos() < minimum or testAsks(scheduler) == baseline 'blocking'
@@ -116,10 +116,10 @@ function testBlocker(g Count) returns Count
 end 'testBlocker'
 
 // testSpinner spins in the program's code alone, where the monitor can stop it, until the ticker is done.
-function testSpinner(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+function testSpinner(g __Address) returns Count
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 	countTold(shared, offset: testSpinningOffset)
-	while __Raw.loadAcquire(shared, offset: testFlagOffset) == 0 'spin'
+	while __Raw.loadAcquireAt(shared, offset: testFlagOffset) == 0 'spin'
 		__Raw.spinPause()
 	end 'spin'
 	return 0
@@ -128,12 +128,12 @@ end 'testSpinner'
 // testTicker waits until every spinner spins, then sleeps testTicks times, each wake one that only a stop of a spinner lets it run,
 // and ends the spinners.
 function testTicker(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 	awaitCount(shared, offset: testSpinningOffset, count: osProcessorCount())
 	for _ in 0 upto testTicks 'ticks'
 		greenSleep(testTickNanos)
 	end 'ticks'
-	__Raw.storeRelease(shared, offset: testFlagOffset, value: 1)
+	__Raw.storeReleaseAt(shared, offset: testFlagOffset, value: 1)
 	return 0
 end 'testTicker'
 
@@ -146,11 +146,11 @@ function testBlock(millis Count)
 		_ = __Raw.callImport1("Sleep", arg1: millis)
 	#else
 		let time = alloc(testTimespecBytes)
-		__Raw.storeWord(time, offset: 0, value: 0)
-		__Raw.storeWord(time, offset: wordBytes, value: try millis * nanosPerMilli otherwise panic("the sleep is past a word of nanoseconds"))
-		var slept = sysNanosleep(time, remaining: time)
+		__Raw.storeWordAt(time, offset: 0, value: 0)
+		__Raw.storeWordAt(time, offset: wordBytes, value: try millis * nanosPerMilli otherwise panic("the sleep is past a word of nanoseconds"))
+		var slept = sysNanosleep(__Raw.addressBits(time), remaining: __Raw.addressBits(time))
 		while slept != 0 'again'
-			slept = sysNanosleep(time, remaining: time)
+			slept = sysNanosleep(__Raw.addressBits(time), remaining: __Raw.addressBits(time))
 		end 'again'
 		free(time)
 	#endif

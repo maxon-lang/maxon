@@ -130,10 +130,10 @@ function clocks()
 	let slept = __Raw.wrappingSub(readClock(linuxClockThreadCpu), right: computed)
 	print("clock_gettime: a thread's processor time grows as it computes, and by less than it sleeps: {answerName(processor)}, {computed > before and slept < __Raw.wrappingSub(readClock(linuxClockMonotonic), right: sleeper)}\n")
 	let record = alloc(waitRecordBytes)
-	__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
-	__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: waitHandledOffset, value: 0)
-	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("computesAndTells"), argument: record)
+	__Raw.storeWordAt(record, offset: waitReadyOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitDoneOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitHandledOffset, value: 0)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("computesAndTells"), argument: record)
 	let other = awaitWait(record)
 	free(record)
 	let threads = __Raw.wrappingAdd(other, right: readClock(linuxClockThreadCpu))
@@ -145,7 +145,7 @@ function clocks()
 end 'clocks'
 
 // computesAndTells gives the processor time that its thread has used once it has computed.
-function computesAndTells(context Count) returns Count
+function computesAndTells(context __Address) returns Count
 	beginWait(context)
 	compute(quietNanos)
 	endWait(context, result: readClock(linuxClockThreadCpu))
@@ -165,9 +165,9 @@ end 'nanosleep'
 
 function sleeps()
 	let record = sleeper(sleepNanos)
-	_ = startWait(__Raw.codeAddress("sleepsAsAsked"), record: record)
+	_ = startWait(__Raw.codeOf("sleepsAsAsked"), record: record)
 	let ended = awaitWait(record)
-	print("nanosleep: a sleep of 10 ms: {answerName(ended)}, for at least that long: {__Raw.loadWord(record, offset: waitNanosOffset) >= sleepNanos}\n")
+	print("nanosleep: a sleep of 10 ms: {answerName(ended)}, for at least that long: {__Raw.loadWordAt(record, offset: waitNanosOffset) >= sleepNanos}\n")
 	free(record)
 	let time = __Raw.frameBuffer(linuxTimespecBytes)
 	storeTimespec(time, nanos: 0)
@@ -180,64 +180,64 @@ function sleeps()
 	print("nanosleep: a time at an address that is not mapped: {answerName(nanosleep(faultingAddress, left: 0))}\n")
 end 'sleeps'
 
-function sleeper(nanos Count) returns Count
+function sleeper(nanos Count) returns __Address
 	let record = alloc(sleeperRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: nanos)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: nanos)
 	return record
 end 'sleeper'
 
 // sleepsAsAsked sleeps for the time of its record's argument, and leaves how long it slept, and the time left that it was
 // told where the sleep was broken off.
-function sleepsAsAsked(context Count) returns Count
+function sleepsAsAsked(context __Address) returns Count
 	let record = testThreadArgument(context)
 	let asked = __Raw.frameBuffer(linuxTimespecBytes)
 	let left = __Raw.frameBuffer(linuxTimespecBytes)
-	storeTimespec(asked, nanos: __Raw.loadWord(record, offset: waitArgumentOffset))
+	storeTimespec(asked, nanos: __Raw.loadWordAt(record, offset: waitArgumentOffset))
 	storeTimespec(left, nanos: 0)
 	beginWait(context)
 	let began = monotonicNanos()
 	let result = nanosleep(asked, left: left)
-	__Raw.storeWord(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
-	__Raw.storeWord(record, offset: sleeperLeftOffset, value: timespecNanos(left))
+	__Raw.storeWordAt(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
+	__Raw.storeWordAt(record, offset: sleeperLeftOffset, value: timespecNanos(left))
 	endWait(context, result: result)
 	return 0
 end 'sleepsAsAsked'
 
 function brokenSleep(how String)
 	let record = sleeper(longNanos)
-	let thread = startWait(__Raw.codeAddress("sleepsAsAsked"), record: record)
+	let thread = startWait(__Raw.codeOf("sleepsAsAsked"), record: record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	let left = __Raw.loadWord(record, offset: sleeperLeftOffset)
+	let left = __Raw.loadWordAt(record, offset: sleeperLeftOffset)
 	// Linux counts the time left from the latest that its timer may fire, the timer's slack past the time asked.
 	let about = left > longNanos / 2 and left < longNanos + nanosPerSecond
-	print("nanosleep: a sleep that a handler {how} SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}, with the time left written: {about}\n")
+	print("nanosleep: a sleep that a handler {how} SA_RESTART broke off: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}, with the time left written: {about}\n")
 	free(record)
 end 'brokenSleep'
 
 function leftAlone()
 	let record = sleeper(leftAloneNanos)
-	let thread = startWait(__Raw.codeAddress("sleepsAsAsked"), record: record)
+	let thread = startWait(__Raw.codeOf("sleepsAsAsked"), record: record)
 	threadSignalled(thread, signal: linuxSigusr2)
 	let result = awaitWait(record)
-	print("nanosleep: a sleep that an ignored signal was sent to goes on to its end: {answerName(result)}, after the time asked: {__Raw.loadWord(record, offset: waitNanosOffset) >= leftAloneNanos}\n")
+	print("nanosleep: a sleep that an ignored signal was sent to goes on to its end: {answerName(result)}, after the time asked: {__Raw.loadWordAt(record, offset: waitNanosOffset) >= leftAloneNanos}\n")
 	free(record)
 end 'leftAlone'
 
 function testTicked(signalContext Count)
-	let record = testThreadArgument(__Raw.threadContext())
+	let record = testThreadArgument(__Raw.threadContextRecord())
 	if ownSignal(signalContext, record: record) then countTaken(record)
 end 'testTicked'
 
-function tickRecord(signal Count) returns Count
+function tickRecord(signal Count) returns __Address
 	let record = alloc(takenRecordBytes)
-	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
-	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: signal)
+	__Raw.storeWordAt(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: takenOwnSignalOffset, value: signal)
 	return record
 end 'tickRecord'
 
 // computeUntilTaken computes until the handler has counted this many signals, which come as the thread takes processor time.
-function computeUntilTaken(record Count, count Count)
+function computeUntilTaken(record __Address, count Count)
 	let deadline = __Raw.wrappingAdd(readClock(linuxClockThreadCpu), right: mostComputeNanos)
 	while taken(record) < count 'computes'
 		if readClock(linuxClockThreadCpu) > deadline then panic("the timer's signal did not come")
@@ -246,12 +246,12 @@ function computeUntilTaken(record Count, count Count)
 end 'computeUntilTaken'
 
 function timerCreate(clock Count, signal Count, thread Count, id Count) returns Count
-	let event = __Raw.frameBuffer(linuxSigeventBytes)
+	let event = __Raw.frameBufferAt(linuxSigeventBytes)
 	fillWords(event, bytes: linuxSigeventBytes, word: 0)
-	__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: signal)
-	__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
-	__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: thread)
-	return __Raw.syscall3(linuxSysTimerCreate, arg1: clock, arg2: event, arg3: id)
+	__Raw.storeWord32At(event, offset: linuxSigeventSignoOffset, value: signal)
+	__Raw.storeWord32At(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
+	__Raw.storeWord32At(event, offset: linuxSigeventThreadIdOffset, value: thread)
+	return __Raw.syscall3(linuxSysTimerCreate, arg1: clock, arg2: __Raw.addressBits(event), arg3: id)
 end 'timerCreate'
 
 function timerSettime(timer Count, given Count, old Count) returns Count
@@ -282,7 +282,7 @@ end 'valueOf'
 // processorTimers is run by a thread that stays on one of the system's, whose processor time its timers count.
 function processorTimers()
 	let record = tickRecord(linuxSigprof)
-	takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTicked"))
+	takesSignals(__Raw.threadContextRecord(), record: record, code: __Raw.codeAddress("testTicked"))
 	handleOnThreads(linuxSigprof, restarts: true)
 	let own = __Raw.syscall0(linuxSysGettid)
 	let ids = __Raw.frameBuffer(2 * wordBytes)
@@ -306,7 +306,7 @@ function processorTimers()
 	settings(record, timer: timer)
 	print("timer_delete: a timer: {answerName(timerDelete(timer))}, and it again: {answerName(timerDelete(timer))}\n")
 	orphaned(own)
-	takesNoSignals(__Raw.threadContext())
+	takesNoSignals(__Raw.threadContextRecord())
 	free(record)
 end 'processorTimers'
 
@@ -323,13 +323,13 @@ function createdPastLimit(thread Count, id Count) returns Count
 	return made
 end 'createdPastLimit'
 
-function settings(record Count, timer Count)
+function settings(record __Address, timer Count)
 	let given = __Raw.frameBuffer(linuxItimerspecBytes)
 	let found = __Raw.frameBuffer(linuxItimerspecBytes)
 	storeSetting(given, interval: periodNanos, value: periodNanos)
 	let armed = timerSettime(timer, given: given, old: 0)
 	computeUntilTaken(record, count: repeats)
-	let told = __Raw.loadWord(record, offset: takenCodeOffset) == linuxSiTimer and __Raw.loadWord(record, offset: takenSenderOffset) == timer
+	let told = __Raw.loadWordAt(record, offset: takenCodeOffset) == linuxSiTimer and __Raw.loadWordAt(record, offset: takenSenderOffset) == timer
 	print("timer_settime: an armed timer sends its signal again and again, told as a timer's with its id: {answerName(armed)}, {told}\n")
 	let read = timerGettime(timer, found: found)
 	let within = intervalOf(found) == periodNanos and valueOf(found) > 0 and valueOf(found) <= periodNanos
@@ -352,37 +352,37 @@ function settings(record Count, timer Count)
 end 'settings'
 
 // endsWhenWoken tells its id, waits for main to have made a timer of its clock, and leaves by exit.
-function endsWhenWoken(context Count) returns Count
+function endsWhenWoken(context __Address) returns Count
 	let record = testThreadArgument(context)
 	beginUncounted(record)
-	while __Raw.loadAcquire(record, offset: waitWordOffset) == 0 'untilMade'
-		_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	while __Raw.loadAcquireAt(record, offset: waitWordOffset) == 0 'untilMade'
+		_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.addressBits(__Raw.displace(record, bytes: waitWordOffset)), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
 	end 'untilMade'
 	// The last that the thread does with the record, which main then frees.
-	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitDoneOffset)
+	setAndWake(__Raw.addressFromBits(__Raw.loadWordAt(record, offset: waitArgumentOffset)), round: record, offset: waitDoneOffset)
 	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
 	panic("a thread went on past its exit")
 end 'endsWhenWoken'
 
-function beginUncounted(record Count)
-	__Raw.storeWord(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
-	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitReadyOffset)
+function beginUncounted(record __Address)
+	__Raw.storeWordAt(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	setAndWake(__Raw.addressFromBits(__Raw.loadWordAt(record, offset: waitArgumentOffset)), round: record, offset: waitReadyOffset)
 end 'beginUncounted'
 
 function orphaned(own Count)
 	let record = alloc(waitRecordBytes)
 	let scheduler = schedulerOfThread()
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: scheduler)
-	__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
-	__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: waitWordOffset, value: 0)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: __Raw.addressBits(scheduler))
+	__Raw.storeWordAt(record, offset: waitReadyOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitDoneOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: 0)
 	startUncounted(__Raw.codeAddress("endsWhenWoken"), record: record)
 	sleepUntil(scheduler, record: record, offset: waitReadyOffset, bits: set, value: set)
-	let thread = __Raw.loadWord(record, offset: waitThreadOffset)
+	let thread = __Raw.loadWordAt(record, offset: waitThreadOffset)
 	let id = __Raw.frameBuffer(wordBytes)
 	if failed(timerCreate(cpuClockOf(thread), signal: linuxSigprof, thread: own, id: id)) then panic("no timer of the thread's clock")
-	__Raw.storeRelease(record, offset: waitWordOffset, value: 1)
-	_ = __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1)
+	__Raw.storeReleaseAt(record, offset: waitWordOffset, value: 1)
+	_ = __Raw.syscall3(linuxSysFutex, arg1: __Raw.addressBits(__Raw.displace(record, bytes: waitWordOffset)), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1)
 	sleepUntil(scheduler, record: record, offset: waitDoneOffset, bits: set, value: set)
 	if not lookUntil(UnsignalledState.threadLeftSystem(thread), withinNanos: mostComputeNanos) then panic("the thread never left")
 	let given = __Raw.frameBuffer(linuxItimerspecBytes)
@@ -409,7 +409,7 @@ function processTimer()
 	storeProfileSetting(given, micros: periodMicros)
 	let armed = setProfileTimer(given, old: 0)
 	computeUntilTaken(record, count: repeats)
-	print("setitimer: ITIMER_PROF sends SIGPROF as the process computes, told as the kernel's: {answerName(armed)}, {__Raw.loadWord(record, offset: takenCodeOffset) == linuxSiKernel}\n")
+	print("setitimer: ITIMER_PROF sends SIGPROF as the process computes, told as the kernel's: {answerName(armed)}, {__Raw.loadWordAt(record, offset: takenCodeOffset) == linuxSiKernel}\n")
 	let again = setProfileTimer(given, old: found)
 	print("setitimer: the old setting is given as the timer is set again: {answerName(again)}, {__Raw.loadWord(found, offset: linuxItimervalIntervalOffset + wordBytes) > 0}\n")
 	storeProfileSetting(given, micros: 0)

@@ -18,7 +18,7 @@
 	// no other party takes the timer off between the two.
 	export function deadlineGone(due Count)
 		locksHeldStep(1)
-		let context = __Raw.threadContext()
+		let context = __Raw.threadContextRecord()
 		let heap = runningProc(context)
 		let g = greenCurrent()
 		for _ in 0 upto 2 'deadlines'
@@ -45,11 +45,11 @@
 		testHoldsChange(scheduler, clear: 0, add: testWatch)
 		let record = alloc(waitsRecordBytes)
 		let event = eventUserNew()
-		__Raw.storeWord(record, offset: waitEventOffset, value: event)
-		__Raw.storeWord(record, offset: waitDueOffset, value: due)
-		__Raw.storeWord(record, offset: waitsOverOffset, value: 0)
-		let waiter = greenSpawn(__Raw.codeAddress("waitsTwice"))
-		greenSetArgument(waiter, index: 0, value: record)
+		__Raw.storeWordAt(record, offset: waitEventOffset, value: event)
+		__Raw.storeWordAt(record, offset: waitDueOffset, value: due)
+		__Raw.storeWordAt(record, offset: waitsOverOffset, value: 0)
+		let waiter = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("waitsTwice")))
+		greenSetArgument(__Raw.addressBits(waiter), index: 0, value: __Raw.addressBits(record))
 		greenReady(waiter)
 		awaitReadWaits(event)
 		eventSignal(event)
@@ -57,36 +57,36 @@
 		awaitReadWaits(event)
 		if cancelled 'cancel'
 			locksHeldStep(1)
-			_ = cancelWaits(__Raw.threadContext(), g: waiter)
+			_ = cancelWaits(__Raw.threadContextRecord(), g: waiter)
 			locksHeldStep(stepDown)
 		end 'cancel' else 'event'
 			eventSignal(event)
 		end 'event'
-		if greenAwait(waiter) != (eventCancelled if cancelled else eventReady) then panic("the second wait ended otherwise")
+		if greenAwait(__Raw.addressBits(waiter)) != (eventCancelled if cancelled else eventReady) then panic("the second wait ended otherwise")
 		eventUserFree(event)
 		free(record)
 		testHoldsChange(scheduler, clear: testWatch, add: 0)
 	end 'waitsEnded'
 
-	function waitsTwice(g Count) returns Count
-		let record = greenArgument(g, index: 0)
-		let event = __Raw.loadWord(record, offset: waitEventOffset)
-		let due = __Raw.loadWord(record, offset: waitDueOffset)
+	function waitsTwice(g __Address) returns Count
+		let record = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+		let event = __Raw.loadWordAt(record, offset: waitEventOffset)
+		let due = __Raw.loadWordAt(record, offset: waitDueOffset)
 		if eventWait(event, mode: eventRead, deadline: due) != eventReady then panic("the event did not end the first wait")
 		countTold(record, offset: waitsOverOffset)
 		let ended = eventWait(event, mode: eventRead, deadline: due)
 		lockEntry(g)
 		let heap = entryHeap(g)
 		unlockEntry(g)
-		if heap != noProc then headTaken(heap)
+		if heap != __Raw.nullAddress() then headTaken(heap)
 		return ended
 	end 'waitsTwice'
 
 	// headTaken takes the dead off the head of a processor's heap, as the next arm on it does (lockForArm).
-	export function headTaken(heap Count)
+	export function headTaken(heap __Address)
 		lock(heap, offset: procTimersLockOffset)
-		let freed = timersCleanHead(heap, freed: noRecord)
-		let left = __Raw.loadWord(heap, offset: procTimerCountOffset)
+		let freed = timersCleanHead(heap, freed: __Raw.nullAddress())
+		let left = __Raw.loadWordAt(heap, offset: procTimerCountOffset)
 		unlock(heap, offset: procTimersLockOffset)
 		timersFree(freed)
 		if left != 0 then panic("the heap keeps {left} entries")

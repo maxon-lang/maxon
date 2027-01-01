@@ -46,13 +46,13 @@ let testRoomSegments = 16384 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
 
 function testCoordinator(g Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let yielderBytes = testYielders * wordBytes
 	let offIds = alloc(yielderBytes)
 	let onIds = alloc(yielderBytes)
@@ -76,12 +76,12 @@ function testCoordinator(g Count) returns Count
 	let stopAt = testStopPastABlockedCall()
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let firstRoom = testFirstDrainSegments * runSegmentBytes
-	var written = runLogDrainInto(segments, room: firstRoom)
+	var written = runLogDrainInto(__Raw.addressBits(segments), room: firstRoom)
 	if written != firstRoom then panic("a drain into room for {testFirstDrainSegments} records wrote {written} bytes")
-	var more = runLogDrainInto(__Raw.wrappingAdd(segments, right: written), room: __Raw.wrappingSub(room, right: written))
+	var more = runLogDrainInto(__Raw.addressBits(__Raw.displace(segments, bytes: written)), room: __Raw.wrappingSub(room, right: written))
 	while more != 0 'drain'
 		written = __Raw.wrappingAdd(written, right: more)
-		more = runLogDrainInto(__Raw.wrappingAdd(segments, right: written), room: __Raw.wrappingSub(room, right: written))
+		more = runLogDrainInto(__Raw.addressBits(__Raw.displace(segments, bytes: written)), room: __Raw.wrappingSub(room, right: written))
 	end 'drain'
 	let count = written / runSegmentBytes
 	for i in 0 upto testYielders 'yielders'
@@ -110,14 +110,14 @@ function testCoordinator(g Count) returns Count
 end 'testCoordinator'
 
 // testYield runs the yielders to their end, and writes the id of each into ids.
-function testYield(ids Count, list Count)
+function testYield(ids __Address, list __Address)
 	for i in 0 upto testYielders 'spawn'
 		let yielder = greenSpawn(__Raw.codeAddress("testYielder"))
 		greenSetArgument(yielder, index: 0, value: testTaskBase + i)
 		let at = i * wordBytes
-		__Raw.storeWord(list, offset: at, value: yielder)
-		__Raw.storeWord(ids, offset: at, value: __Raw.loadWord(yielder, offset: greenIdOffset))
-		greenReady(yielder)
+		__Raw.storeWordAt(list, offset: at, value: yielder)
+		__Raw.storeWordAt(ids, offset: at, value: __Raw.loadWord(yielder, offset: greenIdOffset))
+		greenReady(__Raw.addressFromBits(yielder))
 	end 'spawn'
 	for i in 0 upto testYielders 'await'
 		_ = greenAwait(testWordAt(list, index: i))
@@ -135,26 +135,26 @@ function testYielder(g Count) returns Count
 end 'testYielder'
 
 // testSpin runs as many spinners as there are processors until the setter ends them, and writes the id of each into ids.
-function testSpin(ids Count, spinners Count)
+function testSpin(ids __Address, spinners Count)
 	let shared = alloc(testRecordBytes)
 	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
 	for i in 0 upto spinners 'ids'
-		let id = __Raw.loadWord(lotMember(spinning, index: i), offset: greenIdOffset)
-		__Raw.storeWord(ids, offset: try i * wordBytes otherwise panic("too many processors"), value: id)
+		let id = __Raw.loadWordAt(lotMember(spinning, index: i), offset: greenIdOffset)
+		__Raw.storeWordAt(ids, offset: try i * wordBytes otherwise panic("too many processors"), value: id)
 	end 'ids'
 	let setter = greenSpawn(__Raw.codeAddress("testSetter"))
-	greenSetArgument(setter, index: 0, value: shared)
-	greenReady(setter)
+	greenSetArgument(setter, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(setter))
 	_ = greenAwait(setter)
 	_ = lotAwaited(spinning, count: spinners)
 	free(shared)
 end 'testSpin'
 
 // testSpinner spins on the flag with no call, which only the monitor can stop.
-function testSpinner(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+function testSpinner(g __Address) returns Count
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 	countTold(shared, offset: testSpinningOffset)
-	while __Raw.loadAcquire(shared, offset: testFlagOffset) == 0 'spin'
+	while __Raw.loadAcquireAt(shared, offset: testFlagOffset) == 0 'spin'
 		__Raw.spinPause()
 	end 'spin'
 	return 0
@@ -163,9 +163,9 @@ end 'testSpinner'
 // testSetter waits until every spinner has started, then sets the flag: from then on every processor runs a spinner until the
 // flag is set, so the setter runs again only once the monitor has stopped one.
 function testSetter(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 	awaitCount(shared, offset: testSpinningOffset, count: osProcessorCount())
-	__Raw.storeRelease(shared, offset: testFlagOffset, value: 1)
+	__Raw.storeReleaseAt(shared, offset: testFlagOffset, value: 1)
 	return 0
 end 'testSetter'
 
@@ -174,8 +174,8 @@ end 'testSetter'
 function testStopPastABlockedCall() returns Count
 	let shared = alloc(testRecordBytes)
 	let blocked = greenSpawn(__Raw.codeAddress("testBlocked"))
-	greenSetArgument(blocked, index: 0, value: shared)
-	greenReady(blocked)
+	greenSetArgument(blocked, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(blocked))
 	awaitCount(shared, offset: testInCallOffset, count: 1)
 	runLogTask(testCoordinatorTask, start: testCoordinatorStart, finish: testCoordinatorFinish)
 	let stopAt = monotonicNanos()
@@ -190,7 +190,7 @@ end 'testStopPastABlockedCall'
 function testBlocked(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	enterBlocking()
-	countTold(shared, offset: testInCallOffset)
+	countTold(__Raw.addressFromBits(shared), offset: testInCallOffset)
 	watchOnThread(__Raw.codeAddress("testLetOut"), argument: shared)
 	exitBlocking()
 	return 0
@@ -201,73 +201,73 @@ function testLetOut(shared Count) returns Count
 end 'testLetOut'
 
 // testRecordsOf is how many of the records are of a kind and of the green thread of an id.
-function testRecordsOf(segments Count, count Count, id Count, kind Count) returns Count
+function testRecordsOf(segments __Address, count Count, id Count, kind Count) returns Count
 	var records = 0 as Count
 	for i in 0 upto count 'segments'
 		let one = testSegment(segments, index: i)
-		if __Raw.loadWord(one, offset: runSegmentGreenOffset) == id and __Raw.loadWord(one, offset: runSegmentKindOffset) == kind then records = __Raw.wrappingAdd(records, right: 1)
+		if __Raw.loadWordAt(one, offset: runSegmentGreenOffset) == id and __Raw.loadWordAt(one, offset: runSegmentKindOffset) == kind then records = __Raw.wrappingAdd(records, right: 1)
 	end 'segments'
 	return records
 end 'testRecordsOf'
 
 // testYielderTask stops the test unless the yielder of an id has one task record, of its task, that ends after it starts.
-function testYielderTask(segments Count, count Count, id Count, task Count)
+function testYielderTask(segments __Address, count Count, id Count, task Count)
 	if testRecordsOf(segments, count: count, id: id, kind: runKindTask) != 1 then panic("a yielder has no single task record")
 	for i in 0 upto count 'segments'
 		let one = testSegment(segments, index: i)
-		if __Raw.loadWord(one, offset: runSegmentGreenOffset) != id or __Raw.loadWord(one, offset: runSegmentKindOffset) != runKindTask then continue 'segments'
-		if __Raw.loadWord(one, offset: runSegmentTaskOffset) != task then panic("a yielder's task record names task {__Raw.loadWord(one, offset: runSegmentTaskOffset)}, not {task}")
-		if __Raw.loadWord(one, offset: runSegmentEndOffset) < __Raw.loadWord(one, offset: runSegmentStartOffset) then panic("a task record ends before it starts")
+		if __Raw.loadWordAt(one, offset: runSegmentGreenOffset) != id or __Raw.loadWordAt(one, offset: runSegmentKindOffset) != runKindTask then continue 'segments'
+		if __Raw.loadWordAt(one, offset: runSegmentTaskOffset) != task then panic("a yielder's task record names task {__Raw.loadWordAt(one, offset: runSegmentTaskOffset)}, not {task}")
+		if __Raw.loadWordAt(one, offset: runSegmentEndOffset) < __Raw.loadWordAt(one, offset: runSegmentStartOffset) then panic("a task record ends before it starts")
 	end 'segments'
 end 'testYielderTask'
 
 // testCoordinatorRecords stops the test unless the coordinator's task record holds what it reported, no run segment of it
 // names a task, and one of its runs, the one the stop ended, ends after stopAt.
-function testCoordinatorRecords(segments Count, count Count, id Count, stopAt Count)
+function testCoordinatorRecords(segments __Address, count Count, id Count, stopAt Count)
 	if testRecordsOf(segments, count: count, id: id, kind: runKindTask) != 1 then panic("the coordinator has no single task record")
 	var cut = false
 	for i in 0 upto count 'segments'
 		let one = testSegment(segments, index: i)
-		if __Raw.loadWord(one, offset: runSegmentGreenOffset) != id then continue 'segments'
-		if __Raw.loadWord(one, offset: runSegmentKindOffset) == runKindRun 'run'
-			if __Raw.loadWord(one, offset: runSegmentTaskOffset) != 0 then panic("a run segment names a task")
-			if __Raw.loadWord(one, offset: runSegmentEndOffset) >= stopAt then cut = true
+		if __Raw.loadWordAt(one, offset: runSegmentGreenOffset) != id then continue 'segments'
+		if __Raw.loadWordAt(one, offset: runSegmentKindOffset) == runKindRun 'run'
+			if __Raw.loadWordAt(one, offset: runSegmentTaskOffset) != 0 then panic("a run segment names a task")
+			if __Raw.loadWordAt(one, offset: runSegmentEndOffset) >= stopAt then cut = true
 			continue 'segments'
 		end 'run'
-		if __Raw.loadWord(one, offset: runSegmentTaskOffset) != testCoordinatorTask then panic("the coordinator's task record names another task")
-		if __Raw.loadWord(one, offset: runSegmentStartOffset) != testCoordinatorStart then panic("the coordinator's task record has another start")
-		if __Raw.loadWord(one, offset: runSegmentEndOffset) != testCoordinatorFinish then panic("the coordinator's task record has another finish")
+		if __Raw.loadWordAt(one, offset: runSegmentTaskOffset) != testCoordinatorTask then panic("the coordinator's task record names another task")
+		if __Raw.loadWordAt(one, offset: runSegmentStartOffset) != testCoordinatorStart then panic("the coordinator's task record has another start")
+		if __Raw.loadWordAt(one, offset: runSegmentEndOffset) != testCoordinatorFinish then panic("the coordinator's task record has another finish")
 	end 'segments'
 	if not cut then panic("no run of the coordinator ended at the stop: the stop did not flush its running processor")
 end 'testCoordinatorRecords'
 
 // testApart stops the test at a segment that ends before it starts, or that overlaps another of its processor.
-function testApart(segments Count, count Count)
+function testApart(segments __Address, count Count)
 	for i in 0 upto count 'each'
 		let one = testSegment(segments, index: i)
-		if __Raw.loadWord(one, offset: runSegmentKindOffset) != runKindRun then continue 'each'
-		let start = __Raw.loadWord(one, offset: runSegmentStartOffset)
-		let finish = __Raw.loadWord(one, offset: runSegmentEndOffset)
+		if __Raw.loadWordAt(one, offset: runSegmentKindOffset) != runKindRun then continue 'each'
+		let start = __Raw.loadWordAt(one, offset: runSegmentStartOffset)
+		let finish = __Raw.loadWordAt(one, offset: runSegmentEndOffset)
 		if finish < start then panic("a run segment ends at {finish}, before its start at {start}")
 		for j in 0 upto i 'other'
 			let other = testSegment(segments, index: j)
-			if __Raw.loadWord(other, offset: runSegmentKindOffset) != runKindRun then continue 'other'
-			if __Raw.loadWord(other, offset: runSegmentProcOffset) != __Raw.loadWord(one, offset: runSegmentProcOffset) then continue 'other'
-			let otherStart = __Raw.loadWord(other, offset: runSegmentStartOffset)
-			let otherEnd = __Raw.loadWord(other, offset: runSegmentEndOffset)
+			if __Raw.loadWordAt(other, offset: runSegmentKindOffset) != runKindRun then continue 'other'
+			if __Raw.loadWordAt(other, offset: runSegmentProcOffset) != __Raw.loadWordAt(one, offset: runSegmentProcOffset) then continue 'other'
+			let otherStart = __Raw.loadWordAt(other, offset: runSegmentStartOffset)
+			let otherEnd = __Raw.loadWordAt(other, offset: runSegmentEndOffset)
 			if otherStart < finish and start < otherEnd 'overlap'
-				panic("two runs of processor {__Raw.loadWord(one, offset: runSegmentProcOffset)} overlap: {start} to {finish} and {otherStart} to {otherEnd}")
+				panic("two runs of processor {__Raw.loadWordAt(one, offset: runSegmentProcOffset)} overlap: {start} to {finish} and {otherStart} to {otherEnd}")
 			end 'overlap'
 		end 'other'
 	end 'each'
 end 'testApart'
 
-function testSegment(segments Count, index Count) returns Count
-	return __Raw.wrappingAdd(segments, right: try index * runSegmentBytes otherwise panic("a segment past a word"))
+function testSegment(segments __Address, index Count) returns __Address
+	return __Raw.displace(segments, bytes: try index * runSegmentBytes otherwise panic("a segment past a word"))
 end 'testSegment'
 
-function testWordAt(words Count, index Count) returns Count
-	return __Raw.loadWord(words, offset: try index * wordBytes otherwise panic("a word past a word"))
+function testWordAt(words __Address, index Count) returns Count
+	return __Raw.loadWordAt(words, offset: try index * wordBytes otherwise panic("a word past a word"))
 end 'testWordAt'
 
 function testWrite(text String)

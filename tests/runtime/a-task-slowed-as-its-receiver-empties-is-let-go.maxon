@@ -27,35 +27,35 @@ service SlowedJoinReceiver has stopPolicy Drain
 		return true
 	end 'ready'
 
-	export function step(first bool, entered Count)
+	export function step(first bool, entered __Address)
 		if first then waitForJoin(entered)
 	end 'step'
 end 'SlowedJoinReceiver'
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
 	let receiver = spawn SlowedJoinReceiver.create()
 	let r = receiver.handle
 	if not (try await r.ready() otherwise false) then panic("the receiver did not start")
 	let others = __Raw.wrappingSub(procCount(scheduler), right: mainAndReceiver)
 	let started = alloc(wordBytes)
-	__Raw.storeWord(started, offset: 0, value: 0)
+	__Raw.storeWordAt(started, offset: 0, value: 0)
 	let spinners = alloc(spinnerOffset(others))
 	for i in 0 upto others 'spawn'
 		let spinner = greenSpawn(__Raw.codeAddress("spin"))
-		greenSetArgument(spinner, index: 0, value: started)
-		greenReady(spinner)
-		__Raw.storeWord(spinners, offset: spinnerOffset(i), value: spinner)
+		greenSetArgument(spinner, index: 0, value: __Raw.addressBits(started))
+		greenReady(__Raw.addressFromBits(spinner))
+		__Raw.storeWordAt(spinners, offset: spinnerOffset(i), value: spinner)
 	end 'spawn'
 	// main keeps its processor while the spinners are stolen from it, so that they take every other one but the receiver's.
-	while __Raw.loadAcquire(started, offset: 0) != others 'starting'
+	while __Raw.loadAcquireAt(started, offset: 0) != others 'starting'
 		__Raw.spinPause()
 	end 'starting'
 	let entered = alloc(wordBytes)
-	__Raw.storeWord(entered, offset: 0, value: 0)
+	__Raw.storeWordAt(entered, offset: 0, value: 0)
 	try r.step(true, entered: entered) otherwise panic("an open mailbox takes the send")
-	while __Raw.loadAcquire(entered, offset: 0) == 0 'entering'
+	while __Raw.loadAcquireAt(entered, offset: 0) == 0 'entering'
 		__Raw.spinPause()
 	end 'entering'
 	for i in 0 to turnBehaviours 'send'
@@ -63,7 +63,7 @@ function main() returns ExitCode
 	end 'send'
 	if not testHeld(scheduler, bits: testJoinDecided) then panic("main's sends behind the first message were not slowed")
 	for i in 0 upto others 'await'
-		_ = greenAwait(__Raw.loadWord(spinners, offset: spinnerOffset(i)))
+		_ = greenAwait(__Raw.loadWordAt(spinners, offset: spinnerOffset(i)))
 	end 'await'
 	free(spinners)
 	free(started)
@@ -76,17 +76,17 @@ end 'main'
 
 // waitForJoin holds the receiver's first message until main's slowed send has decided to join the receiver's ring, in a blocking
 // call, which leaves its processor free for the receiver's next turn.
-function waitForJoin(entered Count)
-	let scheduler = schedulerOf(__Raw.threadContext())
-	__Raw.storeRelease(entered, offset: 0, value: 1)
+function waitForJoin(entered __Address)
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
+	__Raw.storeReleaseAt(entered, offset: 0, value: 1)
 	enterBlocking()
-	holdUntil(scheduler, hold: testHoldSlowedJoin, bits: testJoinDecided, value: testJoinDecided)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldSlowedJoin, bits: testJoinDecided, value: testJoinDecided)
 	exitBlocking()
 end 'waitForJoin'
 
 // spin holds its processor, never yielding, until the receiver's emptying release has looked for its waiting senders.
 function spin(g Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
 	while not testHeld(scheduler, bits: testCatchUpLooked) 'held'
 		__Raw.spinPause()

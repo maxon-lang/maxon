@@ -36,8 +36,8 @@ let deadlockReason = "all green threads are asleep - deadlock!"
 
 // threadsRunning is Go's run in checkdead, under the lock. The count of the locked threads steps below 0 while a party holds
 // what a thread would run, so the counts are words that wrap, and a sum below 0 is the signed word's.
-function threadsRunning(scheduler Count) returns Count
-	let idle = __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), right: __Raw.loadAcquire(scheduler, offset: schedLockedThreadCountOffset))
+function threadsRunning(scheduler __Address) returns Count
+	let idle = __Raw.wrappingAdd(__Raw.loadAcquireAt(scheduler, offset: schedIdleThreadCountOffset), right: __Raw.loadAcquireAt(scheduler, offset: schedLockedThreadCountOffset))
 	return __Raw.wrappingSub(liveThreads(scheduler), right: idle)
 end 'threadsRunning'
 
@@ -46,14 +46,14 @@ end 'threadsRunning'
 // left on the heaps (endStaleWait), and ends the program when main can never return: as
 // Go's, it lets the lock go first, since the fatal door's listing and exit hooks run where the lock is not held, and it decides
 // nothing once the exit claim is taken, while a panic or main's end is under way (Go's return while panicking).
-function checkDead(scheduler Count) returns bool
+function checkDead(scheduler __Address) returns bool
 	if exitUnderWay(scheduler) then return false
 	let running = threadsRunning(scheduler)
 	if (running shr liveSignShift) != 0 then panic("the scheduler's counts of threads disagree")
 	if running != 0 then return running == 1 and endStaleWait(scheduler)
-	if timersNext(scheduler) != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 then return false
+	if timersNext(scheduler) != noTimer or __Raw.loadAcquireAt(scheduler, offset: schedEventWaitersOffset) > 0 then return false
 	// Once the drain's end is decided nothing runs again (idleProcGet gives no processor), so no waiter is answered.
-	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset)
+	let ended = __Raw.loadAcquireAt(scheduler, offset: schedMainEndedOffset)
 	if ended == drainDecided then return false
 	if claimQuiescer(scheduler) then return true
 	if ended == unset 'dead'
@@ -74,58 +74,58 @@ end 'checkDead'
 // thread takes is the only busy one, and it sweeps them as it idles it.
 //
 // The break is sent under the scheduler's lock, which Go's callers of netpollBreak do not hold: it takes no lock and does not block.
-function endStaleWait(scheduler Count) returns bool
-	if __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 then return false
+function endStaleWait(scheduler __Address) returns bool
+	if __Raw.loadAcquireAt(scheduler, offset: schedEventWaitersOffset) > 0 then return false
 	if timersNext(scheduler) == noTimer 'swept'
-		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
+		if __Raw.loadAcquireAt(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
 		return false
 	end 'swept'
-	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset then return false
+	if __Raw.loadAcquireAt(scheduler, offset: schedMainEndedOffset) != unset then return false
 	return allProcsIdle(scheduler) and not timersLive(scheduler)
 end 'endStaleWait'
 
 // deadlockFatal is runtimeFatal of the deadlock's reason with the wait-for chain between the fatal error and the stacks that the
 // door lists: a blank line, then a line for each green thread that waits (waitchain.maxon). Go's fatal error of a deadlock names no
 // goroutine, and its traceback gives the reason each waits (gopark's waitreason) in the header of its stack.
-function deadlockFatal(scheduler Count)
+function deadlockFatal(scheduler __Address)
 	fatalClaim()
 	writeFatal(deadlockReason)
 	writeWaitChain(scheduler)
-	fatalEnd(noFailingStack)
+	fatalEnd(__Raw.addressFromBits(noFailingStack))
 end 'deadlockFatal'
 
 // deadlockAlone is deadlockFatal of a thread with no scheduler, the only one there is, which waits for what only another could give it.
-function deadlockAlone(reason Count, subject Count)
+function deadlockAlone(reason Count, subject __Address)
 	fatalClaim()
 	writeFatal(deadlockReason)
 	writeWaitAlone(reason, subject: subject)
-	fatalEnd(noRegisters)
+	fatalEnd(__Raw.nullAddress())
 end 'deadlockAlone'
 
 // incidleLocked is Go's incidlelocked: a thread counts as waiting for what only another thread can give it, for as long as the
 // scheduler may find nothing running while it holds what that other thread would run, and when it counts, the scheduler is
 // asked again (checkDead): a thread is woken to look for work where the answer says so.
-function incidleLocked(scheduler Count)
+function incidleLocked(scheduler __Address)
 	lock(scheduler, offset: schedLockOffset)
 	countLockedAsked(scheduler)
 end 'incidleLocked'
 
 // countLockedAsked is incidleLocked once the lock is held, which it lets go.
-function countLockedAsked(scheduler Count)
+function countLockedAsked(scheduler __Address)
 	_ = addShared(scheduler, offset: schedLockedThreadCountOffset, change: 1)
 	unlockAsked(scheduler)
 end 'countLockedAsked'
 
 // unlockAsked asks the scheduler (checkDead) in the hold that counted one running thread less, and lets the lock go.
-function unlockAsked(scheduler Count)
+function unlockAsked(scheduler __Address)
 	let looksAgain = checkDead(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
 	testStateChanged(scheduler)
-	if looksAgain then _ = takeThreadFor(scheduler, proc: noProc, spinning: false)
+	if looksAgain then _ = takeThreadFor(scheduler, proc: __Raw.nullAddress(), spinning: false)
 end 'unlockAsked'
 
 // decidleLocked is the other half: the thread, or the party's hold, counts as running again before what it waits for is given.
-function decidleLocked(scheduler Count)
+function decidleLocked(scheduler __Address)
 	lock(scheduler, offset: schedLockOffset)
 	_ = addShared(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
 	unlock(scheduler, offset: schedLockOffset)
@@ -158,18 +158,18 @@ end 'decidleLocked'
 //     its holder waits past the timer. Where the holder's word says that it waits, the model tells whether it does (owedTimerIfWaiting).
 //   - A wait for an event with no such timer: every processor is idle and nobody has the claim, or its holder is not in the event queue,
 //     which the model tells (owedEventIfWaiting).
-function schedOwed(scheduler Count) returns Count
-	if scheduler == noScheduler then return owedSkippedNoScheduler
-	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset then return owedSkippedMainEnded
+function schedOwed(scheduler __Address) returns Count
+	if scheduler == __Raw.nullAddress() then return owedSkippedNoScheduler
+	if __Raw.loadAcquireAt(scheduler, offset: schedMainEndedOffset) != unset then return owedSkippedMainEnded
 	if exitUnderWay(scheduler) then return owedSkippedExit
 	if isFrozen(scheduler) then return owedSkippedFrozen
 	if testHoldsParty(scheduler) then return owedSkippedTestHold
 	if bitsSet(scheduler, offset: schedLockOffset, bits: mutexLocked) then return owedSkippedSchedulerLock
-	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) != noGreen then return owedSkippedHeldGreen
-	let idleCount = __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset)
+	if __Raw.loadAddressAcquire(scheduler, offset: schedHeldGreensOffset) != __Raw.nullAddress() then return owedSkippedHeldGreen
+	let idleCount = __Raw.loadAcquireAt(scheduler, offset: schedIdleProcCountOffset)
 	let someIdle = idleCount > 0
 	let global = globalQueued(scheduler)
-	let watched = __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0
+	let watched = __Raw.loadAcquireAt(scheduler, offset: schedEventWaitersOffset) > 0
 	var passed = global and not someIdle
 	var idleQueued = false
 	var nextQueued = false
@@ -179,17 +179,17 @@ function schedOwed(scheduler Count) returns Count
 	for i in 0 upto made 'procs'
 		let proc = procAt(scheduler, index: i)
 		if bitsSet(proc, offset: procTimersLockOffset, bits: mutexLocked) then return owedSkippedTimersLock
-		let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+		let status = __Raw.loadAcquireAt(proc, offset: procStatusOffset)
 		let queued = not runqEmpty(proc)
 		let wake = timersWake(proc)
-		if status == procIdle or __Raw.loadAcquire(proc, offset: procThreadOffset) == noThread then unheld = __Raw.wrappingAdd(unheld, right: 1)
+		if status == procIdle or __Raw.loadAddressAcquire(proc, offset: procThreadOffset) == __Raw.nullAddress() then unheld = __Raw.wrappingAdd(unheld, right: 1)
 		if status == procIdle 'idle'
 			if queued then idleQueued = true
 			if wake != noTimer and (due == noTimer or wake < due) then due = wake
 			continue 'procs'
 		end 'idle'
 		if queued or wake != noTimer then passed = true
-		if status == procSyscall and __Raw.loadAcquire(proc, offset: procRunNextOffset) != noGreen then nextQueued = true
+		if status == procSyscall and __Raw.loadAddressAcquire(proc, offset: procRunNextOffset) != __Raw.nullAddress() then nextQueued = true
 	end 'procs'
 	let allIdle = allProcsIdle(scheduler)
 	let pending = eventsPending(scheduler, next: timersNext(scheduler))
@@ -197,10 +197,10 @@ function schedOwed(scheduler Count) returns Count
 	if pending and not claimed and not allIdle then passed = true
 	let flag = owedPassedOver if passed else 0
 	if unheld != idleCount then return owedLostProcessor or flag
-	let spinning = __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)
+	let spinning = __Raw.loadAcquireAt(scheduler, offset: schedSpinningOffset)
 	if spinning != spinningThreads(scheduler) then return owedLostSpinner or flag
 	if idleQueued then return owedIdleRing or flag
-	let still = allIdle and not global and not watched and due == noTimer and __Raw.loadAcquire(scheduler, offset: schedSyscallNoProcOffset) == 0
+	let still = allIdle and not global and not watched and due == noTimer and __Raw.loadAcquireAt(scheduler, offset: schedSyscallNoProcOffset) == 0
 	if still and threadsRunning(scheduler) == 0 then return owedNothingCanRun
 	if spinning != 0 then return owedNothingIfSpinning or flag
 	if still then return owedNothingIfWaiting
@@ -216,19 +216,19 @@ function schedOwed(scheduler Count) returns Count
 end 'schedOwed'
 
 // spinningThreads is how many threads say that they spin.
-function spinningThreads(scheduler Count) returns Count
+function spinningThreads(scheduler __Address) returns Count
 	var count = 0 as Count
-	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-	while thread != noThread 'threads'
-		if __Raw.loadAcquire(thread, offset: contextSpinningOffset) == set then count = __Raw.wrappingAdd(count, right: 1)
-		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+	var thread = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+	while thread != __Raw.nullAddress() 'threads'
+		if __Raw.loadAcquireAt(thread, offset: contextSpinningOffset) == set then count = __Raw.wrappingAdd(count, right: 1)
+		thread = __Raw.loadAddress(thread, offset: contextAllNextOffset)
 	end 'threads'
 	return count
 end 'spinningThreads'
 
 // testHoldsParty is whether a test holds a party of the runtime or has it take another path: a bit of the hold set but testWatch, whose
 // watcher sleeps in a call or with its processor busy, which schedOwed passes over as any other.
-function testHoldsParty(scheduler Count) returns bool
+function testHoldsParty(scheduler __Address) returns bool
 	for word in 0 upto testHoldWords 'words'
 		var bits = shiftedUp(1, bits: __Raw.wrappingAdd(holdsTagShift, right: word)) or holdsPlaceBits
 		if holdsWord(bits) == holdsWord(testWatch) then bits = __Raw.wrappingSub(bits, right: holdsPlaces(testWatch))

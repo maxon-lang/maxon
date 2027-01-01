@@ -82,7 +82,7 @@ let testMachine = 5 as Count
 let testStrayProc = 0x10 as Count
 
 function main() returns ExitCode
-	let line = __Raw.frameBuffer(dumpLineBytes)
+	let line = __Raw.frameBufferAt(dumpLineBytes)
 	for word in testWords 'words'
 		shown(line, at: dumpState(line, at: dumpText(line, at: dumpDecimal(line, at: 0, n: word), text: ": "), word: word))
 	end 'words'
@@ -105,26 +105,26 @@ function main() returns ExitCode
 end 'main'
 
 // shown writes a line made at the start of a buffer to standard output.
-function shown(line Count, at Count)
-	__Raw.storeByte(line, offset: at, value: dumpLineEnd)
-	_ = writeSlot(__Raw.stdoutAddress(), data: line, length: __Raw.wrappingAdd(at, right: 1))
+function shown(line __Address, at Count)
+	__Raw.storeByteAt(line, offset: at, value: dumpLineEnd)
+	_ = writeSlot(__Raw.stdoutSlot(), data: line, length: __Raw.wrappingAdd(at, right: 1))
 end 'shown'
 
 // dumpArms writes a record armed in both modes, whose service holds a gate with one message queued and a tail that is another
 // record's slot.
-function dumpArms(line Count)
+function dumpArms(line __Address)
 	let record = alloc(testRecordBytes)
 	let queued = alloc(testRecordBytes)
 	let socket = alloc(socketBytes)
 	let svc = alloc(serviceBytes)
-	__Raw.storeWord(record, offset: postedSocketOffset(), value: socket)
-	__Raw.storeWord(record, offset: recordWordOffset(0), value: svc)
-	__Raw.storeWord(socket, offset: socketArmedReadOffset, value: record)
-	__Raw.storeWord(socket, offset: socketArmedWriteOffset, value: 0)
-	__Raw.storeWord(svc, offset: serviceGateOffset, value: __Raw.wrappingAdd(serviceClosed, right: 1))
-	__Raw.storeWord(svc, offset: serviceTailOffset, value: requestSlot(queued))
-	__Raw.storeWord(requestSlot(queued), offset: requestOwnerOffset, value: queued)
-	let armed = __Raw.wrappingAdd(record, right: postedEntryTag)
+	__Raw.storeAddress(record, offset: postedSocketOffset(), value: socket)
+	__Raw.storeAddress(record, offset: recordWordOffset(0), value: svc)
+	__Raw.storeAddress(socket, offset: socketArmedReadOffset, value: record)
+	__Raw.storeWordAt(socket, offset: socketArmedWriteOffset, value: 0)
+	__Raw.storeWordAt(svc, offset: serviceGateOffset, value: __Raw.wrappingAdd(serviceClosed, right: 1))
+	__Raw.storeAddress(svc, offset: serviceTailOffset, value: requestSlot(queued))
+	__Raw.storeAddress(requestSlot(queued), offset: requestOwnerOffset, value: queued)
+	let armed = __Raw.addressBits(__Raw.displace(record, bytes: postedEntryTag))
 	dumpArm(line, mode: eventRead, word: armed, name: "read")
 	dumpArm(line, mode: eventWrite, word: armed, name: "write")
 	free(svc)
@@ -133,53 +133,53 @@ function dumpArms(line Count)
 	free(record)
 end 'dumpArms'
 
-function dumpProcs(line Count)
+function dumpProcs(line __Address)
 	let proc = alloc(procBytes)
-	__Raw.storeWord(proc, offset: procIdOffset, value: 3)
-	__Raw.storeWord(proc, offset: procSchedTickOffset, value: 42)
-	__Raw.storeWord(proc, offset: procThreadOffset, value: 0x2000)
-	__Raw.storeWord(proc, offset: procRunqHeadOffset, value: 5)
-	__Raw.storeWord(proc, offset: procRunqTailOffset, value: 9)
-	__Raw.storeWord(proc, offset: procRunNextOffset, value: 0)
-	__Raw.storeWord(proc, offset: procLiveOffset, value: 2)
-	__Raw.storeWord(proc, offset: procTimerNextOffset, value: testNow)
+	__Raw.storeWordAt(proc, offset: procIdOffset, value: 3)
+	__Raw.storeWordAt(proc, offset: procSchedTickOffset, value: 42)
+	__Raw.storeAddress(proc, offset: procThreadOffset, value: __Raw.addressFromBits(0x2000))
+	__Raw.storeWordAt(proc, offset: procRunqHeadOffset, value: 5)
+	__Raw.storeWordAt(proc, offset: procRunqTailOffset, value: 9)
+	__Raw.storeAddress(proc, offset: procRunNextOffset, value: __Raw.nullAddress())
+	__Raw.storeWordAt(proc, offset: procLiveOffset, value: 2)
+	__Raw.storeWordAt(proc, offset: procTimerNextOffset, value: testNow)
 	for status in testProcStatuses 'statuses'
-		__Raw.storeWord(proc, offset: procStatusOffset, value: status)
+		__Raw.storeWordAt(proc, offset: procStatusOffset, value: status)
 		dumpProc(line, proc: proc, now: testNow)
 	end 'statuses'
-	__Raw.storeWord(proc, offset: procStatusOffset, value: procRunning)
-	__Raw.storeWord(proc, offset: procThreadOffset, value: 0)
-	__Raw.storeWord(proc, offset: procRunNextOffset, value: 0x3000)
-	__Raw.storeWord(proc, offset: procTimerNextOffset, value: noTimer)
+	__Raw.storeWordAt(proc, offset: procStatusOffset, value: procRunning)
+	__Raw.storeAddress(proc, offset: procThreadOffset, value: __Raw.nullAddress())
+	__Raw.storeAddress(proc, offset: procRunNextOffset, value: __Raw.addressFromBits(0x3000))
+	__Raw.storeWordAt(proc, offset: procTimerNextOffset, value: noTimer)
 	dumpProc(line, proc: proc, now: testNow)
 	free(proc)
 end 'dumpProcs'
 
 // dumpThreadsAndMain writes main's line for each word of its end, and a thread's line for each flag and for a processor that is
 // none, made and stray, on a scheduler of one made processor.
-function dumpThreadsAndMain(line Count)
+function dumpThreadsAndMain(line __Address)
 	let scheduler = alloc(schedProcessorsOffset + wordBytes)
 	let proc = alloc(procBytes)
 	let context = alloc(contextBytes)
 	let block = alloc(threadBlockBytes)
 	let pinned = alloc(greenBytes)
-	__Raw.storeWord(scheduler, offset: schedMadeProcsOffset, value: 1)
-	__Raw.storeWord(scheduler, offset: schedProcessorsOffset, value: proc)
-	__Raw.storeWord(scheduler, offset: schedMainGreenOffset, value: noGreen)
+	__Raw.storeWordAt(scheduler, offset: schedMadeProcsOffset, value: 1)
+	__Raw.storeAddress(scheduler, offset: schedProcessorsOffset, value: proc)
+	__Raw.storeAddress(scheduler, offset: schedMainGreenOffset, value: __Raw.nullAddress())
 	for ended in testMainEnds 'ends'
-		__Raw.storeWord(scheduler, offset: schedMainEndedOffset, value: ended)
+		__Raw.storeWordAt(scheduler, offset: schedMainEndedOffset, value: ended)
 		dumpMain(line, scheduler: scheduler)
 	end 'ends'
-	__Raw.storeWord(pinned, offset: greenStatusOffset, value: greenRunning)
-	__Raw.storeWord(context, offset: contextBlockOffset, value: block)
-	__Raw.storeWord(context, offset: contextGreenOffset, value: noGreen)
-	__Raw.storeWord(block, offset: threadBlockMachineOffset, value: testMachine)
-	__Raw.storeWord(context, offset: contextEndOffset, value: threadEndNone)
-	threadLine(line, scheduler: scheduler, context: context, proc: proc, idle: set, spinning: 7, blocking: 7, pinned: noGreen)
-	threadLine(line, scheduler: scheduler, context: context, proc: noProc, idle: unset, spinning: set, blocking: set, pinned: pinned)
-	threadLine(line, scheduler: scheduler, context: context, proc: testStrayProc, idle: unset, spinning: unset, blocking: unset, pinned: noGreen)
-	__Raw.storeWord(context, offset: contextEndOffset, value: threadEndRetires)
-	threadLine(line, scheduler: scheduler, context: context, proc: noProc, idle: set, spinning: unset, blocking: unset, pinned: noGreen)
+	__Raw.storeWordAt(pinned, offset: greenStatusOffset, value: greenRunning)
+	__Raw.storeAddress(context, offset: contextBlockOffset, value: block)
+	__Raw.storeAddress(context, offset: contextGreenOffset, value: __Raw.nullAddress())
+	__Raw.storeWordAt(block, offset: threadBlockMachineOffset, value: testMachine)
+	__Raw.storeWordAt(context, offset: contextEndOffset, value: threadEndNone)
+	threadLine(line, scheduler: scheduler, context: context, proc: proc, idle: set, spinning: 7, blocking: 7, pinned: __Raw.nullAddress())
+	threadLine(line, scheduler: scheduler, context: context, proc: __Raw.nullAddress(), idle: unset, spinning: set, blocking: set, pinned: pinned)
+	threadLine(line, scheduler: scheduler, context: context, proc: __Raw.addressFromBits(testStrayProc), idle: unset, spinning: unset, blocking: unset, pinned: __Raw.nullAddress())
+	__Raw.storeWordAt(context, offset: contextEndOffset, value: threadEndRetires)
+	threadLine(line, scheduler: scheduler, context: context, proc: __Raw.nullAddress(), idle: set, spinning: unset, blocking: unset, pinned: __Raw.nullAddress())
 	free(pinned)
 	free(block)
 	free(context)
@@ -189,11 +189,11 @@ end 'dumpThreadsAndMain'
 
 // threadLine writes the line of a thread whose words are a processor, its idle and spinning flags, the tick its blocking call began at,
 // and the green thread pinned to it.
-function threadLine(line Count, scheduler Count, context Count, proc Count, idle Count, spinning Count, blocking Count, pinned Count)
-	__Raw.storeWord(context, offset: contextProcOffset, value: proc)
-	__Raw.storeWord(context, offset: contextStoppedOffset, value: idle)
-	__Raw.storeWord(context, offset: contextSpinningOffset, value: spinning)
-	__Raw.storeWord(context, offset: contextSyscallOffset, value: blocking)
-	__Raw.storeWord(threadBlock(context), offset: threadBlockLockedOffset, value: pinned)
+function threadLine(line __Address, scheduler __Address, context __Address, proc __Address, idle Count, spinning Count, blocking Count, pinned __Address)
+	__Raw.storeAddress(context, offset: contextProcOffset, value: proc)
+	__Raw.storeWordAt(context, offset: contextStoppedOffset, value: idle)
+	__Raw.storeWordAt(context, offset: contextSpinningOffset, value: spinning)
+	__Raw.storeWordAt(context, offset: contextSyscallOffset, value: blocking)
+	__Raw.storeAddress(threadBlock(context), offset: threadBlockLockedOffset, value: pinned)
 	dumpThread(line, scheduler: scheduler, thread: context)
 end 'threadLine'

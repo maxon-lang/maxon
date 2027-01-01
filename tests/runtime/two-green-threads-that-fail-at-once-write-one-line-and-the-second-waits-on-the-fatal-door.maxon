@@ -29,16 +29,16 @@ let claimSleepNanos = 8000 * nanosPerMilli
 let heldByMain = 1 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	write(standardOutputStream, text: "two green threads fail at once\n")
 	let procs = procCount(scheduler)
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldDoorClaimed + testHoldNoPreempt)
 	let first = greenSpawn(__Raw.codeAddress("failing"))
-	greenReady(first)
-	let second = greenSpawn(__Raw.codeAddress("failing"))
+	greenReady(__Raw.addressFromBits(first))
+	let second = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("failing")))
 	greenReady(second)
 	_ = awaitHeld(testHoldDoorClaimed)
-	let claim = __Raw.wrappingAdd(scheduler, right: schedExitClaimOffset)
+	let claim = __Raw.displace(scheduler, bytes: schedExitClaimOffset)
 	// A panic of main's would wait on the claim too, so main says so itself, and lets the first through its door to end the program.
 	if not lookUntil(UnsignalledState.asleepOnRuntimeLock(claim, sleepers: 1), withinNanos: claimSleepNanos) 'awake'
 		write(standardOutputStream, text: "the second does not sleep on the exit claim\n")
@@ -47,22 +47,22 @@ function main() returns ExitCode
 		return 0
 	end 'awake'
 	let words = allocUncounted(spinWordsBytes)
-	__Raw.storeWord(words, offset: spinStartedOffset, value: 0)
-	__Raw.storeWord(words, offset: spinReleasedOffset, value: 0)
+	__Raw.storeWordAt(words, offset: spinStartedOffset, value: 0)
+	__Raw.storeWordAt(words, offset: spinReleasedOffset, value: 0)
 	let spinners = try procs - heldByMain otherwise panic("a program has a processor at least")
 	for _ in 0 upto spinners 'spawn'
 		let spinner = greenSpawn(__Raw.codeAddress("spinning"))
-		greenSetArgument(spinner, index: 0, value: words)
-		greenReady(spinner)
+		greenSetArgument(spinner, index: 0, value: __Raw.addressBits(words))
+		greenReady(__Raw.addressFromBits(spinner))
 	end 'spawn'
-	while __Raw.loadAcquire(words, offset: spinStartedOffset) != spinners 'starting'
+	while __Raw.loadAcquireAt(words, offset: spinStartedOffset) != spinners 'starting'
 		__Raw.spinPause()
 	end 'starting'
 	testHoldsChange(scheduler, clear: testHoldDoorClaimed + testEndHeld, add: 0)
 	while not globalQueued(scheduler) 'returning'
 		__Raw.spinPause()
 	end 'returning'
-	__Raw.storeRelease(words, offset: spinReleasedOffset, value: set)
+	__Raw.storeReleaseAt(words, offset: spinReleasedOffset, value: set)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	_ = greenAwait(first)
 	return 0

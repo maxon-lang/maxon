@@ -23,12 +23,12 @@ end 'heapProfileAtStart'
 
 // heapProfileAlloc is the hook of a box that a counted door gave to caller, where the door returns to, which a build given
 // --heap-profile settles as heapProfileSampleAlloc.
-function heapProfileAlloc(heap Count, box Count, bytes Count, caller Count)
+function heapProfileAlloc(heap __Address, box __Address, bytes Count, caller Count)
 end 'heapProfileAlloc'
 
 // heapProfileFree is the hook of a box at the counted free door, which a build given --heap-profile settles as
 // heapProfileSampleFree.
-function heapProfileFree(box Count)
+function heapProfileFree(box __Address)
 end 'heapProfileFree'
 
 // heapProfileAtExit is what the exit door calls with the .mxheap status of the run's end, which a build given --heap-profile
@@ -153,376 +153,375 @@ let wordBits = 64 as Count
 // exit door runs where little stack is left, a fault's signal stack among them.
 let heapProfileWriteBytes = 1024 as Count
 
-// heapProfileReadRate is heapProfileAtStart of a build given --heap-profile: it reads the rate and makes the profile's record,
-// before main and before any counted allocation, or ends the process over a value that is no rate, as MAXON_HASH_SEED's is.
-// The record hangs off the main thread's heap, which it makes and joins to the profile first.
-function heapProfileReadRate()
-	let room = __Raw.frameBuffer(heapProfileRateRoomBytes)
-	let length = osEnvironmentBytes(heapProfileRateVariable, room: room, capacity: heapProfileRateRoomBytes)
-	var rate = heapProfileDefaultRate
-	if length != 0 'given'
-		rate = variableNumber(room, length: length, capacity: heapProfileRateRoomBytes, least: everyBoxRate, most: heapProfileMostRate, prefix: heapProfileRateRefusalPrefix, tail: heapProfileRateRefusalTail)
-	end 'given'
-	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
-	let profile = keep(profileRecordBytes)
-	__Raw.storeWord(profile, offset: profileRateOffset, value: rate)
-	__Raw.storeWord(profile, offset: profileChainsOffset, value: keep(profileChainsBytes))
-	__Raw.storeWord(profile, offset: profileTableOffset, value: keep(sampledTableBytes(firstTableBits)))
-	__Raw.storeWord(profile, offset: profileTableBitsOffset, value: firstTableBits)
-	__Raw.storeWord(profile, offset: profileWriteRoomOffset, value: keep(heapProfileWriteBytes))
-	joinHeapProfile(heap, profile: profile)
-end 'heapProfileReadRate'
+#if not os(Wasi)
+	// heapProfileReadRate is heapProfileAtStart of a build given --heap-profile: it reads the rate and makes the profile's record,
+	// before main and before any counted allocation, or ends the process over a value that is no rate, as MAXON_HASH_SEED's is.
+	// The record hangs off the main thread's heap, which it makes and joins to the profile first.
+	function heapProfileReadRate()
+		let room = __Raw.frameBuffer(heapProfileRateRoomBytes)
+		let length = osEnvironmentBytes(heapProfileRateVariable, room: __Raw.addressFromBits(room), capacity: heapProfileRateRoomBytes)
+		var rate = heapProfileDefaultRate
+		if length != 0 'given'
+			rate = variableNumber(__Raw.addressFromBits(room), length: length, capacity: heapProfileRateRoomBytes, least: everyBoxRate, most: heapProfileMostRate, prefix: heapProfileRateRefusalPrefix, tail: heapProfileRateRefusalTail)
+		end 'given'
+		let heap = heapMade(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset))
+		let profile = __Raw.addressBits(keep(profileRecordBytes))
+		__Raw.storeWord(profile, offset: profileRateOffset, value: rate)
+		__Raw.storeWord(profile, offset: profileChainsOffset, value: __Raw.addressBits(keep(profileChainsBytes)))
+		__Raw.storeWord(profile, offset: profileTableOffset, value: __Raw.addressBits(keep(sampledTableBytes(firstTableBits))))
+		__Raw.storeWord(profile, offset: profileTableBitsOffset, value: firstTableBits)
+		__Raw.storeWord(profile, offset: profileWriteRoomOffset, value: __Raw.addressBits(keep(heapProfileWriteBytes)))
+		joinHeapProfile(__Raw.addressBits(heap), profile: profile)
+	end 'heapProfileReadRate'
 
-// processHeapProfile is the process's profile, which the main thread's heap names, or noHeapProfile before its start.
-function processHeapProfile() returns Count
-	let heap = __Raw.loadWord(mainContext(__Raw.threadContext()), offset: contextHeapOffset)
-	if heap == noHeap then return noHeapProfile
-	return __Raw.loadWord(heap, offset: heapProfileOffset)
-end 'processHeapProfile'
+	// processHeapProfile is the process's profile, which the main thread's heap names, or noHeapProfile before its start.
+	function processHeapProfile() returns Count
+		let heap = __Raw.loadWord(__Raw.addressBits(mainContext(__Raw.threadContextRecord())), offset: contextHeapOffset)
+		if heap == noHeap then return noHeapProfile
+		return __Raw.loadWord(heap, offset: heapProfileOffset)
+	end 'processHeapProfile'
 
-// heapProfileSampleAlloc is heapProfileAlloc of a build given --heap-profile: a box short of the next sample only counts its
-// bytes down, Go's mallocgc's test of nextSample, and any other is sampled.
-function heapProfileSampleAlloc(heap Count, box Count, bytes Count, caller Count)
-	let countdown = __Raw.loadWord(heap, offset: heapProfileCountdownOffset)
-	if bytes < countdown 'short'
-		__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: __Raw.wrappingSub(countdown, right: bytes))
-		return
-	end 'short'
-	heapProfileSample(heap, box: box, bytes: bytes, caller: caller)
-end 'heapProfileSampleAlloc'
-
-// The words of a sample that heapProfileSample hands to the worker's stack.
-let sampleHeapOffset = 0 as Count
-
-let sampleBoxOffset = 8 as Count
-
-let sampleBytesOffset = 16 as Count
-
-let sampleCallerOffset = 24 as Count
-
-let sampleWordsBytes = 32 as Count
-
-// heapProfileSample is Go's profilealloc, which it does on the worker's stack (chargeSample), as Go's mallocgc takes a sample's
-// stack and charges it there. `maxon heap` knows a build given --heap-profile by this function's name in its sidecar
-// (ir.ToolFunction).
-function heapProfileSample(heap Count, box Count, bytes Count, caller Count)
-	let sample = __Raw.frameBuffer(sampleWordsBytes)
-	__Raw.storeWord(sample, offset: sampleHeapOffset, value: heap)
-	__Raw.storeWord(sample, offset: sampleBoxOffset, value: box)
-	__Raw.storeWord(sample, offset: sampleBytesOffset, value: bytes)
-	__Raw.storeWord(sample, offset: sampleCallerOffset, value: caller)
-	#if os(Windows) or os(Linux) or os(macOS)
-		_ = __Raw.onWorkerStack(__Raw.codeAddress("chargeSample"), arg1: sample)
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'heapProfileSample'
-
-// chargeSample draws the gap to the next sample and charges the box to the bucket of the stack from the caller of the door that
-// gave it, walked from frame, the frame record of heapProfileSample. A heap's first sample joins it to the process's profile and draws its first gap, which the box is held to as
-// any other: the gaps are memoryless, so a thread's first box is no likelier to be sampled than any. Before the profile's start
-// nothing is sampled.
-function chargeSample(sample Count, frame Count) returns Count
-	let heap = __Raw.loadWord(sample, offset: sampleHeapOffset)
-	let bytes = __Raw.loadWord(sample, offset: sampleBytesOffset)
-	var profile = __Raw.loadWord(heap, offset: heapProfileOffset)
-	if profile == noHeapProfile 'join'
-		profile = processHeapProfile()
-		if profile == noHeapProfile then return 0
-		joinHeapProfile(heap, profile: profile)
-		let countdown = __Raw.loadWord(heap, offset: heapProfileCountdownOffset)
+	// heapProfileSampleAlloc is heapProfileAlloc of a build given --heap-profile: a box short of the next sample only counts its
+	// bytes down, Go's mallocgc's test of nextSample, and any other is sampled.
+	function heapProfileSampleAlloc(heap __Address, box __Address, bytes Count, caller Count)
+		let countdown = __Raw.loadWordAt(heap, offset: heapProfileCountdownOffset)
 		if bytes < countdown 'short'
-			__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: __Raw.wrappingSub(countdown, right: bytes))
-			return 0
+			__Raw.storeWordAt(heap, offset: heapProfileCountdownOffset, value: __Raw.wrappingSub(countdown, right: bytes))
+			return
 		end 'short'
-	end 'join'
-	__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: nextSampleGap(heap, rate: __Raw.loadWord(profile, offset: profileRateOffset)))
-	let stack = __Raw.loadWord(heap, offset: heapProfileStackOffset)
-	let found = runningFrames(frame, into: stack, most: mxheapMostFrames, caller: __Raw.loadWord(sample, offset: sampleCallerOffset))
-	chargeSampled(profile, box: __Raw.loadWord(sample, offset: sampleBoxOffset), bytes: bytes, stack: stack, found: found)
-	return 0
-end 'chargeSample'
+		heapProfileSample(heap, box: box, bytes: bytes, caller: caller)
+	end 'heapProfileSampleAlloc'
 
-// joinHeapProfile gives a heap the process's profile, the room its thread walks a stack into, and its random numbers, seeded
-// by its address, and draws its first gap.
-function joinHeapProfile(heap Count, profile Count)
-	__Raw.storeWord(heap, offset: heapProfileStackOffset, value: keep(frameWordsBytes(mxheapMostFrames)))
-	__Raw.storeWord(heap, offset: heapProfileRandomOffset, value: heap)
-	__Raw.storeWord(heap, offset: heapProfileOffset, value: profile)
-	__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: nextSampleGap(heap, rate: __Raw.loadWord(profile, offset: profileRateOffset)))
-end 'joinHeapProfile'
+	// The words of a sample that heapProfileSample hands to the worker's stack.
+	let sampleHeapOffset = 0 as Count
 
-// The draw of a gap, Go's fastexprand: randomBitCount random bits q + 1, then -log2(q / 2^randomBitCount) times ln 2 times
-// the rate, plus 1. The runtime has no floating point, so the logarithm is a fixed-point word of logFractionBits bits of fraction,
-// whose fraction is found a bit at a time by squaring the mantissa, where Go reads a table (fastlog2).
-let randomBitCount = 26 as Count
+	let sampleBoxOffset = 8 as Count
 
-let randomBitsMask = 0x3FFFFFF as Count
+	let sampleBytesOffset = 16 as Count
 
-// randomWordMask keeps the 32 bits of a draw of cheapRandom.
-let randomWordMask = 0xFFFFFFFF as Count
+	let sampleCallerOffset = 24 as Count
 
-let logFractionBits = 32 as Count
+	let sampleWordsBytes = 32 as Count
 
-// mantissaBits is the fraction bits of the mantissa a logarithm is found from: below 32, so that its square fits a word.
-let mantissaBits = 31 as Count
+	// heapProfileSample is Go's profilealloc, which it does on the worker's stack (chargeSample), as Go's mallocgc takes a sample's
+	// stack and charges it there. `maxon heap` knows a build given --heap-profile by this function's name in its sidecar
+	// (ir.ToolFunction).
+	function heapProfileSample(heap __Address, box __Address, bytes Count, caller Count)
+		let sample = __Raw.frameBuffer(sampleWordsBytes)
+		__Raw.storeWord(sample, offset: sampleHeapOffset, value: __Raw.addressBits(heap))
+		__Raw.storeWord(sample, offset: sampleBoxOffset, value: __Raw.addressBits(box))
+		__Raw.storeWord(sample, offset: sampleBytesOffset, value: bytes)
+		__Raw.storeWord(sample, offset: sampleCallerOffset, value: caller)
+		#if os(Windows) or os(Linux) or os(macOS)
+			_ = __Raw.onWorkerStack(__Raw.codeAddress("chargeSample"), arg1: sample)
+		#endif
+	end 'heapProfileSample'
 
-let mantissaOverflow = 0x100000000 as WordBits
+	// chargeSample draws the gap to the next sample and charges the box to the bucket of the stack from the caller of the door that
+	// gave it, walked from frame, the frame record of heapProfileSample. A heap's first sample joins it to the process's profile and draws its first gap, which the box is held to as
+	// any other: the gaps are memoryless, so a thread's first box is no likelier to be sampled than any. Before the profile's start
+	// nothing is sampled.
+	function chargeSample(sample Count, frame Count) returns Count
+		let heap = __Raw.loadWord(sample, offset: sampleHeapOffset)
+		let bytes = __Raw.loadWord(sample, offset: sampleBytesOffset)
+		var profile = __Raw.loadWord(heap, offset: heapProfileOffset)
+		if profile == noHeapProfile 'join'
+			profile = processHeapProfile()
+			if profile == noHeapProfile then return 0
+			joinHeapProfile(heap, profile: profile)
+			let countdown = __Raw.loadWord(heap, offset: heapProfileCountdownOffset)
+			if bytes < countdown 'short'
+				__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: __Raw.wrappingSub(countdown, right: bytes))
+				return 0
+			end 'short'
+		end 'join'
+		__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: nextSampleGap(heap, rate: __Raw.loadWord(profile, offset: profileRateOffset)))
+		let stack = __Raw.loadWord(heap, offset: heapProfileStackOffset)
+		let found = runningFrames(frame, into: stack, most: mxheapMostFrames, caller: __Raw.loadWord(sample, offset: sampleCallerOffset))
+		chargeSampled(profile, box: __Raw.loadWord(sample, offset: sampleBoxOffset), bytes: bytes, stack: stack, found: found)
+		return 0
+	end 'chargeSample'
 
-// lnTwoFixed is ln 2 with logFractionBits bits of fraction.
-let lnTwoFixed = 2977044472 as WordBits
+	// joinHeapProfile gives a heap the process's profile, the room its thread walks a stack into, and its random numbers, seeded
+	// by its address, and draws its first gap.
+	function joinHeapProfile(heap Count, profile Count)
+		__Raw.storeWord(heap, offset: heapProfileStackOffset, value: __Raw.addressBits(keep(frameWordsBytes(mxheapMostFrames))))
+		__Raw.storeWord(heap, offset: heapProfileRandomOffset, value: heap)
+		__Raw.storeWord(heap, offset: heapProfileOffset, value: profile)
+		__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: nextSampleGap(heap, rate: __Raw.loadWord(profile, offset: profileRateOffset)))
+	end 'joinHeapProfile'
 
-// nextSampleGap is how many bytes the thread of heap allocates before its next sample: 0 at everyBoxRate, which samples the next
-// box, and else a draw of mean rate.
-function nextSampleGap(heap Count, rate Count) returns Count
-	if rate == everyBoxRate then return 0
-	let q = __Raw.wrappingAdd(cheapRandom(heap) and randomBitsMask, right: 1)
-	var exponent = 0 as Count
-	while (q shr __Raw.wrappingAdd(exponent, right: 1)) != 0 'exponent'
-		exponent = __Raw.wrappingAdd(exponent, right: 1)
-	end 'exponent'
-	let mantissa = (q as WordBits) shl (__Raw.wrappingSub(mantissaBits, right: exponent) as WordBits)
-	let whole = (__Raw.wrappingSub(randomBitCount, right: exponent) as WordBits) shl (logFractionBits as WordBits)
-	let minusLog = (whole - log2Fraction(mantissa)) as Count
-	return __Raw.wrappingAdd(__Raw.mulHigh(minusLog, right: (lnTwoFixed * (rate as WordBits)) as Count), right: 1)
-end 'nextSampleGap'
+	// The draw of a gap, Go's fastexprand: randomBitCount random bits q + 1, then -log2(q / 2^randomBitCount) times ln 2 times
+	// the rate, plus 1. The runtime has no floating point, so the logarithm is a fixed-point word of logFractionBits bits of fraction,
+	// whose fraction is found a bit at a time by squaring the mantissa, where Go reads a table (fastlog2).
+	let randomBitCount = 26 as Count
 
-// log2Fraction is the fraction of log2 of a mantissa of mantissaBits bits of fraction, from 1 up to 2, with logFractionBits bits:
-// each squaring doubles the logarithm, whose next bit is set where the square reaches 2.
-function log2Fraction(mantissa WordBits) returns WordBits
-	var x = mantissa
-	var fraction = 0 as WordBits
-	var bit = (1 as WordBits) shl (__Raw.wrappingSub(logFractionBits, right: 1) as WordBits)
-	while (bit as Count) != 0 'bits'
-		x = (x * x) shr (mantissaBits as WordBits)
-		if (x as Count) >= (mantissaOverflow as Count) 'two'
-			x = x shr 1
-			fraction = fraction or bit
-		end 'two'
-		bit = bit shr 1
-	end 'bits'
-	return fraction
-end 'log2Fraction'
+	let randomBitsMask = 0x3FFFFFF as Count
 
-// cheapRandom is the next 32 random bits of the thread of heap, Go's cheaprand: wyrand, whose step and mix are the hash fold's
-// first two secrets.
-function cheapRandom(heap Count) returns Count
-	let state = (__Raw.loadWord(heap, offset: heapProfileRandomOffset) as HashWord) + hashFirstSecret
-	__Raw.storeWord(heap, offset: heapProfileRandomOffset, value: state as Count)
-	let other = state xor hashSecondSecret
-	return (((state * other) xor hashMulHigh(state, right: other)) as Count) and randomWordMask
-end 'cheapRandom'
+	// randomWordMask keeps the 32 bits of a draw of cheapRandom.
+	let randomWordMask = 0xFFFFFFFF as Count
 
-// chargeSampled charges a sampled box of bytes to the bucket of the stack walked into stack, of found records, and marks its
-// header, Go's mProf_Malloc. A stack deeper than mxheapMostFrames keeps its innermost frames and is marked truncated. The frames
-// become offsets of the program's code before the key is hashed, as the .mxheap file holds them.
-function chargeSampled(profile Count, box Count, bytes Count, stack Count, found Count)
-	var depth = found
-	var flags = 0 as Count
-	if found > mxheapMostFrames 'deeper'
-		depth = mxheapMostFrames
-		flags = mxheapBucketTruncated
-	end 'deeper'
-	let code = __Raw.codeStartAddress()
-	var hash = hashFold((bytes xor flags) as HashWord, right: (depth as HashWord) xor hashThirdSecret)
-	for i in 0 upto depth 'frames'
-		let at = frameWordsBytes(i)
-		let offset = __Raw.wrappingSub(__Raw.loadWord(stack, offset: at), right: code)
-		__Raw.storeWord(stack, offset: at, value: offset)
-		hash = hashFold(hash xor (offset as HashWord), right: hashFourthSecret)
-	end 'frames'
-	lock(profile, offset: profileLockOffset)
-	let bucket = bucketOf(profile, hash: hash as Count, size: bytes, depth: depth, flags: flags, stack: stack)
-	let clock = bucketTouched(profile, bucket: bucket)
-	_ = addWord(bucket, offset: bucketAllocObjectsOffset, change: 1)
-	_ = addWord(bucket, offset: bucketAllocBytesOffset, change: bytes)
-	_ = addWord(bucket, offset: bucketInUseObjectsOffset, change: 1)
-	_ = addWord(bucket, offset: bucketInUseBytesOffset, change: bytes)
-	let inUse = addWord(profile, offset: profileInUseBytesOffset, change: bytes)
-	if inUse > __Raw.loadWord(profile, offset: profilePeakBytesOffset) 'peak'
-		__Raw.storeWord(profile, offset: profilePeakBytesOffset, value: inUse)
-		__Raw.storeWord(profile, offset: profilePeakClockOffset, value: clock)
-	end 'peak'
-	tableInsert(profile, box: box, bucket: bucket)
-	let header = __Raw.wrappingSub(box, right: boxHeaderBytes)
-	__Raw.storeWord(header, offset: 0, value: __Raw.loadWord(header, offset: 0) or heapSampledBit)
-	unlock(profile, offset: profileLockOffset)
-end 'chargeSampled'
+	let logFractionBits = 32 as Count
 
-// heapProfileSampleFree is heapProfileFree of a build given --heap-profile: a box the profile sampled, which its header marks,
-// leaves its bucket's figures in use and the table, and loses its mark, before the free puts it on a stack. Go's mProf_Free.
-function heapProfileSampleFree(box Count)
-	let header = __Raw.wrappingSub(box, right: boxHeaderBytes)
-	let word = __Raw.loadWord(header, offset: 0)
-	if (word and heapSampledBit) == 0 then return
-	let profile = processHeapProfile()
-	lock(profile, offset: profileLockOffset)
-	let bucket = tableRemove(profile, box: box)
-	_ = bucketTouched(profile, bucket: bucket)
-	let bytes = __Raw.loadWord(bucket, offset: bucketSizeOffset)
-	_ = addWord(bucket, offset: bucketInUseObjectsOffset, change: stepDown)
-	_ = addWord(bucket, offset: bucketInUseBytesOffset, change: __Raw.wrappingSub(0, right: bytes))
-	_ = addWord(profile, offset: profileInUseBytesOffset, change: __Raw.wrappingSub(0, right: bytes))
-	__Raw.storeWord(header, offset: 0, value: __Raw.wrappingSub(word, right: heapSampledBit))
-	unlock(profile, offset: profileLockOffset)
-end 'heapProfileSampleFree'
+	// mantissaBits is the fraction bits of the mantissa a logarithm is found from: below 32, so that its square fits a word.
+	let mantissaBits = 31 as Count
 
-// bucketTouched steps the profile's clock for a change of bucket and gives the new time. The bucket's first change since the
-// peak saves its figures in use as its figures at the peak, which they have been since: a bucket that has not changed since the
-// peak holds its figures at the peak as its figures in use (peakFigure).
-function bucketTouched(profile Count, bucket Count) returns Count
-	if __Raw.loadWord(bucket, offset: bucketChangedOffset) <= __Raw.loadWord(profile, offset: profilePeakClockOffset) 'sincePeak'
-		__Raw.storeWord(bucket, offset: bucketPeakObjectsOffset, value: __Raw.loadWord(bucket, offset: bucketInUseObjectsOffset))
-		__Raw.storeWord(bucket, offset: bucketPeakBytesOffset, value: __Raw.loadWord(bucket, offset: bucketInUseBytesOffset))
-	end 'sincePeak'
-	let clock = addWord(profile, offset: profileClockOffset, change: 1)
-	__Raw.storeWord(bucket, offset: bucketChangedOffset, value: clock)
-	return clock
-end 'bucketTouched'
+	let mantissaOverflow = 0x100000000 as WordBits
 
-// peakFigure is a bucket's figure at the profile's peak: its figure in use where it has not changed since, and else the one its
-// first change after the peak saved at saved.
-function peakFigure(bucket Count, peakClock Count, inUse Count, saved Count) returns Count
-	if __Raw.loadWord(bucket, offset: bucketChangedOffset) <= peakClock then return __Raw.loadWord(bucket, offset: inUse)
-	return __Raw.loadWord(bucket, offset: saved)
-end 'peakFigure'
+	// lnTwoFixed is ln 2 with logFractionBits bits of fraction.
+	let lnTwoFixed = 2977044472 as WordBits
 
-// bucketOf is the bucket of a key, made where the profile has none: its hash, the size, how many frames and its flags, and the
-// frames at stack. A new bucket goes first on its chain and on the list of every bucket, each published by a release store, so
-// that the exit write, which takes no lock, finds its words written.
-function bucketOf(profile Count, hash Count, size Count, depth Count, flags Count, stack Count) returns Count
-	let chain = __Raw.wrappingAdd(__Raw.loadWord(profile, offset: profileChainsOffset), right: frameWordsBytes(hash shr __Raw.wrappingSub(wordBits, right: profileChainBits)))
-	var bucket = __Raw.loadWord(chain, offset: 0)
-	while bucket != noBox 'chain'
-		if bucketHolds(bucket, hash: hash, size: size, depth: depth, flags: flags, stack: stack) then return bucket
-		bucket = __Raw.loadWord(bucket, offset: bucketChainOffset)
-	end 'chain'
-	let frames = frameWordsBytes(depth)
-	let made = carveBucket(profile, bytes: __Raw.wrappingAdd(bucketFramesOffset, right: frames))
-	__Raw.storeWord(made, offset: bucketHashOffset, value: hash)
-	__Raw.storeWord(made, offset: bucketSizeOffset, value: size)
-	__Raw.storeWord(made, offset: bucketDepthOffset, value: depth)
-	__Raw.storeWord(made, offset: bucketFlagsOffset, value: flags)
-	if depth != 0 then copyBytes(stack, target: __Raw.wrappingAdd(made, right: bucketFramesOffset), count: frames)
-	__Raw.storeWord(made, offset: bucketChainOffset, value: __Raw.loadWord(chain, offset: 0))
-	__Raw.storeRelease(chain, offset: 0, value: made)
-	__Raw.storeWord(made, offset: bucketNextOffset, value: __Raw.loadWord(profile, offset: profileBucketsOffset))
-	__Raw.storeRelease(profile, offset: profileBucketsOffset, value: made)
-	_ = addWord(profile, offset: profileBucketCountOffset, change: 1)
-	return made
-end 'bucketOf'
+	// nextSampleGap is how many bytes the thread of heap allocates before its next sample: 0 at everyBoxRate, which samples the next
+	// box, and else a draw of mean rate.
+	function nextSampleGap(heap Count, rate Count) returns Count
+		if rate == everyBoxRate then return 0
+		let q = __Raw.wrappingAdd(cheapRandom(heap) and randomBitsMask, right: 1)
+		var exponent = 0 as Count
+		while (q shr __Raw.wrappingAdd(exponent, right: 1)) != 0 'exponent'
+			exponent = __Raw.wrappingAdd(exponent, right: 1)
+		end 'exponent'
+		let mantissa = (q as WordBits) shl (__Raw.wrappingSub(mantissaBits, right: exponent) as WordBits)
+		let whole = (__Raw.wrappingSub(randomBitCount, right: exponent) as WordBits) shl (logFractionBits as WordBits)
+		let minusLog = (whole - log2Fraction(mantissa)) as Count
+		return __Raw.wrappingAdd(__Raw.mulHigh(minusLog, right: (lnTwoFixed * (rate as WordBits)) as Count), right: 1)
+	end 'nextSampleGap'
 
-// bucketHolds is whether a bucket's key is the one given.
-function bucketHolds(bucket Count, hash Count, size Count, depth Count, flags Count, stack Count) returns bool
-	if __Raw.loadWord(bucket, offset: bucketHashOffset) != hash or __Raw.loadWord(bucket, offset: bucketSizeOffset) != size then return false
-	if __Raw.loadWord(bucket, offset: bucketDepthOffset) != depth or __Raw.loadWord(bucket, offset: bucketFlagsOffset) != flags then return false
-	return bytesEqual(__Raw.wrappingAdd(bucket, right: bucketFramesOffset), other: stack, count: frameWordsBytes(depth))
-end 'bucketHolds'
+	// log2Fraction is the fraction of log2 of a mantissa of mantissaBits bits of fraction, from 1 up to 2, with logFractionBits bits:
+	// each squaring doubles the logarithm, whose next bit is set where the square reaches 2.
+	function log2Fraction(mantissa WordBits) returns WordBits
+		var x = mantissa
+		var fraction = 0 as WordBits
+		var bit = (1 as WordBits) shl (__Raw.wrappingSub(logFractionBits, right: 1) as WordBits)
+		while (bit as Count) != 0 'bits'
+			x = (x * x) shr (mantissaBits as WordBits)
+			if (x as Count) >= (mantissaOverflow as Count) 'two'
+				x = x shr 1
+				fraction = fraction or bit
+			end 'two'
+			bit = bit shr 1
+		end 'bits'
+		return fraction
+	end 'log2Fraction'
 
-// carveBucket is room for a bucket of bytes, carved from the profile's block, or from a new one where the block has too little
-// left, whose rest is left.
-function carveBucket(profile Count, bytes Count) returns Count
-	var at = __Raw.loadWord(profile, offset: profileCarveOffset)
-	if __Raw.wrappingSub(__Raw.loadWord(profile, offset: profileCarveEndOffset), right: at) < bytes 'block'
-		at = keep(bucketBlockBytes)
-		__Raw.storeWord(profile, offset: profileCarveEndOffset, value: __Raw.wrappingAdd(at, right: bucketBlockBytes))
-	end 'block'
-	__Raw.storeWord(profile, offset: profileCarveOffset, value: __Raw.wrappingAdd(at, right: bytes))
-	return at
-end 'carveBucket'
+	// cheapRandom is the next 32 random bits of the thread of heap, Go's cheaprand: wyrand, whose step and mix are the hash fold's
+	// first two secrets.
+	function cheapRandom(heap Count) returns Count
+		let state = (__Raw.loadWord(heap, offset: heapProfileRandomOffset) as HashWord) + hashFirstSecret
+		__Raw.storeWord(heap, offset: heapProfileRandomOffset, value: state as Count)
+		let other = state xor hashSecondSecret
+		return (((state * other) xor hashMulHigh(state, right: other)) as Count) and randomWordMask
+	end 'cheapRandom'
 
-// tableSlots is the count of the slots of a table of 2^bits slots.
-function tableSlots(bits Count) returns Count
-	return shiftedUp(lowBit, bits: bits)
-end 'tableSlots'
+	// chargeSampled charges a sampled box of bytes to the bucket of the stack walked into stack, of found records, and marks its
+	// header, Go's mProf_Malloc. A stack deeper than mxheapMostFrames keeps its innermost frames and is marked truncated. The frames
+	// become offsets of the program's code before the key is hashed, as the .mxheap file holds them.
+	function chargeSampled(profile Count, box Count, bytes Count, stack Count, found Count)
+		var depth = found
+		var flags = 0 as Count
+		if found > mxheapMostFrames 'deeper'
+			depth = mxheapMostFrames
+			flags = mxheapBucketTruncated
+		end 'deeper'
+		let code = __Raw.codeStartAddress()
+		var hash = hashFold((bytes xor flags) as HashWord, right: (depth as HashWord) xor hashThirdSecret)
+		for i in 0 upto depth 'frames'
+			let at = frameWordsBytes(i)
+			let offset = __Raw.wrappingSub(__Raw.loadWord(stack, offset: at), right: code)
+			__Raw.storeWord(stack, offset: at, value: offset)
+			hash = hashFold(hash xor (offset as HashWord), right: hashFourthSecret)
+		end 'frames'
+		lock(__Raw.addressFromBits(profile), offset: profileLockOffset)
+		let bucket = bucketOf(profile, hash: hash as Count, size: bytes, depth: depth, flags: flags, stack: stack)
+		let clock = bucketTouched(profile, bucket: bucket)
+		_ = addWord(__Raw.addressFromBits(bucket), offset: bucketAllocObjectsOffset, change: 1)
+		_ = addWord(__Raw.addressFromBits(bucket), offset: bucketAllocBytesOffset, change: bytes)
+		_ = addWord(__Raw.addressFromBits(bucket), offset: bucketInUseObjectsOffset, change: 1)
+		_ = addWord(__Raw.addressFromBits(bucket), offset: bucketInUseBytesOffset, change: bytes)
+		let inUse = addWord(__Raw.addressFromBits(profile), offset: profileInUseBytesOffset, change: bytes)
+		if inUse > __Raw.loadWord(profile, offset: profilePeakBytesOffset) 'peak'
+			__Raw.storeWord(profile, offset: profilePeakBytesOffset, value: inUse)
+			__Raw.storeWord(profile, offset: profilePeakClockOffset, value: clock)
+		end 'peak'
+		tableInsert(profile, box: box, bucket: bucket)
+		let header = __Raw.wrappingSub(box, right: boxHeaderBytes)
+		__Raw.storeWord(header, offset: 0, value: __Raw.loadWord(header, offset: 0) or heapSampledBit)
+		unlock(__Raw.addressFromBits(profile), offset: profileLockOffset)
+	end 'chargeSampled'
 
-// sampledTableBytes is the size of a table of sampled boxes of 2^bits slots.
-function sampledTableBytes(bits Count) returns Count
-	return tableSlot(0, index: tableSlots(bits))
-end 'sampledTableBytes'
+	// heapProfileSampleFree is heapProfileFree of a build given --heap-profile: a box the profile sampled, which its header marks,
+	// leaves its bucket's figures in use and the table, and loses its mark, before the free puts it on a stack. Go's mProf_Free.
+	function heapProfileSampleFree(box __Address)
+		let header = __Raw.displaceBack(box, bytes: boxHeaderBytes)
+		let word = __Raw.loadWordAt(header, offset: 0)
+		if (word and heapSampledBit) == 0 then return
+		let profile = processHeapProfile()
+		lock(__Raw.addressFromBits(profile), offset: profileLockOffset)
+		let bucket = tableRemove(profile, box: __Raw.addressBits(box))
+		_ = bucketTouched(profile, bucket: bucket)
+		let bytes = __Raw.loadWord(bucket, offset: bucketSizeOffset)
+		_ = addWord(__Raw.addressFromBits(bucket), offset: bucketInUseObjectsOffset, change: stepDown)
+		_ = addWord(__Raw.addressFromBits(bucket), offset: bucketInUseBytesOffset, change: __Raw.wrappingSub(0, right: bytes))
+		_ = addWord(__Raw.addressFromBits(profile), offset: profileInUseBytesOffset, change: __Raw.wrappingSub(0, right: bytes))
+		__Raw.storeWordAt(header, offset: 0, value: __Raw.wrappingSub(word, right: heapSampledBit))
+		unlock(__Raw.addressFromBits(profile), offset: profileLockOffset)
+	end 'heapProfileSampleFree'
 
-// tableHome is the slot of a table of 2^bits slots where a box's probe starts.
-function tableHome(box Count, bits Count) returns Count
-	return (((box as HashWord) * tableIndexMultiplier) as Count) shr __Raw.wrappingSub(wordBits, right: bits)
-end 'tableHome'
+	// bucketTouched steps the profile's clock for a change of bucket and gives the new time. The bucket's first change since the
+	// peak saves its figures in use as its figures at the peak, which they have been since: a bucket that has not changed since the
+	// peak holds its figures at the peak as its figures in use (peakFigure).
+	function bucketTouched(profile Count, bucket Count) returns Count
+		if __Raw.loadWord(bucket, offset: bucketChangedOffset) <= __Raw.loadWord(profile, offset: profilePeakClockOffset) 'sincePeak'
+			__Raw.storeWord(bucket, offset: bucketPeakObjectsOffset, value: __Raw.loadWord(bucket, offset: bucketInUseObjectsOffset))
+			__Raw.storeWord(bucket, offset: bucketPeakBytesOffset, value: __Raw.loadWord(bucket, offset: bucketInUseBytesOffset))
+		end 'sincePeak'
+		let clock = addWord(__Raw.addressFromBits(profile), offset: profileClockOffset, change: 1)
+		__Raw.storeWord(bucket, offset: bucketChangedOffset, value: clock)
+		return clock
+	end 'bucketTouched'
 
-// tableSlot is the address of a slot of a table.
-function tableSlot(table Count, index Count) returns Count
-	return __Raw.wrappingAdd(table, right: shiftedUp(index, bits: tableSlotShift))
-end 'tableSlot'
+	// peakFigure is a bucket's figure at the profile's peak: its figure in use where it has not changed since, and else the one its
+	// first change after the peak saved at saved.
+	function peakFigure(bucket Count, peakClock Count, inUse Count, saved Count) returns Count
+		if __Raw.loadWord(bucket, offset: bucketChangedOffset) <= peakClock then return __Raw.loadWord(bucket, offset: inUse)
+		return __Raw.loadWord(bucket, offset: saved)
+	end 'peakFigure'
 
-// tableInsert puts a sampled box and its bucket in the profile's table, which it doubles first where the box would fill more
-// than half its slots.
-function tableInsert(profile Count, box Count, bucket Count)
-	let used = addWord(profile, offset: profileTableUsedOffset, change: 1)
-	let bits = __Raw.loadWord(profile, offset: profileTableBitsOffset)
-	if used > (tableSlots(bits) shr 1) then growTable(profile, bits: bits)
-	tablePut(__Raw.loadWord(profile, offset: profileTableOffset), bits: __Raw.loadWord(profile, offset: profileTableBitsOffset), box: box, bucket: bucket)
-end 'tableInsert'
+	// bucketOf is the bucket of a key, made where the profile has none: its hash, the size, how many frames and its flags, and the
+	// frames at stack. A new bucket goes first on its chain and on the list of every bucket, each published by a release store, so
+	// that the exit write, which takes no lock, finds its words written.
+	function bucketOf(profile Count, hash Count, size Count, depth Count, flags Count, stack Count) returns Count
+		let chain = __Raw.wrappingAdd(__Raw.loadWord(profile, offset: profileChainsOffset), right: frameWordsBytes(hash shr __Raw.wrappingSub(wordBits, right: profileChainBits)))
+		var bucket = __Raw.loadWord(chain, offset: 0)
+		while bucket != noBox 'chain'
+			if bucketHolds(bucket, hash: hash, size: size, depth: depth, flags: flags, stack: stack) then return bucket
+			bucket = __Raw.loadWord(bucket, offset: bucketChainOffset)
+		end 'chain'
+		let frames = frameWordsBytes(depth)
+		let made = carveBucket(profile, bytes: __Raw.wrappingAdd(bucketFramesOffset, right: frames))
+		__Raw.storeWord(made, offset: bucketHashOffset, value: hash)
+		__Raw.storeWord(made, offset: bucketSizeOffset, value: size)
+		__Raw.storeWord(made, offset: bucketDepthOffset, value: depth)
+		__Raw.storeWord(made, offset: bucketFlagsOffset, value: flags)
+		if depth != 0 then copyBytes(__Raw.addressFromBits(stack), target: __Raw.addressFromBits(__Raw.wrappingAdd(made, right: bucketFramesOffset)), count: frames)
+		__Raw.storeWord(made, offset: bucketChainOffset, value: __Raw.loadWord(chain, offset: 0))
+		__Raw.storeRelease(chain, offset: 0, value: made)
+		__Raw.storeWord(made, offset: bucketNextOffset, value: __Raw.loadWord(profile, offset: profileBucketsOffset))
+		__Raw.storeRelease(profile, offset: profileBucketsOffset, value: made)
+		_ = addWord(__Raw.addressFromBits(profile), offset: profileBucketCountOffset, change: 1)
+		return made
+	end 'bucketOf'
 
-// tablePut puts a box and its bucket in the first slot free from the box's home of a table of 2^bits slots.
-function tablePut(table Count, bits Count, box Count, bucket Count)
-	let mask = __Raw.wrappingSub(tableSlots(bits), right: 1)
-	var index = tableHome(box, bits: bits)
-	while __Raw.loadWord(tableSlot(table, index: index), offset: 0) != noSampledBox 'probe'
-		index = __Raw.wrappingAdd(index, right: 1) and mask
-	end 'probe'
-	let slot = tableSlot(table, index: index)
-	__Raw.storeWord(slot, offset: 0, value: box)
-	__Raw.storeWord(slot, offset: tableBucketOffset, value: bucket)
-end 'tablePut'
+	// bucketHolds is whether a bucket's key is the one given.
+	function bucketHolds(bucket Count, hash Count, size Count, depth Count, flags Count, stack Count) returns bool
+		if __Raw.loadWord(bucket, offset: bucketHashOffset) != hash or __Raw.loadWord(bucket, offset: bucketSizeOffset) != size then return false
+		if __Raw.loadWord(bucket, offset: bucketDepthOffset) != depth or __Raw.loadWord(bucket, offset: bucketFlagsOffset) != flags then return false
+		return bytesEqual(__Raw.addressFromBits(__Raw.wrappingAdd(bucket, right: bucketFramesOffset)), other: __Raw.addressFromBits(stack), count: frameWordsBytes(depth))
+	end 'bucketHolds'
 
-// growTable moves the profile's table of 2^bits slots into one twice the size, and gives the old one back.
-function growTable(profile Count, bits Count)
-	let old = __Raw.loadWord(profile, offset: profileTableOffset)
-	let grown = __Raw.wrappingAdd(bits, right: 1)
-	let table = keep(sampledTableBytes(grown))
-	for index in 0 upto tableSlots(bits) 'slots'
-		let slot = tableSlot(old, index: index)
-		let box = __Raw.loadWord(slot, offset: 0)
-		if box != noSampledBox then tablePut(table, bits: grown, box: box, bucket: __Raw.loadWord(slot, offset: tableBucketOffset))
-	end 'slots'
-	__Raw.storeWord(profile, offset: profileTableOffset, value: table)
-	__Raw.storeWord(profile, offset: profileTableBitsOffset, value: grown)
-	unkeep(old, bytes: sampledTableBytes(bits))
-end 'growTable'
+	// carveBucket is room for a bucket of bytes, carved from the profile's block, or from a new one where the block has too little
+	// left, whose rest is left.
+	function carveBucket(profile Count, bytes Count) returns Count
+		var at = __Raw.loadWord(profile, offset: profileCarveOffset)
+		if __Raw.wrappingSub(__Raw.loadWord(profile, offset: profileCarveEndOffset), right: at) < bytes 'block'
+			at = __Raw.addressBits(keep(bucketBlockBytes))
+			__Raw.storeWord(profile, offset: profileCarveEndOffset, value: __Raw.wrappingAdd(at, right: bucketBlockBytes))
+		end 'block'
+		__Raw.storeWord(profile, offset: profileCarveOffset, value: __Raw.wrappingAdd(at, right: bytes))
+		return at
+	end 'carveBucket'
 
-// tableRemove takes a sampled box out of the profile's table and gives its bucket. The slots after it that probed past its slot
-// move back into the hole (Knuth's deletion for linear probing), so that a probe never stops short of a box. A marked box the
-// table does not hold is a broken heap, a fatal error.
-function tableRemove(profile Count, box Count) returns Count
-	let table = __Raw.loadWord(profile, offset: profileTableOffset)
-	let bits = __Raw.loadWord(profile, offset: profileTableBitsOffset)
-	let mask = __Raw.wrappingSub(tableSlots(bits), right: 1)
-	var hole = tableHome(box, bits: bits)
-	while __Raw.loadWord(tableSlot(table, index: hole), offset: 0) != box 'find'
-		if __Raw.loadWord(tableSlot(table, index: hole), offset: 0) == noSampledBox 'lost'
-			unlock(profile, offset: profileLockOffset)
-			runtimeFatal("heap profile: a box marked sampled is not in the profile's table")
-		end 'lost'
-		hole = __Raw.wrappingAdd(hole, right: 1) and mask
-	end 'find'
-	let bucket = __Raw.loadWord(tableSlot(table, index: hole), offset: tableBucketOffset)
-	var next = __Raw.wrappingAdd(hole, right: 1) and mask
-	while true 'shift'
-		let slot = tableSlot(table, index: next)
-		let moved = __Raw.loadWord(slot, offset: 0)
-		if moved == noSampledBox then break 'shift'
-		// The box at next stays where its home lies cyclically after the hole and at or before next.
-		let home = tableHome(moved, bits: bits)
-		if (__Raw.wrappingSub(next, right: home) and mask) >= (__Raw.wrappingSub(next, right: hole) and mask) 'move'
-			let into = tableSlot(table, index: hole)
-			__Raw.storeWord(into, offset: 0, value: moved)
-			__Raw.storeWord(into, offset: tableBucketOffset, value: __Raw.loadWord(slot, offset: tableBucketOffset))
-			hole = next
-		end 'move'
-		next = __Raw.wrappingAdd(next, right: 1) and mask
-	end 'shift'
-	__Raw.storeWord(tableSlot(table, index: hole), offset: 0, value: noSampledBox)
-	_ = addWord(profile, offset: profileTableUsedOffset, change: stepDown)
-	return bucket
-end 'tableRemove'
+	// tableSlots is the count of the slots of a table of 2^bits slots.
+	function tableSlots(bits Count) returns Count
+		return shiftedUp(lowBit, bits: bits)
+	end 'tableSlots'
+
+	// sampledTableBytes is the size of a table of sampled boxes of 2^bits slots.
+	function sampledTableBytes(bits Count) returns Count
+		return tableSlot(0, index: tableSlots(bits))
+	end 'sampledTableBytes'
+
+	// tableHome is the slot of a table of 2^bits slots where a box's probe starts.
+	function tableHome(box Count, bits Count) returns Count
+		return (((box as HashWord) * tableIndexMultiplier) as Count) shr __Raw.wrappingSub(wordBits, right: bits)
+	end 'tableHome'
+
+	// tableSlot is the address of a slot of a table.
+	function tableSlot(table Count, index Count) returns Count
+		return __Raw.wrappingAdd(table, right: shiftedUp(index, bits: tableSlotShift))
+	end 'tableSlot'
+
+	// tableInsert puts a sampled box and its bucket in the profile's table, which it doubles first where the box would fill more
+	// than half its slots.
+	function tableInsert(profile Count, box Count, bucket Count)
+		let used = addWord(__Raw.addressFromBits(profile), offset: profileTableUsedOffset, change: 1)
+		let bits = __Raw.loadWord(profile, offset: profileTableBitsOffset)
+		if used > (tableSlots(bits) shr 1) then growTable(profile, bits: bits)
+		tablePut(__Raw.loadWord(profile, offset: profileTableOffset), bits: __Raw.loadWord(profile, offset: profileTableBitsOffset), box: box, bucket: bucket)
+	end 'tableInsert'
+
+	// tablePut puts a box and its bucket in the first slot free from the box's home of a table of 2^bits slots.
+	function tablePut(table Count, bits Count, box Count, bucket Count)
+		let mask = __Raw.wrappingSub(tableSlots(bits), right: 1)
+		var index = tableHome(box, bits: bits)
+		while __Raw.loadWord(tableSlot(table, index: index), offset: 0) != noSampledBox 'probe'
+			index = __Raw.wrappingAdd(index, right: 1) and mask
+		end 'probe'
+		let slot = tableSlot(table, index: index)
+		__Raw.storeWord(slot, offset: 0, value: box)
+		__Raw.storeWord(slot, offset: tableBucketOffset, value: bucket)
+	end 'tablePut'
+
+	// growTable moves the profile's table of 2^bits slots into one twice the size, and gives the old one back.
+	function growTable(profile Count, bits Count)
+		let old = __Raw.loadWord(profile, offset: profileTableOffset)
+		let grown = __Raw.wrappingAdd(bits, right: 1)
+		let table = __Raw.addressBits(keep(sampledTableBytes(grown)))
+		for index in 0 upto tableSlots(bits) 'slots'
+			let slot = tableSlot(old, index: index)
+			let box = __Raw.loadWord(slot, offset: 0)
+			if box != noSampledBox then tablePut(table, bits: grown, box: box, bucket: __Raw.loadWord(slot, offset: tableBucketOffset))
+		end 'slots'
+		__Raw.storeWord(profile, offset: profileTableOffset, value: table)
+		__Raw.storeWord(profile, offset: profileTableBitsOffset, value: grown)
+		unkeep(__Raw.addressFromBits(old), bytes: sampledTableBytes(bits))
+	end 'growTable'
+
+	// tableRemove takes a sampled box out of the profile's table and gives its bucket. The slots after it that probed past its slot
+	// move back into the hole (Knuth's deletion for linear probing), so that a probe never stops short of a box. A marked box the
+	// table does not hold is a broken heap, a fatal error.
+	function tableRemove(profile Count, box Count) returns Count
+		let table = __Raw.loadWord(profile, offset: profileTableOffset)
+		let bits = __Raw.loadWord(profile, offset: profileTableBitsOffset)
+		let mask = __Raw.wrappingSub(tableSlots(bits), right: 1)
+		var hole = tableHome(box, bits: bits)
+		while __Raw.loadWord(tableSlot(table, index: hole), offset: 0) != box 'find'
+			if __Raw.loadWord(tableSlot(table, index: hole), offset: 0) == noSampledBox 'lost'
+				unlock(__Raw.addressFromBits(profile), offset: profileLockOffset)
+				runtimeFatal("heap profile: a box marked sampled is not in the profile's table")
+			end 'lost'
+			hole = __Raw.wrappingAdd(hole, right: 1) and mask
+		end 'find'
+		let bucket = __Raw.loadWord(tableSlot(table, index: hole), offset: tableBucketOffset)
+		var next = __Raw.wrappingAdd(hole, right: 1) and mask
+		while true 'shift'
+			let slot = tableSlot(table, index: next)
+			let moved = __Raw.loadWord(slot, offset: 0)
+			if moved == noSampledBox then break 'shift'
+			// The box at next stays where its home lies cyclically after the hole and at or before next.
+			let home = tableHome(moved, bits: bits)
+			if (__Raw.wrappingSub(next, right: home) and mask) >= (__Raw.wrappingSub(next, right: hole) and mask) 'move'
+				let into = tableSlot(table, index: hole)
+				__Raw.storeWord(into, offset: 0, value: moved)
+				__Raw.storeWord(into, offset: tableBucketOffset, value: __Raw.loadWord(slot, offset: tableBucketOffset))
+				hole = next
+			end 'move'
+			next = __Raw.wrappingAdd(next, right: 1) and mask
+		end 'shift'
+		__Raw.storeWord(tableSlot(table, index: hole), offset: 0, value: noSampledBox)
+		_ = addWord(__Raw.addressFromBits(profile), offset: profileTableUsedOffset, change: stepDown)
+		return bucket
+	end 'tableRemove'
+#endif
 
 // The write of the profile to its file is missing on wasm32-wasi, which has no file to write it to (heapProfileWriteFile is an entry
 // that runtime_entries.tsv marks missing there).
@@ -581,7 +580,7 @@ end 'tableRemove'
 			end 'frames'
 			bucket = __Raw.loadWord(bucket, offset: bucketNextOffset)
 		end 'buckets'
-		_ = writeSlot(slot, data: buffer, length: filled)
+		_ = writeSlot(__Raw.addressFromBits(slot), data: __Raw.addressFromBits(buffer), length: filled)
 		closeSidecar(slot)
 	end 'heapProfileWriteFile'
 
@@ -589,7 +588,7 @@ end 'tableRemove'
 	// slot where the room is too short, and gives where the room starts.
 	function profileRoom(slot Count, buffer Count, filled Count, bytes Count) returns Count
 		if __Raw.wrappingAdd(filled, right: bytes) <= heapProfileWriteBytes then return filled
-		_ = writeSlot(slot, data: buffer, length: filled)
+		_ = writeSlot(__Raw.addressFromBits(slot), data: __Raw.addressFromBits(buffer), length: filled)
 		return 0
 	end 'profileRoom'
 #endif

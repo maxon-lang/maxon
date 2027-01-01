@@ -90,15 +90,15 @@ let arm64SyscallTgkill = 131 as Count
 
 function main() returns ExitCode
 	let action = alloc(linuxSigactionBytes)
-	__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress("onSignal"))
-	__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: testActionFlags)
-	__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
-	__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)
-	if __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigusr1, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes) != 0 then panic("the handler was not installed")
+	__Raw.storeWordAt(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress("onSignal"))
+	__Raw.storeWordAt(action, offset: linuxSigactionFlagsOffset, value: testActionFlags)
+	__Raw.storeWordAt(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
+	__Raw.storeWordAt(action, offset: linuxSigactionMaskOffset, value: 0)
+	if __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigusr1, arg2: __Raw.addressBits(action), arg3: 0, arg4: linuxSignalMaskBytes) != 0 then panic("the handler was not installed")
 	free(action)
 	let stored = alloc(storedRoom)
 	if raiseSignal(osProcessId(), tid: __Raw.syscall0(linuxSysGettid)) != 0 then panic("the signal was not sent")
-	let count = __Raw.storeVectorRegisters(stored)
+	let count = __Raw.storeVectorRegisters(__Raw.addressBits(stored))
 	expectRestored(stored, count: count)
 	free(stored)
 	print("the signal frame holds the interrupted registers at the places the debugger reads\n")
@@ -109,11 +109,11 @@ function raiseSignal(pid Count, tid Count) returns Count
 	return __Raw.syscall6(linuxSysTgkill, arg1: pid, arg2: tid, arg3: linuxSigusr1, arg4: sentinelFourth, arg5: sentinelFifth, arg6: sentinelSixth)
 end 'raiseSignal'
 
-function expectRestored(stored Count, count Count)
+function expectRestored(stored __Address, count Count)
 	if count == 0 or count > vectorSlots then panic("the program stores {count} vector registers")
 	var previous = 0 as Count
 	for i in 0 upto count 'registers'
-		let word = __Raw.loadWord(stored, offset: i * vectorBytes)
+		let word = __Raw.loadWordAt(stored, offset: i * vectorBytes)
 		if word < sentinelVector or word - sentinelVector >= vectorSlots then panic("vector register {i} holds {word}, which no slot of the frame held")
 		let slot = word - sentinelVector
 		if i == 0 and slot != 0 then panic("the first vector register holds the word of slot {slot}")

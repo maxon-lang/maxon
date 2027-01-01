@@ -66,7 +66,7 @@
 		enterBlocking()
 		var result = 0 as Count
 		while true 'call'
-			result = checkedInt(__Raw.callImport2("mkdir", arg1: cPath, arg2: macosDirectoryMode))
+			result = checkedInt(__Raw.callImport2("mkdir", arg1: __Raw.addressBits(cPath), arg2: macosDirectoryMode))
 			if not interrupted(result) then break 'call'
 		end 'call'
 		exitBlocking()
@@ -116,7 +116,7 @@
 			let flags = fdExecFlags(fd)
 			if not failed(flags) then continue 'fds'
 			if errnoOf(flags) != macosEbadf then panic("cannot check a standard fd")
-			if openHeld(path, flags: macosOpenReadWrite, mode: 0) != fd 'unopened'
+			if openHeld(__Raw.addressBits(path), flags: macosOpenReadWrite, mode: 0) != fd 'unopened'
 				panic("cannot open the null device at a standard fd that is closed")
 			end 'unopened'
 		end 'fds'
@@ -505,7 +505,7 @@
 	// fifo_open gives success once the other end has come, so nothing is blocked there. openat is variadic, so the mode is
 	// passed on the stack.
 	function openHeld(path Count, flags Count, mode Count, directory Count = atCwd()) returns Count
-		let kept = signalsBlockedWith(signalSetBit(profileSignal) if schedulerOfThread() == noScheduler else signalsPastHandler())
+		let kept = signalsBlockedWith(signalSetBit(profileSignal) if __Raw.addressBits(schedulerOfThread()) == noScheduler else signalsPastHandler())
 		var fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))
 		while interrupted(fd) 'again'
 			fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))
@@ -735,14 +735,14 @@
 		enterBlocking()
 		var result = 0 as Count
 		while true 'call'
-			result = checkedInt(__Raw.callImport2("fstatfs", arg1: fd, arg2: statfs))
+			result = checkedInt(__Raw.callImport2("fstatfs", arg1: fd, arg2: __Raw.addressBits(statfs)))
 			if not interrupted(result) then break 'call'
 		end 'call'
 		exitBlocking()
-		let local = (__Raw.loadWord32(statfs, offset: macosStatfsFlagsOffset) and macosMountLocal) != 0
-		let name = __Raw.wrappingAdd(statfs, right: macosStatfsTypeNameOffset)
+		let local = (__Raw.loadWord32(__Raw.addressBits(statfs), offset: macosStatfsFlagsOffset) and macosMountLocal) != 0
+		let name = __Raw.wrappingAdd(__Raw.addressBits(statfs), right: macosStatfsTypeNameOffset)
 		let length = terminatedLength(name)
-		let unique = not failed(result) and local and (bytesAreText(name, length: length, text: "apfs") or bytesAreText(name, length: length, text: "hfs"))
+		let unique = not failed(result) and local and (bytesAreText(__Raw.addressFromBits(name), length: length, text: "apfs") or bytesAreText(__Raw.addressFromBits(name), length: length, text: "hfs"))
 		freeUncounted(statfs)
 		return unique
 	end 'fileSystemKnown'
@@ -753,21 +753,21 @@
 	// read-write at its own address; usedPages is sysUsedOS's MADV_FREE_REUSE, which has nothing to undo here; unusedPages maps
 	// fresh pages over the ones given back, which frees their memory and has them read zero, where Go's
 	// madvise(MADV_FREE_REUSABLE) leaves what they held: the page heap hands out released pages as zero (pages.maxon).
-	function reservePages(bytes Count) returns Count throws Miss
+	function reservePages(bytes Count) returns __Address throws Miss
 		let block = mappedPages(nullPointer, bytes: bytes, protection: macosProtNone, flags: macosMapAnonPrivate)
 		if failed(block) then throw Miss.notFound
-		return block
+		return __Raw.addressFromBits(block)
 	end 'reservePages'
 
-	function mapPages(block Count, bytes Count) returns Count
-		return osErrorOf(mappedPages(block, bytes: bytes, protection: macosProtReadWrite, flags: macosMapAnonPrivate or macosMapFixed))
+	function mapPages(block __Address, bytes Count) returns Count
+		return osErrorOf(mappedPages(__Raw.addressBits(block), bytes: bytes, protection: macosProtReadWrite, flags: macosMapAnonPrivate or macosMapFixed))
 	end 'mapPages'
 
-	function usedPages(block Count, bytes Count) returns Count
+	function usedPages(block __Address, bytes Count) returns Count
 		return 0
 	end 'usedPages'
 
-	function unusedPages(block Count, bytes Count) returns Count
+	function unusedPages(block __Address, bytes Count) returns Count
 		return mapPages(block, bytes: bytes)
 	end 'unusedPages'
 
@@ -832,8 +832,8 @@
 	// imageIdentity writes the identity of the image that the process of an id runs, and gives 0 or the errno.
 	function imageIdentity(pid Count, identity Count) returns Count
 		let info = allocUncounted(macosProcRegionPathInfoBytes)
-		let unread = imageRecord(pid, info: info)
-		if unread == 0 then storeRecordIdentity(info, identity: identity)
+		let unread = imageRecord(pid, info: __Raw.addressBits(info))
+		if unread == 0 then storeRecordIdentity(__Raw.addressBits(info), identity: identity)
 		freeUncounted(info)
 		return unread
 	end 'imageIdentity'
@@ -852,7 +852,7 @@
 		_ = __Raw.callImport5("proc_pidinfo", arg1: __Raw.callImport0("getpid"), arg2: macosProcPidPathInfo, arg3: 0, arg4: name, arg5: macosPathBytes)
 		if failed(statFollowed(name, stat: stat)) then return (0, 0)
 		if statDevice(stat) != __Raw.loadWord32(room, offset: macosRegionDeviceOffset) or __Raw.loadWord(stat, offset: statInodeOffset) != __Raw.loadWord(room, offset: macosRegionInodeOffset) then return (0, 0)
-		return (name, cLength(name))
+		return (name, cLength(__Raw.addressFromBits(name)))
 	end 'presentImagePath'
 
 	// statFollowed fills a struct stat of what a zero-terminated path leads to, and gives 0 or -errno.
@@ -874,13 +874,13 @@
 		end 'call'
 		exitBlocking()
 		if failure != 0 then return (failure, 0)
-		return (0, cLength(buffer))
+		return (0, cLength(__Raw.addressFromBits(buffer)))
 	end 'currentDirectoryRead'
 
 	// currentDirectoryFailure is the errno that reading the working directory fails with, or 0.
 	function currentDirectoryFailure() returns Count
 		let buffer = allocUncounted(pathRoomBytes)
-		let (failure, _) = currentDirectoryRead(buffer)
+		let (failure, _) = currentDirectoryRead(__Raw.addressBits(buffer))
 		freeUncounted(buffer)
 		return failure
 	end 'currentDirectoryFailure'
@@ -956,7 +956,7 @@
 		enterBlocking()
 		var result = 0 as Count
 		while true 'call'
-			result = checkedInt(__Raw.callImport2("rename", arg1: oldPath, arg2: newPath))
+			result = checkedInt(__Raw.callImport2("rename", arg1: __Raw.addressBits(oldPath), arg2: __Raw.addressBits(newPath)))
 			if not interrupted(result) then break 'call'
 		end 'call'
 		exitBlocking()
@@ -975,11 +975,11 @@
 		enterBlocking()
 		var result = 0 as Count
 		while true 'call'
-			result = checkedInt(__Raw.callImport3("renamex_np", arg1: oldPath, arg2: newPath, arg3: macosRenameExclusive))
+			result = checkedInt(__Raw.callImport3("renamex_np", arg1: __Raw.addressBits(oldPath), arg2: __Raw.addressBits(newPath), arg3: macosRenameExclusive))
 			if not interrupted(result) then break 'call'
 		end 'call'
 		exitBlocking()
-		if failed(result) and (errnoOf(result) == macosEnotsup or errnoOf(result) == macosEinval) then result = linkThenUnlink(oldPath, newPath: newPath, refusal: result)
+		if failed(result) and (errnoOf(result) == macosEnotsup or errnoOf(result) == macosEinval) then result = linkThenUnlink(__Raw.addressBits(oldPath), newPath: __Raw.addressBits(newPath), refusal: result)
 		freeUncounted(oldPath)
 		freeUncounted(newPath)
 		endWithError(errorAddress, osError: osErrorOf(result), table: renameFailures())
@@ -991,8 +991,8 @@
 	// has been removed it names nothing, though getattrlist would answer. It sets the error word with a __ManagedDirectoryError's
 	// case and gives 0 where the path cannot be resolved.
 	function directoryResolve(path Count, errorAddress Count) returns Count
-		let cPath = cPathOfBytes(collectionData(path), length: collectionLength(path))
-		if not isPathSeparator(__Raw.loadByte(cPath, offset: 0) as Count) 'relative'
+		let cPath = cPathOfBytes(collectionData(__Raw.addressFromBits(path)), length: collectionLength(__Raw.addressFromBits(path)))
+		if not isPathSeparator(__Raw.loadByte(__Raw.addressBits(cPath), offset: 0) as Count) 'relative'
 			let failure = currentDirectoryFailure()
 			if failure != 0 'nowhere'
 				freeUncounted(cPath)
@@ -1002,15 +1002,15 @@
 		end 'relative'
 		let asked = allocUncounted(macosAttrListBytes)
 		for at in 0 upto macosAttrListBytes / wordBytes 'clear'
-			__Raw.storeWord(asked, offset: at * wordBytes, value: 0)
+			__Raw.storeWord(__Raw.addressBits(asked), offset: at * wordBytes, value: 0)
 		end 'clear'
-		__Raw.storeWord32(asked, offset: 0, value: macosAttrBitMapCount)
-		__Raw.storeWord32(asked, offset: macosAttrListCommonOffset, value: macosAttrCommonFullPath)
+		__Raw.storeWord32(__Raw.addressBits(asked), offset: 0, value: macosAttrBitMapCount)
+		__Raw.storeWord32(__Raw.addressBits(asked), offset: macosAttrListCommonOffset, value: macosAttrCommonFullPath)
 		let answer = allocUncounted(macosAttrAnswerBytes)
 		enterBlocking()
-		var result = checkedInt(__Raw.callImport5("getattrlist", arg1: cPath, arg2: asked, arg3: answer, arg4: macosAttrAnswerBytes, arg5: 0))
+		var result = checkedInt(__Raw.callImport5("getattrlist", arg1: __Raw.addressBits(cPath), arg2: __Raw.addressBits(asked), arg3: __Raw.addressBits(answer), arg4: macosAttrAnswerBytes, arg5: 0))
 		while interrupted(result) 'again'
-			result = checkedInt(__Raw.callImport5("getattrlist", arg1: cPath, arg2: asked, arg3: answer, arg4: macosAttrAnswerBytes, arg5: 0))
+			result = checkedInt(__Raw.callImport5("getattrlist", arg1: __Raw.addressBits(cPath), arg2: __Raw.addressBits(asked), arg3: __Raw.addressBits(answer), arg4: macosAttrAnswerBytes, arg5: 0))
 		end 'again'
 		exitBlocking()
 		freeUncounted(asked)
@@ -1020,13 +1020,13 @@
 			endWithError(errorAddress, osError: errnoOf(result), table: resolveFailures())
 			return 0
 		end 'refused'
-		let name = __Raw.wrappingAdd(answer, right: macosAttrAnswerNameOffset)
+		let name = __Raw.wrappingAdd(__Raw.addressBits(answer), right: macosAttrAnswerNameOffset)
 		let text = __Raw.wrappingAdd(name, right: __Raw.loadWord32(name, offset: 0))
 		let bytes = bytesWithOwnBox()
-		appendBytesOf(bytes, address: text, length: cLength(text))
+		appendBytesOf(bytes, address: __Raw.addressFromBits(text), length: cLength(__Raw.addressFromBits(text)))
 		freeUncounted(answer)
-		succeed(errorAddress)
-		return bytes
+		succeed(__Raw.addressFromBits(errorAddress))
+		return __Raw.addressBits(bytes)
 	end 'directoryResolve'
 
 	// listing is osList, or with kinds osListKinds, which plain asks for the plain files. readdir gives no entry at the end and on a failure alike, which errno, cleared before it, tells
@@ -1037,7 +1037,7 @@
 		var directory = nullPointer
 		var openError = eintr
 		while directory == nullPointer and openError == eintr 'open'
-			directory = __Raw.callImport1("opendir", arg1: cPath)
+			directory = __Raw.callImport1("opendir", arg1: __Raw.addressBits(cPath))
 			openError = errno()
 		end 'open'
 		exitBlocking()
@@ -1065,11 +1065,11 @@
 				listError = readError
 				listing = false
 			end 'done' else 'entry'
-				listEntry(entries, path: path, record: entry, suffix: suffix, kinds: kindBytes, regular: regular)
+				listEntry(__Raw.addressBits(entries), path: path, record: entry, suffix: suffix, kinds: kindBytes, regular: regular)
 			end 'entry'
 		end 'entries'
 		_ = __Raw.callImport1("closedir", arg1: directory)
-		return listingEnded(entries, kinds: kindBytes, osError: listError, errorAddress: errorAddress)
+		return listingEnded(__Raw.addressBits(entries), kinds: kindBytes, osError: listError, errorAddress: errorAddress)
 	end 'listing'
 
 	// newSemaOf makes the mutex and condition of a thread's sema in its block (Go's os_darwin.go semacreate), kept until the process
@@ -1088,9 +1088,9 @@
 	// joins it (Go's newosproc). The pthread_attr_t and the context beside it, which makeWorker reads, live in this frame, so the
 	// monitor thread allocates no heap box when it starts one. A pthread_create refused for want of processes is asked again
 	// (startRetried).
-	function startThread(context Count, bytes Count = stackReserveBytes)
+	function startThread(context __Address, bytes Count = stackReserveBytes)
 		let attributes = __Raw.frameBuffer(macosPthreadAttrBytes + wordBytes)
-		__Raw.storeWord(attributes, offset: macosPthreadAttrBytes, value: context)
+		__Raw.storeWord(attributes, offset: macosPthreadAttrBytes, value: __Raw.addressBits(context))
 		if not intIsZero(__Raw.callImport1("pthread_attr_init", arg1: attributes)) 'attributes'
 			panic("cannot make a worker thread's attributes")
 		end 'attributes'
@@ -1127,12 +1127,12 @@
 
 	// fillEntropy overwrites count bytes at an address with the system's entropy, from getentropy, in requests of at most
 	// entropyRequestBytes, and is whether the system gave them.
-	function fillEntropy(at Count, count Count) returns bool
+	function fillEntropy(at __Address, count Count) returns bool
 		var filled = 0 as Count
 		while filled < count 'fill'
 			var request = __Raw.wrappingSub(count, right: filled)
 			if request > entropyRequestBytes then request = entropyRequestBytes
-			if not intIsZero(__Raw.callImport2("getentropy", arg1: __Raw.wrappingAdd(at, right: filled), arg2: request)) then return false
+			if not intIsZero(__Raw.callImport2("getentropy", arg1: __Raw.wrappingAdd(__Raw.addressBits(at), right: filled), arg2: request)) then return false
 			filled = __Raw.wrappingAdd(filled, right: request)
 		end 'fill'
 		return true
@@ -1143,7 +1143,7 @@
 		let terminated = cStringOf(name)
 		var value = 0 as Count
 		var length = intBytes
-		let read = intIsZero(__Raw.callImport5("sysctlbyname", arg1: terminated, arg2: __Raw.addressOf(value), arg3: __Raw.addressOf(length), arg4: 0, arg5: 0))
+		let read = intIsZero(__Raw.callImport5("sysctlbyname", arg1: __Raw.addressBits(terminated), arg2: __Raw.addressOf(value), arg3: __Raw.addressOf(length), arg4: 0, arg5: 0))
 		freeUncounted(terminated)
 		if not read then return fallback
 		return value and lowHalfMask

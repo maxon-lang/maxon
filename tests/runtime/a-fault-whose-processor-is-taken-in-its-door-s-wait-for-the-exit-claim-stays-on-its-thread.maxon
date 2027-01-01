@@ -25,13 +25,13 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
 	let words = keep(testWordsBytes)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testHolds"), argument: words)
-	while __Raw.loadAcquire(words, offset: testHeldOffset) == unset 'held'
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testHolds"), argument: words)
+	while __Raw.loadAcquireAt(words, offset: testHeldOffset) == unset 'held'
 		__Raw.spinPause()
 	end 'held'
 	// One for each processor, main's too, so that the last runs only once the monitor has taken main's.
 	_ = lotStarted(__Raw.codeAddress("testSpins"), argument: words, count: procCount(scheduler))
-	__Raw.storeWord(scheduler, offset: schedClaimWaitCodeOffset, value: __Raw.codeAddress("testClaimWait"))
+	__Raw.storeCode(scheduler, offset: schedClaimWaitCodeOffset, value: __Raw.codeOf("testClaimWait"))
 	if __Raw.loadWord(0, offset: 0) == 0 then return 1
 	return 0
 end 'main'
@@ -39,20 +39,20 @@ end 'main'
 // testClaimWait is the door's wait itself (exitClaimWait), and says whether the green thread was switched away in it, which leaves the stack
 // pointer that it left at in its switch record.
 function testClaimWait(scheduler Count) returns Count
-	let record = __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
-	let left = __Raw.loadWord(record, offset: switchSpOffset)
+	let record = __Raw.displace(greenCurrent(), bytes: greenSwitchOffset)
+	let left = __Raw.loadWordAt(record, offset: switchSpOffset)
 	let result = exitClaimWait(scheduler)
-	writeText(__Raw.stdoutAddress(), text: "the fault's door was switched away in its wait: {"no" if __Raw.loadWord(record, offset: switchSpOffset) == left else "yes"}\n")
+	writeText(__Raw.stdoutSlot(), text: "the fault's door was switched away in its wait: {"no" if __Raw.loadWordAt(record, offset: switchSpOffset) == left else "yes"}\n")
 	return result
 end 'testClaimWait'
 
 // testHolds has the exit claim until every processor runs a spinner, and lets the spinners end once the door is queued for one.
-function testHolds(context Count)
+function testHolds(context __Address)
 	let scheduler = schedulerOf(context)
 	let words = testThreadArgument(context)
 	lock(scheduler, offset: schedExitClaimOffset)
-	__Raw.storeRelease(words, offset: testHeldOffset, value: set)
-	while __Raw.loadAcquire(words, offset: testSpinningOffset) != procCount(scheduler) 'spinning'
+	__Raw.storeReleaseAt(words, offset: testHeldOffset, value: set)
+	while __Raw.loadAcquireAt(words, offset: testSpinningOffset) != procCount(scheduler) 'spinning'
 		__Raw.spinPause()
 	end 'spinning'
 	unlock(scheduler, offset: schedExitClaimOffset)
@@ -60,13 +60,13 @@ function testHolds(context Count)
 	while not globalQueued(scheduler) and monotonicNanos() < due 'queued'
 		__Raw.spinPause()
 	end 'queued'
-	__Raw.storeRelease(words, offset: testReleasedOffset, value: set)
+	__Raw.storeReleaseAt(words, offset: testReleasedOffset, value: set)
 	endTestThread(context)
 end 'testHolds'
 
 // testSpins keeps its processor until the holder lets it go.
-function testSpins(g Count) returns Count
-	let words = greenArgument(g, index: lotArgument)
+function testSpins(g __Address) returns Count
+	let words = greenArgument(__Raw.addressBits(g), index: lotArgument)
 	_ = __Raw.atomicAdd(words, offset: testSpinningOffset, value: 1)
 	while __Raw.loadAcquire(words, offset: testReleasedOffset) == unset 'held'
 		__Raw.spinPause()

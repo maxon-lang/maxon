@@ -71,40 +71,40 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testBeside(row TestRow, bytes Count, counts Count, what String)
+function testBeside(row TestRow, bytes Count, counts __Address, what String)
 	let spinners = procCount(schedulerOfThread())
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testEndOffset, value: unset)
-	__Raw.storeWord(shared, offset: testBegunOffset, value: 0)
-	__Raw.storeWord(shared, offset: testRowOffset, value: row.ordinal as Count)
-	__Raw.storeWord(shared, offset: testBytesOffset, value: bytes)
-	__Raw.storeWord(shared, offset: testCountsOffset, value: counts)
-	__Raw.storeRelease(counts, offset: preemptCountUnsafeOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testEndOffset, value: unset)
+	__Raw.storeWordAt(shared, offset: testBegunOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testRowOffset, value: row.ordinal as Count)
+	__Raw.storeWordAt(shared, offset: testBytesOffset, value: bytes)
+	__Raw.storeAddress(shared, offset: testCountsOffset, value: counts)
+	__Raw.storeReleaseAt(counts, offset: preemptCountUnsafeOffset, value: 0)
 	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
 	awaitCount(shared, offset: testBegunOffset, count: spinners)
-	__Raw.storeRelease(shared, offset: testEndOffset, value: set)
-	if lotAwaited(spinning, count: spinners) != spinners then panic("the green threads that made {what} lost {__Raw.loadAcquire(counts, offset: preemptCountUnsafeOffset)} asks before main ran")
+	__Raw.storeReleaseAt(shared, offset: testEndOffset, value: set)
+	if lotAwaited(spinning, count: spinners) != spinners then panic("the green threads that made {what} lost {__Raw.loadAcquireAt(counts, offset: preemptCountUnsafeOffset)} asks before main ran")
 	free(shared)
 	print("main ran beside {what}\n")
 end 'testBeside'
 
 // testSpinner makes its round's call until main ends the round, and gives 0 back, or until too many asks are lost, and gives 1 back.
-function testSpinner(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let row = __Raw.loadWord(shared, offset: testRowOffset)
-	let bytes = __Raw.loadWord(shared, offset: testBytesOffset)
+function testSpinner(g __Address) returns Count
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	let row = __Raw.loadWordAt(shared, offset: testRowOffset)
+	let bytes = __Raw.loadWordAt(shared, offset: testBytesOffset)
 	let most = try testLostPerProc * procCount(schedulerOfThread()) otherwise panic("too many processors")
 	let text = testTextOf(bytes, last: "a")
 	let other = testTextOf(bytes, last: "b")
 	let room = alloc(bytes)
 	countTold(shared, offset: testBegunOffset)
-	while __Raw.loadAcquire(shared, offset: testEndOffset) == unset 'spin'
-		if __Raw.loadAcquire(__Raw.loadWord(shared, offset: testCountsOffset), offset: preemptCountUnsafeOffset) > most then return 1
+	while __Raw.loadAcquireAt(shared, offset: testEndOffset) == unset 'spin'
+		if __Raw.loadAcquireAt(__Raw.loadAddress(shared, offset: testCountsOffset), offset: preemptCountUnsafeOffset) > most then return 1
 		if row == TestRow.compare.ordinal as Count then testRequire(text != other)
 		if row == TestRow.hash.ordinal as Count then _ = hashText(text, seed: 1)
 		if row == TestRow.contains.ordinal as Count then testRequire(not text.contains("hgx"))
 		if row == TestRow.look.ordinal as Count then testRequire(hashText(text, seed: 1) != 0 and text != other)
-		if row == TestRow.copy.ordinal as Count then __Raw.copyBytes(__Raw.stringBytes(text), target: room, count: bytes)
+		if row == TestRow.copy.ordinal as Count then __Raw.copyBytesAt(__Raw.stringBytesAddress(text), target: room, count: bytes)
 		if row == TestRow.fill.ordinal as Count then fillBytes(room, count: bytes, value: 7 as Byte)
 	end 'spin'
 	free(room)

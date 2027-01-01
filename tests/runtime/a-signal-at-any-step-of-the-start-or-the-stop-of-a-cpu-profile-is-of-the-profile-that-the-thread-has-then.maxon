@@ -77,16 +77,16 @@ end 'main'
 		stackStands()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		let callers = keep(testReturnsBytes)
-		__Raw.storeWord(words, offset: testCallersOffset, value: callers)
-		__Raw.storeWord(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
-		__Raw.storeWord(words, offset: testStepsOffset, value: set if onMachineModel() else unset)
+		let callers = __Raw.addressBits(keep(testReturnsBytes))
+		__Raw.storeWordAt(words, offset: testCallersOffset, value: callers)
+		__Raw.storeWordAt(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
+		__Raw.storeWordAt(words, offset: testStepsOffset, value: set if onMachineModel() else unset)
 		// The first start gives SIGPROF its handler, without which the first one sent would end the process, and makes the ring of all the others.
 		let profile = ringProfileBegun()
 		testFilled(profile)
 		setProfileRate(profile, rate: noProfileRate)
 		#if os(Linux)
-			if testCountsSteps(words) then __Raw.storeWord(words, offset: testTimerOffset, value: threadTimerMade())
+			if testCountsSteps(words) then __Raw.storeWordAt(words, offset: testTimerOffset, value: threadTimerMade())
 		#endif
 		// The handler of an ask of the monitor's would take steps of the thread's.
 		if testCountsSteps(words) then holdMonitor(schedulerOfThread())
@@ -94,18 +94,18 @@ end 'main'
 		print("a start with the mark of a profile that is over: {testSwept(words, kind: testStartsLate)}\n")
 		print("a stop: {testSwept(words, kind: testStops)}\n")
 		if testCountsSteps(words) then releaseMonitor(schedulerOfThread())
-		print("a signal past a stop, or queued in one, is a sample of no profile: {"yes" if __Raw.loadWord(words, offset: testAfterOffset) == 0 else "no"}\n")
+		print("a signal past a stop, or queued in one, is a sample of no profile: {"yes" if __Raw.loadWordAt(words, offset: testAfterOffset) == 0 else "no"}\n")
 		print("every sample ends with the callers: {wrongSampleReport(words, offset: testStrangeOffset)}\n")
 	end 'testChanges'
 
 	// testCountsSteps is whether the machine model runs the test, whose timer counts steps.
-	function testCountsSteps(words Count) returns bool
-		return __Raw.loadWord(words, offset: testStepsOffset) == set
+	function testCountsSteps(words __Address) returns bool
+		return __Raw.loadWordAt(words, offset: testStepsOffset) == set
 	end 'testCountsSteps'
 
 	// testSwept has the signal come at one step after the other, and is what was wrong. A start has no sample up to the store of the thread's own mark
 	// and one from there on, and a stop one up to the block of the signals and none from there on.
-	function testSwept(words Count, kind Count) returns String
+	function testSwept(words __Address, kind Count) returns String
 		if not testCountsSteps(words) then return testSent(words, kind: kind)
 		let first = 1 if kind == testStops else 0
 		let last = 0 if kind == testStops else 1
@@ -132,8 +132,8 @@ end 'main'
 	end 'testSwept'
 
 	// testSent has a thread's signals come wherever they do, and then one come where it has to be a sample.
-	function testSent(words Count, kind Count) returns String
-		let senders = sendersAt(__Raw.threadContext(), count: 1)
+	function testSent(words __Address, kind Count) returns String
+		let senders = sendersAt(__Raw.threadContextRecord(), count: 1)
 		for _ in 0 upto testRounds 'rounds'
 			_ = testRound(words, kind: kind, nanos: 0)
 		end 'rounds'
@@ -150,27 +150,27 @@ end 'main'
 		end 'stops'
 		let scheduler = schedulerOfThread()
 		testHoldsChange(scheduler, clear: 0, add: testHoldWalkMeet or testStepMarked)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAims"), argument: __Raw.threadContext())
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testAims"), argument: __Raw.threadContextRecord())
 	end 'testAim'
 
 	// testAims lets the start's walk go on from each thread of the test's that it is held at until it has given the target its mark, and there
 	// signals the target, which makes the walk itself.
-	function testAims(context Count)
+	function testAims(context __Address)
 		let scheduler = schedulerOf(context)
 		let target = testThreadArgument(context)
 		while true 'holds'
-			holdUntil(scheduler, hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
-			if __Raw.loadAcquire(target, offset: contextProfileMarkOffset) == __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) then break 'holds'
+			holdUntil(__Raw.addressBits(scheduler), hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
+			if __Raw.loadAcquireAt(target, offset: contextProfileMarkOffset) == __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) then break 'holds'
 			testHoldsChange(scheduler, clear: testWalkMeetHeld, add: 0)
 		end 'holds'
-		sampledBySignal(__Raw.cpuProfileAddress(), thread: __Raw.loadAcquire(target, offset: contextThreadOffset))
+		sampledBySignal(__Raw.cpuProfileAddress(), thread: __Raw.loadAcquireAt(target, offset: contextThreadOffset))
 		testHoldsChange(scheduler, clear: testHoldWalkMeet or testStepMarked or testWalkMeetHeld, add: 0)
 		endTestThread(context)
 	end 'testAims'
 
 	// testRound makes one change with the signal after so much of the thread's processor time, and gives how many samples there are of it, and whether
 	// it came before the change was over. An aimed round has the signal of testAim.
-	function testRound(words Count, kind Count, nanos Count, aimed bool = false) returns (Count, bool)
+	function testRound(words __Address, kind Count, nanos Count, aimed bool = false) returns (Count, bool)
 		let scheduler = schedulerOfThread()
 		let context = __Raw.threadContext()
 		let profile = __Raw.cpuProfileAddress()
@@ -219,15 +219,15 @@ end 'main'
 
 	// testOver is that a signal is no sample once the stop is made, nor one that came in the stop of the profile that starts next. A sample that
 	// finds the ring full is counted lost.
-	function testOver(words Count, profile Count)
+	function testOver(words __Address, profile Count)
 		let written = ringWritten(profile)
 		let lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
 		signalOwnThread(profileSignal)
-		if ringWritten(profile) != written or __Raw.loadWord(profile, offset: cpuProfileLostOffset) != lost then __Raw.storeWord(words, offset: testAfterOffset, value: set)
+		if ringWritten(profile) != written or __Raw.loadWord(profile, offset: cpuProfileLostOffset) != lost then __Raw.storeWordAt(words, offset: testAfterOffset, value: set)
 		if not testCountsSteps(words) then return
 		testEmptied(profile)
 		setProfileRate(profile, rate: profileRate)
-		if testSamples(profile) != 0 then __Raw.storeWord(words, offset: testAfterOffset, value: set)
+		if testSamples(profile) != 0 then __Raw.storeWordAt(words, offset: testAfterOffset, value: set)
 		setProfileRate(profile, rate: noProfileRate)
 	end 'testOver'
 
@@ -237,29 +237,29 @@ end 'main'
 
 	// testLooked is that each sample of the ring ends with the callers of the test's changes, or is of a place alone, natively, where the signal
 	// found a call on its way to the thread's own stack.
-	function testLooked(words Count, profile Count)
-		let count = __Raw.loadWord(words, offset: testCountOffset)
+	function testLooked(words __Address, profile Count)
+		let count = __Raw.loadWordAt(words, offset: testCountOffset)
 		var at = ringRecords(profile)
 		let past = ringPast(profile)
 		while at < past 'samples'
 			let frames = sampleFrames(at)
-			let called = sampleFlags(at) == 0 and frames > count and samplesCallers(at, index: __Raw.wrappingSub(frames, right: count), wanted: __Raw.loadWord(words, offset: testCallersOffset), count: count)
+			let called = sampleFlags(at) == 0 and frames > count and samplesCallers(at, index: __Raw.wrappingSub(frames, right: count), wanted: __Raw.loadWordAt(words, offset: testCallersOffset), count: count)
 			let alone = not testCountsSteps(words) and frames == 1 and sampleFlags(at) == mxcpuSampleSystem
 			if not called and not alone then sampleKept(words, offset: testStrangeOffset, sample: at)
 			at = profileRecordAfter(at)
 		end 'samples'
 	end 'testLooked'
 
-	function testArmed(words Count, nanos Count)
+	function testArmed(words __Address, nanos Count)
 		#if os(Linux)
-			if testCountsSteps(words) then _ = threadTimerSet(__Raw.loadWord(words, offset: testTimerOffset), nanos: nanos)
+			if testCountsSteps(words) then _ = threadTimerSet(__Raw.loadWordAt(words, offset: testTimerOffset), nanos: nanos)
 		#endif
 	end 'testArmed'
 
 	// testDisarmed is whether the signal of the timer had come.
-	function testDisarmed(words Count) returns bool
+	function testDisarmed(words __Address) returns bool
 		#if os(Linux)
-			if testCountsSteps(words) then return not threadTimerSet(__Raw.loadWord(words, offset: testTimerOffset), nanos: 0)
+			if testCountsSteps(words) then return not threadTimerSet(__Raw.loadWordAt(words, offset: testTimerOffset), nanos: 0)
 		#endif
 		return true
 	end 'testDisarmed'

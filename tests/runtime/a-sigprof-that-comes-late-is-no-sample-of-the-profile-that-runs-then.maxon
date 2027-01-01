@@ -61,13 +61,13 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux) or os(macOS)
-	function testLate(scheduler Count)
+	function testLate(scheduler __Address)
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAsked"), argument: words)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testAsked"), argument: words)
 		awaitCount(words, offset: testDoneOffset, count: 1)
 		let profile = ringProfileBegun()
-		__Raw.storeWord(words, offset: testMarkOffset, value: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset))
+		__Raw.storeWordAt(words, offset: testMarkOffset, value: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset))
 		print("a thread that is not born yet: {testLateTaken(profile, words: words)}\n")
 		testAsk(words, ask: testJoins)
 		print("one that is: {testTaken(profile, words: words)} samples\n")
@@ -94,14 +94,14 @@ end 'main'
 	end 'testLate'
 
 	// testTaken is how many samples a signal that the thread sends to itself is.
-	function testTaken(profile Count, words Count) returns Count
+	function testTaken(profile Count, words __Address) returns Count
 		let before = samplesTaken(profile)
 		testAsk(words, ask: testSignals)
 		return __Raw.wrappingSub(samplesTaken(profile), right: before)
 	end 'testTaken'
 
 	// testLateTaken is what a signal of each kind that the thread takes comes to.
-	function testLateTaken(profile Count, words Count) returns String
+	function testLateTaken(profile Count, words __Address) returns String
 		let lost = samplesLostOf(profile)
 		let before = samplesTaken(profile)
 		testAsk(words, ask: testSignals)
@@ -110,28 +110,28 @@ end 'main'
 	end 'testLateTaken'
 
 	// testMissed has the running thread take a signal of its own timer that stands for further periods.
-	function testMissed(context Count)
+	function testMissed(context __Address)
 		#if os(Linux)
-			let word = __Raw.loadAcquire(context, offset: contextCpuTimerOffset)
-			__Raw.storeRelease(context, offset: contextCpuTimerOffset, value: word or shiftedUp(testTimer + 1, bits: cpuTimerShift))
+			let word = __Raw.loadAcquireAt(context, offset: contextCpuTimerOffset)
+			__Raw.storeReleaseAt(context, offset: contextCpuTimerOffset, value: word or shiftedUp(testTimer + 1, bits: cpuTimerShift))
 			let registers = stoppedWith(__Raw.codeAddress("testAsked"), stackPointer: 0, framePointer: 0, link: 0)
 			stoppedBy(registers, code: linuxSiTimer, timer: testTimer, overrun: testOverrun)
 			_ = profileSignalled(registers)
-			__Raw.storeRelease(context, offset: contextCpuTimerOffset, value: word)
+			__Raw.storeReleaseAt(context, offset: contextCpuTimerOffset, value: word)
 		#else
 			signalOwnThread(profileSignal)
 		#endif
 	end 'testMissed'
 
 	// testAsk has the thread do something once, and sleeps until it has.
-	function testAsk(words Count, ask Count)
-		let done = __Raw.loadAcquire(words, offset: testDoneOffset)
-		__Raw.storeWord(words, offset: testAskOffset, value: ask)
+	function testAsk(words __Address, ask Count)
+		let done = __Raw.loadAcquireAt(words, offset: testDoneOffset)
+		__Raw.storeWordAt(words, offset: testAskOffset, value: ask)
 		notewakeup(words, offset: testNoteOffset)
 		awaitCount(words, offset: testDoneOffset, count: __Raw.wrappingAdd(done, right: 1))
 	end 'testAsk'
 
-	function testAsked(context Count)
+	function testAsked(context __Address)
 		let words = testThreadArgument(context)
 		setThreadIdentity(context)
 		countTold(words, offset: testDoneOffset)
@@ -139,12 +139,12 @@ end 'main'
 		while ask != testEnds 'asks'
 			notesleep(words, offset: testNoteOffset)
 			noteclear(words, offset: testNoteOffset)
-			ask = __Raw.loadWord(words, offset: testAskOffset)
+			ask = __Raw.loadWordAt(words, offset: testAskOffset)
 			if ask == testSignals then signalOwnThread(profileSignal)
 			if ask == testMisses then testMissed(context)
-			if ask == testJoins then joinProfiles(context, scheduler: schedulerOf(context))
-			if ask == testLeaves then leaveProfiles(context)
-			if ask == testKeepsMark then __Raw.storeRelease(context, offset: contextProfileMarkOffset, value: __Raw.loadWord(words, offset: testMarkOffset))
+			if ask == testJoins then joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(schedulerOf(context)))
+			if ask == testLeaves then leaveProfiles(__Raw.addressBits(context))
+			if ask == testKeepsMark then __Raw.storeReleaseAt(context, offset: contextProfileMarkOffset, value: __Raw.loadWordAt(words, offset: testMarkOffset))
 			countTold(words, offset: testDoneOffset)
 		end 'asks'
 		endTestThread(context)

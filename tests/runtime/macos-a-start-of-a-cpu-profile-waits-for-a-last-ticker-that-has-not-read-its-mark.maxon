@@ -35,17 +35,17 @@ function main() returns ExitCode
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		testHoldsChange(scheduler, clear: 0, add: testHoldTickStart)
 		sourcedCpuProfileBegun(testFirst)
-		holdUntil(scheduler, hold: testHoldTickStart, bits: testTickStartHeld, value: testTickStartHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldTickStart, bits: testTickStartHeld, value: testTickStartHeld)
 		let ticker = __Raw.loadWord(profile, offset: cpuProfileTickerOffset)
 		_ = cpuProfileEnded(testFirst)
 		reportIs("the profile has stopped while its ticker is held", ok: testHeld(scheduler, bits: testTickStartHeld))
 		// The start that waits keeps its processor, which may be the only one: a thread of the test's own needs none.
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testReleases"), argument: words)
-		let starts = lotAwaited(lotStarted(__Raw.codeAddress("testStartsNext"), argument: 0, count: 1), count: 1) == 1
-		reportIs("the next one has no mark while the last ticker is held", ok: __Raw.loadAcquire(words, offset: testBareOffset) == set)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testReleases"), argument: words)
+		let starts = lotAwaited(lotStarted(__Raw.codeAddress("testStartsNext"), argument: __Raw.nullAddress(), count: 1), count: 1) == 1
+		reportIs("the next one has no mark while the last ticker is held", ok: __Raw.loadAcquireAt(words, offset: testBareOffset) == set)
 		reportIs("the next profile starts once the ticker is let go", ok: starts)
 		// Only a ticker that comes to its start once more can stand at the hold again.
-		holdUntil(scheduler, hold: testHoldTickStart, bits: testTickStartHeld, value: testTickStartHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldTickStart, bits: testTickStartHeld, value: testTickStartHeld)
 		reportIs("its ticker is another run of the thread's", ok: __Raw.loadWord(profile, offset: cpuProfileTickerOffset) == ticker)
 		testHoldsChange(scheduler, clear: testHoldTickStart or testTickStartHeld, add: 0)
 		_ = cpuProfileEnded(testSecond)
@@ -57,17 +57,17 @@ end 'main'
 
 #if os(macOS)
 	// testReleases looks for the next profile's mark once its start has the lock, and lets the last ticker go. The hold stays for the next one.
-	function testReleases(context Count)
+	function testReleases(context __Address)
 		let words = testThreadArgument(context)
-		let profile = __Raw.cpuProfileAddress()
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileMutexOffset), was: 0), withinNanos: testLooksNanos) then panic("the next start never took the lock")
-		let marked = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileMarkOffset), was: noProfileMark), withinNanos: testMarkNanos)
-		if not marked then __Raw.storeRelease(words, offset: testBareOffset, value: set)
+		let profile = __Raw.addressFromBits(__Raw.cpuProfileAddress())
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(profile, bytes: cpuProfileMutexOffset), was: 0), withinNanos: testLooksNanos) then panic("the next start never took the lock")
+		let marked = lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(profile, bytes: cpuProfileMarkOffset), was: noProfileMark), withinNanos: testMarkNanos)
+		if not marked then __Raw.storeReleaseAt(words, offset: testBareOffset, value: set)
 		testHoldsChange(schedulerOf(context), clear: testTickStartHeld, add: 0)
 		endTestThread(context)
 	end 'testReleases'
 
-	function testStartsNext(g Count) returns Count
+	function testStartsNext(g __Address) returns Count
 		sourcedCpuProfileBegun(testSecond)
 		return 0
 	end 'testStartsNext'

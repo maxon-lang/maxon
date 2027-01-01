@@ -20,27 +20,27 @@ let testRunningId = 1002 as Count
 let testParkedId = 1003 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let words = alloc(wordBytes + wordBytes)
-	__Raw.storeWord(words, offset: testInCallOffset, value: 0)
-	__Raw.storeWord(words, offset: testNeverOffset, value: unset)
-	let running = greenSpawn(__Raw.codeAddress("testInCall"))
-	__Raw.storeWord(running, offset: greenIdOffset, value: testRunningId)
-	greenSetArgument(running, index: 0, value: words)
+	__Raw.storeWordAt(words, offset: testInCallOffset, value: 0)
+	__Raw.storeWordAt(words, offset: testNeverOffset, value: unset)
+	let running = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testInCall")))
+	__Raw.storeWordAt(running, offset: greenIdOffset, value: testRunningId)
+	greenSetArgument(__Raw.addressBits(running), index: 0, value: __Raw.addressBits(words))
 	greenReady(running)
 	awaitCount(words, offset: testInCallOffset, count: 1)
 	greenReady(running)
-	let parked = greenSpawn(__Raw.codeAddress("testParked"))
-	__Raw.storeWord(parked, offset: greenIdOffset, value: testParkedId)
+	let parked = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testParked")))
+	__Raw.storeWordAt(parked, offset: greenIdOffset, value: testParkedId)
 	greenReady(parked)
-	awaitParked(parked)
+	awaitParked(__Raw.addressBits(parked))
 	if not markReady(parked) or markReady(parked) then panic("two readies of a parked green thread did not leave it notified")
 	panic("listed")
 end 'main'
 
 function testInCall(g Count) returns Count
-	let words = greenArgument(g, index: 0)
+	let words = __Raw.addressFromBits(greenArgument(g, index: 0))
 	enterBlocking()
 	countTold(words, offset: testInCallOffset)
 	sleepUntil(schedulerOfThread(), record: words, offset: testNeverOffset, bits: set, value: set)

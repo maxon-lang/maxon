@@ -1,62 +1,63 @@
 // The blocking calls of a test's green threads: one that lasts until the drain's end has been asked, and one that lasts until the test ends it.
+#if not os(Wasi)
+	// inCallUntilAsked keeps the running green thread in a blocking call until main has returned, every processor is idle, that of the call
+	// taken by the monitor, and the drain's end has been asked, all of which testHoldDrainAsk waits for. It sets the word at called in the call.
+	export function inCallUntilAsked(called __Address)
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		__Raw.storeReleaseAt(called, offset: 0, value: set)
+		testStateChanged(scheduler)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldDrainAsk, bits: testHoldDrainAsk, value: 0)
+		exitBlocking()
+	end 'inCallUntilAsked'
 
-// inCallUntilAsked keeps the running green thread in a blocking call until main has returned, every processor is idle, that of the call
-// taken by the monitor, and the drain's end has been asked, all of which testHoldDrainAsk waits for. It sets the word at called in the call.
-export function inCallUntilAsked(called Count)
-	let scheduler = schedulerOfThread()
-	enterBlocking()
-	__Raw.storeRelease(called, offset: 0, value: set)
-	testStateChanged(scheduler)
-	holdUntil(scheduler, hold: testHoldDrainAsk, bits: testHoldDrainAsk, value: 0)
-	exitBlocking()
-end 'inCallUntilAsked'
+	// inCallUntilSet keeps the running green thread in a blocking call until the word at goes is set. It sets the word at called in the call.
+	export function inCallUntilSet(called __Address, goes __Address)
+		enterBlocking()
+		__Raw.storeReleaseAt(called, offset: 0, value: set)
+		testStateChanged(schedulerOfThread())
+		watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(goes))
+		exitBlocking()
+	end 'inCallUntilSet'
 
-// inCallUntilSet keeps the running green thread in a blocking call until the word at goes is set. It sets the word at called in the call.
-export function inCallUntilSet(called Count, goes Count)
-	enterBlocking()
-	__Raw.storeRelease(called, offset: 0, value: set)
-	testStateChanged(schedulerOfThread())
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: goes)
-	exitBlocking()
-end 'inCallUntilSet'
+	// The threads that run at endCallFindingNone's hold: the caller's and the one in the call.
+	let callRunning = 2 as Count
 
-// The threads that run at endCallFindingNone's hold: the caller's and the one in the call.
-let callRunning = 2 as Count
+	// endCallFindingNone ends the call of inCallUntilSet, at one processor, which the caller keeps on its thread, and sleeps until the green
+	// thread has found none idle and is held there (testHoldLostWake). The hold is set only now, once every other thread has stopped, and
+	// none starts again while the caller keeps the processor: the end of a call of the caller's own would set testNoProcSeen, and a thread
+	// still spinning testSpinnerIdled, and the green thread would be queued before the caller lets the processor go. The test has set
+	// testWatch and testHoldNoPreempt.
+	export function endCallFindingNone(scheduler __Address, goes __Address)
+		awaitRunning(callRunning)
+		testHoldsChange(scheduler, clear: 0, add: testHoldLostWake)
+		__Raw.storeReleaseAt(goes, offset: 0, value: set)
+		testStateChanged(scheduler)
+		watchOnThread(__Raw.codeAddress("foundNoProcessor"), argument: __Raw.addressBits(scheduler))
+	end 'endCallFindingNone'
 
-// endCallFindingNone ends the call of inCallUntilSet, at one processor, which the caller keeps on its thread, and sleeps until the green
-// thread has found none idle and is held there (testHoldLostWake). The hold is set only now, once every other thread has stopped, and
-// none starts again while the caller keeps the processor: the end of a call of the caller's own would set testNoProcSeen, and a thread
-// still spinning testSpinnerIdled, and the green thread would be queued before the caller lets the processor go. The test has set
-// testWatch and testHoldNoPreempt.
-export function endCallFindingNone(scheduler Count, goes Count)
-	awaitRunning(callRunning)
-	testHoldsChange(scheduler, clear: 0, add: testHoldLostWake)
-	__Raw.storeRelease(goes, offset: 0, value: set)
-	testStateChanged(scheduler)
-	watchOnThread(__Raw.codeAddress("foundNoProcessor"), argument: scheduler)
-end 'endCallFindingNone'
+	function foundNoProcessor(scheduler __Address) returns Count
+		return set if testHeld(scheduler, bits: testNoProcSeen) else unset
+	end 'foundNoProcessor'
 
-function foundNoProcessor(scheduler Count) returns Count
-	return set if testHeld(scheduler, bits: testNoProcSeen) else unset
-end 'foundNoProcessor'
+	// awaitRunning sleeps on the caller's thread, which keeps the processor it holds, until just so many threads run, its own among them.
+	export function awaitRunning(running Count)
+		watchOnThread(__Raw.codeAddress("justSoManyRun"), argument: running)
+	end 'awaitRunning'
 
-// awaitRunning sleeps on the caller's thread, which keeps the processor it holds, until just so many threads run, its own among them.
-export function awaitRunning(running Count)
-	watchOnThread(__Raw.codeAddress("justSoManyRun"), argument: running)
-end 'awaitRunning'
+	function justSoManyRun(running Count) returns Count
+		return set if threadsRunning(schedulerOfThread()) == running else unset
+	end 'justSoManyRun'
 
-function justSoManyRun(running Count) returns Count
-	return set if threadsRunning(schedulerOfThread()) == running else unset
-end 'justSoManyRun'
+	// newWord is a word of the test's parties, unset, which the caller gives back with free.
+	export function newWord() returns __Address
+		let word = alloc(wordBytes)
+		__Raw.storeWordAt(word, offset: 0, value: unset)
+		return word
+	end 'newWord'
 
-// newWord is a word of the test's parties, unset, which the caller gives back with free.
-export function newWord() returns Count
-	let word = alloc(wordBytes)
-	__Raw.storeWord(word, offset: 0, value: unset)
-	return word
-end 'newWord'
-
-// wordIsSet is whether the word at an address is set, a watch's condition.
-export function wordIsSet(word Count) returns Count
-	return __Raw.loadAcquire(word, offset: 0)
-end 'wordIsSet'
+	// wordIsSet is whether the word at an address is set, a watch's condition.
+	export function wordIsSet(word __Address) returns Count
+		return __Raw.loadAcquireAt(word, offset: 0)
+	end 'wordIsSet'
+#endif

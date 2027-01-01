@@ -43,7 +43,7 @@ let openRecordBytes = 72 as Count
 
 function main() returns ExitCode
 	keepRuntimeSignals()
-	let path = cStringOf("/tmp/maxon-model-fifo-{__Raw.syscall0(linuxSysGetpid)}")
+	let path = __Raw.addressBits(cStringOf("/tmp/maxon-model-fifo-{__Raw.syscall0(linuxSysGetpid)}"))
 	creations(path)
 	opens(path)
 	waits(path)
@@ -52,7 +52,7 @@ function main() returns ExitCode
 	handleOnThreads(linuxSigusr1, restarts: false)
 	broken(path)
 	removals(path)
-	freeUncounted(path)
+	freeUncounted(__Raw.addressFromBits(path))
 	return 0
 end 'main'
 
@@ -123,23 +123,23 @@ function opens(path Count)
 	closeIt(there)
 end 'opens'
 
-function opening(path Count, flags Count) returns Count
+function opening(path Count, flags Count) returns __Address
 	let record = alloc(openRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: path)
-	__Raw.storeWord(record, offset: flagsOffset, value: flags or linuxOpenCloseOnExec)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: path)
+	__Raw.storeWordAt(record, offset: flagsOffset, value: flags or linuxOpenCloseOnExec)
 	return record
 end 'opening'
 
-function waitsToOpen(context Count) returns Count
+function waitsToOpen(context __Address) returns Count
 	let record = testThreadArgument(context)
-	let path = __Raw.loadWord(record, offset: waitArgumentOffset)
+	let path = __Raw.loadWordAt(record, offset: waitArgumentOffset)
 	beginWait(context)
-	endWait(context, result: openat(path, flags: __Raw.loadWord(record, offset: flagsOffset)))
+	endWait(context, result: openat(path, flags: __Raw.loadWordAt(record, offset: flagsOffset)))
 	return 0
 end 'waitsToOpen'
 
-function started(record Count) returns Count
-	return startWait(__Raw.codeAddress("waitsToOpen"), record: record)
+function started(record __Address) returns Count
+	return startWait(__Raw.codeOf("waitsToOpen"), record: record)
 end 'started'
 
 function waits(path Count)
@@ -177,7 +177,7 @@ function madeAgain(path Count)
 	awaitHandled(record)
 	let writer = openat(path, flags: writeAccess or quickly)
 	let reader = awaitWait(record)
-	print("openat: an open that a handler with SA_RESTART broke off is made again: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {isOpenTo(reader, access: readAccess)}\n")
+	print("openat: an open that a handler with SA_RESTART broke off is made again: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {isOpenTo(reader, access: readAccess)}\n")
 	closeIt(reader)
 	closeIt(writer)
 	free(record)
@@ -188,7 +188,7 @@ function broken(path Count)
 	let thread = started(record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("openat: an open that a handler without SA_RESTART broke off, which leaves the FIFO no reader: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}, {answerName(openat(path, flags: writeAccess or quickly))}\n")
+	print("openat: an open that a handler without SA_RESTART broke off, which leaves the FIFO no reader: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}, {answerName(openat(path, flags: writeAccess or quickly))}\n")
 	free(record)
 end 'broken'
 

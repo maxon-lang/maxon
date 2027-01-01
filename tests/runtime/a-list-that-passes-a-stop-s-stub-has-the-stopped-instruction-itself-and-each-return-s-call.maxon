@@ -83,26 +83,26 @@ function testStopped(reached Reached, own Count, record Count, place Count, leaf
 	let stub = __Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: testPastPrologue)
 	let stack = __Raw.wrappingSub(record, right: testStubBelow)
 	__Raw.storeWord(stack, offset: 0, value: stub)
-	let context = __Raw.threadContext()
-	let resumed = __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
+	let context = __Raw.threadContextRecord()
+	let resumed = __Raw.displace(greenCurrent(), bytes: greenSwitchOffset)
 	let left = threadSwitch(context)
 	let back = reached == Reached.stackPointer or reached == Reached.framePointer
 	if back 'back'
-		__Raw.storeWord(resumed, offset: switchSpOffset, value: stack)
-		__Raw.storeWord(resumed, offset: switchRbpOffset, value: record)
+		__Raw.storeWordAt(resumed, offset: switchSpOffset, value: stack)
+		__Raw.storeWordAt(resumed, offset: switchRbpOffset, value: record)
 	end 'back'
-	__Raw.storeWord(context, offset: contextSwitchToOffset, value: resumed if back else left)
-	let frame = __Raw.loadWord(left, offset: switchRbpOffset) if reached == Reached.stackPointer else record
+	__Raw.storeAddress(context, offset: contextSwitchToOffset, value: resumed if back else left)
+	let frame = __Raw.loadWordAt(left, offset: switchRbpOffset) if reached == Reached.stackPointer else record
 	let instruction = stub if reached == Reached.stub else __Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: testInCode)
-	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let wanted = traceLine(__Raw.frameBufferAt(traceListBytes))
 	var past = traceCall(wanted, at: testHead(wanted), place: place)
 	if leaf then past = traceCall(wanted, at: past, place: __Raw.wrappingSub(returned, right: 1))
 	return testLists(stoppedWith(instruction, stackPointer: stack, framePointer: frame, link: returned if back else stub), wanted: wanted, at: past, records: own)
 end 'testStopped'
 
 // testHead begins a line with the running green thread's head.
-function testHead(line Count) returns Count
-	return dumpGreenHead(line, g: greenCurrent(), now: 0)
+function testHead(line __Address) returns Count
+	return dumpGreenHead(line, g: __Raw.addressBits(greenCurrent()), now: 0)
 end 'testHead'
 
 // testReturning has the running thread stand in rt.returnPreempt as testReturning itself will after its return, which it has changed.
@@ -112,7 +112,7 @@ function testReturning() returns Count
 	stopAsReturned(own)
 	if __Raw.loadWord(own, offset: frameReturnOffset) != __Raw.returnPreemptAddress() then panic("the return is not changed")
 	let caller = __Raw.loadWord(own, offset: 0)
-	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let wanted = traceLine(__Raw.frameBufferAt(traceListBytes))
 	let calling = traceCall(wanted, at: testHead(wanted), place: __Raw.wrappingSub(returned, right: 1))
 	let registers = stoppedWith(__Raw.returnPreemptAddress(), stackPointer: __Raw.wrappingAdd(own, right: frameRecordBytes), framePointer: caller, link: 0)
 	return set if testLists(registers, wanted: wanted, at: calling, records: caller) else unset
@@ -121,19 +121,19 @@ end 'testReturning'
 // testLists is whether the list of the running thread as registers say it was stopped begins as wanted does, up to at, and goes on with the
 // calls of the chain of frame records at records, none of which a stop made. The program has no other green thread, so the line is left with
 // that list.
-function testLists(registers Count, wanted Count, at Count, records Count) returns bool
+function testLists(registers Count, wanted __Address, at Count, records Count) returns bool
 	let g = greenCurrent()
-	let line = traceLine(__Raw.frameBuffer(traceListBytes))
-	dumpThreads(line, scheduler: schedulerOfThread(), registers: registers, own: records, now: 0)
+	let line = traceLine(__Raw.frameBufferAt(traceListBytes))
+	dumpThreads(line, scheduler: __Raw.addressBits(schedulerOfThread()), registers: registers, own: records, now: 0)
 	var past = at
 	var frame = records
 	var low = records
 	var high = spanEnd(switchedStackSpan(g))
 	var slot = 0 as Count
-	while nextFrameRecord(__Raw.threadContext(), g: g, frame: frame, low: low, high: high, slot: slot) 'records'
-		past = traceCall(wanted, at: past, place: __Raw.wrappingSub(returnHeld(g, slot: slot), right: 1))
+	while nextFrameRecord(__Raw.threadContext(), g: __Raw.addressBits(g), frame: frame, low: low, high: high, slot: slot) 'records'
+		past = traceCall(wanted, at: past, place: __Raw.wrappingSub(returnHeld(__Raw.addressBits(g), slot: slot), right: 1))
 	end 'records'
-	__Raw.storeByte(wanted, offset: past, value: dumpLineEnd)
+	__Raw.storeByteAt(wanted, offset: past, value: dumpLineEnd)
 	return bytesEqual(line, other: wanted, count: __Raw.wrappingAdd(past, right: 1))
 end 'testLists'
 

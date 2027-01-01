@@ -90,12 +90,12 @@ function trial(door Door, relay Relay, deadlineMs Count) returns Count
 	let scheduler = schedulerOfThread()
 	let rendezvous = rendezvousOpen()
 	let record = alloc(RunBytes)
-	__Raw.storeWord(record, offset: RunDoorOffset, value: set if door == Door.fed else unset)
-	__Raw.storeWord(record, offset: RunDeadlineOffset, value: deadlineMs)
-	__Raw.storeWord(record, offset: RunPortOffset, value: decimalOf(portOfRendezvous(rendezvous)))
-	__Raw.storeWord(record, offset: RunCameToOffset, value: unset)
+	__Raw.storeWordAt(record, offset: RunDoorOffset, value: set if door == Door.fed else unset)
+	__Raw.storeWordAt(record, offset: RunDeadlineOffset, value: deadlineMs)
+	__Raw.storeWordAt(record, offset: RunPortOffset, value: decimalOf(portOfRendezvous(rendezvous)))
+	__Raw.storeWordAt(record, offset: RunCameToOffset, value: unset)
 	let earliestDeadline = runDeadline(deadlineMs)
-	let runner = startHelper(__Raw.codeAddress("runMain"), argument: record)
+	let runner = startHelper(__Raw.codeAddress("runMain"), argument: __Raw.addressBits(record))
 	// The run comes itself once it has answered, where its deadline ended the child before that came.
 	let comer = comerMet(rendezvous)
 	var slot = 0 as Count
@@ -130,7 +130,7 @@ function trial(door Door, relay Relay, deadlineMs Count) returns Count
 	end 'runs'
 	if child == 0 then _ = greenAwait(runner)
 	rendezvousClose(rendezvous)
-	let cameTo = __Raw.loadWord(record, offset: RunCameToOffset)
+	let cameTo = __Raw.loadWordAt(record, offset: RunCameToOffset)
 	free(record)
 	return cameTo if isHeld else unset
 end 'trial'
@@ -158,8 +158,8 @@ function heldAtDeadline(run Count, leaver Count, reaper Count, reaperPid Count, 
 	return true
 end 'heldAtDeadline'
 
-function runMain(g Count) returns Count
-	let record = greenArgument(g, index: 0)
+function runMain(g __Address) returns Count
+	let record = greenArgument(__Raw.addressBits(g), index: 0)
 	let deadlineMs = try __Raw.loadWord(record, offset: RunDeadlineOffset) as WaitDeadlineMs otherwise panic("the run has no deadline")
 	let port = "{__Raw.loadWord(record, offset: RunPortOffset)}"
 	let isFed = __Raw.loadWord(record, offset: RunDoorOffset) != unset

@@ -46,52 +46,52 @@ end 'main'
 		_ = schedPin()
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		var ender = testEnderRuns(words)
-		if not endsWithItsGreen(__Raw.loadAcquire(words, offset: testContextOffset)) 'mains'
+		if not endsWithItsGreen(__Raw.loadAddressAcquire(words, offset: testContextOffset)) 'mains'
 			// Main has come to hold another thread than its own. Main's runs no green thread after this one.
-			__Raw.storeRelease(words, offset: testEndOffset, value: set)
+			__Raw.storeReleaseAt(words, offset: testEndOffset, value: set)
 			_ = lotAwaited(ender, count: 1)
 			fillWords(words, bytes: testWordsBytes, word: 0)
 			ender = testEnderRuns(words)
 		end 'mains'
-		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		let thread = __Raw.loadAddressAcquire(words, offset: testContextOffset)
 		let number = threadNumber(thread)
-		let mark = __Raw.loadAcquire(thread, offset: contextProfileMarkOffset)
+		let mark = __Raw.loadAcquireAt(thread, offset: contextProfileMarkOffset)
 		if mark <= openToProfiles then panic("the thread never met the profile")
 		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
 		awaitTickHeld(scheduler, thread: thread)
-		__Raw.storeRelease(words, offset: testEndOffset, value: set)
-		reportIs("the thread has given its mark up", ok: lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextProfileMarkOffset), was: mark), withinNanos: testLooksNanos))
+		__Raw.storeReleaseAt(words, offset: testEndOffset, value: set)
+		reportIs("the thread has given its mark up", ok: lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(thread, bytes: contextProfileMarkOffset), was: mark), withinNanos: testLooksNanos))
 		let gone = UnsignalledState.goneFromContext(thread, number: number)
 		reportIs("it is not gone while the ticker holds it", ok: not lookUntil(gone, withinNanos: testLeavesNanos))
 		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
 		reportIs("it is gone once the ticker has let it go", ok: lookUntil(gone, withinNanos: testLooksNanos))
 		// Another thread may have the record already, and this one's ticker may have met it.
-		let left = __Raw.loadWord(thread, offset: contextTickMarkOffset) == noProfileMark and __Raw.loadWord(thread, offset: contextTickAtOffset) == unset
+		let left = __Raw.loadWordAt(thread, offset: contextTickMarkOffset) == noProfileMark and __Raw.loadWordAt(thread, offset: contextTickAtOffset) == unset
 		reportIs("no ticker has met the next thread of its record", ok: left or not isGone(thread, number: number))
 		_ = lotAwaited(ender, count: 1)
 		let (file, length) = cpuProfileEnded(testPath)
-		reportIs("the profile is whole", ok: recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecEnd) == 1)
+		reportIs("the profile is whole", ok: recordsOf(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: length), tag: mxcpuRecEnd) == 1)
 		_ = schedUnpin()
 		fileRemoved(testPath)
 	end 'testEnded'
 
-	function isGone(thread Count, number Count) returns bool
-		return threadNumber(thread) == number and __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone
+	function isGone(thread __Address, number Count) returns bool
+		return threadNumber(thread) == number and __Raw.loadAcquireAt(thread, offset: contextEndOffset) == threadEndGone
 	end 'isGone'
 
 	// testEnderRuns starts a green thread that ends its thread, and comes back once it runs.
-	function testEnderRuns(words Count) returns Count
+	function testEnderRuns(words __Address) returns __Address
 		let ender = lotStarted(__Raw.codeAddress("testEnds"), argument: words, count: 1)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
 		return ender
 	end 'testEnderRuns'
 
 	// testEnds computes until main says so, and ends pinned, as its thread does then.
-	function testEnds(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testEnds(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 		_ = schedPin()
-		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
-		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'computes'
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: __Raw.threadContextRecord())
+		while __Raw.loadAcquireAt(words, offset: testEndOffset) == unset 'computes'
 			procyield(100)
 		end 'computes'
 		return 0

@@ -57,96 +57,98 @@ let tickRelaxLeastNanos = 60000000 as Count
 
 let nanosPerMicro = 1000 as Count
 
-// startMonitor starts the monitor's thread, which makeScheduler does once, so that every program that runs the scheduler has one.
-function startMonitor(scheduler Count)
-	#if os(Windows) or os(Linux) or os(macOS)
-		let context = newRuntimeThread(scheduler, code: __Raw.codeAddress("monitorMain"))
-		#if os(Windows)
-			__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment)))
-			__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: highResolutionTimer(scheduler))
+#if not os(Wasi)
+	// startMonitor starts the monitor's thread, which makeScheduler does once, so that every program that runs the scheduler has one.
+	function startMonitor(scheduler Count)
+		#if os(Windows) or os(Linux) or os(macOS)
+			let context = newRuntimeThread(scheduler, code: __Raw.codeAddress("monitorMain"))
+			#if os(Windows)
+				__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: __Raw.addressBits(keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment))))
+				__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: highResolutionTimer(scheduler))
+			#endif
+			#if os(macOS)
+				__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: monitorTimerQueue())
+			#endif
+			__Raw.storeWord(scheduler, offset: schedMonitorOffset, value: context)
+			#if os(Windows)
+				startRaisedThread(context)
+			#else
+				startThread(__Raw.addressFromBits(context))
+			#endif
 		#endif
-		#if os(macOS)
-			__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: monitorTimerQueue())
+		#if os(Wasi)
+			runtimeFatal(noSchedulerReason)
 		#endif
-		__Raw.storeWord(scheduler, offset: schedMonitorOffset, value: context)
+	end 'startMonitor'
+
+	// monitorMain is the monitor's loop, which never returns: the process ends with ExitProcess or exit_group.
+	function monitorMain(context Count)
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		var idle = 0 as Count
+		var delay = monitorFirstMicros
+		var nap = preemptSlice()
+		let preempts = __Raw.loadWord(scheduler, offset: schedPreemptOffOffset) == unset
+		let pages = heapPages(__Raw.addressFromBits(__Raw.loadWord(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextHeapOffset)))
+		pagesMonitored(pages)
+		while true 'rounds'
+			_ = holdAt(__Raw.addressFromBits(scheduler), hold: testHoldMonitor, mark: testEndHeld, bits: testEndHeld, value: 0, blocking: false)
+			if idle == 0 'busy'
+				delay = monitorFirstMicros
+			end 'busy' else if idle > monitorIdleRounds 'idle'
+				delay = __Raw.wrappingAdd(delay, right: delay)
+			end 'idle'
+			if delay > monitorLongestMicros then delay = monitorLongestMicros
+			var sleep = delay
+			let napMicros = __Raw.wrappingAdd(nap, right: nanosPerMicro - 1) / nanosPerMicro
+			if napMicros < sleep then sleep = napMicros
+			if sleep > __Raw.loadWord(scheduler, offset: schedMonitorLongestSleepOffset) 'longer'
+				__Raw.storeRelease(scheduler, offset: schedMonitorLongestSleepOffset, value: sleep)
+			end 'longer'
+			sleepMicros(__Raw.addressFromBits(context), micros: sleep)
+			// A wake of the rest is Go's syscallWake: the monitor bets that a program that takes a processor again will soon need one taken
+			// from a blocking call, and starts its sleeps short; a rest that timed out keeps them as they were.
+			if monitorRest(context, scheduler: scheduler, pages: __Raw.addressBits(pages)) 'woken'
+				idle = 0
+				delay = monitorFirstMicros
+			end 'woken'
+			monitorFrozen(context, scheduler: scheduler)
+			monitorRoundBegins(context, scheduler: scheduler)
+			let now = nanotime(__Raw.addressFromBits(context))
+			__Raw.storeRelease(scheduler, offset: schedClockOffset, value: now)
+			takeEventsIfStale(context, scheduler: scheduler, now: now)
+			#if os(Linux)
+				unwatchedLooked(now)
+			#endif
+			releaseHeldGreens(scheduler)
+			let next = timersNext(__Raw.addressFromBits(scheduler))
+			// The monitor is on no green thread, so it starts the thread as startThreadFor would, with no clock to set aside.
+			if next != noTimer and next <= now and not timersOwnedByWaiter(__Raw.addressFromBits(scheduler)) 'timer'
+				if takeThreadFor(__Raw.addressFromBits(scheduler), proc: __Raw.addressFromBits(noProc), spinning: false) 'started'
+					stepCount(__Raw.addressFromBits(scheduler), offset: schedTimerStartsOffset)
+				end 'started'
+			end 'timer'
+			nap = preemptSlice()
+			if retake(scheduler, now: now, nap: nap, preempts: preempts) 'retook'
+				idle = 0
+			end 'retook' else 'none'
+				idle = __Raw.wrappingAdd(idle, right: 1)
+			end 'none'
+			// The rounds of a trim or a release pass that is not finished follow one another at the shortest sleep.
+			if pagesTick(pages, now: now) then idle = 0
+			monitorRoundEnds(context, scheduler: scheduler)
+		end 'rounds'
+	end 'monitorMain'
+
+	// monitorFrozen stops the monitor for good once the dump of the runtime's state is under way, which on Windows it writes itself.
+	function monitorFrozen(context Count, scheduler Count)
+		if not dumpAsked(__Raw.addressFromBits(scheduler)) then return
 		#if os(Windows)
-			startRaisedThread(context)
+			dumpAndExit(scheduler, writer: context, signalContext: noSignalContext)
 		#else
-			startThread(context)
+			freezeStop(__Raw.addressFromBits(context))
 		#endif
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'startMonitor'
-
-// monitorMain is the monitor's loop, which never returns: the process ends with ExitProcess or exit_group.
-function monitorMain(context Count)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	var idle = 0 as Count
-	var delay = monitorFirstMicros
-	var nap = preemptSlice()
-	let preempts = __Raw.loadWord(scheduler, offset: schedPreemptOffOffset) == unset
-	let pages = heapPages(__Raw.loadWord(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextHeapOffset))
-	pagesMonitored(pages)
-	while true 'rounds'
-		_ = holdAt(scheduler, hold: testHoldMonitor, mark: testEndHeld, bits: testEndHeld, value: 0, blocking: false)
-		if idle == 0 'busy'
-			delay = monitorFirstMicros
-		end 'busy' else if idle > monitorIdleRounds 'idle'
-			delay = __Raw.wrappingAdd(delay, right: delay)
-		end 'idle'
-		if delay > monitorLongestMicros then delay = monitorLongestMicros
-		var sleep = delay
-		let napMicros = __Raw.wrappingAdd(nap, right: nanosPerMicro - 1) / nanosPerMicro
-		if napMicros < sleep then sleep = napMicros
-		if sleep > __Raw.loadWord(scheduler, offset: schedMonitorLongestSleepOffset) 'longer'
-			__Raw.storeRelease(scheduler, offset: schedMonitorLongestSleepOffset, value: sleep)
-		end 'longer'
-		sleepMicros(context, micros: sleep)
-		// A wake of the rest is Go's syscallWake: the monitor bets that a program that takes a processor again will soon need one taken
-		// from a blocking call, and starts its sleeps short; a rest that timed out keeps them as they were.
-		if monitorRest(context, scheduler: scheduler, pages: pages) 'woken'
-			idle = 0
-			delay = monitorFirstMicros
-		end 'woken'
-		monitorFrozen(context, scheduler: scheduler)
-		monitorRoundBegins(context, scheduler: scheduler)
-		let now = nanotime(context)
-		__Raw.storeRelease(scheduler, offset: schedClockOffset, value: now)
-		takeEventsIfStale(context, scheduler: scheduler, now: now)
-		#if os(Linux)
-			unwatchedLooked(now)
-		#endif
-		releaseHeldGreens(scheduler)
-		let next = timersNext(scheduler)
-		// The monitor is on no green thread, so it starts the thread as startThreadFor would, with no clock to set aside.
-		if next != noTimer and next <= now and not timersOwnedByWaiter(scheduler) 'timer'
-			if takeThreadFor(scheduler, proc: noProc, spinning: false) 'started'
-				stepCount(scheduler, offset: schedTimerStartsOffset)
-			end 'started'
-		end 'timer'
-		nap = preemptSlice()
-		if retake(scheduler, now: now, nap: nap, preempts: preempts) 'retook'
-			idle = 0
-		end 'retook' else 'none'
-			idle = __Raw.wrappingAdd(idle, right: 1)
-		end 'none'
-		// The rounds of a trim or a release pass that is not finished follow one another at the shortest sleep.
-		if pagesTick(pages, now: now) then idle = 0
-		monitorRoundEnds(context, scheduler: scheduler)
-	end 'rounds'
-end 'monitorMain'
-
-// monitorFrozen stops the monitor for good once the dump of the runtime's state is under way, which on Windows it writes itself.
-function monitorFrozen(context Count, scheduler Count)
-	if not dumpAsked(scheduler) then return
-	#if os(Windows)
-		dumpAndExit(scheduler, writer: context, signalContext: noSignalContext)
-	#else
-		freezeStop(context)
-	#endif
-end 'monitorFrozen'
+	end 'monitorFrozen'
+#endif
 
 // The states of the word of the monitor's rounds (schedMonitorRoundOffset), Go's sched.sysmonlock, which sysmon holds for each of its rounds
 // and whoever takes it keeps sysmon from beginning another. It is no lock here: the one that stops the monitor never lets it go on, and it
@@ -162,31 +164,33 @@ let monitorAwaited = 2 as Count
 
 let monitorStopped = 3 as Count
 
-// monitorRoundBegins marks a round under way, or stops the monitor for good where the leaks are counted.
-function monitorRoundBegins(context Count, scheduler Count)
-	if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorBetween, desired: monitorInRound) == monitorBetween then return
-	monitorFrozen(context, scheduler: scheduler)
-	freezeStop(context)
-end 'monitorRoundBegins'
+#if not os(Wasi)
+	// monitorRoundBegins marks a round under way, or stops the monitor for good where the leaks are counted.
+	function monitorRoundBegins(context Count, scheduler Count)
+		if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorBetween, desired: monitorInRound) == monitorBetween then return
+		monitorFrozen(context, scheduler: scheduler)
+		freezeStop(__Raw.addressFromBits(context))
+	end 'monitorRoundBegins'
 
-// monitorRoundEnds ends a round, whose boxes are all given back. The exchange is a release, so what the round did to the monitor's heap is
-// seen by the count that finds it over. The monitor of a round that the count waits for stops here, and looks for a dump before its wake,
-// after which the process may end.
-function monitorRoundEnds(context Count, scheduler Count)
-	if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorInRound, desired: monitorBetween) == monitorInRound then return
-	monitorFrozen(context, scheduler: scheduler)
-	notewakeup(scheduler, offset: schedStopNoteOffset)
-	freezeStop(context)
-end 'monitorRoundEnds'
+	// monitorRoundEnds ends a round, whose boxes are all given back. The exchange is a release, so what the round did to the monitor's heap is
+	// seen by the count that finds it over. The monitor of a round that the count waits for stops here, and looks for a dump before its wake,
+	// after which the process may end.
+	function monitorRoundEnds(context Count, scheduler Count)
+		if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorInRound, desired: monitorBetween) == monitorInRound then return
+		monitorFrozen(context, scheduler: scheduler)
+		notewakeup(__Raw.addressFromBits(scheduler), offset: schedStopNoteOffset)
+		freezeStop(__Raw.addressFromBits(context))
+	end 'monitorRoundEnds'
+#endif
 
 // stopMonitor stops the monitor for good between two of its rounds, for the count of the leaks once every other thread has parked, whose
 // wait has ended with its note (schedStopNoteOffset), which this one sleeps on. A round under way is waited for, but not where the monitor
 // has failed in it: nothing is counted then (checkLeaks). On Windows a monitor that failed writes no dump either, so none is waited for.
-function stopMonitor(context Count, scheduler Count)
+function stopMonitor(context __Address, scheduler __Address)
 	noteclear(scheduler, offset: schedStopNoteOffset)
 	// A round may end, or the next begin, between the two exchanges.
-	while __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorInRound, desired: monitorAwaited) != monitorInRound 'between'
-		if __Raw.compareExchange(scheduler, offset: schedMonitorRoundOffset, expected: monitorBetween, desired: monitorStopped) == monitorBetween then return
+	while __Raw.compareExchangeAt(scheduler, offset: schedMonitorRoundOffset, expected: monitorInRound, desired: monitorAwaited) != monitorInRound 'between'
+		if __Raw.compareExchangeAt(scheduler, offset: schedMonitorRoundOffset, expected: monitorBetween, desired: monitorStopped) == monitorBetween then return
 	end 'between'
 	testMarkOnce(scheduler, hold: testHoldTracedLook, mark: testMonitorAwaited)
 	#if os(Windows)
@@ -200,18 +204,20 @@ end 'stopMonitor'
 // timer's when, since every arm or move that makes a timer its heap's earliest breaks the wait (wakeEventQueue), and every give-back
 // of the claim, a wait made or not, takes an idle processor, which wakes a resting monitor, and looks again where the take readied
 // nothing (claimGivenBack). The monitor then neither starts a thread for a due timer nor wakes for one.
-function timersOwnedByWaiter(scheduler Count) returns bool
-	return __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0
+function timersOwnedByWaiter(scheduler __Address) returns bool
+	return __Raw.loadAcquireAt(scheduler, offset: schedLastTakeOffset) == 0
 end 'timersOwnedByWaiter'
 
-// mayRestDeeply is whether nothing is left for the monitor to watch, so that it may sleep on its note: every processor is idle (Go's
-// npidle == gomaxprocs) and no green thread is held, since a debugger's release of a hold is a write of memory that wakes no thread
-// and only the monitor's round (releaseHeldGreens) sees it. Go's sysmon likewise sleeps deeply only when nothing it watches can need
-// it. A program with a green thread held is a debugger's session, whose rounds stay within monitorLongestMicros. Read under the
-// scheduler's lock, where heldBack lists a green thread and a processor goes idle, it is exact.
-function mayRestDeeply(scheduler Count) returns bool
-	return allProcsIdle(scheduler) and __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen
-end 'mayRestDeeply'
+#if not os(Wasi)
+	// mayRestDeeply is whether nothing is left for the monitor to watch, so that it may sleep on its note: every processor is idle (Go's
+	// npidle == gomaxprocs) and no green thread is held, since a debugger's release of a hold is a write of memory that wakes no thread
+	// and only the monitor's round (releaseHeldGreens) sees it. Go's sysmon likewise sleeps deeply only when nothing it watches can need
+	// it. A program with a green thread held is a debugger's session, whose rounds stay within monitorLongestMicros. Read under the
+	// scheduler's lock, where heldBack lists a green thread and a processor goes idle, it is exact.
+	function mayRestDeeply(scheduler Count) returns bool
+		return allProcsIdle(__Raw.addressFromBits(scheduler)) and __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen
+	end 'mayRestDeeply'
+#endif
 
 // fineTickRelaxes is whether a sleep of the monitor of rest nanoseconds from now gives the fine timer tick back (osRelax), next
 // being when the earliest timer is due: Go's rule, a sleep of tickRelaxLeastNanos or more, and the same of the timer. Go's sleep
@@ -222,250 +228,252 @@ function fineTickRelaxes(rest Count, next Count, now Count) returns bool
 	return next == noTimer or leftUntil(next, now: now) >= tickRelaxLeastNanos
 end 'fineTickRelaxes'
 
-// monitorRest is sysmon's deep sleep, Go's sysmonwait and sysmonnote: while nothing is left to watch (mayRestDeeply), read again under the
-// scheduler's lock, it sleeps on its note (notetsleep) until
-// the next release pass of the page heap and, unless the holder of the event queue's claim owns it (timersOwnedByWaiter), the
-// earliest timer, all read in that hold, unless that is now or past or the dump is under way. The flag of its sleep is set in the
-// hold, so the first take of an idle processor, which reads it under the same lock, wakes it (idleProcGet). It says whether that
-// wake ended the sleep. Go bounds the sleep by timeSleepUntil whatever its netpoller waits for, and by forcegcperiod/2 for its
-// collector's forced cycle, which this runtime has not. The departure is deliberate: the claim's holder already waits for the
-// timer's when, so a second sleeper on it only races that wait, waking first, on Linux by up to a millisecond and a fraction of the
-// wait (epoll's timeout in milliseconds, rounded up, and its slack), and taking rounds until the holder takes a processor; the
-// holder's take wakes the monitor here, where Go's sysmon has no such wake.
-function monitorRest(context Count, scheduler Count, pages Count) returns bool
-	if not mayRestDeeply(scheduler) then return false
-	stepCount(scheduler, offset: schedMonitorIdleLapsOffset)
-	lock(scheduler, offset: schedLockOffset)
-	let now = nanotime(context)
-	var until = pagesNextPass(pages, now: now)
-	let next = timersNext(scheduler)
-	if next != noTimer and next < until and not timersOwnedByWaiter(scheduler) then until = next
-	if not mayRestDeeply(scheduler) or until <= now or isFrozen(scheduler) 'awake'
-		unlock(scheduler, offset: schedLockOffset)
-		return false
-	end 'awake'
-	__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: set)
-	unlock(scheduler, offset: schedLockOffset)
-	let rest = __Raw.wrappingSub(until, right: now)
-	#if os(Windows)
-		// Go's sysmon gives the tick back around this sleep alone (osRelax).
-		let relaxes = fineTickRelaxes(rest, next: next, now: now)
-		if relaxes then osRelax(scheduler, relax: true)
-	#endif
-	let woken = notetsleep(scheduler, offset: schedMonitorNoteOffset, nanos: rest)
-	#if os(Windows)
-		if relaxes then osRelax(scheduler, relax: false)
-	#endif
-	lock(scheduler, offset: schedLockOffset)
-	__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: unset)
-	noteclear(scheduler, offset: schedMonitorNoteOffset)
-	unlock(scheduler, offset: schedLockOffset)
-	if woken then stepCount(scheduler, offset: schedMonitorNoteWakesOffset)
-	return woken
-end 'monitorRest'
+#if not os(Wasi)
+	// monitorRest is sysmon's deep sleep, Go's sysmonwait and sysmonnote: while nothing is left to watch (mayRestDeeply), read again under the
+	// scheduler's lock, it sleeps on its note (notetsleep) until
+	// the next release pass of the page heap and, unless the holder of the event queue's claim owns it (timersOwnedByWaiter), the
+	// earliest timer, all read in that hold, unless that is now or past or the dump is under way. The flag of its sleep is set in the
+	// hold, so the first take of an idle processor, which reads it under the same lock, wakes it (idleProcGet). It says whether that
+	// wake ended the sleep. Go bounds the sleep by timeSleepUntil whatever its netpoller waits for, and by forcegcperiod/2 for its
+	// collector's forced cycle, which this runtime has not. The departure is deliberate: the claim's holder already waits for the
+	// timer's when, so a second sleeper on it only races that wait, waking first, on Linux by up to a millisecond and a fraction of the
+	// wait (epoll's timeout in milliseconds, rounded up, and its slack), and taking rounds until the holder takes a processor; the
+	// holder's take wakes the monitor here, where Go's sysmon has no such wake.
+	function monitorRest(context Count, scheduler Count, pages Count) returns bool
+		if not mayRestDeeply(scheduler) then return false
+		stepCount(__Raw.addressFromBits(scheduler), offset: schedMonitorIdleLapsOffset)
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		let now = nanotime(__Raw.addressFromBits(context))
+		var until = pagesNextPass(__Raw.addressFromBits(pages), now: now)
+		let next = timersNext(__Raw.addressFromBits(scheduler))
+		if next != noTimer and next < until and not timersOwnedByWaiter(__Raw.addressFromBits(scheduler)) then until = next
+		if not mayRestDeeply(scheduler) or until <= now or isFrozen(__Raw.addressFromBits(scheduler)) 'awake'
+			unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+			return false
+		end 'awake'
+		__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: set)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		let rest = __Raw.wrappingSub(until, right: now)
+		#if os(Windows)
+			// Go's sysmon gives the tick back around this sleep alone (osRelax).
+			let relaxes = fineTickRelaxes(rest, next: next, now: now)
+			if relaxes then osRelax(scheduler, relax: true)
+		#endif
+		let woken = notetsleep(__Raw.addressFromBits(scheduler), offset: schedMonitorNoteOffset, nanos: rest)
+		#if os(Windows)
+			if relaxes then osRelax(scheduler, relax: false)
+		#endif
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: unset)
+		noteclear(__Raw.addressFromBits(scheduler), offset: schedMonitorNoteOffset)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		if woken then stepCount(__Raw.addressFromBits(scheduler), offset: schedMonitorNoteWakesOffset)
+		return woken
+	end 'monitorRest'
 
-// takeEventsIfStale is Go's sysmon poll: when no thread has taken events for eventsStaleNanos, the monitor takes them without waiting and
-// queues what that readied with no processor (injectGreenList), as Go's sysmon calls injectglist. It does so until the drain's end is
-// decided: a started green thread that outlasts main and keeps the only processor would otherwise keep every event from its waiter.
-//
-// The take is in a hand (takeInHand), raised before the system is asked: main may return meanwhile, and the drain's end is not decided
-// past a hand. The monitor holds no processor, so where it is the last to let go it decides that end itself (letHandGo).
-function takeEventsIfStale(context Count, scheduler Count, now Count)
-	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then return
-	let last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
-	if last == 0 or __Raw.wrappingAdd(last, right: eventsStaleNanos) > now then return
-	// Raised before the exchange, so that a party that claims the event queue after it sees the hand.
-	_ = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: 1)
-	// Go's lastpoll.CompareAndSwap: a claim that a thread made meanwhile stands, and its holder takes the events.
-	if __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: last, desired: now) != last 'claimed'
-		lock(scheduler, offset: schedLockOffset)
-		letHandGo(scheduler, list: noGreen)
-		testStateChanged(scheduler)
-		return
-	end 'claimed'
-	// The events taken, and the count of the waiters that their delivery lowers, are in no thread's hand until they are queued
-	// and a thread runs for them: the monitor counts as a running thread meanwhile (Go's incidlelocked round injectglist), and
-	// asks the scheduler again as it lets go.
-	decidleLocked(scheduler)
-	takeInHand(context, scheduler: scheduler)
-	incidleLocked(scheduler)
-end 'takeEventsIfStale'
+	// takeEventsIfStale is Go's sysmon poll: when no thread has taken events for eventsStaleNanos, the monitor takes them without waiting and
+	// queues what that readied with no processor (injectGreenList), as Go's sysmon calls injectglist. It does so until the drain's end is
+	// decided: a started green thread that outlasts main and keeps the only processor would otherwise keep every event from its waiter.
+	//
+	// The take is in a hand (takeInHand), raised before the system is asked: main may return meanwhile, and the drain's end is not decided
+	// past a hand. The monitor holds no processor, so where it is the last to let go it decides that end itself (letHandGo).
+	function takeEventsIfStale(context Count, scheduler Count, now Count)
+		if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then return
+		let last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
+		if last == 0 or __Raw.wrappingAdd(last, right: eventsStaleNanos) > now then return
+		// Raised before the exchange, so that a party that claims the event queue after it sees the hand.
+		_ = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: 1)
+		// Go's lastpoll.CompareAndSwap: a claim that a thread made meanwhile stands, and its holder takes the events.
+		if __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: last, desired: now) != last 'claimed'
+			lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+			letHandGo(scheduler, list: noGreen)
+			testStateChanged(__Raw.addressFromBits(scheduler))
+			return
+		end 'claimed'
+		// The events taken, and the count of the waiters that their delivery lowers, are in no thread's hand until they are queued
+		// and a thread runs for them: the monitor counts as a running thread meanwhile (Go's incidlelocked round injectglist), and
+		// asks the scheduler again as it lets go.
+		decidleLocked(__Raw.addressFromBits(scheduler))
+		takeInHand(context, scheduler: scheduler)
+		incidleLocked(__Raw.addressFromBits(scheduler))
+	end 'takeEventsIfStale'
 
-// retake is Go's (proc.go): for each processor, a green thread that has run on the same schedule tick for preemptNanos is asked
-// to stop, and asked again while the tick does not move (askAgain), and a processor in a blocking call since the monitor's
-// last look, or on a tick a slice old, is taken from it, unless it has nothing queued, a thread spins or a processor is
-// idle, and the call is younger than syscallRetakeNanos. It says whether it took a processor, the only thing that keeps
-// the monitor waking often, as Go's sysmon counts only retake's n, and lowers nap to how soon an ask again is due.
-//
-// Without preempts (MAXON_PREEMPT=off) nothing is asked and no tick is found a slice old, and the processor of a call is still
-// taken: no green code runs on it, and what is queued there may be what the call waits for. Go's debug.asyncpreemptoff=1
-// drops preemptM's signal alone: preemptone still asks, and sysretake still takes a call's processor once its slice is over.
-// A goroutine takes that ask at its next prologue; a green thread takes one only at the runtime's own checks, so here both
-// would fall by the monitor's clock, in a run that the switch is there to order by the program alone.
-function retake(scheduler Count, now Count, mutates nap Count, preempts bool) returns bool
-	var retook = false
-	for i in 0 upto madeProcs(scheduler) 'procs'
-		let proc = procAt(scheduler, index: i)
-		let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
-		var sliceOver = false
-		if preempts and (status == procRunning or status == procSyscall) 'held'
-			let tick = __Raw.loadAcquire(proc, offset: procSchedTickOffset)
-			if __Raw.loadWord(proc, offset: procSeenTickOffset) != tick 'moved'
-				__Raw.storeWord(proc, offset: procSeenTickOffset, value: tick)
-				__Raw.storeWord(proc, offset: procSeenWhenOffset, value: now)
-				__Raw.storeWord(proc, offset: procAskGapOffset, value: 0)
-			end 'moved' else 'same'
-				sliceOver = askAgain(scheduler, proc: proc, tick: tick, now: now, nap: nap)
-			end 'same'
-		end 'held'
-		if status == procSyscall 'blocked'
-			let tick = __Raw.loadAcquire(proc, offset: procSyscallTickOffset)
-			if not sliceOver and __Raw.loadWord(proc, offset: procSeenSyscallTickOffset) != tick 'moved'
-				__Raw.storeWord(proc, offset: procSeenSyscallTickOffset, value: tick)
-				__Raw.storeWord(proc, offset: procSeenSyscallWhenOffset, value: now)
-				continue 'procs'
-			end 'moved'
-			let helpers = __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedSpinningOffset), right: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset))
-			let young = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSeenSyscallWhenOffset), right: syscallRetakeNanos) > now
-			if runqEmpty(proc) and helpers > 0 and young then continue 'procs'
-			// Held before the compare-exchange and under no lock, so that a call that ends meanwhile claims its processor back.
-			_ = holdAt(scheduler, hold: testHoldRetake, mark: testRetakeHeld, bits: testRetakeHeld, value: 0, blocking: false)
-			// The processor is in no thread's hand between the compare-exchange and its hand-off: the thread that leaves its call
-			// meanwhile, finds none and stops must not be taken for the last one running, so the monitor counts as a running thread
-			// meanwhile and asks the scheduler again when it is done (Go's incidlelocked round retake).
-			decidleLocked(scheduler)
-			if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procIdle) == procSyscall 'taken'
-				// From the word as it is now: the thread may have entered other calls since the read above, and the tick never goes back, so
-				// that a call's end knows by it whether the processor was taken (exitBlocking).
-				stepCount(proc, offset: procSyscallTickOffset)
-				// Raised before the hand-off, whose idling of the processor may ask for the drain's end. The call may have ended since the
-				// exchange and its green thread lowered the count first: the word is then one below 0 until this raise, which is no fault. The
-				// processor is in this thread's hand meanwhile, so not every one is idle and nobody decides on it.
-				_ = __Raw.atomicAdd(scheduler, offset: schedSyscallNoProcOffset, value: 1)
-				stepCount(scheduler, offset: schedRetakesOffset)
-				// Go's retake traces the stop of the processor it takes from a blocking call, which its next holder starts again.
-				schedTrace(traceProcStop, subject: proc)
-				// Go's ProcSteal: the run of the green thread in the call ends with the processor's, before another thread holds it.
-				runLogClose(scheduler, proc: proc)
-				handOffProc(scheduler, proc: proc)
-				retook = true
-			end 'taken'
-			incidleLocked(scheduler)
-		end 'blocked'
-	end 'procs'
-	return retook
-end 'retake'
+	// retake is Go's (proc.go): for each processor, a green thread that has run on the same schedule tick for preemptNanos is asked
+	// to stop, and asked again while the tick does not move (askAgain), and a processor in a blocking call since the monitor's
+	// last look, or on a tick a slice old, is taken from it, unless it has nothing queued, a thread spins or a processor is
+	// idle, and the call is younger than syscallRetakeNanos. It says whether it took a processor, the only thing that keeps
+	// the monitor waking often, as Go's sysmon counts only retake's n, and lowers nap to how soon an ask again is due.
+	//
+	// Without preempts (MAXON_PREEMPT=off) nothing is asked and no tick is found a slice old, and the processor of a call is still
+	// taken: no green code runs on it, and what is queued there may be what the call waits for. Go's debug.asyncpreemptoff=1
+	// drops preemptM's signal alone: preemptone still asks, and sysretake still takes a call's processor once its slice is over.
+	// A goroutine takes that ask at its next prologue; a green thread takes one only at the runtime's own checks, so here both
+	// would fall by the monitor's clock, in a run that the switch is there to order by the program alone.
+	function retake(scheduler Count, now Count, mutates nap Count, preempts bool) returns bool
+		var retook = false
+		for i in 0 upto madeProcs(__Raw.addressFromBits(scheduler)) 'procs'
+			let proc = procAt(__Raw.addressFromBits(scheduler), index: i)
+			let status = __Raw.loadAcquire(__Raw.addressBits(proc), offset: procStatusOffset)
+			var sliceOver = false
+			if preempts and (status == procRunning or status == procSyscall) 'held'
+				let tick = __Raw.loadAcquire(__Raw.addressBits(proc), offset: procSchedTickOffset)
+				if __Raw.loadWord(__Raw.addressBits(proc), offset: procSeenTickOffset) != tick 'moved'
+					__Raw.storeWord(__Raw.addressBits(proc), offset: procSeenTickOffset, value: tick)
+					__Raw.storeWord(__Raw.addressBits(proc), offset: procSeenWhenOffset, value: now)
+					__Raw.storeWord(__Raw.addressBits(proc), offset: procAskGapOffset, value: 0)
+				end 'moved' else 'same'
+					sliceOver = askAgain(scheduler, proc: __Raw.addressBits(proc), tick: tick, now: now, nap: nap)
+				end 'same'
+			end 'held'
+			if status == procSyscall 'blocked'
+				let tick = __Raw.loadAcquire(__Raw.addressBits(proc), offset: procSyscallTickOffset)
+				if not sliceOver and __Raw.loadWord(__Raw.addressBits(proc), offset: procSeenSyscallTickOffset) != tick 'moved'
+					__Raw.storeWord(__Raw.addressBits(proc), offset: procSeenSyscallTickOffset, value: tick)
+					__Raw.storeWord(__Raw.addressBits(proc), offset: procSeenSyscallWhenOffset, value: now)
+					continue 'procs'
+				end 'moved'
+				let helpers = __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedSpinningOffset), right: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset))
+				let young = __Raw.wrappingAdd(__Raw.loadWord(__Raw.addressBits(proc), offset: procSeenSyscallWhenOffset), right: syscallRetakeNanos) > now
+				if runqEmpty(proc) and helpers > 0 and young then continue 'procs'
+				// Held before the compare-exchange and under no lock, so that a call that ends meanwhile claims its processor back.
+				_ = holdAt(__Raw.addressFromBits(scheduler), hold: testHoldRetake, mark: testRetakeHeld, bits: testRetakeHeld, value: 0, blocking: false)
+				// The processor is in no thread's hand between the compare-exchange and its hand-off: the thread that leaves its call
+				// meanwhile, finds none and stops must not be taken for the last one running, so the monitor counts as a running thread
+				// meanwhile and asks the scheduler again when it is done (Go's incidlelocked round retake).
+				decidleLocked(__Raw.addressFromBits(scheduler))
+				if __Raw.compareExchange(__Raw.addressBits(proc), offset: procStatusOffset, expected: procSyscall, desired: procIdle) == procSyscall 'taken'
+					// From the word as it is now: the thread may have entered other calls since the read above, and the tick never goes back, so
+					// that a call's end knows by it whether the processor was taken (exitBlocking).
+					stepCount(proc, offset: procSyscallTickOffset)
+					// Raised before the hand-off, whose idling of the processor may ask for the drain's end. The call may have ended since the
+					// exchange and its green thread lowered the count first: the word is then one below 0 until this raise, which is no fault. The
+					// processor is in this thread's hand meanwhile, so not every one is idle and nobody decides on it.
+					_ = __Raw.atomicAdd(scheduler, offset: schedSyscallNoProcOffset, value: 1)
+					stepCount(__Raw.addressFromBits(scheduler), offset: schedRetakesOffset)
+					// Go's retake traces the stop of the processor it takes from a blocking call, which its next holder starts again.
+					schedTrace(traceProcStop, subject: proc)
+					// Go's ProcSteal: the run of the green thread in the call ends with the processor's, before another thread holds it.
+					runLogClose(__Raw.addressFromBits(scheduler), proc: proc)
+					handOffProc(scheduler, proc: __Raw.addressBits(proc))
+					retook = true
+				end 'taken'
+				incidleLocked(__Raw.addressFromBits(scheduler))
+			end 'blocked'
+		end 'procs'
+		return retook
+	end 'retake'
 
-// askAgain asks the green thread of a processor whose schedule tick has not moved to stop, when it has held it for a
-// slice since the monitor first saw the tick, and asks it again when it has not stopped reaskFirstNanos later, and again
-// each time after twice as long as before, up to reaskLongestNanos. It says whether the tick is a slice old, and lowers nap
-// to how soon the next ask again is due.
-//
-// Go asks only once a round, its sleep growing to 10 ms while it finds nothing to retake, since a goroutine that does not
-// take the signal stops at its next call, whose prologue checks the ask. Here nothing checks it: an ask is taken where it finds the
-// green thread, or as the runtime's call it finds it in returns (stopAtReturn), but one that finds it where neither can be, as in the
-// entry stub's code, changes nothing. A signal that comes during a call into the system is handled as the call returns; the calls that
-// block are bracketed, so that retake takes the processor once the slice is over (sliceOver) rather than asking, and the bracket's exit
-// takes an ask that came during the call (exitBlocking). The gap grows so that a thread
-// in a long call that no signal ends, an unbracketed system call or a long stretch of the runtime's code, is signalled at
-// most once each reaskLongestNanos once the first gaps are spent.
-function askAgain(scheduler Count, proc Count, tick Count, now Count, mutates nap Count) returns bool
-	let gap = __Raw.loadWord(proc, offset: procAskGapOffset)
-	var wait = gap
-	if gap == 0 then wait = preemptSlice()
-	var due = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSeenWhenOffset), right: wait)
-	var sliceOver = gap != 0
-	if due <= now 'due'
-		var next = 0 as Count
-		if askSlice(scheduler, proc: proc, tick: tick, again: gap != 0) 'asked'
-			next = reaskFirstNanos
-			if gap != 0 then next = __Raw.wrappingAdd(gap, right: gap)
-			if next > reaskLongestNanos then next = reaskLongestNanos
-		end 'asked'
-		__Raw.storeWord(proc, offset: procAskGapOffset, value: next)
-		__Raw.storeWord(proc, offset: procSeenWhenOffset, value: now)
-		sliceOver = true
-		if next == 0 then return sliceOver
-		due = __Raw.wrappingAdd(now, right: next)
-	end 'due' else if gap == 0 'slice'
+	// askAgain asks the green thread of a processor whose schedule tick has not moved to stop, when it has held it for a
+	// slice since the monitor first saw the tick, and asks it again when it has not stopped reaskFirstNanos later, and again
+	// each time after twice as long as before, up to reaskLongestNanos. It says whether the tick is a slice old, and lowers nap
+	// to how soon the next ask again is due.
+	//
+	// Go asks only once a round, its sleep growing to 10 ms while it finds nothing to retake, since a goroutine that does not
+	// take the signal stops at its next call, whose prologue checks the ask. Here nothing checks it: an ask is taken where it finds the
+	// green thread, or as the runtime's call it finds it in returns (stopAtReturn), but one that finds it where neither can be, as in the
+	// entry stub's code, changes nothing. A signal that comes during a call into the system is handled as the call returns; the calls that
+	// block are bracketed, so that retake takes the processor once the slice is over (sliceOver) rather than asking, and the bracket's exit
+	// takes an ask that came during the call (exitBlocking). The gap grows so that a thread
+	// in a long call that no signal ends, an unbracketed system call or a long stretch of the runtime's code, is signalled at
+	// most once each reaskLongestNanos once the first gaps are spent.
+	function askAgain(scheduler Count, proc Count, tick Count, now Count, mutates nap Count) returns bool
+		let gap = __Raw.loadWord(proc, offset: procAskGapOffset)
+		var wait = gap
+		if gap == 0 then wait = preemptSlice()
+		var due = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSeenWhenOffset), right: wait)
+		var sliceOver = gap != 0
+		if due <= now 'due'
+			var next = 0 as Count
+			if askSlice(scheduler, proc: proc, tick: tick, again: gap != 0) 'asked'
+				next = reaskFirstNanos
+				if gap != 0 then next = __Raw.wrappingAdd(gap, right: gap)
+				if next > reaskLongestNanos then next = reaskLongestNanos
+			end 'asked'
+			__Raw.storeWord(proc, offset: procAskGapOffset, value: next)
+			__Raw.storeWord(proc, offset: procSeenWhenOffset, value: now)
+			sliceOver = true
+			if next == 0 then return sliceOver
+			due = __Raw.wrappingAdd(now, right: next)
+		end 'due' else if gap == 0 'slice'
+			return sliceOver
+		end 'slice'
+		let left = __Raw.wrappingSub(due, right: now)
+		if left < nap then nap = left
 		return sliceOver
-	end 'slice'
-	let left = __Raw.wrappingSub(due, right: now)
-	if left < nap then nap = left
-	return sliceOver
-end 'askAgain'
+	end 'askAgain'
 
-// askSlice asks the slice of schedtick tick that a processor runs to stop, and says whether it did, where Go's preemptone asks mp.curg
-// alone: green threads inherit a slice, so the ask is the slice's. It is posted to the processor, where each green thread that inherits
-// the slice finds it (sliceAsked) until one honours it (stopAsked), and then delivered to the green thread that runs there (preemptOne).
-// The post comes first: the green thread found may park meanwhile and another thread start it unasked, which leaves the post alone to tell
-// the slice's heir. Where the thread that holds the processor runs none, as it looks for the next, the post is the whole of the ask, which
-// Go gives up until its sysmon's next round. Here a green thread that readies itself through its timer may spend most of its slice's
-// time in the scheduler, and nothing keeps the monitor's rounds, a slice apart, from finding it there each time: an ask given up so is
-// one that a green thread queued behind it could wait for without end.
-function askSlice(scheduler Count, proc Count, tick Count, again bool) returns bool
-	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
-	if status != procRunning and status != procSyscall then return false
-	__Raw.storeRelease(proc, offset: procPostedAskOffset, value: tick)
-	if preemptOne(scheduler, proc: proc, again: again) then return true
-	if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning then return false
-	countAsk(scheduler, again: again)
-	return true
-end 'askSlice'
-
-// sliceAsked is whether the monitor has asked the slice that a processor runs to stop (askSlice), and nobody has honoured it. A post to a
-// slice that has ended names another schedtick.
-function sliceAsked(proc Count) returns bool
-	return __Raw.loadAcquire(proc, offset: procPostedAskOffset) == __Raw.loadWord(proc, offset: procSchedTickOffset)
-end 'sliceAsked'
-
-// countAsk counts an ask of the monitor's, and in the scheduler's record one a slice: an ask again is not counted there.
-function countAsk(scheduler Count, again bool)
-	countPreempt(scheduler, offset: preemptCountAsksOffset, value: 1)
-	if not again then stepCount(scheduler, offset: schedPreemptAsksOffset)
-end 'countAsk'
-
-// preemptOne is Go's preemptone: the green thread of the thread that holds the processor is asked to stop, and the thread
-// is stopped where it may be. A green thread in a blocking call is asked with no signal, which would only end its call: the call's
-// end takes the ask (exitBlocking), as Go's exitsyscall leaves gp.preempt for the next prologue, and retake takes its processor
-// meanwhile. The ask reaches it through the thread word, which Go's reentersyscall clears and this runtime keeps, so that a thread
-// whose loop keeps it in calls is asked wherever in its loop the monitor's rounds find it. The status is read before the thread
-// word: a holder writes the word before it marks the processor running (acquireProc, exitBlocking) and keeps it through a
-// blocking call (enterBlocking), so the word read after a running or blocking status names the thread whose green thread runs or
-// is in its call there, or none where the processor is between holders (releaseProc) and no green thread runs. The status can
-// move between the two loads: a thread that claims the processor back from another's call after the status read as a call
-// makes the word its own and the processor running, and is asked with no signal. askAgain asks it again with a signal
-// reaskFirstNanos later, as Go's preemptone has the same race between retake's read of the status and its read of the M. It says
-// whether there was one to ask, and counts in the scheduler's record each ask that is not an ask again, one a slice: a tick that
-// green threads inherit from one another (runqGet) holds more than one, and the ask is the slice's, which a green thread that
-// inherits the slice inherits too (execute), so asking the one that runs then is asking again.
-function preemptOne(scheduler Count, proc Count, again bool) returns bool
-	#if os(Windows) or os(Linux) or os(macOS)
+	// askSlice asks the slice of schedtick tick that a processor runs to stop, and says whether it did, where Go's preemptone asks mp.curg
+	// alone: green threads inherit a slice, so the ask is the slice's. It is posted to the processor, where each green thread that inherits
+	// the slice finds it (sliceAsked) until one honours it (stopAsked), and then delivered to the green thread that runs there (preemptOne).
+	// The post comes first: the green thread found may park meanwhile and another thread start it unasked, which leaves the post alone to tell
+	// the slice's heir. Where the thread that holds the processor runs none, as it looks for the next, the post is the whole of the ask, which
+	// Go gives up until its sysmon's next round. Here a green thread that readies itself through its timer may spend most of its slice's
+	// time in the scheduler, and nothing keeps the monitor's rounds, a slice apart, from finding it there each time: an ask given up so is
+	// one that a green thread queued behind it could wait for without end.
+	function askSlice(scheduler Count, proc Count, tick Count, again bool) returns bool
 		let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
 		if status != procRunning and status != procSyscall then return false
-		var thread = noThread
-		var g = noGreen
-		if not askHolder(proc, thread: thread, g: g) then return false
+		__Raw.storeRelease(proc, offset: procPostedAskOffset, value: tick)
+		if preemptOne(scheduler, proc: proc, again: again) then return true
+		if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning then return false
 		countAsk(scheduler, again: again)
-		if status == procRunning then preemptThread(scheduler, context: thread, g: g)
 		return true
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'preemptOne'
+	end 'askSlice'
 
-// askHolder is the part of Go's preemptone that both of its callers here share (preemptOne and preemptAll): it asks the green
-// thread of the thread that holds proc to stop, and says whether there was one, thread and g being the holder and the green
-// thread asked. The caller has read the status of proc, which decides whether to signal the holder, and counts or does not.
-function askHolder(proc Count, mutates thread Count, mutates g Count) returns bool
-	thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
-	if thread == noThread then return false
-	g = __Raw.loadAcquire(thread, offset: contextGreenOffset)
-	if g == noGreen then return false
-	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
-	return true
-end 'askHolder'
+	// sliceAsked is whether the monitor has asked the slice that a processor runs to stop (askSlice), and nobody has honoured it. A post to a
+	// slice that has ended names another schedtick.
+	function sliceAsked(proc Count) returns bool
+		return __Raw.loadAcquire(proc, offset: procPostedAskOffset) == __Raw.loadWord(proc, offset: procSchedTickOffset)
+	end 'sliceAsked'
+
+	// countAsk counts an ask of the monitor's, and in the scheduler's record one a slice: an ask again is not counted there.
+	function countAsk(scheduler Count, again bool)
+		countPreempt(__Raw.addressFromBits(scheduler), offset: preemptCountAsksOffset, value: 1)
+		if not again then stepCount(__Raw.addressFromBits(scheduler), offset: schedPreemptAsksOffset)
+	end 'countAsk'
+
+	// preemptOne is Go's preemptone: the green thread of the thread that holds the processor is asked to stop, and the thread
+	// is stopped where it may be. A green thread in a blocking call is asked with no signal, which would only end its call: the call's
+	// end takes the ask (exitBlocking), as Go's exitsyscall leaves gp.preempt for the next prologue, and retake takes its processor
+	// meanwhile. The ask reaches it through the thread word, which Go's reentersyscall clears and this runtime keeps, so that a thread
+	// whose loop keeps it in calls is asked wherever in its loop the monitor's rounds find it. The status is read before the thread
+	// word: a holder writes the word before it marks the processor running (acquireProc, exitBlocking) and keeps it through a
+	// blocking call (enterBlocking), so the word read after a running or blocking status names the thread whose green thread runs or
+	// is in its call there, or none where the processor is between holders (releaseProc) and no green thread runs. The status can
+	// move between the two loads: a thread that claims the processor back from another's call after the status read as a call
+	// makes the word its own and the processor running, and is asked with no signal. askAgain asks it again with a signal
+	// reaskFirstNanos later, as Go's preemptone has the same race between retake's read of the status and its read of the M. It says
+	// whether there was one to ask, and counts in the scheduler's record each ask that is not an ask again, one a slice: a tick that
+	// green threads inherit from one another (runqGet) holds more than one, and the ask is the slice's, which a green thread that
+	// inherits the slice inherits too (execute), so asking the one that runs then is asking again.
+	function preemptOne(scheduler Count, proc Count, again bool) returns bool
+		#if os(Windows) or os(Linux) or os(macOS)
+			let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+			if status != procRunning and status != procSyscall then return false
+			var thread = noThread
+			var g = noGreen
+			if not askHolder(proc, thread: thread, g: g) then return false
+			countAsk(scheduler, again: again)
+			if status == procRunning then preemptThread(scheduler, context: thread, g: g)
+			return true
+		#endif
+		#if os(Wasi)
+			runtimeFatal(noSchedulerReason)
+		#endif
+	end 'preemptOne'
+
+	// askHolder is the part of Go's preemptone that both of its callers here share (preemptOne and preemptAll): it asks the green
+	// thread of the thread that holds proc to stop, and says whether there was one, thread and g being the holder and the green
+	// thread asked. The caller has read the status of proc, which decides whether to signal the holder, and counts or does not.
+	function askHolder(proc Count, mutates thread Count, mutates g Count) returns bool
+		thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
+		if thread == noThread then return false
+		g = __Raw.loadAcquire(thread, offset: contextGreenOffset)
+		if g == noGreen then return false
+		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+		return true
+	end 'askHolder'
+#endif
 
 // The exit claim, Go's suspendLock of os_windows.go: a thread that ends the process takes it for good first, a runtime lock, so that one alone
 // does, and the monitor holds it while it stops a thread, so that it stops none once an end has begun. schedExitingOffset holds the
@@ -476,92 +484,94 @@ end 'askHolder'
 // switches it away (holdsExitClaim), and it waits for no lock without a bound (endingLockAwaited): a second claimant sleeps on the claim
 // for good with what it holds, the scheduler's lock maybe. Go's first failing thread goes on without a processor too. The claim is no lock
 // of the count (contextLocksOffset), since the claimant's hooks enter blocking calls.
-function takeExitClaim(context Count)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return
+function takeExitClaim(context __Address)
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler == __Raw.nullAddress() then return
 	// The dump's writer takes no claim (dumpAndExit), so it is here only where the dump fails, and its wait would never end: another may
 	// hold the claim for good, and the call's end stops at the freeze (exitBlocking). Go's startpanic_m takes paniclk once for each M.
 	if writesDump(scheduler, context: context) then return
 	let claimant = exitClaimant(context)
-	if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == claimant then return
-	_ = __Raw.callCode1(__Raw.loadWord(scheduler, offset: schedClaimWaitCodeOffset), arg1: scheduler)
+	if __Raw.loadAddressAcquire(scheduler, offset: schedExitingOffset) == claimant then return
+	_ = __Raw.invoke1(__Raw.loadCode(scheduler, offset: schedClaimWaitCodeOffset), arg1: scheduler)
 end 'takeExitClaim'
 
-// exitClaimWait is the wait for the exit claim in a blocking call, which takeExitClaim calls through its address
-// (schedClaimWaitCodeOffset): the call's end reaches the fatal door, which takes the claim again.
-//
-// The fatal door of a handler, of a call on the worker's stack, or of a thread that holds a lock ends no blocking call, whose end may switch
-// the green thread away (inHandler, offGreenStack, contextLocksOffset). Where another has the claim it leaves its processor to the monitor
-// for good, so that the green threads that what ends the process waits for run on it, and goes on without one, as it does where its fault
-// came in a blocking call, which left the processor already.
-//
-// The claimant is named before the call's end, which then waits for no processor (exitBlocking).
-function exitClaimWait(scheduler Count) returns Count
-	let context = __Raw.threadContext()
-	let claimant = exitClaimant(context)
-	let locked = __Raw.loadWord(context, offset: contextLocksOffset) != 0
-	if locked or inHandler(context) or offGreenStack(context) 'stays'
-		// The claimant itself may need the lock that it failed under.
-		if locked then __Raw.storeRelease(scheduler, offset: schedLockLostOffset, value: set)
-		let claimed = exitClaimFree(scheduler)
-		if not claimed or __Raw.loadWord(context, offset: contextSyscallOffset) != unset then leaveProcForGood(context)
-		claimForGood(scheduler, claimant: claimant, claimed: claimed)
-		// A blocking call's end stops at a freeze (exitBlocking), and so does the door, which would write into the dump.
-		if stopsAtFreeze(scheduler, context: context) then freezeStop(context)
+#if not os(Wasi)
+	// exitClaimWait is the wait for the exit claim in a blocking call, which takeExitClaim calls through its address
+	// (schedClaimWaitCodeOffset): the call's end reaches the fatal door, which takes the claim again.
+	//
+	// The fatal door of a handler, of a call on the worker's stack, or of a thread that holds a lock ends no blocking call, whose end may switch
+	// the green thread away (inHandler, offGreenStack, contextLocksOffset). Where another has the claim it leaves its processor to the monitor
+	// for good, so that the green threads that what ends the process waits for run on it, and goes on without one, as it does where its fault
+	// came in a blocking call, which left the processor already.
+	//
+	// The claimant is named before the call's end, which then waits for no processor (exitBlocking).
+	function exitClaimWait(scheduler Count) returns Count
+		let context = __Raw.threadContext()
+		let claimant = exitClaimant(__Raw.addressFromBits(context))
+		let locked = __Raw.loadWord(context, offset: contextLocksOffset) != 0
+		if locked or inHandler(__Raw.addressFromBits(context)) or offGreenStack(__Raw.addressFromBits(context)) 'stays'
+			// The claimant itself may need the lock that it failed under.
+			if locked then __Raw.storeRelease(scheduler, offset: schedLockLostOffset, value: set)
+			let claimed = exitClaimFree(scheduler)
+			if not claimed or __Raw.loadWord(context, offset: contextSyscallOffset) != unset then leaveProcForGood(__Raw.addressFromBits(context))
+			claimForGood(scheduler, claimant: __Raw.addressBits(claimant), claimed: claimed)
+			// A blocking call's end stops at a freeze (exitBlocking), and so does the door, which would write into the dump.
+			if stopsAtFreeze(__Raw.addressFromBits(scheduler), context: __Raw.addressFromBits(context)) then freezeStop(__Raw.addressFromBits(context))
+			return 0
+		end 'stays'
+		enterBlocking()
+		claimForGood(scheduler, claimant: __Raw.addressBits(claimant), claimed: exitClaimFree(scheduler))
+		exitBlocking()
 		return 0
-	end 'stays'
-	enterBlocking()
-	claimForGood(scheduler, claimant: claimant, claimed: exitClaimFree(scheduler))
-	exitBlocking()
-	return 0
-end 'exitClaimWait'
+	end 'exitClaimWait'
 
-// exitClaimFree takes the exit claim's lock where it is free, and says whether it did.
-function exitClaimFree(scheduler Count) returns bool
-	return __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: 0, desired: mutexLocked) == 0
-end 'exitClaimFree'
+	// exitClaimFree takes the exit claim's lock where it is free, and says whether it did.
+	function exitClaimFree(scheduler Count) returns bool
+		return __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: 0, desired: mutexLocked) == 0
+	end 'exitClaimFree'
 
-// claimForGood names the claimant once it has the exit claim's lock, which it waits for unless it is claimed already, counted while it waits
-// (exitClaimWaited).
-function claimForGood(scheduler Count, claimant Count, claimed bool)
-	if not claimed 'waits'
-		_ = __Raw.atomicAdd(scheduler, offset: schedClaimWaitersOffset, value: 1)
-		acquireLock(scheduler, offset: schedExitClaimOffset)
-		_ = __Raw.atomicAdd(scheduler, offset: schedClaimWaitersOffset, value: stepDown)
-	end 'waits'
-	__Raw.storeRelease(scheduler, offset: schedExitingOffset, value: claimant)
-end 'claimForGood'
+	// claimForGood names the claimant once it has the exit claim's lock, which it waits for unless it is claimed already, counted while it waits
+	// (exitClaimWaited).
+	function claimForGood(scheduler Count, claimant Count, claimed bool)
+		if not claimed 'waits'
+			_ = __Raw.atomicAdd(scheduler, offset: schedClaimWaitersOffset, value: 1)
+			acquireLock(__Raw.addressFromBits(scheduler), offset: schedExitClaimOffset)
+			_ = __Raw.atomicAdd(scheduler, offset: schedClaimWaitersOffset, value: stepDown)
+		end 'waits'
+		__Raw.storeRelease(scheduler, offset: schedExitingOffset, value: claimant)
+	end 'claimForGood'
+#endif
 
 // holdsExitClaim is whether the code that runs on a thread has the exit claim for good, and so ends the process.
-function holdsExitClaim(scheduler Count, context Count) returns bool
-	return __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == exitClaimant(context)
+function holdsExitClaim(scheduler __Address, context __Address) returns bool
+	return __Raw.loadAddressAcquire(scheduler, offset: schedExitingOffset) == exitClaimant(context)
 end 'holdsExitClaim'
 
 // lockLost is whether a thread has failed under a lock of the runtime's, which it holds for good.
-function lockLost(scheduler Count) returns bool
-	return __Raw.loadAcquire(scheduler, offset: schedLockLostOffset) != unset
+function lockLost(scheduler __Address) returns bool
+	return __Raw.loadAcquireAt(scheduler, offset: schedLockLostOffset) != unset
 end 'lockLost'
 
 // exitClaimWaited is whether a thread waits for the exit claim, for good where the thread that asks has it: another failure, or another end of
 // the program, which goes on with nothing that it was in the middle of.
-function exitClaimWaited(scheduler Count) returns bool
-	return __Raw.loadAcquire(scheduler, offset: schedClaimWaitersOffset) != 0
+function exitClaimWaited(scheduler __Address) returns bool
+	return __Raw.loadAcquireAt(scheduler, offset: schedClaimWaitersOffset) != 0
 end 'exitClaimWaited'
 
 // exitUnderWay is whether a claimant holds the exit claim for good, Go's panicking > 0 in checkdead: a panic, a fatal error or main's
 // end ends the process, so the scheduler decides nothing about the program's end meanwhile, neither a deadlock (checkDead) nor the
 // drain's end (drainDue): the claimant may run with no processor, where neither would count it.
-function exitUnderWay(scheduler Count) returns bool
-	return __Raw.loadAcquire(scheduler, offset: schedExitingOffset) != noThread
+function exitUnderWay(scheduler __Address) returns bool
+	return __Raw.loadAddressAcquire(scheduler, offset: schedExitingOffset) != __Raw.nullAddress()
 end 'exitUnderWay'
 
 // exitClaimant is who holds the exit claim that code running on a thread takes: its green thread, or the thread off one. Go's
 // suspendLock is its M's, whose fatal path never leaves the M (systemstack); the fatal door runs on the failing green thread's own
 // stack, and a blocking call's bracket there (the door's test hold, endHold) may resume it on another thread (exitBlocking, Go's
 // exitsyscall), where a claim of the thread's would be another's and its next take would wait on itself for good.
-function exitClaimant(context Count) returns Count
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g == noGreen then return context
+function exitClaimant(context __Address) returns __Address
+	let g = __Raw.loadAddress(context, offset: contextGreenOffset)
+	if g == __Raw.nullAddress() then return context
 	return g
 end 'exitClaimant'
 
@@ -580,32 +590,32 @@ end 'exitClaimant'
 		// and its hooks still need the monitor, which a blocking lock would put to sleep for good. The thread that holds the claim
 		// for good, the fatal door's as it freezes the world, suspends under it, since it alone ends the process.
 		let suspender = __Raw.threadContext()
-		let claimed = holdsExitClaim(scheduler, context: suspender)
-		if not claimed and not tryLock(scheduler, offset: schedExitClaimOffset) then return
+		let claimed = holdsExitClaim(__Raw.addressFromBits(scheduler), context: __Raw.addressFromBits(suspender))
+		if not claimed and not tryLock(__Raw.addressFromBits(scheduler), offset: schedExitClaimOffset) then return
 		if not suspensionBegun() 'another'
-			if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
+			if not claimed then unlock(__Raw.addressFromBits(scheduler), offset: schedExitClaimOffset)
 			return
 		end 'another'
 		// Read once the suspension has begun, as Go's preemptM reads mp.thread under its threadLock: a thread that ends waits for its end before
 		// it closes the handle (clearThreadIdentity), and a handle closed may be another object's by now.
 		let handle = __Raw.loadAcquire(context, offset: contextThreadOffset)
 		let pending = handle != 0 and not ranSinceSuspended(context, handle: handle)
-		if pending then countPreempt(scheduler, offset: preemptCountPendingOffset, value: 1)
+		if pending then countPreempt(__Raw.addressFromBits(scheduler), offset: preemptCountPendingOffset, value: 1)
 		if handle == 0 or pending 'left'
 			suspensionDone()
-			if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
+			if not claimed then unlock(__Raw.addressFromBits(scheduler), offset: schedExitClaimOffset)
 			return
 		end 'left'
-		let counted = preemptCounts(scheduler) != 0
+		let counted = preemptCounts(__Raw.addressFromBits(scheduler)) != __Raw.nullAddress()
 		var start = 0 as Count
-		if counted then start = nanotime(monitor)
+		if counted then start = nanotime(__Raw.addressFromBits(monitor))
 		var registersRefused = false
 		// A debug stop can catch SuspendThread itself. The debugger must let the suspender run through ResumeThread
 		// or the thread it wants to single-step cannot run.
 		__Raw.storeWord(context, offset: contextSuspenderOffset, value: suspender)
 		if dword(__Raw.callImport1("SuspendThread", arg1: handle)) != suspendFailed 'suspended'
-			stepCount(scheduler, offset: schedPreemptStopsOffset)
-			countPreempt(scheduler, offset: preemptCountSignalsOffset, value: 1)
+			stepCount(__Raw.addressFromBits(scheduler), offset: schedPreemptStopsOffset)
+			countPreempt(__Raw.addressFromBits(scheduler), offset: preemptCountSignalsOffset, value: 1)
 			var finding = preemptCountUnaskedOffset
 			let buffer = __Raw.loadWord(scheduler, offset: schedRegistersOffset)
 			let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
@@ -629,12 +639,12 @@ end 'exitClaimant'
 			__Raw.storeWord(context, offset: contextSignalPendingOffset, value: threadCycles(handle))
 			_ = __Raw.callImport1("ResumeThread", arg1: handle)
 			// The general registers of a thread stopped in a cipher or a hash may hold a secret, which no buffer may keep.
-			fillWords(registers, bytes: windowsContextBytes, word: 0)
-			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(monitor))
+			fillWords(__Raw.addressFromBits(registers), bytes: windowsContextBytes, word: 0)
+			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(__Raw.addressFromBits(monitor)))
 		end 'suspended'
 		__Raw.storeWord(context, offset: contextSuspenderOffset, value: noThread)
 		suspensionDone()
-		if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
+		if not claimed then unlock(__Raw.addressFromBits(scheduler), offset: schedExitClaimOffset)
 		// After the resume and the claim's release: the panic's exit takes the claim, and ExitProcess may need a lock that the suspended
 		// thread holds.
 		if registersRefused then panic("cannot set the registers of a thread the monitor stops")
@@ -672,7 +682,7 @@ end 'exitClaimant'
 	// of 100 ns and not by the system's timer tick, and gives its handle, or 0 where the system makes none (before Windows 10
 	// 1803, and where a test holds testHoldNoFineTimer).
 	function highResolutionTimer(scheduler Count) returns Count
-		if testHeld(scheduler, bits: testHoldNoFineTimer) then return 0
+		if testHeld(__Raw.addressFromBits(scheduler), bits: testHoldNoFineTimer) then return 0
 		return fineTimer()
 	end 'highResolutionTimer'
 
@@ -689,7 +699,7 @@ end 'exitClaimant'
 		let period = __Raw.loadWord(scheduler, offset: schedTickEndOffset if relax else schedTickBeginOffset)
 		if period == 0 then return
 		_ = __Raw.callHost1(period, arg1: fineTickMillis)
-		stepCount(scheduler, offset: schedTickReleasesOffset if relax else schedTickRetakesOffset)
+		stepCount(__Raw.addressFromBits(scheduler), offset: schedTickReleasesOffset if relax else schedTickRetakesOffset)
 	end 'osRelax'
 
 	// hundredNanosPerMicro is how many of a waitable timer's units a microsecond is.
@@ -702,19 +712,19 @@ end 'exitClaimant'
 	// any other thread on one made for the sleep: a timer has one due time and its expiry wakes one waiter, so two threads on one
 	// would move each other's wake, and one of them could wait for good. Either wait ends too when another process
 	// sets the event of the dump (askDump), which claims the dump (noteDumpAsked).
-	function sleepMicros(context Count, micros Count)
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	function sleepMicros(context __Address, micros Count)
+		let scheduler = __Raw.loadWord(__Raw.addressBits(context), offset: contextSchedulerOffset)
 		let asked = __Raw.loadWord(scheduler, offset: schedDumpEventOffset)
-		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset) == context
+		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset) == __Raw.addressBits(context)
 		let timer = __Raw.loadWord(scheduler, offset: schedMonitorTimerOffset) if monitor else highResolutionTimer(scheduler)
-		let slept = timer != 0 and sleepOnTimer(context, scheduler: scheduler, timer: timer, asked: asked, micros: micros)
+		let slept = timer != 0 and sleepOnTimer(__Raw.addressBits(context), scheduler: scheduler, timer: timer, asked: asked, micros: micros)
 		if not monitor and timer != 0 then closeHandle(timer)
 		if slept then return
 		var millis = (__Raw.wrappingAdd(micros, right: nanosPerMicro - 1) / nanosPerMicro) as Count
 		if millis == 0 then millis = 1
-		markAsleep(context)
+		markAsleep(__Raw.addressBits(context))
 		let waited = __Raw.callImport2("WaitForSingleObject", arg1: asked, arg2: millis)
-		markAwake(context)
+		markAwake(__Raw.addressBits(context))
 		noteDumpAsked(scheduler, waited: waited)
 	end 'sleepMicros'
 
@@ -756,15 +766,15 @@ end 'exitClaimant'
 	end 'noteDumpAsked'
 
 	// nanotime is the monotonic clock in nanoseconds.
-	function nanotime(context Count) returns Count
+	function nanotime(context __Address) returns Count
 		return monotonicNanos()
 	end 'nanotime'
 
 	// setThreadIdentity keeps what the monitor stops the running thread by: a handle of its own, with the access to
 	// suspend it and read and set its registers. Go's minit stores mp.thread under its threadLock; here the store is a release, which the
 	// monitor's acquire of a context used again reads (preemptThread).
-	function setThreadIdentity(context Count)
-		__Raw.storeRelease(context, offset: contextThreadOffset, value: ownThreadHandle())
+	function setThreadIdentity(context __Address)
+		__Raw.storeRelease(__Raw.addressBits(context), offset: contextThreadOffset, value: ownThreadHandle())
 	end 'setThreadIdentity'
 
 	// ownThreadHandle is a new handle of the running thread, which any thread may use.
@@ -793,11 +803,11 @@ end 'exitClaimant'
 	// Go's preemptM does.
 	function preemptThread(scheduler Count, context Count, g Count)
 		if not claimPreemptSignal(context) 'pending'
-			countPreempt(scheduler, offset: preemptCountPendingOffset, value: 1)
+			countPreempt(__Raw.addressFromBits(scheduler), offset: preemptCountPendingOffset, value: 1)
 			return
 		end 'pending'
-		stepCount(scheduler, offset: schedPreemptStopsOffset)
-		countPreempt(scheduler, offset: preemptCountSignalsOffset, value: 1)
+		stepCount(__Raw.addressFromBits(scheduler), offset: schedPreemptStopsOffset)
+		countPreempt(__Raw.addressFromBits(scheduler), offset: preemptCountSignalsOffset, value: 1)
 		signalClaimed(context)
 	end 'preemptThread'
 
@@ -828,7 +838,7 @@ end 'exitClaimant'
 	function preemptSignal(signalContext Count)
 		let context = __Raw.threadContext()
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let counted = scheduler != noScheduler and preemptCounts(scheduler) != 0
+		let counted = scheduler != noScheduler and preemptCounts(__Raw.addressFromBits(scheduler)) != __Raw.nullAddress()
 		var start = 0 as Count
 		if counted then start = signalNanos(context)
 		#if os(Linux)

@@ -46,17 +46,17 @@ let lowSurrogateCeiling = 0xDFFF
 let surrogatePayloadBits = 10
 
 // byteAt is the byte at an offset from an address, as a word.
-function byteAt(address Count, offset Count) returns Count
-	return __Raw.loadByte(address, offset: offset) as Count
+function byteAt(address __Address, offset Count) returns Count
+	return __Raw.loadByteAt(address, offset: offset) as Count
 end 'byteAt'
 
 // unitAt is the UTF-16 unit at an index of a text at an address.
-function unitAt(address Count, index Count) returns Count
-	return __Raw.loadWord16(address, offset: unitOffset(index))
+function unitAt(address __Address, index Count) returns Count
+	return __Raw.loadWord16At(address, offset: unitOffset(index))
 end 'unitAt'
 
-function storeUnit(address Count, index Count, value Count)
-	__Raw.storeWord16(address, offset: unitOffset(index), value: value)
+function storeUnit(address __Address, index Count, value Count)
+	__Raw.storeWord16At(address, offset: unitOffset(index), value: value)
 end 'storeUnit'
 
 function unitOffset(index Count) returns Count
@@ -65,7 +65,7 @@ end 'unitOffset'
 
 // fittingBytes is how many bytes from an index, the lead among them, fit the sequence of a width that the lead starts before
 // a byte does not or the text ends: the width itself for a whole sequence.
-function fittingBytes(source Count, index Count, byteLength Count, width Count) returns Count
+function fittingBytes(source __Address, index Count, byteLength Count, width Count) returns Count
 	let lead = byteAt(source, offset: index)
 	var ahead = 1 as Count
 	while ahead < width 'each'
@@ -79,7 +79,7 @@ end 'fittingBytes'
 
 // utf8SequenceWidth is the length of the well-formed sequence that starts at an index, 1 to 4, or 0 for a byte that
 // starts none: a stray continuation, an overlong or surrogate or out-of-range encoding, or a sequence cut short.
-function utf8SequenceWidth(source Count, index Count, byteLength Count) returns Count
+function utf8SequenceWidth(source __Address, index Count, byteLength Count) returns Count
 	let width = strLeadWidth(byteAt(source, offset: index))
 	if width == 0 then return 0
 	if fittingBytes(source, index: index, byteLength: byteLength, width: width) == width then return width
@@ -88,7 +88,7 @@ end 'utf8SequenceWidth'
 
 // utf8PrefixHeld is whether the bytes from an index to the end of a text are a proper prefix of a well-formed sequence, which
 // more bytes could still complete: the decoder's state between two writes of one stream (Go's FD.lastbits).
-function utf8PrefixHeld(source Count, index Count, byteLength Count) returns bool
+function utf8PrefixHeld(source __Address, index Count, byteLength Count) returns bool
 	let width = strLeadWidth(byteAt(source, offset: index))
 	if width < 2 then return false
 	let fitting = fittingBytes(source, index: index, byteLength: byteLength, width: width)
@@ -105,12 +105,12 @@ typealias ContinuationShift = int(0 to 12)
 // Continuations is how many continuation bytes follow the lead byte of a sequence of more than one byte.
 typealias Continuations = int(1 to 3)
 
-function payloadAt(source Count, index Count, ahead Count) returns Payload
+function payloadAt(source __Address, index Count, ahead Count) returns Payload
 	return byteAt(source, offset: __Raw.wrappingAdd(index, right: ahead)) mod (continuationPayloadMask + 1)
 end 'payloadAt'
 
 // utf8Codepoint is the code point of the well-formed sequence of a width that starts at an index.
-function utf8Codepoint(source Count, index Count, width Count) returns Count
+function utf8Codepoint(source __Address, index Count, width Count) returns Count
 	let lead = byteAt(source, offset: index)
 	if width == 1 then return lead
 	if width == 2 'twoByte'
@@ -123,7 +123,7 @@ function utf8Codepoint(source Count, index Count, width Count) returns Count
 end 'utf8Codepoint'
 
 // storeUtf16 writes the units of a code point at an index and gives the index after them.
-function storeUtf16(dst Count, index Count, codepoint Count) returns Count
+function storeUtf16(dst __Address, index Count, codepoint Count) returns Count
 	if codepoint < basicPlaneCeiling 'basic'
 		storeUnit(dst, index: index, value: codepoint)
 		return __Raw.wrappingAdd(index, right: 1)
@@ -135,14 +135,14 @@ function storeUtf16(dst Count, index Count, codepoint Count) returns Count
 end 'storeUtf16'
 
 // storeNextByte writes a byte at an offset from an address and gives the offset after it.
-function storeNextByte(dst Count, offset Count, value Byte) returns Count
-	__Raw.storeByte(dst, offset: offset, value: value)
+function storeNextByte(dst __Address, offset Count, value Byte) returns Count
+	__Raw.storeByteAt(dst, offset: offset, value: value)
 	return __Raw.wrappingAdd(offset, right: 1)
 end 'storeNextByte'
 
 // storeUtf8 writes the bytes of a code point at an offset and gives the offset after them. Each byte is taken mod its
 // range, so that the stored value is known to fit a byte.
-function storeUtf8(dst Count, offset Count, codepoint Count) returns Count
+function storeUtf8(dst __Address, offset Count, codepoint Count) returns Count
 	if codepoint < strAsciiCodeLimit then return storeNextByte(dst, offset: offset, value: codepoint mod strAsciiCodeLimit)
 	if codepoint < twoByteCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: strLeadTwo, count: 1)
 	if codepoint < basicPlaneCeiling then return storeSequence(dst, offset: offset, codepoint: codepoint, lead: strLeadThree, count: 2)
@@ -151,7 +151,7 @@ end 'storeUtf8'
 
 // storeSequence writes a code point as a lead byte, lead with the payload above its count continuation bytes in its low bits,
 // then those continuation bytes, the highest payload first, and gives the offset after them.
-function storeSequence(dst Count, offset Count, codepoint Count, lead Byte, count Continuations) returns Count
+function storeSequence(dst __Address, offset Count, codepoint Count, lead Byte, count Continuations) returns Count
 	let payload = ((codepoint shr (continuationPayloadBits * count)) and ((continuationPayloadMask as Count) shr count)) as Byte
 	var at = storeNextByte(dst, offset: offset, value: lead or payload)
 	if count == 3 then at = storeContinuation(dst, offset: at, codepoint: codepoint, shift: continuationPayloadBits * 2)
@@ -161,14 +161,14 @@ end 'storeSequence'
 
 // storeContinuation writes the continuation byte of the payload of a code point shifted down by shift bits at an offset and
 // gives the offset after it.
-function storeContinuation(dst Count, offset Count, codepoint Count, shift ContinuationShift) returns Count
+function storeContinuation(dst __Address, offset Count, codepoint Count, shift ContinuationShift) returns Count
 	return storeNextByte(dst, offset: offset, value: strContinuationLead + (codepoint shr shift) mod (continuationPayloadMask + 1))
 end 'storeContinuation'
 
 // utf16FromUtf8 writes the UTF-16 units of a UTF-8 text at dst, then a zero unit, and gives the number of units before it.
 // Each byte that starts no well-formed sequence is U+FFFD. No sequence gives more units than it has bytes, so a buffer of
 // byteLength + 1 units is enough.
-function utf16FromUtf8(source Count, byteLength Count, dst Count) returns Count
+function utf16FromUtf8(source __Address, byteLength Count, dst __Address) returns Count
 	var index = 0 as Count
 	var written = 0 as Count
 	while index < byteLength 'each'
@@ -182,7 +182,7 @@ end 'utf16FromUtf8'
 
 // storeSequenceUtf16 stores at unit filled of dst the UTF-16 of the UTF-8 sequence at an index that utf8SequenceWidth gave a
 // width, U+FFFD where it gave 0, and gives the units filled after it.
-function storeSequenceUtf16(source Count, index Count, width Count, dst Count, filled Count) returns Count
+function storeSequenceUtf16(source __Address, index Count, width Count, dst __Address, filled Count) returns Count
 	if width == 0 then return storeUtf16(dst, index: filled, codepoint: strReplacementCode)
 	return storeUtf16(dst, index: filled, codepoint: utf8Codepoint(source, index: index, width: width))
 end 'storeSequenceUtf16'
@@ -194,7 +194,7 @@ end 'sequenceTaken'
 
 // utf8FromUtf16 writes the UTF-8 bytes of a UTF-16 text at dst, and gives the number of bytes, at most
 // maxUtf8BytesPerUnit for each unit. A surrogate that has no partner is U+FFFD.
-function utf8FromUtf16(source Count, units Count, dst Count) returns Count
+function utf8FromUtf16(source __Address, units Count, dst __Address) returns Count
 	var index = 0 as Count
 	var written = 0 as Count
 	while index < units 'each'
@@ -219,7 +219,7 @@ function utf8FromUtf16(source Count, units Count, dst Count) returns Count
 end 'utf8FromUtf16'
 
 // wideLength is the number of units of the zero-terminated UTF-16 text at an address.
-function wideLength(address Count) returns Count
+function wideLength(address __Address) returns Count
 	var index = 0 as Count
 	while unitAt(address, index: index) != 0 'each'
 		index = __Raw.wrappingAdd(index, right: 1)
@@ -228,14 +228,14 @@ function wideLength(address Count) returns Count
 end 'wideLength'
 
 // wideOf is a new zero-terminated UTF-16 copy of a string, which the caller frees with freeUncounted.
-function wideOf(text String) returns Count
+function wideOf(text String) returns __Address
 	sanitizeText("rt.wideOf", text: text)
-	return wideOfBytes(__Raw.stringBytes(text), length: __Raw.stringLength(text))
+	return wideOfBytes(__Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'wideOf'
 
 // wideOfBytes is a new zero-terminated UTF-16 copy of the length bytes of UTF-8 text at an address, which the caller frees with
 // freeUncounted: scratch that a system call reads and the program never owns (cStringOfBytes).
-function wideOfBytes(source Count, length Count) returns Count
+function wideOfBytes(source __Address, length Count) returns __Address
 	if length >= textUnitLimit then panic("text too long to convert")
 	let wide = allocUncounted((length + 1) * wideUnitBytes)
 	_ = utf16FromUtf8(source, byteLength: length, dst: wide)
@@ -243,24 +243,24 @@ function wideOfBytes(source Count, length Count) returns Count
 end 'wideOfBytes'
 
 // stringOfUnits is a new string of the UTF-8 form of a UTF-16 text.
-function stringOfUnits(source Count, units Count) returns String
+function stringOfUnits(source __Address, units Count) returns String
 	if units >= textUnitLimit then panic("text too long to convert")
-	let room = __Raw.stringRoom(units * maxUtf8BytesPerUnit)
+	let room = __Raw.stringRoomAddress(units * maxUtf8BytesPerUnit)
 	let written = utf8FromUtf16(source, units: units, dst: room)
 	return stringOfRoom(room, length: written)
 end 'stringOfUnits'
 
 // utf8TerminatedOf is a new zero-terminated UTF-8 copy of a UTF-16 text, which the caller frees with freeUncounted.
-function utf8TerminatedOf(source Count, units Count) returns Count
+function utf8TerminatedOf(source __Address, units Count) returns __Address
 	if units >= textUnitLimit then panic("text too long to convert")
 	let text = allocUncounted(units * maxUtf8BytesPerUnit + 1)
 	let length = utf8FromUtf16(source, units: units, dst: text)
-	__Raw.storeByte(text, offset: length, value: 0)
+	__Raw.storeByteAt(text, offset: length, value: 0)
 	return text
 end 'utf8TerminatedOf'
 
 // appendUtf8Of adds the UTF-8 form of a UTF-16 text to a byte array.
-function appendUtf8Of(bytes Count, source Count, units Count)
+function appendUtf8Of(bytes __Address, source __Address, units Count)
 	if units >= textUnitLimit then panic("text too long to convert")
 	let room = allocUncounted(units * maxUtf8BytesPerUnit)
 	appendBytesOf(bytes, address: room, length: utf8FromUtf16(source, units: units, dst: room))

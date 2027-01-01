@@ -44,21 +44,21 @@ function main() returns ExitCode
 	let inCall = partyStarted(__Raw.codeAddress("asksHeld"), argument: first, cancelled: false)
 	callBegun(first)
 	let gates = __Raw.frameBuffer(callers * wordBytes)
-	let parties = __Raw.frameBuffer(callers * wordBytes)
+	let parties = __Raw.frameBufferAt(callers * wordBytes)
 	for i in 0 upto callers 'come'
 		let gate = gateSized(lineGateBytes, wait: lineWaitNanos if i == expiringInside else waitsForGood)
 		__Raw.storeWord(gate, offset: gateDigitOffset, value: i + 1)
 		__Raw.storeWord(gate, offset: gateOrderOffset, value: __Raw.addressOf(order))
 		let party = partySpawned(__Raw.codeAddress("asksInLine"), argument: gate, cancelled: false)
 		__Raw.storeWord(gates, offset: i * wordBytes, value: gate)
-		__Raw.storeWord(parties, offset: i * wordBytes, value: party)
+		__Raw.storeAddress(parties, offset: i * wordBytes, value: party)
 		// The next comes only once this one is in the line, which the one that expires leaves no sooner than the test says.
 		watchUntil(__Raw.codeAddress("lineHolds"), argument: i + 1)
 	end 'come'
 	if not awaitHeld(testHoldOffcallLeaving) then panic("the caller whose deadline has passed was never held")
 	let before = callsInLine()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
-	let expired = partyAnswered(__Raw.loadWord(parties, offset: expiringInside * wordBytes), step: "the wait in the line that a deadline ends")
+	let expired = partyAnswered(__Raw.loadAddress(parties, offset: expiringInside * wordBytes), step: "the wait in the line that a deadline ends")
 	if expired != eventExpired then panic("the wait in the line that a deadline ends ended with the status {expired}")
 	say("6 calls in the line as the deadline of one had passed, and 5 once it had left: {before == callers and callsInLine() == callers - 1}\n")
 	let inside = leavesLine(parties, number: cancelledInside)
@@ -68,7 +68,7 @@ function main() returns ExitCode
 	gateOpened(first)
 	requireReady(inCall)
 	for i in 0 upto callers 'made'
-		if i != cancelledInside and i != cancelledLast and i != expiringInside then requireReady(__Raw.loadWord(parties, offset: i * wordBytes))
+		if i != cancelledInside and i != cancelledLast and i != expiringInside then requireReady(__Raw.loadAddress(parties, offset: i * wordBytes))
 	end 'made'
 	callsSettled()
 	say("the calls left were made in the order {order}\n")
@@ -103,13 +103,13 @@ function notesOrder(call Count) returns Count
 end 'notesOrder'
 
 // leavesLine cancels the party of a number, and says whether its wait ended by that.
-function leavesLine(parties Count, number Count) returns bool
-	let party = __Raw.loadWord(parties, offset: entriesBytes(number, each: wordBytes))
+function leavesLine(parties __Address, number Count) returns bool
+	let party = __Raw.loadAddress(parties, offset: entriesBytes(number, each: wordBytes))
 	partyCancel(party)
 	return partyAnswered(party, step: "the wait in the line that a cancel ends") == eventCancelled
 end 'leavesLine'
 
-function requireReady(party Count)
+function requireReady(party __Address)
 	let ended = partyAnswered(party, step: "a call of the line")
 	if ended != eventReady then panic("a call of the line ended with the status {ended}")
 end 'requireReady'

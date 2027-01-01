@@ -139,35 +139,35 @@ end 'reprioritize'
 
 function identities()
 	let record = alloc(madeRecordBytes)
-	__Raw.storeWord(record, offset: madeOffset, value: unset)
+	__Raw.storeWordAt(record, offset: madeOffset, value: unset)
 	let pid = __Raw.syscall0(linuxSysGetpid)
 	let firstNice = priority(pid)
 	let own = __Raw.syscall0(linuxSysGettid)
 	let scheduler = schedulerOfThread()
-	__Raw.storeWord(record, offset: madeSchedulerOffset, value: scheduler)
-	__Raw.storeWord(record, offset: madeChildContextOffset, value: uncountedContext(__Raw.codeAddress("saysWhatItHas"), record: record))
+	__Raw.storeAddress(record, offset: madeSchedulerOffset, value: scheduler)
+	__Raw.storeAddress(record, offset: madeChildContextOffset, value: uncountedContext(__Raw.codeAddress("saysWhatItHas"), record: record))
 	startUncounted(__Raw.codeAddress("makesAThread"), record: record)
 	sleepUntil(scheduler, record: record, offset: madeOffset, bits: set, value: set)
-	let maker = __Raw.loadWord(record, offset: makerThreadOffset)
-	let child = __Raw.loadWord(record, offset: childThreadOffset)
+	let maker = __Raw.loadWordAt(record, offset: makerThreadOffset)
+	let child = __Raw.loadWordAt(record, offset: childThreadOffset)
 	print("gettid: each thread has an id of its own, the same at each call: {maker != child and maker != own and child != own and maker > 0}\n")
-	print("clone: a new thread is of its maker's process: {__Raw.loadWord(record, offset: childProcessOffset) == pid}\n")
-	print("clone: a new thread blocks the signals that its maker blocks: {(__Raw.loadWord(record, offset: childMaskOffset) and signalSetBit(linuxSigusr2)) != 0}\n")
-	print("clone: a new thread has its maker's nice value: {__Raw.loadWord(record, offset: childNiceOffset) == __Raw.loadWord(record, offset: makerNiceOffset)}\n")
+	print("clone: a new thread is of its maker's process: {__Raw.loadWordAt(record, offset: childProcessOffset) == pid}\n")
+	print("clone: a new thread blocks the signals that its maker blocks: {(__Raw.loadWordAt(record, offset: childMaskOffset) and signalSetBit(linuxSigusr2)) != 0}\n")
+	print("clone: a new thread has its maker's nice value: {__Raw.loadWordAt(record, offset: childNiceOffset) == __Raw.loadWordAt(record, offset: makerNiceOffset)}\n")
 	priorities(record, maker: maker, unchanged: priority(pid) == firstNice)
 	free(record)
 end 'identities'
 
-function priorities(record Count, maker Count, unchanged bool)
-	let told = __Raw.loadWord(record, offset: toldOffset)
+function priorities(record __Address, maker Count, unchanged bool)
+	let told = __Raw.loadWordAt(record, offset: toldOffset)
 	print("getpriority: a thread's nice value is told as 20 less it, from 1 to 40: {told >= 1 and told <= 2 * linuxNiceBias}\n")
-	print("getpriority: a thread is named by its id as by 0: {__Raw.loadWord(record, offset: namedOffset) == told}\n")
-	print("getpriority: another thread's nice value is told by its id: {priority(maker) == __Raw.loadWord(record, offset: finalToldOffset)}\n")
+	print("getpriority: a thread is named by its id as by 0: {__Raw.loadWordAt(record, offset: namedOffset) == told}\n")
+	print("getpriority: another thread's nice value is told by its id: {priority(maker) == __Raw.loadWordAt(record, offset: finalToldOffset)}\n")
 	print("getpriority: of a thread that there is none of: {answerName(priority(noThreadId))}\n")
 	let nicer = smallerNice(__Raw.wrappingAdd(niceOf(told), right: 1))
-	print("setpriority: a nicer value of the calling thread: {answerName(__Raw.loadWord(record, offset: nicerOffset))}, and is what is told: {niceOf(__Raw.loadWord(record, offset: nicerToldOffset)) == nicer}\n")
-	print("setpriority: a value past the nicest is held at it: {answerName(__Raw.loadWord(record, offset: nicestOffset))}, {niceOf(__Raw.loadWord(record, offset: nicestToldOffset)) == nicestValue}\n")
-	let lower = __Raw.loadWord(record, offset: lowerOffset)
+	print("setpriority: a nicer value of the calling thread: {answerName(__Raw.loadWordAt(record, offset: nicerOffset))}, and is what is told: {niceOf(__Raw.loadWordAt(record, offset: nicerToldOffset)) == nicer}\n")
+	print("setpriority: a value past the nicest is held at it: {answerName(__Raw.loadWordAt(record, offset: nicestOffset))}, {niceOf(__Raw.loadWordAt(record, offset: nicestToldOffset)) == nicestValue}\n")
+	let lower = __Raw.loadWordAt(record, offset: lowerOffset)
 	print("setpriority: a value below the thread's, of a process that may or may not have the right: 0 or EACCES: {lower == 0 or (failed(lower) and errnoOf(lower) == linuxEacces)}\n")
 	print("setpriority: a thread's nice value is its own, and the process's first thread keeps its own: {unchanged}\n")
 	print("setpriority: of a thread that there is none of: {answerName(reprioritize(noThreadId, nice: nicestValue))}\n")
@@ -179,176 +179,176 @@ end 'smallerNice'
 
 // makesAThread blocks SIGUSR2 and raises its nice value, then makes the thread that says what it has of them. Neither thread
 // is one of the runtime's to use again: each sleeps to the end of the process, the maker so that main may ask for its nice value.
-function makesAThread(context Count) returns Count
+function makesAThread(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
 	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
 	__Raw.storeWord(mask, offset: 0, value: signalSetBit(linuxSigusr2))
 	if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: mask, arg3: 0, arg4: linuxSignalMaskBytes)) then panic("SIGUSR2 was not blocked")
 	let own = __Raw.syscall0(linuxSysGettid)
-	__Raw.storeWord(record, offset: makerThreadOffset, value: own)
+	__Raw.storeWordAt(record, offset: makerThreadOffset, value: own)
 	let told = priority(0)
-	__Raw.storeWord(record, offset: toldOffset, value: told)
-	__Raw.storeWord(record, offset: namedOffset, value: priority(own))
+	__Raw.storeWordAt(record, offset: toldOffset, value: told)
+	__Raw.storeWordAt(record, offset: namedOffset, value: priority(own))
 	let nicer = smallerNice(__Raw.wrappingAdd(niceOf(told), right: 1))
-	__Raw.storeWord(record, offset: nicerOffset, value: reprioritize(0, nice: nicer))
-	__Raw.storeWord(record, offset: nicerToldOffset, value: priority(0))
-	__Raw.storeWord(record, offset: makerNiceOffset, value: priority(0))
-	__Raw.storeWord(record, offset: childOffset, value: unset)
-	startThread(__Raw.loadWord(record, offset: madeChildContextOffset))
-	while __Raw.loadAcquire(record, offset: childOffset) == unset 'untilItSays'
-		_ = futex(__Raw.wrappingAdd(record, right: childOffset), operation: privately(linuxFutexWait), value: unset, deadline: 0)
+	__Raw.storeWordAt(record, offset: nicerOffset, value: reprioritize(0, nice: nicer))
+	__Raw.storeWordAt(record, offset: nicerToldOffset, value: priority(0))
+	__Raw.storeWordAt(record, offset: makerNiceOffset, value: priority(0))
+	__Raw.storeWordAt(record, offset: childOffset, value: unset)
+	startThread(__Raw.loadAddress(record, offset: madeChildContextOffset))
+	while __Raw.loadAcquireAt(record, offset: childOffset) == unset 'untilItSays'
+		_ = futex(__Raw.displace(record, bytes: childOffset), operation: privately(linuxFutexWait), value: unset, deadline: 0)
 	end 'untilItSays'
-	__Raw.storeWord(record, offset: nicestOffset, value: reprioritize(0, nice: pastNicestValue))
-	__Raw.storeWord(record, offset: nicestToldOffset, value: priority(0))
-	__Raw.storeWord(record, offset: lowerOffset, value: reprioritize(0, nice: 0))
-	__Raw.storeWord(record, offset: finalToldOffset, value: priority(0))
-	setAndWake(__Raw.loadWord(record, offset: madeSchedulerOffset), round: record, offset: madeOffset)
+	__Raw.storeWordAt(record, offset: nicestOffset, value: reprioritize(0, nice: pastNicestValue))
+	__Raw.storeWordAt(record, offset: nicestToldOffset, value: priority(0))
+	__Raw.storeWordAt(record, offset: lowerOffset, value: reprioritize(0, nice: 0))
+	__Raw.storeWordAt(record, offset: finalToldOffset, value: priority(0))
+	setAndWake(__Raw.loadAddress(record, offset: madeSchedulerOffset), round: record, offset: madeOffset)
 	sleepsToTheEnd()
 	return 0
 end 'makesAThread'
 
-function saysWhatItHas(context Count) returns Count
+function saysWhatItHas(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
 	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
 	if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: mask, arg4: linuxSignalMaskBytes)) then panic("the mask of the thread was not read")
-	__Raw.storeWord(record, offset: childMaskOffset, value: __Raw.loadWord(mask, offset: 0))
-	__Raw.storeWord(record, offset: childThreadOffset, value: __Raw.syscall0(linuxSysGettid))
-	__Raw.storeWord(record, offset: childProcessOffset, value: __Raw.syscall0(linuxSysGetpid))
-	__Raw.storeWord(record, offset: childNiceOffset, value: priority(0))
-	__Raw.storeRelease(record, offset: childOffset, value: set)
-	_ = wake(__Raw.wrappingAdd(record, right: childOffset), flags: linuxFutexPrivateFlag)
+	__Raw.storeWordAt(record, offset: childMaskOffset, value: __Raw.loadWord(mask, offset: 0))
+	__Raw.storeWordAt(record, offset: childThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	__Raw.storeWordAt(record, offset: childProcessOffset, value: __Raw.syscall0(linuxSysGetpid))
+	__Raw.storeWordAt(record, offset: childNiceOffset, value: priority(0))
+	__Raw.storeReleaseAt(record, offset: childOffset, value: set)
+	_ = wake(__Raw.displace(record, bytes: childOffset), flags: linuxFutexPrivateFlag)
 	sleepsToTheEnd()
 	return 0
 end 'saysWhatItHas'
 
 function leaving()
 	let record = alloc(madeRecordBytes)
-	__Raw.storeWord(record, offset: madeOffset, value: unset)
+	__Raw.storeWordAt(record, offset: madeOffset, value: unset)
 	let scheduler = schedulerOfThread()
-	__Raw.storeWord(record, offset: makerThreadOffset, value: scheduler)
+	__Raw.storeWordAt(record, offset: makerThreadOffset, value: __Raw.addressBits(scheduler))
 	startUncounted(__Raw.codeAddress("exits"), record: record)
 	sleepUntil(scheduler, record: record, offset: madeOffset, bits: set, value: set)
-	let thread = __Raw.loadWord(record, offset: childThreadOffset)
+	let thread = __Raw.loadWordAt(record, offset: childThreadOffset)
 	print("exit: a thread that exits leaves the process, which goes on: {lookUntil(UnsignalledState.threadLeftSystem(thread), withinNanos: longNanos)}\n")
 	free(record)
 end 'leaving'
 
-function exits(context Count) returns Count
+function exits(context __Address) returns Count
 	let record = testThreadArgument(context)
-	__Raw.storeWord(record, offset: childThreadOffset, value: __Raw.syscall0(linuxSysGettid))
-	setAndWake(__Raw.loadWord(record, offset: makerThreadOffset), round: record, offset: madeOffset)
+	__Raw.storeWordAt(record, offset: childThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	setAndWake(__Raw.addressFromBits(__Raw.loadWordAt(record, offset: makerThreadOffset)), round: record, offset: madeOffset)
 	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
 	panic("a thread went on past its exit")
 end 'exits'
 
 function threadPointers()
 	let record = alloc(madeRecordBytes)
-	__Raw.storeWord(record, offset: madeOffset, value: unset)
+	__Raw.storeWordAt(record, offset: madeOffset, value: unset)
 	let scheduler = schedulerOfThread()
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("movesItsThreadPointer"), argument: record)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("movesItsThreadPointer"), argument: record)
 	sleepUntil(scheduler, record: record, offset: madeOffset, bits: set, value: set)
-	print("arch_prctl: where the system has the call, ARCH_SET_FS moves what the thread pointer addresses: {__Raw.loadWord(record, offset: childOffset) == set}\n")
+	print("arch_prctl: where the system has the call, ARCH_SET_FS moves what the thread pointer addresses: {__Raw.loadWordAt(record, offset: childOffset) == set}\n")
 	free(record)
 end 'threadPointers'
 
 #if arch(arm64)
 	// arm64 has no arch_prctl: a thread's pointer is a register that its own code writes.
-	function moved(context Count) returns bool
-		return context != 0
+	function moved(context __Address) returns bool
+		return context != __Raw.nullAddress()
 	end 'moved'
 #else
 	// moved points fs at a copy of the words around it, in which the context's word is then another, and back. No signal
 	// reaches a test's thread, and no call is made while fs is elsewhere.
-	function moved(context Count) returns bool
-		let top = __Raw.loadWord(context, offset: contextStackRootOffset)
-		let pointer = __Raw.wrappingAdd(top, right: threadPointerOffset)
+	function moved(context __Address) returns bool
+		let top = __Raw.loadAddress(context, offset: contextStackRootOffset)
+		let pointer = __Raw.displace(top, bytes: threadPointerOffset)
 		let copy = alloc(threadWordsBytes)
 		for at in 0 upto threadWordsBytes / wordBytes 'words'
-			__Raw.storeWord(copy, offset: at * wordBytes, value: __Raw.loadWord(top, offset: at * wordBytes))
+			__Raw.storeWordAt(copy, offset: at * wordBytes, value: __Raw.loadWordAt(top, offset: at * wordBytes))
 		end 'words'
-		let away = __Raw.syscall2(linuxSysArchPrctl, arg1: linuxArchSetFs, arg2: __Raw.wrappingAdd(copy, right: threadPointerOffset))
-		__Raw.storeWord(copy, offset: threadPointerOffset, value: movedMarker)
+		let away = __Raw.syscall2(linuxSysArchPrctl, arg1: linuxArchSetFs, arg2: __Raw.addressBits(__Raw.displace(copy, bytes: threadPointerOffset)))
+		__Raw.storeWordAt(copy, offset: threadPointerOffset, value: movedMarker)
 		let seen = __Raw.threadContext()
-		__Raw.storeWord(copy, offset: threadPointerOffset, value: context)
-		let back = __Raw.syscall2(linuxSysArchPrctl, arg1: linuxArchSetFs, arg2: pointer)
+		__Raw.storeAddress(copy, offset: threadPointerOffset, value: context)
+		let back = __Raw.syscall2(linuxSysArchPrctl, arg1: linuxArchSetFs, arg2: __Raw.addressBits(pointer))
 		free(copy)
-		return away == 0 and seen == movedMarker and back == 0 and __Raw.threadContext() == context
+		return away == 0 and seen == movedMarker and back == 0 and __Raw.threadContextRecord() == context
 	end 'moved'
 #endif
 
-function movesItsThreadPointer(context Count) returns Count
+function movesItsThreadPointer(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
-	__Raw.storeWord(record, offset: childOffset, value: set if moved(context) else unset)
+	__Raw.storeWordAt(record, offset: childOffset, value: set if moved(context) else unset)
 	setAndWake(schedulerOf(context), round: record, offset: madeOffset)
 	giveThreadBack(context)
 	return 0
 end 'movesItsThreadPointer'
 
-function futex(address Count, operation Count, value Count, deadline Count) returns Count
-	return __Raw.syscall4(linuxSysFutex, arg1: address, arg2: operation, arg3: value, arg4: deadline)
+function futex(address __Address, operation Count, value Count, deadline Count) returns Count
+	return __Raw.syscall4(linuxSysFutex, arg1: __Raw.addressBits(address), arg2: operation, arg3: value, arg4: deadline)
 end 'futex'
 
 function privately(operation Count) returns Count
 	return operation or linuxFutexPrivateFlag
 end 'privately'
 
-function wake(address Count, flags Count) returns Count
+function wake(address __Address, flags Count) returns Count
 	return futex(address, operation: linuxFutexWake or flags, value: 1, deadline: 0)
 end 'wake'
 
 function refusals()
 	let word = alloc(2 * wordBytes)
-	__Raw.storeWord(word, offset: 0, value: 0)
+	__Raw.storeWordAt(word, offset: 0, value: 0)
 	print("futex: a wait on a word that holds another value: {answerName(futex(word, operation: privately(linuxFutexWait), value: 1, deadline: 0))}\n")
 	print("futex: a wake of a word that no thread waits on: {answerName(wake(word, flags: linuxFutexPrivateFlag))}\n")
 	let timed = waiter(word, flags: linuxFutexPrivateFlag, nanos: shortNanos)
-	_ = startWait(__Raw.codeAddress("waitsOnFutex"), record: timed)
+	_ = startWait(__Raw.codeOf("waitsOnFutex"), record: timed)
 	let ended = awaitWait(timed)
-	print("futex: a wait that its deadline ends: {answerName(ended)}, after the time asked: {__Raw.loadWord(timed, offset: waitNanosOffset) >= shortNanos}\n")
+	print("futex: a wait that its deadline ends: {answerName(ended)}, after the time asked: {__Raw.loadWordAt(timed, offset: waitNanosOffset) >= shortNanos}\n")
 	free(timed)
 	let time = __Raw.frameBuffer(linuxTimespecBytes)
 	__Raw.storeWord(time, offset: 0, value: 0)
 	__Raw.storeWord(time, offset: linuxTimespecNanosOffset, value: nanosPerSecond)
 	print("futex: a deadline whose nanoseconds are a second: {answerName(futex(word, operation: privately(linuxFutexWait), value: 0, deadline: time))}\n")
-	print("futex: a word at an address that is no multiple of 4: {answerName(futex(__Raw.wrappingAdd(word, right: 1), operation: privately(linuxFutexWait), value: 0, deadline: 0))}\n")
-	print("futex: a wait on a word that is not mapped: {answerName(futex(faultingAddress, operation: privately(linuxFutexWait), value: 0, deadline: 0))}\n")
+	print("futex: a word at an address that is no multiple of 4: {answerName(futex(__Raw.displace(word, bytes: 1), operation: privately(linuxFutexWait), value: 0, deadline: 0))}\n")
+	print("futex: a wait on a word that is not mapped: {answerName(futex(__Raw.addressFromBits(faultingAddress), operation: privately(linuxFutexWait), value: 0, deadline: 0))}\n")
 	free(word)
 end 'refusals'
 
 // waitsOnFutex waits on the word of its record's argument for the deadline that the record asks, 0 for none, and leaves there
 // how long the wait was.
-function waitsOnFutex(context Count) returns Count
+function waitsOnFutex(context __Address) returns Count
 	let record = testThreadArgument(context)
-	let word = __Raw.loadWord(record, offset: waitArgumentOffset)
-	let flags = __Raw.loadWord(record, offset: waitFlagsOffset)
-	let asked = __Raw.loadWord(record, offset: waitNanosOffset)
+	let word = __Raw.loadWordAt(record, offset: waitArgumentOffset)
+	let flags = __Raw.loadWordAt(record, offset: waitFlagsOffset)
+	let asked = __Raw.loadWordAt(record, offset: waitNanosOffset)
 	let time = __Raw.frameBuffer(linuxTimespecBytes)
 	storeTimespec(time, nanos: asked)
 	let deadline = 0 as Count if asked == 0 else time
 	beginWait(context)
 	let began = monotonicNanos()
-	let result = futex(word, operation: linuxFutexWait or flags, value: 0, deadline: deadline)
-	__Raw.storeWord(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
+	let result = futex(__Raw.addressFromBits(word), operation: linuxFutexWait or flags, value: 0, deadline: deadline)
+	__Raw.storeWordAt(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
 	endWait(context, result: result)
 	return 0
 end 'waitsOnFutex'
 
 // waiter is the record of a new thread that waits on word.
-function waiter(word Count, flags Count, nanos Count) returns Count
+function waiter(word __Address, flags Count, nanos Count) returns __Address
 	let record = alloc(futexRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: word)
-	__Raw.storeWord(record, offset: waitFlagsOffset, value: flags)
-	__Raw.storeWord(record, offset: waitNanosOffset, value: nanos)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: __Raw.addressBits(word))
+	__Raw.storeWordAt(record, offset: waitFlagsOffset, value: flags)
+	__Raw.storeWordAt(record, offset: waitNanosOffset, value: nanos)
 	return record
 end 'waiter'
 
 function wakes()
 	let word = alloc(wordBytes)
-	__Raw.storeWord(word, offset: 0, value: 0)
-	let code = __Raw.codeAddress("waitsOnFutex")
+	__Raw.storeWordAt(word, offset: 0, value: 0)
+	let code = __Raw.codeOf("waitsOnFutex")
 	let first = waiter(word, flags: linuxFutexPrivateFlag, nanos: 0)
 	_ = startWait(code, record: first)
 	let second = waiter(word, flags: linuxFutexPrivateFlag, nanos: 0)
@@ -369,18 +369,18 @@ end 'wakes'
 // broken has SIGUSR1 reach a thread in a wait, and says whether the wait was made again, by the wake that then ends it.
 function broken(how String, nanos Count, made bool)
 	let word = alloc(wordBytes)
-	__Raw.storeWord(word, offset: 0, value: 0)
+	__Raw.storeWordAt(word, offset: 0, value: 0)
 	let record = waiter(word, flags: linuxFutexPrivateFlag, nanos: nanos)
-	let thread = startWait(__Raw.codeAddress("waitsOnFutex"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsOnFutex"), record: record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	if made 'again'
 		awaitHandled(record)
 		let woken = wake(word, flags: linuxFutexPrivateFlag)
 		let result = awaitWait(record)
-		print("futex: a wait {how} broke off is made again: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, a wake of {answerName(woken)}, {answerName(result)}\n")
+		print("futex: a wait {how} broke off is made again: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, a wake of {answerName(woken)}, {answerName(result)}\n")
 	end 'again' else 'ended'
 		let result = awaitWait(record)
-		print("futex: a wait {how} broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+		print("futex: a wait {how} broke off: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	end 'ended'
 	free(record)
 	free(word)
@@ -389,24 +389,24 @@ end 'broken'
 function leftAlone()
 	ignoreSignal(linuxSigusr2)
 	let word = alloc(wordBytes)
-	__Raw.storeWord(word, offset: 0, value: 0)
+	__Raw.storeWordAt(word, offset: 0, value: 0)
 	let record = waiter(word, flags: linuxFutexPrivateFlag, nanos: leftAloneNanos)
-	let thread = startWait(__Raw.codeAddress("waitsOnFutex"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsOnFutex"), record: record)
 	threadSignalled(thread, signal: linuxSigusr2)
 	let result = awaitWait(record)
-	print("futex: a wait that an ignored signal was sent to goes on to its deadline: {answerName(result)}, after the time asked: {__Raw.loadWord(record, offset: waitNanosOffset) >= leftAloneNanos}\n")
+	print("futex: a wait that an ignored signal was sent to goes on to its deadline: {answerName(result)}, after the time asked: {__Raw.loadWordAt(record, offset: waitNanosOffset) >= leftAloneNanos}\n")
 	free(record)
 	free(word)
 end 'leftAlone'
 
 function freeLock()
 	let word = alloc(wordBytes)
-	__Raw.storeWord(word, offset: 0, value: 0)
+	__Raw.storeWordAt(word, offset: 0, value: 0)
 	var taken = futex(word, operation: linuxFutexTrylockPi, value: 0, deadline: 0)
 	// The system may lack the memory at one call and have it at the next.
 	while failed(taken) and errnoOf(taken) == linuxEnomem 'again'
 		taken = futex(word, operation: linuxFutexTrylockPi, value: 0, deadline: 0)
 	end 'again'
-	print("futex: a lock that no thread holds, by FUTEX_TRYLOCK_PI: {answerName(taken)}, and its word is the id of the thread: {__Raw.loadWord(word, offset: 0) == __Raw.syscall0(linuxSysGettid)}\n")
+	print("futex: a lock that no thread holds, by FUTEX_TRYLOCK_PI: {answerName(taken)}, and its word is the id of the thread: {__Raw.loadWordAt(word, offset: 0) == __Raw.syscall0(linuxSysGettid)}\n")
 	free(word)
 end 'freeLock'

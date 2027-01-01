@@ -187,11 +187,13 @@ function withFigures(text String, abi String, at String) returns String
 end 'withFigures'
 
 // abiBytes are the bytes of the constant name of the ABI table abi, whose rows of constants hold, between tabs, `const`, the
-// name, the value on x64 and whether it counts words.
+// name, the value on x64 and whether it counts words. A name that a `field` row gives, after the record's name, has the value
+// that the table's generator lays it at (generatedBytes).
 function abiBytes(name String, abi String, at String) returns Count
 	for line in abi.split("\n") 'rows'
 		let cells = line.split("\t")
 		if cells.count() < 4 then continue 'rows'
+		if cells.get(0) == "field" and cells.get(2) == name then return generatedBytes(name, at: at)
 		if cells.get(0) != "const" or cells.get(1) != name then continue 'rows'
 		let uncounted = "{at}: the constant `{name}` of the ABI table is no count of bytes or words"
 		let value = try Count.fromString(cells.get(2)) otherwise panic("{uncounted}")
@@ -202,6 +204,19 @@ function abiBytes(name String, abi String, at String) returns Count
 	end 'rows'
 	panic("{at}: the ABI table has no constant `{name}`")
 end 'abiBytes'
+
+// generatedBytes is the value of the constant name in the layout that the ABI table's generator writes for the machine model.
+function generatedBytes(name String, at String) returns Count
+	let start = "let {name} = "
+	let layout = driver.readText(FilePath.joinedSpelling(checkoutRootOfTests(), name: "{project.compilerDirName}/dev/model/layout_gen.maxon"))
+	for line in layout.split("\n") 'lines'
+		if not line.startsWith(start) then continue 'lines'
+		var words = line.sliceBytes(start.byteLength(), endPos: line.byteLength()).split(" ")
+		let value = try words.remove(0) otherwise panic("modelplants: a split of a text has a first part")
+		return try Count.fromString(value) otherwise panic("{at}: the generated layout gives `{name}` no number")
+	end 'lines'
+	panic("{at}: the generated layout has no constant `{name}`")
+end 'generatedBytes'
 
 // plantPlaces are the places in text where the old text of a row stands as whole lines, counted where they overlap too.
 function plantPlaces(text String, oldText String) returns project.CountList

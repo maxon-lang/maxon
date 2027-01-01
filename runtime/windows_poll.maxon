@@ -155,8 +155,8 @@
 		if base == 0 then return noEntry
 		let group = groupAcquire()
 		if group == noGroup then return noEntry
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let entry = entryTake(scheduler, kind: entryKindSocket, handle: socket)
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
+		let entry = entryTake(__Raw.addressBits(scheduler), kind: entryKindSocket, handle: socket)
 		__Raw.storeWord(entry, offset: pollBaseOffset, value: base)
 		__Raw.storeWord(entry, offset: pollGroupOffset, value: group)
 		__Raw.storeRelease(entry, offset: pollStateOffset, value: 0)
@@ -201,7 +201,7 @@
 		var more = false
 		let list = pollNext(entry, list: pollRefused(entry, besides: bit, list: noGreen), more: more)
 		let context = __Raw.threadContext()
-		if list != noGreen then injectGreenList(schedulerOf(context), proc: __Raw.loadWord(context, offset: contextProcOffset), list: list)
+		if list != noGreen then injectGreenList(schedulerOf(__Raw.addressFromBits(context)), proc: __Raw.addressFromBits(__Raw.loadWord(context, offset: contextProcOffset)), list: __Raw.addressFromBits(list))
 		return false
 	end 'pollWant'
 
@@ -258,11 +258,11 @@
 	// completion is owed from before the cancel (schedOwedOffset). The hold is let go last (pollLetGo): the completion waits for that
 	// (pollNext), and may then give the entry back.
 	function pollSettle(entry Count)
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		while true 'settle'
 			let state = __Raw.loadAcquire(entry, offset: pollStateOffset)
 			if pollUnfit(state) 'cancels'
-				_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: 1)
+				_ = __Raw.atomicAdd(__Raw.addressBits(scheduler), offset: schedOwedOffset, value: 1)
 				_ = pollStateChange(entry, add: pollOwed, keeping: pollAll)
 				_ = holdAt(scheduler, hold: testHoldPollCancelCall, mark: testPollCancelHeld, bits: testPollCancelHeld, value: 0, blocking: false)
 				if not testHeld(scheduler, bits: testHoldPollCancel) then pollCancel(entry)
@@ -280,20 +280,20 @@
 		var waiter = noThread
 		if (state and pollWaited) != 0 then waiter = __Raw.loadAcquire(entry, offset: pollWaiterOffset)
 		if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and keeping and pollWithout(pollHeld or pollWaited)) != state then return false
-		if waiter != noThread then semawakeup(threadBlock(waiter))
+		if waiter != noThread then semawakeup(threadBlock(__Raw.addressFromBits(waiter)))
 		return true
 	end 'pollLetGo'
 
 	// pollOwedDone is the end of what a completion was owed for, where the state it was found in says that it was.
 	function pollOwedDone(state Count)
-		if (state and pollOwed) != 0 then _ = __Raw.atomicAdd(schedulerOf(__Raw.threadContext()), offset: schedOwedOffset, value: stepDown)
+		if (state and pollOwed) != 0 then _ = __Raw.atomicAdd(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))), offset: schedOwedOffset, value: stepDown)
 	end 'pollOwedDone'
 
 	// pollStarted makes the poll of an entry for the modes of a state, which the caller holds (pollStarting), and says whether the
 	// system took it; one that it did not take leaves the hold to the caller. A change that came since found the poll held, so what it
 	// asks for is seen to here (pollSettle).
 	function pollStarted(entry Count, state Count) returns bool
-		_ = holdAt(schedulerOf(__Raw.threadContext()), hold: testHoldPollStart, mark: testPollStartHeld, bits: testPollStartHeld, value: 0, blocking: false)
+		_ = holdAt(schedulerOf(__Raw.addressFromBits(__Raw.threadContext())), hold: testHoldPollStart, mark: testPollStartHeld, bits: testPollStartHeld, value: 0, blocking: false)
 		if not pollStart(entry, state: state) then return false
 		pollSettle(entry)
 		return true
@@ -320,7 +320,7 @@
 	// the cancel took hold or the poll had completed.
 	function pollCancel(entry Count)
 		let handle = __Raw.loadWord(__Raw.loadWord(entry, offset: pollGroupOffset), offset: groupHandleOffset)
-		_ = __Raw.callHost3(winsockFunction(ntCancelIoFileExSlot), arg1: handle, arg2: __Raw.wrappingAdd(entry, right: pollStatusOffset), arg3: __Raw.wrappingAdd(threadBlock(__Raw.threadContext()), right: threadBlockClockOffset))
+		_ = __Raw.callHost3(winsockFunction(ntCancelIoFileExSlot), arg1: handle, arg2: __Raw.wrappingAdd(entry, right: pollStatusOffset), arg3: __Raw.wrappingAdd(__Raw.addressBits(threadBlock(__Raw.addressFromBits(__Raw.threadContext()))), right: threadBlockClockOffset))
 	end 'pollCancel'
 
 	// pollRelease is the close of a socket's entry: it says the socket is closing and wants nothing, which has the poll that is pending
@@ -394,7 +394,7 @@
 	// the entry and its cancel is of this poll: the take spins as wordWait does, and then sleeps (pollSleep).
 	function pollNext(entry Count, list Count, mutates more bool) returns Count
 		let context = __Raw.threadContext()
-		let spin = __Raw.loadWord(schedulerOf(context), offset: schedSpinOffset)
+		let spin = __Raw.loadWord(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(context))), offset: schedSpinOffset)
 		var told = list
 		var round = 0 as Count
 		while true 'next'
@@ -420,7 +420,7 @@
 			end 'wanted'
 			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and pollWithout(pollPending or pollOwed)) == state 'ended'
 				pollOwedDone(state)
-				if (state and pollClosing) != 0 then pollClosed(schedulerOf(context), entry: entry)
+				if (state and pollClosing) != 0 then pollClosed(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(context))), entry: entry)
 				return told
 			end 'ended'
 		end 'next'
@@ -435,7 +435,7 @@
 	// same sema, and on Windows two wakes of the thread's event are one.
 	function pollSleep(entry Count, context Count, state Count)
 		if (state and pollWaited) != 0 then panic("runtime: a second take of a socket's poll sleeps until the poll is let go")
-		testMarkOnce(schedulerOf(context), hold: testHoldPollCancelCall, mark: testPollTakeWaits)
+		testMarkOnce(schedulerOf(__Raw.addressFromBits(context)), hold: testHoldPollCancelCall, mark: testPollTakeWaits)
 		pollSlept(entry, context: context, state: state)
 	end 'pollSleep'
 
@@ -444,45 +444,45 @@
 	function pollSlept(entry Count, context Count, state Count)
 		__Raw.askWholeStack()
 		__Raw.storeRelease(entry, offset: pollWaiterOffset, value: context)
-		if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state or pollWaited) == state then semasleep(semaBlock(context))
+		if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state or pollWaited) == state then semasleep(semaBlock(__Raw.addressFromBits(context)))
 	end 'pollSlept'
 
 	// groupAcquire is the group of AFD handles that a new socket joins, whose count of sockets it raises, or noGroup where a handle cannot
 	// be opened.
 	function groupAcquire() returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		let table = winsockTable()
 		while true 'acquire'
 			lock(scheduler, offset: schedLockOffset)
 			let group = __Raw.loadWord(table, offset: winsockGroupsOffset)
 			if group != noGroup 'room'
-				let count = addWord(group, offset: groupCountOffset, change: 1)
+				let count = addWord(__Raw.addressFromBits(group), offset: groupCountOffset, change: 1)
 				if count == afdGroupSockets then groupUnlink(table, group: group)
 				unlock(scheduler, offset: schedLockOffset)
 				return group
 			end 'room'
 			unlock(scheduler, offset: schedLockOffset)
-			if not groupMake(scheduler, table: table) then return noGroup
+			if not groupMake(__Raw.addressBits(scheduler), table: table) then return noGroup
 		end 'acquire'
 	end 'groupAcquire'
 
 	// groupMake opens an AFD handle and adds a group of it, with no sockets, to those with room, and says whether it could.
 	function groupMake(scheduler Count, table Count) returns bool
-		lock(scheduler, offset: schedLockOffset)
-		var group = listPop(table, head: winsockSpareGroupsOffset, link: groupNextOffset)
-		unlock(scheduler, offset: schedLockOffset)
-		if group == noGroup then group = carve(scheduler, bytes: groupBytes)
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		var group = listPop(__Raw.addressFromBits(table), head: winsockSpareGroupsOffset, link: groupNextOffset)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		if group == __Raw.nullAddress() then group = __Raw.addressFromBits(carve(scheduler, bytes: groupBytes))
 		let handle = afdOpen(scheduler)
-		lock(scheduler, offset: schedLockOffset)
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
 		if handle == 0 'refused'
-			listPush(table, head: winsockSpareGroupsOffset, item: group, link: groupNextOffset)
-			unlock(scheduler, offset: schedLockOffset)
+			listPush(__Raw.addressFromBits(table), head: winsockSpareGroupsOffset, item: group, link: groupNextOffset)
+			unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
 			return false
 		end 'refused'
-		__Raw.storeWord(group, offset: groupHandleOffset, value: handle)
-		__Raw.storeWord(group, offset: groupCountOffset, value: 0)
-		groupPush(table, group: group)
-		unlock(scheduler, offset: schedLockOffset)
+		__Raw.storeWord(__Raw.addressBits(group), offset: groupHandleOffset, value: handle)
+		__Raw.storeWord(__Raw.addressBits(group), offset: groupCountOffset, value: 0)
+		groupPush(table, group: __Raw.addressBits(group))
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
 		return true
 	end 'groupMake'
 
@@ -513,18 +513,18 @@
 	// first to be given sockets, so that the groups fill from those that were fullest; one that is left empty is closed unless it
 	// is the only group with room, which is kept for the next socket.
 	function groupRelease(group Count)
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		let table = winsockTable()
 		var handle = 0 as Count
 		lock(scheduler, offset: schedLockOffset)
-		let count = addWord(group, offset: groupCountOffset, change: stepDown)
+		let count = addWord(__Raw.addressFromBits(group), offset: groupCountOffset, change: stepDown)
 		if count == afdGroupLastRoom 'wasFull'
 			groupPush(table, group: group)
 		end 'wasFull' else 'room'
 			if count == 0 and (__Raw.loadWord(group, offset: groupPreviousOffset) != noGroup or __Raw.loadWord(group, offset: groupNextOffset) != noGroup) 'empty'
 				groupUnlink(table, group: group)
 				handle = __Raw.loadWord(group, offset: groupHandleOffset)
-				listPush(table, head: winsockSpareGroupsOffset, item: group, link: groupNextOffset)
+				listPush(__Raw.addressFromBits(table), head: winsockSpareGroupsOffset, item: __Raw.addressFromBits(group), link: groupNextOffset)
 			end 'empty'
 		end 'room'
 		unlock(scheduler, offset: schedLockOffset)
@@ -535,9 +535,9 @@
 	function afdOpen(scheduler Count) returns Count
 		let name = wideOf(afdDeviceName)
 		let block = allocUncounted(ntOpenBytes)
-		storeObjectName(block, root: 0, name: name, units: wideLength(name), flags: 0)
-		let status = ntCreateFileCall(winsockFunction(ntCreateFileSlot), block: block, access: synchronizeAccess, attributes: 0, share: afdShare, disposition: afdOpenExisting, options: 0)
-		let handle = __Raw.loadWord(block, offset: openHandleOffset)
+		storeObjectName(__Raw.addressBits(block), root: 0, name: __Raw.addressBits(name), units: wideLength(name), flags: 0)
+		let status = ntCreateFileCall(winsockFunction(ntCreateFileSlot), block: __Raw.addressBits(block), access: synchronizeAccess, attributes: 0, share: afdShare, disposition: afdOpenExisting, options: 0)
+		let handle = __Raw.loadWord(__Raw.addressBits(block), offset: openHandleOffset)
 		freeUncounted(block)
 		freeUncounted(name)
 		if status != statusSuccess then return 0

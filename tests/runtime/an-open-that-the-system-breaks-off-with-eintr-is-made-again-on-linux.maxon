@@ -28,9 +28,9 @@
 	// The place of an openat's mode among its arguments, 0 for the first.
 	let testModeArgument = 3 as Count
 
-	function testAnswers(context Count)
+	function testAnswers(context __Address)
 		let words = testThreadArgument(context)
-		let calls = __Raw.loadWord(words, offset: testCallsOffset)
+		let calls = __Raw.loadWordAt(words, offset: testCallsOffset)
 		var refused = 0 as Count
 		var over = false
 		while not over 'answers'
@@ -40,7 +40,7 @@
 				if not last then refused = __Raw.wrappingAdd(refused, right: 1)
 			end 'taken'
 		end 'answers'
-		__Raw.storeWord(words, offset: testRefusedOffset, value: refused)
+		__Raw.storeWordAt(words, offset: testRefusedOffset, value: refused)
 		countTold(words, offset: testOverOffset)
 		endTestThread(context)
 	end 'testAnswers'
@@ -54,20 +54,20 @@ function main() returns ExitCode
 		_ = schedPin()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		__Raw.storeWord(words, offset: testCallsOffset, value: callsHandedOver(linuxSysOpenat, argument: testModeArgument, value: testMode))
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAnswers"), argument: words)
+		__Raw.storeWordAt(words, offset: testCallsOffset, value: callsHandedOver(linuxSysOpenat, argument: testModeArgument, value: testMode))
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testAnswers"), argument: words)
 		var fd = openPath("/", flags: linuxOpenReadOnly, mode: testMode)
 		print("the open gives a file: {"no, errno {errnoOf(fd)}" if failed(fd) else "yes"}\n")
 		// Where the runtime gave up, the other thread still waits for the opens that it is to answer.
 		let path = cPathOf("/")
 		while interrupted(fd) 'left'
-			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenReadOnly, arg4: testMode)
+			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: __Raw.addressBits(path), arg3: linuxOpenReadOnly, arg4: testMode)
 		end 'left'
 		freeUncounted(path)
 		awaitCount(words, offset: testOverOffset, count: 1)
-		print("opens answered with EINTR before it: {__Raw.loadWord(words, offset: testRefusedOffset)}\n")
+		print("opens answered with EINTR before it: {__Raw.loadWordAt(words, offset: testRefusedOffset)}\n")
 		if not failed(fd) then closeFd(fd)
-		closeFd(__Raw.loadWord(words, offset: testCallsOffset))
+		closeFd(__Raw.loadWordAt(words, offset: testCallsOffset))
 		_ = schedUnpin()
 	#endif
 	return 0

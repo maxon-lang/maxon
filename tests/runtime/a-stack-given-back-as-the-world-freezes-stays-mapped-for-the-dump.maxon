@@ -30,29 +30,29 @@ function main() returns ExitCode
 	__Raw.exitProcess(0)
 end 'main'
 
-function testFreeze(scheduler Count)
+function testFreeze(scheduler __Address)
 	// Main passes no scheduling point from the freeze on.
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
 	let shared = alloc(testRecordBytes)
 	for word in 0 upto testRecordBytes / wordBytes 'clear'
-		__Raw.storeWord(shared, offset: word * wordBytes, value: 0)
+		__Raw.storeWordAt(shared, offset: word * wordBytes, value: 0)
 	end 'clear'
 	let putter = greenSpawn(__Raw.codeAddress("testPutter"))
-	greenSetArgument(putter, index: 0, value: shared)
-	greenReady(putter)
-	while __Raw.loadAcquire(shared, offset: testContextOffset) == noThread 'starts'
+	greenSetArgument(putter, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(putter))
+	while __Raw.loadAddressAcquire(shared, offset: testContextOffset) == __Raw.nullAddress() 'starts'
 		__Raw.spinPause()
 	end 'starts'
-	if __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: __Raw.threadContext()) != unset then panic("the world was frozen already")
-	let block = semaBlock(__Raw.loadAcquire(shared, offset: testContextOffset))
-	__Raw.storeRelease(shared, offset: testBeginOffset, value: set)
+	if __Raw.compareExchangeAt(scheduler, offset: schedDumpOffset, expected: unset, desired: __Raw.threadContext()) != unset then panic("the world was frozen already")
+	let block = semaBlock(__Raw.loadAddressAcquire(shared, offset: testContextOffset))
+	__Raw.storeReleaseAt(shared, offset: testBeginOffset, value: set)
 	notewakeup(block, offset: threadBlockParkOffset)
-	while __Raw.loadAcquire(block, offset: threadBlockParkOffset) == noteWoken 'stops'
-		if __Raw.loadAcquire(shared, offset: testDoneOffset) == set then testFail("a stack was given away while the world was frozen\n")
+	while __Raw.loadAcquireAt(block, offset: threadBlockParkOffset) == noteWoken 'stops'
+		if __Raw.loadAcquireAt(shared, offset: testDoneOffset) == set then testFail("a stack was given away while the world was frozen\n")
 		__Raw.spinPause()
 	end 'stops'
 	for i in 0 upto testStacks 'stacks'
-		let span = __Raw.loadWord(shared, offset: testStacksOffset + i * wordBytes)
+		let span = __Raw.loadWordAt(shared, offset: testStacksOffset + i * wordBytes)
 		if __Raw.loadWord(testTopWord(span), offset: 0) != span then testFail("the top of a stack was written over\n")
 	end 'stacks'
 end 'testFreeze'
@@ -69,30 +69,30 @@ function testTopWord(span Count) returns Count
 end 'testTopWord'
 
 function testPutter(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let context = __Raw.threadContext()
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let context = __Raw.threadContextRecord()
 	for i in 0 upto testStacks 'make'
-		let span = __Raw.onWorkerStack(__Raw.codeAddress("testTaken"), arg1: context)
+		let span = __Raw.onWorkerStack(__Raw.codeAddress("testTaken"), arg1: __Raw.addressBits(context))
 		__Raw.storeWord(testTopWord(span), offset: 0, value: span)
-		__Raw.storeWord(shared, offset: testStacksOffset + i * wordBytes, value: span)
+		__Raw.storeWordAt(shared, offset: testStacksOffset + i * wordBytes, value: span)
 	end 'make'
-	__Raw.storeRelease(shared, offset: testContextOffset, value: context)
-	while __Raw.loadAcquire(shared, offset: testBeginOffset) == unset 'waits'
+	__Raw.storeAddressRelease(shared, offset: testContextOffset, value: context)
+	while __Raw.loadAcquireAt(shared, offset: testBeginOffset) == unset 'waits'
 		__Raw.spinPause()
 	end 'waits'
-	_ = __Raw.onWorkerStack(__Raw.codeAddress("testPut"), arg1: shared)
-	__Raw.storeRelease(shared, offset: testDoneOffset, value: set)
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testPut"), arg1: __Raw.addressBits(shared))
+	__Raw.storeReleaseAt(shared, offset: testDoneOffset, value: set)
 	return 0
 end 'testPutter'
 
 // Stacks are taken and put on a thread's own stack alone.
 function testTaken(context Count) returns Count
-	return takeStack(context, scheduler: schedulerOfThread(), class: firstStackClass())
+	return takeStack(context, scheduler: __Raw.addressBits(schedulerOfThread()), class: firstStackClass())
 end 'testTaken'
 
 function testPut(shared Count) returns Count
 	for i in 0 upto testStacks 'put'
-		putFreeStack(__Raw.threadContext(), scheduler: schedulerOfThread(), span: __Raw.loadWord(shared, offset: testStacksOffset + i * wordBytes))
+		putFreeStack(__Raw.threadContextRecord(), scheduler: schedulerOfThread(), span: __Raw.addressFromBits(__Raw.loadWord(shared, offset: testStacksOffset + i * wordBytes)))
 	end 'put'
 	return 0
 end 'testPut'

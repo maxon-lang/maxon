@@ -95,23 +95,23 @@ function say(text String)
 end 'say'
 
 // modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
-function modeOf(args Count) returns String
+function modeOf(args __Address) returns String
 	if collectionLength(args) < 2 then return ""
 	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	let length = __Raw.stringLengthAt(data, offset: offset)
-	let room = __Raw.stringRoom(length)
-	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	let data = __Raw.loadAddress(args, offset: arrayDataOffset)
+	let length = __Raw.heldStringLength(data, offset: offset)
+	let room = __Raw.stringRoomAddress(length)
+	if length != 0 then copyBytes(__Raw.heldStringBytes(data, offset: offset), target: room, count: length)
 	return stringOfRoom(room, length: length)
 end 'modeOf'
 
 // dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
-function dropArguments(args Count)
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+function dropArguments(args __Address)
+	let data = __Raw.loadAddress(args, offset: arrayDataOffset)
 	for index in 0 upto collectionLength(args) 'each'
 		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
-			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		if not holdsInline(__Raw.heldStringLength(data, offset: offset)) 'room'
+			__Raw.freeStringRoomAt(__Raw.heldStringBytes(data, offset: offset))
 		end 'room'
 	end 'each'
 	free(data)
@@ -127,7 +127,7 @@ function main() returns ExitCode
 	if streq(mode, right: watchedMode) then role = watchedRole
 	let started = greenSpawn(__Raw.codeAddress("coordinator"))
 	greenSetArgument(started, index: 0, value: role)
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	let code = greenAwait(started)
 	if code == 0 then return 0
 	if code == watchRefusedCode then return 3
@@ -171,11 +171,11 @@ end 'watchedChild'
 function harness() returns Count
 	let result = alloc(runResultBytes)
 	runOnPseudoConsole(unwatchedMode, result: result)
-	let unwatchedCode = __Raw.loadWord(result, offset: resultCodeOffset)
-	let unwatchedMillis = __Raw.loadWord(result, offset: resultMillisOffset)
+	let unwatchedCode = __Raw.loadWordAt(result, offset: resultCodeOffset)
+	let unwatchedMillis = __Raw.loadWordAt(result, offset: resultMillisOffset)
 	runOnPseudoConsole(watchedMode, result: result)
-	let watchedCode = __Raw.loadWord(result, offset: resultCodeOffset)
-	let watchedMillis = __Raw.loadWord(result, offset: resultMillisOffset)
+	let watchedCode = __Raw.loadWordAt(result, offset: resultCodeOffset)
+	let watchedMillis = __Raw.loadWordAt(result, offset: resultMillisOffset)
 	free(result)
 	say("a program that watches nothing is ended by the close of its console with the system's default: {unwatchedCode == controlCExit}\n")
 	say("a program that watches the terminate signal takes the close, finishes its work and exits 0: {watchedCode == 0}\n")
@@ -188,23 +188,23 @@ end 'harness'
 // runOnPseudoConsole starts this program as a child of a mode on a pseudo console of its own, waits for its ready line, closes the
 // console and waits for the child to end. Into result it stores the child's exit code, or childOutlived for a child that was still
 // there after endWaitMs (which is then ended by its handle), and the milliseconds from the close to its end.
-function runOnPseudoConsole(mode String, result Count)
+function runOnPseudoConsole(mode String, result __Address)
 	let outputEnds = alloc(pipeEndBytes)
 	let inputEnds = alloc(pipeEndBytes)
 	// The child writes the console's output pipe, whose end that this program reads is overlapped and waits on the event queue; the
 	// console reads the input pipe, which this program holds open and writes nothing.
-	if eventChildPipe(outputEnds, childWrites: true) != 0 then panic("the pseudo console's output pipe was not made")
-	if eventChildPipe(inputEnds, childWrites: false) != 0 then panic("the pseudo console's input pipe was not made")
-	let ourOutput = __Raw.loadWord(outputEnds, offset: 0)
-	let consoleOutput = __Raw.loadWord(outputEnds, offset: wordBytes)
-	let consoleInput = __Raw.loadWord(inputEnds, offset: 0)
-	let ourInput = __Raw.loadWord(inputEnds, offset: wordBytes)
+	if eventChildPipe(__Raw.addressBits(outputEnds), childWrites: true) != 0 then panic("the pseudo console's output pipe was not made")
+	if eventChildPipe(__Raw.addressBits(inputEnds), childWrites: false) != 0 then panic("the pseudo console's input pipe was not made")
+	let ourOutput = __Raw.loadWordAt(outputEnds, offset: 0)
+	let consoleOutput = __Raw.loadWordAt(outputEnds, offset: wordBytes)
+	let consoleInput = __Raw.loadWordAt(inputEnds, offset: 0)
+	let ourInput = __Raw.loadWordAt(inputEnds, offset: wordBytes)
 	free(outputEnds)
 	free(inputEnds)
 	let consoleHandle = alloc(handleBytes)
-	let created = dword(__Raw.callImport5("CreatePseudoConsole", arg1: consoleSize, arg2: consoleInput, arg3: consoleOutput, arg4: 0, arg5: consoleHandle))
+	let created = dword(__Raw.importCall5("CreatePseudoConsole", arg1: consoleSize, arg2: consoleInput, arg3: consoleOutput, arg4: 0, arg5: consoleHandle))
 	if created != 0 then panic("CreatePseudoConsole failed with {created}: no pseudo console on this system")
-	let console = __Raw.loadWord(consoleHandle, offset: 0)
+	let console = __Raw.loadWordAt(consoleHandle, offset: 0)
 	free(consoleHandle)
 	// The console holds its own copies of the ends it was given.
 	closeHandle(consoleInput)
@@ -213,8 +213,8 @@ function runOnPseudoConsole(mode String, result Count)
 	if entry == noEntry then panic("the event queue refused the console's output pipe")
 	let process = alloc(processInformationBytes)
 	startOnConsole(mode, console: console, process: process)
-	let child = __Raw.loadWord(process, offset: 0)
-	let thread = __Raw.loadWord(process, offset: processInformationThreadOffset)
+	let child = __Raw.loadWordAt(process, offset: 0)
+	let thread = __Raw.loadWordAt(process, offset: processInformationThreadOffset)
 	free(process)
 	closeHandle(thread)
 	let ready = waitForReady(entry)
@@ -222,12 +222,12 @@ function runOnPseudoConsole(mode String, result Count)
 		_ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
 		panic("the child of mode {mode} did not say {readyWord} on its pseudo console")
 	end 'unready'
-	let closedAt = nanotime(__Raw.threadContext())
+	let closedAt = nanotime(__Raw.threadContextRecord())
 	enterBlocking()
 	_ = __Raw.callImport1("ClosePseudoConsole", arg1: console)
 	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: endWaitMs))
 	exitBlocking()
-	let endedAt = nanotime(__Raw.threadContext())
+	let endedAt = nanotime(__Raw.threadContextRecord())
 	var code = childOutlived
 	if waited == waitSignalled 'ended'
 		var exitCode = 0 as Count
@@ -235,8 +235,8 @@ function runOnPseudoConsole(mode String, result Count)
 		code = dword(exitCode)
 	end 'ended'
 	if waited != waitSignalled then _ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
-	__Raw.storeWord(result, offset: resultCodeOffset, value: code)
-	__Raw.storeWord(result, offset: resultMillisOffset, value: __Raw.wrappingSub(endedAt, right: closedAt) / nanosPerMillisecond)
+	__Raw.storeWordAt(result, offset: resultCodeOffset, value: code)
+	__Raw.storeWordAt(result, offset: resultMillisOffset, value: __Raw.wrappingSub(endedAt, right: closedAt) / nanosPerMillisecond)
 	closeHandle(child)
 	eventForget(entry)
 	closeSystemHandle(ourOutput)
@@ -246,26 +246,26 @@ end 'runOnPseudoConsole'
 // startOnConsole starts this program with a mode as its argument on a pseudo console, into the process information that the
 // record at process is, and ends the test where it cannot. No handle is inherited, and the standard handles are given as none, so
 // that the child takes the console for its own and none of this program's pipes.
-function startOnConsole(mode String, console Count, process Count)
+function startOnConsole(mode String, console Count, process __Address)
 	var unset = 0 as Count
-	let executable = osExecutablePath(__Raw.addressOf(unset))
+	let executable = osExecutablePath(__Raw.localAddress(unset))
 	if unset != 0 then panic("the program's own path is unknown")
 	let command = wideOf("\"{executable}\" {mode}")
 	var listBytes = 0 as Count
 	// The call that asks for the size fails by design.
 	_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))
 	let list = alloc(listBytes)
-	if dword(__Raw.callImport4("InitializeProcThreadAttributeList", arg1: list, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))) == 0 then panic("the attribute list was not made: {win32Error()}")
-	if dword(__Raw.callImport7("UpdateProcThreadAttribute", arg1: list, arg2: noAttributeFlags, arg3: attributePseudoConsole, arg4: console, arg5: handleBytes, arg6: noPreviousValue, arg7: noReturnSize)) == 0 then panic("the pseudo console was not set as an attribute: {win32Error()}")
+	if dword(__Raw.importCall4("InitializeProcThreadAttributeList", arg1: list, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))) == 0 then panic("the attribute list was not made: {win32Error()}")
+	if dword(__Raw.importCall7("UpdateProcThreadAttribute", arg1: list, arg2: noAttributeFlags, arg3: attributePseudoConsole, arg4: console, arg5: handleBytes, arg6: noPreviousValue, arg7: noReturnSize)) == 0 then panic("the pseudo console was not set as an attribute: {win32Error()}")
 	let startup = alloc(startupBytes)
 	zeroRange(startup, from: 0, count: startupBytes as ZeroedBytes)
-	__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
-	__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
-	__Raw.storeWord(startup, offset: startupAttributeListOffset, value: list)
+	__Raw.storeWord32At(startup, offset: startupSizeOffset, value: startupBytes)
+	__Raw.storeWord32At(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
+	__Raw.storeAddress(startup, offset: startupAttributeListOffset, value: list)
 	zeroRange(process, from: 0, count: processInformationBytes as ZeroedBytes)
-	let started = dword(__Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: 0, arg6: extendedStartupInfoPresent, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
+	let started = dword(__Raw.importCall10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: 0, arg6: extendedStartupInfoPresent, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
 	let failure = win32Error()
-	_ = __Raw.callImport1("DeleteProcThreadAttributeList", arg1: list)
+	_ = __Raw.importCall1("DeleteProcThreadAttributeList", arg1: list)
 	free(list)
 	free(startup)
 	free(command)
@@ -280,7 +280,7 @@ function waitForReady(entry Count) returns bool
 	var total = 0 as Count
 	var found = false
 	while total < roomBytes and not found 'read'
-		let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(room, right: total), length: __Raw.wrappingSub(roomBytes, right: total), deadline: deadline)
+		let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.addressBits(__Raw.displace(room, bytes: total)), length: __Raw.wrappingSub(roomBytes, right: total), deadline: deadline)
 		if got == 0 or got >= transferCancelled then break 'read'
 		total = __Raw.wrappingAdd(total, right: got)
 		found = holdsWord(room, length: total)
@@ -290,14 +290,14 @@ function waitForReady(entry Count) returns bool
 end 'waitForReady'
 
 // holdsWord says whether the first length bytes at an address hold the ready word.
-function holdsWord(bytes Count, length Count) returns bool
+function holdsWord(bytes __Address, length Count) returns bool
 	let need = __Raw.stringLength(readyWord)
 	if length < need then return false
 	let places = __Raw.wrappingAdd(__Raw.wrappingSub(length, right: need), right: 1)
 	for at in 0 upto places 'places'
 		var same = true
 		for i in 0 upto need 'letters'
-			if __Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: i)) != __Raw.loadByte(__Raw.stringBytes(readyWord), offset: i) then same = false
+			if __Raw.loadByteAt(bytes, offset: __Raw.wrappingAdd(at, right: i)) != __Raw.loadByte(__Raw.stringBytes(readyWord), offset: i) then same = false
 		end 'letters'
 		if same then return true
 	end 'places'

@@ -23,8 +23,8 @@ function spanVectorMatch(at Count, mask Count) returns Count
 end 'spanVectorMatch'
 
 // equalMask is the mask of the bytes of the vector at a place that are the byte wanted holds 16 times.
-function equalMask(bytes Count, at Count, wanted __Vector128) returns Count
-	return __Raw.vectorMatchMask(__Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: at), right: wanted))
+function equalMask(bytes __Address, at Count, wanted __Vector128) returns Count
+	return __Raw.vectorMatchMask(__Raw.vectorCompareBytesEqual(__Raw.vectorLoadAt(bytes, offset: at), right: wanted))
 end 'equalMask'
 
 // spreadByte is a word whose 8 bytes are each byte.
@@ -48,15 +48,15 @@ end 'spreadByte'
 	// spanTrip256Bytes bytes or more remain, then one vector if spanVector256Bytes bytes or more still remain, then the last
 	// vector of the span read again. It is for a span that has spanVector256Bytes bytes or more from from, which spanFindByte's
 	// test of spanAvx2Least has seen.
-	function spanFindByte256(bytes Count, size Count, byte Byte, from Count) returns Count
+	function spanFindByte256(bytes __Address, size Count, byte Byte, from Count) returns Count
 		__Raw.avx2Level()
 		let spread = spreadByte(byte)
 		let wanted = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
 		var at = from
 		while __Raw.wrappingSub(size, right: at) >= spanTrip256Bytes 'each'
 			let next = __Raw.wrappingAdd(at, right: spanVector256Bytes)
-			let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(bytes, offset: at), right: wanted)
-			let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(bytes, offset: next), right: wanted)
+			let first = __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(bytes, offset: at), right: wanted)
+			let second = __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(bytes, offset: next), right: wanted)
 			if __Raw.vector256MatchMask(__Raw.vector256Or(first, right: second)) == 0 'next'
 				at = __Raw.wrappingAdd(at, right: spanTrip256Bytes)
 				continue 'each'
@@ -66,11 +66,11 @@ end 'spreadByte'
 			return spanVectorPlace(next, mask: __Raw.vector256MatchMask(second))
 		end 'each'
 		if __Raw.wrappingSub(size, right: at) >= spanVector256Bytes 'step'
-			let found = spanVectorMatch(at, mask: __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(bytes, offset: at), right: wanted)))
+			let found = spanVectorMatch(at, mask: __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(bytes, offset: at), right: wanted)))
 			if found != 0 then return found
 		end 'step'
 		let tail = __Raw.wrappingSub(size, right: spanVector256Bytes)
-		return spanVectorMatch(tail, mask: __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(bytes, offset: tail), right: wanted)))
+		return spanVectorMatch(tail, mask: __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(bytes, offset: tail), right: wanted)))
 	end 'spanFindByte256'
 #endif
 
@@ -81,7 +81,7 @@ end 'spreadByte'
 // then one vector if more than spanVectorBytes bytes still remain, then the last vector of the span read again. The bytes of that
 // last vector that were looked at before cannot match, since the search ended at the first vector that had a match. The caller has
 // seen that the span has spanVectorBytes bytes or more from from.
-function spanFindByte(bytes Count, size Count, byte Byte, from Count) returns Count
+function spanFindByte(bytes __Address, size Count, byte Byte, from Count) returns Count
 	let spread = spreadByte(byte)
 	let wanted = __Raw.vectorOfWords(spread, high: spread)
 	let probe = equalMask(bytes, at: from, wanted: wanted)
@@ -94,8 +94,8 @@ function spanFindByte(bytes Count, size Count, byte Byte, from Count) returns Co
 	#endif
 	while __Raw.wrappingSub(size, right: at) >= spanTripBytes 'each'
 		let next = __Raw.wrappingAdd(at, right: spanVectorBytes)
-		let first = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: at), right: wanted)
-		let second = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: next), right: wanted)
+		let first = __Raw.vectorCompareBytesEqual(__Raw.vectorLoadAt(bytes, offset: at), right: wanted)
+		let second = __Raw.vectorCompareBytesEqual(__Raw.vectorLoadAt(bytes, offset: next), right: wanted)
 		if __Raw.vectorMatchMask(__Raw.vectorOr(first, right: second)) != 0 'hit'
 			let inFirst = __Raw.vectorMatchMask(first)
 			if inFirst != 0 then return spanVectorPlace(at, mask: inFirst)
@@ -115,18 +115,18 @@ end 'spanFindByte'
 function strFindByte(text String, byte Byte, from Count) returns Count
 	requires from + spanVectorBytes <= text.byteLength()
 
-	return spanFindByte(__Raw.stringBytes(text), size: text.byteLength(), byte: byte, from: from)
+	return spanFindByte(__Raw.stringBytesAddress(text), size: text.byteLength(), byte: byte, from: from)
 end 'strFindByte'
 
 // addressFindByte is spanFindByte from the first byte of a span of any size.
-function addressFindByte(bytes Count, size Count, byte Byte) returns Count
+function addressFindByte(bytes __Address, size Count, byte Byte) returns Count
 	if size >= spanVectorBytes then return spanFindByte(bytes, size: size, byte: byte, from: 0)
 	let at = bytesStop(bytes, from: 0, limit: size, sought: byte)
 	return 0 if at == size else __Raw.wrappingAdd(at, right: 1)
 end 'addressFindByte'
 
 // bytesFindByteSpan is the position in a span of a byte array, plus 1, of its first byte that is byte, or 0.
-function bytesFindByteSpan(byte Byte, box Count, start Count, count Count) returns Count
+function bytesFindByteSpan(byte Byte, box __Address, start Count, count Count) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesFindByte", address: bytes, count: count)
 	return addressFindByte(bytes, size: count, byte: byte)
@@ -184,12 +184,12 @@ function byteRank(byte Byte) returns Count
 end 'byteRank'
 
 // rarestAt is the place of the rarest byte of a run of bytes, the first of those as rare, leaving out the place besides.
-function rarestAt(needle Count, length Count, besides Count) returns Count
+function rarestAt(needle __Address, length Count, besides Count) returns Count
 	var best = 0 as Count
 	var bestRank = __Raw.wrappingAdd(rankFrequent, right: 1)
 	for at in 0 upto length 'each'
 		if at == besides then continue 'each'
-		let rank = byteRank(__Raw.loadByte(needle, offset: at))
+		let rank = byteRank(__Raw.loadByteAt(needle, offset: at))
 		if rank < bestRank 'rarer'
 			best = at
 			bestRank = rank
@@ -204,7 +204,7 @@ let placeBits = 32 as Count
 let placeMask = 0xffffffff as Count
 
 // bytesRarestSpan is the places of the two rarest bytes of a run of bytes in a span of a byte array, the second in the high bits.
-function bytesRarestSpan(box Count, start Count, count Count) returns Count
+function bytesRarestSpan(box __Address, start Count, count Count) returns Count
 	if count < 2 then return 0
 	let needle = collectionPlace(box, index: start, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesRarest", address: needle, count: count)
@@ -223,14 +223,14 @@ let strayStride = 8 as Count
 // spanFindRun is the position, plus 1, of the first place at which the length bytes of needle, 2 or more, lie in the size bytes at
 // an address, or 0. It looks for the needle's bytes at the two places of rarest at their distance, a vector of places at a time, and
 // compares the whole where both are there.
-function spanFindRun(bytes Count, size Count, needle Count, length Count, rarest Count) returns Count
+function spanFindRun(bytes __Address, size Count, needle __Address, length Count, rarest Count) returns Count
 	let places = __Raw.wrappingAdd(__Raw.wrappingSub(size, right: length), right: 1)
 	if places < spanVectorBytes then return spanFindRolling(bytes, places: places, needle: needle, length: length, from: 0)
 	let firstAt = rarest and placeMask
 	let secondAt = rarest shr placeBits
 	if firstAt >= length or secondAt >= length then panic("a search for a run of bytes takes two places in it")
-	let firstByte = __Raw.loadByte(needle, offset: firstAt)
-	let secondByte = __Raw.loadByte(needle, offset: secondAt)
+	let firstByte = __Raw.loadByteAt(needle, offset: firstAt)
+	let secondByte = __Raw.loadByteAt(needle, offset: secondAt)
 	#if arch(x64)
 		if places >= spanAvx2Least 'wide'
 			if __Builtins.cpuHasAvx2() then return spanFindRun256(bytes, places: places, needle: needle, length: length, firstAt: firstAt, secondAt: secondAt)
@@ -246,8 +246,8 @@ function spanFindRun(bytes Count, size Count, needle Count, length Count, rarest
 		let secondWanted = __Raw.vectorOfWords(secondSpread, high: secondSpread)
 		var mask = 0 as Count
 		while true 'vectors'
-			let first = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: __Raw.wrappingAdd(at, right: firstAt)), right: firstWanted)
-			let second = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: __Raw.wrappingAdd(at, right: secondAt)), right: secondWanted)
+			let first = __Raw.vectorCompareBytesEqual(__Raw.vectorLoadAt(bytes, offset: __Raw.wrappingAdd(at, right: firstAt)), right: firstWanted)
+			let second = __Raw.vectorCompareBytesEqual(__Raw.vectorLoadAt(bytes, offset: __Raw.wrappingAdd(at, right: secondAt)), right: secondWanted)
 			mask = __Raw.vectorMatchMask(__Raw.vectorAnd(first, right: second))
 			if mask != 0 then break 'vectors'
 			if at == last then return 0
@@ -278,13 +278,13 @@ end 'withoutLowestByte'
 
 // firstRunOf is the position, plus 1, of the first place that a mask names at which the needle lies, or 0, and adds the places
 // named in vain to strays.
-function firstRunOf(mask Count, bytes Count, at Count, needle Count, length Count, mutates strays Count) returns Count
+function firstRunOf(mask Count, bytes __Address, at Count, needle __Address, length Count, mutates strays Count) returns Count
 	let stride = __Raw.vectorMatchStride()
 	var left = mask
 	while left != 0 'candidates'
 		let bit = __Builtins.trailingZeros(left)
 		let place = __Raw.wrappingAdd(at, right: bit / stride)
-		if checkedBytesEqual(__Raw.wrappingAdd(bytes, right: place), other: needle, count: length) then return __Raw.wrappingAdd(place, right: 1)
+		if checkedBytesEqual(__Raw.displace(bytes, bytes: place), other: needle, count: length) then return __Raw.wrappingAdd(place, right: 1)
 		strays = __Raw.wrappingAdd(strays, right: 1)
 		left = withoutLowestByte(left)
 	end 'candidates'
@@ -293,12 +293,12 @@ end 'firstRunOf'
 
 #if arch(x64)
 	// spanFindRun256 is spanFindRun on the 256-bit vectors of AVX2, for spanVector256Bytes places or more.
-	function spanFindRun256(bytes Count, places Count, needle Count, length Count, firstAt Count, secondAt Count) returns Count
+	function spanFindRun256(bytes __Address, places Count, needle __Address, length Count, firstAt Count, secondAt Count) returns Count
 		__Raw.avx2Level()
-		let firstSpread = spreadByte(__Raw.loadByte(needle, offset: firstAt))
-		let secondSpread = spreadByte(__Raw.loadByte(needle, offset: secondAt))
-		let firstBytes = __Raw.wrappingAdd(bytes, right: firstAt)
-		let secondBytes = __Raw.wrappingAdd(bytes, right: secondAt)
+		let firstSpread = spreadByte(__Raw.loadByteAt(needle, offset: firstAt))
+		let secondSpread = spreadByte(__Raw.loadByteAt(needle, offset: secondAt))
+		let firstBytes = __Raw.displace(bytes, bytes: firstAt)
+		let secondBytes = __Raw.displace(bytes, bytes: secondAt)
 		let last = __Raw.wrappingSub(places, right: spanVector256Bytes)
 		var at = 0 as Count
 		var strays = 0 as Count
@@ -309,13 +309,13 @@ end 'firstRunOf'
 			while true 'vectors'
 				while __Raw.wrappingAdd(at, right: spanTrip256Bytes) <= last 'pairs'
 					let next = __Raw.wrappingAdd(at, right: spanVector256Bytes)
-					let near = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: at), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: at), right: secondWanted))
-					let far = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: next), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: next), right: secondWanted))
+					let near = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(firstBytes, offset: at), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(secondBytes, offset: at), right: secondWanted))
+					let far = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(firstBytes, offset: next), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(secondBytes, offset: next), right: secondWanted))
 					if __Raw.vector256MatchMask(__Raw.vector256Or(near, right: far)) != 0 then break 'pairs'
 					at = __Raw.wrappingAdd(at, right: spanTrip256Bytes)
 				end 'pairs'
-				let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: at), right: firstWanted)
-				let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: at), right: secondWanted)
+				let first = __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(firstBytes, offset: at), right: firstWanted)
+				let second = __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(secondBytes, offset: at), right: secondWanted)
 				mask = __Raw.vector256MatchMask(__Raw.vector256And(first, right: second))
 				if mask != 0 then break 'vectors'
 				if at == last then return 0
@@ -339,23 +339,23 @@ let rollingMask = 0xffffffff as Count
 let rollingPrime = 16777619 as RollingHash
 
 // spanFindRolling is spanFindRun from the place from on by a hash of length bytes that rolls over the bytes, Rabin and Karp's.
-function spanFindRolling(bytes Count, places Count, needle Count, length Count, from Count) returns Count
+function spanFindRolling(bytes __Address, places Count, needle __Address, length Count, from Count) returns Count
 	if from >= places then return 0
 	var wanted = 0 as RollingHash
 	var hash = 0 as RollingHash
 	var leaving = 1 as RollingHash
 	for at in 0 upto length 'first'
-		wanted = rolled(wanted, byte: __Raw.loadByte(needle, offset: at))
-		hash = rolled(hash, byte: __Raw.loadByte(bytes, offset: __Raw.wrappingAdd(from, right: at)))
+		wanted = rolled(wanted, byte: __Raw.loadByteAt(needle, offset: at))
+		hash = rolled(hash, byte: __Raw.loadByteAt(bytes, offset: __Raw.wrappingAdd(from, right: at)))
 		leaving = lowHash((leaving as Count) * (rollingPrime as Count))
 	end 'first'
 	var at = from
 	while true 'places'
-		if hash == wanted and checkedBytesEqual(__Raw.wrappingAdd(bytes, right: at), other: needle, count: length) then return __Raw.wrappingAdd(at, right: 1)
+		if hash == wanted and checkedBytesEqual(__Raw.displace(bytes, bytes: at), other: needle, count: length) then return __Raw.wrappingAdd(at, right: 1)
 		let next = __Raw.wrappingAdd(at, right: 1)
 		if next == places then return 0
-		let gone = lowHash((leaving as Count) * (__Raw.loadByte(bytes, offset: at) as Count))
-		let grown = rolled(hash, byte: __Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: length)))
+		let gone = lowHash((leaving as Count) * (__Raw.loadByteAt(bytes, offset: at) as Count))
+		let grown = rolled(hash, byte: __Raw.loadByteAt(bytes, offset: __Raw.wrappingAdd(at, right: length)))
 		hash = lowHash(__Raw.wrappingSub(grown as Count, right: gone as Count))
 		at = next
 	end 'places'
@@ -373,7 +373,7 @@ end 'rolled'
 
 // bytesFindSpans is the position in a span of a byte array, plus 1, of the first place at which the bytes of another span lie in it,
 // or 0. An empty run of bytes lies at the start.
-function bytesFindSpans(needleBox Count, needleStart Count, needleCount Count, box Count, start Count, count Count, rarest Count) returns Count
+function bytesFindSpans(needleBox __Address, needleStart Count, needleCount Count, box __Address, start Count, count Count, rarest Count) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	let needle = collectionPlace(needleBox, index: needleStart, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesFind", address: bytes, count: count)
@@ -382,10 +382,10 @@ function bytesFindSpans(needleBox Count, needleStart Count, needleCount Count, b
 end 'bytesFindSpans'
 
 // addressFindBytes is bytesFindSpans of the bytes at two addresses.
-function addressFindBytes(bytes Count, size Count, needle Count, length Count, rarest Count) returns Count
+function addressFindBytes(bytes __Address, size Count, needle __Address, length Count, rarest Count) returns Count
 	if length == 0 then return 1
 	if length > size then return 0
-	if length == 1 then return addressFindByte(bytes, size: size, byte: __Raw.loadByte(needle, offset: 0))
+	if length == 1 then return addressFindByte(bytes, size: size, byte: __Raw.loadByteAt(needle, offset: 0))
 	return spanFindRun(bytes, size: size, needle: needle, length: length, rarest: rarest)
 end 'addressFindBytes'
 
@@ -399,7 +399,7 @@ let lineHitBytes = 24 as Count
 // bytesFindLinesSpans writes the lines of a span of a byte array in which the bytes of another span start, a line after the other and
 // lineHitBytes bytes for each, until output is full or no such line is left, and gives how many it wrote. A line stops after its
 // terminator, and the last of the span may have none.
-function bytesFindLinesSpans(output Count, needleBox Count, needleStart Count, needleCount Count, box Count, start Count, count Count, rarest Count, terminator Byte, countsLines bool) returns Count
+function bytesFindLinesSpans(output __Address, needleBox __Address, needleStart Count, needleCount Count, box __Address, start Count, count Count, rarest Count, terminator Byte, countsLines bool) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	let needle = collectionPlace(needleBox, index: needleStart, elementBytes: byteBytes)
 	let most = collectionLength(output) / lineHitBytes
@@ -411,19 +411,19 @@ function bytesFindLinesSpans(output Count, needleBox Count, needleStart Count, n
 	var before = 0 as Count
 	var at = 0 as Count
 	while found < most and at < count 'lines'
-		let rest = __Raw.wrappingAdd(bytes, right: at)
+		let rest = __Raw.displace(bytes, bytes: at)
 		let left = __Raw.wrappingSub(count, right: at)
 		let place = addressFindBytes(rest, size: left, needle: needle, length: needleCount, rarest: rarest)
 		if place == 0 then break 'lines'
 		let past = __Raw.wrappingSub(place, right: 1)
 		let first = addressFindLastByte(rest, size: past, byte: terminator)
 		if countsLines then before = __Raw.wrappingAdd(before, right: addressCountByte(rest, size: first, byte: terminator))
-		let ending = addressFindByte(__Raw.wrappingAdd(rest, right: past), size: __Raw.wrappingSub(left, right: past), byte: terminator)
+		let ending = addressFindByte(__Raw.displace(rest, bytes: past), size: __Raw.wrappingSub(left, right: past), byte: terminator)
 		let stop = count if ending == 0 else __Raw.wrappingAdd(at, right: __Raw.wrappingAdd(past, right: ending))
-		__Raw.storeWord(hit, offset: 0, value: __Raw.wrappingAdd(at, right: first))
-		__Raw.storeWord(hit, offset: lineStopOffset, value: stop)
-		__Raw.storeWord(hit, offset: linesBeforeOffset, value: before)
-		hit = __Raw.wrappingAdd(hit, right: lineHitBytes)
+		__Raw.storeWordAt(hit, offset: 0, value: __Raw.wrappingAdd(at, right: first))
+		__Raw.storeWordAt(hit, offset: lineStopOffset, value: stop)
+		__Raw.storeWordAt(hit, offset: linesBeforeOffset, value: before)
+		hit = __Raw.displace(hit, bytes: lineHitBytes)
 		found = __Raw.wrappingAdd(found, right: 1)
 		if countsLines then before = __Raw.wrappingAdd(before, right: 1)
 		at = stop
@@ -432,31 +432,31 @@ function bytesFindLinesSpans(output Count, needleBox Count, needleStart Count, n
 end 'bytesFindLinesSpans'
 
 // alikeAt is whether the 8 bytes at an address are those of alike in the bits that count.
-function alikeAt(address Count, alike Count, bits Count) returns bool
-	return (__Raw.loadWord(address, offset: 0) and bits) == alike
+function alikeAt(address __Address, alike Count, bits Count) returns bool
+	return (__Raw.loadWordAt(address, offset: 0) and bits) == alike
 end 'alikeAt'
 
 // startsAlike is alikeAt of no more bytes than those that count.
-function startsAlike(address Count, alike Count, bits Count) returns bool
+function startsAlike(address __Address, alike Count, bits Count) returns bool
 	var left = bits
 	var wanted = alike
 	var next = address
 	while left != 0 'bytes'
-		if ((__Raw.loadByte(next, offset: 0) as Count) and left) != (wanted and 0xFF) then return false
+		if ((__Raw.loadByteAt(next, offset: 0) as Count) and left) != (wanted and 0xFF) then return false
 		left = left shr 8
 		wanted = wanted shr 8
-		next = __Raw.wrappingAdd(next, right: 1)
+		next = __Raw.displace(next, bytes: 1)
 	end 'bytes'
 	return true
 end 'startsAlike'
 
 // firstAlikeOf is the position, plus 1, of the first place that a mask names whose 8 bytes are those of alike, or 0.
-function firstAlikeOf(mask Count, bytes Count, at Count, alike Count, bits Count) returns Count
+function firstAlikeOf(mask Count, bytes __Address, at Count, alike Count, bits Count) returns Count
 	let stride = __Raw.vectorMatchStride()
 	var left = mask
 	while left != 0 'candidates'
 		let place = __Raw.wrappingAdd(at, right: __Builtins.trailingZeros(left) / stride)
-		if alikeAt(__Raw.wrappingAdd(bytes, right: place), alike: alike, bits: bits) then return __Raw.wrappingAdd(place, right: 1)
+		if alikeAt(__Raw.displace(bytes, bytes: place), alike: alike, bits: bits) then return __Raw.wrappingAdd(place, right: 1)
 		left = withoutLowestByte(left)
 	end 'candidates'
 	return 0
@@ -469,7 +469,7 @@ end 'byteIn'
 
 // bytesFindAlikeSpan is the position in a span of a byte array, plus 1, of the first place whose bytes are those of alike in the bits that
 // count, or 0. The run is as long as bits has bytes up to its last that is not 0, 8 at most, and has the distances of rarest in it.
-function bytesFindAlikeSpan(rarest Count, alike Count, bits Count, box Count, start Count, count Count) returns Count
+function bytesFindAlikeSpan(rarest Count, alike Count, bits Count, box __Address, start Count, count Count) returns Count
 	var length = 0 as Count
 	var left = bits
 	while left != 0 'bytes'
@@ -489,11 +489,11 @@ function bytesFindAlikeSpan(rarest Count, alike Count, bits Count, box Count, st
 		if found != 0 then return found
 	end 'vectors' else 'few'
 		for at in 0 upto words 'places'
-			if alikeAt(__Raw.wrappingAdd(bytes, right: at), alike: alike, bits: bits) then return __Raw.wrappingAdd(at, right: 1)
+			if alikeAt(__Raw.displace(bytes, bytes: at), alike: alike, bits: bits) then return __Raw.wrappingAdd(at, right: 1)
 		end 'places'
 	end 'few'
 	for at in words to __Raw.wrappingSub(count, right: length) 'last'
-		if startsAlike(__Raw.wrappingAdd(bytes, right: at), alike: alike, bits: bits) then return __Raw.wrappingAdd(at, right: 1)
+		if startsAlike(__Raw.displace(bytes, bytes: at), alike: alike, bits: bits) then return __Raw.wrappingAdd(at, right: 1)
 	end 'last'
 	return 0
 end 'bytesFindAlikeSpan'
@@ -518,7 +518,7 @@ end 'foldSpread'
 
 // spanFindAlike is the position, plus 1, of the first of the places at an address, spanVectorBytes or more, whose 8 bytes are alike in the
 // bits that count, or 0. The loop compares three bytes: two letters of a word stand in many others, and a stop costs more than the third.
-function spanFindAlike(bytes Count, places Count, firstAt Count, secondAt Count, thirdAt Count, alike Count, bits Count) returns Count
+function spanFindAlike(bytes __Address, places Count, firstAt Count, secondAt Count, thirdAt Count, alike Count, bits Count) returns Count
 	#if arch(x64)
 		if places >= spanAvx2Least 'wide'
 			if __Builtins.cpuHasAvx2() then return spanFindAlike256(bytes, places: places, firstAt: firstAt, secondAt: secondAt, thirdAt: thirdAt, alike: alike, bits: bits)
@@ -530,9 +530,9 @@ function spanFindAlike(bytes Count, places Count, firstAt Count, secondAt Count,
 	let spread1 = foldSpread(bits, place: firstAt)
 	let spread2 = foldSpread(bits, place: secondAt)
 	let spread3 = foldSpread(bits, place: thirdAt)
-	let bytes1 = __Raw.wrappingAdd(bytes, right: firstAt)
-	let bytes2 = __Raw.wrappingAdd(bytes, right: secondAt)
-	let bytes3 = __Raw.wrappingAdd(bytes, right: thirdAt)
+	let bytes1 = __Raw.displace(bytes, bytes: firstAt)
+	let bytes2 = __Raw.displace(bytes, bytes: secondAt)
+	let bytes3 = __Raw.displace(bytes, bytes: thirdAt)
 	let last = __Raw.wrappingSub(places, right: spanVectorBytes)
 	var at = 0 as Count
 	while true 'outer'
@@ -544,7 +544,7 @@ function spanFindAlike(bytes Count, places Count, firstAt Count, secondAt Count,
 		let fold3 = __Raw.vectorOfWords(spread3, high: spread3)
 		var mask = 0 as Count
 		while true 'vectors'
-			mask = __Raw.vectorMatchMask(__Raw.vectorAnd(__Raw.vectorAnd(__Raw.vectorCompareBytesEqual(__Raw.vectorOr(__Raw.vectorLoad(bytes1, offset: at), right: fold1), right: first), right: __Raw.vectorCompareBytesEqual(__Raw.vectorOr(__Raw.vectorLoad(bytes2, offset: at), right: fold2), right: second)), right: __Raw.vectorCompareBytesEqual(__Raw.vectorOr(__Raw.vectorLoad(bytes3, offset: at), right: fold3), right: third)))
+			mask = __Raw.vectorMatchMask(__Raw.vectorAnd(__Raw.vectorAnd(__Raw.vectorCompareBytesEqual(__Raw.vectorOr(__Raw.vectorLoadAt(bytes1, offset: at), right: fold1), right: first), right: __Raw.vectorCompareBytesEqual(__Raw.vectorOr(__Raw.vectorLoadAt(bytes2, offset: at), right: fold2), right: second)), right: __Raw.vectorCompareBytesEqual(__Raw.vectorOr(__Raw.vectorLoadAt(bytes3, offset: at), right: fold3), right: third)))
 			if mask != 0 then break 'vectors'
 			if at == last then return 0
 			at = min(__Raw.wrappingAdd(at, right: spanVectorBytes), last)
@@ -558,7 +558,7 @@ end 'spanFindAlike'
 
 #if arch(x64)
 	// spanFindAlike256 is spanFindAlike on the 256-bit vectors of AVX2, for spanVector256Bytes places or more.
-	function spanFindAlike256(bytes Count, places Count, firstAt Count, secondAt Count, thirdAt Count, alike Count, bits Count) returns Count
+	function spanFindAlike256(bytes __Address, places Count, firstAt Count, secondAt Count, thirdAt Count, alike Count, bits Count) returns Count
 		__Raw.avx2Level()
 		let wanted1 = wantedSpread(alike, bits: bits, place: firstAt)
 		let wanted2 = wantedSpread(alike, bits: bits, place: secondAt)
@@ -566,9 +566,9 @@ end 'spanFindAlike'
 		let spread1 = foldSpread(bits, place: firstAt)
 		let spread2 = foldSpread(bits, place: secondAt)
 		let spread3 = foldSpread(bits, place: thirdAt)
-		let bytes1 = __Raw.wrappingAdd(bytes, right: firstAt)
-		let bytes2 = __Raw.wrappingAdd(bytes, right: secondAt)
-		let bytes3 = __Raw.wrappingAdd(bytes, right: thirdAt)
+		let bytes1 = __Raw.displace(bytes, bytes: firstAt)
+		let bytes2 = __Raw.displace(bytes, bytes: secondAt)
+		let bytes3 = __Raw.displace(bytes, bytes: thirdAt)
 		let last = __Raw.wrappingSub(places, right: spanVector256Bytes)
 		var at = 0 as Count
 		while true 'outer'
@@ -582,12 +582,12 @@ end 'spanFindAlike'
 			while true 'vectors'
 				while __Raw.wrappingAdd(at, right: spanTrip256Bytes) <= last 'pairs'
 					let next = __Raw.wrappingAdd(at, right: spanVector256Bytes)
-					let near = __Raw.vector256And(__Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes1, offset: at), right: fold1), right: first), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes2, offset: at), right: fold2), right: second)), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes3, offset: at), right: fold3), right: third))
-					let far = __Raw.vector256And(__Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes1, offset: next), right: fold1), right: first), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes2, offset: next), right: fold2), right: second)), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes3, offset: next), right: fold3), right: third))
+					let near = __Raw.vector256And(__Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes1, offset: at), right: fold1), right: first), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes2, offset: at), right: fold2), right: second)), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes3, offset: at), right: fold3), right: third))
+					let far = __Raw.vector256And(__Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes1, offset: next), right: fold1), right: first), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes2, offset: next), right: fold2), right: second)), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes3, offset: next), right: fold3), right: third))
 					if __Raw.vector256MatchMask(__Raw.vector256Or(near, right: far)) != 0 then break 'pairs'
 					at = __Raw.wrappingAdd(at, right: spanTrip256Bytes)
 				end 'pairs'
-				mask = __Raw.vector256MatchMask(__Raw.vector256And(__Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes1, offset: at), right: fold1), right: first), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes2, offset: at), right: fold2), right: second)), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256Load(bytes3, offset: at), right: fold3), right: third)))
+				mask = __Raw.vector256MatchMask(__Raw.vector256And(__Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes1, offset: at), right: fold1), right: first), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes2, offset: at), right: fold2), right: second)), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Or(__Raw.vector256LoadAt(bytes3, offset: at), right: fold3), right: third)))
 				if mask != 0 then break 'vectors'
 				if at == last then return 0
 				at = min(__Raw.wrappingAdd(at, right: spanVector256Bytes), last)
@@ -601,14 +601,14 @@ end 'spanFindAlike'
 #endif
 
 // bytesFindLastByteSpan is the position in a span of a byte array, plus 1, of its last byte that is byte, or 0.
-function bytesFindLastByteSpan(byte Byte, box Count, start Count, count Count) returns Count
+function bytesFindLastByteSpan(byte Byte, box __Address, start Count, count Count) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesFindLastByte", address: bytes, count: count)
 	return addressFindLastByte(bytes, size: count, byte: byte)
 end 'bytesFindLastByteSpan'
 
 // addressFindLastByte is bytesFindLastByteSpan of the bytes at an address.
-function addressFindLastByte(bytes Count, size Count, byte Byte) returns Count
+function addressFindLastByte(bytes __Address, size Count, byte Byte) returns Count
 	let spread = spreadByte(byte)
 	let wanted = __Raw.vectorOfWords(spread, high: spread)
 	var stop = size
@@ -619,7 +619,7 @@ function addressFindLastByte(bytes Count, size Count, byte Byte) returns Count
 		stop = at
 	end 'vectors'
 	while stop != 0 'bytes'
-		if __Raw.loadByte(bytes, offset: __Raw.wrappingSub(stop, right: 1)) == byte then return stop
+		if __Raw.loadByteAt(bytes, offset: __Raw.wrappingSub(stop, right: 1)) == byte then return stop
 		stop = __Raw.wrappingSub(stop, right: 1)
 	end 'bytes'
 	return 0
@@ -655,14 +655,14 @@ function matchesIn(mask Count) returns Count
 end 'matchesIn'
 
 // bytesCountByteSpan is how many bytes of a span of a byte array are byte.
-function bytesCountByteSpan(byte Byte, box Count, start Count, count Count) returns Count
+function bytesCountByteSpan(byte Byte, box __Address, start Count, count Count) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesCountByte", address: bytes, count: count)
 	return addressCountByte(bytes, size: count, byte: byte)
 end 'bytesCountByteSpan'
 
 // addressCountByte is how many of the bytes at an address are byte.
-function addressCountByte(bytes Count, size Count, byte Byte) returns Count
+function addressCountByte(bytes __Address, size Count, byte Byte) returns Count
 	var at = 0 as Count
 	var total = 0 as Count
 	#if arch(x64)
@@ -680,7 +680,7 @@ function addressCountByte(bytes Count, size Count, byte Byte) returns Count
 		var sums = __Raw.vectorZero()
 		let vectors = min(__Raw.wrappingSub(size, right: at) / spanVectorBytes, countRound / (spanVectorBytes / wordBytes))
 		for _ in 0 upto vectors 'vectors'
-			sums = __Raw.vectorAddLanes64(sums, right: __Raw.vectorAnd(__Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: at), right: wanted), right: ones))
+			sums = __Raw.vectorAddLanes64(sums, right: __Raw.vectorAnd(__Raw.vectorCompareBytesEqual(__Raw.vectorLoadAt(bytes, offset: at), right: wanted), right: ones))
 			at = __Raw.wrappingAdd(at, right: spanVectorBytes)
 		end 'vectors'
 		total = __Raw.wrappingAdd(total, right: sumOfBytes(__Raw.wrappingAdd(__Raw.vectorWord(sums, lane: 0), right: __Raw.vectorWord(sums, lane: 1))))
@@ -692,7 +692,7 @@ function addressCountByte(bytes Count, size Count, byte Byte) returns Count
 		return __Raw.wrappingAdd(total, right: matchesIn(equalMask(bytes, at: start, wanted: wanted) shr counted))
 	end 'last'
 	while at < size 'bytes'
-		if __Raw.loadByte(bytes, offset: at) == byte then total = __Raw.wrappingAdd(total, right: 1)
+		if __Raw.loadByteAt(bytes, offset: at) == byte then total = __Raw.wrappingAdd(total, right: 1)
 		at = __Raw.wrappingAdd(at, right: 1)
 	end 'bytes'
 	return total
@@ -700,25 +700,25 @@ end 'addressCountByte'
 
 #if arch(x64)
 	// spanCountByte256 is how many of the size bytes at an address, a multiple of spanVector256Bytes, are byte.
-	function spanCountByte256(bytes Count, size Count, byte Byte) returns Count
+	function spanCountByte256(bytes __Address, size Count, byte Byte) returns Count
 		__Raw.avx2Level()
 		let spread = spreadByte(byte)
 		let wanted = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
 		let ones = __Raw.vector256OfWords(lowBits, w1: lowBits, w2: lowBits, w3: lowBits)
-		let lanes = __Raw.frameBuffer(spanVector256Bytes)
+		let lanes = __Raw.frameBufferAt(spanVector256Bytes)
 		var at = 0 as Count
 		var total = 0 as Count
 		while at < size 'rounds'
 			var sums = __Raw.vector256OfWords(0, w1: 0, w2: 0, w3: 0)
 			let vectors = min(__Raw.wrappingSub(size, right: at) / spanVector256Bytes, countRound / (spanVector256Bytes / wordBytes))
 			for _ in 0 upto vectors 'vectors'
-				sums = __Raw.vector256AddLanes64(sums, right: __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(bytes, offset: at), right: wanted), right: ones))
+				sums = __Raw.vector256AddLanes64(sums, right: __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(bytes, offset: at), right: wanted), right: ones))
 				at = __Raw.wrappingAdd(at, right: spanVector256Bytes)
 			end 'vectors'
-			__Raw.vector256Store(lanes, offset: 0, value: sums)
+			__Raw.vector256StoreAt(lanes, offset: 0, value: sums)
 			var matches = 0 as Count
 			for lane in 0 upto spanVector256Bytes / wordBytes 'lanes'
-				matches = __Raw.wrappingAdd(matches, right: __Raw.loadWord(lanes, offset: lane * wordBytes))
+				matches = __Raw.wrappingAdd(matches, right: __Raw.loadWordAt(lanes, offset: lane * wordBytes))
 			end 'lanes'
 			total = __Raw.wrappingAdd(total, right: sumOfBytes(matches))
 		end 'rounds'
@@ -743,13 +743,13 @@ function setOffset(place Count) returns Count
 end 'setOffset'
 
 // placeBuckets is the buckets that have the bytes at a place.
-function placeBuckets(table Count, width Count, bytes Count, at Count) returns Count
+function placeBuckets(table __Address, width Count, bytes __Address, at Count) returns Count
 	var buckets = 255 as Count
 	for i in 0 upto width 'bytes'
-		let byte = __Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: i)) as Count
-		let set = __Raw.wrappingAdd(table, right: setOffset(i))
-		let low = __Raw.loadByte(set, offset: byte and 15) as Count
-		let high = __Raw.loadByte(set, offset: __Raw.wrappingAdd(setHighOffset, right: byte shr 4)) as Count
+		let byte = __Raw.loadByteAt(bytes, offset: __Raw.wrappingAdd(at, right: i)) as Count
+		let set = __Raw.displace(table, bytes: setOffset(i))
+		let low = __Raw.loadByteAt(set, offset: byte and 15) as Count
+		let high = __Raw.loadByteAt(set, offset: __Raw.wrappingAdd(setHighOffset, right: byte shr 4)) as Count
 		buckets = buckets and low and high
 	end 'bytes'
 	return buckets
@@ -757,7 +757,7 @@ end 'placeBuckets'
 
 // bytesFindSetsSpans is the position in a span of a byte array, plus 1, of the first place whose bytes lie in one bucket of the
 // sets, or 0.
-function bytesFindSetsSpans(setsBox Count, setsStart Count, setsCount Count, box Count, start Count, count Count) returns Count
+function bytesFindSetsSpans(setsBox __Address, setsStart Count, setsCount Count, box __Address, start Count, count Count) returns Count
 	if setsCount == 0 or setsCount > setMost * setBytes or setsCount mod setBytes != 0 then panic("a search by sets of bytes takes 32 bytes for each of 1 to 3 places")
 	let width = setsCount / setBytes
 	if count < width then return 0
@@ -782,22 +782,22 @@ end 'bytesFindSetsSpans'
 
 #if arch(arm64)
 	// bucketsOf is the buckets of each of the 16 bytes at an address by one set.
-	function bucketsOf(set Count, bytes Count, at Count, nibbles __Vector128) returns __Vector128
-		let here = __Raw.vectorLoad(bytes, offset: at)
-		let low = __Raw.vectorShuffleBytes(__Raw.vectorLoad(set, offset: 0), picks: __Raw.vectorAnd(here, right: nibbles))
-		let high = __Raw.vectorShuffleBytes(__Raw.vectorLoad(set, offset: setHighOffset), picks: __Raw.vectorAnd(__Raw.vectorShiftLanesRight(here, bits: 4), right: nibbles))
+	function bucketsOf(set __Address, bytes __Address, at Count, nibbles __Vector128) returns __Vector128
+		let here = __Raw.vectorLoadAt(bytes, offset: at)
+		let low = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(set, offset: 0), picks: __Raw.vectorAnd(here, right: nibbles))
+		let high = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(set, offset: setHighOffset), picks: __Raw.vectorAnd(__Raw.vectorShiftLanesRight(here, bits: 4), right: nibbles))
 		return __Raw.vectorAnd(low, right: high)
 	end 'bucketsOf'
 
 	// spanFindSets is bytesFindSetsSpans for spanVectorBytes places or more, the last vector read again.
-	function spanFindSets(table Count, width Count, bytes Count, places Count) returns Count
+	function spanFindSets(table __Address, width Count, bytes __Address, places Count) returns Count
 		let nibbles = __Raw.vectorOfWords(lowNibbles, high: lowNibbles)
 		let last = __Raw.wrappingSub(places, right: spanVectorBytes)
 		var at = 0 as Count
 		while true 'vectors'
 			var buckets = bucketsOf(table, bytes: bytes, at: at, nibbles: nibbles)
 			for i in 1 upto width 'bytes'
-				buckets = __Raw.vectorAnd(buckets, right: bucketsOf(__Raw.wrappingAdd(table, right: setOffset(i)), bytes: bytes, at: __Raw.wrappingAdd(at, right: i), nibbles: nibbles))
+				buckets = __Raw.vectorAnd(buckets, right: bucketsOf(__Raw.displace(table, bytes: setOffset(i)), bytes: bytes, at: __Raw.wrappingAdd(at, right: i), nibbles: nibbles))
 			end 'bytes'
 			let without = __Raw.vectorMatchMask(__Raw.vectorCompareBytesEqual(buckets, right: __Raw.vectorZero()))
 			if without != u64.max as Count then return spanVectorPlace(at, mask: without xor (u64.max as Count))
@@ -812,26 +812,26 @@ end 'bytesFindSetsSpans'
 
 	// spanFindSets256 is bytesFindSetsSpans on the 256-bit vectors of AVX2, for spanVector256Bytes places or more, the last vector
 	// read again. The sets that a narrower search lacks are full ones.
-	function spanFindSets256(table Count, width Count, bytes Count, places Count) returns Count
+	function spanFindSets256(table __Address, width Count, bytes __Address, places Count) returns Count
 		__Raw.avx2Level()
 		let nibbles = __Raw.vector256OfWords(lowNibbles, w1: lowNibbles, w2: lowNibbles, w3: lowNibbles)
 		let none = __Raw.vector256OfWords(0, w1: 0, w2: 0, w3: 0)
-		let second = __Raw.wrappingAdd(table, right: setBytes if width > 1 else 0)
-		let third = __Raw.wrappingAdd(table, right: setBytes * 2 if width > 2 else 0)
+		let second = __Raw.displace(table, bytes: setBytes if width > 1 else 0)
+		let third = __Raw.displace(table, bytes: setBytes * 2 if width > 2 else 0)
 		let secondAt = 1 as Count if width > 1 else 0 as Count
 		let thirdAt = 2 as Count if width > 2 else 0 as Count
-		let low0 = __Raw.vector256Broadcast128(__Raw.vectorLoad(table, offset: 0))
-		let high0 = __Raw.vector256Broadcast128(__Raw.vectorLoad(table, offset: setHighOffset))
-		let low1 = __Raw.vector256Broadcast128(__Raw.vectorLoad(second, offset: 0))
-		let high1 = __Raw.vector256Broadcast128(__Raw.vectorLoad(second, offset: setHighOffset))
-		let low2 = __Raw.vector256Broadcast128(__Raw.vectorLoad(third, offset: 0))
-		let high2 = __Raw.vector256Broadcast128(__Raw.vectorLoad(third, offset: setHighOffset))
+		let low0 = __Raw.vector256Broadcast128(__Raw.vectorLoadAt(table, offset: 0))
+		let high0 = __Raw.vector256Broadcast128(__Raw.vectorLoadAt(table, offset: setHighOffset))
+		let low1 = __Raw.vector256Broadcast128(__Raw.vectorLoadAt(second, offset: 0))
+		let high1 = __Raw.vector256Broadcast128(__Raw.vectorLoadAt(second, offset: setHighOffset))
+		let low2 = __Raw.vector256Broadcast128(__Raw.vectorLoadAt(third, offset: 0))
+		let high2 = __Raw.vector256Broadcast128(__Raw.vectorLoadAt(third, offset: setHighOffset))
 		let last = __Raw.wrappingSub(places, right: spanVector256Bytes)
 		var at = 0 as Count
 		while true 'vectors'
-			let b0 = __Raw.vector256Load(bytes, offset: at)
-			let b1 = __Raw.vector256Load(bytes, offset: __Raw.wrappingAdd(at, right: secondAt))
-			let b2 = __Raw.vector256Load(bytes, offset: __Raw.wrappingAdd(at, right: thirdAt))
+			let b0 = __Raw.vector256LoadAt(bytes, offset: at)
+			let b1 = __Raw.vector256LoadAt(bytes, offset: __Raw.wrappingAdd(at, right: secondAt))
+			let b2 = __Raw.vector256LoadAt(bytes, offset: __Raw.wrappingAdd(at, right: thirdAt))
 			let s0 = __Raw.vector256And(__Raw.vector256ShuffleBytes(low0, picks: __Raw.vector256And(b0, right: nibbles)), right: __Raw.vector256ShuffleBytes(high0, picks: __Raw.vector256And(__Raw.vector256ShiftLanesRight(b0, bits: 4), right: nibbles)))
 			let s1 = __Raw.vector256And(__Raw.vector256ShuffleBytes(low1, picks: __Raw.vector256And(b1, right: nibbles)), right: __Raw.vector256ShuffleBytes(high1, picks: __Raw.vector256And(__Raw.vector256ShiftLanesRight(b1, bits: 4), right: nibbles)))
 			let s2 = __Raw.vector256And(__Raw.vector256ShuffleBytes(low2, picks: __Raw.vector256And(b2, right: nibbles)), right: __Raw.vector256ShuffleBytes(high2, picks: __Raw.vector256And(__Raw.vector256ShiftLanesRight(b2, bits: 4), right: nibbles)))

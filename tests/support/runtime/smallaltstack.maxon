@@ -48,12 +48,12 @@
 
 	let barrierRecordBytes = 32 as Count
 
-	export function foreignThreadId(record Count) returns Count
-		return __Raw.loadAcquire(record, offset: foreignTidOffset)
+	export function foreignThreadId(record __Address) returns Count
+		return __Raw.loadAcquireAt(record, offset: foreignTidOffset)
 	end 'foreignThreadId'
 
-	export function foreignThreadAltBase(record Count) returns Count
-		return __Raw.loadAcquire(record, offset: foreignAltBaseOffset)
+	export function foreignThreadAltBase(record __Address) returns Count
+		return __Raw.loadAcquireAt(record, offset: foreignAltBaseOffset)
 	end 'foreignThreadAltBase'
 
 	#if os(Linux)
@@ -90,7 +90,7 @@
 				end 'matched'
 				at = __Raw.wrappingAdd(at, right: auxvEntryBytes)
 			end 'entries'
-			freeUncounted(auxv)
+			freeUncounted(__Raw.addressFromBits(auxv))
 			if found > smallAltStackBytes then return __Raw.wrappingAdd(found, right: auxvHeadroomBytes)
 			return smallAltStackBytes
 		end 'minAltStackBytes'
@@ -128,25 +128,25 @@
 		end 'unmapGuardedAltStack'
 
 		function installAltStack(base Count, bytes Count, oldRecord Count)
-			let record = __Raw.frameBuffer(linuxStackRecordBytes)
+			let record = __Raw.frameBufferAt(linuxStackRecordBytes)
 			fillWords(record, bytes: linuxStackRecordBytes, word: 0)
-			__Raw.storeWord(record, offset: linuxStackSpOffset, value: base)
-			__Raw.storeWord(record, offset: linuxStackSizeOffset, value: bytes)
-			if failed(__Raw.syscall2(linuxSysSigaltstack, arg1: record, arg2: oldRecord)) then panic("sigaltstack refused small stack")
+			__Raw.storeWordAt(record, offset: linuxStackSpOffset, value: base)
+			__Raw.storeWordAt(record, offset: linuxStackSizeOffset, value: bytes)
+			if failed(__Raw.syscall2(linuxSysSigaltstack, arg1: __Raw.addressBits(record), arg2: oldRecord)) then panic("sigaltstack refused small stack")
 		end 'installAltStack'
 
 		function restoreAltStack(oldRecord Count)
 			if failed(__Raw.syscall2(linuxSysSigaltstack, arg1: oldRecord, arg2: 0)) then panic("sigaltstack restore refused")
 		end 'restoreAltStack'
 
-		function futexWaitWhile(address Count, expected Count)
-			while __Raw.loadAcquire(address, offset: 0) == expected 'wait'
-				_ = __Raw.syscall6(linuxSysFutex, arg1: address, arg2: linuxFutexPrivateWait, arg3: expected, arg4: 0, arg5: 0, arg6: 0)
+		function futexWaitWhile(address __Address, expected Count)
+			while __Raw.loadAcquireAt(address, offset: 0) == expected 'wait'
+				_ = __Raw.syscall6(linuxSysFutex, arg1: __Raw.addressBits(address), arg2: linuxFutexPrivateWait, arg3: expected, arg4: 0, arg5: 0, arg6: 0)
 			end 'wait'
 		end 'futexWaitWhile'
 
-		function futexWakeAll(address Count)
-			_ = __Raw.syscall6(linuxSysFutex, arg1: address, arg2: linuxFutexPrivateWake, arg3: foreignStopStep, arg4: 0, arg5: 0, arg6: 0)
+		function futexWakeAll(address __Address)
+			_ = __Raw.syscall6(linuxSysFutex, arg1: __Raw.addressBits(address), arg2: linuxFutexPrivateWake, arg3: foreignStopStep, arg4: 0, arg5: 0, arg6: 0)
 		end 'futexWakeAll'
 
 		#if arch(arm64)
@@ -164,45 +164,45 @@
 			end 'makeSetTpidrPage'
 		#endif
 
-		export function startForeignThread(scheduler Count, altBytes Count) returns Count
+		export function startForeignThread(scheduler __Address, altBytes Count) returns __Address
 			let record = keep(foreignRecordBytes)
 			fillWords(record, bytes: foreignRecordBytes, word: 0)
-			__Raw.storeWord(record, offset: foreignAltBytesOffset, value: altBytes)
-			_ = startTestThread(scheduler, code: __Raw.codeAddress("foreignThreadEntry"), argument: record)
-			futexWaitWhile(__Raw.wrappingAdd(record, right: foreignReadyOffset), expected: 0)
+			__Raw.storeWordAt(record, offset: foreignAltBytesOffset, value: altBytes)
+			_ = startTestThread(scheduler, code: __Raw.codeOf("foreignThreadEntry"), argument: record)
+			futexWaitWhile(__Raw.displace(record, bytes: foreignReadyOffset), expected: 0)
 			return record
 		end 'startForeignThread'
 
 		// foreignThreadSync wakes the contextless thread and waits for its acknowledgement, ensuring any signal sent to it
 		// beforehand has been delivered and returned cleanly on its small altstack.
-		export function foreignThreadSync(record Count, step Count)
-			let ackAddress = __Raw.wrappingAdd(record, right: foreignAckOffset)
-			let previous = __Raw.loadAcquire(ackAddress, offset: 0)
-			let stepAddress = __Raw.wrappingAdd(record, right: foreignStepOffset)
-			__Raw.storeRelease(stepAddress, offset: 0, value: step)
+		export function foreignThreadSync(record __Address, step Count)
+			let ackAddress = __Raw.displace(record, bytes: foreignAckOffset)
+			let previous = __Raw.loadAcquireAt(ackAddress, offset: 0)
+			let stepAddress = __Raw.displace(record, bytes: foreignStepOffset)
+			__Raw.storeReleaseAt(stepAddress, offset: 0, value: step)
 			futexWakeAll(stepAddress)
 			futexWaitWhile(ackAddress, expected: previous)
 		end 'foreignThreadSync'
 
-		export function stopForeignThread(record Count)
-			let stepAddress = __Raw.wrappingAdd(record, right: foreignStepOffset)
-			__Raw.storeRelease(stepAddress, offset: 0, value: foreignStopStep)
+		export function stopForeignThread(record __Address)
+			let stepAddress = __Raw.displace(record, bytes: foreignStepOffset)
+			__Raw.storeReleaseAt(stepAddress, offset: 0, value: foreignStopStep)
 			futexWakeAll(stepAddress)
-			futexWaitWhile(__Raw.wrappingAdd(record, right: foreignEndedOffset), expected: 0)
+			futexWaitWhile(__Raw.displace(record, bytes: foreignEndedOffset), expected: 0)
 		end 'stopForeignThread'
 
-		function foreignThreadEntry(context Count)
+		function foreignThreadEntry(context __Address)
 			let record = testThreadArgument(context)
-			let altBytes = __Raw.loadWord(record, offset: foreignAltBytesOffset)
+			let altBytes = __Raw.loadWordAt(record, offset: foreignAltBytesOffset)
 			let (altBase, mapping, mappedBytes) = guardedAltStack(altBytes)
 			let oldStack = __Raw.frameBuffer(linuxStackRecordBytes)
-			fillWords(oldStack, bytes: linuxStackRecordBytes, word: 0)
+			fillWords(__Raw.addressFromBits(oldStack), bytes: linuxStackRecordBytes, word: 0)
 			installAltStack(altBase, bytes: altBytes, oldRecord: oldStack)
 			let tid = __Raw.syscall0(linuxSysGettid)
-			__Raw.storeRelease(record, offset: foreignTidOffset, value: tid)
-			__Raw.storeRelease(record, offset: foreignAltBaseOffset, value: altBase)
+			__Raw.storeReleaseAt(record, offset: foreignTidOffset, value: tid)
+			__Raw.storeReleaseAt(record, offset: foreignAltBaseOffset, value: altBase)
 			#if arch(x64)
-				let origFs = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextStackRootOffset), right: threadPointerOffset)
+				let origFs = __Raw.displace(__Raw.loadAddress(context, offset: contextStackRootOffset), bytes: threadPointerOffset)
 				let zeroTls = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: tlsAreaBytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: u64.max as Count, arg6: 0)
 				if failed(zeroTls) then panic("mmap for zero tls failed")
 				let fakeFs = __Raw.wrappingAdd(zeroTls, right: tlsAreaBytes / 2)
@@ -213,60 +213,60 @@
 				_ = __Raw.callCode1(setTpidr, arg1: 0)
 			#endif
 			// Context is now 0: use raw syscalls and atomics only until context is restored.
-			let readyAddress = __Raw.wrappingAdd(record, right: foreignReadyOffset)
-			let stepAddress = __Raw.wrappingAdd(record, right: foreignStepOffset)
-			let ackAddress = __Raw.wrappingAdd(record, right: foreignAckOffset)
-			__Raw.storeRelease(readyAddress, offset: 0, value: 1)
-			_ = __Raw.syscall6(linuxSysFutex, arg1: readyAddress, arg2: linuxFutexPrivateWake, arg3: foreignStopStep, arg4: 0, arg5: 0, arg6: 0)
+			let readyAddress = __Raw.displace(record, bytes: foreignReadyOffset)
+			let stepAddress = __Raw.displace(record, bytes: foreignStepOffset)
+			let ackAddress = __Raw.displace(record, bytes: foreignAckOffset)
+			__Raw.storeReleaseAt(readyAddress, offset: 0, value: 1)
+			_ = __Raw.syscall6(linuxSysFutex, arg1: __Raw.addressBits(readyAddress), arg2: linuxFutexPrivateWake, arg3: foreignStopStep, arg4: 0, arg5: 0, arg6: 0)
 			var seen = 0 as Count
 			while true 'steps'
-				var step = __Raw.loadAcquire(stepAddress, offset: 0)
+				var step = __Raw.loadAcquireAt(stepAddress, offset: 0)
 				while step == seen 'wait'
-					_ = __Raw.syscall6(linuxSysFutex, arg1: stepAddress, arg2: linuxFutexPrivateWait, arg3: seen, arg4: 0, arg5: 0, arg6: 0)
-					step = __Raw.loadAcquire(stepAddress, offset: 0)
+					_ = __Raw.syscall6(linuxSysFutex, arg1: __Raw.addressBits(stepAddress), arg2: linuxFutexPrivateWait, arg3: seen, arg4: 0, arg5: 0, arg6: 0)
+					step = __Raw.loadAcquireAt(stepAddress, offset: 0)
 				end 'wait'
 				if step == foreignStopStep then break 'steps'
 				seen = step
-				__Raw.storeRelease(ackAddress, offset: 0, value: step)
-				_ = __Raw.syscall6(linuxSysFutex, arg1: ackAddress, arg2: linuxFutexPrivateWake, arg3: foreignStopStep, arg4: 0, arg5: 0, arg6: 0)
+				__Raw.storeReleaseAt(ackAddress, offset: 0, value: step)
+				_ = __Raw.syscall6(linuxSysFutex, arg1: __Raw.addressBits(ackAddress), arg2: linuxFutexPrivateWake, arg3: foreignStopStep, arg4: 0, arg5: 0, arg6: 0)
 			end 'steps'
 			#if arch(x64)
-				_ = __Raw.syscall2(linuxSysArchPrctl, arg1: linuxArchSetFs, arg2: origFs)
+				_ = __Raw.syscall2(linuxSysArchPrctl, arg1: linuxArchSetFs, arg2: __Raw.addressBits(origFs))
 				_ = __Raw.syscall2(linuxSysMunmap, arg1: zeroTls, arg2: tlsAreaBytes)
 			#endif
 			#if arch(arm64)
-				_ = __Raw.callCode1(setTpidr, arg1: context)
+				_ = __Raw.callCode1(setTpidr, arg1: __Raw.addressBits(context))
 				_ = __Raw.syscall2(linuxSysMunmap, arg1: setTpidr, arg2: linuxPageBytes)
 			#endif
 			restoreAltStack(oldStack)
 			unmapGuardedAltStack(mapping, mappedBytes: mappedBytes)
-			let endedAddress = __Raw.wrappingAdd(record, right: foreignEndedOffset)
-			__Raw.storeRelease(endedAddress, offset: 0, value: 1)
+			let endedAddress = __Raw.displace(record, bytes: foreignEndedOffset)
+			__Raw.storeReleaseAt(endedAddress, offset: 0, value: 1)
 			futexWakeAll(endedAddress)
 			endTestThread(context)
 		end 'foreignThreadEntry'
 
 		// sendConcurrentSignals fires signal to firstTid and secondTid from two threads synchronized on a barrier.
-		export function sendConcurrentSignals(scheduler Count, firstTid Count, secondTid Count, signal Count)
+		export function sendConcurrentSignals(scheduler __Address, firstTid Count, secondTid Count, signal Count)
 			let barrier = keep(barrierRecordBytes)
 			fillWords(barrier, bytes: barrierRecordBytes, word: 0)
-			__Raw.storeWord(barrier, offset: barrierTargetOffset, value: secondTid)
-			__Raw.storeWord(barrier, offset: barrierSignalOffset, value: signal)
-			_ = startTestThread(scheduler, code: __Raw.codeAddress("concurrentSenderEntry"), argument: barrier)
-			futexWaitWhile(__Raw.wrappingAdd(barrier, right: barrierArrivedOffset), expected: 0)
-			let goAddress = __Raw.wrappingAdd(barrier, right: barrierGoOffset)
-			__Raw.storeRelease(goAddress, offset: 0, value: 1)
+			__Raw.storeWordAt(barrier, offset: barrierTargetOffset, value: secondTid)
+			__Raw.storeWordAt(barrier, offset: barrierSignalOffset, value: signal)
+			_ = startTestThread(scheduler, code: __Raw.codeOf("concurrentSenderEntry"), argument: barrier)
+			futexWaitWhile(__Raw.displace(barrier, bytes: barrierArrivedOffset), expected: 0)
+			let goAddress = __Raw.displace(barrier, bytes: barrierGoOffset)
+			__Raw.storeReleaseAt(goAddress, offset: 0, value: 1)
 			futexWakeAll(goAddress)
 			threadSignalled(firstTid, signal: signal)
 		end 'sendConcurrentSignals'
 
-		function concurrentSenderEntry(context Count)
+		function concurrentSenderEntry(context __Address)
 			let barrier = testThreadArgument(context)
-			let arrivedAddress = __Raw.wrappingAdd(barrier, right: barrierArrivedOffset)
-			__Raw.storeRelease(arrivedAddress, offset: 0, value: 1)
+			let arrivedAddress = __Raw.displace(barrier, bytes: barrierArrivedOffset)
+			__Raw.storeReleaseAt(arrivedAddress, offset: 0, value: 1)
 			futexWakeAll(arrivedAddress)
-			futexWaitWhile(__Raw.wrappingAdd(barrier, right: barrierGoOffset), expected: 0)
-			threadSignalled(__Raw.loadWord(barrier, offset: barrierTargetOffset), signal: __Raw.loadWord(barrier, offset: barrierSignalOffset))
+			futexWaitWhile(__Raw.displace(barrier, bytes: barrierGoOffset), expected: 0)
+			threadSignalled(__Raw.loadWordAt(barrier, offset: barrierTargetOffset), signal: __Raw.loadWordAt(barrier, offset: barrierSignalOffset))
 			endTestThread(context)
 		end 'concurrentSenderEntry'
 	#endif
@@ -335,40 +335,40 @@
 			_ = checkedInt(__Raw.callImport2("munmap", arg1: mapping, arg2: mappedBytes))
 		end 'unmapGuardedAltStack'
 
-		export function startForeignThread(scheduler Count, altBytes Count) returns Count
+		export function startForeignThread(scheduler __Address, altBytes Count) returns __Address
 			let record = keep(foreignRecordBytes)
 			fillWords(record, bytes: foreignRecordBytes, word: 0)
 			let (altBase, mapping, mappedBytes) = guardedAltStack(altBytes)
-			__Raw.storeWord(record, offset: foreignAltBaseOffset, value: altBase)
-			__Raw.storeWord(record, offset: foreignAltBytesOffset, value: altBytes)
-			__Raw.storeWord(record, offset: foreignMappingOffset, value: mapping)
-			__Raw.storeWord(record, offset: foreignMappedBytesOffset, value: mappedBytes)
+			__Raw.storeWordAt(record, offset: foreignAltBaseOffset, value: altBase)
+			__Raw.storeWordAt(record, offset: foreignAltBytesOffset, value: altBytes)
+			__Raw.storeWordAt(record, offset: foreignMappingOffset, value: mapping)
+			__Raw.storeWordAt(record, offset: foreignMappedBytesOffset, value: mappedBytes)
 			let words = keep(calledByCBytes)
-			storeCallByC(words, offset: 0, code: __Raw.codeAddress("foreignThreadEntry"), argument: record)
+			storeCallByC(__Raw.addressBits(words), offset: 0, code: __Raw.codeAddress("foreignThreadEntry"), argument: __Raw.addressBits(record))
 			var thread = 0 as Count
-			if not intIsZero(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: __Raw.calledByCAddress(), arg4: words)) then panic("pthread_create failed")
-			__Raw.storeRelease(record, offset: foreignTidOffset, value: thread)
-			while __Raw.loadAcquire(record, offset: foreignReadyOffset) == 0 'wait'
+			if not intIsZero(__Raw.importCall4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: __Raw.calledByCAddress(), arg4: words)) then panic("pthread_create failed")
+			__Raw.storeReleaseAt(record, offset: foreignTidOffset, value: thread)
+			while __Raw.loadAcquireAt(record, offset: foreignReadyOffset) == 0 'wait'
 				__Raw.spinPause()
 			end 'wait'
-			if __Raw.loadAcquire(record, offset: foreignReadyOffset) != foreignBare then panic("the foreign thread has no small signal stack, or has a context or a stack record")
+			if __Raw.loadAcquireAt(record, offset: foreignReadyOffset) != foreignBare then panic("the foreign thread has no small signal stack, or has a context or a stack record")
 			return record
 		end 'startForeignThread'
 
 		// foreignThreadSync comes back once the one signal that was sent to the thread since the last call has been delivered on its small signal
 		// stack and its handler has returned: pthread_kill may come back before the thread takes the signal, and the frame that the system writes on
 		// that stack says that it has.
-		export function foreignThreadSync(record Count, step Count)
+		export function foreignThreadSync(record __Address, step Count)
 			let stack = foreignThreadAltBase(record)
-			let bytes = __Raw.loadWord(record, offset: foreignAltBytesOffset)
+			let bytes = __Raw.loadWordAt(record, offset: foreignAltBytesOffset)
 			while not signalFrameWritten(stack, bytes: bytes) 'delivery'
 				__Raw.spinPause()
 			end 'delivery'
-			__Raw.storeRelease(record, offset: foreignStepOffset, value: step)
-			while __Raw.loadAcquire(record, offset: foreignAckOffset) != step 'wait'
+			__Raw.storeReleaseAt(record, offset: foreignStepOffset, value: step)
+			while __Raw.loadAcquireAt(record, offset: foreignAckOffset) != step 'wait'
 				__Raw.spinPause()
 			end 'wait'
-			fillWords(stack, bytes: bytes, word: 0)
+			fillWords(__Raw.addressFromBits(stack), bytes: bytes, word: 0)
 		end 'foreignThreadSync'
 
 		function signalFrameWritten(stack Count, bytes Count) returns bool
@@ -380,66 +380,66 @@
 			return false
 		end 'signalFrameWritten'
 
-		export function stopForeignThread(record Count)
-			__Raw.storeRelease(record, offset: foreignStepOffset, value: foreignStopStep)
+		export function stopForeignThread(record __Address)
+			__Raw.storeReleaseAt(record, offset: foreignStepOffset, value: foreignStopStep)
 			_ = __Raw.callImport2("pthread_join", arg1: foreignThreadId(record), arg2: 0)
-			unmapGuardedAltStack(__Raw.loadWord(record, offset: foreignMappingOffset), mappedBytes: __Raw.loadWord(record, offset: foreignMappedBytesOffset))
+			unmapGuardedAltStack(__Raw.loadWordAt(record, offset: foreignMappingOffset), mappedBytes: __Raw.loadWordAt(record, offset: foreignMappedBytesOffset))
 		end 'stopForeignThread'
 
 		// foreignThreadEntry is what the thread starts in, by rt.calledByC, whose stack record is in use for the calls of the system here.
-		function foreignThreadEntry(record Count) returns Count
-			let stack = __Raw.frameBuffer(macosStackRecordBytes)
+		function foreignThreadEntry(record __Address) returns Count
+			let stack = __Raw.frameBufferAt(macosStackRecordBytes)
 			fillWords(stack, bytes: macosStackRecordBytes, word: 0)
-			let top = __Raw.wrappingAdd(foreignThreadAltBase(record), right: __Raw.loadWord(record, offset: foreignAltBytesOffset))
-			__Raw.storeWord(stack, offset: macosStackSpOffset, value: __Raw.wrappingSub(top, right: macosMinSigStackBytes))
-			__Raw.storeWord(stack, offset: macosStackSizeOffset, value: macosMinSigStackBytes)
-			if not intIsZero(__Raw.callImport2("sigaltstack", arg1: stack, arg2: 0)) 'refused'
-				__Raw.storeRelease(record, offset: foreignReadyOffset, value: foreignNotBare)
+			let top = __Raw.wrappingAdd(foreignThreadAltBase(record), right: __Raw.loadWordAt(record, offset: foreignAltBytesOffset))
+			__Raw.storeWordAt(stack, offset: macosStackSpOffset, value: __Raw.wrappingSub(top, right: macosMinSigStackBytes))
+			__Raw.storeWordAt(stack, offset: macosStackSizeOffset, value: macosMinSigStackBytes)
+			if not intIsZero(__Raw.importCall2("sigaltstack", arg1: stack, arg2: 0)) 'refused'
+				__Raw.storeReleaseAt(record, offset: foreignReadyOffset, value: foreignNotBare)
 				return 0
 			end 'refused'
 			foreignThreadSteps(record)
-			__Raw.storeWord(stack, offset: stackFlagsOffset, value: stackDisabled)
-			_ = __Raw.callImport2("sigaltstack", arg1: stack, arg2: 0)
+			__Raw.storeWordAt(stack, offset: stackFlagsOffset, value: stackDisabled)
+			_ = __Raw.importCall2("sigaltstack", arg1: stack, arg2: 0)
 			return 0
 		end 'foreignThreadEntry'
 
 		// foreignThreadSteps takes the signals. The stack record of rt.calledByC is out of use from before the thread says that it is ready until it
 		// has been told to stop, so nothing between the two may call a function that looks at the record.
-		function foreignThreadSteps(record Count)
+		function foreignThreadSteps(record __Address)
 			let own = __Raw.runningStackRecord()
 			_ = __Raw.useStackRecord(noStackRecord)
 			let bare = __Raw.threadContext() == 0 and __Raw.runningStackRecord() == noStackRecord
-			__Raw.storeRelease(record, offset: foreignReadyOffset, value: foreignBare if bare else foreignNotBare)
+			__Raw.storeReleaseAt(record, offset: foreignReadyOffset, value: foreignBare if bare else foreignNotBare)
 			var seen = 0 as Count
 			while seen != foreignStopStep 'steps'
-				let step = __Raw.loadAcquire(record, offset: foreignStepOffset)
-				if step != seen then __Raw.storeRelease(record, offset: foreignAckOffset, value: step)
+				let step = __Raw.loadAcquireAt(record, offset: foreignStepOffset)
+				if step != seen then __Raw.storeReleaseAt(record, offset: foreignAckOffset, value: step)
 				seen = step
 				__Raw.spinPause()
 			end 'steps'
 			_ = __Raw.useStackRecord(own)
 		end 'foreignThreadSteps'
 
-		export function sendConcurrentSignals(scheduler Count, firstTid Count, secondTid Count, signal Count)
+		export function sendConcurrentSignals(scheduler __Address, firstTid Count, secondTid Count, signal Count)
 			let barrier = keep(barrierRecordBytes)
 			fillWords(barrier, bytes: barrierRecordBytes, word: 0)
-			__Raw.storeWord(barrier, offset: barrierTargetOffset, value: secondTid)
-			__Raw.storeWord(barrier, offset: barrierSignalOffset, value: signal)
-			_ = startTestThread(scheduler, code: __Raw.codeAddress("macosConcurrentSender"), argument: barrier)
-			while __Raw.loadAcquire(barrier, offset: barrierArrivedOffset) == 0 'wait'
+			__Raw.storeWordAt(barrier, offset: barrierTargetOffset, value: secondTid)
+			__Raw.storeWordAt(barrier, offset: barrierSignalOffset, value: signal)
+			_ = startTestThread(scheduler, code: __Raw.codeOf("macosConcurrentSender"), argument: barrier)
+			while __Raw.loadAcquireAt(barrier, offset: barrierArrivedOffset) == 0 'wait'
 				__Raw.spinPause()
 			end 'wait'
-			__Raw.storeRelease(barrier, offset: barrierGoOffset, value: 1)
+			__Raw.storeReleaseAt(barrier, offset: barrierGoOffset, value: 1)
 			threadSignalled(firstTid, signal: signal)
 		end 'sendConcurrentSignals'
 
-		function macosConcurrentSender(context Count)
+		function macosConcurrentSender(context __Address)
 			let barrier = testThreadArgument(context)
-			__Raw.storeRelease(barrier, offset: barrierArrivedOffset, value: 1)
-			while __Raw.loadAcquire(barrier, offset: barrierGoOffset) == 0 'wait'
+			__Raw.storeReleaseAt(barrier, offset: barrierArrivedOffset, value: 1)
+			while __Raw.loadAcquireAt(barrier, offset: barrierGoOffset) == 0 'wait'
 				__Raw.spinPause()
 			end 'wait'
-			threadSignalled(__Raw.loadWord(barrier, offset: barrierTargetOffset), signal: __Raw.loadWord(barrier, offset: barrierSignalOffset))
+			threadSignalled(__Raw.loadWordAt(barrier, offset: barrierTargetOffset), signal: __Raw.loadWordAt(barrier, offset: barrierSignalOffset))
 			endTestThread(context)
 		end 'macosConcurrentSender'
 	#endif

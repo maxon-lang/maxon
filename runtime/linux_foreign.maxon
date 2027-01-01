@@ -32,7 +32,7 @@
 	function foreignImageLost(worker Count, room Count) returns Count
 		let link = cStringOf(selfImagePath)
 		enterBlocking()
-		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: room, arg4: linuxPathBytes)
+		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: __Raw.addressBits(link), arg3: room, arg4: linuxPathBytes)
 		exitBlocking()
 		freeUncounted(link)
 		if failed(length) 'unread'
@@ -63,7 +63,7 @@
 		end 'none'
 		var refused = foreignSectionMade(worker)
 		if refused == 0 then refused = foreignProcessMade(worker, loader: loader, image: image)
-		freeUncounted(loader)
+		freeUncounted(__Raw.addressFromBits(loader))
 		return refused
 	end 'foreignStartedAs'
 
@@ -71,8 +71,8 @@
 	function foreignLoaderAt(root String, path String) returns Count
 		let loader = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.stringLength(root), right: __Raw.stringLength(path)), right: 1))
 		let length = storeNextText(loader, offset: storeNextText(loader, offset: 0, text: root), text: path)
-		__Raw.storeByte(loader, offset: length, value: terminatorByte)
-		if isProgramAt(loader) then return loader
+		__Raw.storeByte(__Raw.addressBits(loader), offset: length, value: terminatorByte)
+		if isProgramAt(__Raw.addressBits(loader)) then return __Raw.addressBits(loader)
 		freeUncounted(loader)
 		return 0
 	end 'foreignLoaderAt'
@@ -92,8 +92,8 @@
 	function foreignSectionMade(worker Count) returns Count
 		let name = cStringOf(foreignRoleName)
 		let sealable = linuxMfdCloexec or linuxMfdAllowSealing
-		var section = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: sealable or linuxMfdNoexecSeal)
-		if failed(section) and errnoOf(section) == linuxEinval then section = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: sealable)
+		var section = __Raw.syscall2(linuxSysMemfdCreate, arg1: __Raw.addressBits(name), arg2: sealable or linuxMfdNoexecSeal)
+		if failed(section) and errnoOf(section) == linuxEinval then section = __Raw.syscall2(linuxSysMemfdCreate, arg1: __Raw.addressBits(name), arg2: sealable)
 		section = aboveStreams(section)
 		freeUncounted(name)
 		if failed(section) then return foreignStepRefused(worker, call: "memfd_create", result: section)
@@ -150,9 +150,9 @@
 		let blob = foreignTokens(worker, loader: loader, image: image, socket: theirs, held: held)
 		let request = newRunRequest(loader, programLength: terminatedLength(loader), blob: blob, argc: foreignTokenCount, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, flags: 0)
 		let run = allocUncounted(runRecordBytes)
-		blockInChild(run, signals: held)
-		let failure = foreignRunStarted(worker, run: run, request: request, socket: theirs)
-		freeUncounted(blob)
+		blockInChild(__Raw.addressBits(run), signals: held)
+		let failure = foreignRunStarted(worker, run: __Raw.addressBits(run), request: request, socket: theirs)
+		freeUncounted(__Raw.addressFromBits(blob))
 		return 0 if failure == 0 else foreignRunRefused(worker, failure: failure, program: loader)
 	end 'foreignProcessMade'
 
@@ -230,7 +230,7 @@
 			let taken = __Raw.syscall4(linuxSysFutex, arg1: __Raw.addressOf(word), arg2: linuxFutexTrylockPi, arg3: 0, arg4: 0)
 			if not failed(taken) then return 0
 			if errnoOf(taken) != linuxEnomem or last then return errnoOf(taken) or serverWatchMark
-			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
+			sleepMicros(__Raw.threadContextRecord(), micros: serverStartPauseMicros)
 		end 'asks'
 	end 'endLockRefusal'
 
@@ -244,12 +244,12 @@
 	// the pipe is: until then the child has the reaper's memory, and nothing that is read of it is the worker's. It is whether the child has executed.
 	function foreignExecuted(child Count) returns bool
 		let scratch = allocUncounted(statScratchBytes)
-		let numbers = fieldAt(scratch, offset: detailsStatBytes)
+		let numbers = fieldAt(__Raw.addressBits(scratch), offset: detailsStatBytes)
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: serverStartNanos)
-		var read = statRead(child, scratch: scratch)
+		var read = statRead(child, scratch: __Raw.addressBits(scratch))
 		while statFlagWithout(numbers, read: read, flag: pfForkedOnly, without: pfExiting) or (failed(read) and refusedForNow(errnoOf(read)) and monotonicNanos() < until) 'executes'
-			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
-			read = statRead(child, scratch: scratch)
+			sleepMicros(__Raw.threadContextRecord(), micros: serverStartPauseMicros)
+			read = statRead(child, scratch: __Raw.addressBits(scratch))
 		end 'executes'
 		let executed = statHas(read, wanted: statBitFlags) and (wordAt(numbers, offset: statFlagsOffset) and pfForkedOnly) == 0
 		freeUncounted(scratch)
@@ -285,13 +285,13 @@
 			length = __Raw.wrappingAdd(length, right: argumentBytes(i))
 		end 'lengths'
 		let watch = allocUncounted(headedBytes(serverWatchArgumentsOffset, count: length, each: 1))
-		__Raw.storeWord(watch, offset: serverWatchArgumentBytesOffset, value: length)
-		var at = fieldAt(watch, offset: serverWatchArgumentsOffset)
+		__Raw.storeWord(__Raw.addressBits(watch), offset: serverWatchArgumentBytesOffset, value: length)
+		var at = fieldAt(__Raw.addressBits(watch), offset: serverWatchArgumentsOffset)
 		for i in reaperVectorIndex upto startWord(0) 'arguments'
-			copyBytes(startWord(__Raw.wrappingAdd(i, right: 1)), target: at, count: argumentBytes(i))
+			copyBytes(__Raw.addressFromBits(startWord(__Raw.wrappingAdd(i, right: 1))), target: __Raw.addressFromBits(at), count: argumentBytes(i))
 			at = __Raw.wrappingAdd(at, right: argumentBytes(i))
 		end 'arguments'
-		return watch
+		return __Raw.addressBits(watch)
 	end 'serverWatchMade'
 
 	// argumentBytes is how many bytes one of this process's own arguments has with its terminator.
@@ -347,8 +347,8 @@
 		if __Raw.loadAcquire(watch, offset: serverWatchEndedOffset) == unset then return
 		let scratch = allocUncounted(statScratchBytes)
 		let pause = wordAt(pauseAddress, offset: 0)
-		let next = match serverStanding(watch, child: child, scratch: scratch) 'standing'
-			endedAlone gives serverEndedAlone(watch, child: child, scratch: scratch, statusAddress: statusAddress, pause: pause)
+		let next = match serverStanding(watch, child: child, scratch: __Raw.addressBits(scratch)) 'standing'
+			endedAlone gives serverEndedAlone(watch, child: child, scratch: __Raw.addressBits(scratch), statusAddress: statusAddress, pause: pause)
 			endsWithItsProcess gives serverSettled(watch)
 			otherProgram gives serverLeftToOther(watch)
 			unwatched gives serverWatchedAgain(watch, child: child, pause: pause)
@@ -377,8 +377,8 @@
 		if watch == noServerWatch then return 0
 		if wordAt(watch, offset: serverWatchOtherOffset) == set then return statusUnreaped
 		let scratch = allocUncounted(statScratchBytes)
-		let read = statRead(child, scratch: scratch)
-		let mark = statusUnreaped if statHas(read, wanted: statBitFlags) and not namedForFile(scratch, path: startWord(1 + reaperPathIndex)) else 0
+		let read = statRead(child, scratch: __Raw.addressBits(scratch))
+		let mark = statusUnreaped if statHas(read, wanted: statBitFlags) and not namedForFile(__Raw.addressBits(scratch), path: startWord(1 + reaperPathIndex)) else 0
 		freeUncounted(scratch)
 		return mark
 	end 'serverStatusMark'
@@ -394,7 +394,7 @@
 		end 'parts'
 		let whole = terminatedLength(base)
 		let length = whole if whole < taskNameBytes else taskNameBytes
-		return __Raw.wrappingSub(close, right: start) == length and bytesEqual(__Raw.wrappingAdd(stat, right: start), other: base, count: length)
+		return __Raw.wrappingSub(close, right: start) == length and bytesEqual(__Raw.addressFromBits(__Raw.wrappingAdd(stat, right: start)), other: __Raw.addressFromBits(base), count: length)
 	end 'namedForFile'
 
 	// The room of a thread's name without its terminator (TASK_COMM_LEN of linux/sched.h).
@@ -455,9 +455,9 @@
 		let places = fieldAt(watch, offset: serverWatchPlacesOffset)
 		let scratch = allocUncounted(statScratchBytes)
 		while serverProgramOf(watch, child: child, tid: child, places: places) != ServerProgram.workers and monotonicNanos() < until 'places'
-			let read = statRead(child, scratch: scratch)
-			if processExiting(fieldAt(scratch, offset: detailsStatBytes), read: read) or (failed(read) and not refusedForNow(errnoOf(read))) then break 'places'
-			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
+			let read = statRead(child, scratch: __Raw.addressBits(scratch))
+			if processExiting(fieldAt(__Raw.addressBits(scratch), offset: detailsStatBytes), read: read) or (failed(read) and not refusedForNow(errnoOf(read))) then break 'places'
+			sleepMicros(__Raw.threadContextRecord(), micros: serverStartPauseMicros)
 		end 'places'
 		freeUncounted(scratch)
 	end 'serverPlacesNoted'
@@ -473,7 +473,7 @@
 			program = serverProgramOf(watch, child: child, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), places: places)
 			if program != ServerProgram.unread then break 'threads'
 		end 'threads'
-		freeUncounted(tids)
+		freeUncounted(__Raw.addressFromBits(tids))
 		return program
 	end 'serverProgram'
 
@@ -490,13 +490,13 @@
 		let room = __Raw.wrappingAdd(known, right: 1)
 		let bytes = allocUncounted(room)
 		let path = __Raw.frameBuffer(procPathBytes)
-		let length = readSmallFileAt(procTaskPath(path, pid: child, tid: tid, tail: cmdlineSuffix), buffer: bytes, room: room)
-		let said = length == known and bytesEqual(bytes, other: fieldAt(watch, offset: serverWatchArgumentsOffset), count: known)
+		let length = readSmallFileAt(procTaskPath(path, pid: child, tid: tid, tail: cmdlineSuffix), buffer: __Raw.addressBits(bytes), room: room)
+		let said = length == known and bytesEqual(bytes, other: __Raw.addressFromBits(fieldAt(watch, offset: serverWatchArgumentsOffset)), count: known)
 		freeUncounted(bytes)
 		if failed(length) or length == 0 then return ServerProgram.unread
 		if not statArgumentPlaces(procTaskPath(path, pid: child, tid: tid, tail: statSuffix), places: places) then return ServerProgram.unread
 		let own = fieldAt(watch, offset: serverWatchPlacesOffset)
-		let placed = wordAt(places, offset: 0) != 0 and bytesEqual(places, other: own, count: statArgumentPlacesBytes)
+		let placed = wordAt(places, offset: 0) != 0 and bytesEqual(__Raw.addressFromBits(places), other: __Raw.addressFromBits(own), count: statArgumentPlacesBytes)
 		return ServerProgram.workers if said or placed else ServerProgram.another
 	end 'serverProgramOf'
 
@@ -504,9 +504,9 @@
 	function foreignTokens(worker Count, loader Count, image Count, socket Count, held Count) returns Count
 		let loaderLength = terminatedLength(loader)
 		let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(loaderLength, right: terminatedLength(image)), right: foreignTokensRestBytes))
-		let program = storedText(blob, bytes: loader, length: loaderLength)
+		let program = storedText(__Raw.addressBits(blob), bytes: loader, length: loaderLength)
 		_ = storedDecimal(foreignTokensStored(program, worker: worker, image: image, socket: socket), value: held)
-		return blob
+		return __Raw.addressBits(blob)
 	end 'foreignTokens'
 
 	// foreignBacked gives a range of the section its storage, and says whether the system had the memory: a page that is touched without
@@ -625,7 +625,7 @@
 		let scratch = allocUncounted(statScratchBytes)
 		var at = group
 		while at != reaper and isProcessId(at) 'parents'
-			at = wordAt(fieldAt(scratch, offset: detailsStatBytes), offset: statParentOffset) if statHas(statRead(at, scratch: scratch), wanted: statBitParent) else 0
+			at = wordAt(fieldAt(__Raw.addressBits(scratch), offset: detailsStatBytes), offset: statParentOffset) if statHas(statRead(at, scratch: __Raw.addressBits(scratch)), wanted: statBitParent) else 0
 		end 'parents'
 		freeUncounted(scratch)
 		return at == reaper
@@ -677,11 +677,11 @@
 		let wait = waitOf(wordAt(worker, offset: foreignRun))
 		if runStatusLost(wait) then return killSignal
 		if (wordAt(wait, offset: waitStatusOffset) and statusUnreaped) != 0 'other'
-			mutexLock(wait, offset: waitLookLockOffset)
+			mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 			let led = statusLedGroup if hostLeadsGroup(wordAt(wait, offset: waitPidOffset)) else 0
 			childReaped(wait)
 			__Raw.storeWord(wait, offset: waitStatusOffset, value: (wordAt(wait, offset: waitStatusOffset) and statusWithoutMark) or led)
-			mutexUnlock(wait, offset: waitLookLockOffset)
+			mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		end 'other'
 		return wordAt(wait, offset: waitStatusOffset) and statusWithoutMark
 	end 'foreignEndCode'

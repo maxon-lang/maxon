@@ -27,20 +27,20 @@ let testRecordBytes = 24 as Count
 
 function main() returns ExitCode
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testParkerOffset, value: greenCurrent())
-	__Raw.storeWord(shared, offset: testReadiersOffset, value: 0)
-	__Raw.storeWord(shared, offset: testParksOffset, value: 0)
+	__Raw.storeAddress(shared, offset: testParkerOffset, value: greenCurrent())
+	__Raw.storeWordAt(shared, offset: testReadiersOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testParksOffset, value: 0)
 	var parks = 0 as Count
 	var calls = 0 as Count
 	for round in 1 to testRounds 'rounds'
 		let readier = greenSpawn(__Raw.codeAddress("testReadier"))
-		greenSetArgument(readier, index: 0, value: shared)
-		greenReady(readier)
+		greenSetArgument(readier, index: 0, value: __Raw.addressBits(shared))
+		greenReady(__Raw.addressFromBits(readier))
 		while not testGlobalsTurn() 'turns'
 			greenYield()
 		end 'turns'
 		testUntil(shared, offset: testReadiersOffset, count: round)
-		_ = __Raw.atomicAdd(shared, offset: testParksOffset, value: 1)
+		_ = __Raw.atomicAddAt(shared, offset: testParksOffset, value: 1)
 		// The readier's one ready ends this park, whichever comes first, so none is left for the await, which another's ready would break.
 		greenPark(awaitsWaitReason, subject: noParkSubject)
 		parks = __Raw.wrappingAdd(parks, right: 1)
@@ -56,30 +56,30 @@ end 'main'
 // another thread, with the context of one that it does not run on, whose processor may be none.
 function testGlobalsTurn() returns bool
 	locksHeldStep(1)
-	let turn = globalsTurn(runningProc(__Raw.threadContext()))
+	let turn = globalsTurn(__Raw.addressBits(runningProc(__Raw.threadContextRecord())))
 	locksHeldStep(stepDown)
 	return turn
 end 'testGlobalsTurn'
 
 // testReadier readies main as it parks, yields and makes the call, and gives how many it made.
 function testReadier(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 	_ = schedPin()
-	let round = __Raw.wrappingAdd(__Raw.atomicAdd(shared, offset: testReadiersOffset, value: 1), right: 1)
+	let round = __Raw.wrappingAdd(__Raw.atomicAddAt(shared, offset: testReadiersOffset, value: 1), right: 1)
 	testUntil(shared, offset: testParksOffset, count: round)
-	greenReady(__Raw.loadWord(shared, offset: testParkerOffset))
+	greenReady(__Raw.loadAddress(shared, offset: testParkerOffset))
 	greenYield()
 	enterBlocking()
-	sleepMicros(__Raw.threadContext(), micros: testCallMicros)
+	sleepMicros(__Raw.threadContextRecord(), micros: testCallMicros)
 	exitBlocking()
 	schedUnpin()
 	return 1
 end 'testReadier'
 
 // testUntil returns once the word at offset has come to count, or after testLooks looks.
-function testUntil(shared Count, offset Count, count Count)
+function testUntil(shared __Address, offset Count, count Count)
 	for _ in 0 upto testLooks 'looks'
-		if __Raw.loadAcquire(shared, offset: offset) >= count then return
+		if __Raw.loadAcquireAt(shared, offset: offset) >= count then return
 		__Raw.spinPause()
 	end 'looks'
 end 'testUntil'

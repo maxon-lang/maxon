@@ -24,7 +24,7 @@ let heldRecordBytes = 24 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -36,21 +36,21 @@ end 'testCoordinator'
 
 function testPipeRead()
 	let ends = alloc(pipeEndBytes)
-	if not eventPipe(ends) then panic("cannot make a pipe")
-	let readHandle = __Raw.loadWord(ends, offset: 0)
-	let writeHandle = __Raw.loadWord(ends, offset: wordBytes)
+	if not eventPipe(__Raw.addressBits(ends)) then panic("cannot make a pipe")
+	let readHandle = __Raw.loadWordAt(ends, offset: 0)
+	let writeHandle = __Raw.loadWordAt(ends, offset: wordBytes)
 	let reader = eventRegister(readHandle, kind: entryKindHandle)
 	let writer = eventRegister(writeHandle, kind: entryKindHandle)
 	if reader == noEntry or writer == noEntry then panic("the event queue refused a pipe's end")
 	let held = alloc(heldRecordBytes)
 	let buffer = alloc(readRoom)
-	__Raw.storeWord(held, offset: heldEntryOffset, value: reader)
-	__Raw.storeWord(held, offset: heldBufferOffset, value: buffer)
-	__Raw.storeWord(held, offset: heldDeadlineOffset, value: eventDeadline(deadlineNanos))
+	__Raw.storeWordAt(held, offset: heldEntryOffset, value: reader)
+	__Raw.storeAddress(held, offset: heldBufferOffset, value: buffer)
+	__Raw.storeWordAt(held, offset: heldDeadlineOffset, value: eventDeadline(deadlineNanos))
 	let reading = startHeld(__Raw.codeAddress("heldRead"), argument: held, holds: testHoldPendingTransfer, step: "the pipe read")
 	let text = bytesWithOwnBox()
 	bytesAppendStr(text, text: "ping")
-	if eventTransfer(writer, mode: eventWrite, buffer: collectionData(text), length: bytesLength(text), deadline: eventNoDeadline) != 4 then panic("the write of 4 bytes was short")
+	if eventTransfer(writer, mode: eventWrite, buffer: __Raw.addressBits(collectionData(text)), length: bytesLength(text), deadline: eventNoDeadline) != 4 then panic("the write of 4 bytes was short")
 	greenSleep(pastItNanos)
 	letHeldGo()
 	let got = greenAwait(reading)
@@ -67,9 +67,9 @@ function testPipeRead()
 	free(ends)
 end 'testPipeRead'
 
-function heldRead(g Count) returns Count
-	let held = greenArgument(g, index: 0)
-	return eventTransfer(__Raw.loadWord(held, offset: heldEntryOffset), mode: eventRead, buffer: __Raw.loadWord(held, offset: heldBufferOffset), length: readRoom, deadline: __Raw.loadWord(held, offset: heldDeadlineOffset))
+function heldRead(g __Address) returns Count
+	let held = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	return eventTransfer(__Raw.loadWordAt(held, offset: heldEntryOffset), mode: eventRead, buffer: __Raw.addressBits(__Raw.loadAddress(held, offset: heldBufferOffset)), length: readRoom, deadline: __Raw.loadWordAt(held, offset: heldDeadlineOffset))
 end 'heldRead'
 
 function testWrite(text String)

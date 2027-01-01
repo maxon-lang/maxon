@@ -156,12 +156,12 @@ function trial(door Door, order Order, deadlineMs Count) returns Count
 		fed gives 1 as Count
 		streamed gives 2 as Count
 	end 'door'
-	__Raw.storeWord(record, offset: RunDoorOffset, value: doorWord)
-	__Raw.storeWord(record, offset: RunDeadlineOffset, value: deadlineMs)
-	__Raw.storeWord(record, offset: RunPortOffset, value: decimalOf(portOfRendezvous(rendezvous)))
-	__Raw.storeWord(record, offset: RunCameToOffset, value: unset)
+	__Raw.storeWordAt(record, offset: RunDoorOffset, value: doorWord)
+	__Raw.storeWordAt(record, offset: RunDeadlineOffset, value: deadlineMs)
+	__Raw.storeWordAt(record, offset: RunPortOffset, value: decimalOf(portOfRendezvous(rendezvous)))
+	__Raw.storeWordAt(record, offset: RunCameToOffset, value: unset)
 	let earliestDeadline = runDeadline(deadlineMs)
-	let runner = startHelper(__Raw.codeAddress("runMain"), argument: record)
+	let runner = startHelper(__Raw.codeAddress("runMain"), argument: __Raw.addressBits(record))
 	// The run comes itself once it has answered, where its deadline ended the child before that came.
 	let comer = comerMet(rendezvous)
 	let word = childWord()
@@ -175,7 +175,7 @@ function trial(door Door, order Order, deadlineMs Count) returns Count
 	_ = greenAwait(runner)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	rendezvousClose(rendezvous)
-	let cameTo = __Raw.loadWord(record, offset: RunCameToOffset)
+	let cameTo = __Raw.loadWordAt(record, offset: RunCameToOffset)
 	free(record)
 	return cameTo if isJudged else unset
 end 'trial'
@@ -183,9 +183,9 @@ end 'trial'
 // isOrdered puts an end of the run's tree and the run's deadline in an order, once the run has seen its child's exit, and says whether
 // all was set before the deadline.
 function isOrdered(wait Count, word Count, order Order, earliestDeadline Count) returns bool
-	mutexLock(wait, offset: waitEndLockOffset)
+	mutexLock(__Raw.addressFromBits(wait), offset: waitEndLockOffset)
 	if monotonicNanos() >= earliestDeadline 'late'
-		mutexUnlock(wait, offset: waitEndLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitEndLockOffset)
 		return false
 	end 'late'
 	watchUntil(__Raw.codeAddress("settledOrLate"), argument: wait)
@@ -201,7 +201,7 @@ function isRunEndFirst(wait Count, word Count, earliestDeadline Count) returns b
 	watchUntil(__Raw.codeAddress("oneEndWaits"), argument: wait)
 	let isFirst = monotonicNanos() < earliestDeadline
 	watchUntil(__Raw.codeAddress("twoEndsWait"), argument: wait)
-	mutexUnlock(wait, offset: waitEndLockOffset)
+	mutexUnlock(__Raw.addressFromBits(wait), offset: waitEndLockOffset)
 	_ = greenAwait(ending)
 	return isFirst
 end 'isRunEndFirst'
@@ -210,7 +210,7 @@ function isDeadlineFirst(wait Count, word Count, earliestDeadline Count) returns
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: 0, add: testHoldDeadlineEnd)
 	let isSet = monotonicNanos() < earliestDeadline
-	mutexUnlock(wait, offset: waitEndLockOffset)
+	mutexUnlock(__Raw.addressFromBits(wait), offset: waitEndLockOffset)
 	if isSet 'held'
 		if not awaitHeld(testHoldDeadlineEnd) then panic("the run's deadline ended the tree with no hold")
 		_ = subprocessEndRunTree(word)
@@ -267,8 +267,8 @@ function runEndMain(g Count) returns Count
 	return subprocessEndRunTree(greenArgument(g, index: 0))
 end 'runEndMain'
 
-function runMain(g Count) returns Count
-	let record = greenArgument(g, index: 0)
+function runMain(g __Address) returns Count
+	let record = greenArgument(__Raw.addressBits(g), index: 0)
 	let deadlineMs = try __Raw.loadWord(record, offset: RunDeadlineOffset) as WaitDeadlineMs otherwise panic("the run has no deadline")
 	let port = "{__Raw.loadWord(record, offset: RunPortOffset)}"
 	let door = __Raw.loadWord(record, offset: RunDoorOffset)

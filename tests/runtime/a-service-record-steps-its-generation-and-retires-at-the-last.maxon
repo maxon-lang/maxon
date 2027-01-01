@@ -16,10 +16,10 @@ function main() returns ExitCode
 	__Raw.storeWord(first, offset: serviceGateOffset, value: 0)
 	print("a handle finds its record: {serviceRecord(handle) == first}\n")
 	let liveBefore = serviceLive(first, given: handle)
-	serviceOwnEnded(first)
+	serviceOwnEnded(__Raw.addressFromBits(first))
 	let ended = handleOf(first)
 	print("live before its end: {liveBefore}, after: {serviceLive(first, given: handle)}\n")
-	serviceOwnEnded(first)
+	serviceOwnEnded(__Raw.addressFromBits(first))
 	print("a second end steps nothing: {ended != handle and handleOf(first) == ended}\n")
 	print("a send through a stale handle with the gate open: {sendWord(serviceReserve(handle))}\n")
 	// The end that comes between a sender's compare and its compare-exchange closes the gate before its generation steps.
@@ -32,16 +32,16 @@ function main() returns ExitCode
 	releaseForReuse(first)
 	let again = reusedRecord(first, scheduler: scheduler)
 	print("after its grace: {again == first}, with the next generation: {handleOf(again) == __Raw.wrappingAdd(handle, right: serviceGenerationUnit)}\n")
-	let last = tableTake()
-	__Raw.storeWord(last, offset: serviceHandleOffset, value: __Raw.wrappingAdd(handleOf(last) and serviceIndexMask, right: lastServiceGeneration))
-	startRecord(last)
+	let last = __Raw.addressFromBits(tableTake())
+	__Raw.storeWordAt(last, offset: serviceHandleOffset, value: __Raw.wrappingAdd(handleOf(__Raw.addressBits(last)) and serviceIndexMask, right: lastServiceGeneration))
+	startRecord(__Raw.addressBits(last))
 	serviceOwnEnded(last)
 	tableRelease(last)
-	let listed = __Raw.loadWord(serviceTable(), offset: svcTableRetiredOffset) == last
+	let listed = __Raw.loadAddress(serviceTable(), offset: svcTableRetiredOffset) == last
 	var takenAgain = false
 	for _ in 0 upto batchesAfter * serviceBatch 'later'
 		greenYield()
-		if tableTake() == last then takenAgain = true
+		if tableTake() == __Raw.addressBits(last) then takenAgain = true
 	end 'later'
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	print("a retired record: listed: {listed}, taken again: {takenAgain}\n")

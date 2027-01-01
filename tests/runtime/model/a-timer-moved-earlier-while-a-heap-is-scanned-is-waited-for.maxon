@@ -39,15 +39,15 @@ let testRecordBytes = 32 as Count
 
 function main() returns ExitCode
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testFiredOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testFiredOffset, value: 0)
 	let ended = eventUserNew()
-	__Raw.storeWord(shared, offset: testEndedOffset, value: ended)
+	__Raw.storeWordAt(shared, offset: testEndedOffset, value: ended)
 	let crowder = greenSpawn(__Raw.codeAddress("testCrowder"))
-	greenSetArgument(crowder, index: 0, value: shared)
-	greenReady(crowder)
+	greenSetArgument(crowder, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(crowder))
 	let events = greenAwait(crowder)
 	eventUserFree(ended)
-	print("{__Raw.loadWord(shared, offset: testFiredOffset)} timers moved earlier fired, {events} events came before their deadlines\n")
+	print("{__Raw.loadWordAt(shared, offset: testFiredOffset)} timers moved earlier fired, {events} events came before their deadlines\n")
 	free(shared)
 	return 0
 end 'main'
@@ -56,47 +56,47 @@ function testCrowder(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	let dead = alloc(testDead * wordBytes)
 	for i in 0 upto testDead 'spawn'
-		__Raw.storeWord(dead, offset: i * wordBytes, value: greenSpawn(__Raw.codeAddress("testNothing")))
+		__Raw.storeWordAt(dead, offset: i * wordBytes, value: greenSpawn(__Raw.codeAddress("testNothing")))
 	end 'spawn'
 	var events = 0 as Count
 	for round in 0 upto testRounds 'rounds'
 		locksHeldStep(1)
-		__Raw.storeWord(shared, offset: testHeapOffset, value: runningProc(__Raw.threadContext()))
+		__Raw.storeAddress(__Raw.addressFromBits(shared), offset: testHeapOffset, value: runningProc(__Raw.threadContextRecord()))
 		locksHeldStep(stepDown)
 		let sleeper = greenSpawn(__Raw.codeAddress("testSleeper"))
 		greenSetArgument(sleeper, index: 0, value: shared)
 		__Raw.storeWord(shared, offset: testSleeperOffset, value: sleeper)
-		testArm(sleeper, due: eventDeadline(3 * hourNanos))
+		testArm(__Raw.addressFromBits(sleeper), due: eventDeadline(3 * hourNanos))
 		let later = eventDeadline(4 * hourNanos)
 		for i in 0 upto testDead 'crowd'
-			testArm(__Raw.loadWord(dead, offset: i * wordBytes), due: later)
+			testArm(__Raw.loadAddress(dead, offset: i * wordBytes), due: later)
 		end 'crowd'
-		let companion = greenSpawn(__Raw.codeAddress("testNothing"))
+		let companion = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testNothing")))
 		testArm(companion, due: later)
 		lockEntry(companion)
 		greenTimerMove(schedulerOfThread(), g: companion, due: eventDeadline(2 * hourNanos))
 		// Cleared after the round's last arm: an arm takes the dead off the heap it puts its entry on, and the dead are for the
 		// crowder's next search for work to find.
 		for i in 0 upto testDead 'kill'
-			greenTimerClear(__Raw.loadWord(dead, offset: i * wordBytes))
+			greenTimerClear(__Raw.loadAddress(dead, offset: i * wordBytes))
 		end 'kill'
 		let mover = greenSpawn(__Raw.codeAddress("testMover"))
 		greenSetArgument(mover, index: 0, value: shared)
-		greenReady(mover)
+		greenReady(__Raw.addressFromBits(mover))
 		// The call keeps the processor and does not look at its heap while another processor's thread takes the mover.
 		testCall(testStartMicros)
 		greenWait(sleeper)
 		testExpire(companion)
-		_ = greenAwait(companion)
+		_ = greenAwait(__Raw.addressBits(companion))
 		// The sleeper's record is given back once the mover, which may still be at its timer, has finished.
 		if eventWait(__Raw.loadWord(shared, offset: testEndedOffset), mode: eventRead, deadline: eventDeadline(hourNanos)) == eventReady then events = __Raw.wrappingAdd(events, right: 1)
 		_ = greenAwait(mover)
 		_ = greenTake(sleeper)
 	end 'rounds'
 	for i in 0 upto testDead 'end'
-		let entry = __Raw.loadWord(dead, offset: i * wordBytes)
+		let entry = __Raw.loadAddress(dead, offset: i * wordBytes)
 		greenReady(entry)
-		_ = greenAwait(entry)
+		_ = greenAwait(__Raw.addressBits(entry))
 	end 'end'
 	free(dead)
 	return events
@@ -106,30 +106,30 @@ end 'testCrowder'
 // waits for it as one that sleeps does. No stop lands between a read of the thread's context and the end of what takes it (stopHeldOff),
 // here, in testExpire and in testCrowder: a green thread that is stopped there goes on on another thread, with the context of one that it
 // does not run on.
-function testArm(g Count, due Count)
+function testArm(g __Address, due Count)
 	locksHeldStep(1)
-	if not greenTimerArm(__Raw.threadContext(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
+	if not greenTimerArm(__Raw.threadContextRecord(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
 	locksHeldStep(stepDown)
 end 'testArm'
 
 // testExpire ends the sleep of a green thread as a cancel does (expireSleep).
-function testExpire(g Count)
+function testExpire(g __Address)
 	locksHeldStep(1)
-	expireSleep(__Raw.threadContext(), g: g)
+	expireSleep(__Raw.threadContextRecord(), g: g)
 	locksHeldStep(stepDown)
 end 'testExpire'
 
 function testMover(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let heap = __Raw.loadWord(shared, offset: testHeapOffset)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let heap = __Raw.loadAddress(shared, offset: testHeapOffset)
 	for _ in 0 upto testLooks 'scan'
-		let next = __Raw.loadAcquire(heap, offset: procTimerNextOffset)
-		if next != noTimer and __Raw.loadAcquire(heap, offset: procTimerModifiedOffset) == next then break 'scan'
+		let next = __Raw.loadAcquireAt(heap, offset: procTimerNextOffset)
+		if next != noTimer and __Raw.loadAcquireAt(heap, offset: procTimerModifiedOffset) == next then break 'scan'
 		__Raw.spinPause()
 	end 'scan'
-	testExpire(__Raw.loadWord(shared, offset: testSleeperOffset))
+	testExpire(__Raw.addressFromBits(__Raw.loadWordAt(shared, offset: testSleeperOffset)))
 	if procCount(schedulerOfThread()) > 2 then testCall(testCallMicros)
-	eventSignal(__Raw.loadWord(shared, offset: testEndedOffset))
+	eventSignal(__Raw.loadWordAt(shared, offset: testEndedOffset))
 	return 0
 end 'testMover'
 
@@ -145,7 +145,7 @@ end 'testNothing'
 // testCall is a blocking call that sleeps in the system. Its end may go on on another thread.
 function testCall(micros Count)
 	enterBlocking()
-	sleepMicros(__Raw.threadContext(), micros: micros)
+	sleepMicros(__Raw.threadContextRecord(), micros: micros)
 	exitBlocking()
 end 'testCall'
 

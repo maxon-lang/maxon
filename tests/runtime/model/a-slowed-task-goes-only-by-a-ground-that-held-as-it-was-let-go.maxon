@@ -29,15 +29,15 @@ service Receiver has stopPolicy Drain
 
 	// begins lets the first of the tasks go, as its release empties the queue.
 	export function begins(mutates self)
-		keepsShare(runningService())
+		keepsShare(__Raw.addressFromBits(runningService()))
 		self.ranOn = __Raw.threadContext()
 	end 'begins'
 
 	export function step(mutates self)
-		keepsShare(runningService())
+		keepsShare(__Raw.addressFromBits(runningService()))
 		self.stepped = __Raw.wrappingAdd(self.stepped, right: 1)
 		// Past its start, which would let the tasks go: whoever sends from here on waits, and the release finds the queue empty beside them.
-		setGateFlag(runningService(), flag: serviceBehind)
+		setGateFlag(__Raw.addressFromBits(runningService()), flag: serviceBehind)
 		if self.ranOn != __Raw.threadContext() then holdsBehind(self.handle, n: filling)
 		self.ranOn = __Raw.threadContext()
 	end 'step'
@@ -45,8 +45,8 @@ service Receiver has stopPolicy Drain
 	export function fill()
 	end 'fill'
 
-	export function record() returns Count
-		return runningService()
+	export function record() returns __Address
+		return __Raw.addressFromBits(runningService())
 	end 'record'
 
 	export function steps() returns Count
@@ -55,10 +55,10 @@ service Receiver has stopPolicy Drain
 end 'Receiver'
 
 // keepsShare has a service give each task a share of one message, as its last reading of the clock.
-function keepsShare(svc Count)
+function keepsShare(svc __Address)
 	lock(svc, offset: serviceMutedLockOffset)
 	keepShare(svc, share: 1)
-	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
+	__Raw.storeWordAt(svc, offset: serviceShareHandledOffset, value: __Raw.loadWordAt(svc, offset: serviceHandledOffset))
 	keepShare(svc, share: 1, at: shareInForce)
 	unlock(svc, offset: serviceMutedLockOffset)
 end 'keepsShare'
@@ -71,16 +71,16 @@ function holdsBehind(to Receiver.handle, n Count)
 	sleep(1)
 end 'holdsBehind'
 
-function sendSteps(consumes to Receiver.handle, svc Count) returns Count
+function sendSteps(consumes to Receiver.handle, svc __Address) returns Count
 	let g = greenCurrent()
 	var slowed = false
 	for _ in 0 upto sendsEach 'sends'
-		__Raw.storeWord(g, offset: greenMarkOffset, value: 0)
-		let before = __Raw.loadAcquire(svc, offset: serviceHandledOffset)
+		__Raw.storeWordAt(g, offset: greenMarkOffset, value: 0)
+		let before = __Raw.loadAcquireAt(svc, offset: serviceHandledOffset)
 		try to.step() otherwise panic("a send that nothing cancels is refused")
-		let mark = __Raw.loadWord(g, offset: greenMarkOffset)
+		let mark = __Raw.loadWordAt(g, offset: greenMarkOffset)
 		// With no start since before the send, no start let the task go, and the queue that its mark counts has not emptied.
-		let started = __Raw.loadAcquire(svc, offset: serviceHandledOffset)
+		let started = __Raw.loadAcquireAt(svc, offset: serviceHandledOffset)
 		if started == before and mark > __Raw.wrappingAdd(started, right: slackLine) then panic("a task was let go with {__Raw.wrappingSub(mark, right: started)} messages ahead of it")
 		if mark != 0 then slowed = true
 	end 'sends'
@@ -90,7 +90,7 @@ end 'sendSteps'
 
 function main() returns ExitCode
 	let receiver = spawn Receiver.create()
-	let svc = try await receiver.handle.record() otherwise panic("a running service answers")
+	let svc = try await receiver.handle.record() otherwise __Raw.addressFromBits(panic("a running service answers"))
 	// Each task is slowed at its first send, so that it finds another waiting from its next on.
 	setGateFlag(svc, flag: serviceBehind)
 	var sent = SentPromiseArray.create(0)

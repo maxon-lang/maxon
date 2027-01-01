@@ -118,7 +118,7 @@ function main() returns ExitCode
 	if edge == 0 then panic("no memory was mapped")
 	pagesRelease(__Raw.wrappingAdd(edge, right: sideBytes), bytes: sideBytes)
 	let room = allocUncounted(roomBytes)
-	transfers("{base}/moved", room: room, edge: __Raw.wrappingAdd(edge, right: sideBytes - 3))
+	transfers("{base}/moved", room: room, edge: __Raw.addressFromBits(__Raw.wrappingAdd(edge, right: sideBytes - 3)))
 	positions("{base}/placed", room: room)
 	places("{base}/read", room: room)
 	appends("{base}/appended", room: room)
@@ -174,23 +174,23 @@ function positionOf(fd Count) returns String
 	return sought(fd, by: 0, whence: linuxSeekCur)
 end 'positionOf'
 
-function pread(fd Count, buffer Count, count Count, place Count) returns Count
-	return __Raw.syscall4(linuxSysPread64, arg1: fd, arg2: buffer, arg3: count, arg4: place)
+function pread(fd Count, buffer __Address, count Count, place Count) returns Count
+	return __Raw.syscall4(linuxSysPread64, arg1: fd, arg2: __Raw.addressBits(buffer), arg3: count, arg4: place)
 end 'pread'
 
 // contentOf is what a file has, a byte of 0 as a full stop.
-function contentOf(fd Count, room Count) returns String
+function contentOf(fd Count, room __Address) returns String
 	let length = pread(fd, buffer: room, count: roomBytes, place: 0)
 	required(length)
 	for at in 0 upto length 'bytes'
-		if __Raw.loadByte(room, offset: at) as Count == 0 then __Raw.storeByte(room, offset: at, value: 46)
+		if __Raw.loadByteAt(room, offset: at) as Count == 0 then __Raw.storeByteAt(room, offset: at, value: 46)
 	end 'bytes'
 	return stringOfBytes(room, length: length)
 end 'contentOf'
 
 function lengthOf(path String) returns Count
 	let status = statOf(path)
-	let length = __Raw.loadWord(status, offset: linuxStatSizeOffset)
+	let length = __Raw.loadWordAt(status, offset: linuxStatSizeOffset)
 	freeUncounted(status)
 	return length
 end 'lengthOf'
@@ -203,16 +203,16 @@ function modifiedOf(path String) returns Count
 end 'modifiedOf'
 
 // transfers are reads and writes at the position, edge being the address of the last three bytes that are mapped.
-function transfers(path String, room Count, edge Count)
+function transfers(path String, room __Address, edge __Address)
 	let fd = fileOf(path)
 	print("read: four bytes, and then the position: {answerName(readTo(fd, buffer: room, count: 4))}, {stringOfBytes(room, length: 4)}, {positionOf(fd)}\n")
-	print("read: to an address that is not mapped, and of nothing: {answerName(readTo(fd, buffer: faultingAddress, count: 4))}, {answerName(readTo(fd, buffer: faultingAddress, count: 0))}, {positionOf(fd)}\n")
+	print("read: to an address that is not mapped, and of nothing: {answerName(readTo(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 4))}, {answerName(readTo(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 0))}, {positionOf(fd)}\n")
 	print("read: over the edge of what is mapped: {answerName(readTo(fd, buffer: edge, count: 6))}, {positionOf(fd)}\n")
-	print("read: more than there is, at the end, and there to an address that is not mapped: {answerName(readTo(fd, buffer: room, count: roomBytes))}, {answerName(readTo(fd, buffer: room, count: 4))}, {answerName(readTo(fd, buffer: faultingAddress, count: 4))}\n")
-	__Raw.storeByte(edge, offset: 0, value: 97)
-	__Raw.storeByte(edge, offset: 1, value: 98)
-	__Raw.storeByte(edge, offset: 2, value: 99)
-	print("write: from an address that is not mapped, and of nothing: {answerName(writeFrom(fd, buffer: faultingAddress, count: 4))}, {answerName(writeFrom(fd, buffer: faultingAddress, count: 0))}, {positionOf(fd)}\n")
+	print("read: more than there is, at the end, and there to an address that is not mapped: {answerName(readTo(fd, buffer: room, count: roomBytes))}, {answerName(readTo(fd, buffer: room, count: 4))}, {answerName(readTo(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 4))}\n")
+	__Raw.storeByteAt(edge, offset: 0, value: 97)
+	__Raw.storeByteAt(edge, offset: 1, value: 98)
+	__Raw.storeByteAt(edge, offset: 2, value: 99)
+	print("write: from an address that is not mapped, and of nothing: {answerName(writeFrom(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 4))}, {answerName(writeFrom(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 0))}, {positionOf(fd)}\n")
 	print("write: over the edge of what is mapped: {answerName(writeFrom(fd, buffer: edge, count: 6))}, {contentOf(fd, room: room)}\n")
 	required(lseek(fd, by: 2, whence: 0))
 	print("write: in the middle: {wrote(fd, text: "xy")}, {contentOf(fd, room: room)}\n")
@@ -220,7 +220,7 @@ function transfers(path String, room Count, edge Count)
 	let copy = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
 	required(copy)
 	print("lseek: the position is an open file's, which its fds share: {positionOf(copy)}, {positionOf(other)}\n")
-	print("write: by an fd that only reads, of nothing too, and read by one that only writes: {wrote(other, text: "z")}, {answerName(writeFrom(other, buffer: faultingAddress, count: 0))}, ")
+	print("write: by an fd that only reads, of nothing too, and read by one that only writes: {wrote(other, text: "z")}, {answerName(writeFrom(other, buffer: __Raw.addressFromBits(faultingAddress), count: 0))}, ")
 	closeIt(copy)
 	closeIt(other)
 	let writes = openAt(path, flags: linuxOpenWriteOnly)
@@ -229,15 +229,15 @@ function transfers(path String, room Count, edge Count)
 	removed(path, fd: fd)
 end 'transfers'
 
-function positions(path String, room Count)
+function positions(path String, room __Address)
 	let fd = fileOf(path)
 	print("lseek: to a place, on from it, back, and to the end: {sought(fd, by: 5)}, {sought(fd, by: 3, whence: linuxSeekCur)}, {sought(fd, by: __Raw.wrappingSub(0, right: 4), whence: linuxSeekCur)}, {sought(fd, by: 0, whence: fromEnd)}\n")
 	print("lseek: before the start, from there, from the position and from the end: {sought(fd, by: negative)}, {sought(fd, by: __Raw.wrappingSub(0, right: 11), whence: linuxSeekCur)}, {sought(fd, by: __Raw.wrappingSub(0, right: 11), whence: fromEnd)}\n")
 	print("lseek: from a whence that there is none of, of an fd that is not open too: {sought(fd, by: 0, whence: unknownWhence)}, {sought(descriptorNobodyHas, by: 0, whence: unknownWhence)}\n")
 	print("lseek: past the end, where there is nothing to read: {sought(fd, by: 3, whence: fromEnd)}, {answerName(readTo(fd, buffer: room, count: 4))}, {lengthOf(path)}\n")
 	print("write: past the end, which fills what lies between: {wrote(fd, text: "z")}, {contentOf(fd, room: room)}\n")
-	let pair = __Raw.frameBuffer(pairBytes)
-	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenNonblock))
+	let pair = __Raw.frameBufferAt(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenNonblock))
 	print("lseek: of a pipe, and from a whence that there is none of: {sought(readerOf(pair), by: 0)}, {sought(readerOf(pair), by: 0, whence: unknownWhence)}\n")
 	print("pread64: of a pipe, from before its start, and of the end that only writes: {answerName(pread(readerOf(pair), buffer: room, count: 4, place: 0))}, {answerName(pread(readerOf(pair), buffer: room, count: 4, place: negative))}, {answerName(pread(writerOf(pair), buffer: room, count: 4, place: 0))}\n")
 	print("ftruncate: of a pipe: {answerName(sysFtruncate(writerOf(pair), bytes: 0))}\n")
@@ -246,19 +246,19 @@ function positions(path String, room Count)
 	removed(path, fd: fd)
 end 'positions'
 
-function places(path String, room Count)
+function places(path String, room __Address)
 	let fd = fileOf(path)
 	print("pread64: from a place, which leaves the position: {answerName(pread(fd, buffer: room, count: 4, place: 2))}, {stringOfBytes(room, length: 4)}, {positionOf(fd)}\n")
 	print("pread64: over the end, at it, and past it: {answerName(pread(fd, buffer: room, count: 4, place: 8))}, {answerName(pread(fd, buffer: room, count: 4, place: 10))}, {answerName(pread(fd, buffer: room, count: 4, place: 100))}\n")
 	print("pread64: from before the start, of an fd that is not open too: {answerName(pread(fd, buffer: room, count: 4, place: negative))}, {answerName(pread(descriptorNobodyHas, buffer: room, count: 4, place: negative))}\n")
-	print("pread64: to an address that is not mapped, and at the end: {answerName(pread(fd, buffer: faultingAddress, count: 4, place: 0))}, {answerName(pread(fd, buffer: faultingAddress, count: 4, place: 10))}\n")
+	print("pread64: to an address that is not mapped, and at the end: {answerName(pread(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 4, place: 0))}, {answerName(pread(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 4, place: 10))}\n")
 	let writes = openAt(path, flags: linuxOpenWriteOnly)
 	print("pread64: by an fd that only writes: {answerName(pread(writes, buffer: room, count: 4, place: 0))}\n")
 	closeIt(writes)
 	removed(path, fd: fd)
 end 'places'
 
-function appends(path String, room Count)
+function appends(path String, room __Address)
 	let fd = fileOf(path, flags: linuxOpenReadWrite or openAppending)
 	let other = openAt(path, flags: linuxOpenWriteOnly)
 	print("write: of an open file that appends, wherever its position is: {positionOf(fd)}, {wrote(fd, text: "ab")}, {positionOf(fd)}\n")
@@ -273,7 +273,7 @@ function appends(path String, room Count)
 	removed(path, fd: fd)
 end 'appends'
 
-function lengths(path String, room Count)
+function lengths(path String, room __Address)
 	let fd = fileOf(path)
 	required(lseek(fd, by: 8, whence: 0))
 	print("ftruncate: to four bytes, which leaves the position: {answerName(sysFtruncate(fd, bytes: 4))}, {contentOf(fd, room: room)}, {positionOf(fd)}\n")
@@ -287,7 +287,7 @@ function lengths(path String, room Count)
 	removed(path, fd: fd)
 end 'lengths'
 
-function opens(path String, directory String, room Count)
+function opens(path String, directory String, room __Address)
 	let fd = fileOf(path)
 	let first = modifiedOf(path)
 	let empties = openAt(path, flags: openTruncate)
@@ -298,13 +298,13 @@ function opens(path String, directory String, room Count)
 	required(unlinkAt(path))
 	let status = allocUncounted(linuxStatBytes)
 	required(written(fd, text: "left"))
-	required(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: status))
+	required(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: __Raw.addressBits(status)))
 	print("unlinkat: of an open file, which goes on with no name: {namesOf(status)}, {contentOf(fd, room: room)}\n")
 	freeUncounted(status)
 	closeIt(fd)
 	let program = openAt("/proc/self/exe", flags: 0)
 	required(program)
-	print("read: the program itself, by the magic number of an executable: {answerName(readTo(program, buffer: room, count: 4))}, {(__Raw.loadWord32(room, offset: 0) as Count) == executableMagic}\n")
+	print("read: the program itself, by the magic number of an executable: {answerName(readTo(program, buffer: room, count: 4))}, {(__Raw.loadWord32At(room, offset: 0) as Count) == executableMagic}\n")
 	closeIt(program)
 	let holder = openAt(directory, flags: linuxOpenDirectory)
 	required(holder)
@@ -315,23 +315,23 @@ function opens(path String, directory String, room Count)
 end 'opens'
 
 // storage is what a file has of its file system's blocks.
-function storage(path String, room Count)
+function storage(path String, room __Address)
 	let fd = fileOf(path)
 	required(sysFtruncate(fd, bytes: 0))
 	required(sysFtruncate(fd, bytes: sparseBytes))
 	let status = statOf(path)
-	print("geteuid: a file that the process made is its user's: {__Raw.loadWord32(status, offset: ownerOffset) as Count == ownUser()}\n")
-	print("newfstatat: a file that was only made longer has its length, and no blocks: {__Raw.loadWord(status, offset: linuxStatSizeOffset) == sparseBytes}, {__Raw.loadWord(status, offset: blocksOffset)}\n")
+	print("geteuid: a file that the process made is its user's: {__Raw.loadWord32At(status, offset: ownerOffset) as Count == ownUser()}\n")
+	print("newfstatat: a file that was only made longer has its length, and no blocks: {__Raw.loadWordAt(status, offset: linuxStatSizeOffset) == sparseBytes}, {__Raw.loadWordAt(status, offset: blocksOffset)}\n")
 	freeUncounted(status)
-	print("read: of where nothing was written: {answerName(pread(fd, buffer: room, count: 4, place: sparseBytes - 4))}, {__Raw.loadWord32(room, offset: 0)}\n")
+	print("read: of where nothing was written: {answerName(pread(fd, buffer: room, count: 4, place: sparseBytes - 4))}, {__Raw.loadWord32At(room, offset: 0)}\n")
 	removed(path, fd: fd)
 end 'storage'
 
 // lastPlaces are transfers that reach past the last byte that a file may have. How long the file system lets one be is not asked.
-function lastPlaces(path String, room Count)
+function lastPlaces(path String, room __Address)
 	let fd = fileOf(path)
 	let place = largestOffset - 4
-	print("pread64: over the last byte that a file may have, up to it, of nothing past it, and to an address that is not mapped: {answerName(pread(fd, buffer: room, count: 5, place: place))}, {answerName(pread(fd, buffer: room, count: 4, place: place))}, {answerName(pread(fd, buffer: room, count: 0, place: largestOffset))}, {answerName(pread(fd, buffer: faultingAddress, count: 5, place: place))}\n")
+	print("pread64: over the last byte that a file may have, up to it, of nothing past it, and to an address that is not mapped: {answerName(pread(fd, buffer: room, count: 5, place: place))}, {answerName(pread(fd, buffer: room, count: 4, place: place))}, {answerName(pread(fd, buffer: room, count: 0, place: largestOffset))}, {answerName(pread(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 5, place: place))}\n")
 	removed(path, fd: fd)
 end 'lastPlaces'
 
@@ -362,9 +362,9 @@ function left(change Change, path String, mode Count) returns String
 	required(fd)
 	let before = permissionsAt(path)
 	match change 'change'
-		nothing then required(writeFrom(fd, buffer: faultingAddress, count: 0))
+		nothing then required(writeFrom(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 0))
 		byte then required(written(fd, text: "z"))
-		fault then _ = writeFrom(fd, buffer: faultingAddress, count: 1)
+		fault then _ = writeFrom(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 1)
 		length then required(sysFtruncate(fd, bytes: 0))
 		empties then closeIt(openAt(path, flags: linuxOpenWriteOnly or openTruncate))
 	end 'change'
@@ -398,7 +398,7 @@ function sendfile(to Count, from Count, count Count) returns String
 	return answerName(__Raw.syscall4(linuxSysSendfile, arg1: to, arg2: from, arg3: 0, arg4: count))
 end 'sendfile'
 
-function sends(path String, room Count)
+function sends(path String, room __Address)
 	let fd = fileOf(path)
 	let (client, server) = connection()
 	required(__Raw.syscall3(linuxSysFcntl, arg1: client, arg2: linuxFcntlSetFlags, arg3: linuxOpenNonblock))
@@ -417,7 +417,7 @@ function sends(path String, room Count)
 end 'sends'
 
 // limited is what RLIMIT_FSIZE leaves of a write, whose signal, SIGXFSZ, the runtime ignores.
-function limited(path String, room Count)
+function limited(path String, room __Address)
 	let fd = fileOf(path)
 	let limit = __Raw.frameBuffer(fileLimitBytes)
 	required(readFileLimit(limit, resource: fileSizeResource))
@@ -426,7 +426,7 @@ function limited(path String, room Count)
 	required(writeFileLimit(limit, resource: fileSizeResource))
 	fillWords(room, bytes: roomBytes, word: testWord)
 	print("write: of 60 bytes to a file that may have 100, twice, and past them: {answerName(writeFrom(fd, buffer: room, count: 60))}, {answerName(writeFrom(fd, buffer: room, count: 60))}, {answerName(writeFrom(fd, buffer: room, count: 1))}\n")
-	print("write: past them, from an address that is not mapped, and of nothing: {answerName(writeFrom(fd, buffer: faultingAddress, count: 1))}, {answerName(writeFrom(fd, buffer: faultingAddress, count: 0))}, {lengthOf(path)}\n")
+	print("write: past them, from an address that is not mapped, and of nothing: {answerName(writeFrom(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 1))}, {answerName(writeFrom(fd, buffer: __Raw.addressFromBits(faultingAddress), count: 0))}, {lengthOf(path)}\n")
 	print("ftruncate: to a length past them: {answerName(sysFtruncate(fd, bytes: limitBytes + 1))}, {lengthOf(path)}\n")
 	__Raw.storeWord(limit, offset: 0, value: before)
 	required(writeFileLimit(limit, resource: fileSizeResource))

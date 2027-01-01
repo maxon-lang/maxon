@@ -66,7 +66,7 @@ end 'main'
 		profileLock(profile)
 		__Raw.storeRelease(profile, offset: cpuProfileEndLockOffset, value: endWaitsForLock)
 		profileUnlock(profile)
-		let left = __Raw.loadAcquire(profile, offset: cpuProfileEndLockOffset) == endHasLock and not mutexTryLock(profile, offset: cpuProfileMutexOffset)
+		let left = __Raw.loadAcquire(profile, offset: cpuProfileEndLockOffset) == endHasLock and not mutexTryLock(__Raw.addressFromBits(profile), offset: cpuProfileMutexOffset)
 		print("the lock that is given back while the end waits: {"the end's" if left else "free"}\n")
 		testLockFreed(profile)
 	end 'testLockLeft'
@@ -87,7 +87,7 @@ end 'main'
 
 	function testEnd(profile Count)
 		let words = keep(testWordsBytes)
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testWrites"), argument: words)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testWrites"), argument: words)
 		let senders = sendersStarted(testSenders)
 		awaitWritten(profile, was: mxcpuHeaderBytes)
 		let mark = __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset)
@@ -101,16 +101,16 @@ end 'main'
 			sendersLetGo(senders)
 		end 'rounds'
 		sendersStopped(senders)
-		let same = ringWritten(profile) == __Raw.loadWord(words, offset: testWrittenOffset) and __Raw.loadWord(profile, offset: cpuProfileLostOffset) == __Raw.loadWord(words, offset: testLostOffset)
+		let same = ringWritten(profile) == __Raw.loadWordAt(words, offset: testWrittenOffset) and __Raw.loadWord(profile, offset: cpuProfileLostOffset) == __Raw.loadWordAt(words, offset: testLostOffset)
 		print("samples past it: {"none" if same else "some"}\n")
 	end 'testEnd'
 
-	function testWrites(context Count)
-		let profile = __Raw.cpuProfileAddress()
+	function testWrites(context __Address)
+		let profile = __Raw.addressFromBits(__Raw.cpuProfileAddress())
 		let words = testThreadArgument(context)
 		notesleep(profile, offset: cpuProfileWakeOffset)
-		__Raw.storeWord(words, offset: testWrittenOffset, value: ringWritten(profile))
-		__Raw.storeWord(words, offset: testLostOffset, value: __Raw.loadWord(profile, offset: cpuProfileLostOffset))
+		__Raw.storeWordAt(words, offset: testWrittenOffset, value: ringWritten(__Raw.addressBits(profile)))
+		__Raw.storeWordAt(words, offset: testLostOffset, value: __Raw.loadWordAt(profile, offset: cpuProfileLostOffset))
 		notewakeup(profile, offset: cpuProfileDoneOffset)
 		endTestThread(context)
 	end 'testWrites'

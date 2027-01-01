@@ -34,14 +34,14 @@ function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
 		let shared = alloc(testRecordBytes)
 		fillWords(shared, bytes: testRecordBytes, word: 0)
-		fillWords(__Raw.wrappingAdd(shared, right: testHeldOffset), bytes: testHeldWords * wordBytes, word: 1)
+		fillWords(__Raw.displace(shared, bytes: testHeldOffset), bytes: testHeldWords * wordBytes, word: 1)
 		let diver = greenSpawn(__Raw.codeAddress("testDiver"))
-		greenSetArgument(diver, index: 0, value: shared)
+		greenSetArgument(diver, index: 0, value: __Raw.addressBits(shared))
 		let reader = greenSpawn(__Raw.codeAddress("testReader"))
-		greenSetArgument(reader, index: 0, value: shared)
+		greenSetArgument(reader, index: 0, value: __Raw.addressBits(shared))
 		greenSetArgument(reader, index: 1, value: diver)
-		greenReady(reader)
-		greenReady(diver)
+		greenReady(__Raw.addressFromBits(reader))
+		greenReady(__Raw.addressFromBits(diver))
 		// The diver's record is kept until it is waited for, so the reader is waited for first.
 		_ = greenAwait(reader)
 		_ = greenAwait(diver)
@@ -52,30 +52,30 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
-	function testAcquire(address Count)
-		greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+	function testAcquire(address __Address)
+		greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: __Raw.nullAddress())
 	end 'testAcquire'
 
 	// testDiver tells the reader as a round starts, which the reader then looks at while this one dives, and again as it is about to
 	// wait for the reader's ready.
 	function testDiver(g Count) returns Count
-		let shared = greenArgument(g, index: 0)
+		let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 		for _ in 0 upto testRounds 'rounds'
-			greenSemRelease(__Raw.wrappingAdd(shared, right: testToldOffset), handoff: false)
-			if testDive(testDepth, words: __Raw.wrappingAdd(shared, right: testHeldOffset)) != testDiveSum then panic("a dive over a stack that moved summed wrong")
-			greenSemRelease(__Raw.wrappingAdd(shared, right: testToldOffset), handoff: false)
-			testAcquire(__Raw.wrappingAdd(shared, right: testGoOffset))
+			greenSemRelease(__Raw.displace(shared, bytes: testToldOffset), handoff: false)
+			if testDive(testDepth, words: __Raw.displace(shared, bytes: testHeldOffset)) != testDiveSum then panic("a dive over a stack that moved summed wrong")
+			greenSemRelease(__Raw.displace(shared, bytes: testToldOffset), handoff: false)
+			testAcquire(__Raw.displace(shared, bytes: testGoOffset))
 		end 'rounds'
 		return 0
 	end 'testDiver'
 
 	// testDive sums the levels and what each level read before its call, which the stack keeps across the call.
-	function testDive(level Count, words Count) returns Count
+	function testDive(level Count, words __Address) returns Count
 		if level == 0 then return 0
-		let first = __Raw.loadAcquire(words, offset: 0)
-		let second = __Raw.loadAcquire(words, offset: wordBytes)
-		let third = __Raw.loadAcquire(words, offset: 2 * wordBytes)
-		let fourth = __Raw.loadAcquire(words, offset: 3 * wordBytes)
+		let first = __Raw.loadAcquireAt(words, offset: 0)
+		let second = __Raw.loadAcquireAt(words, offset: wordBytes)
+		let third = __Raw.loadAcquireAt(words, offset: 2 * wordBytes)
+		let fourth = __Raw.loadAcquireAt(words, offset: 3 * wordBytes)
 		let deeper = testDive(level - 1, words: words)
 		return __Raw.wrappingAdd(deeper, right: __Raw.wrappingAdd(level, right: __Raw.wrappingAdd(__Raw.wrappingAdd(first, right: second), right: __Raw.wrappingAdd(third, right: fourth))))
 	end 'testDive'
@@ -83,31 +83,31 @@ end 'main'
 	// testReader readies the diver once a round. It looks at the diver's stack as the diver dives, and gives the ready a few looks
 	// later each round, so that it comes at different places of the diver's park.
 	function testReader(g Count) returns Count
-		let shared = greenArgument(g, index: 0)
-		let diver = greenArgument(g, index: 1)
+		let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
+		let diver = __Raw.addressFromBits(greenArgument(g, index: 1))
 		let scheduler = schedulerOfThread()
-		var seen = noStack
-		var before = noStack
+		var seen = __Raw.nullAddress()
+		var before = __Raw.nullAddress()
 		var judged = false
 		for round in 0 upto testRounds 'rounds'
 			for part in 0 upto testParts 'parts'
-				testAcquire(__Raw.wrappingAdd(shared, right: testToldOffset))
+				testAcquire(__Raw.displace(shared, bytes: testToldOffset))
 				let looks = testLooks if part == 0 else round
 				for _ in 0 upto looks 'looks'
-					let word = __Raw.loadAcquire(diver, offset: greenStackOffset)
-					let record = switchedStackSpan(diver)
+					let word = __Raw.loadAddressAcquire(diver, offset: greenStackOffset)
+					let record = __Raw.addressFromBits(switchedStackSpan(diver))
 					if word != seen 'moved'
 						before = seen
 						seen = word
 					end 'moved'
 					// Only where stacks move is a stack that was left given to nobody else for a while (retireStack), so that the
 					// record's span of an older word is no later stack at the same address.
-					if stackMoves(scheduler) == 0 or word == noStack or before == noStack then continue 'looks'
+					if stackMoves(__Raw.addressBits(scheduler)) == 0 or word == __Raw.nullAddress() or before == __Raw.nullAddress() then continue 'looks'
 					if record == before then panic("the record of a stack is behind the word of the stack")
 					judged = true
 				end 'looks'
 			end 'parts'
-			greenSemRelease(__Raw.wrappingAdd(shared, right: testGoOffset), handoff: false)
+			greenSemRelease(__Raw.displace(shared, bytes: testGoOffset), handoff: false)
 		end 'rounds'
 		if judged then writeText(standardError(), text: "judged looks\n")
 		return 0

@@ -34,17 +34,17 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
 	let words = keep(testBytes)
-	__Raw.storeWord(words, offset: testThreadOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
+	__Raw.storeWordAt(words, offset: testThreadOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
 	var port = 0 as Count
 	if machResult(__Raw.callImport3("mach_port_allocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: macosMachPortRightReceive, arg3: __Raw.addressOf(port))) != machSuccessCode then panic("no port was made")
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testSignals"), argument: words)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testSignals"), argument: words)
 	let event = keep(testEventBytes)
 	let began = monotonicNanos()
-	__Raw.storeRelease(words, offset: testUntilOffset, value: __Raw.wrappingAdd(began, right: testSignalNanos))
-	let received = receiveException(port and lowHalfMask, event: event, timeoutMs: testTimeoutMs)
+	__Raw.storeReleaseAt(words, offset: testUntilOffset, value: __Raw.wrappingAdd(began, right: testSignalNanos))
+	let received = receiveException(port and lowHalfMask, event: __Raw.addressBits(event), timeoutMs: testTimeoutMs)
 	let took = __Raw.wrappingSub(monotonicNanos(), right: began)
-	let signals = __Raw.loadAcquire(words, offset: testSentOffset)
-	__Raw.storeRelease(words, offset: testStopOffset, value: set)
+	let signals = __Raw.loadAcquireAt(words, offset: testSentOffset)
+	__Raw.storeReleaseAt(words, offset: testStopOffset, value: set)
 	var verdict = "held"
 	if received != macosMachRcvTimedOut 'other'
 		verdict = "gave {received}"
@@ -59,12 +59,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testSignals(context Count)
+function testSignals(context __Address)
 	let words = testThreadArgument(context)
-	while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'signalling'
-		if monotonicNanos() < __Raw.loadAcquire(words, offset: testUntilOffset) 'asked'
-			threadSignalled(__Raw.loadWord(words, offset: testThreadOffset), signal: preemptionSignal)
-			_ = __Raw.atomicAdd(words, offset: testSentOffset, value: 1)
+	while __Raw.loadAcquireAt(words, offset: testStopOffset) == unset 'signalling'
+		if monotonicNanos() < __Raw.loadAcquireAt(words, offset: testUntilOffset) 'asked'
+			threadSignalled(__Raw.loadWordAt(words, offset: testThreadOffset), signal: preemptionSignal)
+			_ = __Raw.atomicAddAt(words, offset: testSentOffset, value: 1)
 		end 'asked'
 		sleepMicros(context, micros: testSignalMicros)
 	end 'signalling'

@@ -5,15 +5,15 @@ let segmentRoom = (pageBytes - segmentSlotsOffset) / wordBytes
 
 // countGiven runs the first phase of a trim alone, which counts every slot that the record was given: a process with the monitor counts
 // none as it is given, so a test that reads how many pages are covered calls this first. It ends a trim that is under way.
-export function countGiven(pages Count)
-	_ = callOnWorkerStack(__Raw.codeAddress("countGivenOnWorker"), word: pages)
+export function countGiven(pages __Address)
+	_ = callOnWorkerStack(__Raw.codeOf("countGivenOnWorker"), word: pages)
 end 'countGiven'
 
-function countGivenOnWorker(pages Count) returns Count
+function countGivenOnWorker(pages __Address) returns Count
 	lock(pages, offset: pagesTrimLockOffset)
 	finishTrim(pages)
 	beginTrim(pages)
-	while __Raw.loadWord(pages, offset: pagesTrimPhaseOffset) == trimCounts 'counts'
+	while __Raw.loadWordAt(pages, offset: pagesTrimPhaseOffset) == trimCounts 'counts'
 		trimStep(pages)
 	end 'counts'
 	startPhase(pages, phase: trimIdle)
@@ -23,11 +23,11 @@ end 'countGivenOnWorker'
 
 // endTrimUnderWay ends the trim that the monitor has under way. A test whose frees are to stay counted calls it once the monitor is
 // held and before it frees: a trim that ends later gives back the pages that those frees cover.
-export function endTrimUnderWay(pages Count)
-	_ = callOnWorkerStack(__Raw.codeAddress("endTrimOnWorker"), word: pages)
+export function endTrimUnderWay(pages __Address)
+	_ = callOnWorkerStack(__Raw.codeOf("endTrimOnWorker"), word: pages)
 end 'endTrimUnderWay'
 
-function endTrimOnWorker(pages Count) returns Count
+function endTrimOnWorker(pages __Address) returns Count
 	lock(pages, offset: pagesTrimLockOffset)
 	finishTrim(pages)
 	unlock(pages, offset: pagesTrimLockOffset)
@@ -35,32 +35,32 @@ function endTrimOnWorker(pages Count) returns Count
 end 'endTrimOnWorker'
 
 // fillSpares gives the record every spare segment it keeps, so that the next one a stack empties goes back to the page heap.
-export function fillSpares(pages Count)
-	var loose = noSegment
-	while loose == noSegment 'spares'
+export function fillSpares(pages __Address)
+	var loose = __Raw.nullAddress()
+	while loose == __Raw.nullAddress() 'spares'
 		let made = pageAlloc(pages, count: 1, zeroFrom: 0, zeroTo: 0)
-		loose = callWithWords(__Raw.codeAddress("spareOnWorker"), first: pages, second: made, third: 0, fourth: 0)
+		loose = __Raw.addressFromBits(callWithWords(__Raw.codeOf("spareOnWorker"), first: pages, second: __Raw.addressBits(made), third: 0, fourth: 0))
 	end 'spares'
 	freeSegment(pages, segment: loose)
 end 'fillSpares'
 
 // spareOnWorker is spareSegment under the central lock.
-function spareOnWorker(call Count) returns Count
-	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+function spareOnWorker(call __Address) returns __Address
+	let pages = __Raw.loadAddress(call, offset: callFirstOffset)
 	lockHeap(pages, offset: pagesCentralLockOffset)
-	let loose = spareSegment(pages, segment: __Raw.loadWord(call, offset: callSecondOffset))
+	let loose = spareSegment(pages, segment: __Raw.loadAddress(call, offset: callSecondOffset))
 	unlockHeap(pages, offset: pagesCentralLockOffset)
 	return loose
 end 'spareOnWorker'
 
 // segmentsOf is how many segments a stack of the central record lies in.
-export function segmentsOf(stack Count) returns Count
-	return (__Raw.wrappingAdd(__Raw.loadWord(stack, offset: centralHeldOffset), right: segmentRoom - 1)) / segmentRoom
+export function segmentsOf(stack __Address) returns Count
+	return (__Raw.wrappingAdd(__Raw.loadWordAt(stack, offset: centralHeldOffset), right: segmentRoom - 1)) / segmentRoom
 end 'segmentsOf'
 
 // recordSegments is how many segments the central record has: those that the stacks of every class lie in, and the spare ones.
-export function recordSegments(pages Count) returns Count
-	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
+export function recordSegments(pages __Address) returns Count
+	let central = __Raw.loadAddress(pages, offset: pagesCentralOffset)
 	var segments = spareSegments(pages)
 	var key = 0 as Count
 	while key <= lastKey 'classes'
@@ -71,10 +71,10 @@ export function recordSegments(pages Count) returns Count
 end 'recordSegments'
 
 // liesInUse is whether every page that a box of a number of bytes lies in is given out.
-export function liesInUse(box Count, bytes Count) returns bool
+export function liesInUse(box __Address, bytes Count) returns bool
 	let arena = arenaOf(runningPages(), address: box)
-	let first = pageIndex(arena, address: __Raw.wrappingSub(box, right: boxHeaderBytes))
-	let last = pageIndex(arena, address: __Raw.wrappingAdd(box, right: __Raw.wrappingSub(bytes, right: 1)))
+	let first = pageIndex(arena, address: __Raw.displaceBack(box, bytes: boxHeaderBytes))
+	let last = pageIndex(arena, address: __Raw.displace(box, bytes: __Raw.wrappingSub(bytes, right: 1)))
 	for page in first upto __Raw.wrappingAdd(last, right: 1) 'pages'
 		if not bitAt(arena, bitmap: bitmapUsed, page: page) then return false
 	end 'pages'
@@ -83,15 +83,15 @@ end 'liesInUse'
 
 // gatherCentralSlots adds the slots of the central record to the found ones at seen, which has room for most, and gives how many there
 // are, under the central lock.
-export function gatherCentralSlots(central Count, seen Count, found Count, most Count) returns Count
+export function gatherCentralSlots(central __Address, seen __Address, found Count, most Count) returns Count
 	var total = found
 	var key = 0 as Count
 	while key <= lastKey 'classes'
 		let stack = centralStack(central, key: key)
-		var left = __Raw.loadWord(stack, offset: centralHeldOffset)
-		var place = firstPlace(__Raw.loadWord(stack, offset: centralBaseOffset))
+		var left = __Raw.loadWordAt(stack, offset: centralHeldOffset)
+		var place = firstPlace(__Raw.loadAddress(stack, offset: centralBaseOffset))
 		while left != 0 'slots'
-			if total < most then __Raw.storeWord(seen, offset: shiftedUp(total, bits: wordBytesShift), value: __Raw.loadWord(place, offset: 0))
+			if total < most then __Raw.storeWordAt(seen, offset: shiftedUp(total, bits: wordBytesShift), value: __Raw.loadWordAt(place, offset: 0))
 			total = __Raw.wrappingAdd(total, right: 1)
 			left = __Raw.wrappingSub(left, right: 1)
 			if left != 0 then place = placeAbove(place)
@@ -104,11 +104,11 @@ end 'gatherCentralSlots'
 // requireStacks panics where the words of a stack of the central record do not agree, or a segment of one is a page that the page heap
 // has free. It takes the central lock and not the trim's, so it looks while a trim runs, and it reads no slot.
 export function requireStacks()
-	_ = callOnWorkerStack(__Raw.codeAddress("requireStacksOnWorker"), word: runningPages())
+	_ = callOnWorkerStack(__Raw.codeOf("requireStacksOnWorker"), word: runningPages())
 end 'requireStacks'
 
-function requireStacksOnWorker(pages Count) returns Count
-	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
+function requireStacksOnWorker(pages __Address) returns Count
+	let central = __Raw.loadAddress(pages, offset: pagesCentralOffset)
 	lockHeap(pages, offset: pagesCentralLockOffset)
 	var fault = ""
 	var key = 0 as Count
@@ -129,12 +129,12 @@ end 'requireStacksOnWorker'
 // holds, which a slot counted twice, or one below the mark that is not counted, makes them.
 export function requireMarks()
 	requireStacks()
-	_ = callOnWorkerStack(__Raw.codeAddress("requireMarksOnWorker"), word: runningPages())
+	_ = callOnWorkerStack(__Raw.codeOf("requireMarksOnWorker"), word: runningPages())
 end 'requireMarks'
 
-function requireMarksOnWorker(pages Count) returns Count
+function requireMarksOnWorker(pages __Address) returns Count
 	let uncounted = keep(arenaPages * wordBytes)
-	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
+	let central = __Raw.loadAddress(pages, offset: pagesCentralOffset)
 	lockHeap(pages, offset: pagesCentralLockOffset)
 	var over = false
 	var key = 0 as Count
@@ -142,9 +142,9 @@ function requireMarksOnWorker(pages Count) returns Count
 		let stack = centralStack(central, key: key)
 		let slotBytes = slotBytesOf(central, key: key)
 		var left = uncountedSlots(stack)
-		var place = __Raw.loadWord(stack, offset: centralTopOffset)
+		var place = __Raw.loadAddress(stack, offset: centralTopOffset)
 		while left != 0 'slots'
-			if not fitsBeside(pages, uncounted: uncounted, box: __Raw.loadWord(place, offset: 0), slotBytes: slotBytes) then over = true
+			if not fitsBeside(pages, uncounted: uncounted, box: __Raw.loadWordAt(place, offset: 0), slotBytes: slotBytes) then over = true
 			place = placeBelow(place)
 			left = __Raw.wrappingSub(left, right: 1)
 		end 'slots'
@@ -158,8 +158,8 @@ end 'requireMarksOnWorker'
 
 // fitsBeside adds an uncounted slot's bytes to the words of its pages at uncounted, those of the first arena, and is whether each page
 // still holds them beside what is counted of it. A claimed page holds none.
-function fitsBeside(pages Count, uncounted Count, box Count, slotBytes Count) returns bool
-	let offset = __Raw.wrappingSub(__Raw.wrappingSub(box, right: boxHeaderBytes), right: pages)
+function fitsBeside(pages __Address, uncounted __Address, box Count, slotBytes Count) returns bool
+	let offset = __Raw.wrappingSub(__Raw.wrappingSub(box, right: boxHeaderBytes), right: __Raw.addressBits(pages))
 	let page = offset shr pageShift
 	let room = __Raw.wrappingSub(pageBytes, right: offset and pageMask)
 	let low = slotBytes if slotBytes < room else room
@@ -168,7 +168,7 @@ function fitsBeside(pages Count, uncounted Count, box Count, slotBytes Count) re
 	return pageFits(pages, uncounted: uncounted, page: __Raw.wrappingAdd(page, right: 1), bytes: __Raw.wrappingSub(slotBytes, right: low)) and fits
 end 'fitsBeside'
 
-function pageFits(pages Count, uncounted Count, page Count, bytes Count) returns bool
+function pageFits(pages __Address, uncounted __Address, page Count, bytes Count) returns bool
 	if page >= arenaPages then panic("an uncounted slot past the first arena")
 	let sum = addWord(uncounted, offset: shiftedUp(page, bits: wordBytesShift), change: bytes)
 	return __Raw.wrappingAdd(countAt(coveredPlace(pages, page: 0), page: page), right: sum) <= pageBytes
@@ -176,58 +176,58 @@ end 'pageFits'
 
 // stackFault is what is wrong with a stack of the central record, or nothing: its segments name one another and are pages given out, its
 // top is as high as the slots it says it holds, and its mark as the ones it says are counted.
-function stackFault(stack Count) returns String
-	let held = __Raw.loadWord(stack, offset: centralHeldOffset)
-	let counted = __Raw.loadWord(stack, offset: centralCountedOffset)
+function stackFault(stack __Address) returns String
+	let held = __Raw.loadWordAt(stack, offset: centralHeldOffset)
+	let counted = __Raw.loadWordAt(stack, offset: centralCountedOffset)
 	if counted > held then return "it counts more slots than it holds"
-	var below = noSegment
-	var segment = __Raw.loadWord(stack, offset: centralBaseOffset)
+	var below = __Raw.nullAddress()
+	var segment = __Raw.loadAddress(stack, offset: centralBaseOffset)
 	for index in 0 upto segmentsOf(stack) 'segments'
-		if index != 0 then segment = __Raw.loadWord(below, offset: segmentAboveOffset)
-		if segment == noSegment then return "it has fewer segments than its slots fill"
+		if index != 0 then segment = __Raw.loadAddress(below, offset: segmentAboveOffset)
+		if segment == __Raw.nullAddress() then return "it has fewer segments than its slots fill"
 		if not liesInUse(firstPlace(segment), bytes: pageBytes - segmentSlotsOffset) then return "a segment is a page that the page heap has free"
-		if __Raw.loadWord(segment, offset: segmentBelowOffset) != below then return "a segment does not name the one below it"
+		if __Raw.loadAddress(segment, offset: segmentBelowOffset) != below then return "a segment does not name the one below it"
 		below = segment
 	end 'segments'
-	if held == 0 and segment != noSegment then return "it has a segment and no slot"
-	if placeOf(stack, height: held) != __Raw.loadWord(stack, offset: centralTopOffset) then return "its top is not the place of its last slot"
-	if placeOf(stack, height: counted) != __Raw.loadWord(stack, offset: centralCountedPlaceOffset) then return "its mark is not the place of its last counted slot"
+	if held == 0 and segment != __Raw.nullAddress() then return "it has a segment and no slot"
+	if placeOf(stack, height: held) != __Raw.loadAddress(stack, offset: centralTopOffset) then return "its top is not the place of its last slot"
+	if placeOf(stack, height: counted) != __Raw.loadAddress(stack, offset: centralCountedPlaceOffset) then return "its mark is not the place of its last counted slot"
 	return ""
 end 'stackFault'
 
 // sparesFault is what is wrong with the spare segments, or nothing: they are as many as the first says, few, and in use. As each fault here, it
 // is a text of the program's own, since a text that is put together is a box, and none is made under the central lock.
-function sparesFault(pages Count, spares Count) returns String
+function sparesFault(pages __Address, spares Count) returns String
 	if spares > mostSpareSegments then return "they are more than are kept"
-	var segment = __Raw.loadWord(pages, offset: pagesSegmentOffset)
+	var segment = __Raw.loadAddress(pages, offset: pagesSegmentOffset)
 	for _ in 0 upto spares 'spares'
-		if segment == noSegment then return "their list ends short of them"
-		if not liesInUse(__Raw.wrappingAdd(segment, right: boxHeaderBytes), bytes: 0) then return "the page heap has one free"
-		segment = __Raw.loadWord(segment, offset: segmentBelowOffset)
+		if segment == __Raw.nullAddress() then return "their list ends short of them"
+		if not liesInUse(__Raw.displace(segment, bytes: boxHeaderBytes), bytes: 0) then return "the page heap has one free"
+		segment = __Raw.loadAddress(segment, offset: segmentBelowOffset)
 	end 'spares'
-	return "" if segment == noSegment else "their list goes on past them"
+	return "" if segment == __Raw.nullAddress() else "their list goes on past them"
 end 'sparesFault'
 
 // walkFault is what is wrong with the walk of a trim that drops slots of the class of key, or nothing: it ends no higher than the mark, and
 // goes on at the place of a slot that the stack holds.
-function walkFault(pages Count, central Count, key Count) returns String
-	if __Raw.loadAcquire(pages, offset: pagesTrimPhaseOffset) != trimDrops or __Raw.loadWord(pages, offset: pagesTrimKeyOffset) != key then return ""
+function walkFault(pages __Address, central __Address, key Count) returns String
+	if __Raw.loadAcquireAt(pages, offset: pagesTrimPhaseOffset) != trimDrops or __Raw.loadWordAt(pages, offset: pagesTrimKeyOffset) != key then return ""
 	let stack = centralStack(central, key: key)
-	let past = __Raw.loadWord(pages, offset: pagesTrimEndOffset)
-	let position = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
-	if past > __Raw.loadWord(stack, offset: centralCountedOffset) then return "the trim's walk of it ends above its mark"
-	if position < past and placeOf(stack, height: __Raw.wrappingAdd(position, right: 1)) != __Raw.loadWord(pages, offset: pagesTrimPlaceOffset) then return "the trim's walk of it goes on at another place"
+	let past = __Raw.loadWordAt(pages, offset: pagesTrimEndOffset)
+	let position = __Raw.loadWordAt(pages, offset: pagesTrimPositionOffset)
+	if past > __Raw.loadWordAt(stack, offset: centralCountedOffset) then return "the trim's walk of it ends above its mark"
+	if position < past and placeOf(stack, height: __Raw.wrappingAdd(position, right: 1)) != __Raw.loadAddress(pages, offset: pagesTrimPlaceOffset) then return "the trim's walk of it goes on at another place"
 	return ""
 end 'walkFault'
 
 // placeOf is the place of the slot of a stack that makes it a number of slots high, or noPlace for none.
-function placeOf(stack Count, height Count) returns Count
-	if height == 0 then return noPlace
-	var segment = __Raw.loadWord(stack, offset: centralBaseOffset)
+function placeOf(stack __Address, height Count) returns __Address
+	if height == 0 then return __Raw.nullAddress()
+	var segment = __Raw.loadAddress(stack, offset: centralBaseOffset)
 	var left = __Raw.wrappingSub(height, right: 1)
 	while left >= segmentRoom 'segments'
-		segment = __Raw.loadWord(segment, offset: segmentAboveOffset)
+		segment = __Raw.loadAddress(segment, offset: segmentAboveOffset)
 		left = __Raw.wrappingSub(left, right: segmentRoom)
 	end 'segments'
-	return __Raw.wrappingAdd(firstPlace(segment), right: shiftedUp(left, bits: wordBytesShift))
+	return __Raw.displace(firstPlace(segment), bytes: shiftedUp(left, bits: wordBytesShift))
 end 'placeOf'

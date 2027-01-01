@@ -14,13 +14,13 @@
 let payloadBytes = 9900 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let payload = allocUncounted(payloadBytes)
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldEventWait)
 	let wait = pipelessWait()
 	let output = fieldAt(wait, offset: waitOutputOffset)
 	let ends = heldPipe(output, wait: wait)
-	let writer = endOf(ends, writeEnd: true)
+	let writer = endOf(__Raw.addressBits(ends), writeEnd: true)
 	writeTo(writer, address: payload, length: payloadBytes)
 	say("written", stream: output)
 	say("read again", stream: output)
@@ -32,24 +32,24 @@ function main() returns ExitCode
 	freeStream(output)
 	freeUncounted(ends)
 	let ended = heldPipe(output, wait: wait)
-	writeTo(endOf(ended, writeEnd: true), address: payload, length: payloadBytes)
+	writeTo(endOf(__Raw.addressBits(ended), writeEnd: true), address: payload, length: payloadBytes)
 	closeRunEnds(wait)
 	say("written, then the run ended", stream: output)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	closeSystemHandle(endOf(ended, writeEnd: true))
+	closeSystemHandle(endOf(__Raw.addressBits(ended), writeEnd: true))
 	freeStream(output)
 	freeUncounted(ended)
-	freeUncounted(wait)
+	freeUncounted(__Raw.addressFromBits(wait))
 	freeUncounted(payload)
 	return 0
 end 'main'
 
 function say(when String, stream Count)
-	let bytes = readHeld(stream)
+	let bytes = __Raw.addressFromBits(readHeld(stream))
 	let state = "open" if wordAt(stream, offset: streamStateOffset) == streamOpen else "ended"
 	write(standardOutputStream, text: "{when}: {bytesLength(bytes)} bytes, {state}\n")
 	let data = collectionData(bytes)
-	if data != noBox and not heldInBox(bytes, buffer: data) then free(data)
+	if data != __Raw.nullAddress() and not heldInBox(bytes, buffer: data) then free(data)
 	free(bytes)
 end 'say'
 
@@ -62,8 +62,8 @@ function writeNothing(handle Count)
 	#endif
 end 'writeNothing'
 
-function writeTo(handle Count, address Count, length Count)
-	let slot = __Raw.frameBuffer(slotBytes)
+function writeTo(handle Count, address __Address, length Count)
+	let slot = __Raw.frameBufferAt(slotBytes)
 	initSlot(slot, handle: handle)
 	_ = writeSlotBlocking(slot, data: address, length: length)
 end 'writeTo'

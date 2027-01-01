@@ -88,7 +88,7 @@ end 'main'
 function programPath() returns String
 	let link = cStringOf(ownLink)
 	let path = allocUncounted(pathRoom)
-	let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: path, arg4: pathRoom)
+	let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: __Raw.addressBits(link), arg3: __Raw.addressBits(path), arg4: pathRoom)
 	if failed(length) then panic("the link of the program was not read")
 	let text = stringOfBytes(path, length: length)
 	freeUncounted(path)
@@ -102,14 +102,14 @@ function walks(base String)
 	let itself = statOf(ownLink, flags: noFollow)
 	print("newfstatat: the link of the program and the path that it leads to are one regular file: {areOneFile(ownLink, other: program)}, {typeOf(followed) == regularType}\n")
 	print("newfstatat: a link that is not followed is itself, whose mode is a link's: {not isOneFile(followed, other: itself)}, {typeOf(itself) == linkType}\n")
-	print("newfstatat: the link's own file system has a unit of 1024 bytes: {__Raw.loadWord32(itself, offset: unitOffset) as Count == processUnit}\n")
+	print("newfstatat: the link's own file system has a unit of 1024 bytes: {__Raw.loadWord32At(itself, offset: unitOffset) as Count == processUnit}\n")
 	freeUncounted(followed)
 	freeUncounted(itself)
 	print("newfstatat: a file with a slash behind it, and a name in it: {statName("{program}/")}, {statName("{ownLink}/", flags: noFollow)}, {statName("{program}/x")}\n")
 	print("newfstatat: a name that nothing has, one with a slash behind it, and the one above it: {statName(base)}, {statName("{base}/")}, {statName("{base}/..")}\n")
 	print("newfstatat: an empty path, of an fd that is not open too: {statName("")}, {statName("", directory: pastEveryFd)}\n")
 	let room = allocUncounted(linuxStatBytes)
-	print("newfstatat: a path at an address that is not mapped: {answerName(__Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: faultingAddress, arg3: room, arg4: 0))}\n")
+	print("newfstatat: a path at an address that is not mapped: {answerName(__Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: faultingAddress, arg3: __Raw.addressBits(room), arg4: 0))}\n")
 	freeUncounted(room)
 	print("newfstatat: into an address that is not mapped, and of a name that nothing has: {statIntoNowhere(program)}, {statIntoNowhere(base)}\n")
 	let long = repeated("n", count: 255)
@@ -122,7 +122,7 @@ end 'walks'
 
 function statIntoNowhere(path String) returns String
 	let name = cStringOf(path)
-	let result = __Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: name, arg3: faultingAddress, arg4: 0)
+	let result = __Raw.syscall4(linuxSysNewfstatat, arg1: atCwd(), arg2: __Raw.addressBits(name), arg3: faultingAddress, arg4: 0)
 	freeUncounted(name)
 	return answerName(result)
 end 'statIntoNowhere'
@@ -142,7 +142,7 @@ end 'directories'
 
 function mknodat(path String) returns Count
 	let name = cStringOf(path)
-	let result = __Raw.syscall4(linuxSysMknodat, arg1: atCwd(), arg2: name, arg3: linuxModeFifo or ownerMode, arg4: 0)
+	let result = __Raw.syscall4(linuxSysMknodat, arg1: atCwd(), arg2: __Raw.addressBits(name), arg3: linuxModeFifo or ownerMode, arg4: 0)
 	freeUncounted(name)
 	return result
 end 'mknodat'
@@ -162,18 +162,18 @@ function fifos(base String)
 	let status = statOf(base)
 	let modified = timeAt(status, offset: linuxStatModifiedOffset)
 	let areOne = modified == timeAt(status, offset: linuxStatAccessedOffset) and modified == timeAt(status, offset: changedOffset)
-	let isRight = (__Raw.loadWord32(status, offset: linuxStatModeOffset) as Count) == (linuxModeFifo or ownerMode)
-	print("newfstatat: a FIFO has its mode, one name, no bytes, and three times that are one, no later than now: {isRight}, {namesOf(status)}, {__Raw.loadWord(status, offset: linuxStatSizeOffset)}, {areOne}, {modified <= wallNanos()}\n")
+	let isRight = (__Raw.loadWord32At(status, offset: linuxStatModeOffset) as Count) == (linuxModeFifo or ownerMode)
+	print("newfstatat: a FIFO has its mode, one name, no bytes, and three times that are one, no later than now: {isRight}, {namesOf(status)}, {__Raw.loadWordAt(status, offset: linuxStatSizeOffset)}, {areOne}, {modified <= wallNanos()}\n")
 	freeUncounted(status)
 	print("newfstatat: a FIFO by another path to it is the same file, and one beside it another: {areOneFile(base, other: "/tmp/..{base}")}, {areOneFile(base, other: beside)}\n")
 	removed(beside)
 	let fd = openAt(base, flags: linuxOpenReadWrite)
 	let named = statOf(base)
 	let open = allocUncounted(linuxStatBytes)
-	_ = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: open)
+	_ = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: __Raw.addressBits(open))
 	print("fstat: an open FIFO is the file that its path names: {isOneFile(named, other: open)}\n")
 	removed(base)
-	_ = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: open)
+	_ = __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: __Raw.addressBits(open))
 	print("fstat: a FIFO whose name is gone has none: {namesOf(open)}\n")
 	freeUncounted(named)
 	freeUncounted(open)
@@ -181,8 +181,8 @@ function fifos(base String)
 end 'fifos'
 
 function wallNanos() returns Count
-	let time = __Raw.frameBuffer(linuxTimespecBytes)
-	if failed(__Raw.syscall2(linuxSysClockGettime, arg1: linuxClockRealtime, arg2: time)) then panic("the time was not read")
+	let time = __Raw.frameBufferAt(linuxTimespecBytes)
+	if failed(__Raw.syscall2(linuxSysClockGettime, arg1: linuxClockRealtime, arg2: __Raw.addressBits(time))) then panic("the time was not read")
 	return timeAt(time, offset: 0)
 end 'wallNanos'
 
@@ -194,7 +194,7 @@ end 'accessName'
 
 function access(path String, mode Count, right String) returns String
 	let name = cStringOf(path)
-	let answer = accessName(name, mode: mode, right: right)
+	let answer = accessName(__Raw.addressBits(name), mode: mode, right: right)
 	freeUncounted(name)
 	return answer
 end 'access'
@@ -216,11 +216,11 @@ end 'getcwd'
 
 function working(base String)
 	let buffer = allocUncounted(pathRoom)
-	let size = getcwd(buffer, room: pathRoom)
+	let size = getcwd(__Raw.addressBits(buffer), room: pathRoom)
 	if failed(size) then panic("the working directory was not read")
 	let length = __Raw.wrappingSub(size, right: 1)
 	let path = stringOfBytes(buffer, length: length)
-	print("getcwd: the working directory is a path with its zero, and the directory that `.` names: {path.startsWith("/")}, {__Raw.loadByte(buffer, offset: length) as Count == 0}, {areOneFile(path, other: ".")}\n")
+	print("getcwd: the working directory is a path with its zero, and the directory that `.` names: {path.startsWith("/")}, {__Raw.loadByteAt(buffer, offset: length) as Count == 0}, {areOneFile(path, other: ".")}\n")
 	print("getcwd: a byte too little, and nothing, for an address that is not mapped: {answerName(getcwd(faultingAddress, room: length))}, {answerName(getcwd(faultingAddress, room: 0))}\n")
 	print("getcwd: into an address that is not mapped: {answerName(getcwd(faultingAddress, room: pathRoom))}\n")
 	freeUncounted(buffer)
@@ -229,7 +229,7 @@ end 'working'
 
 function changed(path String) returns Count
 	let name = cStringOf(path)
-	let result = __Raw.syscall1(linuxSysChdir, arg1: name)
+	let result = __Raw.syscall1(linuxSysChdir, arg1: __Raw.addressBits(name))
 	freeUncounted(name)
 	return result
 end 'changed'
@@ -260,7 +260,7 @@ end 'changes'
 
 function workingPath() returns String
 	let buffer = allocUncounted(pathRoom)
-	let size = getcwd(buffer, room: pathRoom)
+	let size = getcwd(__Raw.addressBits(buffer), room: pathRoom)
 	required(size)
 	let path = stringOfBytes(buffer, length: __Raw.wrappingSub(size, right: 1))
 	freeUncounted(buffer)
@@ -270,7 +270,7 @@ end 'workingPath'
 function readLink(path String, directory Count = atCwd()) returns String
 	let name = cStringOf(path)
 	let buffer = __Raw.frameBuffer(wordBytes)
-	let result = __Raw.syscall4(linuxSysReadlinkat, arg1: directory, arg2: name, arg3: buffer, arg4: wordBytes)
+	let result = __Raw.syscall4(linuxSysReadlinkat, arg1: directory, arg2: __Raw.addressBits(name), arg3: buffer, arg4: wordBytes)
 	freeUncounted(name)
 	return answerName(result)
 end 'readLink'
@@ -296,7 +296,7 @@ function refusals(base String)
 	print("openat: a file with a slash behind it, to read and to make: {answerName(openAt("{base}/", flags: 0))}, {answerName(openAt("{base}/", flags: linuxOpenWriteOnly or openCreate or openExclusive))}\n")
 	print("openat: a directory to write, to make, and to make where nothing is: {answerName(openAt("/tmp", flags: linuxOpenWriteOnly))}, {answerName(openAt("/tmp/.", flags: linuxOpenWriteOnly or openCreate))}, {exclusiveAnswer(answerName(openAt("/tmp/.", flags: linuxOpenWriteOnly or openCreate or openExclusive)), path: "/tmp/.")}\n")
 	print("openat: to make a file in a name that nothing has: {answerName(openAt("{missing}/x", flags: linuxOpenWriteOnly or openCreate or openExclusive))}\n")
-	print("openat: to make a directory, of a path that is not mapped, and of an empty one: {madeDirectory(faultingAddress, older: "EFAULT")}, {madeDirectory(emptyPath, older: "ENOENT")}\n")
+	print("openat: to make a directory, of a path that is not mapped, and of an empty one: {madeDirectory(faultingAddress, older: "EFAULT")}, {madeDirectory(__Raw.addressBits(emptyPath), older: "ENOENT")}\n")
 	freeUncounted(emptyPath)
 	let cgroup = "{base}-cgroup"
 	let named = openAt(cgroup, flags: linuxOpenWriteOnly or openCreate or openExclusive)

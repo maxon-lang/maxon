@@ -12,7 +12,7 @@ function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let svc = newHandService()
 	let tally = Tally.make(3)
-	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
+	let place = ReservedPlace.taken(svc, code: __Raw.codeOf("counts"), word: tally.word())
 	shareIs(svc, share: 1)
 	// The reserved place stays parked until both have sent.
 	let plain = sends(svc, tally: tally, cancelled: unset)
@@ -32,28 +32,28 @@ function told(who String, taken Count)
 end 'told'
 
 // sends has a green thread whose share is spent send one message to the service once it is idle, and gives it once it has.
-function sends(svc Count, tally Tally, cancelled Count) returns Count
-	watchUntil(__Raw.codeAddress("isIdle"), argument: svc)
-	if parkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset)) != 1 then panic("the reserved place is not parked")
+function sends(svc __Address, tally Tally, cancelled Count) returns Count
+	watchUntil(__Raw.codeAddress("isIdle"), argument: __Raw.addressBits(svc))
+	if parkedPlaces(__Raw.loadAcquireAt(svc, offset: serviceGateOffset)) != 1 then panic("the reserved place is not parked")
 	let g = greenSpawn(__Raw.codeAddress("sendsPastShare"))
-	greenSetArgument(g, index: 0, value: svc)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(svc))
 	greenSetArgument(g, index: 1, value: tally.word())
 	greenSetArgument(g, index: 2, value: cancelled)
 	greenSetArgument(g, index: 3, value: unset)
-	greenReady(g)
+	greenReady(__Raw.addressFromBits(g))
 	awaitSent(g)
 	return g
 end 'sends'
 
-function isIdle(svc Count) returns Count
-	return set if __Raw.loadAcquire(svc, offset: serviceTailOffset) == notQueued else unset
+function isIdle(svc __Address) returns Count
+	return set if __Raw.loadAddressAcquire(svc, offset: serviceTailOffset) == __Raw.nullAddress() else unset
 end 'isIdle'
 
 function sendsPastShare(g Count) returns Count
 	if greenArgument(g, index: 2) == set then asyncRequestCancel(g)
 	__Raw.storeWord(g, offset: greenSentOffset, value: 1)
-	let taken = handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("counts"), word: greenArgument(g, index: 1))
-	opens(__Raw.wrappingAdd(g, right: greenArgumentOffset(3)))
+	let taken = handSend(__Raw.addressFromBits(greenArgument(g, index: 0)), code: __Raw.codeOf("counts"), word: greenArgument(g, index: 1))
+	opens(__Raw.addressFromBits(__Raw.wrappingAdd(g, right: greenArgumentOffset(3))))
 	return set if taken else unset
 end 'sendsPastShare'
 

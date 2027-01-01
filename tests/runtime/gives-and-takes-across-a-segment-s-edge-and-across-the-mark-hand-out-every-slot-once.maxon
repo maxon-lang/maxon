@@ -17,9 +17,9 @@ let testBoxes = 2500 as Count
 let testCountedAt = 1300 as Count
 
 // testGive frees the boxes from first up to past into heap and gives the central record all its stack holds.
-function testGive(heap Count, boxes Count, key Count, first Count, past Count)
+function testGive(heap __Address, boxes __Address, key Count, first Count, past Count)
 	for at in first upto past 'free'
-		freeOwned(heap, key: key, box: __Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
+		freeOwned(heap, key: key, box: __Raw.loadAddress(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
 	end 'free'
 	flushStacks(heap)
 	requireMarks()
@@ -27,7 +27,7 @@ end 'testGive'
 
 function main() returns ExitCode
 	let pages = runningPages()
-	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
+	let central = __Raw.loadAddress(pages, offset: pagesCentralOffset)
 	let key = linearKey(testBoxBytes)
 	let stack = centralStack(central, key: key)
 	let giver = newClassRecord(pages)
@@ -36,33 +36,33 @@ function main() returns ExitCode
 	let boxes = alloc(testBoxes * wordBytes)
 	for at in 0 upto testBoxes 'carve'
 		let box = allocFresh(giver, key: key, bytes: testBoxBytes, zeroed: true)
-		__Raw.storeWord(box, offset: 0, value: at)
-		__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: box)
+		__Raw.storeWordAt(box, offset: 0, value: at)
+		__Raw.storeAddress(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: box)
 	end 'carve'
 	testGive(giver, boxes: boxes, key: key, first: 0, past: testCountedAt)
 	countGiven(pages)
 	requireMarks()
 	testGive(giver, boxes: boxes, key: key, first: testCountedAt, past: testBoxes)
-	if __Raw.loadWord(stack, offset: centralHeldOffset) != testBoxes or __Raw.loadWord(stack, offset: centralCountedOffset) != testCountedAt then panic("{__Raw.loadWord(stack, offset: centralCountedOffset)} of {__Raw.loadWord(stack, offset: centralHeldOffset)} slots are counted")
+	if __Raw.loadWordAt(stack, offset: centralHeldOffset) != testBoxes or __Raw.loadWordAt(stack, offset: centralCountedOffset) != testCountedAt then panic("{__Raw.loadWordAt(stack, offset: centralCountedOffset)} of {__Raw.loadWordAt(stack, offset: centralHeldOffset)} slots are counted")
 	print("the stack grew to {segmentsOf(stack)} segments\n")
 	var taken = 0 as Count
 	var crossed = false
 	while takeCentral(taker, key: key) 'takes'
 		requireMarks()
 		let held = stackHeld(taker, key: key) shr wordBytesShift
-		let left = __Raw.loadWord(stack, offset: centralHeldOffset)
+		let left = __Raw.loadWordAt(stack, offset: centralHeldOffset)
 		if left < testCountedAt and __Raw.wrappingAdd(left, right: held) > testCountedAt then crossed = true
 		for _ in 0 upto held 'pop'
-			let at = __Raw.loadWord(popSlot(taker, key: key), offset: 0)
-			if at >= testBoxes or __Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)) == noBox then panic("slot {at} came out twice")
-			__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: noBox)
+			let at = __Raw.loadWordAt(popSlot(taker, key: key), offset: 0)
+			if at >= testBoxes or __Raw.loadWordAt(boxes, offset: shiftedUp(at, bits: wordBytesShift)) == noBox then panic("slot {at} came out twice")
+			__Raw.storeWordAt(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: noBox)
 			taken = __Raw.wrappingAdd(taken, right: 1)
 		end 'pop'
 	end 'takes'
 	if crossed then print("a take crossed the mark\n")
 	if taken != testBoxes then panic("{taken} slots came out of {testBoxes}")
 	print("each slot came out once\n")
-	if __Raw.loadWord(pages, offset: pagesCoveredOffset) != 0 then panic("{__Raw.loadWord(pages, offset: pagesCoveredOffset)} pages are covered by no slot")
+	if __Raw.loadWordAt(pages, offset: pagesCoveredOffset) != 0 then panic("{__Raw.loadWordAt(pages, offset: pagesCoveredOffset)} pages are covered by no slot")
 	print("an empty record covers no page\n")
 	free(boxes)
 	return 0

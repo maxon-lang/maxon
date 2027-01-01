@@ -9,50 +9,50 @@ let workers = 16 as Count
 let waitingCells = 1000 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	if idOf(greenCurrent()) != __Raw.wrappingAdd(noGreenId, right: 1) then panic("main's green thread has id {idOf(greenCurrent())}")
 	let made = alloc(workers * wordBytes)
 	for i in 0 upto workers 'spawn'
-		let g = greenSpawn(__Raw.codeAddress("listedWorker"))
-		__Raw.storeWord(made, offset: i * wordBytes, value: g)
+		let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("listedWorker")))
+		__Raw.storeAddress(made, offset: i * wordBytes, value: g)
 		greenReady(g)
 	end 'spawn'
 	for i in 0 upto workers 'wait'
-		let g = __Raw.loadWord(made, offset: i * wordBytes)
-		greenWait(g)
-		if __Raw.loadWord(g, offset: greenStatusOffset) != greenDead then panic("a finished green thread's status is {__Raw.loadWord(g, offset: greenStatusOffset)}")
+		let g = __Raw.loadAddress(made, offset: i * wordBytes)
+		greenWait(__Raw.addressBits(g))
+		if __Raw.loadWordAt(g, offset: greenStatusOffset) != greenDead then panic("a finished green thread's status is {__Raw.loadWordAt(g, offset: greenStatusOffset)}")
 		if not listed(scheduler, g: g) then panic("green thread {idOf(g)} is not on the list of records")
 	end 'wait'
 	if not listed(scheduler, g: greenCurrent()) then panic("main's green thread is not on the list of records")
 	checkIdsDistinct(scheduler)
 	// No stop lands from the takes to the spawn (stopHeldOff), so main stays on its processor between them.
 	locksHeldStep(1)
-	var last = noGreen
+	var last = __Raw.nullAddress()
 	for i in 0 upto workers 'take'
-		last = __Raw.loadWord(made, offset: i * wordBytes)
-		_ = greenTake(last)
+		last = __Raw.loadAddress(made, offset: i * wordBytes)
+		_ = greenTake(__Raw.addressBits(last))
 	end 'take'
 	let lastId = idOf(last)
 	// The record taken last is the first of its processor's free records, and nothing runs between the take and the spawn.
-	let again = greenSpawn(__Raw.codeAddress("listedWorker"))
+	let again = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("listedWorker")))
 	locksHeldStep(stepDown)
 	if again != last then panic("the spawn after a take did not reuse its record")
 	if idOf(again) <= lastId then panic("a reused record kept an id of its last green thread: {idOf(again)}, not above {lastId}")
 	greenReady(again)
-	_ = greenAwait(again)
+	_ = greenAwait(__Raw.addressBits(again))
 	checkIdsDistinct(scheduler)
 	let carved = schedCounter(schedCounterThreadRecordsCarved)
 	let cells = alloc(waitingCells * wordBytes)
 	for i in 0 upto waitingCells 'replies'
-		let cell = replyNew(noService, body: 0)
+		let cell = __Raw.addressFromBits(replyNew(noService, body: 0))
 		if listed(scheduler, g: cell) then panic("an awaited cell is on the list of green threads")
-		__Raw.storeWord(cells, offset: i * wordBytes, value: cell)
+		__Raw.storeAddress(cells, offset: i * wordBytes, value: cell)
 	end 'replies'
 	if schedCounter(schedCounterThreadRecordsCarved) != carved then panic("{waitingCells} replies that wait carved records of green threads")
 	for i in 0 upto waitingCells 'given'
-		let cell = __Raw.loadWord(cells, offset: i * wordBytes)
+		let cell = __Raw.loadAddress(cells, offset: i * wordBytes)
 		replyGive(cell, value: i, error: 0)
-		if greenAwait(cell) != i then panic("reply {i} gave another value")
+		if greenAwait(__Raw.addressBits(cell)) != i then panic("reply {i} gave another value")
 	end 'given'
 	free(cells)
 	free(made)
@@ -60,32 +60,32 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function idOf(g Count) returns Count
-	return __Raw.loadWord(g, offset: greenIdOffset)
+function idOf(g __Address) returns Count
+	return __Raw.loadWordAt(g, offset: greenIdOffset)
 end 'idOf'
 
 // listed is whether a green thread's record is on the list of every record.
-function listed(scheduler Count, g Count) returns bool
-	var record = __Raw.loadWord(scheduler, offset: schedAllGreensOffset)
-	while record != noGreen 'walk'
+function listed(scheduler __Address, g __Address) returns bool
+	var record = __Raw.loadAddress(scheduler, offset: schedAllGreensOffset)
+	while record != __Raw.nullAddress() 'walk'
 		if record == g then return true
-		record = __Raw.loadWord(record, offset: greenAllNextOffset)
+		record = __Raw.loadAddress(record, offset: greenAllNextOffset)
 	end 'walk'
 	return false
 end 'listed'
 
 // checkIdsDistinct holds every record on the list to an id above noGreenId that no other record has: none is carved before a green thread needs
 // it, so each has held one.
-function checkIdsDistinct(scheduler Count)
-	var record = __Raw.loadWord(scheduler, offset: schedAllGreensOffset)
-	while record != noGreen 'records'
+function checkIdsDistinct(scheduler __Address)
+	var record = __Raw.loadAddress(scheduler, offset: schedAllGreensOffset)
+	while record != __Raw.nullAddress() 'records'
 		if idOf(record) == noGreenId then panic("a record on the list has held no green thread")
-		var other = __Raw.loadWord(record, offset: greenAllNextOffset)
-		while other != noGreen 'others'
+		var other = __Raw.loadAddress(record, offset: greenAllNextOffset)
+		while other != __Raw.nullAddress() 'others'
 			if idOf(other) == idOf(record) then panic("two records on the list have id {idOf(record)}")
-			other = __Raw.loadWord(other, offset: greenAllNextOffset)
+			other = __Raw.loadAddress(other, offset: greenAllNextOffset)
 		end 'others'
-		record = __Raw.loadWord(record, offset: greenAllNextOffset)
+		record = __Raw.loadAddress(record, offset: greenAllNextOffset)
 	end 'records'
 end 'checkIdsDistinct'
 

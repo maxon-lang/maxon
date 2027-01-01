@@ -70,61 +70,60 @@ let noSignalContext = 0 as Count
 // lists a stack from a signal's registers or not at all.
 let noListingFrame = 0 as Count
 
-// fatalTraceback is what Go's dopanic_m does of traceback and tracebackothers, on the thread that holds the exit claim: it freezes the
-// world as the dump does (freezeWorld, Go's freezetheworld in startpanic_m) and writes the trace, the failing stack first, from the
-// fault's registers or else from its own caller, as Go's fatalpanic hands dopanic_m its getcallerpc and getcallersp, none for
-// noFailingStack. The door's gate (endFatally) lets it run once; a dump under way ends the process itself, so the thread waits for that
-// end, but for the dump's own writer, whose failure has written its line and whom nothing else would end: it exits, as in Go's
-// startpanic_m an M does that fails while it dies (m.dying). The door calls it through the link's record (fatalListing), with the word
-// callCode1 passes, and takes no word back.
-function fatalTraceback(registers Count) returns Count
-	// A thread that fails before it has the scheduler has no green thread to list.
-	if __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset) == noScheduler then return fatalTracebackAlone(registers)
-	#if os(Windows) or os(Linux) or os(macOS)
-		return __Raw.onWorkerStack(__Raw.codeAddress("listFatally"), arg1: registers)
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'fatalTraceback'
+#if not os(Wasi)
+	// fatalTraceback is what Go's dopanic_m does of traceback and tracebackothers, on the thread that holds the exit claim: it freezes the
+	// world as the dump does (freezeWorld, Go's freezetheworld in startpanic_m) and writes the trace, the failing stack first, from the
+	// fault's registers or else from its own caller, as Go's fatalpanic hands dopanic_m its getcallerpc and getcallersp, none for
+	// noFailingStack. The door's gate (endFatally) lets it run once; a dump under way ends the process itself, so the thread waits for that
+	// end, but for the dump's own writer, whose failure has written its line and whom nothing else would end: it exits, as in Go's
+	// startpanic_m an M does that fails while it dies (m.dying). The door calls it through the link's record (fatalListing), with the word
+	// callCode1 passes, and takes no word back.
+	function fatalTraceback(registers Count) returns Count
+		// A thread that fails before it has the scheduler has no green thread to list.
+		if __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset) == noScheduler then return fatalTracebackAlone(registers)
+		#if os(Windows) or os(Linux) or os(macOS)
+			return __Raw.onWorkerStack(__Raw.codeAddress("listFatally"), arg1: registers)
+		#endif
+	end 'fatalTraceback'
 
-// listFatally is fatalTraceback on the worker's stack, given the frame record of fatalTraceback, whose callers it lists first
-// where no registers say where the failure is, or those of the call that a function on the full stack, or with the full area, made
-// (askerFrame).
-function listFatally(registers Count, caller Count) returns Count
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context)
-	if held != unset 'dumping'
-		if frozeWorld(held, context: context) 'writerFailed'
-			lastActs(scheduler)
-			systemExit(dumpExitCode)
-		end 'writerFailed'
-		while true 'ending'
-			freezeWait()
-		end 'ending'
-	end 'dumping'
-	worldKept(context)
-	freezeWorld(scheduler, writer: context)
-	let full = registers == fullStack
-	let own = askerFrame(context, g: __Raw.loadWord(context, offset: contextGreenOffset), caller: caller) if full else caller
-	dumpTraces(traceLine(__Raw.frameBuffer(traceListBytes)), scheduler: scheduler, registers: noRegisters if full else registers, own: own, now: monotonicNanos())
-	return 0
-end 'listFatally'
+	// listFatally is fatalTraceback on the worker's stack, given the frame record of fatalTraceback, whose callers it lists first
+	// where no registers say where the failure is, or those of the call that a function on the full stack, or with the full area, made
+	// (askerFrame).
+	function listFatally(registers Count, caller Count) returns Count
+		let context = __Raw.threadContext()
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context)
+		if held != unset 'dumping'
+			if frozeWorld(held, context: __Raw.addressFromBits(context)) 'writerFailed'
+				lastActs(__Raw.addressFromBits(scheduler))
+				systemExit(dumpExitCode)
+			end 'writerFailed'
+			while true 'ending'
+				freezeWait()
+			end 'ending'
+		end 'dumping'
+		worldKept(context)
+		freezeWorld(scheduler, writer: context)
+		let full = registers == fullStack
+		let own = askerFrame(context, g: __Raw.loadWord(context, offset: contextGreenOffset), caller: caller) if full else caller
+		dumpTraces(traceLine(__Raw.frameBufferAt(traceListBytes)), scheduler: scheduler, registers: noRegisters if full else registers, own: own, now: monotonicNanos())
+		return 0
+	end 'listFatally'
 
-// worldKept counts the frozen world as a lock that the thread which froze it holds for good, as Go's startpanic_m counts paniclk in m.locks
-// (runtime/panic.go). What ends the process after the listing then keeps its processor through a blocking call (keepsProcLocked) and
-// takes no ask to stop (stopHeldOff): every other thread stops at the freeze with what it holds, so a processor given up would never
-// come back, and the end would go on with none. A thread that failed under a lock is counted already, and one under the heap's
-// can count no other.
-function worldKept(context Count)
-	if __Raw.loadWord(context, offset: contextLocksOffset) == 0 then locksHeldStep(1)
-end 'worldKept'
+	// worldKept counts the frozen world as a lock that the thread which froze it holds for good, as Go's startpanic_m counts paniclk in m.locks
+	// (runtime/panic.go). What ends the process after the listing then keeps its processor through a blocking call (keepsProcLocked) and
+	// takes no ask to stop (stopHeldOff): every other thread stops at the freeze with what it holds, so a processor given up would never
+	// come back, and the end would go on with none. A thread that failed under a lock is counted already, and one under the heap's
+	// can count no other.
+	function worldKept(context Count)
+		if __Raw.loadWord(context, offset: contextLocksOffset) == 0 then locksHeldStep(1)
+	end 'worldKept'
+#endif
 
 // freezeStop is the stop of a thread at a freeze, Go's gcstopm while freezetheworld's stopwait is set, which never ends: the thread
 // parks on its note for good, holding what it holds, so the world the dump reads no longer moves. Nothing wakes the note of a thread
 // that holds no place on the idle list and no pinned green thread; a wake that comes regardless only parks it again.
-function freezeStop(context Count)
+function freezeStop(context __Address)
 	let block = semaBlock(context)
 	while true 'frozen'
 		notesleep(block, offset: threadBlockParkOffset)
@@ -132,54 +131,53 @@ function freezeStop(context Count)
 	end 'frozen'
 end 'freezeStop'
 
-// freezeWorld is Go's freezetheworld, once the dump's claim has set schedDumpOffset, which stops every thread at its next schedule
-// point: the green threads that run are asked to stop (preemptAll), up to freezeRounds times freezeWaitNanos apart while one runs,
-// and once more after a wait; one that has not stopped by then is written as running. writer is the writer's thread, whose own green
-// thread it does not ask. It takes no lock and sleeps only by the system's clock: on Linux and macOS it runs in SIGQUIT's handler.
-function freezeWorld(scheduler Count, writer Count)
-	while testHeld(scheduler, bits: testHoldFreeze) and preemptAll(scheduler, writer: writer) 'held'
+#if not os(Wasi)
+	// freezeWorld is Go's freezetheworld, once the dump's claim has set schedDumpOffset, which stops every thread at its next schedule
+	// point: the green threads that run are asked to stop (preemptAll), up to freezeRounds times freezeWaitNanos apart while one runs,
+	// and once more after a wait; one that has not stopped by then is written as running. writer is the writer's thread, whose own green
+	// thread it does not ask. It takes no lock and sleeps only by the system's clock: on Linux and macOS it runs in SIGQUIT's handler.
+	function freezeWorld(scheduler Count, writer Count)
+		while testHeld(__Raw.addressFromBits(scheduler), bits: testHoldFreeze) and preemptAll(scheduler, writer: writer) 'held'
+			freezeWait()
+		end 'held'
+		for _ in 0 upto freezeRounds 'rounds'
+			if not preemptAll(scheduler, writer: writer) then break 'rounds'
+			freezeWait()
+		end 'rounds'
 		freezeWait()
-	end 'held'
-	for _ in 0 upto freezeRounds 'rounds'
-		if not preemptAll(scheduler, writer: writer) then break 'rounds'
+		_ = preemptAll(scheduler, writer: writer)
 		freezeWait()
-	end 'rounds'
-	freezeWait()
-	_ = preemptAll(scheduler, writer: writer)
-	freezeWait()
-end 'freezeWorld'
+	end 'freezeWorld'
 
-// preemptAll is Go's preemptall: the green thread of each processor that runs one, but writer's, is asked to stop, and it says whether
-// there was one. On Windows the monitor writes the dump, and asks as it does each round (preemptOne); on Linux and macOS SIGQUIT's
-// handler does, which signals the thread without the counts that only the monitor writes (claimPreemptSignal). Both ask through
-// askHolder, so that one decision says whom a processor's ask reaches.
-function preemptAll(scheduler Count, writer Count) returns bool
-	#if os(Windows) or os(Linux) or os(macOS)
-		var asked = false
-		for i in 0 upto madeProcs(scheduler) 'procs'
-			let proc = procAt(scheduler, index: i)
-			if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning or __Raw.loadAcquire(proc, offset: procThreadOffset) == writer then continue 'procs'
-			#if os(Windows)
-				if preemptOne(scheduler, proc: proc, again: true) then asked = true
-			#else
-				var thread = noThread
-				var g = noGreen
-				if not askHolder(proc, thread: thread, g: g) then continue 'procs'
-				if claimPreemptSignal(thread) then signalClaimed(thread)
-				asked = true
-			#endif
-		end 'procs'
-		return asked
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'preemptAll'
+	// preemptAll is Go's preemptall: the green thread of each processor that runs one, but writer's, is asked to stop, and it says whether
+	// there was one. On Windows the monitor writes the dump, and asks as it does each round (preemptOne); on Linux and macOS SIGQUIT's
+	// handler does, which signals the thread without the counts that only the monitor writes (claimPreemptSignal). Both ask through
+	// askHolder, so that one decision says whom a processor's ask reaches.
+	function preemptAll(scheduler Count, writer Count) returns bool
+		#if os(Windows) or os(Linux) or os(macOS)
+			var asked = false
+			for i in 0 upto madeProcs(__Raw.addressFromBits(scheduler)) 'procs'
+				let proc = procAt(__Raw.addressFromBits(scheduler), index: i)
+				if __Raw.loadAcquire(__Raw.addressBits(proc), offset: procStatusOffset) != procRunning or __Raw.loadAcquire(__Raw.addressBits(proc), offset: procThreadOffset) == writer then continue 'procs'
+				#if os(Windows)
+					if preemptOne(scheduler, proc: __Raw.addressBits(proc), again: true) then asked = true
+				#else
+					var thread = noThread
+					var g = noGreen
+					if not askHolder(__Raw.addressBits(proc), thread: thread, g: g) then continue 'procs'
+					if claimPreemptSignal(thread) then signalClaimed(thread)
+					asked = true
+				#endif
+			end 'procs'
+			return asked
+		#endif
+	end 'preemptAll'
 
-// freezeWait is freezetheworld's usleep(1000).
-function freezeWait()
-	threadNap(freezeWaitNanos)
-end 'freezeWait'
+	// freezeWait is freezetheworld's usleep(1000).
+	function freezeWait()
+		threadNap(freezeWaitNanos)
+	end 'freezeWait'
+#endif
 
 // threadNap sleeps the thread for less than a second, given in nanoseconds, by the system's clock alone, with no path to a failure: a lock's
 // wait makes it too (endingLockAwaited), whose stack depth the link refuses through the fatal door.
@@ -198,94 +196,96 @@ function threadNap(nanos Count)
 	#endif
 end 'threadNap'
 
-#if os(Linux) or os(macOS)
-	// dumpSignalled is Go's sighandler for SIGQUIT, which rt.dumpHandler calls (schedDumpCodeOffset) with the signal's context and the
-	// scheduler, on the signal stack of the thread the signal came to, which may run no green thread or be no thread of the runtime's:
-	// the first SIGQUIT claims the dump, freezes the world and writes the dump, then ends the process; a SIGQUIT that comes to another
-	// thread meanwhile waits for that end, as Go's waits on paniclk, since a second dump would only interleave with the first. One
-	// that finds the fatal door's context in the word, or the running thread's own, is let go of, and the code it stopped goes on, where
-	// Go's would wait on paniclk or report a panic during a panic (startpanic_m): the program is ending, and the signal may have come
-	// to the thread that ends it, which a wait would stop for good.
-	//
-	// The writer may stand for good, in a write that nobody reads, and so may whoever waits for it: a signal that ends or stops the
-	// process by its default action must still do so. One with no handler has no frame written for it, so letting it in takes no room
-	// of the signal stack.
-	function dumpSignalled(signalContext Count, scheduler Count)
-		let context = __Raw.threadContext()
-		let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context or set)
-		if held != unset and (not isDump(held) or frozeWorld(held, context: context)) then return
-		_ = unblockSignals(signalsWithNoHandler())
-		if held == unset then dumpAndExit(scheduler, writer: context, signalContext: signalContext)
-		while true 'ending'
-			freezeWait()
-		end 'ending'
-	end 'dumpSignalled'
+#if not os(Wasi)
+	#if os(Linux) or os(macOS)
+		// dumpSignalled is Go's sighandler for SIGQUIT, which rt.dumpHandler calls (schedDumpCodeOffset) with the signal's context and the
+		// scheduler, on the signal stack of the thread the signal came to, which may run no green thread or be no thread of the runtime's:
+		// the first SIGQUIT claims the dump, freezes the world and writes the dump, then ends the process; a SIGQUIT that comes to another
+		// thread meanwhile waits for that end, as Go's waits on paniclk, since a second dump would only interleave with the first. One
+		// that finds the fatal door's context in the word, or the running thread's own, is let go of, and the code it stopped goes on, where
+		// Go's would wait on paniclk or report a panic during a panic (startpanic_m): the program is ending, and the signal may have come
+		// to the thread that ends it, which a wait would stop for good.
+		//
+		// The writer may stand for good, in a write that nobody reads, and so may whoever waits for it: a signal that ends or stops the
+		// process by its default action must still do so. One with no handler has no frame written for it, so letting it in takes no room
+		// of the signal stack.
+		function dumpSignalled(signalContext Count, scheduler Count)
+			let context = __Raw.threadContext()
+			let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context or set)
+			if held != unset and (not isDump(held) or frozeWorld(held, context: __Raw.addressFromBits(context))) then return
+			_ = unblockSignals(signalsWithNoHandler())
+			if held == unset then dumpAndExit(scheduler, writer: context, signalContext: signalContext)
+			while true 'ending'
+				freezeWait()
+			end 'ending'
+		end 'dumpSignalled'
+	#endif
+
+	#if os(Windows)
+		// The name of the event that asks a process for its dump is dumpEventPrefix and the process's id in decimal: the parent of a run
+		// knows its child by that id alone. Local is the session's namespace, which a console's processes share.
+		let dumpEventPrefix = "Local\\maxon-dump-"
+
+		// EVENT_MODIFY_STATE, the one access SetEvent needs.
+		let eventModifyState = 2 as Count
+
+		let notInherited = 0 as Count
+
+		// dumpEventName is the new zero-terminated UTF-16 name of the dump's event of a process's id, which the caller frees with
+		// freeUncounted.
+		function dumpEventName(pid Count) returns Count
+			let length = __Raw.wrappingAdd(__Raw.stringLength(dumpEventPrefix), right: decimalLength(pid, unsigned: true))
+			let text = __Raw.addressBits(allocUncounted(length))
+			_ = storeNextDecimal(__Raw.addressFromBits(text), offset: storeNextText(__Raw.addressFromBits(text), offset: 0, text: dumpEventPrefix), n: pid)
+			let name = wideOfBytes(__Raw.addressFromBits(text), length: length)
+			freeUncounted(__Raw.addressFromBits(text))
+			return __Raw.addressBits(name)
+		end 'dumpEventName'
+
+		// makeDumpEvent makes the process's event of the dump, which the monitor's sleep waits on (sleepMicros), before the monitor
+		// starts. It is manual-reset: the ask is a latch, as schedDumpOffset is, so a wait that ends for another reason leaves it set
+		// for the next. An event of the name that is there already is one that an earlier process of the same id left to a handle
+		// that outlived it, whose ask was never this process's, so it is cleared.
+		function makeDumpEvent(scheduler Count)
+			let name = dumpEventName(osProcessId())
+			let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: name)
+			let found = win32Error()
+			freeUncounted(__Raw.addressFromBits(name))
+			if event == 0 then panic("cannot make the event of the dump")
+			if found == win32AlreadyExists then _ = __Raw.callImport1("ResetEvent", arg1: event)
+			__Raw.storeWord(scheduler, offset: schedDumpEventOffset, value: event)
+		end 'makeDumpEvent'
+
+		// askDump asks the process of an id for the dump of its runtime's state by setting its event, and says whether it could: a
+		// process with no such event runs no scheduler of a Maxon program. The caller holds a handle of the process, so the id is
+		// no other process's.
+		function askDump(pid Count) returns bool
+			let name = dumpEventName(pid)
+			let event = __Raw.callImport3("OpenEventW", arg1: eventModifyState, arg2: notInherited, arg3: name)
+			freeUncounted(__Raw.addressFromBits(name))
+			if event == 0 then return false
+			_ = __Raw.callImport1("SetEvent", arg1: event)
+			closeHandle(event)
+			return true
+		end 'askDump'
+	#endif
+
+	#if os(Linux) or os(macOS)
+		// askDump asks the process of an id for the dump of its runtime's state with SIGQUIT, sent to it alone and not to its group,
+		// and says whether the signal was sent. The caller has looked that the child is not waited for yet, so the id is its own: a Linux
+		// run, whose child another process reaps, cannot, and asks by the child's pidfd (childAsked).
+		function askDump(pid Count) returns bool
+			return not failed(signalProcess(pid, signal: dumpSignal))
+		end 'askDump'
+	#endif
+
+	let dumpHeader = "maxon: SIGQUIT: runtime state"
+
+	let dumpFooter = "maxon: SIGQUIT: end of runtime state"
+
+	// noEntryPage ends the list of the pages of entries.
+	let noEntryPage = 0 as Count
 #endif
-
-#if os(Windows)
-	// The name of the event that asks a process for its dump is dumpEventPrefix and the process's id in decimal: the parent of a run
-	// knows its child by that id alone. Local is the session's namespace, which a console's processes share.
-	let dumpEventPrefix = "Local\\maxon-dump-"
-
-	// EVENT_MODIFY_STATE, the one access SetEvent needs.
-	let eventModifyState = 2 as Count
-
-	let notInherited = 0 as Count
-
-	// dumpEventName is the new zero-terminated UTF-16 name of the dump's event of a process's id, which the caller frees with
-	// freeUncounted.
-	function dumpEventName(pid Count) returns Count
-		let length = __Raw.wrappingAdd(__Raw.stringLength(dumpEventPrefix), right: decimalLength(pid, unsigned: true))
-		let text = allocUncounted(length)
-		_ = storeNextDecimal(text, offset: storeNextText(text, offset: 0, text: dumpEventPrefix), n: pid)
-		let name = wideOfBytes(text, length: length)
-		freeUncounted(text)
-		return name
-	end 'dumpEventName'
-
-	// makeDumpEvent makes the process's event of the dump, which the monitor's sleep waits on (sleepMicros), before the monitor
-	// starts. It is manual-reset: the ask is a latch, as schedDumpOffset is, so a wait that ends for another reason leaves it set
-	// for the next. An event of the name that is there already is one that an earlier process of the same id left to a handle
-	// that outlived it, whose ask was never this process's, so it is cleared.
-	function makeDumpEvent(scheduler Count)
-		let name = dumpEventName(osProcessId())
-		let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: name)
-		let found = win32Error()
-		freeUncounted(name)
-		if event == 0 then panic("cannot make the event of the dump")
-		if found == win32AlreadyExists then _ = __Raw.callImport1("ResetEvent", arg1: event)
-		__Raw.storeWord(scheduler, offset: schedDumpEventOffset, value: event)
-	end 'makeDumpEvent'
-
-	// askDump asks the process of an id for the dump of its runtime's state by setting its event, and says whether it could: a
-	// process with no such event runs no scheduler of a Maxon program. The caller holds a handle of the process, so the id is
-	// no other process's.
-	function askDump(pid Count) returns bool
-		let name = dumpEventName(pid)
-		let event = __Raw.callImport3("OpenEventW", arg1: eventModifyState, arg2: notInherited, arg3: name)
-		freeUncounted(name)
-		if event == 0 then return false
-		_ = __Raw.callImport1("SetEvent", arg1: event)
-		closeHandle(event)
-		return true
-	end 'askDump'
-#endif
-
-#if os(Linux) or os(macOS)
-	// askDump asks the process of an id for the dump of its runtime's state with SIGQUIT, sent to it alone and not to its group,
-	// and says whether the signal was sent. The caller has looked that the child is not waited for yet, so the id is its own: a Linux
-	// run, whose child another process reaps, cannot, and asks by the child's pidfd (childAsked).
-	function askDump(pid Count) returns bool
-		return not failed(signalProcess(pid, signal: dumpSignal))
-	end 'askDump'
-#endif
-
-let dumpHeader = "maxon: SIGQUIT: runtime state"
-
-let dumpFooter = "maxon: SIGQUIT: end of runtime state"
-
-// noEntryPage ends the list of the pages of entries.
-let noEntryPage = 0 as Count
 
 // What a state word of an event entry holds (eventqueue.maxon): each of its names, a green thread that waits, an armed record, or
 // a word that is none of these.
@@ -306,252 +306,256 @@ function entryStateOf(word Count) returns EntryState
 	if word == eventClaimedByDeadline then return EntryState.claimedByDeadline
 	if word == eventClaimedByClose then return EntryState.claimedByClose
 	if word == eventClaimedByCancel then return EntryState.claimedByCancel
-	if isArmedWord(word) then return EntryState.armedRecord
+	if isArmedWord(__Raw.addressFromBits(word)) then return EntryState.armedRecord
 	if (word and wordAlignMask) == 0 then return EntryState.greenThread
 	return EntryState.illegal
 end 'entryStateOf'
 
-// dumpAndExit freezes the world, writes the dump and ends the process: on the thread SIGQUIT came to, whose context is writer (noThread
-// for a thread that is not the runtime's) and whose signal's context holds the code it stopped, or on Windows on the monitor's,
-// with noSignalContext. The clock is read with no thread's block, which a thread that is not the runtime's has none of.
-function dumpAndExit(scheduler Count, writer Count, signalContext Count)
-	freezeWorld(scheduler, writer: writer)
-	let line = traceLine(__Raw.frameBuffer(traceListBytes))
-	let now = monotonicNanos()
-	dumpLine(line, length: dumpText(line, at: 0, text: dumpHeader))
-	dumpEventQueue(line, scheduler: scheduler, now: now)
-	dumpCount(line, label: "takes in hand: ", count: __Raw.loadAcquire(scheduler, offset: schedHandsOffset))
-	dumpCount(line, label: "blocking calls without a processor: ", count: __Raw.loadAcquire(scheduler, offset: schedSyscallNoProcOffset))
-	dumpCount(line, label: "event waiters: ", count: __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset))
-	dumpCount(line, label: "live: ", count: liveCount(scheduler))
-	dumpCountOf(line, label: "made processors: ", count: madeProcs(scheduler), of: procCount(scheduler))
-	dumpCountOf(line, label: "idle processors: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), of: procCount(scheduler))
-	dumpCountOf(line, label: "idle threads: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), of: liveThreads(scheduler))
-	dumpTime(line, label: "earliest timer: ", when: timersNext(scheduler), none: noTimer, now: now)
-	dumpCount(line, label: "global run queue: ", count: __Raw.loadAcquire(scheduler, offset: schedRunqSizeOffset))
-	dumpCount(line, label: "spinning threads: ", count: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset))
-	dumpMain(line, scheduler: scheduler)
-	for index in 0 upto madeProcs(scheduler) 'procs'
-		dumpProc(line, proc: procAt(scheduler, index: index), now: now)
-	end 'procs'
-	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-	while thread != noThread 'threads'
-		// A thread that is gone left its context for a new one, and its line would say nothing.
-		if __Raw.loadAcquire(thread, offset: contextEndOffset) != threadEndGone then dumpThread(line, scheduler: scheduler, thread: thread)
-		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
-	end 'threads'
-	dumpEntries(line, scheduler: scheduler)
-	let stopped = writer != noThread and signalContext != noSignalContext
-	dumpTraces(line, scheduler: scheduler, registers: signalContext if stopped else noFailingStack, own: noListingFrame, now: now)
-	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
-	// Without the exit claim, which a thread that ends the program may hold for good while it is stuck, as the dump then says.
-	lastActs(scheduler)
-	systemExit(dumpExitCode)
-end 'dumpAndExit'
+#if not os(Wasi)
+	// dumpAndExit freezes the world, writes the dump and ends the process: on the thread SIGQUIT came to, whose context is writer (noThread
+	// for a thread that is not the runtime's) and whose signal's context holds the code it stopped, or on Windows on the monitor's,
+	// with noSignalContext. The clock is read with no thread's block, which a thread that is not the runtime's has none of.
+	function dumpAndExit(scheduler Count, writer Count, signalContext Count)
+		freezeWorld(scheduler, writer: writer)
+		let line = traceLine(__Raw.frameBufferAt(traceListBytes))
+		let now = monotonicNanos()
+		dumpLine(line, length: dumpText(line, at: 0, text: dumpHeader))
+		dumpEventQueue(line, scheduler: scheduler, now: now)
+		dumpCount(line, label: "takes in hand: ", count: __Raw.loadAcquire(scheduler, offset: schedHandsOffset))
+		dumpCount(line, label: "blocking calls without a processor: ", count: __Raw.loadAcquire(scheduler, offset: schedSyscallNoProcOffset))
+		dumpCount(line, label: "event waiters: ", count: __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset))
+		dumpCount(line, label: "live: ", count: liveCount(__Raw.addressFromBits(scheduler)))
+		dumpCountOf(line, label: "made processors: ", count: madeProcs(__Raw.addressFromBits(scheduler)), of: procCount(__Raw.addressFromBits(scheduler)))
+		dumpCountOf(line, label: "idle processors: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), of: procCount(__Raw.addressFromBits(scheduler)))
+		dumpCountOf(line, label: "idle threads: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), of: liveThreads(__Raw.addressFromBits(scheduler)))
+		dumpTime(line, label: "earliest timer: ", when: timersNext(__Raw.addressFromBits(scheduler)), none: noTimer, now: now)
+		dumpCount(line, label: "global run queue: ", count: __Raw.loadAcquire(scheduler, offset: schedRunqSizeOffset))
+		dumpCount(line, label: "spinning threads: ", count: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset))
+		dumpMain(line, scheduler: __Raw.addressFromBits(scheduler))
+		for index in 0 upto madeProcs(__Raw.addressFromBits(scheduler)) 'procs'
+			dumpProc(line, proc: procAt(__Raw.addressFromBits(scheduler), index: index), now: now)
+		end 'procs'
+		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			// A thread that is gone left its context for a new one, and its line would say nothing.
+			if __Raw.loadAcquire(thread, offset: contextEndOffset) != threadEndGone then dumpThread(line, scheduler: __Raw.addressFromBits(scheduler), thread: __Raw.addressFromBits(thread))
+			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		end 'threads'
+		dumpEntries(line, scheduler: scheduler)
+		let stopped = writer != noThread and signalContext != noSignalContext
+		dumpTraces(line, scheduler: scheduler, registers: signalContext if stopped else noFailingStack, own: noListingFrame, now: now)
+		dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
+		// Without the exit claim, which a thread that ends the program may hold for good while it is stuck, as the dump then says.
+		lastActs(__Raw.addressFromBits(scheduler))
+		systemExit(dumpExitCode)
+	end 'dumpAndExit'
 
-// dumpTraces writes the trace of a program that has the scheduler (Go's traceback of the failing goroutine, or of the thread's own
-// stack, its runtime stack, then tracebackothers, which reads allgs without its lock while the world is frozen): first the stack that
-// registers and own say failed (failingStart), then each green thread that has not finished, from the list of every record carved,
-// newest first. The dump leaves out a stack that is no green thread's, such as the scheduler's own. The threads are gone through once for
-// the offsets of every one, then again by name where a sidecar names the calls (namesLine). What there is to say of the calls off the
-// scheduler's threads comes before it (offthreadsTold), by an address, so that a program that makes none has none of that code.
-function dumpTraces(header Count, scheduler Count, registers Count, own Count, now Count)
-	#if os(Windows) or os(Linux) or os(macOS)
-		let offthreads = __Raw.loadAcquire(scheduler, offset: schedOffthreadOffset)
-		if offthreads != 0 then _ = __Raw.callCode2(__Raw.loadWord(offthreads, offset: offthreadToldOffset), arg1: header, arg2: scheduler)
-	#endif
-	traceHeader(header)
-	var line = header
-	while line != noLine 'lists'
-		dumpThreads(line, scheduler: scheduler, registers: registers, own: own, now: now)
-		line = namesLine(line)
-	end 'lists'
-end 'dumpTraces'
+	// dumpTraces writes the trace of a program that has the scheduler (Go's traceback of the failing goroutine, or of the thread's own
+	// stack, its runtime stack, then tracebackothers, which reads allgs without its lock while the world is frozen): first the stack that
+	// registers and own say failed (failingStart), then each green thread that has not finished, from the list of every record carved,
+	// newest first. The dump leaves out a stack that is no green thread's, such as the scheduler's own. The threads are gone through once for
+	// the offsets of every one, then again by name where a sidecar names the calls (namesLine). What there is to say of the calls off the
+	// scheduler's threads comes before it (offthreadsTold), by an address, so that a program that makes none has none of that code.
+	function dumpTraces(header __Address, scheduler Count, registers Count, own Count, now Count)
+		#if os(Windows) or os(Linux) or os(macOS)
+			let offthreads = __Raw.loadAcquire(scheduler, offset: schedOffthreadOffset)
+			if offthreads != 0 then _ = __Raw.callCode2(__Raw.loadWord(offthreads, offset: offthreadToldOffset), arg1: __Raw.addressBits(header), arg2: scheduler)
+		#endif
+		traceHeader(header)
+		var line = header
+		while line != __Raw.nullAddress() 'lists'
+			dumpThreads(line, scheduler: scheduler, registers: registers, own: own, now: now)
+			line = namesLine(line)
+		end 'lists'
+	end 'dumpTraces'
 
-// dumpThreads is one round of dumpTraces. A green thread that the listing's own thread left for a call into the system, or for a function on
-// the worker's stack, is listed with that call's frames before its own (runningStack), as Go's traceback goes from g0 on to the M's curg.
-// Where the listing's own thread stands on its own stack and yet names a green thread, it is in
-// the switch or beside it (execute), and that green thread's switch record holds the whole of it: rt.stackSwitch saves it before it leaves
-// the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg, unless
-// another thread names it too, which then runs it (dumpGreenStack). A thread
-// on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
-// One that came as the records of a stack that moves were changed (stackMoved) finds none that leads to it, and lists no failing stack.
-// One that stands in the stop of its green thread is listed as dumpGreenStack lists it once it is off, from the code that was stopped.
-function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
-	var here = noGreen
-	var switched = noGreen
-	if registers != noFailingStack and __Raw.loadWord(__Raw.threadContext(), offset: contextMovingOffset) != stackChanges 'failing'
-		var stopped = registers
-		var (live, first, fp) = failingStart(registers, own: own)
-		let context = __Raw.threadContext()
-		let g = __Raw.loadWord(context, offset: contextGreenOffset)
-		var (stands, low, high) = runningStack(live)
-		if stands == RunningStack.green then here = g
-		if stands == RunningStack.thread then switched = g
-		if registers != noRegisters and inStop(g, registers: registers, place: first, low: low, high: high) and stopPassed(first, frame: fp, low: low, high: high) then stopped = savedRegisters
-		if here != noGreen or not writesDump(scheduler, context: context) 'listed'
-			let at = runtimeStackHead(line) if here == noGreen else dumpGreenHead(line, g: here, now: now)
-			traceFrames(line, at: at, g: here, first: first, registers: stopped, fp: fp, low: low, high: high)
-		end 'listed'
-	end 'failing'
-	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
-	while g != noGreen 'greens'
-		let status = greenStatus(g)
-		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g, switched: g == switched), switched: g == switched, now: now)
-		g = __Raw.loadWord(g, offset: greenAllNextOffset)
-	end 'greens'
-end 'dumpThreads'
+	// dumpThreads is one round of dumpTraces. A green thread that the listing's own thread left for a call into the system, or for a function on
+	// the worker's stack, is listed with that call's frames before its own (runningStack), as Go's traceback goes from g0 on to the M's curg.
+	// Where the listing's own thread stands on its own stack and yet names a green thread, it is in
+	// the switch or beside it (execute), and that green thread's switch record holds the whole of it: rt.stackSwitch saves it before it leaves
+	// the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg, unless
+	// another thread names it too, which then runs it (dumpGreenStack). A thread
+	// on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
+	// One that came as the records of a stack that moves were changed (stackMoved) finds none that leads to it, and lists no failing stack.
+	// One that stands in the stop of its green thread is listed as dumpGreenStack lists it once it is off, from the code that was stopped.
+	function dumpThreads(line __Address, scheduler Count, registers Count, own Count, now Count)
+		var here = noGreen
+		var switched = noGreen
+		if registers != noFailingStack and __Raw.loadWord(__Raw.threadContext(), offset: contextMovingOffset) != stackChanges 'failing'
+			var stopped = registers
+			var (live, first, fp) = failingStart(registers, own: own)
+			let context = __Raw.threadContext()
+			let g = __Raw.loadWord(context, offset: contextGreenOffset)
+			var (stands, low, high) = runningStack(live)
+			if stands == RunningStack.green then here = g
+			if stands == RunningStack.thread then switched = g
+			if registers != noRegisters and inStop(g, registers: registers, place: first, low: low, high: high) and stopPassed(first, frame: fp, low: low, high: high) then stopped = savedRegisters
+			if here != noGreen or not writesDump(__Raw.addressFromBits(scheduler), context: __Raw.addressFromBits(context)) 'listed'
+				let at = runtimeStackHead(line) if here == noGreen else dumpGreenHead(line, g: here, now: now)
+				traceFrames(line, at: at, g: here, first: first, registers: stopped, fp: fp, low: low, high: high)
+			end 'listed'
+		end 'failing'
+		var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
+		while g != noGreen 'greens'
+			let status = greenStatus(__Raw.addressFromBits(g))
+			if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g, switched: g == switched), switched: g == switched, now: now)
+			g = __Raw.loadWord(g, offset: greenAllNextOffset)
+		end 'greens'
+	end 'dumpThreads'
 
-// inStop is whether a thread that registers say was stopped at a place stands in rt.asyncPreempt, which has its frame record there
-// (stoppedPlace), or in the rt.stackSwitch that it called, with a stack between low and high.
-function inStop(g Count, registers Count, place Count, low Count, high Count) returns bool
-	if not inSwitch(place) then return inPreemptStub(place)
-	let slot = switchReturn(registers, stackPointer: low)
-	return returnReadable(slot, link: stoppedLink(registers, stackPointer: low), low: low, high: high) and inPreemptStub(returnHeld(g, slot: slot))
-end 'inStop'
+	// inStop is whether a thread that registers say was stopped at a place stands in rt.asyncPreempt, which has its frame record there
+	// (stoppedPlace), or in the rt.stackSwitch that it called, with a stack between low and high.
+	function inStop(g Count, registers Count, place Count, low Count, high Count) returns bool
+		if not inSwitch(place) then return inPreemptStub(place)
+		let slot = switchReturn(registers, stackPointer: low)
+		return returnReadable(slot, link: stoppedLink(registers, stackPointer: low), low: low, high: high) and inPreemptStub(returnHeld(g, slot: slot))
+	end 'inStop'
 
-// heldForList is the status of a green thread, whose stack nothing changes from then on where it waits, on a queue or for a ready: Go's
-// castogscanstatus. A running one is held where the list's own thread names it off its stack (switched, dumpThreads), since another thread
-// may run it by now (dumpGreenStack). The compare-exchange fails where another thread takes the green thread on, or readies it, first, and
-// each thread that the freeze has missed does so a last time and stops.
-function heldForList(g Count, switched bool) returns Count
-	var status = greenStatus(g)
-	while status == greenRunnable or status == greenWaiting or status == greenNotified or switched and status == greenRunning 'waits'
-		let found = __Raw.compareExchange(g, offset: greenStatusOffset, expected: status, desired: status or greenListed)
-		if found == status or found >= greenListed then return status
-		status = found
-	end 'waits'
-	return status
-end 'heldForList'
+	// heldForList is the status of a green thread, whose stack nothing changes from then on where it waits, on a queue or for a ready: Go's
+	// castogscanstatus. A running one is held where the list's own thread names it off its stack (switched, dumpThreads), since another thread
+	// may run it by now (dumpGreenStack). The compare-exchange fails where another thread takes the green thread on, or readies it, first, and
+	// each thread that the freeze has missed does so a last time and stops.
+	function heldForList(g Count, switched bool) returns Count
+		var status = greenStatus(__Raw.addressFromBits(g))
+		while status == greenRunnable or status == greenWaiting or status == greenNotified or switched and status == greenRunning 'waits'
+			let found = __Raw.compareExchange(g, offset: greenStatusOffset, expected: status, desired: status or greenListed)
+			if found == status or found >= greenListed then return status
+			status = found
+		end 'waits'
+		return status
+	end 'heldForList'
+#endif
 
 // greenStatus is a green thread's status, whether or not it is held for the list (heldForList).
-function greenStatus(g Count) returns Count
-	let word = __Raw.loadAcquire(g, offset: greenStatusOffset)
+function greenStatus(g __Address) returns Count
+	let word = __Raw.loadAcquireAt(g, offset: greenStatusOffset)
 	return __Raw.wrappingSub(word, right: word and greenListed)
 end 'greenStatus'
 
-// dumpUnlisted ends the line of a green thread whose calls cannot be listed. In the pass of names it has none to name, and no line,
-// unless its calls were listed as offsets: a thread that the freeze missed takes the hold off for a moment as it goes to run the green
-// thread (leaveListed).
-function dumpUnlisted(line Count, g Count, length Count)
-	let state = __Raw.loadWord(line, offset: traceStateOffset)
-	if state == tracesStopped then return
-	if state == tracesOffsets or __Raw.loadWord(g, offset: greenTracedOffset) == set then dumpLine(line, length: length)
-end 'dumpUnlisted'
+#if not os(Wasi)
+	// dumpUnlisted ends the line of a green thread whose calls cannot be listed. In the pass of names it has none to name, and no line,
+	// unless its calls were listed as offsets: a thread that the freeze missed takes the hold off for a moment as it goes to run the green
+	// thread (leaveListed).
+	function dumpUnlisted(line __Address, g Count, length Count)
+		let state = __Raw.loadWordAt(line, offset: traceStateOffset)
+		if state == tracesStopped then return
+		if state == tracesOffsets or __Raw.loadWord(g, offset: greenTracedOffset) == set then dumpLine(line, length: length)
+	end 'dumpUnlisted'
 
-// dumpGreenHead begins a green thread's line, up to what is listed of its stack, and gives the place after it.
-function dumpGreenHead(line Count, g Count, now Count) returns Count
-	let named = dumpGreen(line, at: dumpText(line, at: 0, text: "green thread "), g: g)
-	var at = dumpDecimal(line, at: dumpText(line, at: named, text: ", id "), n: __Raw.loadAcquire(g, offset: greenIdOffset))
-	if greenStatus(g) == greenWaiting 'parked'
-		at = dumpText(line, at: dumpWhen(line, at: dumpText(line, at: at, text: ", parked "), when: __Raw.loadWord(g, offset: greenParkedAtOffset), now: now), text: " or less")
-	end 'parked'
-	return dumpText(line, at: at, text: ":")
-end 'dumpGreenHead'
+	// dumpGreenHead begins a green thread's line, up to what is listed of its stack, and gives the place after it.
+	function dumpGreenHead(line __Address, g Count, now Count) returns Count
+		let named = dumpGreen(line, at: dumpText(line, at: 0, text: "green thread "), g: __Raw.addressFromBits(g))
+		var at = dumpDecimal(line, at: dumpText(line, at: named, text: ", id "), n: __Raw.loadAcquire(g, offset: greenIdOffset))
+		if greenStatus(__Raw.addressFromBits(g)) == greenWaiting 'parked'
+			at = dumpText(line, at: dumpWhen(line, at: dumpText(line, at: at, text: ", parked "), when: __Raw.loadWord(g, offset: greenParkedAtOffset), now: now), text: " or less")
+		end 'parked'
+		return dumpText(line, at: at, text: ":")
+	end 'dumpGreenHead'
 
-// threadRunning is the thread that runs a green thread, or noThread. The asking thread is the answer only where no other names the green
-// thread, since one that is off its stack is not the one that runs it. The asking thread may be one with no context, which the
-// list does not hold.
-function threadRunning(scheduler Count, g Count) returns Count
-	let own = __Raw.threadContext()
-	var found = noThread
-	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-	while thread != noThread 'threads'
-		if __Raw.loadAcquire(thread, offset: contextGreenOffset) == g 'names'
-			if thread != own then return thread
-			found = own
-		end 'names'
-		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
-	end 'threads'
-	return found
-end 'threadRunning'
+	// threadRunning is the thread that runs a green thread, or noThread. The asking thread is the answer only where no other names the green
+	// thread, since one that is off its stack is not the one that runs it. The asking thread may be one with no context, which the
+	// list does not hold.
+	function threadRunning(scheduler Count, g Count) returns Count
+		let own = __Raw.threadContext()
+		var found = noThread
+		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			if __Raw.loadAcquire(thread, offset: contextGreenOffset) == g 'names'
+				if thread != own then return thread
+				found = own
+			end 'names'
+			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		end 'threads'
+		return found
+	end 'threadRunning'
 
-// dumpGreenStack writes the line of a green thread that is not the failing one: one that runs on another thread as running, as Go's
-// tracebackothers does, with why the freeze did not stop it, and one that does not run from its switch record. One that a ready made
-// greenNotified runs or waits on a queue (markReady), which only the threads tell. A run that ends between the look at the status and the
-// look for its thread leaves a green thread that no thread has.
-//
-// One that is switched is off the stack of the listing's own thread, which names it (dumpThreads). That thread may have let go of it already,
-// since a park changes the status before it empties the thread's word (leaveGreen), and another may have taken it. So it is listed only
-// where no other thread names it and the status is held after the look for one, as every other listed one is. A thread that runs it parks or
-// finishes it by writing over a held status, which takes the hold off; its yield leaves the hold, and whoever takes it from the queue stops.
-// No other running one is listed, though its status may hold the bit, which a list before this one set.
-//
-// A move of a stack gives back what it leaves, in a frozen world too (goneOver), and no dump reads that. A green thread moves only on the
-// thread that runs it, which names it all along: so the list refuses it, or that thread is the listing's own, which is stopped and reads no
-// stack by records that it is in the middle of changing (dumpThreads). And a listed one that is held does not run again (leaveListed).
-//
-// A thread that the freeze missed may be about to run the green thread on, at any point of this: it stops where it finds the status held, before
-// it is on the stack (heldForList, leaveListed), so the words of the stack hold still while the list reads them, the registers in the frame
-// of a stop among them. One that ran it already as the status was read goes on, and is named by the green thread's line; if it finishes the
-// green thread, the stack stays as it left it, since the status is read after the freeze is claimed, and it was no finished one's
-// (dumpThreads, putFreeStack).
-//
-// status is what heldForList gave, before anything else is looked at: a green thread whose status says that it left its thread has the stack
-// that it left on, whatever it went over to before, and is held on it. One held as notified or running may run even so: its thread then says
-// so, or is no longer to be found while the hold is gone, since a run's start and its end write the status before the thread's word is
-// emptied (execute, leaveGreen).
-//
-// A green thread that an ask stopped is listed from the code that it stopped, whose registers the frame of rt.asyncPreempt holds, on every
-// system the same (resumeAt).
-function dumpGreenStack(line Count, scheduler Count, g Count, status Count, switched bool, now Count)
-	let at = dumpGreenHead(line, g: g, now: now)
-	let thread = threadRunning(scheduler, g: g) if status == greenRunning or status == greenNotified else noThread
-	let left = switched and thread == __Raw.threadContext()
-	if not left and (thread != noThread or status == greenRunning) or __Raw.loadAcquire(g, offset: greenStatusOffset) < greenListed 'running'
-		var said as Count
-		if thread == noThread or left 'unnamed'
-			said = dumpText(line, at: at, text: " changing threads")
-		end 'unnamed' else if thread == __Raw.threadContext() 'own'
-			said = dumpText(line, at: at, text: " in a signal's handler")
-		end 'own' else if __Raw.loadAcquire(thread, offset: contextSyscallOffset) != unset 'called'
-			said = dumpText(line, at: at, text: " running on another thread, in a call into the system")
-		end 'called' else 'late'
-			said = dumpText(line, at: at, text: " running on another thread, which did not stop in time")
-		end 'late'
-		dumpUnlisted(line, g: g, length: dumpText(line, at: said, text: ", its stack unavailable"))
-		return
-	end 'running'
-	// Behind the refusal: one that has finished has no stack either (finished).
-	let span = __Raw.loadAcquire(g, offset: greenStackOffset)
-	if span == noStack 'unstarted'
-		dumpUnlisted(line, g: g, length: dumpText(line, at: at, text: " not started"))
-		return
-	end 'unstarted'
-	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-	let sp = __Raw.loadWord(record, offset: switchSpOffset)
-	if sp < spanLow(span) or sp >= spanEnd(span) 'lost'
-		dumpUnlisted(line, g: g, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
-		return
-	end 'lost'
-	let returned = returnHeld(g, slot: sp)
-	var first = placeOfCall(returned)
-	var fp = __Raw.loadWord(record, offset: switchRbpOffset)
-	var low = sp
-	let high = spanEnd(span)
-	var registers = noRegisters
-	if inPreemptStub(returned) 'asked'
-		registers = savedRegisters
-		// Without the stub's record the list starts in the stub, and says that a caller may be missing (traceCaller).
-		_ = stopPassed(first, frame: fp, low: low, high: high)
-	end 'asked'
-	if __Raw.loadWord(line, offset: traceStateOffset) == tracesOffsets then __Raw.storeWord(g, offset: greenTracedOffset, value: set)
-	traceFrames(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
-end 'dumpGreenStack'
+	// dumpGreenStack writes the line of a green thread that is not the failing one: one that runs on another thread as running, as Go's
+	// tracebackothers does, with why the freeze did not stop it, and one that does not run from its switch record. One that a ready made
+	// greenNotified runs or waits on a queue (markReady), which only the threads tell. A run that ends between the look at the status and the
+	// look for its thread leaves a green thread that no thread has.
+	//
+	// One that is switched is off the stack of the listing's own thread, which names it (dumpThreads). That thread may have let go of it already,
+	// since a park changes the status before it empties the thread's word (leaveGreen), and another may have taken it. So it is listed only
+	// where no other thread names it and the status is held after the look for one, as every other listed one is. A thread that runs it parks or
+	// finishes it by writing over a held status, which takes the hold off; its yield leaves the hold, and whoever takes it from the queue stops.
+	// No other running one is listed, though its status may hold the bit, which a list before this one set.
+	//
+	// A move of a stack gives back what it leaves, in a frozen world too (goneOver), and no dump reads that. A green thread moves only on the
+	// thread that runs it, which names it all along: so the list refuses it, or that thread is the listing's own, which is stopped and reads no
+	// stack by records that it is in the middle of changing (dumpThreads). And a listed one that is held does not run again (leaveListed).
+	//
+	// A thread that the freeze missed may be about to run the green thread on, at any point of this: it stops where it finds the status held, before
+	// it is on the stack (heldForList, leaveListed), so the words of the stack hold still while the list reads them, the registers in the frame
+	// of a stop among them. One that ran it already as the status was read goes on, and is named by the green thread's line; if it finishes the
+	// green thread, the stack stays as it left it, since the status is read after the freeze is claimed, and it was no finished one's
+	// (dumpThreads, putFreeStack).
+	//
+	// status is what heldForList gave, before anything else is looked at: a green thread whose status says that it left its thread has the stack
+	// that it left on, whatever it went over to before, and is held on it. One held as notified or running may run even so: its thread then says
+	// so, or is no longer to be found while the hold is gone, since a run's start and its end write the status before the thread's word is
+	// emptied (execute, leaveGreen).
+	//
+	// A green thread that an ask stopped is listed from the code that it stopped, whose registers the frame of rt.asyncPreempt holds, on every
+	// system the same (resumeAt).
+	function dumpGreenStack(line __Address, scheduler Count, g Count, status Count, switched bool, now Count)
+		let at = dumpGreenHead(line, g: g, now: now)
+		let thread = threadRunning(scheduler, g: g) if status == greenRunning or status == greenNotified else noThread
+		let left = switched and thread == __Raw.threadContext()
+		if not left and (thread != noThread or status == greenRunning) or __Raw.loadAcquire(g, offset: greenStatusOffset) < greenListed 'running'
+			var said as Count
+			if thread == noThread or left 'unnamed'
+				said = dumpText(line, at: at, text: " changing threads")
+			end 'unnamed' else if thread == __Raw.threadContext() 'own'
+				said = dumpText(line, at: at, text: " in a signal's handler")
+			end 'own' else if __Raw.loadAcquire(thread, offset: contextSyscallOffset) != unset 'called'
+				said = dumpText(line, at: at, text: " running on another thread, in a call into the system")
+			end 'called' else 'late'
+				said = dumpText(line, at: at, text: " running on another thread, which did not stop in time")
+			end 'late'
+			dumpUnlisted(line, g: g, length: dumpText(line, at: said, text: ", its stack unavailable"))
+			return
+		end 'running'
+		// Behind the refusal: one that has finished has no stack either (finished).
+		let span = __Raw.loadAcquire(g, offset: greenStackOffset)
+		if span == noStack 'unstarted'
+			dumpUnlisted(line, g: g, length: dumpText(line, at: at, text: " not started"))
+			return
+		end 'unstarted'
+		let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+		let sp = __Raw.loadWord(record, offset: switchSpOffset)
+		if sp < spanLow(span) or sp >= spanEnd(span) 'lost'
+			dumpUnlisted(line, g: g, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
+			return
+		end 'lost'
+		let returned = returnHeld(g, slot: sp)
+		var first = placeOfCall(returned)
+		var fp = __Raw.loadWord(record, offset: switchRbpOffset)
+		var low = sp
+		let high = spanEnd(span)
+		var registers = noRegisters
+		if inPreemptStub(returned) 'asked'
+			registers = savedRegisters
+			// Without the stub's record the list starts in the stub, and says that a caller may be missing (traceCaller).
+			_ = stopPassed(first, frame: fp, low: low, high: high)
+		end 'asked'
+		if __Raw.loadWordAt(line, offset: traceStateOffset) == tracesOffsets then __Raw.storeWord(g, offset: greenTracedOffset, value: set)
+		traceFrames(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
+	end 'dumpGreenStack'
 
-// dumpEventQueue writes who holds the event queue's claim (schedLastTakeOffset), and when the thread that waits there wakes for a
-// timer.
-function dumpEventQueue(line Count, scheduler Count, now Count)
-	let last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
-	var at = dumpText(line, at: 0, text: "event queue: ")
-	if last == 0 'waited'
-		at = dumpText(line, at: at, text: "claimed by a thread that waits in it")
-	end 'waited' else 'taken'
-		at = dumpWhen(line, at: dumpText(line, at: at, text: "last taken "), when: last, now: now)
-	end 'taken'
-	dumpLine(line, length: at)
-	dumpTime(line, label: "take until: ", when: __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset), none: 0, now: now)
-end 'dumpEventQueue'
+	// dumpEventQueue writes who holds the event queue's claim (schedLastTakeOffset), and when the thread that waits there wakes for a
+	// timer.
+	function dumpEventQueue(line __Address, scheduler Count, now Count)
+		let last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
+		var at = dumpText(line, at: 0, text: "event queue: ")
+		if last == 0 'waited'
+			at = dumpText(line, at: at, text: "claimed by a thread that waits in it")
+		end 'waited' else 'taken'
+			at = dumpWhen(line, at: dumpText(line, at: at, text: "last taken "), when: last, now: now)
+		end 'taken'
+		dumpLine(line, length: at)
+		dumpTime(line, label: "take until: ", when: __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset), none: 0, now: now)
+	end 'dumpEventQueue'
+#endif
 
 // What a processor's status word holds (procStatusOffset): each of its names, or a word that is none of them.
 enum ProcState
@@ -571,9 +575,9 @@ end 'procStateOf'
 // dumpProc writes a processor's line: its status, its schedule tick, the thread that holds it, its local run queue's length and
 // its runnext, its live count and its earliest timer. The run queue's head and tail are two reads, so its length may be a
 // moment old.
-function dumpProc(line Count, proc Count, now Count)
-	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
-	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "processor "), n: __Raw.loadWord(proc, offset: procIdOffset))
+function dumpProc(line __Address, proc __Address, now Count)
+	let status = __Raw.loadAcquireAt(proc, offset: procStatusOffset)
+	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "processor "), n: __Raw.loadWordAt(proc, offset: procIdOffset))
 	at = dumpText(line, at: at, text: ": ")
 	at = match procStateOf(status) 'status'
 		idle gives dumpText(line, at: at, text: "idle")
@@ -581,18 +585,18 @@ function dumpProc(line Count, proc Count, now Count)
 		syscall gives dumpText(line, at: at, text: "syscall")
 		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: status)
 	end 'status'
-	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", tick "), n: __Raw.loadAcquire(proc, offset: procSchedTickOffset))
-	at = dumpWordOrNone(line, at: dumpText(line, at: at, text: ", thread "), word: __Raw.loadAcquire(proc, offset: procThreadOffset))
-	let head = __Raw.loadAcquire(proc, offset: procRunqHeadOffset)
-	let tail = __Raw.loadAcquire(proc, offset: procRunqTailOffset)
+	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", tick "), n: __Raw.loadAcquireAt(proc, offset: procSchedTickOffset))
+	at = dumpWordOrNone(line, at: dumpText(line, at: at, text: ", thread "), word: __Raw.loadAcquireAt(proc, offset: procThreadOffset))
+	let head = __Raw.loadAcquireAt(proc, offset: procRunqHeadOffset)
+	let tail = __Raw.loadAcquireAt(proc, offset: procRunqTailOffset)
 	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", run queue "), n: __Raw.wrappingSub(tail, right: head))
-	at = dumpWordOrNone(line, at: dumpText(line, at: at, text: ", run next "), word: __Raw.loadAcquire(proc, offset: procRunNextOffset))
-	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", live "), n: __Raw.loadAcquire(proc, offset: procLiveOffset))
-	dumpLine(line, length: dumpWhenOrNone(line, at: dumpText(line, at: at, text: ", earliest timer "), when: __Raw.loadAcquire(proc, offset: procTimerNextOffset), none: noTimer, now: now))
+	at = dumpWordOrNone(line, at: dumpText(line, at: at, text: ", run next "), word: __Raw.loadAcquireAt(proc, offset: procRunNextOffset))
+	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", live "), n: __Raw.loadAcquireAt(proc, offset: procLiveOffset))
+	dumpLine(line, length: dumpWhenOrNone(line, at: dumpText(line, at: at, text: ", earliest timer "), when: __Raw.loadAcquireAt(proc, offset: procTimerNextOffset), none: noTimer, now: now))
 end 'dumpProc'
 
 // dumpWordOrNone writes an address, or none where it is 0.
-function dumpWordOrNone(line Count, at Count, word Count) returns Count
+function dumpWordOrNone(line __Address, at Count, word Count) returns Count
 	if word == 0 then return dumpText(line, at: at, text: "none")
 	return dumpHex(line, at: at, n: word)
 end 'dumpWordOrNone'
@@ -614,11 +618,11 @@ end 'mainStateOf'
 
 // dumpMain writes main's green thread while main runs; once it has returned its record may be another green thread's (greenTake),
 // so only that it returned.
-function dumpMain(line Count, scheduler Count)
-	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset)
+function dumpMain(line __Address, scheduler __Address)
+	let ended = __Raw.loadAcquireAt(scheduler, offset: schedMainEndedOffset)
 	let at = dumpText(line, at: 0, text: "main: ")
 	let past = match mainStateOf(ended) 'main'
-		running gives dumpGreen(line, at: dumpText(line, at: at, text: "green thread "), g: __Raw.loadAcquire(scheduler, offset: schedMainGreenOffset))
+		running gives dumpGreen(line, at: dumpText(line, at: at, text: "green thread "), g: __Raw.loadAddressAcquire(scheduler, offset: schedMainGreenOffset))
 		returned gives dumpText(line, at: at, text: "returned")
 		drainDecided gives dumpText(line, at: at, text: "returned, drain decided")
 		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: ended)
@@ -649,13 +653,13 @@ end 'greenStateOf'
 
 // dumpGreen writes a green thread by its address and status, or none where the word is 0. A green thread's record is carved and
 // never given back, so any address the runtime wrote is one to read.
-function dumpGreen(line Count, at Count, g Count) returns Count
-	if g == noGreen then return dumpText(line, at: at, text: "none")
-	let named = dumpText(line, at: dumpHex(line, at: at, n: g), text: " ")
+function dumpGreen(line __Address, at Count, g __Address) returns Count
+	if g == __Raw.nullAddress() then return dumpText(line, at: at, text: "none")
+	let named = dumpText(line, at: dumpHex(line, at: at, n: __Raw.addressBits(g)), text: " ")
 	return dumpGreenState(line, at: named, word: greenStatus(g))
 end 'dumpGreen'
 
-function dumpGreenState(line Count, at Count, word Count) returns Count
+function dumpGreenState(line __Address, at Count, word Count) returns Count
 	return match greenStateOf(word) 'status'
 		idle gives dumpText(line, at: at, text: "idle")
 		runnable gives dumpText(line, at: at, text: "runnable")
@@ -670,28 +674,28 @@ end 'dumpGreenState'
 // dumpThread writes a thread's line: its number and its context, which a processor's line names it by, the processor it holds (in a blocking call the one it left), the green thread
 // it runs, whether it waits with no processor, spins or is in a blocking call, the green thread pinned to it, and whether one has finished
 // so, whose thread runs no other.
-function dumpThread(line Count, scheduler Count, thread Count)
+function dumpThread(line __Address, scheduler __Address, thread __Address)
 	let block = threadBlock(thread)
-	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "thread "), n: __Raw.loadWord(block, offset: threadBlockMachineOffset))
-	at = dumpHex(line, at: dumpText(line, at: at, text: " at "), n: thread)
-	at = dumpProcOf(line, at: dumpText(line, at: at, text: ": processor "), scheduler: scheduler, proc: __Raw.loadAcquire(thread, offset: contextProcOffset))
-	at = dumpGreen(line, at: dumpText(line, at: at, text: ", green thread "), g: __Raw.loadAcquire(thread, offset: contextGreenOffset))
-	at = dumpFlag(line, at: dumpText(line, at: at, text: ", idle "), word: __Raw.loadAcquire(thread, offset: contextStoppedOffset))
-	at = dumpFlag(line, at: dumpText(line, at: at, text: ", spinning "), word: __Raw.loadAcquire(thread, offset: contextSpinningOffset))
+	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "thread "), n: __Raw.loadWordAt(block, offset: threadBlockMachineOffset))
+	at = dumpHex(line, at: dumpText(line, at: at, text: " at "), n: __Raw.addressBits(thread))
+	at = dumpProcOf(line, at: dumpText(line, at: at, text: ": processor "), scheduler: scheduler, proc: __Raw.loadAddressAcquire(thread, offset: contextProcOffset))
+	at = dumpGreen(line, at: dumpText(line, at: at, text: ", green thread "), g: __Raw.loadAddressAcquire(thread, offset: contextGreenOffset))
+	at = dumpFlag(line, at: dumpText(line, at: at, text: ", idle "), word: __Raw.loadAcquireAt(thread, offset: contextStoppedOffset))
+	at = dumpFlag(line, at: dumpText(line, at: at, text: ", spinning "), word: __Raw.loadAcquireAt(thread, offset: contextSpinningOffset))
 	// A tick and no flag: any word but unset is a call.
-	at = dumpFlag(line, at: dumpText(line, at: at, text: ", blocking call "), word: unset if __Raw.loadAcquire(thread, offset: contextSyscallOffset) == unset else set)
-	at = dumpGreen(line, at: dumpText(line, at: at, text: ", locked to "), g: __Raw.loadAcquire(block, offset: threadBlockLockedOffset))
+	at = dumpFlag(line, at: dumpText(line, at: at, text: ", blocking call "), word: unset if __Raw.loadAcquireAt(thread, offset: contextSyscallOffset) == unset else set)
+	at = dumpGreen(line, at: dumpText(line, at: at, text: ", locked to "), g: __Raw.loadAddressAcquire(block, offset: threadBlockLockedOffset))
 	if threadEnds(thread) then at = dumpText(line, at: at, text: ", ended")
 	dumpLine(line, length: at)
 end 'dumpThread'
 
 // dumpProcOf writes the id of the made processor a word names, none where it is 0, and the word as illegal where it names none.
-function dumpProcOf(line Count, at Count, scheduler Count, proc Count) returns Count
-	if proc == noProc then return dumpText(line, at: at, text: "none")
+function dumpProcOf(line __Address, at Count, scheduler __Address, proc __Address) returns Count
+	if proc == __Raw.nullAddress() then return dumpText(line, at: at, text: "none")
 	for index in 0 upto madeProcs(scheduler) 'procs'
 		if procAt(scheduler, index: index) == proc then return dumpDecimal(line, at: at, n: index)
 	end 'procs'
-	return dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: proc)
+	return dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: __Raw.addressBits(proc))
 end 'dumpProcOf'
 
 // What a flag word of a thread's context holds (unset, set), or a word that is neither.
@@ -707,7 +711,7 @@ function flagStateOf(word Count) returns FlagState
 	return FlagState.illegal
 end 'flagStateOf'
 
-function dumpFlag(line Count, at Count, word Count) returns Count
+function dumpFlag(line __Address, at Count, word Count) returns Count
 	return match flagStateOf(word) 'flag'
 		no gives dumpText(line, at: at, text: "no")
 		yes gives dumpText(line, at: at, text: "yes")
@@ -715,176 +719,175 @@ function dumpFlag(line Count, at Count, word Count) returns Count
 	end 'flag'
 end 'dumpFlag'
 
-// dumpEntries writes a line of each event entry in use, from every page the runtime made (entryBlockMake).
-function dumpEntries(line Count, scheduler Count)
-	var page = __Raw.loadAcquire(scheduler, offset: schedEntryPagesOffset)
-	while page != noEntryPage 'pages'
-		for slot in entryPageFirstSlot upto entriesPerPage 'entries'
-			let entry = entryOfPage(page, slot: slot)
-			let kind = __Raw.loadAcquire(entry, offset: entryKindOffset)
-			if kind != entryKindFree then dumpEntry(line, entry: entry, kind: kind)
-		end 'entries'
-		page = __Raw.loadWord(page, offset: entryPageNextOffset)
-	end 'pages'
-end 'dumpEntries'
+#if not os(Wasi)
+	// dumpEntries writes a line of each event entry in use, from every page the runtime made (entryBlockMake).
+	function dumpEntries(line __Address, scheduler Count)
+		var page = __Raw.loadAcquire(scheduler, offset: schedEntryPagesOffset)
+		while page != noEntryPage 'pages'
+			for slot in entryPageFirstSlot upto entriesPerPage 'entries'
+				let entry = entryOfPage(__Raw.addressFromBits(page), slot: slot)
+				let kind = __Raw.loadAcquire(__Raw.addressBits(entry), offset: entryKindOffset)
+				if kind != entryKindFree then dumpEntry(line, entry: __Raw.addressBits(entry), kind: kind)
+			end 'entries'
+			page = __Raw.loadWord(page, offset: entryPageNextOffset)
+		end 'pages'
+	end 'dumpEntries'
 
-function dumpEntry(line Count, entry Count, kind Count)
-	let read = __Raw.loadAcquire(entry, offset: eventRead)
-	let write = __Raw.loadAcquire(entry, offset: eventWrite)
-	var at = dumpHex(line, at: dumpText(line, at: 0, text: "entry "), n: entry)
-	at = dumpKind(line, at: dumpText(line, at: at, text: ": "), kind: kind)
-	at = dumpState(line, at: dumpText(line, at: at, text: ", read "), word: read)
-	at = dumpState(line, at: dumpText(line, at: at, text: ", write "), word: write)
-	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", closing "), n: __Raw.loadAcquire(entry, offset: entryClosingOffset))
-	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", waiting "), n: usersCount(entry, users: entryWaitingOffset))
-	at = dumpWatched(line, at: at, entry: entry, kind: kind)
-	#if os(Windows)
-		at = dumpHex(line, at: dumpText(line, at: at, text: ", poll state "), n: __Raw.loadAcquire(entry, offset: pollStateOffset))
-	#endif
-	dumpLine(line, length: at)
-	dumpArm(line, mode: eventRead, word: read, name: "  read")
-	dumpArm(line, mode: eventWrite, word: write, name: "  write")
-end 'dumpEntry'
-
-// dumpKind writes the name of an entry's kind.
-function dumpKind(line Count, at Count, kind Count) returns Count
-	if kind == entryKindUser then return dumpText(line, at: at, text: "user")
-	if kind == entryKindHandle then return dumpText(line, at: at, text: "handle")
-	if kind == entryKindProcess then return dumpText(line, at: at, text: "process")
-	#if os(Windows)
-		if kind == entryKindSocket then return dumpText(line, at: at, text: "socket")
-		if kind == entryKindObject then return dumpText(line, at: at, text: "waitable object")
-	#endif
-	if kind == entryKindExit then return dumpText(line, at: at, text: "exit")
-	#if os(Linux)
-		if kind == entryKindRelay then return dumpText(line, at: at, text: "relay of a run's reaper")
-	#endif
-	#if os(macOS)
-		if kind == entryKindPort then return dumpText(line, at: at, text: "mach port")
-	#endif
-	return dumpHex(line, at: dumpText(line, at: at, text: "illegal kind "), n: kind)
-end 'dumpKind'
-
-// What a look that waits for nothing and takes nothing finds of the process whose end an entry waits for (dumpWatched): running;
-// exiting, its exit begun and not done, which is no end yet (macOS, as its hostEnded has it); ended; ended, with its end taken by a
-// look of its owner's already (on Windows the run's status taken, which unties the entry's packet; on macOS a process reaped, whose pid
-// no process has or another one); no end unread, where the look is a poll of the entry's fd, which says only whether an end is there to
-// read (Linux); or a look the system refused.
-enum WatchedState
-	running
-	exiting
-	ended
-	endTaken
-	noEndUnread
-	refused
-end 'WatchedState'
-
-// dumpWatched writes, of an entry that waits for the end of a process, a child's (entryKindProcess) or an open process's
-// (entryKindExit), what a look at the process finds now: an end that a green thread still waits on the entry for is one the take of
-// events has not delivered.
-function dumpWatched(line Count, at Count, entry Count, kind Count) returns Count
-	#if os(Windows) or os(Linux) or os(macOS)
-		#if os(Linux)
-			if kind == entryKindRelay then return dumpRelay(line, at: at, entry: entry)
+	function dumpEntry(line __Address, entry Count, kind Count)
+		let read = __Raw.loadAcquire(entry, offset: eventRead)
+		let write = __Raw.loadAcquire(entry, offset: eventWrite)
+		var at = dumpHex(line, at: dumpText(line, at: 0, text: "entry "), n: entry)
+		at = dumpKind(line, at: dumpText(line, at: at, text: ": "), kind: kind)
+		at = dumpState(line, at: dumpText(line, at: at, text: ", read "), word: read)
+		at = dumpState(line, at: dumpText(line, at: at, text: ", write "), word: write)
+		at = dumpDecimal(line, at: dumpText(line, at: at, text: ", closing "), n: __Raw.loadAcquire(entry, offset: entryClosingOffset))
+		at = dumpDecimal(line, at: dumpText(line, at: at, text: ", waiting "), n: usersCount(__Raw.addressFromBits(entry), users: entryWaitingOffset))
+		at = dumpWatched(line, at: at, entry: entry, kind: kind)
+		#if os(Windows)
+			at = dumpHex(line, at: dumpText(line, at: at, text: ", poll state "), n: __Raw.loadAcquire(entry, offset: pollStateOffset))
 		#endif
-		if kind != entryKindProcess and kind != entryKindExit then return at
-		var named = dumpText(line, at: at, text: ", process ")
-		if kind == entryKindProcess then named = dumpText(line, at: at, text: ", child ")
-		return match watchedStateOf(entry) 'state'
-			running gives dumpText(line, at: named, text: "running")
-			exiting gives dumpText(line, at: named, text: "exiting")
-			ended gives dumpEndedAge(line, at: dumpText(line, at: named, text: "ended"), entry: entry)
-			endTaken gives dumpText(line, at: named, text: "ended, its end taken")
-			noEndUnread gives dumpText(line, at: named, text: "no end unread")
-			refused gives dumpText(line, at: named, text: "unknown, the system refused the look")
-		end 'state'
+		dumpLine(line, length: at)
+		dumpArm(line, mode: eventRead, word: read, name: "  read")
+		dumpArm(line, mode: eventWrite, word: write, name: "  write")
+	end 'dumpEntry'
+
+	// dumpKind writes the name of an entry's kind.
+	function dumpKind(line __Address, at Count, kind Count) returns Count
+		if kind == entryKindUser then return dumpText(line, at: at, text: "user")
+		if kind == entryKindHandle then return dumpText(line, at: at, text: "handle")
+		if kind == entryKindProcess then return dumpText(line, at: at, text: "process")
+		#if os(Windows)
+			if kind == entryKindSocket then return dumpText(line, at: at, text: "socket")
+			if kind == entryKindObject then return dumpText(line, at: at, text: "waitable object")
+		#endif
+		if kind == entryKindExit then return dumpText(line, at: at, text: "exit")
+		#if os(Linux)
+			if kind == entryKindRelay then return dumpText(line, at: at, text: "relay of a run's reaper")
+		#endif
+		#if os(macOS)
+			if kind == entryKindPort then return dumpText(line, at: at, text: "mach port")
+		#endif
+		return dumpHex(line, at: dumpText(line, at: at, text: "illegal kind "), n: kind)
+	end 'dumpKind'
+
+	// What a look that waits for nothing and takes nothing finds of the process whose end an entry waits for (dumpWatched): running;
+	// exiting, its exit begun and not done, which is no end yet (macOS, as its hostEnded has it); ended; ended, with its end taken by a
+	// look of its owner's already (on Windows the run's status taken, which unties the entry's packet; on macOS a process reaped, whose pid
+	// no process has or another one); no end unread, where the look is a poll of the entry's fd, which says only whether an end is there to
+	// read (Linux); or a look the system refused.
+	enum WatchedState
+		running
+		exiting
+		ended
+		endTaken
+		noEndUnread
+		refused
+	end 'WatchedState'
+
+	// dumpWatched writes, of an entry that waits for the end of a process, a child's (entryKindProcess) or an open process's
+	// (entryKindExit), what a look at the process finds now: an end that a green thread still waits on the entry for is one the take of
+	// events has not delivered.
+	function dumpWatched(line __Address, at Count, entry Count, kind Count) returns Count
+		#if os(Windows) or os(Linux) or os(macOS)
+			#if os(Linux)
+				if kind == entryKindRelay then return dumpRelay(line, at: at, entry: entry)
+			#endif
+			if kind != entryKindProcess and kind != entryKindExit then return at
+			var named = dumpText(line, at: at, text: ", process ")
+			if kind == entryKindProcess then named = dumpText(line, at: at, text: ", child ")
+			return match watchedStateOf(entry) 'state'
+				running gives dumpText(line, at: named, text: "running")
+				exiting gives dumpText(line, at: named, text: "exiting")
+				ended gives dumpEndedAge(line, at: dumpText(line, at: named, text: "ended"), entry: entry)
+				endTaken gives dumpText(line, at: named, text: "ended, its end taken")
+				noEndUnread gives dumpText(line, at: named, text: "no end unread")
+				refused gives dumpText(line, at: named, text: "unknown, the system refused the look")
+			end 'state'
+		#endif
+	end 'dumpWatched'
+
+	#if os(Windows)
+		// watchedStateOf asks the handle that the entry's wait packet is tied to (entryWaitObjectOffset), which stays open while the packet
+		// does: a packet untied is a status taken (statusTaken), whose look closed the handle after it untied the packet.
+		function watchedStateOf(entry Count) returns WatchedState
+			if __Raw.loadAcquire(entry, offset: entryPacketOffset) == noPacket then return WatchedState.endTaken
+			let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(entry, offset: entryWaitObjectOffset), arg2: 0))
+			if waited == waitObjectSignalled then return WatchedState.ended
+			if waited == waitTimeout then return WatchedState.running
+			return WatchedState.refused
+		end 'watchedStateOf'
+
+		// dumpEndedAge writes how long ago the process of an entry ended: its exit time, which GetProcessTimes gives, against the system's
+		// time now, both FILETIMEs, counts of windowsFiletimeNanos. The monitor writes the dump on Windows, so it may call the system.
+		function dumpEndedAge(line __Address, at Count, entry Count) returns Count
+			let times = __Raw.frameBuffer(processTimesBytes)
+			if not readProcessTimes(__Raw.loadWord(entry, offset: entryWaitObjectOffset), times: times) then return dumpText(line, at: at, text: ", its age unknown")
+			var now = 0 as Count
+			_ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: __Raw.addressOf(now))
+			let ticks = __Raw.wrappingSub(now, right: __Raw.loadWord(times, offset: wordBytes))
+			// The system's time is the calendar, which may step back past the exit.
+			if ticks < 0 or ticks > usageTicksMost then return dumpText(line, at: at, text: ", its age unknown")
+			return dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: at, text: " "), n: ticks * windowsFiletimeNanos), text: " ns ago")
+		end 'dumpEndedAge'
 	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
+
+	#if os(Linux)
+		// watchedStateOf polls the entry's fd, a pidfd or the relay of a run's reaper, which is readable once the process has ended, the
+		// relay until a look reads the child's status from it: ppoll with a timeout of 0, which is safe in a signal's handler.
+		function watchedStateOf(entry Count) returns WatchedState
+			let block = __Raw.frameBuffer(pollProbeBytes)
+			for word in 0 upto pollProbeBytes / wordBytes 'zero'
+				__Raw.storeWord(block, offset: word * wordBytes, value: 0)
+			end 'zero'
+			let ready = pollNow(__Raw.loadWord(entry, offset: entryHandleOffset), block: block)
+			if failed(ready) then return WatchedState.refused
+			if ready > 0 and __Raw.loadWord16(block, offset: linuxPollFdReventsOffset) != 0 then return WatchedState.ended
+			return WatchedState.noEndUnread
+		end 'watchedStateOf'
+
+		// dumpRelay writes, of an entry that waits for the word of a run's reaper, whether the relay holds one now, or the reaper's end.
+		function dumpRelay(line __Address, at Count, entry Count) returns Count
+			return match watchedStateOf(entry) 'state'
+				ended gives dumpText(line, at: at, text: ", a word of the reaper or its end unread")
+				noEndUnread gives dumpText(line, at: at, text: ", no word of the reaper unread")
+				running or
+				exiting or
+				endTaken or
+				refused gives dumpText(line, at: at, text: ", what it holds unknown, the system refused the look")
+			end 'state'
+		end 'dumpRelay'
 	#endif
-end 'dumpWatched'
 
-#if os(Windows)
-	// watchedStateOf asks the handle that the entry's wait packet is tied to (entryWaitObjectOffset), which stays open while the packet
-	// does: a packet untied is a status taken (statusTaken), whose look closed the handle after it untied the packet.
-	function watchedStateOf(entry Count) returns WatchedState
-		if __Raw.loadAcquire(entry, offset: entryPacketOffset) == noPacket then return WatchedState.endTaken
-		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(entry, offset: entryWaitObjectOffset), arg2: 0))
-		if waited == waitObjectSignalled then return WatchedState.ended
-		if waited == waitTimeout then return WatchedState.running
-		return WatchedState.refused
-	end 'watchedStateOf'
+	#if os(macOS)
+		// watchedStateOf asks proc_pidinfo, a system call that takes no lock and is safe in a signal's handler, for the state of the pid of
+		// the entry's process, and then for its unique id: the state read before is the process's only where the pid is still its own then,
+		// and a pid of no process, or of another, is of one that was reaped. The entry's own event says nothing of an end: it comes, or its
+		// filter is refused, once the exit has begun (exitWatchNew).
+		function watchedStateOf(entry Count) returns WatchedState
+			let pid = __Raw.loadWord(entry, offset: entryWatchedPidOffset)
+			let look = pidLookUnbracketed(pid, look: __Raw.frameBuffer(stopLookBytes))
+			let info = __Raw.frameBuffer(uniqueInfoBytes)
+			clearErrno()
+			if not uniqueUnbracketed(pid, info: info) then return WatchedState.endTaken if errno() == macosEsrch else WatchedState.refused
+			if __Raw.loadWord(info, offset: uniqueIdOffset) != __Raw.loadWord(entry, offset: entryWatchedUniqueOffset) then return WatchedState.endTaken
+			if look == lookUnread then return WatchedState.refused
+			if look == lookEnded then return WatchedState.ended
+			if look == lookExiting then return WatchedState.exiting
+			return WatchedState.running
+		end 'watchedStateOf'
+	#endif
 
-	// dumpEndedAge writes how long ago the process of an entry ended: its exit time, which GetProcessTimes gives, against the system's
-	// time now, both FILETIMEs, counts of windowsFiletimeNanos. The monitor writes the dump on Windows, so it may call the system.
-	function dumpEndedAge(line Count, at Count, entry Count) returns Count
-		let times = __Raw.frameBuffer(processTimesBytes)
-		if not readProcessTimes(__Raw.loadWord(entry, offset: entryWaitObjectOffset), times: times) then return dumpText(line, at: at, text: ", its age unknown")
-		var now = 0 as Count
-		_ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: __Raw.addressOf(now))
-		let ticks = __Raw.wrappingSub(now, right: __Raw.loadWord(times, offset: wordBytes))
-		// The system's time is the calendar, which may step back past the exit.
-		if ticks < 0 or ticks > usageTicksMost then return dumpText(line, at: at, text: ", its age unknown")
-		return dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: at, text: " "), n: ticks * windowsFiletimeNanos), text: " ns ago")
-	end 'dumpEndedAge'
-#endif
-
-#if os(Linux)
-	// watchedStateOf polls the entry's fd, a pidfd or the relay of a run's reaper, which is readable once the process has ended, the
-	// relay until a look reads the child's status from it: ppoll with a timeout of 0, which is safe in a signal's handler.
-	function watchedStateOf(entry Count) returns WatchedState
-		let block = __Raw.frameBuffer(pollProbeBytes)
-		for word in 0 upto pollProbeBytes / wordBytes 'zero'
-			__Raw.storeWord(block, offset: word * wordBytes, value: 0)
-		end 'zero'
-		let ready = pollNow(__Raw.loadWord(entry, offset: entryHandleOffset), block: block)
-		if failed(ready) then return WatchedState.refused
-		if ready > 0 and __Raw.loadWord16(block, offset: linuxPollFdReventsOffset) != 0 then return WatchedState.ended
-		return WatchedState.noEndUnread
-	end 'watchedStateOf'
-
-	// dumpRelay writes, of an entry that waits for the word of a run's reaper, whether the relay holds one now, or the reaper's end.
-	function dumpRelay(line Count, at Count, entry Count) returns Count
-		return match watchedStateOf(entry) 'state'
-			ended gives dumpText(line, at: at, text: ", a word of the reaper or its end unread")
-			noEndUnread gives dumpText(line, at: at, text: ", no word of the reaper unread")
-			running or
-			exiting or
-			endTaken or
-			refused gives dumpText(line, at: at, text: ", what it holds unknown, the system refused the look")
-		end 'state'
-	end 'dumpRelay'
-#endif
-
-#if os(macOS)
-	// watchedStateOf asks proc_pidinfo, a system call that takes no lock and is safe in a signal's handler, for the state of the pid of
-	// the entry's process, and then for its unique id: the state read before is the process's only where the pid is still its own then,
-	// and a pid of no process, or of another, is of one that was reaped. The entry's own event says nothing of an end: it comes, or its
-	// filter is refused, once the exit has begun (exitWatchNew).
-	function watchedStateOf(entry Count) returns WatchedState
-		let pid = __Raw.loadWord(entry, offset: entryWatchedPidOffset)
-		let look = pidLookUnbracketed(pid, look: __Raw.frameBuffer(stopLookBytes))
-		let info = __Raw.frameBuffer(uniqueInfoBytes)
-		clearErrno()
-		if not uniqueUnbracketed(pid, info: info) then return WatchedState.endTaken if errno() == macosEsrch else WatchedState.refused
-		if __Raw.loadWord(info, offset: uniqueIdOffset) != __Raw.loadWord(entry, offset: entryWatchedUniqueOffset) then return WatchedState.endTaken
-		if look == lookUnread then return WatchedState.refused
-		if look == lookEnded then return WatchedState.ended
-		if look == lookExiting then return WatchedState.exiting
-		return WatchedState.running
-	end 'watchedStateOf'
-#endif
-
-#if os(Linux) or os(macOS)
-	// dumpEndedAge writes that the dump cannot say how long ago the process ended: neither a pidfd, a relay nor a zombie's
-	// state holds the time of the end, and a signal's handler may call nothing that would find it.
-	function dumpEndedAge(line Count, at Count, entry Count) returns Count
-		return dumpText(line, at: at, text: ", its age unknown on this system")
-	end 'dumpEndedAge'
+	#if os(Linux) or os(macOS)
+		// dumpEndedAge writes that the dump cannot say how long ago the process ended: neither a pidfd, a relay nor a zombie's
+		// state holds the time of the end, and a signal's handler may call nothing that would find it.
+		function dumpEndedAge(line __Address, at Count, entry Count) returns Count
+			return dumpText(line, at: at, text: ", its age unknown on this system")
+		end 'dumpEndedAge'
+	#endif
 #endif
 
 // dumpState writes what a state word holds, by its name where it has one.
-function dumpState(line Count, at Count, word Count) returns Count
+function dumpState(line __Address, at Count, word Count) returns Count
 	return match entryStateOf(word) 'state'
 		nobody gives dumpText(line, at: at, text: "nobody")
 		queued gives dumpText(line, at: at, text: "queued")
@@ -899,40 +902,40 @@ end 'dumpState'
 
 // dumpArm writes, for a mode whose state word holds an armed record, the word the socket the record names holds of the mode
 // (socketNotify), and whether it agrees with the entry's: the record the state word holds less postedEntryTag.
-function dumpArm(line Count, mode Count, word Count, name String)
-	if not isArmedWord(word) then return
-	let record = __Raw.wrappingSub(word, right: postedEntryTag)
-	let socket = __Raw.loadAcquire(record, offset: postedSocketOffset())
+function dumpArm(line __Address, mode Count, word Count, name String)
+	if not isArmedWord(__Raw.addressFromBits(word)) then return
+	let record = __Raw.displaceBack(__Raw.addressFromBits(word), bytes: postedEntryTag)
+	let socket = __Raw.loadAddressAcquire(record, offset: postedSocketOffset())
 	var at = dumpText(line, at: 0, text: name)
-	if socket == 0 'none'
+	if socket == __Raw.nullAddress() 'none'
 		at = dumpText(line, at: at, text: " armed with a record that names no socket")
 	end 'none' else 'socket'
-		at = dumpHex(line, at: dumpText(line, at: at, text: " armed on socket "), n: socket)
-		let armed = __Raw.loadAcquire(socket, offset: socketArmedOffset(mode))
+		at = dumpHex(line, at: dumpText(line, at: at, text: " armed on socket "), n: __Raw.addressBits(socket))
+		let armed = __Raw.loadAcquireAt(socket, offset: socketArmedOffset(mode))
 		at = dumpHex(line, at: dumpText(line, at: at, text: ": armed word "), n: armed)
-		if armed == record 'agrees'
+		if armed == __Raw.addressBits(record) 'agrees'
 			at = dumpText(line, at: at, text: ", agrees")
 		end 'agrees' else 'disagrees'
 			at = dumpText(line, at: at, text: ", disagrees")
 		end 'disagrees'
 	end 'socket'
 	dumpLine(line, length: at)
-	dumpService(line, svc: __Raw.loadWord(record, offset: recordWordOffset(0)))
+	dumpService(line, svc: __Raw.loadAddress(record, offset: recordWordOffset(0)))
 end 'dumpArm'
 
 // dumpService writes the service a posted record posts to: its mailbox's gate (queueOn's count and flags) and its tail, the
 // newest request slot queued on it, with the record that owns that slot.
-function dumpService(line Count, svc Count)
-	var at = dumpHex(line, at: dumpText(line, at: 0, text: "    service "), n: svc)
-	at = dumpGate(line, at: dumpText(line, at: at, text: ": gate "), word: __Raw.loadAcquire(svc, offset: serviceGateOffset))
-	dumpLine(line, length: dumpTail(line, at: dumpText(line, at: at, text: ", tail "), word: __Raw.loadAcquire(svc, offset: serviceTailOffset)))
+function dumpService(line __Address, svc __Address)
+	var at = dumpHex(line, at: dumpText(line, at: 0, text: "    service "), n: __Raw.addressBits(svc))
+	at = dumpGate(line, at: dumpText(line, at: at, text: ": gate "), word: __Raw.loadAcquireAt(svc, offset: serviceGateOffset))
+	dumpLine(line, length: dumpTail(line, at: dumpText(line, at: at, text: ", tail "), word: __Raw.loadAcquireAt(svc, offset: serviceTailOffset)))
 end 'dumpService'
 
 // serviceGateKnown is every bit a gate may hold; serviceStoppedNow (stopNowRecord) and serviceEndStarted (serviceEndStart) are set only
 // with serviceClosed.
 let serviceGateKnown = serviceClosed or serviceEndStarted or serviceBehind or serviceMuted or serviceStoppedNow or serviceParked or serviceQueued
 
-function dumpGate(line Count, at Count, word Count) returns Count
+function dumpGate(line __Address, at Count, word Count) returns Count
 	let stoppedOpen = (word and (serviceStoppedNow or serviceEndStarted)) != 0 and (word and serviceClosed) == 0
 	if (word and serviceGateKnown) != word or stoppedOpen then return dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: word)
 	var past = dumpDecimal(line, at: dumpText(line, at: at, text: "queued "), n: word and serviceQueued)
@@ -944,7 +947,7 @@ function dumpGate(line Count, at Count, word Count) returns Count
 	return dumpGateFlag(line, at: past, word: word, flag: serviceEndStarted, name: ", end started")
 end 'dumpGate'
 
-function dumpGateFlag(line Count, at Count, word Count, flag Count, name String) returns Count
+function dumpGateFlag(line __Address, at Count, word Count, flag Count, name String) returns Count
 	if (word and flag) == 0 then return at
 	return dumpText(line, at: at, text: name)
 end 'dumpGateFlag'
@@ -963,60 +966,62 @@ function tailStateOf(word Count) returns TailState
 	return TailState.illegal
 end 'tailStateOf'
 
-function dumpTail(line Count, at Count, word Count) returns Count
+function dumpTail(line __Address, at Count, word Count) returns Count
 	return match tailStateOf(word) 'tail'
 		idle gives dumpText(line, at: at, text: "idle")
-		slot gives dumpHex(line, at: dumpText(line, at: dumpHex(line, at: at, n: word), text: " of record "), n: slotRecord(word))
+		slot gives dumpHex(line, at: dumpText(line, at: dumpHex(line, at: at, n: word), text: " of record "), n: __Raw.addressBits(slotRecord(__Raw.addressFromBits(word))))
 		illegal gives dumpHex(line, at: dumpText(line, at: at, text: "illegal "), n: word)
 	end 'tail'
 end 'dumpTail'
 
-// dumpCount writes a line of a label and a count, read as signed, since a sum read without the lock may be a moment below 0, and
-// dumpCountOf one of a count of a whole.
-function dumpCount(line Count, label String, count Count)
-	dumpLine(line, length: dumpDecimal(line, at: dumpText(line, at: 0, text: label), n: count))
-end 'dumpCount'
+#if not os(Wasi)
+	// dumpCount writes a line of a label and a count, read as signed, since a sum read without the lock may be a moment below 0, and
+	// dumpCountOf one of a count of a whole.
+	function dumpCount(line __Address, label String, count Count)
+		dumpLine(line, length: dumpDecimal(line, at: dumpText(line, at: 0, text: label), n: count))
+	end 'dumpCount'
 
-function dumpCountOf(line Count, label String, count Count, of Count)
-	let at = dumpDecimal(line, at: dumpText(line, at: 0, text: label), n: count)
-	dumpLine(line, length: dumpDecimal(line, at: dumpText(line, at: at, text: " of "), n: of))
-end 'dumpCountOf'
+	function dumpCountOf(line __Address, label String, count Count, of Count)
+		let at = dumpDecimal(line, at: dumpText(line, at: 0, text: label), n: count)
+		dumpLine(line, length: dumpDecimal(line, at: dumpText(line, at: at, text: " of "), n: of))
+	end 'dumpCountOf'
 
-// dumpTime writes a line of a label and a time against now, or none where it is the value that says there is none.
-function dumpTime(line Count, label String, when Count, none Count, now Count)
-	dumpLine(line, length: dumpWhenOrNone(line, at: dumpText(line, at: 0, text: label), when: when, none: none, now: now))
-end 'dumpTime'
+	// dumpTime writes a line of a label and a time against now, or none where it is the value that says there is none.
+	function dumpTime(line __Address, label String, when Count, none Count, now Count)
+		dumpLine(line, length: dumpWhenOrNone(line, at: dumpText(line, at: 0, text: label), when: when, none: none, now: now))
+	end 'dumpTime'
+#endif
 
-function dumpWhenOrNone(line Count, at Count, when Count, none Count, now Count) returns Count
+function dumpWhenOrNone(line __Address, at Count, when Count, none Count, now Count) returns Count
 	if when == none then return dumpText(line, at: at, text: "none")
 	return dumpWhen(line, at: at, when: when, now: now)
 end 'dumpWhenOrNone'
 
 // dumpWhen writes a time of the monotonic clock against now: how far ahead, or how long ago.
-function dumpWhen(line Count, at Count, when Count, now Count) returns Count
+function dumpWhen(line __Address, at Count, when Count, now Count) returns Count
 	if when >= now then return dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: at, text: "in "), n: __Raw.wrappingSub(when, right: now)), text: " ns")
 	return dumpText(line, at: dumpDecimal(line, at: at, n: __Raw.wrappingSub(now, right: when)), text: " ns ago")
 end 'dumpWhen'
 
 // dumpText puts a literal's bytes in a line at a place, and gives the place after them.
-function dumpText(line Count, at Count, text String) returns Count
+function dumpText(line __Address, at Count, text String) returns Count
 	let length = __Raw.stringLength(text)
 	let past = dumpRoomTo(at, bytes: length)
-	if length != 0 then copyBytes(__Raw.stringBytes(text), target: __Raw.wrappingAdd(line, right: at), count: length)
+	if length != 0 then copyBytes(__Raw.stringBytesAddress(text), target: __Raw.displace(line, bytes: at), count: length)
 	return past
 end 'dumpText'
 
 // dumpDecimal puts the decimal digits of a word, read as signed, in a line at a place, and gives the place after them.
-function dumpDecimal(line Count, at Count, n Count) returns Count
+function dumpDecimal(line __Address, at Count, n Count) returns Count
 	let length = decimalLength(n, unsigned: false)
 	let past = dumpRoomTo(at, bytes: length)
-	writeDecimal(__Raw.wrappingAdd(line, right: at), n: n, unsigned: false, length: length)
+	writeDecimal(__Raw.displace(line, bytes: at), n: n, unsigned: false, length: length)
 	return past
 end 'dumpDecimal'
 
 // dumpHex puts 0x and the hex digits of a word, with no zeros before the first that is not, in a line at a place, and gives the
 // place after them.
-function dumpHex(line Count, at Count, n Count) returns Count
+function dumpHex(line __Address, at Count, n Count) returns Count
 	let digitsAt = dumpText(line, at: at, text: "0x")
 	return writeHex(line, at: digitsAt, past: dumpRoomTo(digitsAt, bytes: hexLength(n)), n: n)
 end 'dumpHex'

@@ -33,28 +33,28 @@ let testRecordBytes = testReadersOffset + testReaders * wordBytes
 
 function main() returns ExitCode
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testStartOffset, value: osPriority())
-	__Raw.storeWord(shared, offset: testReadOffset, value: 0)
-	__Raw.storeWord(shared, offset: testSameOffset, value: 0)
-	__Raw.storeWord(shared, offset: testKeptOffset, value: 0)
-	__Raw.storeWord(shared, offset: testHeldOffset, value: 0)
-	__Raw.storeWord(shared, offset: testLetGoOffset, value: unset)
+	__Raw.storeWordAt(shared, offset: testStartOffset, value: osPriority())
+	__Raw.storeWordAt(shared, offset: testReadOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testSameOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testKeptOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testHeldOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testLetGoOffset, value: unset)
 	// The pinned green thread lets these go once every reader has read, so main has none left to wait for.
 	let holders = __Raw.wrappingSub(procCount(schedulerOfThread()), right: 1)
 	for _ in 0 upto holders 'holders'
 		let holder = greenSpawn(__Raw.codeAddress("testHolder"))
-		greenSetArgument(holder, index: 0, value: shared)
-		greenReady(holder)
+		greenSetArgument(holder, index: 0, value: __Raw.addressBits(shared))
+		greenReady(__Raw.addressFromBits(holder))
 	end 'holders'
-	while __Raw.loadAcquire(shared, offset: testHeldOffset) != holders 'holding'
+	while __Raw.loadAcquireAt(shared, offset: testHeldOffset) != holders 'holding'
 		__Raw.spinPause()
 	end 'holding'
 	let pinned = greenSpawn(__Raw.codeAddress("testPinned"))
-	greenSetArgument(pinned, index: 0, value: shared)
-	greenReady(pinned)
+	greenSetArgument(pinned, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(pinned))
 	_ = greenAwait(pinned)
-	if __Raw.loadWord(shared, offset: testKeptOffset) == set then print("the pinned green thread kept the nice value it gave its thread\n")
-	let same = __Raw.loadWord(shared, offset: testSameOffset)
+	if __Raw.loadWordAt(shared, offset: testKeptOffset) == set then print("the pinned green thread kept the nice value it gave its thread\n")
+	let same = __Raw.loadWordAt(shared, offset: testSameOffset)
 	print("{same} of {testReaders} green threads that it readied read the nice value the program started with\n")
 	if same != testReaders then panic("a thread made for a pinned green thread took the nice value of that thread")
 	free(shared)
@@ -72,34 +72,34 @@ function testHolder(g Count) returns Count
 end 'testHolder'
 
 function testPinned(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 	_ = schedPin()
-	let raised = raiseThreadNice(__Raw.loadWord(shared, offset: testStartOffset))
-	__Raw.storeWord(shared, offset: testPinnedOffset, value: greenCurrent())
+	let raised = raiseThreadNice(__Raw.loadWordAt(shared, offset: testStartOffset))
+	__Raw.storeAddress(shared, offset: testPinnedOffset, value: greenCurrent())
 	for i in 0 upto testReaders 'readers'
-		let reader = greenSpawn(__Raw.codeAddress("testReader"))
-		greenSetArgument(reader, index: 0, value: shared)
-		__Raw.storeWord(shared, offset: testReadersOffset + i * wordBytes, value: reader)
+		let reader = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testReader")))
+		greenSetArgument(__Raw.addressBits(reader), index: 0, value: __Raw.addressBits(shared))
+		__Raw.storeAddress(shared, offset: testReadersOffset + i * wordBytes, value: reader)
 		greenReady(reader)
 	end 'readers'
 	// The last reader's ready ends this park, and each reader has its own from here.
 	greenPark(awaitsWaitReason, subject: noParkSubject)
-	__Raw.storeRelease(shared, offset: testLetGoOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: testLetGoOffset, value: set)
 	for i in 0 upto testReaders 'release'
-		greenReady(__Raw.loadWord(shared, offset: testReadersOffset + i * wordBytes))
+		greenReady(__Raw.loadAddress(shared, offset: testReadersOffset + i * wordBytes))
 	end 'release'
 	for i in 0 upto testReaders 'await'
-		_ = greenAwait(__Raw.loadWord(shared, offset: testReadersOffset + i * wordBytes))
+		_ = greenAwait(__Raw.addressBits(__Raw.loadAddress(shared, offset: testReadersOffset + i * wordBytes)))
 	end 'await'
-	if osPriority() == raised then __Raw.storeWord(shared, offset: testKeptOffset, value: set)
+	if osPriority() == raised then __Raw.storeWordAt(shared, offset: testKeptOffset, value: set)
 	return 0
 end 'testPinned'
 
 function testReader(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 	_ = schedPin()
-	if osPriority() == __Raw.loadWord(shared, offset: testStartOffset) then _ = __Raw.atomicAdd(shared, offset: testSameOffset, value: 1)
-	if __Raw.atomicAdd(shared, offset: testReadOffset, value: 1) == testReaders - 1 then greenReady(__Raw.loadWord(shared, offset: testPinnedOffset))
+	if osPriority() == __Raw.loadWordAt(shared, offset: testStartOffset) then _ = __Raw.atomicAddAt(shared, offset: testSameOffset, value: 1)
+	if __Raw.atomicAddAt(shared, offset: testReadOffset, value: 1) == testReaders - 1 then greenReady(__Raw.loadAddress(shared, offset: testPinnedOffset))
 	greenPark(awaitsWaitReason, subject: noParkSubject)
 	schedUnpin()
 	return 0

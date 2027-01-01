@@ -211,7 +211,7 @@ end 'mappings'
 // line with nothing that a test places there: a part with nothing mapped in it could be given to another thread of the runtime.
 function windowOf() returns Count
 	let name = cStringOf("window")
-	let holder = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: 0)
+	let holder = __Raw.syscall2(linuxSysMemfdCreate, arg1: __Raw.addressBits(name), arg2: 0)
 	freeUncounted(name)
 	required(holder)
 	let window = mapped(windowPages, protection: linuxProtNone, flags: linuxMapShared, fd: holder)
@@ -355,7 +355,7 @@ function ofFile(path String)
 	let own = mapped(2, protection: linuxProtReadWrite, flags: linuxMapPrivate or linuxMapFixed, fd: fd, address: pagesPast(room, pages: testPages))
 	let before = textOf(mapsPath)
 	let status = statOf(path)
-	let inode = __Raw.loadWord(status, offset: linuxStatInodeOffset)
+	let inode = __Raw.loadWordAt(status, offset: linuxStatInodeOffset)
 	freeUncounted(status)
 	let line = lineFrom(shared, maps: before)
 	print("maps: pages of a file, shared and private, have their place, its number and its path: {isOf(line, start: shared, kind: "rw-s 00001000", inode: inode, path: path)}, {isOf(lineFrom(own, maps: before), start: own, kind: "rw-p 00000000", inode: inode, path: path)}\n")
@@ -407,7 +407,7 @@ function reads()
 	required(fd)
 	let buffer = allocUncounted(manyBytes)
 	let none = answerName(readTo(fd, buffer: buffer, count: 0))
-	print("maps: a read of no bytes, and into an address that is not mapped: {none}, {answerName(readTo(fd, buffer: faultingAddress, count: fewBytes))}\n")
+	print("maps: a read of no bytes, and into an address that is not mapped: {none}, {answerName(readTo(fd, buffer: __Raw.addressFromBits(faultingAddress), count: fewBytes))}\n")
 	let one = readTo(fd, buffer: buffer, count: 1)
 	let rest = readTo(fd, buffer: buffer, count: manyBytes)
 	required(rest)
@@ -479,8 +479,8 @@ function names()
 	print("openat: one of a thread, and one longer than any: {answerName(openAt(ofThread, flags: linuxOpenReadOnly))}, {answerName(openAt("/proc/self/{repeated("n", count: 256)}", flags: linuxOpenReadOnly))}\n")
 end 'names'
 
-function entriesTo(fd Count, buffer Count, count Count) returns Count
-	return __Raw.syscall3(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: count)
+function entriesTo(fd Count, buffer __Address, count Count) returns Count
+	return __Raw.syscall3(linuxSysGetdents64, arg1: fd, arg2: __Raw.addressBits(buffer), arg3: count)
 end 'entriesTo'
 
 // Entry is a record of a directory: its name, what it is of, and the place of the one after it.
@@ -496,21 +496,21 @@ end 'Entry'
 
 typealias Entries = Array with Entry
 
-function entriesOf(buffer Count, bytes Count) returns Entries
+function entriesOf(buffer __Address, bytes Count) returns Entries
 	var entries = Entries.create(0)
 	var at = 0 as Count
 	while at < bytes 'records'
-		let record = __Raw.wrappingAdd(buffer, right: at)
-		let name = __Raw.wrappingAdd(record, right: linuxDirentNameOffset)
-		entries.push(Entry.make(stringOfBytes(name, length: cStringLength(name)), kind: __Raw.loadByte(record, offset: direntTypeOffset) as Count, next: __Raw.loadWord(record, offset: wordBytes)))
-		at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
+		let record = __Raw.displace(buffer, bytes: at)
+		let name = __Raw.displace(record, bytes: linuxDirentNameOffset)
+		entries.push(Entry.make(stringOfBytes(name, length: cStringLength(name)), kind: __Raw.loadByteAt(record, offset: direntTypeOffset) as Count, next: __Raw.loadWordAt(record, offset: wordBytes)))
+		at = __Raw.wrappingAdd(at, right: __Raw.loadWord16At(record, offset: linuxDirentLengthOffset))
 	end 'records'
 	return entries
 end 'entriesOf'
 
-function cStringLength(text Count) returns Count
+function cStringLength(text __Address) returns Count
 	var length = 0 as Count
-	while __Raw.loadByte(text, offset: length) != 0 'bytes'
+	while __Raw.loadByteAt(text, offset: length) != 0 'bytes'
 		length = __Raw.wrappingAdd(length, right: 1)
 	end 'bytes'
 	return length
@@ -546,8 +546,8 @@ end 'nameAt'
 function listings(path String)
 	let file = openAt(path, flags: linuxOpenReadWrite or openCreate or openExclusive)
 	required(file)
-	let pair = __Raw.frameBuffer(pairBytes)
-	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec))
+	let pair = __Raw.frameBufferAt(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenCloseOnExec))
 	let buffer = allocUncounted(pathRoom)
 	print("getdents64: of an fd that is not open, a file and a pipe: {answerName(entriesTo(pastEveryFd, buffer: buffer, count: pathRoom))}, {answerName(entriesTo(file, buffer: buffer, count: pathRoom))}, {answerName(entriesTo(readerOf(pair), buffer: buffer, count: pathRoom))}\n")
 	closeIt(readerOf(pair))
@@ -555,7 +555,7 @@ function listings(path String)
 	let tasks = openAt(tasksPath, flags: linuxOpenDirectory)
 	required(tasks)
 	let short = answerName(entriesTo(tasks, buffer: buffer, count: shortRecord - 1))
-	print("getdents64: with no room for the first record, and into an address that is not mapped: {short}, {answerName(entriesTo(tasks, buffer: faultingAddress, count: 0))}, {answerName(entriesTo(tasks, buffer: faultingAddress, count: pathRoom))}\n")
+	print("getdents64: with no room for the first record, and into an address that is not mapped: {short}, {answerName(entriesTo(tasks, buffer: __Raw.addressFromBits(faultingAddress), count: 0))}, {answerName(entriesTo(tasks, buffer: __Raw.addressFromBits(faultingAddress), count: pathRoom))}\n")
 	let one = entriesTo(tasks, buffer: buffer, count: shortRecord)
 	let isFirst = nameAt(entriesOf(buffer, bytes: shortRecord), at: 0) == "."
 	required(entriesTo(tasks, buffer: buffer, count: shortRecord))
@@ -575,7 +575,7 @@ end 'listings'
 function faults()
 	let pages = mapped(2, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate)
 	unmapped(pagesPast(pages, pages: 1), pages: 1)
-	let edge = __Raw.wrappingSub(pagesPast(pages, pages: 1), right: 2 * shortRecord + wordBytes)
+	let edge = __Raw.addressFromBits(__Raw.wrappingSub(pagesPast(pages, pages: 1), right: 2 * shortRecord + wordBytes))
 	let fd = openAt(descriptorsPath, flags: linuxOpenDirectory)
 	required(fd)
 	let first = entriesTo(fd, buffer: edge, count: pathRoom)
@@ -586,7 +586,7 @@ function faults()
 	unmapped(pages, pages: 1)
 end 'faults'
 
-function atTheEnd(buffer Count)
+function atTheEnd(buffer __Address)
 	let fd = openAt(tasksPath, flags: linuxOpenDirectory)
 	required(fd)
 	while true 'calls'
@@ -601,19 +601,19 @@ end 'atTheEnd'
 function threads()
 	let record = alloc(waitRecordBytes)
 	let scheduler = schedulerOfThread()
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: scheduler)
-	__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
-	__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: waitWordOffset, value: 0)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: __Raw.addressBits(scheduler))
+	__Raw.storeWordAt(record, offset: waitReadyOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitDoneOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: 0)
 	startUncounted(__Raw.codeAddress("exitsOnceTold"), record: record)
 	sleepUntil(scheduler, record: record, offset: waitReadyOffset, bits: set, value: set)
-	let thread = __Raw.loadWord(record, offset: waitThreadOffset)
+	let thread = __Raw.loadWordAt(record, offset: waitThreadOffset)
 	let isListed = has(listed(tasksPath), name: "{thread}", kind: directoryEntry)
 	let fd = openAt("{tasksPath}/{thread}", flags: linuxOpenDirectory)
 	let hasOwn = not failed(fd)
 	if hasOwn then closeIt(fd)
-	__Raw.storeRelease(record, offset: waitWordOffset, value: 1)
-	required(__Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1, arg4: 0))
+	__Raw.storeReleaseAt(record, offset: waitWordOffset, value: 1)
+	required(__Raw.syscall4(linuxSysFutex, arg1: __Raw.addressBits(__Raw.displace(record, bytes: waitWordOffset)), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1, arg4: 0))
 	sleepUntil(scheduler, record: record, offset: waitDoneOffset, bits: set, value: set)
 	if not lookUntil(UnsignalledState.threadLeftSystem(thread), withinNanos: goneNanos) then panic("the thread never left")
 	let isGone = not has(listed(tasksPath), name: "{thread}", kind: directoryEntry)
@@ -623,14 +623,14 @@ function threads()
 	print("openat: a thread that there is none of, and a number that starts with 0: {answerName(openAt("{tasksPath}/{pastEveryFd}", flags: linuxOpenReadOnly))}, {answerName(openAt("{tasksPath}/0{main}", flags: linuxOpenReadOnly))}\n")
 end 'threads'
 
-function exitsOnceTold(context Count) returns Count
+function exitsOnceTold(context __Address) returns Count
 	let record = testThreadArgument(context)
-	__Raw.storeWord(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
-	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitReadyOffset)
-	while __Raw.loadAcquire(record, offset: waitWordOffset) == 0 'waits'
-		_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	__Raw.storeWordAt(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	setAndWake(__Raw.addressFromBits(__Raw.loadWordAt(record, offset: waitArgumentOffset)), round: record, offset: waitReadyOffset)
+	while __Raw.loadAcquireAt(record, offset: waitWordOffset) == 0 'waits'
+		_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.addressBits(__Raw.displace(record, bytes: waitWordOffset)), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
 	end 'waits'
-	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitDoneOffset)
+	setAndWake(__Raw.addressFromBits(__Raw.loadWordAt(record, offset: waitArgumentOffset)), round: record, offset: waitDoneOffset)
 	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
 	panic("a thread went on past its exit")
 end 'exitsOnceTold'
@@ -638,7 +638,7 @@ end 'exitsOnceTold'
 function linkText(path String, directory Count = atCwd()) returns String
 	let name = cStringOf(path)
 	let room = allocUncounted(pathRoom)
-	let got = __Raw.syscall4(linuxSysReadlinkat, arg1: directory, arg2: name, arg3: room, arg4: pathRoom)
+	let got = __Raw.syscall4(linuxSysReadlinkat, arg1: directory, arg2: __Raw.addressBits(name), arg3: __Raw.addressBits(room), arg4: pathRoom)
 	let text = answerName(got) if failed(got) else stringOfBytes(room, length: got)
 	freeUncounted(room)
 	freeUncounted(name)
@@ -677,7 +677,7 @@ function links(base String)
 	print("readlinkat: a directory and the root: {saysOnce(openAt(base, flags: linuxOpenDirectory)) == base}, {saysOnce(openAt("/", flags: linuxOpenDirectory)) == "/"}\n")
 	pathless()
 	let itself = statOf(linkOf(fd), flags: noFollow)
-	print("newfstatat: such a link has the mode of its open file, and 64 bytes: {modes}, {__Raw.loadWord(itself, offset: linuxStatSizeOffset)}\n")
+	print("newfstatat: such a link has the mode of its open file, and 64 bytes: {modes}, {__Raw.loadWordAt(itself, offset: linuxStatSizeOffset)}\n")
 	freeUncounted(itself)
 	let open = fstatOf(fd)
 	let followed = statOf(linkOf(fd))
@@ -698,20 +698,20 @@ end 'links'
 function copyDescriptors()
 	let device = "/dev/null"
 	let path = cStringOf(device)
-	let hold = __Raw.frameBuffer(pairBytes)
-	required(__Raw.syscall2(linuxSysPipe2, arg1: hold, arg2: linuxOpenCloseOnExec))
-	let ready = __Raw.frameBuffer(pairBytes)
-	required(__Raw.syscall2(linuxSysPipe2, arg1: ready, arg2: linuxOpenCloseOnExec))
+	let hold = __Raw.frameBufferAt(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(hold), arg2: linuxOpenCloseOnExec))
+	let ready = __Raw.frameBufferAt(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(ready), arg2: linuxOpenCloseOnExec))
 	let own = openAt(device, flags: linuxOpenReadOnly)
 	required(own)
-	let word = __Raw.frameBuffer(wordBytes)
+	let word = __Raw.frameBufferAt(wordBytes)
 	let child = forked()
 	if child == 0 'copy'
 		closeIt(own)
 		closeIt(writerOf(hold))
 		closeIt(readerOf(ready))
 		for _ in 0 upto copySteps 'steps'
-			__Raw.storeWord(word, offset: 0, value: __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenReadOnly, arg4: 0))
+			__Raw.storeWordAt(word, offset: 0, value: __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: __Raw.addressBits(path), arg3: linuxOpenReadOnly, arg4: 0))
 			_ = writeFrom(writerOf(ready), buffer: word, count: wordBytes)
 			_ = readTo(readerOf(hold), buffer: word, count: wordBytes)
 		end 'steps'
@@ -750,9 +750,9 @@ function copyDescriptors()
 	freeUncounted(path)
 end 'copyDescriptors'
 
-function wordFrom(fd Count, buffer Count) returns Count
+function wordFrom(fd Count, buffer __Address) returns Count
 	if readTo(fd, buffer: buffer, count: wordBytes) != wordBytes then panic("the copy gave no word")
-	return __Raw.loadWord(buffer, offset: 0)
+	return __Raw.loadWordAt(buffer, offset: 0)
 end 'wordFrom'
 
 function descriptorsOf(process Count) returns String
@@ -763,9 +763,9 @@ function linkIn(process Count, fd Count) returns String
 	return "{descriptorsOf(process)}/{fd}"
 end 'linkIn'
 
-function fstatOf(fd Count) returns Count
+function fstatOf(fd Count) returns __Address
 	let status = allocUncounted(linuxStatBytes)
-	required(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: status))
+	required(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: __Raw.addressBits(status)))
 	return status
 end 'fstatOf'
 
@@ -781,14 +781,14 @@ function modeOf(path String, flags Count) returns String
 end 'modeOf'
 
 function pathless()
-	let pair = __Raw.frameBuffer(pairBytes)
-	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec))
+	let pair = __Raw.frameBufferAt(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenCloseOnExec))
 	let reads = saysOnce(readerOf(pair))
 	let writes = saysOnce(writerOf(pair))
 	print("readlinkat: the two ends of a pipe say the same: {reads.startsWith("pipe:[") and reads == writes}\n")
 	let (one, other) = paired(linuxSockStream)
 	let status = fstatOf(one)
-	let inode = __Raw.loadWord(status, offset: linuxStatInodeOffset)
+	let inode = __Raw.loadWordAt(status, offset: linuxStatInodeOffset)
 	freeUncounted(status)
 	print("readlinkat: a socket has its number: {saysOnce(one) == "socket:[{inode}]"}\n")
 	closeIt(other)
@@ -800,7 +800,7 @@ function pathless()
 	let signals = saysOnce(__Raw.syscall4(linuxSysSignalfd4, arg1: noFd, arg2: set, arg3: wordBytes, arg4: linuxOpenCloseOnExec))
 	print("readlinkat: a counter, a queue, a timer and signals: {counter}, {queue}, {timer}, {signals}\n")
 	let name = cStringOf("own")
-	print("readlinkat: a file of memory: {saysOnce(__Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: 1))}\n")
+	print("readlinkat: a file of memory: {saysOnce(__Raw.syscall2(linuxSysMemfdCreate, arg1: __Raw.addressBits(name), arg2: 1))}\n")
 	freeUncounted(name)
 	let gone = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxOpenCloseOnExec)
 	required(gone)

@@ -77,9 +77,9 @@ end 'main'
 		let scheduler = schedulerOfThread()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSuspends"), argument: words)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testBegunOffset), was: unset), withinNanos: testLooksNanos) then panic("no suspension began")
-		__Raw.storeRelease(words, offset: testEndsOffset, value: set)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testSuspends"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testBegunOffset), was: unset), withinNanos: testLooksNanos) then panic("no suspension began")
+		__Raw.storeReleaseAt(words, offset: testEndsOffset, value: set)
 		// By the door that the entry ends the program through: an executable that counts its allocations waits for the test's thread before it.
 		if verb == "main returns" then exitProgram(testReturnCode, ending: ProgramEnd.returned)
 		if verb == "Process.exit" then exitProgram(testExitCode, ending: ProgramEnd.exited)
@@ -92,19 +92,19 @@ end 'main'
 
 	// testSuspends has a suspension under way until the program has been at its end for a while. The line goes past the slot of standard output,
 	// which the end has written by then.
-	function testSuspends(context Count)
+	function testSuspends(context __Address)
 		let words = testThreadArgument(context)
 		while not suspensionBegun() 'another'
 			__Raw.spinPause()
 		end 'another'
-		__Raw.storeRelease(words, offset: testBegunOffset, value: set)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testEndsOffset), was: unset), withinNanos: testLooksNanos) then panic("the program never came to its end")
+		__Raw.storeReleaseAt(words, offset: testBegunOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testEndsOffset), was: unset), withinNanos: testLooksNanos) then panic("the program never came to its end")
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: testHoldNanos)
 		while monotonicNanos() < until 'gap'
 			osyield()
 		end 'gap'
 		var written = 0 as Count
-		_ = __Raw.callImport5("WriteFile", arg1: slotHandle(__Raw.stdoutAddress()), arg2: __Raw.stringBytes(testOver), arg3: __Raw.stringLength(testOver), arg4: __Raw.addressOf(written), arg5: noOverlapped)
+		_ = __Raw.callImport5("WriteFile", arg1: slotHandle(__Raw.stdoutSlot()), arg2: __Raw.stringBytes(testOver), arg3: __Raw.stringLength(testOver), arg4: __Raw.addressOf(written), arg5: noOverlapped)
 		suspensionDone()
 		endTestThread(context)
 	end 'testSuspends'

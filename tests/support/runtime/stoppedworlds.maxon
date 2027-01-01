@@ -16,10 +16,10 @@
 	let worldBytes = 24 as Count
 
 	// newWorld is a world that goes on. SIGQUIT asks for no dump from here on.
-	export function newWorld(scheduler Count) returns Count
+	export function newWorld(scheduler __Address) returns __Address
 		let world = keep(worldBytes)
 		fillWords(world, bytes: worldBytes, word: 0)
-		__Raw.storeRelease(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("standsStill"))
+		__Raw.storeReleaseAt(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("standsStill"))
 		return world
 	end 'newWorld'
 
@@ -37,78 +37,78 @@
 	// starts threads, is held at the start of a round first, so that none is made while the world stands, and what it starts once the world
 	// goes on is ordered after what was read of it. A thread that has only been made yet takes no signal, and what makes it may stand before
 	// its start, so the world then goes on.
-	export function worldStops(world Count, scheduler Count) returns bool
+	export function worldStops(world __Address, scheduler __Address) returns bool
 		holdMonitor(scheduler)
-		let own = __Raw.threadContext()
+		let own = __Raw.threadContextRecord()
 		var asked = 0 as Count
-		var before = noThread
-		__Raw.storeRelease(world, offset: worldStoppedOffset, value: set)
-		var newest = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		var before = __Raw.nullAddress()
+		__Raw.storeReleaseAt(world, offset: worldStoppedOffset, value: set)
+		var newest = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
 		while newest != before 'joined'
 			var thread = newest
 			while thread != before 'threads'
 				if thread != own 'other'
-					let identity = __Raw.loadAcquire(thread, offset: contextThreadOffset)
+					let identity = __Raw.loadAcquireAt(thread, offset: contextThreadOffset)
 					if identity == noThread 'starting'
 						awaitStanding(world, threads: asked)
 						letsGo(world, scheduler: scheduler)
 						return false
 					end 'starting'
-					__Raw.storeWord(thread, offset: contextTestArgumentOffset, value: world)
+					__Raw.storeAddress(thread, offset: contextTestArgumentOffset, value: world)
 					threadSignalled(identity, signal: dumpSignal)
 					asked = __Raw.wrappingAdd(asked, right: 1)
 				end 'other'
-				thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+				thread = __Raw.loadAddress(thread, offset: contextAllNextOffset)
 			end 'threads'
 			awaitStanding(world, threads: asked)
 			before = newest
-			newest = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+			newest = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
 		end 'joined'
-		__Raw.storeWord(world, offset: worldNewestOffset, value: newest)
+		__Raw.storeAddress(world, offset: worldNewestOffset, value: newest)
 		return true
 	end 'worldStops'
 
 	// worldGoesOn lets a stopped world go on. It fails where a thread was made while the world stood, which ran as the test read what it may
 	// write.
-	export function worldGoesOn(world Count, scheduler Count)
-		if __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) != __Raw.loadWord(world, offset: worldNewestOffset) then panic("a thread was made while the world stood")
+	export function worldGoesOn(world __Address, scheduler __Address)
+		if __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset) != __Raw.loadAddress(world, offset: worldNewestOffset) then panic("a thread was made while the world stood")
 		letsGo(world, scheduler: scheduler)
 	end 'worldGoesOn'
 
 	// letsGo lets go threads that have all come to stand (awaitStanding), since one whose signal had not come yet would stand in the next stop,
 	// and then the monitor.
-	function letsGo(world Count, scheduler Count)
-		__Raw.storeRelease(world, offset: worldStoppedOffset, value: unset)
+	function letsGo(world __Address, scheduler __Address)
+		__Raw.storeReleaseAt(world, offset: worldStoppedOffset, value: unset)
 		awaitStanding(world, threads: 0)
 		releaseMonitor(scheduler)
 	end 'letsGo'
 
-	function awaitStanding(world Count, threads Count)
-		while __Raw.loadAcquire(world, offset: worldStandingOffset) != threads 'stand'
+	function awaitStanding(world __Address, threads Count)
+		while __Raw.loadAcquireAt(world, offset: worldStandingOffset) != threads 'stand'
 			__Raw.spinPause()
 		end 'stand'
 	end 'awaitStanding'
 
 	// holdRefused is whether a debugger refuses to hold a green thread of a stopped world, by the words that it reads for that
 	// (maxon-bin/debugger's ProgramThreads.taken).
-	export function holdRefused(scheduler Count, g Count) returns bool
+	export function holdRefused(scheduler __Address, g Count) returns bool
 		if waitsInPark(g) then return false
 		let onto = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			if __Raw.loadAcquire(thread, offset: contextGreenOffset) == g or __Raw.loadWord(thread, offset: contextSwitchToOffset) == onto then return true
-			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		var thread = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
+			if __Raw.addressBits(__Raw.loadAddressAcquire(thread, offset: contextGreenOffset)) == g or __Raw.addressBits(__Raw.loadAddress(thread, offset: contextSwitchToOffset)) == onto then return true
+			thread = __Raw.loadAddress(thread, offset: contextAllNextOffset)
 		end 'threads'
 		return false
 	end 'holdRefused'
 
 	// staysHeld is whether a green thread whose hold was accepted comes to the scheduler's list of held ones and has not run on: the count
 	// at an address, which it steps as it runs, is what it was in the stopped world.
-	export function staysHeld(scheduler Count, g Count, runs Count, was Count) returns bool
+	export function staysHeld(scheduler __Address, g Count, runs __Address, was Count) returns bool
 		while not onHeldList(scheduler, g: g) 'comes'
-			if __Raw.loadAcquire(runs, offset: 0) != was then return false
+			if __Raw.loadAcquireAt(runs, offset: 0) != was then return false
 			__Raw.spinPause()
 		end 'comes'
-		return __Raw.loadAcquire(runs, offset: 0) == was
+		return __Raw.loadAcquireAt(runs, offset: 0) == was
 	end 'staysHeld'
 #endif

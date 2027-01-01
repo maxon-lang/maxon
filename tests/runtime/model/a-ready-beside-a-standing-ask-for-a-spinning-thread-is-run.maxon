@@ -46,105 +46,105 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testReadyPastTheLastLook(scheduler Count, shared Count)
+function testReadyPastTheLastLook(scheduler __Address, shared __Address)
 	testSettle(scheduler, shared: shared)
 	let partner = testSpawn(__Raw.codeAddress("testPartner"), argument: shared)
 	let readied = testSpawnCounted(shared)
 	testHoldPartnerPastItsLook(scheduler, shared: shared, partner: partner)
-	if not queueReady(__Raw.threadContext(), g: readied) then panic("the green thread was not new")
+	if not queueReady(__Raw.threadContextRecord(), g: readied) then panic("the green thread was not new")
 	unlock(scheduler, offset: schedLockOffset)
 	wakeProc(scheduler)
 	testAwaitRun(scheduler, shared: shared, readied: 1, lost: "a ready that found no processor idle asked for no spinning thread")
 	_ = greenAwait(partner)
-	_ = greenAwait(readied)
+	_ = greenAwait(__Raw.addressBits(readied))
 end 'testReadyPastTheLastLook'
 
-function testSecondReadyWhileTheAskStands(scheduler Count, shared Count)
+function testSecondReadyWhileTheAskStands(scheduler __Address, shared __Address)
 	testSettle(scheduler, shared: shared)
 	let partner = testSpawn(__Raw.codeAddress("testPartner"), argument: shared)
 	let first = testSpawnCounted(shared)
 	let second = testSpawnCounted(shared)
 	testHoldPartnerPastItsLook(scheduler, shared: shared, partner: partner)
 	// The first ready, and what its wake does in its hold of the lock.
-	if not queueReady(__Raw.threadContext(), g: first) then panic("the green thread was not new")
-	if idleProcGetSpinning(scheduler) != noProc then panic("a processor is idle at the ask")
+	if not queueReady(__Raw.threadContextRecord(), g: first) then panic("the green thread was not new")
+	if idleProcGetSpinning(scheduler) != __Raw.nullAddress() then panic("a processor is idle at the ask")
 	// Under main's hold of the lock: this wake takes none.
 	greenReady(second)
 	unlock(scheduler, offset: schedLockOffset)
 	testAwaitRun(scheduler, shared: shared, readied: 2, lost: "two readies beside a standing ask left no ask for the thread that idles")
 	_ = greenAwait(partner)
-	_ = greenAwait(first)
-	_ = greenAwait(second)
+	_ = greenAwait(__Raw.addressBits(first))
+	_ = greenAwait(__Raw.addressBits(second))
 end 'testSecondReadyWhileTheAskStands'
 
-function testReadyBesideAnIdleProcessor(scheduler Count, shared Count)
+function testReadyBesideAnIdleProcessor(scheduler __Address, shared __Address)
 	testSettle(scheduler, shared: shared)
 	let readied = testSpawnCounted(shared)
-	__Raw.storeRelease(scheduler, offset: schedNeedSpinningOffset, value: set)
+	__Raw.storeReleaseAt(scheduler, offset: schedNeedSpinningOffset, value: set)
 	greenReady(readied)
 	testAwaitRun(scheduler, shared: shared, readied: 1, lost: "a ready beside an idle processor started no thread for the ask that stood")
-	_ = greenAwait(readied)
+	_ = greenAwait(__Raw.addressBits(readied))
 end 'testReadyBesideAnIdleProcessor'
 
 // testSettle returns once every other thread has stopped, with no ask left and the record clear.
-function testSettle(scheduler Count, shared Count)
+function testSettle(scheduler __Address, shared __Address)
 	while threadsRunning(scheduler) != testAlone 'running'
 		__Raw.spinPause()
 	end 'running'
-	__Raw.storeRelease(scheduler, offset: schedNeedSpinningOffset, value: unset)
-	__Raw.storeWord(shared, offset: testMetOffset, value: unset)
-	__Raw.storeWord(shared, offset: testGoOffset, value: unset)
-	__Raw.storeWord(shared, offset: testLockOffset, value: 0)
-	__Raw.storeWord(shared, offset: testRanOffset, value: 0)
+	__Raw.storeReleaseAt(scheduler, offset: schedNeedSpinningOffset, value: unset)
+	__Raw.storeWordAt(shared, offset: testMetOffset, value: unset)
+	__Raw.storeWordAt(shared, offset: testGoOffset, value: unset)
+	__Raw.storeWordAt(shared, offset: testLockOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testRanOffset, value: 0)
 end 'testSettle'
 
 // testHoldPartnerPastItsLook runs the partner on the other processor and ends it, and returns with the scheduler's lock held once
 // that processor's thread waits for it to idle the processor.
-function testHoldPartnerPastItsLook(scheduler Count, shared Count, partner Count)
-	greenReady(partner)
-	while __Raw.loadAcquire(shared, offset: testMetOffset) == unset 'meeting'
+function testHoldPartnerPastItsLook(scheduler __Address, shared __Address, partner Count)
+	greenReady(__Raw.addressFromBits(partner))
+	while __Raw.loadAcquireAt(shared, offset: testMetOffset) == unset 'meeting'
 		__Raw.spinPause()
 	end 'meeting'
 	lock(scheduler, offset: schedLockOffset)
-	countSpinning(scheduler)
-	__Raw.storeRelease(shared, offset: testGoOffset, value: set)
+	countSpinning(__Raw.addressBits(scheduler))
+	__Raw.storeReleaseAt(shared, offset: testGoOffset, value: set)
 	while not bitsSet(scheduler, offset: schedLockOffset, bits: mutexSpinning or mutexSleeping) 'looking'
 		__Raw.spinPause()
 	end 'looking'
-	_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
+	_ = __Raw.atomicAddAt(scheduler, offset: schedSpinningOffset, value: stepDown)
 end 'testHoldPartnerPastItsLook'
 
-function testAwaitRun(scheduler Count, shared Count, readied Count, lost String)
-	while __Raw.loadAcquire(shared, offset: testRanOffset) != readied 'waiting'
+function testAwaitRun(scheduler __Address, shared __Address, readied Count, lost String)
+	while __Raw.loadAcquireAt(shared, offset: testRanOffset) != readied 'waiting'
 		// The count of threads is read first: a thread that has stopped ran what it took before.
-		if threadsRunning(scheduler) == testAlone and __Raw.loadAcquire(shared, offset: testRanOffset) != readied then panic("{lost}")
+		if threadsRunning(scheduler) == testAlone and __Raw.loadAcquireAt(shared, offset: testRanOffset) != readied then panic("{lost}")
 		__Raw.spinPause()
 	end 'waiting'
 end 'testAwaitRun'
 
-function testSpawn(code Count, argument Count) returns Count
+function testSpawn(code Count, argument __Address) returns Count
 	let g = greenSpawn(code)
-	greenSetArgument(g, index: 0, value: argument)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(argument))
 	return g
 end 'testSpawn'
 
-function testSpawnCounted(shared Count) returns Count
-	return testSpawn(__Raw.codeAddress("testCounter"), argument: __Raw.wrappingAdd(shared, right: testRanOffset))
+function testSpawnCounted(shared __Address) returns __Address
+	return __Raw.addressFromBits(testSpawn(__Raw.codeAddress("testCounter"), argument: __Raw.displace(shared, bytes: testRanOffset)))
 end 'testSpawnCounted'
 
-function testPartner(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+function testPartner(g __Address) returns Count
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 	lock(shared, offset: testLockOffset)
-	__Raw.storeRelease(shared, offset: testMetOffset, value: set)
-	while __Raw.loadAcquire(shared, offset: testGoOffset) == unset 'held'
+	__Raw.storeReleaseAt(shared, offset: testMetOffset, value: set)
+	while __Raw.loadAcquireAt(shared, offset: testGoOffset) == unset 'held'
 		__Raw.spinPause()
 	end 'held'
 	unlock(shared, offset: testLockOffset)
 	return 0
 end 'testPartner'
 
-function testCounter(g Count) returns Count
-	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
+function testCounter(g __Address) returns Count
+	_ = __Raw.atomicAdd(greenArgument(__Raw.addressBits(g), index: 0), offset: 0, value: 1)
 	return 0
 end 'testCounter'
 

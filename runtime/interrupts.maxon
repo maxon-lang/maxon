@@ -147,7 +147,7 @@
 	// interruptHandlerAddress is the address of rt.interruptHandler, which the entry keeps in the main thread's context. A program built
 	// by a compiler that emits no handler has 0 there, and no way to name a watch either: such a compiler knows no interruptWatch.
 	function interruptHandlerAddress() returns Count
-		let handler = __Raw.loadWord(mainContext(__Raw.threadContext()), offset: contextInterruptHandlerOffset)
+		let handler = __Raw.loadWord(__Raw.addressBits(mainContext(__Raw.threadContextRecord())), offset: contextInterruptHandlerOffset)
 		if handler == 0 then panic("a watch of interrupts in a program whose compiler emitted no interrupt handler: build it with a compiler that has interrupts")
 		return handler
 	end 'interruptHandlerAddress'
@@ -167,10 +167,10 @@
 	#if os(Linux)
 		// interruptsReady makes the hub before a watch of the runtime's own, and gives 0, or -errno where the system refuses it.
 		function interruptsReady() returns Count
-			let scheduler = schedulerOf(__Raw.threadContext())
-			if __Raw.loadAcquire(scheduler, offset: schedInterruptsOffset) != hubNone then return 0
+			let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
+			if __Raw.loadAcquire(__Raw.addressBits(scheduler), offset: schedInterruptsOffset) != hubNone then return 0
 			mutexLock(scheduler, offset: schedInterruptsLockOffset)
-			let hub = hubMade(scheduler)
+			let hub = hubMade(__Raw.addressBits(scheduler))
 			mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
 			return hub if failed(hub) else 0
 		end 'interruptsReady'
@@ -180,29 +180,29 @@
 	function hubMake() returns Count
 		let hub = keep(hubBytes)
 		#if os(macOS)
-			let ends = __Raw.wrappingAdd(hub, right: hubScratchOffset)
+			let ends = __Raw.wrappingAdd(__Raw.addressBits(hub), right: hubScratchOffset)
 			if not eventPipe(ends) then panic("cannot make the pipe that interrupts wake the runtime by")
 			let reader = __Raw.loadWord(ends, offset: 0)
 			let entry = eventRegister(reader, kind: entryKindHandle)
 			if entry == noEntry then panic("cannot register the pipe that interrupts wake the runtime by")
-			__Raw.storeWord(hub, offset: hubReaderOffset, value: reader)
-			__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(ends, offset: wordBytes))
-			__Raw.storeWord(hub, offset: interruptEntryOffset, value: entryKey(entry))
+			__Raw.storeWord(__Raw.addressBits(hub), offset: hubReaderOffset, value: reader)
+			__Raw.storeWord(__Raw.addressBits(hub), offset: interruptWakeOffset, value: __Raw.loadWord(ends, offset: wordBytes))
+			__Raw.storeWord(__Raw.addressBits(hub), offset: interruptEntryOffset, value: entryKey(entry))
 		#else
 			let entry = eventUserTried()
 			if failed(entry) 'refused'
 				unkeep(hub, bytes: hubBytes)
 				return entry
 			end 'refused'
-			__Raw.storeWord(hub, offset: interruptEntryOffset, value: entryKey(entry))
+			__Raw.storeWord(__Raw.addressBits(hub), offset: interruptEntryOffset, value: entryKey(entry))
 			#if os(Windows)
-				__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedEventQueueOffset))
+				__Raw.storeWord(__Raw.addressBits(hub), offset: interruptWakeOffset, value: __Raw.loadWord(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))), offset: schedEventQueueOffset))
 			#endif
 			#if os(Linux)
-				__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(entry, offset: entryHandleOffset))
+				__Raw.storeWord(__Raw.addressBits(hub), offset: interruptWakeOffset, value: __Raw.loadWord(entry, offset: entryHandleOffset))
 			#endif
 		#endif
-		return hub
+		return __Raw.addressBits(hub)
 	end 'hubMake'
 
 	// interruptsWatched is the set of the signals that a watch has, for a thread that starts (setThreadIdentity), 0 before any watch.
@@ -225,57 +225,57 @@
 	// interruptWatchMade is osInterruptWatch of a set that may name the runtime's own signals too, for the runtime itself.
 	function interruptWatchMade(mask Count, record Count) returns Count
 		_ = interruptHandlerAddress()
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		mutexLock(scheduler, offset: schedInterruptsLockOffset)
-		let hub = hubMade(scheduler)
+		let hub = hubMade(__Raw.addressBits(scheduler))
 		if failed(hub) then panic("the system refused what interrupts wake the runtime by: os error {errnoOf(hub)}")
 		let watch = allocUncounted(sigWatchBytes)
-		__Raw.storeWord(watch, offset: sigWatchMaskOffset, value: mask)
-		__Raw.storeWord(watch, offset: sigWatchEntryOffset, value: eventKickedNew())
-		__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 1)
-		let listed = record != 0 and recordListed(watch, record: record)
-		lock(hub, offset: hubLockOffset)
+		__Raw.storeWord(__Raw.addressBits(watch), offset: sigWatchMaskOffset, value: mask)
+		__Raw.storeWord(__Raw.addressBits(watch), offset: sigWatchEntryOffset, value: eventKickedNew())
+		__Raw.storeWord(__Raw.addressBits(watch), offset: sigWatchHoldsOffset, value: 1)
+		let listed = record != 0 and recordListed(__Raw.addressBits(watch), record: record)
+		lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		if not actionsTaken(hub, mask: mask) 'refused'
 			var dropped = 0 as Count
 			if listed 'drop'
-				setPostedMark(record, bit: postedCancelled)
+				setPostedMark(__Raw.addressFromBits(record), bit: postedCancelled)
 				dropped = record
-				__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 2)
+				__Raw.storeWord(__Raw.addressBits(watch), offset: sigWatchHoldsOffset, value: 2)
 			end 'drop'
-			let last = sigWatchLetGo(watch)
-			unlock(hub, offset: hubLockOffset)
+			let last = sigWatchLetGo(__Raw.addressBits(watch))
+			unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 			mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
-			if dropped != 0 then postedQueue(dropped)
-			eventKickedFree(__Raw.loadWord(watch, offset: sigWatchEntryOffset))
+			if dropped != 0 then postedQueue(__Raw.addressFromBits(dropped))
+			eventKickedFree(__Raw.loadWord(__Raw.addressBits(watch), offset: sigWatchEntryOffset))
 			if last then freeUncounted(watch)
 			return interruptRefused
 		end 'refused'
 		if listed 'armed'
-			__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: record)
-			__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchArmed)
-			__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 2)
+			__Raw.storeWord(__Raw.addressBits(watch), offset: sigWatchRecordOffset, value: record)
+			__Raw.storeWord(__Raw.addressBits(watch), offset: sigWatchStateOffset, value: sigWatchArmed)
+			__Raw.storeWord(__Raw.addressBits(watch), offset: sigWatchHoldsOffset, value: 2)
 		end 'armed'
-		listPush(hub, head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
+		listPush(__Raw.addressFromBits(hub), head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
 		if __Raw.loadWord(hub, offset: hubGreenOffset) == 0 'start'
 			let g = greenSpawn(__Raw.codeAddress("interruptHubMain"))
 			greenSetArgument(g, index: 0, value: hub)
 			__Raw.storeRelease(hub, offset: hubGreenOffset, value: g)
-			greenReady(g)
+			greenReady(__Raw.addressFromBits(g))
 		end 'start'
-		unlock(hub, offset: hubLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
-		return watch
+		return __Raw.addressBits(watch)
 	end 'interruptWatchMade'
 
 	// recordListed names the watch in a posted record and lists it on its service's armed list, and says whether it did: a service
 	// that has ended lists none, and the record, which names nothing, is queued at once, cancelled, so its thunk drops what it holds.
 	function recordListed(watch Count, record Count) returns bool
-		setPostedMark(record, bit: postedOnInterrupt)
+		setPostedMark(__Raw.addressFromBits(record), bit: postedOnInterrupt)
 		__Raw.storeWord(record, offset: postedInterruptOffset(), value: watch)
 		if armedListAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), record: record) then return true
 		clearPostedMark(record, bit: postedOnInterrupt)
 		__Raw.storeWord(record, offset: postedInterruptOffset(), value: 0)
-		postedQueue(record)
+		postedQueue(__Raw.addressFromBits(record))
 		return false
 	end 'recordListed'
 
@@ -327,7 +327,7 @@
 		var signal = 1 as Count
 		while signal < interruptSignalLimit 'counts'
 			if (mask and signalBit(signal)) != 0 'watched'
-				let count = addWord(hub, offset: signalSlot(hubCountsOffset, signal: signal, slotBytes: wordBytes), change: change)
+				let count = addWord(__Raw.addressFromBits(hub), offset: signalSlot(hubCountsOffset, signal: signal, slotBytes: wordBytes), change: change)
 				if count == 0 then unwatched = unwatched or signalBit(signal)
 			end 'watched'
 			signal = signal + 1
@@ -380,11 +380,11 @@
 		// the action which the hub found and gives back: the handler stays the action. The interrupts' mutex keeps a first watch out, which
 		// would find the old action and install its handler between the look at the hub and the change.
 		function actionDefaulted(signal Count) returns bool
-			let scheduler = schedulerOf(__Raw.threadContext())
+			let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 			mutexLock(scheduler, offset: schedInterruptsLockOffset)
-			let hub = __Raw.loadWord(scheduler, offset: schedInterruptsOffset)
+			let hub = __Raw.loadWord(__Raw.addressBits(scheduler), offset: schedInterruptsOffset)
 			let watched = hub != hubNone and (__Raw.loadAcquire(hub, offset: interruptWatchedOffset) and signalBit(signal)) != 0
-			if watched then fillWords(__Raw.wrappingAdd(hub, right: signalSlot(hubActionsOffset, signal: signal, slotBytes: hubActionBytes)), bytes: hubActionBytes, word: signalDefault)
+			if watched then fillWords(__Raw.addressFromBits(__Raw.wrappingAdd(hub, right: signalSlot(hubActionsOffset, signal: signal, slotBytes: hubActionBytes))), bytes: hubActionBytes, word: signalDefault)
 			let defaulted = watched or setAction(signal, handler: signalDefault, flags: noFlags)
 			mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
 			return defaulted
@@ -455,7 +455,7 @@
 
 	// sigWatchLetGo takes one off a watch's holds, under the hub's lock, and says whether that was the last.
 	function sigWatchLetGo(watch Count) returns bool
-		let holds = addWord(watch, offset: sigWatchHoldsOffset, change: stepDown)
+		let holds = addWord(__Raw.addressFromBits(watch), offset: sigWatchHoldsOffset, change: stepDown)
 		return holds == 0
 	end 'sigWatchLetGo'
 
@@ -492,9 +492,9 @@
 
 	// hubDelivers gives the signals that came to their watches (hubGives).
 	function hubDelivers(hub Count)
-		lock(hub, offset: hubLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		hubGives(hub, watched: __Raw.loadWord(hub, offset: interruptWatchedOffset))
-		unlock(hub, offset: hubLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 	end 'hubDelivers'
 
 	// hubGives takes the word of each signal of the watched set that the handler set, and gives each signal that came to every watch of it,
@@ -530,7 +530,7 @@
 		let record = __Raw.loadWord(watch, offset: sigWatchRecordOffset)
 		if record == 0 or __Raw.loadWord(watch, offset: sigWatchStateOffset) != sigWatchArmed then return
 		__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchPosted)
-		postedQueue(record)
+		postedQueue(__Raw.addressFromBits(record))
 	end 'watchPosts'
 
 	// osInterruptNext parks the running green thread until a signal of a watch is pending, takes the lowest and gives its number;
@@ -543,15 +543,15 @@
 		if ms != 0 then deadline = eventDeadline(try ms * nanosPerMilli otherwise panic("a deadline past the end of the clock"))
 		var spent = false
 		while true 'next'
-			lock(hub, offset: hubLockOffset)
+			lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 			let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
 			if pending != 0 'taken'
 				let signal = lowestSignal(pending)
 				__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: __Raw.wrappingSub(pending, right: signalBit(signal)))
-				unlock(hub, offset: hubLockOffset)
+				unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 				return signal
 			end 'taken'
-			unlock(hub, offset: hubLockOffset)
+			unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 			if spent then return interruptExpired
 			let status = eventWait(entry, mode: eventRead, deadline: deadline)
 			spent = status == eventExpired
@@ -586,11 +586,11 @@
 	function osInterruptTake(watch Count) returns Count
 		let hub = hubOf()
 		waitingHandled(hub)
-		lock(hub, offset: hubLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		hubGives(hub, watched: __Raw.loadWord(hub, offset: interruptWatchedOffset))
 		let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
 		__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: 0)
-		unlock(hub, offset: hubLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		return pending
 	end 'osInterruptTake'
 
@@ -600,14 +600,14 @@
 	function osInterruptRearm(watch Count, record Count)
 		let hub = hubOf()
 		if not recordListed(watch, record: record) then return
-		lock(hub, offset: hubLockOffset)
-		_ = addWord(watch, offset: sigWatchHoldsOffset, change: 1)
+		lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
+		_ = addWord(__Raw.addressFromBits(watch), offset: sigWatchHoldsOffset, change: 1)
 		let dropped = watchDropsRecord(watch)
 		__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: record)
 		__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchArmed)
 		if __Raw.loadWord(watch, offset: sigWatchPendingOffset) != 0 then watchPosts(watch)
-		unlock(hub, offset: hubLockOffset)
-		if dropped != 0 then postedQueue(dropped)
+		unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
+		if dropped != 0 then postedQueue(__Raw.addressFromBits(dropped))
 	end 'osInterruptRearm'
 
 	// watchDropsRecord drops the record a watch has, under the hub's lock: it is marked cancelled, which its start drops it by, and
@@ -616,7 +616,7 @@
 		let record = __Raw.loadWord(watch, offset: sigWatchRecordOffset)
 		if record == 0 then return 0
 		__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: 0)
-		setPostedMark(record, bit: postedCancelled)
+		setPostedMark(__Raw.addressFromBits(record), bit: postedCancelled)
 		if __Raw.loadWord(watch, offset: sigWatchStateOffset) == sigWatchArmed then return record
 		return 0
 	end 'watchDropsRecord'
@@ -635,16 +635,16 @@
 	function osInterruptCancel(watch Count) returns Count
 		let hub = hubOf()
 		let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
-		if usersCount(entry, users: entryWaitingOffset) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
-		let scheduler = schedulerOf(__Raw.threadContext())
+		if usersCount(__Raw.addressFromBits(entry), users: entryWaitingOffset) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		mutexLock(scheduler, offset: schedInterruptsLockOffset)
 		waitingHandled(hub)
-		lock(hub, offset: hubLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		let dropped = watchDropsRecord(watch)
 		let unwatched = stepWatchCounts(hub, mask: __Raw.loadWord(watch, offset: sigWatchMaskOffset), change: stepDown)
 		actionsGivenBack(hub, mask: unwatched)
 		watchedLetGo(hub, signals: unwatched)
-		let listed = listRemove(hub, head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
+		let listed = listRemove(__Raw.addressFromBits(hub), head: hubWatchesOffset, item: __Raw.addressFromBits(watch), link: sigWatchNextOffset)
 		if not listed then panic("a watch of interrupts is cancelled that the hub does not hold")
 		let untaken = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
 		var ended = 0 as Count
@@ -654,12 +654,12 @@
 			eventKick(hubEntry(hub))
 		end 'last'
 		let last = sigWatchLetGo(watch)
-		unlock(hub, offset: hubLockOffset)
-		if dropped != 0 then postedQueue(dropped)
+		unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
+		if dropped != 0 then postedQueue(__Raw.addressFromBits(dropped))
 		if ended != 0 then _ = greenAwait(ended)
 		mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
 		eventKickedFree(entry)
-		if last then freeUncounted(watch)
+		if last then freeUncounted(__Raw.addressFromBits(watch))
 		return untaken
 	end 'osInterruptCancel'
 
@@ -668,11 +668,11 @@
 	function interruptRecordStarts(record Count)
 		let watch = __Raw.loadWord(record, offset: postedInterruptOffset())
 		let hub = hubOf()
-		lock(hub, offset: hubLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		if __Raw.loadWord(watch, offset: sigWatchRecordOffset) == record then __Raw.storeWord(watch, offset: sigWatchRecordOffset, value: 0)
 		let last = sigWatchLetGo(watch)
-		unlock(hub, offset: hubLockOffset)
-		if last then freeUncounted(watch)
+		unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
+		if last then freeUncounted(__Raw.addressFromBits(watch))
 	end 'interruptRecordStarts'
 
 	// interruptDisarm is what the end of a service does to a watch that one of its listed records names, under the service's armed list's lock:
@@ -680,11 +680,11 @@
 	function interruptDisarm(record Count)
 		let watch = __Raw.loadWord(record, offset: postedInterruptOffset())
 		let hub = hubOf()
-		lock(hub, offset: hubLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		var dropped = 0 as Count
 		if __Raw.loadWord(watch, offset: sigWatchRecordOffset) == record then dropped = watchDropsRecord(watch)
-		unlock(hub, offset: hubLockOffset)
-		if dropped != 0 then postedQueue(dropped)
+		unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
+		if dropped != 0 then postedQueue(__Raw.addressFromBits(dropped))
 	end 'interruptDisarm'
 
 	// osInterruptIgnored is whether the action of a signal is to ignore it, Go's signal.Ignored: as the process was started with it, or
@@ -722,13 +722,13 @@
 		function startNoted(waiting Count)
 			let hub = hubOf()
 			if hub == hubNone then return
-			lock(hub, offset: hubLockOffset)
+			lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 			var early = __Raw.loadWord(hub, offset: hubCameOffset)
 			for signal in 1 upto interruptSignalLimit 'untaken'
 				if (waiting and signalSetBit(signal)) != 0 or __Raw.loadAcquire(hub, offset: signalSlot(interruptPendingOffset, signal: signal, slotBytes: wordBytes)) != 0 then early = early or signalBit(signal)
 			end 'untaken'
 			__Raw.storeWord(hub, offset: hubEarlyOffset, value: early)
-			unlock(hub, offset: hubLockOffset)
+			unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 		end 'startNoted'
 
 		// leadNoted notes, as a run is about to start, whether this process leads the session of a terminal (groupHad).
@@ -752,11 +752,11 @@
 		function groupHad(signal Count) returns bool
 			let hub = hubOf()
 			if hub == hubNone then return true
-			lock(hub, offset: hubLockOffset)
+			lock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 			let early = __Raw.loadWord(hub, offset: hubEarlyOffset)
 			__Raw.storeWord(hub, offset: hubEarlyOffset, value: early and not signalBit(signal))
 			__Raw.storeWord(hub, offset: hubCameOffset, value: __Raw.loadWord(hub, offset: hubCameOffset) and not signalBit(signal))
-			unlock(hub, offset: hubLockOffset)
+			unlock(__Raw.addressFromBits(hub), offset: hubLockOffset)
 			if (early and signalBit(signal)) != 0 then return false
 			return signal != linuxSighup or wordAt(hub, offset: hubLeadsOffset) == unset or leadsTerminal()
 		end 'groupHad'

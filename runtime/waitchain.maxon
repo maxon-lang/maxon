@@ -62,18 +62,18 @@ function waitTargetsOf(reason Count) returns WaitTargets
 end 'waitTargetsOf'
 
 // writeWaitChain writes the blank line and the chain that follow the fatal error of a deadlock.
-function writeWaitChain(scheduler Count)
-	let report = __Raw.frameBuffer(chainFrameBytes)
+function writeWaitChain(scheduler __Address)
+	let report = __Raw.frameBufferAt(chainFrameBytes)
 	chainBegins(report)
-	let mainGreen = __Raw.loadAcquire(scheduler, offset: schedMainGreenOffset)
-	if mainGreen != noGreen and chainWaits(mainGreen) then walkFrom(report, root: mainGreen)
-	let roots = __Raw.frameBuffer(chainRootsBytes)
+	let mainGreen = __Raw.loadAddressAcquire(scheduler, offset: schedMainGreenOffset)
+	if mainGreen != __Raw.nullAddress() and chainWaits(mainGreen) then walkFrom(report, root: mainGreen)
+	let roots = __Raw.frameBufferAt(chainRootsBytes)
 	var after = 0 as Count
 	while true 'batches'
 		let count = collectRoots(scheduler, roots: roots, after: after)
 		for slot in 0 upto count 'roots'
 			let g = rootAt(roots, slot: slot)
-			if __Raw.loadWord(g, offset: greenWalkOffset) == 0 then walkFrom(report, root: g)
+			if __Raw.loadWordAt(g, offset: greenWalkOffset) == 0 then walkFrom(report, root: g)
 		end 'roots'
 		if count < chainRootsBatch then return
 		after = greenId(rootAt(roots, slot: __Raw.wrappingSub(count, right: 1)))
@@ -82,8 +82,8 @@ end 'writeWaitChain'
 
 // writeWaitAlone writes the blank line and the one line that follow the fatal error of a deadlock in a program of one thread, which has no
 // green thread and so no start to name it by, and waits on nothing that has a target.
-function writeWaitAlone(reason Count, subject Count)
-	let report = __Raw.frameBuffer(chainFrameBytes)
+function writeWaitAlone(reason Count, subject __Address)
+	let report = __Raw.frameBufferAt(chainFrameBytes)
 	chainBegins(report)
 	chainText(report, text: waitMainName)
 	chainReason(report, reason: reason, subject: subject)
@@ -91,59 +91,59 @@ function writeWaitAlone(reason Count, subject Count)
 end 'writeWaitAlone'
 
 // chainBegins makes a report's frame empty and writes the blank line before the chain.
-function chainBegins(report Count)
-	__Raw.storeWord(report, offset: chainAtOffset, value: 0)
-	__Raw.storeWord(report, offset: chainServicesOffset, value: 0)
+function chainBegins(report __Address)
+	__Raw.storeWordAt(report, offset: chainAtOffset, value: 0)
+	__Raw.storeWordAt(report, offset: chainServicesOffset, value: 0)
 	chainEnd(report)
 end 'chainBegins'
 
 // chainReason writes what follows a thread's name: the text of the reason it waits for, and the file where that is a file's lock.
-function chainReason(report Count, reason Count, subject Count)
+function chainReason(report __Address, reason Count, subject __Address)
 	chainText(report, text: " ")
 	chainText(report, text: waitReasonText(reason))
 	if reason != fileLockWaitReason then return
 	chainText(report, text: " ")
-	chainPut(report, bytes: __Raw.wrappingAdd(subject, right: fileLockPathOffset), length: __Raw.loadWord(subject, offset: fileLockPathLengthOffset))
+	chainPut(report, bytes: __Raw.displace(subject, bytes: fileLockPathOffset), length: __Raw.loadWordAt(subject, offset: fileLockPathLengthOffset))
 	chainText(report, text: waitFileLockEnd)
 end 'chainReason'
 
 // walkFrom writes the line of root and of each green thread that waits for what it waits for, depth first: each one's line comes
 // before the lines of the threads it names, which the walk takes in the order the line names them, and a thread that an earlier branch
 // reached is not written again.
-function walkFrom(report Count, root Count)
-	__Raw.storeWord(root, offset: greenWalkOffset, value: walkRoot)
+function walkFrom(report __Address, root __Address)
+	__Raw.storeWordAt(root, offset: greenWalkOffset, value: walkRoot)
 	chainClause(report, g: root)
 	var at = root
 	while true 'walk'
 		let child = chainChild(at)
-		if child != noGreen 'down'
-			__Raw.storeWord(child, offset: greenWalkOffset, value: at)
+		if child != __Raw.nullAddress() 'down'
+			__Raw.storeWordAt(child, offset: greenWalkOffset, value: __Raw.addressBits(at))
 			chainClause(report, g: child)
 			at = child
 			continue 'walk'
 		end 'down'
-		let link = __Raw.loadWord(at, offset: greenWalkOffset)
-		__Raw.storeWord(at, offset: greenWalkOffset, value: link or walkFinished)
+		let link = __Raw.loadWordAt(at, offset: greenWalkOffset)
+		__Raw.storeWordAt(at, offset: greenWalkOffset, value: link or walkFinished)
 		if link == walkRoot then return
-		at = link
+		at = __Raw.addressFromBits(link)
 	end 'walk'
 end 'walkFrom'
 
 // collectRoots puts in roots the green threads that wait and the walk has not reached, whose ids are past after, the least ids
 // first and at most chainRootsBatch of them, and gives how many.
-function collectRoots(scheduler Count, roots Count, after Count) returns Count
+function collectRoots(scheduler __Address, roots __Address, after Count) returns Count
 	var count = 0 as Count
-	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
-	while g != noGreen 'greens'
-		if chainWaits(g) and __Raw.loadWord(g, offset: greenWalkOffset) == 0 and greenId(g) > after then count = insertRoot(roots, count: count, g: g)
-		g = __Raw.loadWord(g, offset: greenAllNextOffset)
+	var g = __Raw.loadAddressAcquire(scheduler, offset: schedAllGreensOffset)
+	while g != __Raw.nullAddress() 'greens'
+		if chainWaits(g) and __Raw.loadWordAt(g, offset: greenWalkOffset) == 0 and greenId(g) > after then count = insertRoot(roots, count: count, g: g)
+		g = __Raw.loadAddress(g, offset: greenAllNextOffset)
 	end 'greens'
 	return count
 end 'collectRoots'
 
 // insertRoot puts g among the first count of the roots in the order of their ids, which are all different, and gives the new count:
 // g is left out where the roots are full and each has a lower id.
-function insertRoot(roots Count, count Count, g Count) returns Count
+function insertRoot(roots __Address, count Count, g __Address) returns Count
 	let id = greenId(g)
 	var place = count
 	if count == chainRootsBatch 'full'
@@ -152,37 +152,37 @@ function insertRoot(roots Count, count Count, g Count) returns Count
 		place = last
 	end 'full'
 	while place > 0 and greenId(rootAt(roots, slot: __Raw.wrappingSub(place, right: 1))) > id 'shift'
-		__Raw.storeWord(roots, offset: frameWordsBytes(place), value: rootAt(roots, slot: __Raw.wrappingSub(place, right: 1)))
+		__Raw.storeAddress(roots, offset: frameWordsBytes(place), value: rootAt(roots, slot: __Raw.wrappingSub(place, right: 1)))
 		place = __Raw.wrappingSub(place, right: 1)
 	end 'shift'
-	__Raw.storeWord(roots, offset: frameWordsBytes(place), value: g)
+	__Raw.storeAddress(roots, offset: frameWordsBytes(place), value: g)
 	return __Raw.wrappingAdd(count, right: 1) if count < chainRootsBatch else count
 end 'insertRoot'
 
-function rootAt(roots Count, slot Count) returns Count
-	return __Raw.loadWord(roots, offset: frameWordsBytes(slot))
+function rootAt(roots __Address, slot Count) returns __Address
+	return __Raw.loadAddress(roots, offset: frameWordsBytes(slot))
 end 'rootAt'
 
-function greenId(g Count) returns Count
-	return __Raw.loadAcquire(g, offset: greenIdOffset)
+function greenId(g __Address) returns Count
+	return __Raw.loadAcquireAt(g, offset: greenIdOffset)
 end 'greenId'
 
 // chainWaits is whether a green thread has parked: its park's reason and subject are those of the wait it is in only then, as a
 // record that was used before holds the words of its last park.
-function chainWaits(g Count) returns bool
+function chainWaits(g __Address) returns bool
 	return greenStatus(g) == greenWaiting
 end 'chainWaits'
 
 // chainOnPath is whether the walk has reached a green thread and not yet left it.
-function chainOnPath(g Count) returns bool
-	let word = __Raw.loadWord(g, offset: greenWalkOffset)
+function chainOnPath(g __Address) returns bool
+	let word = __Raw.loadWordAt(g, offset: greenWalkOffset)
 	return word != 0 and (word and walkFinished) == 0
 end 'chainOnPath'
 
 // waitTargetCursor is the cursor of the first target at or after from of what a parked green thread waits on, or noTargetCursor.
-function waitTargetCursor(g Count, from Count) returns Count
-	let subject = __Raw.loadWord(g, offset: greenParkSubjectOffset)
-	return match waitTargetsOf(__Raw.loadWord(g, offset: greenParkReasonOffset)) 'targets'
+function waitTargetCursor(g __Address, from Count) returns Count
+	let subject = __Raw.loadAddress(g, offset: greenParkSubjectOffset)
+	return match waitTargetsOf(__Raw.loadWordAt(g, offset: greenParkReasonOffset)) 'targets'
 		awaited gives 0 if from == 0 else noTargetCursor
 		selected gives selectedCursor(subject, from: from)
 		joined gives joinedCursor(subject, from: from)
@@ -191,81 +191,81 @@ function waitTargetCursor(g Count, from Count) returns Count
 end 'waitTargetCursor'
 
 // waitTargetAt is the promise or the part at a cursor that waitTargetCursor gave.
-function waitTargetAt(g Count, cursor Count) returns Count
-	let subject = __Raw.loadWord(g, offset: greenParkSubjectOffset)
-	return match waitTargetsOf(__Raw.loadWord(g, offset: greenParkReasonOffset)) 'targets'
+function waitTargetAt(g __Address, cursor Count) returns __Address
+	let subject = __Raw.loadAddress(g, offset: greenParkSubjectOffset)
+	return match waitTargetsOf(__Raw.loadWordAt(g, offset: greenParkReasonOffset)) 'targets'
 		awaited gives subject
-		selected gives awaitedAt(__Raw.loadWord(subject, offset: selectorArrayOffset), promise: noGreen, index: cursor)
+		selected gives awaitedAt(__Raw.loadAddress(subject, offset: selectorArrayOffset), promise: __Raw.nullAddress(), index: cursor)
 		joined gives ownedGreen(subject, from: cursor)
 		nothing gives panic("a green thread that waits on no promise has no target")
 	end 'targets'
 end 'waitTargetAt'
 
 // selectedCursor is the first slot of an awaitAny's array at or after from that still holds a promise.
-function selectedCursor(selector Count, from Count) returns Count
-	let array = __Raw.loadWord(selector, offset: selectorArrayOffset)
+function selectedCursor(selector __Address, from Count) returns Count
+	let array = __Raw.loadAddress(selector, offset: selectorArrayOffset)
 	var slot = from
 	while slot < awaitedCount(array) 'slots'
-		if awaitedAt(array, promise: noGreen, index: slot) != noGreen then return slot
+		if awaitedAt(array, promise: __Raw.nullAddress(), index: slot) != __Raw.nullAddress() then return slot
 		slot = __Raw.wrappingAdd(slot, right: 1)
 	end 'slots'
 	return noTargetCursor
 end 'selectedCursor'
 
 // joinedCursor is the id of the first part of a loop's job at or after from that waits.
-function joinedCursor(job Count, from Count) returns Count
+function joinedCursor(job __Address, from Count) returns Count
 	let part = ownedGreen(job, from: from)
-	if part == noGreen then return noTargetCursor
+	if part == __Raw.nullAddress() then return noTargetCursor
 	return greenId(part)
 end 'joinedCursor'
 
 // serviceOf is the service whose behaviour a green thread runs, noService for a thread that runs none.
-function serviceOf(g Count) returns Count
-	if __Raw.loadWord(g, offset: greenKindOffset) != greenBehaviour or isPart(g) then return noService
-	return __Raw.loadWord(g, offset: greenServiceOffset)
+function serviceOf(g __Address) returns __Address
+	if __Raw.loadWordAt(g, offset: greenKindOffset) != greenBehaviour or isPart(g) then return __Raw.nullAddress()
+	return __Raw.loadAddress(g, offset: greenServiceOffset)
 end 'serviceOf'
 
 // ownerOf is what a green thread that runs a behaviour holds or belongs to: the job of a loop for its part, otherwise its service.
-function ownerOf(g Count) returns Count
-	if isPart(g) then return __Raw.loadWord(__Raw.loadWord(g, offset: greenArgOffset), offset: partJobOffset)
+function ownerOf(g __Address) returns __Address
+	if isPart(g) then return __Raw.loadAddress(__Raw.loadAddress(g, offset: greenArgOffset), offset: partJobOffset)
 	return serviceOf(g)
 end 'ownerOf'
 
 // ownedGreen is the green thread of least id at or above from that waits in a behaviour of an owner, a service or a job, or noGreen:
 // the thread that holds a service, and a part of a loop, which the join waits for.
-function ownedGreen(owner Count, from Count) returns Count
-	var found = noGreen
-	var g = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllGreensOffset)
-	while g != noGreen 'greens'
-		if chainWaits(g) and ownerOf(g) == owner and greenId(g) >= from and (found == noGreen or greenId(g) < greenId(found)) then found = g
-		g = __Raw.loadWord(g, offset: greenAllNextOffset)
+function ownedGreen(owner __Address, from Count) returns __Address
+	var found = __Raw.nullAddress()
+	var g = __Raw.loadAddressAcquire(schedulerOfThread(), offset: schedAllGreensOffset)
+	while g != __Raw.nullAddress() 'greens'
+		if chainWaits(g) and ownerOf(g) == owner and greenId(g) >= from and (found == __Raw.nullAddress() or greenId(g) < greenId(found)) then found = g
+		g = __Raw.loadAddress(g, offset: greenAllNextOffset)
 	end 'greens'
 	return found
 end 'ownedGreen'
 
 // promiseThread is the green thread that waits and that the promise p is waiting on: p itself, or the thread that holds the
 // service of a reply or of a stop, noGreen where none does.
-function promiseThread(p Count) returns Count
-	if isCell(p) then return ownedGreen(__Raw.loadWord(p, offset: cellServiceOffset), from: 0)
+function promiseThread(p __Address) returns __Address
+	if isCell(p) then return ownedGreen(__Raw.loadAddress(p, offset: cellServiceOffset), from: 0)
 	if chainWaits(p) then return p
-	return noGreen
+	return __Raw.nullAddress()
 end 'promiseThread'
 
 // chainChild is the first green thread that what g waits on names and the walk has not reached.
-function chainChild(g Count) returns Count
+function chainChild(g __Address) returns __Address
 	var cursor = waitTargetCursor(g, from: 0)
 	while cursor != noTargetCursor 'targets'
 		let thread = promiseThread(waitTargetAt(g, cursor: cursor))
-		if thread != noGreen and __Raw.loadWord(thread, offset: greenWalkOffset) == 0 then return thread
+		if thread != __Raw.nullAddress() and __Raw.loadWordAt(thread, offset: greenWalkOffset) == 0 then return thread
 		cursor = waitTargetCursor(g, from: __Raw.wrappingAdd(cursor, right: 1))
 	end 'targets'
-	return noGreen
+	return __Raw.nullAddress()
 end 'chainChild'
 
 // chainClause writes the line of a green thread that waits.
-function chainClause(report Count, g Count)
+function chainClause(report __Address, g __Address)
 	chainThread(report, g: g)
-	chainReason(report, reason: __Raw.loadWord(g, offset: greenParkReasonOffset), subject: __Raw.loadWord(g, offset: greenParkSubjectOffset))
+	chainReason(report, reason: __Raw.loadWordAt(g, offset: greenParkReasonOffset), subject: __Raw.loadAddress(g, offset: greenParkSubjectOffset))
 	var cursor = waitTargetCursor(g, from: 0)
 	var listed = 0 as Count
 	var left = 0 as Count
@@ -289,21 +289,21 @@ end 'chainClause'
 
 // chainPromise writes what a green thread waits on that is a promise: a coroutine or a part by its name, a reply by the behaviour that
 // answers it, the stop of a service by its type.
-function chainPromise(report Count, p Count)
+function chainPromise(report __Address, p __Address)
 	if not isCell(p) 'thread'
 		chainThread(report, g: p)
 		chainReached(report, g: promiseThread(p))
 		return
 	end 'thread'
-	let svc = __Raw.loadWord(p, offset: cellServiceOffset)
+	let svc = __Raw.loadAddress(p, offset: cellServiceOffset)
 	if isWatch(p) 'watch'
 		chainText(report, text: waitStopTarget)
 		let box = serviceTypeName(svc)
-		chainName(report, bytes: __Raw.stringBytesAt(box, offset: 0), length: __Raw.stringLengthAt(box, offset: 0), svc: svc)
+		chainName(report, bytes: __Raw.heldStringBytes(box, offset: 0), length: __Raw.heldStringLength(box, offset: 0), svc: svc)
 		chainHolder(report, svc: svc, body: noBody)
 		return
 	end 'watch'
-	let body = __Raw.loadWord(p, offset: cellHeldOffset)
+	let body = __Raw.loadWordAt(p, offset: cellHeldOffset)
 	let row = waitNameRow(body)
 	chainText(report, text: waitReplyTarget)
 	chainName(report, bytes: waitNameFirstByte(row), length: waitNameLength(row), svc: svc)
@@ -312,13 +312,13 @@ end 'chainPromise'
 
 // chainHolder writes the behaviour that holds a service, which the line names where it is not the one that answers the reply the
 // line waits for (body), and the muted behaviour that holds a service while no thread runs one.
-function chainHolder(report Count, svc Count, body Count)
+function chainHolder(report __Address, svc __Address, body Count)
 	let holder = ownedGreen(svc, from: 0)
-	if holder == noGreen 'free'
-		if __Raw.loadAcquire(svc, offset: serviceWaitOffset) >= waitMuted then chainText(report, text: waitMutedHolder)
+	if holder == __Raw.nullAddress() 'free'
+		if __Raw.loadAcquireAt(svc, offset: serviceWaitOffset) >= waitMuted then chainText(report, text: waitMutedHolder)
 		return
 	end 'free'
-	let running = __Raw.loadWord(__Raw.loadWord(holder, offset: greenArgOffset), offset: behaviourRunOffset)
+	let running = __Raw.loadWordAt(__Raw.loadAddress(holder, offset: greenArgOffset), offset: behaviourRunOffset)
 	if body == noBody or running != body 'named'
 		chainText(report, text: waitHolderStart)
 		chainThread(report, g: holder)
@@ -329,30 +329,30 @@ end 'chainHolder'
 
 // chainReached ends what names a thread with the mark of a cycle where the walk has it on its path. A thread that does not wait is
 // none: it has no line.
-function chainReached(report Count, g Count)
-	if g != noGreen and chainOnPath(g) then chainText(report, text: waitCycleMark)
+function chainReached(report __Address, g __Address)
+	if g != __Raw.nullAddress() and chainOnPath(g) then chainText(report, text: waitCycleMark)
 end 'chainReached'
 
 // chainThread writes a green thread's name: its start's, and for a service's thread the behaviour it runs, with the service's ordinal.
-function chainThread(report Count, g Count)
+function chainThread(report __Address, g __Address)
 	let row = greenWaitNameRow(g)
 	chainName(report, bytes: waitNameFirstByte(row), length: waitNameLength(row), svc: serviceOf(g))
 end 'chainThread'
 
 // serviceTypeName is the datum of the name of a live service's type, which its record holds from the moment it is made.
-function serviceTypeName(svc Count) returns Count
-	let box = __Raw.loadWord(svc, offset: serviceNameOffset)
-	if box == endedServiceName then panic("the report of a deadlock names a service that holds no name of its type")
+function serviceTypeName(svc __Address) returns __Address
+	let box = __Raw.loadAddress(svc, offset: serviceNameOffset)
+	if box == __Raw.nullAddress() then panic("the report of a deadlock names a service that holds no name of its type")
 	return box
 end 'serviceTypeName'
 
 // chainName writes a name of length bytes at bytes, cut to waitNameBytes with its mark, and where it is a service's the service's
 // ordinal after the type's name when the report has named another of the type before.
-function chainName(report Count, bytes Count, length Count, svc Count)
+function chainName(report __Address, bytes __Address, length Count, svc __Address)
 	var typeLength = 0 as Count
 	var ordinal = noOrdinal
-	if svc != noService 'typed'
-		typeLength = __Raw.stringLengthAt(serviceTypeName(svc), offset: 0)
+	if svc != __Raw.nullAddress() 'typed'
+		typeLength = __Raw.heldStringLength(serviceTypeName(svc), offset: 0)
 		ordinal = serviceOrdinal(report, svc: svc)
 	end 'typed'
 	var shown = length
@@ -364,12 +364,12 @@ function chainName(report Count, bytes Count, length Count, svc Count)
 		chainText(report, text: waitOrdinalMark)
 		chainDecimal(report, n: ordinal)
 	end 'ordinal'
-	chainPut(report, bytes: __Raw.wrappingAdd(bytes, right: head), length: __Raw.wrappingSub(shown, right: head))
+	chainPut(report, bytes: __Raw.displace(bytes, bytes: head), length: __Raw.wrappingSub(shown, right: head))
 	if shown < length then chainText(report, text: waitCutMark)
 end 'chainName'
 
 // chainCutAt is how many bytes of a name that waitNameBytes cuts stay before its mark: a character is never cut in two.
-function chainCutAt(bytes Count, length Count) returns Count
+function chainCutAt(bytes __Address, length Count) returns Count
 	var shown = __Raw.wrappingSub(waitNameBytes, right: __Raw.stringLength(waitCutMark))
 	while shown > 0 and isContinuation(byteAt(bytes, offset: shown)) 'boundary'
 		shown = __Raw.wrappingSub(shown, right: 1)
@@ -383,65 +383,65 @@ end 'isContinuation'
 
 // serviceOrdinal is the place of a service among the services of its type that the report has named, in the order it named them,
 // which it adds itself to when it has not named it yet: noOrdinal when it has room for no more services.
-function serviceOrdinal(report Count, svc Count) returns Count
-	let named = __Raw.loadWord(report, offset: chainServicesOffset)
+function serviceOrdinal(report __Address, svc __Address) returns Count
+	let named = __Raw.loadWordAt(report, offset: chainServicesOffset)
 	var ordinal = 1 as Count
 	for slot in 0 upto named 'named'
-		let other = __Raw.loadWord(report, offset: __Raw.wrappingAdd(chainEntriesOffset, right: frameWordsBytes(slot)))
+		let other = __Raw.loadAddress(report, offset: __Raw.wrappingAdd(chainEntriesOffset, right: frameWordsBytes(slot)))
 		if other == svc then return ordinal
 		if sameTypeName(serviceTypeName(other), other: serviceTypeName(svc)) then ordinal = __Raw.wrappingAdd(ordinal, right: 1)
 	end 'named'
 	if named == waitOrdinalServices then return noOrdinal
-	__Raw.storeWord(report, offset: __Raw.wrappingAdd(chainEntriesOffset, right: frameWordsBytes(named)), value: svc)
-	__Raw.storeWord(report, offset: chainServicesOffset, value: __Raw.wrappingAdd(named, right: 1))
+	__Raw.storeAddress(report, offset: __Raw.wrappingAdd(chainEntriesOffset, right: frameWordsBytes(named)), value: svc)
+	__Raw.storeWordAt(report, offset: chainServicesOffset, value: __Raw.wrappingAdd(named, right: 1))
 	return ordinal
 end 'serviceOrdinal'
 
 // sameTypeName is whether the datums of two services' types hold one name, which two modules' types may share.
-function sameTypeName(one Count, other Count) returns bool
-	let length = __Raw.stringLengthAt(one, offset: 0)
-	return length == __Raw.stringLengthAt(other, offset: 0) and bytesEqual(__Raw.stringBytesAt(one, offset: 0), other: __Raw.stringBytesAt(other, offset: 0), count: length)
+function sameTypeName(one __Address, other __Address) returns bool
+	let length = __Raw.heldStringLength(one, offset: 0)
+	return length == __Raw.heldStringLength(other, offset: 0) and bytesEqual(__Raw.heldStringBytes(one, offset: 0), other: __Raw.heldStringBytes(other, offset: 0), count: length)
 end 'sameTypeName'
 
 // chainReserve gives the address of bytes more of the line, which the line has the room for once what it holds is written.
-function chainReserve(report Count, bytes Count) returns Count
-	var at = __Raw.loadWord(report, offset: chainAtOffset)
+function chainReserve(report __Address, bytes Count) returns __Address
+	var at = __Raw.loadWordAt(report, offset: chainAtOffset)
 	if __Raw.wrappingAdd(at, right: bytes) > dumpLineBytes 'full'
 		chainFlush(report)
 		at = 0
 	end 'full'
-	__Raw.storeWord(report, offset: chainAtOffset, value: __Raw.wrappingAdd(at, right: bytes))
-	return __Raw.wrappingAdd(__Raw.wrappingAdd(report, right: chainLineOffset), right: at)
+	__Raw.storeWordAt(report, offset: chainAtOffset, value: __Raw.wrappingAdd(at, right: bytes))
+	return __Raw.displace(__Raw.displace(report, bytes: chainLineOffset), bytes: at)
 end 'chainReserve'
 
-function chainFlush(report Count)
-	let at = __Raw.loadWord(report, offset: chainAtOffset)
-	if at != 0 then _ = writeSlot(standardError(), data: __Raw.wrappingAdd(report, right: chainLineOffset), length: at)
-	__Raw.storeWord(report, offset: chainAtOffset, value: 0)
+function chainFlush(report __Address)
+	let at = __Raw.loadWordAt(report, offset: chainAtOffset)
+	if at != 0 then _ = writeSlot(standardError(), data: __Raw.displace(report, bytes: chainLineOffset), length: at)
+	__Raw.storeWordAt(report, offset: chainAtOffset, value: 0)
 end 'chainFlush'
 
 // chainPut puts length bytes from an address in the line, a piece at a time where they outgrow it.
-function chainPut(report Count, bytes Count, length Count)
+function chainPut(report __Address, bytes __Address, length Count)
 	var done = 0 as Count
 	while done < length 'pieces'
 		var piece = __Raw.wrappingSub(length, right: done)
 		if piece > dumpLineBytes then piece = dumpLineBytes
-		copyBytes(__Raw.wrappingAdd(bytes, right: done), target: chainReserve(report, bytes: piece), count: piece)
+		copyBytes(__Raw.displace(bytes, bytes: done), target: chainReserve(report, bytes: piece), count: piece)
 		done = __Raw.wrappingAdd(done, right: piece)
 	end 'pieces'
 end 'chainPut'
 
-function chainText(report Count, text String)
-	chainPut(report, bytes: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+function chainText(report __Address, text String)
+	chainPut(report, bytes: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'chainText'
 
-function chainDecimal(report Count, n Count)
+function chainDecimal(report __Address, n Count)
 	let length = decimalLength(n, unsigned: true)
 	writeDecimal(chainReserve(report, bytes: length), n: n, unsigned: true, length: length)
 end 'chainDecimal'
 
 // chainEnd ends the line and writes it.
-function chainEnd(report Count)
-	__Raw.storeByte(chainReserve(report, bytes: 1), offset: 0, value: dumpLineEnd)
+function chainEnd(report __Address)
+	__Raw.storeByteAt(chainReserve(report, bytes: 1), offset: 0, value: dumpLineEnd)
 	chainFlush(report)
 end 'chainEnd'

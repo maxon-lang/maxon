@@ -6,26 +6,26 @@
 //> the park went on at once
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
 	let ranOn = alloc(wordBytes)
-	__Raw.storeWord(ranOn, offset: 0, value: noThread)
-	let other = greenSpawn(__Raw.codeAddress("noteThread"))
-	greenSetArgument(other, index: 0, value: ranOn)
+	__Raw.storeAddress(ranOn, offset: 0, value: __Raw.nullAddress())
+	let other = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("noteThread")))
+	greenSetArgument(__Raw.addressBits(other), index: 0, value: __Raw.addressBits(ranOn))
 	if not markReady(other) then panic("a new green thread was readied already")
 	lock(scheduler, offset: schedLockOffset)
 	globalPut(scheduler, g: other)
 	unlock(scheduler, offset: schedLockOffset)
-	let context = __Raw.threadContext()
-	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	while not globalsTurn(proc) 'turn'
+	let context = __Raw.threadContextRecord()
+	let proc = __Raw.loadAddress(context, offset: contextProcOffset)
+	while not globalsTurn(__Raw.addressBits(proc)) 'turn'
 		stepCount(proc, offset: procSchedTickOffset)
 	end 'turn'
 	if markReady(greenCurrent()) then panic("a running green thread was queued by its ready")
 	switchToScheduler(context, intent: intentPark)
-	let first = __Raw.loadAcquire(ranOn, offset: 0) == context
+	let first = __Raw.loadAddressAcquire(ranOn, offset: 0) == context
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	_ = greenAwait(other)
+	_ = greenAwait(__Raw.addressBits(other))
 	free(ranOn)
 	print("another green thread ran first\n" if first else "the park went on at once\n")
 	return 0

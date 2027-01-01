@@ -61,34 +61,34 @@ end 'main'
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		sourcedCpuProfileBegun(testFirst, rate: testRate)
 		let worker = lotStarted(__Raw.codeAddress("testWorks"), argument: words, count: 1)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
-		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
+		let thread = __Raw.loadAddressAcquire(words, offset: testContextOffset)
 		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
 		awaitTickHeld(scheduler, thread: thread)
-		__Raw.storeWord(words, offset: testMarkOffset, value: __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileMarkOffset))
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testLetsGo"), argument: words)
+		__Raw.storeWordAt(words, offset: testMarkOffset, value: __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileMarkOffset))
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testLetsGo"), argument: words)
 		_ = cpuProfileEnded(testFirst)
 		sourcedCpuProfileBegun(testSecond, rate: testRate)
-		__Raw.storeRelease(words, offset: testBlocksOffset, value: set)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testBlockedOffset), was: unset), withinNanos: testLooksNanos) then panic("the green thread never blocked its signal")
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextTickAtOffset), was: unset), withinNanos: testLooksNanos) then panic("the ticker never signalled the thread")
+		__Raw.storeReleaseAt(words, offset: testBlocksOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testBlockedOffset), was: unset), withinNanos: testLooksNanos) then panic("the green thread never blocked its signal")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(thread, bytes: contextTickAtOffset), was: unset), withinNanos: testLooksNanos) then panic("the ticker never signalled the thread")
 		// The ticker stores the word before it signals: it has done both once it stands at a wake.
 		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
 		enterBlocking()
-		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
 		exitBlocking()
 		_ = cpuProfileEnded(testSecond)
 		let stopped = testHeld(scheduler, bits: testTickWakeHeld)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testReleases"), argument: words)
-		let starter = lotStarted(__Raw.codeAddress("testStartsNext"), argument: 0, count: 1)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testReleases"), argument: words)
+		let starter = lotStarted(__Raw.codeAddress("testStartsNext"), argument: __Raw.nullAddress(), count: 1)
 		let starts = lotAwaited(starter, count: 1) == 1
-		let met = __Raw.loadAcquire(words, offset: testMetOffset) == set
-		__Raw.storeRelease(words, offset: testEndOffset, value: set)
+		let met = __Raw.loadAcquireAt(words, offset: testMetOffset) == set
+		__Raw.storeReleaseAt(words, offset: testEndOffset, value: set)
 		_ = lotAwaited(worker, count: 1)
-		let ticker = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileTickerOffset)
+		let ticker = __Raw.loadAddress(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: cpuProfileTickerOffset)
 		let (file, nextLength) = cpuProfileEnded(testThird)
-		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: nextLength), tag: mxcpuRecSample)
-		reportIs("the stop waits while the ticker holds a thread", ok: __Raw.loadAcquire(words, offset: testWaitedOffset) == set)
+		let samples = recordsOf(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: nextLength), tag: mxcpuRecSample)
+		reportIs("the stop waits while the ticker holds a thread", ok: __Raw.loadAcquireAt(words, offset: testWaitedOffset) == set)
 		reportIs("the profile has stopped while its ticker is held", ok: stopped)
 		reportIs("the thread has no mark of the next one while the ticker is held", ok: met)
 		reportIs("the next profile starts once the ticker is let go", ok: starts)
@@ -101,48 +101,48 @@ end 'main'
 
 	// testLetsGo looks whether the stop, which has taken the thread's mark away, ends while the ticker holds the thread, says that it did not, and
 	// lets the ticker go.
-	function testLetsGo(context Count)
+	function testLetsGo(context __Address)
 		let words = testThreadArgument(context)
-		let profile = __Raw.cpuProfileAddress()
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileMarkOffset), was: __Raw.loadWord(words, offset: testMarkOffset)), withinNanos: testLooksNanos) then panic("the stop never began")
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileEndedOffset), was: 0), withinNanos: testMarkNanos) then __Raw.storeRelease(words, offset: testWaitedOffset, value: set)
+		let profile = __Raw.addressFromBits(__Raw.cpuProfileAddress())
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(profile, bytes: cpuProfileMarkOffset), was: __Raw.loadWordAt(words, offset: testMarkOffset)), withinNanos: testLooksNanos) then panic("the stop never began")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(profile, bytes: cpuProfileEndedOffset), was: 0), withinNanos: testMarkNanos) then __Raw.storeReleaseAt(words, offset: testWaitedOffset, value: set)
 		testHoldsChange(schedulerOf(context), clear: testHoldTick or testTickHeld, add: 0)
 		endTestThread(context)
 	end 'testLetsGo'
 
 	// testReleases looks whether the next start, which has the lock, gives the thread its mark, says that it did not while the ticker was still held, and
 	// lets it go.
-	function testReleases(context Count)
+	function testReleases(context __Address)
 		let words = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
-		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileMutexOffset), was: 0), withinNanos: testLooksNanos) then panic("the next start never took the lock")
-		let marked = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextProfileMarkOffset), was: openToProfiles), withinNanos: testMarkNanos)
-		if not marked and testHeld(scheduler, bits: testTickWakeHeld) then __Raw.storeRelease(words, offset: testMetOffset, value: set)
+		let thread = __Raw.loadAddressAcquire(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileMutexOffset)), was: 0), withinNanos: testLooksNanos) then panic("the next start never took the lock")
+		let marked = lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(thread, bytes: contextProfileMarkOffset), was: openToProfiles), withinNanos: testMarkNanos)
+		if not marked and testHeld(scheduler, bits: testTickWakeHeld) then __Raw.storeReleaseAt(words, offset: testMetOffset, value: set)
 		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		endTestThread(context)
 	end 'testReleases'
 
 	// testStartsNext starts the third profile, which has no tick.
-	function testStartsNext(g Count) returns Count
+	function testStartsNext(g __Address) returns Count
 		cpuProfileBegun(testThird)
 		return 0
 	end 'testStartsNext'
 
 	// testWorks computes on a thread of its own, and with SIGPROF blocked from when the test says so to the end.
-	function testWorks(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testWorks(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 		_ = schedPin()
-		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
-		while __Raw.loadAcquire(words, offset: testBlocksOffset) == unset 'open'
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: __Raw.threadContextRecord())
+		while __Raw.loadAcquireAt(words, offset: testBlocksOffset) == unset 'open'
 			procyield(100)
 		end 'open'
 		let before = signalsBlocked()
 		if not changeSignalMask(signalMaskAdds, set: signalSetBit(profileSignal)) then panic("cannot block SIGPROF")
 		// The word tells of a signal that comes from now on alone.
 		__Raw.storeRelease(__Raw.threadContext(), offset: contextTickAtOffset, value: unset)
-		__Raw.storeRelease(words, offset: testBlockedOffset, value: set)
-		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'works'
+		__Raw.storeReleaseAt(words, offset: testBlockedOffset, value: set)
+		while __Raw.loadAcquireAt(words, offset: testEndOffset) == unset 'works'
 			procyield(100)
 		end 'works'
 		if not changeSignalMask(signalMaskBecomes, set: before) then panic("cannot let SIGPROF through")

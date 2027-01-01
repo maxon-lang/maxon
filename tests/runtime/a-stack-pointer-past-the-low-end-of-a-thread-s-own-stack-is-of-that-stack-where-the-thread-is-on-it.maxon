@@ -48,24 +48,24 @@ end 'testReport'
 // It is in a call that was made calledAbove bytes above the guard; 0 is none.
 function testHeld(below Count, signalsBelow Count, sampled bool = false, named bool = false, calledAbove Count = 0) returns bool
 	let context = keep(contextBytes)
-	let guard = keep(testStackBytes)
+	let guard = __Raw.addressBits(keep(testStackBytes))
 	let top = __Raw.wrappingAdd(guard, right: testStackBytes)
-	__Raw.storeWord(context, offset: contextStackGuardOffset, value: guard)
-	__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
-	__Raw.storeWord(context, offset: contextSignalStackOffset, value: noStack if signalsBelow == 0 else __Raw.wrappingSub(guard, right: signalsBelow))
+	__Raw.storeWordAt(context, offset: contextStackGuardOffset, value: guard)
+	__Raw.storeAddress(context, offset: contextStackRootOffset, value: __Raw.addressFromBits(top))
+	__Raw.storeWordAt(context, offset: contextSignalStackOffset, value: noStack if signalsBelow == 0 else __Raw.wrappingSub(guard, right: signalsBelow))
 	if calledAbove != 0 'recorded'
-		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
-		__Raw.storeWord(record, offset: systemRecordSpOffset, value: __Raw.wrappingAdd(guard, right: calledAbove))
-		__Raw.storeWord(record, offset: systemRecordPcOffset, value: __Raw.codeAddress("main"))
+		let record = __Raw.displace(context, bytes: contextSystemRecordOffset)
+		__Raw.storeWordAt(record, offset: systemRecordSpOffset, value: __Raw.wrappingAdd(guard, right: calledAbove))
+		__Raw.storeWordAt(record, offset: systemRecordPcOffset, value: __Raw.codeAddress("main"))
 	end 'recorded'
 	let live = __Raw.wrappingSub(guard, right: below)
 	var held = false
 	var low = 0 as Count
 	var high = 0 as Count
 	if sampled 'strict'
-		(held, low, high) = threadStack(context, live: live)
+		(held, low, high) = threadStack(__Raw.addressBits(context), live: live)
 	end 'strict' else 'failed'
-		(held, low, high) = failedStackHolds(context, g: greenCurrent() if named else noGreen, live: live)
+		(held, low, high) = failedStackHolds(__Raw.addressBits(context), g: __Raw.addressBits(greenCurrent()) if named else noGreen, live: live)
 	end 'failed'
 	if low != __Raw.wrappingAdd(guard, right: stackGuardBytes) then panic("a walk reads from {low}, and the stack's guard is at {guard}")
 	if high != (top if held else noStackTop) then panic("a walk reads up to {high}, and the stack's top is {top}")
@@ -77,7 +77,7 @@ function testStands(_ Count) returns Count
 	let context = __Raw.threadContext()
 	let (stands, _, high) = runningStack(testPast)
 	return match stands 'stands'
-		green gives 1 if high == threadBound(context, g: greenCurrent()) else 2
+		green gives 1 if high == threadBound(context, g: __Raw.addressBits(greenCurrent())) else 2
 		thread gives 3
 		neither gives 0 if high == noStackTop else 4
 	end 'stands'

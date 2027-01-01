@@ -32,29 +32,29 @@ function main() returns ExitCode
 	let words = alloc(handlerBytes)
 	var at = 0 as Count
 	while at < handlerBytes 'zero'
-		__Raw.storeWord(words, offset: at, value: 0)
+		__Raw.storeWordAt(words, offset: at, value: 0)
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'zero'
-	__Raw.storeWord(words, offset: firstAt, value: first.svc)
-	__Raw.storeWord(words, offset: otherAt, value: other.svc)
+	__Raw.storeAddress(words, offset: firstAt, value: first.svc)
+	__Raw.storeAddress(words, offset: otherAt, value: other.svc)
 	let sender = newHandService()
-	handPlace(sender, code: __Raw.codeAddress("sendsByTurns"), word: words)
+	handPlace(sender, code: __Raw.codeOf("sendsByTurns"), word: words)
 	for call in 0 upto 2 'calls'
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: callAt(words, call: call))
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(callAt(words, call: call)))
 		first = first.steps()
-		opens(__Raw.wrappingAdd(callAt(words, call: call), right: wordBytes))
+		opens(__Raw.displace(callAt(words, call: call), bytes: wordBytes))
 	end 'calls'
 	awaitMuted(sender)
 	if onRing(first.svc, sender: sender) != 0 or onRing(other.svc, sender: sender) != 2 then panic("the service is not on the other's list twice, and there alone")
 	var seen = ""
 	for i in 0 upto counts5 'counts'
-		seen = "{seen} {__Raw.loadWord(words, offset: countOffset(i))}"
+		seen = "{seen} {__Raw.loadWordAt(words, offset: countOffset(i))}"
 	end 'counts'
 	let started = startedOf(sender)
 	other.goes()
 	endsByLast(sender)
 	if startedOf(sender) != __Raw.wrappingAdd(started, right: 1) then panic("the service handled a message twice")
-	if __Raw.loadAcquire(sender, offset: serviceHoldsOffset) == 0 then panic("the holds of an ended service were freed before its record is reused")
+	if __Raw.loadAddressAcquire(sender, offset: serviceHoldsOffset) == __Raw.nullAddress() then panic("the holds of an ended service were freed before its record is reused")
 	first.goes()
 	first.ends()
 	other.ends()
@@ -64,35 +64,35 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function callAt(words Count, call Count) returns Count
-	return __Raw.wrappingAdd(words, right: __Raw.wrappingAdd(callsAt, right: try call * callBytes otherwise panic("a call past memory")))
+function callAt(words __Address, call Count) returns __Address
+	return __Raw.displace(words, bytes: __Raw.wrappingAdd(callsAt, right: try call * callBytes otherwise panic("a call past memory")))
 end 'callAt'
 
 function countOffset(index Count) returns Count
 	return __Raw.wrappingAdd(countsAt, right: try index * wordBytes otherwise panic("a count past memory"))
 end 'countOffset'
 
-function sendsByTurns(record Count) returns Count
+function sendsByTurns(record __Address) returns Count
 	handStarts(record)
 	let words = handWord(record)
-	let own = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let own = __Raw.loadAddress(record, offset: recordWordOffset(0))
 	sendsTo(words, receiverOffset: firstAt)
-	__Raw.storeWord(words, offset: countOffset(0), value: entriesOf(own))
-	inCallUntilSet(callAt(words, call: 0), goes: __Raw.wrappingAdd(callAt(words, call: 0), right: wordBytes))
-	__Raw.storeWord(words, offset: countOffset(1), value: entriesOf(own))
+	__Raw.storeWordAt(words, offset: countOffset(0), value: entriesOf(own))
+	inCallUntilSet(callAt(words, call: 0), goes: __Raw.displace(callAt(words, call: 0), bytes: wordBytes))
+	__Raw.storeWordAt(words, offset: countOffset(1), value: entriesOf(own))
 	sendsTo(words, receiverOffset: firstAt)
 	sendsTo(words, receiverOffset: otherAt)
-	__Raw.storeWord(words, offset: countOffset(2), value: entriesOf(own))
-	inCallUntilSet(callAt(words, call: 1), goes: __Raw.wrappingAdd(callAt(words, call: 1), right: wordBytes))
-	__Raw.storeWord(words, offset: countOffset(3), value: entriesOf(own))
+	__Raw.storeWordAt(words, offset: countOffset(2), value: entriesOf(own))
+	inCallUntilSet(callAt(words, call: 1), goes: __Raw.displace(callAt(words, call: 1), bytes: wordBytes))
+	__Raw.storeWordAt(words, offset: countOffset(3), value: entriesOf(own))
 	sendsTo(words, receiverOffset: otherAt)
-	__Raw.storeWord(words, offset: countOffset(4), value: entriesOf(own))
+	__Raw.storeWordAt(words, offset: countOffset(4), value: entriesOf(own))
 	handEnds(record)
 	return 0
 end 'sendsByTurns'
 
-function sendsTo(words Count, receiverOffset Count)
-	if not handSend(__Raw.loadWord(words, offset: receiverOffset), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+function sendsTo(words __Address, receiverOffset Count)
+	if not handSend(__Raw.loadAddress(words, offset: receiverOffset), code: __Raw.codeOf("doesNothing")) then panic("a send of a service is never refused")
 end 'sendsTo'
 
 // unsupported-targets: wasm32-wasi

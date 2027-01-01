@@ -45,34 +45,34 @@ function main() returns ExitCode
 	let records = alloc(spillers * spillerBytes)
 	let threads = alloc(spillers * wordBytes)
 	for index in 0 upto spillers 'start'
-		let record = __Raw.wrappingAdd(records, right: index * spillerBytes)
-		__Raw.storeWord(record, offset: spillerSharedOffset, value: shared)
-		__Raw.storeWord(record, offset: spillerBoxesOffset, value: alloc(spillerBoxes * wordBytes))
-		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("spiller"), argument: record))
+		let record = __Raw.displace(records, bytes: index * spillerBytes)
+		__Raw.storeAddress(record, offset: spillerSharedOffset, value: shared)
+		__Raw.storeAddress(record, offset: spillerBoxesOffset, value: alloc(spillerBoxes * wordBytes))
+		__Raw.storeAddress(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeOf("spiller"), argument: record))
 	end 'start'
-	watchOnThread(__Raw.codeAddress("allAreReady"), argument: shared)
+	watchOnThread(__Raw.codeAddress("allAreReady"), argument: __Raw.addressBits(shared))
 	let pages = runningPages()
 	// The monitor takes the page heap's lock for its release passes.
 	holdMonitor(scheduler)
-	let stack = centralStack(__Raw.loadWord(pages, offset: pagesCentralOffset), key: linearKey(spillerBoxBytes))
-	if __Raw.loadWord(stack, offset: centralHeldOffset) != 0 or __Raw.loadWord(pages, offset: pagesSegmentOffset) != noSegment then panic("a segment is there before the threads bring one")
+	let stack = centralStack(__Raw.loadAddress(pages, offset: pagesCentralOffset), key: linearKey(spillerBoxBytes))
+	if __Raw.loadWordAt(stack, offset: centralHeldOffset) != 0 or __Raw.loadAddress(pages, offset: pagesSegmentOffset) != __Raw.nullAddress() then panic("a segment is there before the threads bring one")
 	if testAsleep(pages, withinNanos: 0) then panic("the threads sleep on a lock that nobody holds")
-	let inUse = __Raw.loadWord(pages, offset: pagesInUseOffset)
-	_ = callWithWords(__Raw.codeAddress("holdPagesUntilAsleep"), first: pages, second: shared, third: 0, fourth: 0)
+	let inUse = __Raw.loadWordAt(pages, offset: pagesInUseOffset)
+	_ = callWithWords(__Raw.codeOf("holdPagesUntilAsleep"), first: pages, second: __Raw.addressBits(shared), third: 0, fourth: 0)
 	for index in 0 upto spillers 'stopped'
-		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+		awaitStopped(__Raw.loadAddress(threads, offset: index * wordBytes))
 	end 'stopped'
 	// Read before the program's first write, which makes the table of the log sinks on a page that the program keeps.
-	let now = __Raw.loadWord(pages, offset: pagesInUseOffset)
+	let now = __Raw.loadWordAt(pages, offset: pagesInUseOffset)
 	print("each thread took a page for the stack\n")
 	requireMarks()
-	if __Raw.loadWord(stack, offset: centralHeldOffset) != spillers * spillerBoxes or segmentsOf(stack) != 1 then panic("the stack holds {__Raw.loadWord(stack, offset: centralHeldOffset)} slots on {segmentsOf(stack)} segments")
+	if __Raw.loadWordAt(stack, offset: centralHeldOffset) != spillers * spillerBoxes or segmentsOf(stack) != 1 then panic("the stack holds {__Raw.loadWordAt(stack, offset: centralHeldOffset)} slots on {segmentsOf(stack)} segments")
 	if spareSegments(pages) != mostSpareSegments then panic("{spareSegments(pages)} segments are spare")
 	if now != __Raw.wrappingAdd(inUse, right: mostSpareSegments + 1) then panic("{now} pages are in use, where {inUse} were")
 	releaseMonitor(scheduler)
 	print("one is its segment, a few are spare and one is back\n")
 	for index in 0 upto spillers 'free'
-		free(__Raw.loadWord(records, offset: index * spillerBytes + spillerBoxesOffset))
+		free(__Raw.loadAddress(records, offset: index * spillerBytes + spillerBoxesOffset))
 	end 'free'
 	free(threads)
 	free(records)
@@ -81,42 +81,42 @@ function main() returns ExitCode
 end 'main'
 
 // holdPagesUntilAsleep has the page heap's lock, on the thread's own stack, until every spiller sleeps on it.
-function holdPagesUntilAsleep(call Count) returns Count
-	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+function holdPagesUntilAsleep(call __Address) returns Count
+	let pages = __Raw.loadAddress(call, offset: callFirstOffset)
 	lockHeap(pages, offset: pagesLockOffset)
-	unlock(__Raw.loadWord(call, offset: callSecondOffset), offset: gateOffset)
+	unlock(__Raw.loadAddress(call, offset: callSecondOffset), offset: gateOffset)
 	let asleep = testAsleep(pages, withinNanos: asleepNanos)
 	unlockHeap(pages, offset: pagesLockOffset)
 	if not asleep then panic("the threads did not come to sleep on the page heap's lock")
 	return 0
 end 'holdPagesUntilAsleep'
 
-function allAreReady(shared Count) returns Count
-	return set if __Raw.loadAcquire(shared, offset: readyOffset) == spillers else unset
+function allAreReady(shared __Address) returns Count
+	return set if __Raw.loadAcquireAt(shared, offset: readyOffset) == spillers else unset
 end 'allAreReady'
 
 // testAsleep is whether every spiller comes to sleep on the page heap's lock.
-function testAsleep(pages Count, withinNanos Count) returns bool
-	return sleepersUntil(__Raw.wrappingAdd(pages, right: pagesLockOffset), sleepers: spillers, withinNanos: withinNanos)
+function testAsleep(pages __Address, withinNanos Count) returns bool
+	return sleepersUntil(__Raw.displace(pages, bytes: pagesLockOffset), sleepers: spillers, withinNanos: withinNanos)
 end 'testAsleep'
 
 // spiller makes its boxes and frees all but one, which fills its stack, tells main, frees the last once main has let the gate's lock go, and
 // stops.
-function spiller(context Count) returns Count
+function spiller(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
-	let shared = __Raw.loadWord(record, offset: spillerSharedOffset)
-	let boxes = __Raw.loadWord(record, offset: spillerBoxesOffset)
+	let shared = __Raw.loadAddress(record, offset: spillerSharedOffset)
+	let boxes = __Raw.loadAddress(record, offset: spillerBoxesOffset)
 	for at in 0 upto spillerBoxes 'take'
-		__Raw.storeWord(boxes, offset: at * wordBytes, value: allocUncounted(spillerBoxBytes))
+		__Raw.storeAddress(boxes, offset: at * wordBytes, value: allocUncounted(spillerBoxBytes))
 	end 'take'
 	for at in 0 upto spillerBoxes - 1 'drop'
-		freeUncounted(__Raw.loadWord(boxes, offset: at * wordBytes))
+		freeUncounted(__Raw.loadAddress(boxes, offset: at * wordBytes))
 	end 'drop'
 	countTold(shared, offset: readyOffset)
 	lock(shared, offset: gateOffset)
 	unlock(shared, offset: gateOffset)
-	freeUncounted(__Raw.loadWord(boxes, offset: (spillerBoxes - 1) * wordBytes))
+	freeUncounted(__Raw.loadAddress(boxes, offset: (spillerBoxes - 1) * wordBytes))
 	endTestThread(context)
 	return 0
 end 'spiller'

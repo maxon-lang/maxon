@@ -34,27 +34,27 @@ service Queued has stopPolicy Drain
 		return Self{held: held.clone()}
 	end 'create'
 
-	export function fills(notes Count) returns bool
+	export function fills(notes __Address) returns bool
 		let svc = runningService()
-		__Raw.storeWord(notes, offset: recordOffset, value: svc)
+		__Raw.storeWordAt(notes, offset: recordOffset, value: svc)
 		for _ in 0 upto turnsOfKinds 'turns'
 			try self.handle.looks(notes) otherwise panic("a live service takes the send")
 			try self.handle.looks(notes) otherwise panic("a live service takes the send")
-			handPost(svc, code: __Raw.codeAddress("postedLook"), word: notes)
-			handPost(svc, code: __Raw.codeAddress("postedLook"), word: notes)
+			handPost(__Raw.addressFromBits(svc), code: __Raw.codeOf("postedLook"), word: notes)
+			handPost(__Raw.addressFromBits(svc), code: __Raw.codeOf("postedLook"), word: notes)
 		end 'turns'
 		look(svc, notes: notes)
 		return true
 	end 'fills'
 
-	export function looks(notes Count)
+	export function looks(notes __Address)
 		if self.held.isEmpty() then panic("a service whose messages are queued lost its state")
 		look(runningService(), notes: notes)
 	end 'looks'
 
-	export function names(notes Count, first String, second String, share Share, last Count) returns bool
+	export function names(notes __Address, first String, second String, share Share, last Count) returns bool
 		if first != second or share != 0.5 or last != sendsEach then panic("a message was given other captures than were sent")
-		__Raw.storeRelease(notes, offset: recordOffset, value: runningService())
+		__Raw.storeReleaseAt(notes, offset: recordOffset, value: runningService())
 		return not self.held.isEmpty()
 	end 'names'
 end 'Queued'
@@ -65,7 +65,7 @@ function main() returns ExitCode
 	let first = spawn Queued.create("the state of a service, in a box of its own")
 	if not (try await first.fills(notes) otherwise false) then panic("a live service answers")
 	first.stop()
-	if __Raw.loadWord(notes, offset: looksOffset) != 4 * turnsOfKinds + 1 then panic("a message queued on the service did not look")
+	if __Raw.loadWordAt(notes, offset: looksOffset) != 4 * turnsOfKinds + 1 then panic("a message queued on the service did not look")
 	awaitFreed(notes)
 	print("each message found its service's life hold and its own\n")
 	for _ in 0 upto rounds 'rounds'
@@ -79,7 +79,7 @@ function main() returns ExitCode
 end 'main'
 
 // stopsBusy stops a service with messages queued, to which two tasks still send.
-function stopsBusy(notes Count)
+function stopsBusy(notes __Address)
 	let owner = spawn Queued.create("the state of a service, in a box of its own")
 	if not (try await owner.names(notes, first: "a", second: "a", share: 0.5, last: sendsEach) otherwise false) then panic("a live service answers")
 	let sending = async sendAll(owner.handle, notes: notes)
@@ -92,7 +92,7 @@ function stopsBusy(notes Count)
 end 'stopsBusy'
 
 // sendAll sends from each part of a loop until the service is stopped or the part has sent its share.
-function sendAll(consumes to Queued.handle, notes Count)
+function sendAll(consumes to Queued.handle, notes __Address)
 	parallel _ in 0 upto senders 'senders'
 		for i in 0 upto sendsEach 'sends'
 			let text = "a message of a string past the bytes that a word holds, {i}"
@@ -102,23 +102,23 @@ function sendAll(consumes to Queued.handle, notes Count)
 end 'sendAll'
 
 // look checks the holds on the service whose message runs, and counts itself.
-function look(svc Count, notes Count)
+function look(svc Count, notes __Address)
 	let holds = __Raw.loadAcquire(svc, offset: serviceCountOffset)
 	if holds != lifeAndRunning then panic("a service that runs a message has {holds} holds")
-	__Raw.storeWord(notes, offset: looksOffset, value: __Raw.wrappingAdd(__Raw.loadWord(notes, offset: looksOffset), right: 1))
+	__Raw.storeWordAt(notes, offset: looksOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(notes, offset: looksOffset), right: 1))
 end 'look'
 
 // postedLook is a posted message that looks.
-function postedLook(record Count) returns Count
+function postedLook(record __Address) returns Count
 	if not handTimerStarts(record) then panic("a message posted to a live service was dropped")
-	look(__Raw.loadWord(record, offset: recordWordOffset(0)), notes: handWord(record))
+	look(__Raw.loadWordAt(record, offset: recordWordOffset(0)), notes: handWord(record))
 	handEndsOfSpawned(record)
 	return 0
 end 'postedLook'
 
 // awaitFreed waits for the last drop of the service that named itself last, which comes after its stop is told of.
-function awaitFreed(notes Count)
-	let svc = __Raw.loadAcquire(notes, offset: recordOffset)
+function awaitFreed(notes __Address)
+	let svc = __Raw.loadAcquireAt(notes, offset: recordOffset)
 	watchUntil(__Raw.codeAddress("isFreed"), argument: svc)
 	if __Raw.loadAcquire(svc, offset: serviceCountOffset) != 0 then panic("a freed service is held")
 end 'awaitFreed'

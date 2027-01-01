@@ -35,24 +35,24 @@ function main() returns ExitCode
 end 'main'
 
 // heldRound holds a worker, readies it, counts the global run queue's pushes while main sleeps, and releases it.
-function heldRound(scheduler Count, parks bool)
+function heldRound(scheduler __Address, parks bool)
 	let flag = alloc(flagBytes)
-	__Raw.storeWord(flag, offset: 0, value: unset)
+	__Raw.storeWordAt(flag, offset: 0, value: unset)
 	let ran = eventUserNew()
 	let worker = greenSpawn(__Raw.codeAddress("heldWorker"))
-	greenSetArgument(worker, index: flagArgument, value: flag)
+	greenSetArgument(worker, index: flagArgument, value: __Raw.addressBits(flag))
 	greenSetArgument(worker, index: parkArgument, value: set if parks else unset)
 	greenSetArgument(worker, index: ranArgument, value: ran)
 	if parks 'parked'
-		greenReady(worker)
+		greenReady(__Raw.addressFromBits(worker))
 		awaitParked(worker)
 	end 'parked'
 	holdGreen(scheduler, g: worker, held: true)
-	greenReady(worker)
+	greenReady(__Raw.addressFromBits(worker))
 	awaitGreenHeld(worker)
 	let pushes = globalPushesOverSleep(scheduler, nanos: heldNanos)
 	if pushes != 0 then panic("a held green thread was put back on the global run queue {pushes} times while it was held (parks: {parks})")
-	if __Raw.loadAcquire(flag, offset: 0) != unset then panic("a held green thread ran (parks: {parks})")
+	if __Raw.loadAcquireAt(flag, offset: 0) != unset then panic("a held green thread ran (parks: {parks})")
 	holdGreen(scheduler, g: worker, held: false)
 	enterBlocking()
 	let lost = listedAfterMonitorRound(scheduler, g: worker)

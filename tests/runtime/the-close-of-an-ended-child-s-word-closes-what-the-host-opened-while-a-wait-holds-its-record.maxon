@@ -13,16 +13,16 @@ let childWaitMillis = 10000 as Count
 
 function main() returns ExitCode
 	let blob = exitThree()
-	let child = subprocessSpawnStreaming(programOf(blob), argv: blob, argc: exitThreeTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	let child = subprocessSpawnStreaming(programOf(blob), argv: __Raw.addressBits(blob), argc: exitThreeTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
 	dropBytes(blob)
 	if child == noHandle then panic("the child did not start")
-	let open = osProcessOpen(subprocessGetPid(child), start: 0, check: 0)
-	if failed(open) then panic("the child's process did not open")
-	let record = handleFindHolding(open, kind: processKind, remove: false, hold: holdNothing)
+	let open = __Raw.addressFromBits(osProcessOpen(subprocessGetPid(child), start: 0, check: 0))
+	if failed(__Raw.addressBits(open)) then panic("the child's process did not open")
+	let record = handleFindHolding(__Raw.addressBits(open), kind: processKind, remove: false, hold: holdNothing)
 	if record == 0 then panic("the open process has no record")
 	let waiter = startHeld(__Raw.codeAddress("heldWait"), argument: open, holds: testHoldProcessUse, step: "the wait for the child")
 	let code = subprocessWaitExit(child, ms: childWaitMillis)
-	osProcessClose(open)
+	osProcessClose(__Raw.addressBits(open))
 	let closed = __Raw.loadAcquire(record, offset: openHostStateOffset) == hostClosed
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	let answer = greenAwait(waiter)
@@ -34,15 +34,15 @@ function main() returns ExitCode
 end 'main'
 
 // heldWait waits for the end of the open process that its argument names, held at testHoldProcessUse with the record held.
-function heldWait(g Count) returns Count
-	return osProcessWait(greenArgument(g, index: 0), ms: 0)
+function heldWait(g __Address) returns Count
+	return osProcessWait(greenArgument(__Raw.addressBits(g), index: 0), ms: 0)
 end 'heldWait'
 
 // exitThree is a blob of the tokens of the host's shell exiting with 3 (exitThreeTokens of them).
 #if os(Windows)
 	let exitThreeTokens = 4 as Count
 
-	function exitThree() returns Count
+	function exitThree() returns __Address
 		let blob = bytesWithOwnBox()
 		token(blob, text: "cmd.exe")
 		token(blob, text: "/c")
@@ -53,7 +53,7 @@ end 'heldWait'
 #else
 	let exitThreeTokens = 3 as Count
 
-	function exitThree() returns Count
+	function exitThree() returns __Address
 		let blob = bytesWithOwnBox()
 		token(blob, text: "sh")
 		token(blob, text: "-c")

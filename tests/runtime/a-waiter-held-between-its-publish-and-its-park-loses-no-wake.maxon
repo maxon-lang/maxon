@@ -40,7 +40,7 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldPublishedWaiter)
 	let entry = eventUserNew()
 	let round = alloc(heldRoundBytes)
-	__Raw.storeWord(round, offset: heldEntryOffset, value: entry)
+	__Raw.storeWordAt(round, offset: heldEntryOffset, value: entry)
 	var ended = 0 as Count
 	var pastDeadline = 0 as Count
 	var missed = 0 as Count
@@ -49,20 +49,20 @@ function main() returns ExitCode
 		let start = monotonicNanos()
 		var deadline = eventNoDeadline
 		if ended mod 2 == 1 then deadline = eventDeadline(far)
-		__Raw.storeWord(round, offset: heldDeadlineOffset, value: deadline)
-		__Raw.storeWord(round, offset: heldKicksOffset, value: set if ended mod 4 >= 2 else unset)
-		__Raw.storeRelease(round, offset: heldDoneOffset, value: unset)
+		__Raw.storeWordAt(round, offset: heldDeadlineOffset, value: deadline)
+		__Raw.storeWordAt(round, offset: heldKicksOffset, value: set if ended mod 4 >= 2 else unset)
+		__Raw.storeReleaseAt(round, offset: heldDoneOffset, value: unset)
 		let deliverer = greenSpawn(__Raw.codeAddress("heldDeliverer"))
-		greenSetArgument(deliverer, index: 0, value: round)
-		greenReady(deliverer)
+		greenSetArgument(deliverer, index: 0, value: __Raw.addressBits(round))
+		greenReady(__Raw.addressFromBits(deliverer))
 		let status = eventWait(entry, mode: eventRead, deadline: deadline)
-		__Raw.storeRelease(round, offset: heldDoneOffset, value: set)
+		__Raw.storeReleaseAt(round, offset: heldDoneOffset, value: set)
 		testStateChanged(scheduler)
 		if greenAwait(deliverer) == heldDelivered 'delivered'
 			if status != eventReady then panic("held wait {ended} ended with status {status}, not with its event")
 			ended = __Raw.wrappingAdd(ended, right: 1)
 			if deadline != eventNoDeadline then pastDeadline = __Raw.wrappingAdd(pastDeadline, right: 1)
-			if deadline == eventNoDeadline then far = deadlineAfter(__Raw.wrappingSub(__Raw.loadAcquire(round, offset: heldPublishedOffset), right: start))
+			if deadline == eventNoDeadline then far = deadlineAfter(__Raw.wrappingSub(__Raw.loadAcquireAt(round, offset: heldPublishedOffset), right: start))
 		end 'delivered' else 'missed'
 			if status != eventExpired then panic("held wait {ended} ended with status {status} before it was published")
 			missed = __Raw.wrappingAdd(missed, right: 1)

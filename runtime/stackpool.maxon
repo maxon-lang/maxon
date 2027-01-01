@@ -79,21 +79,21 @@ let noStack = 0 as Count
 	// middlePassed counts a green thread that passed the middle of the stack of a class that it started on. A thread in a blocking call has no
 	// processor to count for. A processor that starts larger ones by now learns nothing of its size.
 	function middlePassed(context Count, class Count)
-		let proc = ownedProc(context)
-		if proc == noProc or class < startingClass(proc) then return
-		let count = __Raw.loadWord(proc, offset: procStartCountOffset)
+		let proc = ownedProc(__Raw.addressFromBits(context))
+		if proc == __Raw.nullAddress() or class < startingClass(__Raw.addressBits(proc)) then return
+		let count = __Raw.loadWord(__Raw.addressBits(proc), offset: procStartCountOffset)
 		let raised = __Raw.wrappingAdd(count, right: countOfMiddlePassed)
-		if count < startCountMiddle then startCountIs(proc, count: raised if raised < startCountMiddle else startCountMiddle)
+		if count < startCountMiddle then startCountIs(__Raw.addressBits(proc), count: raised if raised < startCountMiddle else startCountMiddle)
 	end 'middlePassed'
 
 	// sizePassed counts a green thread whose stack grew from one class to another, where that takes it past the size that the processor starts
 	// green threads on.
 	function sizePassed(context Count, from Count, to Count)
-		let proc = ownedProc(context)
-		if proc == noProc then return
-		let class = startingClass(proc)
+		let proc = ownedProc(__Raw.addressFromBits(context))
+		if proc == __Raw.nullAddress() then return
+		let class = startingClass(__Raw.addressBits(proc))
 		if class >= largestStartClass or from > class or to <= class then return
-		startCountIs(proc, count: __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procStartCountOffset), right: countOfSizePassed))
+		startCountIs(__Raw.addressBits(proc), count: __Raw.wrappingAdd(__Raw.loadWord(__Raw.addressBits(proc), offset: procStartCountOffset), right: countOfSizePassed))
 	end 'sizePassed'
 
 	// startCountIs sets the count, and the size where the count comes to an end.
@@ -102,7 +102,7 @@ let noStack = 0 as Count
 			__Raw.storeWord(proc, offset: procStartCountOffset, value: count)
 			return
 		end 'within'
-		_ = addWord(proc, offset: procStartDoublingsOffset, change: stepDown if count == 0 else 1)
+		_ = addWord(__Raw.addressFromBits(proc), offset: procStartDoublingsOffset, change: stepDown if count == 0 else 1)
 		__Raw.storeWord(proc, offset: procStartCountOffset, value: startCountMiddle)
 	end 'startCountIs'
 
@@ -134,9 +134,9 @@ let noStack = 0 as Count
 
 	// cachedStack takes the span of a stack out of a cache, or gives noStack.
 	function cachedStack(cache Count) returns Count
-		let kept = listPop(cache, head: stackCacheFirstOffset, link: freeStackNextOffset)
+		let kept = __Raw.addressBits(listPop(__Raw.addressFromBits(cache), head: stackCacheFirstOffset, link: freeStackNextOffset))
 		if kept == noStack then return noStack
-		_ = addWord(cache, offset: stackCacheCountOffset, change: stepDown)
+		_ = addWord(__Raw.addressFromBits(cache), offset: stackCacheCountOffset, change: stepDown)
 		return __Raw.loadWord(kept, offset: freeStackSpanOffset)
 	end 'cachedStack'
 
@@ -174,9 +174,9 @@ let noStack = 0 as Count
 	// stackCache is the cache of the free stacks of a class that a thread's processor has: of the first size, and of each up to largestStartClass.
 	function stackCache(context Count, class Count) returns Count
 		let place = __Raw.wrappingSub(class, right: firstStackClass())
-		let proc = ownedProc(context)
-		if place >= stackCaches or proc == noProc or (place != 0 and class > largestStartClass) then return noStackCache
-		return __Raw.wrappingAdd(__Raw.wrappingAdd(proc, right: procStacksOffset), right: place * stackCacheBytes)
+		let proc = ownedProc(__Raw.addressFromBits(context))
+		if place >= stackCaches or proc == __Raw.nullAddress() or (place != 0 and class > largestStartClass) then return noStackCache
+		return __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.addressBits(proc), right: procStacksOffset), right: place * stackCacheBytes)
 	end 'stackCache'
 
 	// stackCacheRoom is how many stacks of a class a processor caches: startStacksCached of the first size, half as many of the next, and at
@@ -189,8 +189,8 @@ let noStack = 0 as Count
 	function keepStack(cache Count, span Count)
 		let stack = spanLow(span)
 		__Raw.storeWord(stack, offset: freeStackSpanOffset, value: span)
-		listPush(cache, head: stackCacheFirstOffset, item: stack, link: freeStackNextOffset)
-		_ = addWord(cache, offset: stackCacheCountOffset, change: 1)
+		listPush(__Raw.addressFromBits(cache), head: stackCacheFirstOffset, item: __Raw.addressFromBits(stack), link: freeStackNextOffset)
+		_ = addWord(__Raw.addressFromBits(cache), offset: stackCacheCountOffset, change: 1)
 	end 'keepStack'
 
 	// sharedStack gives a stack of a class, by its lowest address, from the scheduler's lists or the page heap, and with a small one as many more
@@ -209,7 +209,7 @@ let noStack = 0 as Count
 			keepStack(cache, span: stackSpan(piece, class: class))
 			kept = __Raw.wrappingAdd(kept, right: 1)
 		end 'more'
-		unlock(scheduler, offset: schedStackLockOffset)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedStackLockOffset)
 		if first != noStack then return first
 		let pages = pagesFor(shiftedUp(wanted, bits: __Raw.wrappingAdd(class, right: stackClassShift)))
 		let run = stackPages(pages)
@@ -236,7 +236,7 @@ let noStack = 0 as Count
 	// lockStacks takes the lock of the scheduler's lists of free stacks.
 	function lockStacks(scheduler Count)
 		requireOffGreenStack(stacksLockedOnGreenStack)
-		lock(scheduler, offset: schedStackLockOffset)
+		lock(__Raw.addressFromBits(scheduler), offset: schedStackLockOffset)
 	end 'lockStacks'
 
 	// stackList is the place of the list of the free stacks of a class below a page.
@@ -275,7 +275,7 @@ let noStack = 0 as Count
 			__Raw.storeWord(page, offset: freeStackNextOffset, value: whole)
 			whole = page
 		end 'pieces'
-		unlock(scheduler, offset: schedStackLockOffset)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedStackLockOffset)
 		return whole
 	end 'pooledPieces'
 
@@ -296,8 +296,8 @@ let noStack = 0 as Count
 
 	// countPiece changes how many free pieces of its page the scheduler's lists have, and gives the number.
 	function countPiece(piece Count, change Count) returns Count
-		let arena = arenaOf(runningPages(), address: piece)
-		let count = __Raw.wrappingAdd(arena, right: piecesOffset(arena, page: pageIndex(arena, address: piece)))
+		let arena = __Raw.addressBits(arenaOf(runningPages(), address: __Raw.addressFromBits(piece)))
+		let count = __Raw.wrappingAdd(arena, right: piecesOffset(__Raw.addressFromBits(arena), page: pageIndex(__Raw.addressFromBits(arena), address: __Raw.addressFromBits(piece))))
 		let sum = __Raw.wrappingAdd(__Raw.loadByte(count, offset: 0) as Count, right: change)
 		__Raw.storeByte(count, offset: 0, value: (sum mod 256) as Byte)
 		return sum
@@ -305,10 +305,10 @@ let noStack = 0 as Count
 
 	// stackPages gives a run of pages for a stack, and freeStackPages gives one back.
 	function stackPages(count Count) returns Count
-		return callWithWords(__Raw.codeAddress("stackPagesOnWorker"), first: runningPages(), second: count, third: 0, fourth: 0)
+		return callWithWords(__Raw.codeOf("stackPagesOnWorker"), first: runningPages(), second: count, third: 0, fourth: 0)
 	end 'stackPages'
 
 	function freeStackPages(run Count, count Count)
-		_ = callWithWords(__Raw.codeAddress("freeStackPagesOnWorker"), first: runningPages(), second: run, third: count, fourth: 0)
+		_ = callWithWords(__Raw.codeOf("freeStackPagesOnWorker"), first: runningPages(), second: run, third: count, fourth: 0)
 	end 'freeStackPages'
 #endif

@@ -38,18 +38,18 @@ let testSharedBytes = 33168 as Count
 function main() returns ExitCode
 	let shared = alloc(testSharedBytes)
 	let marker = tableTake()
-	__Raw.storeWord(shared, offset: testMarkerOffset, value: marker)
+	__Raw.storeWordAt(shared, offset: testMarkerOffset, value: marker)
 	markOwned(shared, record: marker)
 	let threads = alloc((testWriters + testReaders) * wordBytes)
 	for i in 0 upto testWriters + testReaders 'start'
 		let g = greenSpawn(__Raw.codeAddress("testWrites") if i < testWriters else __Raw.codeAddress("testReads"))
-		greenSetArgument(g, index: 0, value: shared)
+		greenSetArgument(g, index: 0, value: __Raw.addressBits(shared))
 		greenSetArgument(g, index: 1, value: i)
-		__Raw.storeWord(threads, offset: i * wordBytes, value: g)
-		greenReady(g)
+		__Raw.storeWordAt(threads, offset: i * wordBytes, value: g)
+		greenReady(__Raw.addressFromBits(g))
 	end 'start'
 	for i in 0 upto testWriters + testReaders 'ends'
-		_ = greenAwait(__Raw.loadWord(threads, offset: i * wordBytes))
+		_ = greenAwait(__Raw.loadWordAt(threads, offset: i * wordBytes))
 	end 'ends'
 	free(threads)
 	free(shared)
@@ -58,9 +58,9 @@ function main() returns ExitCode
 end 'main'
 
 function testWrites(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let writer = greenArgument(g, index: 1)
-	let marker = __Raw.loadWord(shared, offset: testMarkerOffset)
+	let marker = __Raw.loadWordAt(shared, offset: testMarkerOffset)
 	let started = alloc(testServices * wordBytes)
 	for _ in 0 upto testRounds 'rounds'
 		for i in 0 upto testServices 'starts'
@@ -70,19 +70,19 @@ function testWrites(g Count) returns Count
 			// A service that ends its state by a finish holds that code's address here, so a list linked through another word
 			// than a freed record's is led astray by it.
 			__Raw.storeWord(svc, offset: serviceEndingOffset, value: marker)
-			__Raw.storeWord(started, offset: i * wordBytes, value: svc)
-			__Raw.storeRelease(shared, offset: try testSlotsOffset + (writer * testServices + i) * wordBytes otherwise panic("a slot past memory"), value: handleOf(svc))
+			__Raw.storeWordAt(started, offset: i * wordBytes, value: svc)
+			__Raw.storeReleaseAt(shared, offset: try testSlotsOffset + (writer * testServices + i) * wordBytes otherwise panic("a slot past memory"), value: handleOf(svc))
 		end 'starts'
 		greenYield()
 		for i in 0 upto testServices 'stops'
-			let svc = __Raw.loadWord(started, offset: i * wordBytes)
+			let svc = __Raw.loadWordAt(started, offset: i * wordBytes)
 			markFree(shared, record: svc)
-			testEnds(svc, alone: i mod testAloneEvery == 0)
+			testEnds(__Raw.addressFromBits(svc), alone: i mod testAloneEvery == 0)
 		end 'stops'
 		greenYield()
 	end 'rounds'
 	free(started)
-	_ = __Raw.atomicAdd(shared, offset: testDoneOffset, value: 1)
+	_ = __Raw.atomicAddAt(shared, offset: testDoneOffset, value: 1)
 	return 0
 end 'testWrites'
 
@@ -90,18 +90,18 @@ end 'testWrites'
 function testStarts(i Count) returns Count
 	if i mod testAloneEvery != 1 then return serviceRecord(serviceCreatePending(1, words: 1, name: 0))
 	let svc = tableTakeWithNoProcessor()
-	initServiceRecord(svc, state: 1, pending: allocUncounted(wordBytes), name: 0)
+	initServiceRecord(svc, state: 1, pending: __Raw.addressBits(allocUncounted(wordBytes)), name: 0)
 	return svc
 end 'testStarts'
 
 // testEnds is a service's end and its last drop, and where alone says so the release of a thread with no processor.
-function testEnds(svc Count, alone bool)
+function testEnds(svc __Address, alone bool)
 	serviceOwnEnded(svc)
 	if not alone 'own'
-		serviceFreed(svc)
+		serviceFreed(__Raw.addressBits(svc))
 		return
 	end 'own'
-	_ = __Raw.atomicAdd(svc, offset: serviceChildrenOffset, value: serviceReleased)
+	_ = __Raw.atomicAddAt(svc, offset: serviceChildrenOffset, value: serviceReleased)
 	tableReleaseWithNoProcessor(svc)
 end 'testEnds'
 
@@ -117,12 +117,12 @@ function testReads(g Count) returns Count
 	return 0
 end 'testReads'
 
-function markOwned(shared Count, record Count)
-	if __Raw.atomicExchange(shared, offset: markOffset(record), value: set) != unset then panic("a record was given to two services at once")
+function markOwned(shared __Address, record Count)
+	if __Raw.atomicExchangeAt(shared, offset: markOffset(record), value: set) != unset then panic("a record was given to two services at once")
 end 'markOwned'
 
-function markFree(shared Count, record Count)
-	_ = __Raw.atomicExchange(shared, offset: markOffset(record), value: unset)
+function markFree(shared __Address, record Count)
+	_ = __Raw.atomicExchangeAt(shared, offset: markOffset(record), value: unset)
 end 'markFree'
 
 function markOffset(record Count) returns Count

@@ -123,152 +123,156 @@ let svcTableEndedOffset = 64 as Count
 
 let svcTableTakesOffset = 72 as Count
 
-let svcTableBytes = 80 as Count
+#if not os(Wasi)
+	let svcTableBytes = 80 as Count
 
-let noServiceRecord = 0 as Count
+	let noServiceRecord = 0 as Count
 
-// newServiceTable makes the scheduler's table and its directory, whose pages the page heap commits only as segments are
-// written in.
-function newServiceTable(scheduler Count)
-	let table = keep(svcTableBytes)
-	__Raw.storeWord(table, offset: svcTableSnapshotOffset, value: keep(try procCount(scheduler) * wordBytes otherwise panic("too many processors for memory")))
-	__Raw.storeWord(scheduler, offset: schedServiceTableOffset, value: table)
-	__Raw.storeWord(scheduler, offset: schedServiceDirectoryOffset, value: keep(svcSegments * wordBytes))
-	__Raw.storeWord(table, offset: svcTableEndedOffset, value: newEndedRecord())
-end 'newServiceTable'
+	// newServiceTable makes the scheduler's table and its directory, whose pages the page heap commits only as segments are
+	// written in.
+	function newServiceTable(scheduler Count)
+		let table = keep(svcTableBytes)
+		__Raw.storeWord(__Raw.addressBits(table), offset: svcTableSnapshotOffset, value: __Raw.addressBits(keep(try procCount(__Raw.addressFromBits(scheduler)) * wordBytes otherwise panic("too many processors for memory"))))
+		__Raw.storeWord(scheduler, offset: schedServiceTableOffset, value: __Raw.addressBits(table))
+		__Raw.storeWord(scheduler, offset: schedServiceDirectoryOffset, value: __Raw.addressBits(keep(svcSegments * wordBytes)))
+		__Raw.storeWord(__Raw.addressBits(table), offset: svcTableEndedOffset, value: newEndedRecord())
+	end 'newServiceTable'
 
-// endedServiceName is the name word of the ended record, which is no service's type: no datum.
-let endedServiceName = 0 as Count
+	// endedServiceName is the name word of the ended record, which is no service's type: no datum.
+	let endedServiceName = 0 as Count
 
-// newEndedRecord is the table's ended record: a service that has ended for good, outside the table, so no handle names it,
-// with no state, its mailbox closed, its arms taken back and its own end done, and the life hold it never drops. A posted
-// record made through a handle whose service has ended is moved to it (servicePostedHold), and is dropped there as on any
-// service that has ended, unhandled: an arm of it, or a watch that tells it, is cancelled at once.
-function newEndedRecord() returns Count
-	let ended = keep(serviceBytes)
-	initServiceRecord(ended, state: 0, pending: 0, name: endedServiceName)
-	__Raw.storeWord(ended, offset: serviceHandleOffset, value: 0)
-	__Raw.storeWord(ended, offset: serviceGateOffset, value: serviceClosed or serviceEndStarted)
-	__Raw.storeWord(ended, offset: serviceArmedOffset, value: armedEnded)
-	__Raw.storeRelease(ended, offset: serviceChildrenOffset, value: 0)
-	return ended
-end 'newEndedRecord'
+	// newEndedRecord is the table's ended record: a service that has ended for good, outside the table, so no handle names it,
+	// with no state, its mailbox closed, its arms taken back and its own end done, and the life hold it never drops. A posted
+	// record made through a handle whose service has ended is moved to it (servicePostedHold), and is dropped there as on any
+	// service that has ended, unhandled: an arm of it, or a watch that tells it, is cancelled at once.
+	function newEndedRecord() returns Count
+		let ended = keep(serviceBytes)
+		initServiceRecord(__Raw.addressBits(ended), state: 0, pending: 0, name: endedServiceName)
+		__Raw.storeWord(__Raw.addressBits(ended), offset: serviceHandleOffset, value: 0)
+		__Raw.storeWord(__Raw.addressBits(ended), offset: serviceGateOffset, value: serviceClosed or serviceEndStarted)
+		__Raw.storeWord(__Raw.addressBits(ended), offset: serviceArmedOffset, value: armedEnded)
+		__Raw.storeRelease(__Raw.addressBits(ended), offset: serviceChildrenOffset, value: 0)
+		return __Raw.addressBits(ended)
+	end 'newEndedRecord'
 
-// endedServiceRecord is the table's ended record.
-function endedServiceRecord() returns Count
-	return __Raw.loadWord(serviceTable(), offset: svcTableEndedOffset)
-end 'endedServiceRecord'
+	// endedServiceRecord is the table's ended record.
+	function endedServiceRecord() returns Count
+		return __Raw.loadWord(__Raw.addressBits(serviceTable()), offset: svcTableEndedOffset)
+	end 'endedServiceRecord'
 
-// serviceRecord is the record of a handle, whatever its generation: what the compiled code of a when on a service and of a
-// handle's copy and drop call (rt.service.record), and every entry that is given a handle.
-function serviceRecord(handle Count) returns Count
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	let index = handle and serviceIndexMask
-	let segment = __Raw.loadWord(__Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset), offset: (index shr svcSegmentShift) * wordBytes)
-	return __Raw.wrappingAdd(segment, right: (index and svcSegmentMask) * serviceBytes)
-end 'serviceRecord'
+	// serviceRecord is the record of a handle, whatever its generation: what the compiled code of a when on a service and of a
+	// handle's copy and drop call (rt.service.record), and every entry that is given a handle.
+	function serviceRecord(handle Count) returns Count
+		let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+		let index = handle and serviceIndexMask
+		let segment = __Raw.loadWord(__Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset), offset: (index shr svcSegmentShift) * wordBytes)
+		return __Raw.wrappingAdd(segment, right: (index and svcSegmentMask) * serviceBytes)
+	end 'serviceRecord'
 
-// serviceLive is whether a handle is the one its record holds: the service has not ended.
-function serviceLive(record Count, given Count) returns bool
-	return __Raw.loadAcquire(record, offset: serviceHandleOffset) == given
-end 'serviceLive'
+	// serviceLive is whether a handle is the one its record holds: the service has not ended.
+	function serviceLive(record Count, given Count) returns bool
+		return __Raw.loadAcquire(record, offset: serviceHandleOffset) == given
+	end 'serviceLive'
 
-// handleOf is the handle a record holds now, which names the record whatever it was given by.
-function handleOf(record Count) returns Count
-	return __Raw.loadAcquire(record, offset: serviceHandleOffset)
-end 'handleOf'
+	// handleOf is the handle a record holds now, which names the record whatever it was given by.
+	function handleOf(record Count) returns Count
+		return __Raw.loadAcquire(record, offset: serviceHandleOffset)
+	end 'handleOf'
+#endif
 
 // serviceTable is the scheduler's table, which a first take on main makes with the scheduler.
-function serviceTable() returns Count
-	return __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedServiceTableOffset)
+function serviceTable() returns __Address
+	return __Raw.loadAddress(schedulerOf(__Raw.threadContextRecord()), offset: schedServiceTableOffset)
 end 'serviceTable'
 
 // lockTable counts each take of the table's lock, which a test of the runtime reads (svcTableTakesOffset).
-function lockTable(table Count)
+function lockTable(table __Address)
 	lock(table, offset: svcTableLockOffset)
 	_ = addWord(table, offset: svcTableTakesOffset, change: 1)
 end 'lockTable'
 
-// tableTake is a record for a new service, its handle word set and every other word for serviceCreate to write, as Go's
-// gfget. The processor's words are its thread's with no lock: runtime code is never stopped between the reads and the stores.
-function tableTake() returns Count
-	let proc = ownedProc(__Raw.threadContext())
-	if proc == noProc then return tableTakeWithNoProcessor()
-	var record = listPop(proc, head: procServicesFreeOffset, link: serviceParentOffset)
-	if record == noServiceRecord 'refill'
-		record = takeBatch(serviceTable())
-		__Raw.storeWord(proc, offset: procServicesFreeOffset, value: __Raw.loadWord(record, offset: serviceParentOffset))
-	end 'refill'
-	freePastGrace(record)
-	return record
-end 'tableTake'
+#if not os(Wasi)
+	// tableTake is a record for a new service, its handle word set and every other word for serviceCreate to write, as Go's
+	// gfget. The processor's words are its thread's with no lock: runtime code is never stopped between the reads and the stores.
+	function tableTake() returns Count
+		let proc = ownedProc(__Raw.addressFromBits(__Raw.threadContext()))
+		if proc == __Raw.nullAddress() then return tableTakeWithNoProcessor()
+		var record = listPop(proc, head: procServicesFreeOffset, link: serviceParentOffset)
+		if record == __Raw.nullAddress() 'refill'
+			record = __Raw.addressFromBits(takeBatch(__Raw.addressBits(serviceTable())))
+			__Raw.storeWord(__Raw.addressBits(proc), offset: procServicesFreeOffset, value: __Raw.loadWord(__Raw.addressBits(record), offset: serviceParentOffset))
+		end 'refill'
+		freePastGrace(record)
+		return __Raw.addressBits(record)
+	end 'tableTake'
 
-// tableTakeWithNoProcessor is tableTake on a thread with no processor, which keeps no records: it takes the first of a batch
-// and puts the others back as a ready one.
-function tableTakeWithNoProcessor() returns Count
-	let table = serviceTable()
-	let record = takeBatch(table)
-	let rest = __Raw.loadWord(record, offset: serviceParentOffset)
-	if rest != noServiceRecord 'rest'
-		lockTable(table)
-		listPush(table, head: svcTableReadyOffset, item: rest, link: serviceBatchOffset)
-		unlock(table, offset: svcTableLockOffset)
-	end 'rest'
-	freePastGrace(record)
-	return record
-end 'tableTakeWithNoProcessor'
+	// tableTakeWithNoProcessor is tableTake on a thread with no processor, which keeps no records: it takes the first of a batch
+	// and puts the others back as a ready one.
+	function tableTakeWithNoProcessor() returns Count
+		let table = serviceTable()
+		let record = takeBatch(__Raw.addressBits(table))
+		let rest = __Raw.loadWord(record, offset: serviceParentOffset)
+		if rest != noServiceRecord 'rest'
+			lockTable(table)
+			listPush(table, head: svcTableReadyOffset, item: __Raw.addressFromBits(rest), link: serviceBatchOffset)
+			unlock(table, offset: svcTableLockOffset)
+		end 'rest'
+		freePastGrace(__Raw.addressFromBits(record))
+		return record
+	end 'tableTakeWithNoProcessor'
 
-// takeBatch is a batch of records that may be taken: a ready one of the table's, or else one carved, which needs no grace
-// period. A carved batch is linked after the unlock, since its indexes are the caller's alone.
-function takeBatch(table Count) returns Count
-	lockTable(table)
-	let ready = popReady(table)
-	if ready != noServiceRecord 'ready'
-		unlock(table, offset: svcTableLockOffset)
-		return ready
-	end 'ready'
-	let first = carveBatch(table)
-	unlock(table, offset: svcTableLockOffset)
-	return linkedBatch(first)
-end 'takeBatch'
+	// takeBatch is a batch of records that may be taken: a ready one of the table's, or else one carved, which needs no grace
+	// period. A carved batch is linked after the unlock, since its indexes are the caller's alone.
+	function takeBatch(table Count) returns Count
+		lockTable(__Raw.addressFromBits(table))
+		let ready = popReady(table)
+		if ready != noServiceRecord 'ready'
+			unlock(__Raw.addressFromBits(table), offset: svcTableLockOffset)
+			return ready
+		end 'ready'
+		let first = carveBatch(table)
+		unlock(__Raw.addressFromBits(table), offset: svcTableLockOffset)
+		return linkedBatch(first)
+	end 'takeBatch'
 
-// popReady takes a batch off the ready list, after a look for a passed grace period where it holds none, under the table's
-// lock, and gives noServiceRecord where there is still none.
-function popReady(table Count) returns Count
-	var batch = listPop(table, head: svcTableReadyOffset, link: serviceBatchOffset)
-	if batch == noServiceRecord 'advance'
-		advanceGrace(table, scheduler: __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset))
-		batch = listPop(table, head: svcTableReadyOffset, link: serviceBatchOffset)
-	end 'advance'
-	return batch
-end 'popReady'
+	// popReady takes a batch off the ready list, after a look for a passed grace period where it holds none, under the table's
+	// lock, and gives noServiceRecord where there is still none.
+	function popReady(table Count) returns Count
+		var batch = listPop(__Raw.addressFromBits(table), head: svcTableReadyOffset, link: serviceBatchOffset)
+		if batch == __Raw.nullAddress() 'advance'
+			advanceGrace(table, scheduler: __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset))
+			batch = listPop(__Raw.addressFromBits(table), head: svcTableReadyOffset, link: serviceBatchOffset)
+		end 'advance'
+		return __Raw.addressBits(batch)
+	end 'popReady'
 
-// carveBatch carves a batch of records and gives its first index, under the table's lock, which its segment is made under.
-function carveBatch(table Count) returns Count
-	let first = carvedIndex(table, carvedOffset: svcTableCarvedOffset, records: serviceBatch, lockOffset: svcTableLockOffset, capacity: svcSegments * svcSegmentRecords, full: "more services live at once than the service table holds")
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	_ = segmentRecord(__Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset), index: first, shift: svcSegmentShift, records: svcSegmentRecords, recordBytes: serviceBytes)
-	return first
-end 'carveBatch'
+	// carveBatch carves a batch of records and gives its first index, under the table's lock, which its segment is made under.
+	function carveBatch(table Count) returns Count
+		let first = carvedIndex(__Raw.addressFromBits(table), carvedOffset: svcTableCarvedOffset, records: serviceBatch, lockOffset: svcTableLockOffset, capacity: svcSegments * svcSegmentRecords, full: "more services live at once than the service table holds")
+		let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+		_ = segmentRecord(__Raw.addressFromBits(__Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset)), index: first, shift: svcSegmentShift, records: svcSegmentRecords, recordBytes: serviceBytes)
+		return first
+	end 'carveBatch'
 
-// linkedBatch is the batch of the carved indexes from first, each record's handle set.
-function linkedBatch(first Count) returns Count
-	let batch = serviceRecord(first)
-	var record = batch
-	for i in 0 upto serviceBatch 'records'
-		let index = __Raw.wrappingAdd(first, right: i)
-		__Raw.storeRelease(record, offset: serviceHandleOffset, value: __Raw.wrappingAdd(index, right: firstServiceGeneration))
-		let next = noServiceRecord if i == serviceBatch - 1 else __Raw.wrappingAdd(record, right: serviceBytes)
-		__Raw.storeWord(record, offset: serviceParentOffset, value: next)
-		record = next
-	end 'records'
-	return batch
-end 'linkedBatch'
+	// linkedBatch is the batch of the carved indexes from first, each record's handle set.
+	function linkedBatch(first Count) returns Count
+		let batch = serviceRecord(first)
+		var record = batch
+		for i in 0 upto serviceBatch 'records'
+			let index = __Raw.wrappingAdd(first, right: i)
+			__Raw.storeRelease(record, offset: serviceHandleOffset, value: __Raw.wrappingAdd(index, right: firstServiceGeneration))
+			let next = noServiceRecord if i == serviceBatch - 1 else __Raw.wrappingAdd(record, right: serviceBytes)
+			__Raw.storeWord(record, offset: serviceParentOffset, value: next)
+			record = next
+		end 'records'
+		return batch
+	end 'linkedBatch'
+#endif
 
 // tableRelease gives back the record of a service that has ended and that nothing holds, as Go's gfput, unless its
 // generation is the last, which retires it.
-function tableRelease(record Count)
-	if __Raw.loadAcquire(record, offset: serviceHandleOffset) < serviceGenerationUnit 'retired'
+function tableRelease(record __Address)
+	if __Raw.loadAcquireAt(record, offset: serviceHandleOffset) < serviceGenerationUnit 'retired'
 		// Never reused, it waits out no grace period and keeps its pending words and holds, so it is listed for the leak sweep.
 		let table = serviceTable()
 		lockTable(table)
@@ -276,8 +280,8 @@ function tableRelease(record Count)
 		unlock(table, offset: svcTableLockOffset)
 		return
 	end 'retired'
-	let proc = ownedProc(__Raw.threadContext())
-	if proc == noProc 'alone'
+	let proc = ownedProc(__Raw.threadContextRecord())
+	if proc == __Raw.nullAddress() 'alone'
 		tableReleaseWithNoProcessor(record)
 		return
 	end 'alone'
@@ -286,23 +290,23 @@ function tableRelease(record Count)
 end 'tableRelease'
 
 // tableReleaseWithNoProcessor is tableRelease on a thread with no processor, a batch of one. Go's gfput always has a P.
-function tableReleaseWithNoProcessor(record Count)
-	__Raw.storeWord(record, offset: serviceParentOffset, value: noServiceRecord)
+function tableReleaseWithNoProcessor(record __Address)
+	__Raw.storeAddress(record, offset: serviceParentOffset, value: __Raw.nullAddress())
 	pushPending(record)
 end 'tableReleaseWithNoProcessor'
 
 // flushEndedServices puts the records that ended on a processor on the table's pending list, as gfput spills to sched.gFree.
-function flushEndedServices(proc Count)
-	let batch = __Raw.loadWord(proc, offset: procServicesEndedOffset)
-	if batch == noServiceRecord then panic("a flush of a processor on which no service record has ended")
+function flushEndedServices(proc __Address)
+	let batch = __Raw.loadAddress(proc, offset: procServicesEndedOffset)
+	if batch == __Raw.nullAddress() then panic("a flush of a processor on which no service record has ended")
 	pushPending(batch)
-	__Raw.storeWord(proc, offset: procServicesEndedOffset, value: noServiceRecord)
-	__Raw.storeWord(proc, offset: procServicesEndedCountOffset, value: 0)
+	__Raw.storeAddress(proc, offset: procServicesEndedOffset, value: __Raw.nullAddress())
+	__Raw.storeWordAt(proc, offset: procServicesEndedCountOffset, value: 0)
 end 'flushEndedServices'
 
 // pushPending puts a batch on the pending list by one link. Its members' links are written before the lock, whose unlock
 // publishes them to whoever takes the batch.
-function pushPending(batch Count)
+function pushPending(batch __Address)
 	let table = serviceTable()
 	lockTable(table)
 	listPush(table, head: svcTablePendingOffset, item: batch, link: serviceBatchOffset)
@@ -312,101 +316,103 @@ end 'pushPending'
 // freePastGrace frees what a record of an ended service holds until the grace period has passed: its pending words, which a send that found
 // the service live may read, and its holds, which a receiver that lets it go or a stop may. Each word is looked at before the
 // exchange that takes it: a carved record holds neither, and two locked instructions on its first use slow a start.
-function freePastGrace(record Count)
-	if __Raw.loadWord(record, offset: servicePendingOffset) != 0 then freeUncounted(__Raw.atomicExchange(record, offset: servicePendingOffset, value: 0))
-	if __Raw.loadWord(record, offset: serviceHoldsOffset) != 0 then freeHolds(record)
+function freePastGrace(record __Address)
+	if __Raw.loadAddress(record, offset: servicePendingOffset) != __Raw.nullAddress() then freeUncounted(__Raw.atomicExchangeAddress(record, offset: servicePendingOffset, value: __Raw.nullAddress()))
+	if __Raw.loadAddress(record, offset: serviceHoldsOffset) != __Raw.nullAddress() then freeHolds(record)
 end 'freePastGrace'
 
 // sweepServiceTable frees the pending words and the holds that the freed records on the processors' lists and the table's
 // still hold, and the posted record the ended record keeps for its next post, at the end of a program that counts its
 // allocations, once no other thread runs (quiesceForCount), so nothing reads them.
-function sweepServiceTable(context Count)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return
-	let table = __Raw.loadWord(scheduler, offset: schedServiceTableOffset)
+function sweepServiceTable(context __Address)
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler == __Raw.nullAddress() then return
+	let table = __Raw.loadAddress(scheduler, offset: schedServiceTableOffset)
 	for i in 0 upto madeProcs(scheduler) 'procs'
 		let proc = procAt(scheduler, index: i)
-		freePastGraceOf(__Raw.loadWord(proc, offset: procServicesFreeOffset))
-		freePastGraceOf(__Raw.loadWord(proc, offset: procServicesEndedOffset))
+		freePastGraceOf(__Raw.loadAddress(proc, offset: procServicesFreeOffset))
+		freePastGraceOf(__Raw.loadAddress(proc, offset: procServicesEndedOffset))
 	end 'procs'
-	freePastGraceOfBatches(__Raw.loadWord(table, offset: svcTableReadyOffset))
-	freePastGraceOfBatches(__Raw.loadWord(table, offset: svcTablePendingOffset))
-	freePastGraceOfBatches(__Raw.loadWord(table, offset: svcTableSealedOffset))
-	freePastGraceOf(__Raw.loadWord(table, offset: svcTableRetiredOffset))
-	freeUncounted(__Raw.atomicExchange(__Raw.loadWord(table, offset: svcTableEndedOffset), offset: serviceSpareOffset, value: noSpare))
+	freePastGraceOfBatches(__Raw.loadAddress(table, offset: svcTableReadyOffset))
+	freePastGraceOfBatches(__Raw.loadAddress(table, offset: svcTablePendingOffset))
+	freePastGraceOfBatches(__Raw.loadAddress(table, offset: svcTableSealedOffset))
+	freePastGraceOf(__Raw.loadAddress(table, offset: svcTableRetiredOffset))
+	freeUncounted(__Raw.atomicExchangeAddress(__Raw.loadAddress(table, offset: svcTableEndedOffset), offset: serviceSpareOffset, value: __Raw.nullAddress()))
 end 'sweepServiceTable'
 
-function freePastGraceOfBatches(first Count)
+function freePastGraceOfBatches(first __Address)
 	var batch = first
-	while batch != noServiceRecord 'batches'
+	while batch != __Raw.nullAddress() 'batches'
 		freePastGraceOf(batch)
-		batch = __Raw.loadWord(batch, offset: serviceBatchOffset)
+		batch = __Raw.loadAddress(batch, offset: serviceBatchOffset)
 	end 'batches'
 end 'freePastGraceOfBatches'
 
-function freePastGraceOf(first Count)
+function freePastGraceOf(first __Address)
 	var record = first
-	while record != noServiceRecord 'records'
+	while record != __Raw.nullAddress() 'records'
 		freePastGrace(record)
-		record = __Raw.loadWord(record, offset: serviceParentOffset)
+		record = __Raw.loadAddress(record, offset: serviceParentOffset)
 	end 'records'
 end 'freePastGraceOf'
 
-// advanceGrace moves the sealed list to the ready one once its grace period has passed, and seals the pending list where
-// nothing is sealed, under the table's lock. The ready list is empty when it is called.
-function advanceGrace(table Count, scheduler Count)
-	let sealed = __Raw.loadWord(table, offset: svcTableSealedOffset)
-	if sealed != noServiceRecord 'sealed'
-		if not gracePassed(table, scheduler: scheduler) then return
-		__Raw.storeWord(table, offset: svcTableReadyOffset, value: sealed)
-		__Raw.storeWord(table, offset: svcTableSealedOffset, value: noServiceRecord)
-	end 'sealed'
-	let pending = __Raw.loadWord(table, offset: svcTablePendingOffset)
-	if pending == noServiceRecord then return
-	__Raw.storeWord(table, offset: svcTablePendingOffset, value: noServiceRecord)
-	__Raw.storeWord(table, offset: svcTableSealedOffset, value: pending)
-	let made = madeProcs(scheduler)
-	__Raw.storeWord(table, offset: svcTableSealedProcsOffset, value: made)
-	let snapshot = __Raw.loadWord(table, offset: svcTableSnapshotOffset)
-	for i in 0 upto made 'procs'
-		__Raw.storeWord(snapshot, offset: try i * wordBytes otherwise panic("a processor past memory"), value: __Raw.loadAcquire(procAt(scheduler, index: i), offset: procProgressOffset))
-	end 'procs'
-end 'advanceGrace'
+#if not os(Wasi)
+	// advanceGrace moves the sealed list to the ready one once its grace period has passed, and seals the pending list where
+	// nothing is sealed, under the table's lock. The ready list is empty when it is called.
+	function advanceGrace(table Count, scheduler Count)
+		let sealed = __Raw.loadWord(table, offset: svcTableSealedOffset)
+		if sealed != noServiceRecord 'sealed'
+			if not gracePassed(table, scheduler: scheduler) then return
+			__Raw.storeWord(table, offset: svcTableReadyOffset, value: sealed)
+			__Raw.storeWord(table, offset: svcTableSealedOffset, value: noServiceRecord)
+		end 'sealed'
+		let pending = __Raw.loadWord(table, offset: svcTablePendingOffset)
+		if pending == noServiceRecord then return
+		__Raw.storeWord(table, offset: svcTablePendingOffset, value: noServiceRecord)
+		__Raw.storeWord(table, offset: svcTableSealedOffset, value: pending)
+		let made = madeProcs(__Raw.addressFromBits(scheduler))
+		__Raw.storeWord(table, offset: svcTableSealedProcsOffset, value: made)
+		let snapshot = __Raw.loadWord(table, offset: svcTableSnapshotOffset)
+		for i in 0 upto made 'procs'
+			__Raw.storeWord(snapshot, offset: try i * wordBytes otherwise panic("a processor past memory"), value: __Raw.loadAcquire(__Raw.addressBits(procAt(__Raw.addressFromBits(scheduler), index: i)), offset: procProgressOffset))
+		end 'procs'
+	end 'advanceGrace'
 
-// gracePassed is whether every processor of the sealed list's snapshot has passed a scheduling point since: it is not
-// running, or its progress has stepped, or it is the caller's own. The caller's processor has run only the caller since
-// its snapshot where its progress has not stepped, and the caller is here, not inside a send: whatever send it was in at
-// the seal has ended.
-function gracePassed(table Count, scheduler Count) returns bool
-	let own = ownedProc(__Raw.threadContext())
-	let snapshot = __Raw.loadWord(table, offset: svcTableSnapshotOffset)
-	for i in 0 upto __Raw.loadWord(table, offset: svcTableSealedProcsOffset) 'procs'
-		let proc = procAt(scheduler, index: i)
-		if proc != own and __Raw.loadAcquire(proc, offset: procStatusOffset) == procRunning and __Raw.loadAcquire(proc, offset: procProgressOffset) == __Raw.loadWord(snapshot, offset: try i * wordBytes otherwise panic("a processor past memory")) 'running'
-			return false
-		end 'running'
-	end 'procs'
-	return true
-end 'gracePassed'
+	// gracePassed is whether every processor of the sealed list's snapshot has passed a scheduling point since: it is not
+	// running, or its progress has stepped, or it is the caller's own. The caller's processor has run only the caller since
+	// its snapshot where its progress has not stepped, and the caller is here, not inside a send: whatever send it was in at
+	// the seal has ended.
+	function gracePassed(table Count, scheduler Count) returns bool
+		let own = ownedProc(__Raw.addressFromBits(__Raw.threadContext()))
+		let snapshot = __Raw.loadWord(table, offset: svcTableSnapshotOffset)
+		for i in 0 upto __Raw.loadWord(table, offset: svcTableSealedProcsOffset) 'procs'
+			let proc = procAt(__Raw.addressFromBits(scheduler), index: i)
+			if proc != own and __Raw.loadAcquire(__Raw.addressBits(proc), offset: procStatusOffset) == procRunning and __Raw.loadAcquire(__Raw.addressBits(proc), offset: procProgressOffset) == __Raw.loadWord(snapshot, offset: try i * wordBytes otherwise panic("a processor past memory")) 'running'
+				return false
+			end 'running'
+		end 'procs'
+		return true
+	end 'gracePassed'
 
-// stepProgress is what findRunnable and execute do as their processor passes a scheduling point.
-function stepProgress(proc Count)
-	__Raw.storeRelease(proc, offset: procProgressOffset, value: __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procProgressOffset), right: 1))
-end 'stepProgress'
+	// stepProgress is what findRunnable and execute do as their processor passes a scheduling point.
+	function stepProgress(proc Count)
+		__Raw.storeRelease(proc, offset: procProgressOffset, value: __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procProgressOffset), right: 1))
+	end 'stepProgress'
+#endif
 
 // serviceOwnEnded is the service's own end, in the release that leaves it closed with no message, before the thunk drops
 // that behaviour's hold: once, it takes its own part off its children word, takes back the arms of the event entries that
 // would post to it, completes it where no child is left, and drops its life hold, which the releasing behaviour's hold keeps
 // from the last drop.
-function serviceOwnEnded(svc Count)
-	var word = __Raw.loadAcquire(svc, offset: serviceChildrenOffset)
+function serviceOwnEnded(svc __Address)
+	var word = __Raw.loadAcquireAt(svc, offset: serviceChildrenOffset)
 	while (word and serviceOwnEnd) != 0 'own'
 		let left = __Raw.wrappingSub(word, right: serviceOwnEnd)
-		let seen = __Raw.compareExchange(svc, offset: serviceChildrenOffset, expected: word, desired: left)
+		let seen = __Raw.compareExchangeAt(svc, offset: serviceChildrenOffset, expected: word, desired: left)
 		if seen == word 'taken'
 			disarmArmed(svc)
 			if (left and serviceUnfinished) == 0 then serviceCompleted(svc)
-			_ = __Raw.atomicAdd(svc, offset: serviceCountOffset, value: stepDown)
+			_ = __Raw.atomicAddAt(svc, offset: serviceCountOffset, value: stepDown)
 			return
 		end 'taken'
 		word = seen
@@ -418,84 +424,86 @@ end 'serviceOwnEnded'
 // completes the parent where it was the last that the parent waited for. The generation after the last retires the record:
 // its word keeps the index with no generation, which no handle holds. The parent is read before serviceDone is set, after
 // which the record may go back to the table.
-function serviceCompleted(first Count)
+function serviceCompleted(first __Address)
 	var svc = first
-	while svc != noServiceRecord 'up'
-		let handle = __Raw.loadWord(svc, offset: serviceHandleOffset)
+	while svc != __Raw.nullAddress() 'up'
+		let handle = __Raw.loadWordAt(svc, offset: serviceHandleOffset)
 		var next = __Raw.wrappingAdd(handle, right: serviceGenerationUnit)
 		if handle >= lastServiceGeneration then next = handle and serviceIndexMask
 		// An exchange, not a release-store: giveEndWatches then reads the head of its watches with no lock, and a watch stores that
 		// head and then reads this word (listWatch), so each side's load must follow its own store (Dekker's), which a
 		// store and a later load to another word do not on x64.
-		_ = __Raw.atomicExchange(svc, offset: serviceHandleOffset, value: next)
+		_ = __Raw.atomicExchangeAt(svc, offset: serviceHandleOffset, value: next)
 		giveEndWatches(svc)
-		var parent = noServiceRecord
-		if (__Raw.loadAcquire(svc, offset: serviceChildrenOffset) and serviceParented) != 0 'parented'
-			parent = __Raw.loadWord(svc, offset: serviceParentOffset)
+		var parent = __Raw.nullAddress()
+		if (__Raw.loadAcquireAt(svc, offset: serviceChildrenOffset) and serviceParented) != 0 'parented'
+			parent = __Raw.loadAddress(svc, offset: serviceParentOffset)
 		end 'parented'
-		if (__Raw.atomicAdd(svc, offset: serviceChildrenOffset, value: serviceDone) and serviceReleased) != 0 'released'
+		if (__Raw.atomicAddAt(svc, offset: serviceChildrenOffset, value: serviceDone) and serviceReleased) != 0 'released'
 			tableRelease(svc)
 		end 'released'
-		svc = noServiceRecord
-		if parent != noServiceRecord and finishedBy(parent, change: stepDown) then svc = parent
+		svc = __Raw.nullAddress()
+		if parent != __Raw.nullAddress() and finishedBy(parent, change: stepDown) then svc = parent
 	end 'up'
 end 'serviceCompleted'
 
 // finishedBy changes a service's children word and says whether that left neither its own end nor a count, so that the caller
 // is to complete it (serviceCompleted).
-function finishedBy(svc Count, change Count) returns bool
-	return (__Raw.wrappingAdd(__Raw.atomicAdd(svc, offset: serviceChildrenOffset, value: change), right: change) and serviceUnfinished) == 0
+function finishedBy(svc __Address, change Count) returns bool
+	return (__Raw.wrappingAdd(__Raw.atomicAddAt(svc, offset: serviceChildrenOffset, value: change), right: change) and serviceUnfinished) == 0
 end 'finishedBy'
 
-// serviceFreed is what the drop routine of a service's handle type calls as a behaviour's thunk drops the record's last hold,
-// before it ends the state: the posted record it kept for its next post (servicePostedPark) is freed, and the record goes back
-// to the table where the service has completed, or else at its completion. Its pending words stay until the record is reused:
-// a send that found the service live reads them with no place taken (servicePutPending), so they are freed only once the grace
-// period has passed, as the record is reused only then.
-function serviceFreed(record Count)
-	freeUncounted(__Raw.atomicExchange(record, offset: serviceSpareOffset, value: noSpare))
-	if (__Raw.atomicAdd(record, offset: serviceChildrenOffset, value: serviceReleased) and serviceDone) != 0 'done'
-		tableRelease(record)
-	end 'done'
-end 'serviceFreed'
+#if not os(Wasi)
+	// serviceFreed is what the drop routine of a service's handle type calls as a behaviour's thunk drops the record's last hold,
+	// before it ends the state: the posted record it kept for its next post (servicePostedPark) is freed, and the record goes back
+	// to the table where the service has completed, or else at its completion. Its pending words stay until the record is reused:
+	// a send that found the service live reads them with no place taken (servicePutPending), so they are freed only once the grace
+	// period has passed, as the record is reused only then.
+	function serviceFreed(record Count)
+		freeUncounted(__Raw.addressFromBits(__Raw.atomicExchange(record, offset: serviceSpareOffset, value: noSpare)))
+		if (__Raw.atomicAdd(record, offset: serviceChildrenOffset, value: serviceReleased) and serviceDone) != 0 'done'
+			tableRelease(__Raw.addressFromBits(record))
+		end 'done'
+	end 'serviceFreed'
 
-// serviceAdopt is what the compiled code calls before an owner's stop and before a one-shot's stop: the
-// service whose message, factory or finish runs, itself or in a coroutine or a part of a parallel loop of it
-// (runningService), if any, becomes the parent of the owner's, whose completion its own then waits for. It gives whether a
-// service took the child: false in a task, which a stop() and a one-shot then keep waiting for the end, and true for a child
-// that has completed, which leaves nothing to wait for. The child may end itself meanwhile (a `self.handle.requestStop()`), so it is counted
-// unfinished first, by an exchange that fails once it has completed, and nothing of it or of the parent is written before: the
-// count keeps it from completing until its parent is published, and where it was all the child waited for, the adoption
-// completes it, as the last decref of Go's fdMutex destroys what a close found in use. The parent's message waits for the
-// coroutine or the loop, so its own end is still to come and its word cannot reach completion here. Parts of one loop adopt at
-// once on several threads: each steps the parent's count atomically, and no two hold the owner of one child. A service that
-// counted itself would never complete.
-function serviceAdopt(given Count) returns bool
-	let parent = runningService()
-	if parent == noService then return false
-	let child = serviceRecord(given)
-	if not serviceLive(child, given: given) then return true
-	if child == parent then panic("a service adopted by itself: its own code holds no owner of it")
-	endHold(false, hold: testHoldAdoptLooked)
-	if not countedUnless(child, offset: serviceChildrenOffset, bits: serviceUnfinished, over: 0) then return true
-	if bitsSet(child, offset: serviceChildrenOffset, bits: serviceParented) 'twice'
-		panic("a service adopted by a second parent: an owner is ended once")
-	end 'twice'
-	endHold(false, hold: testHoldAdoptCounted)
-	_ = __Raw.atomicAdd(parent, offset: serviceChildrenOffset, value: 1)
-	__Raw.storeWord(child, offset: serviceParentOffset, value: parent)
-	if finishedBy(child, change: adoptionEnds) then serviceCompleted(child)
-	return true
-end 'serviceAdopt'
+	// serviceAdopt is what the compiled code calls before an owner's stop and before a one-shot's stop: the
+	// service whose message, factory or finish runs, itself or in a coroutine or a part of a parallel loop of it
+	// (runningService), if any, becomes the parent of the owner's, whose completion its own then waits for. It gives whether a
+	// service took the child: false in a task, which a stop() and a one-shot then keep waiting for the end, and true for a child
+	// that has completed, which leaves nothing to wait for. The child may end itself meanwhile (a `self.handle.requestStop()`), so it is counted
+	// unfinished first, by an exchange that fails once it has completed, and nothing of it or of the parent is written before: the
+	// count keeps it from completing until its parent is published, and where it was all the child waited for, the adoption
+	// completes it, as the last decref of Go's fdMutex destroys what a close found in use. The parent's message waits for the
+	// coroutine or the loop, so its own end is still to come and its word cannot reach completion here. Parts of one loop adopt at
+	// once on several threads: each steps the parent's count atomically, and no two hold the owner of one child. A service that
+	// counted itself would never complete.
+	function serviceAdopt(given Count) returns bool
+		let parent = runningService()
+		if parent == noService then return false
+		let child = serviceRecord(given)
+		if not serviceLive(child, given: given) then return true
+		if child == parent then panic("a service adopted by itself: its own code holds no owner of it")
+		endHold(false, hold: testHoldAdoptLooked)
+		if not countedUnless(__Raw.addressFromBits(child), offset: serviceChildrenOffset, bits: serviceUnfinished, over: 0) then return true
+		if bitsSet(__Raw.addressFromBits(child), offset: serviceChildrenOffset, bits: serviceParented) 'twice'
+			panic("a service adopted by a second parent: an owner is ended once")
+		end 'twice'
+		endHold(false, hold: testHoldAdoptCounted)
+		_ = __Raw.atomicAdd(parent, offset: serviceChildrenOffset, value: 1)
+		__Raw.storeWord(child, offset: serviceParentOffset, value: parent)
+		if finishedBy(__Raw.addressFromBits(child), change: adoptionEnds) then serviceCompleted(__Raw.addressFromBits(child))
+		return true
+	end 'serviceAdopt'
 
-// holdProcessor is what tests/runtime/the-service-table-reuses-a-record-only-after-its-grace-period.maxon runs on a green
-// thread to hold its processor with no scheduling point for as long as the test says: a test's own functions are the
-// program's, which the monitor stops once their slice is over, and this is the runtime's, which it never stops, so the word
-// at spinning is set, and told of, only once nothing but the word at stop ends the spin.
-function holdProcessor(flags Count, spinning Count, stop Count)
-	__Raw.storeRelease(flags, offset: spinning, value: set)
-	testStateChanged(schedulerOfThread())
-	while __Raw.loadAcquire(flags, offset: stop) == unset 'spin'
-		__Raw.spinPause()
-	end 'spin'
-end 'holdProcessor'
+	// holdProcessor is what tests/runtime/the-service-table-reuses-a-record-only-after-its-grace-period.maxon runs on a green
+	// thread to hold its processor with no scheduling point for as long as the test says: a test's own functions are the
+	// program's, which the monitor stops once their slice is over, and this is the runtime's, which it never stops, so the word
+	// at spinning is set, and told of, only once nothing but the word at stop ends the spin.
+	function holdProcessor(flags Count, spinning Count, stop Count)
+		__Raw.storeRelease(flags, offset: spinning, value: set)
+		testStateChanged(schedulerOfThread())
+		while __Raw.loadAcquire(flags, offset: stop) == unset 'spin'
+			__Raw.spinPause()
+		end 'spin'
+	end 'holdProcessor'
+#endif

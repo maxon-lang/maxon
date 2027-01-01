@@ -50,15 +50,15 @@ function stamped()
 	fills(svc, n: slowingLine)
 	let told = newWord()
 	let g = greenSpawn(__Raw.codeAddress("sendsStamped"))
-	greenSetArgument(g, index: 0, value: svc)
-	greenSetArgument(g, index: 1, value: told)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(svc))
+	greenSetArgument(g, index: 1, value: __Raw.addressBits(told))
+	greenReady(__Raw.addressFromBits(g))
 	awaitSlowed(g)
 	let waited = serviceNow()
 	hold.ends()
 	if greenAwait(g) != 0 then panic("a send that nothing cancels is refused")
 	endsByLast(svc)
-	let stamp = __Raw.loadAcquire(told, offset: 0)
+	let stamp = __Raw.loadAcquireAt(told, offset: 0)
 	if stamp < waited or stamp > serviceNow() then panic("a message that waited is stamped {stamp}, and was queued after {waited}")
 	hold.forget()
 	free(told)
@@ -69,14 +69,14 @@ end 'stamped'
 function sendsStamped(g Count) returns Count
 	let svc = greenArgument(g, index: 0)
 	if serviceReserve(handleOf(svc)) != sendWaits then panic("a send to a service that is behind does not wait")
-	let record = handRecordOf(svc, code: __Raw.codeAddress("tellsStamp"), word: greenArgument(g, index: 1))
-	__Raw.storeWord(record, offset: enqueuedAtOffset(), value: 0)
+	let record = handRecordOf(__Raw.addressFromBits(svc), code: __Raw.codeOf("tellsStamp"), word: __Raw.addressFromBits(greenArgument(g, index: 1)))
+	__Raw.storeWordAt(record, offset: enqueuedAtOffset(), value: 0)
 	return servicePark(record, stamps: set)
 end 'sendsStamped'
 
-function tellsStamp(record Count) returns Count
+function tellsStamp(record __Address) returns Count
 	handStarts(record)
-	__Raw.storeRelease(handWord(record), offset: 0, value: __Raw.loadWord(record, offset: enqueuedAtOffset()))
+	__Raw.storeReleaseAt(handWord(record), offset: 0, value: __Raw.loadWordAt(record, offset: enqueuedAtOffset()))
 	handEnds(record)
 	return 0
 end 'tellsStamp'
@@ -84,7 +84,7 @@ end 'tellsStamp'
 function comes(arrival Arrival, listed bool)
 	let scheduler = schedulerOfThread()
 	let svc = newHandService()
-	let ended = serviceStopped(handleOf(svc))
+	let ended = serviceStopped(handleOf(__Raw.addressBits(svc)))
 	let hold = heldBy(svc)
 	fills(svc, n: slowingLine - 1)
 	// Where a start is to let the task go, the service stands in this message with others still queued, so that its queue is not empty.
@@ -101,7 +101,7 @@ function comes(arrival Arrival, listed bool)
 		sends = 2
 	end 'both' else 'held'
 		enterBlocking()
-		holdUntil(scheduler, hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
 		exitBlocking()
 		if waitsOn(svc, g: task) then panic("the task was listed before its hold")
 	end 'held'
@@ -110,8 +110,8 @@ function comes(arrival Arrival, listed bool)
 		start then passesMark(svc, hold: hold, after: after)
 		emptyQueue then hold.ends()
 		mute then muteService(svc)
-		stop then closed(shutdownRecord(svc))
-		stopAtOnce then closed(stopNowRecord(svc))
+		stop then closed(shutdownRecord(__Raw.addressBits(svc)))
+		stopAtOnce then closed(stopNowRecord(__Raw.addressBits(svc)))
 		cancel then asyncRequestCancel(task)
 	end 'arrives'
 	if not listed 'goesOn'
@@ -126,13 +126,13 @@ function comes(arrival Arrival, listed bool)
 	after.ends()
 	var taken = greenAwait(task)
 	if listed then taken = __Raw.wrappingAdd(taken, right: greenAwait(other))
-	if not closes then handPlace(svc, code: __Raw.codeAddress("closes"))
+	if not closes then handPlace(svc, code: __Raw.codeOf("closes"))
 	_ = asyncAwait(ended)
 	let ran = __Raw.wrappingAdd(tally.count(), right: second.count())
 	if ran != taken then panic("{taken} sends were taken, and {ran} of their messages ran")
 	let inOrder = taken == 2
 	if inOrder and tally.startOf(0) >= second.startOf(0) then panic("the message of the task that waited longer ran last")
-	let places = __Raw.loadAcquire(svc, offset: serviceGateOffset) and (serviceQueued or serviceParked)
+	let places = __Raw.loadAcquireAt(svc, offset: serviceGateOffset) and (serviceQueued or serviceParked)
 	if places != 0 then panic("a service that ended has {places} places left")
 	print("{"on" if listed else "before"} the list, {named(arrival)}: {taken} of {sends} sends taken{", in order" if inOrder else ""}\n")
 	hold.forget()
@@ -142,8 +142,8 @@ function comes(arrival Arrival, listed bool)
 end 'comes'
 
 // passesMark has the service come to a message with another behind it, which is past what lay ahead of the task.
-function passesMark(svc Count, hold Hold, after Hold)
-	handPlace(svc, code: __Raw.codeAddress("doesNothing"))
+function passesMark(svc __Address, hold Hold, after Hold)
+	handPlace(svc, code: __Raw.codeOf("doesNothing"))
 	hold.ends()
 	after.awaits()
 end 'passesMark'

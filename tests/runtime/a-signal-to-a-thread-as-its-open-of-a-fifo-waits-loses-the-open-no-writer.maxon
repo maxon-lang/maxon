@@ -27,14 +27,14 @@ let testRoundBytes = 24 as Count
 
 function testPath() returns String
 	var refused = 0 as Count
-	return "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-signalled-open-{osProcessId()}"
+	return "{osTemporaryPath(__Raw.localAddress(refused))}/maxon-signalled-open-{osProcessId()}"
 end 'testPath'
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let path = testPath()
 	let cPath = cPathOf(path)
-	if failed(dsFifoMade(cPath)) then panic("the FIFO was not made")
+	if failed(dsFifoMade(__Raw.addressBits(cPath))) then panic("the FIFO was not made")
 	freeUncounted(cPath)
 	let round = alloc(testRoundBytes)
 	// A reader that stays on the thread it named is one that main's signals reach.
@@ -51,15 +51,15 @@ function main() returns ExitCode
 end 'main'
 
 // testRound runs one round: the reader's open, and the writer that comes while signals reach it.
-function testRound(scheduler Count, round Count, path String)
-	__Raw.storeRelease(round, offset: testKnownOffset, value: unset)
-	__Raw.storeRelease(round, offset: testReadOffset, value: unset)
+function testRound(scheduler __Address, round __Address, path String)
+	__Raw.storeReleaseAt(round, offset: testKnownOffset, value: unset)
+	__Raw.storeReleaseAt(round, offset: testReadOffset, value: unset)
 	let reader = greenSpawn(__Raw.codeAddress("testReader"))
-	greenSetArgument(reader, index: 0, value: round)
-	greenReady(reader)
+	greenSetArgument(reader, index: 0, value: __Raw.addressBits(round))
+	greenReady(__Raw.addressFromBits(reader))
 	sleepUntil(scheduler, record: round, offset: testKnownOffset, bits: set, value: set)
-	let thread = __Raw.loadAcquire(round, offset: testThreadOffset)
-	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: testRoundNanos)
+	let thread = __Raw.loadAcquireAt(round, offset: testThreadOffset)
+	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContextRecord()), right: testRoundNanos)
 	#if os(Linux)
 		let writing = linuxOpenWriteOnly or openNonblock
 	#else
@@ -68,32 +68,32 @@ function testRound(scheduler Count, round Count, path String)
 	threadSignalled(thread, signal: preemptionSignal)
 	var writer = openPath(path, flags: writing, mode: 0)
 	while failed(writer) 'uncounted'
-		if nanotime(__Raw.threadContext()) > deadline then panic("no reader of the FIFO was counted")
+		if nanotime(__Raw.threadContextRecord()) > deadline then panic("no reader of the FIFO was counted")
 		writer = openPath(path, flags: writing, mode: 0)
 	end 'uncounted'
 	threadSignalled(thread, signal: preemptionSignal)
 	if sysWrite(writer, data: __Raw.stringBytes(testWritten), length: __Raw.stringLength(testWritten)) != __Raw.stringLength(testWritten) then panic("the word was not written")
 	closeFd(writer)
-	while __Raw.loadAcquire(round, offset: testReadOffset) != set 'reading'
-		if nanotime(__Raw.threadContext()) > deadline then panic("a reader's open lost its writer")
+	while __Raw.loadAcquireAt(round, offset: testReadOffset) != set 'reading'
+		if nanotime(__Raw.threadContextRecord()) > deadline then panic("a reader's open lost its writer")
 	end 'reading'
 	_ = greenAwait(reader)
 end 'testRound'
 
 // testReader names its thread, opens the FIFO and reads what its writer wrote.
 function testReader(g Count) returns Count
-	let round = greenArgument(g, index: 0)
+	let round = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let scheduler = schedulerOfThread()
-	__Raw.storeRelease(round, offset: testThreadOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
+	__Raw.storeReleaseAt(round, offset: testThreadOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
 	setAndWake(scheduler, round: round, offset: testKnownOffset)
 	let fd = openPath(testPath(), flags: openReadOnly, mode: 0)
 	if failed(fd) then panic("the FIFO was not opened to read")
 	let buffer = alloc(testRoundBytes)
-	let got = readRetrying(fd, buffer: buffer, length: testRoundBytes)
+	let got = readRetrying(fd, buffer: __Raw.addressBits(buffer), length: testRoundBytes)
 	if got != __Raw.stringLength(testWritten) then panic("the reader had {got} bytes of the word")
 	free(buffer)
 	closeFd(fd)
-	__Raw.storeRelease(round, offset: testReadOffset, value: set)
+	__Raw.storeReleaseAt(round, offset: testReadOffset, value: set)
 	return 0
 end 'testReader'
 

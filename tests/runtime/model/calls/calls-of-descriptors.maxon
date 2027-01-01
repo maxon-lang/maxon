@@ -291,8 +291,8 @@ function openAt(path Count) returns Count
 	return __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
 end 'openAt'
 
-function readLinkAt(path Count, buffer Count, room Count, directory Count = atCwd()) returns Count
-	return __Raw.syscall4(linuxSysReadlinkat, arg1: directory, arg2: path, arg3: buffer, arg4: room)
+function readLinkAt(path __Address, buffer __Address, room Count, directory Count = atCwd()) returns Count
+	return __Raw.syscall4(linuxSysReadlinkat, arg1: directory, arg2: __Raw.addressBits(path), arg3: __Raw.addressBits(buffer), arg4: room)
 end 'readLinkAt'
 
 function ownLinkRead()
@@ -300,16 +300,16 @@ function ownLinkRead()
 	let path = allocUncounted(linkRoom)
 	fillBytes(path, count: linkRoom, value: untouchedByte)
 	let length = readLinkAt(link, buffer: path, room: linkRoom)
-	print("readlinkat: the link of the program is a path from the root, with no zero behind it: {__Raw.loadByte(path, offset: 0) as Count == slashByte}, {__Raw.loadByte(path, offset: length) == untouchedByte}\n")
+	print("readlinkat: the link of the program is a path from the root, with no zero behind it: {__Raw.loadByteAt(path, offset: 0) as Count == slashByte}, {__Raw.loadByteAt(path, offset: length) == untouchedByte}\n")
 	let again = allocUncounted(linkRoom)
 	print("readlinkat: the directory of a path from the root is not looked at: {readLinkAt(link, buffer: again, room: linkRoom, directory: pastEveryFd) == length and bytesEqual(path, other: again, count: length)}\n")
 	fillBytes(again, count: linkRoom, value: untouchedByte)
-	print("readlinkat: a room that is less than the path gets as much as it takes: {answerName(readLinkAt(link, buffer: again, room: cutRoom))}, {bytesEqual(path, other: again, count: cutRoom) and __Raw.loadByte(again, offset: cutRoom) == untouchedByte}\n")
+	print("readlinkat: a room that is less than the path gets as much as it takes: {answerName(readLinkAt(link, buffer: again, room: cutRoom))}, {bytesEqual(path, other: again, count: cutRoom) and __Raw.loadByteAt(again, offset: cutRoom) == untouchedByte}\n")
 	print("readlinkat: the size is an int, of which its low 32 bits count: {answerName(readLinkAt(link, buffer: again, room: intSpan + cutRoom))}\n")
-	print("readlinkat: no room, less than none, and no room for a path that is not mapped: {answerName(readLinkAt(link, buffer: again, room: 0))}, {answerName(readLinkAt(link, buffer: again, room: mostCount))}, {answerName(readLinkAt(faultingAddress, buffer: again, room: 0))}\n")
-	print("readlinkat: into an address that is not mapped: {answerName(readLinkAt(link, buffer: faultingAddress, room: linkRoom))}\n")
-	__Raw.storeByte(path, offset: length, value: 0)
-	print("readlinkat: of a file that is no link, into an address that is not mapped: {answerName(readLinkAt(path, buffer: faultingAddress, room: linkRoom))}\n")
+	print("readlinkat: no room, less than none, and no room for a path that is not mapped: {answerName(readLinkAt(link, buffer: again, room: 0))}, {answerName(readLinkAt(link, buffer: again, room: mostCount))}, {answerName(readLinkAt(__Raw.addressFromBits(faultingAddress), buffer: again, room: 0))}\n")
+	print("readlinkat: into an address that is not mapped: {answerName(readLinkAt(link, buffer: __Raw.addressFromBits(faultingAddress), room: linkRoom))}\n")
+	__Raw.storeByteAt(path, offset: length, value: 0)
+	print("readlinkat: of a file that is no link, into an address that is not mapped: {answerName(readLinkAt(path, buffer: __Raw.addressFromBits(faultingAddress), room: linkRoom))}\n")
 	let missing = cStringOf("{stringOfBytes(path, length: length)}{missingEnding}")
 	print("readlinkat: a link that there is none of: {answerName(readLinkAt(missing, buffer: again, room: linkRoom))}\n")
 	freeUncounted(missing)
@@ -320,42 +320,42 @@ end 'ownLinkRead'
 
 function paths()
 	let cgroup = cStringOf(cgroupFile)
-	print("openat: a file of the cgroups that there is none of: {answerName(openAt(cgroup))}\n")
+	print("openat: a file of the cgroups that there is none of: {answerName(openAt(__Raw.addressBits(cgroup)))}\n")
 	print("openat: a path at an address that is not mapped: {answerName(openAt(faultingAddress))}\n")
 	ownLinkRead()
-	let target = __Raw.frameBuffer(inputRoom)
-	print("readlinkat: a path at an address that is not mapped: {answerName(readLinkAt(faultingAddress, buffer: target, room: inputRoom))}\n")
+	let target = __Raw.frameBufferAt(inputRoom)
+	print("readlinkat: a path at an address that is not mapped: {answerName(readLinkAt(__Raw.addressFromBits(faultingAddress), buffer: target, room: inputRoom))}\n")
 	freeUncounted(cgroup)
 end 'paths'
 
 // waitsToRead reads the eventfd of its record's argument, which waits, and leaves the count that it read.
-function waitsToRead(context Count) returns Count
+function waitsToRead(context __Address) returns Count
 	let record = testThreadArgument(context)
-	let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
+	let fd = __Raw.loadWordAt(record, offset: waitArgumentOffset)
 	let value = __Raw.frameBuffer(wordBytes)
 	__Raw.storeWord(value, offset: 0, value: 0)
 	beginWait(context)
 	let result = sysRead(fd, buffer: value, count: wordBytes)
-	__Raw.storeWord(record, offset: waitWordOffset, value: __Raw.loadWord(value, offset: 0))
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: __Raw.loadWord(value, offset: 0))
 	endWait(context, result: result)
 	return 0
 end 'waitsToRead'
 
-function reader(fd Count) returns Count
+function reader(fd Count) returns __Address
 	let record = alloc(waitRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: fd)
 	return record
 end 'reader'
 
 function brokenRead()
 	let fd = eventfdOf(linuxOpenCloseOnExec)
 	let record = reader(fd)
-	let thread = startWait(__Raw.codeAddress("waitsToRead"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsToRead"), record: record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	awaitHandled(record)
 	_ = writeCount(fd, count: testWritten)
 	let result = awaitWait(record)
-	print("read: a blocking read that a handler with SA_RESTART broke off is made again: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}, {__Raw.loadWord(record, offset: waitWordOffset) == testWritten}\n")
+	print("read: a blocking read that a handler with SA_RESTART broke off is made again: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}, {__Raw.loadWordAt(record, offset: waitWordOffset) == testWritten}\n")
 	free(record)
 	_ = sysClose(fd)
 end 'brokenRead'
@@ -363,10 +363,10 @@ end 'brokenRead'
 function endedRead()
 	let fd = eventfdOf(linuxOpenCloseOnExec)
 	let record = reader(fd)
-	let thread = startWait(__Raw.codeAddress("waitsToRead"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsToRead"), record: record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("read: a blocking read that a handler without SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	print("read: a blocking read that a handler without SA_RESTART broke off: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	free(record)
 	_ = sysClose(fd)
 end 'endedRead'
@@ -375,11 +375,11 @@ function leftAlone()
 	ignoreSignal(linuxSigusr2)
 	let fd = eventfdOf(linuxOpenCloseOnExec)
 	let record = reader(fd)
-	let thread = startWait(__Raw.codeAddress("waitsToRead"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsToRead"), record: record)
 	threadSignalled(thread, signal: linuxSigusr2)
 	_ = writeCount(fd, count: testWritten)
 	let result = awaitWait(record)
-	print("read: a blocking read that an ignored signal was sent to goes on to what is written: {answerName(result)}, {__Raw.loadWord(record, offset: waitWordOffset) == testWritten}\n")
+	print("read: a blocking read that an ignored signal was sent to goes on to what is written: {answerName(result)}, {__Raw.loadWordAt(record, offset: waitWordOffset) == testWritten}\n")
 	free(record)
 	_ = sysClose(fd)
 end 'leftAlone'

@@ -39,7 +39,7 @@
 		consoleGone
 		// This many threads sleep on the runtime's lock at an address: a sleeper is linked through the word that a wait for the lock of a
 		// test's holds would take, so lock2 tells no test of it.
-		asleepOnRuntimeLock(lockAddress Count, sleepers Count)
+		asleepOnRuntimeLock(lockAddress __Address, sleepers Count)
 		// A job of the runtime lists an ending member no more: its handle is signalled only later, and the job's port, which hears of the
 		// member's exit, is the runtime's own.
 		unlistedByJob(job Count, pid Count)
@@ -47,7 +47,7 @@
 		everyProcessorIdle
 		// The take of a socket's poll on Windows has told the poll's holder that it waits, with the exchange after which it sleeps: a lock
 		// taken there, as a change of the holds takes one, would share the sleep's one event.
-		takeAwaitsHolder(entry Count, taker Count)
+		takeAwaitsHolder(entry __Address, taker Count)
 		// Main has returned: every message and every slice looks at the word that says so, and nobody is told of it.
 		mainReturned
 		// A process of Linux's sleeps in a system call: the kernel shows it in the process's directory, and tells nobody as it begins.
@@ -57,10 +57,10 @@
 		// The word at an address is no longer what it was, by a store of a signal's handler, which can wake nobody, of a thread that goes
 		// into a loop with no call in it to be stopped there, or of a wait that finds the status of a run lost, which wakes the waits for that of a
 		// streaming child alone.
-		storedAtNoCall(address Count, was Count)
+		storedAtNoCall(address __Address, was Count)
 		// A thread is gone from its context, or another has it: the word that says so is the last that the thread stores, past any that could
 		// wake a waiter.
-		goneFromContext(thread Count, number Count)
+		goneFromContext(thread __Address, number Count)
 		// No thread has a processor handed to it that it has not taken: one that the scheduler starts takes it once it has met the CPU profile
 		// (workerMain), and tells nobody. One that is woken has one for a moment too.
 		birthsOver
@@ -69,10 +69,10 @@
 		// A signal's handler stands at its hold: it takes no lock (handlerHold), so its mark wakes nobody.
 		handlerHeld(mark Count)
 		// The thread of a context on macOS is in a call that waits: the system says so to who asks, and tells nobody as the wait begins.
-		threadWaits(thread Count)
+		threadWaits(thread __Address)
 		// A green thread waits in a park, where a test holds the monitor: the runtime tells of a park (watchUntil), but to a wait in a blocking
 		// call, whose processor nobody but the monitor takes, and the green thread may need that one.
-		parkedUnderHeldMonitor(g Count)
+		parkedUnderHeldMonitor(g __Address)
 		// A side of a foreign library sleeps in the system for the message that its word names: it says so before it looks for the message a
 		// last time and waits, and nobody is told as the wait begins. The thread is this program's, as foreignThread names it.
 		asleepByItsWord(address Count, word Count, thread Count)
@@ -91,9 +91,9 @@
 		// Both words are read with no stop between them and the read of the context (stopHeldOff), so they are the running thread's,
 		// whose count of locks holds this one. The later use of the context is a thread's with no green thread, which no stop moves.
 		locksHeldStep(1)
-		let context = __Raw.threadContext()
-		let holdsLock = __Raw.loadWord(context, offset: contextLocksOffset) != 1
-		let isGreen = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
+		let context = __Raw.threadContextRecord()
+		let holdsLock = __Raw.loadWordAt(context, offset: contextLocksOffset) != 1
+		let isGreen = __Raw.loadAddress(context, offset: contextGreenOffset) != __Raw.nullAddress()
 		locksHeldStep(stepDown)
 		var last = monotonicNanos() >= deadline
 		while not hasCome(state) 'looks'
@@ -115,7 +115,7 @@
 	// sleepersUntil looks, for at most withinNanos, until this many threads sleep on the runtime's lock at an address, and is whether they do. It is
 	// for a thread that holds the page heap's lock or the central record's (lockHeap), under which a box may be neither made nor freed: either may
 	// take a page, and so a lock. So it makes no state, and yields its thread between looks.
-	export function sleepersUntil(lockAddress Count, sleepers Count, withinNanos Count) returns bool
+	export function sleepersUntil(lockAddress __Address, sleepers Count, withinNanos Count) returns bool
 		let deadline = eventDeadline(withinNanos)
 		var last = monotonicNanos() >= deadline
 		while lockSleepers(lockAddress) < sleepers 'looks'
@@ -145,7 +145,7 @@
 		let scheduler = schedulerOfThread()
 		var last = monotonicNanos() >= deadline
 		// A thread that is being made is counted among the live ones from before its context is made (reserveThread).
-		while __Raw.wrappingSub(liveThreads(scheduler), right: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset)) != 1 'looks'
+		while __Raw.wrappingSub(liveThreads(scheduler), right: __Raw.loadAcquireAt(scheduler, offset: schedIdleThreadCountOffset)) != 1 'looks'
 			if last then return false
 			osyield()
 			last = monotonicNanos() >= deadline
@@ -154,8 +154,8 @@
 	end 'othersParkedUntil'
 
 	// asleepOnRing is whether a sender comes to sleep on the lock of the list of a receiver, a service's record.
-	export function asleepOnRing(receiver Count) returns bool
-		return lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(receiver, right: serviceMutedLockOffset), sleepers: 1), withinNanos: ringLockNanos)
+	export function asleepOnRing(receiver __Address) returns bool
+		return lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.displace(receiver, bytes: serviceMutedLockOffset), sleepers: 1), withinNanos: ringLockNanos)
 	end 'asleepOnRing'
 
 	function hasCome(state UnsignalledState) returns bool
@@ -173,16 +173,16 @@
 			unlistedByJob(job, pid) gives not jobLists(job, pid: pid)
 			everyProcessorIdle gives allProcsIdle(schedulerOfThread())
 			takeAwaitsHolder(entry, taker) gives awaitsHolder(entry, taker: taker)
-			mainReturned gives __Raw.loadAcquire(schedulerOfThread(), offset: schedMainEndedOffset) != unset
+			mainReturned gives __Raw.loadAcquireAt(schedulerOfThread(), offset: schedMainEndedOffset) != unset
 			sleepsInCall(pid) gives isInCall(pid)
 			sleepsInCallNumbered(pid, number) gives isInCallNumbered(pid, number: number)
-			storedAtNoCall(address, was) gives __Raw.loadAcquire(address, offset: 0) != was
-			goneFromContext(thread, number) gives __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone or threadNumber(thread) != number
+			storedAtNoCall(address, was) gives __Raw.loadAcquireAt(address, offset: 0) != was
+			goneFromContext(thread, number) gives __Raw.loadAcquireAt(thread, offset: contextEndOffset) == threadEndGone or threadNumber(thread) != number
 			birthsOver gives noProcHandedOver(schedulerOfThread())
 			threadLeftSystem(id) gives hasThreadLeft(id)
 			handlerHeld(mark) gives testHeld(schedulerOfThread(), bits: mark)
 			threadWaits(thread) gives isWaiting(thread)
-			parkedUnderHeldMonitor(g) gives __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
+			parkedUnderHeldMonitor(g) gives __Raw.loadAcquireAt(g, offset: greenStatusOffset) == greenWaiting
 			asleepByItsWord(address, word, thread) gives __Raw.loadAcquire(address, offset: 0) == word and isAsleepInSystem(thread)
 			offTheUnwatched(pid) gives takenOffUnwatched(pid)
 		end 'state'
@@ -195,25 +195,25 @@
 	#else
 		// takenOffUnwatched takes a child off the record of the unwatched, which has it alone, and is whether it was there.
 		function takenOffUnwatched(pid Count) returns bool
-			return unwatchedTaken(__Raw.loadAcquire(schedulerOfThread(), offset: schedUnwatchedOffset), index: 0) == pid
+			return unwatchedTaken(__Raw.loadAcquireAt(schedulerOfThread(), offset: schedUnwatchedOffset), index: 0) == pid
 		end 'takenOffUnwatched'
 	#endif
 
 	// threadNumber is the number that the scheduler gave the thread of a context.
-	export function threadNumber(context Count) returns Count
-		return __Raw.loadWord(threadBlock(context), offset: threadBlockMachineOffset)
+	export function threadNumber(context __Address) returns Count
+		return __Raw.loadWordAt(threadBlock(context), offset: threadBlockMachineOffset)
 	end 'threadNumber'
 
 	// endsWithItsGreen is whether the thread of a context ends once a green thread has finished pinned to it, as each does but main's (retireMain).
-	export function endsWithItsGreen(context Count) returns bool
-		return context != __Raw.loadWord(schedulerOfThread(), offset: schedMainThreadOffset)
+	export function endsWithItsGreen(context __Address) returns bool
+		return context != __Raw.loadAddress(schedulerOfThread(), offset: schedMainThreadOffset)
 	end 'endsWithItsGreen'
 
-	function noProcHandedOver(scheduler Count) returns bool
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			if __Raw.loadAcquire(thread, offset: contextNextProcOffset) != noProc then return false
-			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+	function noProcHandedOver(scheduler __Address) returns bool
+		var thread = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
+			if __Raw.loadAddressAcquire(thread, offset: contextNextProcOffset) != __Raw.nullAddress() then return false
+			thread = __Raw.loadAddressAcquire(thread, offset: contextAllNextOffset)
 		end 'threads'
 		return true
 	end 'noProcHandedOver'
@@ -227,10 +227,10 @@
 	end 'exitIsOver'
 
 	// lockSleepers counts the threads asleep on a lock, from the newest, which its word names, along their wait links.
-	function lockSleepers(lockAddress Count) returns Count
+	function lockSleepers(lockAddress __Address) returns Count
 		var count = 0 as Count
-		var waiter = mutexWaitListHead(schedulerOfThread(), v: __Raw.loadAcquire(lockAddress, offset: 0))
-		while waiter != noThread 'walk'
+		var waiter = mutexWaitListHead(schedulerOfThread(), v: __Raw.loadAcquireAt(lockAddress, offset: 0))
+		while waiter != __Raw.nullAddress() 'walk'
 			count = __Raw.wrappingAdd(count, right: 1)
 			waiter = waitNext(waiter)
 		end 'walk'
@@ -239,12 +239,12 @@
 
 	#if os(Windows)
 		// awaitsHolder is whether the take of a thread, whose context taker is, waits for the holder of an entry's poll.
-		function awaitsHolder(entry Count, taker Count) returns bool
-			return (__Raw.loadAcquire(entry, offset: pollStateOffset) and pollWaited) != 0 and __Raw.loadAcquire(entry, offset: pollWaiterOffset) == taker
+		function awaitsHolder(entry __Address, taker Count) returns bool
+			return (__Raw.loadAcquireAt(entry, offset: pollStateOffset) and pollWaited) != 0 and __Raw.loadAcquireAt(entry, offset: pollWaiterOffset) == taker
 		end 'awaitsHolder'
 	#else
-		function awaitsHolder(entry Count, taker Count) returns bool
-			panic("the take of the poll of entry {entry}, which thread {taker} would make, is Windows's alone")
+		function awaitsHolder(entry __Address, taker Count) returns bool
+			panic("the take of the poll of entry {__Raw.addressBits(entry)}, which thread {taker} would make, is Windows's alone")
 		end 'awaitsHolder'
 	#endif
 
@@ -262,7 +262,7 @@
 			var last = monotonicNanos() >= deadline
 			while statState(numbers, read: statRead(pid, scratch: scratch)) != stateAsleep 'looks'
 				if last then return false
-				sleepMicros(__Raw.threadContext(), micros: lookPauseNanos / nanosPerMicro)
+				sleepMicros(__Raw.threadContextRecord(), micros: lookPauseNanos / nanosPerMicro)
 				last = monotonicNanos() >= deadline
 			end 'looks'
 			return true
@@ -270,7 +270,7 @@
 
 		export function isStopped(pid Count) returns bool
 			let scratch = alloc(statScratchBytes)
-			let state = statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch))
+			let state = statState(fieldAt(__Raw.addressBits(scratch), offset: detailsStatBytes), read: statRead(pid, scratch: __Raw.addressBits(scratch)))
 			free(scratch)
 			return state == stateStopped
 		end 'isStopped'
@@ -278,8 +278,8 @@
 		// leaderLeft is whether the stat of a process, which is its leader's, reads a zombie with another thread of the process left.
 		function leaderLeft(pid Count) returns bool
 			let scratch = alloc(statScratchBytes)
-			let numbers = fieldAt(scratch, offset: detailsStatBytes)
-			let read = statRead(pid, scratch: scratch)
+			let numbers = fieldAt(__Raw.addressBits(scratch), offset: detailsStatBytes)
+			let read = statRead(pid, scratch: __Raw.addressBits(scratch))
 			let left = statState(numbers, read: read) == stateZombie and statHas(read, wanted: statBitThreads) and __Raw.loadWord(numbers, offset: statThreadsOffset) >= threadsBesideLeader
 			free(scratch)
 			return left
@@ -287,7 +287,7 @@
 
 		export function hasLeftTable(pid Count) returns bool
 			let scratch = alloc(statScratchBytes)
-			let gone = failed(statRead(pid, scratch: scratch))
+			let gone = failed(statRead(pid, scratch: __Raw.addressBits(scratch)))
 			free(scratch)
 			return gone
 		end 'hasLeftTable'
@@ -300,7 +300,7 @@
 			for i in 0 upto idsCount(children) 'children'
 				if __Raw.loadWord(idsAt(children, index: i, each: listedBytes), offset: listedEndedOffset) == 0 then running = __Raw.wrappingAdd(running, right: 1)
 			end 'children'
-			freeUncounted(children)
+			freeUncounted(__Raw.addressFromBits(children))
 			return running == 1
 		end 'childrenEndedButOne'
 
@@ -322,12 +322,12 @@
 
 		// callLineRead is callLine, but gives the system's refusal, or 0 for a line that is empty.
 		function callLineRead(pid Count, buffer Count) returns Count
-			let path = __Raw.frameBuffer(callPathBytes)
+			let path = __Raw.frameBufferAt(callPathBytes)
 			var at = storeNextText(path, offset: 0, text: "/proc/")
 			at = storeNextDecimal(path, offset: at, n: pid)
 			at = storeNextText(path, offset: at, text: "/syscall")
-			__Raw.storeByte(path, offset: at, value: 0)
-			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
+			__Raw.storeByteAt(path, offset: at, value: 0)
+			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: __Raw.addressBits(path), arg3: linuxOpenCloseOnExec, arg4: 0)
 			if failed(fd) then return fd
 			let length = readRetrying(fd, buffer: buffer, length: callLineBytes)
 			closeFd(fd)
@@ -344,10 +344,10 @@
 		function isInCallNumbered(pid Count, number Count) returns bool
 			let line = __Raw.frameBuffer(callLineBytes)
 			_ = callLine(pid, buffer: line)
-			let start = __Raw.frameBuffer(callPathBytes)
+			let start = __Raw.frameBufferAt(callPathBytes)
 			let length = storeNextText(start, offset: storeNextDecimal(start, offset: 0, n: number), text: " ")
 			for at in 0 upto length 'bytes'
-				if __Raw.loadByte(line, offset: at) != __Raw.loadByte(start, offset: at) then return false
+				if __Raw.loadByte(line, offset: at) != __Raw.loadByteAt(start, offset: at) then return false
 			end 'bytes'
 			return true
 		end 'isInCallNumbered'
@@ -368,7 +368,7 @@
 		// statusIsRelayed is whether a run whose START was read has read its child's STATUS, or its relay has bytes that no read has taken.
 		function statusIsRelayed(run Count) returns bool
 			let block = alloc(pollProbeBytes)
-			let ready = pollNow(relayFd(run, reaperEnd: false), block: block)
+			let ready = pollNow(relayFd(run, reaperEnd: false), block: __Raw.addressBits(block))
 			free(block)
 			return isReaped(waitOf(run)) or (not failed(ready) and ready > 0)
 		end 'statusIsRelayed'
@@ -403,7 +403,7 @@
 			for i in 0 upto count 'members'
 				if __Raw.loadByte(kinfoAt(block, index: i), offset: kinfoStateOffset) != stateZombie then over = false
 			end 'members'
-			freeUncounted(block)
+			freeUncounted(__Raw.addressFromBits(block))
 			return over
 		end 'groupIsOver'
 
@@ -424,15 +424,15 @@
 	#if os(macOS)
 		// awaitWaitingThread waits until a green thread that stores its thread's context at word has done so and the system says that
 		// the thread waits, and is that context.
-		export function awaitWaitingThread(word Count, withinNanos Count) returns Count
+		export function awaitWaitingThread(word __Address, withinNanos Count) returns __Address
 			if not lookUntil(UnsignalledState.storedAtNoCall(word, was: 0), withinNanos: withinNanos) then panic("the green thread never ran")
-			let thread = __Raw.loadAcquire(word, offset: 0)
+			let thread = __Raw.loadAddressAcquire(word, offset: 0)
 			if not lookUntil(UnsignalledState.threadWaits(thread), withinNanos: withinNanos) then panic("the thread never waited")
 			return thread
 		end 'awaitWaitingThread'
 
-		function isWaiting(thread Count) returns bool
-			return recordedCall(thread) and isAsleepInSystem(__Raw.loadAcquire(thread, offset: contextThreadOffset))
+		function isWaiting(thread __Address) returns bool
+			return recordedCall(thread) and isAsleepInSystem(__Raw.loadAcquireAt(thread, offset: contextThreadOffset))
 		end 'isWaiting'
 
 		function isAsleepInSystem(thread Count) returns bool
@@ -440,8 +440,8 @@
 			return not runs
 		end 'isAsleepInSystem'
 	#else
-		function isWaiting(thread Count) returns bool
-			panic("the system tells of the wait of thread {thread} on macOS alone")
+		function isWaiting(thread __Address) returns bool
+			panic("the system tells of the wait of thread {__Raw.addressBits(thread)} on macOS alone")
 		end 'isWaiting'
 	#endif
 
@@ -532,11 +532,11 @@
 
 		// jobLists is whether a job's list of its processes names an id.
 		function jobLists(job Count, pid Count) returns bool
-			let ids = jobIds(job)
-			if ids == 0 then panic("the job of the run gave no list")
+			let ids = __Raw.addressFromBits(jobIds(job))
+			if ids == __Raw.nullAddress() then panic("the job of the run gave no list")
 			var listed = false
-			for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'ids'
-				if __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes)) == pid then listed = true
+			for i in 0 upto __Raw.loadWord32At(ids, offset: jobListedOffset) 'ids'
+				if __Raw.loadWordAt(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes)) == pid then listed = true
 			end 'ids'
 			freeUncounted(ids)
 			return listed

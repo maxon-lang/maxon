@@ -26,7 +26,7 @@ let testChunks = 256 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -34,13 +34,13 @@ end 'main'
 function testCoordinator(g Count) returns Count
 	let ends = alloc(pipeEndBytes)
 	testOpenPipe(ends)
-	let reader = testOpen(__Raw.loadWord(ends, offset: 0))
-	let writer = testOpen(__Raw.loadWord(ends, offset: wordBytes))
-	let buffer = alloc(testChunkBytes)
+	let reader = testOpen(__Raw.loadWordAt(ends, offset: 0))
+	let writer = testOpen(__Raw.loadWordAt(ends, offset: wordBytes))
+	let buffer = __Raw.addressBits(alloc(testChunkBytes))
 	// A read of an empty pipe parks until a write.
 	let sender = greenSpawn(__Raw.codeAddress("testSender"))
 	greenSetArgument(sender, index: 0, value: writer)
-	greenReady(sender)
+	greenReady(__Raw.addressFromBits(sender))
 	let got = eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline)
 	if got != 5 then panic("a read after a write of 5 bytes moved {got}")
 	testWrite("a read parked until a write: ")
@@ -58,7 +58,7 @@ function testCoordinator(g Count) returns Count
 	// Data that comes before the deadline takes the timer off the heap: a sleep past the deadline is not woken by it.
 	let second = greenSpawn(__Raw.codeAddress("testSender"))
 	greenSetArgument(second, index: 0, value: writer)
-	greenReady(second)
+	greenReady(__Raw.addressFromBits(second))
 	let far = eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventDeadline(testFarNanos))
 	if far != 5 then panic("a read with a far deadline moved {far}, not its 5 bytes")
 	_ = greenAwait(second)
@@ -75,7 +75,7 @@ function testCoordinator(g Count) returns Count
 	// An eviction ends a parked read, and a read after it at once.
 	let evictor = greenSpawn(__Raw.codeAddress("testEvictor"))
 	greenSetArgument(evictor, index: 0, value: reader)
-	greenReady(evictor)
+	greenReady(__Raw.addressFromBits(evictor))
 	if eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline) != transferClosed 'notClosed'
 		panic("an eviction did not end a parked read")
 	end 'notClosed'
@@ -85,25 +85,25 @@ function testCoordinator(g Count) returns Count
 	end 'open'
 	eventForget(reader)
 	testWrite("an eviction ended a parked read, and a read after it\n")
-	free(buffer)
+	free(__Raw.addressFromBits(buffer))
 	eventForget(writer)
-	closeSystemHandle(__Raw.loadWord(ends, offset: 0))
-	closeSystemHandle(__Raw.loadWord(ends, offset: wordBytes))
+	closeSystemHandle(__Raw.loadWordAt(ends, offset: 0))
+	closeSystemHandle(__Raw.loadWordAt(ends, offset: wordBytes))
 	// A writer that fills the pipe parks until the reader drains it.
 	testOpenPipe(ends)
-	let drained = testOpen(__Raw.loadWord(ends, offset: 0))
+	let drained = testOpen(__Raw.loadWordAt(ends, offset: 0))
 	let filler = greenSpawn(__Raw.codeAddress("testFiller"))
-	greenSetArgument(filler, index: 0, value: testOpen(__Raw.loadWord(ends, offset: wordBytes)))
-	greenSetArgument(filler, index: 1, value: __Raw.loadWord(ends, offset: wordBytes))
-	greenReady(filler)
+	greenSetArgument(filler, index: 0, value: testOpen(__Raw.loadWordAt(ends, offset: wordBytes)))
+	greenSetArgument(filler, index: 1, value: __Raw.loadWordAt(ends, offset: wordBytes))
+	greenReady(__Raw.addressFromBits(filler))
 	let room = alloc(testChunkBytes)
 	var total = 0 as Count
 	while true 'drain'
-		let read = eventTransfer(drained, mode: eventRead, buffer: room, length: testChunkBytes, deadline: eventNoDeadline)
+		let read = eventTransfer(drained, mode: eventRead, buffer: __Raw.addressBits(room), length: testChunkBytes, deadline: eventNoDeadline)
 		if read == 0 then break 'drain'
 		if read > testChunkBytes then panic("a read of a filled pipe failed")
 		for i in 0 upto read 'bytes'
-			if __Raw.loadByte(room, offset: i) != __Raw.wrappingAdd(total, right: i) mod 251 'wrong'
+			if __Raw.loadByteAt(room, offset: i) != __Raw.wrappingAdd(total, right: i) mod 251 'wrong'
 				panic("a byte through the pipe changed")
 			end 'wrong'
 		end 'bytes'
@@ -112,7 +112,7 @@ function testCoordinator(g Count) returns Count
 	_ = greenAwait(filler)
 	free(room)
 	eventForget(drained)
-	closeSystemHandle(__Raw.loadWord(ends, offset: 0))
+	closeSystemHandle(__Raw.loadWordAt(ends, offset: 0))
 	free(ends)
 	testWrite("{total} bytes went through a full pipe, then its end\n")
 	return 0
@@ -122,12 +122,12 @@ end 'testCoordinator'
 function testSender(g Count) returns Count
 	greenSleep(testSleepNanos)
 	let text = alloc(8)
-	__Raw.storeByte(text, offset: 0, value: 104)
-	__Raw.storeByte(text, offset: 1, value: 101)
-	__Raw.storeByte(text, offset: 2, value: 108)
-	__Raw.storeByte(text, offset: 3, value: 108)
-	__Raw.storeByte(text, offset: 4, value: 111)
-	if eventTransfer(greenArgument(g, index: 0), mode: eventWrite, buffer: text, length: 5, deadline: eventNoDeadline) != 5 'short'
+	__Raw.storeByteAt(text, offset: 0, value: 104)
+	__Raw.storeByteAt(text, offset: 1, value: 101)
+	__Raw.storeByteAt(text, offset: 2, value: 108)
+	__Raw.storeByteAt(text, offset: 3, value: 108)
+	__Raw.storeByteAt(text, offset: 4, value: 111)
+	if eventTransfer(greenArgument(g, index: 0), mode: eventWrite, buffer: __Raw.addressBits(text), length: 5, deadline: eventNoDeadline) != 5 'short'
 		panic("a write of 5 bytes to an empty pipe was short")
 	end 'short'
 	free(text)
@@ -137,7 +137,7 @@ end 'testSender'
 // testCancelledReader reads an entry of an empty pipe, a coroutine that its cancel ends, and gives the read's result.
 function testCancelledReader(g Count) returns Count
 	let buffer = alloc(testChunkBytes)
-	let result = eventTransfer(greenArgument(g, index: 0), mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline)
+	let result = eventTransfer(greenArgument(g, index: 0), mode: eventRead, buffer: __Raw.addressBits(buffer), length: testChunkBytes, deadline: eventNoDeadline)
 	free(buffer)
 	return result
 end 'testCancelledReader'
@@ -156,11 +156,11 @@ function testFiller(g Count) returns Count
 	var sent = 0 as Count
 	for c in 0 upto testChunks 'chunks'
 		for i in 0 upto testChunkBytes 'fill'
-			__Raw.storeByte(chunk, offset: i, value: __Raw.wrappingAdd(sent, right: i) mod 251)
+			__Raw.storeByteAt(chunk, offset: i, value: __Raw.wrappingAdd(sent, right: i) mod 251)
 		end 'fill'
 		var done = 0 as Count
 		while done < testChunkBytes 'rest'
-			let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(chunk, right: done), length: __Raw.wrappingSub(testChunkBytes, right: done), deadline: eventNoDeadline)
+			let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.addressBits(__Raw.displace(chunk, bytes: done)), length: __Raw.wrappingSub(testChunkBytes, right: done), deadline: eventNoDeadline)
 			if wrote > testChunkBytes then panic("a write to a filled pipe failed")
 			done = __Raw.wrappingAdd(done, right: wrote)
 		end 'rest'
@@ -172,8 +172,8 @@ function testFiller(g Count) returns Count
 	return 0
 end 'testFiller'
 
-function testOpenPipe(ends Count)
-	if not eventPipe(ends) then panic("cannot make a pipe")
+function testOpenPipe(ends __Address)
+	if not eventPipe(__Raw.addressBits(ends)) then panic("cannot make a pipe")
 end 'testOpenPipe'
 
 function testOpen(handle Count) returns Count

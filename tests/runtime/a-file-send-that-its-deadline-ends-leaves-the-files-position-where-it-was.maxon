@@ -31,7 +31,7 @@ let sentRecordBytes = 16 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -39,9 +39,9 @@ end 'main'
 function testCoordinator(g Count) returns Count
 	var error = 0 as Count
 	let address = loopbackAddress()
-	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	let listener = socketListen(__Raw.addressBits(address), port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the listen")
-	let path = osExecutablePathBytes()
+	let path = __Raw.addressFromBits(osExecutablePathBytes())
 	bytesAppendStr(path, text: ".sent")
 	written(path)
 	deadlineEnds(listener, address: address, path: path)
@@ -55,30 +55,30 @@ function testCoordinator(g Count) returns Count
 end 'testCoordinator'
 
 // written makes the file that is sent.
-function written(path Count)
+function written(path __Address)
 	var error = 0 as Count
-	let file = fileOpen(path, how: openToWrite, errorAddress: __Raw.addressOf(error))
+	let file = fileOpen(__Raw.addressBits(path), how: openToWrite, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the open of the file to write")
 	let content = bytesNewWith(fileBytes)
 	bytesFill(content, count: fileBytes, value: 7 as Byte)
-	_ = fileWrite(file, buffer: content, errorAddress: __Raw.addressOf(error))
+	_ = fileWrite(file, buffer: __Raw.addressBits(content), errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the write of the file")
 	fileClose(file, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the close of the file")
 	dropBytes(content)
 end 'written'
 
-function deadlineEnds(listener Count, address Count, path Count)
+function deadlineEnds(listener Count, address __Address, path __Address)
 	var error = 0 as Count
 	let client = clientOf(listener, address: address)
 	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the accept")
-	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
+	let file = fileOpen(__Raw.addressBits(path), how: openToRead, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the open of the file to send")
 	socketSetWriteDeadline(client, ms: deadlineMs)
 	let sends = sentUntilRefused(client, file: file)
-	let total = __Raw.loadWord(sends, offset: sentTotalOffset)
-	let refused = __Raw.loadWord(sends, offset: sentErrorOffset) != 0
+	let total = __Raw.loadWordAt(sends, offset: sentTotalOffset)
+	let refused = __Raw.loadWordAt(sends, offset: sentErrorOffset) != 0
 	testWrite("a send that its deadline ended: timed out: {refused and socketTimedOut(client)}, something went: {total > 0}, not the whole file: {total < fileBytes}\n")
 	let position = filePosition(file, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the position of the file")
@@ -87,7 +87,7 @@ function deadlineEnds(listener Count, address Count, path Count)
 	while true 'draining'
 		let part = bytesWithOwnBox()
 		bytesReserve(part, count: room)
-		let got = socketReadAppending(accepted, buffer: part, most: room, errorAddress: __Raw.addressOf(error))
+		let got = socketReadAppending(accepted, buffer: __Raw.addressBits(part), most: room, errorAddress: __Raw.addressOf(error))
 		dropBytes(part)
 		testCheck(error, what: "a read at the peer")
 		if got == 0 then break 'draining'
@@ -99,12 +99,12 @@ function deadlineEnds(listener Count, address Count, path Count)
 	freeUncounted(sends)
 end 'deadlineEnds'
 
-function peerCloses(listener Count, address Count, path Count)
+function peerCloses(listener Count, address __Address, path __Address)
 	var error = 0 as Count
 	let client = clientOf(listener, address: address)
 	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the accept")
-	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
+	let file = fileOpen(__Raw.addressBits(path), how: openToRead, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the open of the file to send")
 	socketClose(accepted, errorAddress: __Raw.addressOf(error))
 	socketSetWriteDeadline(client, ms: boundMs)
@@ -113,8 +113,8 @@ function peerCloses(listener Count, address Count, path Count)
 	testCheck(error, what: "the first send to the closed peer")
 	greenSleep(arrivingNanos)
 	let sends = sentUntilRefused(client, file: file)
-	let total = __Raw.wrappingAdd(first, right: __Raw.loadWord(sends, offset: sentTotalOffset))
-	let refused = __Raw.loadWord(sends, offset: sentErrorOffset) != 0
+	let total = __Raw.wrappingAdd(first, right: __Raw.loadWordAt(sends, offset: sentTotalOffset))
+	let refused = __Raw.loadWordAt(sends, offset: sentErrorOffset) != 0
 	let position = filePosition(file, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the position of the file")
 	testWrite("a send to a peer that closed: refused: {refused}, timed out: {socketTimedOut(client)}, the file's position is what went: {position == total}\n")
@@ -123,17 +123,17 @@ function peerCloses(listener Count, address Count, path Count)
 	freeUncounted(sends)
 end 'peerCloses'
 
-function clientOf(listener Count, address Count) returns Count
+function clientOf(listener Count, address __Address) returns Count
 	var error = 0 as Count
 	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
-	let client = socketConnect(address, port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
+	let client = socketConnect(__Raw.addressBits(address), port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the connect")
 	return client
 end 'clientOf'
 
 // sentUntilRefused sends the file from its position until a send is refused or the file ends, and is a record of what went and of
 // the error.
-function sentUntilRefused(client Count, file Count) returns Count
+function sentUntilRefused(client Count, file Count) returns __Address
 	var error = 0 as Count
 	var total = 0 as Count
 	while error == 0 'sending'
@@ -142,8 +142,8 @@ function sentUntilRefused(client Count, file Count) returns Count
 		total = __Raw.wrappingAdd(total, right: sent)
 	end 'sending'
 	let record = allocUncounted(sentRecordBytes)
-	__Raw.storeWord(record, offset: sentTotalOffset, value: total)
-	__Raw.storeWord(record, offset: sentErrorOffset, value: error)
+	__Raw.storeWordAt(record, offset: sentTotalOffset, value: total)
+	__Raw.storeWordAt(record, offset: sentErrorOffset, value: error)
 	return record
 end 'sentUntilRefused'
 

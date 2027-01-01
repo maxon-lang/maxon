@@ -93,8 +93,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function socketpair(pair Count, kind Count) returns Count
-	return __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind, arg3: 0, arg4: pair)
+function socketpair(pair __Address, kind Count) returns Count
+	return __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind, arg3: 0, arg4: __Raw.addressBits(pair))
 end 'socketpair'
 
 function quickStreams() returns (Count, Count)
@@ -128,7 +128,7 @@ function receiveWord(fd Count) returns Count
 end 'receiveWord'
 
 function creations()
-	let pair = __Raw.frameBuffer(pairBytes)
+	let pair = __Raw.frameBufferAt(pairBytes)
 	let answer = socketpair(pair, kind: linuxSockStream)
 	let first = readerOf(pair)
 	let second = writerOf(pair)
@@ -139,7 +139,7 @@ function creations()
 	print("socketpair: a flag that the kernel does not know: {answerName(socketpair(pair, kind: linuxSockStream or unknownFlag))}\n")
 	closeIt(quick)
 	closeIt(other)
-	let refused = socketpair(faultingAddress, kind: linuxSockStream)
+	let refused = socketpair(__Raw.addressFromBits(faultingAddress), kind: linuxSockStream)
 	let (next, last) = quickPackets()
 	print("socketpair: fds to an address that is not mapped: {answerName(refused)}, and they are the next ones given: {next == quick and last == other}\n")
 	closeIt(next)
@@ -197,7 +197,7 @@ function rooms()
 	print("sendto: packets to a full buffer that may not wait, and once one of them is read: {answerName(full)}, {filled(packets) == 1}\n")
 	let buffer = keep(longBytes)
 	let (one, other) = quickStreams()
-	let part = sendFrom(one, buffer: buffer, count: longBytes)
+	let part = sendFrom(one, buffer: __Raw.addressBits(buffer), count: longBytes)
 	print("sendto: a stream takes a part of what is too much for its buffer: {part > 0 and part < longBytes}, {answerName(sendWord(one))}\n")
 	let (again, reader) = quickPackets()
 	print("sendto: an equal pair takes as much: {filled(again) == count}, {streamRoom(buffer) == part}\n")
@@ -210,9 +210,9 @@ function rooms()
 end 'rooms'
 
 // streamRoom is how much a new stream takes at once of a long send from buffer.
-function streamRoom(buffer Count) returns Count
+function streamRoom(buffer __Address) returns Count
 	let (one, other) = quickStreams()
-	let part = sendFrom(one, buffer: buffer, count: longBytes)
+	let part = sendFrom(one, buffer: __Raw.addressBits(buffer), count: longBytes)
 	closeIt(one)
 	closeIt(other)
 	return part
@@ -250,7 +250,7 @@ function receives()
 	let lost = receiveTo(peer, buffer: faultingAddress, count: wordBytes, flags: 0)
 	print("recvfrom: to an address that is not mapped, which a stream's bytes outlast and a packet does not: {answerName(kept)}, {answerName(left)}, {answerName(lost)}, {answerName(receiveWord(peer))}\n")
 	_ = sendWord(packets)
-	let none = readTo(peer, buffer: value, count: 0)
+	let none = readTo(peer, buffer: __Raw.addressFromBits(value), count: 0)
 	print("read: no bytes, of a packet, take nothing of it: {answerName(none)}, {answerName(receiveWord(peer))}\n")
 	sentInTwo(one)
 	_ = receiveTo(other, buffer: value, count: shortBytes, flags: 0)
@@ -271,7 +271,7 @@ function unread(fd Count) returns Count
 end 'unread'
 
 function endedSending(kind String, fd Count)
-	let value = __Raw.frameBuffer(wordBytes)
+	let value = __Raw.frameBufferAt(wordBytes)
 	let loud = writeFrom(fd, buffer: value, count: wordBytes)
 	let told = takenAtOnce(linuxSigpipe)
 	let quiet = sendWord(fd)
@@ -376,13 +376,13 @@ function reports()
 	closeIt(sender)
 end 'reports'
 
-function readsWord(fd Count, buffer Count) returns Count
+function readsWord(fd Count, buffer __Address) returns __Address
 	let record = transferRecord(fd, buffer: buffer, count: wordBytes)
 	_ = startWait(reading(), record: record)
 	return record
 end 'readsWord'
 
-function answered(record Count) returns Count
+function answered(record __Address) returns Count
 	let answer = awaitWait(record)
 	free(record)
 	return answer
@@ -393,7 +393,7 @@ function waits()
 	let (one, other) = paired(linuxSockStream)
 	let first = readsWord(one, buffer: value)
 	_ = sendWord(other)
-	print("read: a read that waits ends with what is sent: {answerName(answered(first))}, {__Raw.loadWord(value, offset: 0) == testWord}\n")
+	print("read: a read that waits ends with what is sent: {answerName(answered(first))}, {__Raw.loadWordAt(value, offset: 0) == testWord}\n")
 	let second = readsWord(one, buffer: value)
 	_ = shut(other, how: linuxShutWrite)
 	print("read: a read that waits ends with the end of the other one's sending: {answerName(answered(second))}\n")
@@ -416,7 +416,7 @@ function waits()
 	closeIt(reader)
 end 'waits'
 
-function packetWaits(value Count)
+function packetWaits(value __Address)
 	let (quick, room) = quickPackets()
 	let count = filled(quick)
 	closeIt(quick)
@@ -474,7 +474,7 @@ function brokenRead()
 	let record = transferRecord(reader, buffer: keep(wordBytes), count: wordBytes)
 	threadSignalled(startWait(reading(), record: record), signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("read: a read that waits and that a handler without SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	print("read: a read that waits and that a handler without SA_RESTART broke off: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	free(record)
 	closeIt(writer)
 	closeIt(reader)

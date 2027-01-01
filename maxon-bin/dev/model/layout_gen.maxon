@@ -342,11 +342,11 @@ let schedAllThreadsOffset = 104 as Count
 // schedMonitorOffset is where the scheduler's record holds the monitor's context (Go's sysmon).
 let schedMonitorOffset = 224 as Count
 
-// schedInterruptsOffset is where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process and stores its address once it is whole: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
-let schedInterruptsOffset = 736 as Count
-
 // schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change but the mark of a signal's handler (handlerHold).
 let schedTestHoldsOffset = 384 as Count
+
+// schedInterruptsOffset is where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process and stores its address once it is whole: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
+let schedInterruptsOffset = 736 as Count
 
 // schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carveGreen pushes a whole record on with a compare-exchange and nothing ever leaves (Go's allgs); the dump, the report of a deadlock and the debugger walk it from an acquire, with no lock.
 let schedAllGreensOffset = 808 as Count
@@ -432,9 +432,6 @@ let owedPassedOver = 256 as Count
 // procBytes is the size of a processor.
 let procBytes = 2816 as Count
 
-// greenStackOffset is where a green thread holds the span of its stack (stackRecordSpanOffset), 0 until it first runs and after it finishes.
-let greenStackOffset = 664 as Count
-
 // greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
 let greenPreemptOffset = 72 as Count
 
@@ -446,6 +443,9 @@ let greenIdOffset = 616 as Count
 
 // greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written by carveGreen before the record is on the list, and never again, as in Go's allgs.
 let greenAllNextOffset = 632 as Count
+
+// greenStackOffset is where a green thread holds the span of its stack (stackRecordSpanOffset), 0 until it first runs and after it finishes.
+let greenStackOffset = 664 as Count
 
 // greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
 let greenReturnSlotOffset = 840 as Count
@@ -2227,9 +2227,9 @@ function schedWordName(word Count) returns String throws Miss
 		29 gives "schedRegistersOffset"
 		30 gives "schedCarveOffset"
 		33 gives "schedLockLostOffset"
-		36 gives "schedFreeVectorsOffset"
 		34 gives "schedPinnedOffset"
 		35 gives "schedPreemptAsksOffset"
+		36 gives "schedFreeVectorsOffset"
 		37 gives "schedPreemptStopsOffset"
 		38 gives "schedMonitorTimerOffset"
 		39 gives "schedEntryFreeOffset"
@@ -2241,6 +2241,12 @@ function schedWordName(word Count) returns String throws Miss
 		45 gives "schedWriterCountOffset"
 		46 gives "schedWritersOffset"
 		47 gives "schedWriterCapacityOffset"
+		48 gives "schedTestHoldsOffset"
+		57 gives "schedStealOrderOffset"
+		58 gives "schedTickBeginOffset"
+		59 gives "schedTickEndOffset"
+		60 gives "schedTickReleasesOffset"
+		61 gives "schedTickRetakesOffset"
 		62 gives "schedWatchStepsOffset"
 		63 gives "schedFileLimitOffset"
 		64 gives "schedLiveTreesOffset"
@@ -2254,14 +2260,13 @@ function schedWordName(word Count) returns String throws Miss
 		72 gives "schedRetakesOffset"
 		73 gives "schedTimerStartsOffset"
 		74 gives "schedGlobalPushesOffset"
-		97 gives "schedGlobalBesideOffset"
 		75 gives "schedRecordsCarvedOffset"
 		76 gives "schedRecycledOffset"
 		77 gives "schedParkWakesOffset"
-		81 gives "schedServiceTableOffset"
 		78 gives "schedDescendantsOffset"
 		79 gives "schedSystemRootsOffset"
 		80 gives "schedServiceDirectoryOffset"
+		81 gives "schedServiceTableOffset"
 		82 gives "schedLogTableOffset"
 		84 gives "schedQuiesceWaiterOffset"
 		85 gives "schedQuiesceAnswerOffset"
@@ -2276,26 +2281,23 @@ function schedWordName(word Count) returns String throws Miss
 		94 gives "schedDumpEventOffset"
 		95 gives "schedMainGreenOffset"
 		96 gives "schedWaitCreateOffset"
-		48 gives "schedTestHoldsOffset"
+		97 gives "schedGlobalBesideOffset"
 		98 gives "schedDescendantWalkOffset"
 		99 gives "schedDescendantExaminedOffset"
-		102 gives "schedAnchorPipeOffset"
-		103 gives "schedTreesOffset"
 		100 gives "schedHoldsOffset"
 		101 gives "schedAllGreensOffset"
+		102 gives "schedAnchorPipeOffset"
+		103 gives "schedTreesOffset"
 		104 gives "schedNextGreenIdOffset"
 		105 gives "schedMostThreadsOffset"
 		106 gives "schedTemplateOffset"
 		107 gives "schedNewThreadsLockOffset"
 		108 gives "schedNewThreadsOffset"
 		109 gives "schedNewThreadsWaitingOffset"
+		110 gives "schedNewThreadsNoteOffset"
 		111 gives "schedEndedThreadsOffset"
 		112 gives "schedEndedOffset"
 		113 gives "schedPageCallHoldCodeOffset"
-		110 gives "schedNewThreadsNoteOffset"
-		57 gives "schedStealOrderOffset"
-		132 gives "schedExitingOffset"
-		133 gives "schedHoldSleepersOffset"
 		114 gives "schedHoldLockOffset"
 		115 gives "schedClockOffset"
 		116 gives "schedStopWaitOffset"
@@ -2306,10 +2308,6 @@ function schedWordName(word Count) returns String throws Miss
 		121 gives "schedMonitorWaitingOffset"
 		122 gives "schedMonitorIdleLapsOffset"
 		123 gives "schedMonitorNoteWakesOffset"
-		58 gives "schedTickBeginOffset"
-		59 gives "schedTickEndOffset"
-		60 gives "schedTickReleasesOffset"
-		61 gives "schedTickRetakesOffset"
 		124 gives "schedDumpCodeOffset"
 		125 gives "schedMonitorRoundOffset"
 		126 gives "schedFatalHoldCodeOffset"
@@ -2318,13 +2316,15 @@ function schedWordName(word Count) returns String throws Miss
 		129 gives "schedHandsOffset"
 		130 gives "schedOwedOffset"
 		131 gives "schedSyscallNoProcOffset"
+		132 gives "schedExitingOffset"
+		133 gives "schedHoldSleepersOffset"
 		134 gives "schedMonitorLongestSleepOffset"
 		135 gives "schedUnwatchedOffset"
 		136 gives "schedRunLogOnOffset"
 		137 gives "schedRunLogFullOffset"
+		138 gives "schedMainEndedOffset"
 		139 gives "schedLateClaimantOffset"
 		140 gives "schedClaimWaitCodeOffset"
-		138 gives "schedMainEndedOffset"
 		141 gives "schedTestEndOffset"
 		142 gives "schedSemTableOffset"
 		143 gives "schedFileLocksOffset"
@@ -2409,9 +2409,9 @@ function greenWordName(word Count) returns String throws Miss
 	return match word 'word'
 		0 gives "greenStatusOffset"
 		1 gives "greenLinkOffset"
-		83 gives "greenStackOffset"
-		84 gives "greenCodeOffset"
-		59 gives "greenArgOffset"
+		2 gives "greenDropSettleOffset"
+		3 gives "greenDropLinkOffset"
+		4 gives "greenErrorOffset"
 		5 gives "greenResultOffset"
 		6 gives "greenWaiterOffset"
 		7 gives "greenKindOffset"
@@ -2424,7 +2424,7 @@ function greenWordName(word Count) returns String throws Miss
 		56 gives "greenStrandHeadOffset"
 		57 gives "greenStrandTailOffset"
 		58 gives "greenStrandLockOffset"
-		4 gives "greenErrorOffset"
+		59 gives "greenArgOffset"
 		60 gives "greenLastFailureOffset"
 		61 gives "greenUnwantedOffset"
 		62 gives "greenCancelOffset"
@@ -2438,7 +2438,6 @@ function greenWordName(word Count) returns String throws Miss
 		70 gives "greenServiceOffset"
 		71 gives "greenMuteOffset"
 		72 gives "greenMarkOffset"
-		85 gives "greenSendOnOffset"
 		73 gives "greenTimerHeapOffset"
 		74 gives "greenTimerLockOffset"
 		75 gives "greenTimerKeyedOffset"
@@ -2449,12 +2448,13 @@ function greenWordName(word Count) returns String throws Miss
 		80 gives "greenParkReasonOffset"
 		81 gives "greenParkSubjectOffset"
 		82 gives "greenWalkOffset"
-		110 gives "greenShrinkAtOffset"
+		83 gives "greenStackOffset"
+		84 gives "greenCodeOffset"
+		85 gives "greenSendOnOffset"
 		86 gives "greenHeapAllocsOffset"
 		87 gives "greenHeapFreesOffset"
 		88 gives "greenHeapBytesOffset"
 		89 gives "greenParkedAtOffset"
-		111 gives "greenTracedOffset"
 		90 gives "greenChildrenOffset"
 		91 gives "greenChildrenLockOffset"
 		92 gives "greenCancelParentOffset"
@@ -2462,8 +2462,7 @@ function greenWordName(word Count) returns String throws Miss
 		94 gives "greenSiblingPrevOffset"
 		95 gives "greenDropHeadOffset"
 		96 gives "greenDropTailOffset"
-		3 gives "greenDropLinkOffset"
-		2 gives "greenDropSettleOffset"
+		97 gives "greenAskerOffset"
 		98 gives "greenTimerSeqOffset"
 		99 gives "greenPartOffset"
 		100 gives "greenSemWaiterOffset"
@@ -2472,7 +2471,8 @@ function greenWordName(word Count) returns String throws Miss
 		107 gives "greenLocksOutOffset"
 		108 gives "greenSentOffset"
 		109 gives "greenShrinkRestOffset"
-		97 gives "greenAskerOffset"
+		110 gives "greenShrinkAtOffset"
+		111 gives "greenTracedOffset"
 		112 gives "greenAreaOffset"
 		default throws Miss.notFound
 	end 'word'

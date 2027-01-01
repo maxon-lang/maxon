@@ -33,25 +33,25 @@ end 'ran'
 
 function enterProgram(path String, operand String)
 	let name = cStringOf(path)
-	let arguments = __Raw.frameBuffer(3 * wordBytes)
-	__Raw.storeWord(arguments, offset: 0, value: name)
-	__Raw.storeWord(arguments, offset: wordBytes, value: 0 if operand == "" else cStringOf(operand))
-	__Raw.storeWord(arguments, offset: 2 * wordBytes, value: 0)
-	_ = __Raw.syscall3(linuxSysExecve, arg1: name, arg2: arguments, arg3: __Raw.wrappingAdd(arguments, right: 2 * wordBytes))
+	let arguments = __Raw.frameBufferAt(3 * wordBytes)
+	__Raw.storeAddress(arguments, offset: 0, value: name)
+	__Raw.storeAddress(arguments, offset: wordBytes, value: __Raw.nullAddress() if operand == "" else cStringOf(operand))
+	__Raw.storeWordAt(arguments, offset: 2 * wordBytes, value: 0)
+	_ = __Raw.syscall3(linuxSysExecve, arg1: __Raw.addressBits(name), arg2: __Raw.addressBits(arguments), arg3: __Raw.addressBits(__Raw.displace(arguments, bytes: 2 * wordBytes)))
 	panic("execve failed for {path}")
 end 'enterProgram'
 
 function copyingPipe() returns (Count, Count)
-	let pair = __Raw.frameBuffer(pairBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("no pipe for cat")
+	let pair = __Raw.frameBufferAt(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenCloseOnExec)) then panic("no pipe for cat")
 	return (readerOf(pair), writerOf(pair))
 end 'copyingPipe'
 
 function copyByte(broken bool)
 	let (input, feed) = copyingPipe()
 	let (output, send) = copyingPipe()
-	let buffer = __Raw.frameBuffer(wordBytes)
-	__Raw.storeWord(buffer, offset: 0, value: testByte)
+	let buffer = __Raw.frameBufferAt(wordBytes)
+	__Raw.storeWordAt(buffer, offset: 0, value: testByte)
 	if writeFrom(feed, buffer: buffer, count: 1) != 1 then panic("no input for cat")
 	closeIt(feed)
 	if broken then closeIt(output)
@@ -65,13 +65,13 @@ function copyByte(broken bool)
 	end 'child'
 	closeIt(input)
 	closeIt(send)
-	__Raw.storeWord(buffer, offset: 0, value: 0)
+	__Raw.storeWordAt(buffer, offset: 0, value: 0)
 	if broken 'signal'
-		let waited = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: buffer, arg3: 0, arg4: 0)
-		let status = __Raw.loadWord32(buffer, offset: 0)
+		let waited = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: __Raw.addressBits(buffer), arg3: 0, arg4: 0)
+		let status = __Raw.loadWord32At(buffer, offset: 0)
 		print("cat without a reader ended by SIGPIPE: {waited == pid and status == linuxSigpipe}\n")
 	end 'signal' else 'stream'
-		let copied = readTo(output, buffer: buffer, count: 1) == 1 and __Raw.loadWord(buffer, offset: 0) == testByte
+		let copied = readTo(output, buffer: buffer, count: 1) == 1 and __Raw.loadWordAt(buffer, offset: 0) == testByte
 		let closed = readTo(output, buffer: buffer, count: 1) == 0
 		closeIt(output)
 		let code = forkedOver(pid)

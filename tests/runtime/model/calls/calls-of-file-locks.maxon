@@ -122,21 +122,21 @@ function twoLocks(path String) returns String
 	return answers
 end 'twoLocks'
 
-function waitsForLock(context Count)
+function waitsForLock(context __Address)
 	beginWait(context)
 	let record = testThreadArgument(context)
-	endWait(context, result: __Raw.syscall2(linuxSysFlock, arg1: __Raw.loadWord(record, offset: waitArgumentOffset), arg2: __Raw.loadWord(record, offset: waitWordOffset)))
+	endWait(context, result: __Raw.syscall2(linuxSysFlock, arg1: __Raw.loadWordAt(record, offset: waitArgumentOffset), arg2: __Raw.loadWordAt(record, offset: waitWordOffset)))
 end 'waitsForLock'
 
 // asks has a thread wait for the lock of an fd's file, and is the thread's record, with its id.
-function asks(fd Count, kind Count) returns (Count, Count)
+function asks(fd Count, kind Count) returns (__Address, Count)
 	let record = alloc(waitRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
-	__Raw.storeWord(record, offset: waitWordOffset, value: kind)
-	return (record, startWait(__Raw.codeAddress("waitsForLock"), record: record))
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: fd)
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: kind)
+	return (record, startWait(__Raw.codeOf("waitsForLock"), record: record))
 end 'asks'
 
-function answered(record Count) returns String
+function answered(record __Address) returns String
 	let result = awaitWait(record)
 	free(record)
 	return answerName(result)
@@ -158,7 +158,7 @@ function waits(path String)
 	let (last, thread) = asks(has, kind: flockExclusive)
 	gone(one)
 	awaitAsleep(thread)
-	let sleeps = __Raw.loadAcquire(last, offset: waitDoneOffset) == unset
+	let sleeps = __Raw.loadAcquireAt(last, offset: waitDoneOffset) == unset
 	gone(two)
 	print("flock: an exclusive wait has it once both of them have gone: {sleeps}, {answered(last)}\n")
 	let (next, _) = asks(one, kind: flockExclusive)
@@ -204,8 +204,8 @@ end 'brokenOff'
 
 // broken is the answer of a wait for a lock that a signal broke off. The signal is sent again where it came before the call began, as it may on
 // the machine model (awaitAsleep).
-function broken(record Count, thread Count) returns String
-	while __Raw.loadAcquire(record, offset: waitDoneOffset) == unset 'signals'
+function broken(record __Address, thread Count) returns String
+	while __Raw.loadAcquireAt(record, offset: waitDoneOffset) == unset 'signals'
 		threadSignalled(thread, signal: linuxSigusr1)
 		awaitHandled(record)
 	end 'signals'
@@ -221,7 +221,7 @@ function becomesShared(path String)
 	let (behind, _) = asks(two, kind: flockShared)
 	let changed = locked(has, operation: flockShared)
 	awaitAsleep(thread)
-	let sleeps = __Raw.loadAcquire(keptOut, offset: waitDoneOffset) == unset
+	let sleeps = __Raw.loadAcquireAt(keptOut, offset: waitDoneOffset) == unset
 	let shared = answered(behind)
 	gone(has)
 	gone(two)
@@ -245,8 +245,8 @@ function systemOf(path String) returns Count
 	let fd = openAt(path, flags: linuxOpenReadOnly)
 	required(fd)
 	let status = allocUncounted(linuxStatfsBytes)
-	required(__Raw.syscall2(linuxSysFstatfs, arg1: fd, arg2: status))
-	let kind = __Raw.loadWord(status, offset: linuxStatfsTypeOffset)
+	required(__Raw.syscall2(linuxSysFstatfs, arg1: fd, arg2: __Raw.addressBits(status)))
+	let kind = __Raw.loadWordAt(status, offset: linuxStatfsTypeOffset)
 	freeUncounted(status)
 	closeIt(fd)
 	return kind

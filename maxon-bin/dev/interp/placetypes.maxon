@@ -53,16 +53,16 @@ type PlaceMaps
 	var boxes as table.IntMap with Count
 	var copies as table.IntMap with Count
 	var byElement as table.IntMap with Count
-	// wordMap is the map of an element that is a plain word, which the library sees the boxes of an array as
-	// (__Builtins.boxesAsWords), or untyped where the program has no such element.
-	var wordMap as Count
+	// addressMap is the map of an element that is an __Address, which the library sees the boxes of an array as
+	// (__Builtins.boxesAsAddresses), or untyped where the program has no such element.
+	var addressMap as Count
 	// constants has the symbol of each constant whose values noteDatum has seen.
 	var constants as table.StringMap with Count
 	// faults are what is wrong with the layouts of the program's types, each once.
 	var faults as ast.StringList
 
 	static function new(purpose ast.LayoutPurpose) returns PlaceMaps
-		var maps = PlaceMaps{purpose: purpose, rows: ir.PlaceList.create(0), elements: project.CountList.create(0), cells: project.CountList.create(0), first: project.CountList.create(0), counts: project.CountList.create(0), sizes: project.CountList.create(0), shapeOf: project.CountList.create(0), shapes: Shapes.new(), finest: wordShape, narrow: false, cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), boxed: BoolList.create(0), destructed: ast.TypeIDList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), wordMap: untyped, constants: table.StringMap.new(), faults: ast.StringList.create(0)}
+		var maps = PlaceMaps{purpose: purpose, rows: ir.PlaceList.create(0), elements: project.CountList.create(0), cells: project.CountList.create(0), first: project.CountList.create(0), counts: project.CountList.create(0), sizes: project.CountList.create(0), shapeOf: project.CountList.create(0), shapes: Shapes.new(), finest: wordShape, narrow: false, cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), boxed: BoolList.create(0), destructed: ast.TypeIDList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), addressMap: untyped, constants: table.StringMap.new(), faults: ast.StringList.create(0)}
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeOpaque))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
@@ -266,7 +266,7 @@ type PlaceMaps
 		end 'cell'
 		try inPlace.set(m, value: placed) otherwise panic("PlaceMaps.inPlace: an index past the end")
 		try boxed.set(m, value: ir.elementIsBoxed(tt, reads: p.types, b: p.builtins, t: t)) otherwise panic("PlaceMaps.boxed: an index past the end")
-		if t == p.builtins.word64Ty then wordMap = m
+		if t == p.builtins.addressTy then addressMap = m
 		self.findElements(tt, p: p, from: from)
 		return m
 	end 'elementMap'
@@ -417,11 +417,11 @@ type PlaceMaps
 		return true
 	end 'boxFits'
 
-	// isWordMap is whether the elements of the map m are plain words, as the library sees the boxes of an array
-	// (__Builtins.boxesAsWords).
-	function isWordMap(m Count) returns bool
-		return m != untyped and wordMap != untyped and (m == wordMap or self.alike(m, b: wordMap))
-	end 'isWordMap'
+	// isAddressMap is whether the elements of the map m are addresses, as the library sees the boxes of an array
+	// (__Builtins.boxesAsAddresses).
+	function isAddressMap(m Count) returns bool
+		return m != untyped and addressMap != untyped and (m == addressMap or self.alike(m, b: addressMap))
+	end 'isAddressMap'
 
 	// alike is whether the elements that two maps say are held in one way: words of the same kinds with the same bounds. The
 	// arrays that they hold are compared as each is met.
@@ -615,23 +615,23 @@ function giveElements(mutates vm Vm, o Count, m Count, what String) throws Halt
 	vm.h.setType(o, m: m)
 end 'giveElements'
 
-// giveLent is giveElements of an array that a place may only borrow, which may be a view of an array of boxes as words
-// (__Builtins.boxesAsWords): the array itself, whose elements stay what they are. One that no typed place has held says by its first
-// element which of the two it is, a box that it owns or a word; an empty one is held to nothing yet.
+// giveLent is giveElements of an array that a place may only borrow, which may be a view of an array of boxes as addresses
+// (__Builtins.boxesAsAddresses): the array itself, whose elements stay what they are. One that no typed place has held says by its first
+// element which of the two it is, a box that it owns or an address; an empty one is held to nothing yet.
 function giveLent(mutates vm Vm, o Count, m Count, what String) throws Halt
-	if o != 0 and vm.h.oKindAt(o) == kindArray and vm.prog.places.isWordMap(m) and mayHoldBoxes(vm, a: o) then return
+	if o != 0 and vm.h.oKindAt(o) == kindArray and vm.prog.places.isAddressMap(m) and mayHoldBoxes(vm, a: o) then return
 	try giveElements(vm, o: o, m: m, what: what)
 end 'giveLent'
 
 // giveDropped holds an array that a drop of a value of the type t frees to what native code frees of it: each box of an array of
-// boxes, and nothing of a buffer of words.
+// boxes, and nothing of a buffer of addresses.
 function giveDropped(mutates vm Vm, o Count, t ast.TypeID, what String) throws Halt
 	if o == 0 or (vm.h.oKindAt(o) != kindArray and vm.h.oKindAt(o) != kindBytes) then return
 	let m = vm.prog.places.copyMapOf(t)
 	if m != untyped then try giveElements(vm, o: o, m: m, what: what)
 end 'giveDropped'
 
-// mayHoldBoxes is whether the array a, lent as one of words, holds boxes that it owns, or may hold some yet.
+// mayHoldBoxes is whether the array a, lent as one of addresses, holds boxes that it owns, or may hold some yet.
 function mayHoldBoxes(vm Vm, a Count) returns bool
 	let known = vm.h.oTypeAt(a)
 	if known != untyped then return vm.prog.places.boxedAt(known)
@@ -642,16 +642,17 @@ function mayHoldBoxes(vm Vm, a Count) returns bool
 	return box != 0 and (vm.h.oImmortalAt(box) or vm.h.heldBy(box, c: first))
 end 'mayHoldBoxes'
 
-// isBoxElement is whether the place c is an element of an array that is known to hold boxes, whose pointer the library moves as a
-// word (__Builtins.boxesAsWords).
+// isBoxElement is whether the place c is an element of an array that is known to hold boxes, whose pointer the library moves as an
+// address (__Builtins.boxesAsAddresses).
 function isBoxElement(vm Vm, c Count) returns bool
 	return vm.prog.places.boxedAt(elementsOf(vm, c: c))
 end 'isBoxElement'
 
-// isWordElement is whether the place c is an element of an array of words, which may be the buffer that such pointers are copied to.
-function isWordElement(vm Vm, c Count) returns bool
-	return vm.prog.places.isWordMap(elementsOf(vm, c: c))
-end 'isWordElement'
+// isAddressElement is whether the place c is an element of an array of addresses, which may be the buffer that such pointers are
+// copied to.
+function isAddressElement(vm Vm, c Count) returns bool
+	return vm.prog.places.isAddressMap(elementsOf(vm, c: c))
+end 'isAddressElement'
 
 // elementsOf is the map of the elements of the array that the place c is an element of, or untyped where it is none's.
 function elementsOf(vm Vm, c Count) returns Count
@@ -764,7 +765,7 @@ function requireWrites(mutates vm Vm, f ir.IrFunction, src ir.Reg, c Count, owns
 	let at = vm.regAt(src)
 	if k == ir.IrKind.kindScalar and vm.regRAt(at) != 0 'address'
 		let kind = vm.prog.places.placeAt(row).kind
-		if objectOf(vm.regRAt(at)) != 0 and (isBoxElement(vm, c: c) or isWordElement(vm, c: c)) then return
+		if objectOf(vm.regRAt(at)) != 0 and (isBoxElement(vm, c: c) or isAddressElement(vm, c: c)) then return
 		if kind == ir.PlaceKind.placeLent or kind == ir.PlaceKind.placeOpaque or lendsPlaces(vm, c: c) then return
 		throw mistyped(vm, c: c, row: row, what: what, does: "writes an address")
 	end 'address'

@@ -27,9 +27,9 @@ function main() returns ExitCode
 	enterBlocking()
 	holdMonitor(scheduler)
 	exitBlocking()
-	let room = keep(testRoomBytes)
-	testAsked("a function of the runtime's", room: room, call: __Raw.codeAddress("testAskedInside"))
-	testAsked("a call into the system", room: room, call: __Raw.codeAddress("testAskedInSystem"))
+	let room = __Raw.addressBits(keep(testRoomBytes))
+	testAsked("a function of the runtime's", room: room, call: __Raw.codeOf("testAskedInside"))
+	testAsked("a call into the system", room: room, call: __Raw.codeOf("testAskedInSystem"))
 	print("a blocking call inside keeps its processor: {testYesNo(__Raw.loadWord(room, offset: testBlockingOffset) == 1)}\n")
 	releaseMonitor(scheduler)
 	print("a green thread of short calls let another run: {testYesNo(testShared())}\n")
@@ -37,9 +37,9 @@ function main() returns ExitCode
 end 'main'
 
 // testAsked asks main's green thread to stop from inside a call and says what became of the ask.
-function testAsked(name String, room Count, call Count)
+function testAsked(name String, room Count, call __Code)
 	let before = testTaken()
-	_ = __Raw.callCode1(call, arg1: room)
+	_ = __Raw.invoke1(call, arg1: room)
 	let after = testTaken()
 	let finding = __Raw.loadWord(room, offset: testFindingOffset)
 	let said = "armed" if finding == preemptCountArmedOffset else "not armed"
@@ -74,26 +74,26 @@ function testTaken() returns Count
 	let scheduler = schedulerOfThread()
 	var taken = 0 as Count
 	for i in 0 upto madeProcs(scheduler) 'procs'
-		taken = __Raw.wrappingAdd(taken, right: __Raw.loadAcquire(procAt(scheduler, index: i), offset: procPreemptsOffset))
+		taken = __Raw.wrappingAdd(taken, right: __Raw.loadAcquireAt(procAt(scheduler, index: i), offset: procPreemptsOffset))
 	end 'procs'
 	return taken
 end 'testTaken'
 
 // testInside asks its own green thread to stop, as the monitor does of a thread that it finds here, with the registers of this place.
 function testInside(room Count) returns Count
-	let context = __Raw.threadContext()
+	let context = __Raw.threadContextRecord()
 	let g = greenCurrent()
-	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+	__Raw.storeReleaseAt(g, offset: greenPreemptOffset, value: set)
 	let own = callersFrame()
 	let code = __Raw.codeAddress("testInside")
-	let finding = stopFinding(context, g: g, instruction: code, stackPointer: own)
+	let finding = stopFinding(__Raw.addressBits(context), g: __Raw.addressBits(g), instruction: code, stackPointer: own)
 	__Raw.storeWord(room, offset: testFindingOffset, value: finding)
-	if finding == preemptCountArmedOffset and not stopAtReturn(context, g: g, instruction: code, stackPointer: own, framePointer: own, link: own) then __Raw.storeWord(room, offset: testFindingOffset, value: preemptCountUnsafeOffset)
+	if finding == preemptCountArmedOffset and not stopAtReturn(__Raw.addressBits(context), g: __Raw.addressBits(g), instruction: code, stackPointer: own, framePointer: own, link: own) then __Raw.storeWord(room, offset: testFindingOffset, value: preemptCountUnsafeOffset)
 	// The reads and calls below would take the ask on the green thread's own stack.
 	preemptionPoint()
-	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	let proc = __Raw.loadAddress(context, offset: contextProcOffset)
 	enterBlocking()
-	let kept = __Raw.loadWord(proc, offset: procStatusOffset) == procRunning and __Raw.loadWord(context, offset: contextSyscallOffset) == unset
+	let kept = __Raw.loadWordAt(proc, offset: procStatusOffset) == procRunning and __Raw.loadWordAt(context, offset: contextSyscallOffset) == unset
 	exitBlocking()
 	__Raw.storeWord(room, offset: testBlockingOffset, value: 1 if kept else 0)
 	__Raw.storeWord(room, offset: testInsideOffset, value: testTaken())
@@ -116,19 +116,19 @@ function testShared() returns bool
 	let callers = procCount(schedulerOfThread())
 	let list = keep(frameWordsBytes(callers))
 	let last = greenSpawn(__Raw.codeAddress("testLast"))
-	greenSetArgument(last, index: 0, value: shared)
-	__Raw.storeWord(shared, offset: testLastOffset, value: last)
+	greenSetArgument(last, index: 0, value: __Raw.addressBits(shared))
+	__Raw.storeWordAt(shared, offset: testLastOffset, value: last)
 	for i in 0 upto callers 'callers'
 		let caller = greenSpawn(__Raw.codeAddress("testCaller"))
-		greenSetArgument(caller, index: 0, value: shared)
-		__Raw.storeWord(list, offset: frameWordsBytes(i), value: caller)
-		greenReady(caller)
+		greenSetArgument(caller, index: 0, value: __Raw.addressBits(shared))
+		__Raw.storeWordAt(list, offset: frameWordsBytes(i), value: caller)
+		greenReady(__Raw.addressFromBits(caller))
 	end 'callers'
 	_ = greenAwait(last)
 	for i in 0 upto callers 'await'
-		_ = greenAwait(__Raw.loadWord(list, offset: frameWordsBytes(i)))
+		_ = greenAwait(__Raw.loadWordAt(list, offset: frameWordsBytes(i)))
 	end 'await'
-	return __Raw.loadAcquire(shared, offset: testDoneOffset) == 1
+	return __Raw.loadAcquireAt(shared, offset: testDoneOffset) == 1
 end 'testShared'
 
 function testLast(g Count) returns Count
@@ -139,7 +139,7 @@ end 'testLast'
 function testCaller(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	let started = __Raw.wrappingAdd(__Raw.atomicAdd(shared, offset: testStartedOffset, value: 1), right: 1)
-	if started == procCount(schedulerOfThread()) then greenReady(__Raw.loadWord(shared, offset: testLastOffset))
+	if started == procCount(schedulerOfThread()) then greenReady(__Raw.addressFromBits(__Raw.loadWord(shared, offset: testLastOffset)))
 	_ = __Raw.callCode1(__Raw.codeAddress("testCalls"), arg1: shared)
 	return 0
 end 'testCaller'

@@ -110,7 +110,7 @@ end 'sanitizeEmptyAddress'
 
 // sanitizerOpen takes the fatal door's claim and writes a report of kind up to the access what, and gives the slot it
 // writes to.
-function sanitizerOpen(kind String, site String, what String) returns Count
+function sanitizerOpen(kind String, site String, what String) returns __Address
 	fatalClaim()
 	let slot = standardError()
 	writeText(slot, text: sanitizerPrefix)
@@ -123,21 +123,21 @@ function sanitizerOpen(kind String, site String, what String) returns Count
 end 'sanitizerOpen'
 
 // sanitizerIndex writes the index of the access a report names.
-function sanitizerIndex(slot Count, index Count)
+function sanitizerIndex(slot __Address, index Count)
 	writeText(slot, text: reportIndexText)
 	writeNumber(slot, n: index, unsigned: true)
 end 'sanitizerIndex'
 
 // sanitizerClose ends a report with its tail and the process through the fatal door's end with sanitizerExitCode.
-function sanitizerClose(slot Count, tail String)
+function sanitizerClose(slot __Address, tail String)
 	writeText(slot, text: tail)
 	writeText(slot, text: sanitizerLineEnd)
-	endFatally(noRegisters, code: sanitizerExitCode)
+	endFatally(__Raw.nullAddress(), code: sanitizerExitCode)
 end 'sanitizerClose'
 
 // The heap layer. Every box a heap's alloc door gives has a box record outside the box, reached by the page map, Go's arena
 // index: an index of a word per 64 MiB of the 48-bit address space (mapIndexShift), each a directory of a word per page, each a
-// page record of a word per 8 bytes of the page, the box record of the box that starts there or noBoxRecord. On a page of a
+// page record of a word per 8 bytes of the page, the box record of the box that starts there or the null address. On a page of a
 // large box's run past its first, where no box starts, the directory's word is the box's record itself, tagged with
 // largeBoxTag, so that an address anywhere in a box finds its record (recordNear). Only the alloc doors and a large box's growth
 // write the map (sanitizeRecordAlloc, sanitizeResize), so a record is exactly the doors' header, and nothing keep, a frame
@@ -147,7 +147,7 @@ end 'sanitizerClose'
 
 let noBoxRecord = 0 as Count
 
-let noPageRecords = 0 as Count
+// A word of a page record or of the page map's directory that names nothing is the null address.
 
 // largeBoxTag marks a directory's word as a box record: a page record starts on a page and a box record at a multiple of its
 // size, so neither has the bit.
@@ -158,7 +158,7 @@ let scanBlockBytes = 64 as Count
 
 let scanHalfBytes = 32 as Count
 
-let noRoot = 0 as Count
+// The sanitizer's root not made yet is the null address.
 
 let noDepotStack = 0 as Count
 
@@ -209,7 +209,7 @@ let rootSpareTablesOffset = 88 as Count
 // rootLogOpenOffset is whether the free log is open (sanitizeFreeLog); rootFreesOffset is whether the options ask for it.
 let rootLogOpenOffset = 96 as Count
 
-// The address of sanitizeReportWords, through which sanitizePoisonedRange reports, and noReportAddress before the start stores it
+// The address of sanitizeReportWords, through which sanitizePoisonedRange reports, null before the start stores it
 // (sanitizeReadOptions).
 let rootReportOffset = 104 as Count
 
@@ -220,7 +220,7 @@ let rootDroppedSparesOffset = 112 as Count
 
 let rootBytes = 120 as Count
 
-let noReportAddress = 0 as Count
+// Before the start stores the report's code, its word of the root is the null code reference.
 
 // The words that sanitizePoisonedRange hands sanitizeReportWords: the site's two, the record and whether its box is freed.
 let reportSiteOffset = 0 as Count
@@ -233,13 +233,13 @@ let reportFreedOffset = 24 as Count
 
 let reportWordsBytes = 32 as Count
 
-// noSpareEntry is an empty list of the root's spares.
-let noSpareEntry = 0 as Count
+// An empty list of the root's spares is the null address, and so is the type that a record of a box holds where the type
+// has no name.
 
 // spareTableLinkOffset is where a spare page record links the next.
 let spareTableLinkOffset = 0 as Count
 
-// A box record: the state word (state, kind and free reason), the address of its type's name datum or noTypeDatum, the bytes
+// A box record: the state word (state, kind and free reason), the address of its type's name datum or the null address, the bytes
 // asked for, the allocation and free stacks of the depot, the quarantine's link, the heap whose quarantine holds it, and the box.
 let recordStateOffset = 0 as Count
 
@@ -262,7 +262,7 @@ let recordBytes = 64 as Count
 // recordBlockBytes is a heap's block of records, whose first word links the heap's blocks for the leak walk.
 let recordBlockBytes = 65536 as Count
 
-let noTypeDatum = 0 as Count
+// The fields of a record's state word follow.
 
 let stateMask = 0xFF as Count
 
@@ -416,96 +416,96 @@ let freeLogStringText = "String "
 let space = " "
 
 // sanitizerRoot is the root of the page heap pages, which a build given --sanitize makes with the page heap.
-function sanitizerRoot(pages Count) returns Count
-	return __Raw.loadWord(__Raw.loadWord(pages, offset: pagesCentralOffset), offset: heapSanitizerRootOffset)
+function sanitizerRoot(pages __Address) returns __Address
+	return __Raw.loadAddress(__Raw.loadAddress(pages, offset: pagesCentralOffset), offset: heapSanitizerRootOffset)
 end 'sanitizerRoot'
 
 // runningHeap is the running thread's heap, made where it has none.
-function runningHeap() returns Count
-	return heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+function runningHeap() returns __Address
+	return heapMade(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset))
 end 'runningHeap'
 
 // sanitizeAtPages is the page heap's hook as it is made, before any box: nothing, which a build given --sanitize settles as
 // sanitizeMakeRoot (ir.sanitizeSwaps), as it settles every hook below.
-function sanitizeAtPages(pages Count)
+function sanitizeAtPages(pages __Address)
 end 'sanitizeAtPages'
 
 // sanitizeMakeRoot makes the sanitizer's root of the page heap pages, whose lock no one holds yet: the index is reserved and
 // mapped whole, and only its words where arenas lie are ever touched.
-function sanitizeMakeRoot(pages Count)
+function sanitizeMakeRoot(pages __Address)
 	if closureCountOffset != constantCountOffset then runtimeFatal("a frozen value and a function value hold their counts apart")
 	if largestSmallBytes > pageBytes then runtimeFatal("a small box spans more than one page boundary, which the sanitizer's lookup does not walk")
 	let root = pageAlloc(pages, count: pagesFor(rootBytes), zeroFrom: 0, zeroTo: rootBytes)
-	let index = reservedBlock(noArena, bytes: mapIndexBytes)
-	readyBlock(noArena, block: index, mapped: mapIndexBytes, used: mapIndexBytes)
-	__Raw.storeWord(root, offset: rootIndexOffset, value: index)
-	__Raw.storeWord(root, offset: rootDepotOffset, value: pageAlloc(pages, count: pagesFor(depotTableBytes), zeroFrom: 0, zeroTo: depotTableBytes))
-	__Raw.storeWord(root, offset: rootQuarantineOffset, value: sanitizerQuarantineBytes)
-	__Raw.storeWord(root, offset: rootPagesOffset, value: pages)
-	__Raw.storeRelease(__Raw.loadWord(pages, offset: pagesCentralOffset), offset: heapSanitizerRootOffset, value: root)
+	let index = reservedBlock(__Raw.nullAddress(), bytes: mapIndexBytes)
+	readyBlock(__Raw.nullAddress(), block: index, mapped: mapIndexBytes, used: mapIndexBytes)
+	__Raw.storeAddress(root, offset: rootIndexOffset, value: index)
+	__Raw.storeAddress(root, offset: rootDepotOffset, value: pageAlloc(pages, count: pagesFor(depotTableBytes), zeroFrom: 0, zeroTo: depotTableBytes))
+	__Raw.storeWordAt(root, offset: rootQuarantineOffset, value: sanitizerQuarantineBytes)
+	__Raw.storeAddress(root, offset: rootPagesOffset, value: pages)
+	__Raw.storeAddressRelease(__Raw.loadAddress(pages, offset: pagesCentralOffset), offset: heapSanitizerRootOffset, value: root)
 end 'sanitizeMakeRoot'
 
 function heapRecordRoomSanitized() returns Count
 	return heapSanitizedRecordBytes
 end 'heapRecordRoomSanitized'
 
-// sanitizerRecordOf is the record of the box that starts at address, or noBoxRecord: the one predicate every door of the heap
+// sanitizerRecordOf is the record of the box that starts at address, or the null address: the one predicate every door of the heap
 // layer asks.
-function sanitizerRecordOf(root Count, address Count) returns Count
-	if (address and wordMisalignMask) != 0 then return noBoxRecord
+function sanitizerRecordOf(root __Address, address __Address) returns __Address
+	if (__Raw.addressBits(address) and wordMisalignMask) != 0 then return __Raw.nullAddress()
 	let records = pageRecords(root, address: address)
-	if records == noPageRecords then return noBoxRecord
-	return __Raw.loadAcquire(records, offset: address and pageMask)
+	if records == __Raw.nullAddress() then return __Raw.nullAddress()
+	return __Raw.loadAddressAcquire(records, offset: __Raw.addressBits(address) and pageMask)
 end 'sanitizerRecordOf'
 
 // heapAddress is whether address lies in a page that an alloc door gave a box from: an address with no word in the page map (a
 // constant of the data section, a static, a frame) is no box the heap made, and the count doors pass it through.
-function heapAddress(root Count, address Count) returns bool
-	return directoryWord(root, address: address) != noPageRecords
+function heapAddress(root __Address, address __Address) returns bool
+	return directoryWord(root, address: address) != __Raw.nullAddress()
 end 'heapAddress'
 
-// pageRecords is the page record of the page that holds address, or noPageRecords where the page map has none.
-function pageRecords(root Count, address Count) returns Count
+// pageRecords is the page record of the page that holds address, or the null address where the page map has none.
+function pageRecords(root __Address, address __Address) returns __Address
 	let word = directoryWord(root, address: address)
-	if (word and largeBoxTag) != 0 then return noPageRecords
+	if (__Raw.addressBits(word) and largeBoxTag) != 0 then return __Raw.nullAddress()
 	return word
 end 'pageRecords'
 
 // directoryWord is what the page map's directory says of the page that holds address: its page record, the tagged record of the
-// large box whose later page it is, or noPageRecords.
-function directoryWord(root Count, address Count) returns Count
+// large box whose later page it is, or the null address.
+function directoryWord(root __Address, address __Address) returns __Address
 	let directory = pageDirectory(root, address: address)
-	if directory == noPageRecords then return noPageRecords
-	return __Raw.loadAcquire(directory, offset: directoryPlace(address))
+	if directory == __Raw.nullAddress() then return __Raw.nullAddress()
+	return __Raw.loadAddressAcquire(directory, offset: directoryPlace(address))
 end 'directoryWord'
 
-// recordNear is the record of the box that holds address if any box does, or noBoxRecord or the record of a box before it: the
+// recordNear is the record of the box that holds address if any box does, or the null address or the record of a box before it: the
 // one a later page of a large box names, or else that of the last box start at or before address. recordCovers tells the two
 // apart, which the door asks only of a record it would report.
-function recordNear(root Count, address Count) returns Count
+function recordNear(root __Address, address __Address) returns __Address
 	let word = directoryWord(root, address: address)
-	if (word and largeBoxTag) != 0 then return word and not largeBoxTag
-	let inPage = address and pageMask and not wordMisalignMask
-	if word != noPageRecords 'here'
+	if (__Raw.addressBits(word) and largeBoxTag) != 0 then return __Raw.addressFromBits(__Raw.addressBits(word) and not largeBoxTag)
+	let inPage = __Raw.addressBits(address) and pageMask and not wordMisalignMask
+	if word != __Raw.nullAddress() 'here'
 		// A large box is the one box of its run's first page, so a read deep in that page need not walk back to it.
 		if inPage >= largeBoxPadBytes 'large'
-			let first = __Raw.loadAcquire(word, offset: largeBoxPadBytes)
-			if first != noBoxRecord and recordCovers(first, address: address) then return first
+			let first = __Raw.loadAddressAcquire(word, offset: largeBoxPadBytes)
+			if first != __Raw.nullAddress() and recordCovers(first, address: address) then return first
 		end 'large'
 		let record = lastRecord(word, low: 0, past: __Raw.wrappingAdd(inPage, right: wordBytes))
-		if record != noBoxRecord then return record
+		if record != __Raw.nullAddress() then return record
 	end 'here'
 	// No small box is longer than a page, so one that holds address and starts before its page starts on the page before, past
 	// the place address has in its own; so does a large box's start for an address of its first page.
-	if address < pageBytes then return noBoxRecord
-	let before = pageRecords(root, address: __Raw.wrappingSub(address, right: pageBytes))
-	if before == noPageRecords then return noBoxRecord
+	if __Raw.addressBits(address) < pageBytes then return __Raw.nullAddress()
+	let before = pageRecords(root, address: __Raw.displaceBack(address, bytes: pageBytes))
+	if before == __Raw.nullAddress() then return __Raw.nullAddress()
 	return lastRecord(before, low: __Raw.wrappingAdd(inPage, right: wordBytes), past: pageBytes)
 end 'recordNear'
 
 // lastRecord is the record that the highest word of a page record names, of those from the offset low up to past, or
-// noBoxRecord. It skips scanBlockBytes of empty words at once, since a read deep in a box walks back over all of it.
-function lastRecord(records Count, low Count, past Count) returns Count
+// the null address. It skips scanBlockBytes of empty words at once, since a read deep in a box walks back over all of it.
+function lastRecord(records __Address, low Count, past Count) returns __Address
 	var at = past
 	while at >= __Raw.wrappingAdd(low, right: scanBlockBytes) 'blocks'
 		let below = __Raw.wrappingSub(at, right: scanBlockBytes)
@@ -514,107 +514,107 @@ function lastRecord(records Count, low Count, past Count) returns Count
 	end 'blocks'
 	while at > low 'words'
 		at = __Raw.wrappingSub(at, right: wordBytes)
-		let record = __Raw.loadAcquire(records, offset: at)
-		if record != noBoxRecord then return record
+		let record = __Raw.loadAddressAcquire(records, offset: at)
+		if record != __Raw.nullAddress() then return record
 	end 'words'
-	return noBoxRecord
+	return __Raw.nullAddress()
 end 'lastRecord'
 
 // fourWords is the four words of a page record from offset, or'd: zero where none names a record.
-function fourWords(records Count, offset Count) returns Count
-	let low = __Raw.loadWord(records, offset: offset) or __Raw.loadWord(records, offset: __Raw.wrappingAdd(offset, right: wordBytes))
-	return low or __Raw.loadWord(records, offset: __Raw.wrappingAdd(offset, right: 2 * wordBytes)) or __Raw.loadWord(records, offset: __Raw.wrappingAdd(offset, right: 3 * wordBytes))
+function fourWords(records __Address, offset Count) returns Count
+	let low = __Raw.addressBits(__Raw.loadAddress(records, offset: offset)) or __Raw.addressBits(__Raw.loadAddress(records, offset: __Raw.wrappingAdd(offset, right: wordBytes)))
+	return low or __Raw.addressBits(__Raw.loadAddress(records, offset: __Raw.wrappingAdd(offset, right: 2 * wordBytes))) or __Raw.addressBits(__Raw.loadAddress(records, offset: __Raw.wrappingAdd(offset, right: 3 * wordBytes)))
 end 'fourWords'
 
 // recordCovers is whether address lies in the room of record's box.
-function recordCovers(record Count, address Count) returns bool
-	let box = __Raw.loadWord(record, offset: recordBoxOffset)
-	return __Raw.wrappingSub(address, right: box) < boxCapacity(box)
+function recordCovers(record __Address, address __Address) returns bool
+	let box = __Raw.loadAddress(record, offset: recordBoxOffset)
+	return __Raw.addressDistance(address, low: box) < boxCapacity(box)
 end 'recordCovers'
 
-// pageDirectory is the directory of the page map that names the page record of address, or noPageRecords where it has none.
-function pageDirectory(root Count, address Count) returns Count
-	if address >= mapAddressLimit then return noPageRecords
-	return __Raw.loadAcquire(__Raw.loadWord(root, offset: rootIndexOffset), offset: (address shr mapIndexShift) shl wordBytesShift)
+// pageDirectory is the directory of the page map that names the page record of address, or the null address where it has none.
+function pageDirectory(root __Address, address __Address) returns __Address
+	if __Raw.addressBits(address) >= mapAddressLimit then return __Raw.nullAddress()
+	return __Raw.loadAddressAcquire(__Raw.loadAddress(root, offset: rootIndexOffset), offset: (__Raw.addressBits(address) shr mapIndexShift) shl wordBytesShift)
 end 'pageDirectory'
 
 // directoryPlace is the offset of the word of a directory that names the page record of address.
-function directoryPlace(address Count) returns Count
-	return ((address shr pageShift) and mapDirectoryMask) shl wordBytesShift
+function directoryPlace(address __Address) returns Count
+	return ((__Raw.addressBits(address) shr pageShift) and mapDirectoryMask) shl wordBytesShift
 end 'directoryPlace'
 
 // mapPlace is the word of the page map that names the record of a box at address, making its directory and page record.
-function mapPlace(root Count, address Count) returns Count
-	let pages = __Raw.loadWord(root, offset: rootPagesOffset)
+function mapPlace(root __Address, address __Address) returns __Address
+	let pages = __Raw.loadAddress(root, offset: rootPagesOffset)
 	let records = publishedTable(root, pages: pages, holder: directoryMade(root, pages: pages, address: address), at: directoryPlace(address), bytes: pageBytes)
-	if (records and largeBoxTag) != 0 then runtimeFatal("the sanitizer's page map is given a box on a later page of a large box")
-	return __Raw.wrappingAdd(records, right: address and pageMask)
+	if (__Raw.addressBits(records) and largeBoxTag) != 0 then runtimeFatal("the sanitizer's page map is given a box on a later page of a large box")
+	return __Raw.displace(records, bytes: __Raw.addressBits(address) and pageMask)
 end 'mapPlace'
 
 // directoryMade is the page map's directory of address, made where it has none.
-function directoryMade(root Count, pages Count, address Count) returns Count
-	if address >= mapAddressLimit then runtimeFatal("the sanitizer's page map is given an address past 48 bits")
-	return publishedTable(root, pages: pages, holder: __Raw.loadWord(root, offset: rootIndexOffset), at: (address shr mapIndexShift) shl wordBytesShift, bytes: mapDirectoryBytes)
+function directoryMade(root __Address, pages __Address, address __Address) returns __Address
+	if __Raw.addressBits(address) >= mapAddressLimit then runtimeFatal("the sanitizer's page map is given an address past 48 bits")
+	return publishedTable(root, pages: pages, holder: __Raw.loadAddress(root, offset: rootIndexOffset), at: (__Raw.addressBits(address) shr mapIndexShift) shl wordBytesShift, bytes: mapDirectoryBytes)
 end 'directoryMade'
 
-// tagLaterPages names record, tagged, in the directory's word of each page of a large box's run past its first.
-function tagLaterPages(root Count, box Count, record Count)
-	let pages = __Raw.loadWord(root, offset: rootPagesOffset)
-	let past = __Raw.wrappingAdd(box, right: boxCapacity(box))
-	var page = __Raw.wrappingAdd(__Raw.wrappingSub(box, right: largeBoxPadBytes), right: pageBytes)
+// tagLaterPages names record, with largeBoxTag set in its low bit, in the directory's word of each page of a large box's run past its first.
+function tagLaterPages(root __Address, box __Address, record __Address)
+	let pages = __Raw.loadAddress(root, offset: rootPagesOffset)
+	let past = __Raw.displace(box, bytes: boxCapacity(box))
+	var page = __Raw.displace(__Raw.displaceBack(box, bytes: largeBoxPadBytes), bytes: pageBytes)
 	while page < past 'pages'
-		__Raw.storeRelease(directoryMade(root, pages: pages, address: page), offset: directoryPlace(page), value: record or largeBoxTag)
-		page = __Raw.wrappingAdd(page, right: pageBytes)
+		__Raw.storeAddressRelease(directoryMade(root, pages: pages, address: page), offset: directoryPlace(page), value: __Raw.addressFromBits(__Raw.addressBits(record) or largeBoxTag))
+		page = __Raw.displace(page, bytes: pageBytes)
 	end 'pages'
 end 'tagLaterPages'
 
 // publishedTable is the zeroed table of bytes that the word at holder names, made and published by a compare-exchange where
 // there is none: a thread that loses the race gives its own back.
-function publishedTable(root Count, pages Count, holder Count, at Count, bytes Count) returns Count
-	let seen = __Raw.loadAcquire(holder, offset: at)
-	if seen != 0 then return seen
+function publishedTable(root __Address, pages __Address, holder __Address, at Count, bytes Count) returns __Address
+	let seen = __Raw.loadAddressAcquire(holder, offset: at)
+	if seen != __Raw.nullAddress() then return seen
 	let made = freshTable(root, pages: pages, bytes: bytes)
-	let first = __Raw.compareExchange(holder, offset: at, expected: 0, desired: made)
-	if first == 0 then return made
+	let first = __Raw.compareExchangeAddress(holder, offset: at, expected: __Raw.nullAddress(), desired: made)
+	if first == __Raw.nullAddress() then return made
 	pageFree(pages, run: made, count: pagesFor(bytes))
 	return first
 end 'publishedTable'
 
 // freshTable is a zeroed table of bytes: a spare page record where bytes are a page record's and the root holds one, else pages
 // of the page heap.
-function freshTable(root Count, pages Count, bytes Count) returns Count
+function freshTable(root __Address, pages __Address, bytes Count) returns __Address
 	if bytes == pageBytes 'record'
 		let spare = takeSpare(root, offset: rootSpareTablesOffset, link: spareTableLinkOffset)
-		if spare != noSpareEntry 'spare'
-			__Raw.storeWord(spare, offset: spareTableLinkOffset, value: noBoxRecord)
+		if spare != __Raw.nullAddress() 'spare'
+			__Raw.storeAddress(spare, offset: spareTableLinkOffset, value: __Raw.nullAddress())
 			return spare
 		end 'spare'
 	end 'record'
 	return pageAlloc(pages, count: pagesFor(bytes), zeroFrom: 0, zeroTo: bytes)
 end 'freshTable'
 
-// takeSpare is the first of the root's spares at offset, linked through their words at link, taken off the list, or noSpareEntry.
-function takeSpare(root Count, offset Count, link Count) returns Count
-	if __Raw.loadAcquire(root, offset: offset) == noSpareEntry then return noSpareEntry
+// takeSpare is the first of the root's spares at offset, linked through their words at link, taken off the list, or the null address.
+function takeSpare(root __Address, offset Count, link Count) returns __Address
+	if __Raw.loadAddressAcquire(root, offset: offset) == __Raw.nullAddress() then return __Raw.nullAddress()
 	lock(root, offset: rootSpareLockOffset)
-	let spare = __Raw.loadWord(root, offset: offset)
-	if spare != noSpareEntry then __Raw.storeWord(root, offset: offset, value: __Raw.loadWord(spare, offset: link))
+	let spare = __Raw.loadAddress(root, offset: offset)
+	if spare != __Raw.nullAddress() then __Raw.storeAddress(root, offset: offset, value: __Raw.loadAddress(spare, offset: link))
 	unlock(root, offset: rootSpareLockOffset)
 	return spare
 end 'takeSpare'
 
 // giveSpares puts the spares from first to last, linked through their words at link, before the root's spares at offset.
-function giveSpares(root Count, offset Count, first Count, last Count, link Count)
-	if first == noSpareEntry then return
+function giveSpares(root __Address, offset Count, first __Address, last __Address, link Count)
+	if first == __Raw.nullAddress() then return
 	lock(root, offset: rootSpareLockOffset)
-	__Raw.storeWord(last, offset: link, value: __Raw.loadWord(root, offset: offset))
-	__Raw.storeRelease(root, offset: offset, value: first)
+	__Raw.storeAddress(last, offset: link, value: __Raw.loadAddress(root, offset: offset))
+	__Raw.storeAddressRelease(root, offset: offset, value: first)
 	unlock(root, offset: rootSpareLockOffset)
 end 'giveSpares'
 
 // sanitizeAllocated is the alloc doors' hook of a box of bytes that heap, the running thread's, gives to caller: nothing,
 // settled as sanitizeRecordAlloc.
-function sanitizeAllocated(heap Count, box Count, bytes Count, kind Count, caller Count)
+function sanitizeAllocated(heap __Address, box __Address, bytes Count, kind Count, caller Count)
 end 'sanitizeAllocated'
 
 // sanitizeRecordAlloc makes the box's record live, of the kind its door gives until its maker tags it with a truer one. The door
@@ -622,138 +622,138 @@ end 'sanitizeAllocated'
 // allocUncounted), and one of an uncounted door is the runtime's own; the record keeps the door for the free (freeThroughDoor). A slot
 // keeps its class until a trim drops it, which takes its record off the map (sanitizeSlotDropped), so the record of a slot start is
 // reused each time the slot is given again.
-function sanitizeRecordAlloc(heap Count, box Count, bytes Count, kind Count, caller Count)
+function sanitizeRecordAlloc(heap __Address, box __Address, bytes Count, kind Count, caller Count)
 	let root = sanitizerRoot(heapPages(heap))
 	let place = mapPlace(root, address: box)
-	var record = __Raw.loadWord(place, offset: 0)
-	let fresh = record == noBoxRecord
+	var record = __Raw.loadAddress(place, offset: 0)
+	let fresh = record == __Raw.nullAddress()
 	if fresh then record = carveRecord(heap, root: root)
-	__Raw.storeWord(record, offset: recordTypeOffset, value: noTypeDatum)
-	__Raw.storeWord(record, offset: recordBytesOffset, value: bytes)
-	__Raw.storeWord(record, offset: recordAllocStackOffset, value: capturedStack(root, caller: caller))
-	__Raw.storeWord(record, offset: recordFreeStackOffset, value: noDepotStack)
-	__Raw.storeWord(record, offset: recordLinkOffset, value: noBoxRecord)
-	__Raw.storeWord(record, offset: recordHolderOffset, value: noHeap)
-	__Raw.storeWord(record, offset: recordBoxOffset, value: box)
+	__Raw.storeAddress(record, offset: recordTypeOffset, value: __Raw.nullAddress())
+	__Raw.storeWordAt(record, offset: recordBytesOffset, value: bytes)
+	__Raw.storeAddress(record, offset: recordAllocStackOffset, value: capturedStack(root, caller: caller))
+	__Raw.storeAddress(record, offset: recordFreeStackOffset, value: __Raw.nullAddress())
+	__Raw.storeAddress(record, offset: recordLinkOffset, value: __Raw.nullAddress())
+	__Raw.storeAddress(record, offset: recordHolderOffset, value: __Raw.nullAddress())
+	__Raw.storeAddress(record, offset: recordBoxOffset, value: box)
 	let door = doorUncounted if kind == runtimeRecordBoxKind else doorCounted
-	__Raw.storeRelease(record, offset: recordStateOffset, value: stateLive or ((kind and kindMask) shl kindShift) or (door shl doorShift))
-	if fresh then __Raw.storeRelease(place, offset: 0, value: record)
+	__Raw.storeReleaseAt(record, offset: recordStateOffset, value: stateLive or ((kind and kindMask) shl kindShift) or (door shl doorShift))
+	if fresh then __Raw.storeAddressRelease(place, offset: 0, value: record)
 	if bytes > largestSmallBytes then tagLaterPages(root, box: box, record: record)
 end 'sanitizeRecordAlloc'
 
 // carveRecord is a record for a box of heap's thread: a spare one, or a new one of heap's blocks, which only its thread carves.
-function carveRecord(heap Count, root Count) returns Count
+function carveRecord(heap __Address, root __Address) returns __Address
 	let spare = takeSpare(root, offset: rootSpareOffset, link: recordLinkOffset)
-	if spare != noSpareEntry then return spare
+	if spare != __Raw.nullAddress() then return spare
 	let dropped = takeDroppedSpares(root)
-	if dropped != noSpareEntry then return dropped
-	var next = __Raw.loadWord(heap, offset: heapRecordsNextOffset)
-	if __Raw.wrappingAdd(next, right: recordBytes) > __Raw.loadWord(heap, offset: heapRecordsEndOffset) 'block'
+	if dropped != __Raw.nullAddress() then return dropped
+	var next = __Raw.loadAddress(heap, offset: heapRecordsNextOffset)
+	if __Raw.displace(next, bytes: recordBytes) > __Raw.loadAddress(heap, offset: heapRecordsEndOffset) 'block'
 		let block = pageAlloc(heapPages(heap), count: pagesFor(recordBlockBytes), zeroFrom: 0, zeroTo: recordBlockBytes)
-		__Raw.storeWord(block, offset: 0, value: __Raw.loadWord(heap, offset: heapRecordBlocksOffset))
-		__Raw.storeWord(heap, offset: heapRecordBlocksOffset, value: block)
-		__Raw.storeWord(heap, offset: heapRecordsEndOffset, value: __Raw.wrappingAdd(block, right: recordBlockBytes))
-		next = __Raw.wrappingAdd(block, right: recordBytes)
+		__Raw.storeAddress(block, offset: 0, value: __Raw.loadAddress(heap, offset: heapRecordBlocksOffset))
+		__Raw.storeAddress(heap, offset: heapRecordBlocksOffset, value: block)
+		__Raw.storeAddress(heap, offset: heapRecordsEndOffset, value: __Raw.displace(block, bytes: recordBlockBytes))
+		next = __Raw.displace(block, bytes: recordBytes)
 	end 'block'
-	__Raw.storeWord(heap, offset: heapRecordsNextOffset, value: __Raw.wrappingAdd(next, right: recordBytes))
+	__Raw.storeAddress(heap, offset: heapRecordsNextOffset, value: __Raw.displace(next, bytes: recordBytes))
 	return next
 end 'carveRecord'
 
 // sanitizeKind is the hook of a runtime making site that tags its box with its kind: nothing, settled as sanitizeKindTag.
-function sanitizeKind(box Count, kind Count)
+function sanitizeKind(box __Address, kind Count)
 end 'sanitizeKind'
 
-function sanitizeKindTag(box Count, kind Count)
-	tagRecord(box, kind: kind, typeDatum: noTypeDatum)
+function sanitizeKindTag(box __Address, kind Count)
+	tagRecord(box, kind: kind, typeDatum: __Raw.nullAddress())
 end 'sanitizeKindTag'
 
 // tagRecord gives the live record of box, which its allocator alone writes, its kind and type.
-function tagRecord(box Count, kind Count, typeDatum Count)
+function tagRecord(box __Address, kind Count, typeDatum __Address)
 	let record = sanitizerRecordOf(sanitizerRoot(heapPages(runningHeap())), address: box)
-	if record == noBoxRecord then runtimeFatal("the sanitizer tags a box that no alloc door gave")
-	let state = __Raw.loadWord(record, offset: recordStateOffset) and not (kindMask shl kindShift)
-	__Raw.storeWord(record, offset: recordTypeOffset, value: typeDatum)
-	__Raw.storeRelease(record, offset: recordStateOffset, value: state or ((kind and kindMask) shl kindShift))
+	if record == __Raw.nullAddress() then runtimeFatal("the sanitizer tags a box that no alloc door gave")
+	let state = __Raw.loadWordAt(record, offset: recordStateOffset) and not (kindMask shl kindShift)
+	__Raw.storeAddress(record, offset: recordTypeOffset, value: typeDatum)
+	__Raw.storeReleaseAt(record, offset: recordStateOffset, value: state or ((kind and kindMask) shl kindShift))
 end 'tagRecord'
 
 // allocTyped is the allocation of a build given --sanitize, which passes the box's kind and the address of its type's name datum.
 // It is a door of its own, so that the box's stack starts at its caller.
-function allocTyped(bytes Count, kind Count, typeDatum Count) returns Count
+function allocTyped(bytes Count, kind Count, typeDatum __Address) returns __Address
 	let caller = __Raw.returnAddress()
-	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	let heap = heapMade(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset))
 	let box = countedBoxFor(heap, bytes: bytes, zeroed: true, caller: caller)
 	tagRecord(box, kind: kind, typeDatum: typeDatum)
 	return box
 end 'allocTyped'
 
 // sanitizeResized is growInPlace's hook of a large box that now holds bytes for caller: nothing, settled as sanitizeResize.
-function sanitizeResized(box Count, bytes Count, caller Count)
+function sanitizeResized(box __Address, bytes Count, caller Count)
 end 'sanitizeResized'
 
 // sanitizeResize gives the record of a box grown in place the growth's stack, as a box that moved to grow has: which of the two a
 // growth is depends on what pages lie free after the box. ASan's realloc, which always moves, records the growth's stack.
-function sanitizeResize(box Count, bytes Count, caller Count)
+function sanitizeResize(box __Address, bytes Count, caller Count)
 	let root = sanitizerRoot(heapPages(runningHeap()))
 	let record = sanitizerRecordOf(root, address: box)
-	if record == noBoxRecord then runtimeFatal("the sanitizer resizes a box that no alloc door gave")
-	__Raw.storeWord(record, offset: recordBytesOffset, value: bytes)
-	__Raw.storeWord(record, offset: recordAllocStackOffset, value: capturedStack(root, caller: caller))
+	if record == __Raw.nullAddress() then runtimeFatal("the sanitizer resizes a box that no alloc door gave")
+	__Raw.storeWordAt(record, offset: recordBytesOffset, value: bytes)
+	__Raw.storeAddress(record, offset: recordAllocStackOffset, value: capturedStack(root, caller: caller))
 	tagLaterPages(root, box: box, record: record)
 end 'sanitizeResize'
 
 // sanitizeOutgrown is collectionMove's hook of an array box whose elements have left the room it holds: nothing, settled as
 // sanitizeOutgrownRoom.
-function sanitizeOutgrown(box Count)
+function sanitizeOutgrown(box __Address)
 end 'sanitizeOutgrown'
 
 // sanitizeOutgrownRoom poisons the room an array left in its own box and marks the box's record, so that a read through an
 // address lent into the room is reported (sanitizeRead). The box's next allocation writes its record's state whole.
-function sanitizeOutgrownRoom(box Count)
+function sanitizeOutgrownRoom(box __Address)
 	let record = sanitizerRecordOf(sanitizerRoot(heapPages(runningHeap())), address: box)
-	if record == noBoxRecord then runtimeFatal("the sanitizer marks a box that no alloc door gave")
-	fillWords(__Raw.wrappingAdd(box, right: arrayHeaderBytes), bytes: __Raw.wrappingSub(boxCapacity(box), right: arrayHeaderBytes), word: poisonedWord)
-	__Raw.storeRelease(record, offset: recordStateOffset, value: __Raw.loadWord(record, offset: recordStateOffset) or leftRoomBit)
+	if record == __Raw.nullAddress() then runtimeFatal("the sanitizer marks a box that no alloc door gave")
+	fillWords(__Raw.displace(box, bytes: arrayHeaderBytes), bytes: __Raw.wrappingSub(boxCapacity(box), right: arrayHeaderBytes), word: poisonedWord)
+	__Raw.storeReleaseAt(record, offset: recordStateOffset, value: __Raw.loadWordAt(record, offset: recordStateOffset) or leftRoomBit)
 end 'sanitizeOutgrownRoom'
 
 // sanitizeRunFreed is pageFree's hook of a run of count pages given back: nothing, settled as sanitizeClearRun.
-function sanitizeRunFreed(pages Count, run Count, count Count)
+function sanitizeRunFreed(pages __Address, run __Address, count Count)
 end 'sanitizeRunFreed'
 
 // sanitizeSlotDropped is the hook of a free slot that a trim drops from the central record (touchesClaimed): nothing, settled as
 // sanitizeForgetSlot.
-function sanitizeSlotDropped(pages Count, box Count)
+function sanitizeSlotDropped(pages __Address, box __Address)
 end 'sanitizeSlotDropped'
 
 // sanitizeForgetSlot takes the record of a dropped slot's box out of the page map: the page the slot starts in may stay while
 // the next one leaves, and a lookup in a box given from there would find the slot's record, which starts before it.
-function sanitizeForgetSlot(pages Count, box Count)
+function sanitizeForgetSlot(pages __Address, box __Address)
 	let root = sanitizerRoot(pages)
 	let records = pageRecords(root, address: box)
-	if records == noPageRecords then return
-	let at = box and pageMask
-	let record = __Raw.loadWord(records, offset: at)
-	if record == noBoxRecord then return
-	var head = __Raw.loadAcquire(root, offset: rootDroppedSparesOffset)
+	if records == __Raw.nullAddress() then return
+	let at = __Raw.addressBits(box) and pageMask
+	let record = __Raw.loadAddress(records, offset: at)
+	if record == __Raw.nullAddress() then return
+	var head = __Raw.loadAddressAcquire(root, offset: rootDroppedSparesOffset)
 	forgetRecord(records, at: at, record: record, next: head)
 	while true 'push'
-		let found = __Raw.compareExchange(root, offset: rootDroppedSparesOffset, expected: head, desired: record)
+		let found = __Raw.compareExchangeAddress(root, offset: rootDroppedSparesOffset, expected: head, desired: record)
 		if found == head then return
 		head = found
-		__Raw.storeWord(record, offset: recordLinkOffset, value: head)
+		__Raw.storeAddress(record, offset: recordLinkOffset, value: head)
 	end 'push'
 end 'sanitizeForgetSlot'
 
 // takeDroppedSpares takes every record that trims dropped, gives the first and puts the others with the spares, or gives
-// noSpareEntry where there is none.
-function takeDroppedSpares(root Count) returns Count
-	if __Raw.loadAcquire(root, offset: rootDroppedSparesOffset) == noSpareEntry then return noSpareEntry
-	let first = __Raw.atomicExchange(root, offset: rootDroppedSparesOffset, value: noSpareEntry)
-	if first == noSpareEntry then return noSpareEntry
-	let rest = __Raw.loadWord(first, offset: recordLinkOffset)
-	if rest == noSpareEntry then return first
+// the null address where there is none.
+function takeDroppedSpares(root __Address) returns __Address
+	if __Raw.loadAddressAcquire(root, offset: rootDroppedSparesOffset) == __Raw.nullAddress() then return __Raw.nullAddress()
+	let first = __Raw.atomicExchangeAddress(root, offset: rootDroppedSparesOffset, value: __Raw.nullAddress())
+	if first == __Raw.nullAddress() then return __Raw.nullAddress()
+	let rest = __Raw.loadAddress(first, offset: recordLinkOffset)
+	if rest == __Raw.nullAddress() then return first
 	var last = rest
-	while __Raw.loadWord(last, offset: recordLinkOffset) != noSpareEntry 'walk'
-		last = __Raw.loadWord(last, offset: recordLinkOffset)
+	while __Raw.loadAddress(last, offset: recordLinkOffset) != __Raw.nullAddress() 'walk'
+		last = __Raw.loadAddress(last, offset: recordLinkOffset)
 	end 'walk'
 	giveSpares(root, offset: rootSpareOffset, first: rest, last: last, link: recordLinkOffset)
 	return first
@@ -761,48 +761,48 @@ end 'takeDroppedSpares'
 
 // forgetRecord takes a box record that a quarantine released out of the page record records, at the offset at, and links it
 // before next for the root's spares.
-function forgetRecord(records Count, at Count, record Count, next Count)
-	if (__Raw.loadWord(record, offset: recordStateOffset) and stateMask) != stateReleased then runtimeFatal("the page heap takes back a run that holds a box that no quarantine released")
-	__Raw.storeWord(records, offset: at, value: noBoxRecord)
-	__Raw.storeWord(record, offset: recordStateOffset, value: stateNever)
-	__Raw.storeWord(record, offset: recordLinkOffset, value: next)
+function forgetRecord(records __Address, at Count, record __Address, next __Address)
+	if (__Raw.loadWordAt(record, offset: recordStateOffset) and stateMask) != stateReleased then runtimeFatal("the page heap takes back a run that holds a box that no quarantine released")
+	__Raw.storeAddress(records, offset: at, value: __Raw.nullAddress())
+	__Raw.storeWordAt(record, offset: recordStateOffset, value: stateNever)
+	__Raw.storeAddress(record, offset: recordLinkOffset, value: next)
 end 'forgetRecord'
 
 // sanitizeClearRun takes the page records of a run given back out of the page map and gives them back, so the run's pages
 // are no heap's (heapAddress) until a box is given from them again, and a chunk carved from them never finds a stale start;
 // the records they named, which only a box released from a quarantine leaves there, become spare, and so do the page records,
 // zeroed as they are read.
-function sanitizeClearRun(pages Count, run Count, count Count)
+function sanitizeClearRun(pages __Address, run __Address, count Count)
 	let root = sanitizerRoot(pages)
-	if root == noRoot then return
-	var first = noBoxRecord
-	var last = noBoxRecord
-	var firstTable = noSpareEntry
-	var lastTable = noSpareEntry
+	if root == __Raw.nullAddress() then return
+	var first = __Raw.nullAddress()
+	var last = __Raw.nullAddress()
+	var firstTable = __Raw.nullAddress()
+	var lastTable = __Raw.nullAddress()
 	var page = run
 	for _ in 0 upto count 'pages'
 		let directory = pageDirectory(root, address: page)
-		var records = noPageRecords
-		if directory != noPageRecords then records = __Raw.loadAcquire(directory, offset: directoryPlace(page))
-		if (records and largeBoxTag) != 0 'later'
-			__Raw.storeRelease(directory, offset: directoryPlace(page), value: noPageRecords)
-		end 'later' else if records != noPageRecords 'recorded'
+		var records = __Raw.nullAddress()
+		if directory != __Raw.nullAddress() then records = __Raw.loadAddressAcquire(directory, offset: directoryPlace(page))
+		if (__Raw.addressBits(records) and largeBoxTag) != 0 'later'
+			__Raw.storeAddressRelease(directory, offset: directoryPlace(page), value: __Raw.nullAddress())
+		end 'later' else if records != __Raw.nullAddress() 'recorded'
 			var at = 0 as Count
 			while at < pageBytes 'words'
-				let record = __Raw.loadWord(records, offset: at)
-				if record != noBoxRecord 'named'
+				let record = __Raw.loadAddress(records, offset: at)
+				if record != __Raw.nullAddress() 'named'
 					forgetRecord(records, at: at, record: record, next: first)
-					if last == noBoxRecord then last = record
+					if last == __Raw.nullAddress() then last = record
 					first = record
 				end 'named'
 				at = __Raw.wrappingAdd(at, right: wordBytes)
 			end 'words'
-			__Raw.storeRelease(directory, offset: directoryPlace(page), value: noPageRecords)
-			__Raw.storeWord(records, offset: spareTableLinkOffset, value: firstTable)
-			if lastTable == noSpareEntry then lastTable = records
+			__Raw.storeAddressRelease(directory, offset: directoryPlace(page), value: __Raw.nullAddress())
+			__Raw.storeAddress(records, offset: spareTableLinkOffset, value: firstTable)
+			if lastTable == __Raw.nullAddress() then lastTable = records
 			firstTable = records
 		end 'recorded'
-		page = __Raw.wrappingAdd(page, right: pageBytes)
+		page = __Raw.displace(page, bytes: pageBytes)
 	end 'pages'
 	giveSpares(root, offset: rootSpareOffset, first: first, last: last, link: recordLinkOffset)
 	giveSpares(root, offset: rootSpareTablesOffset, first: firstTable, last: lastTable, link: spareTableLinkOffset)
@@ -810,62 +810,64 @@ end 'sanitizeClearRun'
 
 // capturedStack is the depot's stack of the running code from caller, where a door of the heap returns to, or noDepotStack before
 // the sanitizer's start and on a thread whose stack bounds are not set yet, whose walk runningFrames would refuse.
-function capturedStack(root Count, caller Count) returns Count
-	if __Raw.loadAcquire(root, offset: rootStartedOffset) == unset then return noDepotStack
-	if __Raw.loadWord(__Raw.threadContext(), offset: contextStackRootOffset) == unset then return noDepotStack
+function capturedStack(root __Address, caller Count) returns __Address
+	if __Raw.loadAcquireAt(root, offset: rootStartedOffset) == unset then return __Raw.nullAddress()
+	if __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextStackRootOffset) == __Raw.nullAddress() then return __Raw.nullAddress()
 	#if os(Windows) or os(Linux) or os(macOS)
-		return __Raw.onWorkerStack(__Raw.codeAddress("depotCallersStack"), arg1: caller)
+		return __Raw.addressFromBits(__Raw.onWorkerStack(__Raw.codeAddress("depotCallersStack"), arg1: caller))
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'capturedStack'
 
-// depotCallersStack is capturedStack on the worker's stack, given the frame record of capturedStack.
-function depotCallersStack(caller Count, frame Count) returns Count
-	let room = __Raw.frameBuffer(sanitizerStackRoomBytes)
-	let found = runningFrames(frame, into: room, most: sanitizerMostFrames, caller: caller)
-	let depth = found if found < sanitizerMostFrames else sanitizerMostFrames
-	return depotStack(sanitizerRoot(heapPages(runningHeap())), frames: room, depth: depth)
-end 'depotCallersStack'
+#if not os(Wasi)
+	// depotCallersStack is capturedStack on the worker's stack, given the frame record of capturedStack.
+	function depotCallersStack(caller Count, frame Count) returns Count
+		let room = __Raw.frameBuffer(sanitizerStackRoomBytes)
+		let found = runningFrames(frame, into: room, most: sanitizerMostFrames, caller: caller)
+		let depth = found if found < sanitizerMostFrames else sanitizerMostFrames
+		return depotStack(__Raw.addressBits(sanitizerRoot(heapPages(runningHeap()))), frames: room, depth: depth)
+	end 'depotCallersStack'
 
-// depotStack is the depot's entry of depth frames at frames, added where it has none.
-function depotStack(root Count, frames Count, depth Count) returns Count
-	let hash = stackHash(frames, depth: depth)
-	let bucket = (hash and depotBucketMask) shl wordBytesShift
-	let table = __Raw.loadWord(root, offset: rootDepotOffset)
-	let found = depotFind(table, bucket: bucket, hash: hash, frames: frames, depth: depth)
-	if found != noDepotStack then return found
-	lock(root, offset: rootDepotLockOffset)
-	let again = depotFind(table, bucket: bucket, hash: hash, frames: frames, depth: depth)
-	if again != noDepotStack 'raced'
-		unlock(root, offset: rootDepotLockOffset)
-		return again
-	end 'raced'
-	let bytes = __Raw.wrappingAdd(depotFramesOffset, right: frameWordsBytes(depth))
-	var entry = __Raw.loadWord(root, offset: rootDepotNextOffset)
-	if __Raw.wrappingAdd(entry, right: bytes) > __Raw.loadWord(root, offset: rootDepotEndOffset) 'block'
-		entry = pageAlloc(__Raw.loadWord(root, offset: rootPagesOffset), count: pagesFor(depotBlockBytes), zeroFrom: 0, zeroTo: 0)
-		__Raw.storeWord(root, offset: rootDepotEndOffset, value: __Raw.wrappingAdd(entry, right: depotBlockBytes))
-	end 'block'
-	__Raw.storeWord(root, offset: rootDepotNextOffset, value: __Raw.wrappingAdd(entry, right: bytes))
-	__Raw.storeWord(entry, offset: depotHashOffset, value: hash)
-	__Raw.storeWord(entry, offset: depotDepthOffset, value: depth)
-	copyBytes(frames, target: __Raw.wrappingAdd(entry, right: depotFramesOffset), count: frameWordsBytes(depth))
-	__Raw.storeWord(entry, offset: depotLinkOffset, value: __Raw.loadWord(table, offset: bucket))
-	__Raw.storeRelease(table, offset: bucket, value: entry)
-	unlock(root, offset: rootDepotLockOffset)
-	return entry
-end 'depotStack'
+	// depotStack is the depot's entry of depth frames at frames, added where it has none.
+	function depotStack(root Count, frames Count, depth Count) returns Count
+		let hash = stackHash(frames, depth: depth)
+		let bucket = (hash and depotBucketMask) shl wordBytesShift
+		let table = __Raw.loadWord(root, offset: rootDepotOffset)
+		let found = depotFind(table, bucket: bucket, hash: hash, frames: frames, depth: depth)
+		if found != noDepotStack then return found
+		lock(__Raw.addressFromBits(root), offset: rootDepotLockOffset)
+		let again = depotFind(table, bucket: bucket, hash: hash, frames: frames, depth: depth)
+		if again != noDepotStack 'raced'
+			unlock(__Raw.addressFromBits(root), offset: rootDepotLockOffset)
+			return again
+		end 'raced'
+		let bytes = __Raw.wrappingAdd(depotFramesOffset, right: frameWordsBytes(depth))
+		var entry = __Raw.loadWord(root, offset: rootDepotNextOffset)
+		if __Raw.wrappingAdd(entry, right: bytes) > __Raw.loadWord(root, offset: rootDepotEndOffset) 'block'
+			entry = __Raw.addressBits(pageAlloc(__Raw.addressFromBits(__Raw.loadWord(root, offset: rootPagesOffset)), count: pagesFor(depotBlockBytes), zeroFrom: 0, zeroTo: 0))
+			__Raw.storeWord(root, offset: rootDepotEndOffset, value: __Raw.wrappingAdd(entry, right: depotBlockBytes))
+		end 'block'
+		__Raw.storeWord(root, offset: rootDepotNextOffset, value: __Raw.wrappingAdd(entry, right: bytes))
+		__Raw.storeWord(entry, offset: depotHashOffset, value: hash)
+		__Raw.storeWord(entry, offset: depotDepthOffset, value: depth)
+		copyBytes(__Raw.addressFromBits(frames), target: __Raw.addressFromBits(__Raw.wrappingAdd(entry, right: depotFramesOffset)), count: frameWordsBytes(depth))
+		__Raw.storeWord(entry, offset: depotLinkOffset, value: __Raw.loadWord(table, offset: bucket))
+		__Raw.storeRelease(table, offset: bucket, value: entry)
+		unlock(__Raw.addressFromBits(root), offset: rootDepotLockOffset)
+		return entry
+	end 'depotStack'
 
-// stackHash is the hash of depth frames at frames, whose low bits choose the stack's bucket of the depot.
-function stackHash(frames Count, depth Count) returns Count
-	var hash = depth
-	for i in 0 upto depth 'mix'
-		hash = mixWord(hash, word: __Raw.loadWord(frames, offset: frameWordsBytes(i)))
-	end 'mix'
-	return finishedHash(hash)
-end 'stackHash'
+	// stackHash is the hash of depth frames at frames, whose low bits choose the stack's bucket of the depot.
+	function stackHash(frames Count, depth Count) returns Count
+		var hash = depth
+		for i in 0 upto depth 'mix'
+			hash = mixWord(hash, word: __Raw.loadWord(frames, offset: frameWordsBytes(i)))
+		end 'mix'
+		return finishedHash(hash)
+	end 'stackHash'
+#endif
 
 // mixWord is a hash with one more word mixed in, for the depot's buckets and the leak report's groups: a step of Go's stkbucket
 // (mprof.go), the one-at-a-time hash, whose shifts carry every bit of the word into the low bits a bucket is chosen by.
@@ -881,26 +883,28 @@ function finishedHash(hash Count) returns Count
 	return spread xor (spread shr hashFinishRightShift)
 end 'finishedHash'
 
-// depotFind is the entry of a bucket of the depot that holds the stack, or noDepotStack.
-function depotFind(table Count, bucket Count, hash Count, frames Count, depth Count) returns Count
-	var entry = __Raw.loadAcquire(table, offset: bucket)
-	while entry != noDepotStack 'chain'
-		if __Raw.loadWord(entry, offset: depotHashOffset) == hash and __Raw.loadWord(entry, offset: depotDepthOffset) == depth and bytesEqual(__Raw.wrappingAdd(entry, right: depotFramesOffset), other: frames, count: frameWordsBytes(depth)) then return entry
-		entry = __Raw.loadAcquire(entry, offset: depotLinkOffset)
-	end 'chain'
-	return noDepotStack
-end 'depotFind'
+#if not os(Wasi)
+	// depotFind is the entry of a bucket of the depot that holds the stack, or noDepotStack.
+	function depotFind(table Count, bucket Count, hash Count, frames Count, depth Count) returns Count
+		var entry = __Raw.loadAcquire(table, offset: bucket)
+		while entry != noDepotStack 'chain'
+			if __Raw.loadWord(entry, offset: depotHashOffset) == hash and __Raw.loadWord(entry, offset: depotDepthOffset) == depth and bytesEqual(__Raw.addressFromBits(__Raw.wrappingAdd(entry, right: depotFramesOffset)), other: __Raw.addressFromBits(frames), count: frameWordsBytes(depth)) then return entry
+			entry = __Raw.loadAcquire(entry, offset: depotLinkOffset)
+		end 'chain'
+		return noDepotStack
+	end 'depotFind'
+#endif
 
 // sanitizeFree is the free doors' check, given where the door returns to, which says whether it took the box: false, settled as
 // sanitizeFreeTaken.
-function sanitizeFree(box Count, counted bool, caller Count) returns bool
+function sanitizeFree(box __Address, counted bool, caller Count) returns bool
 	return false
 end 'sanitizeFree'
 
 // sanitizeFreeTaken is the free door of a build given --sanitize: the record's state goes from live to quarantined by a
 // compare-exchange, whose failure is the report (ASan's chunk_state), and the door then counts, logs, poisons and quarantines the
 // box. The heap profile's hook reads the box's mark before the box is poisoned.
-function sanitizeFreeTaken(box Count, counted bool, caller Count) returns bool
+function sanitizeFreeTaken(box __Address, counted bool, caller Count) returns bool
 	if not counted and leftQuarantine(box) then return false
 	freeThroughDoor(box, counted: counted, logged: counted, caller: caller)
 	return true
@@ -908,32 +912,32 @@ end 'sanitizeFreeTaken'
 
 // leftQuarantine is whether box is a quarantined box that leaveQuarantine gives back, which this door then releases: its state
 // goes from leaving to released by a compare-exchange, so a free of it that races the release is reported as the double free it is.
-function leftQuarantine(box Count) returns bool
+function leftQuarantine(box __Address) returns bool
 	let record = sanitizerRecordOf(sanitizerRoot(heapPages(runningHeap())), address: box)
-	if record == noBoxRecord then return false
-	let word = __Raw.loadAcquire(record, offset: recordStateOffset)
+	if record == __Raw.nullAddress() then return false
+	let word = __Raw.loadAcquireAt(record, offset: recordStateOffset)
 	if (word and stateMask) != stateLeaving then return false
-	return __Raw.compareExchange(record, offset: recordStateOffset, expected: word, desired: (word and not stateMask) or stateReleased) == word
+	return __Raw.compareExchangeAt(record, offset: recordStateOffset, expected: word, desired: (word and not stateMask) or stateReleased) == word
 end 'leftQuarantine'
 
 // freeThroughDoor is the door's work of sanitizeFreeTaken, which writes the free log's line where logged says. A box that the other
 // pair of doors gave is reported: the counts and the free log would be wrong by it.
-function freeThroughDoor(box Count, counted bool, logged bool, caller Count)
+function freeThroughDoor(box __Address, counted bool, logged bool, caller Count)
 	let heap = runningHeap()
 	let root = sanitizerRoot(heapPages(heap))
 	let site = freeSite if counted else freeUncountedSite
 	let record = liveRecord(root, box: box, site: site, foreign: foreignFreeText, freed: doubleFreeViolationName, text: "", tail: alreadyFreedTail)
-	let word = __Raw.loadAcquire(record, offset: recordStateOffset)
+	let word = __Raw.loadAcquireAt(record, offset: recordStateOffset)
 	let kind = (word shr kindShift) and kindMask
 	if boxKindCounted(kind) 'counted'
-		let owners = __Raw.loadAcquire(box, offset: boxKindCountOffset(kind))
+		let owners = __Raw.loadAcquireAt(box, offset: boxKindCountOffset(kind))
 		if owners != 0 then reportHeld(site, record: record, owners: owners)
 	end 'counted'
 	let desired = (word and not (stateMask or leftRoomBit)) or stateQuarantined
-	if (word and stateMask) != stateLive or __Raw.compareExchange(record, offset: recordStateOffset, expected: word, desired: desired) != word 'raced'
+	if (word and stateMask) != stateLive or __Raw.compareExchangeAt(record, offset: recordStateOffset, expected: word, desired: desired) != word 'raced'
 		reportFreed(doubleFreeViolationName, site: site, record: record, text: "", tail: alreadyFreedTail)
 	end 'raced'
-	__Raw.storeWord(record, offset: recordFreeStackOffset, value: capturedStack(root, caller: caller))
+	__Raw.storeAddress(record, offset: recordFreeStackOffset, value: capturedStack(root, caller: caller))
 	if ((word shr doorShift) and doorMask) != (doorCounted if counted else doorUncounted) 'otherDoor'
 		reportFreed(ownershipViolationName, site: site, record: record, text: foreignFreeText, tail: otherUncountedDoorTail if counted else otherDoorTail)
 	end 'otherDoor'
@@ -946,21 +950,21 @@ end 'freeThroughDoor'
 
 // quarantine appends a poisoned box's record to heap's FIFO, linked through the records, never the box, and gives back the
 // oldest while the quarantine holds more than its cap; a box larger than the cap goes back at once. ASan's per-thread quarantine.
-function quarantine(heap Count, root Count, record Count, site String)
-	let cap = __Raw.loadWord(root, offset: rootQuarantineOffset)
-	let box = __Raw.loadWord(record, offset: recordBoxOffset)
+function quarantine(heap __Address, root __Address, record __Address, site String)
+	let cap = __Raw.loadWordAt(root, offset: rootQuarantineOffset)
+	let box = __Raw.loadAddress(record, offset: recordBoxOffset)
 	let capacity = boxCapacity(box)
 	if capacity > cap 'alone'
 		leaveQuarantine(record, site: site)
 		return
 	end 'alone'
-	__Raw.storeWord(record, offset: recordHolderOffset, value: heap)
-	__Raw.storeWord(record, offset: recordLinkOffset, value: noBoxRecord)
+	__Raw.storeAddress(record, offset: recordHolderOffset, value: heap)
+	__Raw.storeAddress(record, offset: recordLinkOffset, value: __Raw.nullAddress())
 	fifoAppend(heap, head: heapQuarantineHeadOffset, tail: heapQuarantineTailOffset, first: record, last: record, link: recordLinkOffset)
 	_ = addWord(heap, offset: heapQuarantineBytesOffset, change: capacity)
-	while __Raw.loadWord(heap, offset: heapQuarantineBytesOffset) > cap 'drain'
+	while __Raw.loadWordAt(heap, offset: heapQuarantineBytesOffset) > cap 'drain'
 		let oldest = fifoTake(heap, head: heapQuarantineHeadOffset, tail: heapQuarantineTailOffset, link: recordLinkOffset)
-		_ = addWord(heap, offset: heapQuarantineBytesOffset, change: __Raw.wrappingSub(0, right: boxCapacity(__Raw.loadWord(oldest, offset: recordBoxOffset))))
+		_ = addWord(heap, offset: heapQuarantineBytesOffset, change: __Raw.wrappingSub(0, right: boxCapacity(__Raw.loadAddress(oldest, offset: recordBoxOffset))))
 		leaveQuarantine(oldest, site: site)
 	end 'drain'
 end 'quarantine'
@@ -968,53 +972,53 @@ end 'quarantine'
 // leaveQuarantine checks that a quarantined box's poison is whole, a broken one being a write after its free, and gives the box
 // back through freeUncounted, which does not count it: the door's hook lets a leaving box through (leftQuarantine), so the plain
 // door is the release and no other build carries one of the sanitizer's. The record says released until the slot is given again.
-function leaveQuarantine(record Count, site String)
-	let box = __Raw.loadWord(record, offset: recordBoxOffset)
+function leaveQuarantine(record __Address, site String)
+	let box = __Raw.loadAddress(record, offset: recordBoxOffset)
 	let capacity = boxCapacity(box)
 	var at = 0 as Count
 	while at < capacity 'poison'
-		if __Raw.loadWord(box, offset: at) != poisonedWord then reportFreed(useAfterFreeViolationName, site: site, record: record, text: writeAfterFreeText, tail: writeAfterFreeTail)
+		if __Raw.loadWordAt(box, offset: at) != poisonedWord then reportFreed(useAfterFreeViolationName, site: site, record: record, text: writeAfterFreeText, tail: writeAfterFreeTail)
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'poison'
-	let word = __Raw.loadWord(record, offset: recordStateOffset)
-	__Raw.storeRelease(record, offset: recordStateOffset, value: (word and not stateMask) or stateLeaving)
+	let word = __Raw.loadWordAt(record, offset: recordStateOffset)
+	__Raw.storeReleaseAt(record, offset: recordStateOffset, value: (word and not stateMask) or stateLeaving)
 	freeUncounted(box)
 end 'leaveQuarantine'
 
 // drainQuarantine gives back every box of heap's quarantine.
-function drainQuarantine(heap Count, site String)
-	if heap == noHeap then return
+function drainQuarantine(heap __Address, site String)
+	if heap == __Raw.nullAddress() then return
 	while true 'drain'
 		let oldest = fifoTake(heap, head: heapQuarantineHeadOffset, tail: heapQuarantineTailOffset, link: recordLinkOffset)
-		if oldest == noBoxRecord then break 'drain'
+		if oldest == __Raw.nullAddress() then break 'drain'
 		leaveQuarantine(oldest, site: site)
 	end 'drain'
-	__Raw.storeWord(heap, offset: heapQuarantineBytesOffset, value: 0)
+	__Raw.storeWordAt(heap, offset: heapQuarantineBytesOffset, value: 0)
 end 'drainQuarantine'
 
 // sanitizeFreeString is the free of the bytes of an owned String in a build given --sanitize; word is the String's word, which
 // gives their length. The free log names the String by its text.
-function sanitizeFreeString(bytes Count, word Count)
+function sanitizeFreeString(bytes __Address, word Count)
 	let caller = __Raw.returnAddress()
-	if bytes == noBox then return
+	if bytes == __Raw.nullAddress() then return
 	let root = sanitizerRoot(heapPages(runningHeap()))
 	if logsFrees(root) 'logged'
 		let slot = standardError()
 		writeText(slot, text: freeLogPrefix)
 		writeText(slot, text: freeLogStringText)
-		writeQuoted(slot, text: __Raw.stringOfWords(bytes, second: word and not stringOwnedBit))
+		writeQuoted(slot, text: __Raw.stringOfHeldWords(bytes, second: word and not stringOwnedBit))
 		writeText(slot, text: sanitizerLineEnd)
 	end 'logged'
 	freeThroughDoor(bytes, counted: true, logged: false, caller: caller)
 end 'sanitizeFreeString'
 
 // logsFrees is whether a free of the program's is written to the free log.
-function logsFrees(root Count) returns bool
-	return __Raw.loadWord(root, offset: rootFreesOffset) != unset and __Raw.loadWord(root, offset: rootLogOpenOffset) != unset
+function logsFrees(root __Address) returns bool
+	return __Raw.loadWordAt(root, offset: rootFreesOffset) != unset and __Raw.loadWordAt(root, offset: rootLogOpenOffset) != unset
 end 'logsFrees'
 
 // writeFreeLog writes the free log's line of a record at the counted door.
-function writeFreeLog(record Count)
+function writeFreeLog(record __Address)
 	let slot = standardError()
 	writeText(slot, text: freeLogPrefix)
 	writeLabel(slot, record: record)
@@ -1022,58 +1026,58 @@ function writeFreeLog(record Count)
 end 'writeFreeLog'
 
 // sanitizeShare is the count door of a build given --sanitize that makes another owner of a counted box.
-function sanitizeShare(box Count)
-	_ = __Raw.atomicAdd(box, offset: countWord(box, site: shareSite, freed: useAfterFreeViolationName, text: shareOfFreedText, lowers: false), value: firstOwner)
+function sanitizeShare(box __Address)
+	_ = __Raw.atomicAddAt(box, offset: countWord(box, site: shareSite, freed: useAfterFreeViolationName, text: shareOfFreedText, lowers: false), value: firstOwner)
 end 'sanitizeShare'
 
 // sanitizeRelease is the count door of a build given --sanitize that lets go of one owner of the box, and gives its count of
 // owners before: 1 is the last, whose box the caller drops and frees. A release of a freed box is a double free, as the
 // interpreter's unref reports it.
-function sanitizeRelease(box Count) returns Count
-	return __Raw.atomicAdd(box, offset: countWord(box, site: releaseSite, freed: doubleFreeViolationName, text: releaseOfFreedText, lowers: true), value: stepDown)
+function sanitizeRelease(box __Address) returns Count
+	return __Raw.atomicAddAt(box, offset: countWord(box, site: releaseSite, freed: doubleFreeViolationName, text: releaseOfFreedText, lowers: true), value: stepDown)
 end 'sanitizeRelease'
 
 // framedClosureCalledLate is the code of such a closure once it has ended, in a build given --sanitize.
-function framedClosureCalledLate(_ Count)
+function framedClosureCalledLate(_ __Address)
 	runtimeFatal(framedClosureLateText)
 end 'framedClosureCalledLate'
 
 // sanitizeFramedClosureEnd is the end of a closure whose box lies in the frame, in a build given --sanitize: every owner it was given
 // after its maker has let go of it by now. The next run of the code that made it writes its code word anew.
-function sanitizeFramedClosureEnd(box Count)
-	let owners = __Raw.loadAcquire(box, offset: closureCountOffset)
+function sanitizeFramedClosureEnd(box __Address)
+	let owners = __Raw.loadAcquireAt(box, offset: closureCountOffset)
 	if owners != firstOwner 'shared'
 		let slot = sanitizerOpen(countWrongViolationName, site: framedClosureSite, what: framedOwnersText)
 		writeNumber(slot, n: owners, unsigned: true)
 		sanitizerClose(slot, tail: framedOwnersTail)
 	end 'shared'
-	__Raw.storeWord(box, offset: closureCodeOffset, value: __Raw.codeAddress("framedClosureCalledLate"))
+	__Raw.storeCode(box, offset: closureCodeOffset, value: __Raw.codeOf("framedClosureCalledLate"))
 end 'sanitizeFramedClosureEnd'
 
 // sanitizeRead is the check of a read, of a build given --sanitize (opt.sanitize), whose value holds the poison, address being
 // what it read: it reports a read in a quarantined box, or in the room an array left when it grew, and returns for every other
 // address, since live memory may hold the poison's byte. It takes no lock.
-function sanitizeRead(site String, address Count)
+function sanitizeRead(site String, address __Address)
 	let (record, freed) = freedReadRecord(sanitizerRoot(runningPages()), address: address)
-	if record != noBoxRecord then reportFreedRead(site, record: record, freed: freed)
+	if record != __Raw.nullAddress() then reportFreedRead(site, record: record, freed: freed)
 end 'sanitizeRead'
 
-// freedReadRecord is the record of the box whose freed memory, or left room, holds address, or noBoxRecord, and whether it is
+// freedReadRecord is the record of the box whose freed memory, or left room, holds address, or the null address, and whether it is
 // the freed memory. Most of its calls are of live boxes, so the record's state is tested first of all.
-function freedReadRecord(root Count, address Count) returns (Count, bool)
+function freedReadRecord(root __Address, address __Address) returns (__Address, bool)
 	let record = recordNear(root, address: address)
-	if record == noBoxRecord then return (noBoxRecord, false)
-	let word = __Raw.loadAcquire(record, offset: recordStateOffset)
+	if record == __Raw.nullAddress() then return (__Raw.nullAddress(), false)
+	let word = __Raw.loadAcquireAt(record, offset: recordStateOffset)
 	let freed = (word and stateMask) == stateQuarantined
-	if not freed and (word and leftRoomBit) == 0 then return (noBoxRecord, false)
-	if not recordCovers(record, address: address) then return (noBoxRecord, freed)
+	if not freed and (word and leftRoomBit) == 0 then return (__Raw.nullAddress(), false)
+	if not recordCovers(record, address: address) then return (__Raw.nullAddress(), freed)
 	// The array's own words, before the room it left, are read as ever.
-	if not freed and address < __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordBoxOffset), right: arrayHeaderBytes) then return (noBoxRecord, false)
+	if not freed and address < __Raw.displace(__Raw.loadAddress(record, offset: recordBoxOffset), bytes: arrayHeaderBytes) then return (__Raw.nullAddress(), false)
 	return (record, freed)
 end 'freedReadRecord'
 
 // reportFreedRead reports the read at site in the box of a record that freedReadRecord found.
-function reportFreedRead(site String, record Count, freed bool)
+function reportFreedRead(site String, record __Address, freed bool)
 	if freed then reportFreed(useAfterFreeViolationName, site: site, record: record, text: readOfFreedText, tail: "")
 	reportFreed(useAfterFreeViolationName, site: site, record: record, text: readOfLeftRoomText, tail: readOfLeftRoomTail)
 end 'reportFreedRead'
@@ -1081,57 +1085,57 @@ end 'reportFreedRead'
 // The checks of the reads that the runtime makes for the program, whose tier is not instrumented: a routine that reads a
 // range of a String's bytes, or an array's box, names it here before its first read of it. Only the first byte is tested, since
 // a freed box is poisoned whole and a range read from inside a box starts there.
-function sanitizeRange(site String, address Count, count Count)
+function sanitizeRange(site String, address __Address, count Count)
 end 'sanitizeRange'
 
 // sanitizeRangeRead is the form of sanitizeRange of a build given --sanitize. An empty range's address is any. The test of the
 // byte is all it does itself, so that the routines it is copied into stay cheap.
-function sanitizeRangeRead(site String, address Count, count Count)
+function sanitizeRangeRead(site String, address __Address, count Count)
 	if count == 0 then return
-	if __Raw.loadByte(address, offset: 0) != poisonedByte then return
+	if __Raw.loadByteAt(address, offset: 0) != poisonedByte then return
 	sanitizePoisonedRange(site, address: address)
 end 'sanitizeRangeRead'
 
 // nearHeap is the running thread's heap, or the main thread's where the running thread has none yet, or noHeap before the
 // main thread's first allocation.
-function nearHeap() returns Count
-	let context = __Raw.threadContext()
-	let heap = __Raw.loadWord(context, offset: contextHeapOffset)
-	if heap != noHeap then return heap
-	return __Raw.loadWord(mainContext(context), offset: contextHeapOffset)
+function nearHeap() returns __Address
+	let context = __Raw.threadContextRecord()
+	let heap = __Raw.loadAddress(context, offset: contextHeapOffset)
+	if heap != __Raw.nullAddress() then return heap
+	return __Raw.loadAddress(mainContext(context), offset: contextHeapOffset)
 end 'nearHeap'
 
 // sanitizePoisonedRange judges a range whose first byte is the poison's, as sanitizeRead does. It reports by the address the
 // root holds, never by name, and asks for no heap to be made: the report and a heap's making run routines that check what they
 // read, and the link finds no stack depth (__Raw.calleeStackDepth) through a call that recurses.
-function sanitizePoisonedRange(site String, address Count)
+function sanitizePoisonedRange(site String, address __Address)
 	let heap = nearHeap()
 	// Before the first allocation nothing has been freed.
-	if heap == noHeap then return
+	if heap == __Raw.nullAddress() then return
 	let root = sanitizerRoot(heapPages(heap))
 	let (record, freed) = freedReadRecord(root, address: address)
-	if record == noBoxRecord then return
-	let report = __Raw.loadWord(root, offset: rootReportOffset)
-	if report == noReportAddress then return
-	let words = __Raw.frameBuffer(reportWordsBytes)
-	__Raw.storeWord(words, offset: reportSiteOffset, value: __Raw.stringFirstWord(site))
-	__Raw.storeWord(words, offset: reportSiteSecondOffset, value: __Raw.stringSecondWord(site))
-	__Raw.storeWord(words, offset: reportRecordOffset, value: record)
-	__Raw.storeWord(words, offset: reportFreedOffset, value: set if freed else unset)
+	if record == __Raw.nullAddress() then return
+	let report = __Raw.loadCode(root, offset: rootReportOffset)
+	if report == __Raw.nullCode() then return
+	let words = __Raw.frameBufferAt(reportWordsBytes)
+	__Raw.storeWordAt(words, offset: reportSiteOffset, value: __Raw.stringFirstWord(site))
+	__Raw.storeWordAt(words, offset: reportSiteSecondOffset, value: __Raw.stringSecondWord(site))
+	__Raw.storeAddress(words, offset: reportRecordOffset, value: record)
+	__Raw.storeWordAt(words, offset: reportFreedOffset, value: set if freed else unset)
 	reportThrough(report, words: words)
 end 'sanitizePoisonedRange'
 
 // reportThrough reports by the code at an address and ends the process. The link refuses a stack depth through a call of code
 // that no symbol names, and leaves out a function that never comes back: nothing that a depth bounds outlives the report.
-function reportThrough(report Count, words Count)
-	_ = __Raw.callCode1(report, arg1: words)
+function reportThrough(report __Code, words __Address)
+	_ = __Raw.invoke1(report, arg1: words)
 	exitProcess(sanitizerExitCode)
 end 'reportThrough'
 
 // sanitizeReportWords is reportFreedRead of what words holds (sanitizePoisonedRange).
-function sanitizeReportWords(words Count) returns Count
-	let site = __Raw.stringOfWords(__Raw.loadWord(words, offset: reportSiteOffset), second: __Raw.loadWord(words, offset: reportSiteSecondOffset))
-	reportFreedRead(site, record: __Raw.loadWord(words, offset: reportRecordOffset), freed: __Raw.loadWord(words, offset: reportFreedOffset) != unset)
+function sanitizeReportWords(words __Address) returns Count
+	let site = __Raw.stringOfWords(__Raw.loadWordAt(words, offset: reportSiteOffset), second: __Raw.loadWordAt(words, offset: reportSiteSecondOffset))
+	reportFreedRead(site, record: __Raw.loadAddress(words, offset: reportRecordOffset), freed: __Raw.loadWordAt(words, offset: reportFreedOffset) != unset)
 	return 0
 end 'sanitizeReportWords'
 
@@ -1143,75 +1147,75 @@ end 'sanitizeText'
 // no memory.
 function sanitizeTextRead(site String, text String)
 	if isInline(text) then return
-	sanitizeRangeRead(site, address: __Raw.stringFirstWord(text), count: __Raw.stringLength(text))
+	sanitizeRangeRead(site, address: __Raw.stringHeldAddress(text), count: __Raw.stringLength(text))
 end 'sanitizeTextRead'
 
 // sanitizeElements is sanitizeRange of an array's or a byte array's box and then of its buffer, whose address the runtime
 // asks for to read or write it (collectionData).
-function sanitizeElements(site String, box Count)
+function sanitizeElements(site String, box __Address)
 end 'sanitizeElements'
 
 // sanitizeElementsRead is the form of sanitizeElements of a build given --sanitize. An array with no buffer has a capacity
 // of 0, which is an empty range.
-function sanitizeElementsRead(site String, box Count)
+function sanitizeElementsRead(site String, box __Address)
 	sanitizeRangeRead(site, address: box, count: arrayHeaderBytes)
-	sanitizeRangeRead(site, address: __Raw.loadWord(box, offset: arrayDataOffset), count: __Raw.loadWord(box, offset: arrayCapacityOffset))
+	sanitizeRangeRead(site, address: __Raw.loadAddress(box, offset: arrayDataOffset), count: __Raw.loadWordAt(box, offset: arrayCapacityOffset))
 end 'sanitizeElementsRead'
 
 // liveRecord is the record of box at a door at site, which reports a box outside every record with the text foreign, and one
 // whose record is not live as the kind freed with text and tail.
-function liveRecord(root Count, box Count, site String, foreign String, freed String, text String, tail String) returns Count
+function liveRecord(root __Address, box __Address, site String, foreign String, freed String, text String, tail String) returns __Address
 	let record = sanitizerRecordOf(root, address: box)
-	if record == noBoxRecord then reportForeign(site, text: foreign, box: box)
-	if (__Raw.loadAcquire(record, offset: recordStateOffset) and stateMask) != stateLive then reportFreed(freed, site: site, record: record, text: text, tail: tail)
+	if record == __Raw.nullAddress() then reportForeign(site, text: foreign, box: box)
+	if (__Raw.loadAcquireAt(record, offset: recordStateOffset) and stateMask) != stateLive then reportFreed(freed, site: site, record: record, text: text, tail: tail)
 	return record
 end 'liveRecord'
 
 // countWord is the offset of box's count of owners for a count door at site, which reports a box that is not live as the kind
 // freed with text, and, where the door lowers the count, a count of 0. A box outside the heap's pages is passed through, but for
 // one that is never counted (neverCounted), which a routine's own test keeps from every door.
-function countWord(box Count, site String, freed String, text String, lowers bool) returns Count
+function countWord(box __Address, site String, freed String, text String, lowers bool) returns Count
 	let root = sanitizerRoot(heapPages(runningHeap()))
 	if not heapAddress(root, address: box) 'outside'
 		if neverCounted(box) then reportForeign(site, text: markedCountText, box: box, tail: markedCountTail)
 		return constantCountOffset
 	end 'outside'
 	let record = liveRecord(root, box: box, site: site, foreign: foreignHoldText, freed: freed, text: text, tail: "")
-	let kind = (__Raw.loadAcquire(record, offset: recordStateOffset) shr kindShift) and kindMask
+	let kind = (__Raw.loadAcquireAt(record, offset: recordStateOffset) shr kindShift) and kindMask
 	if not boxKindCounted(kind) then runtimeFatalNaming(uncountedKindText, name: boxKindName(kind))
 	let offset = boxKindCountOffset(kind)
-	if lowers and __Raw.loadAcquire(box, offset: offset) == 0 then reportFreed(countWrongViolationName, site: site, record: record, text: countBelowText, tail: countBelowTail)
+	if lowers and __Raw.loadAcquireAt(box, offset: offset) == 0 then reportFreed(countWrongViolationName, site: site, record: record, text: countBelowText, tail: countBelowTail)
 	return offset
 end 'countWord'
 
 // sanitizeHold is the hook of the runtime's own holds of a shared box (share, the mailbox's), before their step: nothing,
 // settled as sanitizeHoldLive.
-function sanitizeHold(box Count)
+function sanitizeHold(box __Address)
 end 'sanitizeHold'
 
-function sanitizeHoldLive(box Count)
+function sanitizeHoldLive(box __Address)
 	_ = countWord(box, site: shareSite, freed: useAfterFreeViolationName, text: shareOfFreedText, lowers: false)
 end 'sanitizeHoldLive'
 
 // reportForeign reports a door given an address that no alloc door gave, the interpreter's kind for dropping a constant.
-function reportForeign(site String, text String, box Count, tail String = foreignFreeTail)
+function reportForeign(site String, text String, box __Address, tail String = foreignFreeTail)
 	let slot = sanitizerOpen(ownershipViolationName, site: site, what: text)
-	writeHexWord(slot, n: box)
+	writeHexWord(slot, n: __Raw.addressBits(box))
 	sanitizerClose(slot, tail: tail)
 end 'reportForeign'
 
 // reportFreed reports a door's finding about a box, its detail text, the box's label and tail, with the free and allocation stacks.
-function reportFreed(kind String, site String, record Count, text String, tail String)
+function reportFreed(kind String, site String, record __Address, text String, tail String)
 	let slot = sanitizerOpen(kind, site: site, what: text)
 	writeLabel(slot, record: record)
 	writeText(slot, text: tail)
 	writeText(slot, text: sanitizerLineEnd)
 	writeStacks(record)
-	endFatally(noRegisters, code: sanitizerExitCode)
+	endFatally(__Raw.nullAddress(), code: sanitizerExitCode)
 end 'reportFreed'
 
 // reportHeld reports a counted box that a free door gets while its count of owners is not 0.
-function reportHeld(site String, record Count, owners Count)
+function reportHeld(site String, record __Address, owners Count)
 	let slot = sanitizerOpen(countWrongViolationName, site: site, what: "")
 	writeLabel(slot, record: record)
 	writeText(slot, text: freedWhileHeldText)
@@ -1219,41 +1223,41 @@ function reportHeld(site String, record Count, owners Count)
 	writeText(slot, text: freedWhileHeldTail)
 	writeText(slot, text: sanitizerLineEnd)
 	writeStacks(record)
-	endFatally(noRegisters, code: sanitizerExitCode)
+	endFatally(__Raw.nullAddress(), code: sanitizerExitCode)
 end 'reportHeld'
 
 // writeStacks writes a record's freed at section, where it was freed, and its allocated at section.
-function writeStacks(record Count)
-	let freed = __Raw.loadWord(record, offset: recordFreeStackOffset)
-	if (__Raw.loadWord(record, offset: recordStateOffset) and stateMask) != stateLive 'freed'
+function writeStacks(record __Address)
+	let freed = __Raw.loadAddress(record, offset: recordFreeStackOffset)
+	if (__Raw.loadWordAt(record, offset: recordStateOffset) and stateMask) != stateLive 'freed'
 		writeSection(freedAtHeader, stack: freed)
 	end 'freed'
-	writeSection(allocatedAtHeader, stack: __Raw.loadWord(record, offset: recordAllocStackOffset))
+	writeSection(allocatedAtHeader, stack: __Raw.loadAddress(record, offset: recordAllocStackOffset))
 end 'writeStacks'
 
 // writeSection writes a section's line: its header and the calls of a stack of the depot, as the trace that ends the report lists a
 // thread's, whose header names their build.
-function writeSection(header String, stack Count)
-	let line = traceLine(__Raw.frameBuffer(traceListBytes))
-	traceStored(line, at: dumpText(line, at: 0, text: header), frames: __Raw.wrappingAdd(stack, right: depotFramesOffset), count: stackDepth(stack))
+function writeSection(header String, stack __Address)
+	let line = traceLine(__Raw.frameBufferAt(traceListBytes))
+	traceStored(line, at: dumpText(line, at: 0, text: header), frames: __Raw.displace(stack, bytes: depotFramesOffset), count: stackDepth(stack))
 end 'writeSection'
 
 // writeHexWord writes 0x and the hex digits of a word.
-function writeHexWord(slot Count, n Count)
-	let line = __Raw.frameBuffer(dumpLineBytes)
+function writeHexWord(slot __Address, n Count)
+	let line = __Raw.frameBufferAt(dumpLineBytes)
 	_ = writeSlot(slot, data: line, length: dumpHex(line, at: 0, n: n))
 end 'writeHexWord'
 
 // writeLabel writes a record's label.
-function writeLabel(slot Count, record Count)
-	writeText(slot, text: labelText(__Raw.loadWord(record, offset: recordTypeOffset), kind: (__Raw.loadWord(record, offset: recordStateOffset) shr kindShift) and kindMask))
+function writeLabel(slot __Address, record __Address)
+	writeText(slot, text: labelText(__Raw.loadAddress(record, offset: recordTypeOffset), kind: (__Raw.loadWordAt(record, offset: recordStateOffset) shr kindShift) and kindMask))
 end 'writeLabel'
 
 // labelText is a box's label: the name of its type, whose name datum holds it as a String's words, where it has one, else its
 // kind's word.
-function labelText(datum Count, kind Count) returns String
-	if datum == noTypeDatum then return boxKindName(kind)
-	return __Raw.stringOfWords(__Raw.loadWord(datum, offset: 0), second: __Raw.loadWord(datum, offset: wordBytes))
+function labelText(datum __Address, kind Count) returns String
+	if datum == __Raw.nullAddress() then return boxKindName(kind)
+	return __Raw.stringOfWords(__Raw.loadWordAt(datum, offset: 0), second: __Raw.loadWordAt(datum, offset: wordBytes))
 end 'labelText'
 
 // The free log's quote writer: Strconv.quote's rules, which are Go's strconv.Quote, kept here since the runtime cannot import
@@ -1316,11 +1320,11 @@ let suppCategoryShift = 42 as Count
 let suppCategoryMask = 31 as Count
 
 // writeQuoted writes text between double quotes as Strconv.quote does, through a frame buffer it fills and writes when full.
-function writeQuoted(slot Count, text String)
-	let room = __Raw.frameBuffer(quoteRoomBytes)
-	let source = __Raw.stringBytes(text)
+function writeQuoted(slot __Address, text String)
+	let room = __Raw.frameBufferAt(quoteRoomBytes)
+	let source = __Raw.stringBytesAddress(text)
 	let length = __Raw.stringLength(text)
-	__Raw.storeByte(room, offset: 0, value: doubleQuoteByte)
+	__Raw.storeByteAt(room, offset: 0, value: doubleQuoteByte)
 	var used = 1 as Count
 	var at = 0 as Count
 	while at < length 'sequences'
@@ -1337,29 +1341,29 @@ function writeQuoted(slot Count, text String)
 			at = __Raw.wrappingAdd(at, right: width)
 		end 'scalar'
 	end 'sequences'
-	__Raw.storeByte(room, offset: used, value: doubleQuoteByte)
+	__Raw.storeByteAt(room, offset: used, value: doubleQuoteByte)
 	_ = writeSlot(slot, data: room, length: __Raw.wrappingAdd(used, right: 1))
 end 'writeQuoted'
 
 // storeQuotedSequence puts the well-formed sequence of width bytes at index of source in room at a place as Strconv's
 // appendRune writes its code point, and gives the place after it.
-function storeQuotedSequence(room Count, at Count, source Count, index Count, width Count) returns Count
+function storeQuotedSequence(room __Address, at Count, source __Address, index Count, width Count) returns Count
 	let rune = utf8Codepoint(source, index: index, width: width)
 	if rune == doubleQuoteCodepoint or rune == backslashCodepoint 'backslashed'
-		__Raw.storeByte(room, offset: at, value: quoteBackslashByte)
-		__Raw.storeByte(room, offset: __Raw.wrappingAdd(at, right: 1), value: __Raw.loadByte(source, offset: index))
+		__Raw.storeByteAt(room, offset: at, value: quoteBackslashByte)
+		__Raw.storeByteAt(room, offset: __Raw.wrappingAdd(at, right: 1), value: __Raw.loadByteAt(source, offset: index))
 		return __Raw.wrappingAdd(at, right: 2)
 	end 'backslashed'
 	if rune == printingSpace or isPrintCategory(unicodeCategory(rune)) 'printed'
 		// Not copyBytes, which checks what it reads: the free log reads a String freed twice before the free door reports it.
 		for i in 0 upto width 'bytes'
-			__Raw.storeByte(room, offset: __Raw.wrappingAdd(at, right: i), value: __Raw.loadByte(source, offset: __Raw.wrappingAdd(index, right: i)))
+			__Raw.storeByteAt(room, offset: __Raw.wrappingAdd(at, right: i), value: __Raw.loadByteAt(source, offset: __Raw.wrappingAdd(index, right: i)))
 		end 'bytes'
 		return __Raw.wrappingAdd(at, right: width)
 	end 'printed'
 	if rune >= shortEscapeFirst and rune <= shortEscapeLast 'short'
-		__Raw.storeByte(room, offset: at, value: quoteBackslashByte)
-		__Raw.storeByte(room, offset: __Raw.wrappingAdd(at, right: 1), value: __Raw.loadByte(__Raw.stringBytes(shortEscapeLetters), offset: __Raw.wrappingSub(rune, right: shortEscapeFirst)))
+		__Raw.storeByteAt(room, offset: at, value: quoteBackslashByte)
+		__Raw.storeByteAt(room, offset: __Raw.wrappingAdd(at, right: 1), value: __Raw.loadByteAt(__Raw.stringBytesAddress(shortEscapeLetters), offset: __Raw.wrappingSub(rune, right: shortEscapeFirst)))
 		return __Raw.wrappingAdd(at, right: 2)
 	end 'short'
 	if rune <= controlLast or rune == deleteCodepoint then return storeEscape(room, at: at, letter: byteEscapeLetter, value: rune, digits: byteEscapeDigits)
@@ -1368,9 +1372,9 @@ function storeQuotedSequence(room Count, at Count, source Count, index Count, wi
 end 'storeQuotedSequence'
 
 // storeEscape puts a backslash, letter and digits hex digits of value in room at a place, and gives the place after them.
-function storeEscape(room Count, at Count, letter Byte, value Count, digits Count) returns Count
-	__Raw.storeByte(room, offset: at, value: quoteBackslashByte)
-	__Raw.storeByte(room, offset: __Raw.wrappingAdd(at, right: 1), value: letter)
+function storeEscape(room __Address, at Count, letter Byte, value Count, digits Count) returns Count
+	__Raw.storeByteAt(room, offset: at, value: quoteBackslashByte)
+	__Raw.storeByteAt(room, offset: __Raw.wrappingAdd(at, right: 1), value: letter)
 	let digitsAt = __Raw.wrappingAdd(at, right: 2)
 	return writeHex(room, at: digitsAt, past: __Raw.wrappingAdd(digitsAt, right: digits), n: value)
 end 'storeEscape'
@@ -1419,8 +1423,8 @@ end 'sanitizeAtStart'
 // it cannot take ends the process before main. A value that fills the room is refused, as one longer than it may be.
 function sanitizeReadOptions()
 	let root = sanitizerRoot(runningPages())
-	__Raw.storeWord(root, offset: rootReportOffset, value: __Raw.codeAddress("sanitizeReportWords"))
-	let room = __Raw.frameBuffer(sanitizeOptionsRoomBytes)
+	__Raw.storeCode(root, offset: rootReportOffset, value: __Raw.codeOf("sanitizeReportWords"))
+	let room = __Raw.frameBufferAt(sanitizeOptionsRoomBytes)
 	let length = osEnvironmentBytes(sanitizeVariable, room: room, capacity: sanitizeOptionsRoomBytes)
 	if length == sanitizeOptionsRoomBytes then refuseVariable(sanitizeRefusalPrefix, value: room, length: length, tail: sanitizeRefusalTail)
 	var at = 0 as Count
@@ -1429,14 +1433,14 @@ function sanitizeReadOptions()
 		if ends != at 'option'
 			let equals = bytePlace(room, from: at, until: ends, byte: optionsEquals)
 			let valueStart = equals if equals == ends else __Raw.wrappingAdd(equals, right: 1)
-			let name = __Raw.wrappingAdd(room, right: at)
+			let name = __Raw.displace(room, bytes: at)
 			let nameLength = __Raw.wrappingSub(equals, right: at)
-			let valueAt = __Raw.wrappingAdd(room, right: valueStart)
+			let valueAt = __Raw.displace(room, bytes: valueStart)
 			let valueLength = __Raw.wrappingSub(ends, right: valueStart)
 			if bytesAreText(name, length: nameLength, text: sanitizeFreesWord) and bytesAreText(valueAt, length: valueLength, text: sanitizeOptionOn) 'frees'
-				__Raw.storeWord(root, offset: rootFreesOffset, value: set)
+				__Raw.storeWordAt(root, offset: rootFreesOffset, value: set)
 			end 'frees' else if bytesAreText(name, length: nameLength, text: sanitizeFreesWord) and bytesAreText(valueAt, length: valueLength, text: sanitizeOptionOff) 'freesOff'
-				__Raw.storeWord(root, offset: rootFreesOffset, value: unset)
+				__Raw.storeWordAt(root, offset: rootFreesOffset, value: unset)
 			end 'freesOff' else if bytesAreText(name, length: nameLength, text: sanitizeQuarantineWord) 'quarantine'
 				let value = try decimalNumber(room, from: valueStart, until: ends) otherwise 'malformed'
 					refuseVariable(sanitizeRefusalPrefix, value: room, length: length, tail: sanitizeRefusalTail)
@@ -1444,14 +1448,14 @@ function sanitizeReadOptions()
 				if value > sanitizerMostQuarantineBytes 'past'
 					refuseVariable(sanitizeRefusalPrefix, value: room, length: length, tail: sanitizeRefusalTail)
 				end 'past'
-				__Raw.storeWord(root, offset: rootQuarantineOffset, value: value)
+				__Raw.storeWordAt(root, offset: rootQuarantineOffset, value: value)
 			end 'quarantine' else 'unknown'
 				refuseVariable(sanitizeRefusalPrefix, value: room, length: length, tail: sanitizeRefusalTail)
 			end 'unknown'
 		end 'option'
 		at = __Raw.wrappingAdd(ends, right: 1)
 	end 'options'
-	__Raw.storeRelease(root, offset: rootStartedOffset, value: set)
+	__Raw.storeReleaseAt(root, offset: rootStartedOffset, value: set)
 end 'sanitizeReadOptions'
 
 // sanitizeProgramRuns is the hook of the start and the end of the program's own code, before main and once all that main started has
@@ -1464,13 +1468,13 @@ end 'sanitizeProgramRuns'
 // its end differs by the system and the environment. Between the two a box of the runtime's own takes the uncounted doors
 // (heap.maxon), which the log leaves out.
 function sanitizeFreeLog(runs bool)
-	__Raw.storeRelease(sanitizerRoot(runningPages()), offset: rootLogOpenOffset, value: set if runs else unset)
+	__Raw.storeReleaseAt(sanitizerRoot(runningPages()), offset: rootLogOpenOffset, value: set if runs else unset)
 end 'sanitizeFreeLog'
 
 // bytePlace is the place of the first byte of a buffer from from up to until that is byte, or until where none is.
-function bytePlace(buffer Count, from Count, until Count, byte Byte) returns Count
+function bytePlace(buffer __Address, from Count, until Count, byte Byte) returns Count
 	var at = from
-	while at < until and __Raw.loadByte(buffer, offset: at) != byte 'scan'
+	while at < until and __Raw.loadByteAt(buffer, offset: at) != byte 'scan'
 		at = __Raw.wrappingAdd(at, right: 1)
 	end 'scan'
 	return at
@@ -1492,9 +1496,9 @@ let leakEntryBytes = 40 as Count
 
 let leastLeakEntries = 16 as Count
 
-let noLeakTable = 0 as Count
-
-let noLeakEntry = 0 as Count
+// Two words of the leak report are the null address while there is nothing to name: its table of groups, which is not
+// made while the live records are only counted, and the best group of a round, before the round's first group not
+// yet shown.
 
 // sanitizeLeaks is checkLeaks' hook once nothing else runs, before it counts the live boxes: nothing, settled as
 // sanitizeLeakReport.
@@ -1504,13 +1508,13 @@ end 'sanitizeLeaks'
 // sanitizeLeakReport gives every heap's quarantine back, holds its count of live records to liveBoxes', and reports the live
 // boxes as leaks by group: the largest groups by bytes, then count, then label, then stack, so every run writes one report.
 function sanitizeLeakReport()
-	let context = __Raw.threadContext()
+	let context = __Raw.threadContextRecord()
 	var thread = firstHeapOwner(context)
-	while thread != noThread 'drain'
-		drainQuarantine(__Raw.loadWord(thread, offset: contextHeapOffset), site: leakSite)
+	while thread != __Raw.nullAddress() 'drain'
+		drainQuarantine(__Raw.loadAddress(thread, offset: contextHeapOffset), site: leakSite)
 		thread = nextHeapOwner(context, owner: thread)
 	end 'drain'
-	let (live, _) = walkLiveRecords(context, table: noLeakTable, mask: 0)
+	let (live, _) = walkLiveRecords(context, table: __Raw.nullAddress(), mask: 0)
 	if live != liveBoxes() then runtimeFatal(leakCountsDisagree)
 	if live == 0 then return
 	var slots = leastLeakEntries
@@ -1523,13 +1527,13 @@ function sanitizeLeakReport()
 	let slot = openLeak("", live: live, tail: leakCountTail)
 	var shown = 0 as Count
 	while shown < maxLeaksReported and shown < groups 'shown'
-		var best = noLeakEntry
+		var best = __Raw.nullAddress()
 		for index in 0 upto slots 'slots'
 			let entry = leakEntry(table, index: index)
-			if __Raw.loadWord(entry, offset: leakEntryCountOffset) != 0 and (best == noLeakEntry or groupBefore(entry, other: best)) then best = entry
+			if __Raw.loadWordAt(entry, offset: leakEntryCountOffset) != 0 and (best == __Raw.nullAddress() or groupBefore(entry, other: best)) then best = entry
 		end 'slots'
 		writeGroup(slot, entry: best)
-		__Raw.storeWord(best, offset: leakEntryCountOffset, value: 0)
+		__Raw.storeWordAt(best, offset: leakEntryCountOffset, value: 0)
 		shown = __Raw.wrappingAdd(shown, right: 1)
 	end 'shown'
 	if groups > shown 'more'
@@ -1537,30 +1541,30 @@ function sanitizeLeakReport()
 		writeNumber(slot, n: __Raw.wrappingSub(groups, right: shown), unsigned: true)
 		writeText(slot, text: leakMoreTail)
 	end 'more'
-	endFatally(noRegisters, code: sanitizerExitCode)
+	endFatally(__Raw.nullAddress(), code: sanitizerExitCode)
 end 'sanitizeLeakReport'
 
 // walkLiveRecords is the count of the live records of every heap's blocks, each added to its group of table where there is
 // one, and the count of the groups made.
-function walkLiveRecords(context Count, table Count, mask Count) returns (Count, Count)
+function walkLiveRecords(context __Address, table __Address, mask Count) returns (Count, Count)
 	var groups = 0 as Count
 	var live = 0 as Count
 	var thread = firstHeapOwner(context)
-	while thread != noThread 'threads'
-		let heap = __Raw.loadWord(thread, offset: contextHeapOffset)
-		var block = noBoxRecord
-		if heap != noHeap then block = __Raw.loadWord(heap, offset: heapRecordBlocksOffset)
-		while block != noBoxRecord 'blocks'
+	while thread != __Raw.nullAddress() 'threads'
+		let heap = __Raw.loadAddress(thread, offset: contextHeapOffset)
+		var block = __Raw.nullAddress()
+		if heap != __Raw.nullAddress() then block = __Raw.loadAddress(heap, offset: heapRecordBlocksOffset)
+		while block != __Raw.nullAddress() 'blocks'
 			var at = recordBytes
 			while at < recordBlockBytes 'records'
-				let record = __Raw.wrappingAdd(block, right: at)
-				if (__Raw.loadWord(record, offset: recordStateOffset) and stateMask) == stateLive 'live'
+				let record = __Raw.displace(block, bytes: at)
+				if (__Raw.loadWordAt(record, offset: recordStateOffset) and stateMask) == stateLive 'live'
 					live = __Raw.wrappingAdd(live, right: 1)
-					if table != noLeakTable and addToGroup(table, mask: mask, record: record) then groups = __Raw.wrappingAdd(groups, right: 1)
+					if table != __Raw.nullAddress() and addToGroup(table, mask: mask, record: record) then groups = __Raw.wrappingAdd(groups, right: 1)
 				end 'live'
 				at = __Raw.wrappingAdd(at, right: recordBytes)
 			end 'records'
-			block = __Raw.loadWord(block, offset: 0)
+			block = __Raw.loadAddress(block, offset: 0)
 		end 'blocks'
 		thread = nextHeapOwner(context, owner: thread)
 	end 'threads'
@@ -1568,24 +1572,24 @@ function walkLiveRecords(context Count, table Count, mask Count) returns (Count,
 end 'walkLiveRecords'
 
 // addToGroup adds a live record to its group of table, and says whether it made the group.
-function addToGroup(table Count, mask Count, record Count) returns bool
-	let datum = __Raw.loadWord(record, offset: recordTypeOffset)
-	let kind = (__Raw.loadWord(record, offset: recordStateOffset) shr kindShift) and kindMask
-	let stack = __Raw.loadWord(record, offset: recordAllocStackOffset)
-	let bytes = __Raw.loadWord(record, offset: recordBytesOffset)
-	var index = finishedHash(mixWord(mixWord(mixWord(0, word: datum), word: kind), word: stack)) and mask
+function addToGroup(table __Address, mask Count, record __Address) returns bool
+	let datum = __Raw.loadAddress(record, offset: recordTypeOffset)
+	let kind = (__Raw.loadWordAt(record, offset: recordStateOffset) shr kindShift) and kindMask
+	let stack = __Raw.loadAddress(record, offset: recordAllocStackOffset)
+	let bytes = __Raw.loadWordAt(record, offset: recordBytesOffset)
+	var index = finishedHash(mixWord(mixWord(mixWord(0, word: __Raw.addressBits(datum)), word: kind), word: __Raw.addressBits(stack))) and mask
 	// The leak report's table always has an empty entry.
 	while true 'probe'
 		let entry = leakEntry(table, index: index)
-		if __Raw.loadWord(entry, offset: leakEntryCountOffset) == 0 'claim'
-			__Raw.storeWord(entry, offset: leakEntryDatumOffset, value: datum)
-			__Raw.storeWord(entry, offset: leakEntryKindOffset, value: kind)
-			__Raw.storeWord(entry, offset: leakEntryStackOffset, value: stack)
-			__Raw.storeWord(entry, offset: leakEntryCountOffset, value: 1)
-			__Raw.storeWord(entry, offset: leakEntryBytesOffset, value: bytes)
+		if __Raw.loadWordAt(entry, offset: leakEntryCountOffset) == 0 'claim'
+			__Raw.storeAddress(entry, offset: leakEntryDatumOffset, value: datum)
+			__Raw.storeWordAt(entry, offset: leakEntryKindOffset, value: kind)
+			__Raw.storeAddress(entry, offset: leakEntryStackOffset, value: stack)
+			__Raw.storeWordAt(entry, offset: leakEntryCountOffset, value: 1)
+			__Raw.storeWordAt(entry, offset: leakEntryBytesOffset, value: bytes)
 			return true
 		end 'claim'
-		if __Raw.loadWord(entry, offset: leakEntryDatumOffset) == datum and __Raw.loadWord(entry, offset: leakEntryKindOffset) == kind and __Raw.loadWord(entry, offset: leakEntryStackOffset) == stack 'same'
+		if __Raw.loadAddress(entry, offset: leakEntryDatumOffset) == datum and __Raw.loadWordAt(entry, offset: leakEntryKindOffset) == kind and __Raw.loadAddress(entry, offset: leakEntryStackOffset) == stack 'same'
 			_ = addWord(entry, offset: leakEntryCountOffset, change: 1)
 			_ = addWord(entry, offset: leakEntryBytesOffset, change: bytes)
 			return false
@@ -1594,62 +1598,62 @@ function addToGroup(table Count, mask Count, record Count) returns bool
 	end 'probe'
 end 'addToGroup'
 
-function leakEntry(table Count, index Count) returns Count
-	return __Raw.wrappingAdd(table, right: try index * leakEntryBytes otherwise panic("a group past the leak report's table"))
+function leakEntry(table __Address, index Count) returns __Address
+	return __Raw.displace(table, bytes: try index * leakEntryBytes otherwise panic("a group past the leak report's table"))
 end 'leakEntry'
 
 // groupBefore is whether the group at entry comes before the one at other in the report.
-function groupBefore(entry Count, other Count) returns bool
-	let bytes = __Raw.loadWord(entry, offset: leakEntryBytesOffset)
-	let otherBytes = __Raw.loadWord(other, offset: leakEntryBytesOffset)
+function groupBefore(entry __Address, other __Address) returns bool
+	let bytes = __Raw.loadWordAt(entry, offset: leakEntryBytesOffset)
+	let otherBytes = __Raw.loadWordAt(other, offset: leakEntryBytesOffset)
 	if bytes != otherBytes then return bytes > otherBytes
-	let count = __Raw.loadWord(entry, offset: leakEntryCountOffset)
-	let otherCount = __Raw.loadWord(other, offset: leakEntryCountOffset)
+	let count = __Raw.loadWordAt(entry, offset: leakEntryCountOffset)
+	let otherCount = __Raw.loadWordAt(other, offset: leakEntryCountOffset)
 	if count != otherCount then return count > otherCount
 	let order = charCompare(groupLabel(entry), right: groupLabel(other))
 	if order != charOrderSame then return order == charBefore
-	return stackBefore(__Raw.loadWord(entry, offset: leakEntryStackOffset), other: __Raw.loadWord(other, offset: leakEntryStackOffset))
+	return stackBefore(__Raw.loadAddress(entry, offset: leakEntryStackOffset), other: __Raw.loadAddress(other, offset: leakEntryStackOffset))
 end 'groupBefore'
 
-function groupLabel(entry Count) returns String
-	return labelText(__Raw.loadWord(entry, offset: leakEntryDatumOffset), kind: __Raw.loadWord(entry, offset: leakEntryKindOffset))
+function groupLabel(entry __Address) returns String
+	return labelText(__Raw.loadAddress(entry, offset: leakEntryDatumOffset), kind: __Raw.loadWordAt(entry, offset: leakEntryKindOffset))
 end 'groupLabel'
 
 // stackBefore is whether the depot's stack comes before other: by their frames' offsets from the code's start, which every run
 // shares, frame by frame, a stack that the other starts with first.
-function stackBefore(stack Count, other Count) returns bool
+function stackBefore(stack __Address, other __Address) returns bool
 	let depth = stackDepth(stack)
 	let otherDepth = stackDepth(other)
-	let start = __Raw.codeStartAddress()
+	let start = __Raw.addressBits(__Raw.codeStart())
 	var i = 0 as Count
 	while i < depth and i < otherDepth 'frames'
 		let at = __Raw.wrappingAdd(depotFramesOffset, right: frameWordsBytes(i))
-		let frame = __Raw.wrappingSub(__Raw.loadWord(stack, offset: at), right: start)
-		let otherFrame = __Raw.wrappingSub(__Raw.loadWord(other, offset: at), right: start)
+		let frame = __Raw.wrappingSub(__Raw.loadWordAt(stack, offset: at), right: start)
+		let otherFrame = __Raw.wrappingSub(__Raw.loadWordAt(other, offset: at), right: start)
 		if frame != otherFrame then return frame < otherFrame
 		i = __Raw.wrappingAdd(i, right: 1)
 	end 'frames'
 	return depth < otherDepth
 end 'stackBefore'
 
-function stackDepth(stack Count) returns Count
-	if stack == noDepotStack then return 0
-	return __Raw.loadWord(stack, offset: depotDepthOffset)
+function stackDepth(stack __Address) returns Count
+	if stack == __Raw.nullAddress() then return 0
+	return __Raw.loadWordAt(stack, offset: depotDepthOffset)
 end 'stackDepth'
 
 // writeGroup writes a group of the leak report: its count, label and bytes, and its allocation stack.
-function writeGroup(slot Count, entry Count)
-	writeNumber(slot, n: __Raw.loadWord(entry, offset: leakEntryCountOffset), unsigned: true)
+function writeGroup(slot __Address, entry __Address)
+	writeNumber(slot, n: __Raw.loadWordAt(entry, offset: leakEntryCountOffset), unsigned: true)
 	writeText(slot, text: space)
 	writeText(slot, text: groupLabel(entry))
 	writeText(slot, text: leakGroupOf)
-	writeNumber(slot, n: __Raw.loadWord(entry, offset: leakEntryBytesOffset), unsigned: true)
-	writeSection(leakGroupBytes, stack: __Raw.loadWord(entry, offset: leakEntryStackOffset))
+	writeNumber(slot, n: __Raw.loadWordAt(entry, offset: leakEntryBytesOffset), unsigned: true)
+	writeSection(leakGroupBytes, stack: __Raw.loadAddress(entry, offset: leakEntryStackOffset))
 end 'writeGroup'
 
 // openLeak is the leak door of both of the program's ends: it opens a report of kind leak at the end of the program with its
 // text, the count of what is still live and its tail.
-function openLeak(text String, live Count, tail String) returns Count
+function openLeak(text String, live Count, tail String) returns __Address
 	let slot = sanitizerOpen(leakViolationName, site: leakSite, what: text)
 	writeNumber(slot, n: live, unsigned: true)
 	writeText(slot, text: tail)
@@ -1666,5 +1670,5 @@ end 'sanitizeLiveAtEnd'
 
 function sanitizeLiveReport(live Count, message String)
 	_ = openLeak(message, live: live, tail: "")
-	endFatally(noRegisters, code: sanitizerExitCode)
+	endFatally(__Raw.nullAddress(), code: sanitizerExitCode)
 end 'sanitizeLiveReport'

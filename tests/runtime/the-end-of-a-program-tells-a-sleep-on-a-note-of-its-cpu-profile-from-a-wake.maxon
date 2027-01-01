@@ -22,16 +22,16 @@ function main() returns ExitCode
 		profileLock(profile)
 		__Raw.storeRelease(profile, offset: cpuProfileRunsOffset, value: set)
 		// Every thread is there before the first end, which leaves main with no processor to park or to start one with.
-		testSleeps(cpuProfileWakeOffset)
-		testSleeps(cpuProfileDoneOffset)
+		testSleeps(__Raw.addressFromBits(cpuProfileWakeOffset))
+		testSleeps(__Raw.addressFromBits(cpuProfileDoneOffset))
 		let begins = keep(wordBytes)
-		__Raw.storeWord(begins, offset: 0, value: 0)
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testWrites"), argument: begins)
-		takeExitClaim(__Raw.threadContext())
+		__Raw.storeWordAt(begins, offset: 0, value: 0)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testWrites"), argument: begins)
+		takeExitClaim(__Raw.threadContextRecord())
 		let kept = profileEndLock(profile, status: mxcpuStatusCompleted)
 		print("the lock kept for good beside a writer that sleeps: the end {"goes on without it" if kept == unset else "has it"}\n")
 		__Raw.storeRelease(profile, offset: cpuProfileEndLockOffset, value: 0)
-		notewakeup(profile, offset: cpuProfileWakeOffset)
+		notewakeup(__Raw.addressFromBits(profile), offset: cpuProfileWakeOffset)
 		notewakeup(begins, offset: 0)
 		_ = profileEndLock(profile, status: mxcpuStatusCompleted)
 		let done = noteIsWoken(profile, offset: cpuProfileDoneOffset)
@@ -44,27 +44,27 @@ end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// testSleeps has a thread sleep on a note of the profile's. On Linux the note says nothing of a sleeper.
-	function testSleeps(offset Count)
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testSleeper"), argument: offset)
+	function testSleeps(offset __Address)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testSleeper"), argument: offset)
 		#if not os(Linux)
-			testStored(offset)
+			testStored(__Raw.addressBits(offset))
 		#endif
 	end 'testSleeps'
 
-	function testSleeper(context Count)
-		notesleep(__Raw.cpuProfileAddress(), offset: testThreadArgument(context))
+	function testSleeper(context __Address)
+		notesleep(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: __Raw.addressBits(testThreadArgument(context)))
 		endTestThread(context)
 	end 'testSleeper'
 
 	// testWrites is the writer, done once the program's second end waits.
-	function testWrites(context Count)
+	function testWrites(context __Address)
 		notesleep(testThreadArgument(context), offset: 0)
 		testStored(cpuProfileEndLockOffset)
-		notewakeup(__Raw.cpuProfileAddress(), offset: cpuProfileDoneOffset)
+		notewakeup(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: cpuProfileDoneOffset)
 		endTestThread(context)
 	end 'testWrites'
 
 	function testStored(offset Count)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: offset), was: 0), withinNanos: testLooksNanos) then panic("nobody stored the profile's word at {offset}")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: offset)), was: 0), withinNanos: testLooksNanos) then panic("nobody stored the profile's word at {offset}")
 	end 'testStored'
 #endif

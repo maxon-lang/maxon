@@ -62,31 +62,31 @@ end 'main'
 	end 'testRecordBytes'
 
 	// testRun starts green threads of a kind, one after the other, until a processor has judged testJudged of them.
-	function testRun(shared Count, kind Count)
+	function testRun(shared __Address, kind Count)
 		fillWords(shared, bytes: testRecordBytes(), word: 0)
-		__Raw.storeWord(shared, offset: testKindOffset, value: kind)
+		__Raw.storeWordAt(shared, offset: testKindOffset, value: kind)
 		var most = 0 as Count
 		while most < testSettles + testJudged 'starts'
-			let g = greenSpawn(__Raw.codeAddress("testOne"))
-			greenSetArgument(g, index: 0, value: shared)
+			let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testOne")))
+			greenSetArgument(__Raw.addressBits(g), index: 0, value: __Raw.addressBits(shared))
 			greenReady(g)
 			if kind == testDeepPastPark 'parks'
 				startsParked(g)
 				greenReady(g)
 			end 'parks'
-			let starts = greenAwait(g)
+			let starts = greenAwait(__Raw.addressBits(g))
 			if starts > most then most = starts
 		end 'starts'
 	end 'testRun'
 
 	// testCounted counts a start for the processor that started the running green thread, and gives how many that one has started.
 	function testCounted(shared Count) returns Count
-		let place = __Raw.wrappingAdd(testStartsOffset, right: frameWordsBytes(__Raw.loadWord(startsProc(), offset: procIdOffset)))
-		return addWord(shared, offset: place, change: 1)
+		let place = __Raw.wrappingAdd(testStartsOffset, right: frameWordsBytes(__Raw.loadWordAt(startsProc(), offset: procIdOffset)))
+		return addWord(__Raw.addressFromBits(shared), offset: place, change: 1)
 	end 'testCounted'
 
-	function testOne(g Count) returns Count
-		let shared = greenArgument(g, index: 0)
+	function testOne(g __Address) returns Count
+		let shared = greenArgument(__Raw.addressBits(g), index: 0)
 		let span = switchedStackSpan(g)
 		let starts = testCounted(shared)
 		let kind = __Raw.loadWord(shared, offset: testKindOffset)
@@ -104,7 +104,7 @@ end 'main'
 	end 'testOne'
 
 	// testWaiters starts so many green threads that wait that a processor starts more than testSettles of them, before any of them ends.
-	function testWaiters(shared Count)
+	function testWaiters(shared __Address)
 		fillWords(shared, bytes: testRecordBytes(), word: 0)
 		let count = try (procCount(schedulerOfThread()) + 1) * testSettles otherwise panic("too many processors")
 		let lot = lotStarted(__Raw.codeAddress("testWaits"), argument: shared, count: count)
@@ -118,9 +118,9 @@ end 'main'
 	end 'testWaiters'
 
 	// testWaits gives 0 where it started on the size that it should.
-	function testWaits(g Count) returns Count
+	function testWaits(g __Address) returns Count
 		let class = stackClass(switchedStackSpan(g))
-		let starts = testCounted(greenArgument(g, index: lotArgument))
+		let starts = testCounted(greenArgument(__Raw.addressBits(g), index: lotArgument))
 		greenPark(awaitsWaitReason, subject: noParkSubject)
 		return 0 if starts <= testSettles or class == firstStackClass() else 1
 	end 'testWaits'

@@ -60,19 +60,19 @@ function main() returns ExitCode
 end 'main'
 
 // A message of the run, its number and the run's words.
-function numbered(log Count, number Count) returns Count
+function numbered(log __Address, number Count) returns __Address
 	let words = alloc(2 * wordBytes)
-	__Raw.storeWord(words, offset: 0, value: log)
-	__Raw.storeWord(words, offset: wordBytes, value: number)
+	__Raw.storeAddress(words, offset: 0, value: log)
+	__Raw.storeWordAt(words, offset: wordBytes, value: number)
 	return words
 end 'numbered'
 
-function sends(relay Count, log Count, number Count)
-	handPlace(relay, code: __Raw.codeAddress("isSent"), word: numbered(log, number: number))
+function sends(relay __Address, log __Address, number Count)
+	handPlace(relay, code: __Raw.codeOf("isSent"), word: numbered(log, number: number))
 end 'sends'
 
-function posts(relay Count, log Count, number Count)
-	handPost(relay, code: __Raw.codeAddress("isPosted"), word: numbered(log, number: number))
+function posts(relay __Address, log __Address, number Count)
+	handPost(relay, code: __Raw.codeOf("isPosted"), word: numbered(log, number: number))
 end 'posts'
 
 function stopped(way Way, receivers Count, muted bool) returns String
@@ -85,9 +85,9 @@ function stopped(way Way, receivers Count, muted bool) returns String
 	end 'receivers'
 	let relay = newHandService()
 	let log = alloc(logWords * wordBytes)
-	__Raw.storeWord(log, offset: toAt, value: targets.words)
-	__Raw.storeWord(log, offset: wayAt, value: way.ordinal)
-	__Raw.storeWord(log, offset: overAt, value: 0)
+	__Raw.storeAddress(log, offset: toAt, value: targets.words)
+	__Raw.storeWordAt(log, offset: wayAt, value: way.ordinal)
+	__Raw.storeWordAt(log, offset: overAt, value: 0)
 	let start = heldBy(relay)
 	sends(relay, log: log, number: 1)
 	posts(relay, log: log, number: 2)
@@ -102,11 +102,11 @@ function stopped(way Way, receivers Count, muted bool) returns String
 	if muted 'mutes'
 		middle.ends()
 		awaitMuted(relay)
-		if __Raw.loadAcquire(log, offset: overAt) != 2 then panic("the relay went on past what it held as its drain began")
+		if __Raw.loadAcquireAt(log, offset: overAt) != 2 then panic("the relay went on past what it held as its drain began")
 	end 'mutes'
-	let ended = serviceStopped(handleOf(relay))
+	let ended = serviceStopped(handleOf(__Raw.addressBits(relay)))
 	if entriesOf(relay) != receivers then panic("a relay that sent to {receivers} receivers is on {entriesOf(relay)} lists")
-	let closes = stopNowRecord(relay) if way == Way.discard else shutdownRecord(relay)
+	let closes = stopNowRecord(__Raw.addressBits(relay)) if way == Way.discard else shutdownRecord(__Raw.addressBits(relay))
 	if not closes then panic("the relay was closed before")
 	for far in behind 'gone'
 		if onRing(far.svc, sender: relay) != 0 then panic("a stopped relay is on a receiver's list")
@@ -116,10 +116,10 @@ function stopped(way Way, receivers Count, muted bool) returns String
 	posts(relay, log: log, number: messages)
 	if not muted then middle.ends()
 	_ = asyncAwait(ended)
-	watchUntil(__Raw.codeAddress("allAreOver"), argument: log)
+	watchUntil(__Raw.codeAddress("allAreOver"), argument: __Raw.addressBits(log))
 	var seen = ""
 	for i in 0 upto messages 'messages'
-		let mark = __Raw.loadWord(log, offset: logOffset(i))
+		let mark = __Raw.loadWordAt(log, offset: logOffset(i))
 		seen = "{seen}{" " if i > 0 else ""}{mark / markUnit}{endingOf(mark mod markUnit)}"
 	end 'messages'
 	while behind.count() > 0 'ends'
@@ -143,41 +143,41 @@ function logOffset(index Count) returns Count
 	return __Raw.wrappingAdd(firstAt, right: try index * wordBytes otherwise panic("a log past memory"))
 end 'logOffset'
 
-function allAreOver(log Count) returns Count
-	return set if __Raw.loadAcquire(log, offset: overAt) == messages else unset
+function allAreOver(log __Address) returns Count
+	return set if __Raw.loadAcquireAt(log, offset: overAt) == messages else unset
 end 'allAreOver'
 
-function isSent(record Count) returns Count
-	let state = __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset)
+function isSent(record __Address) returns Count
+	let state = __Raw.wrappingAdd(__Raw.loadWordAt(record, offset: recordWordOffset(0)), right: serviceStateOffset)
 	let dropped = serviceStopStart(state) == stopStopped
 	return isOver(record, ending: wasDropped if dropped else wasHandled)
 end 'isSent'
 
-function isPosted(record Count) returns Count
-	let state = __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset)
+function isPosted(record __Address) returns Count
+	let state = __Raw.wrappingAdd(__Raw.loadWordAt(record, offset: recordWordOffset(0)), right: serviceStateOffset)
 	let status = servicePostedStart(state, horizon: 0)
 	if status == postedUnrun then return isOver(record, ending: ranUnrun)
 	return isOver(record, ending: wasHandled if status == postedRun else wasDropped)
 end 'isPosted'
 
 // isOver logs a message that has started and what became of it, and sends each receiver one for each that is handled.
-function isOver(record Count, ending Count) returns Count
+function isOver(record __Address, ending Count) returns Count
 	let words = handWord(record)
-	let log = __Raw.loadWord(words, offset: 0)
-	let number = __Raw.loadWord(words, offset: wordBytes)
-	let relay = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let log = __Raw.loadAddress(words, offset: 0)
+	let number = __Raw.loadWordAt(words, offset: wordBytes)
+	let relay = __Raw.loadWordAt(record, offset: recordWordOffset(0))
 	var found = ending
 	if ending == wasHandled 'handled'
-		let asks = __Raw.loadWord(log, offset: wayAt) == Way.own.ordinal and serviceStopAsked(__Raw.wrappingAdd(relay, right: serviceStateOffset))
+		let asks = __Raw.loadWordAt(log, offset: wayAt) == Way.own.ordinal and serviceStopAsked(__Raw.wrappingAdd(relay, right: serviceStateOffset))
 		if asks and number mod 2 == 1 'drops'
 			found = wasDropped
 		end 'drops' else 'sends'
-			sendsToEach(__Raw.loadWord(log, offset: toAt))
+			sendsToEach(__Raw.loadAddress(log, offset: toAt))
 		end 'sends'
 	end 'handled'
-	let index = __Raw.loadWord(log, offset: overAt)
-	__Raw.storeWord(log, offset: logOffset(index), value: __Raw.wrappingAdd(try number * markUnit otherwise panic("a log past a word"), right: found))
-	_ = __Raw.atomicAdd(log, offset: overAt, value: 1)
+	let index = __Raw.loadWordAt(log, offset: overAt)
+	__Raw.storeWordAt(log, offset: logOffset(index), value: __Raw.wrappingAdd(try number * markUnit otherwise panic("a log past a word"), right: found))
+	_ = __Raw.atomicAddAt(log, offset: overAt, value: 1)
 	testStateChanged(schedulerOfThread())
 	free(words)
 	handEnds(record)

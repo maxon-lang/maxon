@@ -94,23 +94,23 @@ end 'main'
 		let scheduler = schedulerOfThread()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		__Raw.storeWord(words, offset: testHoldOffset, value: hold)
-		__Raw.storeWord(words, offset: testMarkOffset, value: mark)
+		__Raw.storeWordAt(words, offset: testHoldOffset, value: hold)
+		__Raw.storeWordAt(words, offset: testMarkOffset, value: mark)
 		ticksTallied()
 		testHoldsChange(scheduler, clear: 0, add: starts)
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		testHoldsChange(scheduler, clear: 0, add: hold)
 		_ = lotAwaited(lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: 1), count: 1)
 		let (file, length) = cpuProfileEnded(testPath)
-		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		let thread = __Raw.loadAddressAcquire(words, offset: testContextOffset)
 		let period = tickPeriod(testRate) as Count
 		let lost = ticksLost(thread)
-		let samples = samplesThrough(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), code: __Raw.codeAddress("testComputes"))
-		let used = periodsOf(__Raw.loadWord(words, offset: testUsedOffset), period: period)
+		let samples = samplesThrough(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: length), code: __Raw.codeAddress("testComputes"))
+		let used = periodsOf(__Raw.loadWordAt(words, offset: testUsedOffset), period: period)
 		let slept = periodsOf((testLongNanos + testShortNanos) * (testSleeps / 2), period: period)
 		let together = __Raw.wrappingAdd(samples, right: lost)
 		let whole = __Raw.wrappingAdd(together, right: testSlack) >= used and together <= __Raw.wrappingAdd(used, right: testSlack)
-		let owed = __Raw.loadWord(words, offset: testOwedOffset)
+		let owed = __Raw.loadWordAt(words, offset: testOwedOffset)
 		reportIs("{name}, what the thread computed meanwhile is lost", ok: __Raw.wrappingAdd(lost, right: testSlack) >= slept)
 		reportIs("its samples and the lost ones are the periods that it used", ok: whole)
 		reportIs("its calls are owed no more than a period", ok: owed <= 1)
@@ -130,7 +130,7 @@ end 'main'
 		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
 		_ = lotAwaited(lotStarted(__Raw.codeAddress("testTimes"), argument: words, count: 1), count: 1)
 		_ = cpuProfileEnded(testPath)
-		let owed = __Raw.loadWord(words, offset: testOwedOffset)
+		let owed = __Raw.loadWordAt(words, offset: testOwedOffset)
 		reportIs("its questions late and early in a period by turns, its calls are owed no more than a period", ok: owed <= 1)
 		if owed > 1 'owes'
 			print("{owed} owed\n")
@@ -140,16 +140,16 @@ end 'main'
 	end 'testTimed'
 
 	// testTimes is one call from the first question to the last, so that every tick finds the thread in it.
-	function testTimes(g Count) returns Count
+	function testTimes(g __Address) returns Count
 		_ = schedPin()
-		_ = __Raw.onWorkerStack(__Raw.codeAddress("testInCall"), arg1: greenArgument(g, index: 0))
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testInCall"), arg1: greenArgument(__Raw.addressBits(g), index: 0))
 		_ = schedUnpin()
 		return 0
 	end 'testTimes'
 
 	function testInCall(words Count) returns Count
 		let scheduler = schedulerOfThread()
-		let context = __Raw.threadContext()
+		let context = __Raw.threadContextRecord()
 		awaitTickerHeld(scheduler, mark: testTickWakeHeld)
 		testTickMade(scheduler)
 		for _ in 0 upto testRounds 'rounds'
@@ -165,13 +165,13 @@ end 'main'
 	end 'testInCall'
 
 	// testTickMade lets the ticker make the tick that it is held before, and comes back as it is held before the next.
-	function testTickMade(scheduler Count)
+	function testTickMade(scheduler __Address)
 		testHoldsChange(scheduler, clear: testTickWakeHeld, add: 0)
 		awaitTickerHeld(scheduler, mark: testTickWakeHeld)
 	end 'testTickMade'
 
 	// testTickMadeAt has the thread compute to a place in a period some periods on, and the ticker make its tick there.
-	function testTickMadeAt(scheduler Count, place Count)
+	function testTickMadeAt(scheduler __Address, place Count)
 		let now = monotonicNanos()
 		let began = __Raw.wrappingSub(now, right: testPlace(now))
 		let until = __Raw.wrappingAdd(__Raw.wrappingAdd(began, right: testHeldPeriods * testTimedPeriod), right: place)
@@ -188,10 +188,10 @@ end 'main'
 
 	// testBoundaryPlaced has what the thread is owed come to whole periods at testBoundary: it sleeps for as long as that comes too early, since it is owed nothing
 	// for a sleep, and again where a signal woke it.
-	function testBoundaryPlaced(context Count)
+	function testBoundaryPlaced(context __Address)
 		while true 'naps'
-			let use = __Raw.wrappingSub(threadCpuTime(), right: __Raw.loadWord(context, offset: contextUsedOffset))
-			let owed = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextOwedOffset), right: use) mod testTimedPeriod
+			let use = __Raw.wrappingSub(threadCpuTime(), right: __Raw.loadWordAt(context, offset: contextUsedOffset))
+			let owed = __Raw.wrappingAdd(__Raw.loadWordAt(context, offset: contextOwedOffset), right: use) mod testTimedPeriod
 			let early = __Raw.wrappingSub(__Raw.wrappingAdd(owed, right: testTimedPeriod + testBoundary), right: testPlace(monotonicNanos())) mod testTimedPeriod
 			if early == 0 or early >= testTimedPeriod - testLateNap then return
 			threadNap(early)
@@ -199,23 +199,23 @@ end 'main'
 	end 'testBoundaryPlaced'
 
 	// testComputes is short, so that samplesThrough finds it in the way to each sample.
-	function testComputes(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testComputes(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 		_ = schedPin()
-		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: __Raw.threadContextRecord())
 		let began = threadCpuTime()
 		testTurns(words)
-		__Raw.storeRelease(words, offset: testUsedOffset, value: __Raw.wrappingSub(threadCpuTime(), right: began))
+		__Raw.storeReleaseAt(words, offset: testUsedOffset, value: __Raw.wrappingSub(threadCpuTime(), right: began))
 		_ = schedUnpin()
 		return 0
 	end 'testComputes'
 
 	// testTurns lets the ticker have its first look at the thread. Then it computes while the ticker sleeps on, lets it go for a tick, and does so again;
 	// at last it lets it go for good and computes for some ticks more.
-	function testTurns(words Count)
+	function testTurns(words __Address)
 		let scheduler = schedulerOfThread()
-		let hold = __Raw.loadWord(words, offset: testHoldOffset)
-		let mark = __Raw.loadWord(words, offset: testMarkOffset)
+		let hold = __Raw.loadWordAt(words, offset: testHoldOffset)
+		let mark = __Raw.loadWordAt(words, offset: testMarkOffset)
 		if testHeld(scheduler, bits: testHoldTickStart) 'starts'
 			awaitTickerHeld(scheduler, mark: testTickStartHeld)
 			_ = testWorksFor(testLongNanos)
@@ -233,7 +233,7 @@ end 'main'
 		for _ in 0 upto works / testSleeps 'after'
 			procyield(testWork)
 		end 'after'
-		__Raw.storeRelease(words, offset: testOwedOffset, value: ticksOwedAsked(scheduler, period: tickPeriod(testRate) as Count))
+		__Raw.storeReleaseAt(words, offset: testOwedOffset, value: ticksOwedAsked(scheduler, period: tickPeriod(testRate) as Count))
 	end 'testTurns'
 
 	// testWorksFor computes for so much processor time, and gives how many turns that took.

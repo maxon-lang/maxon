@@ -20,23 +20,23 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldDrainAsk)
 	let note = newWord()
 	let events = keep(eventsBytes)
-	__Raw.storeWord(events, offset: 0, value: eventUserNew())
-	__Raw.storeWord(events, offset: eventsSecondOffset, value: eventUserNew())
+	__Raw.storeWordAt(events, offset: 0, value: eventUserNew())
+	__Raw.storeWordAt(events, offset: eventsSecondOffset, value: eventUserNew())
 	_ = startParty(__Raw.codeAddress("callUntilWoken"), argument: note)
 	_ = startParty(__Raw.codeAddress("waitsTwice"), argument: events, second: note)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("signalsBoth"), argument: events)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("signalsBoth"), argument: events)
 	// The caller, the test's thread and the one that waits in the event queue.
 	awaitPlaced(scheduler, watching: 3)
 	return 0
 end 'main'
 
-function waitsTwice(g Count) returns Count
-	let events = greenArgument(g, index: 0)
+function waitsTwice(g __Address) returns Count
+	let events = greenArgument(__Raw.addressBits(g), index: 0)
 	waitsFor(__Raw.loadWord(events, offset: 0))
 	write(standardOutputStream, text: "the first event's waiter ran\n")
 	waitsFor(__Raw.loadWord(events, offset: eventsSecondOffset))
 	write(standardOutputStream, text: "the second event's waiter ran\n")
-	endCall(greenArgument(g, index: 1))
+	endCall(greenArgument(__Raw.addressBits(g), index: 1))
 	return 0
 end 'waitsTwice'
 
@@ -44,19 +44,19 @@ function waitsFor(entry Count)
 	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
 end 'waitsFor'
 
-function signalsBoth(context Count) returns Count
+function signalsBoth(context __Address) returns Count
 	let events = afterAsk(context)
 	// The ask has ended testWatch with the holds.
 	testHoldsChange(schedulerOf(context), clear: 0, add: testWatch)
-	eventSignal(__Raw.loadWord(events, offset: 0))
-	watchOnThread(__Raw.codeAddress("secondAwaited"), argument: events)
-	eventSignal(__Raw.loadWord(events, offset: eventsSecondOffset))
+	eventSignal(__Raw.loadWordAt(events, offset: 0))
+	watchOnThread(__Raw.codeAddress("secondAwaited"), argument: __Raw.addressBits(events))
+	eventSignal(__Raw.loadWordAt(events, offset: eventsSecondOffset))
 	endTestThread(context)
 	return 0
 end 'signalsBoth'
 
-function secondAwaited(events Count) returns Count
-	return set if allProcsIdle(schedulerOfThread()) and readWaits(__Raw.loadWord(events, offset: eventsSecondOffset)) else unset
+function secondAwaited(events __Address) returns Count
+	return set if allProcsIdle(schedulerOfThread()) and readWaits(__Raw.loadWordAt(events, offset: eventsSecondOffset)) else unset
 end 'secondAwaited'
 
 // unsupported-targets: wasm32-wasi

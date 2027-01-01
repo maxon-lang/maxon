@@ -55,7 +55,7 @@ let moveStacksRoomBytes = 32 as Count
 		let past = areaPast(record)
 		if __Raw.wrappingAdd(__Raw.loadWord(record, offset: stackRecordAreaTopOffset), right: need) <= past then return areaCut(record, need: need)
 		let entry = isEntryArea(context, record: record)
-		if entry then _ = __Raw.useStackRecord(threadSwitch(context))
+		if entry then _ = __Raw.useStackRecord(__Raw.addressBits(threadSwitch(__Raw.addressFromBits(context))))
 		let own = entry or isOwnArea(context, record: record, past: past)
 		let reserve = areaReserveBytes if own and not entry else 0
 		let total = areaTotal(__Raw.loadWord(record, offset: stackRecordAreaBlockOffset))
@@ -131,7 +131,7 @@ let moveStacksRoomBytes = 32 as Count
 		if __Raw.loadWord(header, offset: areaBytesOffset) == 0 then return 0
 		if __Raw.loadWord(record, offset: stackRecordAreaSpareOffset) != noAreaBlock 'kept'
 			let entry = isEntryArea(context, record: record)
-			if entry then _ = __Raw.useStackRecord(threadSwitch(context))
+			if entry then _ = __Raw.useStackRecord(__Raw.addressBits(threadSwitch(__Raw.addressFromBits(context))))
 			let own = entry or isOwnArea(context, record: record, past: areaPast(record))
 			let error = systemError()
 			freeSpare(record, own: own, words: __Raw.wrappingAdd(call, right: areaCallPagesOffset))
@@ -185,7 +185,7 @@ let moveStacksRoomBytes = 32 as Count
 	// isOwnArea is whether a record is the one of the thread's own stack, which the slow path runs on: it then has the reserve of the
 	// block, up to its end, for what the slow path calls. An area that the slow path cannot grow ends the program, on the reserve.
 	function isOwnArea(context Count, record Count, past Count) returns bool
-		if context != 0 and record == threadSwitch(context) 'own'
+		if context != 0 and record == __Raw.addressBits(threadSwitch(__Raw.addressFromBits(context))) 'own'
 			__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(past, right: areaReserveBytes))
 			return true
 		end 'own'
@@ -203,7 +203,7 @@ let moveStacksRoomBytes = 32 as Count
 	// further blocks are the system's mappings as that one's are. On Linux the worker of a foreign library, which C calls, has no context.
 	function isEntryArea(context Count, record Count) returns bool
 		#if os(Windows) or os(macOS)
-			if context == 0 or record == threadSwitch(context) or record == __Raw.wrappingAdd(context, right: contextHandlerRecordOffset) then return false
+			if context == 0 or record == __Raw.addressBits(threadSwitch(__Raw.addressFromBits(context))) or record == __Raw.wrappingAdd(context, right: contextHandlerRecordOffset) then return false
 			return record != greenArea(__Raw.loadWord(context, offset: contextGreenOffset))
 		#else
 			return false
@@ -259,7 +259,7 @@ let moveStacksRoomBytes = 32 as Count
 	// endOwnArea gives back the block that the area of a thread's own stack has kept, as the thread ends. The blocks of its calls went as
 	// they returned.
 	function endOwnArea(context Count)
-		endKeptBlock(threadSwitch(context))
+		endKeptBlock(__Raw.addressBits(threadSwitch(__Raw.addressFromBits(context))))
 	end 'endOwnArea'
 
 	#if os(Windows) or os(macOS)
@@ -302,11 +302,11 @@ let moveStacksRoomBytes = 32 as Count
 	// greenAreaBlock is a block of a green thread's area, a run of the page heap, by words for the call, and freeGreenBlocks gives the
 	// block at first and the ones after it back. The link leaves both out of a program with no scheduler, which has no green thread.
 	function greenAreaBlock(words Count, pages Count) returns Count
-		__Raw.storeWord(words, offset: callFirstOffset, value: runningPages())
+		__Raw.storeWord(words, offset: callFirstOffset, value: __Raw.addressBits(runningPages()))
 		__Raw.storeWord(words, offset: callSecondOffset, value: pages)
 		__Raw.storeWord(words, offset: callThirdOffset, value: 0)
 		__Raw.storeWord(words, offset: callFourthOffset, value: 0)
-		return stackPagesOnWorker(words)
+		return stackPagesOnWorker(__Raw.addressFromBits(words))
 	end 'greenAreaBlock'
 
 	function freeGreenBlocks(first Count, words Count)
@@ -316,10 +316,10 @@ let moveStacksRoomBytes = 32 as Count
 			block = __Raw.loadWord(header, offset: areaBelowOffset)
 			let bytes = __Raw.loadWord(header, offset: areaBytesOffset)
 			if bytes == 0 then continue 'blocks'
-			__Raw.storeWord(words, offset: callFirstOffset, value: runningPages())
+			__Raw.storeWord(words, offset: callFirstOffset, value: __Raw.addressBits(runningPages()))
 			__Raw.storeWord(words, offset: callSecondOffset, value: header)
 			__Raw.storeWord(words, offset: callThirdOffset, value: bytes shr pageShift)
-			_ = freeStackPagesOnWorker(words)
+			_ = freeStackPagesOnWorker(__Raw.addressFromBits(words))
 		end 'blocks'
 	end 'freeGreenBlocks'
 
@@ -345,34 +345,36 @@ let moveStacksRoomBytes = 32 as Count
 	end 'movesStacks'
 
 	// linkedArea is whether a green thread's area holds a block beside the one in its record, which few ever do.
-	function linkedArea(g Count) returns bool
-		let record = greenArea(g)
+	function linkedArea(g __Address) returns bool
+		let record = greenArea(__Raw.addressBits(g))
 		return (__Raw.loadWord(record, offset: stackRecordAreaBlockOffset) or __Raw.loadWord(record, offset: stackRecordAreaSpareOffset)) != noAreaBlock
 	end 'linkedArea'
 
 	// endArea gives back the blocks that a green thread which has finished linked, those of its last functions among them, which never return.
-	function endArea(scheduler Count, g Count)
-		let record = greenArea(g)
+	function endArea(scheduler __Address, g __Address)
+		let record = greenArea(__Raw.addressBits(g))
 		let words = __Raw.frameBuffer(callWordsBytes)
 		freeSpare(record, own: false, words: words)
 		freeGreenBlocks(__Raw.loadWord(record, offset: stackRecordAreaBlockOffset), words: words)
-		makeArea(scheduler, g: g)
+		makeArea(__Raw.addressBits(scheduler), g: __Raw.addressBits(g))
 	end 'endArea'
 #endif
 
 #if os(Wasi)
-	// A wasm program's objects of a frame lie on the stack in its memory, which never moves, so it has no areas.
-	function makeArea(scheduler Count, g Count)
-	end 'makeArea'
+	#if not os(Wasi)
+		// A wasm program's objects of a frame lie on the stack in its memory, which never moves, so it has no areas.
+		function makeArea(scheduler Count, g Count)
+		end 'makeArea'
 
-	function startArea(g Count)
-	end 'startArea'
+		function startArea(g Count)
+		end 'startArea'
+	#endif
 
-	function linkedArea(g Count) returns bool
+	function linkedArea(g __Address) returns bool
 		return false
 	end 'linkedArea'
 
-	function endArea(scheduler Count, g Count)
+	function endArea(scheduler __Address, g __Address)
 	end 'endArea'
 #endif
 
@@ -382,17 +384,17 @@ let moveStacksRoomBytes = 32 as Count
 	// makes no box and takes no lock, which every program would then link.
 	function moveStacksAtStart() returns Count
 		#if os(Windows)
-			let text = __Raw.frameBuffer(moveStacksRoomBytes)
+			let text = __Raw.frameBufferAt(moveStacksRoomBytes)
 			let length = osEnvironmentBytes(moveStacksVariable, room: text, capacity: moveStacksRoomBytes)
 			if length == 0 then return 0
 		#else
 			let text = heldValue(moveStacksVariable)
-			if text == noBox then return 0
+			if text == __Raw.nullAddress() then return 0
 			let length = cLength(text)
 			if length == 0 then return 0
 		#endif
 		let count = variableNumber(text, length: length, capacity: moveStacksRoomBytes, least: 1, most: largestSignedNumber, prefix: moveStacksRefusalPrefix, tail: moveStacksRefusalTail)
-		moveArea(threadSwitch(__Raw.threadContext()))
+		moveArea(__Raw.addressBits(threadSwitch(__Raw.addressFromBits(__Raw.threadContext()))))
 		return count
 	end 'moveStacksAtStart'
 #endif

@@ -49,46 +49,46 @@ let spanRecordBytes = 48 as Count
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
-	let sleeper = greenSpawn(__Raw.codeAddress("doNothing"))
+	let sleeper = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("doNothing")))
 	let due = __Raw.wrappingAdd(monotonicNanos(), right: hourNanos)
 	// No stop lands between the read of the thread's context and the arm's end (stopHeldOff): a green thread that is stopped there
 	// goes on on another thread, with the context of one that it does not run on.
 	locksHeldStep(1)
-	let armed = greenTimerArm(__Raw.threadContext(), g: sleeper, due: due, checkCancel: false)
+	let armed = greenTimerArm(__Raw.threadContextRecord(), g: sleeper, due: due, checkCancel: false)
 	locksHeldStep(stepDown)
 	if not armed then panic("the sleep was not armed")
 	let sleep = alloc(sleepRecordBytes)
-	__Raw.storeWord(sleep, offset: sleepSchedulerOffset, value: scheduler)
-	__Raw.storeWord(sleep, offset: sleepDueOffset, value: due)
-	watchUntil(__Raw.codeAddress("sleepWaitedFor"), argument: sleep)
+	__Raw.storeAddress(sleep, offset: sleepSchedulerOffset, value: scheduler)
+	__Raw.storeWordAt(sleep, offset: sleepDueOffset, value: due)
+	watchUntil(__Raw.codeAddress("sleepWaitedFor"), argument: __Raw.addressBits(sleep))
 	print("a thread waits in the event queue: {sleepWaitedFor(sleep) == set}\n")
 	let stored = spanNew()
 	let storer = startParty(__Raw.codeAddress("storer"), argument: stored)
 	enterBlocking()
 	notesleep(stored, offset: spanReadyNoteOffset)
-	watchOnThread(__Raw.codeAddress("wordStored"), argument: stored)
+	watchOnThread(__Raw.codeAddress("wordStored"), argument: __Raw.addressBits(stored))
 	exitBlocking()
-	print("the store in the span was seen: {__Raw.loadAcquire(stored, offset: spanWatchedOffset) == set}\n")
+	print("the store in the span was seen: {__Raw.loadAcquireAt(stored, offset: spanWatchedOffset) == set}\n")
 	_ = greenAwait(storer)
 	free(stored)
 	let parks = spanNew()
 	let parker = startParty(__Raw.codeAddress("parker"), argument: parks)
 	enterBlocking()
-	watchOnThread(__Raw.codeAddress("onlyPartyRuns"), argument: parks)
+	watchOnThread(__Raw.codeAddress("onlyPartyRuns"), argument: __Raw.addressBits(parks))
 	// The mark is set with the hold, so that the thread it holds changes no word and tells of nothing.
 	testHoldsChange(scheduler, clear: 0, add: testHoldDrop or testDropHeld)
-	watchOnThread(__Raw.codeAddress("parkerWaits"), argument: parks)
+	watchOnThread(__Raw.codeAddress("parkerWaits"), argument: __Raw.addressBits(parks))
 	testHoldsChange(scheduler, clear: testHoldDrop or testDropHeld, add: 0)
 	exitBlocking()
 	print("the park after the look was seen: {__Raw.loadAcquire(parker, offset: greenStatusOffset) == greenWaiting}\n")
-	greenReady(parker)
+	greenReady(__Raw.addressFromBits(parker))
 	_ = greenAwait(parker)
 	free(parks)
 	let leaves = spanNew()
 	let leaver = startParty(__Raw.codeAddress("leaver"), argument: leaves)
 	enterBlocking()
-	watchOnThread(__Raw.codeAddress("onlyPartyRuns"), argument: leaves)
-	watchOnThread(__Raw.codeAddress("leaverStopped"), argument: leaves)
+	watchOnThread(__Raw.codeAddress("onlyPartyRuns"), argument: __Raw.addressBits(leaves))
+	watchOnThread(__Raw.codeAddress("leaverStopped"), argument: __Raw.addressBits(leaves))
 	let stopped = threadsRunning(scheduler) == restRunning
 	exitBlocking()
 	print("the stop after the look was seen: {stopped}\n")
@@ -97,17 +97,17 @@ function main() returns ExitCode
 	let now = monotonicNanos()
 	lockEntry(sleeper)
 	greenTimerMove(scheduler, g: sleeper, due: now)
-	_ = greenAwait(sleeper)
+	_ = greenAwait(__Raw.addressBits(sleeper))
 	free(sleep)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	return 0
 end 'main'
 
-function spanNew() returns Count
+function spanNew() returns __Address
 	let span = alloc(spanRecordBytes)
-	__Raw.storeWord(span, offset: spanWatchedOffset, value: unset)
-	__Raw.storeWord(span, offset: spanHasLookedOffset, value: unset)
-	__Raw.storeWord(span, offset: spanStartedOffset, value: unset)
+	__Raw.storeWordAt(span, offset: spanWatchedOffset, value: unset)
+	__Raw.storeWordAt(span, offset: spanHasLookedOffset, value: unset)
+	__Raw.storeWordAt(span, offset: spanStartedOffset, value: unset)
 	noteclear(span, offset: spanLookedNoteOffset)
 	noteclear(span, offset: spanStoredNoteOffset)
 	noteclear(span, offset: spanReadyNoteOffset)
@@ -119,74 +119,74 @@ function doNothing(g Count) returns Count
 end 'doNothing'
 
 // sleepWaitedFor is whether a thread waits in the event queue until the sleep is due.
-function sleepWaitedFor(sleep Count) returns Count
-	let until = __Raw.loadAcquire(__Raw.loadWord(sleep, offset: sleepSchedulerOffset), offset: schedTakeUntilOffset)
-	return set if until == __Raw.loadWord(sleep, offset: sleepDueOffset) else unset
+function sleepWaitedFor(sleep __Address) returns Count
+	let until = __Raw.loadAcquireAt(__Raw.loadAddress(sleep, offset: sleepSchedulerOffset), offset: schedTakeUntilOffset)
+	return set if until == __Raw.loadWordAt(sleep, offset: sleepDueOffset) else unset
 end 'sleepWaitedFor'
 
 // wordStored gives the word as it was before the first look let the storer store it. It waits for the storer under the lock that every
 // thread that tells of a change takes, as each that stops or hands a processor on does, so the storer has to have its processor by then
 // and to need no other thread until the store is made.
-function wordStored(span Count) returns Count
-	let word = __Raw.loadAcquire(span, offset: spanWatchedOffset)
+function wordStored(span __Address) returns Count
+	let word = __Raw.loadAcquireAt(span, offset: spanWatchedOffset)
 	if firstLook(span) then notesleep(span, offset: spanStoredNoteOffset)
 	return word
 end 'wordStored'
 
 // onlyPartyRuns is whether the party has started and every other processor is idle, with no other thread on its way to its stop.
-function onlyPartyRuns(span Count) returns Count
+function onlyPartyRuns(span __Address) returns Count
 	let scheduler = schedulerOfThread()
-	let started = __Raw.loadAcquire(span, offset: spanStartedOffset) == set
-	let idle = __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset)
+	let started = __Raw.loadAcquireAt(span, offset: spanStartedOffset) == set
+	let idle = __Raw.loadAcquireAt(scheduler, offset: schedIdleProcCountOffset)
 	let others = __Raw.wrappingSub(procCount(scheduler), right: 1)
 	return set if started and idle == others and threadsRunning(scheduler) == partyRunning else unset
 end 'onlyPartyRuns'
 
-function parkerWaits(span Count) returns Count
-	let status = __Raw.loadAcquire(__Raw.loadWord(span, offset: spanWatchedOffset), offset: greenStatusOffset)
+function parkerWaits(span __Address) returns Count
+	let status = __Raw.loadAcquire(__Raw.loadWordAt(span, offset: spanWatchedOffset), offset: greenStatusOffset)
 	_ = firstLook(span)
 	return set if status == greenWaiting else unset
 end 'parkerWaits'
 
 // leaverStopped is whether the thread that ran the leaver has stopped.
-function leaverStopped(span Count) returns Count
+function leaverStopped(span __Address) returns Count
 	let running = threadsRunning(schedulerOfThread())
 	_ = firstLook(span)
 	return set if running == restRunning else unset
 end 'leaverStopped'
 
 // firstLook lets the watched party go at the watch's first look, and says whether this is it.
-function firstLook(span Count) returns bool
-	if __Raw.loadWord(span, offset: spanHasLookedOffset) == set then return false
-	__Raw.storeWord(span, offset: spanHasLookedOffset, value: set)
+function firstLook(span __Address) returns bool
+	if __Raw.loadWordAt(span, offset: spanHasLookedOffset) == set then return false
+	__Raw.storeWordAt(span, offset: spanHasLookedOffset, value: set)
 	notewakeup(span, offset: spanLookedNoteOffset)
 	return true
 end 'firstLook'
 
 // storer stores the word once the watch has looked at it, and tells of the store as a test's own thread does. It says that it is ready by
 // a note, and keeps its processor until the store is made (wordStored).
-function storer(g Count) returns Count
-	let span = greenArgument(g, index: 0)
+function storer(g __Address) returns Count
+	let span = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 	notewakeup(span, offset: spanReadyNoteOffset)
 	notesleep(span, offset: spanLookedNoteOffset)
-	__Raw.storeRelease(span, offset: spanWatchedOffset, value: set)
+	__Raw.storeReleaseAt(span, offset: spanWatchedOffset, value: set)
 	notewakeup(span, offset: spanStoredNoteOffset)
 	testStateChanged(schedulerOfThread())
 	return 0
 end 'storer'
 
 // parker gives itself to the watch to look at, and parks once it has.
-function parker(g Count) returns Count
-	let span = greenArgument(g, index: 0)
-	__Raw.storeWord(span, offset: spanWatchedOffset, value: g)
+function parker(g __Address) returns Count
+	let span = greenArgument(__Raw.addressBits(g), index: 0)
+	__Raw.storeWord(span, offset: spanWatchedOffset, value: __Raw.addressBits(g))
 	awaitLook(span)
 	greenPark(awaitsWaitReason, subject: noParkSubject)
 	return 0
 end 'parker'
 
 // leaver finishes once the watch has looked.
-function leaver(g Count) returns Count
-	awaitLook(greenArgument(g, index: 0))
+function leaver(g __Address) returns Count
+	awaitLook(greenArgument(__Raw.addressBits(g), index: 0))
 	return 0
 end 'leaver'
 
@@ -195,7 +195,7 @@ end 'leaver'
 function awaitLook(span Count)
 	__Raw.storeRelease(span, offset: spanStartedOffset, value: set)
 	testStateChanged(schedulerOfThread())
-	notesleep(span, offset: spanLookedNoteOffset)
+	notesleep(__Raw.addressFromBits(span), offset: spanLookedNoteOffset)
 end 'awaitLook'
 
 // wasm32-wasi has one thread and no scheduler.

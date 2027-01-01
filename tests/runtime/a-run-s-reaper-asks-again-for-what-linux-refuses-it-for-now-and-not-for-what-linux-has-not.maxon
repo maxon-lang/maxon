@@ -112,12 +112,12 @@
 
 	let everyCall = 0xFFFFFFFF as Count
 
-	function ruleOf(answers Count, kind Count) returns Count
-		return fieldAt(answers, offset: headedBytes(rulesOffset, count: kind, each: ruleBytes))
+	function ruleOf(answers __Address, kind Count) returns Count
+		return fieldAt(__Raw.addressBits(answers), offset: headedBytes(rulesOffset, count: kind, each: ruleBytes))
 	end 'ruleOf'
 
 	// refuses has the next calls of a kind, so many, fail with an errno, and counts the kind anew.
-	function refuses(answers Count, kind Count, errno Count, calls Count = everyCall)
+	function refuses(answers __Address, kind Count, errno Count, calls Count = everyCall)
 		let rule = ruleOf(answers, kind: kind)
 		__Raw.storeRelease(rule, offset: ruleLeftOffset, value: 0)
 		__Raw.storeRelease(rule, offset: ruleErrnoOffset, value: errno)
@@ -125,20 +125,20 @@
 		__Raw.storeRelease(rule, offset: ruleLeftOffset, value: calls)
 	end 'refuses'
 
-	function refusesNoMore(answers Count, kind Count)
+	function refusesNoMore(answers __Address, kind Count)
 		__Raw.storeRelease(ruleOf(answers, kind: kind), offset: ruleLeftOffset, value: 0)
 	end 'refusesNoMore'
 
-	function counted(answers Count, kind Count) returns Count
+	function counted(answers __Address, kind Count) returns Count
 		return __Raw.loadAcquire(ruleOf(answers, kind: kind), offset: ruleCountOffset)
 	end 'counted'
 
 	// answersCalls answers each call that is handed over, up to the open of answersOver. It waits in the system for each, so a call alone ends it, and the
 	// count of the live boxes at the program's end waits for it as for every thread of the scheduler's (quiesceForCount).
-	function answersCalls(context Count)
+	function answersCalls(context __Address)
 		let answers = testThreadArgument(context)
-		let calls = __Raw.loadWord(answers, offset: callsOffset)
-		let call = __Raw.frameBuffer(handedBytes)
+		let calls = __Raw.loadWordAt(answers, offset: callsOffset)
+		let call = __Raw.frameBufferAt(handedBytes)
 		var over = false
 		while not over 'answers'
 			if handedCallTaken(calls, call: call) 'taken'
@@ -151,7 +151,7 @@
 		endTestThread(context)
 	end 'answersCalls'
 
-	function errnoFor(answers Count, call Count) returns Count
+	function errnoFor(answers __Address, call __Address) returns Count
 		let kind = kindOf(answers, call: call)
 		if kind == noKind then return 0
 		let rule = ruleOf(answers, kind: kind)
@@ -190,9 +190,9 @@
 		end 'ends'
 	end 'killed'
 
-	function kindOf(answers Count, call Count) returns Count
+	function kindOf(answers __Address, call __Address) returns Count
 		let maker = handedCallMaker(call)
-		let reaper = __Raw.loadAcquire(answers, offset: reaperOffset)
+		let reaper = __Raw.loadAcquireAt(answers, offset: reaperOffset)
 		if reaper != 0 and maker != reaper then return noKind
 		// A thread of this program's own.
 		if reaper == 0 and not failed(__Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: maker, arg3: noSignal)) then return noKind
@@ -202,7 +202,7 @@
 		if path == "/proc/{maker}/stat" then return ownStat
 		if path.endsWith("/children") then return walked
 		if path.endsWith("/cmdline") then return argumentsRead
-		let read = __Raw.loadAcquire(answers, offset: readOffset)
+		let read = __Raw.loadAcquireAt(answers, offset: readOffset)
 		if read != 0 then return otherStat if path == "/proc/{read}/stat" else noKind
 		return otherStat if path.startsWith("/proc/") and path.endsWith("/stat") and not path.contains("/task/") else noKind
 	end 'kindOf'
@@ -222,11 +222,11 @@ function main() returns ExitCode
 		if not schedPin() then panic("main cannot keep its thread")
 		let answers = keep(answersBytes)
 		fillWords(answers, bytes: answersBytes, word: 0)
-		let numbers = __Raw.frameBuffer(2 * wordBytes)
-		__Raw.storeWord(numbers, offset: 0, value: linuxSysOpenat)
-		__Raw.storeWord(numbers, offset: wordBytes, value: linuxSysPpoll)
-		__Raw.storeWord(answers, offset: callsOffset, value: callsOfNumbersHandedOver(numbers, count: 2))
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("answersCalls"), argument: answers)
+		let numbers = __Raw.frameBufferAt(2 * wordBytes)
+		__Raw.storeWordAt(numbers, offset: 0, value: linuxSysOpenat)
+		__Raw.storeWordAt(numbers, offset: wordBytes, value: linuxSysPpoll)
+		__Raw.storeWordAt(answers, offset: callsOffset, value: callsOfNumbersHandedOver(numbers, count: 2))
+		_ = startTestThread(scheduler, code: __Raw.codeOf("answersCalls"), argument: answers)
 		workerKnown(answers)
 		workerUnread(answers)
 		workerEnded(answers)
@@ -239,7 +239,7 @@ function main() returns ExitCode
 		rendezvousClose(rendezvous)
 		if openPath(answersOver, flags: linuxOpenReadOnly, mode: 0) != __Raw.wrappingSub(0, right: linuxEnoent) then panic("the last open got another answer")
 		awaitCount(answers, offset: endedOffset, count: 1)
-		closeFd(__Raw.loadWord(answers, offset: callsOffset))
+		closeFd(__Raw.loadWordAt(answers, offset: callsOffset))
 		_ = schedUnpin()
 	#endif
 	return 0
@@ -264,7 +264,7 @@ end 'main'
 
 	// workerKnown ends the thread that serves a worker whose library has written over its arguments. The worker is known by the place of them then, which the
 	// reaper notes as the worker starts, once a stat says that it has executed.
-	function workerKnown(answers Count)
+	function workerKnown(answers __Address)
 		refuses(answers, kind: otherStat, errno: errnoTooManyFiles, calls: refusedReads)
 		var c = opensThreads()
 		if counted(answers, kind: otherStat) == 0 then panic("the reaper did not read the worker's stat")
@@ -292,7 +292,7 @@ end 'main'
 		return "a result"
 	end 'ended'
 
-	function workerUnread(answers Count)
+	function workerUnread(answers __Address)
 		refuses(answers, kind: otherStat, errno: linuxEnoent)
 		var c = opensThreads()
 		let reads = counted(answers, kind: otherStat)
@@ -304,7 +304,7 @@ end 'main'
 		reaperOver(reaperOpened)
 	end 'workerUnread'
 
-	function workerEnded(answers Count)
+	function workerEnded(answers __Address)
 		refuses(answers, kind: argumentsRead, errno: 0)
 		var c = try Threads.open() otherwise 'ended'
 			argumentsAsked(answers)
@@ -314,14 +314,14 @@ end 'main'
 		c.close()
 	end 'workerEnded'
 
-	function argumentsAsked(answers Count)
+	function argumentsAsked(answers __Address)
 		let reads = counted(answers, kind: argumentsRead)
 		refusesNoMore(answers, kind: argumentsRead)
 		if reads == 0 then panic("the reaper did not read the worker's arguments")
 		print("a start asks again and again for the arguments of a worker that has ended: {reads > repeatedReads}\n")
 	end 'argumentsAsked'
 
-	function childrenUnlisted(answers Count, rendezvous Count)
+	function childrenUnlisted(answers __Address, rendezvous Count)
 		refuses(answers, kind: childrenListed, errno: linuxEnoent)
 		let handle = memberRun(runLine, port: portOfRendezvous(rendezvous))
 		let member = heldMember(rendezvous, line: runLine, step: "the run's child")
@@ -337,8 +337,8 @@ end 'main'
 	end 'childrenUnlisted'
 
 	// pollsRefused refuses a reaper each poll for a while, from one that a signal wakes it for. No two polls are nearer to each other than the pause.
-	function pollsRefused(answers Count, reaper Count)
-		__Raw.storeRelease(answers, offset: reaperOffset, value: reaper)
+	function pollsRefused(answers __Address, reaper Count)
+		__Raw.storeReleaseAt(answers, offset: reaperOffset, value: reaper)
 		let began = monotonicNanos()
 		refuses(answers, kind: polled, errno: linuxEinval)
 		if failed(signalProcess(reaper, signal: linuxSigchld)) then panic("the reaper took no signal")
@@ -346,14 +346,14 @@ end 'main'
 		let polls = counted(answers, kind: polled)
 		let passed = __Raw.wrappingSub(monotonicNanos(), right: began)
 		refusesNoMore(answers, kind: polled)
-		__Raw.storeRelease(answers, offset: reaperOffset, value: 0)
+		__Raw.storeReleaseAt(answers, offset: reaperOffset, value: 0)
 		if polls < 2 then panic("the reaper polled {polls} times")
 		print("a refused poll is made again after a pause: {polls <= __Raw.wrappingAdd(passed / (descendantPauseMicros * nanosPerMicro), right: 1)}\n")
 	end 'pollsRefused'
 
 	// programEnded kills a program that has a run, whose reaper is refused the calls of a kind, and gives how many there were once the reaper has ended, or, where the
 	// tree is to end, whether the run's child has ended by then.
-	function programEnded(answers Count, rendezvous Count, kind Count, errno Count, calls Count, ends bool) returns String
+	function programEnded(answers __Address, rendezvous Count, kind Count, errno Count, calls Count, ends bool) returns String
 		let argv = bytesWithOwnBox()
 		token(argv, text: ownPath())
 		token(argv, text: programVerb)
@@ -366,8 +366,8 @@ end 'main'
 		let memberOpened = opened(memberPid(member))
 		let reaper = parentOf(memberPid(member))
 		let reaperOpened = opened(reaper)
-		__Raw.storeRelease(answers, offset: readOffset, value: memberPid(member))
-		__Raw.storeRelease(answers, offset: reaperOffset, value: reaper)
+		__Raw.storeReleaseAt(answers, offset: readOffset, value: memberPid(member))
+		__Raw.storeReleaseAt(answers, offset: reaperOffset, value: reaper)
 		refuses(answers, kind: kind, errno: errno, calls: calls)
 		_ = signalProcess(memberPid(program), signal: killSignal)
 		reaperOver(reaperOpened)
@@ -375,8 +375,8 @@ end 'main'
 		refusesNoMore(answers, kind: kind)
 		if count == 0 then panic("the reaper was refused nothing")
 		let told = "{osProcessWait(memberOpened, ms: 0) == processWaitEnded}" if ends else "{count}"
-		__Raw.storeRelease(answers, offset: readOffset, value: 0)
-		__Raw.storeRelease(answers, offset: reaperOffset, value: 0)
+		__Raw.storeReleaseAt(answers, offset: readOffset, value: 0)
+		__Raw.storeReleaseAt(answers, offset: reaperOffset, value: 0)
 		osProcessClose(memberOpened)
 		memberLetGo(member)
 		memberLetGo(program)

@@ -11,32 +11,32 @@ let testRangeBytes = 67108864 as Count
 let testRanges = 6 as Count
 
 // testFinds panics where an address finds another arena than the one it lies in.
-function testFinds(pages Count, address Count, arena Count)
+function testFinds(pages __Address, address __Address, arena __Address)
 	let found = arenaOf(pages, address: address)
-	if found != arena then panic("the address {address} of the arena at {arena} finds the one at {found}")
+	if found != arena then panic("the address {__Raw.addressBits(address)} of the arena at {__Raw.addressBits(arena)} finds the one at {__Raw.addressBits(found)}")
 end 'testFinds'
 
 // testArena panics where a byte of an arena of a number of ranges, at one end of it or beside a boundary, finds another.
-function testArena(pages Count, arena Count, ranges Count)
+function testArena(pages __Address, arena __Address, ranges Count)
 	let past = pageAddress(arena, page: shiftedUp(ranges, bits: arenaRangeShift - pageShift))
 	testFinds(pages, address: arena, arena: arena)
-	testFinds(pages, address: __Raw.wrappingSub(past, right: 1), arena: arena)
-	var boundary = alignedUp(arena, unit: testRangeBytes)
+	testFinds(pages, address: __Raw.displaceBack(past, bytes: 1), arena: arena)
+	var boundary = __Raw.addressFromBits(alignedUp(__Raw.addressBits(arena), unit: testRangeBytes))
 	while boundary < past 'boundaries'
-		testFinds(pages, address: __Raw.wrappingSub(boundary, right: 1), arena: arena)
+		testFinds(pages, address: __Raw.displaceBack(boundary, bytes: 1), arena: arena)
 		testFinds(pages, address: boundary, arena: arena)
-		boundary = __Raw.wrappingAdd(boundary, right: testRangeBytes)
+		boundary = __Raw.displace(boundary, bytes: testRangeBytes)
 	end 'boundaries'
 end 'testArena'
 
 // testArenasEntered enters the three arenas under the page heap's lock and gives the lowest.
-function testArenasEntered(pages Count) returns Count
+function testArenasEntered(pages __Address) returns __Address
 	// A release group holds whole system pages, and the system maps an arena only from the start of one.
 	let group = runBytes(releaseGroupPages(physPageSize()))
 	lockHeap(pages, offset: pagesLockOffset)
-	let first = __Raw.wrappingAdd(alignedUp(reservedBlock(pages, bytes: testRanges * testRangeBytes), unit: testRangeBytes), right: group)
-	let second = __Raw.wrappingAdd(first, right: testRangeBytes)
-	arenaAt(pages, arena: __Raw.wrappingAdd(second, right: testRangeBytes), total: arenaPages * 2)
+	let first = __Raw.addressFromBits(__Raw.wrappingAdd(alignedUp(__Raw.addressBits(reservedBlock(pages, bytes: testRanges * testRangeBytes)), unit: testRangeBytes), right: group))
+	let second = __Raw.displace(first, bytes: testRangeBytes)
+	arenaAt(pages, arena: __Raw.displace(second, bytes: testRangeBytes), total: arenaPages * 2)
 	arenaAt(pages, arena: second, total: arenaPages)
 	arenaAt(pages, arena: first, total: arenaPages)
 	unlockHeap(pages, offset: pagesLockOffset)
@@ -45,9 +45,9 @@ end 'testArenasEntered'
 
 function main() returns ExitCode
 	let pages = runningPages()
-	let first = callOnWorkerStack(__Raw.codeAddress("testArenasEntered"), word: pages)
-	let second = __Raw.wrappingAdd(first, right: testRangeBytes)
-	let third = __Raw.wrappingAdd(second, right: testRangeBytes)
+	let first = __Raw.addressFromBits(callOnWorkerStack(__Raw.codeOf("testArenasEntered"), word: pages))
+	let second = __Raw.displace(first, bytes: testRangeBytes)
+	let third = __Raw.displace(second, bytes: testRangeBytes)
 	testArena(pages, arena: first, ranges: 1)
 	testArena(pages, arena: second, ranges: 1)
 	testArena(pages, arena: third, ranges: 2)

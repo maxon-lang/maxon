@@ -18,11 +18,11 @@ service HeldChild has stopPolicy Drain
 	end 'create'
 
 	// looks keeps its message until the service was asked to stop, writes the parent it has then at given, and sets looked.
-	export function looks(given Count, looked Count)
+	export function looks(given __Address, looked __Address)
 		let own = runningService()
 		watchUntil(__Raw.codeAddress("stopAsked"), argument: own)
-		__Raw.storeWord(given, offset: 0, value: parentOf(own))
-		__Raw.storeRelease(looked, offset: 0, value: set)
+		__Raw.storeAddress(given, offset: 0, value: parentOf(__Raw.addressFromBits(own)))
+		__Raw.storeReleaseAt(looked, offset: 0, value: set)
 		testStateChanged(schedulerOfThread())
 	end 'looks'
 end 'HeldChild'
@@ -98,8 +98,8 @@ function main() returns ExitCode
 	let maker = spawn Maker.create()
 	maker.stop()
 	let finishing = newHandService()
-	let finished = serviceStopped(handleOf(finishing))
-	_ = handSend(finishing, code: __Raw.codeAddress("finishes"))
+	let finished = serviceStopped(handleOf(__Raw.addressBits(finishing)))
+	_ = handSend(finishing, code: __Raw.codeOf("finishes"))
 	_ = asyncAwait(finished)
 	let risky = try spawn Risky.create(false) otherwise panic("the factory threw")
 	risky.stop()
@@ -110,9 +110,9 @@ function main() returns ExitCode
 end 'main'
 
 // finishes is the last behaviour of a closed service, which runs its finish.
-function finishes(record Count) returns Count
+function finishes(record __Address) returns Count
 	handStarts(record)
-	handClose(__Raw.loadWord(record, offset: recordWordOffset(0)))
+	handClose(__Raw.loadAddress(record, offset: recordWordOffset(0)))
 	_ = await async endsChild(runningService(), kind: "a coroutine of a finish")
 	handEnds(record)
 	return 0
@@ -125,8 +125,8 @@ function endsChild(parent Count, kind String) returns bool
 	let child = spawn HeldChild.create()
 	try child.looks(saw, looked: looked) otherwise panic("a live service takes the send")
 	child.stop()
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: looked)
-	let given = __Raw.loadWord(saw, offset: 0)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(looked))
+	let given = __Raw.loadWordAt(saw, offset: 0)
 	free(saw)
 	free(looked)
 	if given != parent then panic("a child stopped by {kind} has the parent {given}, not {parent}")
@@ -139,9 +139,9 @@ function stopAsked(svc Count) returns Count
 end 'stopAsked'
 
 // parentOf is the service that a service's end is told to, or noService for a service with no parent.
-function parentOf(svc Count) returns Count
-	if (__Raw.loadAcquire(svc, offset: serviceChildrenOffset) and serviceParented) == 0 then return noService
-	return __Raw.loadWord(svc, offset: serviceParentOffset)
+function parentOf(svc __Address) returns __Address
+	if (__Raw.loadAcquireAt(svc, offset: serviceChildrenOffset) and serviceParented) == 0 then return __Raw.nullAddress()
+	return __Raw.loadAddress(svc, offset: serviceParentOffset)
 end 'parentOf'
 
 function endsInAnother(parent Count) returns bool
@@ -149,18 +149,18 @@ function endsInAnother(parent Count) returns bool
 end 'endsInAnother'
 
 // endsOnceCancelled sets the word at started and sleeps until it is cancelled, then ends its child and clears the word.
-function endsOnceCancelled(parent Count, started Count) returns bool
-	__Raw.storeRelease(started, offset: 0, value: set)
-	_ = napUntilCancelled(0)
+function endsOnceCancelled(parent Count, started __Address) returns bool
+	__Raw.storeReleaseAt(started, offset: 0, value: set)
+	_ = napUntilCancelled(__Raw.nullAddress())
 	let ended = endsChild(parent, kind: "a cancelled coroutine")
-	__Raw.storeRelease(started, offset: 0, value: unset)
+	__Raw.storeReleaseAt(started, offset: 0, value: unset)
 	return ended
 end 'endsOnceCancelled'
 
 // endsInLoop runs a loop whose index on a helper ends a child.
 function endsInLoop(parent Count, coroutine bool, kind String)
-	let env = newLoop(0, argument: 0, reason: 0)
-	__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+	let env = newLoop(__Raw.nullCode(), argument: __Raw.nullAddress(), reason: 0)
+	__Raw.storeAddressRelease(env, offset: loopCallerOffset, value: greenCurrent())
 	parallel _ in 0 upto loopIndices 'indices'
 		if helperTakesIndex(env) 'helper'
 			if coroutine 'coroutine'
@@ -170,7 +170,7 @@ function endsInLoop(parent Count, coroutine bool, kind String)
 			end 'itself'
 		end 'helper'
 	end 'indices'
-	if __Raw.loadAcquire(env, offset: loopHelperOffset) == noGreen then panic("the loop ran on no helper")
+	if __Raw.loadAcquireAt(env, offset: loopHelperOffset) == noGreen then panic("the loop ran on no helper")
 	free(env)
 end 'endsInLoop'
 

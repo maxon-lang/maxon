@@ -40,43 +40,43 @@ end 'main'
 // heldAdoption has a message of a parent adopt a child, which ends itself and drops its last hold while the adoption is held, as its last
 // behaviour does, and says whether the child completed meanwhile. It has completed once the adoption is over, and then the table gives
 // its record to a new service, and never the live parent's.
-function heldAdoption(scheduler Count, hold Count) returns bool
+function heldAdoption(scheduler __Address, hold Count) returns bool
 	testHoldsChange(scheduler, clear: 0, add: hold)
 	let parent = newHandService()
 	let child = newHandService()
-	let handle = handleOf(child)
+	let handle = handleOf(__Raw.addressBits(child))
 	let given = alloc(adoptsBytes)
 	let called = newWord()
 	let goes = newWord()
-	__Raw.storeWord(given, offset: adoptsChildOffset, value: handle)
-	__Raw.storeWord(given, offset: adoptsCalledOffset, value: called)
-	__Raw.storeWord(given, offset: adoptsGoesOffset, value: goes)
-	let message = handRecord(parent, code: __Raw.codeAddress("adopts"))
-	__Raw.storeWord(message, offset: recordWordOffset(1), value: given)
-	_ = serviceReserve(handleOf(parent))
+	__Raw.storeWordAt(given, offset: adoptsChildOffset, value: handle)
+	__Raw.storeAddress(given, offset: adoptsCalledOffset, value: called)
+	__Raw.storeAddress(given, offset: adoptsGoesOffset, value: goes)
+	let message = handRecord(parent, code: __Raw.codeOf("adopts"))
+	__Raw.storeAddress(message, offset: recordWordOffset(1), value: given)
+	_ = serviceReserve(handleOf(__Raw.addressBits(parent)))
 	serviceAcquire(message, goesOn: unset)
 	enterBlocking()
-	holdUntil(scheduler, hold: hold, bits: testEndHeld, value: testEndHeld)
+	holdUntil(__Raw.addressBits(scheduler), hold: hold, bits: testEndHeld, value: testEndHeld)
 	exitBlocking()
 	handClose(child)
 	serviceOwnEnded(child)
-	serviceFreed(child)
+	serviceFreed(__Raw.addressBits(child))
 	flushMine()
-	let meanwhile = not serviceLive(child, given: handle)
+	let meanwhile = not serviceLive(__Raw.addressBits(child), given: handle)
 	testHoldsChange(scheduler, clear: hold, add: 0)
 	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
-	if serviceLive(child, given: handle) then panic("a service that has ended was not completed once its adoption was over")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(called))
+	if serviceLive(__Raw.addressBits(child), given: handle) then panic("a service that has ended was not completed once its adoption was over")
 	var childGiven = false
 	for i in 0 upto takesAfter 'takes'
-		let record = tableTake()
+		let record = __Raw.addressFromBits(tableTake())
 		if record == child then childGiven = true
 		if record == parent then panic("the record of a live service was given to a new one")
-		if not childGiven and graceOver(scheduler) == unset then watchUntil(__Raw.codeAddress("graceOver"), argument: scheduler)
+		if not childGiven and graceOver(scheduler) == unset then watchUntil(__Raw.codeAddress("graceOver"), argument: __Raw.addressBits(scheduler))
 	end 'takes'
 	if not childGiven then panic("the record of the adopted service was not given to a new one")
-	let ended = serviceStopped(handleOf(parent))
-	__Raw.storeRelease(goes, offset: 0, value: set)
+	let ended = serviceStopped(handleOf(__Raw.addressBits(parent)))
+	__Raw.storeReleaseAt(goes, offset: 0, value: set)
 	testStateChanged(scheduler)
 	_ = asyncAwait(ended)
 	free(given)
@@ -86,13 +86,13 @@ function heldAdoption(scheduler Count, hold Count) returns bool
 end 'heldAdoption'
 
 // adopts is the parent's one message: it adopts the child, and keeps the parent live until it is told to go.
-function adopts(record Count) returns Count
+function adopts(record __Address) returns Count
 	handStarts(record)
-	handClose(__Raw.loadWord(record, offset: recordWordOffset(0)))
-	let given = __Raw.loadWord(record, offset: recordWordOffset(1))
-	_ = serviceAdopt(__Raw.loadWord(given, offset: adoptsChildOffset))
+	handClose(__Raw.loadAddress(record, offset: recordWordOffset(0)))
+	let given = __Raw.loadAddress(record, offset: recordWordOffset(1))
+	_ = serviceAdopt(__Raw.loadWordAt(given, offset: adoptsChildOffset))
 	flushMine()
-	inCallUntilSet(__Raw.loadWord(given, offset: adoptsCalledOffset), goes: __Raw.loadWord(given, offset: adoptsGoesOffset))
+	inCallUntilSet(__Raw.loadAddress(given, offset: adoptsCalledOffset), goes: __Raw.loadAddress(given, offset: adoptsGoesOffset))
 	handEnds(record)
 	return 0
 end 'adopts'
@@ -100,13 +100,13 @@ end 'adopts'
 // flushMine gives the table the records that ended on the thread's processor, where one did: the child's ends on the
 // processor of whichever of its end and its adoption completes it.
 function flushMine()
-	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
-	if __Raw.loadWord(proc, offset: procServicesEndedOffset) != noServiceRecord then flushEndedServices(proc)
+	let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
+	if __Raw.loadAddress(proc, offset: procServicesEndedOffset) != __Raw.nullAddress() then flushEndedServices(proc)
 end 'flushMine'
 
 // graceOver is whether the grace period of the table's sealed records has passed.
-function graceOver(scheduler Count) returns Count
-	return set if gracePassed(__Raw.loadWord(scheduler, offset: schedServiceTableOffset), scheduler: scheduler) else unset
+function graceOver(scheduler __Address) returns Count
+	return set if gracePassed(__Raw.addressBits(__Raw.loadAddress(scheduler, offset: schedServiceTableOffset)), scheduler: __Raw.addressBits(scheduler)) else unset
 end 'graceOver'
 
 // unsupported-targets: wasm32-wasi

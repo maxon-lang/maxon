@@ -25,31 +25,31 @@ function main() returns ExitCode
 	_ = raiseThreadNice(start)
 	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testStartOffset, value: start)
-	__Raw.storeWord(shared, offset: testSameOffset, value: 0)
-	__Raw.storeWord(shared, offset: testReadOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testStartOffset, value: start)
+	__Raw.storeWordAt(shared, offset: testSameOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testReadOffset, value: 0)
 	for _ in 0 upto testReaders 'readers'
 		let reader = greenSpawn(__Raw.codeAddress("testReader"))
-		greenSetArgument(reader, index: 0, value: shared)
-		greenReady(reader)
+		greenSetArgument(reader, index: 0, value: __Raw.addressBits(shared))
+		greenReady(__Raw.addressFromBits(reader))
 	end 'readers'
 	return 0
 end 'main'
 
 function testReader(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
 	// A blocking call, which keeps the drain from its end: a reader that slept parked would let the last processor idle. The watch looks
 	// again as each thread stops running, main's as it retires among them.
-	watchUntil(__Raw.codeAddress("mainHasReturned"), argument: schedulerOfThread())
-	if osPriority() == __Raw.loadWord(shared, offset: testStartOffset) then _ = __Raw.atomicAdd(shared, offset: testSameOffset, value: 1)
-	if __Raw.atomicAdd(shared, offset: testReadOffset, value: 1) != testReaders - 1 then return 0
-	let same = __Raw.loadAcquire(shared, offset: testSameOffset)
+	watchUntil(__Raw.codeAddress("mainHasReturned"), argument: __Raw.addressBits(schedulerOfThread()))
+	if osPriority() == __Raw.loadWordAt(shared, offset: testStartOffset) then _ = __Raw.atomicAddAt(shared, offset: testSameOffset, value: 1)
+	if __Raw.atomicAddAt(shared, offset: testReadOffset, value: 1) != testReaders - 1 then return 0
+	let same = __Raw.loadAcquireAt(shared, offset: testSameOffset)
 	free(shared)
 	print("{same} of {testReaders} green threads that outlast main read the nice value the program started with\n")
 	if same != testReaders then panic("a green thread ran on main's own thread after main returned pinned to it")
 	return 0
 end 'testReader'
 
-function mainHasReturned(scheduler Count) returns Count
-	return set if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset else unset
+function mainHasReturned(scheduler __Address) returns Count
+	return set if __Raw.loadAcquireAt(scheduler, offset: schedMainEndedOffset) != unset else unset
 end 'mainHasReturned'

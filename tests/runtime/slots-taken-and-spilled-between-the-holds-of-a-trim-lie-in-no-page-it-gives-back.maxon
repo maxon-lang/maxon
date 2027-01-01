@@ -78,11 +78,11 @@ function main() returns ExitCode
 	let threads = alloc((churners + 2) * wordBytes)
 	let smalls = alloc(mainSmalls * wordBytes)
 	for index in 0 upto churners 'records'
-		let record = __Raw.wrappingAdd(records, right: index * partyBytes)
-		__Raw.storeWord(record, offset: partySharedOffset, value: shared)
-		__Raw.storeWord(record, offset: partyTableOffset, value: table)
-		__Raw.storeWord(record, offset: partyFirstOffset, value: index * partyPlaces)
-		__Raw.storeWord(record, offset: partySmallsOffset, value: alloc(partySmalls * wordBytes))
+		let record = __Raw.displace(records, bytes: index * partyBytes)
+		__Raw.storeAddress(record, offset: partySharedOffset, value: shared)
+		__Raw.storeAddress(record, offset: partyTableOffset, value: table)
+		__Raw.storeWordAt(record, offset: partyFirstOffset, value: index * partyPlaces)
+		__Raw.storeAddress(record, offset: partySmallsOffset, value: alloc(partySmalls * wordBytes))
 	end 'records'
 	leaveIdle()
 	let liveBefore = liveBoxes()
@@ -91,29 +91,29 @@ function main() returns ExitCode
 	holdTrims(scheduler, pages: pages)
 	takeSmalls(smalls, count: mainSmalls)
 	dropSmalls(smalls, count: mainSmalls)
-	flushStacks(heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)))
+	flushStacks(heapMade(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)))
 	countGiven(pages)
 	fillSpares(pages)
-	if __Raw.loadAcquire(pages, offset: pagesCoveredOffset) == 0 then panic("the small boxes that main freed cover no page")
+	if __Raw.loadAcquireAt(pages, offset: pagesCoveredOffset) == 0 then panic("the small boxes that main freed cover no page")
 	splitTrims(scheduler, pages: pages)
 	for index in 0 upto churners 'start'
-		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("churner"), argument: __Raw.wrappingAdd(records, right: index * partyBytes)))
+		__Raw.storeAddress(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeOf("churner"), argument: __Raw.displace(records, bytes: index * partyBytes)))
 	end 'start'
-	__Raw.storeWord(threads, offset: churners * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("trimmer"), argument: shared))
-	__Raw.storeWord(threads, offset: (churners + 1) * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("watcher"), argument: shared))
-	__Raw.storeRelease(shared, offset: goOffset, value: set)
+	__Raw.storeAddress(threads, offset: churners * wordBytes, value: startTestThread(scheduler, code: __Raw.codeOf("trimmer"), argument: shared))
+	__Raw.storeAddress(threads, offset: (churners + 1) * wordBytes, value: startTestThread(scheduler, code: __Raw.codeOf("watcher"), argument: shared))
+	__Raw.storeReleaseAt(shared, offset: goOffset, value: set)
 	testStateChanged(scheduler)
 	for index in 0 upto churners + 2 'stopped'
-		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+		awaitStopped(__Raw.loadAddress(threads, offset: index * wordBytes))
 	end 'stopped'
 	requireNoneClaimed(pages)
-	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	let frees = __Raw.displace(shared, bytes: freesOffset)
 	requireAccounted(table, places: places, liveBefore: liveBefore, taken: 0, freesBefore: freesBefore, frees: frees, when: "once every party had stopped")
 	for place in 0 upto places 'drop'
-		if __Raw.loadWord(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
+		if __Raw.loadWordAt(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
 	end 'drop'
 	for index in 0 upto churners 'free'
-		free(__Raw.loadWord(records, offset: index * partyBytes + partySmallsOffset))
+		free(__Raw.loadAddress(records, offset: index * partyBytes + partySmallsOffset))
 	end 'free'
 	free(smalls)
 	free(threads)
@@ -129,25 +129,25 @@ end 'main'
 function leaveIdle()
 	let boxes = allocUncounted(idleBoxes * wordBytes)
 	for at in 0 upto idleBoxes 'take'
-		__Raw.storeWord(boxes, offset: at * wordBytes, value: allocUncounted(idleBytes))
+		__Raw.storeAddress(boxes, offset: at * wordBytes, value: allocUncounted(idleBytes))
 	end 'take'
 	for at in 0 upto idleBoxes 'drop'
-		freeUncounted(__Raw.loadWord(boxes, offset: at * wordBytes))
+		freeUncounted(__Raw.loadAddress(boxes, offset: at * wordBytes))
 	end 'drop'
 	freeUncounted(boxes)
-	flushStacks(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	flushStacks(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset))
 end 'leaveIdle'
 
 // churner takes and frees the small boxes and a box at each of its places, over and over, keeps a few of the last, and stops.
-function churner(context Count) returns Count
+function churner(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
-	let shared = __Raw.loadWord(record, offset: partySharedOffset)
-	let table = __Raw.loadWord(record, offset: partyTableOffset)
-	let first = __Raw.loadWord(record, offset: partyFirstOffset)
-	let smalls = __Raw.loadWord(record, offset: partySmallsOffset)
-	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	let shared = __Raw.loadAddress(record, offset: partySharedOffset)
+	let table = __Raw.loadAddress(record, offset: partyTableOffset)
+	let first = __Raw.loadWordAt(record, offset: partyFirstOffset)
+	let smalls = __Raw.loadAddress(record, offset: partySmallsOffset)
+	let frees = __Raw.displace(shared, bytes: freesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: goOffset)))
 	for round in 0 upto rounds 'rounds'
 		takeSmalls(smalls, count: partySmalls)
 		for at in 0 upto partyPlaces 'take'
@@ -164,38 +164,38 @@ end 'churner'
 
 // trimmer trims the central record again and again, which finds pages covered at least at its first, main's, unless the churners
 // took a slot of each first.
-function trimmer(context Count) returns Count
+function trimmer(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: goOffset)))
 	let pages = runningPages()
-	__Raw.storeRelease(shared, offset: trimmingOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: trimmingOffset, value: set)
 	testStateChanged(schedulerOfThread())
 	for trim in 0 upto trims 'trims'
 		if trim != 0 then leaveIdle()
 		if trim mod 2 == 0 then stepToGives(pages)
 		trimCentral(pages)
 	end 'trims'
-	__Raw.storeRelease(shared, offset: trimmedOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: trimmedOffset, value: set)
 	endTestThread(context)
 	return 0
 end 'trimmer'
 
 // stepToGives runs rounds of a step until the trim is to give its pages back next, or none is under way.
-function stepToGives(pages Count)
+function stepToGives(pages __Address)
 	for _ in 0 upto mostSteps 'steps'
-		if not trimRound(pages, starts: true) or __Raw.loadAcquire(pages, offset: pagesTrimPhaseOffset) == trimGives then return
+		if not trimRound(pages, starts: true) or __Raw.loadAcquireAt(pages, offset: pagesTrimPhaseOffset) == trimGives then return
 	end 'steps'
 end 'stepToGives'
 
 // watcher looks at the central record's stacks while the trims run.
-function watcher(context Count) returns Count
+function watcher(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: trimmingOffset))
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: trimmingOffset)))
 	var looked = false
 	for _ in 0 upto looks 'looks'
-		if __Raw.loadAcquire(shared, offset: trimmedOffset) == set then break 'looks'
+		if __Raw.loadAcquireAt(shared, offset: trimmedOffset) == set then break 'looks'
 		requireStacks()
 		looked = true
 	end 'looks'

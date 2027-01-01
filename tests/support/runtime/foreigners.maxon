@@ -149,12 +149,12 @@
 	export function sectionReleased(worker Count)
 		foreignRoomLetGo(fieldAt(worker, offset: foreignSpareRoom))
 		foreignGivenBack(worker)
-		freeUncounted(worker)
+		freeUncounted(__Raw.addressFromBits(worker))
 	end 'sectionReleased'
 
 	// replyRead is foreignReplyRead of the section of such a record.
-	export function replyRead(worker Count, areaEnd Count, number Count, kind Count, answer Count) returns Count
-		return foreignReplyRead(wordAt(worker, offset: foreignSection), view: wordAt(worker, offset: foreignView), committed: fieldAt(worker, offset: foreignCommitted), areaEnd: areaEnd, number: number, kind: kind, answer: answer)
+	export function replyRead(worker Count, areaEnd Count, number Count, kind Count, answer __Address) returns Count
+		return foreignReplyRead(wordAt(worker, offset: foreignSection), view: wordAt(worker, offset: foreignView), committed: fieldAt(worker, offset: foreignCommitted), areaEnd: areaEnd, number: number, kind: kind, answer: __Raw.addressBits(answer))
 	end 'replyRead'
 
 	// drawn is the number after state in a sequence that a seed other than 0 begins (xorshift64).
@@ -199,13 +199,13 @@
 		export static function now() returns Held
 			let fds = listed("/proc/self/fd")
 			let descriptors = collectionLength(fds)
-			dropListing(fds)
+			dropListing(__Raw.addressBits(fds))
 			var children = 0 as Count
 			let tasks = listed("/proc/self/task")
 			for at in 0 upto collectionLength(tasks) 'threads'
 				children = __Raw.wrappingAdd(children, right: heldIn("{listedEntryName(tasks, index: at)}/children", part: " "))
 			end 'threads'
-			dropListing(tasks)
+			dropListing(__Raw.addressBits(tasks))
 			return Held{descriptors: descriptors, sections: heldIn("/proc/self/maps", part: foreignRoleName), children: children}
 		end 'now'
 
@@ -215,16 +215,16 @@
 		end 'since'
 	end 'Held'
 
-	function listed(directory String) returns Count
+	function listed(directory String) returns __Address
 		var refused = 0 as Count
-		let entries = osList(directory, suffix: "", errorAddress: __Raw.addressOf(refused))
+		let entries = __Raw.addressFromBits(osList(directory, suffix: "", errorAddress: __Raw.addressOf(refused)))
 		if refused != 0 then panic("{directory} was not listed: {refused}")
 		return entries
 	end 'listed'
 
-	function listedEntryName(entries Count, index Count) returns String
-		let entry = __Raw.wrappingAdd(collectionData(entries), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
-		return stringOfBytes(__Raw.stringBytesAt(entry, offset: 0), length: __Raw.stringLengthAt(entry, offset: 0))
+	function listedEntryName(entries __Address, index Count) returns String
+		let entry = __Raw.displace(collectionData(entries), bytes: collectionBytes(index, elementBytes: __Raw.stringSize()))
+		return stringOfBytes(__Raw.heldStringBytes(entry, offset: 0), length: __Raw.heldStringLength(entry, offset: 0))
 	end 'listedEntryName'
 
 	// workerSocket is the number of the worker's end of the socket pair, the one socket that the worker has.
@@ -238,7 +238,7 @@
 	export function readLinkTarget(path String) returns String
 		let cPath = cStringOf(path)
 		let room = allocUncounted(linuxPathBytes)
-		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: room, arg4: linuxPathBytes)
+		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: __Raw.addressBits(cPath), arg3: __Raw.addressBits(room), arg4: linuxPathBytes)
 		let text = stringOfBytes(room, length: 0 if failed(length) else length)
 		freeUncounted(room)
 		freeUncounted(cPath)
@@ -268,21 +268,21 @@
 	export function processThreads() returns Count
 		let tasks = listed("/proc/self/task")
 		let count = collectionLength(tasks)
-		dropListing(tasks)
+		dropListing(__Raw.addressBits(tasks))
 		return count
 	end 'processThreads'
 
 	// mappedKiB is how much address space the process has, by the VmSize that the system says of it.
 	export function mappedKiB() returns Count
 		let text = fileText("/proc/self/status")
-		let bytes = __Raw.stringBytes(text)
+		let bytes = __Raw.stringBytesAddress(text)
 		let named = "VmSize:"
 		var from = __Raw.wrappingSub(__Raw.wrappingAdd(stringFind(text, needle: named, from: 0), right: __Raw.stringLength(named)), right: 1)
-		while __Raw.loadByte(bytes, offset: from) < digitZero 'blanks'
+		while __Raw.loadByteAt(bytes, offset: from) < digitZero 'blanks'
 			from = __Raw.wrappingAdd(from, right: 1)
 		end 'blanks'
 		var until = from
-		while __Raw.loadByte(bytes, offset: until) >= digitZero and __Raw.loadByte(bytes, offset: until) <= digitNine 'digits'
+		while __Raw.loadByteAt(bytes, offset: until) >= digitZero and __Raw.loadByteAt(bytes, offset: until) <= digitNine 'digits'
 			until = __Raw.wrappingAdd(until, right: 1)
 		end 'digits'
 		return try decimalNumber(bytes, from: from, until: until) otherwise panic("/proc/self/status says no VmSize")
@@ -303,7 +303,7 @@
 	// fileText is the content of the file at a path.
 	export function fileText(path String) returns String
 		var length = 0 as Count
-		let room = try cgroupFileRoom(__Raw.stringBytes(path), pathLength: __Raw.stringLength(path), lengthAddress: __Raw.addressOf(length)) otherwise panic("{path} was not read")
+		let room = try __Raw.addressFromBits(cgroupFileRoom(__Raw.stringBytes(path), pathLength: __Raw.stringLength(path), lengthAddress: __Raw.addressOf(length))) otherwise panic("{path} was not read")
 		let text = stringOfBytes(room, length: length)
 		freeUncounted(room)
 		return text
@@ -334,7 +334,7 @@
 		known(worker, index: calledIndex, name: "pause", words: 0)
 		let killer = greenSpawn(__Raw.codeAddress("killsProcess"))
 		greenSetArgument(killer, index: 0, value: workerPid(worker))
-		greenReady(killer)
+		greenReady(__Raw.addressFromBits(killer))
 		let status = callOfWords(worker, index: calledIndex, words: 0)
 		_ = greenAwait(killer)
 		return status
@@ -353,12 +353,12 @@
 	// leftByLibrary is the id of a process that the library of a worker starts by a command and leaves running, for much longer than a test runs.
 	export function leftByLibrary(worker Count, command String = "sleep 600") returns Count
 		var refused = 0 as Count
-		let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-left-{osProcessId()}"
+		let path = "{osTemporaryPath(__Raw.localAddress(refused))}/maxon-left-{osProcessId()}"
 		if shellOf(worker, command: "{command} & echo $! > {path}") != 0 then panic("the shell of the test failed")
 		let said = osReadText(path, errorAddress: __Raw.addressOf(refused))
 		if refused != 0 then panic("{path} was not read: {refused}")
 		osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))
-		return decimalOf(stringOfBytes(__Raw.stringBytes(said), length: __Raw.wrappingSub(__Raw.stringLength(said), right: 1)))
+		return decimalOf(stringOfBytes(__Raw.stringBytesAddress(said), length: __Raw.wrappingSub(__Raw.stringLength(said), right: 1)))
 	end 'leftByLibrary'
 
 	let calledIndex = 200 as Count
@@ -449,9 +449,9 @@
 	let regionSizeOffset = 88 as Count
 
 	// ownIdentity is a new block with the identity of this program's image, for foreignLetRun; the caller frees it.
-	export function ownIdentity() returns Count
+	export function ownIdentity() returns __Address
 		let identity = allocUncounted(fileIdentityBytes)
-		if imageIdentity(osProcessId(), identity: identity) != 0 then panic("the program's image is unread")
+		if imageIdentity(osProcessId(), identity: __Raw.addressBits(identity)) != 0 then panic("the program's image is unread")
 		return identity
 	end 'ownIdentity'
 
@@ -497,7 +497,7 @@
 	export function descriptorsOf(pid Count) returns Count
 		let room = entriesBytes(descriptorsMost, each: descriptorEntryBytes)
 		let entries = allocUncounted(room)
-		let filled = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: descriptorsFlavor, arg3: 0, arg4: entries, arg5: room))
+		let filled = intResult(__Raw.importCall5("proc_pidinfo", arg1: pid, arg2: descriptorsFlavor, arg3: 0, arg4: entries, arg5: room))
 		freeUncounted(entries)
 		if filled == 0 or failed(filled) or filled == room then panic("the descriptors of {pid} were not listed")
 		return filled / descriptorEntryBytes
@@ -508,10 +508,10 @@
 		let info = allocUncounted(macosProcRegionPathInfoBytes)
 		var count = 0 as Count
 		var from = 0 as Count
-		while intResult(__Raw.callImport5("proc_pidinfo", arg1: osProcessId(), arg2: macosProcPidRegionPathInfo, arg3: from, arg4: info, arg5: macosProcRegionPathInfoBytes)) == macosProcRegionPathInfoBytes 'regions'
-			let size = __Raw.loadWord(info, offset: regionSizeOffset)
+		while intResult(__Raw.importCall5("proc_pidinfo", arg1: osProcessId(), arg2: macosProcPidRegionPathInfo, arg3: from, arg4: info, arg5: macosProcRegionPathInfoBytes)) == macosProcRegionPathInfoBytes 'regions'
+			let size = __Raw.loadWordAt(info, offset: regionSizeOffset)
 			if size == foreignSectionBytes then count = __Raw.wrappingAdd(count, right: 1)
-			from = __Raw.wrappingAdd(__Raw.loadWord(info, offset: regionAddressOffset), right: size)
+			from = __Raw.wrappingAdd(__Raw.loadWordAt(info, offset: regionAddressOffset), right: size)
 		end 'regions'
 		freeUncounted(info)
 		if from == 0 then panic("the regions of the test were not listed")
@@ -526,7 +526,7 @@
 		for at in 0 upto listed 'processes'
 			if kinfoParent(kinfoAt(block, index: at)) == osProcessId() then count = __Raw.wrappingAdd(count, right: 1)
 		end 'processes'
-		freeUncounted(block)
+		freeUncounted(__Raw.addressFromBits(block))
 		return count
 	end 'ownChildrenListed'
 
@@ -566,11 +566,11 @@
 	export function processSocketDescriptor(pid Count) returns Count
 		let room = entriesBytes(descriptorsMost, each: descriptorEntryBytes)
 		let entries = allocUncounted(room)
-		let filled = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: descriptorsFlavor, arg3: 0, arg4: entries, arg5: room))
+		let filled = intResult(__Raw.importCall5("proc_pidinfo", arg1: pid, arg2: descriptorsFlavor, arg3: 0, arg4: entries, arg5: room))
 		if filled == 0 or failed(filled) or filled == room then panic("the descriptors of the process {pid} were not listed")
 		var socket = 0 as Count
 		for at in 0 upto filled / descriptorEntryBytes 'descriptors'
-			let entry = fieldAt(entries, offset: entriesBytes(at, each: descriptorEntryBytes))
+			let entry = fieldAt(__Raw.addressBits(entries), offset: entriesBytes(at, each: descriptorEntryBytes))
 			let fd = __Raw.loadWord32(entry, offset: 0) and lowHalfMask
 			if fd > stderrFd and (__Raw.loadWord32(entry, offset: descriptorTypeOffset) and lowHalfMask) == socketDescriptorType then socket = fd
 		end 'descriptors'
@@ -623,9 +623,9 @@
 	export function joinJobOfOne()
 		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
 		let record = allocUncounted(jobRecordBytes)
-		__Raw.storeWord32(record, offset: jobLimitFlagsOffset, value: jobActiveProcess)
-		__Raw.storeWord32(record, offset: jobActiveProcessOffset, value: 1)
-		if dword(__Raw.callImport4("SetInformationJobObject", arg1: job, arg2: jobExtendedLimitInformation, arg3: record, arg4: jobRecordBytes)) == 0 then panic("the job of one process was not made")
+		__Raw.storeWord32At(record, offset: jobLimitFlagsOffset, value: jobActiveProcess)
+		__Raw.storeWord32At(record, offset: jobActiveProcessOffset, value: 1)
+		if dword(__Raw.importCall4("SetInformationJobObject", arg1: job, arg2: jobExtendedLimitInformation, arg3: record, arg4: jobRecordBytes)) == 0 then panic("the job of one process was not made")
 		freeUncounted(record)
 		if not ntSuccess(jobJoinStatus(job, process: currentProcess)) then panic("the test did not join its job")
 	end 'joinJobOfOne'

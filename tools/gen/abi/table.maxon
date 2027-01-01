@@ -70,6 +70,12 @@ let ownerNamedColumn = 2 as Count
 // everyNamedColumn is the column of a bitset row that holds the name of the value of every bit of every word of the set.
 let everyNamedColumn = 3 as Count
 
+// fieldToColumn is the column of a field row that names its files.
+let fieldToColumn = 7 as Count
+
+// reservedName is what a problem of a reserved field calls it.
+let reservedName = "reserved"
+
 // Dests are the files a row is written to.
 type Dests
 	var runtime as bool
@@ -84,7 +90,7 @@ type Dests
 
 	// fromRow reads the cell of a row that names its files.
 	static function fromRow(row tsv.Row, at Count) returns Dests throws tsv.CellError
-		var out = Dests{runtime: false, ir: false, backend: false, ast: false, debugger: false, toolchild: false, target: false, model: false, sidecar: false}
+		var out = Dests.none()
 		for word in row.column(at).splitOn() 'words'
 			let dest = try Dest.fromName(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: Dest.allCaseNames)
 			match dest 'dest'
@@ -101,6 +107,10 @@ type Dests
 		end 'words'
 		return out
 	end 'fromRow'
+
+	static function none() returns Dests
+		return Dests{runtime: false, ir: false, backend: false, ast: false, debugger: false, toolchild: false, target: false, model: false, sidecar: false}
+	end 'none'
 
 	static function runtimeOnly() returns Dests
 		return Dests{runtime: true, ir: false, backend: false, ast: false, debugger: false, toolchild: false, target: false, model: false, sidecar: false}
@@ -762,7 +772,7 @@ enum WidthRule
 end 'WidthRule'
 
 // FieldKind is what a field of a record holds. An area is the tail of a record: elements of one stride, as many as each box
-// has.
+// has. reserved is bytes that no row names, so that the fields past them keep their places.
 enum FieldKind
 	count
 	word
@@ -772,6 +782,7 @@ enum FieldKind
 	string
 	wide
 	area
+	reserved
 
 	function widthRule() returns WidthRule
 		return match self 'kind'
@@ -781,7 +792,8 @@ enum FieldKind
 			codeReference or
 			taggedReference gives WidthRule.word
 			string gives WidthRule.stringValue
-			wide gives WidthRule.declared
+			wide or
+			reserved gives WidthRule.declared
 			area gives WidthRule.strideRow
 		end 'kind'
 	end 'widthRule'
@@ -818,6 +830,17 @@ type FieldRow
 
 	static function fromRow(row tsv.Row, constAt Count) returns FieldRow throws tsv.CellError
 		let kind = try FieldKind.fromName(row.column(3)) otherwise throw row.notWord(3, words: FieldKind.allCaseNames)
+		var name = row.column(ownerNamedColumn)
+		var to = Dests.none()
+		if kind == FieldKind.reserved 'gap'
+			// It has no name and goes to no file.
+			for column in [ownerNamedColumn, fieldToColumn] 'unwritten'
+				if row.writes(column) then throw row.notWord(column, words: [tsv.noneCell.clone()])
+			end 'unwritten'
+			name = reservedName
+		end 'gap' else 'named'
+			to = try Dests.fromRow(row, at: fieldToColumn)
+		end 'named'
 		var extent = FieldExtent.absent
 		if row.writes(4) 'width'
 			match kind.widthRule() 'rule'
@@ -831,7 +854,7 @@ type FieldRow
 		if row.writes(5) then repeat = AbiCount.counted(try row.number(5))
 		var fixed = AbiCount.uncounted
 		if row.writes(6) then fixed = AbiCount.counted(try row.number(6))
-		return FieldRow{line: row.line, record: row.column(1), name: row.column(ownerNamedColumn), kind: kind, extent: extent, repeat: repeat, fixed: fixed, to: try Dests.fromRow(row, at: 7), doc: row.column(8), width: 0, alignment: 0, before: 0, offset: 0, constAt: constAt}
+		return FieldRow{line: row.line, record: row.column(1), name: name, kind: kind, extent: extent, repeat: repeat, fixed: fixed, to: to, doc: row.column(8), width: 0, alignment: 0, before: 0, offset: 0, constAt: constAt}
 	end 'fromRow'
 
 	// declaredBytes is the bytes that the field's extent cell writes, 0 where it writes none.
@@ -939,7 +962,7 @@ type Table
 
 	// addField adds a field, holding its place among the const rows until the size of a word is known (placeFields).
 	function addField(mutates self, consumes f FieldRow)
-		consts.push(Const.derived(f.name.clone(), value: 0, to: f.to.clone(), doc: f.doc.clone()))
+		if f.kind != FieldKind.reserved then consts.push(Const.derived(f.name.clone(), value: 0, to: f.to.clone(), doc: f.doc.clone()))
 		fields.push(f)
 	end 'addField'
 
@@ -955,7 +978,9 @@ type Table
 			f.before = try ends.get(f.record) otherwise 0
 			f.offset = alignedUp(f.before, alignment: f.alignment)
 			ends.upsert(f.record.clone(), value: f.past())
-			try consts.set(f.constAt, value: Const.placed(f, wordBytes: wordBytes)) otherwise panic("abi: a field with no const row")
+			if f.kind != FieldKind.reserved 'named'
+				try consts.set(f.constAt, value: Const.placed(f, wordBytes: wordBytes)) otherwise panic("abi: a field with no const row")
+			end 'named'
 			fields.set(i, value: f)
 		end 'fields'
 	end 'placeFields'
@@ -1011,7 +1036,8 @@ function parseTable(src String) returns Table throws TableError
 			throw TableError.cell(error)
 		end 'shape'
 		if let declared = try kind.declaredColumn() 'declared'
-			try declare(names, name: row.column(declared), line: row.line)
+			let reserved = kind == RowKind.field and row.column(3) == FieldKind.reserved.name
+			if not reserved then try declare(names, name: row.column(declared), line: row.line)
 		end 'declared'
 		if kind == RowKind.bitset then try declare(names, name: row.column(everyNamedColumn), line: row.line)
 		try table.add(row, kind: kind) otherwise (error) 'cell'

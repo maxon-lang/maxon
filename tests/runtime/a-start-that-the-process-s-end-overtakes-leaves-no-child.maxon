@@ -40,7 +40,7 @@ end 'say'
 	// createdAt is when a process was created, in FILETIME ticks, or 0 where the system does not say.
 	function createdAt(process Count) returns Count
 		let times = alloc(processTimesBytes)
-		let created = __Raw.loadWord(times, offset: 0) if readProcessTimes(process, times: times) else 0
+		let created = __Raw.loadWordAt(times, offset: 0) if readProcessTimes(process, times: __Raw.addressBits(times)) else 0
 		free(times)
 		return created
 	end 'createdAt'
@@ -52,7 +52,7 @@ end 'say'
 		let ids = alloc(entriesBytes(mostChildren, each: wordBytes))
 		var found = 0 as Count
 		for at in 0 upto listedChildren(parent, ids: ids) 'children'
-			let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: __Raw.loadWord(ids, offset: entriesBytes(at, each: wordBytes)))
+			let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: __Raw.loadWordAt(ids, offset: entriesBytes(at, each: wordBytes)))
 			if process == 0 then continue 'children'
 			if createdAt(process) >= parentCreated 'after'
 				found = process
@@ -76,15 +76,15 @@ end 'say'
 	end 'childLeft'
 
 	// runner holds its start of the sleeping child, with the spawn's flags, once the child is created, and is killed there.
-	function runner(flags Count) returns ExitCode
+	function runner(flags __Address) returns ExitCode
 		_ = startHeld(__Raw.codeAddress("startRunner"), argument: flags, holds: testHoldStartCreated, step: "the start of the sleeper")
 		say(heldLine)
 		_ = __Raw.callImport2("TerminateProcess", arg1: thisProcessHandle, arg2: 0)
 		panic("the runner outlived its kill")
 	end 'runner'
 
-	function startRunner(g Count) returns Count
-		_ = modeRun(sleeperMode, output: spawnOutputDiscard, flags: greenArgument(g, index: 0))
+	function startRunner(g __Address) returns Count
+		_ = modeRun(sleeperMode, output: spawnOutputDiscard, flags: greenArgument(__Raw.addressBits(g), index: 0))
 		return 0
 	end 'startRunner'
 
@@ -118,8 +118,8 @@ end 'say'
 		say("{mode}: no child of the runner is left: true\n")
 	end 'trial'
 
-	function runner(flags Count) returns ExitCode
-		panic("no start is held with the flags {flags} where a child is never created suspended")
+	function runner(flags __Address) returns ExitCode
+		panic("no start is held with the flags {__Raw.addressBits(flags)} where a child is never created suspended")
 	end 'runner'
 #endif
 
@@ -129,8 +129,8 @@ function main() returns ExitCode
 		sleepMs(sleeperMs)
 		return 0
 	end 'sleeper'
-	if streq(mode, right: attachedMode) then return runner(0)
-	if streq(mode, right: detachedMode) then return runner(spawnFlagDetach)
+	if streq(mode, right: attachedMode) then return runner(__Raw.nullAddress())
+	if streq(mode, right: detachedMode) then return runner(__Raw.addressFromBits(spawnFlagDetach))
 	trial(attachedMode)
 	trial(detachedMode)
 	return 0

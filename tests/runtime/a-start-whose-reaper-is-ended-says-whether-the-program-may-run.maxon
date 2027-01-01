@@ -56,15 +56,15 @@ function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 	let answers = keep(answersBytes)
 	fillWords(answers, bytes: answersBytes, word: 0)
-	let numbers = __Raw.frameBuffer(numbersCount * wordBytes)
-	__Raw.storeWord(numbers, offset: 0, value: linuxSysExecve)
-	__Raw.storeWord(numbers, offset: wordBytes, value: linuxSysSignalfd4)
-	__Raw.storeWord(numbers, offset: 2 * wordBytes, value: linuxSysDup3)
-	__Raw.storeWord(numbers, offset: 3 * wordBytes, value: linuxSysSetsid)
+	let numbers = __Raw.frameBufferAt(numbersCount * wordBytes)
+	__Raw.storeWordAt(numbers, offset: 0, value: linuxSysExecve)
+	__Raw.storeWordAt(numbers, offset: wordBytes, value: linuxSysSignalfd4)
+	__Raw.storeWordAt(numbers, offset: 2 * wordBytes, value: linuxSysDup3)
+	__Raw.storeWordAt(numbers, offset: 3 * wordBytes, value: linuxSysSetsid)
 	// The thread is made before the filter, so that no call of its own waits for it.
-	let answering = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("answersCalls"), argument: answers)
-	if answering == 0 then panic("no thread answers")
-	__Raw.storeRelease(answers, offset: callsOffset, value: callsOfNumbersHandedOver(numbers, count: numbersCount))
+	let answering = startTestThread(schedulerOfThread(), code: __Raw.codeOf("answersCalls"), argument: answers)
+	if answering == __Raw.nullAddress() then panic("no thread answers")
+	__Raw.storeReleaseAt(answers, offset: callsOffset, value: callsOfNumbersHandedOver(numbers, count: numbersCount))
 	testStateChanged(schedulerOfThread())
 	actsAt(answers, number: linuxSysSignalfd4, ofReaper: true, kills: true)
 	print("before its clone of the program: the start fails: {started(rendezvous, flags: 0) == noHandle}\n")
@@ -79,7 +79,7 @@ function main() returns ExitCode
 	rendezvousClose(rendezvous)
 	if __Raw.syscall0(linuxSysSetsid) != __Raw.wrappingSub(0, right: linuxEperm) then panic("the last call got another answer")
 	awaitCount(answers, offset: endedOffset, count: 1)
-	closeFd(__Raw.loadWord(answers, offset: callsOffset))
+	closeFd(__Raw.loadWordAt(answers, offset: callsOffset))
 	schedUnpin()
 	return 0
 end 'main'
@@ -94,15 +94,15 @@ function refused(rendezvous Count) returns bool
 	return started(rendezvous, flags: 0) == noHandle and failureCodeOf(subprocessLastErrorCode()) == codeAccessDenied
 end 'refused'
 
-function actsAt(answers Count, number Count, ofReaper bool, kills bool, errno Count = 0)
-	__Raw.storeWord(answers, offset: reaperOffset, value: 0)
-	__Raw.storeWord(answers, offset: ofReaperOffset, value: set if ofReaper else unset)
-	__Raw.storeWord(answers, offset: killsOffset, value: set if kills else unset)
-	__Raw.storeWord(answers, offset: errnoOffset, value: errno)
-	__Raw.storeRelease(answers, offset: actsAtOffset, value: number)
+function actsAt(answers __Address, number Count, ofReaper bool, kills bool, errno Count = 0)
+	__Raw.storeWordAt(answers, offset: reaperOffset, value: 0)
+	__Raw.storeWordAt(answers, offset: ofReaperOffset, value: set if ofReaper else unset)
+	__Raw.storeWordAt(answers, offset: killsOffset, value: set if kills else unset)
+	__Raw.storeWordAt(answers, offset: errnoOffset, value: errno)
+	__Raw.storeReleaseAt(answers, offset: actsAtOffset, value: number)
 end 'actsAt'
 
-function runsOn(answers Count, rendezvous Count, number Count, ofReaper bool, step String)
+function runsOn(answers __Address, rendezvous Count, number Count, ofReaper bool, step String)
 	actsAt(answers, number: number, ofReaper: ofReaper, kills: true)
 	let handle = started(rendezvous, flags: 0)
 	let member = heldMember(rendezvous, line: runLine, step: "the program of the start {step}")
@@ -116,7 +116,7 @@ function runsOn(answers Count, rendezvous Count, number Count, ofReaper bool, st
 end 'runsOn'
 
 // tracedRunsOn has the program stopped at its execve, which its tracer, this thread, never lets go on: it says nothing at the rendezvous.
-function tracedRunsOn(answers Count, rendezvous Count)
+function tracedRunsOn(answers __Address, rendezvous Count)
 	actsAt(answers, number: linuxSysExecve, ofReaper: false, kills: true)
 	let handle = started(rendezvous, flags: spawnFlagTraced)
 	let began = handle != noHandle and handle != startTreeNotEnded
@@ -132,8 +132,8 @@ end 'tracedRunsOn'
 function programGone(rendezvous Count)
 	let answer = alloc(wordBytes)
 	let place = alloc(2 * wordBytes)
-	__Raw.storeWord(place, offset: 0, value: rendezvous)
-	__Raw.storeWord(place, offset: wordBytes, value: answer)
+	__Raw.storeWordAt(place, offset: 0, value: rendezvous)
+	__Raw.storeAddress(place, offset: wordBytes, value: answer)
 	let starting = startHeld(__Raw.codeAddress("startsHeld"), argument: place, holds: testHoldHolderMade, step: "the start")
 	let member = heldMember(rendezvous, line: runLine, step: "the program of the held start")
 	let program = memberPid(member)
@@ -143,13 +143,13 @@ function programGone(rendezvous Count)
 	memberLetGo(member)
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	_ = greenAwait(starting)
-	print("after its answer, the program gone: the start fails as a tree not ended: {__Raw.loadWord(answer, offset: 0) == startTreeNotEnded}\n")
+	print("after its answer, the program gone: the start fails as a tree not ended: {__Raw.loadWordAt(answer, offset: 0) == startTreeNotEnded}\n")
 	free(place)
 	free(answer)
 end 'programGone'
 
-function startsHeld(g Count) returns Count
-	let place = greenArgument(g, index: 0)
+function startsHeld(g __Address) returns Count
+	let place = greenArgument(__Raw.addressBits(g), index: 0)
 	__Raw.storeWord(__Raw.loadWord(place, offset: wordBytes), offset: 0, value: started(__Raw.loadWord(place, offset: 0), flags: 0))
 	return 0
 end 'startsHeld'
@@ -163,17 +163,17 @@ function killedAndEnded(pid Count)
 	closeFd(process)
 end 'killedAndEnded'
 
-function filtered(answers Count) returns bool
-	return __Raw.loadAcquire(answers, offset: callsOffset) != 0
+function filtered(answers __Address) returns bool
+	return __Raw.loadAcquireAt(answers, offset: callsOffset) != 0
 end 'filtered'
 
 // answersCalls answers each call that is handed over, up to the one that the test itself makes. It waits in the system for each, so a call alone
 // ends it, and the count of the live boxes at the program's end waits for it as for every thread of the scheduler's (quiesceForCount).
-function answersCalls(context Count)
+function answersCalls(context __Address)
 	let answers = testThreadArgument(context)
-	watchUntil(__Raw.codeAddress("filtered"), argument: answers)
-	let calls = __Raw.loadWord(answers, offset: callsOffset)
-	let call = __Raw.frameBuffer(handedBytes)
+	watchUntil(__Raw.codeAddress("filtered"), argument: __Raw.addressBits(answers))
+	let calls = __Raw.loadWordAt(answers, offset: callsOffset)
+	let call = __Raw.frameBufferAt(handedBytes)
 	var over = false
 	while not over 'answers'
 		if handedCallTaken(calls, call: call) 'taken'
@@ -187,13 +187,13 @@ function answersCalls(context Count)
 end 'answersCalls'
 
 // answered is the errno that a call of a start is given, once what is to be done at it is.
-function answered(answers Count, call Count) returns Count
+function answered(answers __Address, call __Address) returns Count
 	let maker = handedCallMaker(call)
-	if __Raw.loadWord(answers, offset: reaperOffset) == 0 then __Raw.storeWord(answers, offset: reaperOffset, value: maker)
-	let reaper = __Raw.loadWord(answers, offset: reaperOffset)
-	if __Raw.loadAcquire(answers, offset: actsAtOffset) != handedCallNumber(call) then return 0
-	if (__Raw.loadWord(answers, offset: ofReaperOffset) == set) != (maker == reaper) then return 0
-	__Raw.storeRelease(answers, offset: actsAtOffset, value: 0)
-	if __Raw.loadWord(answers, offset: killsOffset) == set then killedAndEnded(reaper)
-	return __Raw.loadWord(answers, offset: errnoOffset)
+	if __Raw.loadWordAt(answers, offset: reaperOffset) == 0 then __Raw.storeWordAt(answers, offset: reaperOffset, value: maker)
+	let reaper = __Raw.loadWordAt(answers, offset: reaperOffset)
+	if __Raw.loadAcquireAt(answers, offset: actsAtOffset) != handedCallNumber(call) then return 0
+	if (__Raw.loadWordAt(answers, offset: ofReaperOffset) == set) != (maker == reaper) then return 0
+	__Raw.storeReleaseAt(answers, offset: actsAtOffset, value: 0)
+	if __Raw.loadWordAt(answers, offset: killsOffset) == set then killedAndEnded(reaper)
+	return __Raw.loadWordAt(answers, offset: errnoOffset)
 end 'answered'

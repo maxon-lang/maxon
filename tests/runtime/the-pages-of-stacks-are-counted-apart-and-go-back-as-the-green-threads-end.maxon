@@ -47,15 +47,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testCount(pages Count, offset Count) returns Count
-	return __Raw.loadAcquire(pages, offset: offset)
+function testCount(pages __Address, offset Count) returns Count
+	return __Raw.loadAcquireAt(pages, offset: offset)
 end 'testCount'
 
 // testUnder says whether every page under the stack of each step-th green thread of the list is given out, and whether the count of the
 // stacks' pages has them all. How many pages that is goes by which green threads share one: each takes its stack as it first runs, in
 // no order of the list, so all that share a page may have ended. It takes no memory before it has looked, since a page that went back too
 // early might be given out again: seen is an empty table of testSeenPages words, for the pages found so far.
-function testUnder(list Count, from Count, step Count, seen Count) returns String
+function testUnder(list __Address, from Count, step Count, seen __Address) returns String
 	let pages = runningPages()
 	let counted = testCount(pages, offset: pagesStacksOffset)
 	var under = 0 as Count
@@ -63,16 +63,16 @@ function testUnder(list Count, from Count, step Count, seen Count) returns Strin
 	var bytes = 0 as Count
 	var at = from
 	while at < testGreens 'stacks'
-		let span = switchedStackSpan(__Raw.loadWord(list, offset: at * wordBytes))
+		let span = switchedStackSpan(__Raw.loadAddress(list, offset: at * wordBytes))
 		bytes = __Raw.wrappingAdd(bytes, right: spanBytes(span))
-		var page = alignedDown(spanLow(span), unit: pageBytes)
-		while page < spanEnd(span) 'pages'
+		var page = __Raw.addressFromBits(alignedDown(spanLow(span), unit: pageBytes))
+		while __Raw.addressBits(page) < spanEnd(span) 'pages'
 			if testNew(seen, page: page) 'new'
 				under = __Raw.wrappingAdd(under, right: 1)
 				let arena = arenaOf(pages, address: page)
 				if not bitAt(arena, bitmap: bitmapUsed, page: pageIndex(arena, address: page)) then lost = __Raw.wrappingAdd(lost, right: 1)
 			end 'new'
-			page = __Raw.wrappingAdd(page, right: pageBytes)
+			page = __Raw.displace(page, bytes: pageBytes)
 		end 'pages'
 		at = __Raw.wrappingAdd(at, right: step)
 	end 'stacks'
@@ -83,14 +83,14 @@ function testUnder(list Count, from Count, step Count, seen Count) returns Strin
 end 'testUnder'
 
 // testNew puts a page into a table of pages that was empty at first, and says whether it was not there.
-function testNew(seen Count, page Count) returns bool
-	var place = page shr pageShift
+function testNew(seen __Address, page __Address) returns bool
+	var place = __Raw.addressBits(page) shr pageShift
 	for _ in 0 upto testSeenPages 'places'
-		let word = __Raw.wrappingAdd(seen, right: (place mod testSeenPages) * wordBytes)
-		let found = __Raw.loadWord(word, offset: 0)
+		let word = __Raw.displace(seen, bytes: (place mod testSeenPages) * wordBytes)
+		let found = __Raw.loadAddress(word, offset: 0)
 		if found == page then return false
-		if found == noPage 'free'
-			__Raw.storeWord(word, offset: 0, value: page)
+		if found == __Raw.nullAddress() 'free'
+			__Raw.storeAddress(word, offset: 0, value: page)
 			return true
 		end 'free'
 		place = __Raw.wrappingAdd(place, right: 1)
@@ -99,7 +99,7 @@ function testNew(seen Count, page Count) returns bool
 end 'testNew'
 
 // testCachedPages is the most pages that the stacks which the processors cache can keep: each of them may lie on a page of its own.
-function testCachedPages(scheduler Count) returns Count
+function testCachedPages(scheduler __Address) returns Count
 	var kept = 0 as Count
 	for size in 0 upto stackCaches 'sizes'
 		let pagesOfOne = pagesFor(stackClassBytes(__Raw.wrappingAdd(firstStackClass(), right: size)))
@@ -109,24 +109,24 @@ function testCachedPages(scheduler Count) returns Count
 end 'testCachedPages'
 
 // testStart has the green threads start and waits until each is parked.
-function testStart(list Count)
+function testStart(list __Address)
 	for i in 0 upto testGreens 'start'
-		let g = greenSpawn(__Raw.codeAddress("testParks"))
-		__Raw.storeWord(list, offset: i * wordBytes, value: g)
+		let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testParks")))
+		__Raw.storeAddress(list, offset: i * wordBytes, value: g)
 		greenReady(g)
 	end 'start'
 	for i in 0 upto testGreens 'parks'
-		awaitParked(__Raw.loadWord(list, offset: i * wordBytes))
+		awaitParked(__Raw.loadWordAt(list, offset: i * wordBytes))
 	end 'parks'
 end 'testStart'
 
 // testEnd has every other green thread go on and end.
-function testEnd(list Count, from Count)
+function testEnd(list __Address, from Count)
 	var at = from
 	while at < testGreens 'others'
-		let g = __Raw.loadWord(list, offset: at * wordBytes)
+		let g = __Raw.loadAddress(list, offset: at * wordBytes)
 		greenReady(g)
-		_ = greenAwait(g)
+		_ = greenAwait(__Raw.addressBits(g))
 		at = __Raw.wrappingAdd(at, right: 2)
 	end 'others'
 end 'testEnd'

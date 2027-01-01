@@ -116,13 +116,13 @@
 
 	// callsOfNumbersHandedOver has every later call of each of count numbers, the words at numbers, on this OS thread wait for another
 	// thread's answer (handedCallTaken), and gives the descriptor that they come from.
-	export function callsOfNumbersHandedOver(numbers Count, count Count) returns Count
+	export function callsOfNumbersHandedOver(numbers __Address, count Count) returns Count
 		let instructions = __Raw.wrappingAdd(__Raw.wrappingAdd(count, right: count), right: 2)
 		let program = alloc(entriesBytes(instructions, each: filterInstructionBytes))
 		filterInstruction(program, index: 0, code: filterLoad, constant: seccompNumberOffset)
 		var index = 1 as Count
 		for i in 0 upto count 'numbers'
-			filterInstruction(program, index: index, code: filterJumpEqual, constant: __Raw.loadWord(numbers, offset: entriesBytes(i, each: wordBytes)), passesOver: 1)
+			filterInstruction(program, index: index, code: filterJumpEqual, constant: __Raw.loadWordAt(numbers, offset: entriesBytes(i, each: wordBytes)), passesOver: 1)
 			filterInstruction(program, index: __Raw.wrappingAdd(index, right: 1), code: filterReturn, constant: seccompHandOver)
 			index = __Raw.wrappingAdd(index, right: 2)
 		end 'numbers'
@@ -133,57 +133,57 @@
 	// handedCallAnswered waits for the next call handed over and has it fail with an errno, or go on where that is 0. It is whether the call took the
 	// answer, which one that a signal has broken off meanwhile does not: the kernel hands it over again.
 	export function handedCallAnswered(calls Count, errno Count) returns bool
-		let call = __Raw.frameBuffer(handedBytes)
+		let call = __Raw.frameBufferAt(handedBytes)
 		if not handedCallTaken(calls, call: call) then return false
 		return handedCallGiven(calls, call: call, errno: errno)
 	end 'handedCallAnswered'
 
 	// handedCallTaken waits for the next call handed over and writes it at call, of handedBytes, and is whether it did.
-	export function handedCallTaken(calls Count, call Count) returns bool
+	export function handedCallTaken(calls Count, call __Address) returns bool
 		fillWords(call, bytes: handedBytes, word: 0)
-		let received = __Raw.syscall3(linuxSysIoctl, arg1: calls, arg2: handedReceive, arg3: call)
+		let received = __Raw.syscall3(linuxSysIoctl, arg1: calls, arg2: handedReceive, arg3: __Raw.addressBits(call))
 		if interrupted(received) or errnoOf(received) == enoent then return false
 		if failed(received) then panic("the system handed no call over: {errnoOf(received)}")
 		return true
 	end 'handedCallTaken'
 
 	// handedCallMaker is the id of the thread that made a call that was taken, its process's own where that has one thread.
-	export function handedCallMaker(call Count) returns Count
-		return __Raw.loadWord32(call, offset: handedMakerOffset)
+	export function handedCallMaker(call __Address) returns Count
+		return __Raw.loadWord32At(call, offset: handedMakerOffset)
 	end 'handedCallMaker'
 
-	export function handedCallNumber(call Count) returns Count
-		return __Raw.loadWord32(call, offset: handedNumberOffset)
+	export function handedCallNumber(call __Address) returns Count
+		return __Raw.loadWord32At(call, offset: handedNumberOffset)
 	end 'handedCallNumber'
 
 	// handedCallArgument is an argument of a call that was taken, 0 for the first.
-	export function handedCallArgument(call Count, index Count) returns Count
-		return __Raw.loadWord(call, offset: headedBytes(handedFirstArgumentOffset, count: index, each: wordBytes))
+	export function handedCallArgument(call __Address, index Count) returns Count
+		return __Raw.loadWordAt(call, offset: headedBytes(handedFirstArgumentOffset, count: index, each: wordBytes))
 	end 'handedCallArgument'
 
 	// handedCallText is the zero-terminated text at an argument of a call that was taken, as far as the page that it starts in and handedTextMost
 	// bytes go, and empty where its maker has ended. The maker waits for its answer, in this process or one that it started.
-	export function handedCallText(call Count, index Count) returns String
+	export function handedCallText(call __Address, index Count) returns String
 		let address = handedCallArgument(call, index: index)
 		let rest = __Raw.wrappingSub(physPageSize(), right: address and __Raw.wrappingSub(physPageSize(), right: 1))
 		let length = rest if rest < handedTextMost else handedTextMost
-		let text = __Raw.frameBuffer(handedTextMost)
-		let here = __Raw.frameBuffer(2 * wordBytes)
-		__Raw.storeWord(here, offset: 0, value: text)
-		__Raw.storeWord(here, offset: wordBytes, value: length)
+		let text = __Raw.frameBufferAt(handedTextMost)
+		let here = __Raw.frameBufferAt(2 * wordBytes)
+		__Raw.storeAddress(here, offset: 0, value: text)
+		__Raw.storeWordAt(here, offset: wordBytes, value: length)
 		let there = __Raw.frameBuffer(2 * wordBytes)
 		__Raw.storeWord(there, offset: 0, value: address)
 		__Raw.storeWord(there, offset: wordBytes, value: length)
-		let read = __Raw.syscall6(linuxSysProcessVmReadv, arg1: handedCallMaker(call), arg2: here, arg3: 1, arg4: there, arg5: 1, arg6: 0)
+		let read = __Raw.syscall6(linuxSysProcessVmReadv, arg1: handedCallMaker(call), arg2: __Raw.addressBits(here), arg3: 1, arg4: there, arg5: 1, arg6: 0)
 		if failed(read) and errnoOf(read) != linuxEsrch then panic("the text of a call was not read: {errnoOf(read)}")
 		if failed(read) then return ""
 		return stringOfBytes(text, length: bytesStop(text, from: 0, limit: read, sought: 0))
 	end 'handedCallText'
 
 	// handedCallGiven has a call that was taken fail with an errno, or go on where that is 0, and is whether it took the answer.
-	export function handedCallGiven(calls Count, call Count, errno Count) returns bool
+	export function handedCallGiven(calls Count, call __Address, errno Count) returns bool
 		let answer = __Raw.frameBuffer(answerBytes)
-		__Raw.storeWord(answer, offset: 0, value: __Raw.loadWord(call, offset: 0))
+		__Raw.storeWord(answer, offset: 0, value: __Raw.loadWordAt(call, offset: 0))
 		__Raw.storeWord(answer, offset: wordBytes, value: 0)
 		__Raw.storeWord32(answer, offset: answerErrorOffset, value: __Raw.wrappingSub(0, right: errno) and lowHalfMask)
 		__Raw.storeWord32(answer, offset: answerFlagsOffset, value: answerGoesOn if errno == 0 else 0)
@@ -222,8 +222,8 @@
 
 	// filterInstruction writes an instruction of a filter: a jump goes on where what was loaded passes its test against the
 	// constant, and else passes over some.
-	function filterInstruction(program Count, index Count, code Count, constant Count, passesOver Count = 0)
-		let instruction = fieldAt(program, offset: entriesBytes(index, each: filterInstructionBytes))
+	function filterInstruction(program __Address, index Count, code Count, constant Count, passesOver Count = 0)
+		let instruction = fieldAt(__Raw.addressBits(program), offset: entriesBytes(index, each: filterInstructionBytes))
 		__Raw.storeWord(instruction, offset: 0, value: code)
 		__Raw.storeByte(instruction, offset: filterJumpElseOffset, value: try passesOver as Byte otherwise panic("a jump past a filter's end"))
 		__Raw.storeWord32(instruction, offset: filterConstantOffset, value: constant)
@@ -246,12 +246,12 @@
 
 	// filterPut puts a filter of a number of instructions on this OS thread, frees its program, and gives what the system answers for
 	// the flags.
-	function filterPut(program Count, instructions Count, flags Count) returns Count
-		let header = __Raw.frameBuffer(2 * wordBytes)
-		__Raw.storeWord(header, offset: 0, value: instructions)
-		__Raw.storeWord(header, offset: wordBytes, value: program)
+	function filterPut(program __Address, instructions Count, flags Count) returns Count
+		let header = __Raw.frameBufferAt(2 * wordBytes)
+		__Raw.storeWordAt(header, offset: 0, value: instructions)
+		__Raw.storeAddress(header, offset: wordBytes, value: program)
 		if failed(__Raw.syscall5(linuxSysPrctl, arg1: prSetNoNewPrivileges, arg2: 1, arg3: 0, arg4: 0, arg5: 0)) then panic("the system refused to take the privileges to come from this thread")
-		let answered = __Raw.syscall3(linuxSysSeccomp, arg1: seccompSetFilter, arg2: flags, arg3: header)
+		let answered = __Raw.syscall3(linuxSysSeccomp, arg1: seccompSetFilter, arg2: flags, arg3: __Raw.addressBits(header))
 		free(program)
 		if failed(answered) then panic("the system refused a filter of this thread's calls: {errnoOf(answered)}")
 		return answered
@@ -285,10 +285,10 @@
 		var fd = 0 as Count
 		while true 'numbers'
 			let path = cStringOf("/proc/{process}/fd/{fd}")
-			let read = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: path, arg3: link, arg4: linuxPathBytes)
+			let read = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: __Raw.addressBits(path), arg3: __Raw.addressBits(link), arg4: linuxPathBytes)
 			freeUncounted(path)
 			let prefix = __Raw.stringLength(lookedAtPrefix)
-			if failed(read) or (read >= prefix and bytesEqual(link, other: __Raw.stringBytes(lookedAtPrefix), count: prefix)) 'free'
+			if failed(read) or (read >= prefix and bytesEqual(link, other: __Raw.stringBytesAddress(lookedAtPrefix), count: prefix)) 'free'
 				if failed(read) and errnoOf(read) != enoent then panic("the descriptors of {process} were not told: {errnoOf(read)}")
 				freeUncounted(link)
 				return fd
@@ -314,29 +314,29 @@
 
 	// sayingKept puts a pipe in the place of this program's standard error, until sayingRead. No process may start meanwhile: it would
 	// hold the pipe's write end, whose end the read waits for.
-	export function sayingKept() returns Count
+	export function sayingKept() returns __Address
 		let saying = alloc(2 * wordBytes)
-		let ends = keep(pipeFdsBytes)
+		let ends = __Raw.addressBits(keep(pipeFdsBytes))
 		let kept = __Raw.syscall3(linuxSysFcntl, arg1: stderrFd, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
 		if failed(kept) or failed(__Raw.syscall2(linuxSysPipe2, arg1: ends, arg2: linuxOpenCloseOnExec)) then panic("the system refused a pipe for standard error")
 		let writes = pipeFd(ends, writeEnd: true)
 		if failed(__Raw.syscall3(linuxSysDup3, arg1: writes, arg2: stderrFd, arg3: 0)) then panic("the system refused a standard error of the test's own")
 		closeFd(writes)
-		__Raw.storeWord(saying, offset: sayingKeptOffset, value: kept)
-		__Raw.storeWord(saying, offset: sayingReadOffset, value: pipeFd(ends, writeEnd: false))
+		__Raw.storeWordAt(saying, offset: sayingKeptOffset, value: kept)
+		__Raw.storeWordAt(saying, offset: sayingReadOffset, value: pipeFd(ends, writeEnd: false))
 		return saying
 	end 'sayingKept'
 
 	// sayingRead gives standard error back its place and is what was said meanwhile.
-	export function sayingRead(saying Count) returns String
-		let kept = __Raw.loadWord(saying, offset: sayingKeptOffset)
+	export function sayingRead(saying __Address) returns String
+		let kept = __Raw.loadWordAt(saying, offset: sayingKeptOffset)
 		if failed(__Raw.syscall3(linuxSysDup3, arg1: kept, arg2: stderrFd, arg3: 0)) then panic("standard error was not given back")
 		let buffer = alloc(sayingRoom)
-		let length = sysRead(__Raw.loadWord(saying, offset: sayingReadOffset), buffer: buffer, length: sayingRoom)
+		let length = sysRead(__Raw.loadWordAt(saying, offset: sayingReadOffset), buffer: __Raw.addressBits(buffer), length: sayingRoom)
 		if failed(length) then panic("what standard error said was not read")
 		let said = stringOfBytes(buffer, length: length)
 		closeFd(kept)
-		closeFd(__Raw.loadWord(saying, offset: sayingReadOffset))
+		closeFd(__Raw.loadWordAt(saying, offset: sayingReadOffset))
 		free(buffer)
 		free(saying)
 		return said

@@ -38,18 +38,18 @@
 		return __Raw.wrappingAdd(below, right: 1)
 	end 'startsDown'
 
-	export function startsProc() returns Count
-		return __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	export function startsProc() returns __Address
+		return __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
 	end 'startsProc'
 
 	// startsLimited is whether the limit of the running green thread's stack is still at the middle.
-	export function startsLimited(g Count) returns bool
-		return limitedAtMiddle(greenArea(g), span: switchedStackSpan(g))
+	export function startsLimited(g __Address) returns bool
+		return limitedAtMiddle(greenArea(__Raw.addressBits(g)), span: switchedStackSpan(g))
 	end 'startsLimited'
 
 	// startsParked waits until a green thread waits in a park, and lets the others run meanwhile: the monitor may be held. The yield is all that it
 	// takes where the green thread runs on this processor.
-	export function startsParked(g Count)
+	export function startsParked(g __Address)
 		greenYield()
 		if not lookUntil(UnsignalledState.parkedUnderHeldMonitor(g), withinNanos: startsParkNanos) then panic("a green thread never parked")
 	end 'startsParked'
@@ -59,8 +59,8 @@
 		let scheduler = schedulerOfThread()
 		for i in 0 upto madeProcs(scheduler) 'processors'
 			let proc = procAt(scheduler, index: i)
-			__Raw.storeWord(proc, offset: procStartDoublingsOffset, value: __Raw.wrappingSub(class, right: firstStackClass()))
-			__Raw.storeWord(proc, offset: procStartCountOffset, value: startCountMiddle)
+			__Raw.storeWordAt(proc, offset: procStartDoublingsOffset, value: __Raw.wrappingSub(class, right: firstStackClass()))
+			__Raw.storeWordAt(proc, offset: procStartCountOffset, value: startCountMiddle)
 		end 'processors'
 	end 'startsAreOn'
 
@@ -69,30 +69,30 @@
 
 	// startedOn runs a function of the test, given its green thread, on a green thread that starts on a stack of a class, whatever ran before,
 	// and gives what it gives. A processor that is made meanwhile may start it on another size: it ends at once then, and another one is started.
-	export function startedOn(class Count, code Count, word Count = 0) returns Count
+	export function startedOn(class Count, code Count, word __Address = __Raw.nullAddress()) returns Count
 		while true 'starts'
 			startsAreOn(class)
 			let g = greenSpawn(__Raw.codeAddress("startsOnClass"))
 			greenSetArgument(g, index: 0, value: code)
 			greenSetArgument(g, index: 1, value: class)
-			greenSetArgument(g, index: startsWord, value: word)
-			greenReady(g)
+			greenSetArgument(g, index: startsWord, value: __Raw.addressBits(word))
+			greenReady(__Raw.addressFromBits(g))
 			let given = greenAwait(g)
 			if given != startedOnOther then return given
 		end 'starts'
 	end 'startedOn'
 
 	// startsKept has no park shrink the running green thread's stack, also once it has grown. So the stack that it ends on says whether it grew.
-	export function startsKept(g Count)
-		__Raw.storeWord(g, offset: greenShrinkAtOffset, value: neverShrinks)
-		__Raw.storeWord(g, offset: greenShrinkRestOffset, value: neverShrinks)
+	export function startsKept(g __Address)
+		__Raw.storeWordAt(g, offset: greenShrinkAtOffset, value: neverShrinks)
+		__Raw.storeWordAt(g, offset: greenShrinkRestOffset, value: neverShrinks)
 	end 'startsKept'
 
 	// startedOnOther is what a green thread gives that started on a stack of another size.
 	let startedOnOther = 0xFFFFFFFFFFFFFFFF as Count
 
 	function startsOnClass(g Count) returns Count
-		if stackClass(switchedStackSpan(g)) != greenArgument(g, index: 1) then return startedOnOther
+		if stackClass(switchedStackSpan(__Raw.addressFromBits(g))) != greenArgument(g, index: 1) then return startedOnOther
 		return __Raw.callCode1(greenArgument(g, index: 0), arg1: g)
 	end 'startsOnClass'
 #endif

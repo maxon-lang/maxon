@@ -1,28 +1,29 @@
 // with: runtime/calls
 // with: runtime/watches
+#if not os(Wasi)
+	#if os(Windows) or os(Linux) or os(macOS)
+		// No monitor round may make up for a wake missed at the handoff. Start with no other worker searching for work.
+		export function beginCompanion() returns __Address
+			let scheduler = schedulerOfThread()
+			testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+			holdMonitor(scheduler)
+			awaitRunning(1)
+			return newWord()
+		end 'beginCompanion'
 
-#if os(Windows) or os(Linux) or os(macOS)
-	// No monitor round may make up for a wake missed at the handoff. Start with no other worker searching for work.
-	export function beginCompanion() returns Count
-		let scheduler = schedulerOfThread()
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-		holdMonitor(scheduler)
-		awaitRunning(1)
-		return newWord()
-	end 'beginCompanion'
+		// The coroutine keeps its processor as a computation does, until the other work runs. With only one processor that
+		// work has to wait until the coroutine gives it back.
+		export function keepUntilCompanion(done __Address) returns Count
+			if procCount(schedulerOfThread()) > 1 then watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(done))
+			return 0
+		end 'keepUntilCompanion'
 
-	// The coroutine keeps its processor as a computation does, until the other work runs. With only one processor that
-	// work has to wait until the coroutine gives it back.
-	export function keepUntilCompanion(done Count) returns Count
-		if procCount(schedulerOfThread()) > 1 then watchOnThread(__Raw.codeAddress("wordIsSet"), argument: done)
-		return 0
-	end 'keepUntilCompanion'
-
-	export function finishCompanion(done Count)
-		if wordIsSet(done) != set then panic("the companion did not run exactly once")
-		free(done)
-		let scheduler = schedulerOfThread()
-		releaseMonitor(scheduler)
-		testHoldsChange(scheduler, clear: testWatch or testHoldNoPreempt, add: 0)
-	end 'finishCompanion'
+		export function finishCompanion(done __Address)
+			if wordIsSet(done) != set then panic("the companion did not run exactly once")
+			free(done)
+			let scheduler = schedulerOfThread()
+			releaseMonitor(scheduler)
+			testHoldsChange(scheduler, clear: testWatch or testHoldNoPreempt, add: 0)
+		end 'finishCompanion'
+	#endif
 #endif

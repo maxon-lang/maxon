@@ -13,23 +13,23 @@ function main() returns ExitCode
 	let ended = newWord()
 	let entry = eventUserNew()
 	let first = greenSpawn(__Raw.codeAddress("callsOnMainThread"))
-	greenSetArgument(first, index: 0, value: called)
-	greenSetArgument(first, index: 1, value: ended)
+	greenSetArgument(first, index: 0, value: __Raw.addressBits(called))
+	greenSetArgument(first, index: 1, value: __Raw.addressBits(ended))
 	greenSetArgument(first, index: 2, value: entry)
-	greenReady(first)
+	greenReady(__Raw.addressFromBits(first))
 	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
 	eventUserFree(entry)
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(called))
 	let pinnedCalled = newWord()
 	_ = startParty(__Raw.codeAddress("callsPinned"), argument: pinnedCalled, second: ended)
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: pinnedCalled)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(pinnedCalled))
 	return 0
 end 'main'
 
 function callsOnMainThread(g Count) returns Count
 	let context = __Raw.threadContext()
 	if procCount(schedulerOfThread()) == 1 and __Raw.loadWord(context, offset: contextDrainsOffset) != set then panic("another thread than main's runs the caller")
-	let called = greenArgument(g, index: 0)
+	let called = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let ended = greenArgument(g, index: 1)
 	eventSignal(greenArgument(g, index: 2))
 	inCallUntilAsked(called)
@@ -38,9 +38,9 @@ function callsOnMainThread(g Count) returns Count
 	return 0
 end 'callsOnMainThread'
 
-function callsPinned(g Count) returns Count
-	let called = greenArgument(g, index: 0)
-	let ended = greenArgument(g, index: 1)
+function callsPinned(g __Address) returns Count
+	let called = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	let ended = greenArgument(__Raw.addressBits(g), index: 1)
 	if not schedPin() then panic("the green thread was not pinned")
 	let context = __Raw.threadContext()
 	inCallUntilAsked(called)
@@ -54,7 +54,7 @@ end 'callsPinned'
 // callerEnded counts a caller that has come back, and the second writes the line.
 function callerEnded(ended Count)
 	if __Raw.atomicAdd(ended, offset: 0, value: 1) == 0 then return
-	free(ended)
+	free(__Raw.addressFromBits(ended))
 	write(standardOutputStream, text: "both green threads in their calls went on to their ends\n")
 end 'callerEnded'
 

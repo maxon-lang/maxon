@@ -26,24 +26,24 @@ function main() returns ExitCode
 	// A program that waits has the scheduler, so main runs on a green thread.
 	sleepMs(0)
 	var greens = testGreens
-	if stackMoves(schedulerOfThread()) != 0 then greens = testMovedGreens
+	if stackMoves(__Raw.addressBits(schedulerOfThread())) != 0 then greens = testMovedGreens
 	let shared = keep(testBytes)
-	__Raw.storeWord(shared, offset: testGreensOffset, value: greens)
-	__Raw.storeWord(shared, offset: testMainOffset, value: greenCurrent())
+	__Raw.storeWordAt(shared, offset: testGreensOffset, value: greens)
+	__Raw.storeAddress(shared, offset: testMainOffset, value: greenCurrent())
 	let list = alloc(greens * wordBytes)
 	for i in 0 upto greens 'start'
-		let g = greenSpawn(__Raw.codeAddress("testParks"))
-		greenSetArgument(g, index: 0, value: shared)
-		__Raw.storeWord(list, offset: i * wordBytes, value: g)
+		let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testParks")))
+		greenSetArgument(__Raw.addressBits(g), index: 0, value: __Raw.addressBits(shared))
+		__Raw.storeAddress(list, offset: i * wordBytes, value: g)
 		greenReady(g)
 	end 'start'
 	greenPark(awaitsWaitReason, subject: noParkSubject)
-	if __Raw.loadAcquire(shared, offset: testParkedOffset) != greens then panic("main goes on before the last green thread has come to its park")
+	if __Raw.loadAcquireAt(shared, offset: testParkedOffset) != greens then panic("main goes on before the last green thread has come to its park")
 	var went = 0 as Count
 	for i in 0 upto greens 'goOn'
-		let g = __Raw.loadWord(list, offset: i * wordBytes)
+		let g = __Raw.loadAddress(list, offset: i * wordBytes)
 		greenReady(g)
-		went = __Raw.wrappingAdd(went, right: greenAwait(g))
+		went = __Raw.wrappingAdd(went, right: greenAwait(__Raw.addressBits(g)))
 	end 'goOn'
 	free(list)
 	print("{testGreens if went == greens else went} green threads were parked, and each went on\n")
@@ -51,9 +51,9 @@ function main() returns ExitCode
 end 'main'
 
 function testParks(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let last = __Raw.wrappingSub(__Raw.loadWord(shared, offset: testGreensOffset), right: 1)
-	if __Raw.atomicAdd(shared, offset: testParkedOffset, value: 1) == last then greenReady(__Raw.loadWord(shared, offset: testMainOffset))
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let last = __Raw.wrappingSub(__Raw.loadWordAt(shared, offset: testGreensOffset), right: 1)
+	if __Raw.atomicAddAt(shared, offset: testParkedOffset, value: 1) == last then greenReady(__Raw.loadAddress(shared, offset: testMainOffset))
 	greenPark(awaitsWaitReason, subject: noParkSubject)
 	return 1
 end 'testParks'

@@ -15,10 +15,10 @@ function queueWrite(text String)
 end 'queueWrite'
 
 // queueAppend adds a text and its NUL to a blob of tokens.
-function queueAppend(blob Count, text String)
-	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+function queueAppend(blob __Address, text String)
+	appendBytesOf(blob, address: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: 0)
+	__Raw.storeByteAt(at, offset: 0, value: 0)
 end 'queueAppend'
 
 // queueSpawn starts a program of the system that waits for twenty seconds and reads nothing, as a streaming child, and gives its handle.
@@ -35,7 +35,7 @@ function queueSpawn() returns Count
 		queueAppend(blob, text: "20")
 		let tokens = 2 as Count
 	#endif
-	let handle = subprocessSpawnStreaming(programOf(blob), argv: blob, argc: tokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	let handle = subprocessSpawnStreaming(programOf(blob), argv: __Raw.addressBits(blob), argc: tokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
 	free(collectionData(blob))
 	free(blob)
 	return handle
@@ -44,10 +44,10 @@ end 'queueSpawn'
 // queueLiveThreads is how many behaviours and green threads are live, the sum of what each processor holds, which is exact while
 // the one green thread that runs, this one, is the only one that changes it.
 function queueLiveThreads() returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	var live = 0 as Count
 	for i in 0 upto madeProcs(scheduler) 'procs'
-		live = __Raw.wrappingAdd(live, right: __Raw.loadAcquire(procAt(scheduler, index: i), offset: procLiveOffset))
+		live = __Raw.wrappingAdd(live, right: __Raw.loadAcquireAt(procAt(scheduler, index: i), offset: procLiveOffset))
 	end 'procs'
 	return live
 end 'queueLiveThreads'
@@ -56,7 +56,7 @@ function main() returns ExitCode
 	let child = queueSpawn()
 	if child == noHandle then panic("the child did not start")
 	let size = queuedMegabytes * megabyte
-	let room = __Raw.stringRoom(size)
+	let room = __Raw.stringRoomAddress(size)
 	zeroRange(room, from: 0, count: zeroedSpan(0, to: size))
 	let text = stringOfRoom(room, length: size)
 	let before = queueLiveThreads()

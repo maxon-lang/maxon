@@ -38,7 +38,7 @@
 
 	// partyStarted is partySpawned that gives the party's record once it has parked. It is for a party that stays parked until the test
 	// acts: one that answers by itself may have left every park of its own before the test looks, and has the test fail.
-	export function partyStarted(code Count, argument Count, cancelled bool) returns Count
+	export function partyStarted(code Count, argument Count, cancelled bool) returns __Address
 		let party = partySpawned(code, argument: argument, cancelled: cancelled)
 		awaitPartyParked(party)
 		return party
@@ -46,40 +46,40 @@
 
 	// awaitPartyParked sleeps until a party that has not answered is parked: a party that partyStarted has started, or one that what the
 	// test did woke from its park and that goes on to its next.
-	export function awaitPartyParked(party Count)
-		watchUntil(__Raw.codeAddress("partyParkedOrAnswered"), argument: party)
+	export function awaitPartyParked(party __Address)
+		watchUntil(__Raw.codeAddress("partyParkedOrAnswered"), argument: __Raw.addressBits(party))
 		if hasAnswer(party) then panic("a party answered before the test acted: start one that may end by itself with partySpawned")
 	end 'awaitPartyParked'
 
 	// partyParkedOrAnswered is a watch's condition. The park is read before the answer: a party with no answer then had not ended, so
 	// the green thread that was read was still its own.
-	function partyParkedOrAnswered(party Count) returns Count
+	function partyParkedOrAnswered(party __Address) returns Count
 		let parked = partyParked(party)
 		return set if hasAnswer(party) or parked else unset
 	end 'partyParkedOrAnswered'
 
-	export function hasAnswer(party Count) returns bool
-		return __Raw.loadAcquire(party, offset: partyHasAnswerOffset) == set
+	export function hasAnswer(party __Address) returns bool
+		return __Raw.loadAcquireAt(party, offset: partyHasAnswerOffset) == set
 	end 'hasAnswer'
 
 	// partySpawned starts a party that runs a code of one argument and answer, its coroutine cancelled first where cancelled, and
 	// gives its record. It is for a party that may answer by itself, parked before or not.
-	export function partySpawned(code Count, argument Count, cancelled bool) returns Count
+	export function partySpawned(code Count, argument Count, cancelled bool) returns __Address
 		let party = alloc(partyBytes)
-		__Raw.storeWord(party, offset: partyCodeOffset, value: code)
-		__Raw.storeWord(party, offset: partyArgumentOffset, value: argument)
-		__Raw.storeWord(party, offset: partyDoneOffset, value: eventUserNew())
-		__Raw.storeWord(party, offset: partySelfCancelOffset, value: set if cancelled else unset)
-		__Raw.storeWord(party, offset: partyHasAnswerOffset, value: unset)
+		__Raw.storeWordAt(party, offset: partyCodeOffset, value: code)
+		__Raw.storeWordAt(party, offset: partyArgumentOffset, value: argument)
+		__Raw.storeWordAt(party, offset: partyDoneOffset, value: eventUserNew())
+		__Raw.storeWordAt(party, offset: partySelfCancelOffset, value: set if cancelled else unset)
+		__Raw.storeWordAt(party, offset: partyHasAnswerOffset, value: unset)
 		let green = greenSpawn(__Raw.codeAddress("partyMain"))
-		__Raw.storeWord(party, offset: partyGreenOffset, value: green)
-		greenSetArgument(green, index: 0, value: party)
-		greenReady(green)
+		__Raw.storeWordAt(party, offset: partyGreenOffset, value: green)
+		greenSetArgument(green, index: 0, value: __Raw.addressBits(party))
+		greenReady(__Raw.addressFromBits(green))
 		return party
 	end 'partySpawned'
 
 	// partyCancel cancels the coroutine of a party while it waits (cancelWaits), and partyParked is whether it waits on.
-	export function partyCancel(party Count)
+	export function partyCancel(party __Address)
 		cancelFromHere(partyGreen(party))
 	end 'partyCancel'
 
@@ -88,21 +88,21 @@
 	// is stopped there goes on on another thread, with the context of one that it does not run on.
 	export function cancelFromHere(g Count)
 		locksHeldStep(1)
-		_ = cancelWaits(__Raw.threadContext(), g: g)
+		_ = cancelWaits(__Raw.threadContextRecord(), g: __Raw.addressFromBits(g))
 		locksHeldStep(stepDown)
 	end 'cancelFromHere'
 
-	export function partyParked(party Count) returns bool
+	export function partyParked(party __Address) returns bool
 		return waitsInPark(partyGreen(party))
 	end 'partyParked'
 
-	export function partyGreen(party Count) returns Count
-		return __Raw.loadWord(party, offset: partyGreenOffset)
+	export function partyGreen(party __Address) returns Count
+		return __Raw.loadWordAt(party, offset: partyGreenOffset)
 	end 'partyGreen'
 
 	// partySleptThroughCancel cancels the coroutine of a parked party and says whether that left it as it was: still parked, having
 	// parked on no event entry anew, so never woken, and with few threads woken.
-	export function partySleptThroughCancel(party Count) returns bool
+	export function partySleptThroughCancel(party __Address) returns bool
 		let parks = schedCounter(schedCounterNetpollBlocks)
 		partyCancel(party)
 		let few = heldQuietly()
@@ -111,7 +111,7 @@
 
 	// partySleptOn is whether a party's wait sleeps on: that of a party whose coroutine was cancelled before it got there, or else
 	// that of one cancelled now that it is parked (partySleptThroughCancel).
-	export function partySleptOn(party Count, cancelledFirst bool) returns bool
+	export function partySleptOn(party __Address, cancelledFirst bool) returns bool
 		if cancelledFirst then return heldQuietly() and partyParked(party)
 		return partySleptThroughCancel(party)
 	end 'partySleptOn'
@@ -137,21 +137,21 @@
 	end 'partyMain'
 
 	// partyAnswered waits, under the watchdog, for a party's answer, gives its record back and gives the answer.
-	export function partyAnswered(party Count, step String) returns Count
-		endedByWatchdog(__Raw.loadWord(party, offset: partyDoneOffset), step: step)
+	export function partyAnswered(party __Address, step String) returns Count
+		endedByWatchdog(__Raw.loadWordAt(party, offset: partyDoneOffset), step: step)
 		return answerTaken(party)
 	end 'partyAnswered'
 
 	// partyEnds is whether a party has its answer inside the watchdog, for a test that says itself what it finds where it has none. The
 	// answer is then there to take, once (answerTaken).
-	export function partyEnds(party Count) returns bool
-		return endsInTime(__Raw.loadWord(party, offset: partyDoneOffset))
+	export function partyEnds(party __Address) returns bool
+		return endsInTime(__Raw.loadWordAt(party, offset: partyDoneOffset))
 	end 'partyEnds'
 
 	// answerTaken is the answer of a party that has ended, whose record it gives back.
-	export function answerTaken(party Count) returns Count
-		eventUserFree(__Raw.loadWord(party, offset: partyDoneOffset))
-		let answer = __Raw.loadWord(party, offset: partyAnswerOffset)
+	export function answerTaken(party __Address) returns Count
+		eventUserFree(__Raw.loadWordAt(party, offset: partyDoneOffset))
+		let answer = __Raw.loadWordAt(party, offset: partyAnswerOffset)
 		free(party)
 		return answer
 	end 'answerTaken'

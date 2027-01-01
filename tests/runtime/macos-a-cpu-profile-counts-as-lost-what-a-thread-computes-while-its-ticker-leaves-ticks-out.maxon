@@ -66,23 +66,23 @@ end 'main'
 		ticksTallied()
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		let reader = lotStarted(__Raw.codeAddress("pipeReaderMain"), argument: pipe, count: 1)
-		let waiting = awaitWaitingThread(__Raw.wrappingAdd(pipe, right: pipeReaderContextOffset), withinNanos: testLooksNanos)
-		__Raw.storeWord(words, offset: testWorkerOffset, value: lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: 1))
+		let waiting = awaitWaitingThread(__Raw.displace(pipe, bytes: pipeReaderContextOffset), withinNanos: testLooksNanos)
+		__Raw.storeAddress(words, offset: testWorkerOffset, value: lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: 1))
 		let sleeps = lotStarted(__Raw.codeAddress("testSleeps"), argument: words, count: 1)
-		let sleeper = awaitWaitingThread(__Raw.wrappingAdd(words, right: testSleeperOffset), withinNanos: testLooksNanos)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
-		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		let sleeper = awaitWaitingThread(__Raw.displace(words, bytes: testSleeperOffset), withinNanos: testLooksNanos)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
+		let thread = __Raw.loadAddressAcquire(words, offset: testContextOffset)
 		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
 		awaitTickHeld(scheduler, thread: thread)
-		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testGoOffset, value: set)
 		_ = lotAwaited(sleeps, count: 1)
 		let (file, length) = cpuProfileEnded(testPath)
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let period = tickPeriod(testRate) as Count
 		let lost = ticksLost(thread)
 		let samples = samplesThrough(first, past: past, code: __Raw.codeAddress("testComputes"), beside: [__Raw.codeAddress("testSleeps")])
-		let used = periodsOf(__Raw.loadWord(words, offset: testUsedOffset), period: period)
+		let used = periodsOf(__Raw.loadWordAt(words, offset: testUsedOffset), period: period)
 		let held = periodsOf(testHeldNanos, period: period)
 		reportIs("what the thread computed while the ticker was held is lost", ok: __Raw.wrappingAdd(lost, right: testSlack) >= held)
 		let together = __Raw.wrappingAdd(samples, right: lost)
@@ -104,13 +104,13 @@ end 'main'
 	// testComputes computes, once the ticker is held, for a time that the ticker does not see, and for some ticks more after it has let the ticker go. It makes
 	// no call while the ticker looks: one that the ticker finds in a call is asked about whether ticks were left out or not. Its stack stands: moves
 	// are calls, and slow the turns that it counts while the ticker is held, so that as many turns after it last too short for the ticker to look.
-	function testComputes(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testComputes(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 		_ = schedPin()
 		stackStands()
 		let began = threadCpuTime()
-		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
-		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'waits'
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: __Raw.threadContextRecord())
+		while __Raw.loadAcquireAt(words, offset: testGoOffset) == unset 'waits'
 			procyield(testWork)
 		end 'waits'
 		let until = __Raw.wrappingAdd(threadCpuTime(), right: testHeldNanos)
@@ -123,17 +123,17 @@ end 'main'
 		for _ in 0 upto works / testAfterPart 'after'
 			procyield(testWork)
 		end 'after'
-		__Raw.storeRelease(words, offset: testUsedOffset, value: __Raw.wrappingSub(threadCpuTime(), right: began))
+		__Raw.storeReleaseAt(words, offset: testUsedOffset, value: __Raw.wrappingSub(threadCpuTime(), right: began))
 		_ = schedUnpin()
 		return 0
 	end 'testComputes'
 
 	// testSleeps waits on a thread of its own until the one that computes ends, which is asleep meanwhile.
-	function testSleeps(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testSleeps(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 		_ = schedPin()
-		__Raw.storeRelease(words, offset: testSleeperOffset, value: __Raw.threadContext())
-		_ = lotAwaited(__Raw.loadWord(words, offset: testWorkerOffset), count: 1)
+		__Raw.storeReleaseAt(words, offset: testSleeperOffset, value: __Raw.threadContext())
+		_ = lotAwaited(__Raw.loadAddress(words, offset: testWorkerOffset), count: 1)
 		_ = schedUnpin()
 		return 0
 	end 'testSleeps'

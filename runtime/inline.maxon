@@ -73,13 +73,13 @@ end 'lowBytes'
 // inlineOfRoom is the String that holds the length bytes, 1 to stringInlineBytes, at an address with at least two words
 // that can be read, a box of runtime::alloc or a frame box: its two words, each cut to the bytes. Its ASCII bit is
 // always exact, ascii or what the bytes say, so that its words are the same as every other String's of those bytes.
-function inlineOfRoom(at Count, length Count, ascii bool) returns String
-	var first = __Raw.loadWord(at, offset: 0)
+function inlineOfRoom(at __Address, length Count, ascii bool) returns String
+	var first = __Raw.loadWordAt(at, offset: 0)
 	var rest = 0 as Count
 	if length <= wordBytes 'one'
 		first = lowBytes(first, count: length)
 	end 'one' else 'two'
-		rest = lowBytes(__Raw.loadWord(at, offset: wordBytes), count: __Raw.wrappingSub(length, right: wordBytes))
+		rest = lowBytes(__Raw.loadWordAt(at, offset: wordBytes), count: __Raw.wrappingSub(length, right: wordBytes))
 	end 'two'
 	return inlineWithAscii(first, rest: rest, count: length, ascii: ascii or wordsAreSimple(first, rest: rest))
 end 'inlineOfRoom'
@@ -143,52 +143,52 @@ let highByteShift = 56 as WordBits
 
 // loadPadded is the count bytes, at most a word's, at an address, the first the least significant and zero past them,
 // read with no access past them: a word, two half words that overlap, or the first, middle and last bytes.
-function loadPadded(at Count, count Count) returns Count
-	if count >= wordBytes then return __Raw.loadWord(at, offset: 0)
+function loadPadded(at __Address, count Count) returns Count
+	if count >= wordBytes then return __Raw.loadWordAt(at, offset: 0)
 	if count >= halfWordBytes 'halves'
-		let low = __Raw.loadWord32(at, offset: 0) as WordBits
-		let high = __Raw.loadWord32(at, offset: __Raw.wrappingSub(count, right: halfWordBytes)) as WordBits
+		let low = __Raw.loadWord32At(at, offset: 0) as WordBits
+		let high = __Raw.loadWord32At(at, offset: __Raw.wrappingSub(count, right: halfWordBytes)) as WordBits
 		return (low or (high shl (byteShift(__Raw.wrappingSub(count, right: halfWordBytes)) as WordBits))) as Count
 	end 'halves'
 	if count == 0 then return 0
 	let middle = count shr 1
 	let last = __Raw.wrappingSub(count, right: 1)
-	let first = __Raw.loadByte(at, offset: 0) as WordBits
-	let mid = (__Raw.loadByte(at, offset: middle) as WordBits) shl (byteShift(middle) as WordBits)
-	let final = (__Raw.loadByte(at, offset: last) as WordBits) shl (byteShift(last) as WordBits)
+	let first = __Raw.loadByteAt(at, offset: 0) as WordBits
+	let mid = (__Raw.loadByteAt(at, offset: middle) as WordBits) shl (byteShift(middle) as WordBits)
+	let final = (__Raw.loadByteAt(at, offset: last) as WordBits) shl (byteShift(last) as WordBits)
 	return (first or mid or final) as Count
 end 'loadPadded'
 
 // inlineOfBytes is the String that holds the length bytes, 1 to stringInlineBytes, at an address in its words.
-function inlineOfBytes(bytes Count, length Count) returns String
+function inlineOfBytes(bytes __Address, length Count) returns String
 	sanitizeRange("rt.inlineOfBytes", address: bytes, count: length)
 	if length <= wordBytes then return inlineString(loadPadded(bytes, count: length), rest: 0, count: length)
 	let restCount = __Raw.wrappingSub(length, right: wordBytes)
-	return inlineString(__Raw.loadWord(bytes, offset: 0), rest: loadPadded(__Raw.wrappingAdd(bytes, right: wordBytes), count: restCount), count: length)
+	return inlineString(__Raw.loadWordAt(bytes, offset: 0), rest: loadPadded(__Raw.displace(bytes, bytes: wordBytes), count: restCount), count: length)
 end 'inlineOfBytes'
 
 // ownedString is the String of the length bytes written to room, a box of runtime::alloc, whose ASCII bit ascii says:
 // one that holds them in its words, the room freed, where they are few enough, and else the String that owns the room.
-function ownedString(room Count, length Count, ascii bool) returns String
+function ownedString(room __Address, length Count, ascii bool) returns String
 	if holdsInline(length) 'inline'
 		let held = inlineOfRoom(room, length: length, ascii: ascii)
 		free(room)
 		return held
 	end 'inline'
-	return __Raw.stringOf(room, length: length, ascii: ascii)
+	return __Raw.stringOfAddress(room, length: length, ascii: ascii)
 end 'ownedString'
 
 // storeOwnedString stores at address plus offset the String that ownedString makes of the room.
-function storeOwnedString(address Count, offset Count, bytes Count, length Count, ascii bool)
+function storeOwnedString(address __Address, offset Count, bytes __Address, length Count, ascii bool)
 	if holdsInline(length) 'inline'
 		let held = inlineOfRoom(bytes, length: length, ascii: ascii)
 		free(bytes)
-		let at = __Raw.wrappingAdd(address, right: offset)
-		__Raw.storeWord(at, offset: 0, value: __Raw.stringFirstWord(held))
-		__Raw.storeWord(at, offset: wordBytes, value: __Raw.stringSecondWord(held))
+		let at = __Raw.displace(address, bytes: offset)
+		__Raw.storeWordAt(at, offset: 0, value: __Raw.stringFirstWord(held))
+		__Raw.storeWordAt(at, offset: wordBytes, value: __Raw.stringSecondWord(held))
 		return
 	end 'inline'
-	__Raw.storeString(address, offset: offset, bytes: bytes, length: length, ascii: ascii)
+	__Raw.storeStringAt(address, offset: offset, bytes: bytes, length: length, ascii: ascii)
 end 'storeOwnedString'
 
 // lowBytesMask keeps the count lowest bytes of a word, count below a word's.
@@ -201,7 +201,7 @@ end 'lowBytesMask'
 function stringView(text String, from Count, length Count) returns String
 	if length == 0 then return ""
 	if not isInline(text) 'held'
-		let bytes = __Raw.wrappingAdd(__Raw.stringFirstWord(text), right: from)
+		let bytes = __Raw.displace(__Raw.stringHeldAddress(text), bytes: from)
 		if holdsInline(length) then return inlineOfBytes(bytes, length: length)
 		return viewOf(bytes, length: length, ascii: __Raw.stringAscii(text))
 	end 'held'
@@ -228,33 +228,33 @@ end 'stringView'
 // viewOf is the view of the length bytes at an address, which owns none of them. The runtime hands a text of its own, in its frame or
 // in a box of allocUncounted, to a routine that takes a String as one, so that no such text is a String's room, a box of the
 // program's (heap.maxon).
-function viewOf(bytes Count, length Count, ascii bool) returns String
+function viewOf(bytes __Address, length Count, ascii bool) returns String
 	var word = ((length as WordBits) shl (stringLengthShift as WordBits)) or (stringViewBit as WordBits)
 	if ascii then word = word or (stringAsciiBit as WordBits)
-	return __Raw.stringOfWords(bytes, second: word as Count)
+	return __Raw.stringOfHeldWords(bytes, second: word as Count)
 end 'viewOf'
 
 // storeInline writes the count bytes, count above 0, of a String that holds them in its words at an address with room for
 // exactly them: a word and the last word, which overlap, two half words that overlap, or the first, middle and last bytes.
-function storeInline(at Count, part String, count Count)
+function storeInline(at __Address, part String, count Count)
 	let first = __Raw.stringFirstWord(part) as WordBits
 	if count >= wordBytes 'words'
-		__Raw.storeWord(at, offset: 0, value: first as Count)
+		__Raw.storeWordAt(at, offset: 0, value: first as Count)
 		let over = __Raw.wrappingSub(count, right: wordBytes)
-		if over > 0 then __Raw.storeWord(at, offset: over, value: inlineLastWord(part, over: over))
+		if over > 0 then __Raw.storeWordAt(at, offset: over, value: inlineLastWord(part, over: over))
 		return
 	end 'words'
 	if count >= halfWordBytes 'halves'
 		let over = __Raw.wrappingSub(count, right: halfWordBytes)
-		__Raw.storeWord32(at, offset: 0, value: (first and halfWord) as Count)
-		__Raw.storeWord32(at, offset: over, value: ((first shr (byteShift(over) as WordBits)) and halfWord) as Count)
+		__Raw.storeWord32At(at, offset: 0, value: (first and halfWord) as Count)
+		__Raw.storeWord32At(at, offset: over, value: ((first shr (byteShift(over) as WordBits)) and halfWord) as Count)
 		return
 	end 'halves'
 	let middle = count shr 1
 	let last = __Raw.wrappingSub(count, right: 1)
-	__Raw.storeByte(at, offset: 0, value: (first and lowByte) as Byte)
-	__Raw.storeByte(at, offset: middle, value: ((first shr (byteShift(middle) as WordBits)) and lowByte) as Byte)
-	__Raw.storeByte(at, offset: last, value: ((first shr (byteShift(last) as WordBits)) and lowByte) as Byte)
+	__Raw.storeByteAt(at, offset: 0, value: (first and lowByte) as Byte)
+	__Raw.storeByteAt(at, offset: middle, value: ((first shr (byteShift(middle) as WordBits)) and lowByte) as Byte)
+	__Raw.storeByteAt(at, offset: last, value: ((first shr (byteShift(last) as WordBits)) and lowByte) as Byte)
 end 'storeInline'
 
 // inlineLastWord is the last eight of the bytes of a String that holds over more than eight in its words, over above 0.

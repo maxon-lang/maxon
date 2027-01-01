@@ -42,62 +42,62 @@ let mutexSpinPauses = 30 as Count
 
 // mutexHolder is the word by which a record that keeps a mutex's owner names the running one: the green thread, or on
 // wasm32-wasi, which has none, its one thread. Never 0.
-function mutexHolder() returns Count
+function mutexHolder() returns __Address
 	#if os(Windows) or os(Linux) or os(macOS)
 		return greenCurrent()
 	#endif
 	#if os(Wasi)
-		return mainMachine
+		return __Raw.addressFromBits(mainMachine)
 	#endif
 end 'mutexHolder'
 
 // mutexWaiters is how many green threads wait for the mutex at offset of record.
-function mutexWaiters(record Count, offset Count) returns Count
-	return __Raw.loadAcquire(record, offset: __Raw.wrappingAdd(offset, right: mutexStateOffset)) shr mutexWaiterShift
+function mutexWaiters(record __Address, offset Count) returns Count
+	return __Raw.loadAcquireAt(record, offset: __Raw.wrappingAdd(offset, right: mutexStateOffset)) shr mutexWaiterShift
 end 'mutexWaiters'
 
 // mutexInit makes the mutex at offset of record free, with no waiter.
-function mutexInit(record Count, offset Count)
+function mutexInit(record __Address, offset Count)
 	for word in 0 upto mutexWords 'words'
-		__Raw.storeWord(record, offset: __Raw.wrappingAdd(offset, right: word * wordBytes), value: 0)
+		__Raw.storeWordAt(record, offset: __Raw.wrappingAdd(offset, right: word * wordBytes), value: 0)
 	end 'words'
 end 'mutexInit'
 
 // mutexLock takes the mutex at offset of record, parking the running green thread while another holds it.
-function mutexLock(record Count, offset Count)
-	let state = __Raw.wrappingAdd(record, right: offset)
-	if __Raw.compareExchange(state, offset: mutexStateOffset, expected: 0, desired: mutexLocked) == 0 then return
+function mutexLock(record __Address, offset Count)
+	let state = __Raw.displace(record, bytes: offset)
+	if __Raw.compareExchangeAt(state, offset: mutexStateOffset, expected: 0, desired: mutexLocked) == 0 then return
 	mutexLockSlow(state, reason: mutexWaitReason)
 end 'mutexLock'
 
 // mutexTryLock is Go's (*Mutex).TryLock: it takes the mutex at offset of record where no green thread holds it and it is not in
 // starvation mode, without waiting, and says whether it did.
-function mutexTryLock(record Count, offset Count) returns bool
-	let state = __Raw.wrappingAdd(record, right: offset)
-	let old = __Raw.loadAcquire(state, offset: mutexStateOffset)
+function mutexTryLock(record __Address, offset Count) returns bool
+	let state = __Raw.displace(record, bytes: offset)
+	let old = __Raw.loadAcquireAt(state, offset: mutexStateOffset)
 	if (old and (mutexLocked or mutexStarving)) != 0 then return false
-	return __Raw.compareExchange(state, offset: mutexStateOffset, expected: old, desired: old or mutexLocked) == old
+	return __Raw.compareExchangeAt(state, offset: mutexStateOffset, expected: old, desired: old or mutexLocked) == old
 end 'mutexTryLock'
 
 // mutexLockSlow is Go's lockSlow, on the mutex whose words begin at m.
-function mutexLockSlow(m Count, reason Count)
+function mutexLockSlow(m __Address, reason Count)
 	var waitStart = 0 as Count
 	var starving = false
 	var awoke = false
 	var iteration = 0 as Count
-	var old = __Raw.loadAcquire(m, offset: mutexStateOffset)
+	var old = __Raw.loadAcquireAt(m, offset: mutexStateOffset)
 	while true 'take'
 		// Spin only in normal mode and while it is held: in starvation mode it goes to the waiters, so spinning gains nothing.
 		if (old and (mutexLocked or mutexStarving)) == mutexLocked and canSpin(iteration) 'spin'
 			// Being woken tells an unlock to wake no other waiter while this one tries.
 			if not awoke and (old and mutexWoken) == 0 and (old shr mutexWaiterShift) != 0 'mark'
-				if __Raw.compareExchange(m, offset: mutexStateOffset, expected: old, desired: old or mutexWoken) == old then awoke = true
+				if __Raw.compareExchangeAt(m, offset: mutexStateOffset, expected: old, desired: old or mutexWoken) == old then awoke = true
 			end 'mark'
 			for i in 0 upto mutexSpinPauses 'pauses'
 				__Raw.spinPause()
 			end 'pauses'
 			iteration = __Raw.wrappingAdd(iteration, right: 1)
-			old = __Raw.loadAcquire(m, offset: mutexStateOffset)
+			old = __Raw.loadAcquireAt(m, offset: mutexStateOffset)
 			continue 'take'
 		end 'spin'
 		var next = old
@@ -110,23 +110,23 @@ function mutexLockSlow(m Count, reason Count)
 			if (next and mutexWoken) == 0 then panic("a mutex lost the mark of its woken waiter")
 			next = __Raw.wrappingSub(next, right: mutexWoken)
 		end 'woken'
-		if __Raw.compareExchange(m, offset: mutexStateOffset, expected: old, desired: next) != old 'raced'
-			old = __Raw.loadAcquire(m, offset: mutexStateOffset)
+		if __Raw.compareExchangeAt(m, offset: mutexStateOffset, expected: old, desired: next) != old 'raced'
+			old = __Raw.loadAcquireAt(m, offset: mutexStateOffset)
 			continue 'take'
 		end 'raced'
 		if (old and (mutexLocked or mutexStarving)) == 0 then return
 		let lifo = waitStart != 0
 		if waitStart == 0 then waitStart = monotonicNanos()
-		greenSemAcquire(__Raw.wrappingAdd(m, right: mutexSemOffset), lifo: lifo, greenThread: true, reason: reason, subject: m)
+		greenSemAcquire(__Raw.displace(m, bytes: mutexSemOffset), lifo: lifo, greenThread: true, reason: reason, subject: m)
 		starving = starving or __Raw.wrappingSub(monotonicNanos(), right: waitStart) > starvationNanos
-		old = __Raw.loadAcquire(m, offset: mutexStateOffset)
+		old = __Raw.loadAcquireAt(m, offset: mutexStateOffset)
 		if (old and mutexStarving) != 0 'handed'
 			// The unlock handed the mutex over in starvation mode, leaving it unlocked and this waiter counted: take it and
 			// leave the count, and leave starvation mode where this waiter is the last or did not wait long.
 			if (old and (mutexLocked or mutexWoken)) != 0 or (old shr mutexWaiterShift) == 0 then panic("a starving mutex is in an inconsistent state")
 			var delta = __Raw.wrappingSub(mutexLocked, right: mutexWaiter)
 			if not starving or (old shr mutexWaiterShift) == 1 then delta = __Raw.wrappingSub(delta, right: mutexStarving)
-			_ = __Raw.atomicAdd(m, offset: mutexStateOffset, value: delta)
+			_ = __Raw.atomicAddAt(m, offset: mutexStateOffset, value: delta)
 			return
 		end 'handed'
 		awoke = true
@@ -136,20 +136,20 @@ end 'mutexLockSlow'
 
 // mutexUnlock gives back the mutex at offset of record, which the running green thread holds, and wakes a waiter where one
 // waits and none is awake.
-function mutexUnlock(record Count, offset Count)
-	let m = __Raw.wrappingAdd(record, right: offset)
-	let next = __Raw.wrappingSub(__Raw.atomicAdd(m, offset: mutexStateOffset, value: stepDown), right: mutexLocked)
+function mutexUnlock(record __Address, offset Count)
+	let m = __Raw.displace(record, bytes: offset)
+	let next = __Raw.wrappingSub(__Raw.atomicAddAt(m, offset: mutexStateOffset, value: stepDown), right: mutexLocked)
 	if next != 0 then mutexUnlockSlow(m, next: next)
 end 'mutexUnlock'
 
 // mutexUnlockSlow is Go's unlockSlow, with next the state the unlock's add left.
-function mutexUnlockSlow(m Count, next Count)
+function mutexUnlockSlow(m __Address, next Count)
 	if (__Raw.wrappingAdd(next, right: mutexLocked) and mutexLocked) == 0 then runtimeFatal("unlock of an unlocked mutex")
 	if (next and mutexStarving) != 0 'handoff'
 		// Starvation mode: the first waiter takes the mutex, still unlocked in the word and so not taken by an arrival, which
 		// sees the starving bit and queues. The unlock yields to it, so that it runs at once on the rest of this slice: a contended
 		// mutex then keeps the processor to no one green thread (Go's semrelease1).
-		greenSemRelease(__Raw.wrappingAdd(m, right: mutexSemOffset), handoff: true)
+		greenSemRelease(__Raw.displace(m, bytes: mutexSemOffset), handoff: true)
 		return
 	end 'handoff'
 	var old = next
@@ -157,11 +157,11 @@ function mutexUnlockSlow(m Count, next Count)
 		// No waiter, or one is already awake, or the mutex was taken or turned starving since: nothing to wake.
 		if (old shr mutexWaiterShift) == 0 or (old and (mutexLocked or mutexWoken or mutexStarving)) != 0 then return
 		let woken = __Raw.wrappingSub(old, right: mutexWaiter) or mutexWoken
-		if __Raw.compareExchange(m, offset: mutexStateOffset, expected: old, desired: woken) == old 'claimed'
-			greenSemRelease(__Raw.wrappingAdd(m, right: mutexSemOffset), handoff: false)
+		if __Raw.compareExchangeAt(m, offset: mutexStateOffset, expected: old, desired: woken) == old 'claimed'
+			greenSemRelease(__Raw.displace(m, bytes: mutexSemOffset), handoff: false)
 			return
 		end 'claimed'
-		old = __Raw.loadAcquire(m, offset: mutexStateOffset)
+		old = __Raw.loadAcquireAt(m, offset: mutexStateOffset)
 	end 'wake'
 end 'mutexUnlockSlow'
 
@@ -172,13 +172,13 @@ function canSpin(iteration Count) returns bool
 	#if os(Windows) or os(Linux) or os(macOS)
 		if iteration >= activeSpins then return false
 		let context = __Raw.threadContext()
-		let scheduler = schedulerOf(context)
-		if __Raw.loadWord(scheduler, offset: schedSpinOffset) == 0 then return false
-		let procs = __Raw.loadAcquire(scheduler, offset: schedProcsOffset)
-		let others = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), right: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)), right: 1)
+		let scheduler = schedulerOf(__Raw.addressFromBits(context))
+		if __Raw.loadWord(__Raw.addressBits(scheduler), offset: schedSpinOffset) == 0 then return false
+		let procs = __Raw.loadAcquire(__Raw.addressBits(scheduler), offset: schedProcsOffset)
+		let others = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.loadAcquire(__Raw.addressBits(scheduler), offset: schedIdleProcCountOffset), right: __Raw.loadAcquire(__Raw.addressBits(scheduler), offset: schedSpinningOffset)), right: 1)
 		if procs <= others then return false
 		let proc = __Raw.loadWord(context, offset: contextProcOffset)
-		return proc != 0 and runqEmpty(proc)
+		return proc != 0 and runqEmpty(__Raw.addressFromBits(proc))
 	#endif
 	#if os(Wasi)
 		return false

@@ -22,7 +22,7 @@
 		if not setAction(linuxSigprof, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(preemptionSignal)) then panic("the action of SIGPROF was not set")
 	end 'catchProfSignals'
 
-	export function newProfRecord() returns Count
+	export function newProfRecord() returns __Address
 		let record = keep(profRecordBytes)
 		fillWords(record, bytes: profRecordBytes, word: 0)
 		return record
@@ -31,15 +31,15 @@
 	// countProfSignals has the running thread count its SIGPROFs in a record from here on. A thread of the test's takes the record as
 	// its argument or after it has read its argument, since the record goes to the same word of its context. A green thread has to be pinned: a
 	// print may bring it back on another thread, whose signals this one's record never has.
-	export function countProfSignals(record Count)
-		if __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen and schedPinDepth() == 0 then panic("a green thread that counts its thread's signals is not pinned to it")
-		let context = __Raw.threadContext()
-		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("profSignal"))
+	export function countProfSignals(record __Address)
+		if __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextGreenOffset) != __Raw.nullAddress() and schedPinDepth() == 0 then panic("a green thread that counts its thread's signals is not pinned to it")
+		let context = __Raw.threadContextRecord()
+		__Raw.storeAddress(context, offset: contextTestArgumentOffset, value: record)
+		__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("profSignal"))
 	end 'countProfSignals'
 
-	export function profSignals(record Count, offset Count) returns Count
-		return __Raw.loadAcquire(record, offset: offset)
+	export function profSignals(record __Address, offset Count) returns Count
+		return __Raw.loadAcquireAt(record, offset: offset)
 	end 'profSignals'
 
 	// A preemption's signal calls the same code, and goes on to the runtime's.
@@ -49,7 +49,7 @@
 			preemptSignal(signalContext)
 			return
 		end 'preemption'
-		let context = __Raw.threadContext()
+		let context = __Raw.threadContextRecord()
 		let code = __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset)
 		var offset = profOtherSenderOffset
 		var periods = 1 as Count
@@ -59,19 +59,19 @@
 			offset = profOwnTimerOffset if timer == timerOf(context) else profOtherTimerOffset
 			periods = __Raw.wrappingAdd(periods, right: __Raw.loadWord32(info, offset: linuxSiginfoOverrunOffset))
 		end 'timer'
-		let record = __Raw.loadWord(context, offset: contextTestArgumentOffset)
+		let record = __Raw.loadWordAt(context, offset: contextTestArgumentOffset)
 		__Raw.storeRelease(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: periods))
 	end 'profSignal'
 
 	// timerOf is the id plus 1 of the timer that a thread's word names, or 0.
-	export function timerOf(context Count) returns Count
-		return cpuTimerIn(__Raw.loadAcquire(context, offset: contextCpuTimerOffset))
+	export function timerOf(context __Address) returns Count
+		return cpuTimerIn(__Raw.loadAcquireAt(context, offset: contextCpuTimerOffset))
 	end 'timerOf'
 
 	// ownTimerMade gives the running thread a timer of a rate in place of any that it has, and is whether it has one now. A green thread has to be
 	// pinned, as for countProfSignals.
 	export function ownTimerMade(rate Count) returns bool
-		if __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen and schedPinDepth() == 0 then panic("a green thread that gives its thread a timer is not pinned to it")
+		if __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextGreenOffset) != __Raw.nullAddress() and schedPinDepth() == 0 then panic("a green thread that gives its thread a timer is not pinned to it")
 		let context = __Raw.threadContext()
 		// A thread of a test's joins no profile, which gives a thread's word its id.
 		if __Raw.loadAcquire(context, offset: contextCpuTimerOffset) == 0 then __Raw.storeRelease(context, offset: contextCpuTimerOffset, value: __Raw.syscall0(linuxSysGettid))
@@ -97,9 +97,9 @@
 
 	// refuseTimers takes the user's room for queued signals away, which timer_create takes one of.
 	export function refuseTimers()
-		let limit = __Raw.frameBuffer(testRlimitBytes)
+		let limit = __Raw.frameBufferAt(testRlimitBytes)
 		fillWords(limit, bytes: testRlimitBytes, word: 0)
-		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: limit, arg4: 0)) then panic("the limit of queued signals was not lowered")
+		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: __Raw.addressBits(limit), arg4: 0)) then panic("the limit of queued signals was not lowered")
 	end 'refuseTimers'
 
 	// birthsNanos bounds timersLeft's wait, within the runner's 10 seconds.
@@ -121,9 +121,9 @@
 	// processTimerStopped stops ITIMER_PROF, writes what it was to found, and is whether the system did so. A function in C's place in a foreign
 	// library's worker may call it.
 	export function processTimerStopped(found Count) returns bool
-		let none = __Raw.frameBuffer(linuxItimervalBytes)
+		let none = __Raw.frameBufferAt(linuxItimervalBytes)
 		fillWords(none, bytes: linuxItimervalBytes, word: 0)
-		return not failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: none, arg3: found))
+		return not failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: __Raw.addressBits(none), arg3: found))
 	end 'processTimerStopped'
 
 	function timevalMicros(time Count) returns Count
@@ -144,7 +144,7 @@
 		if not born then panic("a thread that the scheduler started was never born")
 		_ = schedPin()
 		if not ownTimerMade(1) then panic("the thread was refused a timer")
-		let probe = __Raw.wrappingSub(timerOf(__Raw.threadContext()), right: 1)
+		let probe = __Raw.wrappingSub(timerOf(__Raw.threadContextRecord()), right: 1)
 		ownTimerDeleted()
 		schedUnpin()
 		var left = 0 as Count
@@ -156,10 +156,10 @@
 
 	// timerHeld is whether a thread on the scheduler's list names the timer of an id.
 	function timerHeld(id Count) returns bool
-		var thread = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
+		var thread = __Raw.loadAddressAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
 			if timerOf(thread) == __Raw.wrappingAdd(id, right: 1) then return true
-			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+			thread = __Raw.loadAddressAcquire(thread, offset: contextAllNextOffset)
 		end 'threads'
 		return false
 	end 'timerHeld'

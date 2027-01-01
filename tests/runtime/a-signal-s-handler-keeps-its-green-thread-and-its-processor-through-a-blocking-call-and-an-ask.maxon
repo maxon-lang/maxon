@@ -11,13 +11,13 @@ function main() returns ExitCode
 		sleepMs(0)
 		// The green thread stays on the thread whose context the test changes, until the handler runs.
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
-		let context = __Raw.threadContext()
+		let context = __Raw.threadContextRecord()
 		let found = keep(wordBytes)
-		__Raw.storeWord(found, offset: 0, value: unset)
-		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: found)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testHandled"))
+		__Raw.storeWordAt(found, offset: 0, value: unset)
+		__Raw.storeAddress(context, offset: contextTestArgumentOffset, value: found)
+		__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testHandled"))
 		signalOwnThread(preemptionSignal)
-		write(standardOutputStream, text: "in the handler: {"asked still, on its thread still, its processor its own" if __Raw.loadWord(found, offset: 0) == set else "switched away"}\n")
+		write(standardOutputStream, text: "in the handler: {"asked still, on its thread still, its processor its own" if __Raw.loadWordAt(found, offset: 0) == set else "switched away"}\n")
 	#endif
 	return 0
 end 'main'
@@ -26,23 +26,23 @@ end 'main'
 	// testHandled is what the handler of the preemption signal calls: a blocking call long enough for the monitor to take its processor,
 	// and a look at an ask.
 	function testHandled(signalContext Count) returns Count
-		let context = __Raw.threadContext()
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let context = __Raw.threadContextRecord()
+		let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
 		let g = greenCurrent()
 		testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
-		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+		__Raw.storeReleaseAt(g, offset: greenPreemptOffset, value: set)
 		enterBlocking()
 		for _ in 0 upto testNaps 'naps'
 			freezeWait()
 		end 'naps'
 		exitBlocking()
 		preemptionPoint()
-		let proc = __Raw.loadWord(context, offset: contextProcOffset)
-		let kept = __Raw.loadAcquire(proc, offset: procStatusOffset) == procRunning and __Raw.loadAcquire(proc, offset: procThreadOffset) == context
-		if __Raw.threadContext() == context and askPending(g) and kept then __Raw.storeWord(__Raw.loadWord(context, offset: contextTestArgumentOffset), offset: 0, value: set)
+		let proc = __Raw.loadAddress(context, offset: contextProcOffset)
+		let kept = __Raw.loadAcquireAt(proc, offset: procStatusOffset) == procRunning and __Raw.loadAddressAcquire(proc, offset: procThreadOffset) == context
+		if __Raw.threadContextRecord() == context and askPending(g) and kept then __Raw.storeWord(__Raw.loadWordAt(context, offset: contextTestArgumentOffset), offset: 0, value: set)
 		// The next signals go to the runtime's own code again.
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
-		_ = __Raw.atomicExchange(context, offset: contextSignalPendingOffset, value: unset)
+		__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+		_ = __Raw.atomicExchangeAt(context, offset: contextSignalPendingOffset, value: unset)
 		return 0
 	end 'testHandled'
 #endif

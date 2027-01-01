@@ -41,23 +41,23 @@ end 'main'
 
 // Twice is a service that sends to a receiver, is held, and sends to it again, all in one message, and before that to another where it is given one.
 type Twice
-	let svc as Count
-	let words as Count
+	let svc as __Address
+	let words as __Address
 
-	static function sending(to Count, beside Count = noService) returns Self
+	static function sending(to __Address, beside __Address = __Raw.nullAddress()) returns Self
 		let svc = newHandService()
 		let words = alloc(4 * wordBytes)
-		__Raw.storeWord(words, offset: toAt, value: to)
-		__Raw.storeWord(words, offset: besideAt, value: beside)
-		__Raw.storeWord(words, offset: sentAt, value: unset)
-		__Raw.storeWord(words, offset: goesAt, value: unset)
-		handPlace(svc, code: __Raw.codeAddress("sendsTwice"), word: words)
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(words, right: sentAt))
+		__Raw.storeAddress(words, offset: toAt, value: to)
+		__Raw.storeAddress(words, offset: besideAt, value: beside)
+		__Raw.storeWordAt(words, offset: sentAt, value: unset)
+		__Raw.storeWordAt(words, offset: goesAt, value: unset)
+		handPlace(svc, code: __Raw.codeOf("sendsTwice"), word: words)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(words, bytes: sentAt)))
 		return Self{svc: svc, words: words}
 	end 'sending'
 
 	function sendsAgain()
-		opens(__Raw.wrappingAdd(self.words, right: goesAt))
+		opens(__Raw.displace(self.words, bytes: goesAt))
 		awaitMuted(self.svc)
 	end 'sendsAgain'
 
@@ -67,22 +67,22 @@ type Twice
 	end 'ends'
 end 'Twice'
 
-function sendsTwice(record Count) returns Count
+function sendsTwice(record __Address) returns Count
 	let words = handWord(record)
 	handStarts(record)
-	if __Raw.loadWord(words, offset: besideAt) != noService then passesTo(words, offset: besideAt)
+	if __Raw.loadAddress(words, offset: besideAt) != __Raw.nullAddress() then passesTo(words, offset: besideAt)
 	passesTo(words, offset: toAt)
-	inCallUntilSet(__Raw.wrappingAdd(words, right: sentAt), goes: __Raw.wrappingAdd(words, right: goesAt))
+	inCallUntilSet(__Raw.displace(words, bytes: sentAt), goes: __Raw.displace(words, bytes: goesAt))
 	passesTo(words, offset: toAt)
 	handEnds(record)
 	return 0
 end 'sendsTwice'
 
-function passesTo(words Count, offset Count)
-	if not handSend(__Raw.loadWord(words, offset: offset), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+function passesTo(words __Address, offset Count)
+	if not handSend(__Raw.loadAddress(words, offset: offset), code: __Raw.codeOf("doesNothing")) then panic("a send of a service is never refused")
 end 'passesTo'
 
-function listedOn(sender Count, receiver Count) returns bool
+function listedOn(sender __Address, receiver __Address) returns bool
 	return onRing(receiver, sender: sender) == 1
 end 'listedOn'
 
@@ -93,7 +93,7 @@ function goesAtItsMark(taskAhead bool, heldBefore bool)
 	fills(receiver, n: slowingLine)
 	let tally = Tally.make(2)
 	let first = startSender(receiver, tally: tally) if taskAhead else noGreen
-	let twice = Twice.sending(receiver, beside: beside.svc if heldBefore else noService)
+	let twice = Twice.sending(receiver, beside: beside.svc if heldBefore else __Raw.nullAddress())
 	fills(receiver, n: apart)
 	let atTask = Hold.queued(receiver)
 	let task = startSender(receiver, tally: tally)
@@ -101,7 +101,7 @@ function goesAtItsMark(taskAhead bool, heldBefore bool)
 	let beforeService = Hold.queued(receiver)
 	twice.sendsAgain()
 	let once = newHandService()
-	handPlace(once, code: __Raw.codeAddress("passesOn"), word: receiver)
+	handPlace(once, code: __Raw.codeOf("passesOn"), word: receiver)
 	awaitMuted(once)
 	let atLast = Hold.queued(receiver)
 	// More than half a turn is left at each start up to there, so that a start looks at the list for a mark alone.
@@ -138,10 +138,10 @@ function keepsTheLater()
 	let start = heldBy(receiver)
 	fills(receiver, n: slowingLine)
 	let twice = Twice.sending(receiver)
-	let longer = __Raw.wrappingAdd(__Raw.loadWord(twice.svc, offset: serviceMarkOffset), right: apart)
-	__Raw.storeWord(twice.svc, offset: serviceMarkOffset, value: longer)
+	let longer = __Raw.wrappingAdd(__Raw.loadWordAt(twice.svc, offset: serviceMarkOffset), right: apart)
+	__Raw.storeWordAt(twice.svc, offset: serviceMarkOffset, value: longer)
 	twice.sendsAgain()
-	let kept = entryMark(__Raw.wrappingAdd(twice.svc, right: senderService))
+	let kept = entryMark(__Raw.displace(twice.svc, bytes: senderService))
 	if kept != longer then panic("a later send took the mark {longer} back to {kept}")
 	fills(receiver, n: apart)
 	start.ends()

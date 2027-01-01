@@ -34,27 +34,27 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	var error = 0 as Count
 	let address = loopbackAddress()
-	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	let listener = socketListen(__Raw.addressBits(address), port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the listen")
 	let record = alloc(dialRecordBytes)
-	__Raw.storeWord(record, offset: dialAddressOffset, value: address)
-	__Raw.storeWord(record, offset: dialPortOffset, value: socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count)
+	__Raw.storeAddress(record, offset: dialAddressOffset, value: address)
+	__Raw.storeWordAt(record, offset: dialPortOffset, value: socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count)
 	testCheck(error, what: "the bound port")
-	__Raw.storeWord(record, offset: dialErrorOffset, value: 0)
-	__Raw.storeWord(record, offset: dialSocketOffset, value: 0)
+	__Raw.storeWordAt(record, offset: dialErrorOffset, value: 0)
+	__Raw.storeWordAt(record, offset: dialSocketOffset, value: 0)
 	let back = alloc(backRecordBytes)
-	__Raw.storeWord(back, offset: backSchedulerOffset, value: scheduler)
-	__Raw.storeWord(back, offset: backEntriesOffset, value: entriesInUse(scheduler))
+	__Raw.storeAddress(back, offset: backSchedulerOffset, value: scheduler)
+	__Raw.storeWordAt(back, offset: backEntriesOffset, value: entriesInUse(scheduler))
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	testHoldsChange(scheduler, clear: 0, add: testHoldTake)
 	let dialer = greenSpawn(__Raw.codeAddress("dial"))
-	greenSetArgument(dialer, index: 0, value: record)
-	greenReady(dialer)
+	greenSetArgument(dialer, index: 0, value: __Raw.addressBits(record))
+	greenReady(__Raw.addressFromBits(dialer))
 	_ = greenAwait(dialer)
 	testWrite("the held take found nothing: {testHeld(scheduler, bits: testTakeSilenced)}\n")
-	testWrite("the dial ended: {dialOutcome(__Raw.loadWord(record, offset: dialErrorOffset))}\n")
+	testWrite("the dial ended: {dialOutcome(__Raw.loadWordAt(record, offset: dialErrorOffset))}\n")
 	testHoldsChange(scheduler, clear: testHoldTake or testTakeSilenced, add: 0)
-	watchUntil(__Raw.codeAddress("entriesGivenBack"), argument: back)
+	watchUntil(__Raw.codeAddress("entriesGivenBack"), argument: __Raw.addressBits(back))
 	testWrite("the socket's entry was given back: true\n")
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	socketClose(listener, errorAddress: __Raw.addressOf(error))
@@ -66,7 +66,7 @@ function main() returns ExitCode
 end 'main'
 
 // loopbackAddress is the byte array of 127.0.0.1.
-function loopbackAddress() returns Count
+function loopbackAddress() returns __Address
 	let address = bytesWithOwnBox()
 	bytesInsert(address, index: 0, value: 127 as Byte)
 	bytesInsert(address, index: 1, value: 0 as Byte)
@@ -77,11 +77,11 @@ end 'loopbackAddress'
 
 // dial connects to the listener of its record with a deadline, and closes the socket if it got one.
 function dial(g Count) returns Count
-	let record = greenArgument(g, index: 0)
+	let record = __Raw.addressFromBits(greenArgument(g, index: 0))
 	var error = 0 as Count
-	let socket = socketConnect(__Raw.loadWord(record, offset: dialAddressOffset), port: __Raw.loadWord(record, offset: dialPortOffset), ms: dialDeadlineMs, datagram: false, errorAddress: __Raw.addressOf(error))
-	__Raw.storeWord(record, offset: dialErrorOffset, value: error)
-	__Raw.storeWord(record, offset: dialSocketOffset, value: socket)
+	let socket = socketConnect(__Raw.addressBits(__Raw.loadAddress(record, offset: dialAddressOffset)), port: __Raw.loadWordAt(record, offset: dialPortOffset), ms: dialDeadlineMs, datagram: false, errorAddress: __Raw.addressOf(error))
+	__Raw.storeWordAt(record, offset: dialErrorOffset, value: error)
+	__Raw.storeWordAt(record, offset: dialSocketOffset, value: socket)
 	if socket != 0 then socketClose(socket, errorAddress: __Raw.addressOf(error))
 	return 0
 end 'dial'
@@ -94,22 +94,22 @@ function dialOutcome(error Count) returns String
 end 'dialOutcome'
 
 // entriesInUse is how many event entries are in use, of every page the runtime made (dumpEntries).
-function entriesInUse(scheduler Count) returns Count
+function entriesInUse(scheduler __Address) returns Count
 	var used = 0 as Count
-	var page = __Raw.loadAcquire(scheduler, offset: schedEntryPagesOffset)
-	while page != noEntryPage 'pages'
+	var page = __Raw.loadAddressAcquire(scheduler, offset: schedEntryPagesOffset)
+	while page != __Raw.nullAddress() 'pages'
 		for slot in entryPageFirstSlot upto entriesPerPage 'entries'
-			if __Raw.loadAcquire(entryOfPage(page, slot: slot), offset: entryKindOffset) != entryKindFree then used = __Raw.wrappingAdd(used, right: 1)
+			if __Raw.loadAcquireAt(entryOfPage(page, slot: slot), offset: entryKindOffset) != entryKindFree then used = __Raw.wrappingAdd(used, right: 1)
 		end 'entries'
-		page = __Raw.loadWord(page, offset: entryPageNextOffset)
+		page = __Raw.loadAddress(page, offset: entryPageNextOffset)
 	end 'pages'
 	return used
 end 'entriesInUse'
 
 // entriesGivenBack is whether no more entries are in use than before the dial.
-function entriesGivenBack(record Count) returns Count
-	let used = entriesInUse(__Raw.loadWord(record, offset: backSchedulerOffset))
-	return set if used <= __Raw.loadWord(record, offset: backEntriesOffset) else unset
+function entriesGivenBack(record __Address) returns Count
+	let used = entriesInUse(__Raw.loadAddress(record, offset: backSchedulerOffset))
+	return set if used <= __Raw.loadWordAt(record, offset: backEntriesOffset) else unset
 end 'entriesGivenBack'
 
 function testCheck(error Count, what String)

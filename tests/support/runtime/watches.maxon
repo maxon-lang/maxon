@@ -25,9 +25,9 @@
 	end 'waitsInPark'
 
 	// holdGreen writes the words a debugger writes to hold a green thread or to release it.
-	export function holdGreen(scheduler Count, g Count, held bool)
+	export function holdGreen(scheduler __Address, g Count, held bool)
 		__Raw.storeRelease(g, offset: greenHoldOffset, value: greenHeld if held else greenNotHeld)
-		_ = __Raw.atomicAdd(scheduler, offset: schedHoldsOffset, value: 1 if held else stepDown)
+		_ = __Raw.atomicAddAt(scheduler, offset: schedHoldsOffset, value: 1 if held else stepDown)
 	end 'holdGreen'
 
 	// awaitGreenHeld sleeps until a held green thread is the newest on the scheduler's list of held ones.
@@ -37,24 +37,24 @@
 
 	// heldListed is whether a held green thread is the newest on the scheduler's list of held ones, a watch's condition.
 	export function heldListed(g Count) returns Count
-		return set if __Raw.loadAcquire(schedulerOfThread(), offset: schedHeldGreensOffset) == g else unset
+		return set if __Raw.addressBits(__Raw.loadAddressAcquire(schedulerOfThread(), offset: schedHeldGreensOffset)) == g else unset
 	end 'heldListed'
 
 	// holdMonitor sleeps until the monitor is held at the start of a round (testHoldMonitor), where it holds no lock and has
 	// begun no round since the call. Its caller holds no lock that a round takes, since the round would not end.
-	export function holdMonitor(scheduler Count)
+	export function holdMonitor(scheduler __Address)
 		testHoldsChange(scheduler, clear: testEndHeld, add: testHoldMonitor)
-		holdUntil(scheduler, hold: testHoldMonitor, bits: testEndHeld, value: testEndHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldMonitor, bits: testEndHeld, value: testEndHeld)
 	end 'holdMonitor'
 
 	// monitorRound lets the monitor that holdMonitor holds run one whole round, and sleeps until it is held at the start of the next.
-	export function monitorRound(scheduler Count)
+	export function monitorRound(scheduler __Address)
 		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
-		holdUntil(scheduler, hold: testHoldMonitor, bits: testEndHeld, value: testEndHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldMonitor, bits: testEndHeld, value: testEndHeld)
 	end 'monitorRound'
 
 	// releaseMonitor ends the monitor's hold.
-	export function releaseMonitor(scheduler Count)
+	export function releaseMonitor(scheduler __Address)
 		testHoldsChange(scheduler, clear: testHoldMonitor, add: 0)
 		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
 	end 'releaseMonitor'
@@ -65,31 +65,31 @@
 	// it reads the first, where schedPin keeps the thread alone. The caller waits for no other green thread meanwhile: a park leaves both, and
 	// with one processor nothing takes it from the wait. The monitor's mark is testEndHeld, so no hold that marks it too stands beside this.
 	// An ask that the monitor made before stands until the green thread yields.
-	export function keepThread(scheduler Count)
+	export function keepThread(scheduler __Address)
 		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
 		holdMonitor(scheduler)
 	end 'keepThread'
 
-	export function letThreadGo(scheduler Count)
+	export function letThreadGo(scheduler __Address)
 		releaseMonitor(scheduler)
 		testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
 	end 'letThreadGo'
 
 	// claimDump makes the running thread the writer of the dump (writesDump) until the program ends, and holds the monitor first: on
 	// Windows that claim is the monitor's alone, which writes the dump and ends the program as soon as it finds it.
-	export function claimDump(scheduler Count)
+	export function claimDump(scheduler __Address)
 		if not testHeld(scheduler, bits: testHoldMonitor) 'runs'
 			enterBlocking()
 			holdMonitor(scheduler)
 			exitBlocking()
 		end 'runs'
-		__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: __Raw.threadContext() or set)
+		__Raw.storeReleaseAt(scheduler, offset: schedDumpOffset, value: __Raw.threadContext() or set)
 	end 'claimDump'
 
 	// listedAfterMonitorRound is whether a green thread is still on the scheduler's list of held ones once the monitor has run a whole
 	// round that began after the call: that round readies every green thread whose hold was lifted before it (releaseHeldGreens), so
 	// a lift made before the call and still listed then is a lift the monitor lost, however late the host ran it.
-	export function listedAfterMonitorRound(scheduler Count, g Count) returns bool
+	export function listedAfterMonitorRound(scheduler __Address, g Count) returns bool
 		holdMonitor(scheduler)
 		monitorRound(scheduler)
 		let listed = onHeldList(scheduler, g: g)
@@ -97,21 +97,21 @@
 		return listed
 	end 'listedAfterMonitorRound'
 
-	export function onHeldList(scheduler Count, g Count) returns bool
+	export function onHeldList(scheduler __Address, g Count) returns bool
 		lock(scheduler, offset: schedLockOffset)
-		var listed = __Raw.loadWord(scheduler, offset: schedHeldGreensOffset)
-		while listed != noGreen and listed != g 'walk'
+		var listed = __Raw.loadAddress(scheduler, offset: schedHeldGreensOffset)
+		while listed != __Raw.nullAddress() and __Raw.addressBits(listed) != g 'walk'
 			listed = entryLink(listed)
 		end 'walk'
 		unlock(scheduler, offset: schedLockOffset)
-		return listed == g
+		return __Raw.addressBits(listed) == g
 	end 'onHeldList'
 
 	// monitorSleptWithin fails, naming where the test held a green thread, if the monitor has asked a sleep between two rounds past
 	// monitorLongestMicros (schedMonitorLongestSleepOffset): a debugger's lift would then wait for the monitor longer than its bound,
 	// however soon the host runs it.
-	export function monitorSleptWithin(scheduler Count, where String)
-		let longest = __Raw.loadAcquire(scheduler, offset: schedMonitorLongestSleepOffset)
+	export function monitorSleptWithin(scheduler __Address, where String)
+		let longest = __Raw.loadAcquireAt(scheduler, offset: schedMonitorLongestSleepOffset)
 		if longest > monitorLongestMicros then panic("the monitor asked a sleep of {longest} us between two rounds {where}, past its bound of {monitorLongestMicros} us")
 	end 'monitorSleptWithin'
 
@@ -144,51 +144,51 @@
 
 	// lockedSemFirst takes the lock of the root of a semaphore's address, under which alone the root's queue changes and is read, and
 	// gives the address's oldest waiter, or noSemWaiter. The caller lets the root go (unlockSemRoot).
-	export function lockedSemFirst(address Count) returns Count
+	export function lockedSemFirst(address __Address) returns __Address
 		let root = semRoot(address)
 		lock(root, offset: semRootLockOffset)
 		return semFirst(root, address: address)
 	end 'lockedSemFirst'
 
-	export function unlockSemRoot(address Count)
+	export function unlockSemRoot(address __Address)
 		unlock(semRoot(address), offset: semRootLockOffset)
 	end 'unlockSemRoot'
 
 	// semFirstQueued is the oldest waiter queued for a semaphore as it looks, or noSemWaiter.
-	export function semFirstQueued(address Count) returns Count
+	export function semFirstQueued(address __Address) returns __Address
 		let first = lockedSemFirst(address)
 		unlockSemRoot(address)
 		return first
 	end 'semFirstQueued'
 
 	// semHasWaiter is whether something is queued for a semaphore, a watch's condition.
-	export function semHasWaiter(address Count) returns Count
-		return set if semFirstQueued(address) != noSemWaiter else unset
+	export function semHasWaiter(address __Address) returns Count
+		return set if semFirstQueued(address) != __Raw.nullAddress() else unset
 	end 'semHasWaiter'
 
 	// countTold steps a count that a test waits for and tells of it.
-	export function countTold(record Count, offset Count)
-		_ = __Raw.atomicAdd(record, offset: offset, value: 1)
+	export function countTold(record __Address, offset Count)
+		_ = __Raw.atomicAddAt(record, offset: offset, value: 1)
 		testStateChanged(schedulerOfThread())
 	end 'countTold'
 
 	// awaitCount sleeps until a count that its parties step (countTold) is count. A wait that keepsProc is no blocking call, so its end never
 	// leaves the green thread's stack for the scheduler's; the parties are then to need no processor.
-	export function awaitCount(record Count, offset Count, count Count, keepsProc bool = false)
-		let watched = __Raw.frameBuffer(16)
-		__Raw.storeWord(watched, offset: watchedAddressOffset, value: __Raw.wrappingAdd(record, right: offset))
-		__Raw.storeWord(watched, offset: watchedCountOffset, value: count)
+	export function awaitCount(record __Address, offset Count, count Count, keepsProc bool = false)
+		let watched = __Raw.frameBufferAt(16)
+		__Raw.storeAddress(watched, offset: watchedAddressOffset, value: __Raw.displace(record, bytes: offset))
+		__Raw.storeWordAt(watched, offset: watchedCountOffset, value: count)
 		let condition = __Raw.codeAddress("countReached")
 		if keepsProc 'keeps'
-			watchOnThread(condition, argument: watched)
+			watchOnThread(condition, argument: __Raw.addressBits(watched))
 		end 'keeps' else 'blocks'
-			watchUntil(condition, argument: watched)
+			watchUntil(condition, argument: __Raw.addressBits(watched))
 		end 'blocks'
 	end 'awaitCount'
 
-	function countReached(watched Count) returns Count
-		let counted = __Raw.loadAcquire(__Raw.loadWord(watched, offset: watchedAddressOffset), offset: 0)
-		return set if counted == __Raw.loadWord(watched, offset: watchedCountOffset) else unset
+	function countReached(watched __Address) returns Count
+		let counted = __Raw.loadAcquireAt(__Raw.loadAddress(watched, offset: watchedAddressOffset), offset: 0)
+		return set if counted == __Raw.loadWordAt(watched, offset: watchedCountOffset) else unset
 	end 'countReached'
 
 	// The record of a watched reading, on the stack of the green thread that waits: the code of the function that reads, what it
@@ -219,11 +219,11 @@
 	// globalPushesOverSleep is how many green threads went on the global run queue while the caller slept for nanos. Every green thread
 	// is held unstopped meanwhile (testHoldNoPreempt), since a stop goes there too: the caller, readied from its sleep on a slice it ran
 	// out before it slept, would stop as its park returns (honourAsk) and count among them.
-	export function globalPushesOverSleep(scheduler Count, nanos Count) returns Count
+	export function globalPushesOverSleep(scheduler __Address, nanos Count) returns Count
 		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
-		let before = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
+		let before = __Raw.loadAcquireAt(scheduler, offset: schedGlobalPushesOffset)
 		greenSleep(nanos)
-		let pushes = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: before)
+		let pushes = __Raw.wrappingSub(__Raw.loadAcquireAt(scheduler, offset: schedGlobalPushesOffset), right: before)
 		testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
 		return pushes
 	end 'globalPushesOverSleep'

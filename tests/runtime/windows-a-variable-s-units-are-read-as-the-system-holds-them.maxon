@@ -32,30 +32,30 @@ function main() returns ExitCode
 		readBack("4095 letters", letterCount: 4095)
 		readBack("4096 letters", letterCount: 4096)
 		readBack("4097 letters", letterCount: 4097)
-		let bytes = __Raw.frameBuffer(64)
+		let bytes = __Raw.frameBufferAt(64)
 		let shown = osEnvironmentBytes(unitsName, room: bytes, capacity: shownBytes)
 		var lettersShown = true
 		for i in 0 upto shown 'shown'
-			if __Raw.loadByte(bytes, offset: i) != 0x61 then lettersShown = false
+			if __Raw.loadByteAt(bytes, offset: i) != 0x61 then lettersShown = false
 		end 'shown'
 		print("its first bytes as UTF-8: {shown}, as set: {"yes" if lettersShown else "no"}\n")
-		let name = __Raw.frameBuffer(64)
-		let set = __Raw.frameBuffer(64)
-		_ = utf16FromUtf8(__Raw.stringBytes(unitsName), byteLength: __Raw.stringLength(unitsName), dst: name)
+		let name = __Raw.frameBufferAt(64)
+		let set = __Raw.frameBufferAt(64)
+		_ = utf16FromUtf8(__Raw.stringBytesAddress(unitsName), byteLength: __Raw.stringLength(unitsName), dst: name)
 		storeUnit(set, index: 0, value: 0x61)
 		storeUnit(set, index: 1, value: loneSurrogate)
 		storeUnit(set, index: 2, value: 0x62)
 		storeUnit(set, index: unitsSet, value: 0)
-		if dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: name, arg2: set)) == 0 then panic("the variable was not set")
+		if dword(__Raw.importCall2("SetEnvironmentVariableW", arg1: name, arg2: set)) == 0 then panic("the variable was not set")
 		let (copy, value, units) = try environmentValueInCopy("mx_door_variable") otherwise panic("the variable that was set is not found")
-		print("units: {units}, as set: {"yes" if units == unitsSet and holdsTheUnitsSet(value) else "no"}\n")
+		print("units: {units}, as set: {"yes" if units == unitsSet and holdsTheUnitsSet(__Raw.addressFromBits(value)) else "no"}\n")
 		let length = osEnvironmentBytes(unitsName, room: bytes, capacity: shownBytes)
 		print("bytes: {length}, as set: {"yes" if bytesAreText(bytes, length: length, text: "a\uFFFDb") else "no"}\n")
 		let short = osEnvironmentBytes(unitsName, room: bytes, capacity: 2)
-		let cut = __Raw.loadByte(bytes, offset: 0) == 0x61 and __Raw.loadByte(bytes, offset: 1) == 0xEF
+		let cut = __Raw.loadByteAt(bytes, offset: 0) == 0x61 and __Raw.loadByteAt(bytes, offset: 1) == 0xEF
 		print("of a buffer of two bytes: {short}, as set: {"yes" if cut else "no"}\n")
 		removeVariableAtStart(unitsName)
-		print("the copy after the removal, as set: {"yes" if holdsTheUnitsSet(value) else "no"}\n")
+		print("the copy after the removal, as set: {"yes" if holdsTheUnitsSet(__Raw.addressFromBits(value)) else "no"}\n")
 		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
 		print("after the removal: {foundText()}\n")
 	#endif
@@ -63,7 +63,7 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Windows)
-	function holdsTheUnitsSet(value Count) returns bool
+	function holdsTheUnitsSet(value __Address) returns bool
 		return unitAt(value, index: 0) == 0x61 and unitAt(value, index: 1) == loneSurrogate and unitAt(value, index: 2) == 0x62 and unitAt(value, index: unitsSet) == 0
 	end 'holdsTheUnitsSet'
 
@@ -77,9 +77,9 @@ end 'main'
 	function readBack(what String, letterCount Count)
 		_ = osSetEnvironmentVariable(unitsName, value: letters(letterCount))
 		let (copy, value, units) = try environmentValueInCopy(unitsName) otherwise panic("the variable that was set is not found")
-		var asSet = unitAt(value, index: units) == 0
+		var asSet = unitAt(__Raw.addressFromBits(value), index: units) == 0
 		for i in 0 upto units 'units'
-			if unitAt(value, index: i) != 0x61 then asSet = false
+			if unitAt(__Raw.addressFromBits(value), index: i) != 0x61 then asSet = false
 		end 'units'
 		print("{what}: {units}, as set: {"yes" if asSet else "no"}\n")
 		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)

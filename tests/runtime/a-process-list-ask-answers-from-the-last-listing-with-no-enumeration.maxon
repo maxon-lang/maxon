@@ -15,25 +15,25 @@ let testAskBufferBytes = 64 as Count
 let testMarker = 0xA5 as Byte
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let saved = __Raw.loadAcquire(scheduler, offset: schedProcessListBytesOffset)
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
+	let saved = __Raw.loadAcquireAt(scheduler, offset: schedProcessListBytesOffset)
 	let empty = testBuffer(0)
-	__Raw.storeRelease(scheduler, offset: schedProcessListBytesOffset, value: 0)
-	report("the first ask is the starting room", ok: osProcessList(empty, capacity: 0) == processListFirstBytes)
+	__Raw.storeReleaseAt(scheduler, offset: schedProcessListBytesOffset, value: 0)
+	report("the first ask is the starting room", ok: osProcessList(__Raw.addressBits(empty), capacity: 0) == processListFirstBytes)
 	free(empty)
 	let marked = testBuffer(testAskBufferBytes)
-	__Raw.storeRelease(scheduler, offset: schedProcessListBytesOffset, value: testPlantedBytes)
-	let asked = osProcessList(marked, capacity: 0)
+	__Raw.storeReleaseAt(scheduler, offset: schedProcessListBytesOffset, value: testPlantedBytes)
+	let asked = osProcessList(__Raw.addressBits(marked), capacity: 0)
 	report("an ask answers from the planted word", ok: asked == __Raw.wrappingAdd(testPlantedBytes, right: testPlantedBytes / processListSlackDivisor))
-	report("an ask leaves the word", ok: __Raw.loadAcquire(scheduler, offset: schedProcessListBytesOffset) == testPlantedBytes)
+	report("an ask leaves the word", ok: __Raw.loadAcquireAt(scheduler, offset: schedProcessListBytesOffset) == testPlantedBytes)
 	report("an ask writes nothing in its buffer", ok: testAllMarked(marked))
 	free(marked)
 	let room = testBuffer(processListFirstBytes)
-	let listed = osProcessList(room, capacity: processListFirstBytes)
-	let written = __Raw.loadAcquire(scheduler, offset: schedProcessListBytesOffset)
+	let listed = osProcessList(__Raw.addressBits(room), capacity: processListFirstBytes)
+	let written = __Raw.loadAcquireAt(scheduler, offset: schedProcessListBytesOffset)
 	report("a listing writes the word", ok: listed != processListFailed and written >= __Raw.wrappingAdd(processListHeaderBytes, right: processRecordFixedBytes))
 	free(room)
-	__Raw.storeRelease(scheduler, offset: schedProcessListBytesOffset, value: saved)
+	__Raw.storeReleaseAt(scheduler, offset: schedProcessListBytesOffset, value: saved)
 	return 0
 end 'main'
 
@@ -42,20 +42,20 @@ function report(what String, ok bool)
 end 'report'
 
 // testBuffer is a byte array's box of a length, its buffer the room after its words, every byte of it the marker.
-function testBuffer(bytes Count) returns Count
+function testBuffer(bytes Count) returns __Address
 	let box = alloc(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
-	let data = __Raw.wrappingAdd(box, right: arrayHeaderBytes)
-	__Raw.storeWord(box, offset: arrayLengthOffset, value: bytes)
-	__Raw.storeWord(box, offset: arrayCapacityOffset, value: bytes)
-	__Raw.storeWord(box, offset: arrayDataOffset, value: data)
+	let data = __Raw.displace(box, bytes: arrayHeaderBytes)
+	__Raw.storeWordAt(box, offset: arrayLengthOffset, value: bytes)
+	__Raw.storeWordAt(box, offset: arrayCapacityOffset, value: bytes)
+	__Raw.storeAddress(box, offset: arrayDataOffset, value: data)
 	fillBytes(data, count: bytes, value: testMarker)
 	return box
 end 'testBuffer'
 
-function testAllMarked(box Count) returns bool
+function testAllMarked(box __Address) returns bool
 	let data = collectionData(box)
 	for i in 0 upto collectionLength(box) 'bytes'
-		if __Raw.loadByte(data, offset: i) != testMarker then return false
+		if __Raw.loadByteAt(data, offset: i) != testMarker then return false
 	end 'bytes'
 	return true
 end 'testAllMarked'

@@ -42,7 +42,7 @@ end 'cpuHasSha1'
 
 // sha1Blocks is __Builtins.sha1Blocks: the 64-byte blocks from dataAt of the data compressed into the 20-byte state, which
 // ends the program when the state is another size or the blocks are not all in the data.
-function sha1Blocks(state Count, data Count, dataAt Count, blocks Count)
+function sha1Blocks(state __Address, data __Address, dataAt Count, blocks Count)
 	let source = shaBlocksSource(state, stateBytes: sha1StateBytes, data: data, dataAt: dataAt, blocks: blocks, blockShift: shaBlockShift)
 	if blocks == 0 then return
 	sha1Compress(collectionData(state), source: source, blocks: blocks)
@@ -83,10 +83,10 @@ end 'sha1Blocks'
 	// of another, a block's words each four in a vector (the 16 bytes reversed, which puts each word's bytes and the words in
 	// the order the instructions read), and for each group of four rounds sha1nexte (E, which is the A that the group before
 	// rotated, added to the group's words) and sha1rnds4, with sha1msg1, an exclusive or and sha1msg2 for the schedule.
-	function sha1Compress(state Count, source Count, blocks Count)
+	function sha1Compress(state __Address, source __Address, blocks Count)
 		let reverse = __Raw.vectorOfWords(aesReverseLow, high: aesReverseHigh)
-		var abcd = __Raw.vectorShuffleDwords(__Raw.vectorLoad(state, offset: 0), order: sha1LaneReversal)
-		let initialE = __Raw.loadWord32(state, offset: sha1EOffset) as Sha1Word
+		var abcd = __Raw.vectorShuffleDwords(__Raw.vectorLoadAt(state, offset: 0), order: sha1LaneReversal)
+		let initialE = __Raw.loadWord32At(state, offset: sha1EOffset) as Sha1Word
 		var e0 = __Raw.vectorOfWords(0, high: (initialE shl sha1WordShift) as Count)
 		var at = source
 		var left = blocks
@@ -98,15 +98,15 @@ end 'sha1Blocks'
 			var message1 = __Raw.vectorZero()
 			var message2 = __Raw.vectorZero()
 			var message3 = __Raw.vectorZero()
-			var message0 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: 0), picks: reverse)
+			var message0 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: 0), picks: reverse)
 			e0 = __Raw.vectorAddLanes32(e0, right: message0)
 			var e1 = abcd
 			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Choose)
-			message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes), picks: reverse)
+			message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: shaVectorBytes), picks: reverse)
 			sha1Group(abcd, e: e1, eNext: e0, next: message2, later: message0, after: message3, message: message1, logic: Sha1Logic.choose, finishes: false, starts: true, continues: false)
-			message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 2), picks: reverse)
+			message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: shaVectorBytes * 2), picks: reverse)
 			sha1Group(abcd, e: e0, eNext: e1, next: message3, later: message1, after: message0, message: message2, logic: Sha1Logic.choose, finishes: false, starts: true, continues: true)
-			message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 3), picks: reverse)
+			message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: shaVectorBytes * 3), picks: reverse)
 			sha1Group(abcd, e: e1, eNext: e0, next: message0, later: message2, after: message1, message: message3, logic: Sha1Logic.choose, finishes: true, starts: true, continues: true)
 			sha1Group(abcd, e: e0, eNext: e1, next: message1, later: message3, after: message2, message: message0, logic: Sha1Logic.choose, finishes: true, starts: true, continues: true)
 			sha1Group(abcd, e: e1, eNext: e0, next: message2, later: message0, after: message3, message: message1, logic: Sha1Logic.parity, finishes: true, starts: true, continues: true)
@@ -126,11 +126,11 @@ end 'sha1Blocks'
 			sha1Group(abcd, e: e1, eNext: e0, next: message0, later: message2, after: message1, message: message3, logic: Sha1Logic.parityAgain, finishes: false, starts: false, continues: false)
 			e0 = __Raw.vectorSha1NextE(e0, right: savedE)
 			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
-			at = __Raw.wrappingAdd(at, right: shaBlockBytes)
+			at = __Raw.displace(at, bytes: shaBlockBytes)
 			left = left - 1
 		end 'blocks'
-		__Raw.vectorStore(state, offset: 0, value: __Raw.vectorShuffleDwords(abcd, order: sha1LaneReversal))
-		__Raw.storeWord32(state, offset: sha1EOffset, value: (__Raw.vectorWord(e0, lane: 1) shr sha1WordShift) and sha1WordMask)
+		__Raw.vectorStoreAt(state, offset: 0, value: __Raw.vectorShuffleDwords(abcd, order: sha1LaneReversal))
+		__Raw.storeWord32At(state, offset: sha1EOffset, value: (__Raw.vectorWord(e0, lane: 1) shr sha1WordShift) and sha1WordMask)
 	end 'sha1Compress'
 #else
 	// SHA-1's round constants, each twice in a vector's 64-bit lane: the words that a group's schedule vector has added.
@@ -170,19 +170,19 @@ end 'sha1Blocks'
 	// vector, a block's words each four in a vector with each word's bytes swapped, and for each group of four rounds
 	// sha1c, sha1p or sha1m of the words with the group's constant added, sha1h of the state's A from before it, which is the
 	// E of the next group, and sha1su0 and sha1su1 for the schedule.
-	function sha1Compress(state Count, source Count, blocks Count)
+	function sha1Compress(state __Address, source __Address, blocks Count)
 		let swap = __Raw.vectorOfWords(shaLaneSwapLow, high: shaLaneSwapHigh)
-		var abcd = __Raw.vectorLoad(state, offset: 0)
-		var e = __Raw.vectorOfWords(__Raw.loadWord32(state, offset: sha1EOffset) as Count, high: 0)
+		var abcd = __Raw.vectorLoadAt(state, offset: 0)
+		var e = __Raw.vectorOfWords(__Raw.loadWord32At(state, offset: sha1EOffset) as Count, high: 0)
 		var at = source
 		var left = blocks
 		while left > 0 'blocks'
 			let savedAbcd = abcd
 			let savedE = e
-			var message0 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: 0), picks: swap)
-			var message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes), picks: swap)
-			var message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 2), picks: swap)
-			var message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 3), picks: swap)
+			var message0 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: 0), picks: swap)
+			var message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: shaVectorBytes), picks: swap)
+			var message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: shaVectorBytes * 2), picks: swap)
+			var message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoadAt(at, offset: shaVectorBytes * 3), picks: swap)
 			sha1Group(abcd, e: e, message: message0, second: message1, third: message2, fourth: message3, logic: Sha1Logic.choose, extends: true)
 			sha1Group(abcd, e: e, message: message1, second: message2, third: message3, fourth: message0, logic: Sha1Logic.choose, extends: true)
 			sha1Group(abcd, e: e, message: message2, second: message3, third: message0, fourth: message1, logic: Sha1Logic.choose, extends: true)
@@ -205,10 +205,10 @@ end 'sha1Blocks'
 			sha1Group(abcd, e: e, message: message3, second: message0, third: message1, fourth: message2, logic: Sha1Logic.parityAgain, extends: false)
 			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
 			e = __Raw.vectorAddLanes32(e, right: savedE)
-			at = __Raw.wrappingAdd(at, right: shaBlockBytes)
+			at = __Raw.displace(at, bytes: shaBlockBytes)
 			left = left - 1
 		end 'blocks'
-		__Raw.vectorStore(state, offset: 0, value: abcd)
-		__Raw.storeWord32(state, offset: sha1EOffset, value: __Raw.vectorWord(e, lane: 0) and sha1WordMask)
+		__Raw.vectorStoreAt(state, offset: 0, value: abcd)
+		__Raw.storeWord32At(state, offset: sha1EOffset, value: __Raw.vectorWord(e, lane: 0) and sha1WordMask)
 	end 'sha1Compress'
 #endif

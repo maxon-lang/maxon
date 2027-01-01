@@ -17,25 +17,25 @@ function testWrite(text String)
 	write(standardOutputStream, text: text)
 end 'testWrite'
 
-function testAppend(blob Count, text String)
-	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+function testAppend(blob __Address, text String)
+	appendBytesOf(blob, address: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: 0)
+	__Raw.storeByteAt(at, offset: 0, value: 0)
 end 'testAppend'
 
-function testCopy(address Count, length Count) returns String
-	let room = __Raw.stringRoom(length)
+function testCopy(address __Address, length Count) returns String
+	let room = __Raw.stringRoomAddress(length)
 	if length != 0 then copyBytes(address, target: room, count: length)
 	return stringOfRoom(room, length: length)
 end 'testCopy'
 
-function testDropArgs(args Count)
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+function testDropArgs(args __Address)
+	let data = __Raw.loadAddress(args, offset: arrayDataOffset)
 	let count = collectionLength(args)
 	for index in 0 upto count 'each'
 		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
-			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		if not holdsInline(__Raw.heldStringLength(data, offset: offset)) 'room'
+			__Raw.freeStringRoomAt(__Raw.heldStringBytes(data, offset: offset))
 		end 'room'
 	end 'each'
 	free(data)
@@ -43,13 +43,13 @@ function testDropArgs(args Count)
 end 'testDropArgs'
 
 // testShell is what a shell that runs a script prints, with the arguments after it as $0 and on, the tokens the blob holds.
-function testShell(blob Count, tokens Count) returns String
-	let handle = subprocessSpawn(programOf(blob), argv: blob, argc: tokens, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: largestStreamLimit, stderrKind: spawnOutputInherit, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+function testShell(blob __Address, tokens Count) returns String
+	let handle = subprocessSpawn(programOf(blob), argv: __Raw.addressBits(blob), argc: tokens, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: largestStreamLimit, stderrKind: spawnOutputInherit, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
 	free(collectionData(blob))
 	free(blob)
 	if handle == testNoHandle then panic("the shell did not start")
 	let result = subprocessWaitCollect(handle, ms: 0)
-	let out = subprocessResultStdout(result)
+	let out = __Raw.addressFromBits(subprocessResultStdout(result))
 	let printed = testCopy(collectionData(out), length: collectionLength(out))
 	free(collectionData(out))
 	free(out)
@@ -60,13 +60,13 @@ end 'testShell'
 
 // testChild reads the limits of a program that a shell started at a soft limit of 256.
 function testChild() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let limit = alloc(fileLimitBytes)
-	if failed(readFileLimit(limit)) then panic("the open-file limit cannot be read")
-	let soft = __Raw.loadWord(limit, offset: 0)
+	if failed(readFileLimit(__Raw.addressBits(limit))) then panic("the open-file limit cannot be read")
+	let soft = __Raw.loadWordAt(limit, offset: 0)
 	free(limit)
 	testWrite("the program's soft limit is raised above the 256 it started with: {soft > testStartingLimit}\n")
-	let kept = __Raw.loadWord(scheduler, offset: schedFileLimitOffset)
+	let kept = __Raw.loadWordAt(scheduler, offset: schedFileLimitOffset)
 	testWrite("the scheduler kept the 256 it started with: {kept == testStartingLimit}\n")
 	let blob = bytesWithOwnBox()
 	testAppend(blob, text: "/bin/sh")
@@ -88,7 +88,7 @@ function main() returns ExitCode
 	testDropArgs(own)
 	if count > 1 then return testChild()
 	var unset = 0 as Count
-	let executable = osExecutablePath(__Raw.addressOf(unset))
+	let executable = osExecutablePath(__Raw.localAddress(unset))
 	if unset != 0 then panic("the program's own path is unknown")
 	let blob = bytesWithOwnBox()
 	testAppend(blob, text: "/bin/sh")

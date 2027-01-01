@@ -76,14 +76,14 @@ function main() returns ExitCode
 		let ping = testStart(__Raw.codeAddress("testPing"), who: testPings, shared: shared)
 		let pong = testStart(__Raw.codeAddress("testPong"), who: testPongs, shared: shared)
 		let caller = testStart(__Raw.codeAddress("testCaller"), who: testCalls, shared: shared)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testDebugger"), argument: shared)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testDebugger"), argument: shared)
 		for _ in 0 upto testRounds 'rounds'
 			let brief = testStart(__Raw.codeAddress("testBrief"), who: testStarts, shared: shared)
-			if not (try await answerer.answers(shared) otherwise false) then panic("a live service answers")
+			if not (try await answerer.answers(__Raw.addressBits(shared)) otherwise false) then panic("a live service answers")
 			_ = greenAwait(brief)
 		end 'rounds'
-		__Raw.storeRelease(shared, offset: testEndsOffset, value: set)
-		testAcquire(__Raw.wrappingAdd(shared, right: testEndedOffset))
+		__Raw.storeReleaseAt(shared, offset: testEndsOffset, value: set)
+		testAcquire(__Raw.displace(shared, bytes: testEndedOffset))
 		_ = greenAwait(ping)
 		_ = greenAwait(pong)
 		_ = greenAwait(caller)
@@ -104,16 +104,16 @@ end 'testRan'
 
 #if os(Linux) or os(macOS)
 	// testStart makes a green thread, tells the thread that holds them of it, and readies it.
-	function testStart(code Count, who Count, shared Count) returns Count
+	function testStart(code Count, who Count, shared __Address) returns Count
 		let g = greenSpawn(code)
-		greenSetArgument(g, index: 0, value: shared)
-		__Raw.storeRelease(shared, offset: testWordOf(testGreensOffset, who: who), value: g)
-		greenReady(g)
+		greenSetArgument(g, index: 0, value: __Raw.addressBits(shared))
+		__Raw.storeReleaseAt(shared, offset: testWordOf(testGreensOffset, who: who), value: g)
+		greenReady(__Raw.addressFromBits(g))
 		return g
 	end 'testStart'
 
-	function testAcquire(address Count)
-		greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+	function testAcquire(address __Address)
+		greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: __Raw.nullAddress())
 	end 'testAcquire'
 
 	function testEnds(shared Count) returns bool
@@ -133,11 +133,11 @@ end 'testRan'
 	// testHands gives the other of the pair a unit once more as it ends, which the other may wait for.
 	function testHands(shared Count, who Count, gives Count, takes Count)
 		while not testEnds(shared) 'hands'
-			greenSemRelease(__Raw.wrappingAdd(shared, right: gives), handoff: true)
-			testAcquire(__Raw.wrappingAdd(shared, right: takes))
+			greenSemRelease(__Raw.addressFromBits(__Raw.wrappingAdd(shared, right: gives)), handoff: true)
+			testAcquire(__Raw.addressFromBits(__Raw.wrappingAdd(shared, right: takes)))
 			testRan(shared, who: who)
 		end 'hands'
-		greenSemRelease(__Raw.wrappingAdd(shared, right: gives), handoff: false)
+		greenSemRelease(__Raw.addressFromBits(__Raw.wrappingAdd(shared, right: gives)), handoff: false)
 	end 'testHands'
 
 	function testCaller(g Count) returns Count
@@ -146,7 +146,7 @@ end 'testRan'
 		while not testEnds(shared) 'calls'
 			longer = __Raw.wrappingAdd(longer, right: 11) and testCallSpread
 			enterBlocking()
-			sleepMicros(__Raw.threadContext(), micros: __Raw.wrappingAdd(testCallMicros, right: longer))
+			sleepMicros(__Raw.threadContextRecord(), micros: __Raw.wrappingAdd(testCallMicros, right: longer))
 			exitBlocking()
 			testRan(shared, who: testCalls)
 		end 'calls'
@@ -158,27 +158,27 @@ end 'testRan'
 		return 0
 	end 'testBrief'
 
-	function testDebugger(context Count) returns Count
+	function testDebugger(context __Address) returns Count
 		setThreadIdentity(context)
 		let shared = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
 		let world = newWorld(scheduler)
-		while not testEnds(shared) 'turns'
+		while not testEnds(__Raw.addressBits(shared)) 'turns'
 			for who in 0 upto testParties 'parties'
 				testHolds(world, scheduler: scheduler, shared: shared, who: who)
 			end 'parties'
 		end 'turns'
-		greenSemRelease(__Raw.wrappingAdd(shared, right: testEndedOffset), handoff: false)
+		greenSemRelease(__Raw.displace(shared, bytes: testEndedOffset), handoff: false)
 		endTestThread(context)
 		return 0
 	end 'testDebugger'
 
 	// testHolds asks once for a hold of a party in a stopped world, and lifts one that was accepted once the party has come to be held.
-	function testHolds(world Count, scheduler Count, shared Count, who Count)
+	function testHolds(world __Address, scheduler __Address, shared __Address, who Count)
 		if not worldStops(world, scheduler: scheduler) then return
-		let g = testGreenOf(scheduler, shared: shared, who: who)
-		let runs = __Raw.wrappingAdd(shared, right: testWordOf(testRunsOffset, who: who))
-		let was = __Raw.loadAcquire(runs, offset: 0)
+		let g = __Raw.addressBits(testGreenOf(scheduler, shared: shared, who: who))
+		let runs = __Raw.displace(shared, bytes: testWordOf(testRunsOffset, who: who))
+		let was = __Raw.loadAcquireAt(runs, offset: 0)
 		let accepted = g != noGreen and not holdRefused(scheduler, g: g)
 		if accepted then holdGreen(scheduler, g: g, held: true)
 		worldGoesOn(world, scheduler: scheduler)
@@ -193,20 +193,20 @@ end 'testRan'
 	end 'testHolds'
 
 	// testGreenOf is the green thread of a party that lives in a stopped world, or noGreen.
-	function testGreenOf(scheduler Count, shared Count, who Count) returns Count
+	function testGreenOf(scheduler __Address, shared __Address, who Count) returns __Address
 		if who != testAnswers 'told'
-			let told = __Raw.loadAcquire(shared, offset: testWordOf(testGreensOffset, who: who))
-			return told if told != noGreen and testLives(told) else noGreen
+			let told = __Raw.loadAddressAcquire(shared, offset: testWordOf(testGreensOffset, who: who))
+			return told if told != __Raw.nullAddress() and testLives(told) else __Raw.nullAddress()
 		end 'told'
-		var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
-		while g != noGreen 'greens'
-			if testLives(g) and __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour then return g
-			g = __Raw.loadWord(g, offset: greenAllNextOffset)
+		var g = __Raw.loadAddressAcquire(scheduler, offset: schedAllGreensOffset)
+		while g != __Raw.nullAddress() 'greens'
+			if testLives(g) and __Raw.loadWordAt(g, offset: greenKindOffset) == greenBehaviour then return g
+			g = __Raw.loadAddress(g, offset: greenAllNextOffset)
 		end 'greens'
-		return noGreen
+		return __Raw.nullAddress()
 	end 'testGreenOf'
 
-	function testLives(g Count) returns bool
-		return __Raw.loadAcquire(g, offset: greenStatusOffset) != greenDead
+	function testLives(g __Address) returns bool
+		return __Raw.loadAcquireAt(g, offset: greenStatusOffset) != greenDead
 	end 'testLives'
 #endif

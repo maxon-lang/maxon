@@ -1,149 +1,150 @@
 // A service and its messages made by hand, as the compiled code makes them, for a test of the runtime that arms a timer with a message
 // and holds the message's record and the runtime's timer itself. A message's code takes its record, does what it does between
 // handStarts and handEnds, and gives 0.
+#if not os(Wasi)
+	let handState = 1 as Count
 
-let handState = 1 as Count
+	// handRecordBytes is the room of a record: more than the header, the slot, the service and the words of a posted one.
+	let handRecordBytes = 256 as Count
 
-// handRecordBytes is the room of a record: more than the header, the slot, the service and the words of a posted one.
-let handRecordBytes = 256 as Count
+	export let HourMs = 3600000 as Count
 
-export let HourMs = 3600000 as Count
+	export function newHandService() returns __Address
+		return __Raw.addressFromBits(newServiceRecord(handState, pending: 0, name: 0))
+	end 'newHandService'
 
-export function newHandService() returns Count
-	return newServiceRecord(handState, pending: 0, name: 0)
-end 'newHandService'
+	// handSend queues a message on a service, which runs the code at an address, with a word for that code (handWord). It says whether the send
+	// was taken: one that is slowed parks its sender, and a cancel refuses it.
+	export function handSend(svc __Address, code __Code, word Count = 0) returns bool
+		let waits = serviceReserve(handleOf(__Raw.addressBits(svc))) == sendWaits
+		let record = handRecordOf(svc, code: code, word: __Raw.addressFromBits(word))
+		if waits then return servicePark(record, stamps: unset) != sendCancelled
+		serviceAcquire(record, goesOn: unset)
+		return true
+	end 'handSend'
 
-// handSend queues a message on a service, which runs the code at an address, with a word for that code (handWord). It says whether the send
-// was taken: one that is slowed parks its sender, and a cancel refuses it.
-export function handSend(svc Count, code Count, word Count = 0) returns bool
-	let waits = serviceReserve(handleOf(svc)) == sendWaits
-	let record = handRecordOf(svc, code: code, word: word)
-	if waits then return servicePark(record, stamps: unset) != sendCancelled
-	serviceAcquire(record, goesOn: unset)
-	return true
-end 'handSend'
+	// handOffer is a send of a kind whose policy takes no message while the service is behind. It says whether the service took it.
+	export function handOffer(svc __Address, code __Code, word __Address = __Raw.nullAddress()) returns bool
+		if serviceTryReserve(handleOf(__Raw.addressBits(svc))) != sendAccepted then return false
+		serviceAcquire(handRecordOf(svc, code: code, word: word), goesOn: unset)
+		return true
+	end 'handOffer'
 
-// handOffer is a send of a kind whose policy takes no message while the service is behind. It says whether the service took it.
-export function handOffer(svc Count, code Count, word Count = 0) returns bool
-	if serviceTryReserve(handleOf(svc)) != sendAccepted then return false
-	serviceAcquire(handRecordOf(svc, code: code, word: word), goesOn: unset)
-	return true
-end 'handOffer'
+	// handPlace is handSend of a send that nothing slows, however many messages the service holds.
+	export function handPlace(svc __Address, code __Code, word __Address = __Raw.nullAddress())
+		_ = servicePlace(handleOf(__Raw.addressBits(svc)), refuseBehind: false)
+		serviceAcquire(handRecordOf(svc, code: code, word: word), goesOn: unset)
+	end 'handPlace'
 
-// handPlace is handSend of a send that nothing slows, however many messages the service holds.
-export function handPlace(svc Count, code Count, word Count = 0)
-	_ = servicePlace(handleOf(svc), refuseBehind: false)
-	serviceAcquire(handRecordOf(svc, code: code, word: word), goesOn: unset)
-end 'handPlace'
+	// handPost queues a message on a service as a source that posts does: it takes no place, and nothing slows it.
+	export function handPost(svc __Address, code __Code, word __Address = __Raw.nullAddress())
+		let record = handRecordOf(svc, code: code, word: word)
+		// A mark that has its start look at no source: a watch that nothing lists.
+		__Raw.storeWordAt(record, offset: markOffset(), value: postedOnWatch)
+		postedQueue(__Raw.addressFromBits(servicePostedHold(__Raw.addressBits(record), given: handleOf(__Raw.addressBits(svc)))))
+	end 'handPost'
 
-// handPost queues a message on a service as a source that posts does: it takes no place, and nothing slows it.
-export function handPost(svc Count, code Count, word Count = 0)
-	let record = handRecordOf(svc, code: code, word: word)
-	// A mark that has its start look at no source: a watch that nothing lists.
-	__Raw.storeWord(record, offset: markOffset(), value: postedOnWatch)
-	postedQueue(servicePostedHold(record, given: handleOf(svc)))
-end 'handPost'
+	export function handRecordOf(svc __Address, code __Code, word __Address) returns __Address
+		let record = handRecord(svc, code: code)
+		__Raw.storeAddress(record, offset: handWordOffset(), value: word)
+		return record
+	end 'handRecordOf'
 
-export function handRecordOf(svc Count, code Count, word Count) returns Count
-	let record = handRecord(svc, code: code)
-	__Raw.storeWord(record, offset: handWordOffset(), value: word)
-	return record
-end 'handRecordOf'
+	// handWord is the word that a message was made with.
+	export function handWord(record __Address) returns __Address
+		return __Raw.loadAddress(record, offset: handWordOffset())
+	end 'handWord'
 
-// handWord is the word that a message was made with.
-export function handWord(record Count) returns Count
-	return __Raw.loadWord(record, offset: handWordOffset())
-end 'handWord'
+	// handWordOffset is past the words of a posted message.
+	function handWordOffset() returns Count
+		return recordWordOffset(handPostedWords)
+	end 'handWordOffset'
 
-// handWordOffset is past the words of a posted message.
-function handWordOffset() returns Count
-	return recordWordOffset(handPostedWords)
-end 'handWordOffset'
+	let handPostedWords = 16 as Count
 
-let handPostedWords = 16 as Count
+	// handTimer is a timer armed with a message to a service, for an hour unless it says.
+	export function handTimer(svc __Address, code __Code, ms Count = HourMs) returns Count
+		let record = servicePostedHold(__Raw.addressBits(handRecord(svc, code: code)), given: handleOf(__Raw.addressBits(svc)))
+		return timerNew(ms, period: 0, record: record)
+	end 'handTimer'
 
-// handTimer is a timer armed with a message to a service, for an hour unless it says.
-export function handTimer(svc Count, code Count, ms Count = HourMs) returns Count
-	let record = servicePostedHold(handRecord(svc, code: code), given: handleOf(svc))
-	return timerNew(ms, period: 0, record: record)
-end 'handTimer'
+	export function handRecord(svc __Address, code __Code) returns __Address
+		let record = allocUncounted(handRecordBytes)
+		__Raw.storeCode(record, offset: behaviourRunOffset, value: code)
+		__Raw.storeAddress(record, offset: recordWordOffset(0), value: svc)
+		return record
+	end 'handRecord'
 
-export function handRecord(svc Count, code Count) returns Count
-	let record = allocUncounted(handRecordBytes)
-	__Raw.storeWord(record, offset: behaviourRunOffset, value: code)
-	__Raw.storeWord(record, offset: recordWordOffset(0), value: svc)
-	return record
-end 'handRecord'
+	// handStarts is the start of a sent message.
+	export function handStarts(record __Address)
+		serviceStart(handServiceState(record))
+	end 'handStarts'
 
-// handStarts is the start of a sent message.
-export function handStarts(record Count)
-	serviceStart(handServiceState(record))
-end 'handStarts'
+	// handTimerStarts is the start of a timer's message, and says whether it runs or is dropped.
+	export function handTimerStarts(record __Address) returns bool
+		return servicePostedStart(handServiceState(record), horizon: 0) == postedRun
+	end 'handTimerStarts'
 
-// handTimerStarts is the start of a timer's message, and says whether it runs or is dropped.
-export function handTimerStarts(record Count) returns bool
-	return servicePostedStart(handServiceState(record), horizon: 0) == postedRun
-end 'handTimerStarts'
+	function handServiceState(record __Address) returns Count
+		return __Raw.wrappingAdd(__Raw.loadWordAt(record, offset: recordWordOffset(0)), right: serviceStateOffset)
+	end 'handServiceState'
 
-function handServiceState(record Count) returns Count
-	return __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset)
-end 'handServiceState'
+	// handClose closes a service with no behaviour to end its state, from its running message, whose release then ends it: what is queued
+	// behind that message is behind the end.
+	export function handClose(svc __Address)
+		_ = __Raw.atomicAddAt(svc, offset: serviceGateOffset, value: serviceClosed or serviceEndStarted)
+	end 'handClose'
 
-// handClose closes a service with no behaviour to end its state, from its running message, whose release then ends it: what is queued
-// behind that message is behind the end.
-export function handClose(svc Count)
-	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: serviceClosed or serviceEndStarted)
-end 'handClose'
+	// handEnds is the end of a message: its release, the drop of its hold where the release did not pass it on, and its record's. Where its
+	// service is muted, that is done once it is let go.
+	export function handEnds(record __Address)
+		let answer = behaviourRelease(record, finish: __Raw.codeOf("handGoesOn"))
+		if answer != releaseMuted then handReleased(record, answer: answer)
+	end 'handEnds'
 
-// handEnds is the end of a message: its release, the drop of its hold where the release did not pass it on, and its record's. Where its
-// service is muted, that is done once it is let go.
-export function handEnds(record Count)
-	let answer = behaviourRelease(record, finish: __Raw.codeAddress("handGoesOn"))
-	if answer != releaseMuted then handReleased(record, answer: answer)
-end 'handEnds'
+	function handGoesOn(record __Address) returns Count
+		handReleased(record, answer: behaviourResumed(record))
+		return 0
+	end 'handGoesOn'
 
-function handGoesOn(record Count) returns Count
-	handReleased(record, answer: behaviourResumed(record))
-	return 0
-end 'handGoesOn'
+	function handReleased(record __Address, answer Count)
+		let svc = __Raw.loadAddress(record, offset: recordWordOffset(0))
+		if wasLastHold(svc, answer: answer) then serviceFreed(__Raw.addressBits(svc))
+		freeUncounted(record)
+	end 'handReleased'
 
-function handReleased(record Count, answer Count)
-	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
-	if wasLastHold(svc, answer: answer) then serviceFreed(svc)
-	freeUncounted(record)
-end 'handReleased'
+	// wasLastHold drops the hold that a release left its message with, and says whether it was the last on the service.
+	function wasLastHold(svc __Address, answer Count) returns bool
+		return answer == releaseHolds and __Raw.atomicAddAt(svc, offset: serviceCountOffset, value: stepDown) == behaviourHold
+	end 'wasLastHold'
 
-// wasLastHold drops the hold that a release left its message with, and says whether it was the last on the service.
-function wasLastHold(svc Count, answer Count) returns bool
-	return answer == releaseHolds and __Raw.atomicAdd(svc, offset: serviceCountOffset, value: stepDown) == behaviourHold
-end 'wasLastHold'
+	// handEndsOfSpawned is handEnds of a message to a service that was spawned and is never muted. Where its hold is the last, it ends the
+	// service's state too, as the drop routine of the service's handle type does: the box of the state, whose fields own none. It reads the state
+	// before the record is freed, which may be another service's from then on.
+	export function handEndsOfSpawned(record __Address)
+		let svc = __Raw.loadAddress(record, offset: recordWordOffset(0))
+		let answer = behaviourRelease(record, finish: __Raw.codeOf("handGoesOn"))
+		if answer == releaseMuted then panic("a message made by hand ends no state of a service that is muted")
+		if wasLastHold(svc, answer: answer) 'last'
+			if __Raw.loadWordAt(svc, offset: serviceEndingOffset) != 0 then panic("a message made by hand runs no finish of its service")
+			let state = __Raw.loadAddress(svc, offset: serviceStateOffset)
+			serviceFreed(__Raw.addressBits(svc))
+			free(state)
+		end 'last'
+		freeUncounted(record)
+	end 'handEndsOfSpawned'
 
-// handEndsOfSpawned is handEnds of a message to a service that was spawned and is never muted. Where its hold is the last, it ends the
-// service's state too, as the drop routine of the service's handle type does: the box of the state, whose fields own none. It reads the state
-// before the record is freed, which may be another service's from then on.
-export function handEndsOfSpawned(record Count)
-	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
-	let answer = behaviourRelease(record, finish: __Raw.codeAddress("handGoesOn"))
-	if answer == releaseMuted then panic("a message made by hand ends no state of a service that is muted")
-	if wasLastHold(svc, answer: answer) 'last'
-		if __Raw.loadWord(svc, offset: serviceEndingOffset) != 0 then panic("a message made by hand runs no finish of its service")
-		let state = __Raw.loadWord(svc, offset: serviceStateOffset)
-		serviceFreed(svc)
-		free(state)
-	end 'last'
-	freeUncounted(record)
-end 'handEndsOfSpawned'
-
-// fireTimersOfTheHour fires every timer due within two hours, on every processor's heap, from the running green thread. No stop lands
-// between a read of its thread's context and the end of what takes it (stopHeldOff): a green thread that is stopped there goes on on
-// another thread, with the context of one that it does not run on.
-export function fireTimersOfTheHour()
-	let hoursNanos = 7200000000000 as Count
-	let scheduler = schedulerOfThread()
-	for i in 0 upto madeProcs(scheduler) 'procs'
-		locksHeldStep(1)
-		let context = __Raw.threadContext()
-		runTimersAt(context, proc: procAt(scheduler, index: i), now: __Raw.wrappingAdd(nanotime(context), right: hoursNanos), own: false)
-		locksHeldStep(stepDown)
-	end 'procs'
-end 'fireTimersOfTheHour'
+	// fireTimersOfTheHour fires every timer due within two hours, on every processor's heap, from the running green thread. No stop lands
+	// between a read of its thread's context and the end of what takes it (stopHeldOff): a green thread that is stopped there goes on on
+	// another thread, with the context of one that it does not run on.
+	export function fireTimersOfTheHour()
+		let hoursNanos = 7200000000000 as Count
+		let scheduler = schedulerOfThread()
+		for i in 0 upto madeProcs(scheduler) 'procs'
+			locksHeldStep(1)
+			let context = __Raw.threadContextRecord()
+			runTimersAt(__Raw.addressBits(context), proc: __Raw.addressBits(procAt(scheduler, index: i)), now: __Raw.wrappingAdd(nanotime(context), right: hoursNanos), own: false)
+			locksHeldStep(stepDown)
+		end 'procs'
+	end 'fireTimersOfTheHour'
+#endif

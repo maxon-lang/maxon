@@ -38,15 +38,15 @@ end 'main'
 		let profile = __Raw.cpuProfileAddress()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSyscallRbp"), argument: words)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("syscall thread never started")
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testSyscallRbp"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("syscall thread never started")
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		testCallLoop()
 		let (file, length) = cpuProfileEnded(testPath)
-		__Raw.storeRelease(words, offset: testStopOffset, value: set)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("syscall thread never stopped")
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		__Raw.storeReleaseAt(words, offset: testStopOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("syscall thread never stopped")
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
@@ -63,21 +63,21 @@ end 'main'
 	end 'testSyscallAndCallLoop'
 
 	// testSyscallRbp repeatedly invokes Win32 APIs (kernel32/ntdll) whose frames use rbp for arbitrary values.
-	function testSyscallRbp(context Count)
+	function testSyscallRbp(context __Address)
 		let words = testThreadArgument(context)
 		setThreadIdentity(context)
-		joinProfiles(context, scheduler: schedulerOf(context))
-		__Raw.storeRelease(words, offset: testReadyOffset, value: set)
+		joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(schedulerOf(context)))
+		__Raw.storeReleaseAt(words, offset: testReadyOffset, value: set)
 		var idle = 0 as Count
 		var kernel = 0 as Count
 		var user = 0 as Count
 		var acc = 0 as Count
-		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
+		while __Raw.loadAcquireAt(words, offset: testStopOffset) == unset 'work'
 			_ = __Raw.callImport3("GetSystemTimes", arg1: __Raw.addressOf(idle), arg2: __Raw.addressOf(kernel), arg3: __Raw.addressOf(user))
 			acc = __Raw.wrappingAdd(acc, right: idle xor kernel xor user)
 		end 'work'
 		if acc == 0 then print("unreachable\n")
-		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testDoneOffset, value: set)
 		endTestThread(context)
 	end 'testSyscallRbp'
 

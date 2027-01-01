@@ -171,10 +171,10 @@
 	// that the record is its own.
 	function offcallLeaves(call Count) returns bool
 		let threads = offthreads()
-		lock(threads, offset: offthreadLockOffset)
+		lock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 		let lined = __Raw.loadWord(call, offset: offcallLinedOffset) == set
 		if lined then offthreadUnline(threads, call: call)
-		unlock(threads, offset: offthreadLockOffset)
+		unlock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 		if lined 'untaken'
 			offcallFree(call)
 			return false
@@ -193,21 +193,21 @@
 	// there may be are in calls.
 	function offthreadAsk(call Count)
 		let threads = offthreads()
-		lock(threads, offset: offthreadLockOffset)
+		lock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 		__Raw.storeWord(call, offset: offcallPrevOffset, value: __Raw.loadWord(threads, offset: offthreadLastOffset))
-		fifoAppend(threads, head: offthreadFirstOffset, tail: offthreadLastOffset, first: call, last: call, link: offcallNextOffset)
+		fifoAppend(__Raw.addressFromBits(threads), head: offthreadFirstOffset, tail: offthreadLastOffset, first: __Raw.addressFromBits(call), last: __Raw.addressFromBits(call), link: offcallNextOffset)
 		__Raw.storeWord(call, offset: offcallLinedOffset, value: set)
-		_ = addShared(threads, offset: offthreadLinedOffset, change: 1)
-		let kept = listPop(threads, head: offthreadIdleOffset, link: contextIdleNextOffset)
-		if kept != noThread then _ = addShared(threads, offset: offthreadIdleCountOffset, change: stepDown)
-		let starts = kept == noThread and __Raw.loadWord(threads, offset: offthreadRunningOffset) < __Raw.loadWord(threads, offset: offthreadBoundOffset)
+		_ = addShared(__Raw.addressFromBits(threads), offset: offthreadLinedOffset, change: 1)
+		let kept = listPop(__Raw.addressFromBits(threads), head: offthreadIdleOffset, link: contextIdleNextOffset)
+		if kept != __Raw.nullAddress() then _ = addShared(__Raw.addressFromBits(threads), offset: offthreadIdleCountOffset, change: stepDown)
+		let starts = kept == __Raw.nullAddress() and __Raw.loadWord(threads, offset: offthreadRunningOffset) < __Raw.loadWord(threads, offset: offthreadBoundOffset)
 		if starts 'starts'
-			_ = addShared(threads, offset: offthreadRunningOffset, change: 1)
-			_ = addWord(threads, offset: offthreadStartsOffset, change: 1)
+			_ = addShared(__Raw.addressFromBits(threads), offset: offthreadRunningOffset, change: 1)
+			_ = addWord(__Raw.addressFromBits(threads), offset: offthreadStartsOffset, change: 1)
 		end 'starts'
-		unlock(threads, offset: offthreadLockOffset)
+		unlock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 		let scheduler = schedulerOfThread()
-		if kept != noThread 'wakes'
+		if kept != __Raw.nullAddress() 'wakes'
 			_ = holdAt(scheduler, hold: testHoldOffcallHanded, mark: testOffcallAsked, bits: testOffcallOwed, value: testOffcallOwed, blocking: true)
 			notewakeup(threadBlock(kept), offset: threadBlockParkOffset)
 		end 'wakes'
@@ -215,12 +215,12 @@
 		let code = __Raw.codeAddress("offthreadMain")
 		var context = takeEndedThread(threads, lockOffset: offthreadLockOffset, head: offthreadEndedOffset)
 		if context == noThread 'first'
-			context = newRuntimeThread(scheduler, code: code)
-			__Raw.storeWord(threadBlock(context), offset: threadBlockStackBytesOffset, value: offthreadStackBytes)
+			context = newRuntimeThread(__Raw.addressBits(scheduler), code: code)
+			__Raw.storeWord(__Raw.addressBits(threadBlock(__Raw.addressFromBits(context))), offset: threadBlockStackBytesOffset, value: offthreadStackBytes)
 		end 'first' else 'again'
 			renewRuntimeThread(context, code: code)
 		end 'again'
-		startRuntimeThread(scheduler, thread: context)
+		startRuntimeThread(__Raw.addressBits(scheduler), thread: context)
 	end 'offthreadAsk'
 
 	// offthreadUnline takes a call out of the line, wherever it is there, under the line's lock.
@@ -228,9 +228,9 @@
 		if __Raw.loadWord(threads, offset: offthreadLastOffset) == call 'last'
 			__Raw.storeWord(threads, offset: offthreadLastOffset, value: __Raw.loadWord(call, offset: offcallPrevOffset))
 		end 'last'
-		dlistRemove(threads, head: offthreadFirstOffset, item: call, prev: offcallPrevOffset, next: offcallNextOffset)
+		dlistRemove(__Raw.addressFromBits(threads), head: offthreadFirstOffset, item: __Raw.addressFromBits(call), prev: offcallPrevOffset, next: offcallNextOffset)
 		__Raw.storeWord(call, offset: offcallLinedOffset, value: unset)
-		_ = addShared(threads, offset: offthreadLinedOffset, change: stepDown)
+		_ = addShared(__Raw.addressFromBits(threads), offset: offthreadLinedOffset, change: stepDown)
 	end 'offthreadUnline'
 
 	// offthreadMain is a thread that makes calls: the oldest of the line each time, and once there has been none for a while it ends
@@ -242,7 +242,7 @@
 		let threads = offthreads()
 		var call = offcallTaken(threads, context: context)
 		while call != noOffcall 'calls'
-			offcallMade(call, block: threadBlock(context))
+			offcallMade(call, block: __Raw.addressBits(threadBlock(__Raw.addressFromBits(context))))
 			call = offcallTaken(threads, context: context)
 		end 'calls'
 	end 'offthreadMain'
@@ -250,19 +250,19 @@
 	// offcallTaken takes the oldest call out of the line, once there is one, or gives none where the thread is to end: counted out in the hold
 	// of the lock that found the line empty, so that a call that comes next starts another.
 	function offcallTaken(threads Count, context Count) returns Count
-		lock(threads, offset: offthreadLockOffset)
+		lock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 		var call = __Raw.loadWord(threads, offset: offthreadFirstOffset)
 		while call == noOffcall and offthreadKept(threads, context: context) 'none'
 			call = __Raw.loadWord(threads, offset: offthreadFirstOffset)
 		end 'none'
 		if call == noOffcall 'ends'
-			_ = addShared(threads, offset: offthreadRunningOffset, change: stepDown)
-			listPush(threads, head: offthreadEndedOffset, item: context, link: contextIdleNextOffset)
+			_ = addShared(__Raw.addressFromBits(threads), offset: offthreadRunningOffset, change: stepDown)
+			listPush(__Raw.addressFromBits(threads), head: offthreadEndedOffset, item: __Raw.addressFromBits(context), link: contextIdleNextOffset)
 		end 'ends' else 'oldest'
 			offthreadUnline(threads, call: call)
 		end 'oldest'
-		unlock(threads, offset: offthreadLockOffset)
-		if call == noOffcall then testStateChanged(schedulerOf(context))
+		unlock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
+		if call == noOffcall then testStateChanged(schedulerOf(__Raw.addressFromBits(context)))
 		return call
 	end 'offcallTaken'
 
@@ -274,25 +274,25 @@
 		if __Raw.loadWord(threads, offset: offthreadIdleCountOffset) >= mostKept then return false
 		// Read before it can be seen idle, from when on a test may change it for the wait after this one.
 		let nanos = __Raw.loadWord(threads, offset: offthreadKeptNanosOffset)
-		listPush(threads, head: offthreadIdleOffset, item: context, link: contextIdleNextOffset)
-		_ = addShared(threads, offset: offthreadIdleCountOffset, change: 1)
-		unlock(threads, offset: offthreadLockOffset)
-		let scheduler = schedulerOf(context)
+		listPush(__Raw.addressFromBits(threads), head: offthreadIdleOffset, item: __Raw.addressFromBits(context), link: contextIdleNextOffset)
+		_ = addShared(__Raw.addressFromBits(threads), offset: offthreadIdleCountOffset, change: 1)
+		unlock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
+		let scheduler = schedulerOf(__Raw.addressFromBits(context))
 		testStateChanged(scheduler)
-		let block = threadBlock(context)
+		let block = threadBlock(__Raw.addressFromBits(context))
 		let woken = notetsleep(block, offset: threadBlockParkOffset, nanos: nanos)
 		if not woken then _ = holdAt(scheduler, hold: testHoldOffcallHanded, mark: 0, bits: testOffcallAsked, value: testOffcallAsked, blocking: false)
-		lock(threads, offset: offthreadLockOffset)
+		lock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 		if not woken 'spent'
-			if listRemove(threads, head: offthreadIdleOffset, item: context, link: contextIdleNextOffset) 'unasked'
-				_ = addShared(threads, offset: offthreadIdleCountOffset, change: stepDown)
+			if listRemove(__Raw.addressFromBits(threads), head: offthreadIdleOffset, item: __Raw.addressFromBits(context), link: contextIdleNextOffset) 'unasked'
+				_ = addShared(__Raw.addressFromBits(threads), offset: offthreadIdleCountOffset, change: stepDown)
 				return false
 			end 'unasked'
 			// A call took it off the list as its time passed: the wake is on its way.
-			unlock(threads, offset: offthreadLockOffset)
+			unlock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 			_ = holdAt(scheduler, hold: testHoldOffcallHanded, mark: testOffcallOwed, bits: 0, value: 0, blocking: false)
 			notesleep(block, offset: threadBlockParkOffset)
-			lock(threads, offset: offthreadLockOffset)
+			lock(__Raw.addressFromBits(threads), offset: offthreadLockOffset)
 		end 'spent'
 		noteclear(block, offset: threadBlockParkOffset)
 		return true
@@ -323,33 +323,33 @@
 	// those that wait may be above the count of all as it finds them. A dump may be written by a thread that the runtime did not make, which has
 	// no context: only a failure's listing asks for the running thread's, which has one (listFatally).
 	function offthreadsTold(line Count, scheduler Count) returns Count
-		if dumpAsked(scheduler) 'dump'
+		if dumpAsked(__Raw.addressFromBits(scheduler)) 'dump'
 			let threads = __Raw.loadAcquire(scheduler, offset: schedOffthreadOffset)
 			let running = __Raw.loadAcquire(threads, offset: offthreadRunningOffset)
 			let idle = __Raw.loadAcquire(threads, offset: offthreadIdleCountOffset)
-			var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "calls off the scheduler's threads: "), n: __Raw.wrappingSub(running, right: idle) if running > idle else 0)
-			at = dumpDecimal(line, at: dumpText(line, at: at, text: " of "), n: __Raw.loadAcquire(threads, offset: offthreadBoundOffset))
-			at = dumpDecimal(line, at: dumpText(line, at: at, text: ", waiting for a thread: "), n: __Raw.loadAcquire(threads, offset: offthreadLinedOffset))
-			dumpLine(line, length: at)
+			var at = dumpDecimal(__Raw.addressFromBits(line), at: dumpText(__Raw.addressFromBits(line), at: 0, text: "calls off the scheduler's threads: "), n: __Raw.wrappingSub(running, right: idle) if running > idle else 0)
+			at = dumpDecimal(__Raw.addressFromBits(line), at: dumpText(__Raw.addressFromBits(line), at: at, text: " of "), n: __Raw.loadAcquire(threads, offset: offthreadBoundOffset))
+			at = dumpDecimal(__Raw.addressFromBits(line), at: dumpText(__Raw.addressFromBits(line), at: at, text: ", waiting for a thread: "), n: __Raw.loadAcquire(threads, offset: offthreadLinedOffset))
+			dumpLine(__Raw.addressFromBits(line), length: at)
 			return 0
 		end 'dump'
-		let call = __Raw.loadWord(threadBlock(__Raw.threadContext()), offset: threadBlockOffcallOffset)
+		let call = __Raw.loadWord(__Raw.addressBits(threadBlock(__Raw.addressFromBits(__Raw.threadContext()))), offset: threadBlockOffcallOffset)
 		if call != noOffcall 'failed'
-			let at = __Raw.callCode2(__Raw.loadWord(call, offset: offcallNamesOffset), arg1: line, arg2: dumpText(line, at: 0, text: "the failure is in "))
-			dumpLine(line, length: dumpText(line, at: at, text: ", on a thread of the runtime's own"))
+			let at = __Raw.callCode2(__Raw.loadWord(call, offset: offcallNamesOffset), arg1: line, arg2: dumpText(__Raw.addressFromBits(line), at: 0, text: "the failure is in "))
+			dumpLine(__Raw.addressFromBits(line), length: dumpText(__Raw.addressFromBits(line), at: at, text: ", on a thread of the runtime's own"))
 		end 'failed'
 		return 0
 	end 'offthreadsTold'
 
 	// offthreads is the process's record of these threads, made by the first call (Go's threadOnce).
 	function offthreads() returns Count
-		let made = __Raw.loadAcquire(schedulerOfThread(), offset: schedOffthreadOffset)
+		let made = __Raw.loadAcquire(__Raw.addressBits(schedulerOfThread()), offset: schedOffthreadOffset)
 		if made != 0 then return made
 		let threads = keep(offthreadBytes)
-		__Raw.storeWord(threads, offset: offthreadBoundOffset, value: offthreadLimit())
-		__Raw.storeWord(threads, offset: offthreadKeptNanosOffset, value: keptNanos)
-		__Raw.storeWord(threads, offset: offthreadToldOffset, value: __Raw.codeAddress("offthreadsTold"))
-		return keptOnce(schedOffthreadOffset, made: threads, bytes: offthreadBytes)
+		__Raw.storeWord(__Raw.addressBits(threads), offset: offthreadBoundOffset, value: offthreadLimit())
+		__Raw.storeWord(__Raw.addressBits(threads), offset: offthreadKeptNanosOffset, value: keptNanos)
+		__Raw.storeWord(__Raw.addressBits(threads), offset: offthreadToldOffset, value: __Raw.codeAddress("offthreadsTold"))
+		return __Raw.addressBits(keptOnce(schedOffthreadOffset, made: threads, bytes: offthreadBytes))
 	end 'offthreads'
 
 	// offthreadLimit is Go's concurrentThreadsLimit: mostOffthreads, or on Linux and macOS fewer where the process may have fewer files open,

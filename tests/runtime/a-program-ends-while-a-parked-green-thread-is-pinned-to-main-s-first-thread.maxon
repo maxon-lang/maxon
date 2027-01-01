@@ -16,26 +16,26 @@ let hourNanos = 3600000000000 as Count
 
 function main() returns ExitCode
 	let sleeper = alloc(sleeperBytes)
-	__Raw.storeWord(sleeper, offset: sleeperStartedOffset, value: 0)
-	__Raw.storeWord(sleeper, offset: sleeperPinnedOffset, value: unset)
+	__Raw.storeWordAt(sleeper, offset: sleeperStartedOffset, value: 0)
+	__Raw.storeWordAt(sleeper, offset: sleeperPinnedOffset, value: unset)
 	// A sleeper started on another thread ends, and the next may be started on the first, which main leaves as it parks.
-	while __Raw.loadWord(sleeper, offset: sleeperPinnedOffset) == unset 'pins'
+	while __Raw.loadWordAt(sleeper, offset: sleeperPinnedOffset) == unset 'pins'
 		_ = startParty(__Raw.codeAddress("testSleeper"), argument: sleeper)
-		greenSemAcquire(__Raw.wrappingAdd(sleeper, right: sleeperStartedOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: sleeper)
+		greenSemAcquire(__Raw.displace(sleeper, bytes: sleeperStartedOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: sleeper)
 	end 'pins'
 	free(sleeper)
 	print("main returns while a green thread is pinned to its first thread\n")
 	return 0
 end 'main'
 
-function testSleeper(g Count) returns Count
-	let sleeper = greenArgument(g, index: 0)
+function testSleeper(g __Address) returns Count
+	let sleeper = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 	let first = schedCurrentMachine() == mainMachine
 	if first 'pins'
 		_ = schedPin()
-		__Raw.storeWord(sleeper, offset: sleeperPinnedOffset, value: set)
+		__Raw.storeWordAt(sleeper, offset: sleeperPinnedOffset, value: set)
 	end 'pins'
-	greenSemRelease(__Raw.wrappingAdd(sleeper, right: sleeperStartedOffset), handoff: false)
+	greenSemRelease(__Raw.displace(sleeper, bytes: sleeperStartedOffset), handoff: false)
 	if not first then return 0
 	greenSleep(hourNanos)
 	panic("the sleep ended")

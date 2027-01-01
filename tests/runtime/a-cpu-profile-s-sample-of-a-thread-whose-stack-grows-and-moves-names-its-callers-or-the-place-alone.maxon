@@ -71,19 +71,19 @@ end 'main'
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		let (growth, past) = growthCode(__Raw.codeAddress("testDescend"))
-		__Raw.storeWord(words, offset: testGrowthOffset, value: growth)
-		__Raw.storeWord(words, offset: testGrowthPastOffset, value: past)
+		__Raw.storeWordAt(words, offset: testGrowthOffset, value: growth)
+		__Raw.storeWordAt(words, offset: testGrowthPastOffset, value: past)
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
 		// The sender's signals find a thread of the machine model only where it gave the processor up, and their handlers would take most of its
 		// steps. The timer's come at any step.
-		let senders = sendersAt(__Raw.threadContext(), count: 0 if onMachineModel() else 1)
+		let senders = sendersAt(__Raw.threadContextRecord(), count: 0 if onMachineModel() else 1)
 		#if os(Linux)
 			let timer = threadTimerMade()
 			var nanos = 0 as Count
 		#endif
 		var rounds = 0 as Count
-		while rounds < testRounds or __Raw.loadWord(words, offset: testCalledOffset) == 0 or __Raw.loadWord(words, offset: testGrowingOffset) == 0 'rounds'
+		while rounds < testRounds or __Raw.loadWordAt(words, offset: testCalledOffset) == 0 or __Raw.loadWordAt(words, offset: testGrowingOffset) == 0 'rounds'
 			#if os(Linux)
 				// It comes a step of the model's later in each descent, till one ends before it does. A native kernel looks at it at a tick alone,
 				// which finds the thread at any instruction. The sender's signals may find it only as it leaves the kernel, since each level of a
@@ -105,10 +105,10 @@ end 'main'
 		sendersStopped(senders)
 		ringProfileEnded(profile)
 		print("every sample ends with the callers or is of the place alone: {wrongSampleReport(words, offset: testOtherOffset)}\n")
-		report("samples with the callers", ok: __Raw.loadWord(words, offset: testCalledOffset) != 0)
-		report("samples of the place alone", ok: __Raw.loadWord(words, offset: testAloneOffset) != 0)
-		report("samples stopped in rt.moreStack", ok: __Raw.loadWord(words, offset: testGrowingOffset) != 0)
-		report("no sample is lost", ok: __Raw.loadWord(words, offset: testLostOffset) == 0)
+		report("samples with the callers", ok: __Raw.loadWordAt(words, offset: testCalledOffset) != 0)
+		report("samples of the place alone", ok: __Raw.loadWordAt(words, offset: testAloneOffset) != 0)
+		report("samples stopped in rt.moreStack", ok: __Raw.loadWordAt(words, offset: testGrowingOffset) != 0)
+		report("no sample is lost", ok: __Raw.loadWordAt(words, offset: testLostOffset) == 0)
 		return 0
 	end 'testMoves'
 
@@ -120,7 +120,7 @@ end 'main'
 	end 'testDescend'
 
 	// testRead adds what the samples of the ring are to the words. The ones of main's own starts and stops end with its callers too.
-	function testRead(profile Count, words Count, wanted Count, callers Count)
+	function testRead(profile Count, words __Address, wanted Count, callers Count)
 		var at = ringRecords(profile)
 		let past = ringPast(profile)
 		while at < past 'samples'
@@ -135,18 +135,18 @@ end 'main'
 				testCounted(words, offset: kind)
 			end 'right'
 			let place = sampleFrame(at, index: 0)
-			if kind == testAloneOffset and place >= __Raw.loadWord(words, offset: testGrowthOffset) and place < __Raw.loadWord(words, offset: testGrowthPastOffset) then testCounted(words, offset: testGrowingOffset)
+			if kind == testAloneOffset and place >= __Raw.loadWordAt(words, offset: testGrowthOffset) and place < __Raw.loadWordAt(words, offset: testGrowthPastOffset) then testCounted(words, offset: testGrowingOffset)
 			at = profileRecordAfter(at)
 		end 'samples'
-		__Raw.storeWord(words, offset: testLostOffset, value: __Raw.wrappingAdd(__Raw.loadWord(words, offset: testLostOffset), right: __Raw.loadWord(profile, offset: cpuProfileLostOffset)))
+		__Raw.storeWordAt(words, offset: testLostOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(words, offset: testLostOffset), right: __Raw.loadWord(profile, offset: cpuProfileLostOffset)))
 	end 'testRead'
 
-	function testCounted(words Count, offset Count)
-		__Raw.storeWord(words, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(words, offset: offset), right: 1))
+	function testCounted(words __Address, offset Count)
+		__Raw.storeWordAt(words, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWordAt(words, offset: offset), right: 1))
 	end 'testCounted'
 
 	// testEnds is whether a sample ends with the return addresses at wanted.
-	function testEnds(sample Count, wanted Count, callers Count) returns bool
+	function testEnds(sample __Address, wanted Count, callers Count) returns bool
 		let frames = sampleFrames(sample)
 		return frames > callers and samplesCallers(sample, index: __Raw.wrappingSub(frames, right: callers), wanted: wanted, count: callers)
 	end 'testEnds'

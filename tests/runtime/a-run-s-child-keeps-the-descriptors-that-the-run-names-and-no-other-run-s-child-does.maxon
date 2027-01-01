@@ -48,8 +48,8 @@ function main() returns ExitCode
 	// Opened while the child is this process's own, so that the wait for its end names it.
 	let child = osProcessOpen(wordAt(waitOf(detached), offset: waitPidOffset), start: 0, check: 0)
 	detachLetGo(waitOf(detached))
-	freeUncounted(detached)
-	freeUncounted(detachedList)
+	freeUncounted(__Raw.addressFromBits(detached))
+	freeUncounted(__Raw.addressFromBits(detachedList))
 	closeWriteEnds()
 	line("a detached child of a run that names two descriptors:")
 	// Each read waits for the child's exit, which closes its ends.
@@ -61,15 +61,15 @@ function main() returns ExitCode
 	let parties = allocUncounted(attachedRuns * wordBytes)
 	for at in 0 upto attachedRuns 'starts'
 		let list = named if at mod 2 == 0 else noKeptFds
-		__Raw.storeWord(parties, offset: at * wordBytes, value: partySpawned(__Raw.codeAddress("ranToExit"), argument: list, cancelled: false))
+		__Raw.storeAddress(parties, offset: at * wordBytes, value: partySpawned(__Raw.codeAddress("ranToExit"), argument: list, cancelled: false))
 	end 'starts'
 	let runs = allocUncounted(attachedRuns * wordBytes)
 	for at in 0 upto attachedRuns 'answers'
-		__Raw.storeWord(runs, offset: at * wordBytes, value: partyAnswered(wordAt(parties, offset: at * wordBytes), step: "a run to its child's exit"))
+		__Raw.storeWordAt(runs, offset: at * wordBytes, value: partyAnswered(__Raw.addressFromBits(wordAt(__Raw.addressBits(parties), offset: at * wordBytes)), step: "a run to its child's exit"))
 	end 'answers'
 	line("the descriptors held by children of runs started at once:")
 	for at in 0 upto attachedRuns 'codes'
-		let held = shellExitCodeOf(wordAt(waitOf(wordAt(runs, offset: at * wordBytes)), offset: waitStatusOffset))
+		let held = shellExitCodeOf(wordAt(waitOf(wordAt(__Raw.addressBits(runs), offset: at * wordBytes)), offset: waitStatusOffset))
 		let naming = "two" if at mod 2 == 0 else "none"
 		line("  naming {naming}: {held}")
 	end 'codes'
@@ -82,14 +82,14 @@ function main() returns ExitCode
 	line("with every holder of a run's tree still there:")
 	drainedAll(readEnds, waits: false)
 	for at in 0 upto attachedRuns 'releases'
-		let run = wordAt(runs, offset: at * wordBytes)
+		let run = wordAt(__Raw.addressBits(runs), offset: at * wordBytes)
 		freeStreams(run)
 		finishRun(run)
-		freeUncounted(run)
+		freeUncounted(__Raw.addressFromBits(run))
 	end 'releases'
 	freeUncounted(runs)
 	freeUncounted(parties)
-	freeUncounted(named)
+	freeUncounted(__Raw.addressFromBits(named))
 	return 0
 end 'main'
 
@@ -108,15 +108,15 @@ function heldDescriptors() returns Count
 end 'heldDescriptors'
 
 // probePipes makes the pipes, their write ends closed on exec at the probed numbers, and gives their read ends, a word each.
-function probePipes() returns Count
+function probePipes() returns __Address
 	let readEnds = allocUncounted(pipes * wordBytes)
 	let ends = allocUncounted(2 * wordBytes)
 	for at in 0 upto pipes 'pipes'
-		if eventChildPipe(ends, childWrites: true) != 0 then panic("the test cannot make a pipe")
-		let writeEnd = fdCopiedFrom(wordAt(ends, offset: wordBytes), lowest: firstProbed)
+		if eventChildPipe(__Raw.addressBits(ends), childWrites: true) != 0 then panic("the test cannot make a pipe")
+		let writeEnd = fdCopiedFrom(wordAt(__Raw.addressBits(ends), offset: wordBytes), lowest: firstProbed)
 		if writeEnd != __Raw.wrappingAdd(firstProbed, right: at) then panic("a probed descriptor is taken")
-		closeFd(wordAt(ends, offset: wordBytes))
-		__Raw.storeWord(readEnds, offset: at * wordBytes, value: wordAt(ends, offset: 0))
+		closeFd(wordAt(__Raw.addressBits(ends), offset: wordBytes))
+		__Raw.storeWordAt(readEnds, offset: at * wordBytes, value: wordAt(__Raw.addressBits(ends), offset: 0))
 	end 'pipes'
 	freeUncounted(ends)
 	return readEnds
@@ -125,11 +125,11 @@ end 'probePipes'
 // namedList is a new list, as keepInChild takes one, of the write ends of the named pipes.
 function namedList() returns Count
 	let list = allocUncounted((namedPipes + 1) * wordBytes)
-	__Raw.storeWord(list, offset: 0, value: namedPipes)
+	__Raw.storeWordAt(list, offset: 0, value: namedPipes)
 	for at in 0 upto namedPipes 'named'
-		__Raw.storeWord(list, offset: (at + 1) * wordBytes, value: __Raw.wrappingAdd(firstProbed, right: at))
+		__Raw.storeWordAt(list, offset: (at + 1) * wordBytes, value: __Raw.wrappingAdd(firstProbed, right: at))
 	end 'named'
-	return list
+	return __Raw.addressBits(list)
 end 'namedList'
 
 function closeWriteEnds()
@@ -143,9 +143,9 @@ function startedRun(list Count, flags Count) returns Count
 	let argv = bytesWithOwnBox()
 	token(argv, text: ownPath())
 	token(argv, text: keptVerb)
-	let blob = collectionData(argv)
+	let blob = __Raw.addressBits(collectionData(argv))
 	let request = newRunRequest(blob, programLength: terminatedLength(blob), blob: blob, argc: 2, inputKind: spawnStdinNone, outputKind: spawnOutputInherit, flags: flags)
-	let run = allocUncounted(runRecordBytes)
+	let run = __Raw.addressBits(allocUncounted(runRecordBytes))
 	if list != noKeptFds then keepInChild(run, list: list)
 	if startRequest(request, run: run) != 0 then panic("a run of the test did not start")
 	dropBytes(argv)
@@ -155,16 +155,16 @@ end 'startedRun'
 // ranToExit is a party's run to its child's exit, which leaves the run held, its reaper or anchor there.
 function ranToExit(list Count) returns Count
 	let run = startedRun(list, flags: 0)
-	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: greenCurrent())
+	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: __Raw.addressBits(greenCurrent()))
 	return run
 end 'ranToExit'
 
 // drainedAll says what each pipe gives, and closes it: with waits, up to its end, and otherwise what it holds now, past which a pipe
 // that has not ended is one whose write end some process still has.
-function drainedAll(readEnds Count, waits bool)
-	drained("the first named pipe", readEnd: wordAt(readEnds, offset: 0), waits: waits)
-	drained("the second named pipe", readEnd: wordAt(readEnds, offset: wordBytes), waits: waits)
-	drained("the pipe no run names", readEnd: wordAt(readEnds, offset: 2 * wordBytes), waits: waits)
+function drainedAll(readEnds __Address, waits bool)
+	drained("the first named pipe", readEnd: wordAt(__Raw.addressBits(readEnds), offset: 0), waits: waits)
+	drained("the second named pipe", readEnd: wordAt(__Raw.addressBits(readEnds), offset: wordBytes), waits: waits)
+	drained("the pipe no run names", readEnd: wordAt(__Raw.addressBits(readEnds), offset: 2 * wordBytes), waits: waits)
 	freeUncounted(readEnds)
 end 'drainedAll'
 
@@ -173,10 +173,10 @@ function drained(label String, readEnd Count, waits bool)
 	let buffer = allocUncounted(drainBytes)
 	var bytes = 0 as Count
 	enterBlocking()
-	var got = readRetrying(readEnd, buffer: buffer, length: drainBytes)
+	var got = readRetrying(readEnd, buffer: __Raw.addressBits(buffer), length: drainBytes)
 	while not failed(got) and got != 0 'more'
 		bytes = __Raw.wrappingAdd(bytes, right: got)
-		got = readRetrying(readEnd, buffer: buffer, length: drainBytes)
+		got = readRetrying(readEnd, buffer: __Raw.addressBits(buffer), length: drainBytes)
 	end 'more'
 	exitBlocking()
 	let ending = "its end" if got == 0 else "nothing, still held"

@@ -75,7 +75,7 @@ function parkedRead(reader Count, atDeadline bool, written bool) returns String
 	let output = fieldAt(wait, offset: waitOutputOffset)
 	let ends = heldPipe(output, wait: wait)
 	let collected = bytesWithOwnBox()
-	let writer = endOf(ends, writeEnd: true)
+	let writer = endOf(__Raw.addressBits(ends), writeEnd: true)
 	if reader == coroutineReader 'coroutine'
 		let promise = async streamedRead(output, collected: collected)
 		// The coroutine runs only while main gives up the strand they share, which the read gives up again only as it parks.
@@ -89,14 +89,14 @@ function parkedRead(reader Count, atDeadline bool, written bool) returns String
 		end 'collecting' else 'streaming'
 			green = greenSpawn(__Raw.codeAddress("streamingReaderMain"))
 			greenSetArgument(green, index: 0, value: output)
-			greenSetArgument(green, index: 1, value: collected)
-			greenReady(green)
+			greenSetArgument(green, index: 1, value: __Raw.addressBits(collected))
+			greenReady(__Raw.addressFromBits(green))
 		end 'streaming'
 		endParked(wait, writer: writer, atDeadline: atDeadline, written: written)
 		_ = greenAwait(green)
 	end 'green'
 	closeSystemHandle(writer)
-	if reader == collectedReader then appendBytesOf(collected, address: wordAt(output, offset: streamTextOffset), length: wordAt(output, offset: streamLengthOffset))
+	if reader == collectedReader then appendBytesOf(collected, address: __Raw.addressFromBits(wordAt(output, offset: streamTextOffset)), length: wordAt(output, offset: streamLengthOffset))
 	let lines = payloadLines if written else 0
 	let expected = try __Raw.stringLength(payloadLine) * lines otherwise panic("a payload past memory")
 	let took = bytesLength(collected)
@@ -106,7 +106,7 @@ function parkedRead(reader Count, atDeadline bool, written bool) returns String
 	bytesDropped(collected)
 	freeStream(output)
 	freeUncounted(ends)
-	freeUncounted(wait)
+	freeUncounted(__Raw.addressFromBits(wait))
 	return "took {took} of {expected} as written {asWritten}, ended {state}, its end closed {closed}"
 end 'parkedRead'
 
@@ -130,14 +130,14 @@ end 'endParked'
 // streamingReaderMain reads the stream that is its first argument as a streaming child's caller does (streamedRead), into the byte
 // array that is its second.
 function streamingReaderMain(g Count) returns Count
-	return streamedRead(greenArgument(g, index: 0), collected: greenArgument(g, index: 1))
+	return streamedRead(greenArgument(g, index: 0), collected: __Raw.addressFromBits(greenArgument(g, index: 1)))
 end 'streamingReaderMain'
 
 // streamedRead reads a stream as a streaming child's caller does (readStream) into a byte array, until a read gives nothing and the
 // stream's state says it ended.
-function streamedRead(stream Count, collected Count) returns Count
+function streamedRead(stream Count, collected __Address) returns Count
 	while true 'read'
-		let got = readStream(stream, most: readMostBytes)
+		let got = __Raw.addressFromBits(readStream(stream, most: readMostBytes))
 		let count = bytesLength(got)
 		bytesAppend(collected, other: got)
 		bytesDropped(got)
@@ -147,17 +147,17 @@ function streamedRead(stream Count, collected Count) returns Count
 end 'streamedRead'
 
 // bytesDropped frees a byte array with a box of its own, and its buffer where the buffer is apart from the box.
-function bytesDropped(array Count)
+function bytesDropped(array __Address)
 	let data = collectionData(array)
-	if data != noBox and not heldInBox(array, buffer: data) then free(data)
+	if data != __Raw.nullAddress() and not heldInBox(array, buffer: data) then free(data)
 	free(array)
 end 'bytesDropped'
 
 // holdsPayload is whether the text at an address is payloadLine a number of times.
-function holdsPayload(text Count, lines Count) returns bool
+function holdsPayload(text __Address, lines Count) returns bool
 	let lineBytes = __Raw.stringLength(payloadLine)
 	for line in 0 upto lines 'lines'
-		if not bytesEqual(__Raw.wrappingAdd(text, right: try line * lineBytes otherwise panic("a payload past memory")), other: __Raw.stringBytes(payloadLine), count: lineBytes) then return false
+		if not bytesEqual(__Raw.displace(text, bytes: try line * lineBytes otherwise panic("a payload past memory")), other: __Raw.stringBytesAddress(payloadLine), count: lineBytes) then return false
 	end 'lines'
 	return true
 end 'holdsPayload'
@@ -168,9 +168,9 @@ end 'say'
 
 // writeTo writes a text whole to a pipe's end through a slot of its own, as the runtime writes every handle.
 function writeTo(handle Count, text String)
-	let slot = __Raw.frameBuffer(slotBytes)
+	let slot = __Raw.frameBufferAt(slotBytes)
 	initSlot(slot, handle: handle)
-	_ = writeSlotBlocking(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	_ = writeSlotBlocking(slot, data: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'writeTo'
 
 // unsupported-targets: wasm32-wasi

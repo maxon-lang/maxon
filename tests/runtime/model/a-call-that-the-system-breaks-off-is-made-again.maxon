@@ -171,10 +171,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testRecord() returns Count
+function testRecord() returns __Address
 	let shared = alloc(testRecordBytes)
 	for word in 0 upto testRecordBytes / wordBytes 'words'
-		__Raw.storeWord(shared, offset: word * wordBytes, value: 0)
+		__Raw.storeWordAt(shared, offset: word * wordBytes, value: 0)
 	end 'words'
 	return shared
 end 'testRecord'
@@ -184,17 +184,17 @@ function testRound(round Count)
 	let shared = testRecord()
 	let fd = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: 0)
 	if failed(fd) then panic("the system refused an eventfd")
-	__Raw.storeWord(shared, offset: testEventfdOffset, value: fd)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testWaiter"), argument: shared)
+	__Raw.storeWordAt(shared, offset: testEventfdOffset, value: fd)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testWaiter"), argument: shared)
 	sleepUntil(scheduler, record: shared, offset: testReadyOffset, bits: set, value: set)
-	let thread = __Raw.loadWord(shared, offset: testThreadOffset)
+	let thread = __Raw.loadWordAt(shared, offset: testThreadOffset)
 	for sent in 0 upto testMostSignals 'signals'
-		if __Raw.loadAcquire(shared, offset: testDoneOffset) == set then break 'signals'
+		if __Raw.loadAcquireAt(shared, offset: testDoneOffset) == set then break 'signals'
 		if sent == __Raw.wrappingAdd(testSignalsOfRead, right: round) then signalEventfdBy(fd, value: testValue)
 		threadSignalled(thread, signal: linuxSigusr1)
-		while __Raw.loadAcquire(shared, offset: testHandledOffset) == sent 'handled'
+		while __Raw.loadAcquireAt(shared, offset: testHandledOffset) == sent 'handled'
 			enterBlocking()
-			futexWait(__Raw.wrappingAdd(shared, right: testHandledOffset), value: sent)
+			futexWait(__Raw.addressBits(__Raw.displace(shared, bytes: testHandledOffset)), value: sent)
 			exitBlocking()
 		end 'handled'
 		for _ in 0 upto __Raw.wrappingAdd(sent * testSignalsOfRead, right: round) mod testSteps 'steps'
@@ -202,7 +202,7 @@ function testRound(round Count)
 		end 'steps'
 		testPause(testGapMicros - __Raw.wrappingAdd(sent, right: round) mod testSignalsOfRead)
 	end 'signals'
-	if __Raw.loadAcquire(shared, offset: testDoneOffset) != set then panic("a call that signals break off never ends")
+	if __Raw.loadAcquireAt(shared, offset: testDoneOffset) != set then panic("a call that signals break off never ends")
 	setAndWake(scheduler, round: shared, offset: testQuietOffset)
 	sleepUntil(scheduler, record: shared, offset: testLeftOffset, bits: set, value: set)
 	if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("the eventfd did not close")
@@ -216,27 +216,27 @@ end 'signalEventfdBy'
 
 function testPause(micros Count)
 	enterBlocking()
-	sleepMicros(__Raw.threadContext(), micros: micros)
+	sleepMicros(__Raw.threadContextRecord(), micros: micros)
 	exitBlocking()
 end 'testPause'
 
 // testWaiter is the thread that is signalled. It takes the runtime's own code for its signals back only once main sends no more, as the
 // thread goes to the scheduler when it ends.
-function testWaiter(context Count)
+function testWaiter(context __Address)
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
 	let scheduler = schedulerOf(context)
-	__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
-	__Raw.storeWord(shared, offset: testThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
+	__Raw.storeWordAt(shared, offset: testThreadOffset, value: __Raw.syscall0(linuxSysGettid))
 	setAndWake(scheduler, round: shared, offset: testReadyOffset)
 	var count = 0 as Count
-	let got = syscallRetrying(linuxSysRead, arg1: __Raw.loadWord(shared, offset: testEventfdOffset), arg2: __Raw.addressOf(count), arg3: wordBytes)
+	let got = syscallRetrying(linuxSysRead, arg1: __Raw.loadWordAt(shared, offset: testEventfdOffset), arg2: __Raw.addressOf(count), arg3: wordBytes)
 	if interrupted(got) then panic("a read that a signal broke off was not made again")
 	if got != wordBytes or count != testValue then panic("a read of an eventfd gave {got} bytes and the count {count}")
 	sleepMicros(context, micros: testSleepMicros)
-	__Raw.storeRelease(shared, offset: testDoneOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: testDoneOffset, value: set)
 	sleepUntil(scheduler, record: shared, offset: testQuietOffset, bits: set, value: set)
-	__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+	__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
 	setAndWake(scheduler, round: shared, offset: testLeftOffset)
 	endTestThread(context)
 end 'testWaiter'
@@ -246,19 +246,19 @@ function testSignalled(signalContext Count)
 		preemptSignal(signalContext)
 		return
 	end 'runtimes'
-	let shared = testThreadArgument(__Raw.threadContext())
-	_ = __Raw.atomicAdd(shared, offset: testHandledOffset, value: 1)
-	futexWake(__Raw.wrappingAdd(shared, right: testHandledOffset), sleepers: wakeOneSleeper)
+	let shared = testThreadArgument(__Raw.threadContextRecord())
+	_ = __Raw.atomicAddAt(shared, offset: testHandledOffset, value: 1)
+	futexWake(__Raw.addressBits(__Raw.displace(shared, bytes: testHandledOffset)), sleepers: wakeOneSleeper)
 end 'testSignalled'
 
 // testNotes has a thread sleep on a note that no one wakes, while main has time pass.
 function testNotes()
 	let shared = testRecord()
 	let nap = testNoteTime() / testNaps
-	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testSleeper"), argument: shared)
-	while __Raw.loadAcquire(shared, offset: testDoneOffset) != set 'sleeps'
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testSleeper"), argument: shared)
+	while __Raw.loadAcquireAt(shared, offset: testDoneOffset) != set 'sleeps'
 		for _ in 0 upto testNapSteps 'steps'
-			_ = __Raw.atomicAdd(shared, offset: testStepsOffset, value: 1)
+			_ = __Raw.atomicAddAt(shared, offset: testStepsOffset, value: 1)
 		end 'steps'
 		greenPause(nap)
 	end 'sleeps'
@@ -271,7 +271,7 @@ function testNoteTime() returns Count
 end 'testNoteTime'
 
 // testSleeper is the thread that sleeps on the note. How late a sleep ends says nothing on a system, whose threads may wait for a processor.
-function testSleeper(context Count)
+function testSleeper(context __Address)
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
 	let nanos = testNoteTime()
@@ -293,12 +293,12 @@ function testLongWrite()
 		let start = word * wordBytes
 		var left = start
 		for digit in 0 upto testDigits 'digits'
-			__Raw.storeByte(text, offset: start + testDigits - 1 - digit, value: 0x30 + left mod 10)
+			__Raw.storeByteAt(text, offset: start + testDigits - 1 - digit, value: 0x30 + left mod 10)
 			left = left / 10
 		end 'digits'
-		__Raw.storeByte(text, offset: start + testDigits, value: 0x0A if (word + 1) mod testWordsOfLine == 0 else 0x20)
+		__Raw.storeByteAt(text, offset: start + testDigits, value: 0x0A if (word + 1) mod testWordsOfLine == 0 else 0x20)
 	end 'words'
-	let errno = writeAll(stdoutFd, data: text, length: testLongBytes)
+	let errno = writeAll(stdoutFd, data: __Raw.addressBits(text), length: testLongBytes)
 	if errno != 0 then panic("the long write failed with the errno {errno}")
 	free(text)
 end 'testLongWrite'
@@ -307,7 +307,7 @@ end 'testLongWrite'
 function testReads()
 	let room = alloc(testReadBytes)
 	while true 'reads'
-		let count = readStandardInput(room, count: testReadBytes)
+		let count = readStandardInput(__Raw.addressBits(room), count: testReadBytes)
 		if count == 0 then break 'reads'
 		print(stringOfBytes(room, length: count))
 	end 'reads'
@@ -320,7 +320,7 @@ function testDraw()
 	if not fillEntropy(room, count: testDrawBytes) then panic("the system gave no entropy")
 	var drawn = false
 	for at in testDrawBytes - testDrawLast upto testDrawBytes 'last'
-		if __Raw.loadByte(room, offset: at) != 0 then drawn = true
+		if __Raw.loadByteAt(room, offset: at) != 0 then drawn = true
 	end 'last'
 	if not drawn then panic("the last bytes of a draw of entropy were not filled")
 	free(room)

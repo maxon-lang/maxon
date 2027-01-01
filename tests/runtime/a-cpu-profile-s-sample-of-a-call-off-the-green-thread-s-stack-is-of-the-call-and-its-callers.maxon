@@ -71,9 +71,9 @@ end 'main'
 	// testStates stands for the call's door, whose frame record is its own.
 	function testStates(profile Count)
 		let door = callersFrame()
-		let context = __Raw.threadContext()
-		let kept = __Raw.loadWord(threadSwitch(context), offset: switchSpOffset)
-		let made = workerFrame(context)
+		let context = __Raw.threadContextRecord()
+		let kept = __Raw.loadWordAt(threadSwitch(context), offset: switchSpOffset)
+		let made = workerFrame(__Raw.addressBits(context))
 		let below = __Raw.wrappingSub(made, right: testBelow)
 		let here = __Raw.loadWord(door, offset: frameReturnOffset)
 		report("about to leave", ok: testRecorded(profile, door: door, instruction: here, stackPointer: door, framePointer: door))
@@ -81,16 +81,16 @@ end 'main'
 		report("its frame record begun", ok: testRecorded(profile, door: door, instruction: here, stackPointer: made, framePointer: door))
 		report("its frame record made", ok: testRecorded(profile, door: door, instruction: here, stackPointer: made, framePointer: made))
 		report("in the call", ok: testRecorded(profile, door: door, instruction: here, stackPointer: below, framePointer: made))
-		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackCopied)
+		__Raw.storeReleaseAt(context, offset: contextMovingOffset, value: stackCopied)
 		let copied = testRecorded(profile, door: door, instruction: here, stackPointer: below, framePointer: made)
-		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackStays)
+		__Raw.storeReleaseAt(context, offset: contextMovingOffset, value: stackStays)
 		report("in the call as the words of the stack are copied", ok: copied)
 		report("in code outside the image", ok: testRecorded(profile, door: door, instruction: testOutside, stackPointer: below, framePointer: 0))
 		report("the frame pointer back", ok: testRecorded(profile, door: door, instruction: here, stackPointer: below, framePointer: door))
 		report("the stack pointer back", ok: testRecorded(profile, door: door, instruction: here, stackPointer: door, framePointer: door))
 		let registers = stoppedWith(here, stackPointer: below, framePointer: below, link: 0)
 		// Calls made on that stack before leave words there that a walk may take for callers.
-		fillWords(below, bytes: frameRecordBytes, word: 0)
+		fillWords(__Raw.addressFromBits(below), bytes: frameRecordBytes, word: 0)
 		systemRecordIs(__Raw.wrappingAdd(below, right: frameRecordBytes), fp: below, pc: here)
 		let own = sampleOf(profile, registers: registers)
 		systemRecordIs(0, fp: 0, pc: noReturn)
@@ -118,7 +118,7 @@ end 'main'
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
 		let written = ringWritten(profile)
-		__Raw.storeWord(__Raw.threadContext(), offset: contextTestArgumentOffset, value: spinMade(profile))
+		__Raw.storeAddress(__Raw.threadContextRecord(), offset: contextTestArgumentOffset, value: spinMade(profile))
 		_ = __Raw.callHost0(__Raw.codeAddress("testInCall"))
 		if ringWritten(profile) == written then panic("the call ended before its sample")
 		let sample = lastSample(profile)
@@ -126,10 +126,10 @@ end 'main'
 	end 'testClock'
 
 	function testInCall()
-		let spin = testThreadArgument(__Raw.threadContext())
-		__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
+		let spin = testThreadArgument(__Raw.threadContextRecord())
+		__Raw.storeReleaseAt(spin, offset: spinHereOffset, value: set)
 		var turns = 0 as Count
-		while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
+		while __Raw.loadAcquireAt(spin, offset: spinGoOffset) == unset 'sampled'
 			turns = __Raw.wrappingAdd(turns, right: 1)
 		end 'sampled'
 	end 'testInCall'
@@ -151,10 +151,10 @@ end 'main'
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
 		let words = keep(testWakesBytes)
-		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
-		__Raw.storeWord(words, offset: testThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
+		__Raw.storeWordAt(words, offset: testProfileOffset, value: profile)
+		__Raw.storeWordAt(words, offset: testThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
 		testHoldsChange(scheduler, clear: testEnterBlockingHeld, add: testHoldEnterBlocking)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testWakes"), argument: words)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testWakes"), argument: words)
 		enterBlocking()
 		exitBlocking()
 		let sample = lastSample(profile)
@@ -162,11 +162,11 @@ end 'main'
 	end 'testBlocking'
 
 	// testWakes sends the signal once the thread is held, and lets the thread go on once it has its sample.
-	function testWakes(context Count)
+	function testWakes(context __Address)
 		let scheduler = schedulerOf(context)
 		let words = testThreadArgument(context)
-		holdUntil(scheduler, hold: testHoldEnterBlocking, bits: testEnterBlockingHeld, value: testEnterBlockingHeld)
-		sampledBySignal(__Raw.loadWord(words, offset: testProfileOffset), thread: __Raw.loadWord(words, offset: testThreadOffset))
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldEnterBlocking, bits: testEnterBlockingHeld, value: testEnterBlockingHeld)
+		sampledBySignal(__Raw.loadWordAt(words, offset: testProfileOffset), thread: __Raw.loadWordAt(words, offset: testThreadOffset))
 		testHoldsChange(scheduler, clear: testHoldEnterBlocking, add: 0)
 		testHoldsChange(scheduler, clear: testEnterBlockingHeld, add: 0)
 		endTestThread(context)

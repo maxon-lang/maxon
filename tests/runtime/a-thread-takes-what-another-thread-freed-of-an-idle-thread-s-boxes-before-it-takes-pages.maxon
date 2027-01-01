@@ -35,19 +35,19 @@ function main() returns ExitCode
 	_ = schedPin()
 	let record = alloc(recordBytes)
 	let table = alloc(testBoxes * wordBytes)
-	__Raw.storeWord(record, offset: tableOffset, value: table)
+	__Raw.storeAddress(record, offset: tableOffset, value: table)
 	// A due round of the monitor would give the pages of the freed boxes back, and the third job would take them anew.
 	holdTrims(scheduler, pages: runningPages())
-	let first = runOnThread(scheduler, code: __Raw.codeAddress("allocates"), record: record)
-	let second = runOnThread(scheduler, code: __Raw.codeAddress("frees"), record: record)
-	let third = runOnThread(scheduler, code: __Raw.codeAddress("allocatesAgain"), record: record)
+	let first = runOnThread(scheduler, code: __Raw.codeOf("allocates"), record: record)
+	let second = runOnThread(scheduler, code: __Raw.codeOf("frees"), record: record)
+	let third = runOnThread(scheduler, code: __Raw.codeOf("allocatesAgain"), record: record)
 	releaseMonitor(scheduler)
-	let before = __Raw.loadWord(record, offset: beforeOffset)
-	let after = __Raw.loadWord(record, offset: afterOffset)
+	let before = __Raw.loadWordAt(record, offset: beforeOffset)
+	let after = __Raw.loadWordAt(record, offset: afterOffset)
 	freeBoxes(table)
 	free(table)
 	free(record)
-	let context = __Raw.threadContext()
+	let context = __Raw.threadContextRecord()
 	let apart = first != second and second != third and first != third and first != context and second != context and third != context
 	print("three threads did the three jobs: {apart}\n")
 	print("the second allocation grew the pages in use by less than a twentieth: {after < __Raw.wrappingAdd(before, right: before / growthDivisor)}\n")
@@ -56,33 +56,33 @@ function main() returns ExitCode
 end 'main'
 
 // runOnThread starts a thread that runs a job, and sleeps until it has stopped on the idle list, where it runs nothing.
-function runOnThread(scheduler Count, code Count, record Count) returns Count
+function runOnThread(scheduler __Address, code __Code, record __Address) returns __Address
 	let thread = startTestThread(scheduler, code: code, argument: record)
 	awaitStopped(thread)
 	return thread
 end 'runOnThread'
 
-function allocates(context Count) returns Count
+function allocates(context __Address) returns Count
 	setThreadIdentity(context)
-	allocateBoxes(__Raw.loadWord(testThreadArgument(context), offset: tableOffset))
+	allocateBoxes(__Raw.loadAddress(testThreadArgument(context), offset: tableOffset))
 	endTestThread(context)
 	return 0
 end 'allocates'
 
-function frees(context Count) returns Count
+function frees(context __Address) returns Count
 	setThreadIdentity(context)
-	freeBoxes(__Raw.loadWord(testThreadArgument(context), offset: tableOffset))
+	freeBoxes(__Raw.loadAddress(testThreadArgument(context), offset: tableOffset))
 	endTestThread(context)
 	return 0
 end 'frees'
 
-function allocatesAgain(context Count) returns Count
+function allocatesAgain(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
 	let pages = runningPages()
-	__Raw.storeWord(record, offset: beforeOffset, value: __Raw.loadAcquire(pages, offset: pagesInUseOffset))
-	allocateBoxes(__Raw.loadWord(record, offset: tableOffset))
-	__Raw.storeWord(record, offset: afterOffset, value: __Raw.loadAcquire(pages, offset: pagesInUseOffset))
+	__Raw.storeWordAt(record, offset: beforeOffset, value: __Raw.loadAcquireAt(pages, offset: pagesInUseOffset))
+	allocateBoxes(__Raw.loadAddress(record, offset: tableOffset))
+	__Raw.storeWordAt(record, offset: afterOffset, value: __Raw.loadAcquireAt(pages, offset: pagesInUseOffset))
 	endTestThread(context)
 	return 0
 end 'allocatesAgain'
@@ -96,15 +96,15 @@ function testBoxBytes(box Count) returns Count
 	end 'size'
 end 'testBoxBytes'
 
-function allocateBoxes(table Count)
+function allocateBoxes(table __Address)
 	for i in 0 upto testBoxes 'boxes'
-		__Raw.storeWord(table, offset: i * wordBytes, value: allocUnzeroed(testBoxBytes(i)))
+		__Raw.storeAddress(table, offset: i * wordBytes, value: allocUnzeroed(testBoxBytes(i)))
 	end 'boxes'
 end 'allocateBoxes'
 
-function freeBoxes(table Count)
+function freeBoxes(table __Address)
 	for i in 0 upto testBoxes 'boxes'
-		free(__Raw.loadWord(table, offset: i * wordBytes))
+		free(__Raw.loadAddress(table, offset: i * wordBytes))
 	end 'boxes'
 end 'freeBoxes'
 

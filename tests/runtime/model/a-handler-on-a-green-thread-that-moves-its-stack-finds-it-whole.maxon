@@ -78,20 +78,20 @@ function main() returns ExitCode
 		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
 		if not setAction(profileSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(preemptionSignal)) then panic("the action was not taken")
 		let room = keep(testRoomBytes)
-		let before = stackMoves(scheduler)
-		if before == 0 then moveStacksReady(scheduler, moves: testEvery)
+		let before = stackMoves(__Raw.addressBits(scheduler))
+		if before == 0 then moveStacksReady(__Raw.addressBits(scheduler), moves: testEvery)
 		emptyStackCaches(scheduler)
-		__Raw.storeWord(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
+		__Raw.storeWordAt(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
 		testRun(room, at: testAtCheck, judged: "judged check\n")
 		testRun(room, at: testAtGrowth, judged: "judged growth\n")
 		// The stacks that growth leaves now go to the processor's cache.
 		// Between the two, a check of main's would find the room it asks for and no mode that says why it came.
 		let limit = stackLimit(switchedStackSpan(greenCurrent()))
-		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: 0)
+		__Raw.storeReleaseAt(scheduler, offset: schedMoveStacksOffset, value: 0)
 		_ = __Raw.setStackLimit(limit)
 		emptyStackCaches(scheduler)
 		testRun(room, at: testAtPark, judged: "judged park\n")
-		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: before)
+		__Raw.storeReleaseAt(scheduler, offset: schedMoveStacksOffset, value: before)
 		print("a green thread stopped as its stack moved: every sum is right\n")
 	#endif
 	return 0
@@ -99,15 +99,15 @@ end 'main'
 
 #if os(Linux)
 	// testRun has a stack move, and says what it judged where a sample was held to the callers.
-	function testRun(room Count, at Count, judged String)
+	function testRun(room __Address, at Count, judged String)
 		fillWords(room, bytes: testRoomBytes, word: 0)
 		let mover = greenSpawn(__Raw.codeAddress("testMover"))
-		greenSetArgument(mover, index: 0, value: room)
+		greenSetArgument(mover, index: 0, value: __Raw.addressBits(room))
 		greenSetArgument(mover, index: 1, value: at)
-		greenReady(mover)
+		greenReady(__Raw.addressFromBits(mover))
 		_ = greenAwait(mover)
-		if __Raw.loadAcquire(room, offset: testHeldOffset) != 0 then writeText(standardError(), text: judged)
-		if __Raw.loadAcquire(room, offset: testChangingOffset) == set then writeText(standardError(), text: "judged changes\n")
+		if __Raw.loadAcquireAt(room, offset: testHeldOffset) != 0 then writeText(standardError(), text: judged)
+		if __Raw.loadAcquireAt(room, offset: testChangingOffset) == set then writeText(standardError(), text: "judged changes\n")
 	end 'testRun'
 
 	// testMover keeps its thread, whose signals it sets and whose handler's code it gives.
@@ -152,11 +152,11 @@ end 'main'
 	function testMoved(room Count, at Count, nanos Count) returns Count
 		let g = greenCurrent()
 		let timer = __Raw.loadWord(room, offset: testTimerOffset)
-		let every = stackMoves(schedulerOfThread())
+		let every = stackMoves(__Raw.addressBits(schedulerOfThread()))
 		if at == testAtGrowth then testShrinks(g)
 		if at == testAtPark and testGrown(testGrownLevels) != testSum then panic("a sum over a stack that was moved is wrong")
 		// An ask that was refused has the next move of the mode's wait for it.
-		__Raw.storeRelease(g, offset: greenPreemptOffset, value: unset)
+		__Raw.storeReleaseAt(g, offset: greenPreemptOffset, value: unset)
 		__Raw.storeWord(room, offset: testSpanOffset, value: switchedStackSpan(g))
 		__Raw.storeRelease(room, offset: testHeardOffset, value: unset)
 		__Raw.storeRelease(room, offset: testAnsweredOffset, value: unset)
@@ -191,8 +191,8 @@ end 'main'
 	end 'testRandom'
 
 	// testShrinks gives up what the green thread does not use of its stack, as a park does before it leaves the thread.
-	function testShrinks(g Count)
-		shrinkStack(__Raw.loadAcquire(schedulerOfThread(), offset: schedClockOffset), g: g)
+	function testShrinks(g __Address)
+		shrinkStack(__Raw.loadAcquireAt(schedulerOfThread(), offset: schedClockOffset), g: __Raw.addressBits(g))
 	end 'testShrinks'
 
 	// testToldCallers puts the returns above the frame of its caller in the room, up to the green thread's start, which no sample has.
@@ -224,10 +224,10 @@ end 'main'
 
 	// testStops is the code that the mover's thread calls at each of its signals.
 	function testStops(signalContext Count)
-		let context = __Raw.threadContext()
-		let room = __Raw.loadWord(context, offset: contextTestArgumentOffset)
-		let g = __Raw.loadWord(context, offset: contextGreenOffset)
-		if g == noGreen then return
+		let context = __Raw.threadContextRecord()
+		let room = __Raw.loadWordAt(context, offset: contextTestArgumentOffset)
+		let g = __Raw.loadAddress(context, offset: contextGreenOffset)
+		if g == __Raw.nullAddress() then return
 		// The monitor sends its preemption signal too, at any time, and under a clock that jumps it asks again at each of its rounds, so
 		// that answering each would leave the mover few steps to run in. In each arm one of its signals is answered. The next is not, and
 		// its claim of the thread stays, so that it sends no more until the timer's handler gives the claim back.
@@ -240,25 +240,25 @@ end 'main'
 		end 'unheard'
 		__Raw.storeRelease(room, offset: testHeardOffset, value: set)
 		testSamples(context, g: g, registers: signalContext, room: room)
-		let moving = __Raw.loadAcquire(context, offset: contextMovingOffset)
+		let moving = __Raw.loadAcquireAt(context, offset: contextMovingOffset)
 		if moving == stackChanges 'changing'
 			__Raw.storeRelease(room, offset: testChangingOffset, value: set)
 			if not testRecordWhole(context, g: g) then panic("the record of where the thread left its stack is of another stack than the green thread has")
 		end 'changing'
-		_ = __Raw.onWorkerStack(__Raw.codeAddress("testStayed"), arg1: context)
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testStayed"), arg1: __Raw.addressBits(context))
 		let moved = switchedStackSpan(g) != __Raw.loadWord(room, offset: testSpanOffset)
 		// An ask that is pending before a move of the mode's has begun would have it wait, so none is made until one has.
-		if moving != stackStays or moved then __Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+		if moving != stackStays or moved then __Raw.storeReleaseAt(g, offset: greenPreemptOffset, value: set)
 		preemptSignal(signalContext)
 	end 'testStops'
 
 	// testSamples takes a sample as the profiler's handler does, and holds one that has the green thread's calls to the callers told.
-	function testSamples(context Count, g Count, registers Count, room Count)
+	function testSamples(context __Address, g __Address, registers Count, room Count)
 		let frames = __Raw.wrappingAdd(room, right: testFramesOffset)
-		let (flags, count) = sampleStack(context, registers: registers, into: frames)
+		let (flags, count) = sampleStack(__Raw.addressBits(context), registers: registers, into: frames)
 		if flags != 0 or __Raw.loadAcquire(room, offset: testBelowOffset) != set then return
 		// The scheduler's calls are made while the thread names the green thread still, and a sample of one is of the scheduler's.
-		let ofGreen = leftGreenStack(context, g: g) if recordedCall(context) else onStackOf(g, address: stoppedStackPointer(registers))
+		let ofGreen = leftGreenStack(context, g: g) if recordedCall(context) else onStackOf(g, address: __Raw.addressFromBits(stoppedStackPointer(registers)))
 		if not ofGreen then return
 		let wanted = __Raw.loadWord(room, offset: testWantedOffset)
 		if count <= wanted then panic("a sample's walk in a handler is torn: it has fewer calls than lie above the code that moves")
@@ -270,16 +270,16 @@ end 'main'
 	end 'testSamples'
 
 	// testRecordWhole is whether the thread's record, where it tells of a place, tells of one on the stack that the green thread has.
-	function testRecordWhole(context Count, g Count) returns bool
+	function testRecordWhole(context __Address, g __Address) returns bool
 		if not recordedCall(context) then return true
-		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
-		return onStackOf(g, address: __Raw.loadWord(record, offset: systemRecordSpOffset)) and onStackOf(g, address: __Raw.loadWord(record, offset: systemRecordFpOffset))
+		let record = __Raw.displace(context, bytes: contextSystemRecordOffset)
+		return onStackOf(g, address: __Raw.loadAddress(record, offset: systemRecordSpOffset)) and onStackOf(g, address: __Raw.loadAddress(record, offset: systemRecordFpOffset))
 	end 'testRecordWhole'
 
 	// testStayed ends the program where the door from the handler left the handler's stack. The stack that it then went to holds
 	// the frames of the code that the signal stopped, so nothing returns from there. The report
 	// takes no area and so uses no door: one that left the handler's stack may leave this one too, and go over the frames of the report.
-	function testStayed(context Count) returns Count
+	function testStayed(context __Address) returns Count
 		if not inHandler(context) 'left'
 			let text = "a door in a handler left the stack that it was called on\n"
 			_ = sysWrite(stderrFd, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))

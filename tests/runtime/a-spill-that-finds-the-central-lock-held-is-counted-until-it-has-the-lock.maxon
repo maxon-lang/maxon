@@ -31,20 +31,20 @@ function main() returns ExitCode
 	_ = schedPin()
 	let shared = alloc(sharedBytes)
 	let boxes = alloc(spilledBoxes * wordBytes)
-	__Raw.storeWord(shared, offset: boxesOffset, value: boxes)
+	__Raw.storeAddress(shared, offset: boxesOffset, value: boxes)
 	lock(shared, offset: gateOffset)
-	let thread = startTestThread(scheduler, code: __Raw.codeAddress("spiller"), argument: shared)
+	let thread = startTestThread(scheduler, code: __Raw.codeOf("spiller"), argument: shared)
 	// The thread has its boxes before main holds the central lock, which its carving takes too.
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: madeOffset))
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: madeOffset)))
 	// A due round of the monitor trims the central record, and would sleep on its lock as the thread does, its wait uncounted.
 	holdMonitor(scheduler)
-	let served = callOnWorkerStack(__Raw.codeAddress("holdCentralUntilAsleep"), word: shared)
+	let served = callOnWorkerStack(__Raw.codeOf("holdCentralUntilAsleep"), word: shared)
 	releaseMonitor(scheduler)
 	print("the spill waits, counted once\n")
 	awaitStopped(thread)
 	let pages = runningPages()
-	let ended = __Raw.loadAcquire(pages, offset: pagesCentralServedOffset)
-	if ended == served or __Raw.loadAcquire(pages, offset: pagesCentralWaitsOffset) != ended then panic("{__Raw.loadAcquire(pages, offset: pagesCentralWaitsOffset)} waits and {ended} served")
+	let ended = __Raw.loadAcquireAt(pages, offset: pagesCentralServedOffset)
+	if ended == served or __Raw.loadAcquireAt(pages, offset: pagesCentralWaitsOffset) != ended then panic("{__Raw.loadAcquireAt(pages, offset: pagesCentralWaitsOffset)} waits and {ended} served")
 	print("every wait was served\n")
 	free(boxes)
 	free(shared)
@@ -53,14 +53,14 @@ end 'main'
 
 // holdCentralUntilAsleep has the central lock, on the thread's own stack, until the thread that spills sleeps on it, and gives how many waits
 // were served before.
-function holdCentralUntilAsleep(shared Count) returns Count
+function holdCentralUntilAsleep(shared __Address) returns Count
 	let pages = runningPages()
 	lockHeap(pages, offset: pagesCentralLockOffset)
-	let served = __Raw.loadAcquire(pages, offset: pagesCentralServedOffset)
+	let served = __Raw.loadAcquireAt(pages, offset: pagesCentralServedOffset)
 	unlock(shared, offset: gateOffset)
-	let asleep = sleepersUntil(__Raw.wrappingAdd(pages, right: pagesCentralLockOffset), sleepers: 1, withinNanos: asleepNanos)
-	let waits = __Raw.loadAcquire(pages, offset: pagesCentralWaitsOffset)
-	let early = __Raw.loadAcquire(pages, offset: pagesCentralServedOffset) != served
+	let asleep = sleepersUntil(__Raw.displace(pages, bytes: pagesCentralLockOffset), sleepers: 1, withinNanos: asleepNanos)
+	let waits = __Raw.loadAcquireAt(pages, offset: pagesCentralWaitsOffset)
+	let early = __Raw.loadAcquireAt(pages, offset: pagesCentralServedOffset) != served
 	unlockHeap(pages, offset: pagesCentralLockOffset)
 	if not asleep then panic("the thread did not come to sleep on the central lock")
 	if early or waits != __Raw.wrappingAdd(served, right: 1) then panic("{waits} waits were counted while the lock was held, {served} having been served before")
@@ -68,12 +68,12 @@ function holdCentralUntilAsleep(shared Count) returns Count
 end 'holdCentralUntilAsleep'
 
 // spiller makes its boxes, tells main, frees them, more than its stack holds, once main has let the gate's lock go, and stops.
-function spiller(context Count) returns Count
+function spiller(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
-	let boxes = __Raw.loadWord(shared, offset: boxesOffset)
+	let boxes = __Raw.loadAddress(shared, offset: boxesOffset)
 	takeSmalls(boxes, count: spilledBoxes)
-	__Raw.storeRelease(shared, offset: madeOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: madeOffset, value: set)
 	testStateChanged(schedulerOfThread())
 	lock(shared, offset: gateOffset)
 	unlock(shared, offset: gateOffset)

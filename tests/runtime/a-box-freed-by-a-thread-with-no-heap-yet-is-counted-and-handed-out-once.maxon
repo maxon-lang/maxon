@@ -61,22 +61,22 @@ function main() returns ExitCode
 	let liveBefore = liveBoxes()
 	let freesBefore = heapProcessFrees()
 	for index in 0 upto parties 'start'
-		let record = __Raw.wrappingAdd(records, right: index * partyBytes)
-		__Raw.storeWord(record, offset: partySharedOffset, value: shared)
-		__Raw.storeWord(record, offset: partyTableOffset, value: table)
-		__Raw.storeWord(record, offset: partyFirstOffset, value: index * partyPlaces)
-		__Raw.storeWord(record, offset: partyStartOffset, value: (index mod 2) * 2)
-		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("party"), argument: record))
+		let record = __Raw.displace(records, bytes: index * partyBytes)
+		__Raw.storeAddress(record, offset: partySharedOffset, value: shared)
+		__Raw.storeAddress(record, offset: partyTableOffset, value: table)
+		__Raw.storeWordAt(record, offset: partyFirstOffset, value: index * partyPlaces)
+		__Raw.storeWordAt(record, offset: partyStartOffset, value: (index mod 2) * 2)
+		__Raw.storeAddress(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeOf("party"), argument: record))
 	end 'start'
-	__Raw.storeRelease(shared, offset: goOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: goOffset, value: set)
 	testStateChanged(scheduler)
 	for index in 0 upto parties 'stopped'
-		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+		awaitStopped(__Raw.loadAddress(threads, offset: index * wordBytes))
 	end 'stopped'
-	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
+	let frees = __Raw.displace(shared, bytes: freesOffset)
 	requireAccounted(table, places: places, liveBefore: liveBefore, taken: givenPlaces, freesBefore: freesBefore, frees: frees, when: "once every party had stopped")
 	for place in 0 upto places 'drop'
-		if __Raw.loadWord(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
+		if __Raw.loadWordAt(table, offset: place * wordBytes) != noBox then dropBox(table, place: place, frees: frees)
 	end 'drop'
 	free(threads)
 	free(records)
@@ -87,17 +87,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function party(context Count) returns Count
+function party(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
-	let shared = __Raw.loadWord(record, offset: partySharedOffset)
-	let table = __Raw.loadWord(record, offset: partyTableOffset)
-	let first = __Raw.loadWord(record, offset: partyFirstOffset)
-	let start = __Raw.loadWord(record, offset: partyStartOffset)
-	let frees = __Raw.wrappingAdd(shared, right: freesOffset)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: goOffset))
+	let shared = __Raw.loadAddress(record, offset: partySharedOffset)
+	let table = __Raw.loadAddress(record, offset: partyTableOffset)
+	let first = __Raw.loadWordAt(record, offset: partyFirstOffset)
+	let start = __Raw.loadWordAt(record, offset: partyStartOffset)
+	let frees = __Raw.displace(shared, bytes: freesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: goOffset)))
 	if first < givenPlaces 'freer'
-		if __Raw.loadWord(context, offset: contextHeapOffset) != noHeap then panic("a freeing thread had a heap before its first free")
+		if __Raw.loadAddress(context, offset: contextHeapOffset) != __Raw.nullAddress() then panic("a freeing thread had a heap before its first free")
 		for at in 0 upto partyPlaces 'given'
 			dropBox(table, place: __Raw.wrappingAdd(first, right: __Raw.wrappingAdd(at, right: start) mod partyPlaces), frees: frees)
 		end 'given'

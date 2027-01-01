@@ -24,7 +24,7 @@ let testStillAskedOffset = 24 as Count
 let testRoundBytes = 32 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let round = alloc(testRoundBytes)
 	testHoldsChange(scheduler, clear: 0, add: testHoldRetake)
 	for _ in 0 upto testAskedRounds 'rounds'
@@ -37,36 +37,36 @@ function main() returns ExitCode
 end 'main'
 
 // testRound runs one round, in which main asks the caller's processor while it is in its call.
-function testRound(scheduler Count, round Count)
-	__Raw.storeRelease(round, offset: testInCallOffset, value: unset)
-	__Raw.storeRelease(round, offset: testReleasedOffset, value: unset)
-	__Raw.storeRelease(round, offset: testStillAskedOffset, value: unset)
+function testRound(scheduler __Address, round __Address)
+	__Raw.storeReleaseAt(round, offset: testInCallOffset, value: unset)
+	__Raw.storeReleaseAt(round, offset: testReleasedOffset, value: unset)
+	__Raw.storeReleaseAt(round, offset: testStillAskedOffset, value: unset)
 	let caller = greenSpawn(__Raw.codeAddress("testCaller"))
-	greenSetArgument(caller, index: 0, value: round)
-	greenReady(caller)
+	greenSetArgument(caller, index: 0, value: __Raw.addressBits(round))
+	greenReady(__Raw.addressFromBits(caller))
 	sleepUntil(scheduler, record: round, offset: testInCallOffset, bits: set, value: set)
-	let proc = __Raw.loadAcquire(round, offset: testProcOffset)
-	let before = __Raw.loadAcquire(proc, offset: procStatusOffset)
-	let answered = preemptOne(scheduler, proc: proc, again: true)
-	let after = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	let proc = __Raw.loadAddressAcquire(round, offset: testProcOffset)
+	let before = __Raw.loadAcquireAt(proc, offset: procStatusOffset)
+	let answered = preemptOne(__Raw.addressBits(scheduler), proc: __Raw.addressBits(proc), again: true)
+	let after = __Raw.loadAcquireAt(proc, offset: procStatusOffset)
 	setAndWake(scheduler, round: round, offset: testReleasedOffset)
 	_ = greenAwait(caller)
 	if before != procSyscall or after != procSyscall then panic("a processor held in a blocking call read as {before}, then {after}")
 	if not answered then panic("a processor in a blocking call had no green thread to ask")
-	if __Raw.loadAcquire(round, offset: testStillAskedOffset) == set then panic("a green thread asked in a blocking call had not taken the ask as the call ended")
+	if __Raw.loadAcquireAt(round, offset: testStillAskedOffset) == set then panic("a green thread asked in a blocking call had not taken the ask as the call ended")
 end 'testRound'
 
 // testCaller enters a call that lasts until main lets it go, and says whether it is still asked once the call has ended.
 function testCaller(g Count) returns Count
-	let round = greenArgument(g, index: 0)
+	let round = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let scheduler = schedulerOfThread()
 	enterBlocking()
 	// Read in the call, until whose end the green thread stays on its thread and that thread keeps its processor.
-	__Raw.storeRelease(round, offset: testProcOffset, value: runningProc(__Raw.threadContext()))
+	__Raw.storeAddressRelease(round, offset: testProcOffset, value: runningProc(__Raw.threadContextRecord()))
 	setAndWake(scheduler, round: round, offset: testInCallOffset)
 	sleepUntil(scheduler, record: round, offset: testReleasedOffset, bits: set, value: set)
 	exitBlocking()
-	__Raw.storeRelease(round, offset: testStillAskedOffset, value: __Raw.loadAcquire(g, offset: greenPreemptOffset))
+	__Raw.storeReleaseAt(round, offset: testStillAskedOffset, value: __Raw.loadAcquire(g, offset: greenPreemptOffset))
 	return 0
 end 'testCaller'
 

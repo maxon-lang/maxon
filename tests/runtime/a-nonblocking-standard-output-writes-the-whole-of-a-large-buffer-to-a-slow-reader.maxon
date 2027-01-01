@@ -15,12 +15,12 @@ function main() returns ExitCode
 	closeFd(stderrFd)
 	takeStandardOutput()
 	let path = cStringOf(nullDeviceName)
-	let device = __Raw.frameBuffer(fileIdentityBytes)
-	let actual = __Raw.frameBuffer(fileIdentityBytes)
-	if not fileIdentityAt(path, identity: device) then panic("cannot identify the null device")
+	let device = __Raw.frameBufferAt(fileIdentityBytes)
+	let actual = __Raw.frameBufferAt(fileIdentityBytes)
+	if not fileIdentityAt(__Raw.addressBits(path), identity: __Raw.addressBits(device)) then panic("cannot identify the null device")
 	freeUncounted(path)
 	for fd in [stdoutFd, stderrFd] 'redirected'
-		if logFileIdentity(fd, identity: actual) != 0 then panic("cannot identify descriptor {fd}")
+		if logFileIdentity(fd, identity: __Raw.addressBits(actual)) != 0 then panic("cannot identify descriptor {fd}")
 		if not sameIdentity(actual, second: device) then panic("descriptor {fd} is not the null device")
 		let line = "discarded\n"
 		let error = writeAll(fd, data: __Raw.stringBytes(line), length: __Raw.stringLength(line))
@@ -42,12 +42,12 @@ function drainWrite(stream Count)
 	initSlot(output, handle: writer)
 	let data = alloc(payloadBytes)
 	for i in 0 upto payloadBytes / wordBytes 'words'
-		__Raw.storeWord(data, offset: i * wordBytes, value: i)
+		__Raw.storeWordAt(data, offset: i * wordBytes, value: i)
 	end 'words'
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
 	claimQueue(scheduler)
-	let writing = startParty(__Raw.codeAddress("writePayload"), argument: data, second: stream)
+	let writing = startParty(__Raw.codeAddress("writePayload"), argument: data, second: __Raw.addressFromBits(stream))
 	awaitPlaced(scheduler, watching: 1)
 	giveClaimBack(scheduler)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
@@ -55,24 +55,24 @@ function drainWrite(stream Count)
 	var done = 0 as Count
 	while done < payloadBytes 'drain'
 		enterBlocking()
-		let got = readRetrying(reader, buffer: chunk, length: readChunk)
+		let got = readRetrying(reader, buffer: __Raw.addressBits(chunk), length: readChunk)
 		exitBlocking()
 		if got == 0 or got > readChunk then panic("the pipe ended before the write did")
 		if got > payloadBytes - done then panic("the write exceeded its payload")
-		if not bytesEqual(__Raw.wrappingAdd(data, right: done), other: chunk, count: got) then panic("the pipe lost or repeated bytes")
+		if not bytesEqual(__Raw.displace(data, bytes: done), other: chunk, count: got) then panic("the pipe lost or repeated bytes")
 		done = __Raw.wrappingAdd(done, right: got)
 	end 'drain'
 	_ = greenAwait(writing)
 	initSlot(output, handle: saved)
-	if readRetrying(reader, buffer: chunk, length: readChunk) != 0 then panic("the write gave extra bytes")
+	if readRetrying(reader, buffer: __Raw.addressBits(chunk), length: readChunk) != 0 then panic("the write gave extra bytes")
 	closeFd(reader)
 	free(chunk)
 	free(data)
 end 'drainWrite'
 
-function writePayload(g Count) returns Count
-	let slot = standardSlot(greenArgument(g, index: 1))
-	if writeSlotBlocking(slot, data: greenArgument(g, index: 0), length: payloadBytes) != 0 then panic("standard output failed on a full pipe")
+function writePayload(g __Address) returns Count
+	let slot = standardSlot(greenArgument(__Raw.addressBits(g), index: 1))
+	if writeSlotBlocking(slot, data: __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0)), length: payloadBytes) != 0 then panic("standard output failed on a full pipe")
 	closeFd(slotHandle(slot))
 	return 0
 end 'writePayload'

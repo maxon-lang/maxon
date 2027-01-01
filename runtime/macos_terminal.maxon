@@ -93,22 +93,22 @@
 	// or a terminal that has gone, leaves a broker with none, for which every place is elsewhere.
 	function brokerOpened(own Count, queue Count) returns Count
 		let broker = allocUncounted(brokerBytes)
-		__Raw.storeWord(broker, offset: brokerQueueOffset, value: queue)
-		__Raw.storeWord(broker, offset: brokerGroupOffset, value: own)
-		__Raw.storeWord(broker, offset: brokerArgsOffset, value: allocUncounted(procArgsBytes))
+		__Raw.storeWord(__Raw.addressBits(broker), offset: brokerQueueOffset, value: queue)
+		__Raw.storeWord(__Raw.addressBits(broker), offset: brokerGroupOffset, value: own)
+		__Raw.storeWord(__Raw.addressBits(broker), offset: brokerArgsOffset, value: __Raw.addressBits(allocUncounted(procArgsBytes)))
 		let info = allocUncounted(kinfoProcBytes)
 		var starter = launchdId
-		if kinfoOf(own, info: info) then starter = kinfoParent(info)
+		if kinfoOf(own, info: __Raw.addressBits(info)) then starter = kinfoParent(__Raw.addressBits(info))
 		var home = noHome
-		if starter != launchdId and kinfoOf(starter, info: info) and isSignalledGroup(kinfoGroup(info)) then home = kinfoGroup(info)
+		if starter != launchdId and kinfoOf(starter, info: __Raw.addressBits(info)) and isSignalledGroup(kinfoGroup(__Raw.addressBits(info))) then home = kinfoGroup(__Raw.addressBits(info))
 		freeUncounted(info)
-		__Raw.storeWord(broker, offset: brokerStarterOffset, value: starter)
-		__Raw.storeWord(broker, offset: brokerHomeOffset, value: home)
-		__Raw.storeWord(broker, offset: brokerTerminalOffset, value: openControllingTerminal() if home != noHome else noFd)
-		let place = terminalPlace(broker)
-		if place == TerminalPlace.home then _ = brokerLends(broker)
-		if place == TerminalPlace.elsewhere then __Raw.storeWord(broker, offset: brokerBehindOffset, value: set)
-		return broker
+		__Raw.storeWord(__Raw.addressBits(broker), offset: brokerStarterOffset, value: starter)
+		__Raw.storeWord(__Raw.addressBits(broker), offset: brokerHomeOffset, value: home)
+		__Raw.storeWord(__Raw.addressBits(broker), offset: brokerTerminalOffset, value: openControllingTerminal() if home != noHome else noFd)
+		let place = terminalPlace(__Raw.addressBits(broker))
+		if place == TerminalPlace.home then _ = brokerLends(__Raw.addressBits(broker))
+		if place == TerminalPlace.elsewhere then __Raw.storeWord(__Raw.addressBits(broker), offset: brokerBehindOffset, value: set)
+		return __Raw.addressBits(broker)
 	end 'brokerOpened'
 
 	// brokerLends puts the run's group in front, and says whether the system did.
@@ -151,12 +151,12 @@
 				break 'climb'
 			end 'ended'
 			if not anchorOf(group, buffer: wordAt(broker, offset: brokerArgsOffset)) then break 'climb'
-			let starter = kinfoParent(info) if kinfoOf(group, info: info) else launchdId
-			if starter == launchdId or not kinfoOf(starter, info: info) 'starterEnded'
+			let starter = kinfoParent(__Raw.addressBits(info)) if kinfoOf(group, info: __Raw.addressBits(info)) else launchdId
+			if starter == launchdId or not kinfoOf(starter, info: __Raw.addressBits(info)) 'starterEnded'
 				place = TerminalPlace.unsettled
 				break 'climb'
 			end 'starterEnded'
-			group = kinfoGroup(info)
+			group = kinfoGroup(__Raw.addressBits(info))
 			if group == wordAt(broker, offset: brokerGroupOffset) then place = TerminalPlace.below
 			if group == wordAt(broker, offset: brokerHomeOffset) then place = TerminalPlace.beside
 			if place != TerminalPlace.elsewhere then break 'climb'
@@ -172,11 +172,11 @@
 		var member = wordAt(broker, offset: brokerStarterOffset)
 		var orphaned = false
 		for step in 0 upto climbMost 'climb'
-			if not kinfoOf(member, info: info) then break 'climb'
-			let group = kinfoGroup(info)
-			orphaned = __Raw.loadWord16(info, offset: kinfoJobcOffset) == 0
-			if not anchorOf(group, buffer: wordAt(broker, offset: brokerArgsOffset)) or not kinfoOf(group, info: info) then break 'climb'
-			member = kinfoParent(info)
+			if not kinfoOf(member, info: __Raw.addressBits(info)) then break 'climb'
+			let group = kinfoGroup(__Raw.addressBits(info))
+			orphaned = __Raw.loadWord16(__Raw.addressBits(info), offset: kinfoJobcOffset) == 0
+			if not anchorOf(group, buffer: wordAt(broker, offset: brokerArgsOffset)) or not kinfoOf(group, info: __Raw.addressBits(info)) then break 'climb'
+			member = kinfoParent(__Raw.addressBits(info))
 		end 'climb'
 		freeUncounted(info)
 		return orphaned
@@ -233,7 +233,7 @@
 		let stored = __Raw.loadAcquire(record, offset: keyNotesReaderOffset)
 		if stored == 0 then return false
 		let bytes = __Raw.frameBuffer(keyNotesTaken)
-		lock(record, offset: treesLockOffset)
+		lock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		var noted = __Raw.loadWord(record, offset: keysNotedOffset)
 		var got = sysRead(__Raw.wrappingSub(stored, right: 1), buffer: bytes, length: keyNotesTaken)
 		while (not failed(got) and got != 0) or interrupted(got) 'notes'
@@ -244,7 +244,7 @@
 			got = sysRead(__Raw.wrappingSub(stored, right: 1), buffer: bytes, length: keyNotesTaken)
 		end 'notes'
 		__Raw.storeWord(record, offset: keysNotedOffset, value: noted and not signalBit(signal))
-		unlock(record, offset: treesLockOffset)
+		unlock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		return (noted and signalBit(signal)) != 0
 	end 'keyNoted'
 
@@ -404,7 +404,7 @@
 	function terminalReturned(wait Count)
 		let run = runOfWait(wait)
 		if __Raw.loadAcquire(run, offset: runTerminalOffset) == noTerminalLent then return
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		let held = wordAt(run, offset: runTerminalOffset)
 		if held != noTerminalLent 'lent'
 			let channel = __Raw.wrappingSub(held, right: 1)
@@ -415,7 +415,7 @@
 			closeFd(channel)
 			__Raw.storeRelease(run, offset: runTerminalOffset, value: noTerminalLent)
 		end 'lent'
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 	end 'terminalReturned'
 
 	// terminalTaken puts this process's group in front of its terminal where a run left it (tookLeft).
@@ -464,10 +464,10 @@
 	function lendNoted(channel Count) returns Count
 		let record = treesRecord()
 		let home = ownGroup()
-		lock(record, offset: treesLockOffset)
+		lock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		var lend = lendHolding(record, held: lendFree)
 		if lend == noLend 'grown'
-			lend = keep(lendBytes)
+			lend = __Raw.addressBits(keep(lendBytes))
 			__Raw.storeWord(lend, offset: lendNextOffset, value: __Raw.loadWord(record, offset: lendsListOffset))
 			__Raw.storeRelease(record, offset: lendsListOffset, value: lend)
 		end 'grown'
@@ -475,7 +475,7 @@
 		__Raw.storeWord(lend, offset: lendHomeOffset, value: home)
 		__Raw.storeRelease(record, offset: lendsEndCodeOffset, value: __Raw.codeAddress("lendsEnded"))
 		_ = __Raw.atomicExchange(lend, offset: lendChannelOffset, value: __Raw.wrappingAdd(channel, right: 1))
-		unlock(record, offset: treesLockOffset)
+		unlock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		while __Raw.loadAcquire(record, offset: lendsEndingOffset) != unset 'ending'
 			freezeWait()
 		end 'ending'
@@ -534,7 +534,7 @@
 		if terminal == noFd 'opened'
 			let path = __Raw.frameBuffer(terminalPathRoom)
 			let length = __Raw.stringLength(controllingTerminalPath)
-			copyBytes(__Raw.stringBytes(controllingTerminalPath), target: path, count: length)
+			copyBytes(__Raw.stringBytesAddress(controllingTerminalPath), target: __Raw.addressFromBits(path), count: length)
 			__Raw.storeByte(path, offset: length, value: terminatorByte)
 			terminal = aboveStreams(checkedInt(__Raw.callImport4("openat", arg1: atCwd(), arg2: path, arg3: controllingTerminalFlags, arg4: 0)))
 			if failed(terminal) then return

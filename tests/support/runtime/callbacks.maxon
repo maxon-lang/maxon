@@ -73,7 +73,7 @@
 	// callersWritten writes the DLL of callersCode and gives its path, which callersDeleted takes.
 	export function callersWritten() returns String
 		var unset = 0 as Count
-		let path = "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-callers-{itoa(osProcessId(), unsigned: true)}.dll"
+		let path = "{osTemporaryPath(__Raw.localAddress(unset))}\\maxon-callers-{itoa(osProcessId(), unsigned: true)}.dll"
 		imageWritten(path, image: dllRunning(callersCode()))
 		return path
 	end 'callersWritten'
@@ -98,7 +98,7 @@
 
 	// sceneBegun begins the call of a scene, also while a function of the program runs for C, and gives what sceneLeft takes back.
 	export function sceneBegun(worker Count, functions Count, part Count = 0) returns Count
-		let scene = allocUncounted(headedBytes(sceneTypes, count: functions, each: foreignCallbackTypeBytes))
+		let scene = __Raw.addressBits(allocUncounted(headedBytes(sceneTypes, count: functions, each: foreignCallbackTypeBytes)))
 		__Raw.storeWord(scene, offset: sceneLibrary, value: worker)
 		__Raw.storeWord(scene, offset: sceneLibrary + wordBytes, value: worker)
 		foreignEnter(worker, request: scene)
@@ -125,7 +125,7 @@
 
 	export function sceneLeft(scene Count)
 		foreignLeave(wordAt(scene, offset: sceneLibrary))
-		freeUncounted(scene)
+		freeUncounted(__Raw.addressFromBits(scene))
 	end 'sceneLeft'
 
 	// scenePart is the part that a scene is to play, and sceneFunction the address by which C calls the function of an index. A scene is given the
@@ -139,12 +139,12 @@
 	end 'sceneFunction'
 
 	// callMade is a new record of a call of callingCode, with rubbish for every argument, and callFreed gives it back.
-	export function callMade() returns Count
+	export function callMade() returns __Address
 		let call = allocUncounted(entriesBytes(recordWords, each: wordBytes))
 		for i in 0 upto recordStackCount 'registers'
 			wordSet(call, index: i, value: rubbish)
 		end 'registers'
-		wordSet(call, index: recordStack, value: allocUncounted(entriesBytes(mostStackWords, each: wordBytes)))
+		wordSet(call, index: recordStack, value: __Raw.addressBits(allocUncounted(entriesBytes(mostStackWords, each: wordBytes))))
 		wordSet(call, index: recordFlags, value: flagsWithDirection)
 		wordSet(call, index: recordModes, value: modesOfTest)
 		for i in 0 upto recordKeptWords 'kept'
@@ -156,22 +156,22 @@
 		return call
 	end 'callMade'
 
-	export function callFreed(call Count)
-		freeUncounted(callRecordWord(call, index: recordStack))
+	export function callFreed(call __Address)
+		freeUncounted(__Raw.addressFromBits(callRecordWord(call, index: recordStack)))
 		freeUncounted(call)
 	end 'callFreed'
 
-	function wordSet(call Count, index Count, value Count)
-		__Raw.storeWord(call, offset: entriesBytes(index, each: wordBytes), value: value)
+	function wordSet(call __Address, index Count, value Count)
+		__Raw.storeWordAt(call, offset: entriesBytes(index, each: wordBytes), value: value)
 	end 'wordSet'
 
-	export function callRecordWord(call Count, index Count) returns Count
-		return wordAt(call, offset: entriesBytes(index, each: wordBytes))
+	export function callRecordWord(call __Address, index Count) returns Count
+		return wordAt(__Raw.addressBits(call), offset: entriesBytes(index, each: wordBytes))
 	end 'callRecordWord'
 
 	// passed gives the argument of an index a word that Win64 passes as a whole number, or as a float where float is true: the registers of the other
 	// kind keep their rubbish.
-	export function passed(call Count, index Count, value Count, float bool = false)
+	export function passed(call __Address, index Count, value Count, float bool = false)
 		if index < registerWords 'register'
 			wordSet(call, index: __Raw.wrappingAdd(index, right: recordFloats) if float else index, value: value)
 			return
@@ -187,38 +187,38 @@
 	export function low(value Count, bytes Count) returns Count
 		var word = rubbish
 		var narrow = value
-		copyBytes(__Raw.addressOf(narrow), target: __Raw.addressOf(word), count: bytes)
+		copyBytes(__Raw.localAddress(narrow), target: __Raw.localAddress(word), count: bytes)
 		return word
 	end 'low'
 
 	// called has C call a function by its address, and gives what the call left of what C expects kept.
-	export function called(code Count, address Count, call Count) returns String
+	export function called(code Count, address Count, call __Address) returns String
 		_ = __Raw.callImport1("SetLastError", arg1: errorOfC)
-		_ = __Raw.callHost2(fieldAt(code, offset: callsAt), arg1: address, arg2: call)
+		_ = __Raw.callHost2(fieldAt(code, offset: callsAt), arg1: address, arg2: __Raw.addressBits(call))
 		let error = win32Error()
 		return callKeptReport(call) if error == errorOfC else "another error {error}"
 	end 'called'
 
-	export function callResultWord(call Count) returns Count
+	export function callResultWord(call __Address) returns Count
 		return callRecordWord(call, index: recordWord)
 	end 'callResultWord'
 
 	// told has C call a function, says what C has kept, and the result where it is one of a number of bytes, a float where float is true, and gives the
 	// record of the call back.
-	export function told(name String, code Count, address Count, call Count, bytes Count, float bool = false)
+	export function told(name String, code Count, address Count, call __Address, bytes Count, float bool = false)
 		print("{name}: ")
 		print(called(code, address: address, call: call))
 		if bytes != 0 'result'
 			var word = 0 as Count
 			var given = callRecordWord(call, index: recordFloat if float else recordWord)
-			copyBytes(__Raw.addressOf(given), target: __Raw.addressOf(word), count: bytes)
+			copyBytes(__Raw.localAddress(given), target: __Raw.localAddress(word), count: bytes)
 			print(", 0x{word:x}")
 		end 'result'
 		print("\n")
 		callFreed(call)
 	end 'told'
 
-	function callKeptReport(call Count) returns String
+	function callKeptReport(call __Address) returns String
 		if callRecordWord(call, index: recordStackPointer) != callRecordWord(call, index: __Raw.wrappingAdd(recordStackPointer, right: 1)) then return "another stack pointer"
 		if (callRecordWord(call, index: __Raw.wrappingAdd(recordFlags, right: 1)) and directionFlag) == 0 then return "another direction"
 		let modes = callRecordWord(call, index: __Raw.wrappingAdd(recordModes, right: 1))
@@ -232,7 +232,7 @@
 		return "all kept"
 	end 'callKeptReport'
 
-	function isKept(call Count, index Count, past Count) returns bool
+	function isKept(call __Address, index Count, past Count) returns bool
 		return callRecordWord(call, index: index) == callRecordWord(call, index: __Raw.wrappingAdd(index, right: past))
 	end 'isKept'
 #endif

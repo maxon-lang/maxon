@@ -22,15 +22,15 @@ let shellScript = "trap 'exec \"$0\" await \"$1\" executed' HUP; \"$0\" await \"
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	let action = alloc(linuxSigactionBytes)
-	if not signalActionTaken(linuxSighup, handler: linuxSigDefault, flags: 0, action: action, found: noOldAction) then panic("SIGHUP was not given its default action")
+	if not signalActionTaken(linuxSighup, handler: linuxSigDefault, flags: 0, action: __Raw.addressBits(action), found: noOldAction) then panic("SIGHUP was not given its default action")
 	free(action)
 	let rendezvous = rendezvousOpen()
 	let shell = spawnDetached(shellScript, rendezvous: rendezvous)
 	memberLetEnd(heldMember(rendezvous, line: trapSet, step: "the shell's trap"))
 	let ending = endBegun(testHoldListedOpen)
-	var executed = noMember
+	var executed = __Raw.nullAddress()
 	while awaitHeld(testHoldListedOpen) 'holds'
-		if executed == noMember 'first'
+		if executed == __Raw.nullAddress() 'first'
 			_ = signalProcess(shell, signal: linuxSighup)
 			executed = heldMember(rendezvous, line: programExecuted, step: "the program that the shell executes")
 		end 'first'
@@ -38,11 +38,11 @@ function main() returns ExitCode
 	end 'holds'
 	endReturned(ending)
 	// The shell is ended before the report whatever the end did, so a failed case leaves no process spinning.
-	if not endIsComplete(ending) or executed == noMember then _ = signalProcess(shell, signal: linuxSigkill)
+	if not endIsComplete(ending) or executed == __Raw.nullAddress() then _ = signalProcess(shell, signal: linuxSigkill)
 	print("the end is complete: {endIsComplete(ending)}\n")
-	print("the shell executed this program at the first open: {executed != noMember and memberPid(executed) == shell}\n")
+	print("the shell executed this program at the first open: {executed != __Raw.nullAddress() and memberPid(executed) == shell}\n")
 	print("the end names the shell by this program: {streq(endReport(ending), right: "{shell} {ownName()}\n")}\n")
-	if executed != noMember then memberLetGo(executed)
+	if executed != __Raw.nullAddress() then memberLetGo(executed)
 	rendezvousClose(rendezvous)
 	endDropped(ending)
 	return 0

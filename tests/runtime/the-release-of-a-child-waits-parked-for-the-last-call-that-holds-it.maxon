@@ -17,7 +17,7 @@ let releaseBytes = 16 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -26,8 +26,8 @@ function testCoordinator(g Count) returns Count
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let held = testRelease()
-	let child = childHold(__Raw.loadWord(held, offset: releaseWordOffset))
-	if childHold(__Raw.loadWord(held, offset: releaseWordOffset)) != child then panic("a word named two children")
+	let child = childHold(__Raw.loadWordAt(held, offset: releaseWordOffset))
+	if childHold(__Raw.loadWordAt(held, offset: releaseWordOffset)) != child then panic("a word named two children")
 	let releaser = testReleaser(held)
 	awaitCount(held, offset: releaseStepsOffset, count: 1)
 	requireHeldQuietly("the release of a child")
@@ -47,28 +47,28 @@ function testCoordinator(g Count) returns Count
 end 'testCoordinator'
 
 // testRelease is the record of a release of a new child.
-function testRelease() returns Count
+function testRelease() returns __Address
 	let child = allocUncounted(childBytes)
-	__Raw.storeWord(child, offset: childKindOffset, value: childKind)
+	__Raw.storeWordAt(child, offset: childKindOffset, value: childKind)
 	let release = alloc(releaseBytes)
-	__Raw.storeWord(release, offset: releaseWordOffset, value: handleInsert(child))
-	__Raw.storeWord(release, offset: releaseStepsOffset, value: 0)
+	__Raw.storeWordAt(release, offset: releaseWordOffset, value: handleInsert(__Raw.addressBits(child)))
+	__Raw.storeWordAt(release, offset: releaseStepsOffset, value: 0)
 	return release
 end 'testRelease'
 
-function testReleaser(release Count) returns Count
+function testReleaser(release __Address) returns Count
 	let g = greenSpawn(__Raw.codeAddress("testReleases"))
-	greenSetArgument(g, index: 0, value: release)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(release))
+	greenReady(__Raw.addressFromBits(g))
 	return g
 end 'testReleaser'
 
 function testReleases(g Count) returns Count
-	let release = greenArgument(g, index: 0)
-	let child = handleTake(__Raw.loadWord(release, offset: releaseWordOffset), kind: childKind)
+	let release = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let child = handleTake(__Raw.loadWordAt(release, offset: releaseWordOffset), kind: childKind)
 	countTold(release, offset: releaseStepsOffset)
 	awaitNoUsers(child)
-	freeUncounted(child)
+	freeUncounted(__Raw.addressFromBits(child))
 	return 0
 end 'testReleases'
 

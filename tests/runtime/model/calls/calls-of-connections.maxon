@@ -162,41 +162,41 @@ function talks()
 	closeIt(server)
 end 'talks'
 
-function messageOf(vector Count, pieces Count) returns Count
+function messageOf(vector __Address, pieces Count) returns Count
 	let message = keep(linuxMsghdrBytes)
 	var at = 0 as Count
 	while at < linuxMsghdrBytes 'words'
-		__Raw.storeWord(message, offset: at, value: 0)
+		__Raw.storeWordAt(message, offset: at, value: 0)
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'words'
-	__Raw.storeWord(message, offset: linuxMsghdrIovOffset, value: vector)
-	__Raw.storeWord(message, offset: linuxMsghdrIovlenOffset, value: pieces)
-	return message
+	__Raw.storeAddress(message, offset: linuxMsghdrIovOffset, value: vector)
+	__Raw.storeWordAt(message, offset: linuxMsghdrIovlenOffset, value: pieces)
+	return __Raw.addressBits(message)
 end 'messageOf'
 
 function sendMessage(fd Count, message Count) returns Count
 	return __Raw.syscall3(linuxSysSendmsg, arg1: fd, arg2: message, arg3: linuxMsgNosignal)
 end 'sendMessage'
 
-function storePiece(piece Count, address Count, count Count)
-	__Raw.storeWord(piece, offset: 0, value: address)
-	__Raw.storeWord(piece, offset: linuxIovecLengthOffset, value: count)
+function storePiece(piece __Address, address __Address, count Count)
+	__Raw.storeAddress(piece, offset: 0, value: address)
+	__Raw.storeWordAt(piece, offset: linuxIovecLengthOffset, value: count)
 end 'storePiece'
 
 function messages()
 	let (client, server) = connection()
 	let value = keep(wordBytes)
-	__Raw.storeWord(value, offset: 0, value: testWord)
+	__Raw.storeWordAt(value, offset: 0, value: testWord)
 	let vector = keep(2 * linuxIovecBytes)
 	storePiece(vector, address: value, count: firstPart)
-	storePiece(__Raw.wrappingAdd(vector, right: linuxIovecBytes), address: __Raw.wrappingAdd(value, right: firstPart), count: secondPart)
+	storePiece(__Raw.displace(vector, bytes: linuxIovecBytes), address: __Raw.displace(value, bytes: firstPart), count: secondPart)
 	let sent = sendMessage(client, message: messageOf(vector, pieces: 2))
 	let had = keep(wordBytes)
 	let whole = readWord(server, buffer: had)
 	print("sendmsg: two buffers are one message, and so is none: {answerName(sent)}, {whole}, {answerName(sendMessage(client, message: messageOf(vector, pieces: 0)))}\n")
-	storePiece(vector, address: faultingAddress, count: firstPart)
+	storePiece(vector, address: __Raw.addressFromBits(faultingAddress), count: firstPart)
 	let unmapped = sendMessage(client, message: faultingAddress)
-	let vectorless = sendMessage(client, message: messageOf(faultingAddress, pieces: 2))
+	let vectorless = sendMessage(client, message: messageOf(__Raw.addressFromBits(faultingAddress), pieces: 2))
 	let pieceless = sendMessage(client, message: messageOf(vector, pieces: 1))
 	print("sendmsg: a message at an address that is not mapped, or whose buffers are, or that has too many: {answerName(unmapped)}, {answerName(vectorless)}, {answerName(pieceless)}, {answerName(sendMessage(client, message: messageOf(vector, pieces: tooManyPieces)))}\n")
 	_ = sendWord(client)
@@ -212,14 +212,14 @@ function messages()
 end 'messages'
 
 // readWord reads a word of a socket, in however many parts it comes, and is whether it is the test's.
-function readWord(fd Count, buffer Count) returns bool
+function readWord(fd Count, buffer __Address) returns bool
 	var had = 0 as Count
 	while had < wordBytes 'parts'
-		let read = readTo(fd, buffer: __Raw.wrappingAdd(buffer, right: had), count: __Raw.wrappingSub(wordBytes, right: had))
+		let read = readTo(fd, buffer: __Raw.displace(buffer, bytes: had), count: __Raw.wrappingSub(wordBytes, right: had))
 		if failed(read) or read == 0 then return false
 		had = __Raw.wrappingAdd(had, right: read)
 	end 'parts'
-	return __Raw.loadWord(buffer, offset: 0) == testWord
+	return __Raw.loadWordAt(buffer, offset: 0) == testWord
 end 'readWord'
 
 function unreadOf(fd Count) returns Count
@@ -238,22 +238,22 @@ function ends()
 	let again = receiveWord(server, flags: 0)
 	let back = sendWord(server)
 	print("shutdown: the other one reads what was sent and then the end, and may send still: {answerName(ended)}, {answerName(rest)}, {answerName(last)}, {answerName(again)}, {answerName(back)}, {answerName(receiveWord(client, flags: 0))}\n")
-	let loud = writeFrom(client, buffer: __Raw.frameBuffer(wordBytes), count: wordBytes)
+	let loud = writeFrom(client, buffer: __Raw.frameBufferAt(wordBytes), count: wordBytes)
 	print("shutdown: a send of one that has ended its sending, and its SIGPIPE: {answerName(loud)}, {takenAtOnce(linuxSigpipe)}\n")
 	_ = sendWord(server)
 	_ = shut(server, how: linuxShutWrite)
 	let isOver = (awaited(client, events: 0) and pollHup) != 0
 	let kept = receiveWord(client, flags: 0)
 	let over = receiveWord(client, flags: 0)
-	let nameless = __Raw.syscall3(linuxSysGetpeername, arg1: client, arg2: anyPort(), arg3: lengthWord())
+	let nameless = __Raw.syscall3(linuxSysGetpeername, arg1: client, arg2: anyPort(), arg3: __Raw.addressBits(lengthWord()))
 	print("shutdown: once both have, there is no connection, though its bytes are there: {isOver}, {answerName(kept)}, {answerName(over)}, {answerName(shut(client, how: linuxShutWrite))}, {answerName(nameless)}\n")
 	closeIt(client)
 	closeIt(server)
 end 'ends'
 
-function lengthWord() returns Count
+function lengthWord() returns __Address
 	let word = keep(wordBytes)
-	__Raw.storeWord(word, offset: 0, value: linuxSockaddrIn4Bytes)
+	__Raw.storeWordAt(word, offset: 0, value: linuxSockaddrIn4Bytes)
 	return word
 end 'lengthWord'
 
@@ -323,7 +323,7 @@ function reports()
 	closeIt(listener)
 end 'reports'
 
-function readsWord(fd Count) returns Count
+function readsWord(fd Count) returns __Address
 	let record = transferRecord(fd, buffer: keep(wordBytes), count: wordBytes)
 	_ = startWait(reading(), record: record)
 	return record
@@ -360,7 +360,7 @@ function long() returns Count
 end 'long'
 
 // writesLong is a thread of a code of callfds that waits in a write of more than the buffers of a connection take.
-function writesLong(fd Count, buffer Count, code Count) returns (Count, Count)
+function writesLong(fd Count, buffer __Address, code __Code) returns (__Address, Count)
 	let record = transferRecord(fd, buffer: buffer, count: long())
 	return (record, startWait(code, record: record))
 end 'writesLong'

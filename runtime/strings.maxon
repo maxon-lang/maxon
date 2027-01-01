@@ -29,19 +29,19 @@ function concat(left String, right String) returns String
 	let rightLength = __Raw.stringLength(right)
 	let length = __Raw.wrappingAdd(leftLength, right: rightLength)
 	if holdsInline(length) then return inlineAppend(left, part: right)
-	let room = __Raw.stringRoom(length)
-	if leftLength != 0 then copyBytes(__Raw.stringBytes(left), target: room, count: leftLength)
+	let room = __Raw.stringRoomAddress(length)
+	if leftLength != 0 then copyBytes(__Raw.stringBytesAddress(left), target: room, count: leftLength)
 	if rightLength != 0 'right'
-		copyBytes(__Raw.stringBytes(right), target: __Raw.wrappingAdd(room, right: leftLength), count: rightLength)
+		copyBytes(__Raw.stringBytesAddress(right), target: __Raw.displace(room, bytes: leftLength), count: rightLength)
 	end 'right'
-	return __Raw.stringOf(room, length: length, ascii: bothAscii(left, other: right))
+	return __Raw.stringOfAddress(room, length: length, ascii: bothAscii(left, other: right))
 end 'concat'
 
 // bytesHeldOf is a box of the runtime's own, which the caller frees with freeUncounted, of a copy of the first length bytes of text,
 // above 0.
-function bytesHeldOf(text String, length Count) returns Count
+function bytesHeldOf(text String, length Count) returns __Address
 	let held = allocUncounted(length)
-	copyBytes(__Raw.stringBytes(text), target: held, count: length)
+	copyBytes(__Raw.stringBytesAddress(text), target: held, count: length)
 	return held
 end 'bytesHeldOf'
 
@@ -49,9 +49,9 @@ end 'bytesHeldOf'
 function itoa(n Count, unsigned bool) returns String
 	let length = decimalLength(n, unsigned: unsigned)
 	if holdsInline(length) then return inlineDecimal(n, unsigned: unsigned, length: length)
-	let bytes = __Raw.stringRoom(length)
+	let bytes = __Raw.stringRoomAddress(length)
 	writeDecimal(bytes, n: n, unsigned: unsigned, length: length)
-	return __Raw.stringOf(bytes, length: length, ascii: true)
+	return __Raw.stringOfAddress(bytes, length: length, ascii: true)
 end 'itoa'
 
 // isNegative is whether a word read as signed unless unsigned says otherwise is below 0.
@@ -83,38 +83,38 @@ end 'decimalLength'
 
 // writeDecimal writes the length bytes of the decimal text of a word (decimalLength) at an address: the '-' of a negative
 // one, then its digits, the last first.
-function writeDecimal(at Count, n Count, unsigned bool, length Count)
+function writeDecimal(at __Address, n Count, unsigned bool, length Count)
 	var value = n
 	var digits = length
 	if isNegative(n, unsigned: unsigned) 'sign'
 		value = __Raw.wrappingSub(0, right: n)
 		digits = __Raw.wrappingSub(length, right: 1)
-		__Raw.storeByte(at, offset: 0, value: minusSign)
+		__Raw.storeByteAt(at, offset: 0, value: minusSign)
 	end 'sign'
 	var place = length
 	while digits >= 2 'pairs'
 		let pair = value mod twoDigits
 		value = value / twoDigits
 		place = __Raw.wrappingSub(place, right: 2)
-		__Raw.storeByte(at, offset: place, value: digitZero + pair / decimalBase)
-		__Raw.storeByte(at, offset: __Raw.wrappingAdd(place, right: 1), value: digitZero + pair mod decimalBase)
+		__Raw.storeByteAt(at, offset: place, value: digitZero + pair / decimalBase)
+		__Raw.storeByteAt(at, offset: __Raw.wrappingAdd(place, right: 1), value: digitZero + pair mod decimalBase)
 		digits = __Raw.wrappingSub(digits, right: 2)
 	end 'pairs'
-	if digits != 0 then __Raw.storeByte(at, offset: __Raw.wrappingSub(place, right: 1), value: digitZero + value mod decimalBase)
+	if digits != 0 then __Raw.storeByteAt(at, offset: __Raw.wrappingSub(place, right: 1), value: digitZero + value mod decimalBase)
 end 'writeDecimal'
 
 // storeNextText writes the bytes of a text at an offset from an address and gives the offset after them: the way a name is put
 // together in a buffer sized beforehand, a part after another.
-function storeNextText(dst Count, offset Count, text String) returns Count
+function storeNextText(dst __Address, offset Count, text String) returns Count
 	let length = __Raw.stringLength(text)
-	if length != 0 then copyBytes(__Raw.stringBytes(text), target: __Raw.wrappingAdd(dst, right: offset), count: length)
+	if length != 0 then copyBytes(__Raw.stringBytesAddress(text), target: __Raw.displace(dst, bytes: offset), count: length)
 	return __Raw.wrappingAdd(offset, right: length)
 end 'storeNextText'
 
 // storeNextDecimal writes the decimal text of an unsigned word at an offset from an address and gives the offset after it.
-function storeNextDecimal(dst Count, offset Count, n Count) returns Count
+function storeNextDecimal(dst __Address, offset Count, n Count) returns Count
 	let length = decimalLength(n, unsigned: true)
-	writeDecimal(__Raw.wrappingAdd(dst, right: offset), n: n, unsigned: true, length: length)
+	writeDecimal(__Raw.displace(dst, bytes: offset), n: n, unsigned: true, length: length)
 	return __Raw.wrappingAdd(offset, right: length)
 end 'storeNextDecimal'
 
@@ -130,7 +130,7 @@ end 'storeNextDecimal'
 // before.
 function stringJoinRoom(length Count) returns String
 	if holdsInline(length) then return __Raw.stringOfWords(0, second: inlineScratchWord)
-	return __Raw.stringOf(__Raw.stringRoom(withSlack(length)), length: 0, ascii: true)
+	return __Raw.stringOfAddress(__Raw.stringRoomAddress(withSlack(length)), length: 0, ascii: true)
 end 'stringJoinRoom'
 
 // stringJoinPut is text with the bytes of part after its own, which text's buffer has room for.
@@ -148,11 +148,11 @@ end 'stringJoinPut'
 function joinPutCopy(text String, part String) returns String
 	let length = __Raw.stringLength(text)
 	let count = __Raw.stringLength(part)
-	let bytes = __Raw.stringFirstWord(text)
+	let bytes = __Raw.stringHeldAddress(text)
 	if count != 0 'some'
-		copyBytes(__Raw.stringFirstWord(part), target: __Raw.wrappingAdd(bytes, right: length), count: count)
+		copyBytes(__Raw.stringHeldAddress(part), target: __Raw.displace(bytes, bytes: length), count: count)
 	end 'some'
-	return __Raw.stringOf(bytes, length: __Raw.wrappingAdd(length, right: count), ascii: bothAscii(text, other: part))
+	return __Raw.stringOfAddress(bytes, length: __Raw.wrappingAdd(length, right: count), ascii: bothAscii(text, other: part))
 end 'joinPutCopy'
 
 // stringJoinDigits is text with the length bytes of the decimal text of a word after its own, which text's buffer has room
@@ -163,9 +163,9 @@ function stringJoinDigits(text String, n Count, unsigned bool, length Count) ret
 		return inlineJoin(text, first: __Raw.stringFirstWord(digits), rest: inlineRest(digits), count: length, ascii: true)
 	end 'inline'
 	let start = __Raw.stringLength(text)
-	let bytes = __Raw.stringFirstWord(text)
-	writeDecimal(__Raw.wrappingAdd(bytes, right: start), n: n, unsigned: unsigned, length: length)
-	return __Raw.stringOf(bytes, length: __Raw.wrappingAdd(start, right: length), ascii: __Raw.stringAscii(text))
+	let bytes = __Raw.stringHeldAddress(text)
+	writeDecimal(__Raw.displace(bytes, bytes: start), n: n, unsigned: unsigned, length: length)
+	return __Raw.stringOfAddress(bytes, length: __Raw.wrappingAdd(start, right: length), ascii: __Raw.stringAscii(text))
 end 'stringJoinDigits'
 
 // An interpolation assigned back to the String it starts with, `s = "{s}..."`, appends the rest to that String: the old
@@ -180,7 +180,7 @@ end 'stringJoinDigits'
 // size with the length bytes copied into it (grownBox): where fit, needed or needed and the slack past it, is no more than
 // its capacity, it has the room. A buffer that grows is sized for needed and the slack past it. Nothing past the length of
 // a String is read, so none of the room is zeroed.
-function extendedRoom(bytes Count, length Count, owned bool, needed Count, fit Count) returns Count
+function extendedRoom(bytes __Address, length Count, owned bool, needed Count, fit Count) returns __Address
 	if not owned 'literal'
 		let copied = grownBox(bytes, held: 0, kept: length, bytes: grownCapacity(length, required: withSlack(needed)))
 		sanitizeKind(copied, kind: stringBoxKind)
@@ -204,15 +204,15 @@ function stringExtend(text String, owned bool, extra Count) returns String
 		end 'held'
 		return __Raw.stringOfWords(0, second: inlineScratchWord)
 	end 'inline'
-	let room = extendedRoom(__Raw.stringBytes(text), length: length, owned: owned, needed: needed, fit: withSlack(needed))
-	return __Raw.stringOf(room, length: length, ascii: __Raw.stringAscii(text))
+	let room = extendedRoom(__Raw.stringBytesAddress(text), length: length, owned: owned, needed: needed, fit: withSlack(needed))
+	return __Raw.stringOfAddress(room, length: length, ascii: __Raw.stringAscii(text))
 end 'stringExtend'
 
 // stringRelease frees the buffer of text, which stringExtend extended into grown, where text owned it and grown's bytes are
 // in another. A text that owns its buffer is longer than a String holds in its words, and so is grown then.
 function stringRelease(text String, owned bool, grown String)
-	let bytes = __Raw.stringFirstWord(text)
-	if owned and bytes != __Raw.stringFirstWord(grown) then __Raw.freeStringRoom(bytes)
+	let bytes = __Raw.stringHeldAddress(text)
+	if owned and bytes != __Raw.stringHeldAddress(grown) then __Raw.freeStringRoomAt(bytes)
 end 'stringRelease'
 
 // stringSlackBytes is the room past a String's bytes that a buffer a join or an append grows is made with, so that a part
@@ -240,12 +240,12 @@ let heldCountAsLength = inlineCountMask shl stringLengthShift
 function putHeldPart(text String, part String) returns String
 	let word = __Raw.stringSecondWord(text)
 	let partWord = __Raw.stringSecondWord(part)
-	let bytes = __Raw.stringFirstWord(text)
-	let at = __Raw.wrappingAdd(bytes, right: word shr stringLengthShift)
-	__Raw.storeWord(at, offset: 0, value: __Raw.stringFirstWord(part))
-	__Raw.storeWord(at, offset: wordBytes, value: partWord shr stringLengthShift)
+	let bytes = __Raw.stringHeldAddress(text)
+	let at = __Raw.displace(bytes, bytes: word shr stringLengthShift)
+	__Raw.storeWordAt(at, offset: 0, value: __Raw.stringFirstWord(part))
+	__Raw.storeWordAt(at, offset: wordBytes, value: partWord shr stringLengthShift)
 	let grown = __Raw.wrappingAdd(word, right: (partWord shr heldCountShift) and heldCountAsLength)
-	return __Raw.stringOfWords(bytes, second: grown and (partWord or not stringAsciiBit))
+	return __Raw.stringOfHeldWords(bytes, second: grown and (partWord or not stringAsciiBit))
 end 'putHeldPart'
 
 // stringAppend is text with part's bytes after its own: the append of one part, which may be a view of text's bytes.
@@ -255,25 +255,25 @@ function stringAppend(text String, owned bool, part String) returns String
 	// An owned long text with sixteen bytes of room past its own and a piece in its words: the text's length is its word
 	// shifted, the result is long, and the piece is two word stores into the room.
 	if owned and (second < signBit) and (second >= emptyWordLimit) and (partSecond >= signBit) 'fast'
-		if withSlack(second shr stringLengthShift) <= boxCapacity(__Raw.stringFirstWord(text)) then return putHeldPart(text, part: part)
+		if withSlack(second shr stringLengthShift) <= boxCapacity(__Raw.stringHeldAddress(text)) then return putHeldPart(text, part: part)
 	end 'fast'
 	let length = __Raw.stringLength(text)
 	let count = __Raw.stringLength(part)
 	let needed = try length + count otherwise panic("string size overflows")
 	if holdsInline(needed) 'inline'
-		if owned then __Raw.freeStringRoom(__Raw.stringFirstWord(text))
+		if owned then __Raw.freeStringRoomAt(__Raw.stringHeldAddress(text))
 		return inlineAppend(text, part: part)
 	end 'inline'
-	let bytes = __Raw.stringBytes(text)
+	let bytes = __Raw.stringBytesAddress(text)
 	let room = extendedRoom(bytes, length: length, owned: owned, needed: needed, fit: needed)
-	let at = __Raw.wrappingAdd(room, right: length)
+	let at = __Raw.displace(room, bytes: length)
 	if isInline(part) 'held'
 		storeInline(at, part: part, count: count)
 	end 'held' else 'elsewhere'
-		if count != 0 then copyBytes(__Raw.stringFirstWord(part), target: at, count: count)
+		if count != 0 then copyBytes(__Raw.stringHeldAddress(part), target: at, count: count)
 	end 'elsewhere'
-	if owned and room != bytes then __Raw.freeStringRoom(bytes)
-	return __Raw.stringOf(room, length: needed, ascii: bothAscii(text, other: part))
+	if owned and room != bytes then __Raw.freeStringRoomAt(bytes)
+	return __Raw.stringOfAddress(room, length: needed, ascii: bothAscii(text, other: part))
 end 'stringAppend'
 
 // streq is whether two strings have the same bytes: where either holds them in its words, whether their words are the same,
@@ -286,14 +286,14 @@ function streq(left String, right String) returns bool
 	end 'inline'
 	let length = leftWord shr stringLengthShift
 	if length != rightWord shr stringLengthShift then return false
-	return bytesEqual(__Raw.stringFirstWord(left), other: __Raw.stringFirstWord(right), count: length)
+	return bytesEqual(__Raw.stringHeldAddress(left), other: __Raw.stringHeldAddress(right), count: length)
 end 'streq'
 
 // strMatchesAt is whether the bytes of needle are the ones of text from a position, which the text has room for: what the
 // text operations (textops.maxon) ask, which each module defines.
 function strMatchesAt(text String, at Count, needle String) returns bool
 	let count = __Raw.stringLength(needle)
-	return bytesEqual(__Raw.wrappingAdd(__Raw.stringBytes(text), right: at), other: __Raw.stringBytes(needle), count: count)
+	return bytesEqual(__Raw.displace(__Raw.stringBytesAddress(text), bytes: at), other: __Raw.stringBytesAddress(needle), count: count)
 end 'strMatchesAt'
 
 // stringLength is the number of bytes of a string.
@@ -305,20 +305,20 @@ end 'stringLength'
 function stringByteAt(text String, index Count) returns Byte
 	if index >= __Raw.stringLength(text) then panic("string byte position out of bounds")
 	if isInline(text) then return inlineByte(text, index: index)
-	sanitizeRange("rt.stringByteAt", address: __Raw.wrappingAdd(__Raw.stringFirstWord(text), right: index), count: byteBytes)
-	return __Raw.loadByte(__Raw.stringFirstWord(text), offset: index)
+	sanitizeRange("rt.stringByteAt", address: __Raw.displace(__Raw.stringHeldAddress(text), bytes: index), count: byteBytes)
+	return __Raw.loadByteAt(__Raw.stringHeldAddress(text), offset: index)
 end 'stringByteAt'
 
 // stringOfBytes is a new string of a copy of a number of bytes at an address.
-function stringOfBytes(bytes Count, length Count) returns String
-	let room = __Raw.stringRoom(length)
+function stringOfBytes(bytes __Address, length Count) returns String
+	let room = __Raw.stringRoomAddress(length)
 	if length != 0 then copyBytes(bytes, target: room, count: length)
 	return stringOfRoom(room, length: length)
 end 'stringOfBytes'
 
 // stringOfRoom is the string of the length bytes that were just written to room, whose ASCII bit says what they are: the
 // one pass over bytes that are still in the cache is what lets every later operation take its byte path.
-function stringOfRoom(room Count, length Count) returns String
+function stringOfRoom(room __Address, length Count) returns String
 	return ownedString(room, length: length, ascii: bytesAreSimple(room, length: length))
 end 'stringOfRoom'
 
@@ -336,10 +336,10 @@ let carriageReturn = 13 as Byte
 // bytesAreSimple is whether every byte of a span is below 0x80 and none is a carriage return, so that every grapheme
 // cluster of it is one byte: a carriage return and a line feed are one cluster. It is what a String's ASCII bit says (the
 // layout's stringAsciiBit), a word at a time and then the bytes left over.
-function bytesAreSimple(bytes Count, length Count) returns bool
+function bytesAreSimple(bytes __Address, length Count) returns bool
 	var at = 0 as Count
 	while __Raw.wrappingAdd(at, right: wordBytes) <= length 'words'
-		let word = __Raw.loadWord(bytes, offset: at)
+		let word = __Raw.loadWordAt(bytes, offset: at)
 		let crossed = word xor carriageReturns
 		if (word and highBits) != 0 or (__Raw.wrappingSub(crossed, right: lowBits) and not crossed and highBits) != 0 'other'
 			return false
@@ -347,7 +347,7 @@ function bytesAreSimple(bytes Count, length Count) returns bool
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'words'
 	while at < length 'bytes'
-		let byte = __Raw.loadByte(bytes, offset: at)
+		let byte = __Raw.loadByteAt(bytes, offset: at)
 		if byte >= byteHighBit or byte == carriageReturn then return false
 		at = __Raw.wrappingAdd(at, right: 1)
 	end 'bytes'
@@ -361,28 +361,28 @@ function strKnownSimple(text String) returns bool
 	return __Raw.stringAscii(text)
 end 'strKnownSimple'
 
-typealias StrRoom = int(0 to u64.max)
+// A room is its address, __Address, which the copies of textops.maxon name StrRoom.
 
-function strRoomNew(length Count) returns StrRoom
-	return __Raw.stringRoom(length) as StrRoom
+function strRoomNew(length Count) returns __Address
+	return __Raw.stringRoomAddress(length)
 end 'strRoomNew'
 
-function strRoomPut(room StrRoom, at Count, byte Byte)
-	__Raw.storeByte(room as Count, offset: at, value: byte)
+function strRoomPut(room __Address, at Count, byte Byte)
+	__Raw.storeByteAt(room, offset: at, value: byte)
 end 'strRoomPut'
 
-function strRoomCopy(room StrRoom, at Count, text String, from Count, until Count)
+function strRoomCopy(room __Address, at Count, text String, from Count, until Count)
 	let count = __Raw.wrappingSub(until, right: from)
-	if count != 0 then copyBytes(__Raw.wrappingAdd(__Raw.stringBytes(text), right: from), target: __Raw.wrappingAdd(room as Count, right: at), count: count)
+	if count != 0 then copyBytes(__Raw.displace(__Raw.stringBytesAddress(text), bytes: from), target: __Raw.displace(room, bytes: at), count: count)
 end 'strRoomCopy'
 
-function strRoomText(room StrRoom, length Count) returns String
-	return stringOfRoom(room as Count, length: length)
+function strRoomText(room __Address, length Count) returns String
+	return stringOfRoom(room, length: length)
 end 'strRoomText'
 
 // checkSimpleBytes is the check of a String's ASCII bit that a build counting its allocations makes at each drop and copy
 // of an owned String whose bit is set: the bit over a byte that is not simple is a bug of whatever made the String.
-function checkSimpleBytes(bytes Count, length Count)
+function checkSimpleBytes(bytes __Address, length Count)
 	if not bytesAreSimple(bytes, length: length) 'wrong'
 		panic("a String's ASCII bit is set over a byte that is not ASCII or is a carriage return")
 	end 'wrong'
@@ -396,10 +396,10 @@ let longCopyBytes = 512 as Count
 // (__Raw.copyBytes), a shorter one two vectors at a time. What is left over is copied as a last piece that ends with the bytes and
 // may write some of them again. The count is above 0: a caller that may have nothing to copy decides so with an if of its own and
 // skips the whole step, and copyBytes does not test it.
-function copyBytes(source Count, target Count, count Count)
+function copyBytes(source __Address, target __Address, count Count)
 	sanitizeRange("rt.copyBytes", address: source, count: count)
 	if count > longCopyBytes 'long'
-		__Raw.copyBytes(source, target: target, count: count)
+		__Raw.copyBytesAt(source, target: target, count: count)
 		return
 	end 'long'
 	if count < spanVectorBytes 'short'
@@ -409,45 +409,45 @@ function copyBytes(source Count, target Count, count Count)
 	var at = 0 as Count
 	while __Raw.wrappingAdd(at, right: spanTripBytes) <= count 'trips'
 		let next = __Raw.wrappingAdd(at, right: spanVectorBytes)
-		__Raw.vectorStore(target, offset: at, value: __Raw.vectorLoad(source, offset: at))
-		__Raw.vectorStore(target, offset: next, value: __Raw.vectorLoad(source, offset: next))
+		__Raw.vectorStoreAt(target, offset: at, value: __Raw.vectorLoadAt(source, offset: at))
+		__Raw.vectorStoreAt(target, offset: next, value: __Raw.vectorLoadAt(source, offset: next))
 		at = __Raw.wrappingAdd(at, right: spanTripBytes)
 	end 'trips'
-	if __Raw.wrappingSub(count, right: at) > spanVectorBytes then __Raw.vectorStore(target, offset: at, value: __Raw.vectorLoad(source, offset: at))
+	if __Raw.wrappingSub(count, right: at) > spanVectorBytes then __Raw.vectorStoreAt(target, offset: at, value: __Raw.vectorLoadAt(source, offset: at))
 	let last = __Raw.wrappingSub(count, right: spanVectorBytes)
-	__Raw.vectorStore(target, offset: last, value: __Raw.vectorLoad(source, offset: last))
+	__Raw.vectorStoreAt(target, offset: last, value: __Raw.vectorLoadAt(source, offset: last))
 end 'copyBytes'
 
 // copyShort is copyBytes of fewer bytes than a vector has: a first and a last piece, which may write the same bytes.
-function copyShort(source Count, target Count, count Count)
+function copyShort(source __Address, target __Address, count Count)
 	if count >= wordBytes 'words'
 		let last = __Raw.wrappingSub(count, right: wordBytes)
-		__Raw.storeWord(target, offset: 0, value: __Raw.loadWord(source, offset: 0))
-		__Raw.storeWord(target, offset: last, value: __Raw.loadWord(source, offset: last))
+		__Raw.storeWordAt(target, offset: 0, value: __Raw.loadWordAt(source, offset: 0))
+		__Raw.storeWordAt(target, offset: last, value: __Raw.loadWordAt(source, offset: last))
 		return
 	end 'words'
 	if count >= halfWordBytes 'halves'
 		let last = __Raw.wrappingSub(count, right: halfWordBytes)
-		__Raw.storeWord32(target, offset: 0, value: __Raw.loadWord32(source, offset: 0))
-		__Raw.storeWord32(target, offset: last, value: __Raw.loadWord32(source, offset: last))
+		__Raw.storeWord32At(target, offset: 0, value: __Raw.loadWord32At(source, offset: 0))
+		__Raw.storeWord32At(target, offset: last, value: __Raw.loadWord32At(source, offset: last))
 		return
 	end 'halves'
 	for at in 0 upto count 'bytes'
-		__Raw.storeByte(target, offset: at, value: __Raw.loadByte(source, offset: at))
+		__Raw.storeByteAt(target, offset: at, value: __Raw.loadByteAt(source, offset: at))
 	end 'bytes'
 end 'copyShort'
 
 // copyForward copies a word at a time and then the bytes left over, first first, so that a target below the source may
 // overlap it: each word is read before the target that overlaps it is written.
-function copyForward(source Count, target Count, count Count)
+function copyForward(source __Address, target __Address, count Count)
 	sanitizeRange("rt.copyForward", address: source, count: count)
 	var at = 0 as Count
 	while __Raw.wrappingAdd(at, right: wordBytes) <= count 'words'
-		__Raw.storeWord(target, offset: at, value: __Raw.loadWord(source, offset: at))
+		__Raw.storeWordAt(target, offset: at, value: __Raw.loadWordAt(source, offset: at))
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'words'
 	while at < count 'bytes'
-		__Raw.storeByte(target, offset: at, value: __Raw.loadByte(source, offset: at))
+		__Raw.storeByteAt(target, offset: at, value: __Raw.loadByteAt(source, offset: at))
 		at = __Raw.wrappingAdd(at, right: 1)
 	end 'bytes'
 end 'copyForward'
@@ -463,7 +463,7 @@ let moveShortBytes = 64 as Count
 
 // moveForward is copyForward in the form that suits its length: the words up to mostLoopBytes bytes, moveShort up to
 // moveShortBytes, and copyForwardVectors past it.
-function moveForward(source Count, target Count, count Count)
+function moveForward(source __Address, target __Address, count Count)
 	if count <= mostLoopBytes 'words'
 		copyForward(source, target: target, count: count)
 		return
@@ -477,7 +477,7 @@ function moveForward(source Count, target Count, count Count)
 end 'moveForward'
 
 // moveBackward is moveForward of places where a target above the source may overlap it.
-function moveBackward(source Count, target Count, count Count)
+function moveBackward(source __Address, target __Address, count Count)
 	if count <= mostLoopBytes 'words'
 		copyBackward(source, target: target, count: count)
 		return
@@ -493,61 +493,61 @@ end 'moveBackward'
 // from the start and pieces that end with the bytes, every one read before any is written (Go's memmove of a short count).
 // A move made again at once over the same place waits here, a load across two stores of the move before it until they reach
 // the cache; with other work in between, as an array's insert or remove has, it is faster than the words.
-function moveShort(source Count, target Count, count Count)
+function moveShort(source __Address, target __Address, count Count)
 	let last = __Raw.wrappingSub(count, right: spanTripBytes)
 	let final = __Raw.wrappingSub(count, right: spanVectorBytes)
-	let first = __Raw.vectorLoad(source, offset: 0)
-	let second = __Raw.vectorLoad(source, offset: spanVectorBytes)
-	let third = __Raw.vectorLoad(source, offset: last)
-	let fourth = __Raw.vectorLoad(source, offset: final)
-	__Raw.vectorStore(target, offset: 0, value: first)
-	__Raw.vectorStore(target, offset: spanVectorBytes, value: second)
-	__Raw.vectorStore(target, offset: last, value: third)
-	__Raw.vectorStore(target, offset: final, value: fourth)
+	let first = __Raw.vectorLoadAt(source, offset: 0)
+	let second = __Raw.vectorLoadAt(source, offset: spanVectorBytes)
+	let third = __Raw.vectorLoadAt(source, offset: last)
+	let fourth = __Raw.vectorLoadAt(source, offset: final)
+	__Raw.vectorStoreAt(target, offset: 0, value: first)
+	__Raw.vectorStoreAt(target, offset: spanVectorBytes, value: second)
+	__Raw.vectorStoreAt(target, offset: last, value: third)
+	__Raw.vectorStoreAt(target, offset: final, value: fourth)
 end 'moveShort'
 
 // copyForwardVectors is copyForward of more than moveShortBytes bytes: two vectors a trip, from the first place past the target's
 // start that is on a vector's boundary, each pair read before it is written. The first vector of the source and the last two,
 // which the trips may write over, are read before the first trip (Go's memmove, which aligns the target of a long copy).
-function copyForwardVectors(source Count, target Count, count Count)
-	let head = __Raw.vectorLoad(source, offset: 0)
+function copyForwardVectors(source __Address, target __Address, count Count)
+	let head = __Raw.vectorLoadAt(source, offset: 0)
 	let last = __Raw.wrappingSub(count, right: spanTripBytes)
 	let final = __Raw.wrappingSub(count, right: spanVectorBytes)
-	let third = __Raw.vectorLoad(source, offset: last)
-	let fourth = __Raw.vectorLoad(source, offset: final)
-	var at = __Raw.wrappingSub(spanVectorBytes, right: target and (spanVectorBytes - 1))
+	let third = __Raw.vectorLoadAt(source, offset: last)
+	let fourth = __Raw.vectorLoadAt(source, offset: final)
+	var at = __Raw.wrappingSub(spanVectorBytes, right: __Raw.addressBits(target) and (spanVectorBytes - 1))
 	while at < last 'trips'
 		let next = __Raw.wrappingAdd(at, right: spanVectorBytes)
-		let first = __Raw.vectorLoad(source, offset: at)
-		let second = __Raw.vectorLoad(source, offset: next)
-		__Raw.vectorStore(target, offset: at, value: first)
-		__Raw.vectorStore(target, offset: next, value: second)
+		let first = __Raw.vectorLoadAt(source, offset: at)
+		let second = __Raw.vectorLoadAt(source, offset: next)
+		__Raw.vectorStoreAt(target, offset: at, value: first)
+		__Raw.vectorStoreAt(target, offset: next, value: second)
 		at = __Raw.wrappingAdd(at, right: spanTripBytes)
 	end 'trips'
-	__Raw.vectorStore(target, offset: 0, value: head)
-	__Raw.vectorStore(target, offset: last, value: third)
-	__Raw.vectorStore(target, offset: final, value: fourth)
+	__Raw.vectorStoreAt(target, offset: 0, value: head)
+	__Raw.vectorStoreAt(target, offset: last, value: third)
+	__Raw.vectorStoreAt(target, offset: final, value: fourth)
 end 'copyForwardVectors'
 
 // copyBackwardVectors is copyForwardVectors from the end down: its trips start at the last vector's boundary of the target,
 // and it reads the source's first two vectors and last one before them.
-function copyBackwardVectors(source Count, target Count, count Count)
-	let first = __Raw.vectorLoad(source, offset: 0)
-	let second = __Raw.vectorLoad(source, offset: spanVectorBytes)
+function copyBackwardVectors(source __Address, target __Address, count Count)
+	let first = __Raw.vectorLoadAt(source, offset: 0)
+	let second = __Raw.vectorLoadAt(source, offset: spanVectorBytes)
 	let final = __Raw.wrappingSub(count, right: spanVectorBytes)
-	let tail = __Raw.vectorLoad(source, offset: final)
-	var left = __Raw.wrappingSub(count, right: __Raw.wrappingAdd(target, right: count) and (spanVectorBytes - 1))
+	let tail = __Raw.vectorLoadAt(source, offset: final)
+	var left = __Raw.wrappingSub(count, right: __Raw.addressBits(__Raw.displace(target, bytes: count)) and (spanVectorBytes - 1))
 	while left > spanTripBytes 'trips'
 		left = __Raw.wrappingSub(left, right: spanTripBytes)
 		let next = __Raw.wrappingAdd(left, right: spanVectorBytes)
-		let third = __Raw.vectorLoad(source, offset: left)
-		let fourth = __Raw.vectorLoad(source, offset: next)
-		__Raw.vectorStore(target, offset: left, value: third)
-		__Raw.vectorStore(target, offset: next, value: fourth)
+		let third = __Raw.vectorLoadAt(source, offset: left)
+		let fourth = __Raw.vectorLoadAt(source, offset: next)
+		__Raw.vectorStoreAt(target, offset: left, value: third)
+		__Raw.vectorStoreAt(target, offset: next, value: fourth)
 	end 'trips'
-	__Raw.vectorStore(target, offset: final, value: tail)
-	__Raw.vectorStore(target, offset: 0, value: first)
-	__Raw.vectorStore(target, offset: spanVectorBytes, value: second)
+	__Raw.vectorStoreAt(target, offset: final, value: tail)
+	__Raw.vectorStoreAt(target, offset: 0, value: first)
+	__Raw.vectorStoreAt(target, offset: spanVectorBytes, value: second)
 end 'copyBackwardVectors'
 
 // stringCStr is the cstring of a String: its two words as they are, which a cstring's drop and copy leave alone.
@@ -559,10 +559,10 @@ end 'stringCStr'
 // String it was made of, so its length bounds the walk, and a zero byte inside it ends the text there.
 function cstringLength(cs String) returns Count
 	sanitizeText("rt.cstringLength", text: cs)
-	let bytes = __Raw.stringBytes(cs)
+	let bytes = __Raw.stringBytesAddress(cs)
 	let size = __Raw.stringLength(cs)
 	var length = 0 as Count
-	while length < size and __Raw.loadByte(bytes, offset: length) != 0 'scan'
+	while length < size and __Raw.loadByteAt(bytes, offset: length) != 0 'scan'
 		length = __Raw.wrappingAdd(length, right: 1)
 	end 'scan'
 	return length
@@ -573,8 +573,8 @@ function stringFromCString(cs String) returns String
 	let length = cstringLength(cs)
 	if length == 0 then return ""
 	if holdsInline(length) then return stringView(cs, from: 0, length: length)
-	let room = __Raw.stringRoom(length)
-	copyBytes(__Raw.stringBytes(cs), target: room, count: length)
+	let room = __Raw.stringRoomAddress(length)
+	copyBytes(__Raw.stringBytesAddress(cs), target: room, count: length)
 	return stringOfRoom(room, length: length)
 end 'stringFromCString'
 
@@ -582,25 +582,25 @@ end 'stringFromCString'
 function cstringEquals(left String, right String) returns bool
 	let length = cstringLength(left)
 	if length != cstringLength(right) then return false
-	return bytesEqual(__Raw.stringBytes(left), other: __Raw.stringBytes(right), count: length)
+	return bytesEqual(__Raw.stringBytesAddress(left), other: __Raw.stringBytesAddress(right), count: length)
 end 'cstringEquals'
 
 // cStringOf is a new zero-terminated copy of a string, which the caller frees: a path or an argument as the kernel reads
 // it, or a name as a Windows function of an A name reads it.
-function cStringOf(text String) returns Count
-	return cStringOfBytes(__Raw.stringBytes(text), length: __Raw.stringLength(text))
+function cStringOf(text String) returns __Address
+	return cStringOfBytes(__Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'cStringOf'
 
 // cStringOfBytes is a new zero-terminated copy of a number of bytes at an address, which the caller frees: scratch that a
 // system call reads and the program never owns, so it comes and goes through the uncounted doors (heap.maxon).
-function cStringOfBytes(bytes Count, length Count) returns Count
+function cStringOfBytes(bytes __Address, length Count) returns __Address
 	let copy = allocUncounted(__Raw.wrappingAdd(length, right: 1))
 	if length != 0 then copyBytes(bytes, target: copy, count: length)
 	return copy
 end 'cStringOfBytes'
 
 // bytesHoldNul is whether the length bytes at an address hold a NUL, which ends the text that a system's call reads.
-function bytesHoldNul(bytes Count, length Count) returns bool
+function bytesHoldNul(bytes __Address, length Count) returns bool
 	sanitizeRange("rt.bytesHoldNul", address: bytes, count: length)
 	return addressFindByte(bytes, size: length, byte: 0) != 0
 end 'bytesHoldNul'
@@ -609,19 +609,19 @@ end 'bytesHoldNul'
 // The system reads a path only up to its first NUL, so passing the bytes on would act on the file or directory that their prefix
 // names; a path that holds a NUL is the empty name instead, which names no file or directory, as maxon's runtime reads it. Every
 // system's path goes through this one, `cPathOfBytes` on Linux and macOS and `widePathOfBytes` on Windows.
-function pathExtentOf(bytes Count, length Count) returns Count
+function pathExtentOf(bytes __Address, length Count) returns Count
 	if bytesHoldNul(bytes, length: length) then return 0
 	return length
 end 'pathExtentOf'
 
 // cPathOf is cPathOfBytes of a string.
-function cPathOf(path String) returns Count
-	return cPathOfBytes(__Raw.stringBytes(path), length: __Raw.stringLength(path))
+function cPathOf(path String) returns __Address
+	return cPathOfBytes(__Raw.stringBytesAddress(path), length: __Raw.stringLength(path))
 end 'cPathOf'
 
 // cPathOfBytes is a new zero-terminated copy of the length bytes of a path at an address, which the caller frees: the path as the
 // kernel reads it, the empty one where the bytes hold a NUL (`pathExtentOf`).
-function cPathOfBytes(bytes Count, length Count) returns Count
+function cPathOfBytes(bytes __Address, length Count) returns __Address
 	return cStringOfBytes(bytes, length: pathExtentOf(bytes, length: length))
 end 'cPathOfBytes'
 
@@ -629,8 +629,8 @@ end 'cPathOfBytes'
 let shortPathBytes = 256 as Count
 
 // storeCPath writes cPathOfBytes of a path of less than shortPathBytes bytes at an address.
-function storeCPath(target Count, bytes Count, length Count)
+function storeCPath(target __Address, bytes __Address, length Count)
 	let extent = pathExtentOf(bytes, length: length)
 	if extent != 0 then copyBytes(bytes, target: target, count: extent)
-	__Raw.storeByte(target, offset: extent, value: 0)
+	__Raw.storeByteAt(target, offset: extent, value: 0)
 end 'storeCPath'

@@ -28,30 +28,30 @@ function main() returns ExitCode
 	let record = claimedPair(scheduler)
 	let entry = pairEntry(record)
 	let seen = alloc(seenBytes)
-	__Raw.storeWord(seen, offset: seenEntryOffset, value: entry)
-	__Raw.storeWord(seen, offset: seenTakerOffset, value: __Raw.threadContext())
-	__Raw.storeWord(seen, offset: seenAnnouncedOffset, value: unset)
+	__Raw.storeAddress(seen, offset: seenEntryOffset, value: entry)
+	__Raw.storeWordAt(seen, offset: seenTakerOffset, value: __Raw.threadContext())
+	__Raw.storeWordAt(seen, offset: seenAnnouncedOffset, value: unset)
 	_ = startParty(__Raw.codeAddress("pairReader"), argument: record)
 	awaitPlaced(scheduler, watching: 0)
-	let waited = takeWithCancelHeld(scheduler, entry: entry, releaser: __Raw.codeAddress("releaser"), argument: seen)
+	let waited = takeWithCancelHeld(scheduler, entry: entry, releaser: __Raw.codeOf("releaser"), argument: seen)
 	print("the take waited for the cancel: {waited}\n")
-	print("the take announced itself to the holder: {__Raw.loadWord(seen, offset: seenAnnouncedOffset) == set}\n")
-	print("the take found the room to write: {__Raw.loadAcquire(entry, offset: eventWrite) == eventQueued}\n")
-	eventEvict(entry)
+	print("the take announced itself to the holder: {__Raw.loadWordAt(seen, offset: seenAnnouncedOffset) == set}\n")
+	print("the take found the room to write: {__Raw.loadAcquireAt(entry, offset: eventWrite) == eventQueued}\n")
+	eventEvict(__Raw.addressBits(entry))
 	giveClaimBack(scheduler)
 	free(seen)
 	return 0
 end 'main'
 
-function releaser(context Count) returns Count
+function releaser(context __Address) returns Count
 	setThreadIdentity(context)
 	let scheduler = schedulerOf(context)
 	let seen = testThreadArgument(context)
-	watchOnThread(__Raw.codeAddress("takeHasWaited"), argument: scheduler)
-	let entry = __Raw.loadWord(seen, offset: seenEntryOffset)
-	let taker = __Raw.loadWord(seen, offset: seenTakerOffset)
+	watchOnThread(__Raw.codeAddress("takeHasWaited"), argument: __Raw.addressBits(scheduler))
+	let entry = __Raw.loadAddress(seen, offset: seenEntryOffset)
+	let taker = __Raw.loadWordAt(seen, offset: seenTakerOffset)
 	// The state is no variable, whose box would be live for good: the thread never comes back from endTestThread.
-	if lookUntil(UnsignalledState.takeAwaitsHolder(entry, taker: taker), withinNanos: announcedWithinNanos) then __Raw.storeWord(seen, offset: seenAnnouncedOffset, value: set)
+	if lookUntil(UnsignalledState.takeAwaitsHolder(entry, taker: taker), withinNanos: announcedWithinNanos) then __Raw.storeWordAt(seen, offset: seenAnnouncedOffset, value: set)
 	testHoldsChange(scheduler, clear: testHoldPollCancelCall, add: 0)
 	endTestThread(context)
 	return 0

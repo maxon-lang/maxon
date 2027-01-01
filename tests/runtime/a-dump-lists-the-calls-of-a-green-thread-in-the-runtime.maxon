@@ -29,8 +29,8 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	testHoldsChange(scheduler, clear: 0, add: testHoldFreeze)
 	let words = alloc(testWordsBytes)
-	__Raw.storeWord(words, offset: testPlacedOffset, value: 0)
-	__Raw.storeWord(words, offset: testNeverOffset, value: unset)
+	__Raw.storeWordAt(words, offset: testPlacedOffset, value: 0)
+	__Raw.storeWordAt(words, offset: testNeverOffset, value: unset)
 	testStart(__Raw.codeAddress("testInCall"), id: testInCallId, words: words)
 	testStart(__Raw.codeAddress("testComparing"), id: testComparingId, words: words)
 	awaitCount(words, offset: testPlacedOffset, count: 2)
@@ -41,15 +41,15 @@ function main() returns ExitCode
 	panic("the program outlived its dump")
 end 'main'
 
-function testStart(code Count, id Count, words Count)
+function testStart(code Count, id Count, words __Address)
 	let g = greenSpawn(code)
 	__Raw.storeWord(g, offset: greenIdOffset, value: id)
-	greenSetArgument(g, index: 0, value: words)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(words))
+	greenReady(__Raw.addressFromBits(g))
 end 'testStart'
 
 function testInCall(g Count) returns Count
-	let words = greenArgument(g, index: 0)
+	let words = __Raw.addressFromBits(greenArgument(g, index: 0))
 	enterBlocking()
 	countTold(words, offset: testPlacedOffset)
 	sleepUntil(schedulerOfThread(), record: words, offset: testNeverOffset, bits: set, value: set)
@@ -63,7 +63,7 @@ function testComparing(g Count) returns Count
 		text = "{text}{text}"
 	end 'grows'
 	let other = "{text.sliceBytes(0, endPos: testTextBytes - 1)}!"
-	countTold(greenArgument(g, index: 0), offset: testPlacedOffset)
+	countTold(__Raw.addressFromBits(greenArgument(g, index: 0)), offset: testPlacedOffset)
 	var differed = 0 as Count
 	while true 'compare'
 		if text != other then differed = __Raw.wrappingAdd(differed, right: 1)

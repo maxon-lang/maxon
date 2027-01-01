@@ -65,25 +65,25 @@
 
 	// meetingsMade gives SIGPROF its handler and the profile its ring, and starts the starter. The subjects are made after it, so a start finds
 	// the subject on the list before every other thread that runs code of the test's.
-	export function meetingsMade() returns Count
+	export function meetingsMade() returns __Address
 		let scheduler = schedulerOfThread()
 		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
 		setProfileRate(sourcedRingProfileBegun(), rate: noProfileRate)
 		let meetings = keep(meetingsBytes)
 		fillWords(meetings, bytes: meetingsBytes, word: 0)
-		__Raw.storeWord(meetings, offset: meetingsStarterOffset, value: actorStarted())
+		__Raw.storeAddress(meetings, offset: meetingsStarterOffset, value: actorStarted())
 		return meetings
 	end 'meetingsMade'
 
 	// meet has the acts of before made whole, holds the one of held at a step, has those of meanwhile made whole, and lets the held one go on.
 	// It says which meeting came out wrong, and how, and leaves no profile that runs and no subject.
-	export function meet(meetings Count, before Count, held Count, step Count, meanwhile Count)
+	export function meet(meetings __Address, before Count, held Count, step Count, meanwhile Count)
 		let scheduler = schedulerOfThread()
 		#if os(macOS)
 			// As before the first start of a process, by whose store the subject has its part. No profile runs, so no thread needs it now.
 			__Raw.storeRelease(__Raw.cpuProfileAddress(), offset: cpuProfilePartCodeOffset, value: 0)
 		#endif
-		__Raw.storeWord(meetings, offset: meetingsSubjectOffset, value: actorStarted())
+		__Raw.storeAddress(meetings, offset: meetingsSubjectOffset, value: actorStarted())
 		actsMade(meetings, acts: before)
 		let starts = held >= meetingStart
 		let hold = testHoldWalkMeet if starts else testHoldOwnMeet
@@ -91,27 +91,27 @@
 		testHoldsChange(scheduler, clear: 0, add: hold or step)
 		let actor = actorOf(meetings, act: held)
 		let done = actAsked(meetings, act: held)
-		holdUntil(scheduler, hold: hold, bits: mark, value: mark)
+		holdUntil(__Raw.addressBits(scheduler), hold: hold, bits: mark, value: mark)
 		actsMade(meetings, acts: meanwhile)
 		testHoldsChange(scheduler, clear: hold or step or mark, add: 0)
 		awaitCount(actor, offset: actorDoneOffset, count: done)
 		let found = subjectFound(meetings)
 		if not streq(found, right: "") 'wrong'
-			_ = __Raw.atomicAdd(meetings, offset: meetingsWrongOffset, value: 1)
+			_ = __Raw.atomicAddAt(meetings, offset: meetingsWrongOffset, value: 1)
 			print("{before}, then {held} held at {stepName(step)} while {meanwhile}: {found}\n")
 		end 'wrong'
-		if __Raw.loadWord(meetings, offset: meetingsRateOffset) != noProfileRate then actMade(meetings, act: meetingStop)
-		if __Raw.loadWord(meetings, offset: meetingsLivesOffset) == set then actMade(meetings, act: meetingEnd)
+		if __Raw.loadWordAt(meetings, offset: meetingsRateOffset) != noProfileRate then actMade(meetings, act: meetingStop)
+		if __Raw.loadWordAt(meetings, offset: meetingsLivesOffset) == set then actMade(meetings, act: meetingEnd)
 		subjectGone(meetings)
 	end 'meet'
 
 	// meetingsOver ends the starter, for which the drain would wait.
-	export function meetingsOver(meetings Count)
-		_ = asked(__Raw.loadWord(meetings, offset: meetingsStarterOffset), act: meetingLeaves)
+	export function meetingsOver(meetings __Address)
+		_ = asked(__Raw.loadAddress(meetings, offset: meetingsStarterOffset), act: meetingLeaves)
 	end 'meetingsOver'
 
-	export function meetingsWrong(meetings Count) returns Count
-		return __Raw.loadAcquire(meetings, offset: meetingsWrongOffset)
+	export function meetingsWrong(meetings __Address) returns Count
+		return __Raw.loadAcquireAt(meetings, offset: meetingsWrongOffset)
 	end 'meetingsWrong'
 
 	function stepName(step Count) returns String
@@ -126,18 +126,18 @@
 	end 'stepName'
 
 	// subjectFound is what is wrong with the subject's mark and timer.
-	function subjectFound(meetings Count) returns String
-		let context = __Raw.loadWord(__Raw.loadWord(meetings, offset: meetingsSubjectOffset), offset: actorContextOffset)
-		let rate = __Raw.loadWord(meetings, offset: meetingsRateOffset)
-		let lives = __Raw.loadWord(meetings, offset: meetingsLivesOffset) == set
-		let mark = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
+	function subjectFound(meetings __Address) returns String
+		let context = __Raw.loadAddress(__Raw.loadAddress(meetings, offset: meetingsSubjectOffset), offset: actorContextOffset)
+		let rate = __Raw.loadWordAt(meetings, offset: meetingsRateOffset)
+		let lives = __Raw.loadWordAt(meetings, offset: meetingsLivesOffset) == set
+		let mark = __Raw.loadAcquireAt(context, offset: contextProfileMarkOffset)
 		if lives and rate == noProfileRate and mark != openToProfiles then return "a living thread has the mark {mark} where no profile runs"
 		if lives and rate != noProfileRate and (mark and profileMarkRateMask) != rate then return "a living thread has the mark {mark} in a profile of the rate {rate}"
 		if lives and rate != noProfileRate and mark != __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) then return "a living thread has another profile's mark"
 		if not lives and mark != noProfileMark then return "a thread that has ended has the mark {mark}"
 		#if os(Linux)
 			let timer = timerOf(context)
-			if not lives and __Raw.loadAcquire(context, offset: contextCpuTimerOffset) != 0 then return "the word of a thread that has ended is not empty"
+			if not lives and __Raw.loadAcquireAt(context, offset: contextCpuTimerOffset) != 0 then return "the word of a thread that has ended is not empty"
 			if lives and rate == noProfileRate and timer != 0 then return "a thread has a timer where no profile runs"
 			if lives and rate != noProfileRate and timer == 0 then return "a thread has no timer in a profile"
 			let period = try nanosPerSecond / rate otherwise 0
@@ -147,23 +147,23 @@
 	end 'subjectFound'
 
 	// actsMade has each act of a number made whole, the highest digit's first.
-	function actsMade(meetings Count, acts Count)
+	function actsMade(meetings __Address, acts Count)
 		if acts == 0 then return
 		actsMade(meetings, acts: acts / actBase)
 		actMade(meetings, act: acts mod actBase)
 	end 'actsMade'
 
-	function actMade(meetings Count, act Count)
+	function actMade(meetings __Address, act Count)
 		let done = actAsked(meetings, act: act)
 		awaitCount(actorOf(meetings, act: act), offset: actorDoneOffset, count: done)
 	end 'actMade'
 
-	function actorOf(meetings Count, act Count) returns Count
-		return __Raw.loadWord(meetings, offset: meetingsStarterOffset if act >= meetingStart else meetingsSubjectOffset)
+	function actorOf(meetings __Address, act Count) returns __Address
+		return __Raw.loadAddress(meetings, offset: meetingsStarterOffset if act >= meetingStart else meetingsSubjectOffset)
 	end 'actorOf'
 
 	// actAsked has an actor begin an act, and gives how many it will have done once it is over.
-	function actAsked(meetings Count, act Count) returns Count
+	function actAsked(meetings __Address, act Count) returns Count
 		let actor = actorOf(meetings, act: act)
 		if act == meetingRebirth 'reborn'
 			actMade(meetings, act: meetingEnd)
@@ -171,68 +171,68 @@
 			subjectRenewed(actor)
 			return actAsked(meetings, act: meetingBirth)
 		end 'reborn'
-		if act == meetingBirth then __Raw.storeWord(meetings, offset: meetingsLivesOffset, value: set)
-		if act == meetingEnd then __Raw.storeWord(meetings, offset: meetingsLivesOffset, value: unset)
-		if act == meetingStart then __Raw.storeWord(meetings, offset: meetingsRateOffset, value: profileRate)
-		if act == meetingOtherStart then __Raw.storeWord(meetings, offset: meetingsRateOffset, value: otherProfileRate)
-		if act == meetingStop then __Raw.storeWord(meetings, offset: meetingsRateOffset, value: noProfileRate)
+		if act == meetingBirth then __Raw.storeWordAt(meetings, offset: meetingsLivesOffset, value: set)
+		if act == meetingEnd then __Raw.storeWordAt(meetings, offset: meetingsLivesOffset, value: unset)
+		if act == meetingStart then __Raw.storeWordAt(meetings, offset: meetingsRateOffset, value: profileRate)
+		if act == meetingOtherStart then __Raw.storeWordAt(meetings, offset: meetingsRateOffset, value: otherProfileRate)
+		if act == meetingStop then __Raw.storeWordAt(meetings, offset: meetingsRateOffset, value: noProfileRate)
 		return asked(actor, act: act)
 	end 'actAsked'
 
-	function asked(actor Count, act Count) returns Count
-		let done = __Raw.wrappingAdd(__Raw.loadAcquire(actor, offset: actorDoneOffset), right: 1)
-		__Raw.storeWord(actor, offset: actorActOffset, value: act)
+	function asked(actor __Address, act Count) returns Count
+		let done = __Raw.wrappingAdd(__Raw.loadAcquireAt(actor, offset: actorDoneOffset), right: 1)
+		__Raw.storeWordAt(actor, offset: actorActOffset, value: act)
 		notewakeup(actor, offset: actorNoteOffset)
 		return done
 	end 'asked'
 
-	function actorStarted() returns Count
+	function actorStarted() returns __Address
 		let actor = keep(actorBytes)
 		fillWords(actor, bytes: actorBytes, word: 0)
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("actorMain"), argument: actor)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("actorMain"), argument: actor)
 		awaitCount(actor, offset: actorDoneOffset, count: 1)
 		return actor
 	end 'actorStarted'
 
 	// subjectGone has the subject's thread end, which has left the profiles or never joined them, and waits until it is gone from its record.
-	function subjectGone(meetings Count)
-		let actor = __Raw.loadWord(meetings, offset: meetingsSubjectOffset)
-		let context = __Raw.loadWord(actor, offset: actorContextOffset)
+	function subjectGone(meetings __Address)
+		let actor = __Raw.loadAddress(meetings, offset: meetingsSubjectOffset)
+		let context = __Raw.loadAddress(actor, offset: actorContextOffset)
 		_ = asked(actor, act: meetingLeaves)
 		if not lookUntil(UnsignalledState.goneFromContext(context, number: threadNumber(context)), withinNanos: goneNanos) then panic("the thread of a meeting never ended")
 		#if os(Linux)
-			if not lookUntil(UnsignalledState.threadLeftSystem(__Raw.loadWord(actor, offset: actorThreadOffset)), withinNanos: goneNanos) then panic("the thread of a meeting never left")
+			if not lookUntil(UnsignalledState.threadLeftSystem(__Raw.loadWordAt(actor, offset: actorThreadOffset)), withinNanos: goneNanos) then panic("the thread of a meeting never left")
 		#endif
 	end 'subjectGone'
 
 	// subjectRenewed starts a new thread on the record of one that is gone, as newThread does, but for the code that it runs.
-	function subjectRenewed(actor Count)
+	function subjectRenewed(actor __Address)
 		let scheduler = schedulerOfThread()
-		let context = __Raw.loadWord(actor, offset: actorContextOffset)
-		let done = __Raw.wrappingAdd(__Raw.loadAcquire(actor, offset: actorDoneOffset), right: 1)
-		renewThread(context)
-		setThreadStart(context, machine: takeThreadNumber(scheduler), proc: noProc, spinning: false)
-		__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("actorMain"))
+		let context = __Raw.loadAddress(actor, offset: actorContextOffset)
+		let done = __Raw.wrappingAdd(__Raw.loadAcquireAt(actor, offset: actorDoneOffset), right: 1)
+		renewThread(__Raw.addressBits(context))
+		setThreadStart(__Raw.addressBits(context), machine: takeThreadNumber(__Raw.addressBits(scheduler)), proc: noProc, spinning: false)
+		__Raw.storeCode(context, offset: contextStartCodeOffset, value: __Raw.codeOf("actorMain"))
 		startThread(context)
 		awaitCount(actor, offset: actorDoneOffset, count: done)
 	end 'subjectRenewed'
 
-	function actorMain(context Count)
+	function actorMain(context __Address)
 		let actor = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
 		setThreadIdentity(context)
-		__Raw.storeWord(actor, offset: actorContextOffset, value: context)
-		__Raw.storeWord(actor, offset: actorThreadOffset, value: __Raw.loadAcquire(context, offset: contextThreadOffset))
+		__Raw.storeAddress(actor, offset: actorContextOffset, value: context)
+		__Raw.storeWordAt(actor, offset: actorThreadOffset, value: __Raw.loadAcquireAt(context, offset: contextThreadOffset))
 		countTold(actor, offset: actorDoneOffset)
 		while true 'acts'
 			notesleep(actor, offset: actorNoteOffset)
 			noteclear(actor, offset: actorNoteOffset)
-			let act = __Raw.loadWord(actor, offset: actorActOffset)
+			let act = __Raw.loadWordAt(actor, offset: actorActOffset)
 			if act == meetingLeaves then break 'acts'
-			if act == meetingBirth then joinProfiles(context, scheduler: scheduler)
+			if act == meetingBirth then joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(scheduler))
 			if act == meetingEnd 'ends'
 				blockEverySignal()
-				leaveProfiles(context)
+				leaveProfiles(__Raw.addressBits(context))
 			end 'ends'
 			if act == meetingStart then setProfileRate(__Raw.cpuProfileAddress(), rate: profileRate)
 			if act == meetingOtherStart then setProfileRate(__Raw.cpuProfileAddress(), rate: otherProfileRate)
@@ -240,10 +240,10 @@
 			countTold(actor, offset: actorDoneOffset)
 		end 'acts'
 		// As endThread counts a thread that ends, for the drain and for the stop that the count of the allocations waits for. The code then returns.
-		clearThreadIdentity(context)
+		clearThreadIdentity(__Raw.addressBits(context))
 		lock(scheduler, offset: schedLockOffset)
 		_ = addShared(scheduler, offset: schedEndedThreadsOffset, change: 1)
-		stopWaitParked(scheduler)
+		stopWaitParked(__Raw.addressBits(scheduler))
 		unlockAsked(scheduler)
 	end 'actorMain'
 #endif

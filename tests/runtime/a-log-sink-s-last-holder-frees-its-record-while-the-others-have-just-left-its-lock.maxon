@@ -34,7 +34,7 @@ let writerBytes = 16 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -57,7 +57,7 @@ function testCoordinator(g Count) returns Count
 		if round mod 2 == 0 then greenYield()
 		let made = testEnd(held)
 		_ = lotAwaited(lot, count: sinkHolders)
-		let dropped = __Raw.loadAcquire(held, offset: heldDroppedOffset)
+		let dropped = __Raw.loadAcquireAt(held, offset: heldDroppedOffset)
 		if __Raw.wrappingAdd(made, right: dropped) != sinkHolders * holderWrites then panic("{made} writes were made and {dropped} dropped in round {round}")
 	end 'rounds'
 	free(held)
@@ -66,29 +66,29 @@ function testCoordinator(g Count) returns Count
 end 'testCoordinator'
 
 // testOpen opens a sink of a new writer for a number of holders, and is its id.
-function testOpen(held Count, holders Count) returns Count
+function testOpen(held __Address, holders Count) returns Count
 	let sink = logOpen(alloc(writerBytes))
-	__Raw.storeWord(held, offset: heldSinkOffset, value: sink)
-	__Raw.storeWord(held, offset: heldCountOffset, value: holders)
-	return sink
+	__Raw.storeAddress(held, offset: heldSinkOffset, value: sink)
+	__Raw.storeWordAt(held, offset: heldCountOffset, value: holders)
+	return __Raw.addressBits(sink)
 end 'testOpen'
 
 // testEnd ends the sink and lets go of its owner's hold, and is how many writes its writer saw.
-function testEnd(held Count) returns Count
-	let writer = logTake(__Raw.loadWord(held, offset: heldSinkOffset))
-	let made = __Raw.loadWord(writer, offset: writerMadeOffset)
+function testEnd(held __Address) returns Count
+	let writer = logTake(__Raw.loadAddress(held, offset: heldSinkOffset))
+	let made = __Raw.loadWordAt(writer, offset: writerMadeOffset)
 	free(writer)
 	testLetGo(held)
 	return made
 end 'testEnd'
 
-function testHolder(g Count) returns Count
-	let held = greenArgument(g, index: lotArgument)
-	let sink = __Raw.loadWord(held, offset: heldSinkOffset)
+function testHolder(g __Address) returns Count
+	let held = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: lotArgument))
+	let sink = __Raw.loadAddress(held, offset: heldSinkOffset)
 	for _ in 0 upto holderWrites 'writes'
 		let writer = logEnter(sink)
-		if writer == noBox then continue 'writes'
-		__Raw.storeWord(writer, offset: writerMadeOffset, value: __Raw.wrappingAdd(__Raw.loadWord(writer, offset: writerMadeOffset), right: 1))
+		if writer == __Raw.nullAddress() then continue 'writes'
+		__Raw.storeWordAt(writer, offset: writerMadeOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(writer, offset: writerMadeOffset), right: 1))
 		logLeave(sink)
 	end 'writes'
 	testLetGo(held)
@@ -96,9 +96,9 @@ function testHolder(g Count) returns Count
 end 'testHolder'
 
 // testLetGo lets one hold of the sink go, and the last one reads its drops and drops it.
-function testLetGo(held Count)
-	if __Raw.atomicAdd(held, offset: heldCountOffset, value: stepDown) != 1 then return
-	__Raw.storeWord(held, offset: heldDroppedOffset, value: logDropped(__Raw.loadWord(held, offset: heldSinkOffset)))
+function testLetGo(held __Address)
+	if __Raw.atomicAddAt(held, offset: heldCountOffset, value: stepDown) != 1 then return
+	__Raw.storeWordAt(held, offset: heldDroppedOffset, value: logDropped(__Raw.loadAddress(held, offset: heldSinkOffset)))
 	logDrop(held)
 end 'testLetGo'
 

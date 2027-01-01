@@ -511,7 +511,7 @@ test 'a field lies past the fields before it at the alignment of its extent, eac
 end 'a field lies past the fields before it at the alignment of its extent, each repeat of it taking room'
 
 // recordRefusals are places of the small records, each written over by another, and the refusal.
-let recordRefusals = [["-\t8\tir", "-\t0\tir", ":14: the field boxValueOffset at byte 0 overlaps the fields before it, which end at byte 8"], ["-\t8\tir", "-\t12\tir", ":14: the field boxValueOffset is misaligned at byte 12: its alignment is 8 bytes"], ["-\t8\tir", "-\t16\tir", ":14: the field boxValueOffset has the fixed offset 16, and the fields before it put it at byte 8"], ["boxBytes\t8", "boxBytes\t4", ":13: the field boxCountOffset is misaligned: it takes an alignment of 8 bytes, more than the 4 of box"], ["wide\t16", "wide\t24", ":14: the field boxValueOffset ends at byte 32, past the 24 bytes of box"], ["field\tbox\tboxValueOffset\twide\t16\t-\t8\tir\tthe value.\n", "", ":12: the fields of box end at byte 8, and boxBytes says 24: a field is missing, or the size is wrong"], ["boxBytes\t3", "boxBytes\t4", "boxBytes says 32: a field is missing, or the size is wrong"], ["wide\t16", "wide\t-", ":14: the field boxValueOffset has no width"], ["count\t-\t-", "count\t-\t0", ":13: the field boxCountOffset has no width"], ["field\tbox\tboxCountOffset", "field\tbix\tboxCountOffset", ":13: the field boxCountOffset is of bix, which no record row above declares"], ["count\t-", "counter\t-", ":13: \"counter\" is none of its column's words: write count, word, dataAddress, codeReference, taggedReference, string, wide or area"], ["boxBytes\t8", "boxBytes\t3", ":12: the record box has the alignment 3: write a power of two"], ["box\tboxBytes", "box\tboxSize", ":12: the record box has the size boxSize, which no const row declares"]]
+let recordRefusals = [["-\t8\tir", "-\t0\tir", ":14: the field boxValueOffset at byte 0 overlaps the fields before it, which end at byte 8"], ["-\t8\tir", "-\t12\tir", ":14: the field boxValueOffset is misaligned at byte 12: its alignment is 8 bytes"], ["-\t8\tir", "-\t16\tir", ":14: the field boxValueOffset has the fixed offset 16, and the fields before it put it at byte 8"], ["boxBytes\t8", "boxBytes\t4", ":13: the field boxCountOffset is misaligned: it takes an alignment of 8 bytes, more than the 4 of box"], ["wide\t16", "wide\t24", ":14: the field boxValueOffset ends at byte 32, past the 24 bytes of box"], ["field\tbox\tboxValueOffset\twide\t16\t-\t8\tir\tthe value.\n", "", ":12: the fields of box end at byte 8, and boxBytes says 24: a field is missing, or the size is wrong"], ["boxBytes\t3", "boxBytes\t4", "boxBytes says 32: a field is missing, or the size is wrong"], ["wide\t16", "wide\t-", ":14: the field boxValueOffset has no width"], ["count\t-\t-", "count\t-\t0", ":13: the field boxCountOffset has no width"], ["field\tbox\tboxCountOffset", "field\tbix\tboxCountOffset", ":13: the field boxCountOffset is of bix, which no record row above declares"], ["count\t-", "counter\t-", ":13: \"counter\" is none of its column's words: write count, word, dataAddress, codeReference, taggedReference, string, wide, area or reserved"], ["boxBytes\t8", "boxBytes\t3", ":12: the record box has the alignment 3: write a power of two"], ["box\tboxBytes", "box\tboxSize", ":12: the record box has the size boxSize, which no const row declares"]]
 
 test 'a field or a record row that does not hold together is refused at its line'
 	for r in recordRefusals 'records'
@@ -527,6 +527,27 @@ test 'a field twice, a record twice and a field above its record are each refuse
 	Expect.contains(recordProblem(smallBoxRecord, new: "{smallBoxRecord}{smallBoxRecord}"), needle: ":13: the record box is declared twice", message: "a record twice")
 	Expect.contains(recordProblem("{smallBoxRecord}{smallBoxCount}", new: "{smallBoxCount}{smallBoxRecord}"), needle: ":12: the field boxCountOffset is of box, which no record row above declares", message: "a record below its field")
 end 'a field twice, a record twice and a field above its record are each refused'
+
+// smallGap is four bytes of a box that no row names, and gappedValue the box's wide value past two of them.
+let smallGap = "field\tbox\t-\treserved\t4\t-\t-\t-\twhat nothing names.\n"
+
+let gappedValue = "field\tbox\tboxValueOffset\twide\t8\t-\t16\tir\tthe value.\n"
+
+// gapRefusals are places of a box with reserved bytes, each written over by another, and the refusal.
+let gapRefusals = [["-\treserved\t4\t-\t-\t-\twhat nothing names.\nfield\tbox\t-", "boxSpare\treserved\t4\t-\t-\t-\twhat nothing names.\nfield\tbox\t-", ":14: \"boxSpare\" is none of its column's words: write -"], ["-\t-\t-\twhat nothing names.\nfield\tbox\tboxValueOffset", "-\t-\truntime\twhat nothing names.\nfield\tbox\tboxValueOffset", ":15: \"runtime\" is none of its column's words: write -"]]
+
+test 'reserved bytes keep the field past them at its place, have no name and go to no file'
+	let rows = fixture.replacedOnce(smallRecords(), old: smallBoxValue, new: "{smallGap}{smallGap}{gappedValue}")
+	let (runtimeCode, irCode) = acceptedRuntimeAndIr(rows, what: "a record with two runs of reserved bytes")
+	Expect.contains(irCode, needle: "let boxValueOffset = 16 as Count\n", message: "the field past the reserved bytes")
+	if runtimeCode.contains("reserved") then panic("reserved bytes go to a file")
+	for r in gapRefusals 'refused'
+		let old = try r.get(0) otherwise panic("a refusal's place")
+		let written = try r.get(1) otherwise panic("a refusal's text")
+		let refusal = try r.get(2) otherwise panic("a refusal")
+		Expect.contains(tableProblem(fixture.replacedOnce(rows, old: old, new: written)), needle: refusal, message: refusal)
+	end 'refused'
+end 'reserved bytes keep the field past them at its place, have no name and go to no file'
 
 // decidedKinds are the kinds that decide the width of a field.
 let decidedKinds = ["count", "word", "dataAddress", "codeReference", "taggedReference", "string"]

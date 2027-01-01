@@ -31,22 +31,22 @@ function main() returns ExitCode
 	systemPipeMade(said)
 	systemPipeMade(read)
 	let buffer = alloc(readRoom)
-	_ = made(__Raw.syscall3(linuxSysDup3, arg1: pipeFd(said, writeEnd: true), arg2: stderrFd, arg3: 0), what: "a standard error of its own")
-	closeFd(pipeFd(said, writeEnd: true))
+	_ = made(__Raw.syscall3(linuxSysDup3, arg1: pipeFd(__Raw.addressBits(said), writeEnd: true), arg2: stderrFd, arg3: 0), what: "a standard error of its own")
+	closeFd(pipeFd(__Raw.addressBits(said), writeEnd: true))
 	let long = startedWaiter(said, read: read, buffer: buffer, untilSaid: true)
 	let longGone = letGoSince(long, began: bootInstant)
-	let line = textRead(pipeFd(read, writeEnd: false), buffer: buffer)
+	let line = textRead(pipeFd(__Raw.addressBits(read), writeEnd: false), buffer: buffer)
 	let expected = "debugger: thread {long} of process {long} could not be detached within 10000 ms, since it is in an uninterruptible wait, whose end the debugger waits for\n"
 	let short = startedWaiter(said, read: read, buffer: buffer, untilSaid: false)
 	let shortGone = letGoSince(short, began: monotonicNanos())
 	let hidden = startedWaiter(said, read: read, buffer: buffer, untilSaid: true)
 	callRefused(linuxSysOpenat, errno: linuxEnoent)
 	let hiddenGone = letGoSince(hidden, began: bootInstant)
-	let hiddenLine = textRead(pipeFd(read, writeEnd: false), buffer: buffer)
+	let hiddenLine = textRead(pipeFd(__Raw.addressBits(read), writeEnd: false), buffer: buffer)
 	let hiddenExpected = "debugger: thread {hidden} of process {hidden} could not be detached within 10000 ms, since its state cannot be read, so the debugger waits until it stops\n"
 	_ = made(__Raw.syscall3(linuxSysDup3, arg1: kept, arg2: stderrFd, arg3: 0), what: "the standard error it was given")
 	// The writers of the pipe are gone, so the read answers what is left in it, or its end.
-	let more = made(sysRead(pipeFd(said, writeEnd: false), buffer: buffer, length: readRoom), what: "a read of what else was said")
+	let more = made(sysRead(pipeFd(__Raw.addressBits(said), writeEnd: false), buffer: __Raw.addressBits(buffer), length: readRoom), what: "a read of what else was said")
 	print("a let-go past its budget: {"let go" if longGone else "not let go"}, the line it said is as expected: {line == expected}\n")
 	print("a let-go within its budget: {"let go" if shortGone else "not let go"}\n")
 	print("a let-go past its budget of a thread whose state is hidden: {"let go" if hiddenGone else "not let go"}, the line it said is as expected: {hiddenLine == hiddenExpected}\n")
@@ -58,22 +58,22 @@ end 'main'
 
 // startedWaiter is a child of this program, seized, in the wait of its clone: the process it cloned runs. That process exits at
 // once, or, where asked, once it has read what standard error said, which it passes on.
-function startedWaiter(said Count, read Count, buffer Count, untilSaid bool) returns Count
+function startedWaiter(said __Address, read __Address, buffer __Address, untilSaid bool) returns Count
 	let begun = keep(pipeFdsBytes)
 	systemPipeMade(begun)
 	let child = made(__Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0), what: "a child")
 	if child == 0 'child'
 		let started = __Raw.syscall5(linuxSysClone, arg1: waitingCloneFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
 		if started == 0 'started'
-			_ = sysWrite(pipeFd(begun, writeEnd: true), data: buffer, length: 1)
+			_ = sysWrite(pipeFd(__Raw.addressBits(begun), writeEnd: true), data: __Raw.addressBits(buffer), length: 1)
 			if untilSaid 'reads'
-				let length = sysRead(pipeFd(said, writeEnd: false), buffer: buffer, length: readRoom)
-				if not failed(length) then _ = sysWrite(pipeFd(read, writeEnd: true), data: buffer, length: length)
+				let length = sysRead(pipeFd(__Raw.addressBits(said), writeEnd: false), buffer: __Raw.addressBits(buffer), length: readRoom)
+				if not failed(length) then _ = sysWrite(pipeFd(__Raw.addressBits(read), writeEnd: true), data: __Raw.addressBits(buffer), length: length)
 			end 'reads'
 		end 'started'
 		__Raw.exitProcess(0)
 	end 'child'
-	if made(sysRead(pipeFd(begun, writeEnd: false), buffer: buffer, length: 1), what: "the word of the cloned process") != 1 then panic("the cloned process did not run")
+	if made(sysRead(pipeFd(__Raw.addressBits(begun), writeEnd: false), buffer: __Raw.addressBits(buffer), length: 1), what: "the word of the cloned process") != 1 then panic("the cloned process did not run")
 	systemPipeClosed(begun)
 	return child
 end 'startedWaiter'
@@ -92,8 +92,8 @@ function letGoSince(thread Count, began Count) returns bool
 	return gone
 end 'letGoSince'
 
-function textRead(fd Count, buffer Count) returns String
-	return stringOfBytes(buffer, length: made(sysRead(fd, buffer: buffer, length: readRoom), what: "the line the cloned process read"))
+function textRead(fd Count, buffer __Address) returns String
+	return stringOfBytes(buffer, length: made(sysRead(fd, buffer: __Raw.addressBits(buffer), length: readRoom), what: "the line the cloned process read"))
 end 'textRead'
 
 function made(result Count, what String) returns Count

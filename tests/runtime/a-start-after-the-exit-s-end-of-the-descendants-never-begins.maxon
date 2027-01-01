@@ -35,31 +35,31 @@ function main() returns ExitCode
 	end 'idle'
 	let report = bytesWithOwnBox()
 	bytesFill(report, count: reportRoom, value: 0)
-	let closing = osEndDescendantsForExit(report, capacity: reportRoom)
+	let closing = osEndDescendantsForExit(__Raw.addressBits(report), capacity: reportRoom)
 	print("the exit's end was complete: {descendantsEndComplete(closing)}\n")
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let record = alloc(recordBytes)
 	let starter = greenSpawn(__Raw.codeAddress("startRunner"))
-	__Raw.storeWord(record, offset: startDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: startGreenOffset, value: starter)
-	greenSetArgument(starter, index: 0, value: record)
-	greenReady(starter)
-	watchUntil(__Raw.codeAddress("latchedOrReturned"), argument: record)
+	__Raw.storeWordAt(record, offset: startDoneOffset, value: unset)
+	__Raw.storeWordAt(record, offset: startGreenOffset, value: starter)
+	greenSetArgument(starter, index: 0, value: __Raw.addressBits(record))
+	greenReady(__Raw.addressFromBits(starter))
+	watchUntil(__Raw.codeAddress("latchedOrReturned"), argument: __Raw.addressBits(record))
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	print("the start waits at the latch: {__Raw.loadAcquire(descendantTracking(scheduler), offset: trackLatchHeldOffset) == 1}\n")
-	print("the start has not returned: {__Raw.loadAcquire(record, offset: startDoneOffset) == unset}\n")
-	print("a later end found no descendant: {osEndDescendants(report, capacity: reportRoom) == 0}\n")
+	print("the start waits at the latch: {__Raw.loadAcquire(descendantTracking(__Raw.addressBits(scheduler)), offset: trackLatchHeldOffset) == 1}\n")
+	print("the start has not returned: {__Raw.loadAcquireAt(record, offset: startDoneOffset) == unset}\n")
+	print("a later end found no descendant: {osEndDescendants(__Raw.addressBits(report), capacity: reportRoom) == 0}\n")
 	dropBytes(report)
 	return 0
 end 'main'
 
 // latchedOrReturned is whether the start waits for the process's exit, which the latch alone has it do, or has returned, which fails
 // the test.
-function latchedOrReturned(record Count) returns Count
-	let starter = __Raw.loadWord(record, offset: startGreenOffset)
+function latchedOrReturned(record __Address) returns Count
+	let starter = __Raw.loadWordAt(record, offset: startGreenOffset)
 	let waits = __Raw.loadAcquire(starter, offset: greenStatusOffset) == greenWaiting and __Raw.loadWord(starter, offset: greenParkReasonOffset) == processExitWaitReason
-	return set if waits or __Raw.loadAcquire(record, offset: startDoneOffset) == set else unset
+	return set if waits or __Raw.loadAcquireAt(record, offset: startDoneOffset) == set else unset
 end 'latchedOrReturned'
 
 // startRunner starts the idle child on its own green thread and says in the record that the start returned.
@@ -73,14 +73,14 @@ end 'startRunner'
 
 // spawnIdle starts this program in its idle mode as a detached child, its streams discarded, and gives its id.
 function spawnIdle() returns Count
-	let argv = osExecutablePathBytes()
+	let argv = __Raw.addressFromBits(osExecutablePathBytes())
 	if collectionLength(argv) == 0 then panic("this program's path is unknown")
 	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(nul, offset: 0, value: 0)
+	__Raw.storeByteAt(nul, offset: 0, value: 0)
 	let tail = "{idleArgument}\0"
-	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	appendBytesOf(argv, address: __Raw.stringBytesAddress(tail), length: __Raw.stringLength(tail))
 	let env = bytesWithOwnBox()
-	let pid = subprocessSpawn(programOf(argv), argv: argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	let pid = subprocessSpawn(programOf(argv), argv: __Raw.addressBits(argv), argc: 2, cwd: "", env: __Raw.addressBits(env), envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
 	dropBytes(env)
 	dropBytes(argv)
 	if pid == noHandle then panic("the idle child did not start")

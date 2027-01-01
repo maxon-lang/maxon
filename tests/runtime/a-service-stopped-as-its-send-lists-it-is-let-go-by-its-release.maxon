@@ -14,8 +14,8 @@ service Sender has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function sends(receiver Receiver.handle, name Count)
-		__Raw.storeRelease(name, offset: 0, value: runningService())
+	export function sends(receiver Receiver.handle, name __Address)
+		__Raw.storeReleaseAt(name, offset: 0, value: runningService())
 		try receiver.fills() otherwise panic("a live service takes the send")
 	end 'sends'
 end 'Sender'
@@ -33,16 +33,16 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: 0, add: testHoldListing)
 	try sender.sends(held.owner.handle, name: name) otherwise panic("a live service takes the send")
 	enterBlocking()
-	holdUntil(scheduler, hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
 	exitBlocking()
-	let own = __Raw.loadAcquire(name, offset: 0)
+	let own = __Raw.loadAcquireAt(name, offset: 0)
 	sender.requestStop()
 	if __Raw.loadAcquire(own, offset: serviceWaitOffset) != waitNone then panic("the send listed its service before the stop")
 	testHoldsChange(scheduler, clear: testHoldListing, add: 0)
 	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
 	watchUntil(__Raw.codeAddress("isReleased"), argument: own)
 	awaitRunning(mainAndReceiver)
-	if onRing(held.record, sender: own) != 0 then panic("the release left the closed service on the ring of its receiver")
+	if onRing(held.record, sender: __Raw.addressFromBits(own)) != 0 then panic("the release left the closed service on the ring of its receiver")
 	sender.stop()
 	letGo(receiverGoes)
 	held.ends()

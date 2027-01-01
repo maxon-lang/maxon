@@ -51,7 +51,7 @@ function leavesHalf(name String, share Count, tasks Count, go Count, inForce Cou
 	late.awaits()
 	shareIs(svc, share: share)
 	let before = putInBatches(scheduler)
-	let pushes = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
+	let pushes = __Raw.loadAcquireAt(scheduler, offset: schedGlobalPushesOffset)
 	late.ends()
 	atSlack.awaits()
 	var gone = 0 as Count
@@ -61,7 +61,7 @@ function leavesHalf(name String, share Count, tasks Count, go Count, inForce Cou
 	let beside = __Raw.wrappingSub(putInBatches(scheduler), right: before)
 	if gone != go then panic("{name}: {gone} of {tasks} tasks went, not {go}")
 	// All in one batch on the global run queue, or none there: a processor that no idle one stands beside keeps the tasks of a quick service.
-	let pushed = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: pushes)
+	let pushed = __Raw.wrappingSub(__Raw.loadAcquireAt(scheduler, offset: schedGlobalPushesOffset), right: pushes)
 	let kept = beside == 0 and pushed < go and shareKept(svc, at: shareInForce) != 1
 	if __Raw.wrappingAdd(beside, right: 1) != go and not kept then panic("{name}: {beside} of the tasks went beside another in their batch")
 	let force = shareKept(svc, at: shareInForce)
@@ -112,7 +112,7 @@ function sharesWithReserved()
 	let svc = newHandService()
 	let hold = heldBy(svc)
 	let tally = Tally.make(3)
-	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
+	let place = ReservedPlace.taken(svc, code: __Raw.codeOf("counts"), word: tally.word())
 	shareIs(svc, share: 1)
 	// The start of its first message passes its mark. It leaves four, whose room of five is for the two.
 	let sender = startsSends(svc, tally: tally, n: 2)
@@ -139,9 +139,9 @@ function emptiesQueue()
 	let svc = newHandService()
 	let hold = heldBy(svc)
 	let tally = Tally.make(5)
-	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
+	let place = ReservedPlace.taken(svc, code: __Raw.codeOf("counts"), word: tally.word())
 	for _ in 0 upto 2 'places'
-		if servicePlace(handleOf(svc), refuseBehind: false) != sendAccepted then panic("a live service refused a place")
+		if servicePlace(handleOf(__Raw.addressBits(svc)), refuseBehind: false) != sendAccepted then panic("a live service refused a place")
 	end 'places'
 	shareIs(svc, share: 1)
 	let first = startsSends(svc, tally: tally, n: 2)
@@ -154,7 +154,7 @@ function emptiesQueue()
 	if greenAwait(first) != 2 or greenAwait(second) != 2 then panic("a send that nothing cancels is refused")
 	place.queues()
 	for _ in 0 upto 2 'queued'
-		serviceAcquire(handRecord(svc, code: __Raw.codeAddress("doesNothing")), goesOn: unset)
+		serviceAcquire(handRecord(svc, code: __Raw.codeOf("doesNothing")), goesOn: unset)
 	end 'queued'
 	endsByLast(svc)
 	hold.forget()
@@ -177,7 +177,7 @@ function measures()
 	expectReads(svc, held: fullShare, starts: slackLine, reads: true)
 	expectReads(svc, held: noShare, starts: quickStarts - 1, reads: false)
 	expectReads(svc, held: noShare, starts: quickStarts, reads: true)
-	__Raw.storeWord(svc, offset: serviceHandledOffset, value: 0)
+	__Raw.storeWordAt(svc, offset: serviceHandledOffset, value: 0)
 	endsByLast(svc)
 	print("the share of a speed is right at its edges, and is read anew after {slackLine} starts, or {quickStarts} without a limit\n")
 end 'measures'
@@ -188,16 +188,16 @@ function expectShare(nanos Count, share Count)
 end 'expectShare'
 
 // expectReads holds whether so many starts since the last reading have the clock read, which leaves its time and the starts of it.
-function expectReads(svc Count, held Count, starts Count, reads bool)
+function expectReads(svc __Address, held Count, starts Count, reads bool)
 	keepShare(svc, share: held)
-	__Raw.storeWord(svc, offset: serviceShareReadAtOffset, value: 0)
-	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: 0)
-	__Raw.storeWord(svc, offset: serviceHandledOffset, value: starts)
+	__Raw.storeWordAt(svc, offset: serviceShareReadAtOffset, value: 0)
+	__Raw.storeWordAt(svc, offset: serviceShareHandledOffset, value: 0)
+	__Raw.storeWordAt(svc, offset: serviceHandledOffset, value: starts)
 	let share = shareMeasured(svc)
-	let read = __Raw.loadWord(svc, offset: serviceShareReadAtOffset) != 0
+	let read = __Raw.loadWordAt(svc, offset: serviceShareReadAtOffset) != 0
 	if read != reads then panic("{starts} starts with a share of {held} read the clock: {read}")
 	if not reads and share != held then panic("a share that is not read anew is {share}, not {held}")
-	if reads and __Raw.loadWord(svc, offset: serviceShareHandledOffset) != starts then panic("a reading left the count of starts of the one before")
+	if reads and __Raw.loadWordAt(svc, offset: serviceShareHandledOffset) != starts then panic("a reading left the count of starts of the one before")
 	if shareKept(svc) != share then panic("the share measured is not kept")
 end 'expectReads'
 

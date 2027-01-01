@@ -153,26 +153,26 @@
 	end 'called'
 
 	// benchMade is a bench and its worker, whose threads write their callbacks by an entry routine.
-	function benchMade(kind Count, entry Count) returns Count
+	function benchMade(kind Count, entry Count) returns __Address
 		let bench = allocUncounted(benchBytes)
 		let worker = restingWorker()
 		handKnown(worker, index: twoCallIndex, code: __Raw.codeAddress("twoCallBack"))
 		handKnown(worker, index: returnsIndex, code: __Raw.codeAddress("returnsAsAThreadCalls"))
 		handKnown(worker, index: oneCallsIndex, code: __Raw.codeAddress("oneCallsBack"))
-		__Raw.storeWord(bench, offset: benchWorker, value: worker)
-		__Raw.storeWord(bench, offset: benchKind, value: kind)
-		__Raw.storeWord(bench, offset: benchNumber, value: foreignEnderOf(worker))
-		__Raw.storeWord(bench, offset: benchRuns, value: 0)
+		__Raw.storeWordAt(bench, offset: benchWorker, value: worker)
+		__Raw.storeWordAt(bench, offset: benchKind, value: kind)
+		__Raw.storeWordAt(bench, offset: benchNumber, value: foreignEnderOf(worker))
+		__Raw.storeWordAt(bench, offset: benchRuns, value: 0)
 		let made = threadCallbackTypeOf(__Raw.codeAddress("called"), name: "Called")
 		__Raw.storeWord(made, offset: foreignCallbackTypeEntryOffset, value: entry)
-		__Raw.storeWord(bench, offset: benchType, value: made)
+		__Raw.storeWordAt(bench, offset: benchType, value: made)
 		return bench
 	end 'benchMade'
 
 	// calledWith makes the call of the C function at an index, with the word that it waits for where held, and says how it ended.
 	function calledWith(bench Count, index Count, held bool) returns String
 		let worker = wordAt(bench, offset: benchWorker)
-		let box = boxOf(0, captured: 0)
+		let box = boxOf(__Raw.nullCode(), captured: 0)
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: handedArguments, places: 1), step: "the begin of a call")
 		if held 'held'
@@ -183,7 +183,7 @@
 		end 'held' else 'free'
 			foreignWord(worker, at: foreignArgumentOffset(heldArgument), value: 0)
 		end 'free'
-		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(calledArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(calledArgument), box: __Raw.addressBits(box), library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
 		let outcome = outcomeName(worker, status: foreignCall(worker, index: index, givesText: 0))
 		foreignLeave(worker)
 		freeUncounted(box)
@@ -196,40 +196,40 @@
 		let said = "the function ran {wordAt(bench, offset: benchRuns)} time; the worker has ended: {foreignEndAwaited(worker, millis: memberWithinMs)}"
 		foreignClose(worker)
 		callbackTypeDropped(wordAt(bench, offset: benchType))
-		freeUncounted(bench)
+		freeUncounted(__Raw.addressFromBits(bench))
 		return said
 	end 'ending'
 
-	function heldCall(g Count) returns Count
-		return cStringOf(calledWith(greenArgument(g, index: 0), index: twoCallIndex, held: true))
+	function heldCall(g __Address) returns __Address
+		return cStringOf(calledWith(greenArgument(__Raw.addressBits(g), index: 0), index: twoCallIndex, held: true))
 	end 'heldCall'
 
 	// deadlineAsACallbackIsWritten holds the call where its deadline has passed, lets C start the threads, and lets the call go on once the wake
 	// of the first one's callback lies there.
 	function deadlineAsACallbackIsWritten()
 		let bench = benchMade(kindAnswers, entry: __Raw.codeAddress("writtenOnceAnotherWaits"))
-		let worker = wordAt(bench, offset: benchWorker)
-		__Raw.storeWord(wordAt(bench, offset: benchType), offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("keepsTheTurn"))
+		let worker = wordAt(__Raw.addressBits(bench), offset: benchWorker)
+		__Raw.storeWord(wordAt(__Raw.addressBits(bench), offset: benchType), offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("keepsTheTurn"))
 		foreignDeadlineSet(worker, millis: shortMs)
 		let call = startHeld(__Raw.codeAddress("heldCall"), argument: bench, holds: testHoldForeignDeadline, step: "the call of C")
-		__Raw.storeRelease(wordAt(bench, offset: benchGo), offset: 0, value: goOn)
+		__Raw.storeRelease(wordAt(__Raw.addressBits(bench), offset: benchGo), offset: 0, value: goOn)
 		awaitWake(worker)
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
-		let answered = greenAwait(call)
-		let outcome = stringOfBytes(answered, length: terminatedLength(answered))
+		let answered = __Raw.addressFromBits(greenAwait(call))
+		let outcome = stringOfBytes(answered, length: terminatedLength(__Raw.addressBits(answered)))
 		freeUncounted(answered)
-		let ran = wordAt(bench, offset: benchRuns)
+		let ran = wordAt(__Raw.addressBits(bench), offset: benchRuns)
 		print("a deadline that runs out as a thread's callback is written, as another waits for the turn: {outcome}, the function ran {ran} time\n")
 		let after = endingName(worker, status: callOfWords(worker, index: restsIndex, words: 2))
 		print("and the call after it: {after}; the worker has ended: {foreignEndAwaited(worker, millis: memberWithinMs)}\n")
 		foreignClose(worker)
-		callbackTypeDropped(wordAt(bench, offset: benchType))
+		callbackTypeDropped(wordAt(__Raw.addressBits(bench), offset: benchType))
 		freeUncounted(bench)
 	end 'deadlineAsACallbackIsWritten'
 
 	// met makes a call whose end is met by what its threads do, and says how it ended.
 	function met(what String, kind Count, index Count, entry Count)
-		let bench = benchMade(kind, entry: entry)
+		let bench = __Raw.addressBits(benchMade(kind, entry: entry))
 		let outcome = calledWith(bench, index: index, held: false)
 		print("{what}: {outcome}, {ending(bench)}\n")
 	end 'met'

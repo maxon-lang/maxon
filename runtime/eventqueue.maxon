@@ -161,10 +161,10 @@ let nanosPerMilli = 1000000 as Count
 // an open process's exit's) and gives the entry, or noEntry when the event queue refuses it.
 function eventRegister(handle Count, kind Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let entry = entryTake(scheduler, kind: kind, handle: handle)
-		if not entryRegister(scheduler, entry: entry) 'refused'
-			entryGive(scheduler, entry: entry)
+		let scheduler = schedulerOf(__Raw.threadContextRecord())
+		let entry = entryTake(__Raw.addressBits(scheduler), kind: kind, handle: handle)
+		if not entryRegister(scheduler, entry: __Raw.addressFromBits(entry)) 'refused'
+			entryGive(__Raw.addressBits(scheduler), entry: entry)
 			return noEntry
 		end 'refused'
 		return entry
@@ -174,88 +174,92 @@ function eventRegister(handle Count, kind Count) returns Count
 	#endif
 end 'eventRegister'
 
-// eventForget evicts a handle's entry that other green threads may be waiting on, waits parked until no wait on it is in progress
-// (usersClosed), and releases it (eventRelease). The handle is the caller's to close after.
-function eventForget(entry Count)
-	eventEvict(entry)
-	usersClosed(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
-	eventRelease(entry)
-end 'eventForget'
+#if not os(Wasi)
+	// eventForget evicts a handle's entry that other green threads may be waiting on, waits parked until no wait on it is in progress
+	// (usersClosed), and releases it (eventRelease). The handle is the caller's to close after.
+	function eventForget(entry Count)
+		eventEvict(entry)
+		usersClosed(__Raw.addressFromBits(entry), users: entryWaitingOffset, sem: entryCloseSemOffset)
+		eventRelease(entry)
+	end 'eventForget'
+#endif
 
 // eventRelease takes a handle's entry off the event queue and gives it back, where no wait on it is in progress: an entry whose
 // one owner releases it, as an open file's close does, has none, so the release never yields. The handle is the caller's to
 // close after.
 function eventRelease(entry Count)
 	#if os(Windows) or os(Linux) or os(macOS)
-		if usersCount(entry, users: entryWaitingOffset) != 0 'waiting'
+		if usersCount(__Raw.addressFromBits(entry), users: entryWaitingOffset) != 0 'waiting'
 			panic("runtime: an event entry is released while a wait on it is in progress")
 		end 'waiting'
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.threadContextRecord())
 		#if os(Windows)
 			if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket 'socket'
-				pollRelease(scheduler, entry: entry)
+				pollRelease(__Raw.addressBits(scheduler), entry: entry)
 				return
 			end 'socket'
 		#endif
-		entryUnregister(scheduler, entry: entry)
-		entryGive(scheduler, entry: entry)
+		entryUnregister(scheduler, entry: __Raw.addressFromBits(entry))
+		entryGive(__Raw.addressBits(scheduler), entry: entry)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'eventRelease'
 
-// eventEvict ends the waits on an entry with eventClosed, and every wait after it at once (Go's pollUnblock).
-function eventEvict(entry Count)
-	_ = __Raw.atomicExchange(entry, offset: entryClosingOffset, value: set)
-	let context = __Raw.threadContext()
-	claimWaiter(context, slot: __Raw.wrappingAdd(entry, right: eventRead), claim: eventClaimedByClose)
-	claimWaiter(context, slot: __Raw.wrappingAdd(entry, right: eventWrite), claim: eventClaimedByClose)
-end 'eventEvict'
+#if not os(Wasi)
+	// eventEvict ends the waits on an entry with eventClosed, and every wait after it at once (Go's pollUnblock).
+	function eventEvict(entry Count)
+		_ = __Raw.atomicExchange(entry, offset: entryClosingOffset, value: set)
+		let context = __Raw.threadContext()
+		claimWaiter(context, slot: __Raw.wrappingAdd(entry, right: eventRead), claim: eventClaimedByClose)
+		claimWaiter(context, slot: __Raw.wrappingAdd(entry, right: eventWrite), claim: eventClaimedByClose)
+	end 'eventEvict'
 
-// eventReadExpired is whether another party has the deadline of an entry's waits to read passed (eventReadDeadlinePassed).
-function eventReadExpired(entry Count) returns bool
-	return __Raw.loadAcquire(entry, offset: entryReadExpiredOffset) == set
-end 'eventReadExpired'
+	// eventReadExpired is whether another party has the deadline of an entry's waits to read passed (eventReadDeadlinePassed).
+	function eventReadExpired(entry Count) returns bool
+		return __Raw.loadAcquire(entry, offset: entryReadExpiredOffset) == set
+	end 'eventReadExpired'
 
-// eventDeadlinePassed is whether the deadline of a mode of an entry has passed: the timed one (eventNoDeadline for none), or
-// for a read the one that another party has passed.
-function eventDeadlinePassed(entry Count, mode Count, deadline Count) returns bool
-	if mode == eventRead and eventReadExpired(entry) then return true
-	return deadline != eventNoDeadline and deadline <= nanotime(__Raw.threadContext())
-end 'eventDeadlinePassed'
+	// eventDeadlinePassed is whether the deadline of a mode of an entry has passed: the timed one (eventNoDeadline for none), or
+	// for a read the one that another party has passed.
+	function eventDeadlinePassed(entry Count, mode Count, deadline Count) returns bool
+		if mode == eventRead and eventReadExpired(entry) then return true
+		return deadline != eventNoDeadline and deadline <= nanotime(__Raw.threadContextRecord())
+	end 'eventDeadlinePassed'
 
-// eventPrepare is what refuses a call of a mode of an entry before it is made, and a wait of it before it parks, or eventReady
-// where nothing does: Go's netpollcheckerr, in its order. An eviction, a cancel where cancels, a deadline that has passed, and
-// for a read an error's event that is noted (a write's call gives the more specific error). Go's prepareRead and prepareWrite
-// run it before the first syscall of an operation, and its poll_runtime_pollWait before it takes a ready slot.
-function eventPrepare(entry Count, mode Count, deadline Count, cancels bool) returns Count
-	if __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
-	if cancels and isCancelled(greenCurrent()) then return eventCancelled
-	if eventDeadlinePassed(entry, mode: mode, deadline: deadline) then return eventExpired
-	if mode == eventRead and __Raw.loadAcquire(entry, offset: entryEventErrOffset) == set then return eventNotPollable
-	return eventReady
-end 'eventPrepare'
+	// eventPrepare is what refuses a call of a mode of an entry before it is made, and a wait of it before it parks, or eventReady
+	// where nothing does: Go's netpollcheckerr, in its order. An eviction, a cancel where cancels, a deadline that has passed, and
+	// for a read an error's event that is noted (a write's call gives the more specific error). Go's prepareRead and prepareWrite
+	// run it before the first syscall of an operation, and its poll_runtime_pollWait before it takes a ready slot.
+	function eventPrepare(entry Count, mode Count, deadline Count, cancels bool) returns Count
+		if __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
+		if cancels and isCancelled(greenCurrent()) then return eventCancelled
+		if eventDeadlinePassed(entry, mode: mode, deadline: deadline) then return eventExpired
+		if mode == eventRead and __Raw.loadAcquire(entry, offset: entryEventErrOffset) == set then return eventNotPollable
+		return eventReady
+	end 'eventPrepare'
 
-// eventReadDeadlinePassed has the deadline of the reads of the entry a key names passed, or not, and does nothing to an
-// entry that has moved past the key (eventKeyed): Go's SetReadDeadline of a time in the past and of the zero time (poll's
-// fd_poll_runtime.go SetReadDeadline, netpoll.go poll_runtime_pollSetDeadline). While it has passed, a read is refused before
-// its call and a wait to read ends with eventExpired instead of parking (netpollcheckerr), and the one that is parked ends so
-// (netpollunblock); a parked wait that its event readied first is eventReady all the same (eventTaken), and on Windows one whose
-// operation completed before its cancel (cancelPending). The wait for a cancelled operation's completion is not ended.
-function eventReadDeadlinePassed(key Count, passed bool)
-	if key == noEntry then return
-	let entry = deliveryEntered(key)
-	if entry == noEntry then return
-	_ = __Raw.atomicExchange(entry, offset: entryReadExpiredOffset, value: set if passed else unset)
-	if passed then claimWaiter(__Raw.threadContext(), slot: __Raw.wrappingAdd(entry, right: eventRead), claim: eventClaimedByDeadline)
-	deliveryDone(schedulerOf(__Raw.threadContext()), entry: entry, giving: false)
-end 'eventReadDeadlinePassed'
+	// eventReadDeadlinePassed has the deadline of the reads of the entry a key names passed, or not, and does nothing to an
+	// entry that has moved past the key (eventKeyed): Go's SetReadDeadline of a time in the past and of the zero time (poll's
+	// fd_poll_runtime.go SetReadDeadline, netpoll.go poll_runtime_pollSetDeadline). While it has passed, a read is refused before
+	// its call and a wait to read ends with eventExpired instead of parking (netpollcheckerr), and the one that is parked ends so
+	// (netpollunblock); a parked wait that its event readied first is eventReady all the same (eventTaken), and on Windows one whose
+	// operation completed before its cancel (cancelPending). The wait for a cancelled operation's completion is not ended.
+	function eventReadDeadlinePassed(key Count, passed bool)
+		if key == noEntry then return
+		let entry = deliveryEntered(key)
+		if entry == noEntry then return
+		_ = __Raw.atomicExchange(entry, offset: entryReadExpiredOffset, value: set if passed else unset)
+		if passed then claimWaiter(__Raw.threadContext(), slot: __Raw.wrappingAdd(entry, right: eventRead), claim: eventClaimedByDeadline)
+		deliveryDone(__Raw.addressBits(schedulerOf(__Raw.threadContextRecord())), entry: entry, giving: false)
+	end 'eventReadDeadlinePassed'
 
-// eventDeadline is the deadline of a wait a number of nanoseconds from now.
-function eventDeadline(nanoseconds Count) returns Count
-	return try nanotime(__Raw.threadContext()) + nanoseconds otherwise panic("a deadline past the end of the clock")
-end 'eventDeadline'
+	// eventDeadline is the deadline of a wait a number of nanoseconds from now.
+	function eventDeadline(nanoseconds Count) returns Count
+		return try nanotime(__Raw.threadContextRecord()) + nanoseconds otherwise panic("a deadline past the end of the clock")
+	end 'eventDeadline'
+#endif
 
 // eventUserNew is a user event's event entry, which eventUserFree gives back.
 function eventUserNew() returns Count
@@ -272,11 +276,11 @@ end 'eventUserNew'
 #if os(Windows) or os(Linux) or os(macOS)
 	// eventUserTried is eventUserNew that gives -errno where the system refuses what signals the entry.
 	function eventUserTried() returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let entry = entryTake(scheduler, kind: entryKindUser, handle: 0)
-		let made = entryUserNew(scheduler, entry: entry)
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
+		let entry = entryTake(__Raw.addressBits(scheduler), kind: entryKindUser, handle: 0)
+		let made = entryUserNew(scheduler, entry: __Raw.addressFromBits(entry))
 		if not failed(made) then return entry
-		entryListed(scheduler, entry: entry)
+		entryListed(__Raw.addressBits(scheduler), entry: entry)
 		return made
 	end 'eventUserTried'
 #endif
@@ -286,10 +290,10 @@ end 'eventUserNew'
 // its fd with its last reference so (fdMutex.decref, FD.destroy).
 function eventUserFree(entry Count)
 	#if os(Windows) or os(Linux) or os(macOS)
-		let scheduler = schedulerOf(__Raw.threadContext())
-		deliveriesDrained(scheduler, entry: entry)
-		entryUserFree(scheduler, entry: entry)
-		entryListed(scheduler, entry: entry)
+		let scheduler = schedulerOf(__Raw.threadContextRecord())
+		deliveriesDrained(__Raw.addressBits(scheduler), entry: entry)
+		entryUserFree(scheduler, entry: __Raw.addressFromBits(entry))
+		entryListed(__Raw.addressBits(scheduler), entry: entry)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -301,7 +305,7 @@ end 'eventUserFree'
 // (gopark and goready) cannot. No eventSignal may name it.
 function eventKickedNew() returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
-		return entryTake(schedulerOf(__Raw.threadContext()), kind: entryKindUser, handle: 0)
+		return entryTake(__Raw.addressBits(schedulerOf(__Raw.threadContextRecord())), kind: entryKindUser, handle: 0)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -310,7 +314,7 @@ end 'eventKickedNew'
 
 function eventKickedFree(entry Count)
 	#if os(Windows) or os(Linux) or os(macOS)
-		entryGive(schedulerOf(__Raw.threadContext()), entry: entry)
+		entryGive(__Raw.addressBits(schedulerOf(__Raw.threadContextRecord())), entry: entry)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -323,7 +327,7 @@ end 'eventKickedFree'
 	// gives no pidfd does. Windows watches its child with the jobs it joined (eventChildNew). A test of the runtime has every
 	// watch refused with testRefuseWatch.
 	function eventProcessNew(process Count) returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		if testHeld(scheduler, bits: testRefuseWatch) then return noEntry
 		return processWatch(scheduler, process: process)
 	end 'eventProcessNew'
@@ -350,24 +354,26 @@ end 'eventProcessFree'
 // it. eventExitFree gives the entry back, once no wait on it is in progress.
 function eventExitNew(process Count, identity Count) returns Count
 	#if os(Windows) or os(Linux)
-		return exitWatchNew(schedulerOf(__Raw.threadContext()), process: process)
+		return exitWatchNew(schedulerOf(__Raw.threadContextRecord()), process: process)
 	#endif
 	#if os(macOS)
-		return exitWatchNew(schedulerOf(__Raw.threadContext()), process: process, unique: identity)
+		return exitWatchNew(schedulerOf(__Raw.threadContextRecord()), process: process, unique: identity)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'eventExitNew'
 
-// eventKick gives the wait that is parked on an entry's mode eventRead an event from a thread that is not the host's, so that it
-// wakes and asks again, or keeps the event for its next wait, as the take of a host's event does (eventQueuedInto).
-function eventKick(entry Count)
-	let waiter = __Raw.atomicExchange(entry, offset: eventRead, value: eventQueued)
-	eventDeliveredHeld()
-	if waiter <= eventClaimedByCancel or isArmedWord(waiter) then return
-	ready(__Raw.threadContext(), g: waiter)
-end 'eventKick'
+#if not os(Wasi)
+	// eventKick gives the wait that is parked on an entry's mode eventRead an event from a thread that is not the host's, so that it
+	// wakes and asks again, or keeps the event for its next wait, as the take of a host's event does (eventQueuedInto).
+	function eventKick(entry Count)
+		let waiter = __Raw.atomicExchange(entry, offset: eventRead, value: eventQueued)
+		eventDeliveredHeld()
+		if waiter <= eventClaimedByCancel or isArmedWord(__Raw.addressFromBits(waiter)) then return
+		ready(__Raw.threadContextRecord(), g: __Raw.addressFromBits(waiter))
+	end 'eventKick'
+#endif
 
 function eventExitFree(entry Count)
 	#if os(Windows) or os(Linux) or os(macOS)
@@ -456,9 +462,9 @@ end 'eventProcessOrphan'
 	// added: it gives 0 or -errno, and stores at an address the id of one that has ended, or 0 for none.
 	function endedLook(kind Count, id Count, options Count, endedAddress Count) returns Count
 		let info = allocUncounted(linuxSiginfoBytes)
-		__Raw.storeWord32(info, offset: linuxSiginfoPidOffset, value: 0)
-		let answered = __Raw.syscall5(linuxSysWaitid, arg1: kind, arg2: id, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang or options, arg5: noUsage)
-		__Raw.storeWord(endedAddress, offset: 0, value: __Raw.loadWord32(info, offset: linuxSiginfoPidOffset))
+		__Raw.storeWord32(__Raw.addressBits(info), offset: linuxSiginfoPidOffset, value: 0)
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: kind, arg2: id, arg3: __Raw.addressBits(info), arg4: linuxWaitExited or linuxWaitNoHang or options, arg5: noUsage)
+		__Raw.storeWord(endedAddress, offset: 0, value: __Raw.loadWord32(__Raw.addressBits(info), offset: linuxSiginfoPidOffset))
 		freeUncounted(info)
 		return answered
 	end 'endedLook'
@@ -469,10 +475,10 @@ end 'eventProcessOrphan'
 	// in as a take does (deliveryEntered) while it still owns it, so a take that ends the orphan meanwhile gives the entry back only
 	// after, and it touches nothing that the entry names but as the orphan's one claimant (takeOrphan).
 	function orphanWatched(entry Count, orphan Count)
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		if deliveryEntered(entryKey(entry)) == noEntry then panic("an event entry was given back by another than the owner that made its process an orphan")
-		let left = orphanLeft(scheduler, entry: entry, orphan: orphan)
-		deliveryDone(scheduler, entry: entry, giving: left == orphanReaped)
+		let left = orphanLeft(__Raw.addressBits(scheduler), entry: entry, orphan: orphan)
+		deliveryDone(__Raw.addressBits(scheduler), entry: entry, giving: left == orphanReaped)
 	end 'orphanWatched'
 
 	// orphanLeft stores the orphan word of an entry, for a party that is counted in, and does what the take of an event does where one
@@ -486,7 +492,7 @@ end 'eventProcessOrphan'
 
 	// takenReadDelivered ends the mark of a held take once it has delivered its event.
 	function takenReadDelivered(scheduler Count, held bool)
-		if held then testHoldsChange(scheduler, clear: testTakenReadHeld, add: 0)
+		if held then testHoldsChange(__Raw.addressFromBits(scheduler), clear: testTakenReadHeld, add: 0)
 	end 'takenReadDelivered'
 
 	// What the take of an event of an entry finds of an orphan (takeOrphan): no orphan's entry; one that is another party's to give
@@ -504,11 +510,11 @@ end 'eventProcessOrphan'
 	// readies a wait, and any other event of the entry clears the note, as Go's netpoll does with setEventErr.
 	function entryEventTaken(context Count, key Count, readable bool, writable bool, errored bool, list Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let held = readable and holdAt(scheduler, hold: testHoldTakenRead, mark: testTakenReadHeld, bits: testHoldTakenRead, value: 0, blocking: false)
+		let held = readable and holdAt(__Raw.addressFromBits(scheduler), hold: testHoldTakenRead, mark: testTakenReadHeld, bits: testHoldTakenRead, value: 0, blocking: false)
 		let entry = deliveryEntered(key)
 		var readied = list
 		if entry != noEntry 'current'
-			let delivering = readable and holdAt(scheduler, hold: testHoldDeliveringRead, mark: testTakenReadHeld, bits: testReleaseDraining, value: testReleaseDraining, blocking: false)
+			let delivering = readable and holdAt(__Raw.addressFromBits(scheduler), hold: testHoldDeliveringRead, mark: testTakenReadHeld, bits: testReleaseDraining, value: testReleaseDraining, blocking: false)
 			var orphan = takeOrphan(scheduler, entry: entry)
 			if __Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindUser 'user'
 				if userEventDrained(context, entry: entry) then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
@@ -554,221 +560,227 @@ end 'eventProcessOrphan'
 	end 'takeOrphan'
 #endif
 
-// eventWait parks the running green thread until an event of a mode of the entry, its deadline (eventNoDeadline for
-// none), its eviction or its coroutine's cancel, and gives which.
-function eventWait(entry Count, mode Count, deadline Count) returns Count
-	return eventWaited(entry, mode: mode, deadline: deadline, cancels: true)
-end 'eventWait'
+#if not os(Wasi)
+	// eventWait parks the running green thread until an event of a mode of the entry, its deadline (eventNoDeadline for
+	// none), its eviction or its coroutine's cancel, and gives which.
+	function eventWait(entry Count, mode Count, deadline Count) returns Count
+		return eventWaited(entry, mode: mode, deadline: deadline, cancels: true)
+	end 'eventWait'
 
-// eventWaitUncancelled is eventWait that no cancel ends, as greenPause is a greenSleep that a cancelled coroutine makes all the
-// same: such a coroutine parks as any green thread does, one that is cancelled while it is parked is not woken, and its next
-// eventWait ends at once. It is for a wait that a cancelled coroutine must still make, such as that of an end of a tree. Go's
-// netpollblock (netpoll.go) waits for an event, a deadline or a close and knows of no context, and a context's cancel does not end
-// os.Process.Wait.
-function eventWaitUncancelled(entry Count, mode Count, deadline Count) returns Count
-	return eventWaited(entry, mode: mode, deadline: deadline, cancels: false)
-end 'eventWaitUncancelled'
+	// eventWaitUncancelled is eventWait that no cancel ends, as greenPause is a greenSleep that a cancelled coroutine makes all the
+	// same: such a coroutine parks as any green thread does, one that is cancelled while it is parked is not woken, and its next
+	// eventWait ends at once. It is for a wait that a cancelled coroutine must still make, such as that of an end of a tree. Go's
+	// netpollblock (netpoll.go) waits for an event, a deadline or a close and knows of no context, and a context's cancel does not end
+	// os.Process.Wait.
+	function eventWaitUncancelled(entry Count, mode Count, deadline Count) returns Count
+		return eventWaited(entry, mode: mode, deadline: deadline, cancels: false)
+	end 'eventWaitUncancelled'
 
-// eventWaited waits for readiness or for the caller's own completion.
-function eventWaited(entry Count, mode Count, deadline Count, cancels bool) returns Count
-	let context = __Raw.threadContext()
-	let g = greenCurrent()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if not usersEntered(entry, users: entryWaitingOffset) then return eventClosed
-	_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: 1)
-	var status = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: true, cancels: cancels)
-	#if os(Windows)
-		if status != eventReady and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'pending'
-			status = cancelPending(scheduler, g: g, entry: entry, mode: mode, status: status)
-		end 'pending'
-		if status != eventReady and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket 'unwanted'
-			pollUnwant(entry, mode: mode)
-		end 'unwanted'
-	#endif
-	eventWaiterDone(scheduler)
-	usersLeft(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
-	return status
-end 'eventWaited'
-
-// eventWaitOnce is one wait of eventWaited: what refuses it (eventPrepare) ends it before anything else, then an event already
-// kept is taken at once; otherwise the green thread is the state word's, with a timer for its deadline, until an event readies
-// it or a claim of its wake does. A wait that closes is refusable: the wait for a cancelled operation's completion is not, has
-// no deadline and no cancel ends it. A completion that is kept, or that comes, past the wait's deadline is not thrown away: the
-// cancel of its operation says that it completed (cancelPending), as Go's execIO reads an operation's result
-// after its cancel.
-function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, closes bool, cancels bool) returns Count
-	var context = __Raw.threadContext()
-	if closes 'refusable'
-		let refused = eventPrepare(entry, mode: mode, deadline: deadline, cancels: cancels)
-		if refused != eventReady then return refused
-	end 'refusable'
-	if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) == eventQueued 'kept'
+	// eventWaited waits for readiness or for the caller's own completion.
+	function eventWaited(entry Count, mode Count, deadline Count, cancels bool) returns Count
+		let context = __Raw.threadContext()
+		let g = greenCurrent()
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		if not usersEntered(__Raw.addressFromBits(entry), users: entryWaitingOffset) then return eventClosed
+		_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: 1)
+		var status = eventWaitOnce(scheduler, g: __Raw.addressBits(g), entry: entry, mode: mode, deadline: deadline, closes: true, cancels: cancels)
 		#if os(Windows)
-			completionTaken(entry, mode: mode)
+			if status != eventReady and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'pending'
+				status = cancelPending(scheduler, g: __Raw.addressBits(g), entry: entry, mode: mode, status: status)
+			end 'pending'
+			if status != eventReady and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket 'unwanted'
+				pollUnwant(entry, mode: mode)
+			end 'unwanted'
 		#endif
-		return eventReady
-	end 'kept'
-	#if os(Windows)
-		if closes and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: mode) 'unpolled'
-			return eventClosed
-		end 'unpolled'
-	#endif
-	// The mark is published with the state word's address, before the timer is armed, which a cancel reads both of.
-	let kept = 0 if cancels else eventKeptFromCancel
-	_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(__Raw.wrappingAdd(entry, right: mode), right: kept))
-	if deadline != eventNoDeadline then _ = greenTimerArm(context, g: g, due: deadline, checkCancel: false)
-	if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: g) == eventNobody 'wait'
-		if testHeld(scheduler, bits: testHoldPublishedWaiter) 'held'
-			heldUntilDelivered(entry, mode: mode)
-			context = __Raw.threadContext()
-		end 'held'
-		// An eviction, a cancel or a deadline that came before the state word was the green thread's found no waiter to
-		// ready, and is seen now: the green thread claims its own wake, or parks for the ready of the claim that came first.
-		var claim = eventNobody
-		if closes and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set 'closed'
-			claim = eventClaimedByClose
-		end 'closed' else if cancels and isCancelled(g) 'cancelled'
-			claim = eventClaimedByCancel
-		end 'cancelled' else if closes and eventDeadlinePassed(entry, mode: mode, deadline: deadline) 'expired'
-			claim = eventClaimedByDeadline
-		end 'expired'
-		if claim != eventNobody 'late'
-			if __Raw.compareExchange(entry, offset: mode, expected: g, desired: claim) != g then parkOnEvent(context)
-		end 'late' else 'park'
-			parkOnEvent(context)
-		end 'park'
-		if __Raw.loadAcquire(entry, offset: mode) == g 'early'
-			panic("a green thread that waits on an event entry was readied before its wake")
-		end 'early'
-	end 'wait'
-	waitUnpublished(g, deadline: deadline)
-	let state = __Raw.atomicExchange(entry, offset: mode, value: eventNobody)
-	// An event that came is in the word whatever claimed the wake before or after it (it replaces the claim), and a wait that took
-	// it reports it, cancelled or not: a cancel that came after the event must not turn its completion into a cancel, which
-	// no completion would follow.
-	if state == eventQueued then return eventTaken(entry, mode: mode, g: g, cancels: cancels)
-	if cancels and isCancelled(g) then return eventCancelled
-	if state == eventClaimedByDeadline then return eventExpired
-	if state == eventClaimedByClose then return eventClosed
-	if state == eventClaimedByCancel 'claimed'
-		if cancels then return eventCancelled
-		// A cancel that read the word of an earlier wait of this green thread's in the same state word claimed this one's wake: no
-		// event came, and the wait goes on.
-		return eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: closes, cancels: false)
-	end 'claimed'
-	return eventReady
-end 'eventWaitOnce'
+		eventWaiterDone(scheduler)
+		usersLeft(__Raw.addressFromBits(entry), users: entryWaitingOffset, sem: entryCloseSemOffset)
+		return status
+	end 'eventWaited'
 
-function waitUnpublished(g Count, deadline Count)
-	if deadline != eventNoDeadline 'untimer'
-		// A deadline whose wake came first is left dead on its heap, without that heap's lock (Go's stop of a poll
-		// descriptor's timer), and the state word's address is cleared under the green thread's timer lock, after the claim
-		// of a deadline that came due.
-		greenTimerClear(g)
-	end 'untimer' else 'untimed'
-		__Raw.storeRelease(g, offset: greenEventOffset, value: 0)
-	end 'untimed'
-end 'waitUnpublished'
-
-// heldUntilDelivered keeps a waiter that has published itself in a state word from parking until another thread has delivered an
-// event there (testHoldPublishedWaiter), so that a test holds every wake in the window between the publication and the park. The
-// green thread is in a blocking call meanwhile, so that its processor runs the party that delivers, and may come back on another
-// thread. The test's end of the hold lets it go to its park, as holdAt's waits are let go. It tells of the publication, which the
-// delivering party may wait for and no park follows.
-function heldUntilDelivered(entry Count, mode Count)
-	enterBlocking()
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	testStateChanged(scheduler)
-	while true 'held'
-		lock(scheduler, offset: schedHoldLockOffset)
-		let ended = not testHeld(scheduler, bits: testHoldPublishedWaiter)
-		if ended or __Raw.loadAcquire(entry, offset: mode) == eventQueued 'delivered'
-			unlock(scheduler, offset: schedHoldLockOffset)
-			break 'held'
-		end 'delivered'
-		holdSleep(scheduler)
-	end 'held'
-	exitBlocking()
-end 'heldUntilDelivered'
-
-// eventTaken is the status of a wait that took the event of its mode. Where the event is a completion (an operation of a handle on
-// Windows) it is the wait's own to report whatever else ended the wait: the operation's result is in its OVERLAPPED and no other
-// completion is owed. Where it is an edge (Linux, macOS, and a socket, user event or process on Windows) a cancelled wait does not
-// make the call the edge says may succeed, so the edge it took is put back for the next wait, as the call it would have made
-// has not been made: a wait takes it at once and its caller makes the call.
-function eventTaken(entry Count, mode Count, g Count, cancels bool) returns Count
-	#if os(Windows)
-		if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'completion'
-			completionTaken(entry, mode: mode)
+	// eventWaitOnce is one wait of eventWaited: what refuses it (eventPrepare) ends it before anything else, then an event already
+	// kept is taken at once; otherwise the green thread is the state word's, with a timer for its deadline, until an event readies
+	// it or a claim of its wake does. A wait that closes is refusable: the wait for a cancelled operation's completion is not, has
+	// no deadline and no cancel ends it. A completion that is kept, or that comes, past the wait's deadline is not thrown away: the
+	// cancel of its operation says that it completed (cancelPending), as Go's execIO reads an operation's result
+	// after its cancel.
+	function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, closes bool, cancels bool) returns Count
+		var context = __Raw.threadContext()
+		if closes 'refusable'
+			let refused = eventPrepare(entry, mode: mode, deadline: deadline, cancels: cancels)
+			if refused != eventReady then return refused
+		end 'refusable'
+		if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) == eventQueued 'kept'
+			#if os(Windows)
+				completionTaken(entry, mode: mode)
+			#endif
 			return eventReady
-		end 'completion'
-	#endif
-	if cancels and isCancelled(g) 'cancelled'
-		_ = __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: eventQueued)
-		return eventCancelled
-	end 'cancelled'
-	return eventReady
-end 'eventTaken'
+		end 'kept'
+		#if os(Windows)
+			if closes and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: mode) 'unpolled'
+				return eventClosed
+			end 'unpolled'
+		#endif
+		// The mark is published with the state word's address, before the timer is armed, which a cancel reads both of.
+		let kept = 0 if cancels else eventKeptFromCancel
+		_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(__Raw.wrappingAdd(entry, right: mode), right: kept))
+		if deadline != eventNoDeadline then _ = greenTimerArm(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g), due: deadline, checkCancel: false)
+		if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: g) == eventNobody 'wait'
+			if testHeld(__Raw.addressFromBits(scheduler), bits: testHoldPublishedWaiter) 'held'
+				heldUntilDelivered(entry, mode: mode)
+				context = __Raw.threadContext()
+			end 'held'
+			// An eviction, a cancel or a deadline that came before the state word was the green thread's found no waiter to
+			// ready, and is seen now: the green thread claims its own wake, or parks for the ready of the claim that came first.
+			var claim = eventNobody
+			if closes and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set 'closed'
+				claim = eventClaimedByClose
+			end 'closed' else if cancels and isCancelled(__Raw.addressFromBits(g)) 'cancelled'
+				claim = eventClaimedByCancel
+			end 'cancelled' else if closes and eventDeadlinePassed(entry, mode: mode, deadline: deadline) 'expired'
+				claim = eventClaimedByDeadline
+			end 'expired'
+			if claim != eventNobody 'late'
+				if __Raw.compareExchange(entry, offset: mode, expected: g, desired: claim) != g then parkOnEvent(context)
+			end 'late' else 'park'
+				parkOnEvent(context)
+			end 'park'
+			if __Raw.loadAcquire(entry, offset: mode) == g 'early'
+				panic("a green thread that waits on an event entry was readied before its wake")
+			end 'early'
+		end 'wait'
+		waitUnpublished(g, deadline: deadline)
+		let state = __Raw.atomicExchange(entry, offset: mode, value: eventNobody)
+		// An event that came is in the word whatever claimed the wake before or after it (it replaces the claim), and a wait that took
+		// it reports it, cancelled or not: a cancel that came after the event must not turn its completion into a cancel, which
+		// no completion would follow.
+		if state == eventQueued then return eventTaken(entry, mode: mode, g: g, cancels: cancels)
+		if cancels and isCancelled(__Raw.addressFromBits(g)) then return eventCancelled
+		if state == eventClaimedByDeadline then return eventExpired
+		if state == eventClaimedByClose then return eventClosed
+		if state == eventClaimedByCancel 'claimed'
+			if cancels then return eventCancelled
+			// A cancel that read the word of an earlier wait of this green thread's in the same state word claimed this one's wake: no
+			// event came, and the wait goes on.
+			return eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: closes, cancels: false)
+		end 'claimed'
+		return eventReady
+	end 'eventWaitOnce'
 
-// parkOnEvent parks a green thread that the state word of an entry's mode holds, and counts the park on its processor
-// (Scheduler.counters().netpollBlocks, maxon's __np_pd_commit), whose thread is the count's only writer.
-function parkOnEvent(context Count)
-	stepCount(__Raw.loadWord(context, offset: contextProcOffset), offset: procNetpollBlocksOffset)
-	schedTraceBlock(traceGoBlockNet)
-	park(context, reason: eventWaitReason, subject: noParkSubject)
-end 'parkOnEvent'
+	function waitUnpublished(g Count, deadline Count)
+		if deadline != eventNoDeadline 'untimer'
+			// A deadline whose wake came first is left dead on its heap, without that heap's lock (Go's stop of a poll
+			// descriptor's timer), and the state word's address is cleared under the green thread's timer lock, after the claim
+			// of a deadline that came due.
+			greenTimerClear(__Raw.addressFromBits(g))
+		end 'untimer' else 'untimed'
+			__Raw.storeRelease(g, offset: greenEventOffset, value: 0)
+		end 'untimed'
+	end 'waitUnpublished'
+
+	// heldUntilDelivered keeps a waiter that has published itself in a state word from parking until another thread has delivered an
+	// event there (testHoldPublishedWaiter), so that a test holds every wake in the window between the publication and the park. The
+	// green thread is in a blocking call meanwhile, so that its processor runs the party that delivers, and may come back on another
+	// thread. The test's end of the hold lets it go to its park, as holdAt's waits are let go. It tells of the publication, which the
+	// delivering party may wait for and no park follows.
+	function heldUntilDelivered(entry Count, mode Count)
+		enterBlocking()
+		let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+		testStateChanged(__Raw.addressFromBits(scheduler))
+		while true 'held'
+			lock(__Raw.addressFromBits(scheduler), offset: schedHoldLockOffset)
+			let ended = not testHeld(__Raw.addressFromBits(scheduler), bits: testHoldPublishedWaiter)
+			if ended or __Raw.loadAcquire(entry, offset: mode) == eventQueued 'delivered'
+				unlock(__Raw.addressFromBits(scheduler), offset: schedHoldLockOffset)
+				break 'held'
+			end 'delivered'
+			holdSleep(__Raw.addressFromBits(scheduler))
+		end 'held'
+		exitBlocking()
+	end 'heldUntilDelivered'
+
+	// eventTaken is the status of a wait that took the event of its mode. Where the event is a completion (an operation of a handle on
+	// Windows) it is the wait's own to report whatever else ended the wait: the operation's result is in its OVERLAPPED and no other
+	// completion is owed. Where it is an edge (Linux, macOS, and a socket, user event or process on Windows) a cancelled wait does not
+	// make the call the edge says may succeed, so the edge it took is put back for the next wait, as the call it would have made
+	// has not been made: a wait takes it at once and its caller makes the call.
+	function eventTaken(entry Count, mode Count, g Count, cancels bool) returns Count
+		#if os(Windows)
+			if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'completion'
+				completionTaken(entry, mode: mode)
+				return eventReady
+			end 'completion'
+		#endif
+		if cancels and isCancelled(__Raw.addressFromBits(g)) 'cancelled'
+			_ = __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: eventQueued)
+			return eventCancelled
+		end 'cancelled'
+		return eventReady
+	end 'eventTaken'
+
+	// parkOnEvent parks a green thread that the state word of an entry's mode holds, and counts the park on its processor
+	// (Scheduler.counters().netpollBlocks, maxon's __np_pd_commit), whose thread is the count's only writer.
+	function parkOnEvent(context Count)
+		stepCount(__Raw.addressFromBits(__Raw.loadWord(context, offset: contextProcOffset)), offset: procNetpollBlocksOffset)
+		schedTraceBlock(traceGoBlockNet)
+		park(__Raw.addressFromBits(context), reason: eventWaitReason, subject: __Raw.addressFromBits(noParkSubject))
+	end 'parkOnEvent'
+#endif
 
 // claimEventWake is whether a timer that fell due may ready its green thread, under its timer lock: a sleeper may,
 // and a waiter on an event entry may once the claim is in its state word, before an event's ready or another claim.
 // Its state word's address is read plainly: a waiter with a deadline writes it before its timer is pushed and clears it
 // after its timer is cleared, both under its timer lock (greenTimerArm, greenTimerClear).
-function claimEventWake(g Count, claim Count) returns bool
-	let published = __Raw.loadWord(g, offset: greenEventOffset)
-	if published == 0 then return true
-	let slot = __Raw.wrappingSub(published, right: published and eventKeptFromCancel)
-	return __Raw.compareExchange(slot, offset: 0, expected: g, desired: claim) == g
+function claimEventWake(g __Address, claim Count) returns bool
+	let published = __Raw.loadAddress(g, offset: greenEventOffset)
+	if published == __Raw.nullAddress() then return true
+	let slot = __Raw.displaceBack(published, bytes: __Raw.addressBits(published) and eventKeptFromCancel)
+	return __Raw.compareExchangeAddress(slot, offset: 0, expected: g, desired: __Raw.addressFromBits(claim)) == g
 end 'claimEventWake'
 
 // waitsThroughCancel is whether g waits on an event entry in a wait that no cancel ends (eventWaitUncancelled), whose deadline a
 // cancel leaves as it is (expireSleep). The caller holds g's timer lock, so a wait whose timer it finds armed is marked already.
-function waitsThroughCancel(g Count) returns bool
-	return (__Raw.loadAcquire(g, offset: greenEventOffset) and eventKeptFromCancel) != 0
+function waitsThroughCancel(g __Address) returns bool
+	return (__Raw.addressBits(__Raw.loadAddressAcquire(g, offset: greenEventOffset)) and eventKeptFromCancel) != 0
 end 'waitsThroughCancel'
 
-// claimWaiter readies the green thread that waits in a state word, once the claim of its wake is in it.
-function claimWaiter(context Count, slot Count, claim Count)
-	let waiter = __Raw.atomicAdd(slot, offset: 0, value: 0)
-	if waiter <= eventClaimedByCancel or isArmedWord(waiter) then return
-	if __Raw.compareExchange(slot, offset: 0, expected: waiter, desired: claim) == waiter then ready(context, g: waiter)
-end 'claimWaiter'
+#if not os(Wasi)
+	// claimWaiter readies the green thread that waits in a state word, once the claim of its wake is in it.
+	function claimWaiter(context Count, slot Count, claim Count)
+		let waiter = __Raw.atomicAdd(slot, offset: 0, value: 0)
+		if waiter <= eventClaimedByCancel or isArmedWord(__Raw.addressFromBits(waiter)) then return
+		if __Raw.compareExchange(slot, offset: 0, expected: waiter, desired: claim) == waiter then ready(__Raw.addressFromBits(context), g: __Raw.addressFromBits(waiter))
+	end 'claimWaiter'
+#endif
 
 // cancelEventWait ends the wait of a cancelled coroutine on an event entry, if it waits on one (asyncCancel).
-function cancelEventWait(context Count, g Count)
-	let slot = __Raw.loadAcquire(g, offset: greenEventOffset)
-	if slot == 0 or (slot and eventKeptFromCancel) != 0 then return
-	if __Raw.compareExchange(slot, offset: 0, expected: g, desired: eventClaimedByCancel) == g then ready(context, g: g)
+function cancelEventWait(context __Address, g __Address)
+	let slot = __Raw.loadAddressAcquire(g, offset: greenEventOffset)
+	if slot == __Raw.nullAddress() or (__Raw.addressBits(slot) and eventKeptFromCancel) != 0 then return
+	if __Raw.compareExchangeAddress(slot, offset: 0, expected: g, desired: __Raw.addressFromBits(eventClaimedByCancel)) == g then ready(context, g: g)
 end 'cancelEventWait'
 
-// eventQueuedInto is what an event of a mode of an entry does: the state word is signalled, and the green thread
-// that waits in it, when one does and it was parked, joins the list of what the take readied, which it gives back. No
-// take delivers to an entry given back: its release waits for every take delivering to it (entryGive).
-function eventQueuedInto(entry Count, mode Count, list Count) returns Count
-	let seen = __Raw.loadAcquire(entry, offset: mode)
-	if isArmedWord(seen) and __Raw.compareExchange(entry, offset: mode, expected: seen, desired: eventNobody) == seen 'armed'
-		return armedDelivered(__Raw.wrappingSub(seen, right: postedEntryTag), list: list)
-	end 'armed'
-	let waiter = __Raw.atomicExchange(entry, offset: mode, value: eventQueued)
-	eventDeliveredHeld()
-	if isArmedWord(waiter) 'armedSince'
-		// Armed after the read above: the event is the arm's.
-		_ = __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody)
-		return armedDelivered(__Raw.wrappingSub(waiter, right: postedEntryTag), list: list)
-	end 'armedSince'
-	if waiter <= eventClaimedByCancel then return list
-	if not markReady(waiter) then return list
-	setEntryLink(waiter, next: list)
-	return waiter
-end 'eventQueuedInto'
+#if not os(Wasi)
+	// eventQueuedInto is what an event of a mode of an entry does: the state word is signalled, and the green thread
+	// that waits in it, when one does and it was parked, joins the list of what the take readied, which it gives back. No
+	// take delivers to an entry given back: its release waits for every take delivering to it (entryGive).
+	function eventQueuedInto(entry Count, mode Count, list Count) returns Count
+		let seen = __Raw.loadAcquire(entry, offset: mode)
+		if isArmedWord(__Raw.addressFromBits(seen)) and __Raw.compareExchange(entry, offset: mode, expected: seen, desired: eventNobody) == seen 'armed'
+			return __Raw.addressBits(armedDelivered(__Raw.addressFromBits(__Raw.wrappingSub(seen, right: postedEntryTag)), list: __Raw.addressFromBits(list)))
+		end 'armed'
+		let waiter = __Raw.atomicExchange(entry, offset: mode, value: eventQueued)
+		eventDeliveredHeld()
+		if isArmedWord(__Raw.addressFromBits(waiter)) 'armedSince'
+			// Armed after the read above: the event is the arm's.
+			_ = __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody)
+			return __Raw.addressBits(armedDelivered(__Raw.addressFromBits(__Raw.wrappingSub(waiter, right: postedEntryTag)), list: __Raw.addressFromBits(list)))
+		end 'armedSince'
+		if waiter <= eventClaimedByCancel then return list
+		if not markReady(__Raw.addressFromBits(waiter)) then return list
+		setEntryLink(__Raw.addressFromBits(waiter), next: __Raw.addressFromBits(list))
+		return waiter
+	end 'eventQueuedInto'
+#endif
 
 // Readiness as a message (out/dev/step3-readiness-design.md §1): a mode's state word may hold a posted record plus
 // postedEntryTag, armed by eventArm, in place of a green thread, so an idle socket holds no green thread: the event that comes
@@ -781,53 +793,55 @@ let postedEntryTag = 1 as Count
 
 // isArmedWord is whether a state word holds an armed record: a green thread's address is a multiple of a word, and the
 // claims are below it.
-function isArmedWord(word Count) returns bool
-	return word > eventClaimedByCancel and (word and postedEntryTag) != 0
+function isArmedWord(word __Address) returns bool
+	return __Raw.addressBits(word) > eventClaimedByCancel and (__Raw.addressBits(word) and postedEntryTag) != 0
 end 'isArmedWord'
 
-// eventArm arms a mode of an entry with a posted record, on a thread that holds a processor, and says whether it did: false
-// where an event came before it, which the caller then delivers itself.
-function eventArm(entry Count, mode Count, record Count) returns bool
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	stepLive(context, change: 1)
-	_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: 1)
-	let armed = __Raw.wrappingAdd(record, right: postedEntryTag)
-	if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: armed) == eventNobody 'armed'
+#if not os(Wasi)
+	// eventArm arms a mode of an entry with a posted record, on a thread that holds a processor, and says whether it did: false
+	// where an event came before it, which the caller then delivers itself.
+	function eventArm(entry Count, mode Count, record Count) returns bool
+		let context = __Raw.threadContext()
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		stepLive(__Raw.addressFromBits(context), change: 1)
+		_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: 1)
+		let armed = __Raw.wrappingAdd(record, right: postedEntryTag)
+		if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: armed) == eventNobody 'armed'
+			#if os(Windows)
+				if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: mode) 'unpolled'
+					// No poll could be made: the arm is taken back, and the caller delivers as it does for an event that came first.
+					if __Raw.compareExchange(entry, offset: mode, expected: armed, desired: eventNobody) == armed 'taken'
+						stepLive(__Raw.addressFromBits(context), change: stepDown)
+						eventWaiterDone(scheduler)
+						return false
+					end 'taken'
+				end 'unpolled'
+			#endif
+			return true
+		end 'armed'
+		if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) != eventQueued 'waited'
+			panic("an event entry is armed in a mode that a green thread waits in")
+		end 'waited'
+		stepLive(__Raw.addressFromBits(context), change: stepDown)
+		eventWaiterDone(scheduler)
+		return false
+	end 'eventArm'
+
+	// eventDisarm takes an armed record off a mode of an entry, on a thread that holds a processor, and says whether it did: false
+	// where its event came first and queued it, or is queuing it.
+	function eventDisarm(entry Count, mode Count, record Count) returns bool
+		if __Raw.compareExchange(entry, offset: mode, expected: __Raw.wrappingAdd(record, right: postedEntryTag), desired: eventNobody) != __Raw.wrappingAdd(record, right: postedEntryTag) 'taken'
+			return false
+		end 'taken'
+		let context = __Raw.threadContext()
+		stepLive(__Raw.addressFromBits(context), change: stepDown)
+		eventWaiterDone(__Raw.loadWord(context, offset: contextSchedulerOffset))
 		#if os(Windows)
-			if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: mode) 'unpolled'
-				// No poll could be made: the arm is taken back, and the caller delivers as it does for an event that came first.
-				if __Raw.compareExchange(entry, offset: mode, expected: armed, desired: eventNobody) == armed 'taken'
-					stepLive(context, change: stepDown)
-					eventWaiterDone(scheduler)
-					return false
-				end 'taken'
-			end 'unpolled'
+			if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket then pollDisarm(entry, mode: mode)
 		#endif
 		return true
-	end 'armed'
-	if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) != eventQueued 'waited'
-		panic("an event entry is armed in a mode that a green thread waits in")
-	end 'waited'
-	stepLive(context, change: stepDown)
-	eventWaiterDone(scheduler)
-	return false
-end 'eventArm'
-
-// eventDisarm takes an armed record off a mode of an entry, on a thread that holds a processor, and says whether it did: false
-// where its event came first and queued it, or is queuing it.
-function eventDisarm(entry Count, mode Count, record Count) returns bool
-	if __Raw.compareExchange(entry, offset: mode, expected: __Raw.wrappingAdd(record, right: postedEntryTag), desired: eventNobody) != __Raw.wrappingAdd(record, right: postedEntryTag) 'taken'
-		return false
-	end 'taken'
-	let context = __Raw.threadContext()
-	stepLive(context, change: stepDown)
-	eventWaiterDone(__Raw.loadWord(context, offset: contextSchedulerOffset))
-	#if os(Windows)
-		if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket then pollDisarm(entry, mode: mode)
-	#endif
-	return true
-end 'eventDisarm'
+	end 'eventDisarm'
+#endif
 
 // An entry's key, what the system reports its events with (epoll_data, a kevent's udata, a completion key), is Go's
 // taggedPointer: the entry's address shifted up past keyAddressBits, which bound every user address, and below it the low bits
@@ -846,63 +860,65 @@ let sequenceStep = 0x100000 as Count
 
 let deliveringMask = (sequenceStep - 1) as Count
 
-// entryKey is the key of an entry's events, which its owner registers it with.
-function entryKey(entry Count) returns Count
-	let address = try entry shl keyShift otherwise panic("runtime: an event entry's address is past the bits of its key")
-	return address or keySequence(__Raw.loadAcquire(entry, offset: entrySequenceOffset) / sequenceStep)
-end 'entryKey'
+#if not os(Wasi)
+	// entryKey is the key of an entry's events, which its owner registers it with.
+	function entryKey(entry Count) returns Count
+		let address = try entry shl keyShift otherwise panic("runtime: an event entry's address is past the bits of its key")
+		return address or keySequence(__Raw.loadAcquire(entry, offset: entrySequenceOffset) / sequenceStep)
+	end 'entryKey'
 
-// keySequence is the bits of a sequence that a key holds.
-function keySequence(sequence Count) returns Count
-	return sequence and __Raw.wrappingSub((1 as Count) shl keySequenceBits, right: 1)
-end 'keySequence'
+	// keySequence is the bits of a sequence that a key holds.
+	function keySequence(sequence Count) returns Count
+		return sequence and __Raw.wrappingSub((1 as Count) shl keySequenceBits, right: 1)
+	end 'keySequence'
 
-// entryOfKey is the entry that a key names.
-function entryOfKey(key Count) returns Count
-	let shifted = key shr keyShift
-	return __Raw.wrappingSub(shifted, right: shifted and __Raw.wrappingSub((1 as Count) shl entryLineBits, right: 1))
-end 'entryOfKey'
+	// entryOfKey is the entry that a key names.
+	function entryOfKey(key Count) returns Count
+		let shifted = key shr keyShift
+		return __Raw.wrappingSub(shifted, right: shifted and __Raw.wrappingSub((1 as Count) shl entryLineBits, right: 1))
+	end 'entryOfKey'
 
-// deliveryEntered counts a take in to deliver an event of a key, and gives its entry, or noEntry where the key was made for an
-// earlier owner of the entry, whose event is dropped. The count and the sequence are read in one step, so either the entry's
-// release (entryGive) waits for the delivery or the delivery sees the release's sequence. A take given the entry counts itself
-// out with deliveryDone.
-function deliveryEntered(key Count) returns Count
-	let entry = entryOfKey(key)
-	let word = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: 1)
-	if keySequence(word / sequenceStep) == keySequence(key) then return entry
-	deliveryLeft(entry)
-	return noEntry
-end 'deliveryEntered'
+	// deliveryEntered counts a take in to deliver an event of a key, and gives its entry, or noEntry where the key was made for an
+	// earlier owner of the entry, whose event is dropped. The count and the sequence are read in one step, so either the entry's
+	// release (entryGive) waits for the delivery or the delivery sees the release's sequence. A take given the entry counts itself
+	// out with deliveryDone.
+	function deliveryEntered(key Count) returns Count
+		let entry = entryOfKey(key)
+		let word = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: 1)
+		if keySequence(word / sequenceStep) == keySequence(key) then return entry
+		deliveryLeft(entry)
+		return noEntry
+	end 'deliveryEntered'
 
-// A record holds an entry by its key, noEntry for none (storeEntryKey), so that a party that reaches the entry through the record
-// rather than as its owner acts on it only by the key (eventKeyed), which an entry given back or taken by another owner since has
-// moved past. The owner reads the entry itself out of the word (entryOfWord).
-function storeEntryKey(record Count, offset Count, entry Count)
-	var key = noEntry
-	if entry != noEntry then key = entryKey(entry)
-	__Raw.storeRelease(record, offset: offset, value: key)
-end 'storeEntryKey'
+	// A record holds an entry by its key, noEntry for none (storeEntryKey), so that a party that reaches the entry through the record
+	// rather than as its owner acts on it only by the key (eventKeyed), which an entry given back or taken by another owner since has
+	// moved past. The owner reads the entry itself out of the word (entryOfWord).
+	function storeEntryKey(record Count, offset Count, entry Count)
+		var key = noEntry
+		if entry != noEntry then key = entryKey(entry)
+		__Raw.storeRelease(record, offset: offset, value: key)
+	end 'storeEntryKey'
 
-function entryOfWord(record Count, offset Count) returns Count
-	return entryOfKey(__Raw.loadAcquire(record, offset: offset))
-end 'entryOfWord'
+	function entryOfWord(record Count, offset Count) returns Count
+		return entryOfKey(__Raw.loadAcquire(record, offset: offset))
+	end 'entryOfWord'
 
-// eventKeyed evicts the entry that a key names (eventEvict), or kicks it (eventKick), and does nothing to an entry that has moved past
-// the key. It counts itself in as a take that delivers an event does (deliveryEntered), so either the entry's release waits for it or
-// it sees the release's sequence. Every act on an entry through a record of its owner goes through it.
-function eventKeyed(key Count, evicts bool)
-	if key == noEntry then return
-	endHold(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen, hold: testHoldKeyed)
-	let entry = deliveryEntered(key)
-	if entry == noEntry then return
-	if evicts 'evicts'
-		eventEvict(entry)
-	end 'evicts' else 'kicks'
-		eventKick(entry)
-	end 'kicks'
-	deliveryDone(schedulerOf(__Raw.threadContext()), entry: entry, giving: false)
-end 'eventKeyed'
+	// eventKeyed evicts the entry that a key names (eventEvict), or kicks it (eventKick), and does nothing to an entry that has moved past
+	// the key. It counts itself in as a take that delivers an event does (deliveryEntered), so either the entry's release waits for it or
+	// it sees the release's sequence. Every act on an entry through a record of its owner goes through it.
+	function eventKeyed(key Count, evicts bool)
+		if key == noEntry then return
+		endHold(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen, hold: testHoldKeyed)
+		let entry = deliveryEntered(key)
+		if entry == noEntry then return
+		if evicts 'evicts'
+			eventEvict(entry)
+		end 'evicts' else 'kicks'
+			eventKick(entry)
+		end 'kicks'
+		deliveryDone(__Raw.addressBits(schedulerOf(__Raw.threadContextRecord())), entry: entry, giving: false)
+	end 'eventKeyed'
+#endif
 
 #if os(macOS) or os(Windows)
 	// eventKeyHeld counts a wait in to the entry that a key names, for a party that holds the key and not the entry, and gives the
@@ -913,13 +929,13 @@ end 'eventKeyed'
 		if key == noEntry then return noEntry
 		let entry = deliveryEntered(key)
 		if entry == noEntry then return noEntry
-		let held = usersEntered(entry, users: entryWaitingOffset)
+		let held = usersEntered(__Raw.addressFromBits(entry), users: entryWaitingOffset)
 		deliveryLeft(entry)
 		return entry if held else noEntry
 	end 'eventKeyHeld'
 
 	function eventKeyDone(entry Count)
-		usersLeft(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
+		usersLeft(__Raw.addressFromBits(entry), users: entryWaitingOffset, sem: entryCloseSemOffset)
 	end 'eventKeyDone'
 
 	// The answers of a debugger's wait for what its system has for it, numbered as stdlib's MachExceptionArrival and
@@ -939,22 +955,24 @@ end 'eventKeyed'
 	end 'arrivalOf'
 #endif
 
-// deliveryDone counts a take out of the delivery of an event of an entry, and gives the entry back where the take is to (an
-// orphan's that it reaped), which it could not while counted in.
-function deliveryDone(scheduler Count, entry Count, giving bool)
-	deliveryLeft(entry)
-	if giving then entryGive(scheduler, entry: entry)
-end 'deliveryDone'
+#if not os(Wasi)
+	// deliveryDone counts a take out of the delivery of an event of an entry, and gives the entry back where the take is to (an
+	// orphan's that it reaped), which it could not while counted in.
+	function deliveryDone(scheduler Count, entry Count, giving bool)
+		deliveryLeft(entry)
+		if giving then entryGive(scheduler, entry: entry)
+	end 'deliveryDone'
 
-// deliveryLeft counts a take out of the delivery of an event of an entry. Where that leaves no take delivering and a release waits
-// for it (entryGive), it wakes the release: Go's lock_sema.go notewakeup, with the note's key the release's context.
-function deliveryLeft(entry Count)
-	let before = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: stepDown)
-	if (before and deliveringMask) != 1 then return
-	if __Raw.loadAcquire(entry, offset: entryGiveNoteOffset) == noThread then return
-	let giver = __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: noThread)
-	if giver != noThread then semawakeup(threadBlock(giver))
-end 'deliveryLeft'
+	// deliveryLeft counts a take out of the delivery of an event of an entry. Where that leaves no take delivering and a release waits
+	// for it (entryGive), it wakes the release: Go's lock_sema.go notewakeup, with the note's key the release's context.
+	function deliveryLeft(entry Count)
+		let before = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: stepDown)
+		if (before and deliveringMask) != 1 then return
+		if __Raw.loadAcquire(entry, offset: entryGiveNoteOffset) == noThread then return
+		let giver = __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: noThread)
+		if giver != noThread then semawakeup(threadBlock(__Raw.addressFromBits(giver)))
+	end 'deliveryLeft'
+#endif
 
 // freeListOf is the offset in the scheduler's record of the free list that an entry of a kind is taken from and given back to: a
 // process's entries have a list of their own, since a notification that the system keeps for one of them may arrive after the
@@ -968,53 +986,55 @@ function freeListOf(kind Count) returns Count
 	return schedEntryFreeOffset
 end 'freeListOf'
 
-// entryTake is an entry of a kind from its free list, or the first of a new block of them, made for good. Its state words start
-// empty: an edge its last owner kept is never its new owner's, whose arm it would post at once with nothing come. They are stored by
-// release, since a cancel may still look at a state word of the last owner's whose wait has just ended (cancelEventWait).
-function entryTake(scheduler Count, kind Count, handle Count) returns Count
-	let list = freeListOf(kind)
-	lock(scheduler, offset: schedLockOffset)
-	var entry = listPop(scheduler, head: list, link: entryLinkOffset)
-	unlock(scheduler, offset: schedLockOffset)
-	if entry == noEntry then entry = entryBlockMake(scheduler, list: list)
-	__Raw.storeRelease(entry, offset: eventRead, value: eventNobody)
-	__Raw.storeRelease(entry, offset: eventWrite, value: eventNobody)
-	__Raw.storeWord(entry, offset: entryHandleOffset, value: handle)
-	__Raw.storeWord(entry, offset: entryClosingOffset, value: unset)
-	__Raw.storeWord(entry, offset: entryWaitingOffset, value: 0)
-	__Raw.storeWord(entry, offset: entryLinkOffset, value: noEntry)
-	__Raw.storeWord(entry, offset: entryOrphanOffset, value: 0)
-	__Raw.storeWord(entry, offset: entryEventErrOffset, value: 0)
-	__Raw.storeWord(entry, offset: entryReadExpiredOffset, value: unset)
-	__Raw.storeRelease(entry, offset: entryKindOffset, value: kind)
-	return entry
-end 'entryTake'
+#if not os(Wasi)
+	// entryTake is an entry of a kind from its free list, or the first of a new block of them, made for good. Its state words start
+	// empty: an edge its last owner kept is never its new owner's, whose arm it would post at once with nothing come. They are stored by
+	// release, since a cancel may still look at a state word of the last owner's whose wait has just ended (cancelEventWait).
+	function entryTake(scheduler Count, kind Count, handle Count) returns Count
+		let list = freeListOf(kind)
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		var entry = listPop(__Raw.addressFromBits(scheduler), head: list, link: entryLinkOffset)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		if entry == __Raw.nullAddress() then entry = __Raw.addressFromBits(entryBlockMake(scheduler, list: list))
+		__Raw.storeRelease(__Raw.addressBits(entry), offset: eventRead, value: eventNobody)
+		__Raw.storeRelease(__Raw.addressBits(entry), offset: eventWrite, value: eventNobody)
+		__Raw.storeWord(__Raw.addressBits(entry), offset: entryHandleOffset, value: handle)
+		__Raw.storeWord(__Raw.addressBits(entry), offset: entryClosingOffset, value: unset)
+		__Raw.storeWord(__Raw.addressBits(entry), offset: entryWaitingOffset, value: 0)
+		__Raw.storeWord(__Raw.addressBits(entry), offset: entryLinkOffset, value: noEntry)
+		__Raw.storeWord(__Raw.addressBits(entry), offset: entryOrphanOffset, value: 0)
+		__Raw.storeWord(__Raw.addressBits(entry), offset: entryEventErrOffset, value: 0)
+		__Raw.storeWord(__Raw.addressBits(entry), offset: entryReadExpiredOffset, value: unset)
+		__Raw.storeRelease(__Raw.addressBits(entry), offset: entryKindOffset, value: kind)
+		return __Raw.addressBits(entry)
+	end 'entryTake'
 
-// entryBlockMake makes a page of entries, zeroed, which the runtime keeps for the life of the process: the room of its first entry is
-// the page's header, whose word links it to the page made before it on the scheduler's list of pages (schedEntryPagesOffset), which
-// the dump walks (dump.maxon); it gives the entry after the header, and puts the rest on a free list (the offset of the scheduler's
-// record that holds its first), the first of them first. Entries of a page of their own, a page being aligned to a line and
-// eventEntryBytes whole lines, lie on lines that no record of another kind (a green thread's, a group's) shares, which carving
-// them among those would not keep: the poller and the processors write an entry's words as its connection is used, and the
-// neighbours of an entry are other connections'. A new entry's sequence starts at 0, the page being zeroed; entryTake keeps it.
-function entryBlockMake(scheduler Count, list Count) returns Count
-	let page = keep(pageBytes)
-	let first = entryOfPage(page, slot: entryPageFirstSlot)
-	let second = entryOfPage(page, slot: entryPageFirstSlot + 1)
-	var last = second
-	for _ in entryPageFirstSlot + 2 upto entriesPerPage 'link'
-		let next = __Raw.wrappingAdd(last, right: eventEntryBytes)
-		__Raw.storeWord(last, offset: entryLinkOffset, value: next)
-		last = next
-	end 'link'
-	lock(scheduler, offset: schedLockOffset)
-	__Raw.storeWord(last, offset: entryLinkOffset, value: __Raw.loadWord(scheduler, offset: list))
-	__Raw.storeWord(scheduler, offset: list, value: second)
-	__Raw.storeWord(page, offset: entryPageNextOffset, value: __Raw.loadWord(scheduler, offset: schedEntryPagesOffset))
-	__Raw.storeRelease(scheduler, offset: schedEntryPagesOffset, value: page)
-	unlock(scheduler, offset: schedLockOffset)
-	return first
-end 'entryBlockMake'
+	// entryBlockMake makes a page of entries, zeroed, which the runtime keeps for the life of the process: the room of its first entry is
+	// the page's header, whose word links it to the page made before it on the scheduler's list of pages (schedEntryPagesOffset), which
+	// the dump walks (dump.maxon); it gives the entry after the header, and puts the rest on a free list (the offset of the scheduler's
+	// record that holds its first), the first of them first. Entries of a page of their own, a page being aligned to a line and
+	// eventEntryBytes whole lines, lie on lines that no record of another kind (a green thread's, a group's) shares, which carving
+	// them among those would not keep: the poller and the processors write an entry's words as its connection is used, and the
+	// neighbours of an entry are other connections'. A new entry's sequence starts at 0, the page being zeroed; entryTake keeps it.
+	function entryBlockMake(scheduler Count, list Count) returns Count
+		let page = keep(pageBytes)
+		let first = __Raw.addressBits(entryOfPage(page, slot: entryPageFirstSlot))
+		let second = __Raw.addressBits(entryOfPage(page, slot: entryPageFirstSlot + 1))
+		var last = second
+		for _ in entryPageFirstSlot + 2 upto entriesPerPage 'link'
+			let next = __Raw.wrappingAdd(last, right: eventEntryBytes)
+			__Raw.storeWord(last, offset: entryLinkOffset, value: next)
+			last = next
+		end 'link'
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		__Raw.storeWord(last, offset: entryLinkOffset, value: __Raw.loadWord(scheduler, offset: list))
+		__Raw.storeWord(scheduler, offset: list, value: second)
+		__Raw.storeWord(__Raw.addressBits(page), offset: entryPageNextOffset, value: __Raw.loadWord(scheduler, offset: schedEntryPagesOffset))
+		__Raw.storeRelease(scheduler, offset: schedEntryPagesOffset, value: __Raw.addressBits(page))
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		return first
+	end 'entryBlockMake'
+#endif
 
 // entriesPerPage is how many entries' rooms a page of entries has, the header's among them, and entryPageFirstSlot the room of its
 // first entry, after the header.
@@ -1026,48 +1046,50 @@ let entryPageFirstSlot = 1 as Count
 let entryPageNextOffset = 0 as Count
 
 // entryOfPage is the entry in a room of a page.
-function entryOfPage(page Count, slot Count) returns Count
-	return __Raw.wrappingAdd(page, right: try slot * eventEntryBytes otherwise panic("an entry's room past memory"))
+function entryOfPage(page __Address, slot Count) returns __Address
+	return __Raw.displace(page, bytes: try slot * eventEntryBytes otherwise panic("an entry's room past memory"))
 end 'entryOfPage'
 
-// entryGive puts an entry on the free list, its state words as they are: its next take empties them. No event of its owner reaches
-// it once it is free (deliveriesDrained).
-function entryGive(scheduler Count, entry Count)
-	deliveriesDrained(scheduler, entry: entry)
-	entryListed(scheduler, entry: entry)
-end 'entryGive'
+#if not os(Wasi)
+	// entryGive puts an entry on the free list, its state words as they are: its next take empties them. No event of its owner reaches
+	// it once it is free (deliveriesDrained).
+	function entryGive(scheduler Count, entry Count)
+		deliveriesDrained(scheduler, entry: entry)
+		entryListed(scheduler, entry: entry)
+	end 'entryGive'
 
-// entryListed puts an entry whose deliveries are drained on the free list.
-function entryListed(scheduler Count, entry Count)
-	let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
-	__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)
-	lock(scheduler, offset: schedLockOffset)
-	listPush(scheduler, head: list, item: entry, link: entryLinkOffset)
-	unlock(scheduler, offset: schedLockOffset)
-	testStateChanged(scheduler)
-end 'entryListed'
+	// entryListed puts an entry whose deliveries are drained on the free list.
+	function entryListed(scheduler Count, entry Count)
+		let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
+		__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		listPush(__Raw.addressFromBits(scheduler), head: list, item: __Raw.addressFromBits(entry), link: entryLinkOffset)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
+		testStateChanged(__Raw.addressFromBits(scheduler))
+	end 'entryListed'
 
-// deliveriesDrained makes every key of an entry so far an old one: it advances the entry's sequence and then waits until no take is
-// delivering an event of it. A take that counted itself in before the advance has delivered by then, and one after it finds its key
-// old. The wait is Go's lock_sema.go notesleep on entryGiveNoteOffset, whose key is this thread's context, which the take that
-// leaves the count at 0 wakes (deliveryLeft); a wake that a later take makes is looked at again, so the note is set before each look.
-function deliveriesDrained(scheduler Count, entry Count)
-	__Raw.askWholeStack()
-	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: sequenceStep)
-	let block = semaBlock(__Raw.threadContext())
-	while true 'delivering'
-		_ = __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: __Raw.threadContext())
-		if (__Raw.loadAcquire(entry, offset: entrySequenceOffset) and deliveringMask) == 0 'none'
-			// A take that counted itself out since the note was set took it and wakes this once: the wake is consumed here.
-			if __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: noThread) == noThread then semasleep(block)
-			break 'delivering'
-		end 'none'
-		#if os(Linux) or os(macOS)
-			testMarkOnce(scheduler, hold: testHoldDeliveringRead, mark: testReleaseDraining)
-		#endif
-		semasleep(block)
-	end 'delivering'
-end 'deliveriesDrained'
+	// deliveriesDrained makes every key of an entry so far an old one: it advances the entry's sequence and then waits until no take is
+	// delivering an event of it. A take that counted itself in before the advance has delivered by then, and one after it finds its key
+	// old. The wait is Go's lock_sema.go notesleep on entryGiveNoteOffset, whose key is this thread's context, which the take that
+	// leaves the count at 0 wakes (deliveryLeft); a wake that a later take makes is looked at again, so the note is set before each look.
+	function deliveriesDrained(scheduler Count, entry Count)
+		__Raw.askWholeStack()
+		_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: sequenceStep)
+		let block = semaBlock(__Raw.threadContextRecord())
+		while true 'delivering'
+			_ = __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: __Raw.threadContext())
+			if (__Raw.loadAcquire(entry, offset: entrySequenceOffset) and deliveringMask) == 0 'none'
+				// A take that counted itself out since the note was set took it and wakes this once: the wake is consumed here.
+				if __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: noThread) == noThread then semasleep(block)
+				break 'delivering'
+			end 'none'
+			#if os(Linux) or os(macOS)
+				testMarkOnce(__Raw.addressFromBits(scheduler), hold: testHoldDeliveringRead, mark: testReleaseDraining)
+			#endif
+			semasleep(block)
+		end 'delivering'
+	end 'deliveriesDrained'
+#endif
 
 #if os(Windows) or os(macOS)
 	// eventWaitCut is a delay of a take that waits, cut to the longest wait the system is given.
@@ -1093,7 +1115,7 @@ function eventWaitArgument(context Count, delay Count) returns Count
 	#endif
 	#if os(macOS)
 		if delay != takeEventsNoWait then return noTimeout
-		let timeout = __Raw.wrappingAdd(threadBlock(context), right: threadBlockClockOffset)
+		let timeout = __Raw.wrappingAdd(__Raw.addressBits(threadBlock(__Raw.addressFromBits(context))), right: threadBlockClockOffset)
 		__Raw.storeWord(timeout, offset: 0, value: 0)
 		__Raw.storeWord(timeout, offset: wordBytes, value: 0)
 		return timeout
@@ -1122,12 +1144,12 @@ let eventTimerKey = 3 as Count
 	// eventsWaited waits up to delay nanoseconds for events when none is ready, takes them into the thread's block and gives their
 	// count, 0 when the wait ended with none, at its timeout or a signal. A timed wait arms the wait timer, whose expiry, when the
 	// wait took nothing else, is that timeout: the take waits again for any time left (takeEvents), as from a system's timeout.
-	function eventsWaited(context Count, delay Count) returns Count
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let events = __Raw.wrappingAdd(threadBlock(context), right: threadBlockEventsOffset)
+	function eventsWaited(context __Address, delay Count) returns Count
+		let scheduler = __Raw.loadWord(__Raw.addressBits(context), offset: contextSchedulerOffset)
+		let events = __Raw.wrappingAdd(__Raw.addressBits(threadBlock(context)), right: threadBlockEventsOffset)
 		let timed = delay != takeEventsForever and delay != takeEventsNoWait
-		if timed then eventTimerArm(context, scheduler: scheduler, delay: delay)
-		let got = eventQueueWait(context, scheduler: scheduler, events: events, delay: delay)
+		if timed then eventTimerArm(__Raw.addressBits(context), scheduler: scheduler, delay: delay)
+		let got = eventQueueWait(__Raw.addressBits(context), scheduler: scheduler, events: events, delay: delay)
 		if timed and got == 1 and __Raw.loadWord(events, offset: eventKeyOffset) == eventTimerKey then return 0
 		return got
 	end 'eventsWaited'
@@ -1137,19 +1159,19 @@ let eventTimerKey = 3 as Count
 // threads it readied (eventsTakenOn). A wait for a deadline that the system ends before it with nothing taken waits again for the
 // time left (timeLeft), Linux's wait timer's expiry alone being such an end (eventsWaited); one that took anything, a break or
 // Windows' wait timer's expiry among them, ends the take.
-function takeEvents(context Count, delay Count) returns Count
+function takeEvents(context __Address, delay Count) returns __Address
 	#if os(Windows) or os(Linux) or os(macOS)
-		if takeSilenced(context, delay: delay) then return noGreen
+		if takeSilenced(__Raw.addressBits(context), delay: delay) then return __Raw.nullAddress()
 		if delay == takeEventsForever or delay == takeEventsNoWait 'untimed'
-			return eventsTakenOn(context, delay: delay, got: eventsWaited(context, delay: delay))
+			return __Raw.addressFromBits(eventsTakenOn(__Raw.addressBits(context), delay: delay, got: eventsWaited(context, delay: delay)))
 		end 'untimed'
 		let deadline = __Raw.wrappingAdd(nanotime(context), right: delay)
-		var left = timeLeft(context, deadline: deadline)
+		var left = timeLeft(__Raw.addressBits(context), deadline: deadline)
 		while true 'wait'
 			let got = eventsWaited(context, delay: left)
-			if got != 0 or left == takeEventsNoWait then return eventsTakenOn(context, delay: left, got: got)
-			left = timeLeft(context, deadline: deadline)
-			if left == takeEventsNoWait then return noGreen
+			if got != 0 or left == takeEventsNoWait then return __Raw.addressFromBits(eventsTakenOn(__Raw.addressBits(context), delay: left, got: got))
+			left = timeLeft(__Raw.addressBits(context), deadline: deadline)
+			if left == takeEventsNoWait then return __Raw.nullAddress()
 		end 'wait'
 		panic("a take of the event queue for a deadline left its loop")
 	#endif
@@ -1163,18 +1185,20 @@ let heldTakeMicros = 1000 as Count
 
 let heldTakeNanos = heldTakeMicros * nanosPerMicro
 
-// takeSilenced is whether a test's hold (testHoldTake) has the take find nothing, as Go's netpoll finds nothing in a queue that the
-// system has not filled yet: the system is not asked, so what it holds stays in it. A take that waits sleeps for the time it was
-// given, at most heldTakeNanos, and no break of its wait reaches it, so its claimant looks at the timers again and again.
-function takeSilenced(context Count, delay Count) returns bool
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if not testHeld(scheduler, bits: testHoldTake) then return false
-	testMarkOnce(scheduler, hold: testHoldTake, mark: testTakeSilenced)
-	if delay == takeEventsNoWait then return true
-	let micros = heldTakeMicros if delay >= heldTakeNanos else __Raw.wrappingAdd(delay, right: nanosPerMicro - 1) / nanosPerMicro
-	sleepMicros(context, micros: micros)
-	return true
-end 'takeSilenced'
+#if not os(Wasi)
+	// takeSilenced is whether a test's hold (testHoldTake) has the take find nothing, as Go's netpoll finds nothing in a queue that the
+	// system has not filled yet: the system is not asked, so what it holds stays in it. A take that waits sleeps for the time it was
+	// given, at most heldTakeNanos, and no break of its wait reaches it, so its claimant looks at the timers again and again.
+	function takeSilenced(context Count, delay Count) returns bool
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		if not testHeld(__Raw.addressFromBits(scheduler), bits: testHoldTake) then return false
+		testMarkOnce(__Raw.addressFromBits(scheduler), hold: testHoldTake, mark: testTakeSilenced)
+		if delay == takeEventsNoWait then return true
+		let micros = heldTakeMicros if delay >= heldTakeNanos else __Raw.wrappingAdd(delay, right: nanosPerMicro - 1) / nanosPerMicro
+		sleepMicros(__Raw.addressFromBits(context), micros: micros)
+		return true
+	end 'takeSilenced'
+#endif
 
 // eventsTakenOn is eventsTaken of the got events in the thread's block, and while those readied nothing and the event queue may hold
 // more that has come, of what it holds, taken without waiting: so a take that gives no green thread found none that an event which had
@@ -1185,7 +1209,7 @@ function eventsTakenOn(context Count, delay Count, got Count) returns Count
 		var more = false
 		var list = eventsTaken(context, delay: delay, got: got, more: more)
 		while list == noGreen and more 'more'
-			let next = eventsWaited(context, delay: takeEventsNoWait)
+			let next = eventsWaited(__Raw.addressFromBits(context), delay: takeEventsNoWait)
 			list = eventsTaken(context, delay: takeEventsNoWait, got: next, more: more)
 		end 'more'
 		return list
@@ -1195,16 +1219,18 @@ function eventsTakenOn(context Count, delay Count, got Count) returns Count
 	#endif
 end 'eventsTakenOn'
 
-// eventWaiterDone ends one green thread's or one armed record's count among the event waiters, for a party that is not the
-// take that delivers it: a wait that ended another way, an arm taken back.
-function eventWaiterDone(scheduler Count)
-	_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: stepDown)
-	breakIdlePoller(scheduler)
-end 'eventWaiterDone'
+#if not os(Wasi)
+	// eventWaiterDone ends one green thread's or one armed record's count among the event waiters, for a party that is not the
+	// take that delivers it: a wait that ended another way, an arm taken back.
+	function eventWaiterDone(scheduler Count)
+		_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: stepDown)
+		breakIdlePoller(__Raw.addressFromBits(scheduler))
+	end 'eventWaiterDone'
+#endif
 
 // takeEventsAtOnce is a take that does not wait: what the thread that waits in the event queue was waiting for may have gone
 // with it.
-function takeEventsAtOnce(context Count, scheduler Count) returns Count
+function takeEventsAtOnce(context __Address, scheduler __Address) returns __Address
 	let list = takeEvents(context, delay: takeEventsNoWait)
 	breakIdlePoller(scheduler)
 	return list
@@ -1213,11 +1239,11 @@ end 'takeEventsAtOnce'
 // takeEventsHeld is takeEventsAtOnce under the held schedule (scheduleHeld): the processor waits, still held, for an event that
 // readies a green thread, until the earliest timer is due, where Go's findRunnable looks once and gives its processor up. A break or an
 // event that readies none is no end of the wait while a green thread still waits.
-function takeEventsHeld(context Count, scheduler Count) returns Count
+function takeEventsHeld(context __Address, scheduler __Address) returns __Address
 	while true 'wait'
 		let delay = takeDelayUntil(context, next: timersNext(scheduler))
 		let list = takeEvents(context, delay: delay)
-		if list != noGreen or delay == takeEventsNoWait or not eventsToTake(scheduler) then return list
+		if list != __Raw.nullAddress() or delay == takeEventsNoWait or not eventsToTake(scheduler) then return list
 	end 'wait'
 end 'takeEventsHeld'
 
@@ -1226,15 +1252,15 @@ end 'takeEventsHeld'
 // and stop, which is where the scheduler can find that no thread runs (checkDead). The claim of the event queue
 // (schedLastTakeOffset, 0 while a thread waits, or is about to) is read after the count dropped, and the claim reads the count
 // again after it is made (waitInEventQueue), so one of the two sees the other.
-function breakIdlePoller(scheduler Count)
-	if __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 or timersNext(scheduler) != noTimer then return
-	if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
+function breakIdlePoller(scheduler __Address)
+	if __Raw.loadAcquireAt(scheduler, offset: schedEventWaitersOffset) > 0 or timersNext(scheduler) != noTimer then return
+	if __Raw.loadAcquireAt(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
 end 'breakIdlePoller'
 
 // breakEventWait ends the wait of the thread in the event queue, once for any number of breaks before it takes one.
-function breakEventWait(scheduler Count)
+function breakEventWait(scheduler __Address)
 	#if os(Windows) or os(Linux) or os(macOS)
-		if __Raw.compareExchange(scheduler, offset: schedEventWakeSigOffset, expected: unset, desired: set) != unset 'sent'
+		if __Raw.compareExchangeAt(scheduler, offset: schedEventWakeSigOffset, expected: unset, desired: set) != unset 'sent'
 			return
 		end 'sent'
 		sendBreak(scheduler)
@@ -1251,7 +1277,7 @@ end 'breakEventWait'
 function tookBreak(scheduler Count, delay Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		if delay == takeEventsNoWait 'passOn'
-			sendBreak(scheduler)
+			sendBreak(__Raw.addressFromBits(scheduler))
 			return
 		end 'passOn'
 		__Raw.storeRelease(scheduler, offset: schedEventWakeSigOffset, value: unset)
@@ -1350,20 +1376,20 @@ end 'tookBreak'
 	// initEventQueue makes the completion port and finds ntdll's three calls of a wait completion packet, all of them or none, which
 	// the wait timer and the watch of a process's exit tie to the port. Every Windows from 8 on has them, Windows 10 being the floor of
 	// a program that runs a child; they are found by name since a build of Wine may lack them.
-	function initEventQueue(scheduler Count)
+	function initEventQueue(scheduler __Address)
 		let port = __Raw.callImport4("CreateIoCompletionPort", arg1: invalidHandle, arg2: 0, arg3: 0, arg4: anyConcurrency)
 		if port == 0 then panic("cannot make the event queue's completion port")
-		__Raw.storeWord(scheduler, offset: schedEventQueueOffset, value: port)
+		__Raw.storeWord(__Raw.addressBits(scheduler), offset: schedEventQueueOffset, value: port)
 		let native = libraryLoaded("ntdll.dll")
 		let create = libraryFunction(native, name: "NtCreateWaitCompletionPacket")
 		let associate = libraryFunction(native, name: "NtAssociateWaitCompletionPacket")
 		let cancel = libraryFunction(native, name: "NtCancelWaitCompletionPacket")
 		if create != 0 and associate != 0 and cancel != 0 'packets'
-			__Raw.storeWord(scheduler, offset: schedWaitCreateOffset, value: create)
-			__Raw.storeWord(scheduler, offset: schedWaitAssociateOffset, value: associate)
-			__Raw.storeWord(scheduler, offset: schedWaitCancelOffset, value: cancel)
+			__Raw.storeWord(__Raw.addressBits(scheduler), offset: schedWaitCreateOffset, value: create)
+			__Raw.storeWord(__Raw.addressBits(scheduler), offset: schedWaitAssociateOffset, value: associate)
+			__Raw.storeWord(__Raw.addressBits(scheduler), offset: schedWaitCancelOffset, value: cancel)
 		end 'packets'
-		initWaitTimer(scheduler)
+		initWaitTimer(__Raw.addressBits(scheduler))
 	end 'initEventQueue'
 
 	// initWaitTimer makes what ends the wait of the thread in the event queue at the earliest timer's time and not at the next tick
@@ -1427,7 +1453,7 @@ end 'tookBreak'
 		let cancelled = waitPacketCancelled(scheduler, packet: packet)
 		if cancelled == statusPending then return packetUntied
 		if cancelled != statusSuccess and cancelled != statusCancelled then panic("runtime: the system refused to cancel the event queue's wait packet")
-		let timer = noTimerHandle if testHeld(scheduler, bits: testRefuseQueueTimer) else __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
+		let timer = noTimerHandle if testHeld(__Raw.addressFromBits(scheduler), bits: testRefuseQueueTimer) else __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
 		if not armWaitableTimer(timer, units: delay / waitTimerUnitNanos) then panic("runtime: the system refused to set the event queue's wait timer")
 		let tie = waitPacketAssociated(scheduler, packet: packet, object: timer, key: eventTimerKey)
 		if tie == packetUntied then panic("runtime: the system refused to tie the event queue's wait timer to its port")
@@ -1465,19 +1491,19 @@ end 'tookBreak'
 	// their count, 0 when the wait ended with none. A timed wait whose wait timer's packet is tied to the port has no timeout: the
 	// packet's completion is the deadline, which the system's timeout, counted on the interrupt clock from its last tick, can come
 	// before.
-	function eventsWaited(context Count, delay Count) returns Count
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let entries = __Raw.wrappingAdd(threadBlock(context), right: threadBlockEventsOffset)
+	function eventsWaited(context __Address, delay Count) returns Count
+		let scheduler = __Raw.loadWord(__Raw.addressBits(context), offset: contextSchedulerOffset)
+		let entries = __Raw.wrappingAdd(__Raw.addressBits(threadBlock(context)), right: threadBlockEventsOffset)
 		var got = 0 as Count
-		var wait = eventWaitArgument(context, delay: delay)
+		var wait = eventWaitArgument(__Raw.addressBits(context), delay: delay)
 		if delay != takeEventsForever and delay != takeEventsNoWait 'timed'
 			let tie = eventTimerQueue(scheduler, delay: eventWaitCut(delay))
 			if tie == packetSignalled then return 0
 			if tie == packetTied then wait = eventWaitForeverMillis
 		end 'timed'
-		if wait != 0 then markAsleep(context)
+		if wait != 0 then markAsleep(__Raw.addressBits(context))
 		let ok = dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: entries, arg3: eventSlots, arg4: __Raw.addressOf(got), arg5: wait, arg6: notAlertable))
-		if wait != 0 then markAwake(context)
+		if wait != 0 then markAwake(__Raw.addressBits(context))
 		if ok == 0 'none'
 			if dword(__Raw.callImport0("GetLastError")) == waitTimeout then return 0
 			panic("the event queue's wait failed")
@@ -1493,7 +1519,7 @@ end 'tookBreak'
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
 		more = got == eventSlots
-		var entry = __Raw.wrappingAdd(threadBlock(context), right: threadBlockEventsOffset)
+		var entry = __Raw.wrappingAdd(__Raw.addressBits(threadBlock(__Raw.addressFromBits(context))), right: threadBlockEventsOffset)
 		for i in 0 upto got 'entries'
 			let key = __Raw.loadWord(entry, offset: windowsEntryKeyOffset)
 			if key == eventBreakKey 'break'
@@ -1504,7 +1530,7 @@ end 'tookBreak'
 				end 'poll' else if key == eventTimerKey 'timer'
 					// The wait timer's expiry ends the wait and names no event: the thread looks at its timers. A take that did not wait
 					// passes it on, as tookBreak passes a break on: the thread that waits in the event queue has no timeout but it.
-					if delay == takeEventsNoWait then breakEventWait(scheduler)
+					if delay == takeEventsNoWait then breakEventWait(__Raw.addressFromBits(scheduler))
 				end 'timer' else 'operation'
 					list = eventQueuedForCompletion(scheduler, entry: entry, key: key, list: list)
 				end 'operation'
@@ -1550,8 +1576,8 @@ end 'tookBreak'
 	end 'completionQueued'
 
 	// sendBreak breaks the wait of the thread in the event queue.
-	function sendBreak(scheduler Count)
-		postCompletion(scheduler, key: eventBreakKey)
+	function sendBreak(scheduler __Address)
+		postCompletion(__Raw.addressBits(scheduler), key: eventBreakKey)
 	end 'sendBreak'
 
 	function postCompletion(scheduler Count, key Count)
@@ -1563,21 +1589,21 @@ end 'tookBreak'
 	// entryRegister associates a handle with the port, its completions keyed by its entry (entryKey), an operation that completes
 	// at once posting none; a handle that cannot be so is refused before it is associated, since a handle is associated
 	// for as long as it is open.
-	function entryRegister(scheduler Count, entry Count) returns bool
-		let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
+	function entryRegister(scheduler __Address, entry __Address) returns bool
+		let handle = __Raw.loadWord(__Raw.addressBits(entry), offset: entryHandleOffset)
 		if dword(__Raw.callImport2("SetFileCompletionNotificationModes", arg1: handle, arg2: skipOnSuccess)) == 0 'modes'
 			return false
 		end 'modes'
-		return __Raw.callImport4("CreateIoCompletionPort", arg1: handle, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: entryKey(entry), arg4: anyConcurrency) != 0
+		return __Raw.callImport4("CreateIoCompletionPort", arg1: handle, arg2: __Raw.loadWord(__Raw.addressBits(scheduler), offset: schedEventQueueOffset), arg3: entryKey(__Raw.addressBits(entry)), arg4: anyConcurrency) != 0
 	end 'entryRegister'
 
 	// entryUnregister unties the wait packet of a waitable object's entry (waitPacketUntie), before the entry is given back. A
 	// handle leaves the port when it is closed, and no operation of it may be in flight, whose OVERLAPPED the kernel would write into
 	// the entry of the next owner.
-	function entryUnregister(scheduler Count, entry Count)
-		let kind = __Raw.loadWord(entry, offset: entryKindOffset)
-		if isPacketKind(kind) then waitPacketUntie(scheduler, entry: entry)
-		if kind == entryKindHandle and __Raw.loadAcquire(entry, offset: entryPendingOffset) != 0 'inFlight'
+	function entryUnregister(scheduler __Address, entry __Address)
+		let kind = __Raw.loadWord(__Raw.addressBits(entry), offset: entryKindOffset)
+		if isPacketKind(kind) then waitPacketUntie(__Raw.addressBits(scheduler), entry: __Raw.addressBits(entry))
+		if kind == entryKindHandle and __Raw.loadAcquire(__Raw.addressBits(entry), offset: entryPendingOffset) != 0 'inFlight'
 			panic("runtime: an event entry is given back while an operation of its handle is in flight")
 		end 'inFlight'
 	end 'entryUnregister'
@@ -1650,13 +1676,13 @@ end 'tookBreak'
 
 	// Go's execIO has only the owner. A watcher shares its entry until it leaves but never drains or cancels the operation.
 	function eventWaitBeside(entry Count, mode Count, deadline Count) returns Count
-		if not usersEntered(entry, users: entryWaitingOffset) then return eventClosed
+		if not usersEntered(__Raw.addressFromBits(entry), users: entryWaitingOffset) then return eventClosed
 		if __Raw.loadWord(entry, offset: entryKindOffset) != entryKindHandle then panic("runtime: watching a completion on an entry without operations")
 		let scheduler = schedulerOfThread()
-		_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: 1)
+		_ = __Raw.atomicAdd(__Raw.addressBits(scheduler), offset: schedEventWaitersOffset, value: 1)
 		let status = watchCompletion(entry, mode: mode, deadline: deadline)
-		eventWaiterDone(scheduler)
-		usersLeft(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
+		eventWaiterDone(__Raw.addressBits(scheduler))
+		usersLeft(__Raw.addressFromBits(entry), users: entryWaitingOffset, sem: entryCloseSemOffset)
 		return status
 	end 'eventWaitBeside'
 
@@ -1667,15 +1693,15 @@ end 'tookBreak'
 		endHold(true, hold: testHoldBeside)
 		let context = __Raw.threadContext()
 		let g = greenCurrent()
-		_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(entry, right: mode))
-		if deadline != eventNoDeadline then _ = greenTimerArm(context, g: g, due: deadline, checkCancel: false)
-		let seen = __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: g)
+		_ = __Raw.atomicExchange(__Raw.addressBits(g), offset: greenEventOffset, value: __Raw.wrappingAdd(entry, right: mode))
+		if deadline != eventNoDeadline then _ = greenTimerArm(__Raw.addressFromBits(context), g: g, due: deadline, checkCancel: false)
+		let seen = __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: __Raw.addressBits(g))
 		if seen == eventNobody 'published'
 			// An owner that took the packet before publication owes no further wake. A later packet readies us.
 			let late = eventPrepare(entry, mode: mode, deadline: deadline, cancels: true)
 			if late != eventReady or not operationInFlight(entry, mode: mode) 'retract'
-				if __Raw.compareExchange(entry, offset: mode, expected: g, desired: eventNobody) == g 'ours'
-					waitUnpublished(g, deadline: deadline)
+				if __Raw.compareExchange(entry, offset: mode, expected: __Raw.addressBits(g), desired: eventNobody) == __Raw.addressBits(g) 'ours'
+					waitUnpublished(__Raw.addressBits(g), deadline: deadline)
 					return late
 				end 'ours'
 			end 'retract'
@@ -1683,7 +1709,7 @@ end 'tookBreak'
 		end 'published' else if seen != eventQueued 'another'
 			panic("runtime: two waits beside one operation")
 		end 'another'
-		waitUnpublished(g, deadline: deadline)
+		waitUnpublished(__Raw.addressBits(g), deadline: deadline)
 		let state = observedWake(entry, mode: mode)
 		if state == eventQueued then return eventReady
 		if isCancelled(g) or state == eventClaimedByCancel then return eventCancelled
@@ -1736,11 +1762,11 @@ end 'tookBreak'
 	end 'cancelPending'
 
 	// entryUserNew has nothing to make: a user event is a packet posted to the port, keyed by its entry.
-	function entryUserNew(scheduler Count, entry Count) returns Count
+	function entryUserNew(scheduler __Address, entry __Address) returns Count
 		return 0
 	end 'entryUserNew'
 
-	function entryUserFree(scheduler Count, entry Count)
+	function entryUserFree(scheduler __Address, entry __Address)
 	end 'entryUserFree'
 
 	// eventSignal signals a user event's entry with a completion packet whose key is the entry's, from any thread.
@@ -1753,11 +1779,11 @@ end 'tookBreak'
 	// reported ready once the child itself has exited, whatever the rest of the tree does; the outer job's members are the tree that its
 	// end ends. Without wait packets the program stops: a wait that polled instead would be a different wait.
 	function eventChildNew(process Count, tree Count) returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
-		if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) == 0 'missing'
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
+		if __Raw.loadWord(__Raw.addressBits(scheduler), offset: schedWaitCreateOffset) == 0 'missing'
 			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 10, the floor of a program that runs a child, has")
 		end 'missing'
-		let entry = objectWatched(scheduler, kind: entryKindProcess, handle: tree, object: process)
+		let entry = objectWatched(__Raw.addressBits(scheduler), kind: entryKindProcess, handle: tree, object: process)
 		if entry == noEntry then treeClosed(tree)
 		return entry
 	end 'eventChildNew'
@@ -1765,7 +1791,7 @@ end 'tookBreak'
 	// eventObjectNew gives the event entry of the waits for a waitable object, tied to none yet (eventObjectTied); eventForget gives it
 	// back, or eventRelease where no wait on it can be in progress, before the object's handle is closed.
 	function eventObjectNew() returns Count
-		return entryTake(schedulerOf(__Raw.threadContext()), kind: entryKindObject, handle: noObject)
+		return entryTake(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))), kind: entryKindObject, handle: noObject)
 	end 'eventObjectNew'
 
 	// noObject is the handle word of an entry whose object its owner keeps (entryWaitObjectOffset has it while the entry is tied).
@@ -1778,16 +1804,16 @@ end 'tookBreak'
 	// auto-reset one's goes to whichever tie it finds. No wait on the entry may be in progress. Go has no counterpart: its one wait
 	// packet is its timer's (netpollQueueTimer), which it cancels and ties anew so.
 	function eventObjectTied(entry Count, object Count) returns bool
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		if __Raw.loadAcquire(entry, offset: entryPacketOffset) != noPacket 'again'
-			if usersCount(entry, users: entryWaitingOffset) != 0 then panic("runtime: an event entry is tied anew while a wait on it is in progress")
-			waitPacketUntie(scheduler, entry: entry)
-			deliveriesDrained(scheduler, entry: entry)
+			if usersCount(__Raw.addressFromBits(entry), users: entryWaitingOffset) != 0 then panic("runtime: an event entry is tied anew while a wait on it is in progress")
+			waitPacketUntie(__Raw.addressBits(scheduler), entry: entry)
+			deliveriesDrained(__Raw.addressBits(scheduler), entry: entry)
 			__Raw.storeRelease(entry, offset: eventRead, value: eventNobody)
 		end 'again'
-		let packet = waitPacketMade(scheduler)
+		let packet = waitPacketMade(__Raw.addressBits(scheduler))
 		if packet == noPacket then return false
-		let outcome = waitPacketAssociated(scheduler, packet: packet, object: object, key: entryKey(entry))
+		let outcome = waitPacketAssociated(__Raw.addressBits(scheduler), packet: packet, object: object, key: entryKey(entry))
 		if outcome == packetUntied 'untied'
 			closeHandle(packet)
 			return false
@@ -1819,8 +1845,8 @@ end 'tookBreak'
 	// jobLimitsSet gives a job the limits whose flags a LimitFlags word names, and says whether the system took them.
 	function jobLimitsSet(job Count, flags Count) returns bool
 		let record = allocUncounted(jobRecordBytes)
-		__Raw.storeWord32(record, offset: jobLimitFlagsOffset, value: flags)
-		let taken = dword(__Raw.callImport4("SetInformationJobObject", arg1: job, arg2: jobExtendedLimitInformation, arg3: record, arg4: jobRecordBytes)) != 0
+		__Raw.storeWord32(__Raw.addressBits(record), offset: jobLimitFlagsOffset, value: flags)
+		let taken = dword(__Raw.callImport4("SetInformationJobObject", arg1: job, arg2: jobExtendedLimitInformation, arg3: __Raw.addressBits(record), arg4: jobRecordBytes)) != 0
 		freeUncounted(record)
 		return taken
 	end 'jobLimitsSet'
@@ -1894,8 +1920,8 @@ end 'tookBreak'
 	// exitWatchNew gives an entry of its own that is tied to a process's handle (opened with SYNCHRONIZE). A packet is tied to one object
 	// once, so a process that every wait of it has one for needs no job object, which a process joins one of only, and a foreign process
 	// cannot be put into one of ours. Where the system has no wait packets (initEventQueue) there is no entry.
-	function exitWatchNew(scheduler Count, process Count) returns Count
-		return objectWatched(scheduler, kind: entryKindExit, handle: process, object: process)
+	function exitWatchNew(scheduler __Address, process Count) returns Count
+		return objectWatched(__Raw.addressBits(scheduler), kind: entryKindExit, handle: process, object: process)
 	end 'exitWatchNew'
 
 	// exitWatchFree unties the packet of an entry and gives the entry back (entryUnregister).

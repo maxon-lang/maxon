@@ -83,7 +83,7 @@ end 'main'
 		ticksCounted(0)
 		let words = pipeReaderMade()
 		let reader = lotStarted(__Raw.codeAddress("pipeReaderMain"), argument: words, count: 1)
-		let thread = awaitWaitingThread(__Raw.wrappingAdd(words, right: pipeReaderContextOffset), withinNanos: testWaitsNanos)
+		let thread = __Raw.addressBits(awaitWaitingThread(__Raw.displace(words, bytes: pipeReaderContextOffset), withinNanos: testWaitsNanos))
 		__Raw.storeRelease(thread, offset: contextAsleepOffset, value: set)
 		__Raw.storeRelease(thread, offset: contextProfileMarkOffset, value: testMark)
 		testTick("a tick meets a thread that sleeps", thread: thread)
@@ -99,7 +99,7 @@ end 'main'
 		__Raw.storeWord(thread, offset: contextOwedOffset, value: 3 * testMillis)
 		testLook("owed three periods", thread: thread, due: 13 * testMillis)
 		testOwed(thread)
-		testNextCalls(thread)
+		testNextCalls(__Raw.addressFromBits(thread))
 		__Raw.storeWord(thread, offset: contextWaitSpOffset, value: 0)
 		testLook("believed once more", thread: thread, due: 22 * testMillis)
 		testRunsOn(thread)
@@ -131,20 +131,20 @@ end 'main'
 
 	// testNextCalls looks at a thread in nine ticks as if each found it in another call at the one place, on one processor or another, and
 	// has it stand in its own again.
-	function testNextCalls(thread Count)
-		let call = __Raw.loadWord(thread, offset: contextSyscallOffset)
-		let proc = __Raw.loadWord(thread, offset: contextProcOffset)
+	function testNextCalls(thread __Address)
+		let call = __Raw.loadWordAt(thread, offset: contextSyscallOffset)
+		let proc = __Raw.loadAddress(thread, offset: contextProcOffset)
 		var asked = 0 as Count
 		for i in 0 upto 9 'ticks'
 			// The number alone changes, or the processor alone.
-			if (i and 1) == 0 then __Raw.storeWord(thread, offset: contextSyscallOffset, value: __Raw.wrappingAdd(call, right: i + 1))
-			if (i and 1) == 1 then __Raw.storeWord(thread, offset: contextProcOffset, value: noProc if __Raw.loadWord(thread, offset: contextProcOffset) == proc else proc)
-			let until = __Raw.loadWord(thread, offset: contextWaitUntilOffset)
-			try usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: (14 + i) * testMillis, period: testPeriod, leftBefore: 0) otherwise ignore
-			if __Raw.loadWord(thread, offset: contextWaitUntilOffset) != until then asked = __Raw.wrappingAdd(asked, right: 1)
+			if (i and 1) == 0 then __Raw.storeWordAt(thread, offset: contextSyscallOffset, value: __Raw.wrappingAdd(call, right: i + 1))
+			if (i and 1) == 1 then __Raw.storeAddress(thread, offset: contextProcOffset, value: __Raw.nullAddress() if __Raw.loadAddress(thread, offset: contextProcOffset) == proc else proc)
+			let until = __Raw.loadWordAt(thread, offset: contextWaitUntilOffset)
+			try usesProcessor(__Raw.addressBits(thread), profile: __Raw.cpuProfileAddress(), mark: testMark, due: (14 + i) * testMillis, period: testPeriod, leftBefore: 0) otherwise ignore
+			if __Raw.loadWordAt(thread, offset: contextWaitUntilOffset) != until then asked = __Raw.wrappingAdd(asked, right: 1)
 		end 'ticks'
-		__Raw.storeWord(thread, offset: contextSyscallOffset, value: call)
-		__Raw.storeWord(thread, offset: contextProcOffset, value: proc)
+		__Raw.storeWordAt(thread, offset: contextSyscallOffset, value: call)
+		__Raw.storeAddress(thread, offset: contextProcOffset, value: proc)
 		print("asked in the nine ticks after it, each in the next call at that place: {asked}\n")
 	end 'testNextCalls'
 

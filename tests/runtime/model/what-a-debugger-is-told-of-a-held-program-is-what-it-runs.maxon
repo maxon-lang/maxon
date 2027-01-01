@@ -30,13 +30,13 @@ function main() returns ExitCode
 		let words = alloc(testHeldWords * wordBytes)
 		fillWords(words, bytes: testHeldWords * wordBytes, word: 1)
 		for life in 0 upto testLives 'lives'
-			let diver = greenSpawn(__Raw.codeAddress("testDiver"))
-			greenSetArgument(diver, index: 0, value: words)
+			let diver = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testDiver")))
+			greenSetArgument(__Raw.addressBits(diver), index: 0, value: __Raw.addressBits(words))
 			greenReady(diver)
 			if life == 0 then testGiveStacks()
 			testUntilParked(diver)
 			greenReady(diver)
-			_ = greenAwait(diver)
+			_ = greenAwait(__Raw.addressBits(diver))
 		end 'lives'
 		free(words)
 	#endif
@@ -50,42 +50,42 @@ end 'main'
 	// one it takes, has the thread's own between them.
 	function testGiveStacks()
 		testGive(stackPages(testStackPages), class: firstStackClass())
-		testGive(callWithWords(__Raw.codeAddress("testArenaPages"), first: runningPages(), second: 0, third: 0, fourth: 0), class: __Raw.wrappingAdd(firstStackClass(), right: 1))
+		testGive(callWithWords(__Raw.codeOf("testArenaPages"), first: runningPages(), second: 0, third: 0, fourth: 0), class: __Raw.wrappingAdd(firstStackClass(), right: 1))
 	end 'testGiveStacks'
 
 	// testArenaPages takes the pages from the arena that has a free run of arenaPages, which is none in use.
-	function testArenaPages(call Count) returns Count
-		let pages = __Raw.loadWord(call, offset: callFirstOffset)
+	function testArenaPages(call __Address) returns __Address
+		let pages = __Raw.loadAddress(call, offset: callFirstOffset)
 		lockHeap(pages, offset: pagesLockOffset)
 		let (first, arena) = lowestRun(pages, count: arenaPages)
 		return runTaken(pages, arena: arena, first: first, count: testStackPages, counted: pagesStacksOffset, zeroFrom: 0, zeroTo: 0)
 	end 'testArenaPages'
 
 	function testGive(run Count, class Count)
-		_ = callWithWords(__Raw.codeAddress("testGiveOnWorker"), first: run, second: class, third: 0, fourth: 0)
+		_ = callWithWords(__Raw.codeOf("testGiveOnWorker"), first: __Raw.addressFromBits(run), second: class, third: 0, fourth: 0)
 	end 'testGive'
 
 	// testGiveOnWorker gives all but one of the stacks of each page: a page that is free whole goes back to the page heap.
-	function testGiveOnWorker(call Count) returns Count
-		let run = __Raw.loadWord(call, offset: callFirstOffset)
-		let class = __Raw.loadWord(call, offset: callSecondOffset)
-		let bytes = stackClassBytes(class)
-		var spare = noStack
+	function testGiveOnWorker(call __Address) returns Count
+		let run = __Raw.loadAddress(call, offset: callFirstOffset)
+		let class = __Raw.loadAddress(call, offset: callSecondOffset)
+		let bytes = stackClassBytes(__Raw.addressBits(class))
+		var spare = __Raw.nullAddress()
 		var at = run
-		while bytes < pageBytes and at < __Raw.wrappingAdd(run, right: runBytes(testStackPages)) 'pieces'
-			if (at and pageMask) != 0 'spares'
-				__Raw.storeWord(at, offset: freeStackNextOffset, value: spare)
+		while bytes < pageBytes and at < __Raw.displace(run, bytes: runBytes(testStackPages)) 'pieces'
+			if (__Raw.addressBits(at) and pageMask) != 0 'spares'
+				__Raw.storeAddress(at, offset: freeStackNextOffset, value: spare)
 				spare = at
 			end 'spares'
-			at = __Raw.wrappingAdd(at, right: bytes)
+			at = __Raw.displace(at, bytes: bytes)
 		end 'pieces'
-		if spare != noStack then _ = pooledPieces(schedulerOfThread(), class: class, stacks: spare)
+		if spare != __Raw.nullAddress() then _ = pooledPieces(__Raw.addressBits(schedulerOfThread()), class: __Raw.addressBits(class), stacks: __Raw.addressBits(spare))
 		return 0
 	end 'testGiveOnWorker'
 
-	function testUntilParked(g Count)
+	function testUntilParked(g __Address)
 		var looks = 0 as Count
-		while __Raw.loadAcquire(g, offset: greenStatusOffset) != greenWaiting and looks < testLooks 'looks'
+		while __Raw.loadAcquireAt(g, offset: greenStatusOffset) != greenWaiting and looks < testLooks 'looks'
 			__Raw.spinPause()
 			looks = __Raw.wrappingAdd(looks, right: 1)
 		end 'looks'

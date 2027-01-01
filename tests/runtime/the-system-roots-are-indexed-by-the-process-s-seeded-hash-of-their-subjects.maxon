@@ -32,33 +32,33 @@ function hexDigit(symbol Count) returns Count
 end 'hexDigit'
 
 // appendHex adds the bytes that a text of hexadecimal digits names to a byte array.
-function appendHex(blob Count, text String)
-	let digits = __Raw.stringBytes(text)
+function appendHex(blob __Address, text String)
+	let digits = __Raw.stringBytesAddress(text)
 	var at = 0 as Count
 	while at < __Raw.stringLength(text) 'pairs'
-		let high = hexDigit(__Raw.loadByte(digits, offset: at) as Count)
-		let low = hexDigit(__Raw.loadByte(digits, offset: __Raw.wrappingAdd(at, right: 1)) as Count)
-		__Raw.storeByte(collectionExtend(blob, count: 1, elementBytes: byteBytes), offset: 0, value: (((high and hexNibbleMask) shl hexNibbleBits) or (low and hexNibbleMask)) as Byte)
+		let high = hexDigit(__Raw.loadByteAt(digits, offset: at) as Count)
+		let low = hexDigit(__Raw.loadByteAt(digits, offset: __Raw.wrappingAdd(at, right: 1)) as Count)
+		__Raw.storeByteAt(collectionExtend(blob, count: 1, elementBytes: byteBytes), offset: 0, value: (((high and hexNibbleMask) shl hexNibbleBits) or (low and hexNibbleMask)) as Byte)
 		at = __Raw.wrappingAdd(at, right: 2)
 	end 'pairs'
 end 'appendHex'
 
 // appendCertificate adds a certificate's 8-byte little-endian length and its DER, as the library hands them to the runtime.
-function appendCertificate(bundle Count, text String)
+function appendCertificate(bundle __Address, text String)
 	var rest = __Raw.stringLength(text) / 2
 	for i in 0 upto wordBytes 'length'
-		__Raw.storeByte(collectionExtend(bundle, count: 1, elementBytes: byteBytes), offset: 0, value: (rest and 0xFF) as Byte)
+		__Raw.storeByteAt(collectionExtend(bundle, count: 1, elementBytes: byteBytes), offset: 0, value: (rest and 0xFF) as Byte)
 		rest = rest shr 8
 	end 'length'
 	appendHex(bundle, text: text)
 end 'appendCertificate'
 
-function dropBytes(blob Count)
+function dropBytes(blob __Address)
 	free(collectionData(blob))
 	free(blob)
 end 'dropBytes'
 
-function hexBytes(text String) returns Count
+function hexBytes(text String) returns __Address
 	let blob = bytesWithOwnBox()
 	appendHex(blob, text: text)
 	return blob
@@ -79,12 +79,12 @@ function main() returns ExitCode
 	appendCertificate(bundle, text: rootHex)
 	appendCertificate(bundle, text: leafHex)
 	let block = rootsBuild(bundle, failure: 0)
-	let count = __Raw.loadWord(block, offset: rootsCountOffset)
+	let count = __Raw.loadWordAt(block, offset: rootsCountOffset)
 	print("roots {count}\n")
 	var sorted = true
 	for index in 0 upto count 'entries'
 		let hash = rootsEntryWord(block, index: index, field: rootsEntryHash)
-		let subject = __Raw.wrappingAdd(block, right: rootsEntryWord(block, index: index, field: rootsEntrySubjectAt))
+		let subject = __Raw.displace(block, bytes: rootsEntryWord(block, index: index, field: rootsEntrySubjectAt))
 		let length = rootsEntryWord(block, index: index, field: rootsEntrySubjectLength)
 		let seeded = hashSpanByTier(subject, count: length, seed: hashSeed(), aes: hashTierIsAes())
 		let other = hashSpanByTier(subject, count: length, seed: hashSeed() xor 1, aes: hashTierIsAes())
@@ -93,7 +93,7 @@ function main() returns ExitCode
 	end 'entries'
 	print("sorted {sorted}\n")
 	dropBytes(bundle)
-	unkeep(block, bytes: __Raw.loadWord(block, offset: rootsBytesOffset))
+	unkeep(block, bytes: __Raw.loadWordAt(block, offset: rootsBytesOffset))
 	let loaded = bytesWithOwnBox()
 	appendCertificate(loaded, text: rootHex)
 	appendCertificate(loaded, text: leafHex)

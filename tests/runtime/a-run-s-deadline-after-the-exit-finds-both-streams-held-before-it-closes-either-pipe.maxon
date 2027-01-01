@@ -22,14 +22,14 @@ function main() returns ExitCode
 	let errors = fieldAt(wait, offset: waitErrorOffset)
 	let outputEnds = heldPipe(output, wait: wait)
 	let errorEnds = heldPipe(errors, wait: wait)
-	let outputWriter = endOf(outputEnds, writeEnd: true)
-	let errorWriter = endOf(errorEnds, writeEnd: true)
+	let outputWriter = endOf(__Raw.addressBits(outputEnds), writeEnd: true)
+	let errorWriter = endOf(__Raw.addressBits(errorEnds), writeEnd: true)
 	_ = writeTo(outputWriter, text: childOutput)
 	_ = writeTo(errorWriter, text: childError)
-	mutexLock(errors, offset: streamClaimOffset)
+	mutexLock(__Raw.addressFromBits(errors), offset: streamClaimOffset)
 	let settler = greenSpawn(__Raw.codeAddress("settleAtDeadlineMain"))
 	greenSetArgument(settler, index: 0, value: wait)
-	greenReady(settler)
+	greenReady(__Raw.addressFromBits(settler))
 	watchUntil(__Raw.codeAddress("judged"), argument: errors)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let written = writeTo(outputWriter, text: holderNoise) == 0
@@ -37,7 +37,7 @@ function main() returns ExitCode
 		closeSystemHandle(outputWriter)
 		closeSystemHandle(errorWriter)
 	end 'ends'
-	mutexUnlock(errors, offset: streamClaimOffset)
+	mutexUnlock(__Raw.addressFromBits(errors), offset: streamClaimOffset)
 	_ = greenAwait(settler)
 	if written 'held'
 		closeSystemHandle(outputWriter)
@@ -49,7 +49,7 @@ function main() returns ExitCode
 	freeStream(errors)
 	freeUncounted(outputEnds)
 	freeUncounted(errorEnds)
-	freeUncounted(wait)
+	freeUncounted(__Raw.addressFromBits(wait))
 	return 0
 end 'main'
 
@@ -71,9 +71,9 @@ end 'say'
 // writeTo writes a text whole to a pipe's end through a slot of its own, as the runtime writes every handle, and gives 0 or the
 // failure of the write.
 function writeTo(handle Count, text String) returns Count
-	let slot = __Raw.frameBuffer(slotBytes)
+	let slot = __Raw.frameBufferAt(slotBytes)
 	initSlot(slot, handle: handle)
-	return writeSlotBlocking(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	return writeSlotBlocking(slot, data: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'writeTo'
 
 // unsupported-targets: wasm32-wasi

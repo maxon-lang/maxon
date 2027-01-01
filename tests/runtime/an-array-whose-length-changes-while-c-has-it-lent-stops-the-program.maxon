@@ -94,7 +94,7 @@
 			let directory = libraryWritten(lentName)
 			let path = "{directory}/{fifoName}"
 			let fifo = cStringOf(path)
-			if failed(dsFifoMade(fifo)) then panic("the FIFO of the test was not made")
+			if failed(dsFifoMade(__Raw.addressBits(fifo))) then panic("the FIFO of the test was not made")
 			let record = clibrary()
 			done(record, status: foreignLoad(record, library: "{directory}/{writtenLibraryName}"), step: "the load of the test's library")
 			known(record, index: heldIndex, name: "mx_worker_number", words: 2)
@@ -105,7 +105,7 @@
 			// The open for writing returns once the worker has the FIFO open for reading, in the call, which ends only once the writer is
 			// closed: the test never closes it.
 			enterBlocking()
-			let writer = dsFifoOpened(fifo, flags: fifoWriteFlags)
+			let writer = dsFifoOpened(__Raw.addressBits(fifo), flags: fifoWriteFlags)
 			exitBlocking()
 			if failed(writer) then panic("the worker did not come to the FIFO: {errnoOf(writer)}")
 			freeUncounted(fifo)
@@ -187,38 +187,38 @@
 		return 0
 	end 'repliedTo'
 
-	function answers(g Count) returns Count
-		let record = greenArgument(g, index: 0)
+	function answers(g __Address) returns Count
+		let record = greenArgument(__Raw.addressBits(g), index: 0)
 		requestAwaitedBy(record)
 		return repliedTo(record)
 	end 'answers'
 
 	// grows changes the length once the program has asked, by which it has made the block of the array.
-	function grows(g Count) returns Count
-		let record = greenArgument(g, index: 0)
+	function grows(g __Address) returns Count
+		let record = greenArgument(__Raw.addressBits(g), index: 0)
 		requestAwaitedBy(record)
-		__Raw.storeWord(greenArgument(g, index: 1), offset: arrayLengthOffset, value: grownLength)
+		__Raw.storeWord(greenArgument(__Raw.addressBits(g), index: 1), offset: arrayLengthOffset, value: grownLength)
 		return repliedTo(record)
 	end 'grows'
 
 	function harness() returns ExitCode
-		let record = recordOfNone()
+		let record = __Raw.addressFromBits(recordOfNone())
 		let box = allocUncounted(wordBytes)
-		__Raw.storeWord(box, offset: 0, value: record)
+		__Raw.storeAddress(box, offset: 0, value: record)
 		let list = arrayRoom(grownLength, elementBytes: wordBytes)
 		for i in 0 upto grownLength 'numbers'
-			__Raw.storeWord(collectionData(list), offset: foreignArgumentOffset(i), value: __Raw.wrappingAdd(i, right: 7))
+			__Raw.storeWordAt(collectionData(list), offset: foreignArgumentOffset(i), value: __Raw.wrappingAdd(i, right: 7))
 		end 'numbers'
-		__Raw.storeWord(list, offset: arrayLengthOffset, value: lentLength)
+		__Raw.storeWordAt(list, offset: arrayLengthOffset, value: lentLength)
 		let lending = allocUncounted(wordBytes * 2)
-		__Raw.storeWord(lending, offset: 0, value: box)
-		__Raw.storeWord(lending, offset: wordBytes, value: list)
+		__Raw.storeAddress(lending, offset: 0, value: box)
+		__Raw.storeAddress(lending, offset: wordBytes, value: list)
 		// A value that is passed mutates is passed as the address of the variable that holds its box.
 		var held = lending
 		_ = startParty(__Raw.codeAddress("answers"), argument: record)
-		_ = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressOf(held))
+		_ = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressBits(__Raw.localAddress(held)))
 		_ = startParty(__Raw.codeAddress("grows"), argument: record, second: list)
-		_ = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressOf(held))
+		_ = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressBits(__Raw.localAddress(held)))
 		return 0
 	end 'harness'
 

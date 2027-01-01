@@ -30,11 +30,11 @@
 	// newName is the name of a port of the loopback, by the word that a name begins with, its family and its port.
 	export function newName(start Count) returns Count
 		let name = keep(namedBytes)
-		__Raw.storeWord(name, offset: 0, value: 0)
-		__Raw.storeWord(name, offset: wordBytes, value: 0)
-		__Raw.storeWord32(name, offset: 0, value: start)
-		__Raw.storeWord32(name, offset: linuxSockaddrIn4AddressOffset, value: loopbackHost)
-		return name
+		__Raw.storeWordAt(name, offset: 0, value: 0)
+		__Raw.storeWordAt(name, offset: wordBytes, value: 0)
+		__Raw.storeWord32At(name, offset: 0, value: start)
+		__Raw.storeWord32At(name, offset: linuxSockaddrIn4AddressOffset, value: loopbackHost)
+		return __Raw.addressBits(name)
 	end 'newName'
 
 	// anyPort is the name of the loopback with no port.
@@ -60,7 +60,7 @@
 
 	// nameBy is the name that getsockname or getpeername gives of a socket.
 	export function nameBy(number Count, fd Count) returns Count
-		let name = keep(namedBytes)
+		let name = __Raw.addressBits(keep(namedBytes))
 		__Raw.storeWord(name, offset: namedLengthOffset, value: linuxSockaddrIn4Bytes)
 		if failed(__Raw.syscall3(number, arg1: fd, arg2: name, arg3: __Raw.wrappingAdd(name, right: namedLengthOffset))) then panic("the name of a socket was not given")
 		return name
@@ -144,40 +144,40 @@
 	end 'shut'
 
 	// waitRecordOf is the record of a thread that waits in a connect to a name or in an accept, which has none.
-	export function waitRecordOf(fd Count, name Count) returns Count
+	export function waitRecordOf(fd Count, name Count) returns __Address
 		let record = alloc(waitRecordBytes)
-		__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
-		__Raw.storeWord(record, offset: waitWordOffset, value: name)
+		__Raw.storeWordAt(record, offset: waitArgumentOffset, value: fd)
+		__Raw.storeWordAt(record, offset: waitWordOffset, value: name)
 		return record
 	end 'waitRecordOf'
 
-	function waitsToConnect(context Count) returns Count
+	function waitsToConnect(context __Address) returns Count
 		let record = testThreadArgument(context)
-		let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
-		let name = __Raw.loadWord(record, offset: waitWordOffset)
+		let fd = __Raw.loadWordAt(record, offset: waitArgumentOffset)
+		let name = __Raw.loadWordAt(record, offset: waitWordOffset)
 		beginWait(context)
 		endWait(context, result: connectTo(fd, name: name))
 		return 0
 	end 'waitsToConnect'
 
-	function waitsToAccept(context Count) returns Count
-		let fd = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+	function waitsToAccept(context __Address) returns Count
+		let fd = __Raw.loadWordAt(testThreadArgument(context), offset: waitArgumentOffset)
 		beginWait(context)
 		endWait(context, result: acceptFrom(fd, flags: linuxSockCloexec))
 		return 0
 	end 'waitsToAccept'
 
 	// connecting and accepting are the code of a thread for startWait, whose record is waitRecordOf's.
-	export function connecting() returns Count
-		return __Raw.codeAddress("waitsToConnect")
+	export function connecting() returns __Code
+		return __Raw.codeOf("waitsToConnect")
 	end 'connecting'
 
-	export function accepting() returns Count
-		return __Raw.codeAddress("waitsToAccept")
+	export function accepting() returns __Code
+		return __Raw.codeOf("waitsToAccept")
 	end 'accepting'
 
 	// answered is the answer of a thread's call, once that has come back.
-	export function answered(record Count) returns Count
+	export function answered(record __Address) returns Count
 		let answer = awaitWait(record)
 		free(record)
 		return answer

@@ -41,13 +41,13 @@ end 'main'
 		// Main holds its own thread, so that each green thread that ends runs on another, since main's never ends.
 		_ = schedPin()
 		let words = keep(testBytes)
-		__Raw.storeWord(words, offset: testOverOffset, value: unset)
+		__Raw.storeWordAt(words, offset: testOverOffset, value: unset)
 		let starter = lotStarted(__Raw.codeAddress("testStarts"), argument: words, count: 1)
 		var ended = 0 as Count
-		while __Raw.loadAcquire(words, offset: testOverOffset) == unset 'beside'
-			ended = __Raw.wrappingAdd(ended, right: lotAwaited(lotStarted(__Raw.codeAddress("testEnds"), argument: 0, count: testLot), count: testLot))
+		while __Raw.loadAcquireAt(words, offset: testOverOffset) == unset 'beside'
+			ended = __Raw.wrappingAdd(ended, right: lotAwaited(lotStarted(__Raw.codeAddress("testEnds"), argument: __Raw.nullAddress(), count: testLot), count: testLot))
 		end 'beside'
-		let sampled = __Raw.wrappingSub(__Raw.loadAcquire(words, offset: testOverOffset), right: 1)
+		let sampled = __Raw.wrappingSub(__Raw.loadAcquireAt(words, offset: testOverOffset), right: 1)
 		_ = lotAwaited(starter, count: 1)
 		print("the profiles that were sampled: {sampled}\n")
 		reportIs("threads were born and ended beside them", ok: ended >= testRounds)
@@ -56,15 +56,15 @@ end 'main'
 	end 'testBeside'
 
 	// testStarts says at its end how many of its profiles had a sample, plus one.
-	function testStarts(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testStarts(g __Address) returns Count
+		let words = greenArgument(__Raw.addressBits(g), index: 0)
 		let profile = __Raw.cpuProfileAddress()
 		var sampled = 0 as Count
 		for _ in 0 upto testRounds 'rounds'
 			sourcedCpuProfileBegun(testPath, rate: testRate)
 			awaitWritten(profile, was: mxcpuHeaderBytes)
 			let (file, length) = cpuProfileEnded(testPath)
-			if recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample) > 0 then sampled = __Raw.wrappingAdd(sampled, right: 1)
+			if recordsOf(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: length), tag: mxcpuRecSample) > 0 then sampled = __Raw.wrappingAdd(sampled, right: 1)
 			fileRemoved(testPath)
 		end 'rounds'
 		__Raw.storeRelease(words, offset: testOverOffset, value: __Raw.wrappingAdd(sampled, right: 1))
@@ -72,16 +72,16 @@ end 'main'
 	end 'testStarts'
 
 	function testUnmarked() returns bool
-		var thread = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			if __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) > openToProfiles then return false
-			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+		var thread = __Raw.loadAddressAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
+			if __Raw.loadAcquireAt(thread, offset: contextProfileMarkOffset) > openToProfiles then return false
+			thread = __Raw.loadAddressAcquire(thread, offset: contextAllNextOffset)
 		end 'threads'
 		return true
 	end 'testUnmarked'
 
 	// testEnds computes for a part of a tick, and ends pinned, as its thread does then.
-	function testEnds(_ Count) returns Count
+	function testEnds(_ __Address) returns Count
 		_ = schedPin()
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: testNanos)
 		while monotonicNanos() < until 'computes'

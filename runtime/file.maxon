@@ -84,9 +84,9 @@
 	function fileOpen(path Count, how Count, errorAddress Count) returns Count
 		let mode = openToRead if how == openToReadPlain else how
 		var osError = 0 as Count
-		let bytes = collectionData(path)
-		let length = collectionLength(path)
-		let handle = openFileBytes(bytes, length: length, how: mode, osErrorAddress: __Raw.addressOf(osError))
+		let bytes = collectionData(__Raw.addressFromBits(path))
+		let length = collectionLength(__Raw.addressFromBits(path))
+		let handle = openFileBytes(__Raw.addressBits(bytes), length: length, how: mode, osErrorAddress: __Raw.addressOf(osError))
 		if osError != 0 'refused'
 			endWithError(errorAddress, osError: osError, table: openFailures())
 			return 0
@@ -95,15 +95,15 @@
 		var size = 0 as Count
 		var entry = noEntry
 		if how != openToReadPlain or looksAtPlain 'look'
-			(entry, size) = fileEntryOf(handle, path: bytes, length: length, unwaitedAddress: __Raw.addressOf(unwaited))
+			(entry, size) = fileEntryOf(handle, path: __Raw.addressBits(bytes), length: length, unwaitedAddress: __Raw.addressOf(unwaited))
 		end 'look'
 		if unwaited != 0 'unwaited'
 			_ = closeFileHandle(handle, writes: mode != openToRead)
-			failWith(errorAddress, errorCase: managedFileOpenFailed)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: managedFileOpenFailed)
 			return 0
 		end 'unwaited'
-		let record = fileLockRecord(handle, path: bytes, length: length) if mode == openToLock else noFileLock
-		succeed(errorAddress)
+		let record = fileLockRecord(handle, path: __Raw.addressBits(bytes), length: length) if mode == openToLock else noFileLock
+		succeed(__Raw.addressFromBits(errorAddress))
 		return fileBoxOf(handle, entry: entry, writes: mode != openToRead, lockRecord: record, size: size)
 	end 'fileOpen'
 
@@ -111,80 +111,80 @@
 	function fileBoxOf(handle Count, entry Count, writes bool, lockRecord Count, size Count) returns Count
 		let box = alloc(fileBoxBytes)
 		initSlot(box, handle: handle)
-		storeEntryKey(box, offset: fileKeyOffset, entry: entry)
-		__Raw.storeWord(box, offset: fileWritesOffset, value: 1 if writes else 0)
-		__Raw.storeWord(box, offset: fileLockOffset, value: lockRecord)
-		__Raw.storeWord(box, offset: fileOpenedSizeOffset, value: size)
-		return box
+		storeEntryKey(__Raw.addressBits(box), offset: fileKeyOffset, entry: entry)
+		__Raw.storeWord(__Raw.addressBits(box), offset: fileWritesOffset, value: 1 if writes else 0)
+		__Raw.storeWord(__Raw.addressBits(box), offset: fileLockOffset, value: lockRecord)
+		__Raw.storeWord(__Raw.addressBits(box), offset: fileOpenedSizeOffset, value: size)
+		return __Raw.addressBits(box)
 	end 'fileBoxOf'
 
 	// fileReadAppending reads up to most bytes of the file into a byte array after its length, which grows by what it read, and
 	// gives the count, 0 at the end of the file. Bytes that would run past the array's capacity fail readFailed and read nothing,
 	// as maxon's readAppending does; so does a read the system refuses.
 	function fileReadAppending(handle Count, buffer Count, most Count, errorAddress Count) returns Count
-		if most > spareBytes(buffer) 'past'
-			failWith(errorAddress, errorCase: managedFileReadFailed)
+		if most > spareBytes(__Raw.addressFromBits(buffer)) 'past'
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: managedFileReadFailed)
 			return 0
 		end 'past'
-		let room = spareRoom(buffer)
+		let room = spareRoom(__Raw.addressFromBits(buffer))
 		let entry = entryOfWord(handle, offset: fileKeyOffset)
 		var got = 0 as Count
 		if entry == noEntry 'plain'
 			var osError = 0 as Count
-			got = readSlot(handle, buffer: room, length: most, osErrorAddress: __Raw.addressOf(osError))
+			got = readSlot(__Raw.addressFromBits(handle), buffer: room, length: most, osErrorAddress: __Raw.localAddress(osError))
 			if osError != 0 'refused'
-				endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
+				endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileReadFailed)
 				return 0
 			end 'refused'
 		end 'plain' else 'waits'
-			got = eventTransfer(entry, mode: eventRead, buffer: room, length: most, deadline: eventNoDeadline)
+			got = eventTransfer(entry, mode: eventRead, buffer: __Raw.addressBits(room), length: most, deadline: eventNoDeadline)
 			if got > most 'refused'
-				failWith(errorAddress, errorCase: managedFileReadFailed)
+				failWith(__Raw.addressFromBits(errorAddress), errorCase: managedFileReadFailed)
 				return 0
 			end 'refused'
 		end 'waits'
-		succeed(errorAddress)
-		return grownBy(buffer, count: got)
+		succeed(__Raw.addressFromBits(errorAddress))
+		return grownBy(__Raw.addressFromBits(buffer), count: got)
 	end 'fileReadAppending'
 
 	// fileReadAt reads up to most bytes of the file from offset into a byte array after its length, as fileReadAppending reads, and
 	// gives the count, 0 at the end of the file. A handle that waits on the event queue (a FIFO, a socket) has no offset, and fails
 	// readFailed, as a read past the array's capacity and one the system refuses do.
 	function fileReadAt(handle Count, buffer Count, most Count, offset Count, errorAddress Count) returns Count
-		if most > spareBytes(buffer) or entryOfWord(handle, offset: fileKeyOffset) != noEntry 'refused'
-			failWith(errorAddress, errorCase: managedFileReadFailed)
+		if most > spareBytes(__Raw.addressFromBits(buffer)) or entryOfWord(handle, offset: fileKeyOffset) != noEntry 'refused'
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: managedFileReadFailed)
 			return 0
 		end 'refused'
 		var osError = 0 as Count
-		let got = readFileHandleAt(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: spareRoom(buffer), length: most, offset: offset, osErrorAddress: __Raw.addressOf(osError))
+		let got = readFileHandleAt(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: __Raw.addressBits(spareRoom(__Raw.addressFromBits(buffer))), length: most, offset: offset, osErrorAddress: __Raw.addressOf(osError))
 		if osError != 0 'failed'
-			endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
+			endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileReadFailed)
 			return 0
 		end 'failed'
-		succeed(errorAddress)
-		return grownBy(buffer, count: got)
+		succeed(__Raw.addressFromBits(errorAddress))
+		return grownBy(__Raw.addressFromBits(buffer), count: got)
 	end 'fileReadAt'
 
 	// fileWrite writes the whole of a byte array to the file, as many calls as the system takes, and gives its length; a write the
 	// system refuses fails writeFailed, what it wrote before that left in the file.
 	function fileWrite(handle Count, buffer Count, errorAddress Count) returns Count
-		let length = collectionLength(buffer)
-		let data = collectionData(buffer)
+		let length = collectionLength(__Raw.addressFromBits(buffer))
+		let data = collectionData(__Raw.addressFromBits(buffer))
 		let entry = entryOfWord(handle, offset: fileKeyOffset)
 		if entry == noEntry 'plain'
-			let osError = writeSlotBlocking(handle, data: data, length: length)
+			let osError = writeSlotBlocking(__Raw.addressFromBits(handle), data: data, length: length)
 			if osError != 0 'refused'
-				endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+				endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileWriteFailed)
 				return 0
 			end 'refused'
-			succeed(errorAddress)
+			succeed(__Raw.addressFromBits(errorAddress))
 			return length
 		end 'plain'
-		if writeAllThrough(handle, offset: fileKeyOffset, address: data, length: length, most: length, deadline: eventNoDeadline) != 0 'refused'
-			failWith(errorAddress, errorCase: managedFileWriteFailed)
+		if writeAllThrough(handle, offset: fileKeyOffset, address: __Raw.addressBits(data), length: length, most: length, deadline: eventNoDeadline) != 0 'refused'
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: managedFileWriteFailed)
 			return 0
 		end 'refused'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return length
 	end 'fileWrite'
 
@@ -195,15 +195,15 @@
 	// the sync fails. The sync is one bracketed call into the kernel, which a file system may hold, and never parks the green thread.
 	function fileSync(handle Count, errorAddress Count)
 		let osError = syncFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), directory: false)
-		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileWriteFailed)
 	end 'fileSync'
 
 	function fileSetPermissions(handle Count, bits Count, errorAddress Count)
 		#if os(Windows)
-			failWith(errorAddress, errorCase: managedFileWriteFailed)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: managedFileWriteFailed)
 		#else
 			let osError = setFileHandlePermissions(__Raw.loadWord(handle, offset: fileHandleOffset), bits: bits)
-			endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+			endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileWriteFailed)
 		#endif
 	end 'fileSetPermissions'
 
@@ -212,7 +212,7 @@
 	// neither.
 	function fileKeepOwner(handle Count, replaced String, errorAddress Count) returns Count
 		#if os(Windows)
-			failWith(errorAddress, errorCase: fileAccessFailed)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: fileAccessFailed)
 			return 0
 		#else
 			return keepOwnerOfHandle(__Raw.loadWord(handle, offset: fileHandleOffset), replaced: replaced, errorAddress: errorAddress)
@@ -221,9 +221,9 @@
 
 	function fileSyncDirectory(path String, errorAddress Count)
 		#if os(Windows)
-			failWith(errorAddress, errorCase: managedFileWriteFailed)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: managedFileWriteFailed)
 		#else
-			endWithCase(errorAddress, osError: syncDirectoryPath(path), errorCase: managedFileWriteFailed)
+			endWithCase(__Raw.addressFromBits(errorAddress), osError: syncDirectoryPath(path), errorCase: managedFileWriteFailed)
 		#endif
 	end 'fileSyncDirectory'
 
@@ -232,7 +232,7 @@
 	function fileSize(handle Count, errorAddress Count) returns Count
 		var size = 0 as Count
 		let osError = sizeOfFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), sizeAddress: __Raw.addressOf(size))
-		endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileReadFailed)
 		return size
 	end 'fileSize'
 
@@ -252,7 +252,7 @@
 	function filePosition(handle Count, errorAddress Count) returns Count
 		var position = 0 as Count
 		let osError = positionOfFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), positionAddress: __Raw.addressOf(position))
-		endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileReadFailed)
 		return position
 	end 'filePosition'
 
@@ -267,14 +267,14 @@
 	function fileLock(handle Count, exclusive Count, wait Count, errorAddress Count) returns bool
 		let osError = fileLockAcquire(__Raw.loadWord(handle, offset: fileLockOffset), handle: __Raw.loadWord(handle, offset: fileHandleOffset), exclusive: exclusive != 0, wait: wait != 0)
 		if osError == 0 'taken'
-			succeed(errorAddress)
+			succeed(__Raw.addressFromBits(errorAddress))
 			return true
 		end 'taken'
 		if wait == 0 and lockHeldByAnother(osError) 'held'
-			succeed(errorAddress)
+			succeed(__Raw.addressFromBits(errorAddress))
 			return false
 		end 'held'
-		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileWriteFailed)
 		return false
 	end 'fileLock'
 
@@ -283,7 +283,7 @@
 	function fileUnlock(handle Count, errorAddress Count)
 		let osError = unlockFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset))
 		if osError == 0 then fileLockGiven(__Raw.loadWord(handle, offset: fileLockOffset))
-		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileWriteFailed)
 	end 'fileUnlock'
 
 	// fileClose closes the handle whose box is the handle's word and frees the box, and sets the error word with what the system's
@@ -292,11 +292,11 @@
 	function fileClose(handle Count, errorAddress Count)
 		let entry = entryOfWord(handle, offset: fileKeyOffset)
 		if entry != noEntry then eventRelease(entry)
-		flushSlot(handle)
+		flushSlot(__Raw.addressFromBits(handle))
 		let osError = closeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), writes: __Raw.loadWord(handle, offset: fileWritesOffset) != 0)
 		let record = __Raw.loadWord(handle, offset: fileLockOffset)
 		if record != noFileLock then fileLockEnded(record)
-		free(handle)
-		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+		free(__Raw.addressFromBits(handle))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileWriteFailed)
 	end 'fileClose'
 #endif

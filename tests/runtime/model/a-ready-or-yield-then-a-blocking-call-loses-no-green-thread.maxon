@@ -38,14 +38,14 @@ let testRecordBytes = 24 as Count
 
 function main() returns ExitCode
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testReadiedOffset, value: 0)
-	__Raw.storeWord(shared, offset: testYieldedOffset, value: 0)
-	__Raw.storeWord(shared, offset: testMetOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testReadiedOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testYieldedOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testMetOffset, value: 0)
 	let readier = greenSpawn(__Raw.codeAddress("testReadier"))
-	greenSetArgument(readier, index: 0, value: shared)
-	greenReady(readier)
+	greenSetArgument(readier, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(readier))
 	_ = greenAwait(readier)
-	print("{__Raw.loadWord(shared, offset: testReadiedOffset)} green threads readied before a call ran, {__Raw.loadWord(shared, offset: testYieldedOffset)} yielded to\n")
+	print("{__Raw.loadWordAt(shared, offset: testReadiedOffset)} green threads readied before a call ran, {__Raw.loadWordAt(shared, offset: testYieldedOffset)} yielded to\n")
 	free(shared)
 	return 0
 end 'main'
@@ -54,12 +54,12 @@ function testReadier(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	for round in 0 upto testRounds 'rounds'
 		let yields = round mod 2 == 1
-		let other = greenSpawn(__Raw.codeAddress("testCaller") if yields else __Raw.codeAddress("testCounter"))
-		greenSetArgument(other, index: 0, value: __Raw.wrappingAdd(shared, right: testYieldedOffset if yields else testReadiedOffset))
+		let other = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testCaller") if yields else __Raw.codeAddress("testCounter")))
+		greenSetArgument(__Raw.addressBits(other), index: 0, value: __Raw.wrappingAdd(shared, right: testYieldedOffset if yields else testReadiedOffset))
 		let partner = greenSpawn(__Raw.codeAddress("testPartner"))
 		greenSetArgument(partner, index: 0, value: shared)
 		greenSetArgument(partner, index: 1, value: round + 1)
-		greenReady(partner)
+		greenReady(__Raw.addressFromBits(partner))
 		if yields 'yields'
 			testUntilIdled(round / 2)
 			greenReady(other)
@@ -69,7 +69,7 @@ function testReadier(g Count) returns Count
 			greenReady(other)
 			testCall(testCallMicros)
 		end 'calls'
-		_ = greenAwait(other)
+		_ = greenAwait(__Raw.addressBits(other))
 		_ = greenAwait(partner)
 	end 'rounds'
 	return 0
@@ -113,7 +113,7 @@ end 'testCaller'
 // testCall is a blocking call that sleeps in the system. Its end may go on on another thread.
 function testCall(micros Count)
 	enterBlocking()
-	sleepMicros(__Raw.threadContext(), micros: micros)
+	sleepMicros(__Raw.threadContextRecord(), micros: micros)
 	exitBlocking()
 end 'testCall'
 

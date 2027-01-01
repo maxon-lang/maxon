@@ -35,21 +35,21 @@
 	end 'statusBit'
 
 	// answerFreed frees what an answer holds and clears it.
-	function answerFreed(answer Count)
-		let text = __Raw.loadWord(answer, offset: foreignAnswerTextOffset)
-		if text != noBox then freeUncounted(text)
+	function answerFreed(answer __Address)
+		let text = __Raw.loadAddress(answer, offset: foreignAnswerTextOffset)
+		if text != __Raw.nullAddress() then freeUncounted(text)
 		for word in 0 upto foreignAnswerBytes / wordBytes 'words'
-			__Raw.storeWord(answer, offset: word * wordBytes, value: 0)
+			__Raw.storeWordAt(answer, offset: word * wordBytes, value: 0)
 		end 'words'
 	end 'answerFreed'
 
 	// inRange is whether what a reply was read as is something that a request of a kind can get, and what it says in range.
-	function inRange(kind Count, status Count, answer Count) returns bool
-		let detail = __Raw.loadWord(answer, offset: foreignAnswerDetailOffset)
+	function inRange(kind Count, status Count, answer __Address) returns bool
+		let detail = __Raw.loadWordAt(answer, offset: foreignAnswerDetailOffset)
 		let calls = kind == foreignKindCallWord or kind == foreignKindCallText
 		let text = kind == foreignKindCallText
-		if __Raw.loadWord(answer, offset: foreignAnswerLastErrorOffset) > detailMost or __Raw.loadWord(answer, offset: foreignAnswerErrnoOffset) > detailMost then return false
-		if __Raw.loadWord(answer, offset: foreignAnswerTextBytesOffset) > (foreignAreaBytes - requestEnd if text else foreignReasonBytes) then return false
+		if __Raw.loadWordAt(answer, offset: foreignAnswerLastErrorOffset) > detailMost or __Raw.loadWordAt(answer, offset: foreignAnswerErrnoOffset) > detailMost then return false
+		if __Raw.loadWordAt(answer, offset: foreignAnswerTextBytesOffset) > (foreignAreaBytes - requestEnd if text else foreignReasonBytes) then return false
 		if status == foreignOk then return true
 		if status == foreignCrashed then return detail == foreignReplyMalformed
 		if status == foreignNotFound then return not calls and kind != foreignKindStarted and detail <= detailMost
@@ -103,12 +103,12 @@
 	end 'harness'
 
 	// reasons reads two replies of a library that is not found, with a reason of as many bytes as one may have and with one more.
-	function reasons(worker Count, answer Count) returns bool
+	function reasons(worker Count, answer __Address) returns bool
 		let view = wordAt(worker, offset: foreignView)
 		__Raw.storeWord(view, offset: foreignStatusOffset, value: foreignNotFound)
 		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: foreignReasonBytes)
 		let most = replyRead(worker, areaEnd: 0, number: 1, kind: foreignKindLoad, answer: answer)
-		let whole = most == foreignNotFound and __Raw.loadWord(answer, offset: foreignAnswerTextBytesOffset) == foreignReasonBytes
+		let whole = most == foreignNotFound and __Raw.loadWordAt(answer, offset: foreignAnswerTextBytesOffset) == foreignReasonBytes
 		answerFreed(answer)
 		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: foreignReasonBytes + 1)
 		let past = replyRead(worker, areaEnd: 0, number: 1, kind: foreignKindLoad, answer: answer)
@@ -119,7 +119,7 @@
 
 	// lengths reads two replies with a text that ends at the end of the section and one byte past it, for a request that ends a little
 	// before the section does, then the same reply for the next request, and then a section that no worker wrote in.
-	function lengths(answer Count)
+	function lengths(answer __Address)
 		let worker = sectionMade()
 		let view = wordAt(worker, offset: foreignView)
 		__Raw.storeWord(worker, offset: foreignCommitted, value: foreignSectionBytes - foreignCommitStep)
@@ -133,7 +133,7 @@
 		answerFreed(answer)
 		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: wordBytes)
 		let last = replyRead(worker, areaEnd: areaEnd, number: 1, kind: foreignKindCallText, answer: answer)
-		print("a text up to the last byte of the section is read: {last == foreignOk and __Raw.loadWord(answer, offset: foreignAnswerTextBytesOffset) == wordBytes}\n")
+		print("a text up to the last byte of the section is read: {last == foreignOk and __Raw.loadWordAt(answer, offset: foreignAnswerTextBytesOffset) == wordBytes}\n")
 		answerFreed(answer)
 		print("a reason as long as one may be is read, and one a byte longer is a malformed reply: {reasons(worker, answer: answer)}\n")
 		let late = replyRead(worker, areaEnd: areaEnd, number: 2, kind: foreignKindCallText, answer: answer)

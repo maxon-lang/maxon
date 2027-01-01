@@ -6,7 +6,7 @@
 function main() returns ExitCode
 	#if os(Windows)
 		let caller = greenSpawn(__Raw.codeAddress("testRequest"))
-		greenReady(caller)
+		greenReady(__Raw.addressFromBits(caller))
 		_ = greenAwait(caller)
 	#endif
 	return 0
@@ -14,8 +14,8 @@ end 'main'
 
 #if os(Windows)
 	function testRequest(g Count) returns Count
-		let context = newRuntimeThread(schedulerOfThread(), code: __Raw.codeAddress("testResponder"))
-		let handle = createThread(context, bytes: stackReserveBytes, flags: stackSizeIsReservation)
+		let context = __Raw.addressFromBits(newRuntimeThread(__Raw.addressBits(schedulerOfThread()), code: __Raw.codeAddress("testResponder")))
+		let handle = createThread(__Raw.addressBits(context), bytes: stackReserveBytes, flags: stackSizeIsReservation)
 		semasleep(threadBlock(context))
 		let buffer = __Raw.frameBuffer(windowsContextBytes + windowsContextAlignment)
 		let registers = alignedUp(buffer, unit: windowsContextAlignment)
@@ -25,9 +25,9 @@ end 'main'
 		storeSequential(context, offset: contextTestArgumentOffset, value: testAsked)
 		osyield()
 		let read = dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers))
-		let stopped = __Raw.atomicExchange(context, offset: contextTestArgumentOffset, value: testAsked)
+		let stopped = __Raw.atomicExchangeAt(context, offset: contextTestArgumentOffset, value: testAsked)
 		osyield()
-		let still = __Raw.atomicExchange(context, offset: contextTestArgumentOffset, value: testDone)
+		let still = __Raw.atomicExchangeAt(context, offset: contextTestArgumentOffset, value: testDone)
 		if dword(__Raw.callImport1("ResumeThread", arg1: handle)) != 1 then panic("resume failed")
 		if dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: waitForever)) != 0 then panic("wait failed")
 		closeHandle(handle)
@@ -44,9 +44,9 @@ end 'main'
 
 	let testDone = 4 as Count
 
-	function testResponder(context Count) returns Count
+	function testResponder(context __Address) returns Count
 		semawakeup(threadBlock(context))
-		while __Raw.compareExchange(context, offset: contextTestArgumentOffset, expected: testAsked, desired: testAnswered) != testDone 'answer'
+		while __Raw.compareExchangeAt(context, offset: contextTestArgumentOffset, expected: testAsked, desired: testAnswered) != testDone 'answer'
 			osyield()
 		end 'answer'
 		return 0

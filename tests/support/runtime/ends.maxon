@@ -30,72 +30,72 @@
 	let endBytes = 40 as Count
 
 	// endBegun sets a hold alone and starts an end of the descendants, and gives its record, which endDropped gives back.
-	export function endBegun(hold Count) returns Count
+	export function endBegun(hold Count) returns __Address
 		return begun(__Raw.codeAddress("endRunner"), open: 0, hold: hold)
 	end 'endBegun'
 
 	// treeEndBegun is endBegun of the end of an open process's tree, which writes no report.
-	export function treeEndBegun(open Count, hold Count) returns Count
+	export function treeEndBegun(open Count, hold Count) returns __Address
 		return begun(__Raw.codeAddress("treeEndRunner"), open: open, hold: hold)
 	end 'treeEndBegun'
 
 	// begun sets a hold alone and starts an end by the code of its green thread, and gives its record.
-	function begun(runner Count, open Count, hold Count) returns Count
+	function begun(runner Count, open Count, hold Count) returns __Address
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
 		let ending = alloc(endBytes)
-		__Raw.storeWord(ending, offset: endReportOffset, value: reportNew())
-		__Raw.storeWord(ending, offset: endOpenOffset, value: open)
-		__Raw.storeWord(ending, offset: endFailureOffset, value: 0)
-		__Raw.storeWord(ending, offset: endGreenOffset, value: startHelper(runner, argument: ending))
+		__Raw.storeAddress(ending, offset: endReportOffset, value: reportNew())
+		__Raw.storeWordAt(ending, offset: endOpenOffset, value: open)
+		__Raw.storeAddress(ending, offset: endFailureOffset, value: __Raw.nullAddress())
+		__Raw.storeWordAt(ending, offset: endGreenOffset, value: startHelper(runner, argument: __Raw.addressBits(ending)))
 		return ending
 	end 'begun'
 
 	// reportNew is a new byte array with the room of an end's report, reportRoom.
-	export function reportNew() returns Count
+	export function reportNew() returns __Address
 		let report = bytesWithOwnBox()
 		bytesFill(report, count: reportRoom, value: 0)
 		return report
 	end 'reportNew'
 
-	function endRunner(g Count) returns Count
-		let ending = greenArgument(g, index: 0)
-		__Raw.storeWord(ending, offset: endAnswerOffset, value: osEndDescendants(__Raw.loadWord(ending, offset: endReportOffset), capacity: reportRoom))
+	function endRunner(g __Address) returns Count
+		let ending = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+		__Raw.storeWordAt(ending, offset: endAnswerOffset, value: osEndDescendants(__Raw.addressBits(__Raw.loadAddress(ending, offset: endReportOffset)), capacity: reportRoom))
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 		return 0
 	end 'endRunner'
 
-	function treeEndRunner(g Count) returns Count
-		let ending = greenArgument(g, index: 0)
-		__Raw.storeWord(ending, offset: endAnswerOffset, value: osProcessEndTree(__Raw.loadWord(ending, offset: endOpenOffset)))
-		__Raw.storeWord(ending, offset: endFailureOffset, value: subprocessLastErrorMessage())
+	function treeEndRunner(g __Address) returns Count
+		let ending = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+		__Raw.storeWordAt(ending, offset: endAnswerOffset, value: osProcessEndTree(__Raw.loadWordAt(ending, offset: endOpenOffset)))
+		__Raw.storeAddress(ending, offset: endFailureOffset, value: __Raw.addressFromBits(subprocessLastErrorMessage()))
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 		return 0
 	end 'treeEndRunner'
 
 	// endReturned waits until the end has returned, which the reads below come after.
-	export function endReturned(ending Count)
-		_ = greenAwait(__Raw.loadWord(ending, offset: endGreenOffset))
+	export function endReturned(ending __Address)
+		_ = greenAwait(__Raw.loadWordAt(ending, offset: endGreenOffset))
 	end 'endReturned'
 
 	// endAnswer is what the end answered, the runtime's own word.
-	export function endAnswer(ending Count) returns Count
-		return __Raw.loadWord(ending, offset: endAnswerOffset)
+	export function endAnswer(ending __Address) returns Count
+		return __Raw.loadWordAt(ending, offset: endAnswerOffset)
 	end 'endAnswer'
 
 	// endFailure is the words of the failure that the end of an open process's tree recorded, empty where it recorded none.
-	export function endFailure(ending Count) returns String
-		return textOf(__Raw.loadWord(ending, offset: endFailureOffset))
+	export function endFailure(ending __Address) returns String
+		return textOf(__Raw.loadAddress(ending, offset: endFailureOffset))
 	end 'endFailure'
 
 	// failureSaid is the words of the last failure that the calling green thread recorded, empty where it recorded none.
 	export function failureSaid() returns String
-		let message = subprocessLastErrorMessage()
+		let message = __Raw.addressFromBits(subprocessLastErrorMessage())
 		let said = textOf(message)
 		dropBytes(message)
 		return said
 	end 'failureSaid'
 
-	function textOf(bytes Count) returns String
+	function textOf(bytes __Address) returns String
 		return stringOfBytes(collectionData(bytes), length: collectionLength(bytes))
 	end 'textOf'
 
@@ -117,16 +117,16 @@
 		panic("an end of a run's tree answered none of its words")
 	end 'treeEndSaid'
 
-	export function endIsComplete(ending Count) returns bool
+	export function endIsComplete(ending __Address) returns bool
 		return descendantsEndComplete(endAnswer(ending))
 	end 'endIsComplete'
 
 	// completeOrSaid is endIsComplete, and where the end is not complete a line of the test's output says what it answered, and the id of
 	// the descendant that ran on where it names one.
-	export function completeOrSaid(ending Count) returns bool
+	export function completeOrSaid(ending __Address) returns bool
 		if endIsComplete(ending) then return true
 		let answer = endAnswer(ending)
-		let survivor = wordAt(collectionData(__Raw.loadWord(ending, offset: endReportOffset)), offset: descendantsSurvivorOffset) if answer == descendantsEndSurvived else 0
+		let survivor = wordAt(__Raw.addressBits(collectionData(__Raw.loadAddress(ending, offset: endReportOffset))), offset: descendantsSurvivorOffset) if answer == descendantsEndSurvived else 0
 		print("the end answered {answer}, where {descendantsEndUnfinished} is unfinished, {descendantsEndUnlisted} unlisted and {descendantsEndSurvived} survived, by the process {survivor}\n")
 		print("{accountSaid()}\n")
 		return false
@@ -145,7 +145,7 @@
 			let confirms = "{wordAt(account, offset: accountConfirmsOffset)} confirmations of {wordAt(account, offset: accountLooksOffset)} looks, the most {wordAt(account, offset: accountMostLooksOffset)}, the longest {accountMs(account, offset: accountLongestConfirmOffset)} ms, {wordAt(account, offset: accountUnseenOffset)} stops that no look saw"
 			var survivor = "no process ran on past the bound"
 			if wordAt(account, offset: accountSurvivorNotedOffset) != unset then survivor = "survivor {wordAt(account, offset: accountSurvivorOffset)}: look {wordAt(account, offset: accountSurvivorLookOffset)} ({lookUnread} unread, {lookRunning} running, {lookStopped} stopped, {lookExiting} exiting, {lookEnded} ended), state {wordAt(account, offset: accountSurvivorStateOffset)}, flags {wordAt(account, offset: accountSurvivorFlagsOffset)}"
-			free(account)
+			free(__Raw.addressFromBits(account))
 			return "the end's account: bound {bound} ms, {phases}; {confirms}; {survivor}"
 		#endif
 	end 'accountSaid'
@@ -167,7 +167,7 @@
 		export function endKilledInBound() returns bool
 			let account = accountTaken()
 			let within = wordAt(account, offset: accountKilledOffset) < wordAt(account, offset: accountBoundOffset)
-			free(account)
+			free(__Raw.addressFromBits(account))
 			if not within then print("{accountSaid()}\n")
 			return within
 		end 'endKilledInBound'
@@ -175,12 +175,12 @@
 		// accountTaken is a copy of the account of this program's last end of the descendants, which the caller frees, taken under the
 		// tracking's lock, which the end holds to write it.
 		function accountTaken() returns Count
-			let tracking = trackingToEnd()
+			let tracking = __Raw.addressFromBits(trackingToEnd())
 			let account = alloc(accountBytes)
 			lock(tracking, offset: trackHostLockOffset)
-			copyBytes(__Raw.wrappingAdd(tracking, right: trackLastEndOffset), target: account, count: accountBytes)
+			copyBytes(__Raw.displace(tracking, bytes: trackLastEndOffset), target: account, count: accountBytes)
 			unlock(tracking, offset: trackHostLockOffset)
-			return account
+			return __Raw.addressBits(account)
 		end 'accountTaken'
 
 		function accountMs(account Count, offset Count) returns Count
@@ -189,12 +189,12 @@
 	#endif
 
 	// endReport is the report of an end that is complete, a line of an id and a name for each process it ended, and no line of any other.
-	export function endReport(ending Count) returns String
-		return reportOf(__Raw.loadWord(ending, offset: endReportOffset), needed: endAnswer(ending))
+	export function endReport(ending __Address) returns String
+		return reportOf(__Raw.loadAddress(ending, offset: endReportOffset), needed: endAnswer(ending))
 	end 'endReport'
 
 	// reportOf is what an end that answered needed wrote into the byte array of its report, empty for one that is not complete.
-	export function reportOf(report Count, needed Count) returns String
+	export function reportOf(report __Address, needed Count) returns String
 		if not descendantsEndComplete(needed) then return ""
 		if needed > reportRoom then panic("the end's report of {needed} bytes is past its room")
 		return bytesToStringSpan(report, at: 0, count: needed)
@@ -207,8 +207,8 @@
 		let length = __Raw.stringLength(report)
 		let id = "{pid} "
 		let idLength = __Raw.stringLength(id)
-		let firstEnd = __Raw.wrappingAdd(bytesStop(__Raw.stringBytes(report), from: 0, limit: length, sought: lineFeedByte), right: 1)
-		let alone = length > idLength and firstEnd == length and bytesEqual(__Raw.stringBytes(report), other: __Raw.stringBytes(id), count: idLength)
+		let firstEnd = __Raw.wrappingAdd(bytesStop(__Raw.stringBytesAddress(report), from: 0, limit: length, sought: lineFeedByte), right: 1)
+		let alone = length > idLength and firstEnd == length and bytesEqual(__Raw.stringBytesAddress(report), other: __Raw.stringBytesAddress(id), count: idLength)
 		if not alone then write(standardOutputStream, text: "the end answered {answer}, complete {descendantsEndComplete(answer)}, for the process {pid}, and reported: {report}\n{accountSaid()}\n")
 		return alone
 	end 'namesAlone'
@@ -216,17 +216,17 @@
 	// descendantsEndReport ends the descendants on the caller's own thread, where no hold is set, and gives the report (endReport).
 	export function descendantsEndReport() returns String
 		let report = reportNew()
-		let needed = osEndDescendants(report, capacity: reportRoom)
+		let needed = osEndDescendants(__Raw.addressBits(report), capacity: reportRoom)
 		let text = reportOf(report, needed: needed)
 		dropBytes(report)
 		return text
 	end 'descendantsEndReport'
 
 	// endNames is whether an end that is complete has a line for the process of an id.
-	export function endNames(ending Count, pid Count) returns bool
+	export function endNames(ending __Address, pid Count) returns bool
 		let needed = endAnswer(ending)
 		if not descendantsEndComplete(needed) then return false
-		let report = __Raw.loadWord(ending, offset: endReportOffset)
+		let report = __Raw.loadAddress(ending, offset: endReportOffset)
 		let id = "{pid} "
 		var at = 0 as Count
 		while at < needed 'lines'
@@ -236,10 +236,10 @@
 		return false
 	end 'endNames'
 
-	export function endDropped(ending Count)
-		dropBytes(__Raw.loadWord(ending, offset: endReportOffset))
-		let failure = __Raw.loadWord(ending, offset: endFailureOffset)
-		if failure != 0 then dropBytes(failure)
+	export function endDropped(ending __Address)
+		dropBytes(__Raw.loadAddress(ending, offset: endReportOffset))
+		let failure = __Raw.loadAddress(ending, offset: endFailureOffset)
+		if failure != __Raw.nullAddress() then dropBytes(failure)
 		free(ending)
 	end 'endDropped'
 
@@ -261,9 +261,9 @@
 	export function openHasEnded(open Count) returns bool
 		let record = bytesWithOwnBox()
 		bytesFill(record, count: detailsRoomBytes, value: 0)
-		let needed = osProcessDetails(open, buffer: record, capacity: detailsRoomBytes)
+		let needed = osProcessDetails(open, buffer: __Raw.addressBits(record), capacity: detailsRoomBytes)
 		if needed == processDetailsNoProcess or needed > detailsRoomBytes then panic("the details of the open process did not fit")
-		let ended = wordAt(collectionData(record), offset: processDetailsEndedOffset) != 0
+		let ended = wordAt(__Raw.addressBits(collectionData(record)), offset: processDetailsEndedOffset) != 0
 		dropBytes(record)
 		return ended
 	end 'openHasEnded'
@@ -281,7 +281,7 @@
 					let info = kinfoAt(block, index: i)
 					if __Raw.loadWord32(info, offset: kinfoParentOffset) == own and __Raw.loadByte(info, offset: kinfoStateOffset) == stateZombie then zombies = __Raw.wrappingAdd(zombies, right: 1)
 				end 'processes'
-				freeUncounted(block)
+				freeUncounted(__Raw.addressFromBits(block))
 			#endif
 			#if os(Linux)
 				let walk = walkNew(own)
@@ -292,7 +292,7 @@
 				for i in 0 upto idsCount(children) 'children'
 					if __Raw.loadWord(idsAt(children, index: i, each: listedBytes), offset: listedEndedOffset) != 0 then zombies = __Raw.wrappingAdd(zombies, right: 1)
 				end 'children'
-				freeUncounted(children)
+				freeUncounted(__Raw.addressFromBits(children))
 				walkRelease(walk)
 			#endif
 			return zombies
@@ -305,7 +305,7 @@
 		// ownName is the name of this program's process as /proc gives it, which is its members' too, and the name an end's report has.
 		export function ownName() returns String
 			let buffer = alloc(nameRoom)
-			let length = readSmallFile("/proc/self/comm", buffer: buffer, room: nameRoom)
+			let length = readSmallFile("/proc/self/comm", buffer: __Raw.addressBits(buffer), room: nameRoom)
 			if failed(length) then panic("this program has no name to read")
 			let name = stringOfBytes(buffer, length: __Raw.wrappingSub(length, right: 1))
 			free(buffer)
@@ -315,9 +315,9 @@
 		// parentOf is the id of the parent of the process of an id, as its stat gives it.
 		export function parentOf(pid Count) returns Count
 			let scratch = alloc(statScratchBytes)
-			let read = statRead(pid, scratch: scratch)
+			let read = statRead(pid, scratch: __Raw.addressBits(scratch))
 			if not statHas(read, wanted: statBitParent) then panic("the stat of {pid} gave no parent")
-			let parent = __Raw.loadWord(fieldAt(scratch, offset: detailsStatBytes), offset: statParentOffset)
+			let parent = __Raw.loadWord(fieldAt(__Raw.addressBits(scratch), offset: detailsStatBytes), offset: statParentOffset)
 			free(scratch)
 			return parent
 		end 'parentOf'
@@ -344,7 +344,7 @@
 			if failed(input) then panic("the null device did not open")
 			let pid = groupSpawn(__Raw.loadWord(vector, offset: 0), vector: vector, input: input, start: input, group: group)
 			closeFd(input)
-			freeUncounted(vector)
+			freeUncounted(__Raw.addressFromBits(vector))
 			return pid
 		end 'sleeperSpawn'
 
@@ -380,7 +380,7 @@
 				if found != 0 then panic("two live children of this program lead a group, {found} and {pid}: which is the run's anchor?")
 				found = pid
 			end 'processes'
-			freeUncounted(block)
+			freeUncounted(__Raw.addressFromBits(block))
 			if found == 0 then panic("the anchor of the run was not listed")
 			return found
 		end 'startedGroup'

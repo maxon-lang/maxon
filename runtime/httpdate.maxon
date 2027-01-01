@@ -59,28 +59,28 @@ let asciiT = 84 as Byte
 // osHttpDateInto writes the wall clock's second as an IMF-fixdate over the httpDateBytes bytes of a byte array from an index,
 // which must lie in its length: copied out of the running processor's Date field, formatted again first where the second
 // has changed since the field was made; with no processor, formatted there alone.
-function osHttpDateInto(buffer Count, at Count)
+function osHttpDateInto(buffer __Address, at Count)
 	let length = collectionLength(buffer)
 	if at > length then panic("httpDateInto: the Date field lies past the end of the buffer")
 	if length - at < httpDateBytes then panic("httpDateInto: the Date field's 29 bytes run past the end of the buffer")
-	let target = __Raw.wrappingAdd(collectionData(buffer), right: at)
+	let target = __Raw.displace(collectionData(buffer), bytes: at)
 	let second = wallNanos() / nanosPerSecond
-	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
-	if proc == 0 'noProcessor'
+	let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
+	if proc == __Raw.nullAddress() 'noProcessor'
 		writeHttpDate(target, second: second)
 		return
 	end 'noProcessor'
-	let field = __Raw.wrappingAdd(proc, right: procDateOffset)
+	let field = __Raw.displace(proc, bytes: procDateOffset)
 	let stamp = __Raw.wrappingAdd(second, right: 1)
-	if __Raw.loadWord(proc, offset: procDateSecondOffset) != stamp 'stale'
+	if __Raw.loadWordAt(proc, offset: procDateSecondOffset) != stamp 'stale'
 		writeHttpDate(field, second: second)
-		__Raw.storeWord(proc, offset: procDateSecondOffset, value: stamp)
+		__Raw.storeWordAt(proc, offset: procDateSecondOffset, value: stamp)
 	end 'stale'
 	copyBytes(field, target: target, count: httpDateBytes)
 end 'osHttpDateInto'
 
 // writeHttpDate writes the IMF-fixdate of a second since 1970 at an address, httpDateBytes bytes.
-function writeHttpDate(at Count, second Count)
+function writeHttpDate(at __Address, second Count)
 	let days = second / secondsPerDay
 	let inDay = second mod secondsPerDay
 	let weekday = (days + unixEpochWeekday) mod daysPerWeek
@@ -96,39 +96,39 @@ function writeHttpDate(at Count, second Count)
 	let month = monthFromMarch + 3 if monthFromMarch < 10 else __Raw.wrappingSub(monthFromMarch, right: 9)
 	let year = yearOfEra + era * 400 + (1 if month <= 2 else 0)
 	putName(at, offset: 0, names: httpDayNames, index: weekday)
-	__Raw.storeByte(at, offset: 3, value: asciiComma)
-	__Raw.storeByte(at, offset: 4, value: asciiSpace)
+	__Raw.storeByteAt(at, offset: 3, value: asciiComma)
+	__Raw.storeByteAt(at, offset: 4, value: asciiSpace)
 	putDigits(at, offset: 5, value: day, digits: 2)
-	__Raw.storeByte(at, offset: 7, value: asciiSpace)
+	__Raw.storeByteAt(at, offset: 7, value: asciiSpace)
 	putName(at, offset: 8, names: httpMonthNames, index: __Raw.wrappingSub(month, right: 1))
-	__Raw.storeByte(at, offset: 11, value: asciiSpace)
+	__Raw.storeByteAt(at, offset: 11, value: asciiSpace)
 	putDigits(at, offset: 12, value: year, digits: 4)
-	__Raw.storeByte(at, offset: 16, value: asciiSpace)
+	__Raw.storeByteAt(at, offset: 16, value: asciiSpace)
 	putDigits(at, offset: 17, value: inDay / secondsPerHour, digits: 2)
-	__Raw.storeByte(at, offset: 19, value: asciiColon)
+	__Raw.storeByteAt(at, offset: 19, value: asciiColon)
 	putDigits(at, offset: 20, value: inDay mod secondsPerHour / secondsPerMinute, digits: 2)
-	__Raw.storeByte(at, offset: 22, value: asciiColon)
+	__Raw.storeByteAt(at, offset: 22, value: asciiColon)
 	putDigits(at, offset: 23, value: inDay mod secondsPerMinute, digits: 2)
-	__Raw.storeByte(at, offset: 25, value: asciiSpace)
-	__Raw.storeByte(at, offset: 26, value: asciiG)
-	__Raw.storeByte(at, offset: 27, value: asciiM)
-	__Raw.storeByte(at, offset: 28, value: asciiT)
+	__Raw.storeByteAt(at, offset: 25, value: asciiSpace)
+	__Raw.storeByteAt(at, offset: 26, value: asciiG)
+	__Raw.storeByteAt(at, offset: 27, value: asciiM)
+	__Raw.storeByteAt(at, offset: 28, value: asciiT)
 end 'writeHttpDate'
 
 // putName writes the three bytes of the name at an index of names, a String of three-byte names longer than a String holds
 // in its own two words, so its bytes are at an address.
-function putName(at Count, offset Count, names String, index Count)
-	let from = __Raw.wrappingAdd(__Raw.stringBytes(names), right: __Raw.wrappingAdd(index, right: __Raw.wrappingAdd(index, right: index)))
-	copyBytes(from, target: __Raw.wrappingAdd(at, right: offset), count: httpNameBytes)
+function putName(at __Address, offset Count, names String, index Count)
+	let from = __Raw.displace(__Raw.stringBytesAddress(names), bytes: __Raw.wrappingAdd(index, right: __Raw.wrappingAdd(index, right: index)))
+	copyBytes(from, target: __Raw.displace(at, bytes: offset), count: httpNameBytes)
 end 'putName'
 
 // putDigits writes a value as its last `digits` decimal digits, zeros first.
-function putDigits(at Count, offset Count, value Count, digits Count)
+function putDigits(at __Address, offset Count, value Count, digits Count)
 	var rest = value
 	var i = digits
 	while i > 0 'digit'
 		i = i - 1
-		__Raw.storeByte(at, offset: __Raw.wrappingAdd(offset, right: i), value: asciiZero + (rest mod 10) as Byte)
+		__Raw.storeByteAt(at, offset: __Raw.wrappingAdd(offset, right: i), value: asciiZero + (rest mod 10) as Byte)
 		rest = rest / 10
 	end 'digit'
 end 'putDigits'

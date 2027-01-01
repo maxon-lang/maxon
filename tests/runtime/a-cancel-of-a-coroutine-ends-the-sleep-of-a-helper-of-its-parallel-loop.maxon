@@ -13,9 +13,9 @@ let laterIndices = 64 as Count
 let recordTries = 1000 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
-	let env = newLoop(__Raw.codeAddress("napUntilCancelled"), argument: 0, reason: sleepWaitReason)
+	let env = newLoop(__Raw.codeOf("napUntilCancelled"), argument: __Raw.nullAddress(), reason: sleepWaitReason)
 	let canceller = startCanceller(env, target: env)
 	let looping = async runLoop(env)
 	let word = await looping
@@ -38,11 +38,11 @@ function cancelledRecordMadeAgain()
 		// No stop lands in a round (stopHeldOff): a green thread that is stopped there goes on on another thread, with the context and
 		// the processor of one that it does not run on.
 		locksHeldStep(1)
-		let context = __Raw.threadContext()
-		let kept = newGreen(context, code: __Raw.codeAddress("napUntilCancelled"), kind: greenAwaited)
-		__Raw.storeWord(kept, offset: greenCancelOffset, value: cancelled)
+		let context = __Raw.threadContextRecord()
+		let kept = __Raw.addressFromBits(newGreen(__Raw.addressBits(context), code: __Raw.codeAddress("napUntilCancelled"), kind: greenAwaited))
+		__Raw.storeAddress(kept, offset: greenCancelOffset, value: __Raw.addressFromBits(cancelled))
 		putFreeGreen(scheduler, proc: runningProc(context), g: kept)
-		let again = newGreen(context, code: __Raw.codeAddress("napUntilCancelled"), kind: greenAwaited)
+		let again = __Raw.addressFromBits(newGreen(__Raw.addressBits(context), code: __Raw.codeAddress("napUntilCancelled"), kind: greenAwaited))
 		let cancelledAgain = isCancelled(again)
 		putFreeGreen(scheduler, proc: runningProc(context), g: again)
 		locksHeldStep(stepDown)
@@ -57,21 +57,21 @@ end 'cancelledRecordMadeAgain'
 // cancelledChunks runs a loop from main and gives how many of its indices ran on a green thread that reads as cancelled.
 function cancelledChunks() returns Count
 	let seen = alloc(wordBytes)
-	__Raw.storeWord(seen, offset: 0, value: 0)
+	__Raw.storeWordAt(seen, offset: 0, value: 0)
 	let part = alloc(partBytes)
-	if parallelRun(__Raw.codeAddress("countCancelled"), env: seen, count: laterIndices, drop: noDrop, part: part) != noError 'failed'
+	if parallelRun(__Raw.codeOf("countCancelled"), env: seen, count: laterIndices, drop: __Raw.nullCode(), part: part) != noError 'failed'
 		panic("a loop whose chunks never fail failed")
 	end 'failed'
 	free(part)
-	let count = __Raw.loadWord(seen, offset: 0)
+	let count = __Raw.loadWordAt(seen, offset: 0)
 	free(seen)
 	return count
 end 'cancelledChunks'
 
-function countCancelled(part Count) returns Count
-	let seen = __Raw.loadWord(part, offset: partEnvOffset)
-	for _ in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
-		if isCancelled(greenCurrent()) then _ = __Raw.atomicAdd(seen, offset: 0, value: 1)
+function countCancelled(part __Address) returns Count
+	let seen = __Raw.loadAddress(part, offset: partEnvOffset)
+	for _ in __Raw.loadWordAt(part, offset: partLowOffset) upto __Raw.loadWordAt(part, offset: partHighOffset) 'indices'
+		if isCancelled(greenCurrent()) then _ = __Raw.atomicAddAt(seen, offset: 0, value: 1)
 	end 'indices'
 	return noError
 end 'countCancelled'

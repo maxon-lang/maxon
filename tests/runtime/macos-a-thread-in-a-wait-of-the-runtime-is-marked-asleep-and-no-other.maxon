@@ -105,13 +105,13 @@ function testSay(row String, asleep bool)
 	write(standardOutputStream, text: "{row}: {state}\n")
 end 'testSay'
 
-function testMark(context Count) returns Count
-	return __Raw.loadAcquire(context, offset: contextAsleepOffset)
+function testMark(context __Address) returns Count
+	return __Raw.loadAcquireAt(context, offset: contextAsleepOffset)
 end 'testMark'
 
 // testAsleep is whether testSteadyReads reads in a row find a thread's mark within testRowNanos: one brief sleep for a lock is no
 // such run.
-function testAsleep(context Count) returns bool
+function testAsleep(context __Address) returns bool
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
 	var found = 0 as Count
 	while found < testSteadyReads 'reads'
@@ -123,7 +123,7 @@ function testAsleep(context Count) returns bool
 end 'testAsleep'
 
 // testMarked is whether any of testAwakeReads reads finds a thread's mark.
-function testMarked(context Count) returns bool
+function testMarked(context __Address) returns bool
 	for _ in 0 upto testAwakeReads 'reads'
 		if testMark(context) != unset then return true
 		procyield(testReadPause)
@@ -138,23 +138,23 @@ function testSpin(nanos Count)
 	end 'spin'
 end 'testSpin'
 
-function testStarted(code Count, row Count) returns Count
+function testStarted(code Count, row __Address) returns Count
 	let g = greenSpawn(code)
-	greenSetArgument(g, index: 0, value: row)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(row))
+	greenReady(__Raw.addressFromBits(g))
 	return g
 end 'testStarted'
 
 // testParty is the context of a row's party, once it has said it, holding its processor meanwhile.
-function testParty(row Count) returns Count
-	while __Raw.loadAcquire(row, offset: testContextOffset) == 0 'unsaid'
+function testParty(row __Address) returns __Address
+	while __Raw.loadAddressAcquire(row, offset: testContextOffset) == __Raw.nullAddress() 'unsaid'
 		procyield(testReadPause)
 	end 'unsaid'
-	return __Raw.loadAcquire(row, offset: testContextOffset)
+	return __Raw.loadAddressAcquire(row, offset: testContextOffset)
 end 'testParty'
 
 function testSaid(row Count)
-	__Raw.storeRelease(row, offset: testContextOffset, value: __Raw.threadContext())
+	__Raw.storeAddressRelease(__Raw.addressFromBits(row), offset: testContextOffset, value: __Raw.threadContextRecord())
 end 'testSaid'
 
 function testBusy(g Count) returns Count
@@ -163,43 +163,43 @@ function testBusy(g Count) returns Count
 end 'testBusy'
 
 // Workers that ran a green thread and then found no work stop with no processor.
-function testIdleWorkers(scheduler Count)
+function testIdleWorkers(scheduler __Address)
 	testHoldsChange(scheduler, clear: 0, add: testWatch)
 	let greens = keep(testBusyGreens * wordBytes)
 	for i in 0 upto testBusyGreens 'starts'
-		let g = testStarted(__Raw.codeAddress("testBusy"), row: 0)
-		__Raw.storeWord(greens, offset: frameWordsBytes(i), value: g)
+		let g = testStarted(__Raw.codeAddress("testBusy"), row: __Raw.nullAddress())
+		__Raw.storeWordAt(greens, offset: frameWordsBytes(i), value: g)
 	end 'starts'
 	for i in 0 upto testBusyGreens 'ends'
-		_ = greenAwait(__Raw.loadWord(greens, offset: frameWordsBytes(i)))
+		_ = greenAwait(__Raw.loadWordAt(greens, offset: frameWordsBytes(i)))
 	end 'ends'
 	// Main keeps its thread and its processor while a thread of the test's watches.
-	let own = __Raw.threadContext()
+	let own = __Raw.threadContextRecord()
 	let workersStopped = startNotedWatch(scheduler, condition: __Raw.codeAddress("testWorkersStopped"), argument: own)
 	if not notetsleep(workersStopped, offset: notedWatchNoteOffset, nanos: testReachNanos) then panic("the workers that ran the green threads never stopped")
 	testHoldsChange(scheduler, clear: testWatch, add: 0)
-	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	var context = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
 	var stopped = 0 as Count
 	var all = true
-	while context != noThread 'threads'
-		if context != own and __Raw.loadAcquire(context, offset: contextStoppedOffset) == set 'idle'
+	while context != __Raw.nullAddress() 'threads'
+		if context != own and __Raw.loadAcquireAt(context, offset: contextStoppedOffset) == set 'idle'
 			stopped = __Raw.wrappingAdd(stopped, right: 1)
 			if not testAsleep(context) then all = false
 		end 'idle'
-		context = __Raw.loadWord(context, offset: contextAllNextOffset)
+		context = __Raw.loadAddress(context, offset: contextAllNextOffset)
 	end 'threads'
 	testSay("an idle worker in its park", asleep: all and stopped > 0)
 end 'testIdleWorkers'
 
 // testWorkersStopped is whether every processor but the caller's is idle and a thread other than the one of the context at own
 // has stopped, a watch's condition.
-function testWorkersStopped(own Count) returns Count
+function testWorkersStopped(own __Address) returns Count
 	let scheduler = schedulerOfThread()
-	if __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), right: 1) < procCount(scheduler) then return unset
-	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-	while context != noThread 'threads'
-		if context != own and __Raw.loadAcquire(context, offset: contextStoppedOffset) == set then return set
-		context = __Raw.loadWord(context, offset: contextAllNextOffset)
+	if __Raw.wrappingAdd(__Raw.loadAcquireAt(scheduler, offset: schedIdleProcCountOffset), right: 1) < procCount(scheduler) then return unset
+	var context = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+	while context != __Raw.nullAddress() 'threads'
+		if context != own and __Raw.loadAcquireAt(context, offset: contextStoppedOffset) == set then return set
+		context = __Raw.loadAddress(context, offset: contextAllNextOffset)
 	end 'threads'
 	return unset
 end 'testWorkersStopped'
@@ -207,7 +207,7 @@ end 'testWorkersStopped'
 function testLocker(g Count) returns Count
 	let row = greenArgument(g, index: 0)
 	testSaid(row)
-	_ = testLockOnce(row)
+	_ = testLockOnce(__Raw.addressFromBits(row))
 	return 0
 end 'testLocker'
 
@@ -218,7 +218,7 @@ function testNestedLocker(g Count) returns Count
 	return 0
 end 'testNestedLocker'
 
-function testLockOnce(row Count) returns Count
+function testLockOnce(row __Address) returns Count
 	lock(row, offset: testWordOffset)
 	unlock(row, offset: testWordOffset)
 	return 0
@@ -237,7 +237,7 @@ end 'testLockSleep'
 function testNoteSleeper(g Count) returns Count
 	let row = greenArgument(g, index: 0)
 	testSaid(row)
-	_ = notetsleep(row, offset: testWordOffset, nanos: testNoteNanos)
+	_ = notetsleep(__Raw.addressFromBits(row), offset: testWordOffset, nanos: testNoteNanos)
 	return 0
 end 'testNoteSleeper'
 
@@ -253,7 +253,7 @@ end 'testNoteSleep'
 // A signal of preemption ends a sleep early, so it is made again.
 function testNaps(row Count) returns Count
 	while __Raw.loadAcquire(row, offset: testStopOffset) == unset 'naps'
-		sleepMicros(__Raw.threadContext(), micros: testNapMicros)
+		sleepMicros(__Raw.threadContextRecord(), micros: testNapMicros)
 	end 'naps'
 	return 0
 end 'testNaps'
@@ -276,7 +276,7 @@ function testNap(name String, code Count)
 	let row = keep(testRowBytes)
 	let g = testStarted(code, row: row)
 	let asleep = testAsleep(testParty(row))
-	__Raw.storeRelease(row, offset: testStopOffset, value: set)
+	__Raw.storeReleaseAt(row, offset: testStopOffset, value: set)
 	_ = greenAwait(g)
 	testSay(name, asleep: asleep)
 end 'testNap'
@@ -287,26 +287,26 @@ function testPolled(g Count) returns Count
 end 'testPolled'
 
 // The thread that waits in the event queue holds no processor and is on no list of idle threads.
-function testInTake(scheduler Count, context Count) returns bool
-	if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 then return false
-	if __Raw.loadAcquire(context, offset: contextStoppedOffset) != unset then return false
-	return __Raw.loadAcquire(context, offset: contextProcOffset) == noProc
+function testInTake(scheduler __Address, context __Address) returns bool
+	if __Raw.loadAcquireAt(scheduler, offset: schedLastTakeOffset) != 0 then return false
+	if __Raw.loadAcquireAt(context, offset: contextStoppedOffset) != unset then return false
+	return __Raw.loadAddressAcquire(context, offset: contextProcOffset) == __Raw.nullAddress()
 end 'testInTake'
 
-function testPoller(scheduler Count)
-	let g = testStarted(__Raw.codeAddress("testPolled"), row: 0)
-	let own = __Raw.threadContext()
-	let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
+function testPoller(scheduler __Address)
+	let g = testStarted(__Raw.codeAddress("testPolled"), row: __Raw.nullAddress())
+	let own = __Raw.threadContextRecord()
+	let monitor = __Raw.loadAddress(scheduler, offset: schedMonitorOffset)
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
 	var asleep = false
 	while not asleep and monotonicNanos() < deadline 'looks'
-		var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while context != noThread 'threads'
+		var context = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+		while context != __Raw.nullAddress() 'threads'
 			if context != own and context != monitor and testInTake(scheduler, context: context) 'taker'
 				asleep = testAsleep(context) and testInTake(scheduler, context: context)
 				break 'threads'
 			end 'taker'
-			context = __Raw.loadWord(context, offset: contextAllNextOffset)
+			context = __Raw.loadAddress(context, offset: contextAllNextOffset)
 		end 'threads'
 		procyield(testReadPause)
 	end 'looks'
@@ -316,24 +316,24 @@ end 'testPoller'
 
 // While main holds a processor the monitor rests on its timer between its rounds. It may still be on its way out of a deep rest
 // that main's take of a processor ended, so the row looks once a round has stored the scheduler's clock.
-function testMonitorOnTimer(scheduler Count)
-	let clock = __Raw.loadAcquire(scheduler, offset: schedClockOffset)
+function testMonitorOnTimer(scheduler __Address)
+	let clock = __Raw.loadAcquireAt(scheduler, offset: schedClockOffset)
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
-	while __Raw.loadAcquire(scheduler, offset: schedClockOffset) == clock and monotonicNanos() < deadline 'roundless'
+	while __Raw.loadAcquireAt(scheduler, offset: schedClockOffset) == clock and monotonicNanos() < deadline 'roundless'
 		procyield(testReadPause)
 	end 'roundless'
-	testSay("the monitor on its timer", asleep: testAsleep(__Raw.loadWord(scheduler, offset: schedMonitorOffset)))
+	testSay("the monitor on its timer", asleep: testAsleep(__Raw.loadAddress(scheduler, offset: schedMonitorOffset)))
 end 'testMonitorOnTimer'
 
 // Main in a blocking call holds no processor, so the monitor can rest until it is woken.
-function testMonitorAtRest(scheduler Count)
-	let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
+function testMonitorAtRest(scheduler __Address)
+	let monitor = __Raw.loadAddress(scheduler, offset: schedMonitorOffset)
 	enterBlocking()
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
-	while __Raw.loadAcquire(scheduler, offset: schedMonitorWaitingOffset) == unset and monotonicNanos() < deadline 'awake'
+	while __Raw.loadAcquireAt(scheduler, offset: schedMonitorWaitingOffset) == unset and monotonicNanos() < deadline 'awake'
 		procyield(testReadPause)
 	end 'awake'
-	let asleep = testAsleep(monitor) and __Raw.loadAcquire(scheduler, offset: schedMonitorWaitingOffset) != unset
+	let asleep = testAsleep(monitor) and __Raw.loadAcquireAt(scheduler, offset: schedMonitorWaitingOffset) != unset
 	exitBlocking()
 	testSay("the monitor in its deep rest", asleep: asleep)
 end 'testMonitorAtRest'
@@ -344,11 +344,11 @@ function testTaker(g Count) returns Count
 	let queue = checkedInt(__Raw.callImport0("kqueue"))
 	if failed(queue) then panic("no queue was made")
 	let record = keep(schedEventQueueOffset + wordBytes)
-	__Raw.storeWord(record, offset: schedEventQueueOffset, value: queue)
+	__Raw.storeWordAt(record, offset: schedEventQueueOffset, value: queue)
 	let events = keep(eventSlots * macosKeventBytes)
 	testSaid(row)
 	while __Raw.loadAcquire(row, offset: testStopOffset) == unset 'takes'
-		if eventQueueWait(__Raw.threadContext(), scheduler: record, events: events, delay: takeEventsNoWait) != 0 then panic("an empty queue gave events")
+		if eventQueueWait(__Raw.threadContext(), scheduler: __Raw.addressBits(record), events: __Raw.addressBits(events), delay: takeEventsNoWait) != 0 then panic("an empty queue gave events")
 	end 'takes'
 	closeFd(queue)
 	return 0
@@ -358,7 +358,7 @@ function testNoWaitTake()
 	let row = keep(testRowBytes)
 	let g = testStarted(__Raw.codeAddress("testTaker"), row: row)
 	let marked = testMarked(testParty(row))
-	__Raw.storeRelease(row, offset: testStopOffset, value: set)
+	__Raw.storeReleaseAt(row, offset: testStopOffset, value: set)
 	_ = greenAwait(g)
 	testSay("a green thread that takes events without a wait", asleep: marked)
 end 'testNoWaitTake'
@@ -366,9 +366,9 @@ end 'testNoWaitTake'
 function testPipeRead()
 	let reader = pipeReaderMade()
 	let g = testStarted(__Raw.codeAddress("pipeReaderMain"), row: reader)
-	let context = awaitWaitingThread(__Raw.wrappingAdd(reader, right: pipeReaderContextOffset), withinNanos: testReachNanos)
+	let context = awaitWaitingThread(__Raw.displace(reader, bytes: pipeReaderContextOffset), withinNanos: testReachNanos)
 	let marked = testMarked(context)
-	if __Raw.loadAcquire(reader, offset: pipeReaderDoneOffset) != unset then panic("the read of an empty pipe ended")
+	if __Raw.loadAcquireAt(reader, offset: pipeReaderDoneOffset) != unset then panic("the read of an empty pipe ended")
 	pipeReaderFed(reader)
 	_ = greenAwait(g)
 	pipeReaderClosed(reader)
@@ -388,7 +388,7 @@ function testCompute()
 	let row = keep(testRowBytes)
 	let g = testStarted(__Raw.codeAddress("testComputer"), row: row)
 	let marked = testMarked(testParty(row))
-	__Raw.storeRelease(row, offset: testStopOffset, value: set)
+	__Raw.storeReleaseAt(row, offset: testStopOffset, value: set)
 	_ = greenAwait(g)
 	testSay("a green thread that computes", asleep: marked)
 end 'testCompute'
@@ -397,43 +397,43 @@ end 'testCompute'
 function testEnder(g Count) returns Count
 	let row = greenArgument(g, index: 0)
 	_ = schedPin()
-	__Raw.storeWord(row, offset: testWordOffset, value: threadNumber(__Raw.threadContext()))
+	__Raw.storeWord(row, offset: testWordOffset, value: threadNumber(__Raw.threadContextRecord()))
 	testSaid(row)
 	return 0
 end 'testEnder'
 
 // testEnded waits until the thread that testEnder ran on has ended, which main's never does.
-function testEnded(row Count)
-	let ran = __Raw.loadAcquire(row, offset: testContextOffset)
+function testEnded(row __Address)
+	let ran = __Raw.loadAddressAcquire(row, offset: testContextOffset)
 	if not endsWithItsGreen(ran) then return
-	let number = __Raw.loadWord(row, offset: testWordOffset)
+	let number = __Raw.loadWordAt(row, offset: testWordOffset)
 	if not lookUntil(UnsignalledState.goneFromContext(ran, number: number), withinNanos: testReachNanos) then panic("the thread of a pinned green thread that finished never ended")
 end 'testEnded'
 
 // The context of an ended thread is marked by hand, and the thread started on it again reads its own mark before it does anything.
-function testReusedContext(scheduler Count)
+function testReusedContext(scheduler __Address)
 	let row = keep(testRowBytes)
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
-	var context = noThread
-	while context == noThread 'ending'
+	var context = __Raw.nullAddress()
+	while context == __Raw.nullAddress() 'ending'
 		if monotonicNanos() >= deadline then panic("no thread ended")
 		_ = greenAwait(testStarted(__Raw.codeAddress("testEnder"), row: row))
 		testEnded(row)
-		context = takeEndedThread(scheduler, lockOffset: schedLockOffset, head: schedEndedOffset)
+		context = __Raw.addressFromBits(takeEndedThread(__Raw.addressBits(scheduler), lockOffset: schedLockOffset, head: schedEndedOffset))
 	end 'ending'
-	__Raw.storeRelease(context, offset: contextAsleepOffset, value: set)
-	renewThread(context)
-	setThreadStart(context, machine: takeThreadNumber(scheduler), proc: noProc, spinning: false)
-	__Raw.storeWord(context, offset: contextTestArgumentOffset, value: row)
-	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("testRenewed"))
+	__Raw.storeReleaseAt(context, offset: contextAsleepOffset, value: set)
+	renewThread(__Raw.addressBits(context))
+	setThreadStart(__Raw.addressBits(context), machine: takeThreadNumber(__Raw.addressBits(scheduler)), proc: noProc, spinning: false)
+	__Raw.storeAddress(context, offset: contextTestArgumentOffset, value: row)
+	__Raw.storeCode(context, offset: contextStartCodeOffset, value: __Raw.codeOf("testRenewed"))
 	startThread(context)
 	sleepUntil(scheduler, record: row, offset: testDoneOffset, bits: set, value: set)
-	testSay("a new thread on the context of one that ended", asleep: __Raw.loadAcquire(row, offset: testMarkOffset) != unset)
+	testSay("a new thread on the context of one that ended", asleep: __Raw.loadAcquireAt(row, offset: testMarkOffset) != unset)
 end 'testReusedContext'
 
-function testRenewed(context Count)
+function testRenewed(context __Address)
 	let row = testThreadArgument(context)
-	__Raw.storeRelease(row, offset: testMarkOffset, value: testMark(context))
+	__Raw.storeReleaseAt(row, offset: testMarkOffset, value: testMark(context))
 	setAndWake(schedulerOfThread(), round: row, offset: testDoneOffset)
 	endTestThread(context)
 end 'testRenewed'
@@ -444,14 +444,14 @@ let testOnMains = 2 as Count
 // testAfterMain outlives main on another thread than main's, which then stops for the drain's end.
 function testAfterMain(g Count) returns Count
 	let row = greenArgument(g, index: 0)
-	let main = __Raw.loadWord(schedulerOfThread(), offset: schedMainThreadOffset)
-	if __Raw.threadContext() == main 'mains'
+	let main = __Raw.loadAddress(schedulerOfThread(), offset: schedMainThreadOffset)
+	if __Raw.threadContextRecord() == main 'mains'
 		__Raw.storeRelease(row, offset: testDoneOffset, value: testOnMains)
 		return 0
 	end 'mains'
 	__Raw.storeRelease(row, offset: testDoneOffset, value: set)
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
-	while __Raw.loadAcquire(main, offset: contextStoppedOffset) == unset and monotonicNanos() < deadline 'running'
+	while __Raw.loadAcquireAt(main, offset: contextStoppedOffset) == unset and monotonicNanos() < deadline 'running'
 		procyield(testReadPause)
 	end 'running'
 	testSay("main's thread as the drain waits", asleep: testAsleep(main))
@@ -461,13 +461,13 @@ end 'testAfterMain'
 function testDrain()
 	let row = keep(testRowBytes)
 	// Main may run on another thread than its own, which then may take the green thread.
-	while __Raw.loadAcquire(row, offset: testDoneOffset) != set 'places'
-		__Raw.storeRelease(row, offset: testDoneOffset, value: unset)
+	while __Raw.loadAcquireAt(row, offset: testDoneOffset) != set 'places'
+		__Raw.storeReleaseAt(row, offset: testDoneOffset, value: unset)
 		let after = testStarted(__Raw.codeAddress("testAfterMain"), row: row)
-		while __Raw.loadAcquire(row, offset: testDoneOffset) == unset 'starting'
+		while __Raw.loadAcquireAt(row, offset: testDoneOffset) == unset 'starting'
 			procyield(testReadPause)
 		end 'starting'
-		if __Raw.loadAcquire(row, offset: testDoneOffset) == testOnMains then _ = greenAwait(after)
+		if __Raw.loadAcquireAt(row, offset: testDoneOffset) == testOnMains then _ = greenAwait(after)
 	end 'places'
 end 'testDrain'
 

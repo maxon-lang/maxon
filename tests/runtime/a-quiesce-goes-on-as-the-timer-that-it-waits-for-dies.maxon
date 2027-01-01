@@ -26,7 +26,7 @@ let sharedBytes = 32 as Count
 
 function main() returns ExitCode
 	let shared = alloc(sharedBytes)
-	dieAsTheQuiesceWaits(shared)
+	dieAsTheQuiesceWaits(__Raw.addressBits(shared))
 	dieUnderAScan(shared)
 	free(shared)
 	return 0
@@ -48,10 +48,10 @@ function dieAsTheQuiesceWaits(shared Count)
 	__Raw.storeWord(shared, offset: sharedDueOffset, value: eventDeadline(farNanos))
 	let waiter = greenSpawn(__Raw.codeAddress("waitsForTheEvent"))
 	greenSetArgument(waiter, index: 0, value: shared)
-	greenReady(waiter)
+	greenReady(__Raw.addressFromBits(waiter))
 	let signaller = greenSpawn(__Raw.codeAddress("signalsAsTheQuiesceWaits"))
 	greenSetArgument(signaller, index: 0, value: shared)
-	greenReady(signaller)
+	greenReady(__Raw.addressFromBits(signaller))
 	requireAnswered("a deadline met while a quiesce waited for it")
 	if greenAwait(waiter) != eventReady then panic("the event did not end the wait")
 	_ = greenAwait(signaller)
@@ -74,54 +74,54 @@ end 'signalsAsTheQuiesceWaits'
 // quiesceBehindTheDeadline is whether a green thread waits in quiesce while a thread waits in the event queue until the deadline.
 function quiesceBehindTheDeadline(due Count) returns Count
 	let scheduler = schedulerOfThread()
-	let quiescer = __Raw.loadAcquire(scheduler, offset: schedQuiesceWaiterOffset)
-	return set if quiescer != noGreen and waitsInPark(quiescer) and __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) == due else unset
+	let quiescer = __Raw.loadAddressAcquire(scheduler, offset: schedQuiesceWaiterOffset)
+	return set if quiescer != __Raw.nullAddress() and waitsInPark(__Raw.addressBits(quiescer)) and __Raw.loadAcquireAt(scheduler, offset: schedTakeUntilOffset) == due else unset
 end 'quiesceBehindTheDeadline'
 
-function dieUnderAScan(shared Count)
+function dieUnderAScan(shared __Address)
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldAdjust or testHoldNoPreempt)
-	let entry = greenSpawn(__Raw.codeAddress("doesNothing"))
-	__Raw.storeWord(shared, offset: sharedEntryOffset, value: entry)
-	__Raw.storeWord(shared, offset: sharedDueOffset, value: eventDeadline(farNanos))
-	__Raw.storeWord(shared, offset: sharedMovedOffset, value: unset)
-	let heap = runningProc(__Raw.threadContext())
+	let entry = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("doesNothing")))
+	__Raw.storeAddress(shared, offset: sharedEntryOffset, value: entry)
+	__Raw.storeWordAt(shared, offset: sharedDueOffset, value: eventDeadline(farNanos))
+	__Raw.storeWordAt(shared, offset: sharedMovedOffset, value: unset)
+	let heap = runningProc(__Raw.threadContextRecord())
 	armed(entry, due: eventDeadline(farNanos))
 	greenTimerClear(entry)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("movesUnderTheScan"), argument: shared)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("movesUnderTheScan"), argument: shared)
 	lock(heap, offset: procTimersLockOffset)
-	let freed = timersAdjust(heap, now: 0, force: true, freed: noRecord)
-	let left = __Raw.loadWord(heap, offset: procTimerCountOffset)
+	let freed = timersAdjust(heap, now: 0, force: true, freed: __Raw.nullAddress())
+	let left = __Raw.loadWordAt(heap, offset: procTimerCountOffset)
 	unlock(heap, offset: procTimersLockOffset)
 	timersFree(freed)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	if left != 0 or __Raw.loadAcquire(shared, offset: sharedMovedOffset) != set then panic("the scan took no timer off that was moved under it")
+	if left != 0 or __Raw.loadAcquireAt(shared, offset: sharedMovedOffset) != set then panic("the scan took no timer off that was moved under it")
 	requireAnswered("a timer that died under a scan of its heap")
 	greenReady(entry)
-	_ = greenAwait(entry)
+	_ = greenAwait(__Raw.addressBits(entry))
 end 'dieUnderAScan'
 
-function movesUnderTheScan(context Count) returns Count
+function movesUnderTheScan(context __Address) returns Count
 	setThreadIdentity(context)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
 	let shared = testThreadArgument(context)
-	let entry = __Raw.loadWord(shared, offset: sharedEntryOffset)
-	holdUntil(scheduler, hold: testHoldAdjust, bits: testAdjustHeld, value: testAdjustHeld)
+	let entry = __Raw.loadAddress(shared, offset: sharedEntryOffset)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldAdjust, bits: testAdjustHeld, value: testAdjustHeld)
 	testHoldsChange(scheduler, clear: testAdjustHeld, add: 0)
-	holdUntil(scheduler, hold: testHoldAdjust, bits: testAdjustScanning, value: testAdjustScanning)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldAdjust, bits: testAdjustScanning, value: testAdjustScanning)
 	lockEntry(entry)
 	countDead(entryHeap(entry), change: stepDown)
-	if not modifyEntry(entry, due: __Raw.loadWord(shared, offset: sharedDueOffset)) then panic("the scan had not cleared the heap's modified when")
+	if not modifyEntry(entry, due: __Raw.loadWordAt(shared, offset: sharedDueOffset)) then panic("the scan had not cleared the heap's modified when")
 	unlockEntry(entry)
 	greenTimerClear(entry)
-	__Raw.storeRelease(shared, offset: sharedMovedOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: sharedMovedOffset, value: set)
 	testHoldsChange(scheduler, clear: testHoldAdjust, add: 0)
 	endTestThread(context)
 	return 0
 end 'movesUnderTheScan'
 
-function armed(g Count, due Count)
-	if not greenTimerArm(__Raw.threadContext(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
+function armed(g __Address, due Count)
+	if not greenTimerArm(__Raw.threadContextRecord(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
 end 'armed'
 
 function doesNothing(g Count) returns Count

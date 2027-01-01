@@ -69,7 +69,7 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux) or os(macOS)
-	function testLimited(scheduler Count)
+	function testLimited(scheduler __Address)
 		cpuProfileBegun(testPath)
 		let profile = __Raw.cpuProfileAddress()
 		awaitWriterHeld(scheduler)
@@ -95,7 +95,7 @@ end 'main'
 
 	// testCut has the writer come to a file that may be so long while the ring holds so many samples, past those that it has taken and, unseen by
 	// it, bytes of others that the file has already.
-	function testCut(scheduler Count, label String, taken Count, left Count, length Count, unseen Count = 0)
+	function testCut(scheduler __Address, label String, taken Count, left Count, length Count, unseen Count = 0)
 		cpuProfileBegun(testPath)
 		let profile = __Raw.cpuProfileAddress()
 		awaitWriterHeld(scheduler)
@@ -130,7 +130,7 @@ end 'main'
 	end 'testFileLimited'
 
 	// testRefused has the writer hold a descriptor that is open to read alone.
-	function testRefused(scheduler Count)
+	function testRefused(scheduler __Address)
 		cpuProfileBegun(testPath)
 		let profile = __Raw.cpuProfileAddress()
 		awaitWriterHeld(scheduler)
@@ -146,10 +146,10 @@ end 'main'
 	end 'testRefused'
 
 	// testFailed lets the writer go on to the write that fails, and sleeps until it is done with the file.
-	function testFailed(scheduler Count, profile Count)
+	function testFailed(scheduler __Address, profile Count)
 		testHoldsChange(scheduler, clear: testProfileWriterHeld, add: 0)
 		enterBlocking()
-		notesleep(profile, offset: cpuProfileDoneOffset)
+		notesleep(__Raw.addressFromBits(profile), offset: cpuProfileDoneOffset)
 		exitBlocking()
 		if __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) != noProfileMark or __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != noProfileMark then panic("the profile still takes samples")
 	end 'testFailed'
@@ -167,9 +167,9 @@ end 'main'
 		let (file, length) = fileRead(testPath)
 		if length == 0 then return "an empty file"
 		if length == mxcpuHeaderBytes then return "the header alone"
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
-		let ended = __Raw.wrappingSub(past, right: mxcpuEndBytes)
-		return "{recordsOf(first, past: past, tag: mxcpuRecSample)} samples, {recordsOf(first, past: past, tag: mxcpuRecEnd)} ends, aborted {"yes" if __Raw.loadWord(ended, offset: mxcpuEndStatusOffset) == mxcpuStatusAborted else "no"}"
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
+		let ended = __Raw.displaceBack(past, bytes: mxcpuEndBytes)
+		return "{recordsOf(first, past: past, tag: mxcpuRecSample)} samples, {recordsOf(first, past: past, tag: mxcpuRecEnd)} ends, aborted {"yes" if __Raw.loadWordAt(ended, offset: mxcpuEndStatusOffset) == mxcpuStatusAborted else "no"}"
 	end 'testRecords'
 #endif

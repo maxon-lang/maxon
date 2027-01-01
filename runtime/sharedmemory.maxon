@@ -41,7 +41,7 @@
 		// ERROR_ALREADY_EXISTS rather than failing; that section is the adopt's to open, so the handle is closed.
 		function shmCreate(name String, bytes Count) returns Count
 			let wide = wideOf(name)
-			let handle = __Raw.callImport6("CreateFileMappingW", arg1: invalidHandle, arg2: noSecurity, arg3: pageReadWrite, arg4: sectionSizeHigh, arg5: bytes, arg6: wide)
+			let handle = __Raw.callImport6("CreateFileMappingW", arg1: invalidHandle, arg2: noSecurity, arg3: pageReadWrite, arg4: sectionSizeHigh, arg5: bytes, arg6: __Raw.addressBits(wide))
 			let lastError = dword(__Raw.callImport0("GetLastError"))
 			freeUncounted(wide)
 			if handle == 0 then return shmRefused
@@ -56,7 +56,7 @@
 		// MapViewOfFile refuses a view larger than the section, so a trial view of the bytes is the size check, unmapped at once.
 		function shmAdopt(name String, bytes Count) returns Count
 			let wide = wideOf(name)
-			let handle = __Raw.callImport3("OpenFileMappingW", arg1: fileMapAllAccess, arg2: 0, arg3: wide)
+			let handle = __Raw.callImport3("OpenFileMappingW", arg1: fileMapAllAccess, arg2: 0, arg3: __Raw.addressBits(wide))
 			let lastError = dword(__Raw.callImport0("GetLastError"))
 			freeUncounted(wide)
 			if handle == 0 'unopened'
@@ -110,9 +110,9 @@
 			let prefixLength = __Raw.stringLength(devShmPrefix)
 			let nameLength = __Raw.stringLength(name)
 			let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(prefixLength, right: nameLength), right: 1))
-			copyBytes(__Raw.stringBytes(devShmPrefix), target: path, count: prefixLength)
-			if nameLength != 0 then copyBytes(__Raw.stringBytes(name), target: __Raw.wrappingAdd(path, right: prefixLength), count: nameLength)
-			return path
+			copyBytes(__Raw.stringBytesAddress(devShmPrefix), target: path, count: prefixLength)
+			if nameLength != 0 then copyBytes(__Raw.stringBytesAddress(name), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(path), right: prefixLength)), count: nameLength)
+			return __Raw.addressBits(path)
 		end 'shmPathOf'
 
 		// shmOpenPath opens as shm_open does, close-on-exec whatever the flags: a child started while the fd is open never holds it.
@@ -146,7 +146,7 @@
 	#if os(macOS)
 		// shmPathOf is a new zero-terminated copy of the name, which shm_open takes as it is, and which the caller frees.
 		function shmPathOf(name String) returns Count
-			return cStringOf(name)
+			return __Raw.addressBits(cStringOf(name))
 		end 'shmPathOf'
 
 		function shmOpenPath(path Count, flags Count, mode Count) returns Count
@@ -184,17 +184,17 @@
 			let path = shmPathOf(name)
 			let fd = shmOpenPath(path, flags: shmCreateFlags, mode: shmCreateMode)
 			if failed(fd) 'unopened'
-				freeUncounted(path)
+				freeUncounted(__Raw.addressFromBits(path))
 				if errnoOf(fd) == shmNameTakenErrno then return shmAnswer(shmNameTakenMagnitude)
 				return shmRefused
 			end 'unopened'
 			if failed(sysFtruncate(fd, bytes: bytes)) 'unsized'
 				closeFd(fd)
 				shmUnlinkPath(path)
-				freeUncounted(path)
+				freeUncounted(__Raw.addressFromBits(path))
 				return shmRefused
 			end 'unsized'
-			freeUncounted(path)
+			freeUncounted(__Raw.addressFromBits(path))
 			return fd
 		end 'shmCreate'
 
@@ -204,7 +204,7 @@
 		function shmAdopt(name String, bytes Count) returns Count
 			let path = shmPathOf(name)
 			let fd = shmOpenPath(path, flags: shmAdoptFlags, mode: 0)
-			freeUncounted(path)
+			freeUncounted(__Raw.addressFromBits(path))
 			if failed(fd) 'unopened'
 				if errnoOf(fd) == shmNotPublishedErrno then return shmAnswer(shmNotYetPublishedMagnitude)
 				return shmRefused
@@ -212,7 +212,7 @@
 			let stat = newStat()
 			let statted = sysFstat(fd, stat: stat)
 			let size = statSize(stat)
-			freeUncounted(stat)
+			freeUncounted(__Raw.addressFromBits(stat))
 			if failed(statted) or (size != 0 and size < bytes) 'unusable'
 				closeFd(fd)
 				return shmRefused
@@ -259,7 +259,7 @@
 		// shmWithdraw removes the name at a path that shmPathOf made, and frees the path.
 		function shmWithdraw(path Count)
 			shmUnlinkPath(path)
-			freeUncounted(path)
+			freeUncounted(__Raw.addressFromBits(path))
 		end 'shmWithdraw'
 	#endif
 
@@ -277,8 +277,8 @@
 	// process writes would answer differently on each read and would outlive the close.
 	function shmCopyOut(base Count, offset Count, count Count) returns Count
 		let bytes = bytesWithOwnBox()
-		appendBytesOf(bytes, address: __Raw.wrappingAdd(base, right: offset), length: count)
-		return bytes
+		appendBytesOf(bytes, address: __Raw.addressFromBits(__Raw.wrappingAdd(base, right: offset)), length: count)
+		return __Raw.addressBits(bytes)
 	end 'shmCopyOut'
 
 	// shmClose is the publisher's teardown, and shmRelease an adopter's, which leaves the name to its publisher. The view goes

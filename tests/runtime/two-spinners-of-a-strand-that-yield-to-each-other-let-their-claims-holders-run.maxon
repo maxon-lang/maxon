@@ -10,7 +10,7 @@
 let testDeadlineNanos = 4000000000 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
 	let first = heldClaim()
 	let second = heldClaim()
@@ -29,25 +29,25 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function heldClaim() returns Count
+function heldClaim() returns __Address
 	let claim = alloc(wordBytes)
-	__Raw.storeWord(claim, offset: 0, value: set)
+	__Raw.storeWordAt(claim, offset: 0, value: set)
 	return claim
 end 'heldClaim'
 
 // startSpinner queues a coroutine of main's strand that spins on a claim.
-function startSpinner(claim Count) returns Count
+function startSpinner(claim __Address) returns Count
 	let spinner = asyncNew(__Raw.codeAddress("spinOnClaim"))
-	greenSetArgument(spinner, index: 0, value: claim)
+	greenSetArgument(spinner, index: 0, value: __Raw.addressBits(claim))
 	asyncStart(spinner)
 	return spinner
 end 'startSpinner'
 
 // readyHolder readies a green thread outside the strand that lets a claim go.
-function readyHolder(claim Count) returns Count
+function readyHolder(claim __Address) returns Count
 	let holder = greenSpawn(__Raw.codeAddress("letGo"))
-	greenSetArgument(holder, index: 0, value: claim)
-	greenReady(holder)
+	greenSetArgument(holder, index: 0, value: __Raw.addressBits(claim))
+	greenReady(__Raw.addressFromBits(holder))
 	return holder
 end 'readyHolder'
 
@@ -55,9 +55,9 @@ end 'readyHolder'
 // monitor could hand to another thread.
 function spinOnClaim(g Count) returns Count
 	let claim = greenArgument(g, index: 0)
-	let giveUp = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: testDeadlineNanos)
+	let giveUp = __Raw.wrappingAdd(nanotime(__Raw.threadContextRecord()), right: testDeadlineNanos)
 	while __Raw.loadAcquire(claim, offset: 0) == set 'held'
-		if nanotime(__Raw.threadContext()) > giveUp then panic("a spinner of a strand yielded for 4 s while its claim's holder was runnable")
+		if nanotime(__Raw.threadContextRecord()) > giveUp then panic("a spinner of a strand yielded for 4 s while its claim's holder was runnable")
 		greenYield()
 	end 'held'
 	return 0

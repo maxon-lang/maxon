@@ -65,10 +65,10 @@ end 'main'
 		let words = useRecord(testRate, lives: unset, reads: false)
 		_ = schedPin()
 		let scheduler = schedulerOfThread()
-		let context = __Raw.threadContext()
-		leaveProfiles(context)
+		let context = __Raw.threadContextRecord()
+		leaveProfiles(__Raw.addressBits(context))
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testBlocked"), argument: words)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testBlocked"), argument: words)
 		awaitCount(words, offset: useDoneOffset, count: 1)
 		let (before, born) = joinsProfiles(words, context: context)
 		callRefusedFrom(linuxSysClockGettime, argument: 0, value: testThreadClocks, errno: linuxEperm)
@@ -82,13 +82,13 @@ end 'main'
 		// Main has the filter now, and every thread from here on.
 		let later = useRecord(testRate, lives: unset, reads: false)
 		let running = keep(testRunningBytes)
-		__Raw.storeWord(running, offset: testWordsOffset, value: later)
+		__Raw.storeAddress(running, offset: testWordsOffset, value: later)
 		noteclear(running, offset: testGoOffset)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testRunsAlready"), argument: running)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testRunsAlready"), argument: running)
 		awaitCount(later, offset: useHereOffset, count: 1)
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		notewakeup(running, offset: testGoOffset)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testBorn"), argument: later)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testBorn"), argument: later)
 		awaitCount(later, offset: useDoneOffset, count: testRefusedThreads)
 		let (laterFile, laterLength) = cpuProfileEnded(testPath)
 		threadsLetGo(later)
@@ -98,13 +98,13 @@ end 'main'
 		fileRemoved(testPath)
 	end 'testRefused'
 
-	function testSampled(name String, file Count, length Count)
-		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample)
+	function testSampled(name String, file __Address, length Count)
+		let samples = recordsOf(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: length), tag: mxcpuRecSample)
 		reportIs(name, ok: samples != 0)
 	end 'testSampled'
 
 	// testBlocked computes where no sample reaches it, and leaves with its account told.
-	function testBlocked(context Count)
+	function testBlocked(context __Address)
 		let words = testThreadArgument(context)
 		setThreadIdentity(context)
 		_ = asynchronousSignalsBlocked()
@@ -115,11 +115,11 @@ end 'main'
 	end 'testBlocked'
 
 	// testRunsAlready is there as the profile starts, and works once it has, using nothing before that.
-	function testRunsAlready(context Count)
+	function testRunsAlready(context __Address)
 		let running = testThreadArgument(context)
-		let words = __Raw.loadWord(running, offset: testWordsOffset)
+		let words = __Raw.loadAddress(running, offset: testWordsOffset)
 		setThreadIdentity(context)
-		joinProfiles(context, scheduler: schedulerOf(context))
+		joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(schedulerOf(context)))
 		let before = ownUse(words)
 		countTold(words, offset: useHereOffset)
 		notesleep(running, offset: testGoOffset)
@@ -129,7 +129,7 @@ end 'main'
 		threadDone(words, context: context)
 	end 'testRunsAlready'
 
-	function testBorn(context Count)
+	function testBorn(context __Address)
 		let words = testThreadArgument(context)
 		setThreadIdentity(context)
 		let (before, born) = joinsProfiles(words, context: context)

@@ -12,7 +12,7 @@ service Sender has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function sends(receiver Receiver.handle, name Count)
+	export function sends(receiver Receiver.handle, name __Address)
 		try receiver.fills() otherwise panic("a live service takes the send")
 		letGo(name, value: runningService())
 	end 'sends'
@@ -26,16 +26,16 @@ function main() returns ExitCode
 	let held = Held.start(receiverGoes)
 	let sender = spawn Sender.create()
 	try sender.sends(held.owner.handle, name: name) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("isMuted"), argument: name)
-	let own = __Raw.loadAcquire(name, offset: 0)
+	watchUntil(__Raw.codeAddress("isMuted"), argument: __Raw.addressBits(name))
+	let own = __Raw.loadAddressAcquire(name, offset: 0)
 	if onRing(held.record, sender: own) != 1 then panic("the message did not list its service")
 	lock(held.record, offset: serviceMutedLockOffset)
-	let newest = __Raw.loadWord(held.record, offset: serviceMutedOffset)
+	let newest = __Raw.loadAddress(held.record, offset: serviceMutedOffset)
 	let list = oldestLeave(held.record, newest: newest, last: newest)
 	unlock(held.record, offset: serviceMutedLockOffset)
 	if list != newest then panic("a muted sender was not left for an unmute")
 	sender.requestStop()
-	if __Raw.loadAcquire(own, offset: serviceWaitOffset) < waitMuted or endStarted(own) then panic("the service went on with its entry in another party's hand")
+	if __Raw.loadAcquireAt(own, offset: serviceWaitOffset) < waitMuted or endStarted(__Raw.addressBits(own)) then panic("the service went on with its entry in another party's hand")
 	unmuteFrom(list, closed: false)
 	sender.stop()
 	letGo(receiverGoes)
@@ -47,8 +47,8 @@ function main() returns ExitCode
 end 'main'
 
 // isMuted is whether the service that names itself in a word has its release kept, a watch's condition.
-function isMuted(name Count) returns Count
-	let svc = __Raw.loadAcquire(name, offset: 0)
+function isMuted(name __Address) returns Count
+	let svc = __Raw.loadAcquireAt(name, offset: 0)
 	if svc == unset then return unset
 	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) >= waitMuted else unset
 end 'isMuted'

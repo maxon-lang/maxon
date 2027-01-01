@@ -43,7 +43,7 @@ function main() returns ExitCode
 		var started = false
 		for _ in 0 upto testDeepRounds(made) 'deep'
 			let large = testRun(list, count: testShare(procs, each: testDeepOnes), plain: testShare(procs, each: testPlainOnes), code: __Raw.codeAddress("testDeep"), shared: shared)
-			started = large != 0 or stackMoves(schedulerOfThread()) != 0
+			started = large != 0 or stackMoves(__Raw.addressBits(schedulerOfThread())) != 0
 			if started then break 'deep'
 		end 'deep'
 		if not started then panic("no deep green thread started on a large stack")
@@ -81,33 +81,33 @@ end 'testLargeStarts'
 
 // testRun starts green threads, of which those after the plain ones dive in a blocking call, waits until each is parked, and has each go on.
 // It gives how many started on a large stack.
-function testRun(list Count, count Count, plain Count, code Count, shared Count) returns Count
-	__Raw.storeWord(shared, offset: testLargeOffset, value: 0)
+function testRun(list __Address, count Count, plain Count, code Count, shared __Address) returns Count
+	__Raw.storeWordAt(shared, offset: testLargeOffset, value: 0)
 	for i in 0 upto count 'start'
 		let g = greenSpawn(code)
-		greenSetArgument(g, index: 0, value: shared)
+		greenSetArgument(g, index: 0, value: __Raw.addressBits(shared))
 		greenSetArgument(g, index: 1, value: set if i >= plain else unset)
-		__Raw.storeWord(list, offset: frameWordsBytes(i), value: g)
-		greenReady(g)
+		__Raw.storeWordAt(list, offset: frameWordsBytes(i), value: g)
+		greenReady(__Raw.addressFromBits(g))
 	end 'start'
 	for i in 0 upto count 'ends'
-		let g = __Raw.loadWord(list, offset: frameWordsBytes(i))
+		let g = __Raw.loadWordAt(list, offset: frameWordsBytes(i))
 		awaitParked(g)
-		greenReady(g)
+		greenReady(__Raw.addressFromBits(g))
 		if greenAwait(g) != 0 then panic("a green thread gave no 0")
 	end 'ends'
-	return __Raw.loadAcquire(shared, offset: testLargeOffset)
+	return __Raw.loadAcquireAt(shared, offset: testLargeOffset)
 end 'testRun'
 
-function testDeep(g Count) returns Count
+function testDeep(g __Address) returns Count
 	let span = switchedStackSpan(g)
 	let large = stackClass(span) != firstStackClass()
-	let blocks = greenArgument(g, index: 1) == set
-	if large then _ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: testLargeOffset, value: 1)
+	let blocks = greenArgument(__Raw.addressBits(g), index: 1) == set
+	if large then _ = __Raw.atomicAdd(greenArgument(__Raw.addressBits(g), index: 0), offset: testLargeOffset, value: 1)
 	if large and not startsLimited(g) then panic("a large first stack has its limit in its place from the start")
 	if blocks 'blocks'
 		enterBlocking()
-		sleepMicros(__Raw.threadContext(), micros: testCallMicros)
+		sleepMicros(__Raw.threadContextRecord(), micros: testCallMicros)
 	end 'blocks'
 	let levels = testLevels()
 	if testDive(levels) != levels then panic("a level of a dive is lost")
@@ -118,9 +118,9 @@ function testDeep(g Count) returns Count
 	return 0
 end 'testDeep'
 
-function testShallow(g Count) returns Count
+function testShallow(g __Address) returns Count
 	let first = stackClass(switchedStackSpan(g)) == firstStackClass()
-	if not first then _ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: testLargeOffset, value: 1)
+	if not first then _ = __Raw.atomicAdd(greenArgument(__Raw.addressBits(g), index: 0), offset: testLargeOffset, value: 1)
 	greenPark(awaitsWaitReason, subject: noParkSubject)
 	if stackClass(switchedStackSpan(g)) != firstStackClass() then panic("a green thread waited on a large stack that it never needed")
 	return 0

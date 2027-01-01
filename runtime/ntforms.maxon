@@ -171,14 +171,14 @@ let devicePrefixUnits = 4 as Count
 let drivePrefixUnits = 2 as Count
 
 // backslashed writes each `/` of a path of units units as `\`: Windows reads either everywhere but in a link's target.
-function backslashed(path Count, units Count)
+function backslashed(path __Address, units Count)
 	for at in 0 upto units 'units'
 		if unitAt(path, index: at) == slashUnit then storeUnit(path, index: at, value: backslashByte)
 	end 'units'
 end 'backslashed'
 
 // linkFormOf is the form of a path of units units whose separators are `\`.
-function linkFormOf(path Count, units Count) returns Count
+function linkFormOf(path __Address, units Count) returns Count
 	if units == 0 then return linkRelative
 	let first = unitAt(path, index: 0)
 	if first != backslashByte 'unrooted'
@@ -197,7 +197,7 @@ function linkFormOf(path Count, units Count) returns Count
 end 'linkFormOf'
 
 // storeAscii writes the units of an ASCII text at a unit of a buffer, and gives the unit past them.
-function storeAscii(into Count, at Count, text String) returns Count
+function storeAscii(into __Address, at Count, text String) returns Count
 	for i in 0 upto __Raw.stringLength(text) 'each'
 		storeUnit(into, index: __Raw.wrappingAdd(at, right: i), value: stringByteAt(text, index: i) as Count)
 	end 'each'
@@ -205,7 +205,7 @@ function storeAscii(into Count, at Count, text String) returns Count
 end 'storeAscii'
 
 // storeUnitsFrom writes the units of a path from its unit from to its end at a unit of a buffer, and gives the unit past them.
-function storeUnitsFrom(into Count, at Count, path Count, from Count, units Count) returns Count
+function storeUnitsFrom(into __Address, at Count, path __Address, from Count, units Count) returns Count
 	var out = at
 	for i in from upto units 'each'
 		storeUnit(into, index: out, value: unitAt(path, index: i))
@@ -227,7 +227,7 @@ let digitOfForm = 0x30 as Count
 
 // spells is whether a path of units units goes on from its unit at with a form, a text of lower-case letters that the path
 // may hold in either case, as Windows compares names.
-function spells(path Count, units Count, at Count, form String) returns bool
+function spells(path __Address, units Count, at Count, form String) returns bool
 	let length = __Raw.stringLength(form)
 	if units < __Raw.wrappingAdd(at, right: length) then return false
 	for i in 0 upto length 'each'
@@ -250,14 +250,14 @@ let volumePrefix = "\\??\\volume\{"
 let volumeRootForm = "\\??\\volume\{00000000-0000-0000-0000-000000000000\}\\"
 
 // isVolumeRoot is whether a substitute name of units units is a volume's root by GUID, and no folder below it.
-function isVolumeRoot(name Count, units Count) returns bool
+function isVolumeRoot(name __Address, units Count) returns bool
 	return units == __Raw.stringLength(volumeRootForm) and spells(name, units: units, at: 0, form: volumeRootForm)
 end 'isVolumeRoot'
 
 // heldByJunction is whether a junction holds an absolute substitute name of units units, whose last separators are cut: a path
 // of a drive, its root among them, or a folder of a volume by GUID, never that volume's root, which would mount it. A share, a
 // device and any other name of the object manager's is refused.
-function heldByJunction(name Count, units Count) returns bool
+function heldByJunction(name __Address, units Count) returns bool
 	let pastDrive = devicePrefixUnits + drivePrefixUnits
 	if units > pastDrive and isDrivePrefix(unitAt(name, index: devicePrefixUnits), colon: unitAt(name, index: devicePrefixUnits + 1)) then return unitAt(name, index: pastDrive) == backslashByte
 	return units > __Raw.stringLength(volumeRootForm) and spells(name, units: units, at: 0, form: volumeRootForm)
@@ -271,7 +271,7 @@ let volumeLinkPrefix = "\\\\?\\"
 // linkText is the UTF-8 of a link's substitute name of units units, as a path that Windows' calls take: a relative one as it
 // is, and an absolute one by the object manager's prefix as Go's normaliseLinkPath writes it, a drive without the prefix
 // (`C:\x`), a share by two backslashes (`\\server\share`) and a volume by GUID behind `\\?\`.
-function linkText(name Count, units Count, relative bool) returns String
+function linkText(name __Address, units Count, relative bool) returns String
 	if relative or not spells(name, units: units, at: 0, form: objectManagerPrefix) then return linkTextBehind("", name: name, units: units, skipped: 0)
 	if units >= devicePrefixUnits + drivePrefixUnits and isDrivePrefix(unitAt(name, index: devicePrefixUnits), colon: unitAt(name, index: devicePrefixUnits + 1)) 'drive'
 		return linkTextBehind("", name: name, units: units, skipped: devicePrefixUnits)
@@ -282,13 +282,13 @@ function linkText(name Count, units Count, relative bool) returns String
 end 'linkText'
 
 // linkTextBehind is a prefix and the UTF-8 of a name of units units past the first skipped.
-function linkTextBehind(prefix String, name Count, units Count, skipped Count) returns String
+function linkTextBehind(prefix String, name __Address, units Count, skipped Count) returns String
 	let kept = __Raw.wrappingSub(units, right: skipped)
 	if kept >= textUnitLimit then panic("link text too long to convert")
 	let prefixBytes = __Raw.stringLength(prefix)
-	let room = __Raw.stringRoom(__Raw.wrappingAdd(prefixBytes, right: kept * maxUtf8BytesPerUnit))
-	copyBytes(__Raw.stringBytes(prefix), target: room, count: prefixBytes)
-	let written = utf8FromUtf16(__Raw.wrappingAdd(name, right: unitOffset(skipped)), units: kept, dst: __Raw.wrappingAdd(room, right: prefixBytes))
+	let room = __Raw.stringRoomAddress(__Raw.wrappingAdd(prefixBytes, right: kept * maxUtf8BytesPerUnit))
+	copyBytes(__Raw.stringBytesAddress(prefix), target: room, count: prefixBytes)
+	let written = utf8FromUtf16(__Raw.displace(name, bytes: unitOffset(skipped)), units: kept, dst: __Raw.displace(room, bytes: prefixBytes))
 	return stringOfRoom(room, length: __Raw.wrappingAdd(prefixBytes, right: written))
 end 'linkTextBehind'
 
@@ -298,7 +298,7 @@ let linkFormGrowthUnits = 6 as Count
 // storeSubstituteName writes the name that a link of a path holds for the system to follow, at a buffer with room for
 // linkFormGrowthUnits units past the path's, and gives its units: an absolute path as the object manager names it, after
 // `\??\`, which is the name of a whole NT path too, and any other as it is. A drive-relative path is made absolute first.
-function storeSubstituteName(path Count, units Count, form Count, into Count) returns Count
+function storeSubstituteName(path __Address, units Count, form Count, into __Address) returns Count
 	if form == linkDrive then return storeUnitsFrom(into, at: storeAscii(into, at: 0, text: "\\??\\"), path: path, from: 0, units: units)
 	if form == linkShare then return storeUnitsFrom(into, at: storeAscii(into, at: 0, text: "\\??\\UNC\\"), path: path, from: 2, units: units)
 	if form == linkDevice then return storeUnitsFrom(into, at: storeAscii(into, at: 0, text: "\\??\\"), path: path, from: devicePrefixUnits, units: units)
@@ -308,7 +308,7 @@ end 'storeSubstituteName'
 
 // storePrintName writes a path as it is shown, without the prefix that a device form starts with, a share's `UNC\` as the
 // two backslashes, at a buffer with room for the path's units, and gives its units. A path of another form is written as it is.
-function storePrintName(path Count, units Count, form Count, into Count) returns Count
+function storePrintName(path __Address, units Count, form Count, into __Address) returns Count
 	if form != linkDevice then return storeUnitsFrom(into, at: 0, path: path, from: 0, units: units)
 	if units < devicePrefixUnits then return 0
 	if not spells(path, units: units, at: devicePrefixUnits, form: shareMarker) then return storeUnitsFrom(into, at: 0, path: path, from: devicePrefixUnits, units: units)
@@ -357,8 +357,8 @@ end 'symlinkReparseBytes'
 
 // storeSymlinkReparse writes the reparse data of a symbolic link at a buffer of symlinkReparseBytes: the substitute name, and
 // the print name after it.
-function storeSymlinkReparse(into Count, substitute Count, substituteUnits Count, print Count, printUnits Count, relative bool)
-	__Raw.storeWord32(into, offset: reparseSymlinkFlagsOffset, value: symlinkFlagRelative if relative else 0)
+function storeSymlinkReparse(into __Address, substitute __Address, substituteUnits Count, print __Address, printUnits Count, relative bool)
+	__Raw.storeWord32At(into, offset: reparseSymlinkFlagsOffset, value: symlinkFlagRelative if relative else 0)
 	storeReparseNames(into, tag: ioReparseTagSymlink, pathOffset: reparseSymlinkPathOffset, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits, printAt: substituteUnits, bytes: symlinkReparseBytes(substituteUnits, printUnits: printUnits))
 end 'storeSymlinkReparse'
 
@@ -370,39 +370,39 @@ end 'mountPointReparseBytes'
 
 // storeMountPointReparse writes the reparse data of a mount point at a buffer of mountPointReparseBytes: the substitute name,
 // which is absolute, by the object manager's prefix, and the print name after it.
-function storeMountPointReparse(into Count, substitute Count, substituteUnits Count, print Count, printUnits Count)
+function storeMountPointReparse(into __Address, substitute __Address, substituteUnits Count, print __Address, printUnits Count)
 	let printAt = __Raw.wrappingAdd(substituteUnits, right: 1)
 	storeReparseNames(into, tag: ioReparseTagMountPoint, pathOffset: reparseMountPointPathOffset, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits, printAt: printAt, bytes: mountPointReparseBytes(substituteUnits, printUnits: printUnits))
-	let names = __Raw.wrappingAdd(into, right: reparseMountPointPathOffset)
+	let names = __Raw.displace(into, bytes: reparseMountPointPathOffset)
 	storeUnit(names, index: substituteUnits, value: 0)
 	storeUnit(names, index: __Raw.wrappingAdd(printAt, right: printUnits), value: 0)
 end 'storeMountPointReparse'
 
 // storeReparseNames writes what the reparse data of either tag has, of bytes bytes in all: the tag, the length, and the names
 // from pathOffset on, the print name at the unit printAt of them.
-function storeReparseNames(into Count, tag Count, pathOffset Count, substitute Count, substituteUnits Count, print Count, printUnits Count, printAt Count, bytes Count)
-	__Raw.storeWord32(into, offset: 0, value: tag)
-	__Raw.storeWord16(into, offset: reparseDataLengthOffset, value: __Raw.wrappingSub(bytes, right: reparseHeaderBytes))
-	__Raw.storeWord16(into, offset: reparseDataLengthOffset + 2, value: 0)
-	__Raw.storeWord16(into, offset: reparseSubstituteOffsetOffset, value: 0)
-	__Raw.storeWord16(into, offset: reparseSubstituteLengthOffset, value: unitOffset(substituteUnits))
-	__Raw.storeWord16(into, offset: reparsePrintOffsetOffset, value: unitOffset(printAt))
-	__Raw.storeWord16(into, offset: reparsePrintLengthOffset, value: unitOffset(printUnits))
-	let names = __Raw.wrappingAdd(into, right: pathOffset)
+function storeReparseNames(into __Address, tag Count, pathOffset Count, substitute __Address, substituteUnits Count, print __Address, printUnits Count, printAt Count, bytes Count)
+	__Raw.storeWord32At(into, offset: 0, value: tag)
+	__Raw.storeWord16At(into, offset: reparseDataLengthOffset, value: __Raw.wrappingSub(bytes, right: reparseHeaderBytes))
+	__Raw.storeWord16At(into, offset: reparseDataLengthOffset + 2, value: 0)
+	__Raw.storeWord16At(into, offset: reparseSubstituteOffsetOffset, value: 0)
+	__Raw.storeWord16At(into, offset: reparseSubstituteLengthOffset, value: unitOffset(substituteUnits))
+	__Raw.storeWord16At(into, offset: reparsePrintOffsetOffset, value: unitOffset(printAt))
+	__Raw.storeWord16At(into, offset: reparsePrintLengthOffset, value: unitOffset(printUnits))
+	let names = __Raw.displace(into, bytes: pathOffset)
 	_ = storeUnitsFrom(names, at: 0, path: substitute, from: 0, units: substituteUnits)
 	_ = storeUnitsFrom(names, at: printAt, path: print, from: 0, units: printUnits)
 end 'storeReparseNames'
 
 // substituteNameOf is where the substitute name of a link's reparse data lies, whose names start at pathOffset, and its
 // units.
-function substituteNameOf(data Count, pathOffset Count) returns (Count, Count)
-	let name = __Raw.wrappingAdd(__Raw.wrappingAdd(data, right: pathOffset), right: __Raw.loadWord16(data, offset: reparseSubstituteOffsetOffset))
-	return (name, __Raw.loadWord16(data, offset: reparseSubstituteLengthOffset) / wideUnitBytes)
+function substituteNameOf(data __Address, pathOffset Count) returns (__Address, Count)
+	let name = __Raw.displace(__Raw.displace(data, bytes: pathOffset), bytes: __Raw.loadWord16At(data, offset: reparseSubstituteOffsetOffset))
+	return (name, __Raw.loadWord16At(data, offset: reparseSubstituteLengthOffset) / wideUnitBytes)
 end 'substituteNameOf'
 
 // volumeUnitsOf is the units of the drive (`C:`) or of the share (`\\server\share`) that a path of a drive or of a share
 // starts with, which a rooted target of a link in it is taken from, or those of either behind a device prefix.
-function volumeUnitsOf(path Count, units Count) returns Count
+function volumeUnitsOf(path __Address, units Count) returns Count
 	if units >= drivePrefixUnits and isDrivePrefix(unitAt(path, index: 0), colon: unitAt(path, index: 1)) then return drivePrefixUnits
 	var at = 2 as Count
 	if linkFormOf(path, units: units) == linkDevice and spells(path, units: units, at: devicePrefixUnits, form: shareMarker) then at = sharePrefixedUnits
@@ -419,7 +419,7 @@ end 'volumeUnitsOf'
 
 // unitsBeforeLastSeparators is how many units of a path of units units whose separators are `\` are left once those that end
 // it are cut, never its root's: `\`, `C:\`, `\\server\share\`, `\\?\C:\` and `\\?\UNC\server\share\` keep theirs.
-function unitsBeforeLastSeparators(path Count, units Count) returns Count
+function unitsBeforeLastSeparators(path __Address, units Count) returns Count
 	let form = linkFormOf(path, units: units)
 	var root = 0 as Count
 	if form == linkRooted then root = 1
@@ -437,7 +437,7 @@ end 'unitsBeforeLastSeparators'
 
 // storeLookPath writes the path that Win32 takes for what a target of a form names, taken from the directory base of the
 // link's own, at a buffer with room for linkFormGrowthUnits units past the two, and gives its units.
-function storeLookPath(form Count, target Count, units Count, base Count, baseUnits Count, into Count) returns Count
+function storeLookPath(form Count, target __Address, units Count, base __Address, baseUnits Count, into __Address) returns Count
 	if form == linkRelative 'fromDirectory'
 		var at = storeUnitsFrom(into, at: 0, path: base, from: 0, units: baseUnits)
 		storeUnit(into, index: at, value: backslashByte)

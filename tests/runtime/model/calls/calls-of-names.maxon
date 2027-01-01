@@ -103,7 +103,7 @@ end 'main'
 function directoryMade(path String) returns Count
 	#if arch(x64)
 		let name = cStringOf(path)
-		let result = __Raw.syscall2(linuxSysMkdir, arg1: name, arg2: directoryMode)
+		let result = __Raw.syscall2(linuxSysMkdir, arg1: __Raw.addressBits(name), arg2: directoryMode)
 		freeUncounted(name)
 		return result
 	#else
@@ -122,7 +122,7 @@ end 'removedDirectory'
 function linkMade(target String, path String, directory Count = atCwd()) returns Count
 	let text = cStringOf(target)
 	let name = cStringOf(path)
-	let result = __Raw.syscall3(linuxSysSymlinkat, arg1: text, arg2: directory, arg3: name)
+	let result = __Raw.syscall3(linuxSysSymlinkat, arg1: __Raw.addressBits(text), arg2: directory, arg3: __Raw.addressBits(name))
 	freeUncounted(name)
 	freeUncounted(text)
 	return result
@@ -131,7 +131,7 @@ end 'linkMade'
 function namedAgain(old String, new String, from Count = atCwd(), to Count = atCwd()) returns Count
 	let first = cStringOf(old)
 	let second = cStringOf(new)
-	let result = __Raw.syscall5(linuxSysLinkat, arg1: from, arg2: first, arg3: to, arg4: second, arg5: 0)
+	let result = __Raw.syscall5(linuxSysLinkat, arg1: from, arg2: __Raw.addressBits(first), arg3: to, arg4: __Raw.addressBits(second), arg5: 0)
 	freeUncounted(second)
 	freeUncounted(first)
 	return result
@@ -203,7 +203,7 @@ end 'opened'
 
 function modeOf(path String) returns Count
 	let status = statOf(path, flags: noFollow)
-	let mode = __Raw.loadWord32(status, offset: linuxStatModeOffset) as Count
+	let mode = __Raw.loadWord32At(status, offset: linuxStatModeOffset) as Count
 	freeUncounted(status)
 	return mode
 end 'modeOf'
@@ -258,13 +258,13 @@ function links(base String)
 	let path = "{base}/link"
 	print("symlinkat: an empty target, for a name that is there too: {answerName(linkMade("", path: path))}, {answerName(linkMade("", path: "/tmp"))}\n")
 	let name = cStringOf(path)
-	print("symlinkat: a target of 4096 bytes, and one that is not mapped, for a name that is there too: {answerName(linkMade(repeated("n", count: pathBytes), path: path))}, {answerName(__Raw.syscall3(linuxSysSymlinkat, arg1: faultingAddress, arg2: atCwd(), arg3: name))}\n")
-	print("symlinkat: a name that is not mapped: {answerName(__Raw.syscall3(linuxSysSymlinkat, arg1: name, arg2: atCwd(), arg3: faultingAddress))}\n")
+	print("symlinkat: a target of 4096 bytes, and one that is not mapped, for a name that is there too: {answerName(linkMade(repeated("n", count: pathBytes), path: path))}, {answerName(__Raw.syscall3(linuxSysSymlinkat, arg1: faultingAddress, arg2: atCwd(), arg3: __Raw.addressBits(name)))}\n")
+	print("symlinkat: a name that is not mapped: {answerName(__Raw.syscall3(linuxSysSymlinkat, arg1: __Raw.addressBits(name), arg2: atCwd(), arg3: faultingAddress))}\n")
 	required(linkMade("anything", path: path))
 	let status = statOf(path, flags: noFollow)
-	print("symlinkat: a link has every permission, one name, and its target's bytes: {modeOf(path) == linkType + 511}, {namesOf(status)}, {__Raw.loadWord(status, offset: linuxStatSizeOffset)}\n")
-	let room = __Raw.frameBuffer(wordBytes)
-	let read = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: name, arg3: room, arg4: 4)
+	print("symlinkat: a link has every permission, one name, and its target's bytes: {modeOf(path) == linkType + 511}, {namesOf(status)}, {__Raw.loadWordAt(status, offset: linuxStatSizeOffset)}\n")
+	let room = __Raw.frameBufferAt(wordBytes)
+	let read = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: __Raw.addressBits(name), arg3: __Raw.addressBits(room), arg4: 4)
 	print("readlinkat: of a longer target, the bytes that there is room for: {stringOfBytes(room, length: read)}\n")
 	freeUncounted(name)
 	let second = "{base}/second"
@@ -308,7 +308,7 @@ function movedNames(base String)
 	fileMade("leaf", directory: held)
 	let old = cStringOf("old")
 	let fresh = cStringOf("fresh")
-	let result = __Raw.syscall4(linuxSysRenameat, arg1: parent, arg2: old, arg3: parent, arg4: fresh)
+	let result = __Raw.syscall4(linuxSysRenameat, arg1: parent, arg2: __Raw.addressBits(old), arg3: parent, arg4: __Raw.addressBits(fresh))
 	freeUncounted(fresh)
 	freeUncounted(old)
 	let inside = statOf("leaf", directory: held)

@@ -36,37 +36,37 @@ let testRecordBytes = 40 as Count
 function main() returns ExitCode
 	let shared = alloc(testRecordBytes)
 	let part = alloc(partBytes)
-	__Raw.storeWord(shared, offset: testCallerOffset, value: greenCurrent())
-	__Raw.storeWord(shared, offset: testStartedOffset, value: 0)
-	__Raw.storeWord(shared, offset: testCallsOffset, value: 0)
-	__Raw.storeWord(shared, offset: testStepOffset, value: 0)
-	__Raw.storeWord(shared, offset: testHelpedOffset, value: unset)
+	__Raw.storeAddress(shared, offset: testCallerOffset, value: greenCurrent())
+	__Raw.storeWordAt(shared, offset: testStartedOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testCallsOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testStepOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testHelpedOffset, value: unset)
 	for round in 0 upto testRounds 'rounds'
 		for _ in 0 upto round mod testSteps 'steps'
-			_ = __Raw.atomicAdd(shared, offset: testStepOffset, value: 1)
+			_ = __Raw.atomicAddAt(shared, offset: testStepOffset, value: 1)
 		end 'steps'
-		if parallelRunCapped(__Raw.codeAddress("testChunk"), env: shared, count: testChunks, drop: noDrop, part: part, cap: testChunks) != noError then panic("a chunk that gives no error failed")
+		if parallelRunCapped(__Raw.codeOf("testChunk"), env: shared, count: testChunks, drop: __Raw.nullCode(), part: part, cap: testChunks) != noError then panic("a chunk that gives no error failed")
 	end 'rounds'
-	print("{__Raw.loadWord(shared, offset: testStartedOffset)} chunks ran\n")
-	if __Raw.loadWord(shared, offset: testHelpedOffset) == set then writeText(standardError(), text: "judged helped\n")
+	print("{__Raw.loadWordAt(shared, offset: testStartedOffset)} chunks ran\n")
+	if __Raw.loadWordAt(shared, offset: testHelpedOffset) == set then writeText(standardError(), text: "judged helped\n")
 	free(part)
 	free(shared)
 	return 0
 end 'main'
 
 // testChunk runs a chunk of a loop. With one processor the caller runs the loop as one chunk, which has no helper to wait for.
-function testChunk(part Count) returns Count
-	let shared = __Raw.loadWord(part, offset: partEnvOffset)
-	let indices = __Raw.wrappingSub(__Raw.loadWord(part, offset: partHighOffset), right: __Raw.loadWord(part, offset: partLowOffset))
+function testChunk(part __Address) returns Count
+	let shared = __Raw.loadAddress(part, offset: partEnvOffset)
+	let indices = __Raw.wrappingSub(__Raw.loadWordAt(part, offset: partHighOffset), right: __Raw.loadWordAt(part, offset: partLowOffset))
 	let alone = indices == testChunks
-	let called = greenCurrent() == __Raw.loadWord(shared, offset: testCallerOffset)
+	let called = greenCurrent() == __Raw.loadAddress(shared, offset: testCallerOffset)
 	if called and not alone then testCallUntilHelped(shared)
-	let started = __Raw.atomicAdd(shared, offset: testStartedOffset, value: indices)
+	let started = __Raw.atomicAddAt(shared, offset: testStartedOffset, value: indices)
 	if called 'caller'
-		_ = __Raw.atomicAdd(shared, offset: testCallsOffset, value: testChunks)
+		_ = __Raw.atomicAddAt(shared, offset: testCallsOffset, value: testChunks)
 		return noError
 	end 'caller'
-	while __Raw.loadAcquire(shared, offset: testCallsOffset) <= started 'meet'
+	while __Raw.loadAcquireAt(shared, offset: testCallsOffset) <= started 'meet'
 		__Raw.spinPause()
 	end 'meet'
 	return noError
@@ -74,28 +74,28 @@ end 'testChunk'
 
 // testCallUntilHelped is a blocking call that sleeps in the system until the helper has started the loop's other chunk, which leaves the
 // count of the chunks odd. Its end may go on on another thread.
-function testCallUntilHelped(shared Count)
+function testCallUntilHelped(shared __Address)
 	enterBlocking()
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	let context = __Raw.threadContextRecord()
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	let proc = __Raw.loadAddress(context, offset: contextProcOffset)
 	var left = false
 	var slept = false
-	while not left and __Raw.loadAcquire(shared, offset: testStartedOffset) mod testChunks == 0 'call'
+	while not left and __Raw.loadAcquireAt(shared, offset: testStartedOffset) mod testChunks == 0 'call'
 		sleepMicros(context, micros: testLookMicros)
 		slept = true
 		left = testLeftOnRing(scheduler, proc: proc)
 	end 'call'
-	if slept and not left and __Raw.loadAcquire(proc, offset: procStatusOffset) == procSyscall then __Raw.storeWord(shared, offset: testHelpedOffset, value: set)
+	if slept and not left and __Raw.loadAcquireAt(proc, offset: procStatusOffset) == procSyscall then __Raw.storeWordAt(shared, offset: testHelpedOffset, value: set)
 	exitBlocking()
 	if left then panic("a loop's helper is left on the ring of a processor in a blocking call, with every other thread stopped")
 end 'testCallUntilHelped'
 
 // testLeftOnRing is whether something waits on the ring of the caller's processor with no thread to run it: under the lock that a thread is
 // counted stopped and woken in, no thread runs but the caller, which is in its call, and nobody has taken the processor from the call.
-function testLeftOnRing(scheduler Count, proc Count) returns bool
+function testLeftOnRing(scheduler __Address, proc __Address) returns bool
 	lock(scheduler, offset: schedLockOffset)
-	let left = threadsRunning(scheduler) == 1 and __Raw.loadAcquire(proc, offset: procStatusOffset) == procSyscall and not runqEmpty(proc)
+	let left = threadsRunning(scheduler) == 1 and __Raw.loadAcquireAt(proc, offset: procStatusOffset) == procSyscall and not runqEmpty(proc)
 	unlock(scheduler, offset: schedLockOffset)
 	return left
 end 'testLeftOnRing'

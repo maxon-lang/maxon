@@ -120,7 +120,7 @@ end 'main'
 #if os(macOS)
 	function testOwed()
 		let used = keep(wordBytes)
-		__Raw.storeWord(used, offset: 0, value: 0)
+		__Raw.storeWordAt(used, offset: 0, value: 0)
 		let context = __Raw.threadContext()
 		let profile = __Raw.cpuProfileAddress()
 		ticksCounted(0)
@@ -142,7 +142,7 @@ end 'main'
 		ticksCounted(0)
 		_ = meetThread(context, mark: testMark)
 		print("met anew: {testDebts(context)}\n")
-		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWordAt(used, offset: 0))
 		testUsed("5000 and two samples, three ticks left out", used: used, samples: 2, micros: 5000, leftOut: 3, leftBefore: 3)
 		testUsed("2300 more, the same three", used: used, samples: 0, micros: 2300, leftOut: 3, leftBefore: 3)
 		testUsed("nothing, seven left out", used: used, samples: 0, micros: 0, leftOut: 7, leftBefore: 7)
@@ -155,7 +155,7 @@ end 'main'
 		ticksCounted(20)
 		_ = meetThread(context, mark: testMark)
 		print("met with twenty left out: {testDebts(context)}\n")
-		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWordAt(used, offset: 0))
 		testUsed("3000 more, the same twenty", used: used, samples: 0, micros: 3000, leftOut: 20, leftBefore: 20)
 		testUsed("3000 more, three ticks due since that are not counted", used: used, samples: 0, micros: 3000, leftOut: 20, leftBefore: 20, dueSince: 3000 * testMicro)
 		testUsed("2000 more, those three counted", used: used, samples: 0, micros: 2000, leftOut: 23, leftBefore: 20)
@@ -163,7 +163,7 @@ end 'main'
 		ticksCounted(0)
 		_ = meetThread(context, mark: testMark)
 		print("met for a call: {testDebts(context)}\n")
-		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWordAt(used, offset: 0))
 		testUsedInCall("600 in the call", used: used, micros: 600, leftOut: 0, leftBefore: 0)
 		for i in 0 upto 2 'rounds'
 			let before = i * 4
@@ -197,12 +197,12 @@ end 'main'
 	end 'testOwed'
 
 	// testLate has the system tell late of a thread that runs: nothing new at two questions, and then all at once.
-	function testLate(used Count)
+	function testLate(used __Address)
 		let context = __Raw.threadContext()
 		ticksCounted(0)
 		_ = meetThread(context, mark: testMark)
 		print("met to be told of late: {testDebts(context)}\n")
-		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWordAt(used, offset: 0))
 		testUsed("nothing told while it runs, three left out", used: used, samples: 0, micros: 0, leftOut: 3, leftBefore: 3, runs: true)
 		testUsed("nothing yet, the same three and two signals that were late", used: used, samples: 0, micros: 0, leftOut: 3, leftBefore: 3, late: 2, runs: true)
 		testUsed("5500 told at once", used: used, samples: 0, micros: 5500, leftOut: 3, leftBefore: 3, runs: true)
@@ -212,17 +212,17 @@ end 'main'
 		testUsed("nothing told while it runs, two more left out", used: used, samples: 0, micros: 0, leftOut: 9, leftBefore: 9, runs: true)
 		testUsed("nothing told and it waits", used: used, samples: 0, micros: 0, leftOut: 9, leftBefore: 9)
 		testUsed("3000 more after the wait", used: used, samples: 0, micros: 3000, leftOut: 9, leftBefore: 9, runs: true)
-		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.wrappingAdd(__Raw.loadWord(used, offset: 0), right: testMicro))
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(used, offset: 0), right: testMicro))
 		testUsed("told of less than the account knows", used: used, samples: 0, micros: 0, leftOut: 9, leftBefore: 9, runs: true)
 	end 'testLate'
 
 	// testLateInCall has the system tell at each tick of the time up to the one before, and then of all.
-	function testLateInCall(used Count)
+	function testLateInCall(used __Address)
 		let context = __Raw.threadContext()
 		ticksCounted(0)
 		_ = meetThread(context, mark: testMark)
 		print("met for a call that the system tells of late: {testDebts(context)}\n")
-		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWordAt(used, offset: 0))
 		testUsedInCall("800 told in it", used: used, micros: 800, leftOut: 0, leftBefore: 0, runs: true)
 		testUsedInCall("nothing told at the next tick", used: used, micros: 0, leftOut: 0, leftBefore: 0, runs: true)
 		testUsedInCall("1000 told, which were used by that tick", used: used, micros: 1000, leftOut: 0, leftBefore: 0, runs: true)
@@ -233,7 +233,7 @@ end 'main'
 
 	// testUsed has the test's own thread take so many samples outside a call and so many signals late, and then the system say that it used so much more, of
 	// a ticker that has left out so many ticks. runs is whether the system says that the thread runs, so that it may tell late.
-	function testUsed(name String, used Count, samples Count, micros Count, leftOut Count = 0, leftBefore Count = 0, spares Count = 0, dueSince Count = 0, late Count = 0, runs bool = false)
+	function testUsed(name String, used __Address, samples Count, micros Count, leftOut Count = 0, leftBefore Count = 0, spares Count = 0, dueSince Count = 0, late Count = 0, runs bool = false)
 		let context = __Raw.threadContext()
 		for _ in 0 upto samples 'samples'
 			var sent = monotonicNanos() and tickTimeMask
@@ -250,12 +250,12 @@ end 'main'
 		end 'drops'
 		let nanos = try micros * testMicro otherwise panic("the test's times are small")
 		ticksCounted(leftOut, dueSince: dueSince)
-		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAdd(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), late: runs, leftBefore: leftBefore, spares: spares)
+		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAddAt(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), late: runs, leftBefore: leftBefore, spares: spares)
 		print("{name}: {testDebts(context)}, {"more" if more else "no more"}\n")
 	end 'testUsed'
 
 	// testUsedInCall is testUsed of a tick that finds the thread in a call, and samples it where it is owed a period, or else counts the tick where the thread runs.
-	function testUsedInCall(name String, used Count, micros Count, leftOut Count, leftBefore Count, samples Count = 0, late Count = 0, runs bool = false)
+	function testUsedInCall(name String, used __Address, micros Count, leftOut Count, leftBefore Count, samples Count = 0, late Count = 0, runs bool = false)
 		testUsed(name, used: used, samples: samples, micros: micros, leftOut: leftOut, leftBefore: leftBefore, spares: 1, late: late, runs: runs)
 		let context = __Raw.threadContext()
 		let period = tickPeriod(testMark) as Count

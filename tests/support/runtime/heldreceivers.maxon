@@ -1,65 +1,66 @@
 // A service held in its first message with a turn's worth of messages behind it, so that it slows its senders until the test lets it go.
 // For a test that has set testWatch.
+#if not os(Wasi)
+	export service Receiver has stopPolicy Drain
+		static function create() returns Self
+			return Self{}
+		end 'create'
 
-export service Receiver has stopPolicy Drain
-	static function create() returns Self
-		return Self{}
-	end 'create'
+		// hold keeps the service's green thread in a blocking call, once record names the service, until the word at goes is set.
+		export function hold(record __Address, goes __Address)
+			let own = runningService()
+			enterBlocking()
+			__Raw.storeReleaseAt(record, offset: 0, value: own)
+			testStateChanged(schedulerOfThread())
+			watchOnThread(__Raw.codeAddress("isWritten"), argument: __Raw.addressBits(goes))
+			exitBlocking()
+		end 'hold'
 
-	// hold keeps the service's green thread in a blocking call, once record names the service, until the word at goes is set.
-	export function hold(record Count, goes Count)
-		let own = runningService()
-		enterBlocking()
-		__Raw.storeRelease(record, offset: 0, value: own)
+		export function fills()
+		end 'fills'
+
+		// takes is a message that a posted one may send.
+		export function takes() has backlogPolicy Keep
+		end 'takes'
+
+		export function counts(ran __Address)
+			_ = __Raw.atomicAddAt(ran, offset: 0, value: 1)
+		end 'counts'
+	end 'Receiver'
+
+	// Held is such a receiver and its record.
+	export type Held
+		export let owner as Receiver.owner
+		export let record as __Address
+
+		// start holds a new receiver until the word at goes is set.
+		export static function start(goes __Address) returns Self
+			let record = alloc(wordBytes)
+			__Raw.storeAddress(record, offset: 0, value: __Raw.nullAddress())
+			let owner = spawn Receiver.create()
+			try owner.hold(record, goes: goes) otherwise panic("a live service takes the send")
+			watchUntil(__Raw.codeAddress("isWritten"), argument: __Raw.addressBits(record))
+			for _ in 0 upto turnBehaviours 'fill'
+				try owner.fills() otherwise panic("a live service takes the send")
+			end 'fill'
+			let svc = __Raw.loadAddress(record, offset: 0)
+			free(record)
+			return Self{owner: owner, record: svc}
+		end 'start'
+
+		export function ends(consumes self)
+			self.owner.stop()
+		end 'ends'
+	end 'Held'
+
+	// isWritten is whether the word at an address holds anything, a watch's condition.
+	function isWritten(word __Address) returns Count
+		return unset if __Raw.loadAcquireAt(word, offset: 0) == unset else set
+	end 'isWritten'
+
+	// letGo sets the word at an address that a call of the test waits for, to a value where the test reads one there.
+	export function letGo(word __Address, value Count = set)
+		__Raw.storeReleaseAt(word, offset: 0, value: value)
 		testStateChanged(schedulerOfThread())
-		watchOnThread(__Raw.codeAddress("isWritten"), argument: goes)
-		exitBlocking()
-	end 'hold'
-
-	export function fills()
-	end 'fills'
-
-	// takes is a message that a posted one may send.
-	export function takes() has backlogPolicy Keep
-	end 'takes'
-
-	export function counts(ran Count)
-		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
-	end 'counts'
-end 'Receiver'
-
-// Held is such a receiver and its record.
-export type Held
-	export let owner as Receiver.owner
-	export let record as Count
-
-	// start holds a new receiver until the word at goes is set.
-	export static function start(goes Count) returns Self
-		let record = alloc(wordBytes)
-		__Raw.storeWord(record, offset: 0, value: unset)
-		let owner = spawn Receiver.create()
-		try owner.hold(record, goes: goes) otherwise panic("a live service takes the send")
-		watchUntil(__Raw.codeAddress("isWritten"), argument: record)
-		for _ in 0 upto turnBehaviours 'fill'
-			try owner.fills() otherwise panic("a live service takes the send")
-		end 'fill'
-		let svc = __Raw.loadWord(record, offset: 0)
-		free(record)
-		return Self{owner: owner, record: svc}
-	end 'start'
-
-	export function ends(consumes self)
-		self.owner.stop()
-	end 'ends'
-end 'Held'
-
-// isWritten is whether the word at an address holds anything, a watch's condition.
-function isWritten(word Count) returns Count
-	return unset if __Raw.loadAcquire(word, offset: 0) == unset else set
-end 'isWritten'
-
-// letGo sets the word at an address that a call of the test waits for, to a value where the test reads one there.
-export function letGo(word Count, value Count = set)
-	__Raw.storeRelease(word, offset: 0, value: value)
-	testStateChanged(schedulerOfThread())
-end 'letGo'
+	end 'letGo'
+#endif

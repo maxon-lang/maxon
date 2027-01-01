@@ -44,11 +44,11 @@
 		var answer = ChildAnswer.again
 		while answer == ChildAnswer.again 'wait4'
 			enterBlocking()
-			result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: status, arg3: options, arg4: rusage))
+			result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: status, arg3: options, arg4: __Raw.addressBits(rusage)))
 			exitBlocking()
 			answer = childAnswer(pid, result: result, status: status)
 		end 'wait4'
-		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
+		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: __Raw.addressBits(rusage))
 		freeUncounted(rusage)
 		return answer
 	end 'waitMeasured'
@@ -101,7 +101,7 @@
 
 	// orphanClose takes the exit filter of an orphan's entry off the kqueue, where the exit has not removed it.
 	function orphanClose(scheduler Count, entry Count)
-		entryUnregister(scheduler, entry: entry)
+		entryUnregister(__Raw.addressFromBits(scheduler), entry: __Raw.addressFromBits(entry))
 	end 'orphanClose'
 
 	// childExited is whether the child has exited, which it waits for if so, its wait status kept in the wait. A wake of the
@@ -174,11 +174,11 @@
 	// every start is a program's, and the park here makes every program that reaches it run main on one. Linux's lock is a futex
 	// word instead, since its shared holders, the files open for writing, run in a program without the scheduler too.
 	function holdForkAlone(forkLock Count)
-		mutexLock(forkLock, offset: 0)
+		mutexLock(__Raw.addressFromBits(forkLock), offset: 0)
 	end 'holdForkAlone'
 
 	function releaseForkAlone(forkLock Count)
-		mutexUnlock(forkLock, offset: 0)
+		mutexUnlock(__Raw.addressFromBits(forkLock), offset: 0)
 	end 'releaseForkAlone'
 
 	// firstFailure is the failure of the first call of a setup that failed: the failure so far, or else the error that the next call
@@ -297,11 +297,11 @@
 	function spawnChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
 		let actions = allocUncounted(macosSpawnObjectBytes)
 		let attributes = allocUncounted(macosSpawnObjectBytes)
-		let error = spawnObjects(actions, attributes: attributes)
+		let error = spawnObjects(__Raw.addressBits(actions), attributes: __Raw.addressBits(attributes))
 		var result = __Raw.wrappingSub(0, right: error)
 		if error == 0 'made'
-			result = spawnWith(run, request: request, path: path, vector: vector, directory: directory, envp: envp, actions: actions, attributes: attributes)
-			spawnObjectsDestroy(actions, attributes: attributes)
+			result = spawnWith(run, request: request, path: path, vector: vector, directory: directory, envp: envp, actions: __Raw.addressBits(actions), attributes: __Raw.addressBits(attributes))
+			spawnObjectsDestroy(__Raw.addressBits(actions), attributes: __Raw.addressBits(attributes))
 		end 'made'
 		freeUncounted(actions)
 		freeUncounted(attributes)
@@ -352,9 +352,9 @@
 	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
 	// (and it is waited for then). A child that a tracer holds has not, whatever the options: no wait of this process blocks for it.
 	function childWaited(wait Count, child Count, options Count) returns bool
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		let waited = isReaped(wait) or reapedWith(wait, child: child, options: options)
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		return waited
 	end 'childWaited'
 
@@ -426,9 +426,9 @@
 	function childListed(list Count, walk Count, wait Count) returns Count
 		let pid = wordAt(wait, offset: waitPidOffset)
 		var opened = 0 as Count
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		let child = noMember if isReaped(wait) else memberOpen(pid, answerAddress: __Raw.addressOf(opened))
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		if child == noMember then return list
 		walkSeen(walk, pid: pid)
 		return memberAdopted(list, member: child, walk: walk, linked: true, passed: false, name: 0, nameLength: 0, greenThread: greenWalk())

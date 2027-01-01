@@ -11,33 +11,33 @@
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-	_ = parkedParty(0)
+	_ = parkedParty(__Raw.nullAddress())
 	awaitPlaced(scheduler, watching: 0)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("director"), argument: 0)
-	watchOnThread(__Raw.codeAddress("exitClaimed"), argument: scheduler)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("director"), argument: __Raw.nullAddress())
+	watchOnThread(__Raw.codeAddress("exitClaimed"), argument: __Raw.addressBits(scheduler))
 	write(standardOutputStream, text: "main returns while a thread of the test's holds the exit claim\n")
 	return 0
 end 'main'
 
-function director(context Count) returns Count
+function director(context __Address) returns Count
 	setThreadIdentity(context)
 	let scheduler = schedulerOf(context)
 	takeExitClaim(context)
 	testStateChanged(scheduler)
-	watchOnThread(__Raw.codeAddress("decidedOrStopped"), argument: scheduler)
-	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then panic("the drain's end was decided over the exit claim")
+	watchOnThread(__Raw.codeAddress("decidedOrStopped"), argument: __Raw.addressBits(scheduler))
+	if __Raw.loadAcquireAt(scheduler, offset: schedMainEndedOffset) == drainDecided then panic("the drain's end was decided over the exit claim")
 	write(standardOutputStream, text: "the drain's end was not decided\n")
-	endProcess(scheduler, code: 0)
+	endProcess(__Raw.addressBits(scheduler), code: 0)
 	return 0
 end 'director'
 
-function exitClaimed(scheduler Count) returns Count
+function exitClaimed(scheduler __Address) returns Count
 	return set if exitUnderWay(scheduler) else unset
 end 'exitClaimed'
 
 // decidedOrStopped is whether the drain's end is decided, or main has returned and no thread but the director's runs.
-function decidedOrStopped(scheduler Count) returns Count
-	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset)
+function decidedOrStopped(scheduler __Address) returns Count
+	let ended = __Raw.loadAcquireAt(scheduler, offset: schedMainEndedOffset)
 	let stopped = ended != unset and allProcsIdle(scheduler) and threadsRunning(scheduler) == 1
 	return set if stopped or ended == drainDecided else unset
 end 'decidedOrStopped'

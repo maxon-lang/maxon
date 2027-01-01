@@ -121,9 +121,9 @@
 	// foreignRecordPlain is a new record of a worker that is not started, with its number.
 	function foreignRecordPlain() returns Count
 		let worker = allocUncounted(foreignWorkerBytes)
-		__Raw.storeWord(worker, offset: foreignRunning, value: fieldAt(worker, offset: foreignOwnRequest))
-		__Raw.storeWord(worker, offset: foreignWorkerNumber, value: __Raw.wrappingAdd(__Raw.atomicAdd(__Raw.foreignWorkersAddress(), offset: 0, value: 1), right: 1))
-		return worker
+		__Raw.storeWord(__Raw.addressBits(worker), offset: foreignRunning, value: fieldAt(__Raw.addressBits(worker), offset: foreignOwnRequest))
+		__Raw.storeWord(__Raw.addressBits(worker), offset: foreignWorkerNumber, value: __Raw.wrappingAdd(__Raw.atomicAdd(__Raw.foreignWorkersAddress(), offset: 0, value: 1), right: 1))
+		return __Raw.addressBits(worker)
 	end 'foreignRecordPlain'
 
 	// foreignGreetedPlain takes the answer of a worker to its start (foreignStartAnswered), with which the start is over however it went.
@@ -181,19 +181,19 @@
 	function foreignSaidBytes(worker Count, bytes Count, length Count)
 		var text = foreignAnswered(worker, offset: foreignAnswerTextOffset)
 		if text == noBox 'first'
-			text = allocUncounted(foreignReasonBytes)
+			text = __Raw.addressBits(allocUncounted(foreignReasonBytes))
 			foreignAnswerSet(worker, offset: foreignAnswerTextOffset, value: text)
 		end 'first'
 		let held = foreignAnswered(worker, offset: foreignAnswerTextBytesOffset)
 		let left = __Raw.wrappingSub(foreignReasonBytes, right: held)
 		let added = length if length < left else left
-		if added != 0 then copyBytes(bytes, target: fieldAt(text, offset: held), count: added)
+		if added != 0 then copyBytes(__Raw.addressFromBits(bytes), target: __Raw.addressFromBits(fieldAt(text, offset: held)), count: added)
 		foreignAnswerSet(worker, offset: foreignAnswerTextBytesOffset, value: __Raw.wrappingAdd(held, right: added))
 	end 'foreignSaidBytes'
 
 	function foreignSaidNumber(worker Count, n Count)
 		let digits = __Raw.frameBuffer(foreignDigitsBytes)
-		foreignSaidBytes(worker, bytes: digits, length: storeNextDecimal(digits, offset: 0, n: n))
+		foreignSaidBytes(worker, bytes: digits, length: storeNextDecimal(__Raw.addressFromBits(digits), offset: 0, n: n))
 	end 'foreignSaidNumber'
 
 	// Room for the decimal digits of any word.
@@ -255,7 +255,7 @@
 		let past = __Raw.wrappingAdd(wordAt(parent, offset: foreignRequestStartOffset), right: wordAt(parent, offset: foreignRequestEndOffset))
 		// C runs in no request of the worker's own record.
 		let start = 0 if parent == fieldAt(worker, offset: foreignOwnRequest) else foreignRounded(past, step: foreignBlockAlignment)
-		fillBytes(request, count: foreignRequestBytes, value: 0)
+		fillBytes(__Raw.addressFromBits(request), count: foreignRequestBytes, value: 0)
 		__Raw.storeWord(request, offset: foreignRequestParentOffset, value: parent)
 		__Raw.storeWord(request, offset: foreignRequestStartOffset, value: start)
 		__Raw.storeWord(worker, offset: foreignRunning, value: request)
@@ -355,7 +355,7 @@
 	function foreignBlockCleared(worker Count)
 		let block = foreignBlock(worker)
 		let bytes = __Raw.wrappingSub(foreignRequested(worker), right: block)
-		if bytes != 0 then fillBytes(fieldAt(foreignAreaOf(worker), offset: block), count: bytes, value: 0)
+		if bytes != 0 then fillBytes(__Raw.addressFromBits(fieldAt(foreignAreaOf(worker), offset: block)), count: bytes, value: 0)
 	end 'foreignBlockCleared'
 
 	// foreignRequested is where the area of the request that is being written ends so far.
@@ -375,7 +375,7 @@
 		let taken = foreignTakenRoom(worker, bytes: bytes)
 		if bytes != 0 'some'
 			if taken == 0 then panic("the system has no memory for what C left of a call")
-			copyBytes(fieldAt(foreignAreaOf(worker), offset: start), target: taken, count: bytes)
+			copyBytes(__Raw.addressFromBits(fieldAt(foreignAreaOf(worker), offset: start)), target: __Raw.addressFromBits(taken), count: bytes)
 		end 'some'
 		return __Raw.wrappingSub(taken, right: start)
 	end 'foreignTaken'
@@ -390,20 +390,20 @@
 
 	// foreignFromArray copies the elements of an array, each of a number of bytes and as C has them, to an address.
 	function foreignFromArray(target Count, array Count, each Count)
-		let bytes = entriesBytes(collectionLength(array), each: each)
-		if bytes != 0 then copyBytes(collectionData(array), target: target, count: bytes)
+		let bytes = entriesBytes(collectionLength(__Raw.addressFromBits(array)), each: each)
+		if bytes != 0 then copyBytes(collectionData(__Raw.addressFromBits(array)), target: __Raw.addressFromBits(target), count: bytes)
 	end 'foreignFromArray'
 
 	// foreignToArray is foreignFromArray the other way: it gives the array as many elements as it has.
 	function foreignToArray(source Count, array Count, each Count)
-		let bytes = entriesBytes(collectionLength(array), each: each)
-		if bytes != 0 then copyBytes(source, target: collectionData(array), count: bytes)
+		let bytes = entriesBytes(collectionLength(__Raw.addressFromBits(array)), each: each)
+		if bytes != 0 then copyBytes(__Raw.addressFromBits(source), target: collectionData(__Raw.addressFromBits(array)), count: bytes)
 	end 'foreignToArray'
 
 	// foreignLengthKept stops the program where an array that C was lent to change has not the length that it was lent with, by which its
 	// block was made: a copy of as many elements as it has now would read what is no part of the block.
 	function foreignLengthKept(array Count, lent Count)
-		if collectionLength(array) != lent then panic("an array that a C function was lent changed its length during the call")
+		if collectionLength(__Raw.addressFromBits(array)) != lent then panic("an array that a C function was lent changed its length during the call")
 	end 'foreignLengthKept'
 
 	function foreignNumberOf(worker Count) returns Count
@@ -413,12 +413,12 @@
 	function foreignText(worker Count, at Count, text String) returns Count
 		let bytes = __Raw.stringBytes(text)
 		let length = __Raw.stringLength(text)
-		if bytesHoldNul(bytes, length: length) then return foreignHoldsZero
+		if bytesHoldNul(__Raw.addressFromBits(bytes), length: length) then return foreignHoldsZero
 		return foreignLent(worker, at: at, bytes: bytes, length: length)
 	end 'foreignText'
 
 	function foreignBytes(worker Count, at Count, bytes Count) returns Count
-		return foreignLent(worker, at: at, bytes: collectionData(bytes), length: collectionLength(bytes))
+		return foreignLent(worker, at: at, bytes: __Raw.addressBits(collectionData(__Raw.addressFromBits(bytes))), length: collectionLength(__Raw.addressFromBits(bytes)))
 	end 'foreignBytes'
 
 	// foreignLent makes a block of bytes with a zero byte after them, and has the word at an offset of the area point at it.
@@ -426,7 +426,7 @@
 		let status = foreignBlockLent(worker, at: at, count: __Raw.wrappingAdd(length, right: 1), each: byteBytes)
 		if status != foreignOk then return status
 		let target = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
-		if length != 0 then copyBytes(bytes, target: target, count: length)
+		if length != 0 then copyBytes(__Raw.addressFromBits(bytes), target: __Raw.addressFromBits(target), count: length)
 		__Raw.storeByte(target, offset: length, value: 0)
 		return foreignOk
 	end 'foreignLent'
@@ -471,14 +471,14 @@
 	function foreignLookUpRow(worker Count, owner String, row Count, every Count) returns Count
 		let table = __Raw.foreignFunctionsAddress()
 		let entry = __Raw.wrappingAdd(table, right: headedBytes(wordBytes, count: row, each: foreignRowBytes))
-		if not bytesAreText(__Raw.wrappingAdd(table, right: wordAt(entry, offset: foreignRowOwnerOffset)), length: wordAt(entry, offset: foreignRowOwnerLengthOffset), text: owner) then return foreignOk
+		if not bytesAreText(__Raw.addressFromBits(__Raw.wrappingAdd(table, right: wordAt(entry, offset: foreignRowOwnerOffset))), length: wordAt(entry, offset: foreignRowOwnerLengthOffset), text: owner) then return foreignOk
 		if every == 0 and wordAt(entry, offset: foreignRowReachedOffset) == 0 then return foreignOk
 		let name = __Raw.wrappingAdd(table, right: wordAt(entry, offset: foreignRowNameOffset))
 		let length = wordAt(entry, offset: foreignRowNameLengthOffset)
 		let status = foreignLookUp(worker, index: wordAt(entry, offset: foreignRowIndexOffset), name: name, length: length, stub: __Raw.wrappingSub(table, right: wordAt(entry, offset: foreignRowStubOffset)))
 		if status == foreignNotFound 'missing'
 			foreignTextLetGo(worker)
-			foreignAnswerSet(worker, offset: foreignAnswerTextOffset, value: cStringOfBytes(name, length: length))
+			foreignAnswerSet(worker, offset: foreignAnswerTextOffset, value: __Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(name), length: length)))
 			foreignAnswerSet(worker, offset: foreignAnswerTextBytesOffset, value: length)
 		end 'missing'
 		return status
@@ -650,13 +650,13 @@
 		let number = foreignNumberOf(worker)
 		if wordAt(worker, offset: foreignState) != foreignOk then return number
 		let ender = allocUncounted(enderBytes)
-		__Raw.storeWord(ender, offset: enderNumber, value: number)
-		foreignKillKept(worker, kill: fieldAt(ender, offset: enderKill))
+		__Raw.storeWord(__Raw.addressBits(ender), offset: enderNumber, value: number)
+		foreignKillKept(worker, kill: fieldAt(__Raw.addressBits(ender), offset: enderKill))
 		let enders = __Raw.foreignEndersAddress()
-		lock(enders, offset: endersLock)
+		lock(__Raw.addressFromBits(enders), offset: endersLock)
 		let listed = foreignEnderAt(enders, number: number) != listEnd
-		if not listed then listPush(enders, head: endersFirst, item: ender, link: enderNext)
-		unlock(enders, offset: endersLock)
+		if not listed then listPush(__Raw.addressFromBits(enders), head: endersFirst, item: ender, link: enderNext)
+		unlock(__Raw.addressFromBits(enders), offset: endersLock)
 		if listed then freeUncounted(ender)
 		return number
 	end 'foreignEnderOf'
@@ -675,7 +675,7 @@
 	// that is a lock of the runtime's (lock2): its holder is neither parked nor preempted, so it does no more than this under it.
 	function foreignEnderEnds(number Count) returns bool
 		let enders = __Raw.foreignEndersAddress()
-		lock(enders, offset: endersLock)
+		lock(__Raw.addressFromBits(enders), offset: endersLock)
 		let ender = foreignEnderAt(enders, number: number)
 		var sent = false
 		if ender != listEnd and wordAt(ender, offset: enderEnded) == unset 'open'
@@ -683,7 +683,7 @@
 			sent = foreignKillSent(fieldAt(ender, offset: enderKill))
 			if sent then __Raw.storeWord(ender, offset: enderEnded, value: set)
 		end 'open'
-		unlock(enders, offset: endersLock)
+		unlock(__Raw.addressFromBits(enders), offset: endersLock)
 		return sent
 	end 'foreignEnderEnds'
 
@@ -692,11 +692,11 @@
 	function foreignUnlisted(worker Count)
 		let enders = __Raw.foreignEndersAddress()
 		if holdStands(testHoldEnderFound) then testHoldsChange(schedulerOfThread(), clear: 0, add: testUnlistReached)
-		lock(enders, offset: endersLock)
+		lock(__Raw.addressFromBits(enders), offset: endersLock)
 		let ender = foreignEnderAt(enders, number: foreignNumberOf(worker))
-		if ender != listEnd then _ = listRemove(enders, head: endersFirst, item: ender, link: enderNext)
-		unlock(enders, offset: endersLock)
-		if ender != listEnd then freeUncounted(ender)
+		if ender != listEnd then _ = listRemove(__Raw.addressFromBits(enders), head: endersFirst, item: __Raw.addressFromBits(ender), link: enderNext)
+		unlock(__Raw.addressFromBits(enders), offset: endersLock)
+		if ender != listEnd then freeUncounted(__Raw.addressFromBits(ender))
 		endHold(true, hold: testHoldUnlisted)
 	end 'foreignUnlisted'
 
@@ -730,10 +730,10 @@
 	// foreignEnderCame is whether an ender has sent the worker its kill.
 	function foreignEnderCame(worker Count) returns bool
 		let enders = __Raw.foreignEndersAddress()
-		lock(enders, offset: endersLock)
+		lock(__Raw.addressFromBits(enders), offset: endersLock)
 		let ender = foreignEnderAt(enders, number: foreignNumberOf(worker))
 		let came = ender != listEnd and wordAt(ender, offset: enderEnded) != unset
-		unlock(enders, offset: endersLock)
+		unlock(__Raw.addressFromBits(enders), offset: endersLock)
 		return came
 	end 'foreignEnderCame'
 
@@ -960,7 +960,7 @@
 		if length > most then return foreignMalformed(answer)
 		let text = __Raw.wrappingAdd(foreignAreaOffset, right: areaEnd)
 		if not foreignRoom(section, view: view, committed: committed, until: __Raw.wrappingAdd(text, right: length)) then return foreignTooLarge
-		if length != 0 then __Raw.storeWord(answer, offset: foreignAnswerTextOffset, value: cStringOfBytes(__Raw.wrappingAdd(view, right: text), length: length))
+		if length != 0 then __Raw.storeWord(answer, offset: foreignAnswerTextOffset, value: __Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(__Raw.wrappingAdd(view, right: text)), length: length)))
 		__Raw.storeWord(answer, offset: foreignAnswerTextBytesOffset, value: length)
 		return status
 	end 'foreignTextRead'
@@ -973,7 +973,7 @@
 	// foreignTextLetGo frees the text of the answer to the running request.
 	function foreignTextLetGo(worker Count)
 		let text = foreignAnswered(worker, offset: foreignAnswerTextOffset)
-		if text != noBox then freeUncounted(text)
+		if text != noBox then freeUncounted(__Raw.addressFromBits(text))
 		foreignAnswerSet(worker, offset: foreignAnswerTextOffset, value: noBox)
 		foreignAnswerSet(worker, offset: foreignAnswerTextBytesOffset, value: 0)
 	end 'foreignTextLetGo'
@@ -993,7 +993,7 @@
 
 	// foreignResultText is the text of the last answer, which the record then holds no more.
 	function foreignResultText(worker Count) returns String
-		let text = stringOfBytes(foreignAnswered(worker, offset: foreignAnswerTextOffset), length: foreignAnswered(worker, offset: foreignAnswerTextBytesOffset))
+		let text = stringOfBytes(__Raw.addressFromBits(foreignAnswered(worker, offset: foreignAnswerTextOffset)), length: foreignAnswered(worker, offset: foreignAnswerTextBytesOffset))
 		foreignTextLetGo(worker)
 		return text
 	end 'foreignResultText'
@@ -1017,7 +1017,7 @@
 		foreignTextLetGo(worker)
 		foreignRoomLetGo(fieldAt(worker, offset: foreignSpareRoom))
 		foreignGivenBack(worker)
-		freeUncounted(worker)
+		freeUncounted(__Raw.addressFromBits(worker))
 	end 'foreignClosePlain'
 
 	// foreignLetEnd asks a worker for its end, waits for it for a time, and then ends one that is still there by force.

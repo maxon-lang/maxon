@@ -39,13 +39,13 @@ function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
 		// A check moves no stack of a green thread that is asked to stop, so none is asked.
 		holdMonitor(schedulerOfThread())
-		let every = stackMoves(schedulerOfThread())
+		let every = stackMoves(__Raw.addressBits(schedulerOfThread()))
 		if every == 0 'all'
 			_ = onMovingStack(__Raw.codeAddress("testAll"))
 		end 'all' else 'drawn'
-			__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: 1)
+			__Raw.storeReleaseAt(schedulerOfThread(), offset: schedMoveStacksOffset, value: 1)
 			testDraws()
-			__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: every)
+			__Raw.storeReleaseAt(schedulerOfThread(), offset: schedMoveStacksOffset, value: every)
 		end 'drawn'
 		print("each check moved the stack where no caller asks for its whole depth, and nowhere else\n")
 	#endif
@@ -72,28 +72,28 @@ end 'main'
 	end 'testDraws'
 
 	// testStarted is the word of the calls of a run. The green thread may have been asked to stop before the monitor was held.
-	function testStarted() returns Count
-		__Raw.storeRelease(greenCurrent(), offset: greenPreemptOffset, value: unset)
+	function testStarted() returns __Address
+		__Raw.storeReleaseAt(greenCurrent(), offset: greenPreemptOffset, value: unset)
 		return alloc(wordBytes)
 	end 'testStarted'
 
-	function testRun(calls Count, run Count)
-		__Raw.storeWord(calls, offset: 0, value: __Raw.wrappingAdd(run, right: testRuns))
-		while __Raw.loadWord(calls, offset: 0) != testNoneLeft 'calls'
+	function testRun(calls __Address, run Count)
+		__Raw.storeWordAt(calls, offset: 0, value: __Raw.wrappingAdd(run, right: testRuns))
+		while __Raw.loadWordAt(calls, offset: 0) != testNoneLeft 'calls'
 			testPlain(calls)
 		end 'calls'
 	end 'testRun'
 
 	// testNext takes the next call of the run, testReturns where none is left.
-	function testNext(calls Count) returns Count
-		let left = __Raw.loadWord(calls, offset: 0)
+	function testNext(calls __Address) returns Count
+		let left = __Raw.loadWordAt(calls, offset: 0)
 		if left == testNoneLeft then return testReturns
-		__Raw.storeWord(calls, offset: 0, value: left / testKinds)
+		__Raw.storeWordAt(calls, offset: 0, value: left / testKinds)
 		return left mod testKinds
 	end 'testNext'
 
 	// A function that reads its frame pointer is never copied into its caller, so each here whose calls or check count does.
-	function testPlain(calls Count)
+	function testPlain(calls __Address)
 		if __Raw.framePointer() == 0 then panic("a function has no frame record")
 		testLook()
 		while testCalled(testNext(calls), calls: calls) 'calls'
@@ -102,7 +102,7 @@ end 'main'
 	end 'testPlain'
 
 	// testPassing is testPlain, called with more words than the registers take, which lie on the stack above its frame.
-	function testPassing(calls Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count) returns Count
+	function testPassing(calls __Address, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count) returns Count
 		if __Raw.framePointer() == 0 then panic("a function has no frame record")
 		testLook()
 		while testCalled(testNext(calls), calls: calls) 'calls'
@@ -112,7 +112,7 @@ end 'main'
 	end 'testPassing'
 
 	// testCalled makes a call, and gives whether it was one.
-	function testCalled(call Count, calls Count) returns bool
+	function testCalled(call Count, calls __Address) returns bool
 		if call == testReturns then return false
 		if call == testCallsPlain then testPlain(calls)
 		if call == testCallsPassing then _ = testPassing(calls, p2: 2, p3: 3, p4: 4, p5: 5, p6: 6, p7: 7, p8: 8, p9: 9, p10: 10, p11: 11, p12: 12, p13: 13, p14: 14)
@@ -126,14 +126,14 @@ end 'main'
 	end 'testCalled'
 
 	// testUnchecked sets the limit that its caller took away.
-	function testUnchecked(calls Count, limit Count)
+	function testUnchecked(calls __Address, limit Count)
 		if __Raw.framePointer() == 0 then panic("a function has no frame record")
 		_ = __Raw.setStackLimit(limit)
 		testAsking(calls)
 	end 'testUnchecked'
 
 	// testAsking and what it calls end by themselves, so what they take of the stack has a bound.
-	function testAsking(calls Count)
+	function testAsking(calls __Address)
 		__Raw.askWholeStack()
 		if __Raw.framePointer() == 0 then panic("a function has no frame record")
 		testLook()
@@ -151,7 +151,7 @@ end 'main'
 
 	// testLook ends the program where the check of the function that it calls moves the stack though a caller asks, or does not though none does.
 	function testLook()
-		let asked = __Raw.onWorkerStack(__Raw.codeAddress("testCallerAsks"), arg1: greenCurrent()) != 0
+		let asked = __Raw.onWorkerStack(__Raw.codeAddress("testCallerAsks"), arg1: __Raw.addressBits(greenCurrent())) != 0
 		let before = testSpan()
 		let moved = testChecked() != before
 		if moved and asked then panic("a check moved the stack under a function that asks for its whole depth")
@@ -163,7 +163,7 @@ end 'main'
 		let left = __Raw.wrappingAdd(__Raw.threadContext(), right: contextSystemRecordOffset)
 		var frame = __Raw.loadWord(left, offset: systemRecordFpOffset)
 		var low = __Raw.loadWord(left, offset: systemRecordSpOffset)
-		var high = spanEnd(switchedStackSpan(g))
+		var high = spanEnd(switchedStackSpan(__Raw.addressFromBits(g)))
 		var slot = 0 as Count
 		while nextFrameRecord(__Raw.threadContext(), g: g, frame: frame, low: low, high: high, slot: slot) 'callers'
 			if rowAsks(codeFieldsAt(placeOfCall(returnHeld(g, slot: slot)))) then return 1

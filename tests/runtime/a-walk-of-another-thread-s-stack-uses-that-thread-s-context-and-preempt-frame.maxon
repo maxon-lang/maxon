@@ -19,7 +19,7 @@ function main() returns ExitCode
 	stackStands()
 	testReport("other thread's worker stack bounds", ok: testOtherThreadStack())
 	testReport("other thread's green stack transition", ok: testOtherThreadTransition(g))
-	testPreempted(g)
+	testPreempted(__Raw.addressBits(g))
 	return 0
 end 'main'
 
@@ -30,49 +30,49 @@ end 'testReport'
 function testOtherThreadStack() returns bool
 	let otherContext = keep(contextBytes)
 	let otherStack = keep(testStackBytes)
-	let top = __Raw.wrappingAdd(otherStack, right: testStackBytes)
-	__Raw.storeWord(otherContext, offset: contextStackGuardOffset, value: otherStack)
-	__Raw.storeWord(otherContext, offset: contextStackRootOffset, value: top)
-	let live = __Raw.wrappingAdd(otherStack, right: stackGuardBytes + 256)
-	let (held, low, high) = threadStack(otherContext, live: live)
-	return held and low == live and high == top
+	let top = __Raw.displace(otherStack, bytes: testStackBytes)
+	__Raw.storeAddress(otherContext, offset: contextStackGuardOffset, value: otherStack)
+	__Raw.storeAddress(otherContext, offset: contextStackRootOffset, value: top)
+	let live = __Raw.addressBits(__Raw.displace(otherStack, bytes: stackGuardBytes + 256))
+	let (held, low, high) = threadStack(__Raw.addressBits(otherContext), live: live)
+	return held and low == live and high == __Raw.addressBits(top)
 end 'testOtherThreadStack'
 
-function testOtherThreadTransition(g Count) returns bool
+function testOtherThreadTransition(g __Address) returns bool
 	let otherContext = keep(contextBytes)
 	let otherWorker = keep(testStackBytes)
-	let workerTop = __Raw.wrappingAdd(otherWorker, right: testStackBytes)
-	__Raw.storeWord(otherContext, offset: contextStackRootOffset, value: workerTop)
-	__Raw.storeWord(threadSwitch(otherContext), offset: switchSpOffset, value: workerTop)
+	let workerTop = __Raw.displace(otherWorker, bytes: testStackBytes)
+	__Raw.storeAddress(otherContext, offset: contextStackRootOffset, value: workerTop)
+	__Raw.storeAddress(threadSwitch(otherContext), offset: switchSpOffset, value: workerTop)
 	let span = switchedStackSpan(g)
 	let savedSp = __Raw.wrappingAdd(spanLow(span), right: 256)
 	let savedFp = __Raw.wrappingAdd(spanLow(span), right: 512)
 	let savedPc = __Raw.codeAddress("main")
-	let record = __Raw.wrappingAdd(otherContext, right: contextSystemRecordOffset)
+	let record = __Raw.addressBits(__Raw.displace(otherContext, bytes: contextSystemRecordOffset))
 	__Raw.storeWord(record, offset: systemRecordSpOffset, value: savedSp)
 	__Raw.storeWord(record, offset: systemRecordFpOffset, value: savedFp)
 	__Raw.storeWord(record, offset: systemRecordPcOffset, value: savedPc)
 	var frame = 0 as Count
-	var low = otherWorker
-	var high = workerFrame(otherContext)
+	var low = __Raw.addressBits(otherWorker)
+	var high = workerFrame(__Raw.addressBits(otherContext))
 	var slot = 0 as Count
-	let ok = nextFrameRecord(otherContext, g: g, frame: frame, low: low, high: high, slot: slot)
+	let ok = nextFrameRecord(__Raw.addressBits(otherContext), g: __Raw.addressBits(g), frame: frame, low: low, high: high, slot: slot)
 	return ok and slot == __Raw.wrappingAdd(record, right: systemRecordPcOffset) and frame == savedFp and low == savedSp and high == spanEnd(span)
 end 'testOtherThreadTransition'
 
 function testPreempted(g Count)
 	let stack = keep(testStackBytes)
-	let origSp = __Raw.wrappingSub(__Raw.wrappingAdd(stack, right: testStackBytes), right: 64)
-	let origFp = __Raw.wrappingAdd(origSp, right: 16)
+	let origSp = __Raw.displaceBack(__Raw.displace(stack, bytes: testStackBytes), bytes: 64)
+	let origFp = __Raw.addressBits(__Raw.displace(origSp, bytes: 16))
 	let origPc = __Raw.codeAddress("main")
-	__Raw.storeWord(resumeSlot(origSp), offset: 0, value: origPc)
+	__Raw.storeWordAt(resumeSlot(origSp), offset: 0, value: origPc)
 	#if os(Windows)
 		let entrySp = resumeSlot(origSp)
 	#else
 		let entrySp = origSp
 	#endif
-	let entryRegs = stoppedWith(__Raw.asyncPreemptAddress(), stackPointer: entrySp, framePointer: origFp, link: 0)
-	testReport("preempted at stub entry", ok: preemptedFrom(entryRegs) == origSp and stoppedPlace(g, registers: entryRegs) == origPc and stoppedStackPointer(entryRegs) == origSp)
+	let entryRegs = stoppedWith(__Raw.asyncPreemptAddress(), stackPointer: __Raw.addressBits(entrySp), framePointer: origFp, link: 0)
+	testReport("preempted at stub entry", ok: preemptedFrom(entryRegs) == __Raw.addressBits(origSp) and stoppedPlace(g, registers: entryRegs) == origPc and stoppedStackPointer(entryRegs) == __Raw.addressBits(origSp))
 	#if arch(arm64)
 		let frameBytes = asyncPreemptArm64FrameBytes
 		let endStep = 4 as Count
@@ -82,10 +82,10 @@ function testPreempted(g Count)
 		let endStep = 1 as Count
 		let returnSp = resumeSlot(origSp)
 	#endif
-	let prologueRegs = stoppedWith(__Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: 8), stackPointer: __Raw.wrappingSub(origSp, right: frameBytes), framePointer: origFp, link: 0)
-	testReport("preempted inside stub prologue", ok: preemptedFrom(prologueRegs) == origSp and stoppedPlace(g, registers: prologueRegs) == origPc)
+	let prologueRegs = stoppedWith(__Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: 8), stackPointer: __Raw.addressBits(__Raw.displaceBack(origSp, bytes: frameBytes)), framePointer: origFp, link: 0)
+	testReport("preempted inside stub prologue", ok: preemptedFrom(prologueRegs) == __Raw.addressBits(origSp) and stoppedPlace(g, registers: prologueRegs) == origPc)
 	let facts = __Raw.traceFactsAddress()
 	let preemptEnd = __Raw.wrappingSub(facts, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))
-	let returnRegs = stoppedWith(__Raw.wrappingSub(preemptEnd, right: endStep), stackPointer: returnSp, framePointer: origFp, link: 0)
-	testReport("preempted at stub return", ok: preemptedFrom(returnRegs) == origSp and stoppedPlace(g, registers: returnRegs) == origPc)
+	let returnRegs = stoppedWith(__Raw.wrappingSub(preemptEnd, right: endStep), stackPointer: __Raw.addressBits(returnSp), framePointer: origFp, link: 0)
+	testReport("preempted at stub return", ok: preemptedFrom(returnRegs) == __Raw.addressBits(origSp) and stoppedPlace(g, registers: returnRegs) == origPc)
 end 'testPreempted'

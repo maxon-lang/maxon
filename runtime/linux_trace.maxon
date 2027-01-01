@@ -146,16 +146,16 @@
 
 	// traceHub is the hub, or noTraceHub in a process that has traced nothing.
 	function traceHub() returns Count
-		return __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedTraceHubOffset)
+		return __Raw.loadAcquire(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))), offset: schedTraceHubOffset)
 	end 'traceHub'
 
 	function traceHubMade() returns Count
 		let hub = traceHub()
 		if hub != noTraceHub then return hub
-		let scheduler = schedulerOf(__Raw.threadContext())
+		let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
 		let made = keep(traceHubBytes)
-		let first = __Raw.compareExchange(scheduler, offset: schedTraceHubOffset, expected: noTraceHub, desired: made)
-		if first == noTraceHub then return made
+		let first = __Raw.compareExchange(__Raw.addressBits(scheduler), offset: schedTraceHubOffset, expected: noTraceHub, desired: __Raw.addressBits(made))
+		if first == noTraceHub then return __Raw.addressBits(made)
 		unkeep(made, bytes: traceHubBytes)
 		return first
 	end 'traceHubMade'
@@ -215,20 +215,20 @@
 
 	function traceThreadNew(hub Count, tid Count, process Count, tracer Count) returns Count
 		let record = allocUncounted(traceThreadBytes)
-		__Raw.storeWord(record, offset: traceThreadIdOffset, value: tid)
-		__Raw.storeWord(record, offset: traceThreadProcessOffset, value: process)
-		__Raw.storeWord(record, offset: traceThreadTracerOffset, value: tracer)
-		listPush(hub, head: traceThreadsOffset, item: record, link: traceNextOffset)
-		return record
+		__Raw.storeWord(__Raw.addressBits(record), offset: traceThreadIdOffset, value: tid)
+		__Raw.storeWord(__Raw.addressBits(record), offset: traceThreadProcessOffset, value: process)
+		__Raw.storeWord(__Raw.addressBits(record), offset: traceThreadTracerOffset, value: tracer)
+		listPush(__Raw.addressFromBits(hub), head: traceThreadsOffset, item: record, link: traceNextOffset)
+		return __Raw.addressBits(record)
 	end 'traceThreadNew'
 
 	// traceTracerOf is the OS thread that traces a thread whose end is not taken, by the thread's status, or traceTracerHidden. It is asked
 	// for a thread that this program did not seize itself, whose tracer is its maker's.
 	function traceTracerOf(tid Count) returns Count
 		let status = allocUncounted(detailsStatusBytes)
-		let length = readSmallFileAt(procTaskPath(__Raw.frameBuffer(procPathBytes), pid: tid, tid: tid, tail: statusSuffix), buffer: status, room: detailsStatusBytes)
+		let length = readSmallFileAt(procTaskPath(__Raw.frameBuffer(procPathBytes), pid: tid, tid: tid, tail: statusSuffix), buffer: __Raw.addressBits(status), room: detailsStatusBytes)
 		var tracer = 0 as Count
-		let told = not failed(length) and statusValue(status, length: length, key: statusTracerKey, valueAddress: __Raw.addressOf(tracer))
+		let told = not failed(length) and statusValue(__Raw.addressBits(status), length: length, key: statusTracerKey, valueAddress: __Raw.addressOf(tracer))
 		freeUncounted(status)
 		return tracer if told and tracer != 0 else traceTracerHidden
 	end 'traceTracerOf'
@@ -241,8 +241,8 @@
 	end 'traceIsCallers'
 
 	function traceThreadForgotten(hub Count, record Count)
-		if not listRemove(hub, head: traceThreadsOffset, item: record, link: traceNextOffset) then panic("a traced thread is forgotten that the hub does not hold")
-		freeUncounted(record)
+		if not listRemove(__Raw.addressFromBits(hub), head: traceThreadsOffset, item: __Raw.addressFromBits(record), link: traceNextOffset) then panic("a traced thread is forgotten that the hub does not hold")
+		freeUncounted(__Raw.addressFromBits(record))
 	end 'traceThreadForgotten'
 
 	// TraceForgets is which records are forgotten. Of a process's threads: every one; those with nothing unread; or those of the threads
@@ -285,17 +285,17 @@
 
 	function traceProcessNew(hub Count, process Count) returns Count
 		let record = allocUncounted(traceProcessBytes)
-		__Raw.storeWord(record, offset: traceProcessIdOffset, value: process)
-		listPush(hub, head: traceProcessesOffset, item: record, link: traceNextOffset)
-		return record
+		__Raw.storeWord(__Raw.addressBits(record), offset: traceProcessIdOffset, value: process)
+		listPush(__Raw.addressFromBits(hub), head: traceProcessesOffset, item: record, link: traceNextOffset)
+		return __Raw.addressBits(record)
 	end 'traceProcessNew'
 
 	// traceProcessForgotten forgets a process that no trace follows any more, and wakes the waits for it, which find that no report comes.
 	function traceProcessForgotten(hub Count, process Count, which TraceForgets)
 		let record = traceProcessOf(hub, process: process)
 		if record != noTraceProcess 'followed'
-			_ = listRemove(hub, head: traceProcessesOffset, item: record, link: traceNextOffset)
-			freeUncounted(record)
+			_ = listRemove(__Raw.addressFromBits(hub), head: traceProcessesOffset, item: __Raw.addressFromBits(record), link: traceNextOffset)
+			freeUncounted(__Raw.addressFromBits(record))
 		end 'followed'
 		traceThreadsForgotten(hub, id: process, which: which)
 		traceWaitersKicked(hub, target: __Raw.wrappingSub(0, right: process), untraced: false)
@@ -339,7 +339,7 @@
 			__Raw.storeWord(record, offset: traceThreadMovedOffset, value: __Raw.loadWord(record, offset: traceThreadTracerOffset))
 		end 'moved'
 		__Raw.storeWord(record, offset: traceThreadStandsOffset, value: unset if ended else set)
-		__Raw.storeWord(record, offset: traceThreadUnreadOffset, value: addWord(hub, offset: traceNumberOffset, change: 1))
+		__Raw.storeWord(record, offset: traceThreadUnreadOffset, value: addWord(__Raw.addressFromBits(hub), offset: traceNumberOffset, change: 1))
 		let process = __Raw.loadWord(record, offset: traceThreadProcessOffset)
 		if traceIsEvent(status, event: linuxPtraceEventExec) 'executed'
 			// The id is now the caller's of the execve, which another OS thread may trace than the one that had it.
@@ -357,8 +357,8 @@
 	end 'traceIsShut'
 
 	function traceLookCounted(hub Count, empty bool)
-		_ = addWord(hub, offset: traceMadeOffset, change: 1)
-		if empty then _ = addWord(hub, offset: traceEmptyOffset, change: 1)
+		_ = addWord(__Raw.addressFromBits(hub), offset: traceMadeOffset, change: 1)
+		if empty then _ = addWord(__Raw.addressFromBits(hub), offset: traceEmptyOffset, change: 1)
 	end 'traceLookCounted'
 
 	// traceFirst is the thread of a target whose report came first of those nobody has read, or noTraceThread.
@@ -457,7 +457,7 @@
 
 	function traceWaiterUnlisted(hub Count, waiter Count)
 		if __Raw.loadWord(waiter, offset: traceWaiterListedOffset) == unset then return
-		_ = listRemove(hub, head: traceWaitersOffset, item: waiter, link: traceNextOffset)
+		_ = listRemove(__Raw.addressFromBits(hub), head: traceWaitersOffset, item: __Raw.addressFromBits(waiter), link: traceNextOffset)
 		__Raw.storeWord(waiter, offset: traceWaiterListedOffset, value: unset)
 		if __Raw.loadWord(hub, offset: traceWaitersOffset) == noTraceWaiter then traceTakerKicked(hub)
 	end 'traceWaiterUnlisted'
@@ -488,38 +488,38 @@
 	function traceAwaited(target Count, statusAddress Count, deadline Count, looks bool, leaves bool, cancels bool) returns Count
 		let hub = traceHub()
 		if hub == noTraceHub then return 0
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		var there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
 		if there == 0 and looks 'look'
-			unlock(hub, offset: traceLockOffset)
+			unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 			traceLooked(hub)
-			lock(hub, offset: traceLockOffset)
+			lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 			there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
 		end 'look'
 		let waits = there == 0 and not looks and traceMayReport(hub, target: target, statusAddress: statusAddress)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if not waits then return there
 		let waiter = allocUncounted(traceWaiterBytes)
 		let entry = eventKickedNew()
-		__Raw.storeWord(waiter, offset: traceWaiterEntryOffset, value: entry)
-		__Raw.storeWord(waiter, offset: traceWaiterTargetOffset, value: target)
+		__Raw.storeWord(__Raw.addressBits(waiter), offset: traceWaiterEntryOffset, value: entry)
+		__Raw.storeWord(__Raw.addressBits(waiter), offset: traceWaiterTargetOffset, value: target)
 		var over = false
 		while true 'waits'
-			lock(hub, offset: traceLockOffset)
+			lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 			let tid = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
-			if tid != 0 or over or __Raw.loadWord(waiter, offset: traceWaiterUntracedOffset) != unset or not traceMayReport(hub, target: target, statusAddress: statusAddress) 'done'
-				traceWaiterUnlisted(hub, waiter: waiter)
-				unlock(hub, offset: traceLockOffset)
+			if tid != 0 or over or __Raw.loadWord(__Raw.addressBits(waiter), offset: traceWaiterUntracedOffset) != unset or not traceMayReport(hub, target: target, statusAddress: statusAddress) 'done'
+				traceWaiterUnlisted(hub, waiter: __Raw.addressBits(waiter))
+				unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 				eventKickedFree(entry)
 				freeUncounted(waiter)
 				return tid
 			end 'done'
-			if __Raw.loadWord(waiter, offset: traceWaiterListedOffset) == unset 'list'
-				listPush(hub, head: traceWaitersOffset, item: waiter, link: traceNextOffset)
-				__Raw.storeWord(waiter, offset: traceWaiterListedOffset, value: set)
+			if __Raw.loadWord(__Raw.addressBits(waiter), offset: traceWaiterListedOffset) == unset 'list'
+				listPush(__Raw.addressFromBits(hub), head: traceWaitersOffset, item: waiter, link: traceNextOffset)
+				__Raw.storeWord(__Raw.addressBits(waiter), offset: traceWaiterListedOffset, value: set)
 			end 'list'
 			let runs = __Raw.loadWord(hub, offset: traceTakerRunsOffset) != unset
-			unlock(hub, offset: traceLockOffset)
+			unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 			if not runs then traceTakerStarted(hub)
 			let status = eventWait(entry, mode: eventRead, deadline: deadline) if cancels else eventWaitUncancelled(entry, mode: eventRead, deadline: deadline)
 			over = status != eventReady
@@ -530,14 +530,14 @@
 	// each report it takes is kept for the trace that it is of. Where held tables alone hold threads it takes nothing: an end taken here
 	// would have the thread's process collected while a table still holds it.
 	function traceLooked(hub Count)
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let traces = traceTraces(hub)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if not traces then return
 		let info = allocUncounted(linuxSiginfoBytes)
 		var looking = true
 		while looking 'reports'
-			looking = traceReportTaken(hub, info: info)
+			looking = traceReportTaken(hub, info: __Raw.addressBits(info))
 		end 'reports'
 		freeUncounted(info)
 	end 'traceLooked'
@@ -549,30 +549,30 @@
 		let found = traceePeeked(info)
 		endHold(true, hold: testHoldTakerLooked)
 		let there = found != 0 and found != noTraceeLeft
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let ended = there and traceTakenIn(hub, tid: found)
 		if not there then traceLookCounted(hub, empty: true)
 		if found == noTraceeLeft and not traceesLeft(linuxIdAll, id: 0) then traceWaitersKicked(hub, target: everyTarget, untraced: true)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if ended then descendantReaped(found)
 		return there
 	end 'traceReportTaken'
 
 	// traceTakerStarted starts the taker where a wait is listed and none runs, under the mutex, once the last one's green thread has ended.
 	function traceTakerStarted(hub Count)
-		mutexLock(hub, offset: traceMutexOffset)
-		lock(hub, offset: traceLockOffset)
+		mutexLock(__Raw.addressFromBits(hub), offset: traceMutexOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let wanted = __Raw.loadWord(hub, offset: traceTakerRunsOffset) == unset and __Raw.loadWord(hub, offset: traceWaitersOffset) != noTraceWaiter and __Raw.loadAcquire(hub, offset: traceOverOffset) == unset
 		if wanted 'runs'
 			endHold(false, hold: testHoldTakerStart)
 			__Raw.storeWord(hub, offset: traceTakerRunsOffset, value: set)
 		end 'runs'
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if wanted 'start'
 			traceTakerCollected(hub)
 			__Raw.storeWord(hub, offset: traceTakerOffset, value: startHelper(__Raw.codeAddress("traceTakerMain"), argument: hub))
 		end 'start'
-		mutexUnlock(hub, offset: traceMutexOffset)
+		mutexUnlock(__Raw.addressFromBits(hub), offset: traceMutexOffset)
 	end 'traceTakerStarted'
 
 	// traceTakerCollected waits for the end of the last taker's green thread, under the mutex, which frees it.
@@ -592,11 +592,11 @@
 		if watch == interruptRefused then panic("the system refused the runtime a handler of SIGCHLD")
 		let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
 		let info = allocUncounted(linuxSiginfoBytes)
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		__Raw.storeWord(hub, offset: traceTakerEntryOffset, value: entry)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		while traceTakerGoesOn(hub) 'reports'
-			if traceReportTaken(hub, info: info) then continue 'reports'
+			if traceReportTaken(hub, info: __Raw.addressBits(info)) then continue 'reports'
 			endHold(true, hold: testHoldTakerParks)
 			_ = eventWaitUncancelled(entry, mode: eventRead, deadline: eventNoDeadline)
 		end 'reports'
@@ -609,13 +609,13 @@
 	// traceTakerGoesOn is whether the taker is to look on. Where it is not, the taker runs no more and nobody kicks it from the same hold of
 	// the lock on, so that a wait that is listed later starts another.
 	function traceTakerGoesOn(hub Count) returns bool
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let goesOn = __Raw.loadWord(hub, offset: traceWaitersOffset) != noTraceWaiter and __Raw.loadAcquire(hub, offset: traceOverOffset) == unset
 		if not goesOn 'ends'
 			__Raw.storeWord(hub, offset: traceTakerRunsOffset, value: unset)
 			__Raw.storeWord(hub, offset: traceTakerEntryOffset, value: noEntry)
 		end 'ends'
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		return goesOn
 	end 'traceTakerGoesOn'
 
@@ -628,11 +628,11 @@
 	let traceTakerParked = 2 as Count
 
 	function traceTakerState(hub Count) returns Count
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let runs = __Raw.loadWord(hub, offset: traceTakerRunsOffset) != unset
 		let entry = __Raw.loadWord(hub, offset: traceTakerEntryOffset)
-		let parked = entry != noEntry and usersCount(entry, users: entryWaitingOffset) != 0
-		unlock(hub, offset: traceLockOffset)
+		let parked = entry != noEntry and usersCount(__Raw.addressFromBits(entry), users: entryWaitingOffset) != 0
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if parked then return traceTakerParked
 		return traceTakerLooking if runs else traceTakerAbsent
 	end 'traceTakerState'
@@ -647,7 +647,7 @@
 		let ready = interruptsReady()
 		if failed(ready) then return ready
 		let hub = traceHubMade()
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let traced = traceesLeft(linuxIdPid, id: tid)
 		if not traced 'fresh'
 			let leads = traceIsThreadOf(tid, tid: tid)
@@ -656,13 +656,13 @@
 			if leads then _ = traceProcessNew(hub, process: tid)
 			_ = traceThreadNew(hub, tid: tid, process: traceFollower(hub, tid: tid), tracer: __Raw.syscall0(linuxSysGettid))
 		end 'fresh'
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let seized = __Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceSeize, arg2: tid, arg3: 0, arg4: options)
 		if failed(seized) and not traced 'refused'
-			lock(hub, offset: traceLockOffset)
+			lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 			traceProcessForgotten(hub, process: tid, which: TraceForgets.all)
 			traceThreadsForgotten(hub, id: tid, which: TraceForgets.ofThread)
-			unlock(hub, offset: traceLockOffset)
+			unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		end 'refused'
 		if not failed(seized) and not traced then runWaitsTraced(tid)
 		return seized
@@ -676,9 +676,9 @@
 	// succeeds (traceMovedOn, traceKilledAtStop); a detach of one that stands at no other stop fails, since the thread stays traced until
 	// its end is taken. With unread the request is for the stop that the thread stands at now, whether anybody has read it or not.
 	function traceLetGo(hub Count, request Count, tid Count, address Count, data Count, unread bool) returns Count
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if request != linuxPtraceDetach and not unread and traceMovedOn(hub, tid: tid) 'moved'
-			unlock(hub, offset: traceLockOffset)
+			unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 			return 0
 		end 'moved'
 		var answered = __Raw.syscall4(linuxSysPtrace, arg1: request, arg2: tid, arg3: address, arg4: data)
@@ -702,7 +702,7 @@
 				__Raw.storeWord(record, offset: traceThreadStandsOffset, value: unset)
 			end 'runs'
 		end 'letGo'
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if left != 0 and not isOwnChild(left) then traceLeaderHandedOn(left)
 		return answered
 	end 'traceLetGo'
@@ -738,8 +738,8 @@
 		let pidfd = pidfdOpened(process)
 		if not failed(pidfd) and eventTraceeOrphan(pidfd) then return
 		let line = __Raw.frameBuffer(traceRefusalBytes)
-		let at = storeNextDecimal(line, offset: storeNextText(line, offset: 0, text: "trace: the system refused a watch for the end of process "), n: process)
-		_ = writeSlot(standardError(), data: line, length: storeNextText(line, offset: at, text: ", which its parent learns of only once this program ends\n"))
+		let at = storeNextDecimal(__Raw.addressFromBits(line), offset: storeNextText(__Raw.addressFromBits(line), offset: 0, text: "trace: the system refused a watch for the end of process "), n: process)
+		_ = writeSlot(standardError(), data: __Raw.addressFromBits(line), length: storeNextText(__Raw.addressFromBits(line), offset: at, text: ", which its parent learns of only once this program ends\n"))
 	end 'traceLeaderHandedOn'
 
 	let traceRefusalBytes = 160 as Count
@@ -771,7 +771,7 @@
 	function traceClosed(statusAddress Count)
 		let hub = traceHub()
 		if hub == noTraceHub then return
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		var followed = __Raw.loadWord(hub, offset: traceProcessesOffset)
 		while followed != noTraceProcess 'processes'
 			let next = __Raw.loadWord(followed, offset: traceNextOffset)
@@ -786,7 +786,7 @@
 			end 'its'
 			followed = next
 		end 'processes'
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 	end 'traceClosed'
 
 	// traceHeld marks a thread that a held table takes over from a trace, whose reports are no trace's from then on, and traceHeldGone ends
@@ -794,7 +794,7 @@
 	// still take its end.
 	function traceHeld(tid Count)
 		let hub = traceHubMade()
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		var record = traceThreadOf(hub, tid: tid, ended: false)
 		if record == noTraceThread then record = traceThreadNew(hub, tid: tid, process: 0, tracer: traceTracerOf(tid))
 		__Raw.storeWord(record, offset: traceThreadHeldOffset, value: set)
@@ -802,16 +802,16 @@
 		__Raw.storeWord(record, offset: traceThreadProcessOffset, value: 0)
 		let followed = traceProcessOf(hub, process: tid)
 		if followed != noTraceProcess and (traceIsShut(hub, process: tid) or __Raw.loadWord(followed, offset: traceProcessTraceOffset) == 0) then traceProcessForgotten(hub, process: tid, which: TraceForgets.all)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 	end 'traceHeld'
 
 	function traceHeldGone(tid Count)
 		let hub = traceHub()
 		if hub == noTraceHub then return
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let record = traceThreadOf(hub, tid: tid, ended: false)
 		if record != noTraceThread and __Raw.loadWord(record, offset: traceThreadHeldOffset) != unset then traceThreadForgotten(hub, record: record)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 	end 'traceHeldGone'
 
 	// traceStandsAtExit is whether a thread stands at its stop on the way out (PTRACE_EVENT_EXIT) and no trace has read the stop, or the one
@@ -822,17 +822,17 @@
 	function traceStandsAtExit(tid Count) returns bool
 		let hub = traceHub()
 		if hub == noTraceHub or traceEndsAtExit() then return false
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let record = traceThreadOf(hub, tid: tid, ended: false)
 		let stands = record != noTraceThread and traceUnresumed(hub, record: record)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		return stands
 	end 'traceStandsAtExit'
 
 	// traceEndsAtExit is whether this program is ending its descendants to exit. It reads the tracking's word itself, since a program that
 	// reaches descendantTracking decides the tracking as it starts, and one that only looks at processes has none to decide.
 	function traceEndsAtExit() returns bool
-		return endsAtExit(__Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedDescendantsOffset))
+		return endsAtExit(__Raw.loadAcquire(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))), offset: schedDescendantsOffset))
 	end 'traceEndsAtExit'
 
 	// traceExitsAsked has the OS thread that traces them let go the threads that stand at their stop on the way out, read or not, for an end
@@ -849,11 +849,11 @@
 	// signal is sent under the lock, so that what a failed one clears is the request that it was sent for. The handler may then run on this
 	// very thread, and takes no lock.
 	function traceExitsAsked(hub Count)
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if __Raw.loadAcquire(hub, offset: traceAskedOffset) == noTracerAsked then traceExitsGathered(hub)
 		let tracer = __Raw.loadAcquire(hub, offset: traceAskedOffset)
 		if tracer != noTracerAsked and not signalThread(tracer) then __Raw.storeRelease(hub, offset: traceAskedOffset, value: noTracerAsked)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 	end 'traceExitsAsked'
 
 	// traceExitsGathered writes the request for the threads of one tracer. Each thread's record is of one that has moved on from then on: its
@@ -932,15 +932,15 @@
 		if hub == noTraceHub or isReaped(wait) then return
 		let waiter = fieldAt(runOfWait(wait), offset: runTraceWaiterOffset)
 		let process = wordAt(wait, offset: waitPidOffset)
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if __Raw.loadWord(waiter, offset: traceWaiterListedOffset) == unset and __Raw.loadWord(waiter, offset: traceWaiterUntracedOffset) == unset and traceKeeps(hub, process: process) 'list'
 			__Raw.storeWord(waiter, offset: traceWaiterTargetOffset, value: __Raw.wrappingSub(0, right: process))
 			__Raw.storeWord(waiter, offset: traceWaiterRunOffset, value: wait)
 			__Raw.storeWord(waiter, offset: traceWaiterListedOffset, value: set)
-			listPush(hub, head: traceWaitersOffset, item: waiter, link: traceNextOffset)
+			listPush(__Raw.addressFromBits(hub), head: traceWaitersOffset, item: __Raw.addressFromBits(waiter), link: traceNextOffset)
 		end 'list'
 		let starts = __Raw.loadWord(waiter, offset: traceWaiterListedOffset) != unset and __Raw.loadWord(hub, offset: traceTakerRunsOffset) == unset
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		if starts then traceTakerStarted(hub)
 	end 'traceRunListed'
 
@@ -949,17 +949,17 @@
 		let hub = traceHub()
 		if hub == noTraceHub then return
 		let waiter = fieldAt(runOfWait(wait), offset: runTraceWaiterOffset)
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		traceWaiterUnlisted(hub, waiter: waiter)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 	end 'traceRunUnlisted'
 
 	// traceRunTraced has the wait for a run look for its place on the hub's list again, now that a thread of its child is traced.
 	function traceRunTraced(wait Count)
 		let hub = traceHub()
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		__Raw.storeWord(fieldAt(runOfWait(wait), offset: runTraceWaiterOffset), offset: traceWaiterUntracedOffset, value: unset)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		runWaitKicked(wait)
 	end 'traceRunTraced'
 
@@ -967,9 +967,9 @@
 	function traceRunKept(wait Count) returns bool
 		let hub = traceHub()
 		if hub == noTraceHub then return false
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let kept = traceKeeps(hub, process: wordAt(wait, offset: waitPidOffset))
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		return kept
 	end 'traceRunKept'
 
@@ -979,9 +979,9 @@
 	function traceEndOwed(process Count) returns bool
 		let hub = traceHub()
 		if hub == noTraceHub then return false
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		let followed = traceKeeps(hub, process: process) and not traceIsShut(hub, process: process)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		return followed and tracedProcess(process)
 	end 'traceEndOwed'
 
@@ -998,7 +998,7 @@
 			let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
 			if traceStandsAtExit(tid) then _ = traceLetGo(traceHub(), request: linuxPtraceCont, tid: tid, address: 0, data: 0, unread: true)
 		end 'threads'
-		freeUncounted(tids)
+		freeUncounted(__Raw.addressFromBits(tids))
 	end 'traceRunFreed'
 
 	// traceRunStalls is whether a thread of a run's child stands on its way out that this OS thread is to let go once the child is over
@@ -1007,12 +1007,12 @@
 		let hub = traceHub()
 		if hub == noTraceHub then return false
 		let process = wordAt(wait, offset: waitPidOffset)
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		var record = __Raw.loadWord(hub, offset: traceThreadsOffset)
 		while record != noTraceThread and not (__Raw.loadWord(record, offset: traceThreadProcessOffset) == process and traceUnresumed(hub, record: record) and traceIsOurs(__Raw.loadWord(record, offset: traceThreadIdOffset))) 'threads'
 			record = __Raw.loadWord(record, offset: traceNextOffset)
 		end 'threads'
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		return record != noTraceThread
 	end 'traceRunStalls'
 
@@ -1030,24 +1030,24 @@ function traceOver()
 		if hub == noTraceHub then return
 		// Under the mutex: a start of the taker that was under way has then left the taker to be collected, and a later one reads the word
 		// and starts none. A taker that has no entry to be kicked by yet reads the word once it has.
-		mutexLock(hub, offset: traceMutexOffset)
+		mutexLock(__Raw.addressFromBits(hub), offset: traceMutexOffset)
 		__Raw.storeRelease(hub, offset: traceOverOffset, value: set)
-		lock(hub, offset: traceLockOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		traceTakerKicked(hub)
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 		traceTakerCollected(hub)
-		mutexUnlock(hub, offset: traceMutexOffset)
-		lock(hub, offset: traceLockOffset)
-		var process = listPop(hub, head: traceProcessesOffset, link: traceNextOffset)
-		while process != noTraceProcess 'processes'
+		mutexUnlock(__Raw.addressFromBits(hub), offset: traceMutexOffset)
+		lock(__Raw.addressFromBits(hub), offset: traceLockOffset)
+		var process = listPop(__Raw.addressFromBits(hub), head: traceProcessesOffset, link: traceNextOffset)
+		while process != __Raw.nullAddress() 'processes'
 			freeUncounted(process)
-			process = listPop(hub, head: traceProcessesOffset, link: traceNextOffset)
+			process = listPop(__Raw.addressFromBits(hub), head: traceProcessesOffset, link: traceNextOffset)
 		end 'processes'
-		var thread = listPop(hub, head: traceThreadsOffset, link: traceNextOffset)
-		while thread != noTraceThread 'threads'
+		var thread = listPop(__Raw.addressFromBits(hub), head: traceThreadsOffset, link: traceNextOffset)
+		while thread != __Raw.nullAddress() 'threads'
 			freeUncounted(thread)
-			thread = listPop(hub, head: traceThreadsOffset, link: traceNextOffset)
+			thread = listPop(__Raw.addressFromBits(hub), head: traceThreadsOffset, link: traceNextOffset)
 		end 'threads'
-		unlock(hub, offset: traceLockOffset)
+		unlock(__Raw.addressFromBits(hub), offset: traceLockOffset)
 	#endif
 end 'traceOver'

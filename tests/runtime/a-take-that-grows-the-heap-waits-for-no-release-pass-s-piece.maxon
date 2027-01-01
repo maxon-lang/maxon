@@ -35,7 +35,7 @@ let sharedTakenOffset = 24 as Count
 
 let sharedBytes = 32 as Count
 
-function testRun(pages Count, count Count) returns Count
+function testRun(pages __Address, count Count) returns __Address
 	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
 end 'testRun'
 
@@ -43,7 +43,7 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	_ = schedPin()
-	let pages = newArena(noArena, count: 1)
+	let pages = newArena(__Raw.nullAddress(), count: 1)
 	pagesMonitored(pages)
 	// The pages from the header's end to a group's start, so that the run below starts one.
 	let header = headerPages(arenaPages)
@@ -51,20 +51,20 @@ function main() returns ExitCode
 	let freed = testRun(pages, count: testFreedPages)
 	pageFree(pages, run: freed, count: testFreedPages)
 	let shared = alloc(sharedBytes)
-	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
+	__Raw.storeAddress(shared, offset: sharedPagesOffset, value: pages)
 	holdMonitor(scheduler)
-	let scavenging = startTestThread(scheduler, code: __Raw.codeAddress("scavenger"), argument: shared)
-	let taking = startTestThread(scheduler, code: __Raw.codeAddress("taker"), argument: shared)
+	let scavenging = startTestThread(scheduler, code: __Raw.codeOf("scavenger"), argument: shared)
+	let taking = startTestThread(scheduler, code: __Raw.codeOf("taker"), argument: shared)
 	testHoldsChange(scheduler, clear: testPieceAwayHeld, add: testHoldPieceAway)
-	__Raw.storeRelease(shared, offset: sharedScavengeOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: sharedScavengeOffset, value: set)
 	testStateChanged(scheduler)
-	holdUntil(scheduler, hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
-	__Raw.storeRelease(shared, offset: sharedTakeOffset, value: set)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
+	__Raw.storeReleaseAt(shared, offset: sharedTakeOffset, value: set)
 	testStateChanged(scheduler)
 	let cameBack = notetsleep(shared, offset: sharedTakenOffset, nanos: testBoundNanos)
-	let locked = (__Raw.loadAcquire(pages, offset: pagesReleaseLockOffset) and mutexLocked) != 0
-	let away = __Raw.loadAcquire(pages, offset: pagesAwayOffset)
-	let retained = __Raw.loadAcquire(pages, offset: pagesRetainedOffset)
+	let locked = (__Raw.loadAcquireAt(pages, offset: pagesReleaseLockOffset) and mutexLocked) != 0
+	let away = __Raw.loadAcquireAt(pages, offset: pagesAwayOffset)
+	let retained = __Raw.loadAcquireAt(pages, offset: pagesRetainedOffset)
 	testHoldsChange(scheduler, clear: testHoldPieceAway, add: 0)
 	awaitStopped(scavenging)
 	awaitStopped(taking)
@@ -77,21 +77,21 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function scavenger(context Count) returns Count
+function scavenger(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
-	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedScavengeOffset))
+	let pages = __Raw.loadAddress(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: sharedScavengeOffset)))
 	_ = scavengeNow(pages)
 	endTestThread(context)
 	return 0
 end 'scavenger'
 
-function taker(context Count) returns Count
+function taker(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
-	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedTakeOffset))
+	let pages = __Raw.loadAddress(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: sharedTakeOffset)))
 	_ = testRun(pages, count: testGrownPages)
 	notewakeup(shared, offset: sharedTakenOffset)
 	endTestThread(context)

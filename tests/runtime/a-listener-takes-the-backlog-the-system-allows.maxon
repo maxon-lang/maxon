@@ -58,7 +58,7 @@ let noNetlinkAddress = 0 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -66,7 +66,7 @@ end 'main'
 function testCoordinator(g Count) returns Count
 	var error = 0 as Count
 	let address = loopbackAddress()
-	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	let listener = socketListen(__Raw.addressBits(address), port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
 	if error != 0 then panic("the listen failed")
 	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
 	let given = testBacklogOf(port)
@@ -82,7 +82,7 @@ end 'testCoordinator'
 function testSystemLimit() returns Count
 	var length = 0 as Count
 	var unread = 0 as Count
-	let text = readFileRoom(limitFile, owned: false, lengthAddress: __Raw.addressOf(length), errorAddress: __Raw.addressOf(unread))
+	let text = __Raw.addressFromBits(readFileRoom(limitFile, owned: false, lengthAddress: __Raw.addressOf(length), errorAddress: __Raw.addressOf(unread)))
 	if unread != 0 then panic("{limitFile} is unreadable")
 	let limit = try decimalNumber(text, from: 0, until: byteIndex(text, from: 0, until: length, byte: lineFeedByte)) otherwise panic("{limitFile} holds no number")
 	freeUncounted(text)
@@ -94,35 +94,35 @@ function testBacklogOf(port Count) returns Count
 	let fd = __Raw.syscall3(linuxSysSocket, arg1: netlinkFamily, arg2: netlinkRaw, arg3: netlinkSockDiag)
 	if failed(fd) then panic("the system gives no socket of its diagnostics")
 	let request = allocUncounted(netlinkHeaderBytes + requestBytes)
-	__Raw.storeWord32(request, offset: 0, value: netlinkHeaderBytes + requestBytes)
-	__Raw.storeWord16(request, offset: netlinkTypeOffset, value: sockDiagByFamily)
-	__Raw.storeWord16(request, offset: netlinkFlagsOffset, value: netlinkDumpRequest)
-	__Raw.storeByte(request, offset: netlinkHeaderBytes, value: familyInet as Byte)
-	__Raw.storeByte(request, offset: requestProtocolOffset, value: protocolTcp as Byte)
-	__Raw.storeWord32(request, offset: requestStatesOffset, value: listeningStates)
-	let sent = __Raw.syscall6(linuxSysSendto, arg1: fd, arg2: request, arg3: netlinkHeaderBytes + requestBytes, arg4: 0, arg5: noNetlinkAddress, arg6: 0)
+	__Raw.storeWord32At(request, offset: 0, value: netlinkHeaderBytes + requestBytes)
+	__Raw.storeWord16At(request, offset: netlinkTypeOffset, value: sockDiagByFamily)
+	__Raw.storeWord16At(request, offset: netlinkFlagsOffset, value: netlinkDumpRequest)
+	__Raw.storeByteAt(request, offset: netlinkHeaderBytes, value: familyInet as Byte)
+	__Raw.storeByteAt(request, offset: requestProtocolOffset, value: protocolTcp as Byte)
+	__Raw.storeWord32At(request, offset: requestStatesOffset, value: listeningStates)
+	let sent = __Raw.syscall6(linuxSysSendto, arg1: fd, arg2: __Raw.addressBits(request), arg3: netlinkHeaderBytes + requestBytes, arg4: 0, arg5: noNetlinkAddress, arg6: 0)
 	if failed(sent) then panic("the request of the dump was refused")
 	let reply = allocUncounted(replyRoomBytes)
 	var backlog = 0 as Count
 	var found = false
 	var reading = true
 	while reading 'replies'
-		let got = __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: reply, arg3: replyRoomBytes, arg4: 0, arg5: noNetlinkAddress, arg6: 0)
+		let got = __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: __Raw.addressBits(reply), arg3: replyRoomBytes, arg4: 0, arg5: noNetlinkAddress, arg6: 0)
 		if failed(got) then panic("the dump was not read")
 		var at = 0 as Count
 		while at < got and reading 'messages'
-			let message = __Raw.wrappingAdd(reply, right: at)
-			let length = __Raw.loadWord32(message, offset: 0)
-			let kind = __Raw.loadWord16(message, offset: netlinkTypeOffset)
+			let message = __Raw.displace(reply, bytes: at)
+			let length = __Raw.loadWord32At(message, offset: 0)
+			let kind = __Raw.loadWord16At(message, offset: netlinkTypeOffset)
 			if kind == netlinkError then panic("the dump failed")
 			if kind == netlinkDone 'done'
 				reading = false
 			end 'done' else 'socket'
-				let body = __Raw.wrappingAdd(message, right: netlinkHeaderBytes)
-				let high = __Raw.loadByte(body, offset: messagePortOffset) as Count
-				let low = __Raw.loadByte(body, offset: __Raw.wrappingAdd(messagePortOffset, right: 1)) as Count
+				let body = __Raw.displace(message, bytes: netlinkHeaderBytes)
+				let high = __Raw.loadByteAt(body, offset: messagePortOffset) as Count
+				let low = __Raw.loadByteAt(body, offset: __Raw.wrappingAdd(messagePortOffset, right: 1)) as Count
 				if ((high shl byteShift) or low) == port 'mine'
-					backlog = __Raw.loadWord32(body, offset: messageWriteQueueOffset)
+					backlog = __Raw.loadWord32At(body, offset: messageWriteQueueOffset)
 					found = true
 				end 'mine'
 				// A message starts at the next multiple of netlinkAlignment past the one before it.

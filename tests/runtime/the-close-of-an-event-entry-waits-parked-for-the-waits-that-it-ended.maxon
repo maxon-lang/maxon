@@ -9,7 +9,7 @@
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -18,8 +18,8 @@ function testCoordinator(g Count) returns Count
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let ends = allocUncounted(pipeEndBytes)
-	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
-	let reader = endOf(ends, writeEnd: false)
+	if eventChildPipe(__Raw.addressBits(ends), childWrites: true) != 0 then panic("cannot make a pipe")
+	let reader = endOf(__Raw.addressBits(ends), writeEnd: false)
 	let entry = eventRegister(reader, kind: entryKindHandle)
 	if entry == noEntry then panic("cannot register a pipe")
 	let waiter = testGreen(__Raw.codeAddress("testWaits"), argument: entry)
@@ -36,7 +36,7 @@ function testCoordinator(g Count) returns Count
 	_ = greenAwait(closer)
 	testWrite("the evicted wait ended closed, and then the close: {greenAwait(waiter) == eventClosed}\n")
 	closeSystemHandle(reader)
-	closeSystemHandle(endOf(ends, writeEnd: true))
+	closeSystemHandle(endOf(__Raw.addressBits(ends), writeEnd: true))
 	freeUncounted(ends)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	return 0
@@ -45,7 +45,7 @@ end 'testCoordinator'
 function testGreen(code Count, argument Count) returns Count
 	let g = greenSpawn(code)
 	greenSetArgument(g, index: 0, value: argument)
-	greenReady(g)
+	greenReady(__Raw.addressFromBits(g))
 	return g
 end 'testGreen'
 
@@ -61,7 +61,7 @@ end 'testWaits'
 	// its OVERLAPPED here, since the end takes no write; it is pending, as nothing is written to the pipe.
 	function waitOn(entry Count, mode Count) returns Count
 		let buffer = allocUncounted(readBytes)
-		let error = transferStartError(__Raw.loadWord(entry, offset: entryHandleOffset), mode: eventRead, buffer: buffer, length: readBytes, overlapped: eventOverlapped(entry, mode: mode))
+		let error = transferStartError(__Raw.loadWord(entry, offset: entryHandleOffset), mode: eventRead, buffer: __Raw.addressBits(buffer), length: readBytes, overlapped: eventOverlapped(entry, mode: mode))
 		if error != errorIoPending then panic("a read of an empty pipe did not wait")
 		operationStarted(entry, mode: mode)
 		let status = eventWait(entry, mode: mode, deadline: eventNoDeadline)

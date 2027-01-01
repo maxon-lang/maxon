@@ -62,10 +62,10 @@
 			done(worker, status: callOfWords(worker, index: processIdIndex, words: 0), step: "GetCurrentProcessId")
 			let workerPid = dword(foreignResult(worker))
 			let ids = allocUncounted(consoleRoom * processIdBytes)
-			let listed = dword(__Raw.callImport2("GetConsoleProcessList", arg1: ids, arg2: consoleRoom))
+			let listed = dword(__Raw.importCall2("GetConsoleProcessList", arg1: ids, arg2: consoleRoom))
 			if listed != 2 then panic("the console of the test has {listed} processes and not its own two: no event is sent")
 			for i in 0 upto listed 'processes'
-				let pid = __Raw.loadWord32(ids, offset: i * processIdBytes)
+				let pid = __Raw.loadWord32At(ids, offset: i * processIdBytes)
 				if pid != osProcessId() and pid != workerPid then panic("the process {pid} is on the console of the test: no event is sent")
 			end 'processes'
 			freeUncounted(ids)
@@ -186,13 +186,13 @@
 			foreignWord(worker, at: foreignArgumentOffset(1), value: 1)
 			let fifo = cStringOf(keyFifo())
 			let given = allocUncounted(keyBytes)
-			__Raw.storeWord(given, offset: keyFifoOffset, value: fifo)
-			__Raw.storeWord(given, offset: keySignalOffset, value: signal)
-			__Raw.storeWord(given, offset: keyWatchOffset, value: watch)
-			__Raw.storeWord(given, offset: keyWritesOffset, value: 1 if writes else 0)
+			__Raw.storeAddress(given, offset: keyFifoOffset, value: fifo)
+			__Raw.storeWordAt(given, offset: keySignalOffset, value: signal)
+			__Raw.storeWordAt(given, offset: keyWatchOffset, value: watch)
+			__Raw.storeWordAt(given, offset: keyWritesOffset, value: 1 if writes else 0)
 			let presser = greenSpawn(__Raw.codeAddress("presses"))
-			greenSetArgument(presser, index: 0, value: given)
-			greenReady(presser)
+			greenSetArgument(presser, index: 0, value: __Raw.addressBits(given))
+			greenReady(__Raw.addressFromBits(presser))
 			let status = foreignCall(worker, index: numberIndex, givesText: 0)
 			_ = greenAwait(presser)
 			freeUncounted(given)
@@ -201,16 +201,16 @@
 		end 'pressedInCall'
 
 		function presses(g Count) returns Count
-			let given = greenArgument(g, index: 0)
+			let given = __Raw.addressFromBits(greenArgument(g, index: 0))
 			enterBlocking()
-			let writer = dsFifoOpened(__Raw.loadWord(given, offset: keyFifoOffset), flags: linuxOpenWriteOnly or linuxOpenCloseOnExec)
+			let writer = dsFifoOpened(__Raw.addressBits(__Raw.loadAddress(given, offset: keyFifoOffset)), flags: linuxOpenWriteOnly or linuxOpenCloseOnExec)
 			exitBlocking()
 			if failed(writer) then panic("the worker did not come to the FIFO: {errnoOf(writer)}")
-			let signal = __Raw.loadWord(given, offset: keySignalOffset)
+			let signal = __Raw.loadWordAt(given, offset: keySignalOffset)
 			if signalGroup(osProcessId(), signal: signal) != 0 then panic("the signal {signal} was not sent to the group")
-			let got = osInterruptNext(__Raw.loadWord(given, offset: keyWatchOffset), ms: watchedMs)
+			let got = osInterruptNext(__Raw.loadWordAt(given, offset: keyWatchOffset), ms: watchedMs)
 			if got != signal then panic("the program's watch gave {got} for the signal {signal}")
-			if __Raw.loadWord(given, offset: keyWritesOffset) != 0 'written'
+			if __Raw.loadWordAt(given, offset: keyWritesOffset) != 0 'written'
 				// A worker that the signal ended reads nothing, and its call says so.
 				_ = sysWrite(writer, data: __Raw.stringBytes(writtenText), length: __Raw.stringLength(writtenText))
 			end 'written'
@@ -260,7 +260,7 @@
 			if failed(__Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0)) then panic("the test cannot lead a group of its own, which it is to send a signal")
 			let directory = libraryWritten(keyName)
 			let fifo = cStringOf(keyFifo())
-			if failed(dsFifoMade(fifo)) then panic("the FIFO of the test was not made")
+			if failed(dsFifoMade(__Raw.addressBits(fifo))) then panic("the FIFO of the test was not made")
 			freeUncounted(fifo)
 			let watch = osInterruptWatch(signalBit(linuxSigint) or signalBit(linuxSigquit), record: 0)
 			if watch == interruptRefused then panic("the signals were not watched")

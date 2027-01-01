@@ -3,19 +3,19 @@
 let lineFeedByte = 0x0A as Byte
 
 // bytesNew is an empty byte array of the program's, as arrayNew is an array's.
-function bytesNew() returns Count
-	return __Raw.emptyArrayAddress()
+function bytesNew() returns __Address
+	return __Raw.emptyArray()
 end 'bytesNew'
 
 // bytesWithOwnBox is a new empty byte array with a box of its own, as arrayWithOwnBox is an array's.
-function bytesWithOwnBox() returns Count
+function bytesWithOwnBox() returns __Address
 	let box = alloc(arrayHeaderBytes)
 	sanitizeKind(box, kind: byteArrayBoxKind)
 	return box
 end 'bytesWithOwnBox'
 
 // bytesNewWith is a new empty byte array with room for count bytes (arrayNewWith).
-function bytesNewWith(count Count) returns Count
+function bytesNewWith(count Count) returns __Address
 	if count == 0 then return bytesNew()
 	let box = arrayNewWith(count, elementBytes: byteBytes)
 	sanitizeKind(box, kind: byteArrayBoxKind)
@@ -23,51 +23,51 @@ function bytesNewWith(count Count) returns Count
 end 'bytesNewWith'
 
 // bytesNewZeroed is a new byte array of count zero bytes (arrayNewZeroed).
-function bytesNewZeroed(count Count) returns Count
+function bytesNewZeroed(count Count) returns __Address
 	if count == 0 then return bytesNew()
 	let box = arrayNewZeroed(count, elementBytes: byteBytes)
 	sanitizeKind(box, kind: byteArrayBoxKind)
 	return box
 end 'bytesNewZeroed'
 
-function bytesLength(array Count) returns Count
+function bytesLength(array __Address) returns Count
 	return collectionLength(array)
 end 'bytesLength'
 
 // bytesGet is the byte at an index, which panics past the end.
-function bytesGet(array Count, index Count) returns Byte
+function bytesGet(array __Address, index Count) returns Byte
 	let at = collectionElementAddress(array, index: index, elementBytes: byteBytes)
-	return __Raw.loadByte(at, offset: 0)
+	return __Raw.loadByteAt(at, offset: 0)
 end 'bytesGet'
 
 // bytesElem is the address of the byte at an index, which panics past the end. It is a borrow, valid until the next call
 // that changes the array.
-function bytesElem(array Count, index Count) returns Count
+function bytesElem(array __Address, index Count) returns __Address
 	return collectionElementAddress(array, index: index, elementBytes: byteBytes)
 end 'bytesElem'
 
 // bytesInsert puts a byte in at an index, which may be the length, after what follows moves up by one.
-function bytesInsert(array Count, index Count, value Byte)
+function bytesInsert(array __Address, index Count, value Byte)
 	let at = collectionOpenGap(array, index: index, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: value)
+	__Raw.storeByteAt(at, offset: 0, value: value)
 end 'bytesInsert'
 
 // bytesReserve makes the buffer of a byte array hold a count of bytes, where it holds fewer, as arrayReserve does an array's.
-function bytesReserve(array Count, count Count)
+function bytesReserve(array __Address, count Count)
 	if count > arrayCapacity(array) then collectionMove(array, capacity: count, elementBytes: byteBytes)
 end 'bytesReserve'
 
 // bytesRemove is the byte at an index, after what follows moves down by one.
-function bytesRemove(array Count, index Count) returns Byte
+function bytesRemove(array __Address, index Count) returns Byte
 	let at = collectionElementAddress(array, index: index, elementBytes: byteBytes)
-	let value = __Raw.loadByte(at, offset: 0)
+	let value = __Raw.loadByteAt(at, offset: 0)
 	collectionCloseGap(array, index: index, elementBytes: byteBytes)
 	return value
 end 'bytesRemove'
 
 // bytesAppend adds the bytes of another byte array, which may be the same one, after the array's own. Nothing is
 // reserved for an empty one. The source's buffer is read after the room is made, since making it can move that buffer.
-function bytesAppend(array Count, other Count)
+function bytesAppend(array __Address, other __Address)
 	let count = collectionLength(other)
 	if count == 0 then return
 	let tail = collectionExtend(array, count: count, elementBytes: byteBytes)
@@ -75,15 +75,15 @@ function bytesAppend(array Count, other Count)
 end 'bytesAppend'
 
 // bytesAppendStr adds the bytes of a string after the array's own. Nothing is reserved for an empty one.
-function bytesAppendStr(array Count, text String)
+function bytesAppendStr(array __Address, text String)
 	let count = stringLength(text)
 	if count == 0 then return
 	let tail = collectionExtend(array, count: count, elementBytes: byteBytes)
-	copyBytes(__Raw.stringBytes(text), target: tail, count: count)
+	copyBytes(__Raw.stringBytesAddress(text), target: tail, count: count)
 end 'bytesAppendStr'
 
 // bytesAppendDecimal adds the decimal text of a word after the array's own bytes.
-function bytesAppendDecimal(array Count, n Count, unsigned bool)
+function bytesAppendDecimal(array __Address, n Count, unsigned bool)
 	let length = decimalLength(n, unsigned: unsigned)
 	let tail = collectionExtend(array, count: length, elementBytes: byteBytes)
 	writeDecimal(tail, n: n, unsigned: unsigned, length: length)
@@ -92,14 +92,14 @@ end 'bytesAppendDecimal'
 // bytesFill appends count copies of a byte, as as many inserts at the end would: the room is made once and written in one
 // pass (fillBytes). resize, filled and growFilled of a byte array are this one call, as is the zeroing of a byte array of
 // create(n) held in a frame.
-function bytesFill(array Count, count Count, value Byte)
+function bytesFill(array __Address, count Count, value Byte)
 	if count == 0 then return
 	let at = collectionExtend(array, count: count, elementBytes: byteBytes)
 	fillBytes(at, count: count, value: value)
 end 'bytesFill'
 
 // bytesToStringSpan is a new string of the count bytes of the array from at, a span that lies in it, which the caller owns.
-function bytesToStringSpan(array Count, at Count, count Count) returns String
+function bytesToStringSpan(array __Address, at Count, count Count) returns String
 	sanitizeRange("rt.bytesToStringSpan", address: array, count: arrayHeaderBytes)
 	return stringOfBytes(collectionPlace(array, index: at, elementBytes: byteBytes), length: count)
 end 'bytesToStringSpan'
@@ -108,16 +108,16 @@ let halfWordBytes = 4 as Count
 
 // bytesStop is the index of the first byte at an address, from an index on and before a limit, that is the byte sought, or the
 // limit where none is.
-function bytesStop(bytes Count, from Count, limit Count, sought Byte) returns Count
+function bytesStop(bytes __Address, from Count, limit Count, sought Byte) returns Count
 	var at = from
-	while at < limit and __Raw.loadByte(bytes, offset: at) != sought 'scan'
+	while at < limit and __Raw.loadByteAt(bytes, offset: at) != sought 'scan'
 		at = __Raw.wrappingAdd(at, right: 1)
 	end 'scan'
 	return at
 end 'bytesStop'
 
 // bytesEqual is whether count bytes at one address are those at another.
-function bytesEqual(one Count, other Count, count Count) returns bool
+function bytesEqual(one __Address, other __Address, count Count) returns bool
 	sanitizeRange("rt.bytesEqual", address: one, count: count)
 	sanitizeRange("rt.bytesEqual", address: other, count: count)
 	return checkedBytesEqual(one, other: other, count: count)
@@ -127,38 +127,38 @@ end 'bytesEqual'
 // holds a vector may ask it. It compares a word at a time, and then the last word of the span, which overlaps words already
 // compared, as Go's memequal does; fewer than a word as two half words that overlap, or the few bytes. No read is outside either
 // span.
-function checkedBytesEqual(one Count, other Count, count Count) returns bool
+function checkedBytesEqual(one __Address, other __Address, count Count) returns bool
 	if count < wordBytes 'short'
 		if count >= halfWordBytes 'halves'
 			let final = __Raw.wrappingSub(count, right: halfWordBytes)
-			return __Raw.loadWord32(one, offset: 0) == __Raw.loadWord32(other, offset: 0) and __Raw.loadWord32(one, offset: final) == __Raw.loadWord32(other, offset: final)
+			return __Raw.loadWord32At(one, offset: 0) == __Raw.loadWord32At(other, offset: 0) and __Raw.loadWord32At(one, offset: final) == __Raw.loadWord32At(other, offset: final)
 		end 'halves'
 		for i in 0 upto count 'bytes'
-			if __Raw.loadByte(one, offset: i) != __Raw.loadByte(other, offset: i) then return false
+			if __Raw.loadByteAt(one, offset: i) != __Raw.loadByteAt(other, offset: i) then return false
 		end 'bytes'
 		return true
 	end 'short'
 	let last = __Raw.wrappingSub(count, right: wordBytes)
 	var at = 0 as Count
 	while at < last 'words'
-		if __Raw.loadWord(one, offset: at) != __Raw.loadWord(other, offset: at) then return false
+		if __Raw.loadWordAt(one, offset: at) != __Raw.loadWordAt(other, offset: at) then return false
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'words'
-	return __Raw.loadWord(one, offset: last) == __Raw.loadWord(other, offset: last)
+	return __Raw.loadWordAt(one, offset: last) == __Raw.loadWordAt(other, offset: last)
 end 'checkedBytesEqual'
 
 // bytesAreText is whether the length bytes at an address are the bytes of a String.
-function bytesAreText(at Count, length Count, text String) returns bool
-	return length == __Raw.stringLength(text) and bytesEqual(at, other: __Raw.stringBytes(text), count: length)
+function bytesAreText(at __Address, length Count, text String) returns bool
+	return length == __Raw.stringLength(text) and bytesEqual(at, other: __Raw.stringBytesAddress(text), count: length)
 end 'bytesAreText'
 
 // moveBytes copies count bytes from source to target as if through a copy, so that the two runs may overlap: where they are
 // apart by the count or more they do not, and else the copy starts at the end that the other run does not reach into.
-function moveBytes(source Count, target Count, count Count)
+function moveBytes(source __Address, target __Address, count Count)
 	if source == target then return
 	sanitizeRange("rt.moveBytes", address: target, count: count)
 	if source < target 'above'
-		if __Raw.wrappingSub(target, right: source) < count 'overlapping'
+		if __Raw.addressDistance(target, low: source) < count 'overlapping'
 			sanitizeRange("rt.moveBytes", address: source, count: count)
 			if count > mostLoopBytes 'long'
 				moveBackward(source, target: target, count: count)
@@ -167,7 +167,7 @@ function moveBytes(source Count, target Count, count Count)
 			end 'short'
 			return
 		end 'overlapping'
-	end 'above' else if __Raw.wrappingSub(source, right: target) < count 'below'
+	end 'above' else if __Raw.addressDistance(source, low: target) < count 'below'
 		if count > mostLoopBytes 'long'
 			moveForward(source, target: target, count: count)
 		end 'long' else 'short'
@@ -180,7 +180,7 @@ end 'moveBytes'
 
 // bytesMoveWithin copies the count bytes of the array from from to to, as moveBytes does: __Builtins.bytesMoveWithin, whose
 // two runs the library checked lie in the array.
-function bytesMoveWithin(array Count, from Count, to Count, count Count)
+function bytesMoveWithin(array __Address, from Count, to Count, count Count)
 	if count == 0 then return
 	moveBytes(collectionPlace(array, index: from, elementBytes: byteBytes), target: collectionPlace(array, index: to, elementBytes: byteBytes), count: count)
 end 'bytesMoveWithin'
@@ -188,10 +188,10 @@ end 'bytesMoveWithin'
 // bytesRepeat writes count bytes of the array from at on, each the byte distance before it, so that a distance below the count
 // repeats the bytes before at: __Builtins.bytesRepeat, whose run and whose distance, above 0 and not above at, the library
 // checked. Each copy is of all that is written of the repeated bytes so far, so the copies double and none overlaps.
-function bytesRepeat(array Count, at Count, distance Count, count Count)
+function bytesRepeat(array __Address, at Count, distance Count, count Count)
 	if count == 0 then return
 	let target = collectionPlace(array, index: at, elementBytes: byteBytes)
-	let source = __Raw.wrappingSub(target, right: distance)
+	let source = __Raw.displaceBack(target, bytes: distance)
 	sanitizeRange("rt.bytesRepeat", address: source, count: distance)
 	sanitizeRange("rt.bytesRepeat", address: target, count: count)
 	var done = 0 as Count
@@ -199,7 +199,7 @@ function bytesRepeat(array Count, at Count, distance Count, count Count)
 	while done < count 'copies'
 		let left = __Raw.wrappingSub(count, right: done)
 		let take = period if period < left else left
-		copyBytes(source, target: __Raw.wrappingAdd(target, right: done), count: take)
+		copyBytes(source, target: __Raw.displace(target, bytes: done), count: take)
 		done = __Raw.wrappingAdd(done, right: take)
 		period = __Raw.wrappingAdd(period, right: take)
 	end 'copies'
@@ -207,7 +207,7 @@ end 'bytesRepeat'
 
 // bytesCopyIntoSpan copies the count bytes of source from start over those of the array from at on, as moveBytes does:
 // __Builtins.bytesCopyInto, whose two runs the library checked lie in their arrays.
-function bytesCopyIntoSpan(array Count, at Count, source Count, start Count, count Count)
+function bytesCopyIntoSpan(array __Address, at Count, source __Address, start Count, count Count)
 	if count == 0 then return
 	moveBytes(collectionPlace(source, index: start, elementBytes: byteBytes), target: collectionPlace(array, index: at, elementBytes: byteBytes), count: count)
 end 'bytesCopyIntoSpan'

@@ -41,20 +41,20 @@ end 'recordWhole'
 
 // detailsOf is what the details of the open process say of it that does not change between two reads: the bytes they need, what they
 // know of it and whether it has ended.
-function detailsOf(shared Count) returns String
-	let data = collectionData(__Raw.loadWord(shared, offset: sharedBufferOffset))
-	return "{__Raw.loadWord(shared, offset: sharedAnswerOffset)} {__Raw.loadWord(data, offset: processDetailsKnownOffset)} {__Raw.loadWord(data, offset: processDetailsEndedOffset)}"
+function detailsOf(shared __Address) returns String
+	let data = collectionData(__Raw.loadAddress(shared, offset: sharedBufferOffset))
+	return "{__Raw.loadWordAt(shared, offset: sharedAnswerOffset)} {__Raw.loadWordAt(data, offset: processDetailsKnownOffset)} {__Raw.loadWordAt(data, offset: processDetailsEndedOffset)}"
 end 'detailsOf'
 
 // heldRead runs one read of the open process held at testHoldProcessUse while main closes its word, and says whether the process's
 // record was whole at the hold after the close.
-function heldRead(mode Count, open Count, shared Count) returns bool
+function heldRead(mode Count, open Count, shared __Address) returns bool
 	let record = handleFindHolding(open, kind: processKind, remove: false, hold: holdNothing)
 	if record == 0 then panic("the open process has no record")
-	__Raw.storeWord(shared, offset: sharedOpenOffset, value: open)
-	__Raw.storeWord(shared, offset: sharedModeOffset, value: mode)
+	__Raw.storeWordAt(shared, offset: sharedOpenOffset, value: open)
+	__Raw.storeWordAt(shared, offset: sharedModeOffset, value: mode)
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldProcessUse)
-	let reader = startHelper(__Raw.codeAddress("readRunner"), argument: shared)
+	let reader = startHelper(__Raw.codeAddress("readRunner"), argument: __Raw.addressBits(shared))
 	var whole = false
 	var held = false
 	let squatters = alloc(wordBytes * squatterCount)
@@ -65,9 +65,9 @@ function heldRead(mode Count, open Count, shared Count) returns bool
 			for at in 0 upto squatterCount 'squat'
 				let block = alloc(openBytes)
 				for word in 0 upto openBytes / wordBytes 'fill'
-					__Raw.storeWord(block, offset: word * wordBytes, value: squatterFill)
+					__Raw.storeWordAt(block, offset: word * wordBytes, value: squatterFill)
 				end 'fill'
-				__Raw.storeWord(squatters, offset: at * wordBytes, value: block)
+				__Raw.storeAddress(squatters, offset: at * wordBytes, value: block)
 			end 'squat'
 			whole = recordWhole(record)
 		end 'first'
@@ -75,7 +75,7 @@ function heldRead(mode Count, open Count, shared Count) returns bool
 	end 'holds'
 	_ = greenAwait(reader)
 	for at in 0 upto squatterCount 'release'
-		free(__Raw.loadWord(squatters, offset: at * wordBytes))
+		free(__Raw.loadAddress(squatters, offset: at * wordBytes))
 	end 'release'
 	free(squatters)
 	return held and whole
@@ -85,10 +85,10 @@ function main() returns ExitCode
 	let shared = alloc(sharedBytes)
 	let buffer = bytesWithOwnBox()
 	bytesFill(buffer, count: detailsBufferBytes, value: 0)
-	__Raw.storeWord(shared, offset: sharedBufferOffset, value: buffer)
+	__Raw.storeAddress(shared, offset: sharedBufferOffset, value: buffer)
 	let first = osProcessOpen(osProcessId(), start: 0, check: 0)
 	if failed(first) then panic("this program's process did not open")
-	__Raw.storeWord(shared, offset: sharedAnswerOffset, value: osProcessDetails(first, buffer: buffer, capacity: detailsBufferBytes))
+	__Raw.storeWordAt(shared, offset: sharedAnswerOffset, value: osProcessDetails(first, buffer: __Raw.addressBits(buffer), capacity: detailsBufferBytes))
 	let before = detailsOf(shared)
 	let detailsWhole = heldRead(readDetails, open: first, shared: shared)
 	let after = detailsOf(shared)
@@ -98,7 +98,7 @@ function main() returns ExitCode
 	if failed(second) then panic("this program's process did not open")
 	let statusWhole = heldRead(readExitStatus, open: second, shared: shared)
 	print("the exit status held across the close read the record whole: {statusWhole}\n")
-	let stale = osProcessDetails(second, buffer: buffer, capacity: detailsBufferBytes) == processDetailsNoProcess and osProcessExitStatus(first) == processExitUnknown
+	let stale = osProcessDetails(second, buffer: __Raw.addressBits(buffer), capacity: detailsBufferBytes) == processDetailsNoProcess and osProcessExitStatus(first) == processExitUnknown
 	print("the word names no process after the close: {stale}\n")
 	dropBytes(buffer)
 	free(shared)
@@ -107,14 +107,14 @@ end 'main'
 
 // readRunner makes the read that the record's mode names on its own green thread, says in the record what it answered, and ends the
 // holds, of which none is to come.
-function readRunner(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let open = __Raw.loadWord(shared, offset: sharedOpenOffset)
-	if __Raw.loadWord(shared, offset: sharedModeOffset) == readDetails 'details'
-		let buffer = __Raw.loadWord(shared, offset: sharedBufferOffset)
-		__Raw.storeWord(shared, offset: sharedAnswerOffset, value: osProcessDetails(open, buffer: buffer, capacity: detailsBufferBytes))
+function readRunner(g __Address) returns Count
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	let open = __Raw.loadWordAt(shared, offset: sharedOpenOffset)
+	if __Raw.loadWordAt(shared, offset: sharedModeOffset) == readDetails 'details'
+		let buffer = __Raw.loadAddress(shared, offset: sharedBufferOffset)
+		__Raw.storeWordAt(shared, offset: sharedAnswerOffset, value: osProcessDetails(open, buffer: __Raw.addressBits(buffer), capacity: detailsBufferBytes))
 	end 'details' else 'status'
-		__Raw.storeWord(shared, offset: sharedAnswerOffset, value: osProcessExitStatus(open))
+		__Raw.storeWordAt(shared, offset: sharedAnswerOffset, value: osProcessExitStatus(open))
 	end 'status'
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0

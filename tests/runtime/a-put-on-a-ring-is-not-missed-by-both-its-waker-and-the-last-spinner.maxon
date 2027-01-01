@@ -44,13 +44,13 @@ function main() returns ExitCode
 	let spinner = alloc(contextBytes)
 	let proc = alloc(procBytes)
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testSchedulerOffset, value: scheduler)
-	__Raw.storeWord(shared, offset: testSpinnerOffset, value: spinner)
-	__Raw.storeWord(shared, offset: testProcOffset, value: proc)
-	__Raw.storeWord(shared, offset: testRoundOffset, value: 0)
-	__Raw.storeWord(shared, offset: testDoneOffset, value: 0)
-	__Raw.storeWord(shared, offset: testDelayOffset, value: 0)
-	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testLastSpinner"), argument: shared)
+	__Raw.storeAddress(shared, offset: testSchedulerOffset, value: scheduler)
+	__Raw.storeAddress(shared, offset: testSpinnerOffset, value: spinner)
+	__Raw.storeAddress(shared, offset: testProcOffset, value: proc)
+	__Raw.storeWordAt(shared, offset: testRoundOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testDoneOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testDelayOffset, value: 0)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testLastSpinner"), argument: shared)
 	#if arch(x64)
 		let ordered = onMachineModel()
 	#else
@@ -63,24 +63,24 @@ function main() returns ExitCode
 		if ordered and round == testOrderedRounds then break 'rounds'
 		if not ordered and monotonicNanos() >= deadline then break 'rounds'
 		round = __Raw.wrappingAdd(round, right: 1)
-		__Raw.storeRelease(proc, offset: procRunqHeadOffset, value: 0)
-		__Raw.storeRelease(proc, offset: procRunqTailOffset, value: 0)
-		__Raw.storeRelease(proc, offset: procRunNextOffset, value: noGreen)
-		__Raw.storeRelease(spinner, offset: contextSpinningOffset, value: set)
-		__Raw.storeRelease(scheduler, offset: schedSpinningOffset, value: 1)
-		__Raw.storeRelease(shared, offset: testRoundOffset, value: round)
+		__Raw.storeReleaseAt(proc, offset: procRunqHeadOffset, value: 0)
+		__Raw.storeReleaseAt(proc, offset: procRunqTailOffset, value: 0)
+		__Raw.storeAddressRelease(proc, offset: procRunNextOffset, value: __Raw.nullAddress())
+		__Raw.storeReleaseAt(spinner, offset: contextSpinningOffset, value: set)
+		__Raw.storeReleaseAt(scheduler, offset: schedSpinningOffset, value: 1)
+		__Raw.storeReleaseAt(shared, offset: testRoundOffset, value: round)
 		for _ in 0 upto round mod testDelays 'delay'
-			_ = __Raw.loadAcquire(shared, offset: testDelayOffset)
+			_ = __Raw.loadAcquireAt(shared, offset: testDelayOffset)
 		end 'delay'
-		runqPut(proc, g: testEntry, next: false)
-		let sawSpinner = __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0
-		while __Raw.loadAcquire(shared, offset: testDoneOffset) != round 'looking'
+		runqPut(proc, g: __Raw.addressFromBits(testEntry), next: false)
+		let sawSpinner = __Raw.loadAcquireAt(scheduler, offset: schedSpinningOffset) != 0
+		while __Raw.loadAcquireAt(shared, offset: testDoneOffset) != round 'looking'
 			__Raw.spinPause()
 		end 'looking'
-		if sawSpinner and __Raw.loadWord(shared, offset: testMissedOffset) == set then missed = __Raw.wrappingAdd(missed, right: 1)
+		if sawSpinner and __Raw.loadWordAt(shared, offset: testMissedOffset) == set then missed = __Raw.wrappingAdd(missed, right: 1)
 	end 'rounds'
-	__Raw.storeRelease(shared, offset: testRoundOffset, value: testNoMoreRounds)
-	while __Raw.loadAcquire(shared, offset: testDoneOffset) != testNoMoreRounds 'ending'
+	__Raw.storeReleaseAt(shared, offset: testRoundOffset, value: testNoMoreRounds)
+	while __Raw.loadAcquireAt(shared, offset: testDoneOffset) != testNoMoreRounds 'ending'
 		__Raw.spinPause()
 	end 'ending'
 	if missed != 0 then panic("{missed} of {round} rounds had the put missed by both")
@@ -92,27 +92,27 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testLastSpinner(context Count) returns Count
+function testLastSpinner(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
-	let scheduler = __Raw.loadWord(shared, offset: testSchedulerOffset)
-	let spinner = __Raw.loadWord(shared, offset: testSpinnerOffset)
-	let proc = __Raw.loadWord(shared, offset: testProcOffset)
+	let scheduler = __Raw.loadAddress(shared, offset: testSchedulerOffset)
+	let spinner = __Raw.loadAddress(shared, offset: testSpinnerOffset)
+	let proc = __Raw.loadAddress(shared, offset: testProcOffset)
 	var round = 1 as Count
 	while true 'rounds'
-		var asked = __Raw.loadAcquire(shared, offset: testRoundOffset)
+		var asked = __Raw.loadAcquireAt(shared, offset: testRoundOffset)
 		while asked != round and asked != testNoMoreRounds 'waiting'
 			// The tail's line is here as the round begins, so the waker's store of it waits for the line.
-			_ = __Raw.loadAcquire(proc, offset: procRunqTailOffset)
-			asked = __Raw.loadAcquire(shared, offset: testRoundOffset)
+			_ = __Raw.loadAcquireAt(proc, offset: procRunqTailOffset)
+			asked = __Raw.loadAcquireAt(shared, offset: testRoundOffset)
 		end 'waiting'
 		if asked == testNoMoreRounds then break 'rounds'
-		stopSpinning(spinner, scheduler: scheduler)
-		__Raw.storeWord(shared, offset: testMissedOffset, value: set if runqEmpty(proc) else unset)
-		__Raw.storeRelease(shared, offset: testDoneOffset, value: round)
+		stopSpinning(__Raw.addressBits(spinner), scheduler: __Raw.addressBits(scheduler))
+		__Raw.storeWordAt(shared, offset: testMissedOffset, value: set if runqEmpty(proc) else unset)
+		__Raw.storeReleaseAt(shared, offset: testDoneOffset, value: round)
 		round = __Raw.wrappingAdd(round, right: 1)
 	end 'rounds'
-	__Raw.storeRelease(shared, offset: testDoneOffset, value: testNoMoreRounds)
+	__Raw.storeReleaseAt(shared, offset: testDoneOffset, value: testNoMoreRounds)
 	endTestThread(context)
 	return 0
 end 'testLastSpinner'

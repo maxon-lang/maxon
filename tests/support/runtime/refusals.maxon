@@ -11,7 +11,7 @@
 
 	// refusingMember starts this program again as a detached child that refuses to be ended to any process and is held by the test, and
 	// gives it once it has come: an end can only wait for it, until the test lets it go.
-	export function refusingMember(rendezvous Count) returns Count
+	export function refusingMember(rendezvous Count) returns __Address
 		debugPrivilegeRemoved()
 		osProcessClose(selfStarted(refusingMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach))
 		let member = heldMember(rendezvous, line: refusingLine, step: "the member that refuses its end")
@@ -20,7 +20,7 @@
 	end 'refusingMember'
 
 	// refusesItsEnd is whether a member refuses to be ended to this process and runs.
-	export function refusesItsEnd(member Count) returns bool
+	export function refusesItsEnd(member __Address) returns bool
 		let ended = processOpened(memberPid(member), ends: true)
 		if ended != 0 'given'
 			closeHandle(ended)
@@ -106,11 +106,11 @@
 			panic("this program's token was not opened: error {refused}")
 		end 'unopened'
 		let privileges = allocUncounted(tokenPrivilegesBytes)
-		__Raw.storeWord32(privileges, offset: privilegeCountOffset, value: removedPrivileges)
-		__Raw.storeWord32(privileges, offset: privilegeLuidLowOffset, value: debugPrivilegeLuid)
-		__Raw.storeWord32(privileges, offset: privilegeLuidHighOffset, value: 0)
-		__Raw.storeWord32(privileges, offset: privilegeAttributesOffset, value: privilegeRemoved)
-		let adjusted = dword(__Raw.callHost6(adjust, arg1: opened, arg2: 0, arg3: privileges, arg4: 0, arg5: 0, arg6: 0))
+		__Raw.storeWord32At(privileges, offset: privilegeCountOffset, value: removedPrivileges)
+		__Raw.storeWord32At(privileges, offset: privilegeLuidLowOffset, value: debugPrivilegeLuid)
+		__Raw.storeWord32At(privileges, offset: privilegeLuidHighOffset, value: 0)
+		__Raw.storeWord32At(privileges, offset: privilegeAttributesOffset, value: privilegeRemoved)
+		let adjusted = dword(__Raw.callHost6(adjust, arg1: opened, arg2: 0, arg3: __Raw.addressBits(privileges), arg4: 0, arg5: 0, arg6: 0))
 		let error = win32Error()
 		freeUncounted(privileges)
 		closeHandle(opened)
@@ -120,33 +120,33 @@
 	// everyOpenRefused gives this process an empty DACL, past which no other process can open it.
 	export function everyOpenRefused()
 		let descriptor = descriptorNew()
-		__Raw.storeWord(descriptor, offset: aclOffset, value: emptyAclWord)
+		__Raw.storeWordAt(descriptor, offset: aclOffset, value: emptyAclWord)
 		descriptorTaken(descriptor)
 	end 'everyOpenRefused'
 
 	// endRefused gives this process a DACL that lets any process ask about it and wait for it, and none end it.
 	function endRefused()
 		let descriptor = descriptorNew()
-		__Raw.storeWord(descriptor, offset: aclOffset, value: oneEntryAclWord)
-		__Raw.storeWord(descriptor, offset: entryOffset, value: (processQueryLimited or processSynchronize) * entryMaskShift + allowedEntryWord)
-		__Raw.storeWord(descriptor, offset: entrySidOffset, value: everyoneWord)
+		__Raw.storeWordAt(descriptor, offset: aclOffset, value: oneEntryAclWord)
+		__Raw.storeWordAt(descriptor, offset: entryOffset, value: (processQueryLimited or processSynchronize) * entryMaskShift + allowedEntryWord)
+		__Raw.storeWordAt(descriptor, offset: entrySidOffset, value: everyoneWord)
 		descriptorTaken(descriptor)
 	end 'endRefused'
 
 	// descriptorNew is a security descriptor whose DACL is the ACL that its caller writes at aclOffset.
-	function descriptorNew() returns Count
+	function descriptorNew() returns __Address
 		let descriptor = allocUncounted(descriptorBytes)
 		for at in 0 upto descriptorBytes / wordBytes 'zero'
-			__Raw.storeWord(descriptor, offset: entriesBytes(at, each: wordBytes), value: 0)
+			__Raw.storeWordAt(descriptor, offset: entriesBytes(at, each: wordBytes), value: 0)
 		end 'zero'
-		__Raw.storeWord(descriptor, offset: 0, value: descriptorRevisionWord)
-		__Raw.storeWord(descriptor, offset: descriptorDaclOffset, value: __Raw.wrappingAdd(descriptor, right: aclOffset))
+		__Raw.storeWordAt(descriptor, offset: 0, value: descriptorRevisionWord)
+		__Raw.storeAddress(descriptor, offset: descriptorDaclOffset, value: __Raw.displace(descriptor, bytes: aclOffset))
 		return descriptor
 	end 'descriptorNew'
 
 	// descriptorTaken sets the DACL of this process to that of a descriptor, which it frees.
-	function descriptorTaken(descriptor Count)
-		let status = dword(__Raw.callHost3(ntdllFunction(ntSetSecurityObject), arg1: thisProcessHandle, arg2: daclSecurityInformation, arg3: descriptor))
+	function descriptorTaken(descriptor __Address)
+		let status = dword(__Raw.callHost3(ntdllFunction(ntSetSecurityObject), arg1: thisProcessHandle, arg2: daclSecurityInformation, arg3: __Raw.addressBits(descriptor)))
 		freeUncounted(descriptor)
 		if status != 0 then panic("this process's DACL was not set: status {status}")
 	end 'descriptorTaken'

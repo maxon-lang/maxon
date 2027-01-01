@@ -80,96 +80,96 @@ let logTableBytes = (logTableStreamsOffset + logStreamCount * logRecordBytes) as
 let noLogRecord = 0 as Count
 
 // logTable is the table of the sinks, made by the first call that asks (keptOnce) and kept for the life of the process.
-function logTable() returns Count
-	let table = __Raw.loadAcquire(onceRecord(), offset: schedLogTableOffset)
-	if table != 0 then return table
+function logTable() returns __Address
+	let table = __Raw.loadAddressAcquire(onceRecord(), offset: schedLogTableOffset)
+	if table != __Raw.nullAddress() then return table
 	return keptOnce(schedLogTableOffset, made: logTableMake(), bytes: logTableBytes)
 end 'logTable'
 
 // logTableMake is a table of the sinks with the standard streams' records.
-function logTableMake() returns Count
+function logTableMake() returns __Address
 	let made = keep(logTableBytes)
 	for stream in 0 upto logStreamCount 'streams'
 		let record = logStreamRecord(made, stream: stream)
-		__Raw.storeWord(record, offset: logKindOffset, value: logKindStream)
-		__Raw.storeWord(record, offset: logSlotOffset, value: standardSlot(stream))
+		__Raw.storeWordAt(record, offset: logKindOffset, value: logKindStream)
+		__Raw.storeAddress(record, offset: logSlotOffset, value: standardSlot(stream))
 	end 'streams'
 	return made
 end 'logTableMake'
 
 // The frame writer keeps the output lock when ordinary output moves to the error lock.
-function logStreamRecord(table Count, stream Count) returns Count
-	let output = __Raw.wrappingAdd(table, right: logTableStreamsOffset)
-	if stream == standardErrorStream then return __Raw.wrappingAdd(output, right: logRecordBytes)
+function logStreamRecord(table __Address, stream Count) returns __Address
+	let output = __Raw.displace(table, bytes: logTableStreamsOffset)
+	if stream == standardErrorStream then return __Raw.displace(output, bytes: logRecordBytes)
 	if stream == standardOutputStream or stream == standardFrameStream then return output
 	panic("unknown stream for log record")
 end 'logStreamRecord'
 
 // logHoldFile makes a file sink's record write a handle through its own slot.
-function logHoldFile(record Count, handle Count)
-	let slot = __Raw.wrappingAdd(record, right: logFileSlotOffset)
+function logHoldFile(record __Address, handle Count)
+	let slot = __Raw.displace(record, bytes: logFileSlotOffset)
 	initSlot(slot, handle: handle)
-	__Raw.storeWord(record, offset: logSlotOffset, value: slot)
+	__Raw.storeAddress(record, offset: logSlotOffset, value: slot)
 end 'logHoldFile'
 
 // newLogRecord is the record of a new sink of the kind, which logDrop frees: zeroed, so its mutex is free and it has not ended.
-function newLogRecord(kind Count) returns Count
+function newLogRecord(kind Count) returns __Address
 	let record = allocUncounted(logRecordBytes)
-	__Raw.storeWord(record, offset: logKindOffset, value: kind)
+	__Raw.storeWordAt(record, offset: logKindOffset, value: kind)
 	return record
 end 'newLogRecord'
 
 // logRecord is the record of an id, which a build given --sanitize holds to being live.
-function logRecord(id Count) returns Count
+function logRecord(id __Address) returns __Address
 	sanitizeRange("rt.logRecord", address: id, count: logRecordBytes)
 	return id
 end 'logRecord'
 
 // logLock is mutexLock (Go's (*Mutex).Lock) of a sink's record, whose wait a deadlock's report names as a log sink's. The exchange is its
 // own, since a call of mutexLock here would leave logLock out of line: a call more on every record.
-function logLock(record Count)
-	let state = __Raw.wrappingAdd(record, right: logMutexOffset)
-	if __Raw.compareExchange(state, offset: mutexStateOffset, expected: 0, desired: mutexLocked) == 0 then return
+function logLock(record __Address)
+	let state = __Raw.displace(record, bytes: logMutexOffset)
+	if __Raw.compareExchangeAt(state, offset: mutexStateOffset, expected: 0, desired: mutexLocked) == 0 then return
 	mutexLockSlow(state, reason: logSinkWaitReason)
 end 'logLock'
 
 // logHasEnded is whether the sink of a record has ended, for a caller that holds its lock or is its last holder.
-function logHasEnded(record Count) returns bool
-	return __Raw.loadWord(record, offset: logEndedOffset) != unset
+function logHasEnded(record __Address) returns bool
+	return __Raw.loadWordAt(record, offset: logEndedOffset) != unset
 end 'logHasEnded'
 
 // logEnterRecord takes the lock of the sink of an id for a write and gives its record, or drops and counts the write and gives
-// noLogRecord: where the caller holds the lock already (Re-entry, above), or the sink has ended.
-function logEnterRecord(id Count) returns Count
+// a null record: where the caller holds the lock already (Re-entry, above), or the sink has ended.
+function logEnterRecord(id __Address) returns __Address
 	let record = logRecord(id)
 	let holder = mutexHolder()
-	if __Raw.loadAcquire(record, offset: logHolderOffset) == holder 'reentered'
+	if __Raw.loadAddressAcquire(record, offset: logHolderOffset) == holder 'reentered'
 		countDropped(record)
-		return noLogRecord
+		return __Raw.nullAddress()
 	end 'reentered'
 	logLock(record)
 	if logHasEnded(record) 'ended'
 		countDropped(record)
 		mutexUnlock(record, offset: logMutexOffset)
-		return noLogRecord
+		return __Raw.nullAddress()
 	end 'ended'
-	__Raw.storeRelease(record, offset: logHolderOffset, value: holder)
+	__Raw.storeAddressRelease(record, offset: logHolderOffset, value: holder)
 	return record
 end 'logEnterRecord'
 
 // logLeaveRecord gives back the lock of a record that logEnterRecord gave.
-function logLeaveRecord(record Count)
-	__Raw.storeRelease(record, offset: logHolderOffset, value: noGreen)
+function logLeaveRecord(record __Address)
+	__Raw.storeAddressRelease(record, offset: logHolderOffset, value: __Raw.nullAddress())
 	mutexUnlock(record, offset: logMutexOffset)
 end 'logLeaveRecord'
 
 // countDropped counts a write the sink dropped: by its holder, which holds the lock, or under the lock.
-function countDropped(record Count)
-	_ = __Raw.atomicAdd(record, offset: logDroppedOffset, value: 1)
+function countDropped(record __Address)
+	_ = __Raw.atomicAddAt(record, offset: logDroppedOffset, value: 1)
 end 'countDropped'
 
 // logStream is the id of the sink of standard output (0) or standard error (1), whose lock print and writeStandard to the stream take.
-function logStream(stream Count) returns Count
+function logStream(stream Count) returns __Address
 	if stream >= logStreamCount then runtimeFatal("a log sink of a standard stream other than output (0) or error (1)")
 	return logStreamRecord(logTable(), stream: standardWriter(stream))
 end 'logStream'
@@ -182,7 +182,7 @@ end 'logStream'
 		let handle = openLogFileOf(path, errorAddress: errorAddress)
 		if handle == noLogRecord then return 0
 		let identity = allocUncounted(fileIdentityBytes)
-		let osError = logFileIdentity(handle, identity: identity)
+		let osError = logFileIdentity(handle, identity: __Raw.addressBits(identity))
 		if osError != 0 'unidentified'
 			freeUncounted(identity)
 			_ = closeFileHandle(handle, writes: false)
@@ -191,26 +191,26 @@ end 'logStream'
 		end 'unidentified'
 		let table = logTable()
 		lock(table, offset: logTableLockOffset)
-		var record = __Raw.loadWord(table, offset: logTableSharedOffset)
+		var record = __Raw.loadWord(__Raw.addressBits(table), offset: logTableSharedOffset)
 		while record != noLogRecord 'shared'
-			if sameIdentity(fieldAt(record, offset: logIdentityOffset), second: identity) then break 'shared'
+			if sameIdentity(__Raw.addressFromBits(fieldAt(record, offset: logIdentityOffset)), second: identity) then break 'shared'
 			record = __Raw.loadWord(record, offset: logNextSharedOffset)
 		end 'shared'
 		if record != noLogRecord 'found'
 			unlock(table, offset: logTableLockOffset)
 			freeUncounted(identity)
 			_ = closeFileHandle(handle, writes: false)
-			succeed(errorAddress)
+			succeed(__Raw.addressFromBits(errorAddress))
 			return record
 		end 'found'
-		record = keep(logRecordBytes)
+		record = __Raw.addressBits(keep(logRecordBytes))
 		__Raw.storeWord(record, offset: logKindOffset, value: logKindSharedFile)
-		logHoldFile(record, handle: handle)
-		copyBytes(identity, target: fieldAt(record, offset: logIdentityOffset), count: fileIdentityBytes)
+		logHoldFile(__Raw.addressFromBits(record), handle: handle)
+		copyBytes(identity, target: __Raw.addressFromBits(fieldAt(record, offset: logIdentityOffset)), count: fileIdentityBytes)
 		freeUncounted(identity)
-		listPush(table, head: logTableSharedOffset, item: record, link: logNextSharedOffset)
+		listPush(table, head: logTableSharedOffset, item: __Raw.addressFromBits(record), link: logNextSharedOffset)
 		unlock(table, offset: logTableLockOffset)
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return record
 	end 'logOpenFile'
 #endif
@@ -223,8 +223,8 @@ end 'logStream'
 		if handle == noLogRecord then return 0
 		let record = newLogRecord(logKindRootFile)
 		logHoldFile(record, handle: handle)
-		succeed(errorAddress)
-		return record
+		succeed(__Raw.addressFromBits(errorAddress))
+		return __Raw.addressBits(record)
 	end 'logOpenRootFile'
 #endif
 
@@ -233,7 +233,7 @@ end 'logStream'
 	// and gives noLogRecord.
 	function openLogFileOf(path Count, errorAddress Count) returns Count
 		var osError = 0 as Count
-		let handle = openLogFile(collectionData(path), length: collectionLength(path), osErrorAddress: __Raw.addressOf(osError))
+		let handle = openLogFile(__Raw.addressBits(collectionData(__Raw.addressFromBits(path))), length: collectionLength(__Raw.addressFromBits(path)), osErrorAddress: __Raw.addressOf(osError))
 		if osError != 0 'refused'
 			endWithError(errorAddress, osError: osError, table: openFailures())
 			return noLogRecord
@@ -244,26 +244,26 @@ end 'logStream'
 
 // logWrite writes the bytes of a byte array whole to the stream or file of a sink, under its lock; a write that the sink drops
 // (logEnterRecord) or the system refuses is counted.
-function logWrite(id Count, bytes Count)
+function logWrite(id __Address, bytes __Address)
 	let record = logEnterRecord(id)
-	if record == noLogRecord then return
-	if __Raw.loadWord(record, offset: logKindOffset) == logKindCustom 'custom'
+	if record == __Raw.nullAddress() then return
+	if __Raw.loadWordAt(record, offset: logKindOffset) == logKindCustom 'custom'
 		logLeaveRecord(record)
 		runtimeFatal("a write of bytes to the log sink of a custom writer")
 	end 'custom'
-	if writeSlotBlocking(__Raw.loadWord(record, offset: logSlotOffset), data: collectionData(bytes), length: collectionLength(bytes)) != 0 then countDropped(record)
+	if writeSlotBlocking(__Raw.loadAddress(record, offset: logSlotOffset), data: collectionData(bytes), length: collectionLength(bytes)) != 0 then countDropped(record)
 	logLeaveRecord(record)
 end 'logWrite'
 
 // logDropped is how many writes the sink of an id has dropped, after its end too.
-function logDropped(id Count) returns Count
-	return __Raw.loadAcquire(logRecord(id), offset: logDroppedOffset)
+function logDropped(id __Address) returns Count
+	return __Raw.loadAcquireAt(logRecord(id), offset: logDroppedOffset)
 end 'logDropped'
 
 // logEnd ends the sink of a root's own file: it is marked under its lock, so no write is in progress and every later one is
 // dropped, and its file is closed after, the error word set with writeFailed where the system's close reports one. A sink that has
 // ended already is left as it is. Its fd was never on the Linux writers' list, so the close takes no fork lock (openLogFile).
-function logEnd(id Count, errorAddress Count)
+function logEnd(id __Address, errorAddress __Address)
 	let record = logRecord(id)
 	logLock(record)
 	if logHasEnded(record) 'ended'
@@ -271,12 +271,12 @@ function logEnd(id Count, errorAddress Count)
 		succeed(errorAddress)
 		return
 	end 'ended'
-	if __Raw.loadWord(record, offset: logKindOffset) != logKindRootFile 'notOwn'
+	if __Raw.loadWordAt(record, offset: logKindOffset) != logKindRootFile 'notOwn'
 		mutexUnlock(record, offset: logMutexOffset)
 		runtimeFatal("the end of a log sink that no root opened")
 	end 'notOwn'
-	__Raw.storeWord(record, offset: logEndedOffset, value: set)
-	let slot = __Raw.loadWord(record, offset: logSlotOffset)
+	__Raw.storeWordAt(record, offset: logEndedOffset, value: set)
+	let slot = __Raw.loadAddress(record, offset: logSlotOffset)
 	flushSlot(slot)
 	mutexUnlock(record, offset: logMutexOffset)
 	#if os(Windows) or os(Linux) or os(macOS)
@@ -288,41 +288,41 @@ function logEnd(id Count, errorAddress Count)
 end 'logEnd'
 
 // logOpen is the id of a new sink of a custom writer, whose box it keeps until logTake gives it back.
-function logOpen(writer Count) returns Count
+function logOpen(writer __Address) returns __Address
 	let record = newLogRecord(logKindCustom)
-	__Raw.storeWord(record, offset: logWriterOffset, value: writer)
+	__Raw.storeAddress(record, offset: logWriterOffset, value: writer)
 	return record
 end 'logOpen'
 
 // logTake ends the sink of a custom writer under its lock, so no write is in progress and every later one is dropped, and gives
 // its writer's box back, as the writes left it. A sink that is no custom writer's, or has ended, is the library tier's misuse.
-function logTake(id Count) returns Count
+function logTake(id __Address) returns __Address
 	let record = logRecord(id)
 	logLock(record)
-	if logHasEnded(record) or __Raw.loadWord(record, offset: logKindOffset) != logKindCustom 'refused'
+	if logHasEnded(record) or __Raw.loadWordAt(record, offset: logKindOffset) != logKindCustom 'refused'
 		mutexUnlock(record, offset: logMutexOffset)
 		runtimeFatal("a take of a log sink that is no live custom writer's")
 	end 'refused'
-	__Raw.storeWord(record, offset: logEndedOffset, value: set)
-	let writer = __Raw.atomicExchange(record, offset: logWriterOffset, value: 0)
+	__Raw.storeWordAt(record, offset: logEndedOffset, value: set)
+	let writer = __Raw.atomicExchangeAddress(record, offset: logWriterOffset, value: __Raw.nullAddress())
 	mutexUnlock(record, offset: logMutexOffset)
 	return writer
 end 'logTake'
 
 // logTurn is a new turn for a record that the caller hands to another thread to write and waits for, one semaphore word, or 0
 // where the caller is to write it itself: its code works for a service, whose sends never park, or there is no green thread.
-function logTurn() returns Count
+function logTurn() returns __Address
 	#if os(Windows) or os(Linux) or os(macOS)
-		if __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) == noGreen or runningService() != noService then return 0
+		if __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) == noGreen or runningService() != noService then return __Raw.nullAddress()
 		return allocUncounted(wordBytes)
 	#endif
 	#if os(Wasi)
-		return 0
+		return __Raw.nullAddress()
 	#endif
 end 'logTurn'
 
 // logWritten gives a turn's unit (greenSemRelease, Go's semrelease1). The record is the waiter's to free from then on.
-function logWritten(turn Count)
+function logWritten(turn __Address)
 	#if os(Windows) or os(Linux) or os(macOS)
 		greenSemRelease(turn, handoff: false)
 	#endif
@@ -333,7 +333,7 @@ end 'logWritten'
 
 // logAwaitWritten parks until a turn is given (greenSemAcquire, Go's semacquire1) and frees it. A service's code is given no
 // turn and may not wait for one: the hand that gives it may wait for that service.
-function logAwaitWritten(turn Count)
+function logAwaitWritten(turn __Address)
 	#if os(Windows) or os(Linux) or os(macOS)
 		if runningService() != noService then runtimeFatal("a service's code waits for the turn of a log record")
 		greenSemAcquire(turn, lifo: false, greenThread: true, reason: logRecordWaitReason, subject: turn)
@@ -347,9 +347,9 @@ end 'logAwaitWritten'
 // logDrop is the drop of a __ManagedLogSink, its last holder's, given its box: it frees the record of a root's file or of a custom
 // writer, and leaves a standard stream's and a shared file's, which never end. A sink of a root's ends before the root goes, since
 // a root is linear, so one that has not ended here is a defect of the library.
-function logDrop(box Count)
-	let record = logRecord(__Raw.loadWord(box, offset: 0))
-	let kind = __Raw.loadWord(record, offset: logKindOffset)
+function logDrop(box __Address)
+	let record = logRecord(__Raw.loadAddress(box, offset: 0))
+	let kind = __Raw.loadWordAt(record, offset: logKindOffset)
 	if kind == logKindStream or kind == logKindSharedFile then return
 	if not logHasEnded(record) then runtimeFatal("a log sink dropped before its end")
 	freeUncounted(record)
@@ -358,16 +358,16 @@ end 'logDrop'
 // logEnter is what the compiled code of __LogSink.write calls before its direct call of the writer's write: the sink's lock taken
 // and its writer's box lent, or 0 where the write is dropped and counted (logEnterRecord). logLeave, after the call, gives the
 // lock back. Only that code calls either: no row of the library's names them.
-function logEnter(id Count) returns Count
+function logEnter(id __Address) returns __Address
 	let record = logEnterRecord(id)
-	if record == noLogRecord then return 0
-	if __Raw.loadWord(record, offset: logKindOffset) != logKindCustom 'notCustom'
+	if record == __Raw.nullAddress() then return __Raw.nullAddress()
+	if __Raw.loadWordAt(record, offset: logKindOffset) != logKindCustom 'notCustom'
 		logLeaveRecord(record)
 		runtimeFatal("a custom writer's write to a log sink of a stream or a file")
 	end 'notCustom'
-	return __Raw.loadWord(record, offset: logWriterOffset)
+	return __Raw.loadAddress(record, offset: logWriterOffset)
 end 'logEnter'
 
-function logLeave(id Count)
+function logLeave(id __Address)
 	logLeaveRecord(logRecord(id))
 end 'logLeave'

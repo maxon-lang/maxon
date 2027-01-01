@@ -14,54 +14,54 @@
 // array onto the heap, and that array is freed when it comes back.
 
 // scratchBytes is the running thread's kept scratch array, empty, or a new one with room for scratchRoomBytes.
-function scratchBytes() returns Count
-	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
-	let kept = __Raw.loadWord(heap, offset: heapScratchOffset)
-	if kept == noBox then return newScratch()
-	__Raw.storeWord(heap, offset: heapScratchOffset, value: noBox)
+function scratchBytes() returns __Address
+	let heap = heapMade(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset))
+	let kept = __Raw.loadAddress(heap, offset: heapScratchOffset)
+	if kept == __Raw.nullAddress() then return newScratch()
+	__Raw.storeAddress(heap, offset: heapScratchOffset, value: __Raw.nullAddress())
 	return kept
 end 'scratchBytes'
 
 // newScratch is a new empty scratch array with room for scratchRoomBytes.
-function newScratch() returns Count
+function newScratch() returns __Address
 	let box = allocUncounted(arrayHeaderBytes)
 	sanitizeKind(box, kind: byteArrayBoxKind)
-	__Raw.storeWord(box, offset: arrayDataOffset, value: scaffoldBuffer(scratchRoomBytes))
-	__Raw.storeWord(box, offset: arrayCapacityOffset, value: scratchRoomBytes)
-	let header = __Raw.wrappingSub(box, right: boxHeaderBytes)
-	__Raw.storeWord(header, offset: 0, value: __Raw.loadWord(header, offset: 0) or heapScaffoldBit)
+	__Raw.storeAddress(box, offset: arrayDataOffset, value: scaffoldBuffer(scratchRoomBytes))
+	__Raw.storeWordAt(box, offset: arrayCapacityOffset, value: scratchRoomBytes)
+	let header = __Raw.displaceBack(box, bytes: boxHeaderBytes)
+	__Raw.storeWordAt(header, offset: 0, value: __Raw.loadWordAt(header, offset: 0) or heapScaffoldBit)
 	return box
 end 'newScratch'
 
 // scaffoldBuffer is a new buffer of an array that is the runtime's.
-function scaffoldBuffer(bytes Count) returns Count
+function scaffoldBuffer(bytes Count) returns __Address
 	let buffer = allocUncounted(bytes)
 	sanitizeKind(buffer, kind: arrayBufferBoxKind)
 	return buffer
 end 'scaffoldBuffer'
 
 // isScaffold is whether an array on the heap is the runtime's (newScratch).
-function isScaffold(box Count) returns bool
-	return (__Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0) and heapScaffoldBit) != 0
+function isScaffold(box __Address) returns bool
+	return (__Raw.loadWordAt(__Raw.displaceBack(box, bytes: boxHeaderBytes), offset: 0) and heapScaffoldBit) != 0
 end 'isScaffold'
 
 // growScaffold moves the first kept bytes of an array that is the runtime's to a new buffer of bytes and frees the one it leaves.
-function growScaffold(box Count, kept Count, bytes Count)
+function growScaffold(box __Address, kept Count, bytes Count)
 	let old = collectionData(box)
 	let buffer = scaffoldBuffer(bytes)
 	copyBytes(old, target: buffer, count: kept)
-	__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
+	__Raw.storeAddress(box, offset: arrayDataOffset, value: buffer)
 	freeUncounted(old)
 end 'growScaffold'
 
 // returnScratchBytes takes a scratch array back: kept, emptied, where the running thread keeps none and its room is at most
 // scratchRoomBytes, and freed otherwise.
-function returnScratchBytes(bytes Count)
+function returnScratchBytes(bytes __Address)
 	if not isScaffold(bytes) then panic("an array is given back as scratch bytes that scratchBytes did not give")
-	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
-	if __Raw.loadWord(heap, offset: heapScratchOffset) == noBox and arrayCapacity(bytes) <= scratchRoomBytes 'keep'
-		__Raw.storeWord(bytes, offset: arrayLengthOffset, value: 0)
-		__Raw.storeWord(heap, offset: heapScratchOffset, value: bytes)
+	let heap = heapMade(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset))
+	if __Raw.loadAddress(heap, offset: heapScratchOffset) == __Raw.nullAddress() and arrayCapacity(bytes) <= scratchRoomBytes 'keep'
+		__Raw.storeWordAt(bytes, offset: arrayLengthOffset, value: 0)
+		__Raw.storeAddress(heap, offset: heapScratchOffset, value: bytes)
 		return
 	end 'keep'
 	freeScratch(bytes)
@@ -69,33 +69,33 @@ end 'returnScratchBytes'
 
 // freeScratch frees a scratch array. The mark goes first, since a slot's header outlives its box and the next box of the slot is
 // any array.
-function freeScratch(bytes Count)
-	freeUncounted(__Raw.loadWord(bytes, offset: arrayDataOffset))
-	let header = __Raw.wrappingSub(bytes, right: boxHeaderBytes)
-	__Raw.storeWord(header, offset: 0, value: __Raw.loadWord(header, offset: 0) and not heapScaffoldBit)
+function freeScratch(bytes __Address)
+	freeUncounted(__Raw.loadAddress(bytes, offset: arrayDataOffset))
+	let header = __Raw.displaceBack(bytes, bytes: boxHeaderBytes)
+	__Raw.storeWordAt(header, offset: 0, value: __Raw.loadWordAt(header, offset: 0) and not heapScaffoldBit)
 	freeUncounted(bytes)
 end 'freeScratch'
 
 // sweepScratch frees the scratch array that each thread's heap keeps, at the end of a program that counts its allocations, once
 // no other thread runs (quiesceForCount): the arrays are the runtime's, not boxes the program left behind.
-function sweepScratch(context Count)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler 'alone'
-		sweepScratchOf(__Raw.loadWord(context, offset: contextHeapOffset))
+function sweepScratch(context __Address)
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler == __Raw.nullAddress() 'alone'
+		sweepScratchOf(__Raw.loadAddress(context, offset: contextHeapOffset))
 		return
 	end 'alone'
 	var thread = firstHeapThread(scheduler)
-	while thread != noThread 'threads'
-		sweepScratchOf(__Raw.loadWord(thread, offset: contextHeapOffset))
+	while thread != __Raw.nullAddress() 'threads'
+		sweepScratchOf(__Raw.loadAddress(thread, offset: contextHeapOffset))
 		thread = nextHeapThread(scheduler, thread: thread)
 	end 'threads'
 end 'sweepScratch'
 
 // sweepScratchOf frees the scratch array that a heap keeps, if any.
-function sweepScratchOf(heap Count)
-	if heap == noHeap then return
-	let kept = __Raw.loadWord(heap, offset: heapScratchOffset)
-	if kept == noBox then return
-	__Raw.storeWord(heap, offset: heapScratchOffset, value: noBox)
+function sweepScratchOf(heap __Address)
+	if heap == __Raw.nullAddress() then return
+	let kept = __Raw.loadAddress(heap, offset: heapScratchOffset)
+	if kept == __Raw.nullAddress() then return
+	__Raw.storeAddress(heap, offset: heapScratchOffset, value: __Raw.nullAddress())
 	freeScratch(kept)
 end 'sweepScratchOf'

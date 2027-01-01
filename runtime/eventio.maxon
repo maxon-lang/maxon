@@ -92,7 +92,7 @@
 	// at a time, until a deadline, and gives 0 once all are written, or the failure word of the transfer that stopped it. It reads the
 	// entry again before each write, since a close may take it away (noEntry), which stops it with transferClosed.
 	function writeAllThrough(record Count, offset Count, address Count, length Count, most Count, deadline Count) returns Count
-		sanitizeRange("rt.writeAllThrough", address: address, count: length)
+		sanitizeRange("rt.writeAllThrough", address: __Raw.addressFromBits(address), count: length)
 		var done = 0 as Count
 		while done < length 'write'
 			let entry = entryOfWord(record, offset: offset)
@@ -175,8 +175,8 @@
 		// nothing.
 		function isHungUp(fd Count) returns bool
 			let block = allocUncounted(pollProbeBytes)
-			let ready = pollNow(fd, block: block)
-			let hungUp = (__Raw.loadWord16(block, offset: linuxPollFdReventsOffset) and linuxPollHup) != 0
+			let ready = pollNow(fd, block: __Raw.addressBits(block))
+			let hungUp = (__Raw.loadWord16(__Raw.addressBits(block), offset: linuxPollFdReventsOffset) and linuxPollHup) != 0
 			freeUncounted(block)
 			if failed(ready) then panic("runtime: the system refused a look at what an fd reads")
 			return hungUp
@@ -233,7 +233,7 @@
 			let stat = newStat()
 			let result = sysFstat(fd, stat: stat)
 			let held = __Raw.loadWord(stat, offset: statSizeOffset)
-			freeUncounted(stat)
+			freeUncounted(__Raw.addressFromBits(stat))
 			if failed(result) then panic("runtime: the system refused to say what a pipe holds")
 			return probeAnswer(held, writerGone: hungUp)
 		end 'pipeProbe'
@@ -412,7 +412,7 @@
 		function eventChildPipe(ends Count, childWrites bool) returns Count
 			let security = inheritableSecurity()
 			let failure = namedPipe(ends, serverReads: childWrites, clientFlags: 0, clientSecurity: security)
-			freeUncounted(security)
+			freeUncounted(__Raw.addressFromBits(security))
 			return failure
 		end 'eventChildPipe'
 
@@ -441,7 +441,7 @@
 				shift = __Raw.wrappingSub(shift, right: hexNibbleBits)
 				let nibble = (value shr shift) and hexNibbleMask
 				let unit = __Raw.wrappingAdd(hexZeroUnit, right: nibble) if nibble < hexDecimalDigits else __Raw.wrappingAdd(hexLetterAUnit, right: __Raw.wrappingSub(nibble, right: hexDecimalDigits))
-				storeUnit(name, index: __Raw.wrappingAdd(first, right: at), value: unit)
+				storeUnit(__Raw.addressFromBits(name), index: __Raw.wrappingAdd(first, right: at), value: unit)
 			end 'digits'
 		end 'storePipeNameDigits'
 
@@ -450,11 +450,11 @@
 			let prefixUnits = __Raw.stringLength(pipeNamePrefix)
 			let units = __Raw.wrappingAdd(prefixUnits, right: __Raw.wrappingAdd(pipeNameHalfDigits, right: pipeNameHalfDigits))
 			let name = allocUncounted(try (units + 1) * wideUnitBytes otherwise panic("a pipe name past memory"))
-			_ = utf16FromUtf8(__Raw.stringBytes(pipeNamePrefix), byteLength: prefixUnits, dst: name)
-			storePipeNameDigits(name, first: prefixUnits, value: process)
-			storePipeNameDigits(name, first: __Raw.wrappingAdd(prefixUnits, right: pipeNameHalfDigits), value: serial and lowHalfMask)
+			_ = utf16FromUtf8(__Raw.stringBytesAddress(pipeNamePrefix), byteLength: prefixUnits, dst: name)
+			storePipeNameDigits(__Raw.addressBits(name), first: prefixUnits, value: process)
+			storePipeNameDigits(__Raw.addressBits(name), first: __Raw.wrappingAdd(prefixUnits, right: pipeNameHalfDigits), value: serial and lowHalfMask)
 			storeUnit(name, index: units, value: 0)
-			return name
+			return __Raw.addressBits(name)
 		end 'pipeNameOf'
 
 		// namedPipe makes a named pipe of the process's and a serial into ends, its read end and then its write end: the server end,
@@ -462,19 +462,19 @@
 		// other, opened with the flags and the security attributes given. It gives 0, or the failure that carries the Win32 error of the
 		// call that failed: ERROR_PIPE_BUSY where another process holds the name of a single-instance pipe.
 		function namedPipe(ends Count, serverReads bool, clientFlags Count, clientSecurity Count) returns Count
-			let scheduler = schedulerOf(__Raw.threadContext())
-			let serial = __Raw.atomicAdd(scheduler, offset: schedPipeSerialOffset, value: 1)
+			let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
+			let serial = __Raw.atomicAdd(__Raw.addressBits(scheduler), offset: schedPipeSerialOffset, value: 1)
 			let process = dword(__Raw.callImport0("GetCurrentProcessId"))
 			let name = pipeNameOf(process, serial: serial)
 			let server = __Raw.callImport8("CreateNamedPipeW", arg1: name, arg2: pipeOpenMode if serverReads else pipeOpenModeWrite, arg3: pipeMode, arg4: onePipeInstance, arg5: pipeBufferBytes, arg6: pipeBufferBytes, arg7: defaultPipeTimeout, arg8: noSecurity)
 			if server == invalidHandle 'refused'
 				let refusal = win32Error()
-				freeUncounted(name)
+				freeUncounted(__Raw.addressFromBits(name))
 				return pipeFailure(refusal)
 			end 'refused'
 			let client = __Raw.callImport7("CreateFileW", arg1: name, arg2: genericWrite if serverReads else genericRead, arg3: noSharing, arg4: clientSecurity, arg5: openExisting, arg6: clientFlags, arg7: noTemplate)
 			let unopening = win32Error()
-			freeUncounted(name)
+			freeUncounted(__Raw.addressFromBits(name))
 			if client == invalidHandle 'unopened'
 				closeHandle(server)
 				return pipeFailure(unopening)

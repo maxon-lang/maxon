@@ -10,7 +10,7 @@ service Receiver has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function hold(called Count, goes Count)
+	export function hold(called __Address, goes __Address)
 		inCallUntilSet(called, goes: goes)
 	end 'hold'
 
@@ -23,10 +23,10 @@ service Sender has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function sends(receiver Receiver.handle, name Count)
+	export function sends(receiver Receiver.handle, name __Address)
 		_ = await async sent(receiver)
 		if __Raw.loadAcquire(runningService(), offset: serviceWaitOffset) != waitListed then panic("the send did not list the sender")
-		__Raw.storeRelease(name, offset: 0, value: runningService())
+		__Raw.storeReleaseAt(name, offset: 0, value: runningService())
 	end 'sends'
 end 'Sender'
 
@@ -50,16 +50,16 @@ function lap(receiver Receiver.handle, sender Sender.handle)
 	let goes = newWord()
 	let name = newWord()
 	try receiver.hold(called, goes: goes) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(called))
 	for _ in 0 upto turnBehaviours 'fill'
 		try receiver.fills() otherwise panic("a live service takes the send")
 	end 'fill'
 	try sender.sends(receiver.clone(), name: name) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("senderMuted"), argument: name)
-	__Raw.storeRelease(goes, offset: 0, value: set)
+	watchUntil(__Raw.codeAddress("senderMuted"), argument: __Raw.addressBits(name))
+	__Raw.storeReleaseAt(goes, offset: 0, value: set)
 	testStateChanged(schedulerOfThread())
-	watchUntil(__Raw.codeAddress("senderLetGo"), argument: name)
-	if __Raw.loadAcquire(__Raw.loadWord(name, offset: 0), offset: serviceOnOffset) != noService then panic("a sender let go still names its receiver")
+	watchUntil(__Raw.codeAddress("senderLetGo"), argument: __Raw.addressBits(name))
+	if __Raw.loadAddressAcquire(__Raw.loadAddress(name, offset: 0), offset: serviceOnOffset) != __Raw.nullAddress() then panic("a sender let go still names its receiver")
 	free(called)
 	free(goes)
 	free(name)
@@ -70,14 +70,14 @@ function sent(receiver Receiver.handle) returns bool
 	return true
 end 'sent'
 
-function senderMuted(name Count) returns Count
-	let svc = __Raw.loadAcquire(name, offset: 0)
+function senderMuted(name __Address) returns Count
+	let svc = __Raw.loadAcquireAt(name, offset: 0)
 	if svc == unset then return unset
 	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) >= waitMuted else unset
 end 'senderMuted'
 
-function senderLetGo(name Count) returns Count
-	return set if __Raw.loadAcquire(__Raw.loadAcquire(name, offset: 0), offset: serviceWaitOffset) == waitNone else unset
+function senderLetGo(name __Address) returns Count
+	return set if __Raw.loadAcquire(__Raw.loadAcquireAt(name, offset: 0), offset: serviceWaitOffset) == waitNone else unset
 end 'senderLetGo'
 
 // unsupported-targets: wasm32-wasi

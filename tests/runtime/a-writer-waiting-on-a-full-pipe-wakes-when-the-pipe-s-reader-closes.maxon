@@ -11,29 +11,29 @@ let testChunkBytes = 4096 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
 
 function testCoordinator(g Count) returns Count
 	let ends = alloc(pipeEndBytes)
-	if not eventPipe(ends) then panic("cannot make a pipe")
-	let readHandle = __Raw.loadWord(ends, offset: 0)
-	let writeHandle = __Raw.loadWord(ends, offset: wordBytes)
+	if not eventPipe(__Raw.addressBits(ends)) then panic("cannot make a pipe")
+	let readHandle = __Raw.loadWordAt(ends, offset: 0)
+	let writeHandle = __Raw.loadWordAt(ends, offset: wordBytes)
 	let writer = eventRegister(writeHandle, kind: entryKindHandle)
 	if writer == noEntry then panic("the event queue refused a pipe's write end")
 	let chunk = alloc(testChunkBytes)
 	// The pipe is full when a write of it expires at its deadline.
 	while true 'fill'
-		let wrote = eventTransfer(writer, mode: eventWrite, buffer: chunk, length: testChunkBytes, deadline: eventDeadline(testDeadlineNanos))
+		let wrote = eventTransfer(writer, mode: eventWrite, buffer: __Raw.addressBits(chunk), length: testChunkBytes, deadline: eventDeadline(testDeadlineNanos))
 		if wrote == transferExpired then break 'fill'
 		if wrote > testChunkBytes then panic("a write to an unread pipe failed before it was full")
 	end 'fill'
 	let blocked = greenSpawn(__Raw.codeAddress("testBlockedWriter"))
 	greenSetArgument(blocked, index: 0, value: writer)
-	greenSetArgument(blocked, index: 1, value: chunk)
-	greenReady(blocked)
+	greenSetArgument(blocked, index: 1, value: __Raw.addressBits(chunk))
+	greenReady(__Raw.addressFromBits(blocked))
 	greenSleep(testSleepNanos)
 	closeSystemHandle(readHandle)
 	if not transferRefused(greenAwait(blocked)) then panic("a writer parked on a full pipe did not fail once its reader closed")

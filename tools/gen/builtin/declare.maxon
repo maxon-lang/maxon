@@ -524,6 +524,7 @@ function declareText(t Types, built Built, runtime RuntimeTable) returns String 
 	sb = "{sb}// intrinsicNeedsAvx2 is whether a call of the intrinsic needs the function it stands in at level avx2 (E3982): the 256-bit vector\n// operations.\nfunction intrinsicNeedsAvx2(op Intrinsic) returns bool\n{trueIfs(needsAvx2)}\treturn false\nend 'intrinsicNeedsAvx2'\n\n"
 	sb = "{sb}// intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.\nfunction intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n{loweredIfs(built, named: function(each Intrinsic) gives each.on.clone(), variable: "system", ty: "TargetSystem")}\treturn true\nend 'intrinsicRunsOn'\n\n"
 	sb = "{sb}// intrinsicRunsOnArch is whether a call of the intrinsic is lowered on the architecture (E3104): an intrinsic that names its architectures (arch) only on them, any other on every one.\nfunction intrinsicRunsOnArch(op Intrinsic, arch TargetArch) returns bool\n{loweredIfs(built, named: function(each Intrinsic) gives each.arch.clone(), variable: "arch", ty: "TargetArch")}\treturn true\nend 'intrinsicRunsOnArch'\n\n"
+	sb = "{sb}{offWasiText(built)}"
 	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nfunction intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
 	sb = "{sb}// intrinsicJudgedAtCall is whether the checker judges a call of the intrinsic on what only the call shows: its element,\n// its arguments, its receiver or the module and target that make it. A call through a bound shows none of these.\nfunction intrinsicJudgedAtCall(op Intrinsic) returns bool\n{trueIfs(judgedAtCall)}\treturn false\nend 'intrinsicJudgedAtCall'\n\n"
 	sb = "{sb}{missingEntriesText(runtime, built: built)}{columnsText(built)}{waitsText(built)}{rawSurfaceText(t, built: built)}{calledMembersText(t)}"
@@ -772,6 +773,24 @@ end 'widthsText'
 function waitingCase(word WaitWord) returns String
 	return "Waiting.{word.rawValue}"
 end 'waitingCase'
+
+// offWasiText is rowRefusedOnWasi, from the rows that say offWasi: a row is its intrinsic and its name.
+function offWasiText(built Built) returns String
+	var arms = ""
+	for each in built.intrinsics 'intrinsics'
+		var names = StringArray.create(0)
+		for f in built.fns 'rows'
+			if f.row.offWasi and f.row.intrinsic == each.name and not names.contains(f.row.name) then names.push(f.row.name.clone())
+		end 'rows'
+		if names.count() == 0 then continue 'intrinsics'
+		var tests = StringArray.create(0)
+		for name in names 'names'
+			tests.push("name == \"{name}\"")
+		end 'names'
+		arms = "{arms}\tif op == Intrinsic.intr{each.name} then return {tests.joined(separator: " or ")}\n"
+	end 'intrinsics'
+	return "// rowRefusedOnWasi is whether wasm32-wasi refuses the row of an intrinsic by its name (offWasi), a form that takes or gives an\n// address or code as a Count.\nfunction rowRefusedOnWasi(op Intrinsic, name String) returns bool\n{arms}\treturn false\nend 'rowRefusedOnWasi'\n\n"
+end 'offWasiText'
 
 // waitsText is intrinsicWaiting. A runtimeOnly row says no waits fact and a synthesized intrinsic has no row: both never wait.
 function waitsText(built Built) returns String

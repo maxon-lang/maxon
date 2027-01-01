@@ -53,7 +53,7 @@ let testModeAllocate = 1 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -67,24 +67,24 @@ end 'testCoordinator'
 
 // testHalf runs the spinners of a mode and the ticker, and stops the test when the ticker was starved.
 function testHalf(mode Count, what String)
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let scheduler = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextSchedulerOffset)
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testFlagOffset, value: 0)
-	__Raw.storeWord(shared, offset: testSpinningOffset, value: 0)
-	__Raw.storeWord(shared, offset: testTicksOffset, value: 0)
-	__Raw.storeWord(shared, offset: testRunsOffset, value: testNotCounting)
-	__Raw.storeWord(shared, offset: testModeOffset, value: mode)
+	__Raw.storeWordAt(shared, offset: testFlagOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testSpinningOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testTicksOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testRunsOffset, value: testNotCounting)
+	__Raw.storeWordAt(shared, offset: testModeOffset, value: mode)
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let spinners = osProcessorCount()
-	let asks = __Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset)
+	let asks = __Raw.loadAcquireAt(scheduler, offset: schedPreemptAsksOffset)
 	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
 	let ticker = greenSpawn(__Raw.codeAddress("testTicker"))
-	greenSetArgument(ticker, index: 0, value: shared)
-	greenReady(ticker)
+	greenSetArgument(ticker, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(ticker))
 	_ = greenAwait(ticker)
 	_ = lotAwaited(spinning, count: spinners)
-	let made = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset), right: asks)
-	let ticks = __Raw.loadWord(shared, offset: testTicksOffset)
+	let made = __Raw.wrappingSub(__Raw.loadAcquireAt(scheduler, offset: schedPreemptAsksOffset), right: asks)
+	let ticks = __Raw.loadWordAt(shared, offset: testTicksOffset)
 	if ticks != testTicks 'starved'
 		panic("the ticker ran {ticks} of {testTicks} times while the processors ran {testRunsMost(scheduler)} green threads and every processor {what} every round")
 	end 'starved'
@@ -97,28 +97,28 @@ end 'testHalf'
 
 // testRunsMost is how many green threads the processors may run while the ticker wakes testTicks times: for each wake the
 // ticker and the spinner it put off, and a slice end on every processor before its sleep is over.
-function testRunsMost(scheduler Count) returns Count
+function testRunsMost(scheduler __Address) returns Count
 	return try (procCount(scheduler) + 2) * testTicks otherwise panic("too many processors")
 end 'testRunsMost'
 
 // testRuns is how many green threads the processors have run (each processor's schedule tick).
-function testRuns(scheduler Count) returns Count
+function testRuns(scheduler __Address) returns Count
 	var runs = 0 as Count
 	for i in 0 upto madeProcs(scheduler) 'procs'
-		runs = __Raw.wrappingAdd(runs, right: __Raw.loadAcquire(procAt(scheduler, index: i), offset: procSchedTickOffset))
+		runs = __Raw.wrappingAdd(runs, right: __Raw.loadAcquireAt(procAt(scheduler, index: i), offset: procSchedTickOffset))
 	end 'procs'
 	return runs
 end 'testRuns'
 
 // testSpinner spins until the ticker is done, or until the processors have run more green threads than the ticker's
 // wakes may take, when it ends the spinners itself.
-function testSpinner(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	let allocates = __Raw.loadWord(shared, offset: testModeOffset) == testModeAllocate
+function testSpinner(g __Address) returns Count
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	let scheduler = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextSchedulerOffset)
+	let allocates = __Raw.loadWordAt(shared, offset: testModeOffset) == testModeAllocate
 	countTold(shared, offset: testSpinningOffset)
 	var spins = 0 as Count
-	while __Raw.loadAcquire(shared, offset: testFlagOffset) == 0 'spin'
+	while __Raw.loadAcquireAt(shared, offset: testFlagOffset) == 0 'spin'
 		if allocates 'allocate'
 			free(alloc(testAllocationBytes))
 		end 'allocate' else 'clock'
@@ -127,9 +127,9 @@ function testSpinner(g Count) returns Count
 		spins = __Raw.wrappingAdd(spins, right: 1)
 		if spins != testSpinsPerCheck then continue 'spin'
 		spins = 0
-		let base = __Raw.loadWord(shared, offset: testRunsOffset)
+		let base = __Raw.loadWordAt(shared, offset: testRunsOffset)
 		if base != testNotCounting and __Raw.wrappingSub(testRuns(scheduler), right: base) > testRunsMost(scheduler) 'starved'
-			__Raw.storeRelease(shared, offset: testFlagOffset, value: 1)
+			__Raw.storeReleaseAt(shared, offset: testFlagOffset, value: 1)
 		end 'starved'
 	end 'spin'
 	return 0
@@ -139,17 +139,17 @@ end 'testSpinner'
 // spinner giving way lets it run, and ends the spinners. It counts its wakes, and stops counting when the spinners have ended
 // themselves.
 function testTicker(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let scheduler = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextSchedulerOffset)
 	awaitCount(shared, offset: testSpinningOffset, count: osProcessorCount())
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	__Raw.storeWord(shared, offset: testRunsOffset, value: testRuns(scheduler))
+	__Raw.storeWordAt(shared, offset: testRunsOffset, value: testRuns(scheduler))
 	for i in 0 upto testTicks 'ticks'
 		greenSleep(testTickNanos)
-		if __Raw.loadAcquire(shared, offset: testFlagOffset) != 0 then break 'ticks'
-		__Raw.storeWord(shared, offset: testTicksOffset, value: __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testTicksOffset), right: 1))
+		if __Raw.loadAcquireAt(shared, offset: testFlagOffset) != 0 then break 'ticks'
+		__Raw.storeWordAt(shared, offset: testTicksOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(shared, offset: testTicksOffset), right: 1))
 	end 'ticks'
-	__Raw.storeRelease(shared, offset: testFlagOffset, value: 1)
+	__Raw.storeReleaseAt(shared, offset: testFlagOffset, value: 1)
 	return 0
 end 'testTicker'
 

@@ -91,24 +91,24 @@ end 'sentSignals'
 // sleep meanwhile, or the monitor would start a thread for its timer.
 function blockedEverywhere()
 	let scheduler = schedulerOfThread()
-	if __Raw.compareExchange(scheduler, offset: schedTemplateOffset, expected: unset, desired: set) != unset then panic("the template thread was started before main")
+	if __Raw.compareExchangeAt(scheduler, offset: schedTemplateOffset, expected: unset, desired: set) != unset then panic("the template thread was started before main")
 	keepRuntimeSignals()
-	let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
+	let monitor = __Raw.loadAddress(scheduler, offset: schedMonitorOffset)
 	let record = alloc(takenRecordBytes)
-	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
-	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigwinch)
+	__Raw.storeWordAt(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: takenOwnSignalOffset, value: linuxSigwinch)
 	let code = __Raw.codeAddress("blocksTheSignals")
 	takesSignalsEverywhere(record, code: code)
 	takesSignals(monitor, record: record, code: code)
 	var others = 1 as Count
-	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-	while context != noThread 'threads'
-		if context != __Raw.threadContext() then others = __Raw.wrappingAdd(others, right: 1)
-		context = __Raw.loadAcquire(context, offset: contextAllNextOffset)
+	var context = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+	while context != __Raw.nullAddress() 'threads'
+		if context != __Raw.threadContextRecord() then others = __Raw.wrappingAdd(others, right: 1)
+		context = __Raw.loadAddressAcquire(context, offset: contextAllNextOffset)
 	end 'threads'
 	handleOnThreads(linuxSigwinch, restarts: true)
 	_ = signalsBlockedWith(sentSignals() or signalSetBit(linuxSigwinch))
-	startThread(newRuntimeThread(scheduler, code: __Raw.codeAddress("templateMain")))
+	startThread(__Raw.addressFromBits(newRuntimeThread(__Raw.addressBits(scheduler), code: __Raw.codeAddress("templateMain"))))
 	for before in 0 upto others 'signals'
 		sendProcess(linuxSigwinch)
 		while taken(record) == before 'handled'
@@ -122,7 +122,7 @@ function blockedEverywhere()
 end 'blockedEverywhere'
 
 function blocksTheSignals(signalContext Count)
-	let record = testThreadArgument(__Raw.threadContext())
+	let record = testThreadArgument(__Raw.threadContextRecord())
 	if not ownSignal(signalContext, record: record) then return
 	let blocked = __Raw.loadWord(signalContext, offset: ucontextMaskOffset)
 	__Raw.storeWord(signalContext, offset: ucontextMaskOffset, value: blocked or sentSignals() or signalSetBit(linuxSigwinch))
@@ -135,8 +135,8 @@ end 'signalfd4'
 
 function maskOf(signals Count) returns Count
 	let mask = keep(linuxSignalMaskBytes)
-	__Raw.storeWord(mask, offset: 0, value: signals)
-	return mask
+	__Raw.storeWordAt(mask, offset: 0, value: signals)
+	return __Raw.addressBits(mask)
 end 'maskOf'
 
 function signalfdFor(signals Count, flags Count) returns Count
@@ -158,9 +158,9 @@ function roomBytes() returns Count
 end 'roomBytes'
 
 // isRecord is whether the record at an index of room says that this process sent a signal so.
-function isRecord(room Count, index Count, signal Count, code Count) returns bool
-	let record = __Raw.wrappingAdd(room, right: entriesBytes(index, each: linuxSiginfoBytes))
-	return __Raw.loadWord32(record, offset: linuxSignalfdSignoOffset) == signal and __Raw.loadWord32(record, offset: recordCodeOffset) == code and __Raw.loadWord32(record, offset: recordPidOffset) == __Raw.syscall0(linuxSysGetpid)
+function isRecord(room __Address, index Count, signal Count, code Count) returns bool
+	let record = __Raw.displace(room, bytes: entriesBytes(index, each: linuxSiginfoBytes))
+	return __Raw.loadWord32At(record, offset: linuxSignalfdSignoOffset) == signal and __Raw.loadWord32At(record, offset: recordCodeOffset) == code and __Raw.loadWord32At(record, offset: recordPidOffset) == __Raw.syscall0(linuxSysGetpid)
 end 'isRecord'
 
 function creations()
@@ -224,7 +224,7 @@ function orders()
 	sendThread(linuxSigusr1)
 	print("read: a signal sent to the thread and to the process is read twice: {answerName(readTo(fd, buffer: room, count: roomBytes()))}\n")
 	sendThread(linuxSigusr1)
-	let lost = readTo(fd, buffer: faultingAddress, count: roomBytes())
+	let lost = readTo(fd, buffer: __Raw.addressFromBits(faultingAddress), count: roomBytes())
 	print("read: to an address that is not mapped loses the signal: {answerName(lost)}, {answerName(readTo(fd, buffer: room, count: roomBytes()))}\n")
 	print("write: to a signalfd: {answerName(writeFrom(fd, buffer: room, count: linuxSiginfoBytes))}\n")
 	closeIt(fd)
@@ -260,35 +260,35 @@ function pendings()
 	print("rt_sigpending: a set of more than 8 bytes, and one at an address that is not mapped: {answerName(pending(set, size: longMaskSize))}, {answerName(pending(faultingAddress, size: linuxSignalMaskBytes))}\n")
 end 'pendings'
 
-function timedwait(set Count, info Count, time Count, size Count) returns Count
-	return __Raw.syscall4(linuxSysRtSigtimedwait, arg1: set, arg2: info, arg3: time, arg4: size)
+function timedwait(set Count, info __Address, time Count, size Count) returns Count
+	return __Raw.syscall4(linuxSysRtSigtimedwait, arg1: set, arg2: __Raw.addressBits(info), arg3: time, arg4: size)
 end 'timedwait'
 
 // saysSender is whether a siginfo says that this process sent it so.
-function saysSender(info Count, code Count) returns bool
-	return __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset) == code and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == __Raw.syscall0(linuxSysGetpid)
+function saysSender(info __Address, code Count) returns bool
+	return __Raw.loadWord32At(info, offset: linuxSiginfoCodeOffset) == code and __Raw.loadWord32At(info, offset: linuxSiginfoPidOffset) == __Raw.syscall0(linuxSysGetpid)
 end 'saysSender'
 
 function takings()
 	let set = maskOf(sentSignals())
 	let info = keep(linuxSiginfoBytes)
-	let time = keep(linuxTimespecBytes)
+	let time = __Raw.addressBits(keep(linuxTimespecBytes))
 	storeTimespec(time, nanos: 0)
 	sendThread(linuxSigusr2)
 	let first = timedwait(set, info: info, time: time, size: linuxSignalMaskBytes)
-	print("rt_sigtimedwait: the signal that waits is taken, with who sent it: {first == linuxSigusr2}, {saysSender(info, code: sentByTgkill)}, {answerName(timedwait(set, info: 0, time: time, size: linuxSignalMaskBytes))}\n")
+	print("rt_sigtimedwait: the signal that waits is taken, with who sent it: {first == linuxSigusr2}, {saysSender(info, code: sentByTgkill)}, {answerName(timedwait(set, info: __Raw.nullAddress(), time: time, size: linuxSignalMaskBytes))}\n")
 	sendProcess(linuxSigusr1)
 	sendThread(linuxSigusr2)
 	let own = timedwait(set, info: info, time: time, size: linuxSignalMaskBytes)
 	let shared = timedwait(set, info: info, time: time, size: linuxSignalMaskBytes)
 	print("rt_sigtimedwait: the thread's own comes before the process's: {own == linuxSigusr2}, {shared == linuxSigusr1 and saysSender(info, code: sentByKill)}\n")
-	let short = timedwait(set, info: 0, time: time, size: shortMaskSize)
+	let short = timedwait(set, info: __Raw.nullAddress(), time: time, size: shortMaskSize)
 	__Raw.storeWord(time, offset: linuxTimespecNanosOffset, value: nanosPerSecond)
-	print("rt_sigtimedwait: a size of the set other than 8, and a time whose nanoseconds are a second: {answerName(short)}, {answerName(timedwait(set, info: 0, time: time, size: linuxSignalMaskBytes))}\n")
-	print("rt_sigtimedwait: a set, and a time, at an address that is not mapped: {answerName(timedwait(faultingAddress, info: 0, time: time, size: linuxSignalMaskBytes))}, {answerName(timedwait(set, info: 0, time: faultingAddress, size: linuxSignalMaskBytes))}\n")
+	print("rt_sigtimedwait: a size of the set other than 8, and a time whose nanoseconds are a second: {answerName(short)}, {answerName(timedwait(set, info: __Raw.nullAddress(), time: time, size: linuxSignalMaskBytes))}\n")
+	print("rt_sigtimedwait: a set, and a time, at an address that is not mapped: {answerName(timedwait(faultingAddress, info: __Raw.nullAddress(), time: time, size: linuxSignalMaskBytes))}, {answerName(timedwait(set, info: __Raw.nullAddress(), time: faultingAddress, size: linuxSignalMaskBytes))}\n")
 end 'takings'
 
-function readsSignal(fd Count, room Count) returns Count
+function readsSignal(fd Count, room __Address) returns __Address
 	return transferRecord(fd, buffer: room, count: roomBytes())
 end 'readsSignal'
 
@@ -321,8 +321,8 @@ function apart()
 end 'apart'
 
 // waitsOnQueue waits, with no end, on the event queue of its record's argument.
-function waitsOnQueue(context Count) returns Count
-	let queue = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+function waitsOnQueue(context __Address) returns Count
+	let queue = __Raw.loadWordAt(testThreadArgument(context), offset: waitArgumentOffset)
 	let events = __Raw.frameBuffer(linuxEpollEventBytes)
 	beginWait(context)
 	endWait(context, result: epollWait(queue, events: events, millis: __Raw.wrappingSub(0, right: 1)))
@@ -330,9 +330,9 @@ function waitsOnQueue(context Count) returns Count
 end 'waitsOnQueue'
 
 // queueWaiter starts a thread that waits on a queue, and gives its id.
-function queueWaiter(queue Count, record Count) returns Count
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: queue)
-	return startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+function queueWaiter(queue Count, record __Address) returns Count
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: queue)
+	return startWait(__Raw.codeOf("waitsOnQueue"), record: record)
 end 'queueWaiter'
 
 // queueWaits sends the threads that wait signals that no read takes: one sent to a thread ends with it, and the process's main takes itself.
@@ -359,8 +359,8 @@ function queueWaits()
 end 'queueWaits'
 
 // waitsOpenly is waitsOnQueue by a thread that takes SIGUSR1 meanwhile.
-function waitsOpenly(context Count) returns Count
-	let queue = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+function waitsOpenly(context __Address) returns Count
+	let queue = __Raw.loadWordAt(testThreadArgument(context), offset: waitArgumentOffset)
 	let events = __Raw.frameBuffer(linuxEpollEventBytes)
 	beginWait(context)
 	if not unblockSignals(signalSetBit(linuxSigusr1)) then panic("a signal was not let through")
@@ -380,11 +380,11 @@ function takenElsewhere()
 	let idle = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
 	let queue = queueOf(idle, events: linuxEpollIn)
 	let record = alloc(waitRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: queue)
-	_ = startWait(__Raw.codeAddress("waitsOpenly"), record: record)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: queue)
+	_ = startWait(__Raw.codeOf("waitsOpenly"), record: record)
 	sendProcess(linuxSigusr1)
 	let answer = awaitWait(record)
-	if __Raw.loadWord(record, offset: waitHandledOffset) != 0 then threadSignalled(readingThread, signal: linuxSigusr1)
+	if __Raw.loadWordAt(record, offset: waitHandledOffset) != 0 then threadSignalled(readingThread, signal: linuxSigusr1)
 	if awaitWait(reader) != linuxSiginfoBytes then panic("a signal was read by nobody")
 	print("epoll_wait: a wait ends with a signal of the process that wakes it, though a read of another thread's may take that: {answerName(answer)}\n")
 	free(record)
@@ -408,7 +408,7 @@ function brokenReads()
 	let second = readsSignal(fd, room: keep(roomBytes()))
 	threadSignalled(startWait(reading(), record: second), signal: linuxSigwinch)
 	let result = awaitWait(second)
-	print("read: a read that waits and that a handler without SA_RESTART broke off: {__Raw.loadWord(second, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	print("read: a read that waits and that a handler without SA_RESTART broke off: {__Raw.loadWordAt(second, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	free(second)
 	closeIt(fd)
 end 'brokenReads'

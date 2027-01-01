@@ -8,7 +8,7 @@
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testEnds"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -30,16 +30,16 @@ function testEnds(g Count) returns Count
 	return 0
 end 'testEnds'
 
-function ipv6Loopback() returns Count
+function ipv6Loopback() returns __Address
 	let address = bytesWithOwnBox()
 	for i in 0 upto ipv6AddressBytes 'bytes'
 		bytesInsert(address, index: i, value: 0 as Byte)
 	end 'bytes'
-	__Raw.storeByte(collectionData(address), offset: __Raw.wrappingSub(ipv6AddressBytes, right: 1), value: 1 as Byte)
+	__Raw.storeByteAt(collectionData(address), offset: __Raw.wrappingSub(ipv6AddressBytes, right: 1), value: 1 as Byte)
 	return address
 end 'ipv6Loopback'
 
-function selfConnectionIsTold(address Count)
+function selfConnectionIsTold(address __Address)
 	let fd = boundAt(address, port: 0)
 	let port = portOfFd(fd)
 	let socket = dialledFrom(fd, address: address, port: port)
@@ -47,11 +47,11 @@ function selfConnectionIsTold(address Count)
 	disconnected(socket)
 end 'selfConnectionIsTold'
 
-function anotherIsTold(address Count)
+function anotherIsTold(address __Address)
 	var refused = 0 as Count
 	let listener = listenerAt(address)
 	let port = portOfFd(fdOf(listener))
-	let client = socketConnect(address, port: port, ms: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
+	let client = socketConnect(__Raw.addressBits(address), port: port, ms: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
 	if client == 0 then panic("the dial of a listener failed")
 	if connectedToItself(fdOf(client), port: port) then panic("a dial of a listener was taken for a socket connected to itself")
 	disconnected(client)
@@ -59,11 +59,11 @@ function anotherIsTold(address Count)
 end 'anotherIsTold'
 
 #if os(Linux)
-	function samePortOfAnotherAddressIsTold(address Count)
+	function samePortOfAnotherAddressIsTold(address __Address)
 		let listener = listenerAt(address)
 		let port = portOfFd(fdOf(listener))
 		let another = loopbackAddress()
-		__Raw.storeByte(collectionData(another), offset: lastOfIpv4, value: 2 as Byte)
+		__Raw.storeByteAt(collectionData(another), offset: lastOfIpv4, value: 2 as Byte)
 		let fd = boundAt(another, port: port)
 		let socket = dialledFrom(fd, address: address, port: port)
 		if connectedToItself(fd, port: port) then panic("a socket with its peer's port at another address was taken for one connected to itself")
@@ -73,30 +73,30 @@ end 'anotherIsTold'
 	end 'samePortOfAnotherAddressIsTold'
 #endif
 
-function listenerAt(address Count) returns Count
+function listenerAt(address __Address) returns Count
 	var refused = 0 as Count
-	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
+	let listener = socketListen(__Raw.addressBits(address), port: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
 	if listener == 0 then panic("the test cannot listen on the loopback")
 	return listener
 end 'listenerAt'
 
-function boundAt(address Count, port Count) returns Count
-	let length = addressFamilyBytes(address)
+function boundAt(address __Address, port Count) returns Count
+	let length = addressFamilyBytes(__Raw.addressBits(address))
 	let fd = socketMade(length, datagram: false)
 	if failed(fd) then panic("the test cannot open a socket")
-	let name = sockaddrOf(address, length: length, port: port)
+	let name = sockaddrOf(__Raw.addressBits(address), length: length, port: port)
 	if failed(socketBind(fd, name: name, length: sockaddrBytes(length))) then panic("the test cannot bind a socket on the loopback")
-	freeUncounted(name)
+	freeUncounted(__Raw.addressFromBits(name))
 	return fd
 end 'boundAt'
 
 // dialledFrom is the socket of a bound fd once it is connected to an address and a port.
-function dialledFrom(fd Count, address Count, port Count) returns Count
-	let length = addressFamilyBytes(address)
-	let name = sockaddrOf(address, length: length, port: port)
+function dialledFrom(fd Count, address __Address, port Count) returns Count
+	let length = addressFamilyBytes(__Raw.addressBits(address))
+	let name = sockaddrOf(__Raw.addressBits(address), length: length, port: port)
 	let attempt = connectAttemptMake()
 	let begun = connectError(connectCall(fd, name: name, length: sockaddrBytes(length), attempt: attempt, datagram: false))
-	freeUncounted(name)
+	freeUncounted(__Raw.addressFromBits(name))
 	if begun != 0 and begun != einprogress then panic("the connect was refused: errno {begun}")
 	let socket = socketOf(fd, attempt: attempt)
 	if socket == 0 then panic("the event queue refused the socket")
@@ -115,8 +115,8 @@ end 'fdOf'
 function portOfFd(fd Count) returns Count
 	let name = allocUncounted(sockaddrRoomBytes)
 	var length = sockaddrRoomBytes
-	if failed(socketName(fd, name: name, lengthAddress: __Raw.addressOf(length))) then panic("the socket has no name")
-	let port = portOf(name) as Count
+	if failed(socketName(fd, name: __Raw.addressBits(name), lengthAddress: __Raw.addressOf(length))) then panic("the socket has no name")
+	let port = portOf(__Raw.addressBits(name)) as Count
 	freeUncounted(name)
 	return port
 end 'portOfFd'

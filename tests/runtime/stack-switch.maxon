@@ -72,61 +72,61 @@ function testSwitching()
 	sleepMs(0)
 	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
 	let record = alloc(testRecordBytes)
-	let mainSwitch = __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
+	let mainSwitch = __Raw.displace(greenCurrent(), bytes: greenSwitchOffset)
 	let greenSwitch = keep(switchBytes)
-	__Raw.storeWord(record, offset: testToGreenOffset, value: mainSwitch)
-	__Raw.storeWord(record, offset: __Raw.wrappingAdd(testToGreenOffset, right: wordBytes), value: greenSwitch)
-	__Raw.storeWord(record, offset: testToMainOffset, value: greenSwitch)
-	__Raw.storeWord(record, offset: __Raw.wrappingAdd(testToMainOffset, right: wordBytes), value: mainSwitch)
+	__Raw.storeAddress(record, offset: testToGreenOffset, value: mainSwitch)
+	__Raw.storeAddress(record, offset: __Raw.wrappingAdd(testToGreenOffset, right: wordBytes), value: greenSwitch)
+	__Raw.storeAddress(record, offset: testToMainOffset, value: greenSwitch)
+	__Raw.storeAddress(record, offset: __Raw.wrappingAdd(testToMainOffset, right: wordBytes), value: mainSwitch)
 	testStart(greenSwitch, code: __Raw.codeAddress("testGreenBody"), word: record)
 	for i in 0 upto testRounds 'rounds'
-		testSwitch(__Raw.wrappingAdd(record, right: testToGreenOffset))
-		if __Raw.loadWord(record, offset: testCountOffset) != __Raw.wrappingAdd(i, right: 1) 'count'
+		testSwitch(__Raw.displace(record, bytes: testToGreenOffset))
+		if __Raw.loadWordAt(record, offset: testCountOffset) != __Raw.wrappingAdd(i, right: 1) 'count'
 			panic("the green stack did not run once for each switch to it")
 		end 'count'
 	end 'rounds'
 	testHoldsChange(schedulerOfThread(), clear: testHoldNoPreempt, add: 0)
 	testWrite("switched ")
-	testWrite(itoa(__Raw.loadWord(record, offset: testCountOffset), unsigned: true))
+	testWrite(itoa(__Raw.loadWordAt(record, offset: testCountOffset), unsigned: true))
 	testWrite(" times, sum ")
-	testWrite(itoa(__Raw.loadWord(record, offset: testSumOffset), unsigned: true))
+	testWrite(itoa(__Raw.loadWordAt(record, offset: testSumOffset), unsigned: true))
 	testWrite("\n")
 	free(record)
 end 'testSwitching'
 
 // testGreenBody runs on the green stack, which rt.greenStart started with the shared record, and never returns.
-function testGreenBody(record Count)
+function testGreenBody(record __Address)
 	while true 'rounds'
-		let count = __Raw.wrappingAdd(__Raw.loadWord(record, offset: testCountOffset), right: 1)
-		__Raw.storeWord(record, offset: testCountOffset, value: count)
-		__Raw.storeWord(record, offset: testSumOffset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: testSumOffset), right: count))
-		testSwitch(__Raw.wrappingAdd(record, right: testToMainOffset))
+		let count = __Raw.wrappingAdd(__Raw.loadWordAt(record, offset: testCountOffset), right: 1)
+		__Raw.storeWordAt(record, offset: testCountOffset, value: count)
+		__Raw.storeWordAt(record, offset: testSumOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(record, offset: testSumOffset), right: count))
+		testSwitch(__Raw.displace(record, bytes: testToMainOffset))
 	end 'rounds'
 end 'testGreenBody'
 
 // testSwitch leaves the running stack for the one of the second switch record of a pair, saving it into the first.
-function testSwitch(pair Count)
-	_ = __Raw.stackSwitch(pair)
+function testSwitch(pair __Address)
+	_ = __Raw.stackSwitch(__Raw.addressBits(pair))
 end 'testSwitch'
 
 // testStart has a switch record go on a stack of its own with an area, where rt.greenStart calls the code with the word.
-function testStart(record Count, code Count, word Count)
+function testStart(record __Address, code Count, word __Address)
 	let low = testStack()
-	let top = __Raw.wrappingAdd(low, right: testStackBytes)
-	let sp = __Raw.wrappingSub(top, right: __Raw.wrappingAdd(wordBytes, right: wordBytes))
-	__Raw.storeWord(sp, offset: 0, value: __Raw.greenStartAddress())
-	__Raw.storeWord(record, offset: switchSpOffset, value: sp)
-	__Raw.storeWord(record, offset: switchRbxOffset, value: word)
-	__Raw.storeWord(record, offset: switchR12Offset, value: code)
-	__Raw.storeWord(record, offset: switchStackBaseOffset, value: top)
-	__Raw.storeWord(record, offset: switchStackLowOffset, value: low)
+	let top = __Raw.displace(low, bytes: testStackBytes)
+	let sp = __Raw.displaceBack(top, bytes: __Raw.wrappingAdd(wordBytes, right: wordBytes))
+	__Raw.storeWordAt(sp, offset: 0, value: __Raw.greenStartAddress())
+	__Raw.storeAddress(record, offset: switchSpOffset, value: sp)
+	__Raw.storeAddress(record, offset: switchRbxOffset, value: word)
+	__Raw.storeWordAt(record, offset: switchR12Offset, value: code)
+	__Raw.storeAddress(record, offset: switchStackBaseOffset, value: top)
+	__Raw.storeAddress(record, offset: switchStackLowOffset, value: low)
 	let area = keep(testAreaBytes)
-	__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: area)
-	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(area, right: testAreaBytes))
+	__Raw.storeAddress(record, offset: stackRecordAreaTopOffset, value: area)
+	__Raw.storeAddress(record, offset: stackRecordAreaEndOffset, value: __Raw.displace(area, bytes: testAreaBytes))
 end 'testStart'
 
 // testStack is the lowest address of testStackBytes of committed memory, which the process keeps.
-function testStack() returns Count
+function testStack() returns __Address
 	return keep(testStackBytes)
 end 'testStack'
 
@@ -150,31 +150,31 @@ end 'testYesNo'
 // its own switch record starts code of the test's.
 function testStopping()
 	let spinner = keep(__Raw.wrappingAdd(contextBytes, right: testStopBytes))
-	let stop = __Raw.wrappingAdd(spinner, right: contextBytes)
-	__Raw.storeWord(spinner, offset: contextStartCodeOffset, value: __Raw.codeAddress("testSpinner"))
+	let stop = __Raw.displace(spinner, bytes: contextBytes)
+	__Raw.storeCode(spinner, offset: contextStartCodeOffset, value: __Raw.codeOf("testSpinner"))
 	testStart(threadSwitch(spinner), code: __Raw.codeAddress("testPreempted"), word: spinner)
-	__Raw.storeWord(spinner, offset: contextBlockOffset, value: keep(threadBlockBytes))
-	__Raw.storeWord(stop, offset: testGreenOffset, value: keep(greenBytes))
-	__Raw.storeWord(spinner, offset: contextSignalPendingOffset, value: testPending)
+	__Raw.storeAddress(spinner, offset: contextBlockOffset, value: keep(threadBlockBytes))
+	__Raw.storeAddress(stop, offset: testGreenOffset, value: keep(greenBytes))
+	__Raw.storeWordAt(spinner, offset: contextSignalPendingOffset, value: testPending)
 	#if os(Linux) or os(macOS)
-		__Raw.storeWord(spinner, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignal"))
+		__Raw.storeWordAt(spinner, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignal"))
 	#endif
 	startThread(spinner)
 	testAwait(stop, offset: testSpinningOffset)
-	let target = __Raw.loadWord(stop, offset: testTargetOffset)
+	let target = __Raw.loadWordAt(stop, offset: testTargetOffset)
 	if target == 0 then panic("the spinning thread's handle or id is not seen after it says it spins")
 	#if os(Windows)
 		if dword(__Raw.callImport1("SuspendThread", arg1: target)) == testSuspendFailed 'suspend'
 			panic("cannot suspend the spinning thread")
 		end 'suspend'
 		let buffer = alloc(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment))
-		let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
-		__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl)
-		if __Raw.callImport2("GetThreadContext", arg1: target, arg2: registers) == 0 'read'
+		let registers = __Raw.displace(buffer, bytes: __Raw.wrappingSub(windowsContextAlignment, right: __Raw.addressBits(buffer) mod windowsContextAlignment))
+		__Raw.storeWord32At(registers, offset: windowsContextFlagsOffset, value: windowsContextControl)
+		if __Raw.importCall2("GetThreadContext", arg1: target, arg2: registers) == 0 'read'
 			panic("cannot read the spinning thread's registers")
 		end 'read'
-		testStop(stop, pc: __Raw.wrappingAdd(registers, right: windowsContextRipOffset), sp: __Raw.wrappingAdd(registers, right: windowsContextRspOffset))
-		if __Raw.callImport2("SetThreadContext", arg1: target, arg2: registers) == 0 'write'
+		testStop(stop, pc: __Raw.addressBits(__Raw.displace(registers, bytes: windowsContextRipOffset)), sp: __Raw.displace(registers, bytes: windowsContextRspOffset))
+		if __Raw.importCall2("SetThreadContext", arg1: target, arg2: registers) == 0 'write'
 			panic("cannot set the spinning thread's registers")
 		end 'write'
 		_ = __Raw.callImport1("ResumeThread", arg1: target)
@@ -191,51 +191,51 @@ end 'testStopping'
 
 // testAwait spins until the word of the stop record at offset is not 0, read with acquire, so what the thread stored
 // before it is seen.
-function testAwait(stop Count, offset Count)
-	while __Raw.loadAcquire(stop, offset: offset) == 0 'wait'
+function testAwait(stop __Address, offset Count)
+	while __Raw.loadAcquireAt(stop, offset: offset) == 0 'wait'
 		__Raw.spinPause()
 	end 'wait'
 end 'testAwait'
 
 // testSpinner is the thread that is stopped: it takes what it is stopped by as the runtime's threads do, which on Linux
 // and macOS also lets the signal through, says what that is, then spins until its stop is acknowledged.
-function testSpinner(context Count)
-	let stop = __Raw.wrappingAdd(context, right: contextBytes)
+function testSpinner(context __Address)
+	let stop = __Raw.displace(context, bytes: contextBytes)
 	setThreadIdentity(context)
-	__Raw.storeWord(stop, offset: testTargetOffset, value: __Raw.loadWord(context, offset: contextThreadOffset))
-	__Raw.storeRelease(context, offset: contextGreenOffset, value: __Raw.loadWord(stop, offset: testGreenOffset))
-	__Raw.storeRelease(stop, offset: testSpinningOffset, value: 1)
-	while __Raw.loadWord(context, offset: contextSignalPendingOffset) != 0 'spin'
+	__Raw.storeWordAt(stop, offset: testTargetOffset, value: __Raw.loadWordAt(context, offset: contextThreadOffset))
+	__Raw.storeAddressRelease(context, offset: contextGreenOffset, value: __Raw.loadAddress(stop, offset: testGreenOffset))
+	__Raw.storeReleaseAt(stop, offset: testSpinningOffset, value: 1)
+	while __Raw.loadWordAt(context, offset: contextSignalPendingOffset) != 0 'spin'
 		__Raw.spinPause()
 	end 'spin'
-	__Raw.storeRelease(context, offset: contextGreenOffset, value: noGreen)
-	__Raw.storeRelease(stop, offset: testDoneOffset, value: 1)
+	__Raw.storeAddressRelease(context, offset: contextGreenOffset, value: __Raw.nullAddress())
+	__Raw.storeReleaseAt(stop, offset: testDoneOffset, value: 1)
 end 'testSpinner'
 
 // testStop has the thread stopped where the words pc and sp of its saved registers say go on there from rt.asyncPreempt,
 // as the monitor's stop does, and keeps in the stop record where it stopped it and the slot below its stack pointer.
-function testStop(stop Count, pc Count, sp Count)
-	__Raw.storeWord(stop, offset: testStoppedAtOffset, value: __Raw.loadWord(pc, offset: 0))
-	__Raw.storeWord(stop, offset: testSlotOffset, value: resumeSlot(__Raw.loadWord(sp, offset: 0)))
-	var resumedWith = __Raw.loadWord(sp, offset: 0)
+function testStop(stop __Address, pc Count, sp __Address)
+	__Raw.storeWordAt(stop, offset: testStoppedAtOffset, value: __Raw.loadWord(pc, offset: 0))
+	__Raw.storeAddress(stop, offset: testSlotOffset, value: resumeSlot(__Raw.loadAddress(sp, offset: 0)))
+	var resumedWith = __Raw.loadAddress(sp, offset: 0)
 	#if os(Windows)
 		resumedWith = resumeSlot(resumedWith)
 	#endif
-	resumeAt(pc, sp: sp)
-	if __Raw.loadWord(sp, offset: 0) != resumedWith then panic("the stop moved the stack pointer, which only Windows' does, to the resume slot")
+	resumeAt(pc, sp: __Raw.addressBits(sp))
+	if __Raw.loadAddress(sp, offset: 0) != resumedWith then panic("the stop moved the stack pointer, which only Windows' does, to the resume slot")
 end 'testStop'
 
 // testPreempted runs on the stack of the thread's switch record, as execute does, from the switch that rt.asyncPreempt makes with every register
 // saved: it holds the switch to the intent that says so, and the slot to the address that the stop found the thread at, which nothing on
 // the thread wrote, acknowledges the stop, and switches back, never to be switched to again.
-function testPreempted(context Count)
-	let stop = __Raw.wrappingAdd(context, right: contextBytes)
-	if __Raw.loadWord(context, offset: contextIntentOffset) != intentAsked then panic("rt.asyncPreempt switched with another intent than its own")
-	let slot = __Raw.loadWord(stop, offset: testSlotOffset)
-	let stoppedAt = __Raw.loadWord(stop, offset: testStoppedAtOffset)
-	if __Raw.loadWord(slot, offset: 0) != stoppedAt then panic("rt.asyncPreempt ran with its resume slot not holding the address the stop found the thread at")
-	__Raw.storeWord(context, offset: contextSignalPendingOffset, value: 0)
-	switchStacks(context, from: threadSwitch(context), onto: __Raw.wrappingAdd(__Raw.loadWord(stop, offset: testGreenOffset), right: greenSwitchOffset))
+function testPreempted(context __Address)
+	let stop = __Raw.displace(context, bytes: contextBytes)
+	if __Raw.loadWordAt(context, offset: contextIntentOffset) != intentAsked then panic("rt.asyncPreempt switched with another intent than its own")
+	let slot = __Raw.loadAddress(stop, offset: testSlotOffset)
+	let stoppedAt = __Raw.loadWordAt(stop, offset: testStoppedAtOffset)
+	if __Raw.loadWordAt(slot, offset: 0) != stoppedAt then panic("rt.asyncPreempt ran with its resume slot not holding the address the stop found the thread at")
+	__Raw.storeWordAt(context, offset: contextSignalPendingOffset, value: 0)
+	switchStacks(__Raw.addressBits(context), from: __Raw.addressBits(threadSwitch(context)), onto: __Raw.addressBits(__Raw.displace(__Raw.loadAddress(stop, offset: testGreenOffset), bytes: greenSwitchOffset)))
 	panic("the stack of the thread's switch record was switched to again")
 end 'testPreempted'
 
@@ -244,7 +244,7 @@ end 'testPreempted'
 	// code resume in rt.asyncPreempt.
 	function testSignal(signalContext Count)
 		let pc = signalRegisterAddress(signalContext, register: SignalRegister.pc)
-		testStop(__Raw.wrappingAdd(__Raw.threadContext(), right: contextBytes), pc: pc, sp: signalRegisterAddress(signalContext, register: SignalRegister.sp))
+		testStop(__Raw.displace(__Raw.threadContextRecord(), bytes: contextBytes), pc: pc, sp: __Raw.addressFromBits(signalRegisterAddress(signalContext, register: SignalRegister.sp)))
 	end 'testSignal'
 #endif
 

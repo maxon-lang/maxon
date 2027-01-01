@@ -177,13 +177,13 @@ let noSlot = 0 as Count
 
 // alloc is a new zeroed box of a number of bytes: a fixed-size box, whose builder relies on the zero (an owner count, an
 // empty array's box, a record a system call reads).
-function alloc(bytes Count) returns Count
-	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap then return allocFirst(bytes, zeroed: true, caller: __Raw.returnAddress())
+function alloc(bytes Count) returns __Address
+	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
+	if heap == __Raw.nullAddress() then return allocFirst(bytes, zeroed: true, caller: __Raw.returnAddress())
 	countAlloc(heap, bytes: bytes)
 	let box = classPop(heap, bytes: bytes)
 	let caller = __Raw.returnAddress()
-	if box == noBox 'miss'
+	if box == __Raw.nullAddress() 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: true)
 		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind, caller: caller)
 		heapProfileAlloc(heap, box: missed, bytes: bytes, caller: caller)
@@ -198,13 +198,13 @@ end 'alloc'
 // allocUnzeroed is a new box of a number of bytes whose bytes are whatever its slot held, for a caller that writes each byte
 // before it reads it: variable-length storage, an array's room (arrayRoom, grownBox) and a String's (__Raw.stringRoom). A
 // fresh slot of a chunk and new pages still read zero.
-function allocUnzeroed(bytes Count) returns Count
-	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap then return allocFirst(bytes, zeroed: false, caller: __Raw.returnAddress())
+function allocUnzeroed(bytes Count) returns __Address
+	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
+	if heap == __Raw.nullAddress() then return allocFirst(bytes, zeroed: false, caller: __Raw.returnAddress())
 	countAlloc(heap, bytes: bytes)
 	let box = classPop(heap, bytes: bytes)
 	let caller = __Raw.returnAddress()
-	if box == noBox 'miss'
+	if box == __Raw.nullAddress() 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: false)
 		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind, caller: caller)
 		heapProfileAlloc(heap, box: missed, bytes: bytes, caller: caller)
@@ -215,24 +215,24 @@ function allocUnzeroed(bytes Count) returns Count
 	return box
 end 'allocUnzeroed'
 
-// classPop is a slot of the linear class of a number of bytes popped off its stack in heap, the running thread's, or noBox
+// classPop is a slot of the linear class of a number of bytes popped off its stack in heap, the running thread's, or null
 // where the class is not linear or its stack is empty, for classMiss. It and zeroSlot are leaves, so each allocator's hit path
 // is straight-line in its own frame, and its one call, classMiss, ends its path, so the frame saves no register: the heap
 // profile's hook after it is nothing but in a build given --heap-profile, which keeps heap, bytes and the door's caller
 // across it.
-function classPop(heap Count, bytes Count) returns Count
-	if bytes > linearLimitBytes then return noBox
+function classPop(heap __Address, bytes Count) returns __Address
+	if bytes > linearLimitBytes then return __Raw.nullAddress()
 	return popSlot(heap, key: linearKey(bytes))
 end 'classPop'
 
 // classMiss is a box of a number of bytes of heap, zeroed where zeroed says, where classPop gave none: a fresh slot of an
 // empty linear class (allocFresh), a large box past largestSmallBytes, or a slot of a doubling class.
-function classMiss(heap Count, bytes Count, zeroed bool) returns Count
+function classMiss(heap __Address, bytes Count, zeroed bool) returns __Address
 	if bytes <= linearLimitBytes then return allocFresh(heap, key: linearKey(bytes), bytes: bytes, zeroed: zeroed)
 	if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: zeroed)
 	let key = doublingKey(bytes)
 	let box = popSlot(heap, key: key)
-	if box == noBox then return allocFresh(heap, key: key, bytes: bytes, zeroed: zeroed)
+	if box == __Raw.nullAddress() then return allocFresh(heap, key: key, bytes: bytes, zeroed: zeroed)
 	if zeroed then zeroSlot(box, bytes: bytes)
 	return box
 end 'classMiss'
@@ -242,31 +242,31 @@ function linearKey(bytes Count) returns Count
 	return __Raw.wrappingAdd(bytes, right: classStepBytes - 1) and wordRoundMask
 end 'linearKey'
 
-// popSlot is a slot popped off the stack of the class of key in heap, or noBox where the stack is empty.
-function popSlot(heap Count, key Count) returns Count
-	let top = __Raw.loadWord(heap, offset: key)
-	let box = __Raw.loadWord(top, offset: 0)
-	if box != noBox then __Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: wordBytes))
+// popSlot is a slot popped off the stack of the class of key in heap, or null where the stack is empty.
+function popSlot(heap __Address, key Count) returns __Address
+	let top = __Raw.loadAddress(heap, offset: key)
+	let box = __Raw.loadAddress(top, offset: 0)
+	if box != __Raw.nullAddress() then __Raw.storeAddress(heap, offset: key, value: __Raw.displaceBack(top, bytes: __Raw.addressStride()))
 	return box
 end 'popSlot'
 
 // zeroSlot zeroes the first bytes of a reused slot, at least its first two words.
-function zeroSlot(box Count, bytes Count)
-	__Raw.storeWord(box, offset: 0, value: 0)
-	__Raw.storeWord(box, offset: wordBytes, value: 0)
+function zeroSlot(box __Address, bytes Count)
+	__Raw.storeWordAt(box, offset: 0, value: 0)
+	__Raw.storeWordAt(box, offset: wordBytes, value: 0)
 	var done = smallestBoxBytes
 	while done < bytes 'zero'
-		__Raw.storeWord(box, offset: done, value: 0)
+		__Raw.storeWordAt(box, offset: done, value: 0)
 		done = __Raw.wrappingAdd(done, right: wordBytes)
 	end 'zero'
 end 'zeroSlot'
 
 // countedBoxFor is a counted door's box for caller, off the path that a door keeps in its own frame: counted, popped or carved,
 // and recorded.
-function countedBoxFor(heap Count, bytes Count, zeroed bool, caller Count) returns Count
+function countedBoxFor(heap __Address, bytes Count, zeroed bool, caller Count) returns __Address
 	countAlloc(heap, bytes: bytes)
 	var box = classPop(heap, bytes: bytes)
-	if box == noBox 'miss'
+	if box == __Raw.nullAddress() 'miss'
 		box = classMiss(heap, bytes: bytes, zeroed: zeroed)
 	end 'miss' else if zeroed 'reused'
 		zeroSlot(box, bytes: bytes)
@@ -278,13 +278,13 @@ end 'countedBoxFor'
 
 // allocFirst is a thread's first box of a counted door, whose heap it makes. It stays apart so that the doors keep nothing across
 // a call.
-function allocFirst(bytes Count, zeroed bool, caller Count) returns Count
+function allocFirst(bytes Count, zeroed bool, caller Count) returns __Address
 	return countedBoxFor(newHeapRecord(), bytes: bytes, zeroed: zeroed, caller: caller)
 end 'allocFirst'
 
 // allocUncountedFirst is allocFirst of an uncounted door. A new heap's stacks are empty, so there is no slot to pop; an unzeroed
 // box is poisoned as its door poisons every box.
-function allocUncountedFirst(bytes Count, zeroed bool, caller Count) returns Count
+function allocUncountedFirst(bytes Count, zeroed bool, caller Count) returns __Address
 	let heap = newHeapRecord()
 	let box = classMiss(heap, bytes: bytes, zeroed: zeroed)
 	if not zeroed then poisonFreed(box)
@@ -314,12 +314,12 @@ end 'allocUncountedFirst'
 // that the list does not have fails the test, on every target.
 
 // allocUncounted is alloc of a box that no counter counts.
-function allocUncounted(bytes Count) returns Count
-	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap then return allocUncountedFirst(bytes, zeroed: true, caller: __Raw.returnAddress())
+function allocUncounted(bytes Count) returns __Address
+	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
+	if heap == __Raw.nullAddress() then return allocUncountedFirst(bytes, zeroed: true, caller: __Raw.returnAddress())
 	let box = classPop(heap, bytes: bytes)
 	let caller = __Raw.returnAddress()
-	if box == noBox 'miss'
+	if box == __Raw.nullAddress() 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: true)
 		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
 		return missed
@@ -334,12 +334,12 @@ end 'allocUncounted'
 // word of what it asks for before anything reads it: a sent message's record, but for its link, which a run queue writes as it
 // lists the record, and its request slot, which the acquire writes; and the argument words of a coroutine. It poisons the box as a free
 // does, so that a word left unwritten shows in a build given --poison-freed or --sanitize, whichever slot the box is.
-function allocUncountedUnzeroed(bytes Count) returns Count
-	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap then return allocUncountedFirst(bytes, zeroed: false, caller: __Raw.returnAddress())
+function allocUncountedUnzeroed(bytes Count) returns __Address
+	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
+	if heap == __Raw.nullAddress() then return allocUncountedFirst(bytes, zeroed: false, caller: __Raw.returnAddress())
 	let box = classPop(heap, bytes: bytes)
 	let caller = __Raw.returnAddress()
-	if box == noBox 'miss'
+	if box == __Raw.nullAddress() 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: false)
 		poisonFreed(missed)
 		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
@@ -351,21 +351,21 @@ function allocUncountedUnzeroed(bytes Count) returns Count
 end 'allocUncountedUnzeroed'
 
 // freeUncounted is free of a box that no counter counts.
-function freeUncounted(box Count)
+function freeUncounted(box __Address)
 	let caller = __Raw.returnAddress()
-	if box == noBox then return
+	if box == __Raw.nullAddress() then return
 	if sanitizeFree(box, counted: false, caller: caller) then return
 	poisonFreed(box)
-	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	let header = __Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0)
-	if heap == noHeap 'first'
+	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
+	let header = __Raw.loadWordAt(__Raw.displaceBack(box, bytes: boxHeaderBytes), offset: 0)
+	if heap == __Raw.nullAddress() 'first'
 		freeFirst(box, key: header and heapKeyMask, counted: false)
 		return
 	end 'first'
 	freeOwned(heap, key: header and heapKeyMask, box: box)
 end 'freeUncounted'
 
-// grownBox is a buffer of bytes that holds the first kept bytes of box, a buffer of held bytes or noBox: box itself where
+// grownBox is a buffer of bytes that holds the first kept bytes of box, a buffer of held bytes or null: box itself where
 // its run grows in place (growInPlace), and else a new box with them copied in, the old one the caller's to free, since
 // what is written next may be read from it. Its bytes past kept are not zeroed: a buffer's room past its length is written
 // before it is read (an append, a fill, a read into it, or an element opened, each writes what it adds to the length; a
@@ -375,9 +375,9 @@ end 'freeUncounted'
 // buffer lands: in place it counts both here, and a move counts the free when the caller frees the old box. So the
 // counters are a function of the program's requests, not of which pages happened to be free after a run. The heap profile's
 // hooks follow the counters: in place the free's hook comes before the allocation's, since both act on the box's one mark.
-function grownBox(box Count, held Count, kept Count, bytes Count) returns Count
+function grownBox(box __Address, held Count, kept Count, bytes Count) returns __Address
 	let caller = __Raw.returnAddress()
-	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	let heap = heapMade(__Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset))
 	if kept != 0 and held > largestSmallBytes and bytes > largestSmallBytes and growInPlace(box, bytes: bytes) 'inPlace'
 		countAlloc(heap, bytes: bytes)
 		countFree(heap)
@@ -394,36 +394,36 @@ end 'grownBox'
 // growInPlace makes a large box hold a number of bytes where it is, and says whether it did: when its run holds them, or
 // the page heap extends its run with the free pages after it. It zeroes nothing, since a buffer's room past its length is
 // not zeroed (grownBox). The box stays where it was, so what points into it stays good.
-function growInPlace(box Count, bytes Count) returns bool
-	let block = __Raw.wrappingSub(box, right: largeBoxPadBytes)
-	let length = __Raw.loadWord(block, offset: largeBoxLengthOffset)
+function growInPlace(box __Address, bytes Count) returns bool
+	let block = __Raw.displaceBack(box, bytes: largeBoxPadBytes)
+	let length = __Raw.loadWordAt(block, offset: largeBoxLengthOffset)
 	let held = __Raw.wrappingSub(length, right: largeBoxPadBytes)
 	if bytes > held 'extend'
 		let wanted = largeBlockBytes(bytes)
 		if not pageExtend(runningPages(), run: block, count: length shr pageShift, more: __Raw.wrappingSub(wanted, right: length) shr pageShift) 'taken'
 			return false
 		end 'taken'
-		__Raw.storeWord(block, offset: largeBoxLengthOffset, value: wanted)
+		__Raw.storeWordAt(block, offset: largeBoxLengthOffset, value: wanted)
 	end 'extend'
 	return true
 end 'growInPlace'
 
 // heapPages is the page heap that a heap's record names, the process's.
-function heapPages(heap Count) returns Count
-	return __Raw.loadWord(heap, offset: heapPagesOffset)
+function heapPages(heap __Address) returns __Address
+	return __Raw.loadAddress(heap, offset: heapPagesOffset)
 end 'heapPages'
 
 // free gives a box back to its class, or a large one's block back (freeLarge). An empty place is skipped. The heap
 // profile's hook reads and clears the box's mark before the box is on a stack, whence another thread may take it.
-function free(box Count)
+function free(box __Address)
 	let caller = __Raw.returnAddress()
-	if box == noBox then return
+	if box == __Raw.nullAddress() then return
 	if sanitizeFree(box, counted: true, caller: caller) then return
 	poisonFreed(box)
 	heapProfileFree(box)
-	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	let header = __Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0)
-	if heap == noHeap 'first'
+	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
+	let header = __Raw.loadWordAt(__Raw.displaceBack(box, bytes: boxHeaderBytes), offset: 0)
+	if heap == __Raw.nullAddress() 'first'
 		freeFirst(box, key: header and heapKeyMask, counted: true)
 		return
 	end 'first'
@@ -441,21 +441,21 @@ let poisonedByte = poisonByte as Byte
 // allocUncountedUnzeroed gives: nothing, which the lowering
 // of a build given --poison-freed settles as poisonFreedFill (ir.poisonFreedSwaps), so that every other build copies nothing into
 // the doors.
-function poisonFreed(box Count)
+function poisonFreed(box __Address)
 end 'poisonFreed'
 
 // poisonFreedFill is poisonFreed in a build given --poison-freed: it fills the box's whole capacity, a large box's run past its
 // pad included, since a heap keeps freed large runs for reuse. Go's clobberfree (mgcsweep.go) fills every object it frees.
-function poisonFreedFill(box Count)
+function poisonFreedFill(box __Address)
 	fillWords(box, bytes: boxCapacity(box), word: poisonedWord)
 end 'poisonFreedFill'
 
 // freeOwned gives a box back to heap, the running thread's, uncounted: onto the stack of its key, or by freeFull where the
 // stack has no room. freeFull stays apart so that freeOwned's one call ends its path and the inliner copies it into free and
 // freeUncounted (isThin).
-function freeOwned(heap Count, key Count, box Count)
-	let top = __Raw.wrappingAdd(__Raw.loadWord(heap, offset: key), right: wordBytes)
-	if top == __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)) 'full'
+function freeOwned(heap __Address, key Count, box __Address)
+	let top = __Raw.displace(__Raw.loadAddress(heap, offset: key), bytes: __Raw.addressStride())
+	if top == __Raw.loadAddress(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)) 'full'
 		freeFull(heap, key: key, box: box)
 		return
 	end 'full'
@@ -464,7 +464,7 @@ end 'freeOwned'
 
 // freeFull is a free that the stack of the box's key has no room for: a large box, whose key's stack is always full, or
 // a box of a class whose stack must grow first.
-function freeFull(heap Count, key Count, box Count)
+function freeFull(heap __Address, key Count, box __Address)
 	if key == heapLargeKey 'large'
 		freeLarge(heap, box: box)
 		return
@@ -472,29 +472,29 @@ function freeFull(heap Count, key Count, box Count)
 	let room = stackRoomBytes(heap, key: key)
 	if stackCapacity(heap, key: key) >= room 'bound'
 		spillBatch(heap, key: key)
-		pushFreed(heap, key: key, top: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: key), right: wordBytes), box: box)
+		pushFreed(heap, key: key, top: __Raw.displace(__Raw.loadAddress(heap, offset: key), bytes: __Raw.addressStride()), box: box)
 		return
 	end 'bound'
 	pushFreed(heap, key: key, top: growStack(heap, key: key, most: room), box: box)
 end 'freeFull'
 
 // pushFreed puts a freed box on the stack of key in heap, at top, the word above the stack's top.
-function pushFreed(heap Count, key Count, top Count, box Count)
-	__Raw.storeWord(top, offset: 0, value: box)
-	__Raw.storeWord(heap, offset: key, value: top)
+function pushFreed(heap __Address, key Count, top __Address, box __Address)
+	__Raw.storeAddress(top, offset: 0, value: box)
+	__Raw.storeAddress(heap, offset: key, value: top)
 end 'pushFreed'
 
 // freeFirst is the free of a box by a thread that has no heap yet, which makes one. It stays apart so that the doors keep
 // nothing across a call.
-function freeFirst(box Count, key Count, counted bool)
+function freeFirst(box __Address, key Count, counted bool)
 	let heap = newHeapRecord()
 	if counted then countFree(heap)
 	freeOwned(heap, key: key, box: box)
 end 'freeFirst'
 
 // heapMade is heap, or the running thread's new heap when it has none yet.
-function heapMade(heap Count) returns Count
-	if heap == noHeap then return newHeapRecord()
+function heapMade(heap __Address) returns __Address
+	if heap == __Raw.nullAddress() then return newHeapRecord()
 	return heap
 end 'heapMade'
 
@@ -502,11 +502,11 @@ end 'heapMade'
 // (firstHeapOwner): read once quiesceForCount has parked every thread that runs green threads for good, its lock a full
 // barrier after each one's last change, and has stopped the monitor between two rounds, so no heap changes meanwhile.
 function liveBoxes() returns Count
-	let context = __Raw.threadContext()
+	let context = __Raw.threadContextRecord()
 	var live = 0 as Count
 	var owner = firstHeapOwner(context)
-	while owner != noThread 'owners'
-		live = __Raw.wrappingAdd(live, right: heapLive(__Raw.loadWord(owner, offset: contextHeapOffset)))
+	while owner != __Raw.nullAddress() 'owners'
+		live = __Raw.wrappingAdd(live, right: heapLive(__Raw.loadAddress(owner, offset: contextHeapOffset)))
 		owner = nextHeapOwner(context, owner: owner)
 	end 'owners'
 	return live
@@ -514,55 +514,55 @@ end 'liveBoxes'
 
 // firstHeapOwner and nextHeapOwner walk the contexts whose heaps a sum of the process's boxes reads, or the leak report
 // reads the box records of, from the running thread's context: an executable with no scheduler has only its own, otherwise they are the threads of firstHeapThread.
-function firstHeapOwner(context Count) returns Count
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return context
+function firstHeapOwner(context __Address) returns __Address
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler == __Raw.nullAddress() then return context
 	return firstHeapThread(scheduler)
 end 'firstHeapOwner'
 
-function nextHeapOwner(context Count, owner Count) returns Count
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return noThread
+function nextHeapOwner(context __Address, owner __Address) returns __Address
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler == __Raw.nullAddress() then return __Raw.nullAddress()
 	return nextHeapThread(scheduler, thread: owner)
 end 'nextHeapOwner'
 
 // firstHeapThread and nextHeapThread walk the threads whose heaps a sum of the process's boxes reads: every thread that runs
 // green threads, then the monitor (monitorThread), whose heap is noHeap until a round of it first allocates or frees a box, as a reap of a
 // child that nothing waits for may.
-function firstHeapThread(scheduler Count) returns Count
-	let first = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-	if first == noThread then return monitorThread(scheduler)
+function firstHeapThread(scheduler __Address) returns __Address
+	let first = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+	if first == __Raw.nullAddress() then return monitorThread(scheduler)
 	return first
 end 'firstHeapThread'
 
-function nextHeapThread(scheduler Count, thread Count) returns Count
+function nextHeapThread(scheduler __Address, thread __Address) returns __Address
 	let monitor = monitorThread(scheduler)
-	if thread == monitor then return noThread
-	let next = __Raw.loadWord(thread, offset: contextAllNextOffset)
-	if next == noThread then return monitor
+	if thread == monitor then return __Raw.nullAddress()
+	let next = __Raw.loadAddress(thread, offset: contextAllNextOffset)
+	if next == __Raw.nullAddress() then return monitor
 	return next
 end 'nextHeapThread'
 
 // monitorThread is the monitor's context, noThread before the scheduler has started it.
-function monitorThread(scheduler Count) returns Count
-	return __Raw.loadAcquire(scheduler, offset: schedMonitorOffset)
+function monitorThread(scheduler __Address) returns __Address
+	return __Raw.loadAddressAcquire(scheduler, offset: schedMonitorOffset)
 end 'monitorThread'
 
 // heapLive is what a heap holds out: the slots it carved or took from the central record and the large boxes it holds, less
 // those it freed or gave to the record, and the slots on its stacks. A heap's count can be below 0, a wrapping word, when its
 // thread freed boxes that another allocated; the sum is right. The leak report writes the figure it subtracts from the same
 // function.
-function heapLive(heap Count) returns Count
-	if heap == noHeap then return 0
-	return __Raw.wrappingSub(__Raw.loadWord(heap, offset: heapOutOffset), right: heapStackedSlots(heap))
+function heapLive(heap __Address) returns Count
+	if heap == __Raw.nullAddress() then return 0
+	return __Raw.wrappingSub(__Raw.loadWordAt(heap, offset: heapOutOffset), right: heapStackedSlots(heap))
 end 'heapLive'
 
 // heapStackedSlots is the slots on the stacks of a heap, which it holds free.
-function heapStackedSlots(heap Count) returns Count
+function heapStackedSlots(heap __Address) returns Count
 	var stacked = 0 as Count
 	var key = 0 as Count
 	while key <= lastKey 'classes'
-		stacked = __Raw.wrappingAdd(stacked, right: stackHeld(heap, key: key) shr classStepShift)
+		stacked = __Raw.wrappingAdd(stacked, right: stackHeld(heap, key: key) / __Raw.addressStride())
 		key = __Raw.wrappingAdd(key, right: classStepBytes)
 	end 'classes'
 	return stacked
@@ -573,30 +573,30 @@ end 'heapStackedSlots'
 // threads' heaps, as Go's memstats sums its per-processor counts, so an allocation pays no atomic for them.
 
 // countAlloc counts an allocation of a number of bytes in a heap.
-function countAlloc(heap Count, bytes Count)
+function countAlloc(heap __Address, bytes Count)
 	_ = addShared(heap, offset: heapAllocsOffset, change: 1)
 	_ = addShared(heap, offset: heapAllocBytesOffset, change: bytes)
 end 'countAlloc'
 
 // countFree counts a free in a heap.
-function countFree(heap Count)
+function countFree(heap __Address)
 	_ = addShared(heap, offset: heapFreesOffset, change: 1)
 end 'countFree'
 
 // addWord adds a number, which wraps to subtract, to a word of a record by a plain load and store, and gives the sum: the
 // caller is the word's one writer while it runs (a record of its own thread's, or one under the record's lock).
-function addWord(record Count, offset Count, change Count) returns Count
-	let sum = __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: change)
-	__Raw.storeWord(record, offset: offset, value: sum)
+function addWord(record __Address, offset Count, change Count) returns Count
+	let sum = __Raw.wrappingAdd(__Raw.loadWordAt(record, offset: offset), right: change)
+	__Raw.storeWordAt(record, offset: offset, value: sum)
 	return sum
 end 'addWord'
 
 // addShared is addWord for a word that another thread may read at any time without the writer's lock: the store is a release
 // alone, no full fence as Go's atomic Store is on x64: a figure or a count, after which its writer reads no word that a reader
 // stores first (storeSequential). The caller is still the word's one writer while it runs.
-function addShared(record Count, offset Count, change Count) returns Count
-	let sum = __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: change)
-	__Raw.storeRelease(record, offset: offset, value: sum)
+function addShared(record __Address, offset Count, change Count) returns Count
+	let sum = __Raw.wrappingAdd(__Raw.loadWordAt(record, offset: offset), right: change)
+	__Raw.storeReleaseAt(record, offset: offset, value: sum)
 	return sum
 end 'addShared'
 
@@ -604,11 +604,11 @@ end 'addShared'
 // word and then reads another that a second thread stores before it reads the first, each store needs this or a locked operation, or
 // both threads may miss. x64 may do a release store after a later load, so it takes XCHG, a full fence; arm64's STLR is not done after
 // a later LDAR, but may be after a plain load.
-function storeSequential(record Count, offset Count, value Count)
+function storeSequential(record __Address, offset Count, value Count)
 	#if arch(x64)
-		_ = __Raw.atomicExchange(record, offset: offset, value: value)
+		_ = __Raw.atomicExchangeAt(record, offset: offset, value: value)
 	#else
-		__Raw.storeRelease(record, offset: offset, value: value)
+		__Raw.storeReleaseAt(record, offset: offset, value: value)
 	#endif
 end 'storeSequential'
 
@@ -620,61 +620,61 @@ end 'storeSequential'
 let listEnd = 0 as Count
 
 // listPush makes an item the first of the list whose first the word at head of holder holds, linked through its word at link.
-function listPush(holder Count, head Count, item Count, link Count)
-	__Raw.storeWord(item, offset: link, value: __Raw.loadWord(holder, offset: head))
-	__Raw.storeWord(holder, offset: head, value: item)
+function listPush(holder __Address, head Count, item __Address, link Count)
+	__Raw.storeAddress(item, offset: link, value: __Raw.loadAddress(holder, offset: head))
+	__Raw.storeAddress(holder, offset: head, value: item)
 end 'listPush'
 
 // listSplice puts the chain from first to last, linked through the word at link, before the first item of a list whose head another thread
 // may read with no lock, to see whether the list has any: the head's store is a release.
-function listSplice(holder Count, head Count, first Count, last Count, link Count)
-	__Raw.storeWord(last, offset: link, value: __Raw.loadWord(holder, offset: head))
-	__Raw.storeRelease(holder, offset: head, value: first)
+function listSplice(holder __Address, head Count, first __Address, last __Address, link Count)
+	__Raw.storeAddress(last, offset: link, value: __Raw.loadAddress(holder, offset: head))
+	__Raw.storeAddressRelease(holder, offset: head, value: first)
 end 'listSplice'
 
 // listPublish is listPush of a list that a thread walks without the holder's lock: the head's store is a release, after the item's
 // link and words, so a walker that reads the head by an acquire sees them (Go stores allm so, in mcommoninit).
-function listPublish(holder Count, head Count, item Count, link Count)
-	__Raw.storeWord(item, offset: link, value: __Raw.loadWord(holder, offset: head))
-	__Raw.storeRelease(holder, offset: head, value: item)
+function listPublish(holder __Address, head Count, item __Address, link Count)
+	__Raw.storeAddress(item, offset: link, value: __Raw.loadAddress(holder, offset: head))
+	__Raw.storeAddressRelease(holder, offset: head, value: item)
 end 'listPublish'
 
 // listPublishShared is listPublish of a list that threads push on with no lock, as Go's lfstack push: the exchange of the head is a release
 // too. Go takes allglock here (allgadd), since its allgs is an array that moves as it grows. The list must be one that no item ever leaves:
 // a head that left and came back would be taken for one that never did, with the wrong item behind it.
-function listPublishShared(holder Count, head Count, item Count, link Count)
-	var first = __Raw.loadAcquire(holder, offset: head)
+function listPublishShared(holder __Address, head Count, item __Address, link Count)
+	var first = __Raw.loadAddressAcquire(holder, offset: head)
 	while true 'push'
-		__Raw.storeWord(item, offset: link, value: first)
-		let found = __Raw.compareExchange(holder, offset: head, expected: first, desired: item)
+		__Raw.storeAddress(item, offset: link, value: first)
+		let found = __Raw.compareExchangeAddress(holder, offset: head, expected: first, desired: item)
 		if found == first then return
 		first = found
 	end 'push'
 end 'listPublishShared'
 
-// listPop takes the first item off a list and gives it, or gives listEnd when the list is empty. A caller's test of what it
+// listPop takes the first item off a list and gives it, or gives the null address when the list is empty. A caller's test of what it
 // gives is decided by the pop's own test once it is inlined, so it costs no second compare (the tests/ir pin
 // a-test-of-what-an-inlined-pop-gave-is-the-pop-s-own-test).
-function listPop(holder Count, head Count, link Count) returns Count
-	let item = __Raw.loadWord(holder, offset: head)
-	if item != listEnd then __Raw.storeWord(holder, offset: head, value: __Raw.loadWord(item, offset: link))
+function listPop(holder __Address, head Count, link Count) returns __Address
+	let item = __Raw.loadAddress(holder, offset: head)
+	if item != __Raw.nullAddress() then __Raw.storeAddress(holder, offset: head, value: __Raw.loadAddress(item, offset: link))
 	return item
 end 'listPop'
 
 // listRemove takes an item out of a list wherever it is in it, and says whether the list held it.
-function listRemove(holder Count, head Count, item Count, link Count) returns bool
-	var before = listEnd
-	var at = __Raw.loadWord(holder, offset: head)
+function listRemove(holder __Address, head Count, item __Address, link Count) returns bool
+	var before = __Raw.nullAddress()
+	var at = __Raw.loadAddress(holder, offset: head)
 	while at != item 'find'
-		if at == listEnd then return false
+		if at == __Raw.nullAddress() then return false
 		before = at
-		at = __Raw.loadWord(at, offset: link)
+		at = __Raw.loadAddress(at, offset: link)
 	end 'find'
-	let next = __Raw.loadWord(item, offset: link)
-	if before == listEnd 'first'
-		__Raw.storeWord(holder, offset: head, value: next)
+	let next = __Raw.loadAddress(item, offset: link)
+	if before == __Raw.nullAddress() 'first'
+		__Raw.storeAddress(holder, offset: head, value: next)
 	end 'first' else 'inner'
-		__Raw.storeWord(before, offset: link, value: next)
+		__Raw.storeAddress(before, offset: link, value: next)
 	end 'inner'
 	return true
 end 'listRemove'
@@ -682,54 +682,54 @@ end 'listRemove'
 // dlistPush makes an item the first of a list linked both ways, as listPush does one linked one way, through its words at prev and
 // next: the item's prev is listEnd, and the prev of the item that was first is the item. The head word is stored with release, for
 // a reader that reads it with no lock (disarmArmed's first look). Go's container/list List.insert, with no sentinel.
-function dlistPush(holder Count, head Count, item Count, prev Count, next Count)
-	let first = __Raw.loadWord(holder, offset: head)
-	__Raw.storeWord(item, offset: prev, value: listEnd)
-	__Raw.storeWord(item, offset: next, value: first)
-	if first != listEnd then __Raw.storeWord(first, offset: prev, value: item)
-	__Raw.storeRelease(holder, offset: head, value: item)
+function dlistPush(holder __Address, head Count, item __Address, prev Count, next Count)
+	let first = __Raw.loadAddress(holder, offset: head)
+	__Raw.storeAddress(item, offset: prev, value: __Raw.nullAddress())
+	__Raw.storeAddress(item, offset: next, value: first)
+	if first != __Raw.nullAddress() then __Raw.storeAddress(first, offset: prev, value: item)
+	__Raw.storeAddressRelease(holder, offset: head, value: item)
 end 'dlistPush'
 
 // dlistRemove takes an item that dlistPush listed out of its list at once, by its own prev and next, and leaves the item's words
 // as they were: a list's first item is taken by its head word, which is stored with release. Go's container/list List.remove.
-function dlistRemove(holder Count, head Count, item Count, prev Count, next Count)
-	let before = __Raw.loadWord(item, offset: prev)
-	let after = __Raw.loadWord(item, offset: next)
-	if before == listEnd 'first'
-		__Raw.storeRelease(holder, offset: head, value: after)
+function dlistRemove(holder __Address, head Count, item __Address, prev Count, next Count)
+	let before = __Raw.loadAddress(item, offset: prev)
+	let after = __Raw.loadAddress(item, offset: next)
+	if before == __Raw.nullAddress() 'first'
+		__Raw.storeAddressRelease(holder, offset: head, value: after)
 	end 'first' else 'inner'
-		__Raw.storeWord(before, offset: next, value: after)
+		__Raw.storeAddress(before, offset: next, value: after)
 	end 'inner'
-	if after != listEnd then __Raw.storeWord(after, offset: prev, value: before)
+	if after != __Raw.nullAddress() then __Raw.storeAddress(after, offset: prev, value: before)
 end 'dlistRemove'
 
 // fifoAppend puts a chain of items, first to last, whose last links to nothing, at the tail of a queue that two words of
 // holder hold, its first item at head and its last at tail, both listEnd when it is empty.
-function fifoAppend(holder Count, head Count, tail Count, first Count, last Count, link Count)
-	let at = __Raw.loadWord(holder, offset: tail)
-	if at == listEnd 'empty'
-		__Raw.storeWord(holder, offset: head, value: first)
+function fifoAppend(holder __Address, head Count, tail Count, first __Address, last __Address, link Count)
+	let at = __Raw.loadAddress(holder, offset: tail)
+	if at == __Raw.nullAddress() 'empty'
+		__Raw.storeAddress(holder, offset: head, value: first)
 	end 'empty' else 'after'
-		__Raw.storeWord(at, offset: link, value: first)
+		__Raw.storeAddress(at, offset: link, value: first)
 	end 'after'
-	__Raw.storeWord(holder, offset: tail, value: last)
+	__Raw.storeAddress(holder, offset: tail, value: last)
 end 'fifoAppend'
 
-// fifoTake takes the first item off a queue that fifoAppend fills and gives it, or gives listEnd when the queue is empty.
-function fifoTake(holder Count, head Count, tail Count, link Count) returns Count
-	let first = __Raw.loadWord(holder, offset: head)
-	if first == listEnd then return listEnd
-	let next = __Raw.loadWord(first, offset: link)
-	__Raw.storeWord(holder, offset: head, value: next)
-	if next == listEnd then __Raw.storeWord(holder, offset: tail, value: listEnd)
+// fifoTake takes the first item off a queue that fifoAppend fills and gives it, or gives the null address when the queue is empty.
+function fifoTake(holder __Address, head Count, tail Count, link Count) returns __Address
+	let first = __Raw.loadAddress(holder, offset: head)
+	if first == __Raw.nullAddress() then return __Raw.nullAddress()
+	let next = __Raw.loadAddress(first, offset: link)
+	__Raw.storeAddress(holder, offset: head, value: next)
+	if next == __Raw.nullAddress() then __Raw.storeAddress(holder, offset: tail, value: __Raw.nullAddress())
 	return first
 end 'fifoTake'
 
 // runningHeapCount is a counter of the heap of a thread's context, 0 before its first allocation.
-function runningHeapCount(context Count, offset Count) returns Count
-	let heap = __Raw.loadWord(context, offset: contextHeapOffset)
-	if heap == noHeap then return 0
-	return __Raw.loadWord(heap, offset: offset)
+function runningHeapCount(context __Address, offset Count) returns Count
+	let heap = __Raw.loadAddress(context, offset: contextHeapOffset)
+	if heap == __Raw.nullAddress() then return 0
+	return __Raw.loadWordAt(heap, offset: offset)
 end 'runningHeapCount'
 
 // threadHeapCount is a counter of the calling green thread: its running heap's counter plus what the green thread's word at
@@ -737,24 +737,24 @@ end 'runningHeapCount'
 // nothing another green thread did on the same heap. Off a green thread, before the scheduler or in a program without it, it is
 // the heap's. No asynchronous stop lands in the runtime's code, so the green thread cannot move between the two reads.
 function threadHeapCount(offset Count, greenOffset Count) returns Count
-	let context = __Raw.threadContext()
+	let context = __Raw.threadContextRecord()
 	let count = runningHeapCount(context, offset: offset)
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g == noGreen then return count
-	return __Raw.wrappingAdd(count, right: __Raw.loadWord(g, offset: greenOffset))
+	let g = __Raw.loadAddress(context, offset: contextGreenOffset)
+	if g == __Raw.nullAddress() then return count
+	return __Raw.wrappingAdd(count, right: __Raw.loadWordAt(g, offset: greenOffset))
 end 'threadHeapCount'
 
 // processHeapCount is a counter summed over the heaps that liveBoxes walks. Another thread may add to its own while the sum
 // reads it, so the sum is of the moment each word is read.
 function processHeapCount(offset Count) returns Count
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return runningHeapCount(context, offset: offset)
+	let context = __Raw.threadContextRecord()
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler == __Raw.nullAddress() then return runningHeapCount(context, offset: offset)
 	var sum = 0 as Count
 	var thread = firstHeapThread(scheduler)
-	while thread != noThread 'threads'
-		let heap = __Raw.loadAcquire(thread, offset: contextHeapOffset)
-		if heap != noHeap then sum = __Raw.wrappingAdd(sum, right: __Raw.loadAcquire(heap, offset: offset))
+	while thread != __Raw.nullAddress() 'threads'
+		let heap = __Raw.loadAddressAcquire(thread, offset: contextHeapOffset)
+		if heap != __Raw.nullAddress() then sum = __Raw.wrappingAdd(sum, right: __Raw.loadAcquireAt(heap, offset: offset))
 		thread = nextHeapThread(scheduler, thread: thread)
 	end 'threads'
 	return sum
@@ -793,26 +793,26 @@ end 'heapProcessBytes'
 // answers the bytes given back (scavengeNow). The slots and kept runs of other threads stay theirs. The thread is marked for the
 // whole call (scavengingNow), from before its heap is made, which takes pages too.
 function heapScavenge() returns Count
-	return callOnWorkerStack(__Raw.codeAddress("heapScavengeOnWorker"), word: __Raw.threadContext())
+	return callOnWorkerStack(__Raw.codeOf("heapScavengeOnWorker"), word: __Raw.threadContextRecord())
 end 'heapScavenge'
 
 // heapScavengeOnWorker is heapScavenge of the thread whose context it is given.
-function heapScavengeOnWorker(context Count) returns Count
-	__Raw.storeWord(context, offset: contextScavengingOffset, value: set)
-	let heap = heapMade(__Raw.loadWord(context, offset: contextHeapOffset))
+function heapScavengeOnWorker(context __Address) returns Count
+	__Raw.storeWordAt(context, offset: contextScavengingOffset, value: set)
+	let heap = heapMade(__Raw.loadAddress(context, offset: contextHeapOffset))
 	let pages = heapPages(heap)
 	flushStacks(heap)
 	releaseKept(heap)
 	trimCentral(pages)
 	let given = scavengeNow(pages)
-	__Raw.storeWord(context, offset: contextScavengingOffset, value: unset)
+	__Raw.storeWordAt(context, offset: contextScavengingOffset, value: unset)
 	return given
 end 'heapScavengeOnWorker'
 
 // newHeapRecord makes the running thread's heap.
-function newHeapRecord() returns Count
-	let heap = newClassRecord(processPages(__Raw.threadContext()))
-	__Raw.storeRelease(__Raw.threadContext(), offset: contextHeapOffset, value: heap)
+function newHeapRecord() returns __Address
+	let heap = newClassRecord(processPages(__Raw.threadContextRecord()))
+	__Raw.storeAddressRelease(__Raw.threadContextRecord(), offset: contextHeapOffset, value: heap)
 	return heap
 end 'newHeapRecord'
 
@@ -822,21 +822,21 @@ end 'newHeapRecord'
 // sizeClassBytes (growth.maxon), which would find each size's power of two anew: every heap makes a record, so the start of every
 // program would pay for it. tests/runtime/the-heap-s-record-of-a-class-s-size-and-its-key-agree-with-what-a-growth-takes-a-box-to-hold.maxon
 // holds the sizes here to sizeClassBytes, and doublingKey to both.
-function newClassRecord(pages Count) returns Count
+function newClassRecord(pages __Address) returns __Address
 	let heap = pageAlloc(pages, count: pagesFor(heapRecordRoom()), zeroFrom: 0, zeroTo: heapRecordRoom())
-	__Raw.storeWord(heap, offset: heapPagesOffset, value: pages)
-	__Raw.storeWord(heap, offset: heapCentralOffset, value: __Raw.loadWord(pages, offset: pagesCentralOffset))
-	let empty = __Raw.wrappingAdd(heap, right: heapEmptyStackOffset)
+	__Raw.storeAddress(heap, offset: heapPagesOffset, value: pages)
+	__Raw.storeAddress(heap, offset: heapCentralOffset, value: __Raw.loadAddress(pages, offset: pagesCentralOffset))
+	let empty = __Raw.displace(heap, bytes: heapEmptyStackOffset)
 	var key = 0 as Count
 	var boxBytes = 0 as Count
 	var base = linearLimitBytes
 	while key <= lastKey 'classes'
-		__Raw.storeWord(heap, offset: key, value: empty)
-		__Raw.storeWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset), value: __Raw.wrappingAdd(empty, right: wordBytes))
-		__Raw.storeWord(heap, offset: __Raw.wrappingAdd(key, right: heapBasesOffset), value: empty)
+		__Raw.storeAddress(heap, offset: key, value: empty)
+		__Raw.storeAddress(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset), value: __Raw.displace(empty, bytes: __Raw.addressStride()))
+		__Raw.storeAddress(heap, offset: __Raw.wrappingAdd(key, right: heapBasesOffset), value: empty)
 		var slotBoxBytes = boxBytes
 		if slotBoxBytes < smallestBoxBytes then slotBoxBytes = smallestBoxBytes
-		__Raw.storeWord(heap, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset), value: slotBoxBytes)
+		__Raw.storeWordAt(heap, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset), value: slotBoxBytes)
 		var step = classStepBytes
 		if boxBytes >= linearLimitBytes 'doubling'
 			if boxBytes == __Raw.wrappingAdd(base, right: base) then base = boxBytes
@@ -845,12 +845,12 @@ function newClassRecord(pages Count) returns Count
 		boxBytes = __Raw.wrappingAdd(boxBytes, right: step)
 		key = __Raw.wrappingAdd(key, right: classStepBytes)
 	end 'classes'
-	__Raw.storeWord(heap, offset: __Raw.wrappingAdd(heapLargeKey, right: heapLimitsOffset), value: wordBytes)
-	__Raw.storeWord(heap, offset: heapLargeVictimOffset, value: heapLargeSlotsOffset)
-	if __Raw.loadWord(heap, offset: __Raw.wrappingAdd(lastKey, right: heapBoxBytesOffset)) != largestSmallBytes or doublingKey(largestSmallBytes) != lastKey 'ladder'
+	__Raw.storeAddress(heap, offset: __Raw.wrappingAdd(heapLargeKey, right: heapLimitsOffset), value: __Raw.displace(__Raw.nullAddress(), bytes: __Raw.addressStride()))
+	__Raw.storeWordAt(heap, offset: heapLargeVictimOffset, value: heapLargeSlotsOffset)
+	if __Raw.loadWordAt(heap, offset: __Raw.wrappingAdd(lastKey, right: heapBoxBytesOffset)) != largestSmallBytes or doublingKey(largestSmallBytes) != lastKey 'ladder'
 		panic("heap: the class ladder does not end at lastKey")
 	end 'ladder'
-	if lastKey >= heapOutOffset or heapLargeKey >= heapLimitsOffset or __Raw.wrappingAdd(heapKeyMask, right: wordBytes) != heapSampledBit or heapScaffoldBit >= wordBytes or __Raw.wrappingAdd(heapSampledBit, right: heapSampledBit) != heapAlignBytes or __Raw.wrappingAdd(heapRecordMask, right: heapAlignBytes) != 0 or heapLargeKey > heapKeyMask or heapLargeSlotsOffset >= heapRecordBytes or centralStacksOffset < heapSanitizedRecordBytes or centralStacksEnd > pageBytes or (heap and heapKeyMask) != 0 'layout'
+	if lastKey >= heapOutOffset or heapLargeKey >= heapLimitsOffset or __Raw.wrappingAdd(heapKeyMask, right: wordBytes) != heapSampledBit or heapScaffoldBit >= wordBytes or __Raw.wrappingAdd(heapSampledBit, right: heapSampledBit) != heapAlignBytes or __Raw.wrappingAdd(heapRecordMask, right: heapAlignBytes) != 0 or heapLargeKey > heapKeyMask or heapLargeSlotsOffset >= heapRecordBytes or centralStacksOffset < heapSanitizedRecordBytes or centralStacksEnd > pageBytes or (__Raw.addressBits(heap) and heapKeyMask) != 0 'layout'
 		panic("heap: the classes' keys do not fit the heap's record")
 	end 'layout'
 	return heap
@@ -865,29 +865,29 @@ end 'heapRecordRoom'
 // processPages is the process's page heap: the one the main thread's heap names, or a new one when the main thread has no
 // heap yet, which is only before its first allocation, while it is the one thread there is (a scheduler is made by
 // allocations of the main thread's).
-function processPages(context Count) returns Count
-	let main = __Raw.loadWord(mainContext(context), offset: contextHeapOffset)
-	if main == noHeap then return newPageHeap()
+function processPages(context __Address) returns __Address
+	let main = __Raw.loadAddress(mainContext(context), offset: contextHeapOffset)
+	if main == __Raw.nullAddress() then return newPageHeap()
 	return heapPages(main)
 end 'processPages'
 
 // newPageHeap makes the process's page heap and its central record, before any heap can give up a batch. The record's page is the first run
 // of a new arena, so what lies past a heap's record in it, the record's own stacks, reads zero: empty stacks.
-function newPageHeap() returns Count
-	let pages = newArena(noArena, count: 0)
-	__Raw.storeWord(pages, offset: pagesCentralOffset, value: newClassRecord(pages))
+function newPageHeap() returns __Address
+	let pages = newArena(__Raw.nullAddress(), count: 0)
+	__Raw.storeAddress(pages, offset: pagesCentralOffset, value: newClassRecord(pages))
 	sanitizeAtPages(pages)
 	return pages
 end 'newPageHeap'
 
 // runningPages is the page heap, by the running thread's heap, or the main thread's where the running thread has none yet,
 // making a heap only before the main thread's first allocation.
-function runningPages() returns Count
-	let context = __Raw.threadContext()
-	let heap = __Raw.loadWord(context, offset: contextHeapOffset)
-	if heap != noHeap then return heapPages(heap)
-	let main = __Raw.loadWord(mainContext(context), offset: contextHeapOffset)
-	if main != noHeap then return heapPages(main)
+function runningPages() returns __Address
+	let context = __Raw.threadContextRecord()
+	let heap = __Raw.loadAddress(context, offset: contextHeapOffset)
+	if heap != __Raw.nullAddress() then return heapPages(heap)
+	let main = __Raw.loadAddress(mainContext(context), offset: contextHeapOffset)
+	if main != __Raw.nullAddress() then return heapPages(main)
 	return heapPages(newHeapRecord())
 end 'runningPages'
 
@@ -911,143 +911,143 @@ end 'doublingKey'
 // or else the next slot of the chunk, which starts zeroed. A chunk too short for the slot is left, its tail with it, for a new one.
 // It pops the batch's slot itself, as Go's mcache.nextFree (malloc.go) takes the object of the span it refilled: by a door, which
 // calls it, the calls would close a cycle, and the link could put the cycle's one entry check in the door that every pop runs through.
-function allocFresh(heap Count, key Count, bytes Count, zeroed bool) returns Count
+function allocFresh(heap __Address, key Count, bytes Count, zeroed bool) returns __Address
 	if takeCentral(heap, key: key) 'refilled'
 		let box = popSlot(heap, key: key)
 		if zeroed then zeroSlot(box, bytes: bytes)
 		return box
 	end 'refilled'
 	let slotBytes = slotBytesOf(heap, key: key)
-	var slot = __Raw.loadWord(heap, offset: heapNextOffset)
-	if __Raw.wrappingSub(__Raw.loadWord(heap, offset: heapEndOffset), right: slot) < slotBytes 'chunk'
+	var slot = __Raw.loadAddress(heap, offset: heapNextOffset)
+	if __Raw.addressDistance(__Raw.loadAddress(heap, offset: heapEndOffset), low: slot) < slotBytes 'chunk'
 		slot = newChunk(heap, slotBytes: slotBytes)
 	end 'chunk'
-	__Raw.storeWord(heap, offset: heapNextOffset, value: __Raw.wrappingAdd(slot, right: slotBytes))
-	__Raw.storeWord(slot, offset: 0, value: __Raw.wrappingAdd(centralOf(heap), right: key))
+	__Raw.storeAddress(heap, offset: heapNextOffset, value: __Raw.displace(slot, bytes: slotBytes))
+	__Raw.storeWordAt(slot, offset: 0, value: __Raw.wrappingAdd(__Raw.addressBits(centralOf(heap)), right: key))
 	_ = addWord(heap, offset: heapOutOffset, change: 1)
-	return __Raw.wrappingAdd(slot, right: boxHeaderBytes)
+	return __Raw.displace(slot, bytes: boxHeaderBytes)
 end 'allocFresh'
 
 // newChunk gives heap a new chunk, which its classes carve from on, and gives its start: at most firstChunkBytes the first time and
 // twice the last up to chunkBytes, so a thread that allocates little holds little, and at least fewestChunkSlots slots of
 // slotBytes where that is less. Its slots start zeroed. What is left of the chunk before is no thread's to carve any more, so it is
 // covered as a free slot is.
-function newChunk(heap Count, slotBytes Count) returns Count
-	return callWithWords(__Raw.codeAddress("newChunkOnWorker"), first: heap, second: slotBytes, third: 0, fourth: 0)
+function newChunk(heap __Address, slotBytes Count) returns __Address
+	return __Raw.addressFromBits(callWithWords(__Raw.codeOf("newChunkOnWorker"), first: heap, second: slotBytes, third: 0, fourth: 0))
 end 'newChunk'
 
-function newChunkOnWorker(call Count) returns Count
-	let heap = __Raw.loadWord(call, offset: callFirstOffset)
-	let slotBytes = __Raw.loadWord(call, offset: callSecondOffset)
+function newChunkOnWorker(call __Address) returns Count
+	let heap = __Raw.loadAddress(call, offset: callFirstOffset)
+	let slotBytes = __Raw.loadWordAt(call, offset: callSecondOffset)
 	let pages = heapPages(heap)
-	let left = __Raw.loadWord(heap, offset: heapNextOffset)
-	let leftBytes = __Raw.wrappingSub(__Raw.loadWord(heap, offset: heapEndOffset), right: left)
+	let left = __Raw.loadAddress(heap, offset: heapNextOffset)
+	let leftBytes = __Raw.addressDistance(__Raw.loadAddress(heap, offset: heapEndOffset), low: left)
 	if leftBytes != 0 'abandon'
 		let arena = arenaOf(pages, address: left)
 		let counts = coveredPlace(arena, page: 0)
 		lockCentral(pages)
-		coverBytes(pages, counts: counts, offset: __Raw.wrappingSub(left, right: arena), bytes: leftBytes, covering: true)
+		coverBytes(pages, counts: counts, offset: __Raw.addressDistance(left, low: arena), bytes: leftBytes, covering: true)
 		unlockHeap(pages, offset: pagesCentralLockOffset)
 	end 'abandon'
 	let most = nextBlockBytes(heap, offset: heapChunkBytesOffset, first: firstChunkBytes, most: chunkBytes) shr pageShift
 	var least = pagesFor(try slotBytes * fewestChunkSlots otherwise panic("heap: a class of no size"))
 	if least > most then least = most
 	let (chunk, count) = chunkAlloc(pages, least: least, most: most)
-	__Raw.storeWord(heap, offset: heapEndOffset, value: pageAddress(chunk, page: count))
-	return chunk
+	__Raw.storeAddress(heap, offset: heapEndOffset, value: pageAddress(chunk, page: count))
+	return __Raw.addressBits(chunk)
 end 'newChunkOnWorker'
 
 // nextBlockBytes is the size of the block a record takes next, whose word at an offset holds it (0 for first), and steps that
 // word to twice it, up to most.
-function nextBlockBytes(record Count, offset Count, first Count, most Count) returns Count
-	var bytes = __Raw.loadWord(record, offset: offset)
+function nextBlockBytes(record __Address, offset Count, first Count, most Count) returns Count
+	var bytes = __Raw.loadWordAt(record, offset: offset)
 	if bytes == 0 then bytes = first
-	if bytes < most then __Raw.storeWord(record, offset: offset, value: __Raw.wrappingAdd(bytes, right: bytes))
+	if bytes < most then __Raw.storeWordAt(record, offset: offset, value: __Raw.wrappingAdd(bytes, right: bytes))
 	return bytes
 end 'nextBlockBytes'
 
 // growStack gives the stack of key in heap, a thread's, an array twice its size, or of firstStackBytes in place of the empty one, at most
 // most bytes, holding what the old one held up to its top, and gives the word above its top.
-function growStack(heap Count, key Count, most Count) returns Count
+function growStack(heap __Address, key Count, most Count) returns __Address
 	let base = stackBase(heap, key: key)
 	let capacity = stackCapacity(heap, key: key)
-	let empty = __Raw.wrappingAdd(heap, right: heapEmptyStackOffset)
+	let empty = __Raw.displace(heap, bytes: heapEmptyStackOffset)
 	var grown = runEnd(capacity, before: capacity)
 	if base == empty then grown = firstStackBytes
 	if grown > most then grown = most
-	let used = __Raw.wrappingAdd(stackHeld(heap, key: key), right: wordBytes)
+	let used = __Raw.wrappingAdd(stackHeld(heap, key: key), right: __Raw.addressStride())
 	let pages = heapPages(heap)
 	let moved = pageAlloc(pages, count: pagesFor(grown), zeroFrom: 0, zeroTo: 0)
 	copyBytes(base, target: moved, count: used)
-	__Raw.storeWord(heap, offset: __Raw.wrappingAdd(key, right: heapBasesOffset), value: moved)
-	__Raw.storeWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset), value: __Raw.wrappingAdd(moved, right: grown))
-	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(__Raw.wrappingAdd(moved, right: used), right: wordBytes))
+	__Raw.storeAddress(heap, offset: __Raw.wrappingAdd(key, right: heapBasesOffset), value: moved)
+	__Raw.storeAddress(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset), value: __Raw.displace(moved, bytes: grown))
+	__Raw.storeAddress(heap, offset: key, value: __Raw.displaceBack(__Raw.displace(moved, bytes: used), bytes: __Raw.addressStride()))
 	if base != empty then pageFree(pages, run: base, count: pagesFor(capacity))
-	return __Raw.wrappingAdd(moved, right: used)
+	return __Raw.displace(moved, bytes: used)
 end 'growStack'
 
 // slotBytesOf is the size of the slots of the class of key, a box and its header.
-function slotBytesOf(record Count, key Count) returns Count
-	return __Raw.wrappingAdd(boxHeaderBytes, right: __Raw.loadWord(record, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset)))
+function slotBytesOf(record __Address, key Count) returns Count
+	return __Raw.wrappingAdd(boxHeaderBytes, right: __Raw.loadWordAt(record, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset)))
 end 'slotBytesOf'
 
 // stackCapacity is the bytes of the stack of key in heap, its zero word at the base among them.
-function stackCapacity(heap Count, key Count) returns Count
-	return __Raw.wrappingSub(__Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)), right: stackBase(heap, key: key))
+function stackCapacity(heap __Address, key Count) returns Count
+	return __Raw.addressDistance(__Raw.loadAddress(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)), low: stackBase(heap, key: key))
 end 'stackCapacity'
 
 // batchSlots is how many freed slots of the class of key move between a heap and the central record at once: batchBytes of
 // them, within fewestBatchSlots and mostBatchSlots.
-function batchSlots(heap Count, key Count) returns BatchSlots
+function batchSlots(heap __Address, key Count) returns BatchSlots
 	var slots = try batchBytes / slotBytesOf(heap, key: key) otherwise panic("heap: a class of no size")
 	if slots > mostBatchSlots then slots = mostBatchSlots
 	if slots < fewestBatchSlots then slots = fewestBatchSlots
 	return slots as BatchSlots
 end 'batchSlots'
 
-// stackRoomBytes is the most bytes a heap's stack of key holds: two batches and the zero word at its base.
-function stackRoomBytes(heap Count, key Count) returns Count
-	return ((batchSlots(heap, key: key) as Count) * 2 + 1) * wordBytes
+// stackRoomBytes is the most bytes a heap's stack of key holds: two batches and the zero slot at its base. A slot of this stack, of the central record's segments and of the kept large runs is as wide as a pointer (__Raw.addressStride).
+function stackRoomBytes(heap __Address, key Count) returns Count
+	return ((batchSlots(heap, key: key) as Count) * 2 + 1) * __Raw.addressStride()
 end 'stackRoomBytes'
 
 // centralOf is the central record that a thread's heap names, the process's.
-function centralOf(heap Count) returns Count
-	return __Raw.loadWord(heap, offset: heapCentralOffset)
+function centralOf(heap __Address) returns __Address
+	return __Raw.loadAddress(heap, offset: heapCentralOffset)
 end 'centralOf'
 
 // lockCentral takes the central record's lock for a thread that gives it slots or takes them, whose wait it counts, so that a trim
 // lets it in between two holds (unlockTrimmed).
-function lockCentral(pages Count)
+function lockCentral(pages __Address)
 	if tryLockHeap(pages, offset: pagesCentralLockOffset) then return
-	_ = __Raw.atomicAdd(pages, offset: pagesCentralWaitsOffset, value: 1)
+	_ = __Raw.atomicAddAt(pages, offset: pagesCentralWaitsOffset, value: 1)
 	lockHeap(pages, offset: pagesCentralLockOffset)
-	_ = __Raw.atomicAdd(pages, offset: pagesCentralServedOffset, value: 1)
+	_ = __Raw.atomicAddAt(pages, offset: pagesCentralServedOffset, value: 1)
 end 'lockCentral'
 
 // spillBatch gives the central record the batch of key that heap, the running thread's, freed first, its stack being full. In a
 // process without the monitor, whose rounds trim the record, a spill trims it once as many pages are covered as make a release pass
 // due and at least a tenth of those in use (retainGoal): each trim then takes a tenth of the pages off what the next one looks at,
 // so all of them together look at each slot some ten times however the drop scatters its frees.
-function spillBatch(heap Count, key Count)
-	__Raw.storeWord(heap, offset: heapSpilledOffset, value: set)
-	giveCentral(heap, key: key, bytes: (batchSlots(heap, key: key) as Count) * wordBytes)
+function spillBatch(heap __Address, key Count)
+	__Raw.storeWordAt(heap, offset: heapSpilledOffset, value: set)
+	giveCentral(heap, key: key, bytes: (batchSlots(heap, key: key) as Count) * __Raw.addressStride())
 	let pages = heapPages(heap)
-	let covered = __Raw.loadAcquire(pages, offset: pagesCoveredOffset)
-	if covered >= scavengeFreedPages and __Raw.loadAcquire(pages, offset: pagesMonitoredOffset) == unset and covered >= retainGoal(pages) then trimCentral(pages)
+	let covered = __Raw.loadAcquireAt(pages, offset: pagesCoveredOffset)
+	if covered >= scavengeFreedPages and __Raw.loadAcquireAt(pages, offset: pagesMonitoredOffset) == unset and covered >= retainGoal(pages) then trimCentral(pages)
 end 'spillBatch'
 
 // flushSpilled gives the central record every slot on the stacks of heap, the running thread's, where it has spilled since it
 // last did: the thread is about to stop for want of work, and what it freed is another thread's to use. One that has not
 // spilled keeps its slots, at most two batches of each class, and stops without the lock.
-function flushSpilled(heap Count)
-	if heap == noHeap or __Raw.loadWord(heap, offset: heapSpilledOffset) == unset then return
+function flushSpilled(heap __Address)
+	if heap == __Raw.nullAddress() or __Raw.loadWordAt(heap, offset: heapSpilledOffset) == unset then return
 	flushStacks(heap)
 end 'flushSpilled'
 
 // flushStacks gives the central record every slot on the stacks of heap, the running thread's, as Go's mcache.releaseAll gives
 // its spans to mcentral, under a hold of the lock for each class.
-function flushStacks(heap Count)
-	__Raw.storeWord(heap, offset: heapSpilledOffset, value: unset)
+function flushStacks(heap __Address)
+	__Raw.storeWordAt(heap, offset: heapSpilledOffset, value: unset)
 	var key = 0 as Count
 	while key <= lastKey 'classes'
 		let held = stackHeld(heap, key: key)
@@ -1062,47 +1062,47 @@ end 'flushStacks'
 // the page heap before the hold that uses it. Go's mcentral pushes a span onto a spanSet (mspanset.go, spanSet.push), whose blocks
 // a spine names that grows by a copy under a lock; the segments name each other, so nothing here grows. In a process without the
 // monitor, whose spills read the count of covered pages (spillBatch), the slots are counted in the same hold.
-function giveCentral(heap Count, key Count, bytes Count)
-	_ = callWithWords(__Raw.codeAddress("giveCentralOnWorker"), first: heap, second: key, third: bytes, fourth: 0)
+function giveCentral(heap __Address, key Count, bytes Count)
+	_ = callWithWords(__Raw.codeOf("giveCentralOnWorker"), first: heap, second: key, third: bytes, fourth: 0)
 end 'giveCentral'
 
-function giveCentralOnWorker(call Count) returns Count
-	let heap = __Raw.loadWord(call, offset: callFirstOffset)
-	let key = __Raw.loadWord(call, offset: callSecondOffset)
-	let bytes = __Raw.loadWord(call, offset: callThirdOffset)
+function giveCentralOnWorker(call __Address) returns Count
+	let heap = __Raw.loadAddress(call, offset: callFirstOffset)
+	let key = __Raw.loadWordAt(call, offset: callSecondOffset)
+	let bytes = __Raw.loadWordAt(call, offset: callThirdOffset)
 	let base = stackBase(heap, key: key)
-	let top = __Raw.loadWord(heap, offset: key)
+	let top = __Raw.loadAddress(heap, offset: key)
 	let central = centralOf(heap)
 	let pages = heapPages(heap)
 	let stack = centralStack(central, key: key)
-	let slots = bytes shr wordBytesShift
-	let from = __Raw.wrappingAdd(base, right: wordBytes)
-	var loose = noSegment
+	let slots = bytes / __Raw.addressStride()
+	let from = __Raw.displace(base, bytes: __Raw.addressStride())
+	var loose = __Raw.nullAddress()
 	lockCentral(pages)
-	if roomAbove(__Raw.loadWord(stack, offset: centralTopOffset)) < slots and __Raw.loadWord(pages, offset: pagesSegmentOffset) == noSegment 'segment'
+	if roomAbove(__Raw.loadAddress(stack, offset: centralTopOffset)) < slots and __Raw.loadAddress(pages, offset: pagesSegmentOffset) == __Raw.nullAddress() 'segment'
 		unlockHeap(pages, offset: pagesCentralLockOffset)
 		let made = pageAlloc(pages, count: 1, zeroFrom: 0, zeroTo: 0)
 		lockCentral(pages)
 		loose = spareSegment(pages, segment: made)
 	end 'segment'
 	stackCentral(pages, stack: stack, from: from, slots: slots)
-	if __Raw.loadAcquire(pages, offset: pagesMonitoredOffset) == unset then countSlots(central, key: key, slots: slots)
+	if __Raw.loadAcquireAt(pages, offset: pagesMonitoredOffset) == unset then countSlots(central, key: key, slots: slots)
 	unlockHeap(pages, offset: pagesCentralLockOffset)
 	freeSegment(pages, segment: loose)
-	let kept = __Raw.wrappingSub(__Raw.wrappingSub(top, right: base), right: bytes)
-	if kept != 0 then moveForward(__Raw.wrappingAdd(from, right: bytes), target: from, count: kept)
-	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: bytes))
+	let kept = __Raw.wrappingSub(__Raw.addressDistance(top, low: base), right: bytes)
+	if kept != 0 then moveForward(__Raw.displace(from, bytes: bytes), target: from, count: kept)
+	__Raw.storeAddress(heap, offset: key, value: __Raw.displaceBack(top, bytes: bytes))
 	_ = addWord(heap, offset: heapOutOffset, change: __Raw.wrappingSub(0, right: slots))
 	return 0
 end 'giveCentralOnWorker'
 
-function stackBase(heap Count, key Count) returns Count
-	return __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapBasesOffset))
+function stackBase(heap __Address, key Count) returns __Address
+	return __Raw.loadAddress(heap, offset: __Raw.wrappingAdd(key, right: heapBasesOffset))
 end 'stackBase'
 
 // stackHeld is the bytes of the slots that the stack of key in heap holds, above its zero word.
-function stackHeld(heap Count, key Count) returns Count
-	return __Raw.wrappingSub(__Raw.loadWord(heap, offset: key), right: stackBase(heap, key: key))
+function stackHeld(heap __Address, key Count) returns Count
+	return __Raw.addressDistance(__Raw.loadAddress(heap, offset: key), low: stackBase(heap, key: key))
 end 'stackHeld'
 
 // takeCentral moves a batch of key, or what the central record holds of it where that is less, onto heap's stack of key,
@@ -1111,15 +1111,15 @@ end 'stackHeld'
 // touches none, since its own bytes are missing from the counts of its pages. Where none is left the caller carves and the next miss
 // looks at the next batch, so no alloc looks at more than one: Go's mcentral.cacheSpan (mcentral.go) sweeps at most spanBudget
 // spans, 100, before it grows by a span, and what a caller carves here is one slot. The heap's stack gets its room before the hold.
-function takeCentral(heap Count, key Count) returns bool
-	if __Raw.loadAcquire(centralStack(centralOf(heap), key: key), offset: centralHeldOffset) == 0 then return false
-	return callWithWords(__Raw.codeAddress("takeCentralOnWorker"), first: heap, second: key, third: 0, fourth: 0) != 0
+function takeCentral(heap __Address, key Count) returns bool
+	if __Raw.loadAcquireAt(centralStack(centralOf(heap), key: key), offset: centralHeldOffset) == 0 then return false
+	return callWithWords(__Raw.codeOf("takeCentralOnWorker"), first: heap, second: key, third: 0, fourth: 0) != 0
 end 'takeCentral'
 
 // takeCentralOnWorker is takeCentral once the record is found to hold slots of the class, and answers 1 where it moved any.
-function takeCentralOnWorker(call Count) returns Count
-	let heap = __Raw.loadWord(call, offset: callFirstOffset)
-	let key = __Raw.loadWord(call, offset: callSecondOffset)
+function takeCentralOnWorker(call __Address) returns Count
+	let heap = __Raw.loadAddress(call, offset: callFirstOffset)
+	let key = __Raw.loadWordAt(call, offset: callSecondOffset)
 	let central = centralOf(heap)
 	let stack = centralStack(central, key: key)
 	var left = batchSlots(heap, key: key) as Count
@@ -1128,11 +1128,11 @@ function takeCentralOnWorker(call Count) returns Count
 	let pages = heapPages(heap)
 	let slotBytes = slotBytesOf(central, key: key)
 	var to = base
-	var loose = noSegment
+	var loose = __Raw.nullAddress()
 	lockCentral(pages)
-	let claimed = __Raw.loadWord(pages, offset: pagesClaimedOffset) != 0
-	while left != 0 and __Raw.loadWord(stack, offset: centralHeldOffset) != 0 'stretches'
-		let top = __Raw.loadWord(stack, offset: centralTopOffset)
+	let claimed = __Raw.loadWordAt(pages, offset: pagesClaimedOffset) != 0
+	while left != 0 and __Raw.loadWordAt(stack, offset: centralHeldOffset) != 0 'stretches'
+		let top = __Raw.loadAddress(stack, offset: centralTopOffset)
 		let uncounted = uncountedSlots(stack)
 		var slots = lesser(left, right: slotsUpTo(top))
 		if uncounted != 0 'above'
@@ -1141,24 +1141,24 @@ function takeCentralOnWorker(call Count) returns Count
 			slots = 1
 		end 'one'
 		let bytes = addressesBytes(slots)
-		let from = __Raw.wrappingSub(__Raw.wrappingAdd(top, right: wordBytes), right: bytes)
-		if uncounted == 0 and claimed and touchesClaimed(pages, box: __Raw.loadWord(top, offset: 0), slotBytes: slotBytes) 'dropped'
-			sanitizeSlotDropped(pages, box: __Raw.loadWord(top, offset: 0))
+		let from = __Raw.displaceBack(__Raw.displace(top, bytes: __Raw.addressStride()), bytes: bytes)
+		if uncounted == 0 and claimed and touchesClaimed(pages, box: __Raw.loadAddress(top, offset: 0), slotBytes: slotBytes) 'dropped'
+			sanitizeSlotDropped(pages, box: __Raw.loadAddress(top, offset: 0))
 		end 'dropped' else 'moved'
 			if uncounted == 0 then coverSlots(central, key: key, from: from, bytes: bytes, covering: false)
-			copyBytes(from, target: __Raw.wrappingAdd(to, right: wordBytes), count: bytes)
-			to = __Raw.wrappingAdd(to, right: bytes)
+			copyBytes(from, target: __Raw.displace(to, bytes: __Raw.addressStride()), count: bytes)
+			to = __Raw.displace(to, bytes: bytes)
 		end 'moved'
 		let emptied = lowerTop(pages, stack: stack, slots: slots)
-		if emptied != noSegment then loose = emptied
+		if emptied != __Raw.nullAddress() then loose = emptied
 		left = __Raw.wrappingSub(left, right: slots)
 	end 'stretches'
-	if claimed and key == __Raw.loadWord(pages, offset: pagesTrimKeyOffset) then boundWalk(pages, stack: stack)
+	if claimed and key == __Raw.loadWordAt(pages, offset: pagesTrimKeyOffset) then boundWalk(pages, stack: stack)
 	unlockHeap(pages, offset: pagesCentralLockOffset)
 	freeSegment(pages, segment: loose)
 	if to == base then return 0
-	__Raw.storeWord(heap, offset: key, value: to)
-	_ = addWord(heap, offset: heapOutOffset, change: __Raw.wrappingSub(to, right: base) shr wordBytesShift)
+	__Raw.storeAddress(heap, offset: key, value: to)
+	_ = addWord(heap, offset: heapOutOffset, change: __Raw.addressDistance(to, low: base) / __Raw.addressStride())
 	return 1
 end 'takeCentralOnWorker'
 
@@ -1173,60 +1173,60 @@ end 'takeCentralOnWorker'
 // centralStacksEnd is where the last stack ends in the central record.
 let centralStacksEnd = centralStacksOffset + (lastKey / classStepBytes + 1) * centralStackBytes
 
-// noSegment is no segment and noPlace no place of a slot, those of a stack that holds none.
-let noSegment = 0 as Count
-
-let noPlace = 0 as Count
+// A stack of the central record that holds no slot has neither a top place nor a base segment. The null address says
+// so in both words, and stands for the segment above or below one that has none, for the place below a stack's lowest
+// and for a list of spare segments that holds none. A word of a segment that no stack has, a spare one, holds the
+// count of the spares where a stack's holds the segment above it.
 
 // centralStack is the central record's stack of the class of key.
-function centralStack(central Count, key Count) returns Count
+function centralStack(central __Address, key Count) returns __Address
 	let past = try (key shr classStepShift) * centralStackBytes otherwise panic("heap: a class past the last")
-	return __Raw.wrappingAdd(__Raw.wrappingAdd(central, right: centralStacksOffset), right: past)
+	return __Raw.displace(__Raw.displace(central, bytes: centralStacksOffset), bytes: past)
 end 'centralStack'
 
 // uncountedSlots is how many slots a stack of the central record holds above its mark.
-function uncountedSlots(stack Count) returns Count
-	return __Raw.wrappingSub(__Raw.loadWord(stack, offset: centralHeldOffset), right: __Raw.loadWord(stack, offset: centralCountedOffset))
+function uncountedSlots(stack __Address) returns Count
+	return __Raw.wrappingSub(__Raw.loadWordAt(stack, offset: centralHeldOffset), right: __Raw.loadWordAt(stack, offset: centralCountedOffset))
 end 'uncountedSlots'
 
-function segmentOf(place Count) returns Count
-	return __Raw.wrappingSub(place, right: place and pageMask)
+function segmentOf(place __Address) returns __Address
+	return __Raw.displaceBack(place, bytes: __Raw.addressBits(place) and pageMask)
 end 'segmentOf'
 
 // placeAbove is the place above a place, which is not its stack's top.
-function placeAbove(place Count) returns Count
-	let above = __Raw.wrappingAdd(place, right: wordBytes)
-	if (above and pageMask) != 0 then return above
-	return firstPlace(__Raw.loadWord(segmentOf(place), offset: segmentAboveOffset))
+function placeAbove(place __Address) returns __Address
+	let above = __Raw.displace(place, bytes: __Raw.addressStride())
+	if (__Raw.addressBits(above) and pageMask) != 0 then return above
+	return firstPlace(__Raw.loadAddress(segmentOf(place), offset: segmentAboveOffset))
 end 'placeAbove'
 
-// placeBelow is the place below a place, or noPlace below its stack's lowest.
-function placeBelow(place Count) returns Count
-	if (place and pageMask) != segmentSlotsOffset then return __Raw.wrappingSub(place, right: wordBytes)
-	let below = __Raw.loadWord(segmentOf(place), offset: segmentBelowOffset)
-	if below == noSegment then return noPlace
-	return __Raw.wrappingAdd(below, right: pageBytes - wordBytes)
+// placeBelow is the place below a place, or the null address below its stack's lowest.
+function placeBelow(place __Address) returns __Address
+	if (__Raw.addressBits(place) and pageMask) != segmentSlotsOffset then return __Raw.displaceBack(place, bytes: __Raw.addressStride())
+	let below = __Raw.loadAddress(segmentOf(place), offset: segmentBelowOffset)
+	if below == __Raw.nullAddress() then return __Raw.nullAddress()
+	return __Raw.displace(below, bytes: pageBytes - __Raw.addressStride())
 end 'placeBelow'
 
 // firstPlace is the place of a segment's lowest slot.
-function firstPlace(segment Count) returns Count
-	return __Raw.wrappingAdd(segment, right: segmentSlotsOffset)
+function firstPlace(segment __Address) returns __Address
+	return __Raw.displace(segment, bytes: segmentSlotsOffset)
 end 'firstPlace'
 
 // slotsUpTo is how many slots a segment holds up to a place, that one among them, and roomAbove how many more it has room for, none
-// above noPlace.
-function slotsUpTo(place Count) returns Count
-	return __Raw.wrappingSub(place and pageMask, right: segmentSlotsOffset - wordBytes) shr wordBytesShift
+// above the null address.
+function slotsUpTo(place __Address) returns Count
+	return __Raw.wrappingSub(__Raw.addressBits(place) and pageMask, right: segmentSlotsOffset - __Raw.addressStride()) / __Raw.addressStride()
 end 'slotsUpTo'
 
-function roomAbove(place Count) returns Count
-	if place == noPlace then return 0
-	return __Raw.wrappingSub(pageBytes - wordBytes, right: place and pageMask) shr wordBytesShift
+function roomAbove(place __Address) returns Count
+	if place == __Raw.nullAddress() then return 0
+	return __Raw.wrappingSub(pageBytes - __Raw.addressStride(), right: __Raw.addressBits(place) and pageMask) / __Raw.addressStride()
 end 'roomAbove'
 
 // addressesBytes is the bytes of the addresses of a number of slots of a batch.
 function addressesBytes(slots Count) returns Count
-	return try slots * wordBytes otherwise panic("heap: more slots than addresses")
+	return try slots * __Raw.addressStride() otherwise panic("heap: more slots than addresses")
 end 'addressesBytes'
 
 function lesser(left Count, right Count) returns Count
@@ -1235,92 +1235,92 @@ end 'lesser'
 
 // stackCentral puts the slots whose addresses start at from on a stack of the central record. A spare segment is there where the top one
 // has not the room.
-function stackCentral(pages Count, stack Count, from Count, slots Count)
-	var top = __Raw.loadWord(stack, offset: centralTopOffset)
+function stackCentral(pages __Address, stack __Address, from __Address, slots Count)
+	var top = __Raw.loadAddress(stack, offset: centralTopOffset)
 	var source = from
 	var left = slots
 	while left != 0 'segments'
 		if roomAbove(top) == 0 then top = addSegment(pages, stack: stack, top: top)
 		let count = lesser(left, right: roomAbove(top))
 		let bytes = addressesBytes(count)
-		copyBytes(source, target: __Raw.wrappingAdd(top, right: wordBytes), count: bytes)
-		top = __Raw.wrappingAdd(top, right: bytes)
-		source = __Raw.wrappingAdd(source, right: bytes)
+		copyBytes(source, target: __Raw.displace(top, bytes: __Raw.addressStride()), count: bytes)
+		top = __Raw.displace(top, bytes: bytes)
+		source = __Raw.displace(source, bytes: bytes)
 		left = __Raw.wrappingSub(left, right: count)
 	end 'segments'
-	__Raw.storeWord(stack, offset: centralTopOffset, value: top)
+	__Raw.storeAddress(stack, offset: centralTopOffset, value: top)
 	_ = addShared(stack, offset: centralHeldOffset, change: slots)
 end 'stackCentral'
 
 // addSegment puts a spare segment above the one of a stack's top, and gives the word below its first slot.
-function addSegment(pages Count, stack Count, top Count) returns Count
-	let segment = __Raw.loadWord(pages, offset: pagesSegmentOffset)
-	if segment == noSegment then panic("a stack of the central record grows without a spare segment")
-	__Raw.storeWord(pages, offset: pagesSegmentOffset, value: __Raw.loadWord(segment, offset: segmentBelowOffset))
-	if top == noPlace 'lowest'
-		__Raw.storeWord(segment, offset: segmentBelowOffset, value: noSegment)
-		__Raw.storeWord(stack, offset: centralBaseOffset, value: segment)
+function addSegment(pages __Address, stack __Address, top __Address) returns __Address
+	let segment = __Raw.loadAddress(pages, offset: pagesSegmentOffset)
+	if segment == __Raw.nullAddress() then panic("a stack of the central record grows without a spare segment")
+	__Raw.storeAddress(pages, offset: pagesSegmentOffset, value: __Raw.loadAddress(segment, offset: segmentBelowOffset))
+	if top == __Raw.nullAddress() 'lowest'
+		__Raw.storeAddress(segment, offset: segmentBelowOffset, value: __Raw.nullAddress())
+		__Raw.storeAddress(stack, offset: centralBaseOffset, value: segment)
 	end 'lowest' else 'above'
-		__Raw.storeWord(segment, offset: segmentBelowOffset, value: segmentOf(top))
-		__Raw.storeWord(segmentOf(top), offset: segmentAboveOffset, value: segment)
+		__Raw.storeAddress(segment, offset: segmentBelowOffset, value: segmentOf(top))
+		__Raw.storeAddress(segmentOf(top), offset: segmentAboveOffset, value: segment)
 	end 'above'
-	return __Raw.wrappingSub(firstPlace(segment), right: wordBytes)
+	return __Raw.displaceBack(firstPlace(segment), bytes: __Raw.addressStride())
 end 'addSegment'
 
 // lowerTop takes the top slots of a stack of the central record off it, all of them in its top segment, and gives the segment that this
-// empties where there are spares enough (spareSegment), or noSegment. The caller frees it after the hold (freeSegment). The mark falls
+// empties where there are spares enough (spareSegment), or the null address. The caller frees it after the hold (freeSegment). The mark falls
 // with the slots below it.
-function lowerTop(pages Count, stack Count, slots Count) returns Count
-	let top = __Raw.loadWord(stack, offset: centralTopOffset)
+function lowerTop(pages __Address, stack __Address, slots Count) returns __Address
+	let top = __Raw.loadAddress(stack, offset: centralTopOffset)
 	let held = addShared(stack, offset: centralHeldOffset, change: __Raw.wrappingSub(0, right: slots))
 	let empties = slotsUpTo(top) == slots
-	let lowered = placeBelow(__Raw.wrappingSub(__Raw.wrappingAdd(top, right: wordBytes), right: addressesBytes(slots)))
-	__Raw.storeWord(stack, offset: centralTopOffset, value: lowered)
-	if __Raw.loadWord(stack, offset: centralCountedOffset) > held 'marked'
-		__Raw.storeWord(stack, offset: centralCountedOffset, value: held)
-		__Raw.storeWord(stack, offset: centralCountedPlaceOffset, value: lowered)
+	let lowered = placeBelow(__Raw.displaceBack(__Raw.displace(top, bytes: __Raw.addressStride()), bytes: addressesBytes(slots)))
+	__Raw.storeAddress(stack, offset: centralTopOffset, value: lowered)
+	if __Raw.loadWordAt(stack, offset: centralCountedOffset) > held 'marked'
+		__Raw.storeWordAt(stack, offset: centralCountedOffset, value: held)
+		__Raw.storeAddress(stack, offset: centralCountedPlaceOffset, value: lowered)
 	end 'marked'
-	if not empties then return noSegment
-	if lowered == noPlace then __Raw.storeWord(stack, offset: centralBaseOffset, value: noSegment)
+	if not empties then return __Raw.nullAddress()
+	if lowered == __Raw.nullAddress() then __Raw.storeAddress(stack, offset: centralBaseOffset, value: __Raw.nullAddress())
 	return spareSegment(pages, segment: segmentOf(top))
 end 'lowerTop'
 
 // spareSegments is how many spare segments there are. They are a list by the words that name the one below, and the word above of the
 // first holds their number.
-function spareSegments(pages Count) returns Count
-	let first = __Raw.loadWord(pages, offset: pagesSegmentOffset)
-	if first == noSegment then return 0
-	return __Raw.loadWord(first, offset: segmentAboveOffset)
+function spareSegments(pages __Address) returns Count
+	let first = __Raw.loadAddress(pages, offset: pagesSegmentOffset)
+	if first == __Raw.nullAddress() then return 0
+	return __Raw.loadWordAt(first, offset: segmentAboveOffset)
 end 'spareSegments'
 
-// spareSegment makes a page that no stack has a spare segment, and gives noSegment, or gives the page back where there are
+// spareSegment makes a page that no stack has a spare segment, and gives the null address, or gives the page back where there are
 // mostSpareSegments.
-function spareSegment(pages Count, segment Count) returns Count
+function spareSegment(pages __Address, segment __Address) returns __Address
 	let spares = spareSegments(pages)
 	if spares >= mostSpareSegments then return segment
-	__Raw.storeWord(segment, offset: segmentBelowOffset, value: __Raw.loadWord(pages, offset: pagesSegmentOffset))
-	__Raw.storeWord(segment, offset: segmentAboveOffset, value: __Raw.wrappingAdd(spares, right: 1))
-	__Raw.storeWord(pages, offset: pagesSegmentOffset, value: segment)
-	return noSegment
+	__Raw.storeAddress(segment, offset: segmentBelowOffset, value: __Raw.loadAddress(pages, offset: pagesSegmentOffset))
+	__Raw.storeWordAt(segment, offset: segmentAboveOffset, value: __Raw.wrappingAdd(spares, right: 1))
+	__Raw.storeAddress(pages, offset: pagesSegmentOffset, value: segment)
+	return __Raw.nullAddress()
 end 'spareSegment'
 
 // freeSegment gives the page of a segment that a hold of the central lock left over back to the page heap, once the hold has ended.
-function freeSegment(pages Count, segment Count)
-	if segment != noSegment then pageFree(pages, run: segment, count: 1)
+function freeSegment(pages __Address, segment __Address)
+	if segment != __Raw.nullAddress() then pageFree(pages, run: segment, count: 1)
 end 'freeSegment'
 
 // countSlots moves the mark of the central record's stack of key up over the next slots above it, no more than there are, and counts
 // them in the counts of their pages, under the central lock.
-function countSlots(central Count, key Count, slots Count)
+function countSlots(central __Address, key Count, slots Count)
 	let stack = centralStack(central, key: key)
 	var left = slots
 	while left != 0 'segments'
-		let marked = __Raw.loadWord(stack, offset: centralCountedPlaceOffset)
-		let from = firstPlace(__Raw.loadWord(stack, offset: centralBaseOffset)) if marked == noPlace else placeAbove(marked)
+		let marked = __Raw.loadAddress(stack, offset: centralCountedPlaceOffset)
+		let from = firstPlace(__Raw.loadAddress(stack, offset: centralBaseOffset)) if marked == __Raw.nullAddress() else placeAbove(marked)
 		let count = lesser(left, right: __Raw.wrappingAdd(roomAbove(from), right: 1))
 		let bytes = addressesBytes(count)
 		coverSlots(central, key: key, from: from, bytes: bytes, covering: true)
-		__Raw.storeWord(stack, offset: centralCountedPlaceOffset, value: __Raw.wrappingSub(__Raw.wrappingAdd(from, right: bytes), right: wordBytes))
+		__Raw.storeAddress(stack, offset: centralCountedPlaceOffset, value: __Raw.displaceBack(__Raw.displace(from, bytes: bytes), bytes: __Raw.addressStride()))
 		left = __Raw.wrappingSub(left, right: count)
 	end 'segments'
 	_ = addWord(stack, offset: centralCountedOffset, change: slots)
@@ -1340,27 +1340,27 @@ end 'countSlots'
 // coverSlots counts the slots of key that bytes of addresses at from hold in the counts of their pages, or takes them out, under the
 // central lock, which the other threads that spill or take wait for meanwhile: the arena is found once for all the slots after one
 // another that lie in it. The addresses lie in one segment.
-function coverSlots(central Count, key Count, from Count, bytes Count, covering bool)
+function coverSlots(central __Address, key Count, from __Address, bytes Count, covering bool)
 	let pages = heapPages(central)
 	let slotBytes = slotBytesOf(central, key: key)
 	var at = 0 as Count
 	while at < bytes 'arenas'
-		let arena = arenaOf(pages, address: __Raw.wrappingSub(__Raw.loadWord(from, offset: at), right: boxHeaderBytes))
-		let arenaBytes = runBytes(__Raw.loadWord(arena, offset: arenaPagesOffset))
+		let arena = arenaOf(pages, address: __Raw.displaceBack(__Raw.loadAddress(from, offset: at), bytes: boxHeaderBytes))
+		let arenaBytes = runBytes(__Raw.loadWordAt(arena, offset: arenaPagesOffset))
 		let counts = coveredPlace(arena, page: 0)
-		let firstBox = __Raw.wrappingAdd(arena, right: boxHeaderBytes)
+		let firstBox = __Raw.displace(arena, bytes: boxHeaderBytes)
 		while at < bytes 'slots'
-			let offset = __Raw.wrappingSub(__Raw.loadWord(from, offset: at), right: firstBox)
+			let offset = __Raw.addressDistance(__Raw.loadAddress(from, offset: at), low: firstBox)
 			if offset >= arenaBytes then break 'slots'
 			coverBytes(pages, counts: counts, offset: offset, bytes: slotBytes, covering: covering)
-			at = __Raw.wrappingAdd(at, right: wordBytes)
+			at = __Raw.wrappingAdd(at, right: __Raw.addressStride())
 		end 'slots'
 	end 'arenas'
 end 'coverSlots'
 
 // coverBytes adds a slot's bytes, or a chunk's end's, which start at offset in the arena of counts, to the counts of the pages they
 // lie in, or takes them out. They are at most a word more than a page and start at a word, so they lie in one page or two.
-function coverBytes(pages Count, counts Count, offset Count, bytes Count, covering bool)
+function coverBytes(pages __Address, counts __Address, offset Count, bytes Count, covering bool)
 	let page = offset shr pageShift
 	let past = __Raw.wrappingAdd(offset and pageMask, right: bytes)
 	if past <= pageBytes 'one'
@@ -1373,15 +1373,15 @@ function coverBytes(pages Count, counts Count, offset Count, bytes Count, coveri
 end 'coverBytes'
 
 // addCovered adds bytes to a page's count in counts, those of its arena, or takes them out, and keeps how many pages are covered whole.
-function addCovered(pages Count, counts Count, page Count, bytes Count, covering bool)
+function addCovered(pages __Address, counts __Address, page Count, bytes Count, covering bool)
 	let place = __Raw.wrappingAdd(page, right: page)
-	let before = __Raw.loadWord16(counts, offset: place)
+	let before = __Raw.loadWord16At(counts, offset: place)
 	if covering 'cover'
 		let after = __Raw.wrappingAdd(before, right: bytes)
-		__Raw.storeWord16(counts, offset: place, value: after)
+		__Raw.storeWord16At(counts, offset: place, value: after)
 		if after == pageBytes then _ = addShared(pages, offset: pagesCoveredOffset, change: 1)
 	end 'cover' else 'uncover'
-		__Raw.storeWord16(counts, offset: place, value: __Raw.wrappingSub(before, right: bytes))
+		__Raw.storeWord16At(counts, offset: place, value: __Raw.wrappingSub(before, right: bytes))
 		if before == pageBytes then _ = addShared(pages, offset: pagesCoveredOffset, change: stepDown)
 	end 'uncover'
 end 'addCovered'
@@ -1397,15 +1397,15 @@ end 'addCovered'
 // (pagesRoundSliceOffset): Go's sysmon wakes a goroutine for such work (bgscavenge), and here the monitor's other work waits for it.
 // It waits for no other thread's trim, which would keep that work longer. Whether the trim pays (trimPays) shows only once its first
 // phase has counted what the record holds, so one that does not ends there, in the same round.
-function trimRound(pages Count, starts bool) returns bool
+function trimRound(pages __Address, starts bool) returns bool
 	if not starts and not trimUnderWay(pages) then return false
 	if not tryLock(pages, offset: pagesTrimLockOffset) then return false
 	if starts and not trimUnderWay(pages) then beginTrim(pages)
-	let until = __Raw.wrappingAdd(monotonicNanos(), right: __Raw.loadWord(pages, offset: pagesRoundSliceOffset))
+	let until = __Raw.wrappingAdd(monotonicNanos(), right: __Raw.loadWordAt(pages, offset: pagesRoundSliceOffset))
 	var more = trimUnderWay(pages)
 	while more 'steps'
 		trimStep(pages)
-		let unclaimed = __Raw.loadWord(pages, offset: pagesTrimPhaseOffset) == trimClaims and __Raw.loadWord(pages, offset: pagesClaimedOffset) == 0
+		let unclaimed = __Raw.loadWordAt(pages, offset: pagesTrimPhaseOffset) == trimClaims and __Raw.loadWordAt(pages, offset: pagesClaimedOffset) == 0
 		if unclaimed and not trimPays(pages) then startPhase(pages, phase: trimIdle)
 		more = trimUnderWay(pages) and monotonicNanos() < until
 	end 'steps'
@@ -1417,21 +1417,21 @@ end 'trimRound'
 // trimPays is whether the covered pages are enough to pay for a trim (roundTrimDivisor) and are with the committed free ones more than
 // a release pass leaves (retainGoal): fewer are no more than the page heap would keep. The covered pages are all of them only
 // after the trim's first phase (countStep). The words are read without the locks they change under, since the trim reads its own again.
-function trimPays(pages Count) returns bool
-	let covered = __Raw.loadAcquire(pages, offset: pagesCoveredOffset)
-	if covered == 0 or covered < __Raw.loadAcquire(pages, offset: pagesInUseOffset) / roundTrimDivisor then return false
-	return __Raw.wrappingAdd(covered, right: __Raw.loadAcquire(pages, offset: pagesRetainedOffset)) > retainGoal(pages)
+function trimPays(pages __Address) returns bool
+	let covered = __Raw.loadAcquireAt(pages, offset: pagesCoveredOffset)
+	if covered == 0 or covered < __Raw.loadAcquireAt(pages, offset: pagesInUseOffset) / roundTrimDivisor then return false
+	return __Raw.wrappingAdd(covered, right: __Raw.loadAcquireAt(pages, offset: pagesRetainedOffset)) > retainGoal(pages)
 end 'trimPays'
 
 // trimCentral is a whole trim of the thread's own, a spill's or an explicit scavenge's, once it has finished the one under way: the
 // caller's covered pages may be none of those that one claimed. The trim's lock comes before the central record's and the page heap's,
 // and no thread that holds either of those waits for the trim's (pages.maxon), so the wait ends: for the monitor after a slice, since
 // the monitor waits for no trim.
-function trimCentral(pages Count)
-	_ = callOnWorkerStack(__Raw.codeAddress("trimCentralOnWorker"), word: pages)
+function trimCentral(pages __Address)
+	_ = callOnWorkerStack(__Raw.codeOf("trimCentralOnWorker"), word: pages)
 end 'trimCentral'
 
-function trimCentralOnWorker(pages Count) returns Count
+function trimCentralOnWorker(pages __Address) returns Count
 	lock(pages, offset: pagesTrimLockOffset)
 	finishTrim(pages)
 	beginTrim(pages)
@@ -1440,32 +1440,32 @@ function trimCentralOnWorker(pages Count) returns Count
 	return 0
 end 'trimCentralOnWorker'
 
-function finishTrim(pages Count)
+function finishTrim(pages __Address)
 	while trimUnderWay(pages) 'steps'
 		trimStep(pages)
 	end 'steps'
 end 'finishTrim'
 
-function trimUnderWay(pages Count) returns bool
-	return __Raw.loadAcquire(pages, offset: pagesTrimPhaseOffset) != trimIdle
+function trimUnderWay(pages __Address) returns bool
+	return __Raw.loadAcquireAt(pages, offset: pagesTrimPhaseOffset) != trimIdle
 end 'trimUnderWay'
 
-function beginTrim(pages Count)
+function beginTrim(pages __Address)
 	startPhase(pages, phase: trimCounts)
-	__Raw.storeWord(pages, offset: pagesTrimKeyOffset, value: 0)
+	__Raw.storeWordAt(pages, offset: pagesTrimKeyOffset, value: 0)
 end 'beginTrim'
 
 // startPhase starts a phase of the trim at the first page of the first arena, where the two that walk pages start.
-function startPhase(pages Count, phase Count)
-	__Raw.storeRelease(pages, offset: pagesTrimPhaseOffset, value: phase)
-	__Raw.storeWord(pages, offset: pagesTrimArenaOffset, value: pages)
-	__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: 0)
+function startPhase(pages __Address, phase Count)
+	__Raw.storeReleaseAt(pages, offset: pagesTrimPhaseOffset, value: phase)
+	__Raw.storeAddress(pages, offset: pagesTrimArenaOffset, value: pages)
+	__Raw.storeWordAt(pages, offset: pagesTrimPositionOffset, value: 0)
 end 'startPhase'
 
 // trimStep runs the next step of the trim under way, under the trim's lock.
-function trimStep(pages Count)
-	if (__Raw.loadAcquire(pages, offset: pagesTrimLockOffset) and mutexLocked) == 0 then panic("a step of a trim without the trim's lock")
-	let phase = __Raw.loadWord(pages, offset: pagesTrimPhaseOffset)
+function trimStep(pages __Address)
+	if (__Raw.loadAcquireAt(pages, offset: pagesTrimLockOffset) and mutexLocked) == 0 then panic("a step of a trim without the trim's lock")
+	let phase = __Raw.loadWordAt(pages, offset: pagesTrimPhaseOffset)
 	if phase == trimCounts 'counts'
 		countStep(pages)
 	end 'counts' else if phase == trimClaims 'claims'
@@ -1483,11 +1483,11 @@ end 'trimStep'
 // and passes over the classes that have none there, so a record that was given nothing costs one hold. Of a class it counts as many
 // slots as lay above its mark when it came to it: a program that goes on spilling would else keep the phase from its end. The phase ends
 // after the last class.
-function countStep(pages Count)
-	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
+function countStep(pages __Address)
+	let central = __Raw.loadAddress(pages, offset: pagesCentralOffset)
 	lockHeap(pages, offset: pagesCentralLockOffset)
-	var key = __Raw.loadWord(pages, offset: pagesTrimKeyOffset)
-	var due = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
+	var key = __Raw.loadWordAt(pages, offset: pagesTrimKeyOffset)
+	var due = __Raw.loadWordAt(pages, offset: pagesTrimPositionOffset)
 	var left = trimSlots
 	while left != 0 and key <= lastKey 'classes'
 		let uncounted = uncountedSlots(centralStack(central, key: key))
@@ -1501,28 +1501,28 @@ function countStep(pages Count)
 	if key > lastKey 'counted'
 		startPhase(pages, phase: trimClaims)
 	end 'counted' else 'more'
-		__Raw.storeWord(pages, offset: pagesTrimKeyOffset, value: key)
-		__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: due)
+		__Raw.storeWordAt(pages, offset: pagesTrimKeyOffset, value: key)
+		__Raw.storeWordAt(pages, offset: pagesTrimPositionOffset, value: due)
 	end 'more'
 	unlockTrimmed(pages)
 end 'countStep'
 
 // claimStep claims the covered pages of the next trimPages of an arena, in one hold of the central lock. The claims end with the last
 // arena, or once no page is covered. A page that a spill covers in what is already walked stays covered for the next trim.
-function claimStep(pages Count)
+function claimStep(pages __Address)
 	lockHeap(pages, offset: pagesCentralLockOffset)
-	let arena = __Raw.loadWord(pages, offset: pagesTrimArenaOffset)
-	var page = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
+	let arena = __Raw.loadAddress(pages, offset: pagesTrimArenaOffset)
+	var page = __Raw.loadWordAt(pages, offset: pagesTrimPositionOffset)
 	let past = trimWalkPast(arena, page: page)
-	let most = __Raw.loadWord(pages, offset: pagesCoveredOffset)
+	let most = __Raw.loadWordAt(pages, offset: pagesCoveredOffset)
 	var left = most
 	while page < past and left != 0 'runs'
 		left = __Raw.wrappingSub(left, right: recountRun(arena, past: past, from: pageBytes, to: claimedPage, page: page))
 	end 'runs'
-	__Raw.storeRelease(pages, offset: pagesCoveredOffset, value: left)
+	__Raw.storeReleaseAt(pages, offset: pagesCoveredOffset, value: left)
 	_ = addWord(pages, offset: pagesClaimedOffset, change: __Raw.wrappingSub(most, right: left))
 	if not passPages(pages, arena: arena, past: past, left: left) 'claimed'
-		if __Raw.loadWord(pages, offset: pagesClaimedOffset) == 0 'none'
+		if __Raw.loadWordAt(pages, offset: pagesClaimedOffset) == 0 'none'
 			startPhase(pages, phase: trimIdle)
 		end 'none' else 'some'
 			startPhase(pages, phase: trimDrops)
@@ -1536,13 +1536,13 @@ end 'claimStep'
 // has had it or trimWaiterNanos have passed. An unlock hands the lock to nobody (lock2): the trim would take it again before the
 // thread that the unlock woke runs, hold after hold. Go's bgsweep yields so between batches of spans (goschedIfBusy). The one lock the trim
 // holds meanwhile is its own, which no thread waits for that holds the central one. A program of one thread has no waiter.
-function unlockTrimmed(pages Count)
+function unlockTrimmed(pages __Address)
 	unlockHeap(pages, offset: pagesCentralLockOffset)
 	#if os(Windows) or os(Linux) or os(macOS)
-		let served = __Raw.loadAcquire(pages, offset: pagesCentralServedOffset)
-		if __Raw.loadAcquire(pages, offset: pagesCentralWaitsOffset) == served then return
+		let served = __Raw.loadAcquireAt(pages, offset: pagesCentralServedOffset)
+		if __Raw.loadAcquireAt(pages, offset: pagesCentralWaitsOffset) == served then return
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: trimWaiterNanos)
-		while __Raw.loadAcquire(pages, offset: pagesCentralServedOffset) == served and monotonicNanos() < until 'waiter'
+		while __Raw.loadAcquireAt(pages, offset: pagesCentralServedOffset) == served and monotonicNanos() < until 'waiter'
 			osyield()
 		end 'waiter'
 	#endif
@@ -1551,12 +1551,12 @@ end 'unlockTrimmed'
 // startClass starts the walk of the central record's stack of key, under the central lock. It ends at the stack's mark now, every
 // page being claimed: a slot above it, or pushed later, touches none, and a program that goes on spilling would else keep the walk from
 // its end.
-function startClass(pages Count, key Count)
-	let stack = centralStack(__Raw.loadWord(pages, offset: pagesCentralOffset), key: key)
-	__Raw.storeWord(pages, offset: pagesTrimKeyOffset, value: key)
-	__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: 0)
-	__Raw.storeWord(pages, offset: pagesTrimPlaceOffset, value: firstPlace(__Raw.loadWord(stack, offset: centralBaseOffset)))
-	__Raw.storeWord(pages, offset: pagesTrimEndOffset, value: __Raw.loadWord(stack, offset: centralCountedOffset))
+function startClass(pages __Address, key Count)
+	let stack = centralStack(__Raw.loadAddress(pages, offset: pagesCentralOffset), key: key)
+	__Raw.storeWordAt(pages, offset: pagesTrimKeyOffset, value: key)
+	__Raw.storeWordAt(pages, offset: pagesTrimPositionOffset, value: 0)
+	__Raw.storeAddress(pages, offset: pagesTrimPlaceOffset, value: firstPlace(__Raw.loadAddress(stack, offset: centralBaseOffset)))
+	__Raw.storeWordAt(pages, offset: pagesTrimEndOffset, value: __Raw.loadWordAt(stack, offset: centralCountedOffset))
 end 'startClass'
 
 // boundWalk lowers the end of the walk of stack, the trim's class, to the stack's mark, under the central lock, after slots have left the
@@ -1564,42 +1564,42 @@ end 'startClass'
 // (pagesTrimPlaceOffset) is still the stack's: without it a take could empty that segment, which is freed, and gives raise the stack past
 // the walk's place again. A slot below the end and above the walk's place is one that the walk has still to look at, so a drop that
 // puts a slot counted since the walk began in the place of another leaves the end where it is.
-function boundWalk(pages Count, stack Count)
-	let counted = __Raw.loadWord(stack, offset: centralCountedOffset)
-	if __Raw.loadWord(pages, offset: pagesTrimEndOffset) > counted then __Raw.storeWord(pages, offset: pagesTrimEndOffset, value: counted)
+function boundWalk(pages __Address, stack __Address)
+	let counted = __Raw.loadWordAt(stack, offset: centralCountedOffset)
+	if __Raw.loadWordAt(pages, offset: pagesTrimEndOffset) > counted then __Raw.storeWordAt(pages, offset: pagesTrimEndOffset, value: counted)
 end 'boundWalk'
 
 // dropStep takes those of the next trimSlots slots of a class that touch a claimed page off the central record's stack of it, in one
 // hold of the central lock. The last class's last hold ends the claims, no slot of the record touching a claimed page any more.
-function dropStep(pages Count)
-	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
-	let key = __Raw.loadWord(pages, offset: pagesTrimKeyOffset)
+function dropStep(pages __Address)
+	let central = __Raw.loadAddress(pages, offset: pagesCentralOffset)
+	let key = __Raw.loadWordAt(pages, offset: pagesTrimKeyOffset)
 	let stack = centralStack(central, key: key)
 	let slotBytes = slotBytesOf(central, key: key)
-	var position = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
-	var place = __Raw.loadWord(pages, offset: pagesTrimPlaceOffset)
-	var loose = noSegment
+	var position = __Raw.loadWordAt(pages, offset: pagesTrimPositionOffset)
+	var place = __Raw.loadAddress(pages, offset: pagesTrimPlaceOffset)
+	var loose = __Raw.nullAddress()
 	var looked = 0 as Count
 	lockHeap(pages, offset: pagesCentralLockOffset)
-	while position < __Raw.loadWord(pages, offset: pagesTrimEndOffset) and looked < trimSlots 'slots'
-		let box = __Raw.loadWord(place, offset: 0)
+	while position < __Raw.loadWordAt(pages, offset: pagesTrimEndOffset) and looked < trimSlots 'slots'
+		let box = __Raw.loadAddress(place, offset: 0)
 		if touchesClaimed(pages, box: box, slotBytes: slotBytes) 'dropped'
 			sanitizeSlotDropped(pages, box: box)
 			let emptied = dropCounted(pages, stack: stack, place: place)
-			if emptied != noSegment then loose = emptied
+			if emptied != __Raw.nullAddress() then loose = emptied
 			boundWalk(pages, stack: stack)
 		end 'dropped' else 'stays'
 			position = __Raw.wrappingAdd(position, right: 1)
-			if position < __Raw.loadWord(pages, offset: pagesTrimEndOffset) then place = placeAbove(place)
+			if position < __Raw.loadWordAt(pages, offset: pagesTrimEndOffset) then place = placeAbove(place)
 		end 'stays'
 		looked = __Raw.wrappingAdd(looked, right: 1)
 	end 'slots'
-	if position < __Raw.loadWord(pages, offset: pagesTrimEndOffset) 'more'
-		__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: position)
-		__Raw.storeWord(pages, offset: pagesTrimPlaceOffset, value: place)
+	if position < __Raw.loadWordAt(pages, offset: pagesTrimEndOffset) 'more'
+		__Raw.storeWordAt(pages, offset: pagesTrimPositionOffset, value: position)
+		__Raw.storeAddress(pages, offset: pagesTrimPlaceOffset, value: place)
 	end 'more' else if key == lastKey 'last'
-		__Raw.storeWord(pages, offset: pagesTrimLeftOffset, value: __Raw.loadWord(pages, offset: pagesClaimedOffset))
-		__Raw.storeWord(pages, offset: pagesClaimedOffset, value: 0)
+		__Raw.storeWordAt(pages, offset: pagesTrimLeftOffset, value: __Raw.loadWordAt(pages, offset: pagesClaimedOffset))
+		__Raw.storeWordAt(pages, offset: pagesClaimedOffset, value: 0)
 		startPhase(pages, phase: trimGives)
 	end 'last' else 'next'
 		startClass(pages, key: __Raw.wrappingAdd(key, right: classStepBytes))
@@ -1611,22 +1611,22 @@ end 'dropStep'
 // dropCounted takes the counted slot at a place off a stack of the central record, and gives the segment that this empties, as lowerTop
 // does: the last counted slot takes its place and the top slot that one's, so that the counted slots stay the lowest. One move would put
 // an uncounted slot below the mark.
-function dropCounted(pages Count, stack Count, place Count) returns Count
-	let marked = __Raw.loadWord(stack, offset: centralCountedPlaceOffset)
-	__Raw.storeWord(place, offset: 0, value: __Raw.loadWord(marked, offset: 0))
-	__Raw.storeWord(marked, offset: 0, value: __Raw.loadWord(__Raw.loadWord(stack, offset: centralTopOffset), offset: 0))
+function dropCounted(pages __Address, stack __Address, place __Address) returns __Address
+	let marked = __Raw.loadAddress(stack, offset: centralCountedPlaceOffset)
+	__Raw.storeAddress(place, offset: 0, value: __Raw.loadAddress(marked, offset: 0))
+	__Raw.storeAddress(marked, offset: 0, value: __Raw.loadAddress(__Raw.loadAddress(stack, offset: centralTopOffset), offset: 0))
 	_ = addWord(stack, offset: centralCountedOffset, change: stepDown)
-	__Raw.storeWord(stack, offset: centralCountedPlaceOffset, value: placeBelow(marked))
+	__Raw.storeAddress(stack, offset: centralCountedPlaceOffset, value: placeBelow(marked))
 	return lowerTop(pages, stack: stack, slots: 1)
 end 'dropCounted'
 
 // giveStep gives the claimed pages of the next trimPages of an arena back to the page heap, a run at a time: the counts change under the
 // central lock, as every count does, and the run is given back outside it.
-function giveStep(pages Count)
-	let arena = __Raw.loadWord(pages, offset: pagesTrimArenaOffset)
-	var page = __Raw.loadWord(pages, offset: pagesTrimPositionOffset)
+function giveStep(pages __Address)
+	let arena = __Raw.loadAddress(pages, offset: pagesTrimArenaOffset)
+	var page = __Raw.loadWordAt(pages, offset: pagesTrimPositionOffset)
 	let past = trimWalkPast(arena, page: page)
-	var left = __Raw.loadWord(pages, offset: pagesTrimLeftOffset)
+	var left = __Raw.loadWordAt(pages, offset: pagesTrimLeftOffset)
 	while page < past and left != 0 'runs'
 		lockHeap(pages, offset: pagesCentralLockOffset)
 		let run = recountRun(arena, past: past, from: claimedPage, to: uncoveredPage, page: page)
@@ -1634,7 +1634,7 @@ function giveStep(pages Count)
 		if run != 0 then pageFree(pages, run: pageAddress(arena, page: __Raw.wrappingSub(page, right: run)), count: run)
 		left = __Raw.wrappingSub(left, right: run)
 	end 'runs'
-	__Raw.storeWord(pages, offset: pagesTrimLeftOffset, value: left)
+	__Raw.storeWordAt(pages, offset: pagesTrimLeftOffset, value: left)
 	if passPages(pages, arena: arena, past: past, left: left) then return
 	if left != 0 then panic("a trim claimed more pages than the arenas hold")
 	startPhase(pages, phase: trimIdle)
@@ -1643,34 +1643,34 @@ end 'giveStep'
 // touchesClaimed is whether the slot of a counted box, of slotBytes with its header, touches a claimed page, under the central lock. A
 // slot that does is dropped: its bytes in a page that stays are still counted there, and no slot holds them again before that page
 // leaves too.
-function touchesClaimed(pages Count, box Count, slotBytes Count) returns bool
-	let slot = __Raw.wrappingSub(box, right: boxHeaderBytes)
+function touchesClaimed(pages __Address, box __Address, slotBytes Count) returns bool
+	let slot = __Raw.displaceBack(box, bytes: boxHeaderBytes)
 	let arena = arenaOf(pages, address: slot)
 	let counts = coveredPlace(arena, page: 0)
-	let last = __Raw.wrappingSub(__Raw.wrappingAdd(slot, right: slotBytes), right: 1)
+	let last = __Raw.displaceBack(__Raw.displace(slot, bytes: slotBytes), bytes: 1)
 	return countAt(counts, page: pageIndex(arena, address: slot)) == claimedPage or countAt(counts, page: pageIndex(arena, address: last)) == claimedPage
 end 'touchesClaimed'
 
 // countAt is the count of a page's covered bytes in counts, those of its arena.
-function countAt(counts Count, page Count) returns Count
-	return __Raw.loadWord16(counts, offset: __Raw.wrappingAdd(page, right: page))
+function countAt(counts __Address, page Count) returns Count
+	return __Raw.loadWord16At(counts, offset: __Raw.wrappingAdd(page, right: page))
 end 'countAt'
 
 // trimWalkPast is the page past the last one of arena that a step of a trim, which starts at page, looks at.
-function trimWalkPast(arena Count, page Count) returns Count
-	return lesser(__Raw.wrappingAdd(page, right: trimPages), right: __Raw.loadWord(arena, offset: arenaPagesOffset))
+function trimWalkPast(arena __Address, page Count) returns Count
+	return lesser(__Raw.wrappingAdd(page, right: trimPages), right: __Raw.loadWordAt(arena, offset: arenaPagesOffset))
 end 'trimWalkPast'
 
 // recountRun gives the count to to the next run of pages of arena from page on, below past, whose count of covered bytes is from. It
 // leaves page past the run and gives the run's length, 0 where page reached past first. The caller holds the central lock.
-function recountRun(arena Count, past Count, from Count, to Count, mutates page Count) returns Count
+function recountRun(arena __Address, past Count, from Count, to Count, mutates page Count) returns Count
 	let counts = coveredPlace(arena, page: 0)
 	while page < past and countAt(counts, page: page) != from 'others'
 		page = __Raw.wrappingAdd(page, right: 1)
 	end 'others'
 	let first = page
 	while page < past and countAt(counts, page: page) == from 'run'
-		__Raw.storeWord16(counts, offset: __Raw.wrappingAdd(page, right: page), value: to)
+		__Raw.storeWord16At(counts, offset: __Raw.wrappingAdd(page, right: page), value: to)
 		page = __Raw.wrappingAdd(page, right: 1)
 	end 'run'
 	return __Raw.wrappingSub(page, right: first)
@@ -1678,54 +1678,54 @@ end 'recountRun'
 
 // passPages moves the trim past the pages of arena below past, to the next arena once past is the arena's end, and says whether pages
 // are left to find, left of them, and an arena to find them in.
-function passPages(pages Count, arena Count, past Count, left Count) returns bool
-	if past < __Raw.loadWord(arena, offset: arenaPagesOffset) 'within'
-		__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: past)
+function passPages(pages __Address, arena __Address, past Count, left Count) returns bool
+	if past < __Raw.loadWordAt(arena, offset: arenaPagesOffset) 'within'
+		__Raw.storeWordAt(pages, offset: pagesTrimPositionOffset, value: past)
 		return left != 0
 	end 'within'
 	let next = arenaAfter(arena)
-	__Raw.storeWord(pages, offset: pagesTrimArenaOffset, value: next)
-	__Raw.storeWord(pages, offset: pagesTrimPositionOffset, value: 0)
-	return left != 0 and next != noArena
+	__Raw.storeAddress(pages, offset: pagesTrimArenaOffset, value: next)
+	__Raw.storeWordAt(pages, offset: pagesTrimPositionOffset, value: 0)
+	return left != 0 and next != __Raw.nullAddress()
 end 'passPages'
 
 // freeLarge takes a large box out of the count of heap, the freeing thread's, and keeps its run in heap for a large box to
 // come.
-function freeLarge(heap Count, box Count)
+function freeLarge(heap __Address, box __Address)
 	_ = addWord(heap, offset: heapOutOffset, change: stepDown)
-	let block = __Raw.wrappingSub(box, right: largeBoxPadBytes)
-	keepLarge(heap, block: block, length: __Raw.loadWord(block, offset: largeBoxLengthOffset))
+	let block = __Raw.displaceBack(box, bytes: largeBoxPadBytes)
+	keepLarge(heap, block: block, length: __Raw.loadWordAt(block, offset: largeBoxLengthOffset))
 end 'freeLarge'
 
 // boxCapacity is how many bytes a box holds, which may be more than alloc was asked for: the size of its class's slots, or
 // what a large box's run holds past its pad. A String that appends in place grows into it (strings.maxon).
-function boxCapacity(box Count) returns Count
-	let header = __Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0)
+function boxCapacity(box __Address) returns Count
+	let header = __Raw.loadWordAt(__Raw.displaceBack(box, bytes: boxHeaderBytes), offset: 0)
 	let key = header and heapKeyMask
 	if key == heapLargeKey 'large'
-		let block = __Raw.wrappingSub(box, right: largeBoxPadBytes)
-		return __Raw.wrappingSub(__Raw.loadWord(block, offset: largeBoxLengthOffset), right: largeBoxPadBytes)
+		let block = __Raw.displaceBack(box, bytes: largeBoxPadBytes)
+		return __Raw.wrappingSub(__Raw.loadWordAt(block, offset: largeBoxLengthOffset), right: largeBoxPadBytes)
 	end 'large'
-	return __Raw.loadWord(header and heapRecordMask, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset))
+	return __Raw.loadWordAt(__Raw.addressFromBits(header and heapRecordMask), offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset))
 end 'boxCapacity'
 
 // allocLarge is a box of more than largestSmallBytes, zeroed where zeroed says (alloc) and else as its memory held it
 // (allocUnzeroed, grownBox): a run that heap kept, zeroed whole, or else a new run of the page heap, which zeroes only the
 // pages that were written, with the header before the box. The run's first word holds its length, which boxCapacity reads
 // and giving it back takes.
-function allocLarge(heap Count, bytes LargeBoxBytes, zeroed bool) returns Count
+function allocLarge(heap __Address, bytes LargeBoxBytes, zeroed bool) returns __Address
 	_ = addWord(heap, offset: heapOutOffset, change: 1)
 	let length = largeBlockBytes(bytes as Count)
 	var block = takeKept(heap, length: length)
-	if block != noBox 'kept'
+	if block != __Raw.nullAddress() 'kept'
 		if zeroed then zeroRange(block, from: largeBoxPadBytes, count: bytes as ZeroedBytes)
 	end 'kept' else 'new'
 		let zeroTo = runEnd(bytes as Count, before: largeBoxPadBytes) if zeroed else largeBoxPadBytes
 		block = pageAlloc(heapPages(heap), count: length shr pageShift, zeroFrom: largeBoxPadBytes, zeroTo: zeroTo)
-		__Raw.storeWord(block, offset: largeBoxLengthOffset, value: length)
+		__Raw.storeWordAt(block, offset: largeBoxLengthOffset, value: length)
 	end 'new'
-	let box = __Raw.wrappingAdd(block, right: largeBoxPadBytes)
-	__Raw.storeWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0, value: __Raw.wrappingAdd(centralOf(heap), right: heapLargeKey))
+	let box = __Raw.displace(block, bytes: largeBoxPadBytes)
+	__Raw.storeWordAt(__Raw.displaceBack(box, bytes: boxHeaderBytes), offset: 0, value: __Raw.wrappingAdd(__Raw.addressBits(centralOf(heap)), right: heapLargeKey))
 	return box
 end 'allocLarge'
 
@@ -1744,34 +1744,34 @@ function largeBlockBytes(bytes Count) returns Count
 end 'largeBlockBytes'
 
 // takeKept takes out of heap's kept runs the shortest that holds length bytes and is at most a quarter longer, so that a
-// box never holds much more than it needs, or gives noBox.
-function takeKept(heap Count, length Count) returns Count
+// box never holds much more than it needs, or gives the null address.
+function takeKept(heap __Address, length Count) returns __Address
 	// No kept run is longer than largeKeptBytes, and a length past it would wrap longest.
-	if length > largeKeptBytes then return noBox
+	if length > largeKeptBytes then return __Raw.nullAddress()
 	let longest = __Raw.wrappingAdd(length, right: length shr largeKeptWasteShift)
 	var best = noSlot
 	var bestLength = 0 as Count
 	var at = heapLargeSlotsOffset
 	while at < heapRecordBytes 'slots'
-		let block = __Raw.loadWord(heap, offset: at)
-		if block != noBox 'kept'
-			let held = __Raw.loadWord(block, offset: largeBoxLengthOffset)
+		let block = __Raw.loadAddress(heap, offset: at)
+		if block != __Raw.nullAddress() 'kept'
+			let held = __Raw.loadWordAt(block, offset: largeBoxLengthOffset)
 			if held >= length and held <= longest and (best == noSlot or held < bestLength) 'fits'
 				best = at
 				bestLength = held
 			end 'fits'
 		end 'kept'
-		at = __Raw.wrappingAdd(at, right: wordBytes)
+		at = __Raw.wrappingAdd(at, right: __Raw.addressStride())
 	end 'slots'
-	if best == noSlot then return noBox
+	if best == noSlot then return __Raw.nullAddress()
 	return unkeptRun(heap, slot: best)
 end 'takeKept'
 
 // unkeptRun takes the run that a slot of heap's kept runs holds out of it, and gives it.
-function unkeptRun(heap Count, slot Count) returns Count
-	let block = __Raw.loadWord(heap, offset: slot)
-	__Raw.storeWord(heap, offset: slot, value: noBox)
-	_ = addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: __Raw.loadWord(block, offset: largeBoxLengthOffset)))
+function unkeptRun(heap __Address, slot Count) returns __Address
+	let block = __Raw.loadAddress(heap, offset: slot)
+	__Raw.storeAddress(heap, offset: slot, value: __Raw.nullAddress())
+	_ = addWord(heap, offset: heapLargeKeptOffset, change: __Raw.wrappingSub(0, right: __Raw.loadWordAt(block, offset: largeBoxLengthOffset)))
 	return block
 end 'unkeptRun'
 
@@ -1779,86 +1779,86 @@ end 'unkeptRun'
 // at most largeKeptBytes in all: a longer run goes straight back to the page heap, and to make room the heap gives back the
 // runs it kept, round its slots, so the one kept longest goes first and a heap that frees much holds no more than the
 // bound.
-function keepLarge(heap Count, block Count, length Count)
+function keepLarge(heap __Address, block __Address, length Count)
 	if length > largeKeptBytes 'long'
 		pageFree(heapPages(heap), run: block, count: length shr pageShift)
 		return
 	end 'long'
 	var free = emptySlot(heap)
-	while free == noSlot or __Raw.wrappingAdd(__Raw.loadWord(heap, offset: heapLargeKeptOffset), right: length) > largeKeptBytes 'room'
-		let victim = __Raw.loadWord(heap, offset: heapLargeVictimOffset)
-		var next = __Raw.wrappingAdd(victim, right: wordBytes)
+	while free == noSlot or __Raw.wrappingAdd(__Raw.loadWordAt(heap, offset: heapLargeKeptOffset), right: length) > largeKeptBytes 'room'
+		let victim = __Raw.loadWordAt(heap, offset: heapLargeVictimOffset)
+		var next = __Raw.wrappingAdd(victim, right: __Raw.addressStride())
 		if next == heapRecordBytes then next = heapLargeSlotsOffset
-		__Raw.storeWord(heap, offset: heapLargeVictimOffset, value: next)
-		if __Raw.loadWord(heap, offset: victim) != noBox 'giveBack'
+		__Raw.storeWordAt(heap, offset: heapLargeVictimOffset, value: next)
+		if __Raw.loadAddress(heap, offset: victim) != __Raw.nullAddress() 'giveBack'
 			giveBackKept(heap, slot: victim)
 			if free == noSlot then free = victim
 		end 'giveBack'
 	end 'room'
-	__Raw.storeWord(heap, offset: free, value: block)
+	__Raw.storeAddress(heap, offset: free, value: block)
 	_ = addWord(heap, offset: heapLargeKeptOffset, change: length)
 end 'keepLarge'
 
 // releaseKept gives every run that a thread's heap keeps back to the page heap: the thread stops for want of work, and an
 // idle thread holds no memory for runs to come, which the page heap's release pass can then give back to the system.
-function releaseKept(heap Count)
-	if heap == noHeap or __Raw.loadWord(heap, offset: heapLargeKeptOffset) == 0 then return
+function releaseKept(heap __Address)
+	if heap == __Raw.nullAddress() or __Raw.loadWordAt(heap, offset: heapLargeKeptOffset) == 0 then return
 	var at = heapLargeSlotsOffset
 	while at < heapRecordBytes 'slots'
-		if __Raw.loadWord(heap, offset: at) != noBox then giveBackKept(heap, slot: at)
-		at = __Raw.wrappingAdd(at, right: wordBytes)
+		if __Raw.loadAddress(heap, offset: at) != __Raw.nullAddress() then giveBackKept(heap, slot: at)
+		at = __Raw.wrappingAdd(at, right: __Raw.addressStride())
 	end 'slots'
 end 'releaseKept'
 
 // giveBackKept gives the run that a slot of heap's kept runs holds back to the page heap.
-function giveBackKept(heap Count, slot Count)
+function giveBackKept(heap __Address, slot Count)
 	let block = unkeptRun(heap, slot: slot)
-	let length = __Raw.loadWord(block, offset: largeBoxLengthOffset)
+	let length = __Raw.loadWordAt(block, offset: largeBoxLengthOffset)
 	pageFree(heapPages(heap), run: block, count: length shr pageShift)
 end 'giveBackKept'
 
 // emptySlot is the offset of a slot of heap's kept large runs that holds none, or noSlot.
-function emptySlot(heap Count) returns Count
+function emptySlot(heap __Address) returns Count
 	var at = heapLargeSlotsOffset
 	while at < heapRecordBytes 'slots'
-		if __Raw.loadWord(heap, offset: at) == noBox then return at
-		at = __Raw.wrappingAdd(at, right: wordBytes)
+		if __Raw.loadAddress(heap, offset: at) == __Raw.nullAddress() then return at
+		at = __Raw.wrappingAdd(at, right: __Raw.addressStride())
 	end 'slots'
 	return noSlot
 end 'emptySlot'
 
 // keep is a zeroed block of the page heap that the runtime keeps until the process ends, such as a thread's context and a
 // processor, which no program drops: it is not one of the program's boxes, so the leak check does not count it.
-function keep(bytes Count) returns Count
+function keep(bytes Count) returns __Address
 	return pageAlloc(runningPages(), count: pagesFor(bytes), zeroFrom: 0, zeroTo: bytes)
 end 'keep'
 
 // unkeep gives back a block of a number of bytes that keep made, which nothing reads again, as a grown table's old one.
-function unkeep(block Count, bytes Count)
+function unkeep(block __Address, bytes Count)
 	pageFree(runningPages(), run: block, count: pagesFor(bytes))
 end 'unkeep'
 
 // onceRecord is the record of the words made once for the process, each at its offset in the scheduler's record,
 // which it is wherever the scheduler can be made. It is a dispatch of its own, as schedulerOf is, rather than a call of that,
 // so that it is copied into its callers.
-function onceRecord() returns Count
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler != noScheduler then return scheduler
+function onceRecord() returns __Address
+	let context = __Raw.threadContextRecord()
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler != __Raw.nullAddress() then return scheduler
 	return makeOnceRecord(context)
 end 'onceRecord'
 
 #if os(Windows) or os(Linux) or os(macOS)
-	function makeOnceRecord(context Count) returns Count
+	function makeOnceRecord(context __Address) returns __Address
 		return makeScheduler(context)
 	end 'makeOnceRecord'
 #endif
 
 // keptOnce publishes a table of bytes that keep made at an offset of onceRecord, where the first thread to make one wins:
 // it gives the table published there, and a thread late with its own gives that copy back.
-function keptOnce(offset Count, made Count, bytes Count) returns Count
-	let first = __Raw.compareExchange(onceRecord(), offset: offset, expected: 0, desired: made)
-	if first == 0 then return made
+function keptOnce(offset Count, made __Address, bytes Count) returns __Address
+	let first = __Raw.compareExchangeAddress(onceRecord(), offset: offset, expected: __Raw.nullAddress(), desired: made)
+	if first == __Raw.nullAddress() then return made
 	unkeep(made, bytes: bytes)
 	return first
 end 'keptOnce'
@@ -1866,13 +1866,13 @@ end 'keptOnce'
 // carvedIndex is the first index of a run of new records of a segmented table whose lock the caller holds: the count of records
 // the table has carved, which it steps by the run. A program that needs more than the table holds misuses the runtime
 // (runtimeFatal), and the lock is let go first. A table's capacity is a multiple of its runs.
-function carvedIndex(table Count, carvedOffset Count, records Count, lockOffset Count, capacity Count, full String) returns Count
-	let index = __Raw.loadWord(table, offset: carvedOffset)
+function carvedIndex(table __Address, carvedOffset Count, records Count, lockOffset Count, capacity Count, full String) returns Count
+	let index = __Raw.loadWordAt(table, offset: carvedOffset)
 	if index >= capacity 'full'
 		unlock(table, offset: lockOffset)
 		runtimeFatal(full)
 	end 'full'
-	__Raw.storeWord(table, offset: carvedOffset, value: __Raw.wrappingAdd(index, right: records))
+	__Raw.storeWordAt(table, offset: carvedOffset, value: __Raw.wrappingAdd(index, right: records))
 	return index
 end 'carvedIndex'
 
@@ -1880,27 +1880,27 @@ end 'carvedIndex'
 // addresses of its segments, each of records records (1 shl shift), kept (keep) as the first of its records is taken. The
 // caller holds the table's lock, so one thread carves a segment, and the directory's word is stored with release, as a
 // reader that takes no lock finds a segment by it.
-function segmentRecord(directory Count, index Count, shift Count, records Count, recordBytes Count) returns Count
+function segmentRecord(directory __Address, index Count, shift Count, records Count, recordBytes Count) returns __Address
 	let at = try (index shr shift) * wordBytes otherwise panic("a segmented table past memory")
-	var segment = __Raw.loadWord(directory, offset: at)
-	if segment == 0 'carve'
+	var segment = __Raw.loadAddress(directory, offset: at)
+	if segment == __Raw.nullAddress() 'carve'
 		segment = keep(try records * recordBytes otherwise panic("a segment of a table past memory"))
-		__Raw.storeRelease(directory, offset: at, value: segment)
+		__Raw.storeAddressRelease(directory, offset: at, value: segment)
 	end 'carve'
 	let place = try (index and __Raw.wrappingSub(records, right: 1)) * recordBytes otherwise panic("a segment of a table past memory")
-	return __Raw.wrappingAdd(segment, right: place)
+	return __Raw.displace(segment, bytes: place)
 end 'segmentRecord'
 
 let framedClosureLostText = "a function value that lies in the frame of the function that lent it lost its last owner in what it was lent to; this is a fault of the compiler, not of the program"
 
 // neverCounted is whether a function value's box is one that no one counts, writes or frees: that of a function that captures
 // nothing, which lies in the executable's data. Its count is read as one that other threads add to is.
-function neverCounted(box Count) returns bool
-	return __Raw.loadAcquire(box, offset: closureCountOffset) == closureNeverCounted
+function neverCounted(box __Address) returns bool
+	return __Raw.loadAcquireAt(box, offset: closureCountOffset) == closureNeverCounted
 end 'neverCounted'
 
 // framedClosureLost is the drop word of every closure whose box lies in its maker's frame, which only the drop of its last owner
 // calls. Its maker owns it until its statement ends, so another owner let go of it that never had it, or kept it past that end.
-function framedClosureLost(_ Count)
+function framedClosureLost(_ __Address)
 	runtimeFatal(framedClosureLostText)
 end 'framedClosureLost'

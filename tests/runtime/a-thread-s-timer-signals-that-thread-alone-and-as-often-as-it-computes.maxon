@@ -40,51 +40,51 @@
 
 	let testWordsBytes = 72 as Count
 
-	function testThread(context Count)
+	function testThread(context __Address)
 		let words = testThreadArgument(context)
 		countProfSignals(words)
 		let start = clockNanosOf(linuxClockThreadCpu)
-		let timed = __Raw.loadWord(words, offset: testTimedOffset) != unset
+		let timed = __Raw.loadWordAt(words, offset: testTimedOffset) != unset
 		if timed 'timed'
 			if not ownTimerMade(testRate) then panic("the thread was refused a timer")
 		end 'timed'
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
-		storeTimespec(time, nanos: __Raw.loadWord(words, offset: testSleepOffset))
+		storeTimespec(time, nanos: __Raw.loadWordAt(words, offset: testSleepOffset))
 		while failed(sysNanosleep(time, remaining: time)) 'interrupted'
 			__Raw.spinPause()
 		end 'interrupted'
-		let compute = __Raw.loadWord(words, offset: testComputeOffset)
+		let compute = __Raw.loadWordAt(words, offset: testComputeOffset)
 		computeFor(compute)
 		while timed and __Raw.wrappingAdd(profSignals(words, offset: profOwnTimerOffset), right: 2) < compute / testPeriodNanos and __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start) < testMostNanos 'due'
 			computeFor(testTurnNanos)
 		end 'due'
 		ownTimerDeleted()
-		__Raw.storeWord(words, offset: testUsedOffset, value: __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start))
-		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
-		futexWake(__Raw.wrappingAdd(words, right: testDoneOffset), sleepers: 1)
+		__Raw.storeWordAt(words, offset: testUsedOffset, value: __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start))
+		__Raw.storeReleaseAt(words, offset: testDoneOffset, value: set)
+		futexWake(__Raw.addressBits(__Raw.displace(words, bytes: testDoneOffset)), sleepers: 1)
 		endTestThread(context)
 	end 'testThread'
 
-	function testStarted(compute Count, sleep Count, timed Count) returns Count
+	function testStarted(compute Count, sleep Count, timed Count) returns __Address
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		__Raw.storeWord(words, offset: testComputeOffset, value: compute)
-		__Raw.storeWord(words, offset: testSleepOffset, value: sleep)
-		__Raw.storeWord(words, offset: testTimedOffset, value: timed)
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testThread"), argument: words)
+		__Raw.storeWordAt(words, offset: testComputeOffset, value: compute)
+		__Raw.storeWordAt(words, offset: testSleepOffset, value: sleep)
+		__Raw.storeWordAt(words, offset: testTimedOffset, value: timed)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testThread"), argument: words)
 		return words
 	end 'testStarted'
 
-	function testEnded(words Count)
-		while __Raw.loadAcquire(words, offset: testDoneOffset) == unset 'runs'
-			futexWait(__Raw.wrappingAdd(words, right: testDoneOffset), value: unset)
+	function testEnded(words __Address)
+		while __Raw.loadAcquireAt(words, offset: testDoneOffset) == unset 'runs'
+			futexWait(__Raw.addressBits(__Raw.displace(words, bytes: testDoneOffset)), value: unset)
 		end 'runs'
 	end 'testEnded'
 
 	// testVerdict is what a thread's record says of the periods of its own timer, at least least and no more than its processor time
 	// holds, and of no other signal.
-	function testVerdict(words Count, least Count) returns String
-		let periods = __Raw.loadWord(words, offset: testUsedOffset) / testPeriodNanos
+	function testVerdict(words __Address, least Count) returns String
+		let periods = __Raw.loadWordAt(words, offset: testUsedOffset) / testPeriodNanos
 		let own = profSignals(words, offset: profOwnTimerOffset)
 		let others = __Raw.wrappingAdd(profSignals(words, offset: profOtherTimerOffset), right: __Raw.wrappingAdd(profSignals(words, offset: profItimerOffset), right: profSignals(words, offset: profOtherSenderOffset)))
 		if others != 0 then return "{others} signals that its timer did not send, and {own} of its own"
@@ -93,7 +93,7 @@
 	end 'testVerdict'
 
 	// testSilent is what a record that should hold no signal holds.
-	function testSilent(record Count) returns String
+	function testSilent(record __Address) returns String
 		var signals = 0 as Count
 		for offset in [profOwnTimerOffset, profOtherTimerOffset, profItimerOffset, profOtherSenderOffset] 'kinds'
 			signals = __Raw.wrappingAdd(signals, right: profSignals(record, offset: offset))

@@ -26,11 +26,11 @@ function main() returns ExitCode
 	let relay = newHandService()
 	let start = heldBy(relay)
 	let refill = alloc(2 * wordBytes)
-	__Raw.storeWord(refill, offset: receiverAt, value: receiver)
-	__Raw.storeWord(refill, offset: refillsAt, value: refills)
-	handPlace(relay, code: __Raw.codeAddress("passesOn"), word: receiver)
+	__Raw.storeAddress(refill, offset: receiverAt, value: receiver)
+	__Raw.storeWordAt(refill, offset: refillsAt, value: refills)
+	handPlace(relay, code: __Raw.codeOf("passesOn"), word: receiver)
 	for _ in 0 upto sources 'sources'
-		handPost(relay, code: __Raw.codeAddress("postsAgain"), word: refill)
+		handPost(relay, code: __Raw.codeOf("postsAgain"), word: refill)
 	end 'sources'
 	fills(relay, n: slowingLine - 1)
 	let tally = Tally.make(1)
@@ -42,11 +42,11 @@ function main() returns ExitCode
 	if startedOf(relay) != due then panic("the relay was muted after {startedOf(relay)} messages, and held {due} as its drain began")
 	let sent = __Raw.wrappingSub(placesOf(receiver), right: before)
 	if sent != sources + 1 then panic("the receiver was sent {sent} messages")
-	if __Raw.loadAcquire(relay, offset: servicePostedOffset) != sources then panic("a source is not queued on the muted relay")
+	if __Raw.loadAcquireAt(relay, offset: servicePostedOffset) != sources then panic("a source is not queued on the muted relay")
 	if waitsOn(relay, g: task) then panic("the mute kept the task")
 	_ = greenAwait(task)
 	far.goes()
-	watchUntil(__Raw.codeAddress("noneIsLeft"), argument: refill)
+	watchUntil(__Raw.codeAddress("noneIsLeft"), argument: __Raw.addressBits(refill))
 	endsByLast(relay)
 	if tally.count() != 1 then panic("the task's message was handled {tally.count()} times")
 	let passedOn = serviceMostOf(receiver)
@@ -63,26 +63,26 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function serviceMostOf(svc Count) returns Count
-	return __Raw.loadAcquire(svc, offset: serviceMostOffset)
+function serviceMostOf(svc __Address) returns Count
+	return __Raw.loadAcquireAt(svc, offset: serviceMostOffset)
 end 'serviceMostOf'
 
 // postsAgain is a posted message that sends one to the receiver and queues itself again.
-function postsAgain(record Count) returns Count
+function postsAgain(record __Address) returns Count
 	let refill = handWord(record)
-	let relay = __Raw.loadWord(record, offset: recordWordOffset(0))
-	if handTimerStarts(record) and __Raw.loadWord(refill, offset: refillsAt) != 0 'again'
-		_ = __Raw.atomicAdd(refill, offset: refillsAt, value: stepDown)
-		if __Raw.loadWord(refill, offset: refillsAt) == 0 then testStateChanged(schedulerOfThread())
-		if not handSend(__Raw.loadWord(refill, offset: receiverAt), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
-		handPost(relay, code: __Raw.codeAddress("postsAgain"), word: refill)
+	let relay = __Raw.loadAddress(record, offset: recordWordOffset(0))
+	if handTimerStarts(record) and __Raw.loadWordAt(refill, offset: refillsAt) != 0 'again'
+		_ = __Raw.atomicAddAt(refill, offset: refillsAt, value: stepDown)
+		if __Raw.loadWordAt(refill, offset: refillsAt) == 0 then testStateChanged(schedulerOfThread())
+		if not handSend(__Raw.loadAddress(refill, offset: receiverAt), code: __Raw.codeOf("doesNothing")) then panic("a send of a service is never refused")
+		handPost(relay, code: __Raw.codeOf("postsAgain"), word: refill)
 	end 'again'
 	handEnds(record)
 	return 0
 end 'postsAgain'
 
-function noneIsLeft(refill Count) returns Count
-	return set if __Raw.loadAcquire(refill, offset: refillsAt) == 0 else unset
+function noneIsLeft(refill __Address) returns Count
+	return set if __Raw.loadAcquireAt(refill, offset: refillsAt) == 0 else unset
 end 'noneIsLeft'
 
 // unsupported-targets: wasm32-wasi

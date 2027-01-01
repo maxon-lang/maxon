@@ -61,23 +61,23 @@ function ppoll(entries Count, count Count, time Count) returns Count
 	return __Raw.syscall5(linuxSysPpoll, arg1: entries, arg2: count, arg3: time, arg4: 0, arg5: linuxSignalMaskBytes)
 end 'ppoll'
 
-function made() returns Count
+function made() returns __Address
 	let pair = alloc(pairBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
 	return pair
 end 'made'
 
-function dropped(pair Count)
+function dropped(pair __Address)
 	closeIt(readerOf(pair))
 	closeIt(writerOf(pair))
 	free(pair)
 end 'dropped'
 
-function writeByte(pair Count)
-	if __Raw.syscall3(linuxSysWrite, arg1: writerOf(pair), arg2: pair, arg3: 1) != 1 then panic("a pipe was not written")
+function writeByte(pair __Address)
+	if __Raw.syscall3(linuxSysWrite, arg1: writerOf(pair), arg2: __Raw.addressBits(pair), arg3: 1) != 1 then panic("a pipe was not written")
 end 'writeByte'
 
-function readByte(pair Count)
+function readByte(pair __Address)
 	if __Raw.syscall3(linuxSysRead, arg1: readerOf(pair), arg2: __Raw.frameBuffer(wordBytes), arg3: 1) != 1 then panic("a pipe was not read")
 end 'readByte'
 
@@ -96,7 +96,7 @@ function told(entries Count, index Count) returns Count
 end 'told'
 
 function noTime() returns Count
-	let time = alloc(linuxTimespecBytes)
+	let time = __Raw.addressBits(alloc(linuxTimespecBytes))
 	storeTimespec(time, nanos: 0)
 	return time
 end 'noTime'
@@ -132,7 +132,7 @@ function looks()
 	print("ppoll: a negative fd is passed over: {answerName(passed)}, {told(entries, index: 0)}\n")
 	free(pair)
 	free(other)
-	free(time)
+	free(__Raw.addressFromBits(time))
 end 'looks'
 
 function times()
@@ -164,29 +164,29 @@ function refusals()
 	let short = __Raw.syscall5(linuxSysPpoll, arg1: entries, arg2: 1, arg3: time, arg4: mask, arg5: shortMaskBytes)
 	print("ppoll: a mask of a size other than 8, and one at an address that is not mapped: {answerName(short)}, {answerName(__Raw.syscall5(linuxSysPpoll, arg1: entries, arg2: 1, arg3: time, arg4: faultingAddress, arg5: linuxSignalMaskBytes))}\n")
 	print("ppoll: more fds than the process may have: {answerName(ppoll(entries, count: tooManyFds, time: time))}\n")
-	free(time)
+	free(__Raw.addressFromBits(time))
 end 'refusals'
 
 // waitsInPoll polls the fd of its record's argument for something to read, with no end, and leaves what it was told.
-function waitsInPoll(context Count) returns Count
+function waitsInPoll(context __Address) returns Count
 	let record = testThreadArgument(context)
 	let entries = __Raw.frameBuffer(linuxPollFdBytes)
-	asked(entries, index: 0, fd: __Raw.loadWord(record, offset: waitArgumentOffset), events: linuxPollIn)
+	asked(entries, index: 0, fd: __Raw.loadWordAt(record, offset: waitArgumentOffset), events: linuxPollIn)
 	beginWait(context)
 	let result = ppoll(entries, count: 1, time: 0)
-	__Raw.storeWord(record, offset: waitWordOffset, value: told(entries, index: 0))
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: told(entries, index: 0))
 	endWait(context, result: result)
 	return 0
 end 'waitsInPoll'
 
-function polling(fd Count) returns Count
+function polling(fd Count) returns __Address
 	let record = alloc(waitRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: fd)
 	return record
 end 'polling'
 
-function started(record Count) returns Count
-	return startWait(__Raw.codeAddress("waitsInPoll"), record: record)
+function started(record __Address) returns Count
+	return startWait(__Raw.codeOf("waitsInPoll"), record: record)
 end 'started'
 
 function waits()
@@ -195,14 +195,14 @@ function waits()
 	_ = started(first)
 	writeByte(pair)
 	let written = awaitWait(first)
-	print("ppoll: a wait ends with what is written: {answerName(written)}, {__Raw.loadWord(first, offset: waitWordOffset) == linuxPollIn}\n")
+	print("ppoll: a wait ends with what is written: {answerName(written)}, {__Raw.loadWordAt(first, offset: waitWordOffset) == linuxPollIn}\n")
 	readByte(pair)
 	free(first)
 	let second = polling(readerOf(pair))
 	_ = started(second)
 	closeIt(writerOf(pair))
 	let ended = awaitWait(second)
-	print("ppoll: a wait ends with the last writer: {answerName(ended)}, {__Raw.loadWord(second, offset: waitWordOffset) == linuxPollHup}\n")
+	print("ppoll: a wait ends with the last writer: {answerName(ended)}, {__Raw.loadWordAt(second, offset: waitWordOffset) == linuxPollHup}\n")
 	free(second)
 	closeIt(readerOf(pair))
 	free(pair)
@@ -212,7 +212,7 @@ function waits()
 	closeIt(readerOf(other))
 	writeByte(other)
 	let left = awaitWait(third)
-	print("ppoll: a wait on an fd that is closed meanwhile goes on, and is told so once its pipe is written: {answerName(left)}, POLLNVAL: {__Raw.loadWord(third, offset: waitWordOffset) == linuxPollNval}\n")
+	print("ppoll: a wait on an fd that is closed meanwhile goes on, and is told so once its pipe is written: {answerName(left)}, POLLNVAL: {__Raw.loadWordAt(third, offset: waitWordOffset) == linuxPollNval}\n")
 	free(third)
 	closeIt(writerOf(other))
 	free(other)
@@ -220,34 +220,34 @@ end 'waits'
 
 // letsThrough polls, for no time, with a mask that lets SIGUSR2 through, which its thread blocks and has pending, after SIGUSR1 where the
 // record's word says so.
-function letsThrough(context Count) returns Count
+function letsThrough(context __Address) returns Count
 	let record = testThreadArgument(context)
 	let entries = __Raw.frameBuffer(linuxPollFdBytes)
 	let time = __Raw.frameBuffer(linuxTimespecBytes)
 	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
 	storeTimespec(time, nanos: 0)
-	asked(entries, index: 0, fd: __Raw.loadWord(record, offset: waitArgumentOffset), events: linuxPollIn)
+	asked(entries, index: 0, fd: __Raw.loadWordAt(record, offset: waitArgumentOffset), events: linuxPollIn)
 	beginWait(context)
 	let blocked = signalSetBit(linuxSigusr1) or signalSetBit(linuxSigusr2)
 	_ = signalsBlockedWith(blocked)
-	if __Raw.loadWord(record, offset: waitWordOffset) != 0 then threadSignalled(__Raw.syscall0(linuxSysGettid), signal: linuxSigusr1)
+	if __Raw.loadWordAt(record, offset: waitWordOffset) != 0 then threadSignalled(__Raw.syscall0(linuxSysGettid), signal: linuxSigusr1)
 	threadSignalled(__Raw.syscall0(linuxSysGettid), signal: linuxSigusr2)
 	__Raw.storeWord(mask, offset: 0, value: signalSetBit(preemptionSignal))
 	let result = __Raw.syscall5(linuxSysPpoll, arg1: entries, arg2: 1, arg3: time, arg4: mask, arg5: linuxSignalMaskBytes)
 	if failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: mask, arg4: linuxSignalMaskBytes)) then panic("the mask of the thread was not read")
-	__Raw.storeWord(record, offset: waitWordOffset, value: __Raw.loadWord(mask, offset: 0))
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: __Raw.loadWord(mask, offset: 0))
 	if not unblockSignals(blocked) then panic("a signal was not let through again")
 	endWait(context, result: result)
 	return 0
 end 'letsThrough'
 
-function masked(pair Count, ignored bool) returns Count
+function masked(pair __Address, ignored bool) returns __Address
 	let record = polling(readerOf(pair))
-	__Raw.storeWord(record, offset: waitWordOffset, value: 1 if ignored else 0)
-	__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
-	__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: waitHandledOffset, value: 0)
-	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("letsThrough"), argument: record)
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: 1 if ignored else 0)
+	__Raw.storeWordAt(record, offset: waitReadyOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitDoneOffset, value: unset)
+	__Raw.storeWordAt(record, offset: waitHandledOffset, value: 0)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("letsThrough"), argument: record)
 	return record
 end 'masked'
 
@@ -256,17 +256,17 @@ function masks()
 	let pair = made()
 	let first = masked(pair, ignored: false)
 	let broke = awaitWait(first)
-	print("ppoll: a signal that the call's mask lets through ends one that does not wait: {__Raw.loadWord(first, offset: waitHandledOffset)} handler, {answerName(broke)}, and the thread blocks it again: {(__Raw.loadWord(first, offset: waitWordOffset) and signalSetBit(linuxSigusr2)) != 0}\n")
+	print("ppoll: a signal that the call's mask lets through ends one that does not wait: {__Raw.loadWordAt(first, offset: waitHandledOffset)} handler, {answerName(broke)}, and the thread blocks it again: {(__Raw.loadWordAt(first, offset: waitWordOffset) and signalSetBit(linuxSigusr2)) != 0}\n")
 	free(first)
 	ignoreSignal(linuxSigusr1)
 	let both = masked(pair, ignored: true)
 	let after = awaitWait(both)
-	print("ppoll: a signal with a handler, let through after one that is ignored: {__Raw.loadWord(both, offset: waitHandledOffset)} handler, {answerName(after)}\n")
+	print("ppoll: a signal with a handler, let through after one that is ignored: {__Raw.loadWordAt(both, offset: waitHandledOffset)} handler, {answerName(after)}\n")
 	free(both)
 	writeByte(pair)
 	let second = masked(pair, ignored: false)
 	let ready = awaitWait(second)
-	print("ppoll: what is ready is told before a signal that the call's mask lets through: {answerName(ready)}, {__Raw.loadWord(second, offset: waitHandledOffset)} handler\n")
+	print("ppoll: what is ready is told before a signal that the call's mask lets through: {answerName(ready)}, {__Raw.loadWordAt(second, offset: waitHandledOffset)} handler\n")
 	free(second)
 	dropped(pair)
 end 'masks'
@@ -277,7 +277,7 @@ function broken(how String)
 	let thread = started(record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("ppoll: a wait that a handler {how} SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	print("ppoll: a wait that a handler {how} SA_RESTART broke off: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	free(record)
 	dropped(pair)
 end 'broken'
@@ -290,7 +290,7 @@ function leftAlone()
 	threadSignalled(thread, signal: linuxSigusr2)
 	writeByte(pair)
 	let result = awaitWait(record)
-	print("ppoll: a wait that an ignored signal was sent to goes on to what is written: {answerName(result)}, {__Raw.loadWord(record, offset: waitWordOffset) == linuxPollIn}\n")
+	print("ppoll: a wait that an ignored signal was sent to goes on to what is written: {answerName(result)}, {__Raw.loadWordAt(record, offset: waitWordOffset) == linuxPollIn}\n")
 	free(record)
 	dropped(pair)
 end 'leftAlone'

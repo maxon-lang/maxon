@@ -26,27 +26,27 @@ function roundTripWrite(text String)
 end 'roundTripWrite'
 
 // roundTripAppend adds a text and its NUL to a blob of tokens.
-function roundTripAppend(blob Count, text String)
-	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+function roundTripAppend(blob __Address, text String)
+	appendBytesOf(blob, address: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: 0)
+	__Raw.storeByteAt(at, offset: 0, value: 0)
 end 'roundTripAppend'
 
 // roundTripCopy is a new string of the bytes of a span.
-function roundTripCopy(address Count, length Count) returns String
-	let room = __Raw.stringRoom(length)
+function roundTripCopy(address __Address, length Count) returns String
+	let room = __Raw.stringRoomAddress(length)
 	if length != 0 then copyBytes(address, target: room, count: length)
 	return stringOfRoom(room, length: length)
 end 'roundTripCopy'
 
 // roundTripDrop frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
-function roundTripDrop(args Count)
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+function roundTripDrop(args __Address)
+	let data = __Raw.loadAddress(args, offset: arrayDataOffset)
 	let count = collectionLength(args)
 	for index in 0 upto count 'each'
 		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
-			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		if not holdsInline(__Raw.heldStringLength(data, offset: offset)) 'room'
+			__Raw.freeStringRoomAt(__Raw.heldStringBytes(data, offset: offset))
 		end 'room'
 	end 'each'
 	free(data)
@@ -54,12 +54,12 @@ function roundTripDrop(args Count)
 end 'roundTripDrop'
 
 // roundTripChild prints each argument after the marker between brackets, one to a line.
-function roundTripChild(args Count) returns ExitCode
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+function roundTripChild(args __Address) returns ExitCode
+	let data = __Raw.loadAddress(args, offset: arrayDataOffset)
 	let count = collectionLength(args)
 	for index in 2 upto count 'each'
 		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		let text = roundTripCopy(__Raw.stringBytesAt(data, offset: offset), length: __Raw.stringLengthAt(data, offset: offset))
+		let text = roundTripCopy(__Raw.heldStringBytes(data, offset: offset), length: __Raw.heldStringLength(data, offset: offset))
 		roundTripWrite("[{text}]\n")
 	end 'each'
 	roundTripDrop(args)
@@ -69,18 +69,18 @@ end 'roundTripChild'
 // roundTripOutput runs this program as a child given an argument and gives what it printed.
 function roundTripOutput(argument String) returns String
 	var unset = 0 as Count
-	let executable = osExecutablePath(__Raw.addressOf(unset))
+	let executable = osExecutablePath(__Raw.localAddress(unset))
 	if unset != 0 then panic("the program's own path is unknown")
 	let blob = bytesWithOwnBox()
 	roundTripAppend(blob, text: executable)
 	roundTripAppend(blob, text: roundTripMarker)
 	roundTripAppend(blob, text: argument)
-	let handle = subprocessSpawn(programOf(blob), argv: blob, argc: roundTripTokens, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: largestStreamLimit, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: roundTripNoFlags, stdinLength: 0)
+	let handle = subprocessSpawn(programOf(blob), argv: __Raw.addressBits(blob), argc: roundTripTokens, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: largestStreamLimit, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: roundTripNoFlags, stdinLength: 0)
 	free(collectionData(blob))
 	free(blob)
 	if handle == roundTripNoHandle then panic("the child did not start")
 	let result = subprocessWaitCollect(handle, ms: 0)
-	let out = subprocessResultStdout(result)
+	let out = __Raw.addressFromBits(subprocessResultStdout(result))
 	let printed = roundTripCopy(collectionData(out), length: collectionLength(out))
 	free(collectionData(out))
 	free(out)

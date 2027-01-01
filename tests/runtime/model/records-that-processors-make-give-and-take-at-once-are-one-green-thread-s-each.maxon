@@ -15,11 +15,11 @@ function main() returns ExitCode
 	for i in 0 upto testTakers 'start'
 		let g = greenSpawn(__Raw.codeAddress("testTaker"))
 		greenSetArgument(g, index: 0, value: i + 1)
-		__Raw.storeWord(takers, offset: i * wordBytes, value: g)
-		greenReady(g)
+		__Raw.storeWordAt(takers, offset: i * wordBytes, value: g)
+		greenReady(__Raw.addressFromBits(g))
 	end 'start'
 	for i in 0 upto testTakers 'ends'
-		_ = greenAwait(__Raw.loadWord(takers, offset: i * wordBytes))
+		_ = greenAwait(__Raw.loadWordAt(takers, offset: i * wordBytes))
 	end 'ends'
 	free(takers)
 	let carved = schedCounter(schedCounterThreadRecordsCarved)
@@ -32,10 +32,10 @@ end 'main'
 // testListed is how many records the list of every record has.
 function testListed() returns Count
 	var count = 0 as Count
-	var record = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllGreensOffset)
-	while record != noGreen 'walk'
+	var record = __Raw.loadAddressAcquire(schedulerOfThread(), offset: schedAllGreensOffset)
+	while record != __Raw.nullAddress() 'walk'
 		count = __Raw.wrappingAdd(count, right: 1)
-		record = __Raw.loadWord(record, offset: greenAllNextOffset)
+		record = __Raw.loadAddress(record, offset: greenAllNextOffset)
 	end 'walk'
 	return count
 end 'testListed'
@@ -48,12 +48,12 @@ function testTaker(g Count) returns Count
 	for _ in 0 upto testRounds 'rounds'
 		for i in 0 upto testRecords 'takes'
 			let record = testTake()
-			if __Raw.atomicExchange(record, offset: greenResultOffset, value: number) != 0 then panic("a record was given to a second green thread")
-			__Raw.storeWord(taken, offset: i * wordBytes, value: record)
+			if __Raw.atomicExchangeAt(record, offset: greenResultOffset, value: number) != 0 then panic("a record was given to a second green thread")
+			__Raw.storeAddress(taken, offset: i * wordBytes, value: record)
 		end 'takes'
 		for i in 0 upto testRecords 'gives'
-			let record = __Raw.loadWord(taken, offset: i * wordBytes)
-			if __Raw.atomicExchange(record, offset: greenResultOffset, value: 0) != number then panic("a record that a green thread has was given to another")
+			let record = __Raw.loadAddress(taken, offset: i * wordBytes)
+			if __Raw.atomicExchangeAt(record, offset: greenResultOffset, value: 0) != number then panic("a record that a green thread has was given to another")
 			testGive(record)
 		end 'gives'
 	end 'rounds'
@@ -63,18 +63,18 @@ end 'testTaker'
 
 // testTake and testGive hold no stop between the read of the processor and the use of its list, as the runtime's callers do, whose code none
 // lands in.
-function testTake() returns Count
+function testTake() returns __Address
 	locksHeldStep(1)
-	let context = __Raw.threadContext()
-	let record = takeFreeGreen(schedulerOfThread(), proc: __Raw.loadWord(context, offset: contextProcOffset))
+	let context = __Raw.threadContextRecord()
+	let record = __Raw.addressFromBits(takeFreeGreen(__Raw.addressBits(schedulerOfThread()), proc: __Raw.addressBits(__Raw.loadAddress(context, offset: contextProcOffset))))
 	locksHeldStep(stepDown)
 	return record
 end 'testTake'
 
-function testGive(record Count)
+function testGive(record __Address)
 	locksHeldStep(1)
-	let context = __Raw.threadContext()
-	putFreeGreen(schedulerOfThread(), proc: __Raw.loadWord(context, offset: contextProcOffset), g: record)
+	let context = __Raw.threadContextRecord()
+	putFreeGreen(schedulerOfThread(), proc: __Raw.loadAddress(context, offset: contextProcOffset), g: record)
 	locksHeldStep(stepDown)
 end 'testGive'
 

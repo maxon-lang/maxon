@@ -19,48 +19,48 @@
 	let holderRecordBytes = 32 as Count
 
 	// schedulerLockHeld starts the thread and comes back once it holds the scheduler's lock, with the record that schedulerLockFreed takes.
-	export function schedulerLockHeld(scheduler Count) returns Count
+	export function schedulerLockHeld(scheduler __Address) returns __Address
 		let shared = alloc(holderRecordBytes)
-		__Raw.storeWord(shared, offset: holderHeldOffset, value: unset)
-		__Raw.storeWord(shared, offset: holderDoneOffset, value: unset)
-		__Raw.storeWord(shared, offset: holderWaitedOffset, value: unset)
-		__Raw.storeWord(shared, offset: holderEndedOffset, value: unset)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("holdsTheSchedulerLock"), argument: shared)
+		__Raw.storeWordAt(shared, offset: holderHeldOffset, value: unset)
+		__Raw.storeWordAt(shared, offset: holderDoneOffset, value: unset)
+		__Raw.storeWordAt(shared, offset: holderWaitedOffset, value: unset)
+		__Raw.storeWordAt(shared, offset: holderEndedOffset, value: unset)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("holdsTheSchedulerLock"), argument: shared)
 		holderWordAwaited(shared, offset: holderHeldOffset)
 		return shared
 	end 'schedulerLockHeld'
 
 	// schedulerLockFreed tells the thread that main has done, waits until it has let the lock go, gives back the record and is whether main
 	// never waited for the lock.
-	export function schedulerLockFreed(shared Count) returns bool
-		__Raw.storeRelease(shared, offset: holderDoneOffset, value: set)
+	export function schedulerLockFreed(shared __Address) returns bool
+		__Raw.storeReleaseAt(shared, offset: holderDoneOffset, value: set)
 		holderWordAwaited(shared, offset: holderEndedOffset)
-		let waited = __Raw.loadWord(shared, offset: holderWaitedOffset) != unset
+		let waited = __Raw.loadWordAt(shared, offset: holderWaitedOffset) != unset
 		free(shared)
 		return not waited
 	end 'schedulerLockFreed'
 
-	function holderWordAwaited(shared Count, offset Count)
-		while __Raw.loadAcquire(shared, offset: offset) == unset 'waiting'
+	function holderWordAwaited(shared __Address, offset Count)
+		while __Raw.loadAcquireAt(shared, offset: offset) == unset 'waiting'
 			__Raw.spinPause()
 		end 'waiting'
 	end 'holderWordAwaited'
 
-	function holdsTheSchedulerLock(context Count) returns Count
+	function holdsTheSchedulerLock(context __Address) returns Count
 		setThreadIdentity(context)
 		let shared = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
 		lock(scheduler, offset: schedLockOffset)
-		__Raw.storeRelease(shared, offset: holderHeldOffset, value: set)
-		while __Raw.loadAcquire(shared, offset: holderDoneOffset) == unset 'holding'
+		__Raw.storeReleaseAt(shared, offset: holderHeldOffset, value: set)
+		while __Raw.loadAcquireAt(shared, offset: holderDoneOffset) == unset 'holding'
 			if bitsSet(scheduler, offset: schedLockOffset, bits: mutexSpinning or mutexSleeping) 'waited'
-				__Raw.storeWord(shared, offset: holderWaitedOffset, value: set)
+				__Raw.storeWordAt(shared, offset: holderWaitedOffset, value: set)
 				break 'holding'
 			end 'waited'
 			__Raw.spinPause()
 		end 'holding'
 		unlock(scheduler, offset: schedLockOffset)
-		__Raw.storeRelease(shared, offset: holderEndedOffset, value: set)
+		__Raw.storeReleaseAt(shared, offset: holderEndedOffset, value: set)
 		endTestThread(context)
 		return 0
 	end 'holdsTheSchedulerLock'

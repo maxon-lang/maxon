@@ -14,10 +14,10 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	testHoldsChange(scheduler, clear: 0, add: testHoldFreeze)
 	let started = alloc(wordBytes)
-	__Raw.storeWord(started, offset: 0, value: 0)
+	__Raw.storeWordAt(started, offset: 0, value: 0)
 	let g = greenSpawn(__Raw.codeAddress("testStarted"))
-	greenSetArgument(g, index: 0, value: started)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(started))
+	greenReady(__Raw.addressFromBits(g))
 	awaitCount(started, offset: 0, count: 1)
 	threadSignalled(testBareThread(scheduler), signal: dumpSignal)
 	while true 'dumped'
@@ -28,18 +28,18 @@ end 'main'
 
 // testStarted has the scheduler start a thread beside main's, which runs no green thread once this one has ended.
 function testStarted(g Count) returns Count
-	countTold(greenArgument(g, index: 0), offset: 0)
+	countTold(__Raw.addressFromBits(greenArgument(g, index: 0)), offset: 0)
 	return 0
 end 'testStarted'
 
 // testBareThread is the id of a thread that runs no green thread.
-function testBareThread(scheduler Count) returns Count
+function testBareThread(scheduler __Address) returns Count
 	while true 'looks'
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			let id = __Raw.loadAcquire(thread, offset: contextThreadOffset)
-			if id != 0 and __Raw.loadAcquire(thread, offset: contextGreenOffset) == noGreen then return id
-			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		var thread = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
+			let id = __Raw.loadAcquireAt(thread, offset: contextThreadOffset)
+			if id != 0 and __Raw.loadAddressAcquire(thread, offset: contextGreenOffset) == __Raw.nullAddress() then return id
+			thread = __Raw.loadAddress(thread, offset: contextAllNextOffset)
 		end 'threads'
 		freezeWait()
 	end 'looks'

@@ -28,23 +28,23 @@ end 'main'
 		testHoldsChange(scheduler, clear: 0, add: testWatch)
 		testHoldsChange(scheduler, clear: 0, add: testHoldProfileWriter)
 		cpuProfileBegun("stopped.mxcpu")
-		let stops = lotStarted(__Raw.codeAddress("testStops"), argument: 0, count: 1)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileMutexOffset), was: 0), withinNanos: testLooksNanos) then panic("the stop never took the lock")
-		let asked = startNotedWatch(scheduler, condition: __Raw.codeAddress("testStartsWait"), argument: __Raw.cpuProfileAddress())
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testReleases"), argument: asked)
-		let starts = lotStarted(__Raw.codeAddress("testStarts"), argument: 0, count: starters)
+		let stops = lotStarted(__Raw.codeAddress("testStops"), argument: __Raw.nullAddress(), count: 1)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileMutexOffset)), was: 0), withinNanos: testLooksNanos) then panic("the stop never took the lock")
+		let asked = startNotedWatch(scheduler, condition: __Raw.codeAddress("testStartsWait"), argument: __Raw.addressFromBits(__Raw.cpuProfileAddress()))
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testReleases"), argument: asked)
+		let starts = lotStarted(__Raw.codeAddress("testStarts"), argument: __Raw.nullAddress(), count: starters)
 		reportIs("the stop is done", ok: lotAwaited(stops, count: 1) == 1)
 		reportIs("the starts are done", ok: lotAwaited(starts, count: starters) == starters)
 		fileRemoved("stopped.mxcpu")
 	end 'testWaits'
 
-	function testStops(g Count) returns Count
+	function testStops(g __Address) returns Count
 		let (stopped, _) = stopCpuProfile()
 		return 0 if stopped == CpuProfileStop.completed else 1
 	end 'testStops'
 
-	function testStarts(g Count) returns Count
-		let path = "start{greenArgument(g, index: 1)}.mxcpu"
+	function testStarts(g __Address) returns Count
+		let path = "start{greenArgument(__Raw.addressBits(g), index: 1)}.mxcpu"
 		let (started, _) = startCpuProfile(path, rate: profileRate)
 		if started == CpuProfileStart.runs then return 0
 		if started != CpuProfileStart.started then return 1
@@ -53,14 +53,14 @@ end 'main'
 		return 0
 	end 'testStarts'
 
-	function testReleases(context Count)
+	function testReleases(context __Address)
 		if not notetsleep(testThreadArgument(context), offset: notedWatchNoteOffset, nanos: testLooksNanos) then panic("not every start waited for the profile's lock")
 		testHoldsChange(schedulerOf(context), clear: testHoldProfileWriter or testProfileWriterHeld, add: 0)
 		endTestThread(context)
 	end 'testReleases'
 
 	// testStartsWait is whether as many green threads wait for the profile's lock as the program has processors, a watch's condition.
-	function testStartsWait(profile Count) returns Count
+	function testStartsWait(profile __Address) returns Count
 		return set if mutexWaiters(profile, offset: cpuProfileMutexOffset) == procCount(schedulerOfThread()) else unset
 	end 'testStartsWait'
 #endif

@@ -18,13 +18,13 @@ service HeldReceiver has stopPolicy Drain
 	end 'create'
 
 	// hold names the service's record in the word at record, and keeps the receiver from the messages behind it until goes is set.
-	export function hold(record Count, called Count, goes Count)
-		__Raw.storeWord(record, offset: 0, value: runningService())
+	export function hold(record __Address, called __Address, goes __Address)
+		__Raw.storeWordAt(record, offset: 0, value: runningService())
 		inCallUntilSet(called, goes: goes)
 	end 'hold'
 
-	export function step(ran Count)
-		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	export function step(ran __Address)
+		_ = __Raw.atomicAddAt(ran, offset: 0, value: 1)
 	end 'step'
 
 	export function placesLeft() returns Count
@@ -33,7 +33,7 @@ service HeldReceiver has stopPolicy Drain
 end 'HeldReceiver'
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let record = newWord()
 	let called = newWord()
@@ -42,20 +42,20 @@ function main() returns ExitCode
 	let sent = newWord()
 	let receiver = spawn HeldReceiver.create()
 	try receiver.handle.hold(record, called: called, goes: goes) otherwise panic("an open mailbox takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
-	let env = newLoop(0, argument: 0, reason: sendWaitReason)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(called))
+	let env = newLoop(__Raw.nullCode(), argument: __Raw.nullAddress(), reason: sendWaitReason)
 	let canceller = startCanceller(env, target: env)
 	let looping = async sendInLoop(receiver.handle, env: env, ran: ran, sent: sent)
 	_ = greenAwait(canceller)
-	if places(__Raw.loadWord(record, offset: 0)) != turnBehaviours then panic("the cancel of the coroutine left the helper's slowed send parked, or kept its place")
+	if places(__Raw.loadWordAt(record, offset: 0)) != turnBehaviours then panic("the cancel of the coroutine left the helper's slowed send parked, or kept its place")
 	await looping
 	checkLoop(env, word: noError, name: "the loop")
-	if __Raw.loadWord(sent, offset: 0) != turnBehaviours then panic("the helper's sends were not refused at the first that was slowed")
+	if __Raw.loadWordAt(sent, offset: 0) != turnBehaviours then panic("the helper's sends were not refused at the first that was slowed")
 	let releaser = startReleaser(greenCurrent(), goes: goes)
 	try receiver.handle.step(ran) otherwise panic("a send that nothing cancelled was refused")
 	_ = greenAwait(releaser)
 	if (try await receiver.handle.placesLeft() otherwise flood) != 0 then panic("a place was not given back")
-	if __Raw.loadAcquire(ran, offset: 0) != turnBehaviours + 1 then panic("the receiver did not run the messages that were sent")
+	if __Raw.loadAcquireAt(ran, offset: 0) != turnBehaviours + 1 then panic("the receiver did not run the messages that were sent")
 	receiver.stop()
 	free(env)
 	free(record)
@@ -69,19 +69,19 @@ function main() returns ExitCode
 end 'main'
 
 // sendInLoop is the coroutine's run of the loop, whose index on a helper sends until a send fails.
-function sendInLoop(r HeldReceiver.handle, env Count, ran Count, sent Count)
-	__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+function sendInLoop(r HeldReceiver.handle, env __Address, ran __Address, sent __Address)
+	__Raw.storeAddressRelease(env, offset: loopCallerOffset, value: greenCurrent())
 	parallel _ in 0 upto loopIndices 'indices'
 		if helperTakesIndex(env) 'helper'
-			__Raw.storeWord(sent, offset: 0, value: sendUntilRefused(r, ran: ran))
-			if isCancelled(greenCurrent()) then _ = __Raw.atomicAdd(env, offset: loopWokeOffset, value: 1)
+			__Raw.storeWordAt(sent, offset: 0, value: sendUntilRefused(r, ran: ran))
+			if isCancelled(greenCurrent()) then _ = __Raw.atomicAddAt(env, offset: loopWokeOffset, value: 1)
 		end 'helper'
-		_ = __Raw.atomicAdd(env, offset: loopRanOffset, value: 1)
+		_ = __Raw.atomicAddAt(env, offset: loopRanOffset, value: 1)
 	end 'indices'
 end 'sendInLoop'
 
 // sendUntilRefused sends until a send fails, which only a cancel can fail, and gives how many it sent.
-function sendUntilRefused(r HeldReceiver.handle, ran Count) returns Count
+function sendUntilRefused(r HeldReceiver.handle, ran __Address) returns Count
 	for i in 0 upto flood 'fill'
 		try r.step(ran) otherwise (e) 'refused'
 			match e 'why'
@@ -99,18 +99,18 @@ function places(record Count) returns Count
 end 'places'
 
 // startReleaser starts the green thread that lets the receiver go once the green thread sender is parked at a send.
-function startReleaser(sender Count, goes Count) returns Count
+function startReleaser(sender __Address, goes __Address) returns Count
 	let g = greenSpawn(__Raw.codeAddress("releaseAtSendPark"))
-	greenSetArgument(g, index: 0, value: sender)
-	greenSetArgument(g, index: 1, value: goes)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(sender))
+	greenSetArgument(g, index: 1, value: __Raw.addressBits(goes))
+	greenReady(__Raw.addressFromBits(g))
 	return g
 end 'startReleaser'
 
 function releaseAtSendPark(g Count) returns Count
 	watchUntil(__Raw.codeAddress("parkedAtSend"), argument: greenArgument(g, index: 0))
 	__Raw.storeRelease(greenArgument(g, index: 1), offset: 0, value: set)
-	testStateChanged(schedulerOf(__Raw.threadContext()))
+	testStateChanged(schedulerOf(__Raw.threadContextRecord()))
 	return 0
 end 'releaseAtSendPark'
 

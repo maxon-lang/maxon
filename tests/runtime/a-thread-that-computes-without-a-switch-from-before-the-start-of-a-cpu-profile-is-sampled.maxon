@@ -53,65 +53,65 @@ function main() returns ExitCode
 		setProfileRate(profile, rate: noProfileRate)
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
-		__Raw.storeWord(words, offset: testContextOffset, value: __Raw.threadContext())
-		let callers = keep(testReturnsBytes)
-		__Raw.storeWord(words, offset: testCallersOffset, value: callers)
-		__Raw.storeWord(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testStarts"), argument: words)
+		__Raw.storeWordAt(words, offset: testProfileOffset, value: profile)
+		__Raw.storeWordAt(words, offset: testContextOffset, value: __Raw.threadContext())
+		let callers = __Raw.addressBits(keep(testReturnsBytes))
+		__Raw.storeWordAt(words, offset: testCallersOffset, value: callers)
+		__Raw.storeWordAt(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testStarts"), argument: words)
 		// Called by its address, so that its code is not made a part of main's.
-		_ = __Raw.callCode1(__Raw.codeAddress("testComputes"), arg1: words)
-		reportIs("the thread has the profile's mark", ok: __Raw.loadWord(words, offset: testMarkedOffset) != unset)
-		reportIs("it is sampled in its loop", ok: __Raw.loadWord(words, offset: testSampledOffset) != unset)
+		_ = __Raw.invoke1(__Raw.codeOf("testComputes"), arg1: words)
+		reportIs("the thread has the profile's mark", ok: __Raw.loadWordAt(words, offset: testMarkedOffset) != unset)
+		reportIs("it is sampled in its loop", ok: __Raw.loadWordAt(words, offset: testSampledOffset) != unset)
 		ringProfileEnded(profile)
 	#endif
 	return 0
 end 'main'
 
 #if os(Linux) or os(macOS)
-	function testComputes(words Count) returns Count
-		__Raw.storeRelease(words, offset: testHereOffset, value: set)
+	function testComputes(words __Address) returns Count
+		__Raw.storeReleaseAt(words, offset: testHereOffset, value: set)
 		var turns = 0 as Count
-		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'computes'
+		while __Raw.loadAcquireAt(words, offset: testGoOffset) == unset 'computes'
 			turns = __Raw.wrappingAdd(turns, right: 1)
 		end 'computes'
 		if turns == 0 then panic("the loop ended before the profile began")
 		return 0
 	end 'testComputes'
 
-	function testStarts(context Count)
+	function testStarts(context __Address)
 		let words = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
-		let profile = __Raw.loadWord(words, offset: testProfileOffset)
-		let computes = __Raw.loadWord(words, offset: testContextOffset)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testHereOffset), was: unset), withinNanos: testNanos) then panic("main never came to its loop")
+		let profile = __Raw.loadWordAt(words, offset: testProfileOffset)
+		let computes = __Raw.loadWordAt(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testHereOffset), was: unset), withinNanos: testNanos) then panic("main never came to its loop")
 		setProfileRate(profile, rate: profileRate)
 		let mark = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset)
-		if __Raw.loadAcquire(computes, offset: contextProfileMarkOffset) == mark then __Raw.storeWord(words, offset: testMarkedOffset, value: set)
+		if __Raw.loadAcquire(computes, offset: contextProfileMarkOffset) == mark then __Raw.storeWordAt(words, offset: testMarkedOffset, value: set)
 		#if os(macOS)
 			threadSignalled(__Raw.loadAcquire(computes, offset: contextThreadOffset), signal: profileSignal)
 		#endif
 		// One bound for the whole wait, since the samples of another thread would begin it anew.
 		let deadline = eventDeadline(testNanos)
 		var written = mxcpuHeaderBytes
-		while monotonicNanos() < deadline and lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: written), withinNanos: testNanos) 'samples'
+		while monotonicNanos() < deadline and lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset)), was: written), withinNanos: testNanos) 'samples'
 			written = ringWritten(profile)
-			if testFound(words, first: ringRecords(profile), past: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: written)) 'found'
-				__Raw.storeWord(words, offset: testSampledOffset, value: set)
+			if testFound(words, first: ringRecords(profile), past: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: written))) 'found'
+				__Raw.storeWordAt(words, offset: testSampledOffset, value: set)
 				break 'samples'
 			end 'found'
 		end 'samples'
-		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testGoOffset, value: set)
 		endTestThread(context)
 	end 'testStarts'
 
 	// testFound is whether one of the records from one up to past is a sample of main in its loop.
-	function testFound(words Count, first Count, past Count) returns bool
-		let callers = __Raw.loadWord(words, offset: testCallersOffset)
-		let count = __Raw.loadWord(words, offset: testCountOffset)
+	function testFound(words __Address, first __Address, past __Address) returns bool
+		let callers = __Raw.loadWordAt(words, offset: testCallersOffset)
+		let count = __Raw.loadWordAt(words, offset: testCountOffset)
 		var at = first
 		while at < past 'records'
-			let isSample = __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample
+			let isSample = __Raw.loadWordAt(at, offset: mxcpuRecTagOffset) == mxcpuRecSample
 			// The place in the loop, and the return into main.
 			if isSample and inFunction(sampleFrame(at, index: 0), code: __Raw.codeAddress("testComputes")) and samplesCallers(at, index: 2, wanted: callers, count: count) then return true
 			at = profileRecordAfter(at)

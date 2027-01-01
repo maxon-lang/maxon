@@ -63,18 +63,18 @@ typealias RootsHash = bits(64)
 // what it keeps. A claim by the holder itself is fatal, where Go's Once deadlocks.
 function systemRootsClaim() returns Count
 	let record = onceRecord()
-	var block = __Raw.loadAcquire(record, offset: schedSystemRootsOffset)
-	if block != 0 then return __Raw.loadWord(block, offset: rootsStatusOffset)
+	var block = __Raw.loadAddressAcquire(record, offset: schedSystemRootsOffset)
+	if block != __Raw.nullAddress() then return __Raw.loadWordAt(block, offset: rootsStatusOffset)
 	let holder = mutexHolder()
 	// Read before the mutex, which would park the holder for good.
-	if __Raw.loadAcquire(record, offset: schedSystemRootsOwnerOffset) == holder then runtimeFatal("the system's roots were claimed again by the green thread that loads them")
+	if __Raw.loadAddressAcquire(record, offset: schedSystemRootsOwnerOffset) == holder then runtimeFatal("the system's roots were claimed again by the green thread that loads them")
 	mutexLock(record, offset: schedSystemRootsLockOffset)
-	block = __Raw.loadAcquire(record, offset: schedSystemRootsOffset)
-	if block != 0 'kept'
+	block = __Raw.loadAddressAcquire(record, offset: schedSystemRootsOffset)
+	if block != __Raw.nullAddress() 'kept'
 		mutexUnlock(record, offset: schedSystemRootsLockOffset)
-		return __Raw.loadWord(block, offset: rootsStatusOffset)
+		return __Raw.loadWordAt(block, offset: rootsStatusOffset)
 	end 'kept'
-	__Raw.storeRelease(record, offset: schedSystemRootsOwnerOffset, value: holder)
+	__Raw.storeAddressRelease(record, offset: schedSystemRootsOwnerOffset, value: holder)
 	return rootsUnloaded
 end 'systemRootsClaim'
 
@@ -82,10 +82,10 @@ end 'systemRootsClaim'
 // certificates of der indexed and kept for the process, or the failure where none is (rootsNone for none, where the failure
 // is 0), and the claim given back; the status kept. Unlike Go's loader, which nothing cancels, a cancelled holder keeps
 // nothing, since the cancel may have cut its read short: it gives rootsUnloaded, and the next claim loads.
-function systemRootsLoad(der Count, failure Count) returns Count
+function systemRootsLoad(der __Address, failure Count) returns Count
 	let record = onceRecord()
 	let holder = mutexHolder()
-	if __Raw.loadAcquire(record, offset: schedSystemRootsOwnerOffset) != holder then runtimeFatal("a load of the system's roots by a green thread that does not hold their claim")
+	if __Raw.loadAddressAcquire(record, offset: schedSystemRootsOwnerOffset) != holder then runtimeFatal("a load of the system's roots by a green thread that does not hold their claim")
 	// wasm32-wasi has no coroutine to cancel.
 	#if os(Windows) or os(Linux) or os(macOS)
 		let cancelledHolder = isCancelled(holder)
@@ -96,10 +96,10 @@ function systemRootsLoad(der Count, failure Count) returns Count
 	var status = rootsUnloaded
 	if not cancelledHolder 'keep'
 		let block = rootsBuild(der, failure: failure)
-		__Raw.storeRelease(record, offset: schedSystemRootsOffset, value: block)
-		status = __Raw.loadWord(block, offset: rootsStatusOffset)
+		__Raw.storeAddressRelease(record, offset: schedSystemRootsOffset, value: block)
+		status = __Raw.loadWordAt(block, offset: rootsStatusOffset)
 	end 'keep'
-	__Raw.storeRelease(record, offset: schedSystemRootsOwnerOffset, value: 0)
+	__Raw.storeAddressRelease(record, offset: schedSystemRootsOwnerOffset, value: __Raw.nullAddress())
 	mutexUnlock(record, offset: schedSystemRootsLockOffset)
 	return status
 end 'systemRootsLoad'
@@ -111,26 +111,26 @@ function systemRootsWaiters() returns Count
 end 'systemRootsWaiters'
 
 // trustOutputWord appends a word to the output of a verification or a find of roots, the byte array the library reads back.
-function trustOutputWord(output Count, value Count)
-	__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: value)
+function trustOutputWord(output __Address, value Count)
+	__Raw.storeWordAt(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: value)
 end 'trustOutputWord'
 
 // trustOutputCertificate appends a certificate to the output: its 8-byte length and its DER.
-function trustOutputCertificate(output Count, der Count, length Count)
+function trustOutputCertificate(output __Address, der __Address, length Count)
 	trustOutputWord(output, value: length)
 	if length != 0 then copyBytes(der, target: collectionExtend(output, count: length, elementBytes: byteBytes), count: length)
 end 'trustOutputCertificate'
 
 // systemRootsFind is __Builtins.systemRootsFind: every kept root whose raw subject is the bytes of subject, appended to the
 // output, each an 8-byte length and its DER, found by the hash and then compared byte for byte; how many there were.
-function systemRootsFind(output Count, subject Count) returns Count
-	let block = __Raw.loadAcquire(onceRecord(), offset: schedSystemRootsOffset)
-	if block == 0 then return 0
-	if __Raw.loadWord(block, offset: rootsStatusOffset) != rootsLoaded then return 0
+function systemRootsFind(output __Address, subject __Address) returns Count
+	let block = __Raw.loadAddressAcquire(onceRecord(), offset: schedSystemRootsOffset)
+	if block == __Raw.nullAddress() then return 0
+	if __Raw.loadWordAt(block, offset: rootsStatusOffset) != rootsLoaded then return 0
 	let bytes = collectionData(subject)
 	let length = collectionLength(subject)
 	let hash = rootsHashOf(bytes, length: length)
-	let count = __Raw.loadWord(block, offset: rootsCountOffset)
+	let count = __Raw.loadWordAt(block, offset: rootsCountOffset)
 	var low = 0 as Count
 	var high = count
 	while low < high 'search'
@@ -145,9 +145,9 @@ function systemRootsFind(output Count, subject Count) returns Count
 	var index = low
 	while index < count and (rootsEntryWord(block, index: index, field: rootsEntryHash) as RootsHash) == hash 'candidates'
 		let subjectAt = rootsEntryWord(block, index: index, field: rootsEntrySubjectAt)
-		if rootsEntryWord(block, index: index, field: rootsEntrySubjectLength) == length and bytesEqual(__Raw.wrappingAdd(block, right: subjectAt), other: bytes, count: length) 'match'
+		if rootsEntryWord(block, index: index, field: rootsEntrySubjectLength) == length and bytesEqual(__Raw.displace(block, bytes: subjectAt), other: bytes, count: length) 'match'
 			let derLength = rootsEntryWord(block, index: index, field: rootsEntryDerLength)
-			trustOutputCertificate(output, der: __Raw.wrappingAdd(block, right: rootsEntryWord(block, index: index, field: rootsEntryDerAt)), length: derLength)
+			trustOutputCertificate(output, der: __Raw.displace(block, bytes: rootsEntryWord(block, index: index, field: rootsEntryDerAt)), length: derLength)
 			found = __Raw.wrappingAdd(found, right: 1)
 		end 'match'
 		index = __Raw.wrappingAdd(index, right: 1)
@@ -160,24 +160,24 @@ function rootsTimesEntry(count Count) returns Count
 	return ((count as RootsHash) * (rootsEntryBytes as RootsHash)) as Count
 end 'rootsTimesEntry'
 
-function rootsEntryWord(block Count, index Count, field Count) returns Count
-	return __Raw.loadWord(block, offset: __Raw.wrappingAdd(__Raw.wrappingAdd(rootsEntriesOffset, right: rootsTimesEntry(index)), right: field))
+function rootsEntryWord(block __Address, index Count, field Count) returns Count
+	return __Raw.loadWordAt(block, offset: __Raw.wrappingAdd(__Raw.wrappingAdd(rootsEntriesOffset, right: rootsTimesEntry(index)), right: field))
 end 'rootsEntryWord'
 
-function rootsSetEntryWord(block Count, index Count, field Count, value Count)
-	__Raw.storeWord(block, offset: __Raw.wrappingAdd(__Raw.wrappingAdd(rootsEntriesOffset, right: rootsTimesEntry(index)), right: field), value: value)
+function rootsSetEntryWord(block __Address, index Count, field Count, value Count)
+	__Raw.storeWordAt(block, offset: __Raw.wrappingAdd(__Raw.wrappingAdd(rootsEntriesOffset, right: rootsTimesEntry(index)), right: field), value: value)
 end 'rootsSetEntryWord'
 
 // rootsBuild makes the block of the certificates of der: room for every one given, of which those whose DER reaches a
 // subject, and that are not one kept already, are copied in and indexed.
-function rootsBuild(der Count, failure Count) returns Count
+function rootsBuild(der __Address, failure Count) returns __Address
 	let data = collectionData(der)
 	let length = collectionLength(der)
 	var given = 0 as Count
 	var total = 0 as Count
 	var offset = 0 as Count
 	while __Raw.wrappingAdd(offset, right: wordBytes) <= length 'measure'
-		let size = __Raw.loadWord(data, offset: offset)
+		let size = __Raw.loadWordAt(data, offset: offset)
 		offset = __Raw.wrappingAdd(offset, right: wordBytes)
 		if size > __Raw.wrappingSub(length, right: offset) then break 'measure'
 		given = __Raw.wrappingAdd(given, right: 1)
@@ -192,17 +192,17 @@ function rootsBuild(der Count, failure Count) returns Count
 	offset = 0
 	var seen = 0 as Count
 	while seen < given 'certificates'
-		let size = __Raw.loadWord(data, offset: offset)
+		let size = __Raw.loadWordAt(data, offset: offset)
 		offset = __Raw.wrappingAdd(offset, right: wordBytes)
-		let at = __Raw.wrappingAdd(data, right: offset)
-		var subjectAt = 0 as Count
+		let at = __Raw.displace(data, bytes: offset)
+		var subjectAt = __Raw.nullAddress()
 		var subjectLength = 0 as Count
-		if rootsSubject(at, limit: __Raw.wrappingAdd(at, right: size), subjectAt: subjectAt, subjectLength: subjectLength) and not rootsKept(block, count: kept, at: at, size: size) 'indexed'
-			copyBytes(at, target: __Raw.wrappingAdd(block, right: cursor), count: size)
+		if rootsSubject(at, limit: __Raw.displace(at, bytes: size), subjectAt: subjectAt, subjectLength: subjectLength) and not rootsKept(block, count: kept, at: at, size: size) 'indexed'
+			copyBytes(at, target: __Raw.displace(block, bytes: cursor), count: size)
 			rootsSetEntryWord(block, index: kept, field: rootsEntryHash, value: rootsHashOf(subjectAt, length: subjectLength) as Count)
 			rootsSetEntryWord(block, index: kept, field: rootsEntryDerAt, value: cursor)
 			rootsSetEntryWord(block, index: kept, field: rootsEntryDerLength, value: size)
-			rootsSetEntryWord(block, index: kept, field: rootsEntrySubjectAt, value: __Raw.wrappingAdd(cursor, right: __Raw.wrappingSub(subjectAt, right: at)))
+			rootsSetEntryWord(block, index: kept, field: rootsEntrySubjectAt, value: __Raw.wrappingAdd(cursor, right: __Raw.addressDistance(subjectAt, low: at)))
 			rootsSetEntryWord(block, index: kept, field: rootsEntrySubjectLength, value: subjectLength)
 			cursor = __Raw.wrappingAdd(cursor, right: size)
 			kept = __Raw.wrappingAdd(kept, right: 1)
@@ -213,24 +213,24 @@ function rootsBuild(der Count, failure Count) returns Count
 	rootsSort(block, count: kept)
 	var status = rootsLoaded
 	if kept == 0 then status = failure if failure != 0 else rootsNone
-	__Raw.storeWord(block, offset: rootsStatusOffset, value: status)
-	__Raw.storeWord(block, offset: rootsCountOffset, value: kept)
-	__Raw.storeWord(block, offset: rootsBytesOffset, value: bytes)
+	__Raw.storeWordAt(block, offset: rootsStatusOffset, value: status)
+	__Raw.storeWordAt(block, offset: rootsCountOffset, value: kept)
+	__Raw.storeWordAt(block, offset: rootsBytesOffset, value: bytes)
 	return block
 end 'rootsBuild'
 
 // rootsKept is whether a certificate of the same DER is among the count kept in the block already.
-function rootsKept(block Count, count Count, at Count, size Count) returns bool
+function rootsKept(block __Address, count Count, at __Address, size Count) returns bool
 	var index = 0 as Count
 	while index < count 'kept'
-		if rootsEntryWord(block, index: index, field: rootsEntryDerLength) == size and bytesEqual(__Raw.wrappingAdd(block, right: rootsEntryWord(block, index: index, field: rootsEntryDerAt)), other: at, count: size) then return true
+		if rootsEntryWord(block, index: index, field: rootsEntryDerLength) == size and bytesEqual(__Raw.displace(block, bytes: rootsEntryWord(block, index: index, field: rootsEntryDerAt)), other: at, count: size) then return true
 		index = __Raw.wrappingAdd(index, right: 1)
 	end 'kept'
 	return false
 end 'rootsKept'
 
 // rootsSort sorts the count entries of the block by their hash, an insertion sort: a bundle holds some hundreds.
-function rootsSort(block Count, count Count)
+function rootsSort(block __Address, count Count)
 	var index = 1 as Count
 	while index < count 'outer'
 		var at = index
@@ -251,9 +251,9 @@ end 'rootsSort'
 // rootsSubject finds the subject of the certificate whose DER is from at to limit: the certificate's SEQUENCE, its
 // TBSCertificate's, an explicit version or none, the serial number, the signature's algorithm, the issuer, the validity,
 // then the subject, whose whole element it gives; false where the DER is not that shape.
-function rootsSubject(at Count, limit Count, mutates subjectAt Count, mutates subjectLength Count) returns bool
-	var content = 0 as Count
-	var after = 0 as Count
+function rootsSubject(at __Address, limit __Address, mutates subjectAt __Address, mutates subjectLength Count) returns bool
+	var content = __Raw.nullAddress()
+	var after = __Raw.nullAddress()
 	if derRead(at, limit: limit, content: content, after: after) != rootsSequence then return false
 	let certificateEnd = after
 	let certificateContent = content
@@ -275,38 +275,38 @@ function rootsSubject(at Count, limit Count, mutates subjectAt Count, mutates su
 	position = after
 	if derRead(position, limit: tbsEnd, content: content, after: after) != rootsSequence then return false
 	subjectAt = position
-	subjectLength = __Raw.wrappingSub(after, right: position)
+	subjectLength = __Raw.addressDistance(after, low: position)
 	return true
 end 'rootsSubject'
 
 // derRead reads the DER element at at, which must limit by limit: its tag, or rootsBadElement, and where its content starts
 // and where it ends. A length is short or of 1 to 4 bytes.
-function derRead(at Count, limit Count, mutates content Count, mutates after Count) returns Count
-	if at >= limit or __Raw.wrappingSub(limit, right: at) < 2 then return rootsBadElement
-	let tag = __Raw.loadByte(at, offset: 0) as Count
-	let first = __Raw.loadByte(at, offset: 1) as Count
+function derRead(at __Address, limit __Address, mutates content __Address, mutates after __Address) returns Count
+	if at >= limit or __Raw.addressDistance(limit, low: at) < 2 then return rootsBadElement
+	let tag = __Raw.loadByteAt(at, offset: 0) as Count
+	let first = __Raw.loadByteAt(at, offset: 1) as Count
 	var length = first
 	var header = 2 as Count
 	if first >= 0x80 'long'
 		let lengthBytes = first and 0x7F
-		if lengthBytes == 0 or lengthBytes > 4 or __Raw.wrappingSub(__Raw.wrappingSub(limit, right: at), right: 2) < lengthBytes then return rootsBadElement
+		if lengthBytes == 0 or lengthBytes > 4 or __Raw.wrappingSub(__Raw.addressDistance(limit, low: at), right: 2) < lengthBytes then return rootsBadElement
 		length = 0
 		var index = 0 as Count
 		while index < lengthBytes 'length'
-			length = (((length as RootsHash) shl 8) as Count) or (__Raw.loadByte(at, offset: __Raw.wrappingAdd(2, right: index)) as Count)
+			length = (((length as RootsHash) shl 8) as Count) or (__Raw.loadByteAt(at, offset: __Raw.wrappingAdd(2, right: index)) as Count)
 			index = __Raw.wrappingAdd(index, right: 1)
 		end 'length'
 		header = __Raw.wrappingAdd(2, right: lengthBytes)
 	end 'long'
-	content = __Raw.wrappingAdd(at, right: header)
-	if length > __Raw.wrappingSub(limit, right: content) then return rootsBadElement
-	after = __Raw.wrappingAdd(content, right: length)
+	content = __Raw.displace(at, bytes: header)
+	if length > __Raw.addressDistance(limit, low: content) then return rootsBadElement
+	after = __Raw.displace(content, bytes: length)
 	return tag
 end 'derRead'
 
 // rootsHashOf is the process's seeded span fold of the length bytes at bytes, which places a raw subject in the block, as
 // Go's x509 CertPool.byName is a map that Go seeds per process: it depends on the process's hash seed (MAXON_HASH_SEED pins it)
 // and on nothing else. The roots of one subject share a hash and the sort is stable, so they keep the bundle's order.
-function rootsHashOf(bytes Count, length Count) returns RootsHash
+function rootsHashOf(bytes __Address, length Count) returns RootsHash
 	return hashSpanByTier(bytes, count: length, seed: hashSeed(), aes: hashTierIsAes()) as RootsHash
 end 'rootsHashOf'

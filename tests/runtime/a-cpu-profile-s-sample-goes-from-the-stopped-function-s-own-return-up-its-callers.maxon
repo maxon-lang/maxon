@@ -68,15 +68,15 @@ end 'main'
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let count = runningFrames(callersFrame(), into: wanted, most: testMost)
 		let leaf = __Raw.codeAddress("testLeaf")
-		if __Raw.callCode1(leaf, arg1: spinMade(profile)) == 0 then panic("the function returned before its sample")
+		if __Raw.callCode1(leaf, arg1: __Raw.addressBits(spinMade(profile))) == 0 then panic("the function returned before its sample")
 		let sample = lastSample(profile)
 		report("in a function of the program's that calls nothing", ok: sampleFlags(sample) == 0 and inFunction(sampleFrame(sample, index: 0), code: leaf) and sampleFrames(sample) == __Raw.wrappingAdd(count, right: 2) and endsWithCallers(sample, code: __Raw.codeAddress("testCallsLeaf"), wanted: wanted, count: count))
 	end 'testCallsLeaf'
 
-	function testLeaf(spin Count) returns Count
-		__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
+	function testLeaf(spin __Address) returns Count
+		__Raw.storeReleaseAt(spin, offset: spinHereOffset, value: set)
 		var turns = 0 as Count
-		while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
+		while __Raw.loadAcquireAt(spin, offset: spinGoOffset) == unset 'sampled'
 			turns = __Raw.wrappingAdd(turns, right: 1)
 		end 'sampled'
 		return turns
@@ -133,23 +133,23 @@ end 'main'
 	// testThread has a thread of the test's sampled, which runs no green thread.
 	function testThread(profile Count)
 		let record = keep(testRecordBytes)
-		__Raw.storeWord(record, offset: testProfileOffset, value: profile)
-		__Raw.storeWord(record, offset: testDoneOffset, value: 0)
-		__Raw.storeWord(record, offset: testRightOffset, value: unset)
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testOnThread"), argument: record)
+		__Raw.storeWordAt(record, offset: testProfileOffset, value: profile)
+		__Raw.storeWordAt(record, offset: testDoneOffset, value: 0)
+		__Raw.storeWordAt(record, offset: testRightOffset, value: unset)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testOnThread"), argument: record)
 		awaitCount(record, offset: testDoneOffset, count: 1)
-		report("on a thread's own stack", ok: __Raw.loadWord(record, offset: testRightOffset) == set)
+		report("on a thread's own stack", ok: __Raw.loadWordAt(record, offset: testRightOffset) == set)
 	end 'testThread'
 
-	function testOnThread(context Count)
+	function testOnThread(context __Address)
 		let record = testThreadArgument(context)
 		setThreadIdentity(context)
-		joinProfiles(context, scheduler: schedulerOf(context))
+		joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(schedulerOf(context)))
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let count = runningFrames(callersFrame(), into: wanted, most: testMost)
-		let sample = spinsSampled(__Raw.loadWord(record, offset: testProfileOffset))
+		let sample = spinsSampled(__Raw.loadWordAt(record, offset: testProfileOffset))
 		let right = sampleFlags(sample) == 0 and sampleFrames(sample) == __Raw.wrappingAdd(count, right: 2) and endsWithCallers(sample, code: __Raw.codeAddress("testOnThread"), wanted: wanted, count: count)
-		__Raw.storeWord(record, offset: testRightOffset, value: set if right else unset)
+		__Raw.storeWordAt(record, offset: testRightOffset, value: set if right else unset)
 		countTold(record, offset: testDoneOffset)
 		endTestThread(context)
 	end 'testOnThread'

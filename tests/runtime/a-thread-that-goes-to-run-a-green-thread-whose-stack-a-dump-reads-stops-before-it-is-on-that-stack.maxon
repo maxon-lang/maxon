@@ -32,7 +32,7 @@ function main() returns ExitCode
 	__Raw.exitProcess(0)
 end 'main'
 
-function testListedStands(scheduler Count)
+function testListedStands(scheduler __Address)
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let words = alloc(leafWordsBytes)
 	let g = leafStopped(scheduler, words: words)
@@ -41,29 +41,29 @@ function testListedStands(scheduler Count)
 	holdGreen(scheduler, g: g, held: false)
 	let shared = alloc(testRecordBytes)
 	fillWords(shared, bytes: testRecordBytes, word: 0)
-	__Raw.storeWord(shared, offset: testListedOffset, value: g)
+	__Raw.storeWordAt(shared, offset: testListedOffset, value: g)
 	let runner = greenSpawn(__Raw.codeAddress("testRunner"))
-	greenSetArgument(runner, index: 0, value: shared)
-	greenReady(runner)
+	greenSetArgument(runner, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(runner))
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
-	while __Raw.loadAcquire(shared, offset: testContextOffset) == noThread 'starts'
+	while __Raw.loadAddressAcquire(shared, offset: testContextOffset) == __Raw.nullAddress() 'starts'
 		__Raw.spinPause()
 	end 'starts'
 	let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
-	let turns = __Raw.loadWord(words, offset: leafTurnsOffset)
+	let turns = __Raw.loadWordAt(words, offset: leafTurnsOffset)
 	let wanted = testListed(scheduler, g: g)
 	if __Raw.loadAcquire(g, offset: greenStatusOffset) != (status or greenListed) then testFail("a listed green thread is not held\n")
-	let block = semaBlock(__Raw.loadAcquire(shared, offset: testContextOffset))
+	let block = semaBlock(__Raw.loadAddressAcquire(shared, offset: testContextOffset))
 	notewakeup(block, offset: threadBlockParkOffset)
-	__Raw.storeRelease(shared, offset: testBeginOffset, value: set)
-	while __Raw.loadAcquire(block, offset: threadBlockParkOffset) == noteWoken 'stops'
-		if __Raw.loadAcquire(words, offset: leafTurnsOffset) != turns then testFail("a green thread ran as a dump read its stack\n")
+	__Raw.storeReleaseAt(shared, offset: testBeginOffset, value: set)
+	while __Raw.loadAcquireAt(block, offset: threadBlockParkOffset) == noteWoken 'stops'
+		if __Raw.loadAcquireAt(words, offset: leafTurnsOffset) != turns then testFail("a green thread ran as a dump read its stack\n")
 		__Raw.spinPause()
 	end 'stops'
-	if markReady(g) then testFail("a listed green thread is to be queued\n")
+	if markReady(__Raw.addressFromBits(g)) then testFail("a listed green thread is to be queued\n")
 	if __Raw.loadAcquire(g, offset: greenStatusOffset) != (status or greenListed) then testFail("the status of a listed green thread has changed\n")
 	if not bytesEqual(testListed(scheduler, g: g), other: wanted, count: dumpLineBytes) then testFail("a listed green thread is listed otherwise\n")
-	if __Raw.loadAcquire(words, offset: leafTurnsOffset) != turns then testFail("a listed green thread ran\n")
+	if __Raw.loadAcquireAt(words, offset: leafTurnsOffset) != turns then testFail("a listed green thread ran\n")
 end 'testListedStands'
 
 // testFail ends the program by itself: the fatal door would stop at the thread that never answers the freeze.
@@ -73,11 +73,11 @@ function testFail(text String)
 end 'testFail'
 
 // testListed is a copy of the line that the dump lists the green thread in, whose rest is zeroes.
-function testListed(scheduler Count, g Count) returns Count
+function testListed(scheduler __Address, g Count) returns __Address
 	let room = alloc(traceListBytes)
 	fillWords(room, bytes: traceListBytes, word: 0)
 	let line = traceLine(room)
-	dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g, switched: false), switched: false, now: 0)
+	dumpGreenStack(line, scheduler: __Raw.addressBits(scheduler), g: g, status: heldForList(g, switched: false), switched: false, now: 0)
 	return line
 end 'testListed'
 
@@ -87,12 +87,12 @@ function testRunner(g Count) returns Count
 end 'testRunner'
 
 // testRuns waits on the thread's own stack, where no ask stops it.
-function testRuns(shared Count) returns Count
-	let context = __Raw.threadContext()
-	__Raw.storeRelease(shared, offset: testContextOffset, value: context)
-	while __Raw.loadAcquire(shared, offset: testBeginOffset) == unset 'waits'
+function testRuns(shared __Address) returns Count
+	let context = __Raw.threadContextRecord()
+	__Raw.storeAddressRelease(shared, offset: testContextOffset, value: context)
+	while __Raw.loadAcquireAt(shared, offset: testBeginOffset) == unset 'waits'
 		__Raw.spinPause()
 	end 'waits'
-	execute(context, entry: __Raw.loadWord(shared, offset: testListedOffset), inherit: false)
+	execute(__Raw.addressBits(context), entry: __Raw.loadWordAt(shared, offset: testListedOffset), inherit: false)
 	return 0
 end 'testRuns'

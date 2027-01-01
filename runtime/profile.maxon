@@ -31,7 +31,7 @@ function pagesReserve(bytes Count) returns Count
 		return block
 	#endif
 	#if os(Wasi)
-		return try reservePages(bytes) otherwise return 0
+		return __Raw.addressBits(try reservePages(bytes) otherwise return 0)
 	#endif
 end 'pagesReserve'
 
@@ -57,8 +57,8 @@ let pagesBytesOffset = 8 as Count
 
 // pagesDrop is the drop of a __ManagedPages: the pages its box still holds go back to the system. A release before it left
 // the base 0, so nothing is given back twice; the drop routine frees the box after.
-function pagesDrop(box Count)
-	pagesRelease(__Raw.loadWord(box, offset: pagesBaseOffset), bytes: __Raw.loadWord(box, offset: pagesBytesOffset))
+function pagesDrop(box __Address)
+	pagesRelease(__Raw.loadWordAt(box, offset: pagesBaseOffset), bytes: __Raw.loadWordAt(box, offset: pagesBytesOffset))
 end 'pagesDrop'
 
 // handleClose gives back a send right of a Mach port; 0 is none. The other systems' debuggers hold no handle that is the
@@ -78,8 +78,8 @@ let handleWordOffset = 0 as Count
 
 // handleDrop is the drop of a __ManagedHandle: the handle its box still holds is closed. A release before it left the word 0,
 // so nothing is closed twice; the drop routine frees the box after.
-function handleDrop(box Count)
-	handleClose(__Raw.loadWord(box, offset: handleWordOffset))
+function handleDrop(box __Address)
+	handleClose(__Raw.loadWordAt(box, offset: handleWordOffset))
 end 'handleDrop'
 
 // The word of the box of a __ManagedExceptionClaim (stdlib/system/debuggee/managedExceptionClaim.maxon): the claim's record,
@@ -89,11 +89,11 @@ let claimWordOffset = 0 as Count
 // claimDrop is the drop of a __ManagedExceptionClaim: the claim its box still holds is ended as its release ends it
 // (releaseExceptions), the task's exception ports put back before any right is given back. A release before it left the word
 // 0; the drop routine frees the box after.
-function claimDrop(box Count)
-	let record = __Raw.loadWord(box, offset: claimWordOffset)
-	if record == 0 then return
+function claimDrop(box __Address)
+	let record = __Raw.loadAddress(box, offset: claimWordOffset)
+	if record == __Raw.nullAddress() then return
 	#if os(macOS)
-		_ = releaseExceptions(record)
+		_ = releaseExceptions(__Raw.addressBits(record))
 	#else
 		panic("a claim of a Mach task's exceptions was dropped on a system that has no Mach")
 	#endif
@@ -101,11 +101,11 @@ end 'claimDrop'
 
 // profileReadWord is the word at an address and a byte offset, unscaled: a record of the system's that the caller lays out.
 function profileReadWord(base Count, offset Count) returns Count
-	return __Raw.loadWord(__Raw.wrappingAdd(base, right: offset), offset: 0)
+	return __Raw.loadWordAt(__Raw.addressFromBits(__Raw.wrappingAdd(base, right: offset)), offset: 0)
 end 'profileReadWord'
 
 function profileWriteWord(base Count, offset Count, value Count)
-	__Raw.storeWord(__Raw.wrappingAdd(base, right: offset), offset: 0, value: value)
+	__Raw.storeWordAt(__Raw.addressFromBits(__Raw.wrappingAdd(base, right: offset)), offset: 0, value: value)
 end 'profileWriteWord'
 
 // wasm32-wasi has no implementation of the debugger's floor: its entries are missing there (runtime_entries.tsv), so what follows is compiled for the other
@@ -202,7 +202,7 @@ end 'profileWriteWord'
 			let entry = eventKeyHeld(a0)
 			if entry == noEntry then return arrivalReleased
 			// This wait's own count is the one.
-			if usersCount(entry, users: entryWaitingOffset) != 1 then panic("two coroutines wait for one debug port's event")
+			if usersCount(__Raw.addressFromBits(entry), users: entryWaitingOffset) != 1 then panic("two coroutines wait for one debug port's event")
 			let answer = arrivalOf(eventWait(entry, mode: eventRead, deadline: eventNoDeadline))
 			eventKeyDone(entry)
 			return answer
@@ -322,7 +322,7 @@ end 'profileWriteWord'
 
 		// tracePauseNew is the struct timespec of a poll's pause (tracePause), which the caller frees.
 		function tracePauseNew() returns Count
-			let pause = allocUncounted(16)
+			let pause = __Raw.addressBits(allocUncounted(16))
 			__Raw.storeWord(pause, offset: 0, value: 0)
 			__Raw.storeWord(pause, offset: 8, value: tracePollNanos)
 			return pause
@@ -668,7 +668,7 @@ end 'profileWriteWord'
 		end 'ntdllFunction'
 
 		function ntdllMake() returns Count
-			let table = keep(ntdllTableBytes)
+			let table = __Raw.addressBits(keep(ntdllTableBytes))
 			let native = libraryLoaded("ntdll.dll")
 			__Raw.storeWord(table, offset: ntdllQueryProcessOffset, value: ntdllExport(native, name: "NtQueryInformationProcess"))
 			__Raw.storeWord(table, offset: ntdllDebugObjectOffset, value: ntdllExport(native, name: "DbgUiGetThreadDebugObject"))
@@ -690,7 +690,7 @@ end 'profileWriteWord'
 			let table = ntdllMake()
 			let first = __Raw.compareExchange(slot, offset: 0, expected: 0, desired: table)
 			if first == 0 then return table
-			unkeep(table, bytes: ntdllTableBytes)
+			unkeep(__Raw.addressFromBits(table), bytes: ntdllTableBytes)
 			return first
 		end 'ntdllTable'
 
@@ -986,8 +986,8 @@ end 'profileWriteWord'
 
 		// heldBudgetSpent writes at a room of heldBudgetBytes that the budget of a stop is spent, and gives it as a view of the room.
 		function heldBudgetSpent(room Count) returns String
-			let at = storeNextDecimal(room, offset: storeNextText(room, offset: 0, text: " within "), n: heldStopBudgetMillis)
-			return viewOf(room, length: storeNextText(room, offset: at, text: " ms"), ascii: true)
+			let at = storeNextDecimal(__Raw.addressFromBits(room), offset: storeNextText(__Raw.addressFromBits(room), offset: 0, text: " within "), n: heldStopBudgetMillis)
+			return viewOf(__Raw.addressFromBits(room), length: storeNextText(__Raw.addressFromBits(room), offset: at, text: " ms"), ascii: true)
 		end 'heldBudgetSpent'
 
 		// heldSays writes on standard error that a thread the table holds could not be detached, what kept it from that, and what
@@ -995,11 +995,11 @@ end 'profileWriteWord'
 		function heldSays(base Count, thread Count, bound String, outcome String)
 			let pid = __Raw.loadWord(base, offset: heldProcessOffset)
 			let line = __Raw.frameBuffer(heldLineBytes)
-			var at = storeNextDecimal(line, offset: storeNextText(line, offset: 0, text: "debugger: thread "), n: thread)
-			at = storeNextDecimal(line, offset: storeNextText(line, offset: at, text: " of process "), n: pid)
-			at = storeNextText(line, offset: storeNextText(line, offset: at, text: " could not be detached"), text: bound)
-			at = storeNextText(line, offset: storeNextText(line, offset: at, text: ", "), text: outcome)
-			_ = writeSlot(standardError(), data: line, length: storeNextText(line, offset: at, text: "\n"))
+			var at = storeNextDecimal(__Raw.addressFromBits(line), offset: storeNextText(__Raw.addressFromBits(line), offset: 0, text: "debugger: thread "), n: thread)
+			at = storeNextDecimal(__Raw.addressFromBits(line), offset: storeNextText(__Raw.addressFromBits(line), offset: at, text: " of process "), n: pid)
+			at = storeNextText(__Raw.addressFromBits(line), offset: storeNextText(__Raw.addressFromBits(line), offset: at, text: " could not be detached"), text: bound)
+			at = storeNextText(__Raw.addressFromBits(line), offset: storeNextText(__Raw.addressFromBits(line), offset: at, text: ", "), text: outcome)
+			_ = writeSlot(standardError(), data: __Raw.addressFromBits(line), length: storeNextText(__Raw.addressFromBits(line), offset: at, text: "\n"))
 		end 'heldSays'
 
 		// HeldTrace is who traces a thread of the table: this OS thread, another of this process, whose trace no call of this one
@@ -1058,7 +1058,7 @@ end 'profileWriteWord'
 				tracePause(pause)
 				look = looked(__Raw.codeAddress("heldLooked"), subject: pair, deadline: deadline, greenThread: false)
 			end 'untilStopped'
-			freeUncounted(pause)
+			freeUncounted(__Raw.addressFromBits(pause))
 			return look == WaitLook.seen
 		end 'heldDetached'
 
@@ -1121,11 +1121,11 @@ end 'profileWriteWord'
 		// heldSignalAtStop is the signal the thread's stop holds for delivery, 0 where the stop is an event's, and heldNoStop
 		// where the thread is not stopped.
 		function heldSignalAtStop(thread Count) returns Count
-			let info = allocUncounted(heldSigInfoBytes)
+			let info = __Raw.addressBits(allocUncounted(heldSigInfoBytes))
 			let stopped = traceRequest(heldPtraceGetSigInfo, a1: thread, a2: 0, a3: info) != 0
 			let signal = __Raw.loadWord(info, offset: 0) and lowHalfMask
 			let code = __Raw.loadWord(info, offset: heldSigInfoCodeOffset) and lowHalfMask
-			freeUncounted(info)
+			freeUncounted(__Raw.addressFromBits(info))
 			if not stopped then return heldNoStop
 			return 0 if code / heldSignalCodeScale == heldEventStop else signal
 		end 'heldSignalAtStop'
@@ -1139,11 +1139,11 @@ end 'profileWriteWord'
 		function heldGone(base Count, thread Count) returns bool
 			if heldTraceOf(thread) == HeldTrace.untraced then return true
 			if thread == __Raw.loadWord(base, offset: heldProcessOffset) and isOwnChild(thread) then return threadStanding(thread) == ThreadStanding.left
-			let status = allocUncounted(wordBytes)
+			let status = __Raw.addressBits(allocUncounted(wordBytes))
 			__Raw.storeWord(status, offset: 0, value: 0)
 			let reporter = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: status, arg3: linuxWaitAll or linuxWaitNoHang, arg4: noUsage)
 			let word = __Raw.loadWord(status, offset: 0)
-			freeUncounted(status)
+			freeUncounted(__Raw.addressFromBits(status))
 			// A wait that does not block fails only for a thread that this process neither traces nor started: it went since the look.
 			if failed(reporter) then return true
 			return reporter != 0 and (word and waitStatusLowMask) != waitStoppedLow
@@ -1168,7 +1168,7 @@ end 'profileWriteWord'
 				__Raw.storeWord(base, offset: heldCountOffset, value: kept)
 				if kept != 0 then tracePause(pause)
 			end 'passes'
-			freeUncounted(pause)
+			freeUncounted(__Raw.addressFromBits(pause))
 		end 'heldCollectAll'
 	#endif
 #endif

@@ -115,10 +115,10 @@
 		return foreignOk
 	end 'counted'
 
-	function heldCall(g Count) returns Count
-		let bench = greenArgument(g, index: 0)
+	function heldCall(g __Address) returns __Address
+		let bench = greenArgument(__Raw.addressBits(g), index: 0)
 		let worker = wordAt(bench, offset: benchWorker)
-		let box = boxOf(0, captured: 0)
+		let box = boxOf(__Raw.nullCode(), captured: 0)
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: writesArguments, places: 1), step: "the begin of a call")
 		done(worker, status: foreignBlockLent(worker, at: foreignArgumentOffset(goArgument), count: 1, each: wordBytes), step: "the word that C waits by")
@@ -128,7 +128,7 @@
 		foreignWord(worker, at: foreignArgumentOffset(statusArgument), value: wordAt(bench, offset: benchStatus))
 		foreignWord(worker, at: foreignArgumentOffset(owedArgument), value: wordAt(bench, offset: benchOwed))
 		foreignWord(worker, at: foreignArgumentOffset(exitsArgument), value: wordAt(bench, offset: benchExits))
-		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(callbackArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(callbackArgument), box: __Raw.addressBits(box), library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
 		let status = foreignCall(worker, index: writesIndex, givesText: 0)
 		let isMalformed = status == foreignCrashed and foreignDetail(worker) == foreignReplyMalformed
 		let outcome = cStringOf("malformed" if isMalformed else outcomeName(worker, status: status))
@@ -138,38 +138,38 @@
 	end 'heldCall'
 
 	// ends says how the call ends during which C writes a message of a status, and the call after it.
-	function ends(bench Count, what String, status Count, owed bool)
+	function ends(bench __Address, what String, status Count, owed bool)
 		let worker = handWorker()
 		let number = foreignEnderOf(worker)
 		handKnown(worker, index: writesIndex, code: __Raw.codeAddress("writesAndEnds"))
 		foreignDeadlineSet(worker, millis: shortMs if owed else forGoodMs)
-		__Raw.storeWord(bench, offset: benchWorker, value: worker)
-		__Raw.storeWord(bench, offset: benchStatus, value: status)
-		__Raw.storeWord(bench, offset: benchOwed, value: 1 if owed else 0)
+		__Raw.storeWordAt(bench, offset: benchWorker, value: worker)
+		__Raw.storeWordAt(bench, offset: benchStatus, value: status)
+		__Raw.storeWordAt(bench, offset: benchOwed, value: 1 if owed else 0)
 		let call = startHeld(__Raw.codeAddress("heldCall"), argument: bench, holds: testHoldForeignDeadline if owed else testHoldForeignSleep, step: "the call of C")
-		__Raw.storeRelease(wordAt(bench, offset: benchGo), offset: 0, value: goOn)
-		awaitWord(wordAt(bench, offset: benchGo), value: written)
-		if wordAt(bench, offset: benchExits) == 0 'ender'
+		__Raw.storeRelease(wordAt(__Raw.addressBits(bench), offset: benchGo), offset: 0, value: goOn)
+		awaitWord(wordAt(__Raw.addressBits(bench), offset: benchGo), value: written)
+		if wordAt(__Raw.addressBits(bench), offset: benchExits) == 0 'ender'
 			if not endedByNumber(worker, number: number) then panic("the ender sent nothing")
 		end 'ender' else if not foreignEndAwaited(worker, millis: memberWithinMs) 'runs'
 			panic("the worker did not end")
 		end 'runs'
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
-		let outcome = greenAwait(call)
+		let outcome = __Raw.addressFromBits(greenAwait(call))
 		foreignDeadlineSet(worker, millis: 0)
 		let next = endingName(worker, status: callOfWords(worker, index: writesIndex, words: 0))
-		print("  {what}: {stringOfBytes(outcome, length: terminatedLength(outcome))}, then {next}\n")
+		print("  {what}: {stringOfBytes(outcome, length: terminatedLength(__Raw.addressBits(outcome)))}, then {next}\n")
 		freeUncounted(outcome)
 		foreignClose(worker)
 	end 'ends'
 
 	function harness() returns ExitCode
 		let bench = allocUncounted(benchBytes)
-		__Raw.storeWord(bench, offset: benchRuns, value: 0)
-		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("counted"), name: "Counted"))
+		__Raw.storeWordAt(bench, offset: benchRuns, value: 0)
+		__Raw.storeWordAt(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("counted"), name: "Counted"))
 		for exits in [true, false] 'ends'
 			print("it ends by itself\n" if exits else "an ender ends it\n")
-			__Raw.storeWord(bench, offset: benchExits, value: 1 if exits else 0)
+			__Raw.storeWordAt(bench, offset: benchExits, value: 1 if exits else 0)
 			ends(bench, what: "a reply", status: foreignOk, owed: false)
 			ends(bench, what: "a callback", status: foreignCallbackAsked, owed: false)
 			ends(bench, what: "a malformed reply", status: garbageStatus, owed: false)
@@ -177,8 +177,8 @@
 			ends(bench, what: "a reply, its wake owed", status: foreignOk, owed: true)
 			ends(bench, what: "a callback, its wake owed", status: foreignCallbackAsked, owed: true)
 		end 'ends'
-		print("the function ran {wordAt(bench, offset: benchRuns)} times\n")
-		callbackTypeDropped(wordAt(bench, offset: benchType))
+		print("the function ran {wordAt(__Raw.addressBits(bench), offset: benchRuns)} times\n")
+		callbackTypeDropped(wordAt(__Raw.addressBits(bench), offset: benchType))
 		freeUncounted(bench)
 		return 0
 	end 'harness'

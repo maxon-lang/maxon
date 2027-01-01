@@ -204,7 +204,7 @@ function reports()
 	print("epoll_wait: room for events at an address that is not mapped: {answerName(ready(queue, events: faultingAddress))}\n")
 	_ = control(queue, operation: linuxEpollCtlDel, fd: counter, events: 0)
 	let record = waiterOn(queue, millis: shortWaitMillis)
-	_ = startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+	_ = startWait(__Raw.codeOf("waitsOnQueue"), record: record)
 	let result = awaitWait(record)
 	print("epoll_wait: a wait of 20 ms with nothing to report: {answerName(result)}, after the time asked: {waitedFor(record, millis: shortWaitMillis)}\n")
 	free(record)
@@ -212,30 +212,30 @@ function reports()
 	closeIt(queue)
 end 'reports'
 
-function waiterOn(queue Count, millis Count) returns Count
+function waiterOn(queue Count, millis Count) returns __Address
 	let record = alloc(waitRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: queue)
-	__Raw.storeWord(record, offset: waitWordOffset, value: millis)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: queue)
+	__Raw.storeWordAt(record, offset: waitWordOffset, value: millis)
 	return record
 end 'waiterOn'
 
 // waitedFor is whether the wait that a record's thread made lasted this many milliseconds or more.
-function waitedFor(record Count, millis Count) returns bool
+function waitedFor(record __Address, millis Count) returns bool
 	let nanos = try millis * nanosPerMilli otherwise panic("a wait past the word")
-	return __Raw.loadWord(record, offset: waitNanosOffset) >= nanos
+	return __Raw.loadWordAt(record, offset: waitNanosOffset) >= nanos
 end 'waitedFor'
 
 // waitsOnQueue waits on the event queue of its record's argument for the milliseconds that the record says, and leaves how
 // long the wait was.
-function waitsOnQueue(context Count) returns Count
+function waitsOnQueue(context __Address) returns Count
 	let record = testThreadArgument(context)
-	let queue = __Raw.loadWord(record, offset: waitArgumentOffset)
-	let millis = __Raw.loadWord(record, offset: waitWordOffset)
+	let queue = __Raw.loadWordAt(record, offset: waitArgumentOffset)
+	let millis = __Raw.loadWordAt(record, offset: waitWordOffset)
 	let events = __Raw.frameBuffer(linuxEpollEventBytes)
 	beginWait(context)
 	let began = monotonicNanos()
 	let result = epollWait(queue, events: events, most: 1, millis: millis)
-	__Raw.storeWord(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
+	__Raw.storeWordAt(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
 	endWait(context, result: result)
 	return 0
 end 'waitsOnQueue'
@@ -243,10 +243,10 @@ end 'waitsOnQueue'
 function brokenWait(how String)
 	let queue = queueMade()
 	let record = waiterOn(queue, millis: __Raw.wrappingSub(0, right: 1))
-	let thread = startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsOnQueue"), record: record)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("epoll_wait: a wait that a handler {how} SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	print("epoll_wait: a wait that a handler {how} SA_RESTART broke off: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	free(record)
 	closeIt(queue)
 end 'brokenWait'
@@ -255,7 +255,7 @@ function leftAlone()
 	ignoreSignal(linuxSigusr2)
 	let queue = queueMade()
 	let record = waiterOn(queue, millis: leftAloneMillis)
-	let thread = startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsOnQueue"), record: record)
 	threadSignalled(thread, signal: linuxSigusr2)
 	let result = awaitWait(record)
 	print("epoll_wait: a wait that an ignored signal was sent to goes on to its end: {answerName(result)}, after the time asked: {waitedFor(record, millis: leftAloneMillis)}\n")

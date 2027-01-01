@@ -47,13 +47,25 @@ end 'checkArrayCreateZeroedArgs'
 function judgeBuiltinCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	checkIntrinsicArgs(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
-	if not failedSince(errs, mark: mark) then _ = refusesIntrinsicReach(c, p: p, ms: ms, call: call, target: target, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	if refusesIntrinsicReach(c, p: p, ms: ms, call: call, target: target, errs: errs) then return
+	refusesCountAddress(c, p: p, ms: ms, call: call, target: target, errs: errs)
 end 'judgeBuiltinCall'
 
 // targetLowers is whether the target's system and architecture lower a call of the intrinsic.
 function targetLowers(mutates c Checker, p ast.Project, op ast.Intrinsic) returns bool
 	return p.targetAnswerBy(c.reads, test: function(each ast.Target) gives ast.intrinsicRunsOn(op, system: each.system) and ast.intrinsicRunsOnArch(op, arch: each.arch))
 end 'targetLowers'
+
+// refusesCountAddress refuses on wasm32-wasi a row that takes or gives an address or code as a Count (offWasi, E3104): an
+// address is narrower than a Count there, so the runtime keeps each in the typed words.
+function refusesCountAddress(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
+	if not ast.rowRefusedOnWasi(entry.intrinsic, name: entry.name) or p.switches.excusesReach then return
+	if not p.targetAnswerBy(c.reads, test: function(each ast.Target) gives each.system == ast.TargetSystem.wasi) then return
+	let compiled = p.targetReadBy(c.reads).clone()
+	failAt(c, p: p, ms: ms, node: call, code: diag.errTargetUnsupported, msg: "'__Raw.{entry.name}' takes or gives an address as a Count, which {compiled.name()} refuses: use the typed form, or keep the call under '#if not os(Wasi)'", errs: errs)
+end 'refusesCountAddress'
 
 // refusesUnreachedIntrinsic refuses a call of a __Raw intrinsic that the target's system or architecture does not lower (E3104)
 // and names those that do, since the runtime keeps such a call in the `#if` arm of them. The runtime's own source compiled for
@@ -520,41 +532,41 @@ function checkHashArrayStorageArgs(mutates c Checker, p ast.Project, ms ast.Modu
 	failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'__Builtins.hashArrayStorage' requires an array, but its argument is {castWord(p, ms: ms, t: t, side: CastSide.target)}", errs: errs)
 end 'checkHashArrayStorageArgs'
 
-// checkBoxesAsWordsArgs makes a call of __Builtins.boxesAsWords its argument, an array, under the type of an array of words.
-function checkBoxesAsWordsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+// checkBoxesAsAddressesArgs makes a call of __Builtins.boxesAsAddresses its argument, an array, under the type of an array of addresses.
+function checkBoxesAsAddressesArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let t = ast.nodeType(c.typing, node: try ordered.get(0) otherwise panic("ordered: index out of range"))
-	seeAsWords(c, p: p, ms: ms, call: call, t: t, fits: typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray), wants: "'__Builtins.boxesAsWords' requires an array", errs: errs)
-end 'checkBoxesAsWordsArgs'
+	seeAsAddresses(c, p: p, ms: ms, call: call, t: t, fits: typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray), wants: "'__Builtins.boxesAsAddresses' requires an array", errs: errs)
+end 'checkBoxesAsAddressesArgs'
 
-// checkBoxComparatorAsWordsArgs makes a call of __Builtins.boxComparatorAsWords its argument, a function value that borrows each
-// of its parameters, under the type wordComparatorType gives. A parameter it may change would be the address of a place.
-function checkBoxComparatorAsWordsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+// checkBoxComparatorAsAddressesArgs makes a call of __Builtins.boxComparatorAsAddresses its argument, a function value that borrows each
+// of its parameters, under the type addressComparatorType gives. A parameter it may change would be the address of a place.
+function checkBoxComparatorAsAddressesArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let t = ast.nodeType(c.typing, node: try ordered.get(0) otherwise panic("ordered: index out of range"))
-	seeAsWords(c, p: p, ms: ms, call: call, t: t, fits: ast.borrowsEachParam(ms.types, reads: p.types, t: t), wants: "'__Builtins.boxComparatorAsWords' requires a function value that borrows its parameters", errs: errs)
-end 'checkBoxComparatorAsWordsArgs'
+	seeAsAddresses(c, p: p, ms: ms, call: call, t: t, fits: ast.borrowsEachParam(ms.types, reads: p.types, t: t), wants: "'__Builtins.boxComparatorAsAddresses' requires a function value that borrows its parameters", errs: errs)
+end 'checkBoxComparatorAsAddressesArgs'
 
-// seesAsWords is whether the built-in gives its argument seen as another type (seeAsWords).
-function seesAsWords(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrBoxesAsWords or op == ast.Intrinsic.intrBoxComparatorAsWords
-end 'seesAsWords'
+// seesAsAddresses is whether the built-in gives its argument seen as another type (seeAsAddresses).
+function seesAsAddresses(op ast.Intrinsic) returns bool
+	return op == ast.Intrinsic.intrBoxesAsAddresses or op == ast.Intrinsic.intrBoxComparatorAsAddresses
+end 'seesAsAddresses'
 
-// seeAsWords makes call the place of its one argument, of the type t, under another type (ast.rebrandsPlace) where the argument fits
+// seeAsAddresses makes call the place of its one argument, of the type t, under another type (ast.rebrandsPlace) where the argument fits
 // what the built-in wants, and refuses it otherwise.
-function seeAsWords(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, fits bool, wants String, mutates errs diag.ErrorList)
+function seeAsAddresses(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, fits bool, wants String, mutates errs diag.ErrorList)
 	if fits then c.typing.rebrands.insert(call as Count, value: true)
 	if fits or t == ast.noType then return
 	failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "{wants}, but its argument is {castWord(p, ms: ms, t: t, side: CastSide.target)}", errs: errs)
-end 'seeAsWords'
+end 'seeAsAddresses'
 
-// wordComparatorType is the type of a comparator of boxes (t) as one of their pointers: each parameter a word.
-function wordComparatorType(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+// addressComparatorType is the type of a comparator of boxes (t) as one of their addresses: each parameter an __Address.
+function addressComparatorType(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
 	var convs = ast.ConventionList.create(0)
 	var params = ast.TypeIDList.create(0)
 	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: t) 'params'
 		convs.push(ast.funcParamConv(ms.types, reads: p.types, t: t, index: i))
-		params.push(p.builtins.word64Ty)
+		params.push(p.builtins.addressTy)
 	end 'params'
 	let shape = ast.FuncShape.make(convs, mutatesCaptures: ast.funcMutatesCaptures(ms.types, reads: p.types, t: t))
 	let result = ast.funcResult(ms.types, reads: p.types, t: t)
 	return ast.internFuncType(ms.types, reads: p.types, params: params, shape: shape, result: result)
-end 'wordComparatorType'
+end 'addressComparatorType'

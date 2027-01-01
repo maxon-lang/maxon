@@ -26,16 +26,16 @@
 	// was listed under, so that the caller reads what the thread wrote before its stop. The caller is pinned from before the thread
 	// started: a stopped thread is woken where there is work for a processor, and the caller, run on the thread it waits for, would
 	// wait for itself.
-	export function awaitStopped(thread Count)
+	export function awaitStopped(thread __Address)
 		if schedPinDepth() == 0 then panic("a green thread that is not pinned waits for a thread's stop")
-		watchOnThread(__Raw.codeAddress("hasStopped"), argument: thread)
+		watchOnThread(__Raw.codeAddress("hasStopped"), argument: __Raw.addressBits(thread))
 		let scheduler = schedulerOfThread()
 		lock(scheduler, offset: schedLockOffset)
 		unlock(scheduler, offset: schedLockOffset)
 	end 'awaitStopped'
 
-	function hasStopped(thread Count) returns Count
-		return __Raw.loadAcquire(thread, offset: contextStoppedOffset)
+	function hasStopped(thread __Address) returns Count
+		return __Raw.loadAcquireAt(thread, offset: contextStoppedOffset)
 	end 'hasStopped'
 
 	export function placeBytes(place Count) returns Count
@@ -50,37 +50,37 @@
 
 	// takeBox makes the box of a place, keeps its address, and panics where another place holds it. The address is kept with a
 	// full barrier before the other places are read, so of two parties handed one box at once at least one sees the other.
-	export function takeBox(table Count, places Count, place Count)
+	export function takeBox(table __Address, places Count, place Count)
 		let box = alloc(placeBytes(place)) if placeCounted(place) else allocUncounted(placeBytes(place))
-		_ = __Raw.atomicExchange(table, offset: shiftedUp(place, bits: wordBytesShift), value: box)
+		_ = __Raw.atomicExchangeAddress(table, offset: shiftedUp(place, bits: wordBytesShift), value: box)
 		requireInUse(box, bytes: placeBytes(place))
 		for other in 0 upto places 'others'
-			if other != place and __Raw.loadAcquire(table, offset: shiftedUp(other, bits: wordBytesShift)) == box then panic("the box at {box} was handed out to place {place} while place {other} holds it")
+			if other != place and __Raw.loadAddressAcquire(table, offset: shiftedUp(other, bits: wordBytesShift)) == box then panic("the box at {__Raw.addressBits(box)} was handed out to place {place} while place {other} holds it")
 		end 'others'
 		fillWords(box, bytes: placeBytes(place), word: __Raw.wrappingAdd(placePattern, right: place))
 	end 'takeBox'
 
 	// requireInUse panics where a page that a box of a number of bytes lies in is not given out: a trim gave back a page that a slot
 	// still touched.
-	export function requireInUse(box Count, bytes Count)
-		if not liesInUse(box, bytes: bytes) then panic("the box at {box} lies in a page that the page heap has free")
+	export function requireInUse(box __Address, bytes Count)
+		if not liesInUse(box, bytes: bytes) then panic("the box at {__Raw.addressBits(box)} lies in a page that the page heap has free")
 	end 'requireInUse'
 
 	// dropBox frees the box of a place, after it has found every word of it as the place left it, and adds the free to the word at
 	// frees where the counted door made it.
-	export function dropBox(table Count, place Count, frees Count)
-		let box = __Raw.loadWord(table, offset: shiftedUp(place, bits: wordBytesShift))
+	export function dropBox(table __Address, place Count, frees __Address)
+		let box = __Raw.loadAddress(table, offset: shiftedUp(place, bits: wordBytesShift))
 		let pattern = __Raw.wrappingAdd(placePattern, right: place)
 		var at = 0 as Count
 		while at < placeBytes(place) 'words'
-			let word = __Raw.loadWord(box, offset: at)
-			if word != pattern then panic("the box at {box} of place {place} holds {word} at byte {at}, which its place did not write")
+			let word = __Raw.loadWordAt(box, offset: at)
+			if word != pattern then panic("the box at {__Raw.addressBits(box)} of place {place} holds {word} at byte {at}, which its place did not write")
 			at = __Raw.wrappingAdd(at, right: wordBytes)
 		end 'words'
-		_ = __Raw.atomicExchange(table, offset: shiftedUp(place, bits: wordBytesShift), value: noBox)
+		_ = __Raw.atomicExchangeAt(table, offset: shiftedUp(place, bits: wordBytesShift), value: noBox)
 		if placeCounted(place) 'counted'
 			free(box)
-			_ = __Raw.atomicAdd(frees, offset: 0, value: 1)
+			_ = __Raw.atomicAddAt(frees, offset: 0, value: 1)
 		end 'counted' else 'uncounted'
 			freeUncounted(box)
 		end 'uncounted'
@@ -88,30 +88,30 @@
 
 	// takeSmalls makes count boxes of the small class and keeps their addresses at smalls, each box with its own address in its first
 	// and its last word.
-	export function takeSmalls(smalls Count, count Count)
+	export function takeSmalls(smalls __Address, count Count)
 		for at in 0 upto count 'take'
 			let box = allocUncounted(smallBytes)
 			requireInUse(box, bytes: smallBytes)
-			__Raw.storeWord(box, offset: 0, value: box)
-			__Raw.storeWord(box, offset: smallBytes - wordBytes, value: box)
-			__Raw.storeWord(smalls, offset: shiftedUp(at, bits: wordBytesShift), value: box)
+			__Raw.storeAddress(box, offset: 0, value: box)
+			__Raw.storeAddress(box, offset: smallBytes - wordBytes, value: box)
+			__Raw.storeAddress(smalls, offset: shiftedUp(at, bits: wordBytesShift), value: box)
 		end 'take'
 	end 'takeSmalls'
 
 	// dropSmalls frees them, once each is found to hold what takeSmalls wrote.
-	export function dropSmalls(smalls Count, count Count)
+	export function dropSmalls(smalls __Address, count Count)
 		for at in 0 upto count 'drop'
-			let box = __Raw.loadWord(smalls, offset: shiftedUp(at, bits: wordBytesShift))
-			if __Raw.loadWord(box, offset: 0) != box or __Raw.loadWord(box, offset: smallBytes - wordBytes) != box then panic("the small box at {box} was written by another holder")
+			let box = __Raw.loadAddress(smalls, offset: shiftedUp(at, bits: wordBytesShift))
+			if __Raw.loadAddress(box, offset: 0) != box or __Raw.loadAddress(box, offset: smallBytes - wordBytes) != box then panic("the small box at {__Raw.addressBits(box)} was written by another holder")
 			freeUncounted(box)
 		end 'drop'
 	end 'dropSmalls'
 
 	// heldBoxes is how many of the places hold a box.
-	export function heldBoxes(table Count, places Count) returns Count
+	export function heldBoxes(table __Address, places Count) returns Count
 		var held = 0 as Count
 		for place in 0 upto places 'places'
-			if __Raw.loadAcquire(table, offset: shiftedUp(place, bits: wordBytesShift)) != noBox then held = __Raw.wrappingAdd(held, right: 1)
+			if __Raw.loadAcquireAt(table, offset: shiftedUp(place, bits: wordBytesShift)) != noBox then held = __Raw.wrappingAdd(held, right: 1)
 		end 'places'
 		return held
 	end 'heldBoxes'
@@ -120,19 +120,19 @@
 	// hold, the process counted as many frees since freesBefore as the word at frees holds, no free slot is held or free twice, and the words of
 	// the central record's stacks agree (requireMarks).
 	// taken is how many places held a box at the reading of liveBefore. No thread may allocate or free meanwhile.
-	export function requireAccounted(table Count, places Count, liveBefore Count, taken Count, freesBefore Count, frees Count, when String)
+	export function requireAccounted(table __Address, places Count, liveBefore Count, taken Count, freesBefore Count, frees __Address, when String)
 		let live = liveBoxes()
 		let expected = __Raw.wrappingAdd(__Raw.wrappingSub(liveBefore, right: taken), right: heldBoxes(table, places: places))
 		if live != expected then panic("{when}: {live} boxes are live, where the boxes held make {expected}")
 		let counted = __Raw.wrappingSub(heapProcessFrees(), right: freesBefore)
-		let made = __Raw.loadAcquire(frees, offset: 0)
+		let made = __Raw.loadAcquireAt(frees, offset: 0)
 		if counted != made then panic("{when}: the process counted {counted} frees of {made}")
 		requireFreeSlotsApart(table, places: places)
 		requireMarks()
 	end 'requireAccounted'
 
 	// holdTrims holds the monitor and ends the trim it has under way, so that no round of it gives a page back meanwhile.
-	export function holdTrims(scheduler Count, pages Count)
+	export function holdTrims(scheduler __Address, pages __Address)
 		holdMonitor(scheduler)
 		endTrimUnderWay(pages)
 	end 'holdTrims'
@@ -140,28 +140,28 @@
 	// splitTrims has each round of the monitor run one step of a trim and one of a release pass, and ends the hold of the monitor
 	// (holdMonitor) that the caller has: the monitor sets the slice before its first round (pagesMonitored), and trims what the caller
 	// frees before it looks at it.
-	export function splitTrims(scheduler Count, pages Count)
-		__Raw.storeWord(pages, offset: pagesRoundSliceOffset, value: 0)
+	export function splitTrims(scheduler __Address, pages __Address)
+		__Raw.storeWordAt(pages, offset: pagesRoundSliceOffset, value: 0)
 		releaseMonitor(scheduler)
 	end 'splitTrims'
 
 	// requireNoneClaimed trims, which finishes a trim that the monitor has under way, and panics where a page is still claimed: a trim
 	// that lost count of its pages keeps them from everyone for good. It reads under the trim's lock and the central one, since the
 	// monitor may begin a trim as soon as this one ends.
-	export function requireNoneClaimed(pages Count)
+	export function requireNoneClaimed(pages __Address)
 		trimCentral(pages)
-		_ = callOnWorkerStack(__Raw.codeAddress("noneClaimedOnWorker"), word: pages)
+		_ = callOnWorkerStack(__Raw.codeOf("noneClaimedOnWorker"), word: pages)
 	end 'requireNoneClaimed'
 
-	function noneClaimedOnWorker(pages Count) returns Count
+	function noneClaimedOnWorker(pages __Address) returns Count
 		lock(pages, offset: pagesTrimLockOffset)
 		lockHeap(pages, offset: pagesCentralLockOffset)
-		let claimed = __Raw.loadWord(pages, offset: pagesClaimedOffset)
+		let claimed = __Raw.loadWordAt(pages, offset: pagesClaimedOffset)
 		var stuck = noPage
 		var arena = pages
-		while arena != noArena and stuck == noPage 'arenas'
+		while arena != __Raw.nullAddress() and stuck == noPage 'arenas'
 			let counts = coveredPlace(arena, page: 0)
-			for page in 0 upto __Raw.loadWord(arena, offset: arenaPagesOffset) 'pages'
+			for page in 0 upto __Raw.loadWordAt(arena, offset: arenaPagesOffset) 'pages'
 				if countAt(counts, page: page) == claimedPage then stuck = page
 			end 'pages'
 			arena = arenaAfter(arena)
@@ -176,42 +176,42 @@
 	// requireFreeSlotsApart panics where a slot on a class stack, of a thread's heap or of the central record, is a place's box or
 	// is on the stacks twice, either being a slot that two allocs will be given, or lies in a page that is free. The central record is read
 	// under its locks, and the pages of its slots are judged under them, since the monitor may trim it as soon as they are let go.
-	function requireFreeSlotsApart(table Count, places Count)
-		_ = callWithWords(__Raw.codeAddress("slotsApartOnWorker"), first: table, second: places, third: 0, fourth: 0)
+	function requireFreeSlotsApart(table __Address, places Count)
+		_ = callWithWords(__Raw.codeOf("slotsApartOnWorker"), first: table, second: places, third: 0, fourth: 0)
 	end 'requireFreeSlotsApart'
 
-	function slotsApartOnWorker(call Count) returns Count
-		let table = __Raw.loadWord(call, offset: callFirstOffset)
-		let places = __Raw.loadWord(call, offset: callSecondOffset)
+	function slotsApartOnWorker(call __Address) returns Count
+		let table = __Raw.loadAddress(call, offset: callFirstOffset)
+		let places = __Raw.loadAddress(call, offset: callSecondOffset)
 		let seen = keep(mostFreeSlots * wordBytes)
 		var found = 0 as Count
-		let context = __Raw.threadContext()
+		let context = __Raw.threadContextRecord()
 		var owner = firstHeapOwner(context)
-		while owner != noThread 'owners'
-			let heap = __Raw.loadWord(owner, offset: contextHeapOffset)
-			if heap != noHeap then found = gatherFreeSlots(heap, seen: seen, found: found)
+		while owner != __Raw.nullAddress() 'owners'
+			let heap = __Raw.loadAddress(owner, offset: contextHeapOffset)
+			if heap != __Raw.nullAddress() then found = gatherFreeSlots(heap, seen: seen, found: found)
 			owner = nextHeapOwner(context, owner: owner)
 		end 'owners'
 		let pages = runningPages()
 		lock(pages, offset: pagesTrimLockOffset)
 		lockHeap(pages, offset: pagesCentralLockOffset)
-		found = gatherCentralSlots(__Raw.loadWord(pages, offset: pagesCentralOffset), seen: seen, found: found, most: mostFreeSlots)
-		var loose = noBox
+		found = gatherCentralSlots(__Raw.loadAddress(pages, offset: pagesCentralOffset), seen: seen, found: found, most: mostFreeSlots)
+		var loose = __Raw.nullAddress()
 		for at in 0 upto (found if found < mostFreeSlots else mostFreeSlots) 'pages'
-			let slot = __Raw.loadWord(seen, offset: shiftedUp(at, bits: wordBytesShift))
+			let slot = __Raw.loadAddress(seen, offset: shiftedUp(at, bits: wordBytesShift))
 			if not liesInUse(slot, bytes: boxCapacity(slot)) then loose = slot
 		end 'pages'
 		unlockHeap(pages, offset: pagesCentralLockOffset)
 		unlock(pages, offset: pagesTrimLockOffset)
 		if found > mostFreeSlots then panic("{found} free slots, more than the test holds")
-		if loose != noBox then panic("the free slot at {loose} lies in a page that the page heap has free")
+		if loose != __Raw.nullAddress() then panic("the free slot at {__Raw.addressBits(loose)} lies in a page that the page heap has free")
 		for at in 0 upto found 'found'
-			let slot = __Raw.loadWord(seen, offset: shiftedUp(at, bits: wordBytesShift))
-			for place in 0 upto places 'places'
-				if __Raw.loadWord(table, offset: shiftedUp(place, bits: wordBytesShift)) == slot then panic("the box at {slot} of place {place} is on a class stack while the place holds it")
+			let slot = __Raw.loadAddress(seen, offset: shiftedUp(at, bits: wordBytesShift))
+			for place in 0 upto __Raw.addressBits(places) 'places'
+				if __Raw.loadAddress(table, offset: shiftedUp(place, bits: wordBytesShift)) == slot then panic("the box at {__Raw.addressBits(slot)} of place {place} is on a class stack while the place holds it")
 			end 'places'
 			for other in 0 upto at 'seen'
-				if __Raw.loadWord(seen, offset: shiftedUp(other, bits: wordBytesShift)) == slot then panic("the slot at {slot} is on the class stacks twice")
+				if __Raw.loadAddress(seen, offset: shiftedUp(other, bits: wordBytesShift)) == slot then panic("the slot at {__Raw.addressBits(slot)} is on the class stacks twice")
 			end 'seen'
 		end 'found'
 		unkeep(seen, bytes: mostFreeSlots * wordBytes)
@@ -219,11 +219,11 @@
 	end 'slotsApartOnWorker'
 
 	// pagesLockIsFree is whether the page heap's lock can be taken at once.
-	export function pagesLockIsFree(pages Count) returns bool
-		return callOnWorkerStack(__Raw.codeAddress("pagesLockTried"), word: pages) == set
+	export function pagesLockIsFree(pages __Address) returns bool
+		return callOnWorkerStack(__Raw.codeOf("pagesLockTried"), word: pages) == set
 	end 'pagesLockIsFree'
 
-	function pagesLockTried(pages Count) returns Count
+	function pagesLockTried(pages __Address) returns Count
 		if not tryLockHeap(pages, offset: pagesLockOffset) then return unset
 		unlockHeap(pages, offset: pagesLockOffset)
 		return set
@@ -231,16 +231,16 @@
 
 	// gatherFreeSlots adds the slots on the stacks of a thread's heap to those at seen, which holds mostFreeSlots, and gives how many
 	// there are.
-	function gatherFreeSlots(heap Count, seen Count, found Count) returns Count
+	function gatherFreeSlots(heap __Address, seen __Address, found Count) returns Count
 		var total = found
 		var key = 0 as Count
 		while key <= lastKey 'classes'
-			let top = __Raw.loadWord(heap, offset: key)
-			var at = __Raw.wrappingAdd(stackBase(heap, key: key), right: wordBytes)
+			let top = __Raw.loadAddress(heap, offset: key)
+			var at = __Raw.displace(stackBase(heap, key: key), bytes: wordBytes)
 			while at <= top 'slots'
-				if total < mostFreeSlots then __Raw.storeWord(seen, offset: shiftedUp(total, bits: wordBytesShift), value: __Raw.loadWord(at, offset: 0))
+				if total < mostFreeSlots then __Raw.storeWordAt(seen, offset: shiftedUp(total, bits: wordBytesShift), value: __Raw.loadWordAt(at, offset: 0))
 				total = __Raw.wrappingAdd(total, right: 1)
-				at = __Raw.wrappingAdd(at, right: wordBytes)
+				at = __Raw.displace(at, bytes: wordBytes)
 			end 'slots'
 			key = __Raw.wrappingAdd(key, right: classStepBytes)
 		end 'classes'

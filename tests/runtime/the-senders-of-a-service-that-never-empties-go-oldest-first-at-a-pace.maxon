@@ -28,10 +28,10 @@ function main() returns ExitCode
 	let svc = newHandService()
 	let hold = heldBy(svc)
 	let shared = alloc(2 * wordBytes)
-	__Raw.storeWord(shared, offset: seenOffset, value: 0)
-	__Raw.storeWord(shared, offset: goneOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: seenOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: goneOffset, value: 0)
 	for _ in 0 upto circling 'circle'
-		handPost(svc, code: __Raw.codeAddress("postsNext"), word: shared)
+		handPost(svc, code: __Raw.codeOf("postsNext"), word: shared)
 	end 'circle'
 	setGateFlag(svc, flag: serviceBehind)
 	let tally = Tally.make(senders)
@@ -39,15 +39,15 @@ function main() returns ExitCode
 	for i in 0 upto senders 'start'
 		let sender = startSender(svc, tally: tally)
 		greenSetArgument(sender, index: placeArgument, value: i)
-		__Raw.storeWord(greens, offset: greenOffset(i), value: sender)
+		__Raw.storeWordAt(greens, offset: greenOffset(i), value: sender)
 	end 'start'
 	hold.ends()
 	for i in 0 upto senders 'await'
-		_ = greenAwait(__Raw.loadWord(greens, offset: greenOffset(i)))
+		_ = greenAwait(__Raw.loadWordAt(greens, offset: greenOffset(i)))
 	end 'await'
 	endsByLast(svc)
 	if tally.count() != senders then panic("{tally.count()} messages of {senders} senders came")
-	let gone = __Raw.loadWord(shared, offset: goneOffset)
+	let gone = __Raw.loadWordAt(shared, offset: goneOffset)
 	if gone > circling + senders * startsEach then panic("the last of {senders} senders went after {gone} starts")
 	hold.forget()
 	tally.forget()
@@ -60,21 +60,21 @@ end 'main'
 
 // postsNext is a message that posts the next while a sender waits, and sees that the oldest that waits is never one ahead of the oldest it
 // saw before.
-function postsNext(record Count) returns Count
+function postsNext(record __Address) returns Count
 	_ = handTimerStarts(record)
-	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let svc = __Raw.loadAddress(record, offset: recordWordOffset(0))
 	let shared = handWord(record)
 	lock(svc, offset: serviceMutedLockOffset)
-	let newest = __Raw.loadWord(svc, offset: serviceMutedOffset)
-	let oldest = greenArgument(senderLink(newest), index: placeArgument) if newest != noSender else senders
+	let newest = __Raw.loadAddress(svc, offset: serviceMutedOffset)
+	let oldest = greenArgument(__Raw.addressBits(senderLink(newest)), index: placeArgument) if newest != __Raw.nullAddress() else senders
 	unlock(svc, offset: serviceMutedLockOffset)
-	let seen = __Raw.loadWord(shared, offset: seenOffset)
+	let seen = __Raw.loadWordAt(shared, offset: seenOffset)
 	if oldest < seen then panic("sender {oldest} waits as the oldest after sender {seen} did")
-	__Raw.storeWord(shared, offset: seenOffset, value: oldest)
-	if newest != noSender 'waits'
-		handPost(svc, code: __Raw.codeAddress("postsNext"), word: shared)
+	__Raw.storeWordAt(shared, offset: seenOffset, value: oldest)
+	if newest != __Raw.nullAddress() 'waits'
+		handPost(svc, code: __Raw.codeOf("postsNext"), word: shared)
 	end 'waits' else 'gone'
-		if __Raw.loadWord(shared, offset: goneOffset) == 0 then __Raw.storeWord(shared, offset: goneOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
+		if __Raw.loadWordAt(shared, offset: goneOffset) == 0 then __Raw.storeWordAt(shared, offset: goneOffset, value: __Raw.loadWordAt(svc, offset: serviceHandledOffset))
 	end 'gone'
 	handEnds(record)
 	return 0

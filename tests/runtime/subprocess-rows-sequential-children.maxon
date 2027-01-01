@@ -81,7 +81,7 @@ let rowsNoHandle = 0xFFFFFFFFFFFFFFFF as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("rowsCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -110,7 +110,7 @@ function rowsCoordinator(g Count) returns Count
 	let result = subprocessWaitCollect(handle, ms: 0)
 	subprocessResultRelease(result)
 	subprocessReleaseHandle(handle)
-	let stale = subprocessResultStdout(result)
+	let stale = __Raw.addressFromBits(subprocessResultStdout(result))
 	let staleLength = collectionLength(stale)
 	rowsFreeBlob(stale)
 	if subprocessGetPid(handle) != rowsNoHandle or subprocessWaitCollect(handle, ms: 0) != rowsNoHandle or subprocessResultStatusKind(result) != 0 or staleLength != 0 'alive'
@@ -124,18 +124,18 @@ end 'rowsCoordinator'
 // the block gives where the index is 1 more than a multiple of rowsBlockEvery, and gives its handle.
 function rowsSpawnProgram(program String, tokens Count, index Count, inputKind Count, input String, outputKind Count, output String, errorKind Count) returns Count
 	let blob = bytesWithOwnBox()
-	appendBytesOf(blob, address: __Raw.stringBytes(program), length: __Raw.stringLength(program))
+	appendBytesOf(blob, address: __Raw.stringBytesAddress(program), length: __Raw.stringLength(program))
 	var envKind = spawnEnvironmentParent
-	var block = 0 as Count
+	var block = __Raw.nullAddress()
 	if index mod rowsBlockEvery == 1 'own'
 		envKind = spawnEnvironmentBlock
 		block = bytesWithOwnBox()
 		let entry = "ROWS_PROBE=1\0\0"
-		appendBytesOf(block, address: __Raw.stringBytes(entry), length: __Raw.stringLength(entry))
+		appendBytesOf(block, address: __Raw.stringBytesAddress(entry), length: __Raw.stringLength(entry))
 	end 'own'
-	let handle = subprocessSpawn(programOf(blob), argv: blob, argc: tokens, cwd: "", env: block, envInherit: envKind, stdinKind: inputKind, stdinData: input, stdoutKind: outputKind, stdoutData: output, stdoutLimit: largestStreamLimit, stderrKind: errorKind, stderrData: "", stderrLimit: largestStreamLimit, flags: 0, stdinLength: __Raw.stringLength(input))
+	let handle = subprocessSpawn(programOf(blob), argv: __Raw.addressBits(blob), argc: tokens, cwd: "", env: __Raw.addressBits(block), envInherit: envKind, stdinKind: inputKind, stdinData: input, stdoutKind: outputKind, stdoutData: output, stdoutLimit: largestStreamLimit, stderrKind: errorKind, stderrData: "", stderrLimit: largestStreamLimit, flags: 0, stdinLength: __Raw.stringLength(input))
 	rowsFreeBlob(blob)
-	if block != 0 then rowsFreeBlob(block)
+	if block != __Raw.nullAddress() then rowsFreeBlob(block)
 	return handle
 end 'rowsSpawnProgram'
 
@@ -186,7 +186,7 @@ function rowsSpawn(index Count, input String) returns Count
 	return rowsSpawnProgram(rowsProgram, tokens: rowsTokens, index: index, inputKind: inputKind, input: inputPath, outputKind: outputKind, output: outputPath, errorKind: errorKind)
 end 'rowsSpawn'
 
-function rowsFreeBlob(blob Count)
+function rowsFreeBlob(blob __Address)
 	free(collectionData(blob))
 	free(blob)
 end 'rowsFreeBlob'
@@ -210,8 +210,8 @@ function rowsRunOne(index Count)
 	if result == rowsNoHandle or subprocessResultStatusKind(result) != 0 or subprocessResultStatusCode(result) != 0 'ended'
 		panic("a child that exits at once did not end with 0")
 	end 'ended'
-	let out = subprocessResultStdout(result)
-	let err = subprocessResultStderr(result)
+	let out = __Raw.addressFromBits(subprocessResultStdout(result))
+	let err = __Raw.addressFromBits(subprocessResultStderr(result))
 	if collectionLength(out) != 0 or collectionLength(err) != 0 then panic("a child that writes nothing wrote")
 	rowsFreeBlob(out)
 	rowsFreeBlob(err)

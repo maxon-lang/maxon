@@ -8,49 +8,50 @@
 // with: runtime/calls
 // with: runtime/lots
 // with: runtime/watches
+#if not os(Wasi)
+	// wasm32-wasi has no scheduler to freeze.
+	#if os(Windows) or os(Linux) or os(macOS)
+		let failingAlone = 1 as Count
 
-// wasm32-wasi has no scheduler to freeze.
-#if os(Windows) or os(Linux) or os(macOS)
-	let failingAlone = 1 as Count
+		// othersKept holds the monitor, has an ask that it made before taken, while others may still run the caller on, and starts a green
+		// thread on every processor but the caller's, which never ends. It returns once each runs. The caller holds no lock (holdMonitor).
+		export function othersKept()
+			holdMonitor(schedulerOfThread())
+			preemptionPoint()
+			let started = newWord()
+			let others = __Raw.wrappingSub(procCount(schedulerOfThread()), right: failingAlone)
+			if others != 0 then _ = lotStarted(__Raw.codeAddress("testTurnsForGood"), argument: started, count: others)
+			while __Raw.loadAcquireAt(started, offset: 0) != others 'starting'
+				__Raw.spinPause()
+			end 'starting'
+		end 'othersKept'
 
-	// othersKept holds the monitor, has an ask that it made before taken, while others may still run the caller on, and starts a green
-	// thread on every processor but the caller's, which never ends. It returns once each runs. The caller holds no lock (holdMonitor).
-	export function othersKept()
-		holdMonitor(schedulerOfThread())
-		preemptionPoint()
-		let started = newWord()
-		let others = __Raw.wrappingSub(procCount(schedulerOfThread()), right: failingAlone)
-		if others != 0 then _ = lotStarted(__Raw.codeAddress("testTurnsForGood"), argument: started, count: others)
-		while __Raw.loadAcquire(started, offset: 0) != others 'starting'
-			__Raw.spinPause()
-		end 'starting'
-	end 'othersKept'
+		function testTurnsForGood(g __Address) returns Count
+			_ = __Raw.atomicAdd(greenArgument(__Raw.addressBits(g), index: lotArgument), offset: 0, value: 1)
+			while true 'turns'
+				__Raw.spinPause()
+			end 'turns'
+			panic("a loop without an end ended")
+		end 'testTurnsForGood'
 
-	function testTurnsForGood(g Count) returns Count
-		_ = __Raw.atomicAdd(greenArgument(g, index: lotArgument), offset: 0, value: 1)
-		while true 'turns'
-			__Raw.spinPause()
-		end 'turns'
-		panic("a loop without an end ended")
-	end 'testTurnsForGood'
+		// failureListed goes through the fatal door by hand, up to the end of its listing, and lets the monitor go.
+		export function failureListed()
+			fatalClaim()
+			writeFatal("the test's failure")
+			fatalListing(__Raw.nullAddress())
+			releaseMonitor(schedulerOfThread())
+		end 'failureListed'
 
-	// failureListed goes through the fatal door by hand, up to the end of its listing, and lets the monitor go.
-	export function failureListed()
-		fatalClaim()
-		writeFatal("the test's failure")
-		fatalListing(noRegisters)
-		releaseMonitor(schedulerOfThread())
-	end 'failureListed'
+		// failingProc is the processor of the thread that failed, which a test needs it to have after the listing.
+		export function failingProc() returns __Address
+			let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
+			if proc == __Raw.nullAddress() then panic("the failed thread has no processor after the listing")
+			return proc
+		end 'failingProc'
 
-	// failingProc is the processor of the thread that failed, which a test needs it to have after the listing.
-	export function failingProc() returns Count
-		let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
-		if proc == noProc then panic("the failed thread has no processor after the listing")
-		return proc
-	end 'failingProc'
-
-	// keptOrLost is what a test says of the processor that the failed thread had, once it is to have kept it.
-	export function keptOrLost(proc Count) returns String
-		return "kept" if __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset) == proc else "lost"
-	end 'keptOrLost'
+		// keptOrLost is what a test says of the processor that the failed thread had, once it is to have kept it.
+		export function keptOrLost(proc __Address) returns String
+			return "kept" if __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset) == proc else "lost"
+		end 'keptOrLost'
+	#endif
 #endif

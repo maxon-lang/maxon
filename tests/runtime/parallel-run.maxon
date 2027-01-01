@@ -52,29 +52,29 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testEnv(count Count) returns Count
+function testEnv(count Count) returns __Address
 	let env = alloc(envBytes)
-	__Raw.storeWord(env, offset: envOutOffset, value: alloc(testAt(count)))
-	__Raw.storeWord(env, offset: envFailsOffset, value: 0)
-	__Raw.storeWord(env, offset: envFailCountOffset, value: 0)
-	__Raw.storeWord(env, offset: envRanFailsOffset, value: 0)
-	__Raw.storeWord(env, offset: envSleptOffset, value: 0)
-	__Raw.storeWord(env, offset: envDropsOffset, value: 0)
+	__Raw.storeAddress(env, offset: envOutOffset, value: alloc(testAt(count)))
+	__Raw.storeAddress(env, offset: envFailsOffset, value: __Raw.nullAddress())
+	__Raw.storeWordAt(env, offset: envFailCountOffset, value: 0)
+	__Raw.storeWordAt(env, offset: envRanFailsOffset, value: 0)
+	__Raw.storeWordAt(env, offset: envSleptOffset, value: 0)
+	__Raw.storeWordAt(env, offset: envDropsOffset, value: 0)
 	return env
 end 'testEnv'
 
-function testFreeEnv(env Count)
-	free(__Raw.loadWord(env, offset: envOutOffset))
-	let fails = __Raw.loadWord(env, offset: envFailsOffset)
-	if fails != 0 then free(fails)
+function testFreeEnv(env __Address)
+	free(__Raw.loadAddress(env, offset: envOutOffset))
+	let fails = __Raw.loadAddress(env, offset: envFailsOffset)
+	if fails != __Raw.nullAddress() then free(fails)
 	free(env)
 end 'testFreeEnv'
 
-function testSum(env Count, count Count) returns Count
-	let out = __Raw.loadWord(env, offset: envOutOffset)
+function testSum(env __Address, count Count) returns Count
+	let out = __Raw.loadAddress(env, offset: envOutOffset)
 	var sum = 0 as Count
 	for i in 0 upto count 'sum'
-		sum = __Raw.wrappingAdd(sum, right: __Raw.loadWord(out, offset: testAt(i)))
+		sum = __Raw.wrappingAdd(sum, right: __Raw.loadWordAt(out, offset: testAt(i)))
 	end 'sum'
 	return sum
 end 'testSum'
@@ -82,11 +82,11 @@ end 'testSum'
 function testSquares()
 	let env = testEnv(testCount)
 	for loop in 0 upto testLoops 'loops'
-		let out = __Raw.loadWord(env, offset: envOutOffset)
+		let out = __Raw.loadAddress(env, offset: envOutOffset)
 		for i in 0 upto testCount 'clear'
-			__Raw.storeWord(out, offset: testAt(i), value: 0)
+			__Raw.storeWordAt(out, offset: testAt(i), value: 0)
 		end 'clear'
-		if testRun(__Raw.codeAddress("squareChunk"), env: env, count: testCount, drop: noDrop) != noError 'failed'
+		if testRun(__Raw.codeOf("squareChunk"), env: env, count: testCount, drop: __Raw.nullCode()) != noError 'failed'
 			panic("a loop of squares failed")
 		end 'failed'
 		if testSum(env, count: testCount) != 333328333350000 then panic("a loop of squares lost a chunk")
@@ -96,29 +96,29 @@ function testSquares()
 end 'testSquares'
 
 // squareChunk stores each index's square, and fails at the indices of the environment's failing list.
-function squareChunk(part Count) returns Count
-	let env = __Raw.loadWord(part, offset: partEnvOffset)
-	let out = __Raw.loadWord(env, offset: envOutOffset)
-	let fails = __Raw.loadWord(env, offset: envFailsOffset)
-	let failCount = __Raw.loadWord(env, offset: envFailCountOffset)
-	for i in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+function squareChunk(part __Address) returns __Address
+	let env = __Raw.loadAddress(part, offset: partEnvOffset)
+	let out = __Raw.loadAddress(env, offset: envOutOffset)
+	let fails = __Raw.loadAddress(env, offset: envFailsOffset)
+	let failCount = __Raw.loadWordAt(env, offset: envFailCountOffset)
+	for i in __Raw.loadWordAt(part, offset: partLowOffset) upto __Raw.loadWordAt(part, offset: partHighOffset) 'indices'
 		for f in 0 upto failCount 'fails'
-			if __Raw.loadWord(fails, offset: testAt(f)) == i 'fail'
-				_ = __Raw.atomicAdd(env, offset: envRanFailsOffset, value: 1)
-				__Raw.storeWord(part, offset: partFailIndexOffset, value: i)
+			if __Raw.loadWordAt(fails, offset: testAt(f)) == i 'fail'
+				_ = __Raw.atomicAddAt(env, offset: envRanFailsOffset, value: 1)
+				__Raw.storeWordAt(part, offset: partFailIndexOffset, value: i)
 				let error = alloc(errorBytes)
-				__Raw.storeWord(error, offset: errorIndexOffset, value: i)
-				__Raw.storeWord(error, offset: errorEnvOffset, value: env)
+				__Raw.storeWordAt(error, offset: errorIndexOffset, value: i)
+				__Raw.storeAddress(error, offset: errorEnvOffset, value: env)
 				return error
 			end 'fail'
 		end 'fails'
-		__Raw.storeWord(out, offset: testAt(i), value: try i * i otherwise panic("a square past a word"))
+		__Raw.storeWordAt(out, offset: testAt(i), value: try i * i otherwise panic("a square past a word"))
 	end 'indices'
-	return noError
+	return __Raw.nullAddress()
 end 'squareChunk'
 
-function testDropError(word Count) returns Count
-	_ = __Raw.atomicAdd(__Raw.loadWord(word, offset: errorEnvOffset), offset: envDropsOffset, value: 1)
+function testDropError(word __Address) returns Count
+	_ = __Raw.atomicAddAt(__Raw.loadAddress(word, offset: errorEnvOffset), offset: envDropsOffset, value: 1)
 	free(word)
 	return 0
 end 'testDropError'
@@ -126,56 +126,56 @@ end 'testDropError'
 function testFailures()
 	let env = testEnv(testCount)
 	let fails = alloc(4 * wordBytes)
-	__Raw.storeWord(fails, offset: 0, value: 70000)
-	__Raw.storeWord(fails, offset: 8, value: 1234)
-	__Raw.storeWord(fails, offset: 16, value: 99999)
-	__Raw.storeWord(fails, offset: 24, value: 5000)
-	__Raw.storeWord(env, offset: envFailsOffset, value: fails)
-	__Raw.storeWord(env, offset: envFailCountOffset, value: 4)
+	__Raw.storeWordAt(fails, offset: 0, value: 70000)
+	__Raw.storeWordAt(fails, offset: 8, value: 1234)
+	__Raw.storeWordAt(fails, offset: 16, value: 99999)
+	__Raw.storeWordAt(fails, offset: 24, value: 5000)
+	__Raw.storeAddress(env, offset: envFailsOffset, value: fails)
+	__Raw.storeWordAt(env, offset: envFailCountOffset, value: 4)
 	for loop in 0 upto testLoops 'loops'
-		__Raw.storeWord(env, offset: envRanFailsOffset, value: 0)
-		__Raw.storeWord(env, offset: envDropsOffset, value: 0)
-		let word = testRun(__Raw.codeAddress("squareChunk"), env: env, count: testCount, drop: __Raw.codeAddress("testDropError"))
+		__Raw.storeWordAt(env, offset: envRanFailsOffset, value: 0)
+		__Raw.storeWordAt(env, offset: envDropsOffset, value: 0)
+		let word = testRun(__Raw.codeOf("squareChunk"), env: env, count: testCount, drop: __Raw.codeOf("testDropError"))
 		if word == noError or __Raw.loadWord(word, offset: errorIndexOffset) != 1234 'lowest'
 			panic("a loop gave another error than its lowest index's")
 		end 'lowest'
-		if __Raw.wrappingAdd(__Raw.loadWord(env, offset: envDropsOffset), right: 1) != __Raw.loadWord(env, offset: envRanFailsOffset) 'drops'
+		if __Raw.wrappingAdd(__Raw.loadWordAt(env, offset: envDropsOffset), right: 1) != __Raw.loadWordAt(env, offset: envRanFailsOffset) 'drops'
 			panic("a loop dropped another number of errors than ran and lost")
 		end 'drops'
-		free(word)
+		free(__Raw.addressFromBits(word))
 	end 'loops'
 	testWrite("failures: lowest 1234, drops balanced\n")
 	testFreeEnv(env)
 end 'testFailures'
 
 // outerChunk runs, for each of its indices, an inner loop of squares into a buffer of its own, and stores its sum.
-function outerChunk(part Count) returns Count
-	let env = __Raw.loadWord(part, offset: partEnvOffset)
-	let out = __Raw.loadWord(env, offset: envOutOffset)
-	for i in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+function outerChunk(part __Address) returns Count
+	let env = __Raw.loadAddress(part, offset: partEnvOffset)
+	let out = __Raw.loadAddress(env, offset: envOutOffset)
+	for i in __Raw.loadWordAt(part, offset: partLowOffset) upto __Raw.loadWordAt(part, offset: partHighOffset) 'indices'
 		let inner = testEnv(nestedInner)
-		if testRun(__Raw.codeAddress("indexChunk"), env: inner, count: nestedInner, drop: noDrop) != noError 'failed'
+		if testRun(__Raw.codeOf("indexChunk"), env: inner, count: nestedInner, drop: __Raw.nullCode()) != noError 'failed'
 			panic("an inner loop failed")
 		end 'failed'
-		__Raw.storeWord(out, offset: testAt(i), value: testSum(inner, count: nestedInner))
+		__Raw.storeWordAt(out, offset: testAt(i), value: testSum(inner, count: nestedInner))
 		testFreeEnv(inner)
 	end 'indices'
 	return noError
 end 'outerChunk'
 
 // indexChunk stores twice each index.
-function indexChunk(part Count) returns Count
-	let env = __Raw.loadWord(part, offset: partEnvOffset)
-	let out = __Raw.loadWord(env, offset: envOutOffset)
-	for i in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
-		__Raw.storeWord(out, offset: testAt(i), value: try i * 2 otherwise panic("a double past a word"))
+function indexChunk(part __Address) returns Count
+	let env = __Raw.loadAddress(part, offset: partEnvOffset)
+	let out = __Raw.loadAddress(env, offset: envOutOffset)
+	for i in __Raw.loadWordAt(part, offset: partLowOffset) upto __Raw.loadWordAt(part, offset: partHighOffset) 'indices'
+		__Raw.storeWordAt(out, offset: testAt(i), value: try i * 2 otherwise panic("a double past a word"))
 	end 'indices'
 	return noError
 end 'indexChunk'
 
 function testNested()
 	let env = testEnv(nestedOuter)
-	if testRun(__Raw.codeAddress("outerChunk"), env: env, count: nestedOuter, drop: noDrop) != noError 'failed'
+	if testRun(__Raw.codeOf("outerChunk"), env: env, count: nestedOuter, drop: __Raw.nullCode()) != noError 'failed'
 		panic("the outer loop failed")
 	end 'failed'
 	testWrite("nested: {nestedOuter} by {nestedInner}, sum {testSum(env, count: nestedOuter)}\n")
@@ -183,43 +183,43 @@ function testNested()
 end 'testNested'
 
 // parkChunk yields at every index and sleeps a millisecond at every fourth, so the green thread running it parks.
-function parkChunk(part Count) returns Count
-	let env = __Raw.loadWord(part, offset: partEnvOffset)
-	let out = __Raw.loadWord(env, offset: envOutOffset)
-	for i in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+function parkChunk(part __Address) returns Count
+	let env = __Raw.loadAddress(part, offset: partEnvOffset)
+	let out = __Raw.loadAddress(env, offset: envOutOffset)
+	for i in __Raw.loadWordAt(part, offset: partLowOffset) upto __Raw.loadWordAt(part, offset: partHighOffset) 'indices'
 		greenYield()
 		if i mod 4 == 0 'sleep'
 			sleepMs(1)
-			_ = __Raw.atomicAdd(env, offset: envSleptOffset, value: 1)
+			_ = __Raw.atomicAddAt(env, offset: envSleptOffset, value: 1)
 		end 'sleep'
-		__Raw.storeWord(out, offset: testAt(i), value: 1)
+		__Raw.storeWordAt(out, offset: testAt(i), value: 1)
 	end 'indices'
 	return noError
 end 'parkChunk'
 
 function testParking()
 	let env = testEnv(64)
-	if testRun(__Raw.codeAddress("parkChunk"), env: env, count: 64, drop: noDrop) != noError 'failed'
+	if testRun(__Raw.codeOf("parkChunk"), env: env, count: 64, drop: __Raw.nullCode()) != noError 'failed'
 		panic("the parking loop failed")
 	end 'failed'
-	testWrite("parking: {testSum(env, count: 64)} bodies, {__Raw.loadWord(env, offset: envSleptOffset)} slept\n")
+	testWrite("parking: {testSum(env, count: 64)} bodies, {__Raw.loadWordAt(env, offset: envSleptOffset)} slept\n")
 	testFreeEnv(env)
 end 'testParking'
 
 function testEdges()
 	let env = testEnv(1)
-	__Raw.storeWord(__Raw.loadWord(env, offset: envOutOffset), offset: 0, value: 0)
-	let none = testRun(__Raw.codeAddress("indexChunk"), env: env, count: 0, drop: noDrop)
-	if testRun(__Raw.codeAddress("squareChunk"), env: env, count: 1, drop: noDrop) != noError 'failed'
+	__Raw.storeWordAt(__Raw.loadAddress(env, offset: envOutOffset), offset: 0, value: 0)
+	let none = testRun(__Raw.codeOf("indexChunk"), env: env, count: 0, drop: __Raw.nullCode())
+	if testRun(__Raw.codeOf("squareChunk"), env: env, count: 1, drop: __Raw.nullCode()) != noError 'failed'
 		panic("the loop of one index failed")
 	end 'failed'
-	__Raw.storeWord(__Raw.loadWord(env, offset: envOutOffset), offset: 0, value: 1)
+	__Raw.storeWordAt(__Raw.loadAddress(env, offset: envOutOffset), offset: 0, value: 1)
 	testWrite("empty: {none}, one: {testSum(env, count: 1)}\n")
 	testFreeEnv(env)
 end 'testEdges'
 
 // testRun is a parallel loop with a part area of its own for the caller, as the compiler gives each loop in its frame.
-function testRun(chunk Count, env Count, count Count, drop Count) returns Count
+function testRun(chunk __Code, env __Address, count Count, drop __Code) returns Count
 	let part = alloc(partBytes)
 	let word = parallelRun(chunk, env: env, count: count, drop: drop, part: part)
 	free(part)

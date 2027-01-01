@@ -26,18 +26,18 @@ end 'testWord'
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testGroups"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
 
 function testGroups(g Count) returns Count
 	let sockets = testOpen(testSockets)
-	testReport("100 sockets", sockets: sockets, from: 0, to: testSockets, more: 0, count: 0)
+	testReport("100 sockets", sockets: sockets, from: 0, to: testSockets, more: __Raw.nullAddress(), count: 0)
 	for i in 0 upto testClosed 'closeFirst'
 		testClose(sockets, index: i)
 	end 'closeFirst'
-	testReport("40 closed", sockets: sockets, from: testClosed, to: testSockets, more: 0, count: 0)
+	testReport("40 closed", sockets: sockets, from: testClosed, to: testSockets, more: __Raw.nullAddress(), count: 0)
 	let more = testOpen(testMore)
 	testReport("10 more", sockets: sockets, from: testClosed, to: testSockets, more: more, count: testMore)
 	for i in testClosed upto testSockets 'closeRest'
@@ -58,21 +58,21 @@ function testGroups(g Count) returns Count
 end 'testGroups'
 
 // testOpen is a run of a count of event entries of sockets that were made and registered with the event queue.
-function testOpen(count Count) returns Count
+function testOpen(count Count) returns __Address
 	let run = alloc(testWord(count))
 	for i in 0 upto count 'open'
 		let fd = socketOpen(ipv4AddressBytes, datagram: false)
 		if failed(fd) then panic("a socket cannot be made")
 		let entry = eventRegisterSocket(fd)
 		if entry == noEntry then panic("a socket cannot be registered")
-		__Raw.storeWord(run, offset: testWord(i), value: entry)
+		__Raw.storeWordAt(run, offset: testWord(i), value: entry)
 	end 'open'
 	return run
 end 'testOpen'
 
 // testClose closes the socket whose entry is a word of a run, as socketClose does: the entry's release, then the socket.
-function testClose(run Count, index Count)
-	let entry = __Raw.loadWord(run, offset: testWord(index))
+function testClose(run __Address, index Count)
+	let entry = __Raw.loadWordAt(run, offset: testWord(index))
 	let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
 	eventRelease(entry)
 	closeFd(fd)
@@ -80,7 +80,7 @@ end 'testClose'
 
 // testReport says how many groups the sockets of two runs belong to (the second may be of none), the most sockets that one
 // holds, and whether the counts of the groups add up to the sockets.
-function testReport(what String, sockets Count, from Count, to Count, more Count, count Count)
+function testReport(what String, sockets __Address, from Count, to Count, more __Address, count Count)
 	let groups = alloc(testWord(testSockets))
 	var distinct = 0 as Count
 	var open = 0 as Count
@@ -95,7 +95,7 @@ function testReport(what String, sockets Count, from Count, to Count, more Count
 	var most = 0 as Count
 	var total = 0 as Count
 	for i in 0 upto distinct 'groups'
-		let held = __Raw.loadWord(__Raw.loadWord(groups, offset: testWord(i)), offset: groupCountOffset)
+		let held = __Raw.loadWord(__Raw.loadWordAt(groups, offset: testWord(i)), offset: groupCountOffset)
 		total = __Raw.wrappingAdd(total, right: held)
 		if held > most then most = held
 	end 'groups'
@@ -107,16 +107,16 @@ function testReport(what String, sockets Count, from Count, to Count, more Count
 	end 'differs'
 end 'testReport'
 
-function testGroupOf(run Count, index Count) returns Count
-	return __Raw.loadWord(__Raw.loadWord(run, offset: testWord(index)), offset: pollGroupOffset)
+function testGroupOf(run __Address, index Count) returns Count
+	return __Raw.loadWord(__Raw.loadWordAt(run, offset: testWord(index)), offset: pollGroupOffset)
 end 'testGroupOf'
 
 // testNote adds a group to those of a run that are not in it yet, and gives how many there are.
-function testNote(groups Count, distinct Count, group Count) returns Count
+function testNote(groups __Address, distinct Count, group Count) returns Count
 	for i in 0 upto distinct 'known'
-		if __Raw.loadWord(groups, offset: testWord(i)) == group then return distinct
+		if __Raw.loadWordAt(groups, offset: testWord(i)) == group then return distinct
 	end 'known'
-	__Raw.storeWord(groups, offset: testWord(distinct), value: group)
+	__Raw.storeWordAt(groups, offset: testWord(distinct), value: group)
 	return __Raw.wrappingAdd(distinct, right: 1)
 end 'testNote'
 

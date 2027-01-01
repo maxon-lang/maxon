@@ -19,25 +19,25 @@ let testRetakeWithinNanos = 5000000000 as Count
 function main() returns ExitCode
 	// A program runs the scheduler, and with it the monitor, only where it reaches it.
 	greenYield()
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoFineTimer)
-	initWaitTimer(scheduler)
+	initWaitTimer(__Raw.addressBits(scheduler))
 	testHoldsChange(scheduler, clear: testHoldNoFineTimer, add: 0)
-	let asked = __Raw.loadAcquire(scheduler, offset: schedTickRetakesOffset)
+	let asked = __Raw.loadAcquireAt(scheduler, offset: schedTickRetakesOffset)
 	if asked != 1 then panic("the process asked for the fine tick {asked} times where the system makes no high-resolution timer")
 	for i in 0 upto testShortSleeps 'short'
 		greenSleep(testShortNanos)
 	end 'short'
-	let early = __Raw.loadAcquire(scheduler, offset: schedTickReleasesOffset)
+	let early = __Raw.loadAcquireAt(scheduler, offset: schedTickReleasesOffset)
 	if early != 0 then panic("the monitor gave the fine tick back {early} times while a timer was due within {testShortNanos / nanosPerMilli} ms")
 	greenSleep(testLongNanos)
-	let releases = __Raw.loadAcquire(scheduler, offset: schedTickReleasesOffset)
+	let releases = __Raw.loadAcquireAt(scheduler, offset: schedTickReleasesOffset)
 	if releases == 0 then panic("the monitor kept the fine tick while every processor was idle for {testLongNanos / nanosPerMilli} ms")
 	// main runs, so the thread that took its processor has woken the monitor, which takes the tick again: the call that asked and one
 	// for each release.
-	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: testRetakeWithinNanos)
-	while __Raw.loadAcquire(scheduler, offset: schedTickRetakesOffset) != __Raw.wrappingAdd(releases, right: 1) 'waking'
-		if nanotime(__Raw.threadContext()) >= deadline then panic("the monitor gave the fine tick back and did not take it again while main ran")
+	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContextRecord()), right: testRetakeWithinNanos)
+	while __Raw.loadAcquireAt(scheduler, offset: schedTickRetakesOffset) != __Raw.wrappingAdd(releases, right: 1) 'waking'
+		if nanotime(__Raw.threadContextRecord()) >= deadline then panic("the monitor gave the fine tick back and did not take it again while main ran")
 		__Raw.spinPause()
 	end 'waking'
 	testWrite("the fine tick was kept over short sleeps, given back over a long one and taken again\n")

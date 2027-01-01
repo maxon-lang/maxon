@@ -26,28 +26,28 @@ let walkDone = 1 as Count
 
 function main() returns ExitCode
 	let record = keep(__Raw.wrappingAdd(walkRoomOffset, right: frameWordsBytes(walkMostFrames)))
-	__Raw.storeWord(record, offset: walkDoneOffset, value: walkPending)
+	__Raw.storeWordAt(record, offset: walkDoneOffset, value: walkPending)
 	let context = newContext()
 	// A thread whose code is its own reads no scheduler, so the word carries the record it reports in.
-	__Raw.storeWord(context, offset: contextSchedulerOffset, value: record)
-	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("walkOwnStack"))
+	__Raw.storeAddress(context, offset: contextSchedulerOffset, value: record)
+	__Raw.storeCode(context, offset: contextStartCodeOffset, value: __Raw.codeOf("walkOwnStack"))
 	startThread(context)
-	while __Raw.loadAcquire(record, offset: walkDoneOffset) == walkPending 'wait'
+	while __Raw.loadAcquireAt(record, offset: walkDoneOffset) == walkPending 'wait'
 		__Raw.spinPause()
 	end 'wait'
-	let found = __Raw.loadWord(record, offset: walkFoundOffset)
+	let found = __Raw.loadWordAt(record, offset: walkFoundOffset)
 	print("frames {found}\n")
-	report("into workerMain", ok: __Raw.loadWord(record, offset: walkRoomOffset) > __Raw.codeAddress("workerMain"))
-	report("into the thread's start", ok: __Raw.loadWord(record, offset: __Raw.wrappingAdd(walkRoomOffset, right: wordBytes)) > __Raw.threadStartAddress())
+	report("into workerMain", ok: __Raw.loadWordAt(record, offset: walkRoomOffset) > __Raw.codeAddress("workerMain"))
+	report("into the thread's start", ok: __Raw.loadWordAt(record, offset: __Raw.wrappingAdd(walkRoomOffset, right: wordBytes)) > __Raw.threadStartAddress())
 	return 0
 end 'main'
 
 // walkOwnStack is the thread's code: it walks its stack from its own frame record.
-function walkOwnStack(context Count)
-	let record = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	let found = runningFrames(callersFrame(), into: __Raw.wrappingAdd(record, right: walkRoomOffset), most: walkMostFrames)
-	__Raw.storeWord(record, offset: walkFoundOffset, value: found)
-	__Raw.storeRelease(record, offset: walkDoneOffset, value: walkDone)
+function walkOwnStack(context __Address)
+	let record = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	let found = runningFrames(callersFrame(), into: __Raw.addressBits(__Raw.displace(record, bytes: walkRoomOffset)), most: walkMostFrames)
+	__Raw.storeWordAt(record, offset: walkFoundOffset, value: found)
+	__Raw.storeReleaseAt(record, offset: walkDoneOffset, value: walkDone)
 end 'walkOwnStack'
 
 function report(name String, ok bool)

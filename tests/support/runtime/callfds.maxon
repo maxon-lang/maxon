@@ -20,18 +20,18 @@
 
 	let transferRecordBytes = 80 as Count
 
-	export function readerOf(pair Count) returns Count
-		return __Raw.loadWord32(pair, offset: 0)
+	export function readerOf(pair __Address) returns Count
+		return __Raw.loadWord32At(pair, offset: 0)
 	end 'readerOf'
 
-	export function writerOf(pair Count) returns Count
-		return __Raw.loadWord32(pair, offset: 4)
+	export function writerOf(pair __Address) returns Count
+		return __Raw.loadWord32At(pair, offset: 4)
 	end 'writerOf'
 
 	// paired is two sockets, of a kind and with the flags of its word.
 	export function paired(kind Count) returns (Count, Count)
-		let pair = __Raw.frameBuffer(pairBytes)
-		if failed(__Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind or linuxSockCloexec, arg3: 0, arg4: pair)) then panic("a pair of sockets was not made")
+		let pair = __Raw.frameBufferAt(pairBytes)
+		if failed(__Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind or linuxSockCloexec, arg3: 0, arg4: __Raw.addressBits(pair))) then panic("a pair of sockets was not made")
 		return (readerOf(pair), writerOf(pair))
 	end 'paired'
 
@@ -39,12 +39,12 @@
 		return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetFlags, arg3: 0)
 	end 'statusOf'
 
-	export function readTo(fd Count, buffer Count, count Count) returns Count
-		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: count)
+	export function readTo(fd Count, buffer __Address, count Count) returns Count
+		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.addressBits(buffer), arg3: count)
 	end 'readTo'
 
-	export function writeFrom(fd Count, buffer Count, count Count) returns Count
-		return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: buffer, arg3: count)
+	export function writeFrom(fd Count, buffer __Address, count Count) returns Count
+		return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: __Raw.addressBits(buffer), arg3: count)
 	end 'writeFrom'
 
 	// readWhole reads count bytes of an fd, and is whether they came.
@@ -94,39 +94,39 @@
 		return __Raw.syscall4(linuxSysRtSigtimedwait, arg1: set, arg2: 0, arg3: time, arg4: linuxSignalMaskBytes) == signal
 	end 'takenAtOnce'
 
-	export function transferRecord(fd Count, buffer Count, count Count) returns Count
+	export function transferRecord(fd Count, buffer __Address, count Count) returns __Address
 		let record = alloc(transferRecordBytes)
-		__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
-		__Raw.storeWord(record, offset: bufferOffset, value: buffer)
-		__Raw.storeWord(record, offset: countOffset, value: count)
+		__Raw.storeWordAt(record, offset: waitArgumentOffset, value: fd)
+		__Raw.storeAddress(record, offset: bufferOffset, value: buffer)
+		__Raw.storeWordAt(record, offset: countOffset, value: count)
 		return record
 	end 'transferRecord'
 
-	function waitsToRead(context Count) returns Count
+	function waitsToRead(context __Address) returns Count
 		let record = testThreadArgument(context)
-		let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
+		let fd = __Raw.loadWordAt(record, offset: waitArgumentOffset)
 		beginWait(context)
-		endWait(context, result: readTo(fd, buffer: __Raw.loadWord(record, offset: bufferOffset), count: __Raw.loadWord(record, offset: countOffset)))
+		endWait(context, result: readTo(fd, buffer: __Raw.loadAddress(record, offset: bufferOffset), count: __Raw.loadWordAt(record, offset: countOffset)))
 		return 0
 	end 'waitsToRead'
 
-	function waitsToWrite(context Count) returns Count
+	function waitsToWrite(context __Address) returns Count
 		let record = testThreadArgument(context)
-		let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
+		let fd = __Raw.loadWordAt(record, offset: waitArgumentOffset)
 		beginWait(context)
-		endWait(context, result: writeFrom(fd, buffer: __Raw.loadWord(record, offset: bufferOffset), count: __Raw.loadWord(record, offset: countOffset)))
+		endWait(context, result: writeFrom(fd, buffer: __Raw.loadAddress(record, offset: bufferOffset), count: __Raw.loadWordAt(record, offset: countOffset)))
 		return 0
 	end 'waitsToWrite'
 
 	// writesTheRest writes until all the bytes went, or a write failed or gave none: a write that waits may end with a part though nobody sends the
 	// thread a signal, as where its process is stopped and goes on.
-	function writesTheRest(context Count) returns Count
+	function writesTheRest(context __Address) returns Count
 		let record = testThreadArgument(context)
-		let count = __Raw.loadWord(record, offset: countOffset)
+		let count = __Raw.loadWordAt(record, offset: countOffset)
 		var went = 0 as Count
 		beginWait(context)
 		while went < count 'parts'
-			let part = writeFrom(__Raw.loadWord(record, offset: waitArgumentOffset), buffer: __Raw.wrappingAdd(__Raw.loadWord(record, offset: bufferOffset), right: went), count: __Raw.wrappingSub(count, right: went))
+			let part = writeFrom(__Raw.loadWordAt(record, offset: waitArgumentOffset), buffer: __Raw.displace(__Raw.loadAddress(record, offset: bufferOffset), bytes: went), count: __Raw.wrappingSub(count, right: went))
 			if failed(part) or part == 0 then break 'parts'
 			went = __Raw.wrappingAdd(went, right: part)
 		end 'parts'
@@ -135,15 +135,15 @@
 	end 'writesTheRest'
 
 	// reading, writing and writingAll are the code of a thread for startWait, whose record is transferRecord's.
-	export function reading() returns Count
-		return __Raw.codeAddress("waitsToRead")
+	export function reading() returns __Code
+		return __Raw.codeOf("waitsToRead")
 	end 'reading'
 
-	export function writing() returns Count
-		return __Raw.codeAddress("waitsToWrite")
+	export function writing() returns __Code
+		return __Raw.codeOf("waitsToWrite")
 	end 'writing'
 
-	export function writingAll() returns Count
-		return __Raw.codeAddress("writesTheRest")
+	export function writingAll() returns __Code
+		return __Raw.codeOf("writesTheRest")
 	end 'writingAll'
 #endif

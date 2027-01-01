@@ -24,13 +24,13 @@
 	let residueWhichOffset = 0 as Count
 
 	type ResidueScan
-		var entry as Count
-		var context as Count
-		var secrets as Count
+		var entry as __Code
+		var context as __Address
+		var secrets as __Address
 		var secretWords as Count
-		var scratch as Count
+		var scratch as __Address
 
-		static function make(entry Count, context Count, secrets Count, secretWords Count) returns ResidueScan
+		static function make(entry __Code, context __Address, secrets __Address, secretWords Count) returns ResidueScan
 			return ResidueScan{entry: entry, context: context, secrets: secrets, secretWords: secretWords, scratch: alloc(residueScratchBytes)}
 		end 'make'
 
@@ -38,8 +38,8 @@
 		// of a word of the secrets once testEnter has run the entry that which names, on a stack and an area that were zero. A zero
 		// half is none.
 		function found(which Count) returns Count
-			__Raw.storeWord(context, offset: residueWhichOffset, value: which)
-			return residueFound(entry, context: context, secrets: secrets, secretWords: secretWords, scratch: scratch)
+			__Raw.storeWordAt(context, offset: residueWhichOffset, value: which)
+			return residueFound(entry, context: context, secrets: secrets, secretWords: secretWords, scratch: __Raw.addressBits(scratch))
 		end 'found'
 
 		// control prints whether the entry, one that wipes nothing, leaves anything that the scan finds. Then the stack grows with words of the
@@ -47,8 +47,8 @@
 		function control(name String, which Count)
 			let count = found(which)
 			print("{name} unwiped, words found {1 if count > 0 else 0}\n")
-			let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
-			if g != noGreen then _ = residueGrown(g, span: switchedStackSpan(g), secret: __Raw.loadWord(secrets, offset: 0))
+			let g = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextGreenOffset)
+			if g != __Raw.nullAddress() then _ = residueGrown(g, span: switchedStackSpan(g), secret: __Raw.loadWordAt(secrets, offset: 0))
 		end 'control'
 
 		// report prints how many words the entry leaves.
@@ -64,7 +64,7 @@
 
 	// residueGrown calls itself until the stack of the running green thread has gone over from a span, with a word of the secrets as an argument
 	// at each call's check.
-	function residueGrown(g Count, span Count, secret Count) returns Count
+	function residueGrown(g __Address, span Count, secret Count) returns Count
 		if switchedStackSpan(g) != span then return 0
 		return __Raw.wrappingAdd(residueGrown(g, span: span, secret: secret), right: 1)
 	end 'residueGrown'
@@ -87,14 +87,14 @@
 		end 'words'
 	end 'residueAreaZeroed'
 
-	function residueInArea(record Count, kept bool, secrets Count, secretBytes Count) returns Count
+	function residueInArea(record Count, kept bool, secrets __Address, secretBytes Count) returns Count
 		let (bytes, start) = residueRun(record, kept: kept)
 		return residueCount(start, bytes: bytes, secrets: secrets, secretBytes: secretBytes)
 	end 'residueInArea'
 
-	function residueFound(entry Count, context Count, secrets Count, secretWords Count, scratch Count) returns Count
+	function residueFound(entry __Code, context __Address, secrets __Address, secretWords Count, scratch Count) returns Count
 		// The first call has the area keep the block that the entry's calls need, so the second takes none that nothing has emptied.
-		_ = __Raw.callCode1(entry, arg1: context)
+		_ = __Raw.invoke1(entry, arg1: context)
 		residueAreaZeroed(__Raw.runningStackRecord(), kept: false)
 		residueAreaZeroed(__Raw.runningStackRecord(), kept: true)
 		// residueScan's frame lies in what this zeroes, so it holds nothing that a call before this one left.
@@ -104,10 +104,10 @@
 
 	// residueScan copies the stack before it calls anything that has a frame, so nothing below its marker goes unscanned: the
 	// marker and what lies above it are its own frame, which the entry writes none of.
-	function residueScan(entry Count, context Count, secrets Count, secretWords Count, scratch Count) returns Count
+	function residueScan(entry __Code, context __Address, secrets __Address, secretWords Count, scratch Count) returns Count
 		var marker = 0 as Count
 		__Raw.wipeStack(residueScanBytes)
-		_ = __Raw.callCode1(entry, arg1: context)
+		_ = __Raw.invoke1(entry, arg1: context)
 		_ = __Raw.storeVectorRegisters(__Raw.wrappingAdd(scratch, right: residueScanBytes))
 		// The call may have moved the stack, and a small one ends before the scan would.
 		let bottom = __Raw.wrappingSub(__Raw.addressOf(marker), right: residueScanBytes)
@@ -117,11 +117,11 @@
 			__Raw.storeWord(scratch, offset: at, value: 0 if __Raw.wrappingAdd(bottom, right: at) < low else __Raw.loadWord(bottom, offset: at))
 			at = __Raw.wrappingAdd(at, right: wordBytes)
 		end 'copy'
-		let block = __Raw.loadWord(__Raw.threadContext(), offset: contextBlockOffset)
+		let block = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextBlockOffset)
 		let kept = __Raw.wrappingAdd(scratch, right: residueScanBytes + residueRegistersBytes)
 		var keptBytes = 0 as Count
-		while block != 0 and keptBytes < threadBlockArgumentsBytes 'kept'
-			__Raw.storeWord(kept, offset: keptBytes, value: __Raw.loadWord(__Raw.wrappingAdd(block, right: threadBlockArgumentsOffset), offset: keptBytes))
+		while block != __Raw.nullAddress() and keptBytes < threadBlockArgumentsBytes 'kept'
+			__Raw.storeWord(kept, offset: keptBytes, value: __Raw.loadWordAt(__Raw.displace(block, bytes: threadBlockArgumentsOffset), offset: keptBytes))
 			keptBytes = __Raw.wrappingAdd(keptBytes, right: wordBytes)
 		end 'kept'
 		let secretBytes = try secretWords * wordBytes otherwise panic("more secrets than memory holds")
@@ -134,13 +134,13 @@
 	// residueLent gives the first two words of the secrets back through its parameters, which on a target with registers for them leaves
 	// them there and nowhere else: a scan that finds nothing after it does not read those registers. It calls itself, down from depth, so
 	// that no copy of it stands in a caller.
-	function residueLent(secrets Count, depth Count, mutates low Count, mutates high Count)
+	function residueLent(secrets __Address, depth Count, mutates low Count, mutates high Count)
 		if depth > 0 then residueLent(secrets, depth: depth - 1, low: low, high: high)
-		low = __Raw.loadWord(secrets, offset: 0)
-		high = __Raw.loadWord(secrets, offset: wordBytes)
+		low = __Raw.loadWordAt(secrets, offset: 0)
+		high = __Raw.loadWordAt(secrets, offset: wordBytes)
 	end 'residueLent'
 
-	function residueCount(words Count, bytes Count, secrets Count, secretBytes Count) returns Count
+	function residueCount(words Count, bytes Count, secrets __Address, secretBytes Count) returns Count
 		var found = 0 as Count
 		var at = 0 as Count
 		while at < bytes 'halves'
@@ -151,10 +151,10 @@
 		return found
 	end 'residueCount'
 
-	function residueIsSecret(half Count, secrets Count, secretBytes Count) returns bool
+	function residueIsSecret(half Count, secrets __Address, secretBytes Count) returns bool
 		var at = 0 as Count
 		while at < secretBytes 'secrets'
-			if (__Raw.loadWord32(secrets, offset: at) as Count) == half then return true
+			if (__Raw.loadWord32At(secrets, offset: at) as Count) == half then return true
 			at = __Raw.wrappingAdd(at, right: residueHalfBytes)
 		end 'secrets'
 		return false
@@ -162,16 +162,16 @@
 
 	// residueBox is a byte array's box of a length, whose bytes count up from seed (all zero for seed 0). Its bytes follow the
 	// box's words, which the test frees with it.
-	function residueBox(bytes Count, seed Count) returns Count
+	function residueBox(bytes Count, seed Count) returns __Address
 		let box = alloc(__Raw.wrappingAdd(arrayDataOffset + wordBytes, right: bytes))
-		__Raw.storeWord(box, offset: arrayLengthOffset, value: bytes)
-		__Raw.storeWord(box, offset: arrayCapacityOffset, value: bytes)
-		let data = __Raw.wrappingAdd(box, right: arrayDataOffset + wordBytes)
-		__Raw.storeWord(box, offset: arrayDataOffset, value: data)
+		__Raw.storeWordAt(box, offset: arrayLengthOffset, value: bytes)
+		__Raw.storeWordAt(box, offset: arrayCapacityOffset, value: bytes)
+		let data = __Raw.displace(box, bytes: arrayDataOffset + wordBytes)
+		__Raw.storeAddress(box, offset: arrayDataOffset, value: data)
 		for i in 0 upto bytes 'bytes'
 			var value = 0 as Count
 			if seed != 0 then value = __Raw.wrappingAdd(seed, right: i) and 0xFF
-			__Raw.storeByte(data, offset: i, value: value as Byte)
+			__Raw.storeByteAt(data, offset: i, value: value as Byte)
 		end 'bytes'
 		return box
 	end 'residueBox'
@@ -183,17 +183,17 @@
 	end 'residueKeyByte'
 
 	// residueKey is a byte array's box of a test's key of a length.
-	function residueKey(bytes Count) returns Count
+	function residueKey(bytes Count) returns __Address
 		let box = residueBox(bytes, seed: 0)
 		for i in 0 upto bytes 'bytes'
-			__Raw.storeByte(collectionData(box), offset: i, value: residueKeyByte(i))
+			__Raw.storeByteAt(collectionData(box), offset: i, value: residueKeyByte(i))
 		end 'bytes'
 		return box
 	end 'residueKey'
 
 	// residueHeld keeps a box in a word of the context and gives it.
-	function residueHeld(context Count, offset Count, box Count) returns Count
-		__Raw.storeWord(context, offset: offset, value: box)
+	function residueHeld(context __Address, offset Count, box __Address) returns __Address
+		__Raw.storeAddress(context, offset: offset, value: box)
 		return box
 	end 'residueHeld'
 #endif

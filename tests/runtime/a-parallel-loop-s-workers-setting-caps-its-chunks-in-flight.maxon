@@ -18,11 +18,11 @@ let spinSteps = 20000 as Count
 typealias Counts = Array with Count
 
 // track counts an iteration into the shared count, raises the peak to it, works a while and counts it out.
-function track(shared Count) returns Count
-	let now = __Raw.wrappingAdd(__Raw.atomicAdd(shared, offset: inFlightOffset, value: 1), right: 1)
-	var peak = __Raw.loadAcquire(shared, offset: peakOffset)
+function track(shared __Address) returns Count
+	let now = __Raw.wrappingAdd(__Raw.atomicAddAt(shared, offset: inFlightOffset, value: 1), right: 1)
+	var peak = __Raw.loadAcquireAt(shared, offset: peakOffset)
 	while now > peak 'raise'
-		let seen = __Raw.compareExchange(shared, offset: peakOffset, expected: peak, desired: now)
+		let seen = __Raw.compareExchangeAt(shared, offset: peakOffset, expected: peak, desired: now)
 		if seen == peak then break 'raise'
 		peak = seen
 	end 'raise'
@@ -30,14 +30,14 @@ function track(shared Count) returns Count
 	for i in 0 upto spinSteps 'work'
 		sum = __Raw.wrappingAdd(sum, right: i)
 	end 'work'
-	_ = __Raw.atomicAdd(shared, offset: inFlightOffset, value: __Raw.wrappingSub(0, right: 1))
+	_ = __Raw.atomicAddAt(shared, offset: inFlightOffset, value: __Raw.wrappingSub(0, right: 1))
 	return sum
 end 'track'
 
-function fresh() returns Count
+function fresh() returns __Address
 	let shared = alloc(sharedBytes)
-	__Raw.storeWord(shared, offset: inFlightOffset, value: 0)
-	__Raw.storeWord(shared, offset: peakOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: inFlightOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: peakOffset, value: 0)
 	return shared
 end 'fresh'
 
@@ -48,7 +48,7 @@ function peakUnder(cap WorkerCount) returns Count
 	parallel (i, r) in out.enumerated() has workers cap 'run'
 		r = track(shared)
 	end 'run'
-	let peak = __Raw.loadAcquire(shared, offset: peakOffset)
+	let peak = __Raw.loadAcquireAt(shared, offset: peakOffset)
 	free(shared)
 	return peak
 end 'peakUnder'
@@ -64,7 +64,7 @@ function nestedPeak() returns Count
 		end 'cells'
 		row = 1
 	end 'rows'
-	let peak = __Raw.loadAcquire(shared, offset: peakOffset)
+	let peak = __Raw.loadAcquireAt(shared, offset: peakOffset)
 	free(shared)
 	return peak
 end 'nestedPeak'

@@ -168,44 +168,44 @@ function identity()
 	let pid = __Raw.syscall0(linuxSysGetpid)
 	print("getpid: the process's id is above 0 and the same at each call: {pid > 0 and __Raw.syscall0(linuxSysGetpid) == pid}\n")
 	let record = alloc(askedRecordBytes)
-	__Raw.storeWord(record, offset: answeredOffset, value: unset)
+	__Raw.storeWordAt(record, offset: answeredOffset, value: unset)
 	let scheduler = schedulerOfThread()
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("asksItsProcess"), argument: record)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("asksItsProcess"), argument: record)
 	sleepUntil(scheduler, record: record, offset: answeredOffset, bits: set, value: set)
-	print("getpid: another thread of the process has the same: {__Raw.loadWord(record, offset: askedOffset) == pid}\n")
-	print("prlimit64: a thread's id names the process: {__Raw.loadWord(record, offset: limitedByThreadOffset) == set}\n")
-	print("sched_getaffinity: a thread's id names the process: {__Raw.loadWord(record, offset: processorsByThreadOffset) == set}\n")
+	print("getpid: another thread of the process has the same: {__Raw.loadWordAt(record, offset: askedOffset) == pid}\n")
+	print("prlimit64: a thread's id names the process: {__Raw.loadWordAt(record, offset: limitedByThreadOffset) == set}\n")
+	print("sched_getaffinity: a thread's id names the process: {__Raw.loadWordAt(record, offset: processorsByThreadOffset) == set}\n")
 	free(record)
 end 'identity'
 
-function asksItsProcess(context Count) returns Count
+function asksItsProcess(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
-	__Raw.storeWord(record, offset: askedOffset, value: __Raw.syscall0(linuxSysGetpid))
+	__Raw.storeWordAt(record, offset: askedOffset, value: __Raw.syscall0(linuxSysGetpid))
 	let own = __Raw.syscall0(linuxSysGettid)
 	let room = __Raw.frameBuffer(limitBytes)
-	__Raw.storeWord(record, offset: limitedByThreadOffset, value: unset if failed(limit(own, resource: linuxRlimitNofile, given: 0, old: room)) else set)
+	__Raw.storeWordAt(record, offset: limitedByThreadOffset, value: unset if failed(limit(own, resource: linuxRlimitNofile, given: 0, old: room)) else set)
 	let mask = __Raw.frameBuffer(affinityMaskBytes)
-	__Raw.storeWord(record, offset: processorsByThreadOffset, value: unset if failed(affinity(own, size: affinityMaskBytes, mask: mask)) else set)
+	__Raw.storeWordAt(record, offset: processorsByThreadOffset, value: unset if failed(affinity(own, size: affinityMaskBytes, mask: mask)) else set)
 	setAndWake(schedulerOf(context), round: record, offset: answeredOffset)
 	giveThreadBack(context)
 	return 0
 end 'asksItsProcess'
 
 // terminated is whether the field of a struct new_utsname at an index holds a text that ends within it.
-function terminated(names Count, index Count) returns bool
-	let field = __Raw.wrappingAdd(names, right: try index * (linuxUtsnameLengthMost + 1) otherwise panic("a field past the struct"))
+function terminated(names __Address, index Count) returns bool
+	let field = __Raw.displace(names, bytes: try index * (linuxUtsnameLengthMost + 1) otherwise panic("a field past the struct"))
 	for at in 0 upto linuxUtsnameLengthMost + 1 'bytes'
-		if __Raw.loadByte(field, offset: at) == 0 then return true
+		if __Raw.loadByteAt(field, offset: at) == 0 then return true
 	end 'bytes'
 	return false
 end 'terminated'
 
 function names()
-	let buffer = __Raw.frameBuffer(linuxUtsnameBytes)
+	let buffer = __Raw.frameBufferAt(linuxUtsnameBytes)
 	fillBytes(buffer, count: linuxUtsnameBytes, value: 1)
-	let asked = __Raw.syscall1(linuxSysUname, arg1: buffer)
-	let texts = terminated(buffer, index: 0) and terminated(buffer, index: 1) and __Raw.loadByte(buffer, offset: 0) != 0
+	let asked = __Raw.syscall1(linuxSysUname, arg1: __Raw.addressBits(buffer))
+	let texts = terminated(buffer, index: 0) and terminated(buffer, index: 1) and __Raw.loadByteAt(buffer, offset: 0) != 0
 	print("uname: the names are written, each a terminated text: {answerName(asked)}, {texts}\n")
 	print("uname: names for an address that is not mapped: {answerName(__Raw.syscall1(linuxSysUname, arg1: faultingAddress))}\n")
 end 'names'
@@ -225,8 +225,8 @@ end 'namesAProcessor'
 function processors()
 	let mask = __Raw.frameBuffer(affinityMaskBytes)
 	let other = __Raw.frameBuffer(affinityMaskBytes)
-	fillBytes(mask, count: affinityMaskBytes, value: 0)
-	fillBytes(other, count: affinityMaskBytes, value: 0)
+	fillBytes(__Raw.addressFromBits(mask), count: affinityMaskBytes, value: 0)
+	fillBytes(__Raw.addressFromBits(other), count: affinityMaskBytes, value: 0)
 	let filled = affinity(0, size: affinityMaskBytes, mask: mask)
 	print("sched_getaffinity: the processors of the process fill whole words that fit the room, one bit at least: {not failed(filled) and filled mod wordBytes == 0 and filled <= affinityMaskBytes and namesAProcessor(mask, bytes: filled)}\n")
 	let own = affinity(__Raw.syscall0(linuxSysGetpid), size: affinityMaskBytes, mask: other)

@@ -14,15 +14,15 @@ function main() returns ExitCode
 	let ended = alloc(endedBytes)
 	let g = greenSpawn(__Raw.codeAddress("testEnds"))
 	greenSetArgument(g, index: 0, value: svc)
-	greenSetArgument(g, index: 1, value: ended)
+	greenSetArgument(g, index: 1, value: __Raw.addressBits(ended))
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
-	let own = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
-	greenReady(g)
+	let own = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
+	greenReady(__Raw.addressFromBits(g))
 	// With another processor available, main keeps its own until the service ends.
-	while others and __Raw.loadAcquire(ended, offset: 0) == unset 'holds'
+	while others and __Raw.loadAcquireAt(ended, offset: 0) == unset 'holds'
 		__Raw.spinPause()
 	end 'holds'
-	let proc = greenAwait(g)
+	let proc = __Raw.addressFromBits(greenAwait(g))
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	print("a service with pending words ended on the expected processor: {(proc != own) == others}\n")
 	free(ended)
@@ -30,10 +30,10 @@ function main() returns ExitCode
 end 'main'
 
 // testEnds ends the service and drops its last hold, and gives the processor that it did so on.
-function testEnds(g Count) returns Count
+function testEnds(g Count) returns __Address
 	let svc = greenArgument(g, index: 0)
-	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
-	serviceOwnEnded(svc)
+	let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
+	serviceOwnEnded(__Raw.addressFromBits(svc))
 	serviceFreed(svc)
 	__Raw.storeRelease(greenArgument(g, index: 1), offset: 0, value: set)
 	return proc

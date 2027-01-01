@@ -43,7 +43,7 @@ let heldRecordBytes = 24 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -51,7 +51,7 @@ end 'main'
 function testCoordinator(g Count) returns Count
 	var error = 0 as Count
 	let address = loopbackAddress()
-	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	let listener = socketListen(__Raw.addressBits(address), port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the listen")
 	let path = osExecutablePathBytes()
 	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
@@ -60,7 +60,7 @@ function testCoordinator(g Count) returns Count
 	let second = heldCall(listener, address: address, file: file)
 	testWrite("two sends of a file are pending\n")
 	let pair = newConnection(listener, address: address)
-	let from = __Raw.loadWord(pair, offset: heldFromOffset)
+	let from = __Raw.loadWordAt(pair, offset: heldFromOffset)
 	socketSetWriteDeadline(from, ms: boundMs)
 	let sent = socketSendFile(from, file: file, count: heldBytes, errorAddress: __Raw.addressOf(error))
 	testWrite("a file beside them: {sent} bytes, timed out: {socketTimedOut(from)}\n")
@@ -70,20 +70,20 @@ function testCoordinator(g Count) returns Count
 	while true 'draining'
 		let part = bytesWithOwnBox()
 		bytesReserve(part, count: heldBytes)
-		let got = socketReadAppending(__Raw.loadWord(pair, offset: heldToOffset), buffer: part, most: heldBytes, errorAddress: __Raw.addressOf(error))
+		let got = socketReadAppending(__Raw.loadWordAt(pair, offset: heldToOffset), buffer: __Raw.addressBits(part), most: heldBytes, errorAddress: __Raw.addressOf(error))
 		dropBytes(part)
 		testCheck(error, what: "a read at the peer")
 		if got == 0 then break 'draining'
 		read = __Raw.wrappingAdd(read, right: got)
 	end 'draining'
 	testWrite("the peer read {read} bytes\n")
-	socketClose(__Raw.loadWord(pair, offset: heldToOffset), errorAddress: __Raw.addressOf(error))
+	socketClose(__Raw.loadWordAt(pair, offset: heldToOffset), errorAddress: __Raw.addressOf(error))
 	freeUncounted(pair)
 	heldEnded(first)
 	heldEnded(second)
 	fileClose(file, errorAddress: __Raw.addressOf(error))
 	socketClose(listener, errorAddress: __Raw.addressOf(error))
-	dropBytes(path)
+	dropBytes(__Raw.addressFromBits(path))
 	dropBytes(address)
 	return 0
 end 'testCoordinator'
@@ -126,45 +126,45 @@ function bytesLeft(file Count, size Count) returns Count
 end 'bytesLeft'
 
 // newConnection is a record of a new connection to the listener.
-function newConnection(listener Count, address Count) returns Count
+function newConnection(listener Count, address __Address) returns __Address
 	var error = 0 as Count
 	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
-	let to = socketConnect(address, port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
+	let to = socketConnect(__Raw.addressBits(address), port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the connect")
 	let from = socketAccept(listener, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the accept")
 	let pair = allocUncounted(heldRecordBytes)
-	__Raw.storeWord(pair, offset: heldFromOffset, value: from)
-	__Raw.storeWord(pair, offset: heldToOffset, value: to)
+	__Raw.storeWordAt(pair, offset: heldFromOffset, value: from)
+	__Raw.storeWordAt(pair, offset: heldToOffset, value: to)
 	return pair
 end 'newConnection'
 
 // heldCall is a connection on which a TransmitFile is pending until its peer reads: one that is filled first.
-function heldCall(listener Count, address Count, file Count) returns Count
+function heldCall(listener Count, address __Address, file Count) returns __Address
 	let pair = newConnection(listener, address: address)
-	let from = __Raw.loadWord(pair, offset: heldFromOffset)
+	let from = __Raw.loadWordAt(pair, offset: heldFromOffset)
 	_ = connectionFilled(from)
 	let transmitFile = libraryFunction(libraryLoad("mswsock.dll"), name: "TransmitFile")
 	let overlapped = allocUncounted(overlappedBytes)
-	__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: noEventName))
-	__Raw.storeWord(pair, offset: heldOverlappedOffset, value: overlapped)
-	let started = boolResult(__Raw.callHost7(transmitFile, arg1: __Raw.loadWord(from, offset: socketFdOffset), arg2: __Raw.loadWord(file, offset: fileHandleOffset), arg3: heldBytes, arg4: 0, arg5: overlapped, arg6: 0, arg7: transmitWriteBehind))
+	__Raw.storeWordAt(overlapped, offset: overlappedEventOffset, value: __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: noEventName))
+	__Raw.storeAddress(pair, offset: heldOverlappedOffset, value: overlapped)
+	let started = boolResult(__Raw.callHost7(transmitFile, arg1: __Raw.loadWord(from, offset: socketFdOffset), arg2: __Raw.loadWord(file, offset: fileHandleOffset), arg3: heldBytes, arg4: 0, arg5: __Raw.addressBits(overlapped), arg6: 0, arg7: transmitWriteBehind))
 	if errnoOf(started) != wsaIoPending then panic("a file's send on a filled connection is not pending")
 	return pair
 end 'heldCall'
 
 // heldEnded cancels a held call, waits for its end, until which the system writes its OVERLAPPED, and gives back its connection.
-function heldEnded(pair Count)
+function heldEnded(pair __Address)
 	var error = 0 as Count
-	let from = __Raw.loadWord(pair, offset: heldFromOffset)
-	let overlapped = __Raw.loadWord(pair, offset: heldOverlappedOffset)
-	let event = __Raw.loadWord(overlapped, offset: overlappedEventOffset)
-	_ = __Raw.callImport2("CancelIoEx", arg1: __Raw.loadWord(from, offset: socketFdOffset), arg2: overlapped)
+	let from = __Raw.loadWordAt(pair, offset: heldFromOffset)
+	let overlapped = __Raw.loadAddress(pair, offset: heldOverlappedOffset)
+	let event = __Raw.loadWordAt(overlapped, offset: overlappedEventOffset)
+	_ = __Raw.importCall2("CancelIoEx", arg1: __Raw.loadWord(from, offset: socketFdOffset), arg2: overlapped)
 	if dword(__Raw.callImport2("WaitForSingleObject", arg1: event, arg2: waitForever)) != waitObjectSignalled then panic("a cancelled send did not end")
 	closeHandle(event)
 	freeUncounted(overlapped)
 	socketClose(from, errorAddress: __Raw.addressOf(error))
-	socketClose(__Raw.loadWord(pair, offset: heldToOffset), errorAddress: __Raw.addressOf(error))
+	socketClose(__Raw.loadWordAt(pair, offset: heldToOffset), errorAddress: __Raw.addressOf(error))
 	freeUncounted(pair)
 end 'heldEnded'
 

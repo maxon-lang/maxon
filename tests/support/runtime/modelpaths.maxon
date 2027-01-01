@@ -50,10 +50,10 @@
 	end 'required'
 
 	// stat is the status of a path, whose room the caller frees, with the answer of the call.
-	export function stat(path String, flags Count, directory Count) returns (Count, Count)
+	export function stat(path String, flags Count, directory Count) returns (__Address, Count)
 		let status = allocUncounted(linuxStatBytes)
 		let name = cStringOf(path)
-		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: directory, arg2: name, arg3: status, arg4: flags)
+		let result = __Raw.syscall4(linuxSysNewfstatat, arg1: directory, arg2: __Raw.addressBits(name), arg3: __Raw.addressBits(status), arg4: flags)
 		freeUncounted(name)
 		return (status, result)
 	end 'stat'
@@ -64,14 +64,14 @@
 		return answerName(result)
 	end 'statName'
 
-	export function statOf(path String, flags Count = 0, directory Count = atCwd()) returns Count
+	export function statOf(path String, flags Count = 0, directory Count = atCwd()) returns __Address
 		let (status, result) = stat(path, flags: flags, directory: directory)
 		if failed(result) then panic("{path} has no status")
 		return status
 	end 'statOf'
 
-	export function isOneFile(one Count, other Count) returns bool
-		return statDevice(one) == statDevice(other) and __Raw.loadWord(one, offset: linuxStatInodeOffset) == __Raw.loadWord(other, offset: linuxStatInodeOffset)
+	export function isOneFile(one __Address, other __Address) returns bool
+		return statDevice(__Raw.addressBits(one)) == statDevice(__Raw.addressBits(other)) and __Raw.loadWordAt(one, offset: linuxStatInodeOffset) == __Raw.loadWordAt(other, offset: linuxStatInodeOffset)
 	end 'isOneFile'
 
 	export function areOneFile(one String, other String) returns bool
@@ -83,14 +83,14 @@
 		return same
 	end 'areOneFile'
 
-	export function typeOf(status Count) returns Count
-		return (__Raw.loadWord32(status, offset: linuxStatModeOffset) as Count) and fileTypeMask
+	export function typeOf(status __Address) returns Count
+		return (__Raw.loadWord32At(status, offset: linuxStatModeOffset) as Count) and fileTypeMask
 	end 'typeOf'
 
 	// pathCall makes a call by its number, whose first arguments are a directory's fd and a path.
 	export function pathCall(number Count, path String, arg3 Count, arg4 Count = 0, directory Count = atCwd()) returns Count
 		let name = cStringOf(path)
-		let result = __Raw.syscall4(number, arg1: directory, arg2: name, arg3: arg3, arg4: arg4)
+		let result = __Raw.syscall4(number, arg1: directory, arg2: __Raw.addressBits(name), arg3: arg3, arg4: arg4)
 		freeUncounted(name)
 		return result
 	end 'pathCall'
@@ -118,16 +118,16 @@
 		return whole
 	end 'repeated'
 
-	export function permissionsOf(status Count) returns Count
-		return (__Raw.loadWord32(status, offset: linuxStatModeOffset) as Count) and not fileTypeMask
+	export function permissionsOf(status __Address) returns Count
+		return (__Raw.loadWord32At(status, offset: linuxStatModeOffset) as Count) and not fileTypeMask
 	end 'permissionsOf'
 
 	// timeAt is the time of a status whose seconds are at an offset, in nanoseconds.
-	export function timeAt(status Count, offset Count) returns Count
-		return try __Raw.loadWord(status, offset: offset) * nanosInSecond + __Raw.loadWord(status, offset: offset + wordBytes) otherwise panic("a time past a word")
+	export function timeAt(status __Address, offset Count) returns Count
+		return try __Raw.loadWordAt(status, offset: offset) * nanosInSecond + __Raw.loadWordAt(status, offset: offset + wordBytes) otherwise panic("a time past a word")
 	end 'timeAt'
 
-	export function namesOf(status Count) returns Count
-		return __Raw.loadWord32(status, offset: linksOffset) as Count
+	export function namesOf(status __Address) returns Count
+		return __Raw.loadWord32At(status, offset: linksOffset) as Count
 	end 'namesOf'
 #endif

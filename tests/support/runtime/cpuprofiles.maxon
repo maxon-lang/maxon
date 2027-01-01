@@ -17,8 +17,8 @@
 			stopProfileTicker(profile)
 			_ = profileThread(profile, offset: cpuProfileTickerOffset)
 		#endif
-		__Raw.storeWord(__Raw.threadContext(), offset: contextAllNextOffset, value: wordBytes)
-		notewakeup(profile, offset: cpuProfileWakeOffset)
+		__Raw.storeAddress(__Raw.threadContextRecord(), offset: contextAllNextOffset, value: __Raw.addressFromBits(wordBytes))
+		notewakeup(__Raw.addressFromBits(profile), offset: cpuProfileWakeOffset)
 	end 'faultProfileWriter'
 
 	// modelStepNanos is what a step of a thread of the machine model takes of its processor time.
@@ -80,13 +80,13 @@
 		if what == profileHookThread 'thread'
 			#if os(Linux) or os(macOS)
 				// A test may aim a signal at the writer, which is on no list and so has no identity in its context.
-				if first == testHoldProfileWriter then setThreadIdentity(__Raw.threadContext())
+				if first == testHoldProfileWriter then setThreadIdentity(__Raw.threadContextRecord())
 			#endif
 			_ = holdAt(scheduler, hold: first, mark: second, bits: second, value: 0, blocking: false)
 			return 0
 		end 'thread'
 		if what == profileHookSample 'sample'
-			handlerHold(scheduler, hold: first, mark: second)
+			handlerHold(__Raw.addressBits(scheduler), hold: first, mark: second)
 			return 0
 		end 'sample'
 		if what == profileHookStarted then return 0
@@ -95,7 +95,7 @@
 			return 0
 		end 'step'
 		#if os(macOS)
-			tickTallied(first, column: what, value: second)
+			tickTallied(__Raw.addressFromBits(first), column: what, value: second)
 			return 0
 		#else
 			panic("a profile asks its test for {what}")
@@ -113,12 +113,12 @@
 	end 'ringProfileEnded'
 
 	// ringRecords and ringPast are where the records of a profile's ring start and end, in a ring that has not come round.
-	export function ringRecords(profile Count) returns Count
-		return __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: mxcpuHeaderBytes)
+	export function ringRecords(profile Count) returns __Address
+		return __Raw.displace(__Raw.loadAddress(__Raw.addressFromBits(profile), offset: cpuProfileRingOffset), bytes: mxcpuHeaderBytes)
 	end 'ringRecords'
 
-	export function ringPast(profile Count) returns Count
-		return __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: ringWritten(profile))
+	export function ringPast(profile Count) returns __Address
+		return __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileRingOffset), right: ringWritten(profile)))
 	end 'ringPast'
 
 	// cpuProfileBegun starts a profile into a new file.
@@ -135,7 +135,7 @@
 	end 'sourcedCpuProfileBegun'
 
 	// cpuProfileEnded ends it, and gives the file's bytes and how many there are.
-	export function cpuProfileEnded(path String) returns (Count, Count)
+	export function cpuProfileEnded(path String) returns (__Address, Count)
 		let (stopped, osError) = stopCpuProfile()
 		if stopped != CpuProfileStop.completed then panic("the profile did not end whole: {stopped.name}, errno {osError}")
 		return fileRead(path)
@@ -157,23 +157,23 @@
 
 		// tickTallied adds to a column of a thread's row where there is a table, in which the ticker alone writes: the rows are taken as threads
 		// come, and one that finds none left is not counted.
-		function tickTallied(context Count, column Count, value Count)
+		function tickTallied(context __Address, column Count, value Count)
 			let tally = tallyTable()
-			if tally == 0 then return
+			if tally == __Raw.nullAddress() then return
 			let offset = tallyOffset(column)
 			for i in 0 upto tallyRows 'rows'
-				let row = __Raw.wrappingAdd(tally, right: i * tallyRowBytes)
-				let named = __Raw.loadWord(row, offset: tallyThreadOffset)
-				if named == noThread then __Raw.storeWord(row, offset: tallyThreadOffset, value: context)
-				if named == noThread or named == context 'found'
-					__Raw.storeWord(row, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(row, offset: offset), right: value))
+				let row = __Raw.displace(tally, bytes: i * tallyRowBytes)
+				let named = __Raw.loadAddress(row, offset: tallyThreadOffset)
+				if named == __Raw.nullAddress() then __Raw.storeAddress(row, offset: tallyThreadOffset, value: context)
+				if named == __Raw.nullAddress() or named == context 'found'
+					__Raw.storeWordAt(row, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWordAt(row, offset: offset), right: value))
 					return
 				end 'found'
 			end 'rows'
 		end 'tickTallied'
 
-		function tallyTable() returns Count
-			return __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileHookWordOffset)
+		function tallyTable() returns __Address
+			return __Raw.loadAddress(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: cpuProfileHookWordOffset)
 		end 'tallyTable'
 
 		function tallyOffset(column Count) returns Count
@@ -185,7 +185,7 @@
 		export function ticksTallied()
 			let tally = keep(tallyBytes)
 			fillWords(tally, bytes: tallyBytes, word: 0)
-			__Raw.storeWord(__Raw.cpuProfileAddress(), offset: cpuProfileHookWordOffset, value: tally)
+			__Raw.storeAddress(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: cpuProfileHookWordOffset, value: tally)
 		end 'ticksTallied'
 
 		// ticksCounted has the profile's record say what a ticker in the middle of a tick has left out: so many ticks that it has published, and where dueSince is
@@ -201,30 +201,30 @@
 			let tally = tallyTable()
 			let period = tickPeriod(rate) as Count
 			for i in 0 upto tallyRows 'rows'
-				let row = __Raw.wrappingAdd(tally, right: i * tallyRowBytes)
-				let thread = __Raw.loadWord(row, offset: tallyThreadOffset)
-				if thread == noThread then return
-				let outside = periodsOf(__Raw.wrappingAdd(__Raw.loadWord(row, offset: tallyOffset(tallySettled)), right: __Raw.loadWord(thread, offset: contextSampledOffset)), period: period)
-				let dropped = __Raw.wrappingSub(__Raw.loadWord(row, offset: tallyOffset(tallyOutside)), right: outside)
-				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWord(row, offset: tallyOffset(tallyInside))}; dropped late {dropped}; owed {ticksOwed(thread, period: period)}, lost {__Raw.loadWord(row, offset: tallyOffset(tallyLost))}\n")
+				let row = __Raw.displace(tally, bytes: i * tallyRowBytes)
+				let thread = __Raw.loadAddress(row, offset: tallyThreadOffset)
+				if thread == __Raw.nullAddress() then return
+				let outside = periodsOf(__Raw.wrappingAdd(__Raw.loadWordAt(row, offset: tallyOffset(tallySettled)), right: __Raw.loadWordAt(thread, offset: contextSampledOffset)), period: period)
+				let dropped = __Raw.wrappingSub(__Raw.loadWordAt(row, offset: tallyOffset(tallyOutside)), right: outside)
+				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWordAt(row, offset: tallyOffset(tallyInside))}; dropped late {dropped}; owed {ticksOwed(thread, period: period)}, lost {__Raw.loadWordAt(row, offset: tallyOffset(tallyLost))}\n")
 			end 'rows'
 		end 'printTicks'
 
 		// ticksLost is how many samples the ticker of the last profile has counted as lost for a thread by now, where ticksTallied had it count, and
 		// ticksMissed those among them that it lost by ticks left out or that gave no sample.
-		export function ticksLost(thread Count) returns Count
+		export function ticksLost(thread __Address) returns Count
 			return tallyOf(thread, column: tallyLost)
 		end 'ticksLost'
 
-		export function ticksMissed(thread Count) returns Count
+		export function ticksMissed(thread __Address) returns Count
 			return tallyOf(thread, column: tallyMissed)
 		end 'ticksMissed'
 
-		function tallyOf(thread Count, column Count) returns Count
+		function tallyOf(thread __Address, column Count) returns Count
 			let tally = tallyTable()
 			for i in 0 upto tallyRows 'rows'
-				let row = __Raw.wrappingAdd(tally, right: i * tallyRowBytes)
-				if __Raw.loadWord(row, offset: tallyThreadOffset) == thread then return __Raw.loadAcquire(row, offset: tallyOffset(column))
+				let row = __Raw.displace(tally, bytes: i * tallyRowBytes)
+				if __Raw.loadAddress(row, offset: tallyThreadOffset) == thread then return __Raw.loadAcquireAt(row, offset: tallyOffset(column))
 			end 'rows'
 			return 0
 		end 'tallyOf'
@@ -232,26 +232,26 @@
 		// ticksOwed is how many whole periods the calls of a thread are owed. The account takes a sample outside them, and a tick that gave none, at the ticker's
 		// next question, so until then the period that either stands for is not owed any more, though the word still has it. The words are of one moment only
 		// while the ticker is held or has ended.
-		export function ticksOwed(thread Count, period Count) returns Count
-			let unsampled = try __Raw.loadAcquire(thread, offset: contextUnsampledOffset) * period otherwise panic("a test's ticks are few")
-			let told = __Raw.wrappingAdd(__Raw.loadAcquire(thread, offset: contextSampledOffset), right: unsampled)
-			return periodsOf(leftUntil(__Raw.loadWord(thread, offset: contextOwedOffset), now: told), period: period)
+		export function ticksOwed(thread __Address, period Count) returns Count
+			let unsampled = try __Raw.loadAcquireAt(thread, offset: contextUnsampledOffset) * period otherwise panic("a test's ticks are few")
+			let told = __Raw.wrappingAdd(__Raw.loadAcquireAt(thread, offset: contextSampledOffset), right: unsampled)
+			return periodsOf(leftUntil(__Raw.loadWordAt(thread, offset: contextOwedOffset), now: told), period: period)
 		end 'ticksOwed'
 
 		// ticksOwedAsked is ticksOwed of the running thread, once the ticker has asked the system about it in a call.
-		export function ticksOwedAsked(scheduler Count, period Count) returns Count
+		export function ticksOwedAsked(scheduler __Address, period Count) returns Count
 			testHoldsChange(scheduler, clear: 0, add: testHoldTickAsk)
 			awaitTickerHeld(scheduler, mark: testTickAskHeld)
 			testHoldsChange(scheduler, clear: testTickAskHeld, add: 0)
 			awaitTickerHeld(scheduler, mark: testTickAskHeld)
-			let owed = ticksOwed(__Raw.threadContext(), period: period)
+			let owed = ticksOwed(__Raw.threadContextRecord(), period: period)
 			testHoldsChange(scheduler, clear: testHoldTickAsk or testTickAskHeld, add: 0)
 			return owed
 		end 'ticksOwedAsked'
 
 		// awaitTickerHeld comes back once the ticker is held, and holds the running thread where it is held before a question about a thread or a signal to one.
 		// The thread makes calls meanwhile, since the ticker asks about one in a call, or none, since it signals each other one.
-		export function awaitTickerHeld(scheduler Count, mark Count, inCalls bool = true)
+		export function awaitTickerHeld(scheduler __Address, mark Count, inCalls bool = true)
 			while true 'ticks'
 				if testHeld(scheduler, bits: mark) 'held'
 					if (mark != testTickAskHeld and mark != testTickHeld) or __Raw.loadAcquire(__Raw.threadContext(), offset: contextTickHoldOffset) == set then return
@@ -268,12 +268,12 @@
 
 		// awaitTickHeld comes back once the ticker holds a thread that computes and is about to signal it (testHoldTick), whichever others it held
 		// before it. The wait is a blocking call, so that the caller's processor is there for the thread.
-		export function awaitTickHeld(scheduler Count, thread Count)
+		export function awaitTickHeld(scheduler __Address, thread __Address)
 			while true 'ticks'
 				enterBlocking()
-				holdUntil(scheduler, hold: testHoldTick, bits: testTickHeld, value: testTickHeld)
+				holdUntil(__Raw.addressBits(scheduler), hold: testHoldTick, bits: testTickHeld, value: testTickHeld)
 				exitBlocking()
-				if __Raw.loadAcquire(thread, offset: contextTickHoldOffset) == set then return
+				if __Raw.loadAcquireAt(thread, offset: contextTickHoldOffset) == set then return
 				testHoldsChange(scheduler, clear: testTickHeld, add: 0)
 			end 'ticks'
 		end 'awaitTickHeld'
@@ -281,11 +281,11 @@
 
 	// awaitWriterHeld sleeps until the writer stands before a round, where the test has set testHoldProfileWriter, and writerRound lets it
 	// make that one, which ends as it stands before the next.
-	export function awaitWriterHeld(scheduler Count)
-		holdUntil(scheduler, hold: testHoldProfileWriter, bits: testProfileWriterHeld, value: testProfileWriterHeld)
+	export function awaitWriterHeld(scheduler __Address)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldProfileWriter, bits: testProfileWriterHeld, value: testProfileWriterHeld)
 	end 'awaitWriterHeld'
 
-	export function writerRound(scheduler Count)
+	export function writerRound(scheduler __Address)
 		testHoldsChange(scheduler, clear: testProfileWriterHeld, add: 0)
 		awaitWriterHeld(scheduler)
 	end 'writerRound'
@@ -319,11 +319,11 @@
 	export function profileEnd(path String) returns (String, Count)
 		let (file, length) = fileRead(path)
 		fileRemoved(path)
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
 		if recordsOf(first, past: past, tag: mxcpuRecEnd) == 0 then return (profileUnended, samples)
-		return ("completed" if __Raw.loadWord(__Raw.wrappingSub(past, right: mxcpuEndBytes), offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted else "aborted", samples)
+		return ("completed" if __Raw.loadWordAt(__Raw.displaceBack(past, bytes: mxcpuEndBytes), offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted else "aborted", samples)
 	end 'profileEnd'
 
 	// The most digits of a place in the program's code as a trace gives it. An address in memory has more.
@@ -370,7 +370,7 @@
 				digits = __Raw.wrappingAdd(digits, right: 1)
 			end 'digits'
 			if digits <= placeDigitsMost then digits = 0
-			text = "{text}0x{stringOfBytes(__Raw.wrappingAdd(bytes, right: digits), length: __Raw.wrappingSub(length, right: digits))}"
+			text = "{text}0x{stringOfBytes(__Raw.addressFromBits(__Raw.wrappingAdd(bytes, right: digits)), length: __Raw.wrappingSub(length, right: digits))}"
 		end 'numbers'
 		return text
 	end 'chosenHidden'
@@ -380,11 +380,11 @@
 	end 'isHexDigit'
 
 	// fileRead is the whole of a file, which the process keeps, and its length.
-	export function fileRead(path String) returns (Count, Count)
+	export function fileRead(path String) returns (__Address, Count)
 		let words = __Raw.frameBuffer(2 * wordBytes)
 		__Raw.storeWord(words, offset: 0, value: 0)
 		__Raw.storeWord(words, offset: wordBytes, value: 0)
-		let room = readFileRoom(path, owned: false, lengthAddress: words, errorAddress: __Raw.wrappingAdd(words, right: wordBytes))
+		let room = __Raw.addressFromBits(readFileRoom(path, owned: false, lengthAddress: words, errorAddress: __Raw.wrappingAdd(words, right: wordBytes)))
 		if __Raw.loadWord(words, offset: wordBytes) != 0 then panic("the file of a profile could not be read")
 		let length = __Raw.loadWord(words, offset: 0)
 		let kept = keep(length)
@@ -401,20 +401,20 @@
 	end 'fileRemoved'
 
 	// profileRecordAfter is the record that follows one of a profile's.
-	export function profileRecordAfter(record Count) returns Count
-		let tag = __Raw.loadWord(record, offset: mxcpuRecTagOffset)
-		if tag == mxcpuRecLost then return __Raw.wrappingAdd(record, right: mxcpuLostBytes)
-		if tag == mxcpuRecEnd then return __Raw.wrappingAdd(record, right: mxcpuEndBytes)
+	export function profileRecordAfter(record __Address) returns __Address
+		let tag = __Raw.loadWordAt(record, offset: mxcpuRecTagOffset)
+		if tag == mxcpuRecLost then return __Raw.displace(record, bytes: mxcpuLostBytes)
+		if tag == mxcpuRecEnd then return __Raw.displace(record, bytes: mxcpuEndBytes)
 		if tag != mxcpuRecSample then panic("a record of a profile has the tag {tag}")
-		return __Raw.wrappingAdd(record, right: __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(__Raw.loadWord(record, offset: mxcpuSampleCountOffset))))
+		return __Raw.displace(record, bytes: __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(__Raw.loadWordAt(record, offset: mxcpuSampleCountOffset))))
 	end 'profileRecordAfter'
 
 	// recordsOf is how many records of a tag lie from one up to past, which has to be where the last of them ends.
-	export function recordsOf(first Count, past Count, tag Count) returns Count
+	export function recordsOf(first __Address, past __Address, tag Count) returns Count
 		var found = 0 as Count
 		var at = first
 		while at < past 'records'
-			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == tag then found = __Raw.wrappingAdd(found, right: 1)
+			if __Raw.loadWordAt(at, offset: mxcpuRecTagOffset) == tag then found = __Raw.wrappingAdd(found, right: 1)
 			at = profileRecordAfter(at)
 		end 'records'
 		if at != past then panic("the last record of a profile is cut")
@@ -432,11 +432,11 @@
 	end 'samplesLostOf'
 
 	// lostTold is how many lost samples the records from one up to past tell of.
-	export function lostTold(first Count, past Count) returns Count
+	export function lostTold(first __Address, past __Address) returns Count
 		var lost = 0 as Count
 		var at = first
 		while at < past 'records'
-			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecLost then lost = __Raw.wrappingAdd(lost, right: __Raw.loadWord(at, offset: mxcpuLostCountOffset))
+			if __Raw.loadWordAt(at, offset: mxcpuRecTagOffset) == mxcpuRecLost then lost = __Raw.wrappingAdd(lost, right: __Raw.loadWordAt(at, offset: mxcpuLostCountOffset))
 			at = profileRecordAfter(at)
 		end 'records'
 		return lost
@@ -444,12 +444,12 @@
 
 	// lostThrough is how many samples were lost with those of samplesThrough: the periods that a signal stands for beside its own have their record right
 	// before its sample, where the ring has had room for every one.
-	export function lostThrough(first Count, past Count, code Count, beside Functions = Functions.create(0)) returns Count
+	export function lostThrough(first __Address, past __Address, code Count, beside Functions = Functions.create(0)) returns Count
 		var lost = 0 as Count
 		var at = first
 		while at < past 'records'
 			let next = profileRecordAfter(at)
-			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecLost and next < past and sampleThrough(next, code: code, beside: beside) then lost = __Raw.wrappingAdd(lost, right: __Raw.loadWord(at, offset: mxcpuLostCountOffset))
+			if __Raw.loadWordAt(at, offset: mxcpuRecTagOffset) == mxcpuRecLost and next < past and sampleThrough(next, code: code, beside: beside) then lost = __Raw.wrappingAdd(lost, right: __Raw.loadWordAt(at, offset: mxcpuLostCountOffset))
 			at = next
 		end 'records'
 		return lost
@@ -458,11 +458,11 @@
 	// samplesThrough is how many of the samples among the records from one up to past have the function of the test's at code among
 	// their frames. beside are the other functions of the test's that may be: one that lies less than functionBytes past code is told apart
 	// only where it is among them.
-	export function samplesThrough(first Count, past Count, code Count, beside Functions = Functions.create(0)) returns Count
+	export function samplesThrough(first __Address, past __Address, code Count, beside Functions = Functions.create(0)) returns Count
 		var found = 0 as Count
 		var at = first
 		while at < past 'records'
-			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample and sampleThrough(at, code: code, beside: beside) then found = __Raw.wrappingAdd(found, right: 1)
+			if __Raw.loadWordAt(at, offset: mxcpuRecTagOffset) == mxcpuRecSample and sampleThrough(at, code: code, beside: beside) then found = __Raw.wrappingAdd(found, right: 1)
 			at = profileRecordAfter(at)
 		end 'records'
 		return found
@@ -487,13 +487,13 @@
 
 	// nearlyAllThrough is whether at most a tenth of the samples among the records from one up to past are not of samplesThrough, and some are.
 	// Both counts are of the same records: a ring that is read again while its profile runs may hold a sample more.
-	export function nearlyAllThrough(first Count, past Count, code Count, beside Functions = Functions.create(0)) returns bool
+	export function nearlyAllThrough(first __Address, past __Address, code Count, beside Functions = Functions.create(0)) returns bool
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let through = samplesThrough(first, past: past, code: code, beside: beside)
 		return through != 0 and __Raw.wrappingSub(taken, right: through) <= taken / 10
 	end 'nearlyAllThrough'
 
-	function sampleThrough(sample Count, code Count, beside Functions) returns bool
+	function sampleThrough(sample __Address, code Count, beside Functions) returns bool
 		for i in 0 upto sampleFrames(sample) 'frames'
 			let place = sampleFrame(sample, index: i)
 			var within = inFunction(place, code: code)
@@ -510,7 +510,7 @@
 	end 'reportIs'
 
 	// lastSample is the last sample of a ring that has not come round.
-	export function lastSample(profile Count) returns Count
+	export function lastSample(profile Count) returns __Address
 		var at = ringRecords(profile)
 		let past = ringPast(profile)
 		if at == past then panic("the profile has no sample")
@@ -520,38 +520,38 @@
 		return at
 	end 'lastSample'
 
-	export function sampleFlags(sample Count) returns Count
+	export function sampleFlags(sample __Address) returns Count
 		return sampleWord(sample, offset: mxcpuSampleFlagsOffset)
 	end 'sampleFlags'
 
-	export function sampleFrames(sample Count) returns Count
+	export function sampleFrames(sample __Address) returns Count
 		return sampleWord(sample, offset: mxcpuSampleCountOffset)
 	end 'sampleFrames'
 
 	// sampleWord is a word of a record that has to be a sample's: the count of lost samples lies where a sample has its flags.
-	function sampleWord(sample Count, offset Count) returns Count
-		let tag = __Raw.loadWord(sample, offset: mxcpuRecTagOffset)
+	function sampleWord(sample __Address, offset Count) returns Count
+		let tag = __Raw.loadWordAt(sample, offset: mxcpuRecTagOffset)
 		if tag != mxcpuRecSample then panic("a record of a profile with the tag {tag} is read as a sample")
-		return __Raw.loadWord(sample, offset: offset)
+		return __Raw.loadWordAt(sample, offset: offset)
 	end 'sampleWord'
 
 	// sampleKept keeps a copy of the first sample that a test finds wrong, whose address the test's word holds from then on, and wrongSampleReport is what
 	// the test says of them: yes, or no and that sample.
-	export function sampleKept(words Count, offset Count, sample Count)
-		if __Raw.loadWord(words, offset: offset) != 0 then return
-		let bytes = __Raw.wrappingSub(profileRecordAfter(sample), right: sample)
+	export function sampleKept(words __Address, offset Count, sample __Address)
+		if __Raw.loadWordAt(words, offset: offset) != 0 then return
+		let bytes = __Raw.addressDistance(profileRecordAfter(sample), low: sample)
 		let kept = keep(bytes)
 		copyBytes(sample, target: kept, count: bytes)
-		__Raw.storeWord(words, offset: offset, value: kept)
+		__Raw.storeAddress(words, offset: offset, value: kept)
 	end 'sampleKept'
 
-	export function wrongSampleReport(words Count, offset Count) returns String
-		let sample = __Raw.loadWord(words, offset: offset)
-		return "yes" if sample == 0 else "no, {sampleText(sample)}"
+	export function wrongSampleReport(words __Address, offset Count) returns String
+		let sample = __Raw.loadAddress(words, offset: offset)
+		return "yes" if sample == __Raw.nullAddress() else "no, {sampleText(sample)}"
 	end 'wrongSampleReport'
 
 	// sampleText is a sample's flags and its places as offsets in the code, innermost first, which `maxon debug --symbolize` names.
-	export function sampleText(sample Count) returns String
+	export function sampleText(sample __Address) returns String
 		var text = "flags {sampleFlags(sample)}, at"
 		for i in 0 upto sampleFrames(sample) 'frames'
 			let place = sampleFrame(sample, index: i)
@@ -560,9 +560,9 @@
 		return text
 	end 'sampleText'
 
-	export function sampleFrame(sample Count, index Count) returns Count
+	export function sampleFrame(sample __Address, index Count) returns Count
 		if index >= sampleFrames(sample) then panic("a sample of {sampleFrames(sample)} frames has none at {index}")
-		return __Raw.loadWord(sample, offset: __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(index)))
+		return __Raw.loadWordAt(sample, offset: __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(index)))
 	end 'sampleFrame'
 
 	// inFunction is whether an address is in the function of the test's at code.
@@ -571,7 +571,7 @@
 	end 'inFunction'
 
 	// samplesCallers is whether what a sample holds from the frame at index on is count return addresses at wanted, and no more.
-	export function samplesCallers(sample Count, index Count, wanted Count, count Count) returns bool
+	export function samplesCallers(sample __Address, index Count, wanted Count, count Count) returns bool
 		if sampleFrames(sample) != __Raw.wrappingAdd(index, right: count) then return false
 		for i in 0 upto count 'callers'
 			if sampleFrame(sample, index: __Raw.wrappingAdd(index, right: i)) != __Raw.loadWord(wanted, offset: frameWordsBytes(i)) then return false
@@ -581,7 +581,7 @@
 
 	// endsWithCallers is whether a sample ends with a return into the function of the test's at code and then the count return addresses at
 	// wanted, whatever it has before.
-	export function endsWithCallers(sample Count, code Count, wanted Count, count Count) returns bool
+	export function endsWithCallers(sample __Address, code Count, wanted Count, count Count) returns bool
 		let frames = sampleFrames(sample)
 		if frames <= count then return false
 		let index = __Raw.wrappingSub(frames, right: count)
@@ -589,15 +589,15 @@
 	end 'endsWithCallers'
 
 	// isAlone is whether a sample is of one place with no caller, and says why by a flag.
-	export function isAlone(sample Count, place Count, flag Count) returns bool
+	export function isAlone(sample __Address, place Count, flag Count) returns bool
 		return sampleFrames(sample) == 1 and sampleFrame(sample, index: 0) == place and sampleFlags(sample) == flag
 	end 'isAlone'
 
 	// allSamplesValid is whether every sample record from first up to past has a valid frame count, flags, and code addresses.
-	export function allSamplesValid(first Count, past Count) returns bool
+	export function allSamplesValid(first __Address, past __Address) returns bool
 		var at = first
 		while at < past 'records'
-			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample 'sample'
+			if __Raw.loadWordAt(at, offset: mxcpuRecTagOffset) == mxcpuRecSample 'sample'
 				let count = sampleFrames(at)
 				let flags = sampleFlags(at)
 				if count == 0 or count > mxcpuMostFrames then return false
@@ -619,7 +619,7 @@
 
 	#if os(Linux) or os(macOS)
 		// sampleOf is the sample that SIGPROF's handler takes where registers, which a test has made, are those that the signal stopped.
-		export function sampleOf(profile Count, registers Count) returns Count
+		export function sampleOf(profile Count, registers Count) returns __Address
 			let written = ringWritten(profile)
 			_ = profileSignalled(registers)
 			if ringWritten(profile) == written then panic("the handler took no sample")
@@ -628,22 +628,22 @@
 
 		// spinMade is the record of the running thread for one wait, which spinAwaited says is over. A thread of the test's sends SIGPROF once the
 		// wait has begun, and lets it end once the ring has the sample.
-		export function spinMade(profile Count) returns Count
+		export function spinMade(profile Count) returns __Address
 			let spin = keep(spinBytes)
-			__Raw.storeWord(spin, offset: spinHereOffset, value: unset)
-			__Raw.storeWord(spin, offset: spinGoOffset, value: unset)
-			__Raw.storeWord(spin, offset: spinThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
-			__Raw.storeWord(spin, offset: spinProfileOffset, value: profile)
-			_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("sendsProfileSignal"), argument: spin)
+			__Raw.storeWordAt(spin, offset: spinHereOffset, value: unset)
+			__Raw.storeWordAt(spin, offset: spinGoOffset, value: unset)
+			__Raw.storeWordAt(spin, offset: spinThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
+			__Raw.storeWordAt(spin, offset: spinProfileOffset, value: profile)
+			_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("sendsProfileSignal"), argument: spin)
 			return spin
 		end 'spinMade'
 
 		// spinsSampled waits for its sample in a loop with no call in it, and is a function that keeps a frame record, for the call past the loop.
-		export function spinsSampled(profile Count) returns Count
+		export function spinsSampled(profile Count) returns __Address
 			let spin = spinMade(profile)
-			__Raw.storeRelease(spin, offset: spinHereOffset, value: set)
+			__Raw.storeReleaseAt(spin, offset: spinHereOffset, value: set)
 			var turns = 0 as Count
-			while __Raw.loadAcquire(spin, offset: spinGoOffset) == unset 'sampled'
+			while __Raw.loadAcquireAt(spin, offset: spinGoOffset) == unset 'sampled'
 				turns = __Raw.wrappingAdd(turns, right: 1)
 			end 'sampled'
 			osyield()
@@ -658,7 +658,7 @@
 
 		// awaitWritten waits until a handler has written past what the ring had.
 		export function awaitWritten(profile Count, was Count)
-			if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: was), withinNanos: sampledNanos) then panic("no handler wrote a sample")
+			if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset)), was: was), withinNanos: sampledNanos) then panic("no handler wrote a sample")
 		end 'awaitWritten'
 
 		// sampledBySignal sends SIGPROF to a thread and waits for its sample.
@@ -668,12 +668,12 @@
 			awaitWritten(profile, was: written)
 		end 'sampledBySignal'
 
-		function sendsProfileSignal(context Count)
+		function sendsProfileSignal(context __Address)
 			let spin = testThreadArgument(context)
-			let profile = __Raw.loadWord(spin, offset: spinProfileOffset)
-			if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(spin, right: spinHereOffset), was: unset), withinNanos: sampledNanos) then panic("the thread to be sampled never came to its loop")
-			sampledBySignal(profile, thread: __Raw.loadWord(spin, offset: spinThreadOffset))
-			__Raw.storeRelease(spin, offset: spinGoOffset, value: set)
+			let profile = __Raw.loadWordAt(spin, offset: spinProfileOffset)
+			if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(spin, bytes: spinHereOffset), was: unset), withinNanos: sampledNanos) then panic("the thread to be sampled never came to its loop")
+			sampledBySignal(profile, thread: __Raw.loadWordAt(spin, offset: spinThreadOffset))
+			__Raw.storeReleaseAt(spin, offset: spinGoOffset, value: set)
 			endTestThread(context)
 		end 'sendsProfileSignal'
 	#endif
@@ -681,13 +681,13 @@
 	#if os(Linux)
 		// threadTimerMade is a timer of the thread's processor time that sends it SIGPROF.
 		export function threadTimerMade() returns Count
-			let event = __Raw.frameBuffer(linuxSigeventBytes)
+			let event = __Raw.frameBufferAt(linuxSigeventBytes)
 			fillWords(event, bytes: linuxSigeventBytes, word: 0)
-			__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: profileSignal)
-			__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
-			__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
+			__Raw.storeWord32At(event, offset: linuxSigeventSignoOffset, value: profileSignal)
+			__Raw.storeWord32At(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
+			__Raw.storeWord32At(event, offset: linuxSigeventThreadIdOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
 			let timer = __Raw.frameBuffer(wordBytes)
-			if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: linuxClockThreadCpu, arg2: event, arg3: timer)) then panic("the timer was refused")
+			if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: linuxClockThreadCpu, arg2: __Raw.addressBits(event), arg3: timer)) then panic("the timer was refused")
 			return __Raw.loadWord32(timer, offset: 0)
 		end 'threadTimerMade'
 
@@ -695,7 +695,7 @@
 		export function threadTimerSet(timer Count, nanos Count) returns bool
 			let time = __Raw.frameBuffer(linuxItimerspecBytes)
 			let was = __Raw.frameBuffer(linuxItimerspecBytes)
-			fillWords(time, bytes: linuxItimerspecBytes, word: 0)
+			fillWords(__Raw.addressFromBits(time), bytes: linuxItimerspecBytes, word: 0)
 			storeTimespec(__Raw.wrappingAdd(time, right: linuxItimerspecValueOffset), nanos: nanos)
 			if failed(__Raw.syscall4(linuxSysTimerSettime, arg1: timer, arg2: 0, arg3: time, arg4: was)) then panic("the timer was not set")
 			return __Raw.loadWord(was, offset: linuxItimerspecValueOffset) != 0 or __Raw.loadWord(was, offset: linuxItimerspecValueOffset + wordBytes) != 0

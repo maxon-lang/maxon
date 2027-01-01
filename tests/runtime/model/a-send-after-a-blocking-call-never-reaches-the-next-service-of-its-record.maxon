@@ -19,7 +19,7 @@ let testServices = 64 as Count
 
 function main() returns ExitCode
 	let published = alloc(wordBytes)
-	__Raw.storeWord(published, offset: 0, value: testStarts(tableTake()))
+	__Raw.storeWordAt(published, offset: 0, value: testStarts(tableTake()))
 	let sender = testSpawn(__Raw.codeAddress("testSends"), published: published)
 	let ender = testSpawn(__Raw.codeAddress("testEnds"), published: published)
 	_ = greenAwait(sender)
@@ -29,10 +29,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testSpawn(code Count, published Count) returns Count
+function testSpawn(code Count, published __Address) returns Count
 	let g = greenSpawn(code)
-	greenSetArgument(g, index: 0, value: published)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(published))
+	greenReady(__Raw.addressFromBits(g))
 	return g
 end 'testSpawn'
 
@@ -63,12 +63,12 @@ end 'testSends'
 
 // testTakesProcessor takes the processor of the caller's blocking call as the monitor does (retake), where the monitor has not.
 function testTakesProcessor()
-	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
-	if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procIdle) != procSyscall then return
+	let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
+	if __Raw.compareExchangeAt(proc, offset: procStatusOffset, expected: procSyscall, desired: procIdle) != procSyscall then return
 	let scheduler = schedulerOfThread()
 	stepCount(proc, offset: procSyscallTickOffset)
-	_ = __Raw.atomicAdd(scheduler, offset: schedSyscallNoProcOffset, value: 1)
-	handOffProc(scheduler, proc: proc)
+	_ = __Raw.atomicAddAt(scheduler, offset: schedSyscallNoProcOffset, value: 1)
+	handOffProc(__Raw.addressBits(scheduler), proc: __Raw.addressBits(proc))
 end 'testTakesProcessor'
 
 // testEnds ends the service and starts the next on its record once the grace period has passed. The record is released as a thread with no
@@ -80,9 +80,9 @@ function testEnds(g Count) returns Count
 	var reused = false
 	for _ in 0 upto testServices 'services'
 		if record != noServiceRecord 'ends'
-			serviceOwnEnded(record)
+			serviceOwnEnded(__Raw.addressFromBits(record))
 			_ = __Raw.atomicAdd(record, offset: serviceChildrenOffset, value: serviceReleased)
-			tableReleaseWithNoProcessor(record)
+			tableReleaseWithNoProcessor(__Raw.addressFromBits(record))
 		end 'ends'
 		record = testTakes()
 		if record != noServiceRecord 'starts'
@@ -99,8 +99,8 @@ end 'testEnds'
 function testTakes() returns Count
 	let table = serviceTable()
 	lockTable(table)
-	var record = popReady(table)
-	if record == noServiceRecord then record = popReady(table)
+	var record = popReady(__Raw.addressBits(table))
+	if record == noServiceRecord then record = popReady(__Raw.addressBits(table))
 	unlock(table, offset: svcTableLockOffset)
 	return record
 end 'testTakes'

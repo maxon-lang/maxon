@@ -23,7 +23,7 @@ let testRecordBytes = 16 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -35,8 +35,8 @@ function testCoordinator(g Count) returns Count
 	let workers = try osProcessorCount() + testExtraWorkers otherwise panic("too many processors")
 	let working = lotStarted(__Raw.codeAddress("testWorker"), argument: shared, count: workers)
 	let stopper = greenSpawn(__Raw.codeAddress("testStopper"))
-	greenSetArgument(stopper, index: 0, value: shared)
-	greenReady(stopper)
+	greenSetArgument(stopper, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(stopper))
 	_ = greenAwait(stopper)
 	_ = lotAwaited(working, count: workers)
 	free(shared)
@@ -48,10 +48,10 @@ end 'testCoordinator'
 // testWorker steps its values by multiples of its own number until the flag is set, then checks them against its count.
 // The steps are multiples of a half, so every sum is exact. It steps before it looks at the flag, so that it has a count to check
 // however late it runs on after it says that it has started.
-function testWorker(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	let k = greenArgument(g, index: 1)
-	if __Raw.loadAcquire(shared, offset: testFlagOffset) != 0 then panic("the flag was set before every worker had started")
+function testWorker(g __Address) returns Count
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	let k = greenArgument(__Raw.addressBits(g), index: 1)
+	if __Raw.loadAcquireAt(shared, offset: testFlagOffset) != 0 then panic("the flag was set before every worker had started")
 	countTold(shared, offset: testStartedOffset)
 	let unit = 0.5 * k
 	var a = 0.0 as FullRangeFloat
@@ -70,7 +70,7 @@ function testWorker(g Count) returns Count
 		j = __Raw.wrappingAdd(j, right: __Raw.wrappingAdd(k, right: k))
 		n = __Raw.wrappingAdd(n, right: 1)
 		__Raw.spinPause()
-		if __Raw.loadAcquire(shared, offset: testFlagOffset) != 0 then break 'run'
+		if __Raw.loadAcquireAt(shared, offset: testFlagOffset) != 0 then break 'run'
 	end 'run'
 	if a != unit * n or b != a + a or c != a * 3.0 or d != 0.0 - a then panic("a worker's floats changed under it")
 	if i != (try k * n otherwise 0) or j != __Raw.wrappingAdd(i, right: i) 'integers'
@@ -82,7 +82,7 @@ end 'testWorker'
 // testStopper sets the flag a while after every worker has started.
 function testStopper(g Count) returns Count
 	let workers = try osProcessorCount() + testExtraWorkers otherwise panic("too many processors")
-	awaitCount(greenArgument(g, index: 0), offset: testStartedOffset, count: workers)
+	awaitCount(__Raw.addressFromBits(greenArgument(g, index: 0)), offset: testStartedOffset, count: workers)
 	greenSleep(testRunNanos)
 	__Raw.storeRelease(greenArgument(g, index: 0), offset: testFlagOffset, value: 1)
 	return 0

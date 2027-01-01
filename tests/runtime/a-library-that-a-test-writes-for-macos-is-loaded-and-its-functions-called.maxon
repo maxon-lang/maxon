@@ -35,9 +35,9 @@ let codeWordBytes = 4 as Count
 function place(path String, image ByteArray)
 	let room = allocUncounted(image.count())
 	for (i, b) in image.enumerated() 'bytes'
-		__Raw.storeByte(room, offset: i as Count, value: b)
+		__Raw.storeByteAt(room, offset: i as Count, value: b)
 	end 'bytes'
-	let refused = writeFile(path, data: room, length: image.count(), executable: false)
+	let refused = writeFile(path, data: __Raw.addressBits(room), length: image.count(), executable: false)
 	freeUncounted(room)
 	if refused != 0 then panic("{path} was not written: {refused}")
 end 'place'
@@ -51,14 +51,14 @@ end 'removed'
 // loaded is the handle of a library, 0 for one that is refused.
 function loaded(path String) returns Count
 	let text = cStringOf(path)
-	let library = __Raw.callImport2("dlopen", arg1: text, arg2: loadNow)
+	let library = __Raw.importCall2("dlopen", arg1: text, arg2: loadNow)
 	freeUncounted(text)
 	return library
 end 'loaded'
 
 function functionNamed(library Count, name String) returns Count
 	let text = cStringOf(name)
-	let address = __Raw.callImport2("dlsym", arg1: library, arg2: text)
+	let address = __Raw.importCall2("dlsym", arg1: library, arg2: text)
 	freeUncounted(text)
 	if address == 0 then panic("the library has no {name}")
 	return address
@@ -86,11 +86,11 @@ function foundWithCode(library Count, callees Arm64Callees) returns Count
 end 'foundWithCode'
 
 // threeWords is a record of three int64_t, the first a number and each other one more.
-function threeWords(first Count) returns Count
+function threeWords(first Count) returns __Address
 	let record = alloc(3 * wordBytes)
-	__Raw.storeWord(record, offset: 0, value: first)
-	__Raw.storeWord(record, offset: wordBytes, value: __Raw.wrappingAdd(first, right: 1))
-	__Raw.storeWord(record, offset: 2 * wordBytes, value: __Raw.wrappingAdd(first, right: 2))
+	__Raw.storeWordAt(record, offset: 0, value: first)
+	__Raw.storeWordAt(record, offset: wordBytes, value: __Raw.wrappingAdd(first, right: 1))
+	__Raw.storeWordAt(record, offset: 2 * wordBytes, value: __Raw.wrappingAdd(first, right: 2))
 	return record
 end 'threeWords'
 
@@ -130,7 +130,7 @@ function main() returns ExitCode
 	print("records in registers: {inRegisters}\n")
 	let first = threeWords(1)
 	let second = threeWords(11)
-	let byAddress = __Raw.callHost10(functionNamed(library, name: "records_by_address"), arg1: first, arg2: 4, arg3: 5, arg4: 6, arg5: 7, arg6: 8, arg7: 9, arg8: 10, arg9: second, arg10: 14)
+	let byAddress = __Raw.callHost10(functionNamed(library, name: "records_by_address"), arg1: __Raw.addressBits(first), arg2: 4, arg3: 5, arg4: 6, arg5: 7, arg6: 8, arg7: 9, arg8: 10, arg9: __Raw.addressBits(second), arg10: 14)
 	free(first)
 	free(second)
 	print("records by address: {byAddress}\n")

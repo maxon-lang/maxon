@@ -31,7 +31,7 @@ function main() returns ExitCode
 end 'main'
 
 // sendsByTurns is a message that sends to each of its targets, and to each again once others have run.
-function sendsByTurns(record Count) returns Count
+function sendsByTurns(record __Address) returns Count
 	handStarts(record)
 	sendsToEach(handWord(record))
 	Scheduler.yield()
@@ -41,12 +41,12 @@ function sendsByTurns(record Count) returns Count
 end 'sendsByTurns'
 
 // isOver is the message behind it, which runs once the relay has gone on, so with its record on no ring and the word of its kept message spent.
-function isOver(record Count) returns Count
+function isOver(record __Address) returns Count
 	handStarts(record)
-	let own = runningService()
-	if __Raw.loadAcquire(own, offset: serviceOnOffset) != noService then panic("a relay went on with a ring that names it")
-	if __Raw.loadWord(own, offset: serviceDrainToOffset) != 0 then panic("a relay went on with the message that its mute kept")
-	_ = __Raw.atomicAdd(handWord(record), offset: 0, value: 1)
+	let own = __Raw.addressFromBits(runningService())
+	if __Raw.loadAddressAcquire(own, offset: serviceOnOffset) != __Raw.nullAddress() then panic("a relay went on with a ring that names it")
+	if __Raw.loadWordAt(own, offset: serviceDrainToOffset) != 0 then panic("a relay went on with the message that its mute kept")
+	_ = __Raw.atomicAddAt(handWord(record), offset: 0, value: 1)
 	handEnds(record)
 	return 0
 end 'isOver'
@@ -61,31 +61,31 @@ function plays()
 	let targets = Targets.make(2)
 	targets.add(first)
 	targets.add(second)
-	let receivers = [first, second] as Records
+	let receivers = [__Raw.addressBits(first), __Raw.addressBits(second)] as Records
 	let stopped = newHandService()
 	let last = newHandService()
-	let senders = [stopped, last] as Records
+	let senders = [__Raw.addressBits(stopped), __Raw.addressBits(last)] as Records
 	let over = newWord()
 	for lap in 1 to laps 'laps'
 		for relay in senders 'sends'
-			handPlace(relay, code: __Raw.codeAddress("sendsByTurns"), word: targets.words)
-			handPlace(relay, code: __Raw.codeAddress("isOver"), word: over)
-			if lap mod 3 != 0 then awaitMuted(relay)
+			handPlace(__Raw.addressFromBits(relay), code: __Raw.codeOf("sendsByTurns"), word: targets.words)
+			handPlace(__Raw.addressFromBits(relay), code: __Raw.codeOf("isOver"), word: over)
+			if lap mod 3 != 0 then awaitMuted(__Raw.addressFromBits(relay))
 		end 'sends'
-		while __Raw.loadAcquire(over, offset: 0) < lap * relays 'held'
+		while __Raw.loadAcquireAt(over, offset: 0) < lap * relays 'held'
 			meets(receivers, senders: senders)
 		end 'held'
 		for relay in senders 'after'
-			if entriesOf(relay) != 0 or isMutedNow(relay) or __Raw.loadAcquire(relay, offset: serviceOnOffset) != noService then panic("a relay that every receiver let go is held")
+			if entriesOf(__Raw.addressFromBits(relay)) != 0 or isMutedNow(__Raw.addressFromBits(relay)) or __Raw.loadAddressAcquire(__Raw.addressFromBits(relay), offset: serviceOnOffset) != __Raw.nullAddress() then panic("a relay that every receiver let go is held")
 		end 'after'
 	end 'laps'
-	if __Raw.loadAcquire(over, offset: 0) != laps * relays then panic("a relay handled a message twice")
+	if __Raw.loadAcquireAt(over, offset: 0) != laps * relays then panic("a relay handled a message twice")
 	closesAll(first, second: second, relay: stopped, targets: targets.words)
 	endsByLast(last)
 	firstHold.ends()
 	endsByLast(first)
 	handEndQueued(second)
-	let ended = serviceStopped(handleOf(second))
+	let ended = serviceStopped(handleOf(__Raw.addressBits(second)))
 	secondHold.ends()
 	_ = asyncAwait(ended)
 	firstHold.forget()
@@ -97,11 +97,11 @@ end 'plays'
 // meets has both rings let go at once, each looked at first.
 function meets(receivers Records, senders Records)
 	parallel at in 0 upto receivers.count() 'rings'
-		let receiver = receivers.get(at)
+		let receiver = __Raw.addressFromBits(receivers.get(at))
 		lock(receiver, offset: serviceMutedLockOffset)
 		for relay in senders 'relays'
-			let on = entriesOn(receiver, sender: relay)
-			let counted = entriesOf(relay)
+			let on = entriesOn(receiver, sender: __Raw.addressFromBits(relay))
+			let counted = entriesOf(__Raw.addressFromBits(relay))
 			if on > counted then panic("a relay with {on} entries on a ring counts {counted}")
 		end 'relays'
 		listedLetGo(receiver, closed: false)
@@ -109,12 +109,12 @@ function meets(receivers Records, senders Records)
 	Scheduler.yield()
 end 'meets'
 
-function closesAll(first Count, second Count, relay Count, targets Count)
-	handPlace(relay, code: __Raw.codeAddress("sendsByTurns"), word: targets)
+function closesAll(first __Address, second __Address, relay __Address, targets __Address)
+	handPlace(relay, code: __Raw.codeOf("sendsByTurns"), word: targets)
 	fills(relay, n: 1)
 	awaitMuted(relay)
 	let before = startedOf(relay)
-	let given = handleOf(relay)
+	let given = handleOf(__Raw.addressBits(relay))
 	let ended = serviceStopped(given)
 	parallel part in 0 upto 4 'parts'
 		if part == 0 'relay'
@@ -125,7 +125,7 @@ function closesAll(first Count, second Count, relay Count, targets Count)
 			lock(first, offset: serviceMutedLockOffset)
 			listedLetGo(first, closed: false)
 		end 'letsGo' else 'receiver'
-			if not shutdownRecord(second) then panic("the receiver was closed before")
+			if not shutdownRecord(__Raw.addressBits(second)) then panic("the receiver was closed before")
 		end 'receiver'
 	end 'parts'
 	_ = asyncAwait(ended)

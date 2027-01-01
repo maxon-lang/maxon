@@ -44,20 +44,20 @@ let noFailure = 0xFFFFFFFFFFFFFFFF as Count
 // noError is a chunk's word when every index of it succeeded.
 let noError = 0 as Count
 
-// noDrop is a job's drop code when an error owns nothing.
-let noDrop = 0 as Count
+// A job whose error owns nothing holds the null code as its drop, which the loop's caller passes as 0. A part that a
+// green thread runs none of is the null address, and so are a job's queues before a chunk made a report and a queue's end.
 
 // parallelRun runs chunk code for the indices below count, with env given to it in every part (partEnvOffset), and gives
 // 0 when every index succeeded, else the error's word of the lowest index that failed. drop is the code that drops an
-// error's word that is not the loop's, or noDrop. part is the caller's area of partBytes, which a loop of one chunk runs in.
+// error's word that is not the loop's, or the null code. part is the caller's area of partBytes, which a loop of one chunk runs in.
 // It uses every processor; parallelRunCapped at most cap of them.
-function parallelRun(chunk Count, env Count, count Count, drop Count, part Count) returns Count
+function parallelRun(chunk __Code, env __Address, count Count, drop __Code, part __Address) returns Count
 	return parallelRunUpTo(chunk, env: env, count: count, drop: drop, part: part, cap: uncapped)
 end 'parallelRun'
 
 // parallelRunCapped is parallelRun with at most cap of the loop's parts running at once, the caller's among them, as Go's
 // errgroup.SetLimit limits the work in flight and reserves nothing: a cap of 1 runs the loop as one chunk on the caller.
-function parallelRunCapped(chunk Count, env Count, count Count, drop Count, part Count, cap Count) returns Count
+function parallelRunCapped(chunk __Code, env __Address, count Count, drop __Code, part __Address, cap Count) returns Count
 	return parallelRunUpTo(chunk, env: env, count: count, drop: drop, part: part, cap: cap)
 end 'parallelRunCapped'
 
@@ -66,13 +66,13 @@ let uncapped = 0xFFFFFFFFFFFFFFFF as Count
 
 // parallelRunUpTo is parallelRun over at most cap processors, the caller's among them: each part takes one chunk at a time,
 // so no more of the loop's chunks than that run at once.
-function parallelRunUpTo(chunk Count, env Count, count Count, drop Count, part Count, cap Count) returns Count
+function parallelRunUpTo(chunk __Code, env __Address, count Count, drop __Code, part __Address, cap Count) returns Count
 	if count == 0 then return noError
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	let waiter = __Raw.loadWord(context, offset: contextGreenOffset)
+	let context = __Raw.threadContextRecord()
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	let waiter = __Raw.loadAddress(context, offset: contextGreenOffset)
 	var procs = 1 as Count
-	if scheduler != noScheduler and waiter != noGreen then procs = procCount(scheduler)
+	if scheduler != __Raw.nullAddress() and waiter != __Raw.nullAddress() then procs = procCount(scheduler)
 	if procs > cap then procs = cap
 	var chunks = 1 as Count
 	if procs > 1 'split'
@@ -82,52 +82,52 @@ function parallelRunUpTo(chunk Count, env Count, count Count, drop Count, part C
 	let size = try (count + (chunks - 1)) / chunks otherwise count
 	chunks = try (count + (size - 1)) / size otherwise 1
 	if chunks == 1 'alone'
-		__Raw.storeWord(part, offset: partEnvOffset, value: env)
-		__Raw.storeWord(part, offset: partLowOffset, value: 0)
-		__Raw.storeWord(part, offset: partHighOffset, value: count)
-		return __Raw.callCode1(chunk, arg1: part)
+		__Raw.storeAddress(part, offset: partEnvOffset, value: env)
+		__Raw.storeWordAt(part, offset: partLowOffset, value: 0)
+		__Raw.storeWordAt(part, offset: partHighOffset, value: count)
+		return __Raw.invoke1(chunk, arg1: part)
 	end 'alone'
 	var helpers = __Raw.wrappingSub(procs, right: 1)
 	if helpers >= chunks then helpers = __Raw.wrappingSub(chunks, right: 1)
 	let parts = __Raw.wrappingAdd(helpers, right: 1)
 	let firstPart = partsOffset(chunks)
 	let job = allocUncounted(try firstPart + parts * partBytes otherwise panic("a parallel loop's job is too large"))
-	__Raw.storeWord(job, offset: jobChunkCodeOffset, value: chunk)
-	__Raw.storeWord(job, offset: jobDropOffset, value: drop)
-	__Raw.storeWord(job, offset: jobCountOffset, value: count)
-	__Raw.storeWord(job, offset: jobChunkSizeOffset, value: size)
-	__Raw.storeWord(job, offset: jobChunksOffset, value: chunks)
-	__Raw.storeWord(job, offset: jobWaiterOffset, value: waiter)
-	__Raw.storeWord(job, offset: jobLockOffset, value: unset)
-	__Raw.storeWord(job, offset: jobFailIndexOffset, value: noFailure)
-	__Raw.storeWord(job, offset: jobFailWordOffset, value: noError)
-	__Raw.storeWord(job, offset: jobReportLockOffset, value: unset)
-	__Raw.storeWord(job, offset: jobReportsOffset, value: noReports)
-	__Raw.storeWord(job, offset: jobReportTurnOffset, value: 0)
-	__Raw.storeWord(job, offset: jobReportWriterOffset, value: unset)
-	__Raw.storeWord(job, offset: jobOuterPartOffset, value: __Raw.loadWord(waiter, offset: greenPartOffset))
-	__Raw.storeWord(job, offset: jobNextOffset, value: 0)
-	__Raw.storeWord(job, offset: jobPendingOffset, value: parts)
+	__Raw.storeCode(job, offset: jobChunkCodeOffset, value: chunk)
+	__Raw.storeCode(job, offset: jobDropOffset, value: drop)
+	__Raw.storeWordAt(job, offset: jobCountOffset, value: count)
+	__Raw.storeWordAt(job, offset: jobChunkSizeOffset, value: size)
+	__Raw.storeWordAt(job, offset: jobChunksOffset, value: chunks)
+	__Raw.storeAddress(job, offset: jobWaiterOffset, value: waiter)
+	__Raw.storeWordAt(job, offset: jobLockOffset, value: unset)
+	__Raw.storeWordAt(job, offset: jobFailIndexOffset, value: noFailure)
+	__Raw.storeWordAt(job, offset: jobFailWordOffset, value: noError)
+	__Raw.storeWordAt(job, offset: jobReportLockOffset, value: unset)
+	__Raw.storeAddress(job, offset: jobReportsOffset, value: __Raw.nullAddress())
+	__Raw.storeWordAt(job, offset: jobReportTurnOffset, value: 0)
+	__Raw.storeWordAt(job, offset: jobReportWriterOffset, value: unset)
+	__Raw.storeAddress(job, offset: jobOuterPartOffset, value: __Raw.loadAddress(waiter, offset: greenPartOffset))
+	__Raw.storeWordAt(job, offset: jobNextOffset, value: 0)
+	__Raw.storeWordAt(job, offset: jobPendingOffset, value: parts)
 	for h in 0 upto parts 'parts'
 		let part = partOf(job, firstPart: firstPart, index: h)
-		__Raw.storeWord(part, offset: partLinkOffset, value: 0)
-		__Raw.storeWord(part, offset: partRunOffset, value: __Raw.codeAddress("parallelHelper"))
-		__Raw.storeWord(part, offset: partJobOffset, value: job)
-		__Raw.storeWord(part, offset: partEnvOffset, value: env)
+		__Raw.storeAddress(part, offset: partLinkOffset, value: __Raw.nullAddress())
+		__Raw.storeCode(part, offset: partRunOffset, value: __Raw.codeOf("parallelHelper"))
+		__Raw.storeAddress(part, offset: partJobOffset, value: job)
+		__Raw.storeAddress(part, offset: partEnvOffset, value: env)
 		if h > 0 then behaviourQueued(context, record: part, next: false)
 	end 'parts'
 	if helpers > 0 then wakeProc(scheduler)
 	takeChunks(job, part: partOf(job, firstPart: firstPart, index: 0))
 	// A caller that is not the last part parks for the last helper's ready even where it finds the count at 0 already: that
 	// helper readies it after its step, and a ready left untaken would wake the caller's next park, an await's.
-	if helpers > 0 and __Raw.atomicAdd(job, offset: jobPendingOffset, value: stepDown) != 1 'join'
+	if helpers > 0 and __Raw.atomicAddAt(job, offset: jobPendingOffset, value: stepDown) != 1 'join'
 		schedTraceBlock(traceGoBlockSync)
-		park(__Raw.threadContext(), reason: joinsWaitReason, subject: job)
-		if __Raw.loadAcquire(job, offset: jobPendingOffset) != 0 'early'
+		park(__Raw.threadContextRecord(), reason: joinsWaitReason, subject: job)
+		if __Raw.loadAcquireAt(job, offset: jobPendingOffset) != 0 'early'
 			panic("a parallel loop's caller was readied before its last helper finished")
 		end 'early'
 	end 'join'
-	let failed = __Raw.loadWord(job, offset: jobFailWordOffset)
+	let failed = __Raw.loadWordAt(job, offset: jobFailWordOffset)
 	freeReports(job)
 	freeUncounted(job)
 	return failed
@@ -140,8 +140,8 @@ function partsOffset(chunks Count) returns Count
 end 'partsOffset'
 
 // partOf is the part of a job of an index, the caller's 0, where the job's parts begin at firstPart.
-function partOf(job Count, firstPart Count, index Count) returns Count
-	return __Raw.wrappingAdd(job, right: __Raw.wrappingAdd(firstPart, right: try index * partBytes otherwise panic("a part past its job")))
+function partOf(job __Address, firstPart Count, index Count) returns __Address
+	return __Raw.displace(job, bytes: __Raw.wrappingAdd(firstPart, right: try index * partBytes otherwise panic("a part past its job")))
 end 'partOf'
 
 // parallelHelper is the run of a helper's part, which a processor gives a green thread when it takes the part from a run
@@ -151,80 +151,80 @@ end 'partOf'
 // are all run all the same, as the caller's are. It is detached before its step: the caller may return and finish once the
 // count is stepped, and the job be freed, so nothing of it is read after. Its share is logged before the step too, so that
 // it ends within the caller's own span and the caller's id is still the caller's.
-function parallelHelper(part Count) returns Count
-	let job = __Raw.loadWord(part, offset: partJobOffset)
-	let waiter = __Raw.loadWord(job, offset: jobWaiterOffset)
+function parallelHelper(part __Address) returns Count
+	let job = __Raw.loadAddress(part, offset: partJobOffset)
+	let waiter = __Raw.loadAddress(job, offset: jobWaiterOffset)
 	let g = greenCurrent()
 	let started = runLogShareStart()
 	attachChild(waiter, child: g)
 	takeChunks(job, part: part)
 	detachChild(g)
 	if started != noShareStart then runLogShare(waiter, start: started)
-	if __Raw.atomicAdd(job, offset: jobPendingOffset, value: stepDown) == 1 then greenReady(waiter)
+	if __Raw.atomicAddAt(job, offset: jobPendingOffset, value: stepDown) == 1 then greenReady(waiter)
 	return 0
 end 'parallelHelper'
 
 // takeChunks runs the chunks a part takes, one at a time, until none is left; a chunk past the lowest index that failed
 // is taken and not run. The green thread's part is this one meanwhile, for its reports, and then the one it had, that of the
 // loop around this one.
-function takeChunks(job Count, part Count)
+function takeChunks(job __Address, part __Address)
 	let g = greenCurrent()
-	let outer = __Raw.loadWord(g, offset: greenPartOffset)
-	__Raw.storeWord(g, offset: greenPartOffset, value: part)
-	let chunks = __Raw.loadWord(job, offset: jobChunksOffset)
-	let size = __Raw.loadWord(job, offset: jobChunkSizeOffset)
-	let count = __Raw.loadWord(job, offset: jobCountOffset)
-	let code = __Raw.loadWord(job, offset: jobChunkCodeOffset)
+	let outer = __Raw.loadAddress(g, offset: greenPartOffset)
+	__Raw.storeAddress(g, offset: greenPartOffset, value: part)
+	let chunks = __Raw.loadWordAt(job, offset: jobChunksOffset)
+	let size = __Raw.loadWordAt(job, offset: jobChunkSizeOffset)
+	let count = __Raw.loadWordAt(job, offset: jobCountOffset)
+	let code = __Raw.loadCode(job, offset: jobChunkCodeOffset)
 	while true 'take'
-		let c = __Raw.atomicAdd(job, offset: jobNextOffset, value: 1)
+		let c = __Raw.atomicAddAt(job, offset: jobNextOffset, value: 1)
 		if c >= chunks then break 'take'
 		let low = try c * size otherwise panic("a chunk past its loop")
-		if low > __Raw.loadWord(job, offset: jobFailIndexOffset) then continue 'take'
+		if low > __Raw.loadWordAt(job, offset: jobFailIndexOffset) then continue 'take'
 		var high = __Raw.wrappingAdd(low, right: size)
 		if high > count then high = count
-		__Raw.storeWord(part, offset: partLowOffset, value: low)
-		__Raw.storeWord(part, offset: partHighOffset, value: high)
-		let word = __Raw.callCode1(code, arg1: part)
+		__Raw.storeWordAt(part, offset: partLowOffset, value: low)
+		__Raw.storeWordAt(part, offset: partHighOffset, value: high)
+		let word = __Raw.invoke1(code, arg1: part)
 		if word == noError 'succeeded'
 			chunkEnded(job, chunk: c)
 		end 'succeeded' else 'failed'
-			chunkFailed(job, index: __Raw.loadWord(part, offset: partFailIndexOffset), word: word)
+			chunkFailed(job, index: __Raw.loadWordAt(part, offset: partFailIndexOffset), word: word)
 		end 'failed'
 	end 'take'
-	__Raw.storeWord(g, offset: greenPartOffset, value: outer)
+	__Raw.storeAddress(g, offset: greenPartOffset, value: outer)
 end 'takeChunks'
 
 // chunkFailed keeps the error of an index that failed when it is the lowest so far, and drops the one it replaces or
 // itself otherwise, outside the lock, since a drop is the program's code.
-function chunkFailed(job Count, index Count, word Count)
+function chunkFailed(job __Address, index Count, word Count)
 	var dropped = word
 	lock(job, offset: jobLockOffset)
-	if index < __Raw.loadWord(job, offset: jobFailIndexOffset) 'lowest'
-		dropped = __Raw.loadWord(job, offset: jobFailWordOffset)
-		__Raw.storeWord(job, offset: jobFailIndexOffset, value: index)
-		__Raw.storeWord(job, offset: jobFailWordOffset, value: word)
+	if index < __Raw.loadWordAt(job, offset: jobFailIndexOffset) 'lowest'
+		dropped = __Raw.loadWordAt(job, offset: jobFailWordOffset)
+		__Raw.storeWordAt(job, offset: jobFailIndexOffset, value: index)
+		__Raw.storeWordAt(job, offset: jobFailWordOffset, value: word)
 	end 'lowest'
 	unlock(job, offset: jobLockOffset)
-	let drop = __Raw.loadWord(job, offset: jobDropOffset)
-	if dropped != noError and drop != noDrop then _ = __Raw.callCode1(drop, arg1: dropped)
+	let drop = __Raw.loadCode(job, offset: jobDropOffset)
+	if dropped != noError and drop != __Raw.nullCode() then _ = __Raw.invoke1(drop, arg1: __Raw.addressFromBits(dropped))
 end 'chunkFailed'
 
 // noPart is a green thread's part of a parallel loop when it runs none (greenPartOffset).
 let noPart = 0 as Count
 
-// noReports is a job's queues before a chunk made a report, and noReport the end of a queue.
-let noReports = 0 as Count
-
-let noReport = listEnd
+// In a job and its parts the null address says none: a part that runs no loop's chunk, a job's queues of reports
+// before a chunk made one, and the end of a queue. The error word that a chunk gives, and that a drop takes, is a
+// number where the error is a case alone and the address of its box where it owns one, which only then has a drop,
+// so the drop is handed the word as an address.
 
 // writeReport writes a report of the running code, a failed assertion's, on standard error: at once, or where the code runs in
 // a chunk of a parallel loop once every chunk before it has ended without failing.
 function writeReport(text String)
-	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
-	if g != noGreen 'green'
-		let part = __Raw.loadWord(g, offset: greenPartOffset)
-		if part != noPart 'chunk'
-			partReport(part, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let g = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextGreenOffset)
+	if g != __Raw.nullAddress() 'green'
+		let part = __Raw.loadAddress(g, offset: greenPartOffset)
+		if part != __Raw.nullAddress() 'chunk'
+			partReport(part, data: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 			return
 		end 'chunk'
 	end 'green'
@@ -232,19 +232,19 @@ function writeReport(text String)
 end 'writeReport'
 
 // partReport is writeReport of the bytes at an address in the chunk that a part runs.
-function partReport(part Count, data Count, length Count)
+function partReport(part __Address, data __Address, length Count)
 	let report = allocUncounted(try reportTextOffset + length otherwise panic("a report past memory"))
-	__Raw.storeWord(report, offset: reportLengthOffset, value: length)
-	if length > 0 then __Raw.copyBytes(data, target: __Raw.wrappingAdd(report, right: reportTextOffset), count: length)
+	__Raw.storeWordAt(report, offset: reportLengthOffset, value: length)
+	if length > 0 then __Raw.copyBytesAt(data, target: __Raw.displace(report, bytes: reportTextOffset), count: length)
 	queueReport(part, report: report)
 end 'partReport'
 
 // queueReport puts a report in the queue of the chunk that a part runs, and writes what may be written.
-function queueReport(part Count, report Count)
-	let job = __Raw.loadWord(part, offset: partJobOffset)
-	let chunk = try __Raw.loadWord(part, offset: partLowOffset) / __Raw.loadWord(job, offset: jobChunkSizeOffset) otherwise panic("a parallel loop's chunk holds no index")
+function queueReport(part __Address, report __Address)
+	let job = __Raw.loadAddress(part, offset: partJobOffset)
+	let chunk = try __Raw.loadWordAt(part, offset: partLowOffset) / __Raw.loadWordAt(job, offset: jobChunkSizeOffset) otherwise panic("a parallel loop's chunk holds no index")
 	let queues = reportQueues(job)
-	__Raw.storeWord(report, offset: reportLinkOffset, value: noReport)
+	__Raw.storeAddress(report, offset: reportLinkOffset, value: __Raw.nullAddress())
 	lock(job, offset: jobReportLockOffset)
 	fifoAppend(reportQueue(queues, chunk: chunk), head: reportQueueHeadOffset, tail: reportQueueTailOffset, first: report, last: report, link: reportLinkOffset)
 	writeReports(job, queues: queues)
@@ -252,25 +252,25 @@ function queueReport(part Count, report Count)
 end 'queueReport'
 
 // reportQueues is the queues of a job's reports, made at the first.
-function reportQueues(job Count) returns Count
-	let there = __Raw.loadAcquire(job, offset: jobReportsOffset)
-	if there != noReports then return there
-	let made = allocUncounted(try __Raw.loadWord(job, offset: jobChunksOffset) * reportQueueBytes otherwise panic("a parallel loop's chunks pass memory"))
-	let first = __Raw.compareExchange(job, offset: jobReportsOffset, expected: noReports, desired: made)
-	if first == noReports then return made
+function reportQueues(job __Address) returns __Address
+	let there = __Raw.loadAddressAcquire(job, offset: jobReportsOffset)
+	if there != __Raw.nullAddress() then return there
+	let made = allocUncounted(try __Raw.loadWordAt(job, offset: jobChunksOffset) * reportQueueBytes otherwise panic("a parallel loop's chunks pass memory"))
+	let first = __Raw.compareExchangeAddress(job, offset: jobReportsOffset, expected: __Raw.nullAddress(), desired: made)
+	if first == __Raw.nullAddress() then return made
 	freeUncounted(made)
 	return first
 end 'reportQueues'
 
-function reportQueue(queues Count, chunk Count) returns Count
-	return try queues + chunk * reportQueueBytes otherwise panic("a chunk past its loop")
+function reportQueue(queues __Address, chunk Count) returns __Address
+	return __Raw.addressFromBits(try __Raw.addressBits(queues) + chunk * reportQueueBytes otherwise panic("a chunk past its loop"))
 end 'reportQueue'
 
 // chunkEnded says that a chunk has ended without failing, and writes the reports that waited for it.
-function chunkEnded(job Count, chunk Count)
-	_ = __Raw.atomicAdd(job, offset: endedWord(chunk), value: shiftedUp(1, bits: chunk mod wordBits))
-	let queues = __Raw.loadAcquire(job, offset: jobReportsOffset)
-	if queues == noReports then return
+function chunkEnded(job __Address, chunk Count)
+	_ = __Raw.atomicAddAt(job, offset: endedWord(chunk), value: shiftedUp(1, bits: chunk mod wordBits))
+	let queues = __Raw.loadAddressAcquire(job, offset: jobReportsOffset)
+	if queues == __Raw.nullAddress() then return
 	lock(job, offset: jobReportLockOffset)
 	writeReports(job, queues: queues)
 	unlock(job, offset: jobReportLockOffset)
@@ -281,58 +281,58 @@ function endedWord(chunk Count) returns Count
 	return __Raw.wrappingAdd(jobEndedOffset, right: chunk / wordBits * wordBytes)
 end 'endedWord'
 
-function chunkHasEnded(job Count, chunk Count) returns bool
-	return (__Raw.loadAcquire(job, offset: endedWord(chunk)) and shiftedUp(1, bits: chunk mod wordBits)) != 0
+function chunkHasEnded(job __Address, chunk Count) returns bool
+	return (__Raw.loadAcquireAt(job, offset: endedWord(chunk)) and shiftedUp(1, bits: chunk mod wordBits)) != 0
 end 'chunkHasEnded'
 
 // writeReports writes, in order, the reports of a job that may be written, unless another thread is writing them. The caller
 // holds the lock of the reports, which it lets go of for each write.
-function writeReports(job Count, queues Count)
-	if __Raw.loadWord(job, offset: jobReportWriterOffset) == set then return
-	__Raw.storeWord(job, offset: jobReportWriterOffset, value: set)
+function writeReports(job __Address, queues __Address)
+	if __Raw.loadWordAt(job, offset: jobReportWriterOffset) == set then return
+	__Raw.storeWordAt(job, offset: jobReportWriterOffset, value: set)
 	while true 'reports'
 		let report = nextReport(job, queues: queues)
-		if report == noReport then break 'reports'
+		if report == __Raw.nullAddress() then break 'reports'
 		unlock(job, offset: jobReportLockOffset)
-		giveReport(__Raw.loadWord(job, offset: jobOuterPartOffset), report: report)
+		giveReport(__Raw.loadAddress(job, offset: jobOuterPartOffset), report: report)
 		lock(job, offset: jobReportLockOffset)
 	end 'reports'
-	__Raw.storeWord(job, offset: jobReportWriterOffset, value: unset)
+	__Raw.storeWordAt(job, offset: jobReportWriterOffset, value: unset)
 end 'writeReports'
 
-// nextReport takes the next report of a job that may be written off its queue, or gives noReport: the first of the chunk whose
-// turn it is, which passes on from a chunk that has ended without failing and has none left.
-function nextReport(job Count, queues Count) returns Count
-	let chunks = __Raw.loadWord(job, offset: jobChunksOffset)
-	var turn = __Raw.loadWord(job, offset: jobReportTurnOffset)
+// nextReport takes the next report of a job that may be written off its queue, or gives the null address: the first of the chunk
+// whose turn it is, which passes on from a chunk that has ended without failing and has none left.
+function nextReport(job __Address, queues __Address) returns __Address
+	let chunks = __Raw.loadWordAt(job, offset: jobChunksOffset)
+	var turn = __Raw.loadWordAt(job, offset: jobReportTurnOffset)
 	while turn < chunks 'turns'
 		let report = fifoTake(reportQueue(queues, chunk: turn), head: reportQueueHeadOffset, tail: reportQueueTailOffset, link: reportLinkOffset)
-		if report != noReport or not chunkHasEnded(job, chunk: turn) then return report
+		if report != __Raw.nullAddress() or not chunkHasEnded(job, chunk: turn) then return report
 		turn = __Raw.wrappingAdd(turn, right: 1)
-		__Raw.storeWord(job, offset: jobReportTurnOffset, value: turn)
+		__Raw.storeWordAt(job, offset: jobReportTurnOffset, value: turn)
 	end 'turns'
-	return noReport
+	return __Raw.nullAddress()
 end 'nextReport'
 
 // giveReport gives a report to the chunk around its loop, or writes it where there is none.
-function giveReport(outer Count, report Count)
-	if outer != noPart 'outer'
+function giveReport(outer __Address, report __Address)
+	if outer != __Raw.nullAddress() 'outer'
 		queueReport(outer, report: report)
 		return
 	end 'outer'
-	writeStandardBytes(standardErrorStream, data: __Raw.wrappingAdd(report, right: reportTextOffset), length: __Raw.loadWord(report, offset: reportLengthOffset))
+	writeStandardBytes(standardErrorStream, data: __Raw.displace(report, bytes: reportTextOffset), length: __Raw.loadWordAt(report, offset: reportLengthOffset))
 	freeUncounted(report)
 end 'giveReport'
 
 // freeReports frees what a job whose parts have all finished still holds of its reports.
-function freeReports(job Count)
-	let queues = __Raw.loadWord(job, offset: jobReportsOffset)
-	if queues == noReports then return
-	for c in 0 upto __Raw.loadWord(job, offset: jobChunksOffset) 'chunks'
+function freeReports(job __Address)
+	let queues = __Raw.loadAddress(job, offset: jobReportsOffset)
+	if queues == __Raw.nullAddress() then return
+	for c in 0 upto __Raw.loadWordAt(job, offset: jobChunksOffset) 'chunks'
 		let queue = reportQueue(queues, chunk: c)
 		while true 'reports'
 			let report = fifoTake(queue, head: reportQueueHeadOffset, tail: reportQueueTailOffset, link: reportLinkOffset)
-			if report == noReport then break 'reports'
+			if report == __Raw.nullAddress() then break 'reports'
 			freeUncounted(report)
 		end 'reports'
 	end 'chunks'

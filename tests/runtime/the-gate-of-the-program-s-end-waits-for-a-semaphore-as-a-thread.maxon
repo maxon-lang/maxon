@@ -13,14 +13,14 @@ let farNanos = 600000000000 as Count
 let nearNanos = 1000000 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	// The link keeps the gate only in a program that reads its tracking.
-	var tracking = descendantTracking(scheduler)
-	if tracking == trackOff 'untracked'
+	var tracking = __Raw.addressFromBits(descendantTracking(__Raw.addressBits(scheduler)))
+	if tracking == __Raw.nullAddress() 'untracked'
 		tracking = keep(trackRecordBytes)
-		__Raw.storeRelease(scheduler, offset: schedDescendantsOffset, value: tracking)
+		__Raw.storeAddressRelease(scheduler, offset: schedDescendantsOffset, value: tracking)
 	end 'untracked'
-	__Raw.storeRelease(tracking, offset: trackGateOffset, value: __Raw.codeAddress("testGate"))
+	__Raw.storeReleaseAt(tracking, offset: trackGateOffset, value: __Raw.codeAddress("testGate"))
 	testWrite("main returned\n")
 	return 0
 end 'main'
@@ -30,7 +30,7 @@ function testGate(tracking Count) returns Count
 	testWrite("the gate's deadline came: {not testAcquireWithin(semaphore, nanos: nearNanos)}\n")
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testGiver"), argument: semaphore)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testGiver"), argument: semaphore)
 	testWrite("the gate was given a unit: {testAcquireWithin(semaphore, nanos: farNanos)}\n")
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	// Only a tracking that a token armed has one.
@@ -38,14 +38,14 @@ function testGate(tracking Count) returns Count
 	return descendantsGate(tracking)
 end 'testGate'
 
-function testAcquireWithin(semaphore Count, nanos Count) returns bool
-	return greenSemAcquireUntil(semaphore, deadline: __Raw.wrappingAdd(monotonicNanos(), right: nanos), greenThread: false, reason: semaphoreWaitReason, subject: noParkSubject)
+function testAcquireWithin(semaphore __Address, nanos Count) returns bool
+	return greenSemAcquireUntil(semaphore, deadline: __Raw.wrappingAdd(monotonicNanos(), right: nanos), greenThread: false, reason: semaphoreWaitReason, subject: __Raw.nullAddress())
 end 'testAcquireWithin'
 
-function testGiver(context Count) returns Count
+function testGiver(context __Address) returns Count
 	setThreadIdentity(context)
 	let semaphore = testThreadArgument(context)
-	watchOnThread(__Raw.codeAddress("semHasWaiter"), argument: semaphore)
+	watchOnThread(__Raw.codeAddress("semHasWaiter"), argument: __Raw.addressBits(semaphore))
 	greenSemRelease(semaphore, handoff: false)
 	endTestThread(context)
 	return 0

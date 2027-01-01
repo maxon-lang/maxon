@@ -1,5 +1,5 @@
 // The runtime's OS layer on wasm32-wasi, a WebAssembly component of WASI 0.2.6 that has one thread and no scheduler. It reaches the
-// host through the functions of the `import wasi` rows of backend/abi.tsv (`__Raw.callImportN`, which names a row by its literal)
+// host through the functions of the `import wasi` rows of backend/abi.tsv (`__Raw.importCallN`, which names a row by its literal)
 // and through memory.grow (`__Raw.memoryGrow`); the program's exit is `__Raw.exitProcess`, which the emitter lowers to
 // exit-with-code. What the host has no function for is not here: the files of the runtime that need it are compiled for the other systems alone.
 // What a host function returns by pointer is laid out by the canonical ABI in 32-bit memory: a list is a pointer and a length of 4
@@ -65,11 +65,11 @@
 	// makeOnceRecord is the record of the once-made words, made at the first ask, which holds these words alone: it is as large
 	// as the fixed part of the scheduler's record, so that each is at the offset it has there. The one thread needs no
 	// compare-and-swap to make it.
-	function makeOnceRecord(context Count) returns Count
-		var record = __Raw.loadWord(wasiOnceRecordWord, offset: 0)
-		if record == 0 'first'
+	function makeOnceRecord(context __Address) returns __Address
+		var record = __Raw.loadAddress(__Raw.addressFromBits(wasiOnceRecordWord), offset: 0)
+		if record == __Raw.nullAddress() 'first'
 			record = keep(schedProcessorsOffset)
-			__Raw.storeWord(wasiOnceRecordWord, offset: 0, value: record)
+			__Raw.storeAddress(__Raw.addressFromBits(wasiOnceRecordWord), offset: 0, value: record)
 		end 'first'
 		return record
 	end 'makeOnceRecord'
@@ -78,21 +78,21 @@
 	// address of its first, which is memory the host maps lazily and reads zero, and throws where the host refuses; the memory is
 	// readable and writable as it is, so mapPages and usedPages have nothing to do; and unusedPages cannot give memory back to the
 	// host, so it makes the pages read zero, as the page heap takes a page it released to. The others answer 0.
-	function reservePages(bytes Count) returns Count throws Miss
+	function reservePages(bytes Count) returns __Address throws Miss
 		let before = __Raw.memoryGrow(__Raw.wrappingAdd(bytes, right: wasmPageBytes - 1) / wasmPageBytes)
 		if before == memoryRefused then throw Miss.notFound
-		return try before * wasmPageBytes otherwise panic("the linear memory is past 4 GiB")
+		return __Raw.addressFromBits(try before * wasmPageBytes otherwise panic("the linear memory is past 4 GiB"))
 	end 'reservePages'
 
-	function mapPages(block Count, bytes Count) returns Count
+	function mapPages(block __Address, bytes Count) returns Count
 		return 0
 	end 'mapPages'
 
-	function usedPages(block Count, bytes Count) returns Count
+	function usedPages(block __Address, bytes Count) returns Count
 		return 0
 	end 'usedPages'
 
-	function unusedPages(block Count, bytes Count) returns Count
+	function unusedPages(block __Address, bytes Count) returns Count
 		zeroRange(block, from: 0, count: try bytes as ZeroedBytes otherwise panic("a release of no pages"))
 		return 0
 	end 'unusedPages'
@@ -104,38 +104,38 @@
 
 	// wasiOutputStream is the resource of the standard stream a slot writes, which the host gives by get-stdout or get-stderr once
 	// and the slot keeps in the word that Windows' console verdict has elsewhere.
-	function wasiOutputStream(slot Count) returns Count
-		let held = __Raw.loadWord(slot, offset: slotVerdictOffset)
+	function wasiOutputStream(slot __Address) returns Count
+		let held = __Raw.loadWordAt(slot, offset: slotVerdictOffset)
 		if held != streamUntaken then return held - resourceHeld
 		var stream as Count
-		if slot == __Raw.stdoutAddress() 'output'
-			stream = __Raw.callImport0("wasi:cli/stdout@0.2.6#get-stdout")
-		end 'output' else if slot == __Raw.stderrAddress() 'error'
-			stream = __Raw.callImport0("wasi:cli/stderr@0.2.6#get-stderr")
+		if slot == __Raw.stdoutSlot() 'output'
+			stream = __Raw.importCall0("wasi:cli/stdout@0.2.6#get-stdout")
+		end 'output' else if slot == __Raw.stderrSlot() 'error'
+			stream = __Raw.importCall0("wasi:cli/stderr@0.2.6#get-stderr")
 		end 'error' else 'other'
 			runtimeFatal(noOtherStream)
 		end 'other'
-		__Raw.storeWord(slot, offset: slotVerdictOffset, value: __Raw.wrappingAdd(stream, right: resourceHeld))
+		__Raw.storeWordAt(slot, offset: slotVerdictOffset, value: __Raw.wrappingAdd(stream, right: resourceHeld))
 		return stream
 	end 'wasiOutputStream'
 
 	// writeSlot is the one writer of a standard slot: the bytes at an address written whole, in the chunks the host takes, giving 0
 	// or streamWriteFailed. It takes no lock and allocates nothing, so a fatal path writes through it.
-	function writeSlot(slot Count, data Count, length Count) returns Count
+	function writeSlot(slot __Address, data __Address, length Count) returns Count
 		let stream = wasiOutputStream(slot)
 		var done = 0 as Count
 		while done < length 'chunks'
 			let left = __Raw.wrappingSub(length, right: done)
 			let chunk = left if left < blockingWriteMost else blockingWriteMost
-			_ = __Raw.callImport4("wasi:io/streams@0.2.6#[method]output-stream.blocking-write-and-flush", arg1: stream, arg2: __Raw.wrappingAdd(data, right: done), arg3: chunk, arg4: wasiReturnArea)
-			if __Raw.loadByte(wasiReturnArea, offset: 0) != 0 then return streamWriteFailed
+			_ = __Raw.importCall4("wasi:io/streams@0.2.6#[method]output-stream.blocking-write-and-flush", arg1: stream, arg2: __Raw.displace(data, bytes: done), arg3: chunk, arg4: wasiReturnArea)
+			if __Raw.loadByteAt(__Raw.addressFromBits(wasiReturnArea), offset: 0) != 0 then return streamWriteFailed
 			done = __Raw.wrappingAdd(done, right: chunk)
 		end 'chunks'
 		return 0
 	end 'writeSlot'
 
 	// flushSlot has nothing to do: a write is flushed as it is made.
-	function flushSlot(slot Count)
+	function flushSlot(slot __Address)
 	end 'flushSlot'
 
 	// stdoutIsCharacterDevice is false: no function of the host says that standard output is a terminal, so a program writes no colour.
@@ -155,22 +155,22 @@
 
 	// monotonicNanos is the monotonic clock in nanoseconds, which every clock of the program that is not the calendar reads.
 	function monotonicNanos() returns Count
-		return try __Raw.callImport0("wasi:clocks/monotonic-clock@0.2.6#now") + monotonicOriginBiasNanos otherwise panic("the clock is past a word of nanoseconds")
+		return try __Raw.importCall0("wasi:clocks/monotonic-clock@0.2.6#now") + monotonicOriginBiasNanos otherwise panic("the clock is past a word of nanoseconds")
 	end 'monotonicNanos'
 
 	function osClockNanos() returns Count
 		return monotonicNanos()
 	end 'osClockNanos'
 
-	function nanotime(context Count) returns Count
+	function nanotime(context __Address) returns Count
 		return monotonicNanos()
 	end 'nanotime'
 
 	// wallNanos is the calendar in nanoseconds since 1970.
 	function wallNanos() returns Count
-		_ = __Raw.callImport1("wasi:clocks/wall-clock@0.2.6#now", arg1: wasiReturnArea)
-		let seconds = try __Raw.loadWord(wasiReturnArea, offset: 0) * nanosPerSecond otherwise panic("the clock is past a word of nanoseconds")
-		return try seconds + __Raw.loadWord32(wasiReturnArea, offset: datetimeNanosOffset) otherwise panic("the clock is past a word of nanoseconds")
+		_ = __Raw.importCall1("wasi:clocks/wall-clock@0.2.6#now", arg1: __Raw.addressFromBits(wasiReturnArea))
+		let seconds = try __Raw.loadWordAt(__Raw.addressFromBits(wasiReturnArea), offset: 0) * nanosPerSecond otherwise panic("the clock is past a word of nanoseconds")
+		return try seconds + __Raw.loadWord32At(__Raw.addressFromBits(wasiReturnArea), offset: datetimeNanosOffset) otherwise panic("the clock is past a word of nanoseconds")
 	end 'wallNanos'
 
 	function osUnixNanos() returns Count
@@ -179,25 +179,25 @@
 
 	// wasiSleepNanos blocks the program for a number of nanoseconds: the host's timer, which it waits on and gives back.
 	function wasiSleepNanos(nanoseconds Count)
-		let timer = __Raw.callImport1("wasi:clocks/monotonic-clock@0.2.6#subscribe-duration", arg1: nanoseconds)
-		_ = __Raw.callImport1("wasi:io/poll@0.2.6#[method]pollable.block", arg1: timer)
-		_ = __Raw.callImport1("wasi:io/poll@0.2.6#[resource-drop]pollable", arg1: timer)
+		let timer = __Raw.importCall1("wasi:clocks/monotonic-clock@0.2.6#subscribe-duration", arg1: nanoseconds)
+		_ = __Raw.importCall1("wasi:io/poll@0.2.6#[method]pollable.block", arg1: timer)
+		_ = __Raw.importCall1("wasi:io/poll@0.2.6#[resource-drop]pollable", arg1: timer)
 	end 'wasiSleepNanos'
 
-	function sleepMicros(context Count, micros Count)
+	function sleepMicros(context __Address, micros Count)
 		wasiSleepNanos(try micros * nanosPerMicro otherwise panic("a sleep past a word of nanoseconds"))
 	end 'sleepMicros'
 
 	// fillEntropy overwrites count bytes at an address with the host's entropy, a word of it at a time: the host's call cannot
 	// fail, so it is true.
-	function fillEntropy(at Count, count Count) returns bool
+	function fillEntropy(at __Address, count Count) returns bool
 		var filled = 0 as Count
 		while filled < count 'fill'
-			let word = __Raw.callImport0("wasi:random/random@0.2.6#get-random-u64")
+			let word = __Raw.importCall0("wasi:random/random@0.2.6#get-random-u64")
 			let left = __Raw.wrappingSub(count, right: filled)
 			let take = left if left < entropyWordBytes else entropyWordBytes
 			for i in 0 upto take 'bytes'
-				__Raw.storeByte(at, offset: __Raw.wrappingAdd(filled, right: i), value: ((word shr (i * 8)) and 0xFF) as Byte)
+				__Raw.storeByteAt(at, offset: __Raw.wrappingAdd(filled, right: i), value: ((word shr (i * 8)) and 0xFF) as Byte)
 			end 'bytes'
 			filled = __Raw.wrappingAdd(filled, right: take)
 		end 'fill'
@@ -216,101 +216,101 @@
 	end 'serveLaunch'
 
 	// executableText is no path (os.maxon): the host names no file the program's code came from.
-	function executableText(lengthAddress Count) returns Count
-		return noBox
+	function executableText(lengthAddress __Address) returns __Address
+		return __Raw.nullAddress()
 	end 'executableText'
 
-	// cabiRealloc is the module's `cabi_realloc`, the allocator the host calls to place a list that a function returns (the arguments
-	// and the environment) in the program's memory: a block of the new size, the old block's bytes copied into it and the old one
-	// given back; a size of 0 gives the alignment, an address that nothing reads. The link exports it under that name.
+	// cabiRealloc is the module's `cabi_realloc`, which the host calls to place a list a function returns: the old block's bytes in a
+	// block of the new size, the old given back; a size of 0 gives the alignment, which nothing reads. The link exports it.
 	function cabiRealloc(old Count, oldBytes Count, alignment Count, bytes Count) returns Count
 		if bytes == 0 'empty'
-			if old != 0 then freeUncounted(old)
+			if old != 0 then freeUncounted(__Raw.addressFromBits(old))
 			return alignment
 		end 'empty'
 		let block = allocUncounted(bytes)
 		if old != 0 'moved'
+			let held = __Raw.addressFromBits(old)
 			let kept = oldBytes if oldBytes < bytes else bytes
-			if kept != 0 then copyBytes(old, target: block, count: kept)
-			freeUncounted(old)
+			if kept != 0 then copyBytes(held, target: block, count: kept)
+			freeUncounted(held)
 		end 'moved'
-		return block
+		return __Raw.addressBits(block)
 	end 'cabiRealloc'
 
 	// abiNumber is a 4-byte number of the memory that a function returned a list into.
-	function abiNumber(address Count, offset Count) returns Count
-		return __Raw.loadWord32(address, offset: offset)
+	function abiNumber(address __Address, offset Count) returns Count
+		return __Raw.loadWord32At(address, offset: offset)
 	end 'abiNumber'
 
 	// listTextBytes is the bytes of the strings of a list that cabiRealloc placed, each with the one byte that ends it in the words
 	// of the start (a name and its value are two strings of an entry, and the '=' between them takes the place of the first's end).
-	function listTextBytes(list Count, count Count, elementBytes Count) returns Count
+	function listTextBytes(list __Address, count Count, elementBytes Count) returns Count
 		var bytes = 0 as Count
 		var at = list
 		for _ in 0 upto count 'elements'
 			for _ in 0 upto elementBytes / abiStringBytes 'strings'
 				bytes = __Raw.wrappingAdd(bytes, right: __Raw.wrappingAdd(abiNumber(at, offset: abiLengthOffset), right: 1))
-				at = __Raw.wrappingAdd(at, right: abiStringBytes)
+				at = __Raw.displace(at, bytes: abiStringBytes)
 			end 'strings'
 		end 'elements'
 		return bytes
 	end 'listTextBytes'
 
 	// placeString copies the string at an address of a list that cabiRealloc placed to a place and gives the address after it.
-	function placeString(string Count, text Count) returns Count
+	function placeString(string __Address, text __Address) returns __Address
 		let length = abiNumber(string, offset: abiLengthOffset)
-		if length != 0 then copyBytes(abiNumber(string, offset: abiPointerOffset), target: text, count: length)
-		return __Raw.wrappingAdd(text, right: length)
+		if length != 0 then copyBytes(__Raw.addressFromBits(abiNumber(string, offset: abiPointerOffset)), target: text, count: length)
+		return __Raw.displace(text, bytes: length)
 	end 'placeString'
 
 	// giveBackList gives back a list of count elements that cabiRealloc placed, each of the strings of elementBytes: the bytes of its
 	// strings, which an empty string has none of, and its own, which an empty list has none of either.
-	function giveBackList(list Count, count Count, elementBytes Count)
+	function giveBackList(list __Address, count Count, elementBytes Count)
 		if count == 0 then return
 		var at = list
 		for _ in 0 upto count 'elements'
 			for _ in 0 upto elementBytes / abiStringBytes 'strings'
-				if abiNumber(at, offset: abiLengthOffset) != 0 then freeUncounted(abiNumber(at, offset: abiPointerOffset))
-				at = __Raw.wrappingAdd(at, right: abiStringBytes)
+				if abiNumber(at, offset: abiLengthOffset) != 0 then freeUncounted(__Raw.addressFromBits(abiNumber(at, offset: abiPointerOffset)))
+				at = __Raw.displace(at, bytes: abiStringBytes)
 			end 'strings'
 		end 'elements'
 		freeUncounted(list)
 	end 'giveBackList'
 
 	// wasiProcessStart is the words a process starts with, made from the host's arguments and environment and published at the
-	// global that the entry keeps for them (processStartAddress): the argument count, the arguments' addresses, a null, the
+	// global that the entry keeps for them (processStart): the argument count, the arguments' addresses, a null, the
 	// environment's entries' addresses, a null and one more, then the zero-terminated strings. It is made on the first read, and its
 	// block is the runtime's for good, as a Linux process's words are.
-	function wasiProcessStart() returns Count
-		_ = __Raw.callImport1("wasi:cli/environment@0.2.6#get-arguments", arg1: wasiReturnArea)
-		let arguments = abiNumber(wasiReturnArea, offset: abiPointerOffset)
-		let argumentCount = abiNumber(wasiReturnArea, offset: abiLengthOffset)
-		_ = __Raw.callImport1("wasi:cli/environment@0.2.6#get-environment", arg1: wasiReturnArea)
-		let entries = abiNumber(wasiReturnArea, offset: abiPointerOffset)
-		let entryCount = abiNumber(wasiReturnArea, offset: abiLengthOffset)
+	function wasiProcessStart() returns __Address
+		_ = __Raw.importCall1("wasi:cli/environment@0.2.6#get-arguments", arg1: __Raw.addressFromBits(wasiReturnArea))
+		let arguments = __Raw.addressFromBits(abiNumber(__Raw.addressFromBits(wasiReturnArea), offset: abiPointerOffset))
+		let argumentCount = abiNumber(__Raw.addressFromBits(wasiReturnArea), offset: abiLengthOffset)
+		_ = __Raw.importCall1("wasi:cli/environment@0.2.6#get-environment", arg1: __Raw.addressFromBits(wasiReturnArea))
+		let entries = __Raw.addressFromBits(abiNumber(__Raw.addressFromBits(wasiReturnArea), offset: abiPointerOffset))
+		let entryCount = abiNumber(__Raw.addressFromBits(wasiReturnArea), offset: abiLengthOffset)
 		let words = __Raw.wrappingAdd(__Raw.wrappingAdd(argumentCount, right: entryCount), right: startFrameWords)
 		let texts = __Raw.wrappingAdd(listTextBytes(arguments, count: argumentCount, elementBytes: abiStringBytes), right: listTextBytes(entries, count: entryCount, elementBytes: abiPairBytes))
 		let start = keep(__Raw.wrappingAdd(wordsBytes(words), right: texts))
-		var text = __Raw.wrappingAdd(start, right: wordsBytes(words))
-		__Raw.storeWord(start, offset: 0, value: argumentCount)
+		var text = __Raw.displace(start, bytes: wordsBytes(words))
+		__Raw.storeWordAt(start, offset: 0, value: argumentCount)
 		var argument = arguments
 		for i in 0 upto argumentCount 'arguments'
-			__Raw.storeWord(start, offset: wordsBytes(i + 1), value: text)
-			text = __Raw.wrappingAdd(placeString(argument, text: text), right: 1)
-			argument = __Raw.wrappingAdd(argument, right: abiStringBytes)
+			__Raw.storeAddress(__Raw.displace(start, bytes: __Raw.wrappingSub(wordBytes, right: __Raw.addressStride())), offset: wordsBytes(i + 1, width: __Raw.addressStride()), value: text)
+			text = __Raw.displace(placeString(argument, text: text), bytes: 1)
+			argument = __Raw.displace(argument, bytes: abiStringBytes)
 		end 'arguments'
 		var entry = entries
-		let entriesAt = __Raw.wrappingAdd(start, right: wordsBytes(__Raw.wrappingAdd(argumentCount, right: argumentFrameWords)))
+		let entriesAt = __Raw.displace(start, bytes: wordsBytes(__Raw.wrappingAdd(argumentCount, right: argumentFrameWords)))
 		for i in 0 upto entryCount 'entries'
-			__Raw.storeWord(entriesAt, offset: wordsBytes(i), value: text)
+			__Raw.storeAddress(entriesAt, offset: wordsBytes(i, width: __Raw.addressStride()), value: text)
 			let named = placeString(entry, text: text)
-			__Raw.storeByte(named, offset: 0, value: equalsByte)
-			text = __Raw.wrappingAdd(placeString(__Raw.wrappingAdd(entry, right: abiStringBytes), text: __Raw.wrappingAdd(named, right: 1)), right: 1)
-			entry = __Raw.wrappingAdd(entry, right: abiPairBytes)
+			__Raw.storeByteAt(named, offset: 0, value: equalsByte)
+			text = __Raw.displace(placeString(__Raw.displace(entry, bytes: abiStringBytes), text: __Raw.displace(named, bytes: 1)), bytes: 1)
+			entry = __Raw.displace(entry, bytes: abiPairBytes)
 		end 'entries'
 		giveBackList(arguments, count: argumentCount, elementBytes: abiStringBytes)
 		giveBackList(entries, count: entryCount, elementBytes: abiPairBytes)
-		__Raw.storeRelease(__Raw.processStartAddress(), offset: 0, value: start)
+		__Raw.storeAddressRelease(__Raw.processStart(), offset: 0, value: start)
 		return start
 	end 'wasiProcessStart'
 #endif

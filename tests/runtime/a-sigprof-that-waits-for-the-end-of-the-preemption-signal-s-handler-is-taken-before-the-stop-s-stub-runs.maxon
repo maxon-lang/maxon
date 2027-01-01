@@ -50,32 +50,32 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux) or os(macOS)
-	function testStopped(scheduler Count, profile Count)
+	function testStopped(scheduler __Address, profile Count)
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
-		let context = __Raw.threadContext()
+		let context = __Raw.threadContextRecord()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
-		__Raw.storeWord(words, offset: testContextOffset, value: context)
-		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
-		let proc = __Raw.loadWord(context, offset: contextProcOffset)
-		let stops = __Raw.loadWord(proc, offset: procPreemptsOffset)
-		let code = __Raw.loadWord(context, offset: contextSignalCodeOffset)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testInHandler"))
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testStops"), argument: words)
+		__Raw.storeAddress(words, offset: testContextOffset, value: context)
+		__Raw.storeWordAt(words, offset: testProfileOffset, value: profile)
+		let proc = __Raw.loadAddress(context, offset: contextProcOffset)
+		let stops = __Raw.loadWordAt(proc, offset: procPreemptsOffset)
+		let code = __Raw.loadWordAt(context, offset: contextSignalCodeOffset)
+		__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testInHandler"))
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testStops"), argument: words)
 		// Called by its address, so that its code is not made a part of this function's.
-		_ = __Raw.callCode1(__Raw.codeAddress("testSpins"), arg1: words)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: code)
-		reportIs("the loop was stopped", ok: __Raw.wrappingSub(__Raw.loadWord(proc, offset: procPreemptsOffset), right: stops) == 1)
+		_ = __Raw.invoke1(__Raw.codeOf("testSpins"), arg1: words)
+		__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: code)
+		reportIs("the loop was stopped", ok: __Raw.wrappingSub(__Raw.loadWordAt(proc, offset: procPreemptsOffset), right: stops) == 1)
 		print("samples: {samplesTaken(profile)}\n")
 		let sample = lastSample(profile)
 		reportIs("the sample is of the loop and of its callers", ok: sampleFlags(sample) == 0 and inFunction(sampleFrame(sample, index: 0), code: __Raw.codeAddress("testSpins")) and endsWithCallers(sample, code: __Raw.codeAddress("testStopped"), wanted: wanted, count: callers))
 	end 'testStopped'
 
-	function testSpins(words Count) returns Count
-		__Raw.storeRelease(words, offset: testHereOffset, value: set)
+	function testSpins(words __Address) returns Count
+		__Raw.storeReleaseAt(words, offset: testHereOffset, value: set)
 		var turns = 0 as Count
-		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'spins'
+		while __Raw.loadAcquireAt(words, offset: testGoOffset) == unset 'spins'
 			turns = __Raw.wrappingAdd(turns, right: 1)
 		end 'spins'
 		// The call past the loop has the function keep a frame record.
@@ -90,14 +90,14 @@ end 'main'
 	end 'testInHandler'
 
 	// testStops asks main's green thread to stop as the monitor does, once it is in its loop, and lets it go once the ring has a sample.
-	function testStops(context Count)
+	function testStops(context __Address)
 		let words = testThreadArgument(context)
-		let profile = __Raw.loadWord(words, offset: testProfileOffset)
-		let spinner = __Raw.loadWord(words, offset: testContextOffset)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testHereOffset), was: unset), withinNanos: testNanos) then panic("main never came to its loop")
-		if not preemptOne(schedulerOf(context), proc: __Raw.loadAcquire(spinner, offset: contextProcOffset), again: false) then panic("no green thread was there to stop")
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: mxcpuHeaderBytes), withinNanos: testNanos) then panic("no sample came")
-		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		let profile = __Raw.loadWordAt(words, offset: testProfileOffset)
+		let spinner = __Raw.loadAddress(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testHereOffset), was: unset), withinNanos: testNanos) then panic("main never came to its loop")
+		if not preemptOne(__Raw.addressBits(schedulerOf(context)), proc: __Raw.addressBits(__Raw.loadAddressAcquire(spinner, offset: contextProcOffset)), again: false) then panic("no green thread was there to stop")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset)), was: mxcpuHeaderBytes), withinNanos: testNanos) then panic("no sample came")
+		__Raw.storeReleaseAt(words, offset: testGoOffset, value: set)
 		endTestThread(context)
 	end 'testStops'
 #endif

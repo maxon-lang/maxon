@@ -59,12 +59,12 @@ function main() returns ExitCode
 	leaveNoCore()
 	if streq(ownArgument(1), right: stepVerb) then return step(ownArgument(2))
 	var refused = 0 as Count
-	let root = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-foreign-root-{osProcessId()}"
+	let root = "{osTemporaryPath(__Raw.localAddress(refused))}/maxon-foreign-root-{osProcessId()}"
 	if not osCreateDirectory(root) or not osCreateDirectory("{root}/lib") then panic("the root of the test was not made")
 	let own = ownPath()
 	let directory = "{root}/cwd"
 	let cDirectory = cStringOf(directory)
-	if not osCreateDirectory(directory) or failed(__Raw.syscall1(linuxSysChdir, arg1: cDirectory)) then panic("the test did not move to a directory of its own")
+	if not osCreateDirectory(directory) or failed(__Raw.syscall1(linuxSysChdir, arg1: __Raw.addressBits(cDirectory))) then panic("the test did not move to a directory of its own")
 	freeUncounted(cDirectory)
 	// What the first run of a process makes for good is there from here on.
 	foreignClose(clibrary())
@@ -96,7 +96,7 @@ function main() returns ExitCode
 		osDelete(copy, takesLink: false, errorAddress: __Raw.addressOf(refused))
 	end 'steps'
 	let left = osList(directory, suffix: "", errorAddress: __Raw.addressOf(refused))
-	print("files left in the directory that the workers were started in: {collectionLength(left)}\n")
+	print("files left in the directory that the workers were started in: {collectionLength(__Raw.addressFromBits(left))}\n")
 	dropListing(left)
 	for path in [broken, other] 'files'
 		osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))
@@ -156,7 +156,7 @@ end 'reasonOf'
 function reasonOnce(root String, image String) returns String
 	let worker = foreignRecord()
 	let path = cStringOf(image)
-	foreignGreeted(worker, refused: foreignStartedAs(worker, image: path, root: root))
+	foreignGreeted(worker, refused: foreignStartedAs(worker, image: __Raw.addressBits(path), root: root))
 	freeUncounted(path)
 	let told = reasonTold(worker)
 	foreignClose(worker)
@@ -170,8 +170,8 @@ function otherVersion(own String, path String) returns String
 	var found = 0 as Count
 	var at = 0 as Count
 	while at < length 'words'
-		if __Raw.loadWord(room, offset: at) == stamp 'here'
-			__Raw.storeWord(room, offset: at, value: __Raw.wrappingAdd(stamp, right: 1))
+		if __Raw.loadWordAt(room, offset: at) == stamp 'here'
+			__Raw.storeWordAt(room, offset: at, value: __Raw.wrappingAdd(stamp, right: 1))
 			found = __Raw.wrappingAdd(found, right: 1)
 		end 'here'
 		at = __Raw.wrappingAdd(at, right: wordBytes)
@@ -185,11 +185,11 @@ end 'otherVersion'
 // crashing opens a worker of a copy of this program whose first instruction is none that a processor has.
 function crashing(own String, path String) returns String
 	let (room, length) = programRead(own)
-	let entry = __Raw.loadWord(room, offset: elfEntryOffset)
-	let segment = fieldAt(room, offset: __Raw.loadWord(room, offset: elfSegmentsOffset))
+	let entry = __Raw.loadWordAt(room, offset: elfEntryOffset)
+	let segment = fieldAt(__Raw.addressBits(room), offset: __Raw.loadWordAt(room, offset: elfSegmentsOffset))
 	if __Raw.loadWord32(segment, offset: 0) != elfLoaded then panic("the first segment of the test's image is not its code")
 	let at = __Raw.wrappingAdd(__Raw.loadWord(segment, offset: segmentPlaceOffset), right: __Raw.wrappingSub(entry, right: __Raw.loadWord(segment, offset: segmentAddressOffset)))
-	__Raw.storeWord32(room, offset: at, value: undefinedInstruction)
+	__Raw.storeWord32At(room, offset: at, value: undefinedInstruction)
 	programWritten(path, data: room, length: length)
 	freeUncounted(room)
 	return reasonOf("/", image: path)
@@ -207,8 +207,8 @@ let segmentAddressOffset = 16 as Count
 
 let elfLoaded = 1 as Count
 
-function programWritten(path String, data Count, length Count)
-	let errno = writeFile(path, data: data, length: length, executable: true)
+function programWritten(path String, data __Address, length Count)
+	let errno = writeFile(path, data: __Raw.addressBits(data), length: length, executable: true)
 	if errno != 0 then panic("{path} was not written: os error {errno}")
 end 'programWritten'
 
@@ -218,14 +218,14 @@ function copied(own String, path String)
 	freeUncounted(room)
 end 'copied'
 
-function programRead(path String) returns (Count, Count)
+function programRead(path String) returns (__Address, Count)
 	var length = 0 as Count
 	let room = try cgroupFileRoom(__Raw.stringBytes(path), pathLength: __Raw.stringLength(path), lengthAddress: __Raw.addressOf(length)) otherwise panic("{path} was not read")
-	return (room, length)
+	return (__Raw.addressFromBits(room), length)
 end 'programRead'
 
 function written(path String, text String)
-	programWritten(path, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	programWritten(path, data: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'written'
 
 function textReplaced(text String, part String, by String) returns String

@@ -47,8 +47,8 @@ end 'main'
 		sourcedCpuProfileBegun(testSleepPath, rate: testRate)
 		sleepMs(testSleepMs)
 		let (file, length) = cpuProfileEnded(testSleepPath)
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
@@ -67,9 +67,9 @@ end 'main'
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		noteclear(words, offset: testNoteOffset)
 		let sleeper = lotStarted(__Raw.codeAddress("testSleeper"), argument: words, count: 1)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: 2000000000) then panic("sleeper never stored context")
-		let sleeperCtx = __Raw.loadAcquire(words, offset: testContextOffset)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(sleeperCtx, right: contextAsleepOffset), was: unset), withinNanos: 2000000000) then panic("sleeper never marked asleep")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testContextOffset), was: 0), withinNanos: 2000000000) then panic("sleeper never stored context")
+		let sleeperCtx = __Raw.loadAddressAcquire(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(sleeperCtx, bytes: contextAsleepOffset), was: unset), withinNanos: 2000000000) then panic("sleeper never marked asleep")
 		sourcedCpuProfileBegun(testMixedPath, rate: testRate)
 		var beside = Functions.create(2)
 		beside.push(__Raw.codeAddress("testWorker"))
@@ -78,8 +78,8 @@ end 'main'
 		let (file, length) = cpuProfileEnded(testMixedPath)
 		notewakeup(words, offset: testNoteOffset)
 		_ = lotAwaited(sleeper, count: 1)
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
@@ -95,10 +95,10 @@ end 'main'
 		fileRemoved(testMixedPath)
 	end 'testMixedAsleepAndAwake'
 
-	function testSleeper(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testSleeper(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 		enterBlocking()
-		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: __Raw.threadContextRecord())
 		notesleep(words, offset: testNoteOffset)
 		exitBlocking()
 		return 0
@@ -110,11 +110,11 @@ end 'main'
 		_ = monotonicNanos()
 	end 'testWorker'
 
-	function externalSamples(first Count, past Count) returns Count
+	function externalSamples(first __Address, past __Address) returns Count
 		var found = 0 as Count
 		var at = first
 		while at < past 'records'
-			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample and sampleFlags(at) == mxcpuSampleExternal then found = __Raw.wrappingAdd(found, right: 1)
+			if __Raw.loadWordAt(at, offset: mxcpuRecTagOffset) == mxcpuRecSample and sampleFlags(at) == mxcpuSampleExternal then found = __Raw.wrappingAdd(found, right: 1)
 			at = profileRecordAfter(at)
 		end 'records'
 		return found

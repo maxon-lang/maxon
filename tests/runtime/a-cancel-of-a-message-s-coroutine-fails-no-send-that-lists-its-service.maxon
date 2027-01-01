@@ -17,15 +17,15 @@ service Receiver has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function hold(called Count, goes Count)
+	export function hold(called __Address, goes __Address)
 		inCallUntilSet(called, goes: goes)
 	end 'hold'
 
 	export function fills()
 	end 'fills'
 
-	export function counts(ran Count)
-		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	export function counts(ran __Address)
+		_ = __Raw.atomicAddAt(ran, offset: 0, value: 1)
 	end 'counts'
 end 'Receiver'
 
@@ -34,15 +34,15 @@ service Sender has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function sends(receiver Receiver.handle, ran Count, name Count)
+	export function sends(receiver Receiver.handle, ran __Address, name __Address)
 		let taken = newWord()
 		let sending = async sendsAroundCancel(receiver, ran: ran, taken: taken)
 		Scheduler.yield()
 		sending.cancel()
-		if __Raw.loadWord(taken, offset: 0) != coroutineSends then panic("a cancel failed a send of the message's coroutine: {__Raw.loadWord(taken, offset: 0)} were taken")
+		if __Raw.loadWordAt(taken, offset: 0) != coroutineSends then panic("a cancel failed a send of the message's coroutine: {__Raw.loadWordAt(taken, offset: 0)} were taken")
 		free(taken)
 		if __Raw.loadAcquire(runningService(), offset: serviceWaitOffset) != waitListed then panic("the coroutine's send did not list its message's service")
-		__Raw.storeRelease(name, offset: 0, value: runningService())
+		__Raw.storeReleaseAt(name, offset: 0, value: runningService())
 	end 'sends'
 end 'Sender'
 
@@ -54,18 +54,18 @@ function main() returns ExitCode
 	let name = newWord()
 	let receiver = spawn Receiver.create()
 	try receiver.hold(called, goes: goes) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(called))
 	for _ in 0 upto turnBehaviours 'fill'
 		try receiver.fills() otherwise panic("a live service takes the send")
 	end 'fill'
 	let sender = spawn Sender.create()
 	try sender.sends(receiver.handle, ran: ran, name: name) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("senderMuted"), argument: name)
-	__Raw.storeRelease(goes, offset: 0, value: set)
+	watchUntil(__Raw.codeAddress("senderMuted"), argument: __Raw.addressBits(name))
+	__Raw.storeReleaseAt(goes, offset: 0, value: set)
 	testStateChanged(schedulerOfThread())
 	sender.stop()
 	receiver.stop()
-	if __Raw.loadAcquire(ran, offset: 0) != coroutineSends then panic("the receiver did not run both messages of the coroutine")
+	if __Raw.loadAcquireAt(ran, offset: 0) != coroutineSends then panic("the receiver did not run both messages of the coroutine")
 	free(called)
 	free(goes)
 	free(ran)
@@ -75,21 +75,21 @@ function main() returns ExitCode
 end 'main'
 
 // sendsAroundCancel sends once before it sleeps until its cancel and once after, and counts in the word at taken those that were taken.
-function sendsAroundCancel(receiver Receiver.handle, ran Count, taken Count) returns bool
-	if sent(receiver, ran: ran) then _ = __Raw.atomicAdd(taken, offset: 0, value: 1)
-	_ = napUntilCancelled(0)
-	if sent(receiver, ran: ran) then _ = __Raw.atomicAdd(taken, offset: 0, value: 1)
+function sendsAroundCancel(receiver Receiver.handle, ran __Address, taken __Address) returns bool
+	if sent(receiver, ran: ran) then _ = __Raw.atomicAddAt(taken, offset: 0, value: 1)
+	_ = napUntilCancelled(__Raw.nullAddress())
+	if sent(receiver, ran: ran) then _ = __Raw.atomicAddAt(taken, offset: 0, value: 1)
 	return true
 end 'sendsAroundCancel'
 
-function sent(receiver Receiver.handle, ran Count) returns bool
+function sent(receiver Receiver.handle, ran __Address) returns bool
 	try receiver.counts(ran) otherwise return false
 	return true
 end 'sent'
 
 // senderMuted is whether the sender has named itself in the word at name and is muted, its message's release kept.
-function senderMuted(name Count) returns Count
-	let svc = __Raw.loadAcquire(name, offset: 0)
+function senderMuted(name __Address) returns Count
+	let svc = __Raw.loadAcquireAt(name, offset: 0)
 	if svc == unset then return unset
 	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) >= waitMuted else unset
 end 'senderMuted'

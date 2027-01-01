@@ -26,37 +26,37 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function runBesideHeld(scheduler Count, onRing bool)
+function runBesideHeld(scheduler __Address, onRing bool)
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
 	awaitRunning(mainAlone)
 	testHoldsChange(scheduler, clear: 0, add: testHoldDrop)
-	startThreadFor(scheduler, proc: noProc, spinning: false)
-	holdUntil(scheduler, hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
-	__Raw.storeRelease(scheduler, offset: schedNeedSpinningOffset, value: unset)
+	startThreadFor(scheduler, proc: __Raw.nullAddress(), spinning: false)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
+	__Raw.storeReleaseAt(scheduler, offset: schedNeedSpinningOffset, value: unset)
 	let ran = alloc(wordBytes)
-	__Raw.storeWord(ran, offset: 0, value: 0)
-	let taken = greenSpawn(__Raw.codeAddress("markRan"))
-	greenSetArgument(taken, index: 0, value: ran)
+	__Raw.storeWordAt(ran, offset: 0, value: 0)
+	let taken = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("markRan")))
+	greenSetArgument(__Raw.addressBits(taken), index: 0, value: __Raw.addressBits(ran))
 	if not markReady(taken) then panic("the green thread was not new")
-	setEntryLink(taken, next: noGreen)
-	let mainProc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	setEntryLink(taken, next: __Raw.nullAddress())
+	let mainProc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
 	if onRing 'ring'
 		injectGreenList(scheduler, proc: mainProc, list: taken)
 	end 'ring' else 'global'
 		lock(scheduler, offset: schedLockOffset)
-		injectGreenList(scheduler, proc: noProc, list: taken)
+		injectGreenList(scheduler, proc: __Raw.nullAddress(), list: taken)
 	end 'global'
 	testHoldsChange(scheduler, clear: 0, add: testDropGo)
-	while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+	while __Raw.loadAcquireAt(ran, offset: 0) == 0 'waiting'
 		// The count of idle processors is read before the queue, which only ever empties from here: idle then queued is both at once.
-		if __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) != 0 'idled'
+		if __Raw.loadAcquireAt(scheduler, offset: schedIdleProcCountOffset) != 0 'idled'
 			if onRing and not runqEmpty(mainProc) then panic("a processor was idled with the green thread that a take put on its taker's ring still on it")
 			if not onRing and globalQueued(scheduler) then panic("a processor was idled with the green thread that a take put on the global run queue still on it")
 		end 'idled'
 		__Raw.spinPause()
 	end 'waiting'
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	_ = greenAwait(taken)
+	_ = greenAwait(__Raw.addressBits(taken))
 	free(ran)
 end 'runBesideHeld'
 

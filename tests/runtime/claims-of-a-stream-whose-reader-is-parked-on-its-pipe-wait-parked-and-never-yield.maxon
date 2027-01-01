@@ -29,7 +29,7 @@ end 'main'
 // parkedClaims parks a reader on a run's empty pipe holding its stream, has reads wait on the claim, counts the yields while they
 // wait, then ends the pipe or the run, and says what the reads found.
 function parkedClaims(reads Count, atRunEnd bool) returns String
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let wait = pipelessWait()
 	let output = fieldAt(wait, offset: waitOutputOffset)
 	let ends = heldPipe(output, wait: wait)
@@ -39,16 +39,16 @@ function parkedClaims(reads Count, atRunEnd bool) returns String
 	for index in 0 upto reads 'start'
 		let read = greenSpawn(__Raw.codeAddress("streamingReadMain"))
 		greenSetArgument(read, index: 0, value: output)
-		greenReady(read)
-		__Raw.storeWord(waiters, offset: slotOf(index), value: read)
+		greenReady(__Raw.addressFromBits(read))
+		__Raw.storeWordAt(waiters, offset: slotOf(index), value: read)
 	end 'start'
-	let claimed = __Raw.frameBuffer(24)
-	__Raw.storeWord(claimed, offset: claimedStreamOffset, value: output)
-	__Raw.storeWord(claimed, offset: claimedWaitersOffset, value: waiters)
-	__Raw.storeWord(claimed, offset: claimedReadsOffset, value: reads)
-	watchUntil(__Raw.codeAddress("allParked"), argument: claimed)
+	let claimed = __Raw.frameBufferAt(24)
+	__Raw.storeWordAt(claimed, offset: claimedStreamOffset, value: output)
+	__Raw.storeAddress(claimed, offset: claimedWaitersOffset, value: waiters)
+	__Raw.storeWordAt(claimed, offset: claimedReadsOffset, value: reads)
+	watchUntil(__Raw.codeAddress("allParked"), argument: __Raw.addressBits(claimed))
 	let yields = globalPushesOverSleep(scheduler, nanos: windowNanos)
-	let writer = endOf(ends, writeEnd: true)
+	let writer = endOf(__Raw.addressBits(ends), writeEnd: true)
 	if atRunEnd 'runEnd'
 		closeRunEnds(wait)
 	end 'runEnd' else 'pipeEnd'
@@ -57,7 +57,7 @@ function parkedClaims(reads Count, atRunEnd bool) returns String
 	_ = greenAwait(reader)
 	var empty = true
 	for index in 0 upto reads 'await'
-		empty = greenAwait(__Raw.loadWord(waiters, offset: slotOf(index))) == 0 and empty
+		empty = greenAwait(__Raw.loadWordAt(waiters, offset: slotOf(index))) == 0 and empty
 	end 'await'
 	if atRunEnd then closeSystemHandle(writer)
 	let atEnd = empty and wordAt(output, offset: streamStateOffset) == streamAtEof
@@ -65,17 +65,17 @@ function parkedClaims(reads Count, atRunEnd bool) returns String
 	freeStream(output)
 	freeUncounted(waiters)
 	freeUncounted(ends)
-	freeUncounted(wait)
+	freeUncounted(__Raw.addressFromBits(wait))
 	return "the reads yielded {yields} times while parked, each found the stream at its end {atEnd}, its end closed {closed}"
 end 'parkedClaims'
 
 // allParked is whether every read waits on the stream's claim, counted among its waiters and parked.
-function allParked(claimed Count) returns Count
-	let reads = __Raw.loadWord(claimed, offset: claimedReadsOffset)
-	let waiters = __Raw.loadWord(claimed, offset: claimedWaitersOffset)
-	if (__Raw.loadAcquire(__Raw.loadWord(claimed, offset: claimedStreamOffset), offset: streamClaimOffset) shr mutexWaiterShift) != reads then return unset
+function allParked(claimed __Address) returns Count
+	let reads = __Raw.loadWordAt(claimed, offset: claimedReadsOffset)
+	let waiters = __Raw.loadAddress(claimed, offset: claimedWaitersOffset)
+	if (__Raw.loadAcquire(__Raw.loadWordAt(claimed, offset: claimedStreamOffset), offset: streamClaimOffset) shr mutexWaiterShift) != reads then return unset
 	for index in 0 upto reads 'reads'
-		if not waitsInPark(__Raw.loadWord(waiters, offset: slotOf(index))) then return unset
+		if not waitsInPark(__Raw.loadWordAt(waiters, offset: slotOf(index))) then return unset
 	end 'reads'
 	return set
 end 'allParked'

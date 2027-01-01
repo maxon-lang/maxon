@@ -118,7 +118,7 @@
 
 	// endWithStatus ends an entry that did a call of ntdll with no error where the status says success, and with a case.
 	function endWithStatus(errorAddress Count, status Count, errorCase Count)
-		endWithCase(errorAddress, osError: 0 if ntSuccess(status) else status, errorCase: errorCase)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: 0 if ntSuccess(status) else status, errorCase: errorCase)
 	end 'endWithStatus'
 
 	// ntOpened opens or makes, by disposition, the name of units units at name relative to the handle root (storeObjectName),
@@ -141,7 +141,7 @@
 	function heldEntryStatus(directory Count, name String, access Count, disposition Count, options Count, handleAddress Count) returns Count
 		let wide = wideOf(name)
 		let entryOptions = ntEntryOptions if (access and synchronizeAccess) != 0 else ntUnsynchronizedEntryOptions
-		let status = ntOpened(directory, name: wide, units: wideLength(wide), access: access, disposition: disposition, options: entryOptions or options, handleAddress: handleAddress)
+		let status = ntOpened(directory, name: __Raw.addressBits(wide), units: wideLength(wide), access: access, disposition: disposition, options: entryOptions or options, handleAddress: handleAddress)
 		freeUncounted(wide)
 		return status
 	end 'heldEntryStatus'
@@ -152,7 +152,7 @@
 		var opened = 0 as Count
 		let status = heldEntryStatus(directory, name: name, access: access, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(opened))
 		if not ntSuccess(status) 'refused'
-			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldStatusFailureOf(status))
 			throw Miss.notFound
 		end 'refused'
 		return opened
@@ -184,10 +184,10 @@
 	function heldDirectoryOf(handle Count, record Count, errorAddress Count) returns Count
 		if recordKind(record) != modeKindDirectory 'other'
 			_ = closeFileHandle(handle, writes: false)
-			failWith(errorAddress, errorCase: heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind)
 			return 0
 		end 'other'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return handle
 	end 'heldDirectoryOf'
 
@@ -222,13 +222,13 @@
 		var handle = try heldEntry(directory, name: name, access: fileGenericRead, record: record, errorAddress: errorAddress) otherwise return 0
 		if recordKind(record) != modeKindRegular 'other'
 			_ = closeFileHandle(handle, writes: false)
-			failWith(errorAddress, errorCase: heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind)
 			return 0
 		end 'other'
 		if (__Raw.loadWord(record, offset: statRecordAttributesOffset) and fileAttributeReparsePoint) != 0 'deduplicated'
 			handle = try dataHandle(handle, errorAddress: errorAddress) otherwise return 0
 		end 'deduplicated'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return fileBoxOf(handle, entry: noEntry, writes: false, lockRecord: noFileLock, size: __Raw.loadWord(record, offset: statRecordSizeOffset))
 	end 'atOpenFile'
 
@@ -241,14 +241,14 @@
 		let status = ntOpened(looked, name: 0, units: 0, access: fileGenericRead, disposition: ntFileOpen, options: ntOpenOptions, handleAddress: __Raw.addressOf(opened))
 		if not ntSuccess(status) 'refused'
 			_ = closeFileHandle(looked, writes: false)
-			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldStatusFailureOf(status))
 			throw Miss.notFound
 		end 'refused'
 		let same = sameFileHandles(looked, second: opened)
 		_ = closeFileHandle(looked, writes: false)
 		if not same 'another'
 			_ = closeFileHandle(opened, writes: false)
-			failWith(errorAddress, errorCase: heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind)
 			throw Miss.notFound
 		end 'another'
 		return opened
@@ -259,10 +259,10 @@
 		var handle = 0 as Count
 		let status = heldEntryStatus(directory, name: name, access: fileGenericWrite or fileReadAttributesAccess, disposition: ntFileCreate, options: ntNonDirectoryFile, handleAddress: __Raw.addressOf(handle))
 		if not ntSuccess(status) 'refused'
-			failWith(errorAddress, errorCase: createStatusFailureOf(statusUnder(directory, status: status)))
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: createStatusFailureOf(statusUnder(directory, status: status)))
 			return 0
 		end 'refused'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return fileBoxOf(handle, entry: noEntry, writes: true, lockRecord: noFileLock, size: 0)
 	end 'atCreateFile'
 
@@ -304,7 +304,7 @@
 		let record = __Raw.frameBuffer(statRecordBytes)
 		let handle = try lookedEntry(directory, name: name, record: record, errorAddress: errorAddress) otherwise return 0
 		_ = closeFileHandle(handle, writes: false)
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return recordModeWord(record)
 	end 'atMode'
 
@@ -323,7 +323,7 @@
 		let text = linkTextOfHandle(handle, win32Address: __Raw.addressOf(win32))
 		_ = closeFileHandle(handle, writes: false)
 		if win32 == win32NotAReparsePoint 'notALink'
-			failWith(errorAddress, errorCase: heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind)
 			return text
 		end 'notALink'
 		endWithError(errorAddress, osError: win32, table: heldFailures())
@@ -334,7 +334,7 @@
 	// (atCreateDirectory), so who may write in it is what its parent's rules say, which whoever chose the parent has decided,
 	// and Windows has no mode to read that would say it.
 	function atIsWritableByThisUserAlone(directory Count, errorAddress Count) returns bool
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return true
 	end 'atIsWritableByThisUserAlone'
 
@@ -350,10 +350,10 @@
 	function removedEntry(directory Count, name String, deletion Deletion, errorAddress Count)
 		let record = __Raw.frameBuffer(statRecordBytes)
 		let wide = wideOf(name)
-		let (openStatus, handle, win32) = openedForDelete(directory, name: wide, units: wideLength(wide), record: record)
+		let (openStatus, handle, win32) = openedForDelete(directory, name: __Raw.addressBits(wide), units: wideLength(wide), record: record)
 		freeUncounted(wide)
 		if not ntSuccess(openStatus) 'refused'
-			failWith(errorAddress, errorCase: heldStatusFailureOf(openStatus))
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldStatusFailureOf(openStatus))
 			return
 		end 'refused'
 		if win32 != 0 'unread'
@@ -363,7 +363,7 @@
 		let (class, _) = entryOfRecord(record)
 		if not takenByDelete(class, deletion: deletion) 'other'
 			_ = closeFileHandle(handle, writes: false)
-			failWith(errorAddress, errorCase: heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind)
 			return
 		end 'other'
 		let status = removedThrough(handle, record: record)
@@ -398,7 +398,7 @@
 		if win32 != 0 then return statHandle(handle, record: record)
 		let attributes = __Raw.loadWord32(scratch, offset: 0)
 		let tag = __Raw.loadWord32(scratch, offset: attributeTagTagOffset) if (attributes and fileAttributeReparsePoint) != 0 else 0
-		fillWords(record, bytes: statRecordBytes, word: 0)
+		fillWords(__Raw.addressFromBits(record), bytes: statRecordBytes, word: 0)
 		__Raw.storeWord(record, offset: statRecordAttributesOffset, value: attributes)
 		__Raw.storeWord(record, offset: statRecordTagOffset, value: tag)
 		if tag == ioReparseTagMountPoint then return reparseTold(handle, record: record)
@@ -412,7 +412,7 @@
 		let information = __Raw.frameBuffer(standardInformationBytes)
 		let win32 = standardInformation(handle, information: information)
 		if win32 != 0 then return win32
-		fillWords(record, bytes: statRecordBytes, word: 0)
+		fillWords(__Raw.addressFromBits(record), bytes: statRecordBytes, word: 0)
 		if __Raw.loadByte(information, offset: standardDirectoryOffset) != 0 then __Raw.storeWord(record, offset: statRecordAttributesOffset, value: fileAttributeDirectory)
 		let unread = reparseTold(handle, record: record)
 		return 0 if unread == win32NotAReparsePoint else unread
@@ -467,7 +467,7 @@
 
 	function setAttributes(handle Count, attributes Count) returns Count
 		let information = __Raw.frameBuffer(basicInformationBytes)
-		fillWords(information, bytes: basicInformationBytes, word: 0)
+		fillWords(__Raw.addressFromBits(information), bytes: basicInformationBytes, word: 0)
 		__Raw.storeWord32(information, offset: basicAttributesOffset, value: attributes)
 		return setInformation(handle, information: information, length: basicInformationBytes, class: fileInformationBasic)
 	end 'setAttributes'
@@ -487,7 +487,7 @@
 		// NTFS takes a move of an entry to its own name as done, where that name is taken.
 		if isSameName(directory, name: name, other: to, otherName: toName) 'itself'
 			_ = closeFileHandle(handle, writes: false)
-			failWith(errorAddress, errorCase: heldAlreadyExists)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldAlreadyExists)
 			return
 		end 'itself'
 		let status = namedUnder(handle, root: to, name: toName, class: fileInformationRename, freshPrivate: freshPrivate)
@@ -500,7 +500,7 @@
 		let handle = try lookedEntry(directory, name: name, record: record, errorAddress: errorAddress) otherwise return
 		// A directory link itself has the directory attribute, which rules out a second name even for a symbolic link.
 		if unlinkedKind(record) == modeKindDirectory 'directory'
-			failWith(errorAddress, errorCase: heldUnsupported if recordKind(record) == modeKindSymbolicLink else heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldUnsupported if recordKind(record) == modeKindSymbolicLink else heldOtherKind)
 		end 'directory' else 'file'
 			let status = namedUnder(handle, root: to, name: toName, class: fileInformationLink)
 			endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(statusUnder(to, status: status)))
@@ -512,7 +512,7 @@
 	// name that differs in case alone is not, since a move to it changes how the entry is spelled.
 	function isSameName(directory Count, name String, other Count, otherName String) returns bool
 		let length = __Raw.stringLength(name)
-		if length != __Raw.stringLength(otherName) or not bytesEqual(__Raw.stringBytes(name), other: __Raw.stringBytes(otherName), count: length) then return false
+		if length != __Raw.stringLength(otherName) or not bytesEqual(__Raw.stringBytesAddress(name), other: __Raw.stringBytesAddress(otherName), count: length) then return false
 		return sameFileHandles(directory, second: other)
 	end 'isSameName'
 
@@ -525,7 +525,7 @@
 
 	function namedUnder(handle Count, root Count, name String, class Count, freshPrivate bool = false) returns Count
 		let wide = wideOf(name)
-		let status = setEntryName(handle, root: root, wide: wide, units: wideLength(wide), class: class, freshPrivate: freshPrivate)
+		let status = setEntryName(handle, root: root, wide: __Raw.addressBits(wide), units: wideLength(wide), class: class, freshPrivate: freshPrivate)
 		freeUncounted(wide)
 		return status
 	end 'namedUnder'
@@ -536,18 +536,18 @@
 		let bytes = units * wideUnitBytes
 		let length = renameInformationBytes + bytes
 		let information = allocUncounted(length)
-		if freshPrivate then __Raw.storeByte(information, offset: 0, value: 1)
-		__Raw.storeWord(information, offset: renameRootOffset, value: root)
-		__Raw.storeWord32(information, offset: renameNameLengthOffset, value: bytes)
-		copyBytes(wide, target: __Raw.wrappingAdd(information, right: renameNameOffset), count: bytes)
-		let status = setInformation(handle, information: information, length: length, class: class)
+		if freshPrivate then __Raw.storeByte(__Raw.addressBits(information), offset: 0, value: 1)
+		__Raw.storeWord(__Raw.addressBits(information), offset: renameRootOffset, value: root)
+		__Raw.storeWord32(__Raw.addressBits(information), offset: renameNameLengthOffset, value: bytes)
+		copyBytes(__Raw.addressFromBits(wide), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(information), right: renameNameOffset)), count: bytes)
+		let status = setInformation(handle, information: __Raw.addressBits(information), length: length, class: class)
 		freeUncounted(information)
 		return status
 	end 'setEntryName'
 
 	// Windows has no call that has two entries change places.
 	function atExchange(directory Count, name String, other Count, otherName String, errorAddress Count)
-		failWith(errorAddress, errorCase: heldUnsupported)
+		failWith(__Raw.addressFromBits(errorAddress), errorCase: heldUnsupported)
 	end 'atExchange'
 
 	// atRequireReplaceable opens the entry itself, a link among them, with DELETE, which a move takes, and FILE_WRITE_DATA,
@@ -573,10 +573,10 @@
 			(name, let units) = try newLinkName(path, errorAddress: errorAddress) otherwise return
 			linkMade(0, name: name, units: units, target: target, directoryIfMissing: directoryIfMissing, errorAddress: errorAddress)
 		end 'whole' else 'held'
-			name = wideOf(path)
-			linkMade(directory, name: name, units: wideLength(name), target: target, directoryIfMissing: directoryIfMissing, errorAddress: errorAddress)
+			name = __Raw.addressBits(wideOf(path))
+			linkMade(directory, name: name, units: wideLength(__Raw.addressFromBits(name)), target: target, directoryIfMissing: directoryIfMissing, errorAddress: errorAddress)
 		end 'held'
-		freeUncounted(name)
+		freeUncounted(__Raw.addressFromBits(name))
 	end 'atCreateLink'
 
 	// newLinkName is ntPathOf of the path that a new link is asked for at, whose name the caller frees with freeUncounted.
@@ -584,16 +584,16 @@
 	// POSIX's symlinkat answers, where Windows would make a directory link of it.
 	function newLinkName(path String, errorAddress Count, occupied Count = heldAlreadyExists, missing Count = heldNotFound) returns (Count, Count) throws Miss
 		if endsInSeparator(path) 'separated'
-			failWith(errorAddress, errorCase: occupied if osEntryExists(path) else missing)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: occupied if osEntryExists(path) else missing)
 			throw Miss.notFound
 		end 'separated'
 		let wide = widePathOf(path)
 		if let named = try ntPathOf(wide) 'resolved'
-			freeUncounted(wide)
+			freeUncounted(__Raw.addressFromBits(wide))
 			return named
 		end 'resolved'
-		freeUncounted(wide)
-		failWith(errorAddress, errorCase: missing)
+		freeUncounted(__Raw.addressFromBits(wide))
+		failWith(__Raw.addressFromBits(errorAddress), errorCase: missing)
 		throw Miss.notFound
 	end 'newLinkName'
 
@@ -604,11 +604,11 @@
 		if win32 != 0 'refused'
 			endWithError(errorAddress, osError: win32, table: hardLinkFailures())
 		end 'refused' else if __Raw.loadByte(information, offset: standardDirectoryOffset) != 0 'directory'
-			failWith(errorAddress, errorCase: hardLinkIsDirectory)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: hardLinkIsDirectory)
 		end 'directory' else if let link = try newLinkName(path, errorAddress: errorAddress, occupied: hardLinkAlreadyExists, missing: hardLinkNotFound) 'placed'
 			let (name, units) = link
 			let status = setEntryName(file, root: 0, wide: name, units: units, class: fileInformationLink)
-			freeUncounted(name)
+			freeUncounted(__Raw.addressFromBits(name))
 			endWithStatus(errorAddress, status: status, errorCase: hardLinkStatusFailureOf(status))
 		end 'placed'
 		_ = closeFileHandle(file, writes: false)
@@ -619,16 +619,16 @@
 	// first. The directory need not be there.
 	function osCreateJunction(path String, target String, errorAddress Count)
 		let (substitute, substituteUnits) = try junctionName(target) otherwise 'unheld'
-			failWith(errorAddress, errorCase: heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind)
 			return
 		end 'unheld'
 		if let link = try newLinkName(path, errorAddress: errorAddress) 'placed'
 			let (name, units) = link
 			let status = junctionMade(name, units: units, substitute: substitute, substituteUnits: substituteUnits)
 			endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(status))
-			freeUncounted(name)
+			freeUncounted(__Raw.addressFromBits(name))
 		end 'placed'
-		freeUncounted(substitute)
+		freeUncounted(__Raw.addressFromBits(substitute))
 	end 'osCreateJunction'
 
 	// junctionName is the new substitute name of a junction to a target, which the caller frees with freeUncounted, and its
@@ -636,36 +636,36 @@
 	// stands for one, an entry that is there and leads to no directory, what heldByJunction refuses, and one too long.
 	function junctionName(target String) returns (Count, Count) throws Miss
 		let text = spelledWidePath(target)
-		let textUnits = wideLength(text)
-		backslashed(text, units: textUnits)
-		let form = linkFormOf(text, units: textUnits)
+		let textUnits = wideLength(__Raw.addressFromBits(text))
+		backslashed(__Raw.addressFromBits(text), units: textUnits)
+		let form = linkFormOf(__Raw.addressFromBits(text), units: textUnits)
 		if form != linkDrive and form != linkDevice 'partial'
-			freeUncounted(text)
+			freeUncounted(__Raw.addressFromBits(text))
 			throw Miss.notFound
 		end 'partial'
 		let named = try ntPathOf(text) otherwise 'unresolved'
-			freeUncounted(text)
+			freeUncounted(__Raw.addressFromBits(text))
 			throw Miss.notFound
 		end 'unresolved'
-		freeUncounted(text)
+		freeUncounted(__Raw.addressFromBits(text))
 		let (name, resolvedUnits) = named
-		let units = unitsBeforeLastSeparators(name, units: resolvedUnits)
-		storeUnit(name, index: units, value: 0)
-		let held = heldByJunction(name, units: units) and mountPointReparseBytes(units, printUnits: units) <= maximumReparseDataBytes and not onRemoteDrive(name) and not leadsToNoDirectory(name)
+		let units = unitsBeforeLastSeparators(__Raw.addressFromBits(name), units: resolvedUnits)
+		storeUnit(__Raw.addressFromBits(name), index: units, value: 0)
+		let held = heldByJunction(__Raw.addressFromBits(name), units: units) and mountPointReparseBytes(units, printUnits: units) <= maximumReparseDataBytes and not onRemoteDrive(name) and not leadsToNoDirectory(name)
 		if held then return (name, units)
-		freeUncounted(name)
+		freeUncounted(__Raw.addressFromBits(name))
 		throw Miss.notFound
 	end 'junctionName'
 
 	// onRemoteDrive is whether an NT path is of a drive's letter that stands for a share, which a junction does not lead to.
 	function onRemoteDrive(name Count) returns bool
-		let drive = unitAt(name, index: devicePrefixUnits)
-		if not isDrivePrefix(drive, colon: unitAt(name, index: devicePrefixUnits + 1)) then return false
+		let drive = unitAt(__Raw.addressFromBits(name), index: devicePrefixUnits)
+		if not isDrivePrefix(drive, colon: unitAt(__Raw.addressFromBits(name), index: devicePrefixUnits + 1)) then return false
 		let root = __Raw.frameBuffer(driveRootBytes)
-		storeUnit(root, index: 0, value: drive)
-		storeUnit(root, index: 1, value: driveColonByte)
-		storeUnit(root, index: 2, value: backslashByte)
-		storeUnit(root, index: driveRootUnits, value: 0)
+		storeUnit(__Raw.addressFromBits(root), index: 0, value: drive)
+		storeUnit(__Raw.addressFromBits(root), index: 1, value: driveColonByte)
+		storeUnit(__Raw.addressFromBits(root), index: 2, value: backslashByte)
+		storeUnit(__Raw.addressFromBits(root), index: driveRootUnits, value: 0)
 		enterBlocking()
 		let kind = dword(__Raw.callImport1("GetDriveTypeW", arg1: root))
 		exitBlocking()
@@ -679,29 +679,29 @@
 		if let kind = try entryAt(look, followLinks: true) 'there'
 			leads = kind != modeKindDirectory
 		end 'there'
-		freeUncounted(look)
+		freeUncounted(__Raw.addressFromBits(look))
 		return leads
 	end 'leadsToNoDirectory'
 
 	// win32NameOf is a new copy of a zero-terminated NT path as Win32 takes it, with `\\?\` for its `\??\`, which the caller
 	// frees with freeUncounted.
 	function win32NameOf(name Count) returns Count
-		let units = wideLength(name)
+		let units = wideLength(__Raw.addressFromBits(name))
 		let copy = allocUncounted(unitOffset(__Raw.wrappingAdd(units, right: 1)))
-		_ = storeUnitsFrom(copy, at: 0, path: name, from: 0, units: __Raw.wrappingAdd(units, right: 1))
+		_ = storeUnitsFrom(copy, at: 0, path: __Raw.addressFromBits(name), from: 0, units: __Raw.wrappingAdd(units, right: 1))
 		storeUnit(copy, index: 1, value: backslashByte)
-		return copy
+		return __Raw.addressBits(copy)
 	end 'win32NameOf'
 
 	// junctionMade makes a junction that holds a substitute name at a whole NT path, and gives the NTSTATUS.
 	function junctionMade(name Count, units Count, substitute Count, substituteUnits Count) returns Count
 		let print = allocUncounted(unitOffset(substituteUnits))
-		let printUnits = storePrintName(substitute, units: substituteUnits, form: linkDevice, into: print)
+		let printUnits = storePrintName(__Raw.addressFromBits(substitute), units: substituteUnits, form: linkDevice, into: print)
 		let bytes = mountPointReparseBytes(substituteUnits, printUnits: printUnits)
 		let data = allocUncounted(bytes)
-		storeMountPointReparse(data, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits)
+		storeMountPointReparse(data, substitute: __Raw.addressFromBits(substitute), substituteUnits: substituteUnits, print: print, printUnits: printUnits)
 		freeUncounted(print)
-		let status = linkedAt(0, name: name, units: units, data: data, bytes: bytes, toDirectory: true)
+		let status = linkedAt(0, name: name, units: units, data: __Raw.addressBits(data), bytes: bytes, toDirectory: true)
 		freeUncounted(data)
 		return status
 	end 'junctionMade'
@@ -710,19 +710,19 @@
 	// Windows resolves it to, which the caller frees with freeUncounted, and its units. It throws for a path that names
 	// none. As CreateFileW does, it takes a path behind `\\?\` or `\??\` as it is and resolves every other, `\\.\` among them.
 	function ntPathOf(wide Count) returns (Count, Count) throws Miss
-		var length = wideLength(wide)
+		var length = wideLength(__Raw.addressFromBits(wide))
 		if length == 0 then throw Miss.notFound
-		let verbatim = linkFormOf(wide, units: length) == linkDevice and unitAt(wide, index: 2) == questionMarkByte
+		let verbatim = linkFormOf(__Raw.addressFromBits(wide), units: length) == linkDevice and unitAt(__Raw.addressFromBits(wide), index: 2) == questionMarkByte
 		var full = wide
 		if not verbatim 'resolved'
 			full = fullWidePath(wide, slack: 0)
 			if full == 0 then throw Miss.notFound
-			length = wideLength(full)
+			length = wideLength(__Raw.addressFromBits(full))
 		end 'resolved'
 		let name = allocUncounted(unitOffset(__Raw.wrappingAdd(length, right: linkFormGrowthUnits + 1)))
-		let units = storeSubstituteName(full, units: length, form: linkFormOf(full, units: length), into: name)
-		if not verbatim then freeUncounted(full)
-		return (name, units)
+		let units = storeSubstituteName(__Raw.addressFromBits(full), units: length, form: linkFormOf(__Raw.addressFromBits(full), units: length), into: name)
+		if not verbatim then freeUncounted(__Raw.addressFromBits(full))
+		return (__Raw.addressBits(name), units)
 	end 'ntPathOf'
 
 	// linkMade makes a symbolic link that holds target at the name of units units relative to the handle root, 0 for a whole
@@ -733,18 +733,18 @@
 		backslashed(text, units: wideLength(text))
 		var form = linkFormOf(text, units: wideLength(text))
 		if form == linkDriveRelative 'volumeRelative'
-			let full = fullWidePath(text, slack: 0)
+			let full = fullWidePath(__Raw.addressBits(text), slack: 0)
 			freeUncounted(text)
 			if full == 0 'unresolved'
-				failWith(errorAddress, errorCase: heldFailed)
+				failWith(__Raw.addressFromBits(errorAddress), errorCase: heldFailed)
 				return
 			end 'unresolved'
-			text = full
+			text = __Raw.addressFromBits(full)
 			form = linkFormOf(text, units: wideLength(text))
 		end 'volumeRelative'
-		let toDirectory = try lookedAtTarget(root, name: name, units: units, target: text, form: form, directoryIfMissing: directoryIfMissing) otherwise 'unplaced'
+		let toDirectory = try lookedAtTarget(root, name: name, units: units, target: __Raw.addressBits(text), form: form, directoryIfMissing: directoryIfMissing) otherwise 'unplaced'
 			freeUncounted(text)
-			failWith(errorAddress, errorCase: heldFailed)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldFailed)
 			return
 		end 'unplaced'
 		let textUnits = wideLength(text)
@@ -757,17 +757,17 @@
 		let bytes = symlinkReparseBytes(substituteUnits, printUnits: printUnits)
 		var data = 0 as Count
 		if bytes <= maximumReparseDataBytes 'fits'
-			data = allocUncounted(bytes)
-			storeSymlinkReparse(data, substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits, relative: form == linkRelative or form == linkRooted)
+			data = __Raw.addressBits(allocUncounted(bytes))
+			storeSymlinkReparse(__Raw.addressFromBits(data), substitute: substitute, substituteUnits: substituteUnits, print: print, printUnits: printUnits, relative: form == linkRelative or form == linkRooted)
 		end 'fits'
 		freeUncounted(substitute)
 		freeUncounted(print)
 		if data == 0 'tooLong'
-			failWith(errorAddress, errorCase: heldInvalidName)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldInvalidName)
 			return
 		end 'tooLong'
 		let status = linkedAt(root, name: name, units: units, data: data, bytes: bytes, toDirectory: toDirectory)
-		freeUncounted(data)
+		freeUncounted(__Raw.addressFromBits(data))
 		endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(statusUnder(root, status: status)))
 	end 'linkMade'
 
@@ -781,16 +781,16 @@
 		if form == linkRelative or form == linkRooted 'fromLink'
 			(base, baseUnits) = try linkDirectory(root, name: name, units: units)
 		end 'fromLink'
-		let targetUnits = wideLength(target)
+		let targetUnits = wideLength(__Raw.addressFromBits(target))
 		let look = allocUncounted(unitOffset(__Raw.wrappingAdd(__Raw.wrappingAdd(baseUnits, right: targetUnits), right: linkFormGrowthUnits)))
-		storeUnit(look, index: storeLookPath(form, target: target, units: targetUnits, base: base, baseUnits: baseUnits, into: look), value: 0)
-		freeUncounted(base)
-		let system = systemWidePath(look)
+		storeUnit(look, index: storeLookPath(form, target: __Raw.addressFromBits(target), units: targetUnits, base: __Raw.addressFromBits(base), baseUnits: baseUnits, into: look), value: 0)
+		freeUncounted(__Raw.addressFromBits(base))
+		let system = systemWidePath(__Raw.addressBits(look))
 		var toDirectory = directoryIfMissing
 		if let kind = try entryAt(system, followLinks: true) 'there'
 			toDirectory = kind == modeKindDirectory
 		end 'there'
-		freeUncounted(system)
+		freeUncounted(__Raw.addressFromBits(system))
 		return toDirectory
 	end 'lookedAtTarget'
 
@@ -799,22 +799,22 @@
 	function linkDirectory(root Count, name Count, units Count) returns (Count, Count) throws Miss
 		if root == 0 'whole'
 			var cut = units
-			while cut > 0 and unitAt(name, index: cut - 1) != backslashByte 'last'
+			while cut > 0 and unitAt(__Raw.addressFromBits(name), index: cut - 1) != backslashByte 'last'
 				cut = cut - 1
 			end 'last'
 			if cut > 0 then cut = cut - 1
 			let parent = allocUncounted(unitOffset(__Raw.wrappingAdd(cut, right: 1)))
-			return (parent, storePrintName(name, units: cut, form: linkDevice, into: parent))
+			return (__Raw.addressBits(parent), storePrintName(__Raw.addressFromBits(name), units: cut, form: linkDevice, into: parent))
 		end 'whole'
 		let named = allocUncounted(longPathUnits * wideUnitBytes)
-		let length = try handlePath(root, buffer: named) otherwise 'unnamed'
+		let length = try handlePath(root, buffer: __Raw.addressBits(named)) otherwise 'unnamed'
 			freeUncounted(named)
 			throw Miss.notFound
 		end 'unnamed'
 		let directory = allocUncounted(unitOffset(length))
 		let directoryUnits = storePrintName(named, units: length, form: linkFormOf(named, units: length), into: directory)
 		freeUncounted(named)
-		return (directory, directoryUnits)
+		return (__Raw.addressBits(directory), directoryUnits)
 	end 'linkDirectory'
 
 	// linkedAt makes the link and sets its reparse data, of a directory link or a junction where toDirectory, and gives the
@@ -853,7 +853,7 @@
 		if not ntSuccess(status) 'refused'
 			// The record of an entry just made: nothing read-only to take away.
 			let record = __Raw.frameBuffer(statRecordBytes)
-			fillWords(record, bytes: statRecordBytes, word: 0)
+			fillWords(__Raw.addressFromBits(record), bytes: statRecordBytes, word: 0)
 			_ = removedThrough(handle, record: record)
 		end 'refused'
 		_ = closeFileHandle(handle, writes: false)

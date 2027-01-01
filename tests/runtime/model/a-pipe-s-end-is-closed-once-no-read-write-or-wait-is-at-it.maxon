@@ -23,7 +23,7 @@ function main() returns ExitCode
 	fillBytes(bytes, count: testInputBytes, value: 1)
 	var read = 0 as Count
 	for round in 0 upto testRounds 'rounds'
-		read = __Raw.wrappingAdd(read, right: testRound(bytes, writerEnds: round mod 2 == 1))
+		read = __Raw.wrappingAdd(read, right: testRound(__Raw.addressBits(bytes), writerEnds: round mod 2 == 1))
 	end 'rounds'
 	free(bytes)
 	print("{testRounds} rounds: the reads gave {read} bytes and the pipes' ends, the writes and the waits ended closed\n")
@@ -35,9 +35,9 @@ function testRound(bytes Count, writerEnds bool) returns Count
 	let wait = pipelessWait()
 	let output = fieldAt(wait, offset: waitOutputOffset)
 	let input = fieldAt(wait, offset: waitInputOffset)
-	let outputEnds = heldPipe(output, wait: wait)
+	let outputEnds = __Raw.addressBits(heldPipe(output, wait: wait))
 	let inputEnds = testInput(input)
-	let waitedEnds = allocUncounted(pipeEndBytes)
+	let waitedEnds = __Raw.addressBits(allocUncounted(pipeEndBytes))
 	if not eventPipe(waitedEnds) then panic("cannot make a pipe")
 	let waited = testEntry(endOf(waitedEnds, writeEnd: false))
 	let reader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: output)
@@ -51,7 +51,7 @@ function testRound(bytes Count, writerEnds bool) returns Count
 	let ender = testGreen(__Raw.codeAddress("testEnds"), first: wait, second: 0)
 	let closer = testGreen(__Raw.codeAddress("testCloses"), first: input, second: 0)
 	let forgetter = testGreen(__Raw.codeAddress("testForgets"), first: waited, second: 0)
-	let others = allocUncounted(pipeEndBytes)
+	let others = __Raw.addressBits(allocUncounted(pipeEndBytes))
 	if not eventPipe(others) then panic("cannot make a pipe")
 	for g in [ender, closer, forgetter] 'closers'
 		_ = greenAwait(g)
@@ -69,7 +69,7 @@ function testRound(bytes Count, writerEnds bool) returns Count
 	closeSystemHandle(endOf(others, writeEnd: true))
 	freeStream(output)
 	for ends in [outputEnds, inputEnds, waitedEnds, others, wait] 'records'
-		freeUncounted(ends)
+		freeUncounted(__Raw.addressFromBits(ends))
 	end 'records'
 	return read
 end 'testRound'
@@ -82,7 +82,7 @@ end 'testEntry'
 
 // testInput makes the pipe of a run's input, whose read end the test holds, and is the pipe's ends.
 function testInput(input Count) returns Count
-	let ends = allocUncounted(pipeEndBytes)
+	let ends = __Raw.addressBits(allocUncounted(pipeEndBytes))
 	if eventChildPipe(ends, childWrites: false) != 0 then panic("cannot make a pipe")
 	for offset in [inputUsesOffset, inputRefusedOffset, inputQueuedOffset, inputBlockedOffset] 'fields'
 		__Raw.storeWord(input, offset: offset, value: 0)
@@ -95,7 +95,7 @@ function testGreen(code Count, first Count, second Count) returns Count
 	let g = greenSpawn(code)
 	greenSetArgument(g, index: testEntryArgument, value: first)
 	greenSetArgument(g, index: testBytesArgument, value: second)
-	greenReady(g)
+	greenReady(__Raw.addressFromBits(g))
 	return g
 end 'testGreen'
 

@@ -73,13 +73,13 @@ function leaverStarted(rendezvous Count) returns Count
 	for text in ["sh", "-c", LeaverSteps.clone(), ownPath(), portOfRendezvous(rendezvous)] 'tokens'
 		token(argv, text: text)
 	end 'tokens'
-	let child = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: LeaverTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	let child = subprocessSpawnStreaming(programOf(argv), argv: __Raw.addressBits(argv), argc: LeaverTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
 	dropBytes(argv)
 	if child == noHandle then panic("the child did not start")
 	return child
 end 'leaverStarted'
 
-function leaver(rendezvous Count) returns Count
+function leaver(rendezvous Count) returns __Address
 	return heldMember(rendezvous, line: LeavesLine, step: "the child of the run")
 end 'leaver'
 
@@ -87,7 +87,7 @@ function lossAwaited(handle Count) returns Count
 	return set if subprocessAwaitLoss(handle) else unset
 end 'lossAwaited'
 
-function watchParked(child Count) returns Count
+function watchParked(child Count) returns __Address
 	return partyStarted(__Raw.codeAddress("lossAwaited"), argument: child, cancelled: false)
 end 'watchParked'
 
@@ -103,7 +103,7 @@ function stopReaper(wait Count) returns Count
 end 'stopReaper'
 
 // childLeft lets the child of a run end and waits for its end, which a stopped reaper does not tell.
-function childLeft(wait Count, member Count)
+function childLeft(wait Count, member __Address)
 	let process = osProcessOpen(wordAt(wait, offset: waitPidOffset), start: 0, check: 0)
 	if failed(process) then panic("the child of the run did not open")
 	memberLetGo(member)
@@ -120,11 +120,11 @@ function toldThenHungUp(rendezvous Count)
 	let member = leaver(rendezvous)
 	let wait = runWaitOf(child)
 	let watch = watchParked(child)
-	mutexLock(wait, offset: waitLookLockOffset)
+	mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 	memberLetGo(member)
 	awaitState(UnsignalledState.statusRelayed(runOfWait(wait)))
 	reaperEnded(child)
-	mutexUnlock(wait, offset: waitLookLockOffset)
+	mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 	print("told, then hung up: exited with {subprocessWaitExit(child, ms: noDeadline)}, the watch is parked: {partyParked(watch) and not hasAnswer(watch)}\n")
 	let later = watchParked(child)
 	print("a watch made after the wait is parked: {partyParked(later)}\n")
@@ -147,11 +147,11 @@ function reapedWithAnother(rendezvous Count)
 	_ = partyAnswered(watch, step: "the watch of a child whose reap told another end")
 	let told = leaverStarted(rendezvous)
 	let member = leaver(rendezvous)
-	let wait = runWaitOf(told)
+	let wait = __Raw.addressFromBits(runWaitOf(told))
 	let second = watchParked(told)
 	mutexLock(wait, offset: waitLookLockOffset)
 	memberLetGo(member)
-	awaitState(UnsignalledState.statusRelayed(runOfWait(wait)))
+	awaitState(UnsignalledState.statusRelayed(runOfWait(__Raw.addressBits(wait))))
 	reaperEnded(told)
 	mutexUnlock(wait, offset: waitLookLockOffset)
 	print("told another end, then hung up before the reap: {endToldOf(told, watch: second)}\n")
@@ -164,7 +164,7 @@ function planted(status String)
 	if not osSetEnvironmentVariable(reaperStatusVariable, value: status) then panic("the variable was not set")
 end 'planted'
 
-function endToldOf(child Count, watch Count) returns String
+function endToldOf(child Count, watch __Address) returns String
 	let waited = subprocessWaitExit(child, ms: noDeadline)
 	return "exited with {waited}, and a poll {subprocessPollExit(child)}, the watch is parked: {partyParked(watch) and not hasAnswer(watch)}"
 end 'endToldOf'
@@ -261,12 +261,12 @@ let limitedBytes = 16 as Count
 function atTheLimitOfOpenFiles(rendezvous Count)
 	let child = leaverStarted(rendezvous)
 	let member = leaver(rendezvous)
-	let limited = alloc(limitedBytes)
+	let limited = __Raw.addressBits(alloc(limitedBytes))
 	__Raw.storeWord(limited, offset: limitedChildOffset, value: child)
 	let watch = partyStarted(__Raw.codeAddress("lossAwaitedAtTheLimit"), argument: limited, cancelled: false)
 	let parks = partyParked(watch)
 	descriptorsGiven(__Raw.loadWord(limited, offset: limitedBeforeOffset))
-	free(limited)
+	free(__Raw.addressFromBits(limited))
 	reaperEnded(child)
 	let heard = partyAnswered(watch, step: "the watch made at the limit of open files") == set
 	let before = descriptorsRefused()

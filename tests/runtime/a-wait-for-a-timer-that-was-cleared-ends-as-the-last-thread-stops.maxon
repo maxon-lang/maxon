@@ -40,14 +40,14 @@ end 'waitForTheService'
 
 // waitsUntil is the code of the green thread that waits for the unit of the record's semaphore until the record's deadline.
 function waitsUntil(g Count) returns Count
-	let record = greenArgument(g, index: 0)
-	let taken = greenSemAcquireUntil(record, deadline: __Raw.loadWord(record, offset: deadlineOffset), greenThread: true, reason: sleepWaitReason, subject: noParkSubject)
+	let record = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let taken = greenSemAcquireUntil(record, deadline: __Raw.loadWordAt(record, offset: deadlineOffset), greenThread: true, reason: sleepWaitReason, subject: __Raw.nullAddress())
 	return set if taken else unset
 end 'waitsUntil'
 
 // deadlineAwaited is whether a thread waits in the event queue until the deadline.
 function deadlineAwaited(deadline Count) returns Count
-	return set if __Raw.loadAcquire(schedulerOfThread(), offset: schedTakeUntilOffset) == deadline else unset
+	return set if __Raw.loadAcquireAt(schedulerOfThread(), offset: schedTakeUntilOffset) == deadline else unset
 end 'deadlineAwaited'
 
 function main() returns ExitCode
@@ -55,11 +55,11 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let record = alloc(recordBytes)
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: hourNanos)
-	__Raw.storeWord(record, offset: 0, value: 0)
-	__Raw.storeWord(record, offset: deadlineOffset, value: deadline)
+	__Raw.storeWordAt(record, offset: 0, value: 0)
+	__Raw.storeWordAt(record, offset: deadlineOffset, value: deadline)
 	let waiter = greenSpawn(__Raw.codeAddress("waitsUntil"))
-	greenSetArgument(waiter, index: 0, value: record)
-	greenReady(waiter)
+	greenSetArgument(waiter, index: 0, value: __Raw.addressBits(record))
+	greenReady(__Raw.addressFromBits(waiter))
 	watchUntil(__Raw.codeAddress("deadlineAwaited"), argument: deadline)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	greenSemRelease(record, handoff: false)

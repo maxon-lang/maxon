@@ -140,7 +140,7 @@
 	function shown(text String) returns String
 		let length = __Raw.stringLength(text)
 		if length <= 40 then return "'{text}' of {length}"
-		return "'{stringOfBytes(__Raw.stringBytes(text), length: mostShown)}...' of {length}"
+		return "'{stringOfBytes(__Raw.stringBytesAddress(text), length: mostShown)}...' of {length}"
 	end 'shown'
 
 	// wideShown lends the text to a call that is never made, within the callback's, and shows it as it lies there.
@@ -148,7 +148,7 @@
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: 1, places: 1), step: "the begin of a call within a callback")
 		try __ForeignWorker.lendWide(worker, at: 0, text: text, cName: "a callback") otherwise panic("no room for the text")
-		let units = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
+		let units = __Raw.addressFromBits(fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker)))
 		let count = wideLength(units)
 		let shown = "'{stringOfUnits(units, units: count if count <= 20 else mostShown)}{"" if count <= 20 else "..."}' of {count} units"
 		foreignLeave(worker)
@@ -227,7 +227,7 @@
 	// callsWithin is the scene that this has the worker play.
 	function callsWithin(record Count) returns Count
 		__Raw.standsForC()
-		told("within it", code: calledFunction(record), address: sceneFunction(record, index: 0), call: ofWords(0x4560), bytes: 8)
+		told("within it", code: calledFunction(record), address: sceneFunction(record, index: 0), call: ofWords(__Raw.addressFromBits(0x4560)), bytes: 8)
 		return answered(record, result: 0)
 	end 'callsWithin'
 
@@ -235,20 +235,20 @@
 		return address.clone()
 	end 'takesAll'
 
-	function ofWords(first Count, second Count = 0, third Count = 0) returns Count
+	function ofWords(first __Address, second __Address = __Raw.nullAddress(), third Count = 0) returns __Address
 		let call = callMade()
-		passed(call, index: 0, value: first)
-		passed(call, index: 1, value: second)
+		passed(call, index: 0, value: __Raw.addressBits(first))
+		passed(call, index: 1, value: __Raw.addressBits(second))
 		passed(call, index: 2, value: third)
 		return call
 	end 'ofWords'
 
 	// bytesOfC is a new text of C's, and wideOf (runtime/text.maxon) one in UTF-16.
-	function bytesOfC(text String) returns Count
+	function bytesOfC(text String) returns __Address
 		let length = __Raw.stringLength(text)
 		let bytes = allocUncounted(__Raw.wrappingAdd(length, right: 1))
-		copyBytes(__Raw.stringBytes(text), target: bytes, count: length)
-		__Raw.storeByte(bytes, offset: length, value: 0)
+		copyBytes(__Raw.stringBytesAddress(text), target: bytes, count: length)
+		__Raw.storeByteAt(bytes, offset: length, value: 0)
 		return bytes
 	end 'bytesOfC'
 
@@ -263,30 +263,30 @@
 	function longGiven(code Count, address Count)
 		let bytes = allocUncounted(longBytes + 1)
 		fillBytes(bytes, count: longBytes, value: 0x61)
-		__Raw.storeByte(bytes, offset: longBytes, value: 0)
+		__Raw.storeByteAt(bytes, offset: longBytes, value: 0)
 		let units = allocUncounted(longUnits * 2 + 2)
 		for i in 0 upto longUnits 'units'
-			__Raw.storeWord16(units, offset: entriesBytes(i, each: wideUnitBytes), value: 0x62)
+			__Raw.storeWord16At(units, offset: entriesBytes(i, each: wideUnitBytes), value: 0x62)
 		end 'units'
-		__Raw.storeWord16(units, offset: longUnits * 2, value: 0)
+		__Raw.storeWord16At(units, offset: longUnits * 2, value: 0)
 		told("long texts", code: code, address: address, call: ofWords(bytes, second: units), bytes: 0)
 		freeUncounted(bytes)
 		freeUncounted(units)
 	end 'longGiven'
 
 	// namedOfC is a new record of C's, with rubbish where no field lies.
-	function namedOfC(name Count, wide Count) returns Count
+	function namedOfC(name __Address, wide __Address) returns __Address
 		let named = allocUncounted(namedBytes)
-		__Raw.storeWord(named, offset: 0, value: name)
-		__Raw.storeWord(named, offset: 8, value: low(5, bytes: 4))
-		__Raw.storeWord(named, offset: 16, value: wide)
+		__Raw.storeAddress(named, offset: 0, value: name)
+		__Raw.storeWordAt(named, offset: 8, value: low(5, bytes: 4))
+		__Raw.storeAddress(named, offset: 16, value: wide)
 		return named
 	end 'namedOfC'
 
 	function namedGiven(title String, code Count, address Count, hasName bool = true, hasWide bool = true)
 		let name = bytesOfC("a name")
 		let wide = wideOf("wide")
-		let named = namedOfC(name if hasName else 0, wide: wide if hasWide else 0)
+		let named = namedOfC(name if hasName else __Raw.nullAddress(), wide: wide if hasWide else __Raw.nullAddress())
 		told(title, code: code, address: address, call: ofWords(named), bytes: 0)
 		freeUncounted(named)
 		freeUncounted(name)
@@ -343,10 +343,10 @@
 		let units = wideOf("wide")
 		let named = namedOfC(bytes, wide: units)
 		let call = callMade()
-		passed(call, index: 0, value: bytes)
-		passed(call, index: 1, value: units)
-		passed(call, index: 2, value: named)
-		passed(call, index: 3, value: bytes)
+		passed(call, index: 0, value: __Raw.addressBits(bytes))
+		passed(call, index: 1, value: __Raw.addressBits(units))
+		passed(call, index: 2, value: __Raw.addressBits(named))
+		passed(call, index: 3, value: __Raw.addressBits(bytes))
 		passed(call, index: 4, value: 0x1230)
 		passed(call, index: 5, value: scenePart(record))
 		_ = called(calledFunction(record), address: sceneFunction(record, index: 0), call: call)
@@ -392,11 +392,11 @@
 		let pointers = sceneFunction(record, index: pointersFunction)
 		let spoilt = sceneFunction(record, index: spoiltFunction)
 		let wide = wideOf("wide")
-		if part == noTextPart then told("no text", code: code, address: taking, call: ofWords(0, second: wide), bytes: 0)
-		if part == noWideTextPart then told("no wide text", code: code, address: taking, call: ofWords(wide, second: 0), bytes: 0)
+		if part == noTextPart then told("no text", code: code, address: taking, call: ofWords(__Raw.nullAddress(), second: wide), bytes: 0)
+		if part == noWideTextPart then told("no wide text", code: code, address: taking, call: ofWords(wide, second: __Raw.nullAddress()), bytes: 0)
 		if part == noNamePart then namedGiven("a record without its first text", code: code, address: named, hasName: false)
-		if part == noPointerPart then told("null among the pointers", code: code, address: pointers, call: ofWords(0, second: 0x1230, third: 0x4560), bytes: 8)
-		if part == anotherPart then told("around a call", code: code, address: sceneFunction(record, index: addressFunction), call: ofWords(0x4560), bytes: 8)
+		if part == noPointerPart then told("null among the pointers", code: code, address: pointers, call: ofWords(__Raw.nullAddress(), second: __Raw.addressFromBits(0x1230), third: 0x4560), bytes: 8)
+		if part == anotherPart then told("around a call", code: code, address: sceneFunction(record, index: addressFunction), call: ofWords(__Raw.addressFromBits(0x4560)), bytes: 8)
 		if part == pastPart then textsGiven("a text past the area", code: code, address: spoilt, text: "one", wide: "two")
 		if part == longerPart then textsGiven("a text longer than the area", code: code, address: spoilt, text: "one", wide: "two")
 		if part == halfPart then textsGiven("a wide text of half a unit", code: code, address: spoilt, text: "one", wide: "two")
@@ -412,13 +412,13 @@
 		textsGiven("two empty texts", code: code, address: taking, text: "", wide: "")
 		longGiven(code, address: taking)
 		textsGiven("perhaps two texts", code: code, address: maybeTexts, text: "one", wide: "two")
-		told("perhaps no texts", code: code, address: maybeTexts, call: ofWords(0), bytes: 0)
+		told("perhaps no texts", code: code, address: maybeTexts, call: ofWords(__Raw.nullAddress()), bytes: 0)
 		namedGiven("a record's texts", code: code, address: named)
 		namedGiven("a record without its second text", code: code, address: named, hasWide: false)
 		namedGiven("a record's texts by value", code: code, address: sceneFunction(record, index: namedValueFunction))
-		told("pointers", code: code, address: sceneFunction(record, index: pointersFunction), call: ofWords(0x1230, second: 0x1230, third: 0x4560), bytes: 8)
-		told("perhaps null", code: code, address: sceneFunction(record, index: maybePointerFunction), call: ofWords(0), bytes: 8)
-		told("around a call", code: code, address: sceneFunction(record, index: addressFunction), call: ofWords(0x4560), bytes: 8)
+		told("pointers", code: code, address: sceneFunction(record, index: pointersFunction), call: ofWords(__Raw.addressFromBits(0x1230), second: __Raw.addressFromBits(0x1230), third: 0x4560), bytes: 8)
+		told("perhaps null", code: code, address: sceneFunction(record, index: maybePointerFunction), call: ofWords(__Raw.nullAddress()), bytes: 8)
+		told("around a call", code: code, address: sceneFunction(record, index: addressFunction), call: ofWords(__Raw.addressFromBits(0x4560)), bytes: 8)
 		return answered(record, result: 0)
 	end 'everyText'
 
@@ -454,7 +454,7 @@
 	// callsKept is a scene: C calls the function whose address is the part.
 	function callsKept(record Count) returns Count
 		__Raw.standsForC()
-		told("a kept function", code: calledFunction(record), address: scenePart(record), call: ofWords(0x4560), bytes: 8)
+		told("a kept function", code: calledFunction(record), address: scenePart(record), call: ofWords(__Raw.addressFromBits(0x4560)), bytes: 8)
 		return answered(record, result: 0)
 	end 'callsKept'
 
@@ -469,14 +469,14 @@
 		let label = "kept"
 		let keptFunction = (function(mutates _ Calls, given ForeignPointer) returns ForeignPointer gives named(given, label: label)) as OfAddress
 		let record = allocUncounted(foreignCallbackTypeBytes)
-		let value = __Raw.foreignCallbackType(keptFunction, record: record)
+		let value = __Raw.foreignCallbackType(keptFunction, record: __Raw.addressBits(record))
 		let shares = wordAt(value, offset: closureCountOffset)
 		__Raw.storeWord(value, offset: closureCountOffset, value: __Raw.wrappingAdd(shares, right: 1))
 		// The library value, which has no field.
 		let calls = allocUncounted(wordBytes * 2)
-		__Raw.storeWord(calls, offset: 0, value: worker)
-		__Raw.storeWord(calls, offset: wordBytes, value: worker)
-		done(worker, status: foreignCallbackKept(worker, box: value, library: calls, callbackType: record), step: "the keep of a function")
+		__Raw.storeWordAt(calls, offset: 0, value: worker)
+		__Raw.storeWordAt(calls, offset: wordBytes, value: worker)
+		done(worker, status: foreignCallbackKept(worker, box: value, library: __Raw.addressBits(calls), callbackType: __Raw.addressBits(record)), step: "the keep of a function")
 		let kept = foreignKept(worker)
 		for _ in 0 upto 2 'calls'
 			let scene = sceneBegun(worker, functions: 0, part: foreignKeptPointer(worker, kept: kept))

@@ -30,7 +30,7 @@ let testSideArgument = 1 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -39,27 +39,27 @@ function testCoordinator(g Count) returns Count
 	let pairs = alloc(testPairs * wordBytes)
 	for i in 0 upto testPairs 'pairs'
 		let pair = alloc(testPairBytes)
-		__Raw.storeWord(pairs, offset: i * wordBytes, value: pair)
+		__Raw.storeAddress(pairs, offset: i * wordBytes, value: pair)
 		for side in 0 upto 2 'players'
 			let player = greenSpawn(__Raw.codeAddress("testPlayer"))
-			greenSetArgument(player, index: testPairArgument, value: pair)
+			greenSetArgument(player, index: testPairArgument, value: __Raw.addressBits(pair))
 			greenSetArgument(player, index: testSideArgument, value: side)
-			__Raw.storeWord(pair, offset: testPlayerOffset(side), value: player)
+			__Raw.storeWordAt(pair, offset: testPlayerOffset(side), value: player)
 		end 'players'
 		// Side 1 is started by side 0's first ready: a ready of it here could come after the two had played every round.
-		greenReady(__Raw.loadWord(pair, offset: testPlayerOffset(0)))
+		greenReady(__Raw.loadAddress(pair, offset: testPlayerOffset(0)))
 	end 'pairs'
 	var turns = 0 as Count
 	for i in 0 upto testPairs 'await'
-		let pair = __Raw.loadWord(pairs, offset: i * wordBytes)
+		let pair = __Raw.loadAddress(pairs, offset: i * wordBytes)
 		for side in 0 upto 2 'players'
-			let played = greenAwait(__Raw.loadWord(pair, offset: testPlayerOffset(side)))
+			let played = greenAwait(__Raw.loadWordAt(pair, offset: testPlayerOffset(side)))
 			if played != testRounds then panic("a player played another number of rounds")
 		end 'players'
-		if __Raw.loadWord(pair, offset: testTurnsOffset) != testRounds * 2 'count'
+		if __Raw.loadWordAt(pair, offset: testTurnsOffset) != testRounds * 2 'count'
 			panic("a pair counted another number of turns")
 		end 'count'
-		turns = __Raw.wrappingAdd(turns, right: __Raw.loadWord(pair, offset: testTurnsOffset))
+		turns = __Raw.wrappingAdd(turns, right: __Raw.loadWordAt(pair, offset: testTurnsOffset))
 		free(pair)
 	end 'await'
 	free(pairs)
@@ -69,15 +69,15 @@ end 'testCoordinator'
 
 // testPlayer waits for its side's turn, counts it, hands the turn over and readies the other side, testRounds times.
 function testPlayer(g Count) returns Count
-	let pair = greenArgument(g, index: testPairArgument)
+	let pair = __Raw.addressFromBits(greenArgument(g, index: testPairArgument))
 	let side = greenArgument(g, index: testSideArgument)
-	let other = __Raw.loadWord(pair, offset: testPlayerOffset(__Raw.wrappingSub(1, right: side)))
+	let other = __Raw.loadAddress(pair, offset: testPlayerOffset(__Raw.wrappingSub(1, right: side)))
 	for round in 0 upto testRounds 'rounds'
-		while __Raw.loadAcquire(pair, offset: testTurnOffset) != side 'wait'
+		while __Raw.loadAcquireAt(pair, offset: testTurnOffset) != side 'wait'
 			greenPark(awaitsWaitReason, subject: noParkSubject)
 		end 'wait'
-		__Raw.storeWord(pair, offset: testTurnsOffset, value: __Raw.wrappingAdd(__Raw.loadWord(pair, offset: testTurnsOffset), right: 1))
-		__Raw.storeRelease(pair, offset: testTurnOffset, value: __Raw.wrappingSub(1, right: side))
+		__Raw.storeWordAt(pair, offset: testTurnsOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(pair, offset: testTurnsOffset), right: 1))
+		__Raw.storeReleaseAt(pair, offset: testTurnOffset, value: __Raw.wrappingSub(1, right: side))
 		// The other side's last round comes before this side's when this is side 1, which has then no one to ready.
 		if side == 0 or round + 1 < testRounds 'more'
 			greenReady(other)
@@ -88,7 +88,7 @@ function testPlayer(g Count) returns Count
 	// a player ends only once every ready of it has been made, since a ready of a green thread that ended is a fault.
 	// testWatch is set here and not before the players start, so that their parks pay for no watch: a ready's count is an atomic step
 	// before its read of the word, so either it sees the bit and tells, or the watch's look, which comes after the bit, sees the count.
-	if __Raw.atomicAdd(pair, offset: testReadiesOffset, value: 0) != testReadies 'settle'
+	if __Raw.atomicAddAt(pair, offset: testReadiesOffset, value: 0) != testReadies 'settle'
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 		awaitCount(pair, offset: testReadiesOffset, count: testReadies)
 	end 'settle'

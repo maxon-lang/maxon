@@ -19,63 +19,63 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
 	let parties = alloc(partiesBytes)
-	__Raw.storeWord(parties, offset: partiesSchedulerOffset, value: scheduler)
-	__Raw.storeWord(parties, offset: partiesKeptOffset, value: 1)
-	__Raw.storeWord(parties, offset: partiesGoesOffset, value: unset)
+	__Raw.storeAddress(parties, offset: partiesSchedulerOffset, value: scheduler)
+	__Raw.storeWordAt(parties, offset: partiesKeptOffset, value: 1)
+	__Raw.storeWordAt(parties, offset: partiesGoesOffset, value: unset)
 	let called = newWord()
 	_ = startParty(__Raw.codeAddress("comesBack"), argument: called, second: parties)
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(called))
 	for _ in 1 upto procCount(scheduler) 'others'
-		_ = startParty(__Raw.codeAddress("keeps"), argument: noBox, second: parties)
+		_ = startParty(__Raw.codeAddress("keeps"), argument: __Raw.nullAddress(), second: parties)
 	end 'others'
-	watchOnThread(__Raw.codeAddress("allKept"), argument: parties)
+	watchOnThread(__Raw.codeAddress("allKept"), argument: __Raw.addressBits(parties))
 	// Only once no thread can spin: one held as it idles its processor counts as spinning, and no keeper would be woken. The green thread back
 	// from its call waits for no spinning thread, so that mark is set with the hold.
 	testHoldsChange(scheduler, clear: 0, add: testHoldLostWake or testNoProcSeen or testSpinnerIdled)
-	__Raw.storeRelease(parties, offset: partiesGoesOffset, value: set)
+	__Raw.storeReleaseAt(parties, offset: partiesGoesOffset, value: set)
 	testStateChanged(scheduler)
-	watchOnThread(__Raw.codeAddress("callerQueued"), argument: scheduler)
+	watchOnThread(__Raw.codeAddress("callerQueued"), argument: __Raw.addressBits(scheduler))
 	if not globalQueued(scheduler) then panic("the green thread back from its call is not queued")
 	testHoldsChange(scheduler, clear: 0, add: testDropGo)
 	return 0
 end 'main'
 
-function keeps(g Count) returns Count
+function keeps(g __Address) returns Count
 	let scheduler = schedulerOfThread()
-	_ = __Raw.atomicAdd(greenArgument(g, index: 1), offset: partiesKeptOffset, value: 1)
+	_ = __Raw.atomicAdd(greenArgument(__Raw.addressBits(g), index: 1), offset: partiesKeptOffset, value: 1)
 	testStateChanged(scheduler)
-	watchOnThread(__Raw.codeAddress("mainHasLooked"), argument: scheduler)
+	watchOnThread(__Raw.codeAddress("mainHasLooked"), argument: __Raw.addressBits(scheduler))
 	return 0
 end 'keeps'
 
-function comesBack(g Count) returns Count
-	let called = greenArgument(g, index: 0)
-	let parties = greenArgument(g, index: 1)
+function comesBack(g __Address) returns Count
+	let called = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	let parties = greenArgument(__Raw.addressBits(g), index: 1)
 	enterBlocking()
-	__Raw.storeRelease(called, offset: 0, value: set)
+	__Raw.storeReleaseAt(called, offset: 0, value: set)
 	testStateChanged(schedulerOfThread())
 	watchOnThread(__Raw.codeAddress("callEnds"), argument: parties)
 	exitBlocking()
 	free(called)
-	free(parties)
+	free(__Raw.addressFromBits(parties))
 	write(standardOutputStream, text: "the queued green thread ran to its end\n")
 	return 0
 end 'comesBack'
 
-function allKept(parties Count) returns Count
-	let scheduler = __Raw.loadWord(parties, offset: partiesSchedulerOffset)
-	return set if __Raw.loadAcquire(parties, offset: partiesKeptOffset) == procCount(scheduler) else unset
+function allKept(parties __Address) returns Count
+	let scheduler = __Raw.loadAddress(parties, offset: partiesSchedulerOffset)
+	return set if __Raw.loadAcquireAt(parties, offset: partiesKeptOffset) == procCount(scheduler) else unset
 end 'allKept'
 
 function callEnds(parties Count) returns Count
 	return __Raw.loadAcquire(parties, offset: partiesGoesOffset)
 end 'callEnds'
 
-function callerQueued(scheduler Count) returns Count
+function callerQueued(scheduler __Address) returns Count
 	return set if testHeld(scheduler, bits: testRequeueDone) else unset
 end 'callerQueued'
 
-function mainHasLooked(scheduler Count) returns Count
+function mainHasLooked(scheduler __Address) returns Count
 	return set if testHeld(scheduler, bits: testDropGo) else unset
 end 'mainHasLooked'
 

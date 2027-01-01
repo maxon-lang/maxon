@@ -45,7 +45,7 @@
 
 	// storedText copies bytes and a terminator to an address and gives the address after them.
 	function storedText(at Count, bytes Count, length Count) returns Count
-		copyBytes(bytes, target: at, count: length)
+		copyBytes(__Raw.addressFromBits(bytes), target: __Raw.addressFromBits(at), count: length)
 		__Raw.storeByte(at, offset: length, value: terminatorByte)
 		return fieldAt(at, offset: __Raw.wrappingAdd(length, right: 1))
 	end 'storedText'
@@ -53,18 +53,18 @@
 	// storedDecimal writes the decimal digits of a number that is not negative and a terminator at an address and gives the address
 	// after them.
 	function storedDecimal(at Count, value Count) returns Count
-		let digitsEnd = storeNextDecimal(at, offset: 0, n: value)
-		return fieldAt(at, offset: storeNextByte(at, offset: digitsEnd, value: terminatorByte))
+		let digitsEnd = storeNextDecimal(__Raw.addressFromBits(at), offset: 0, n: value)
+		return fieldAt(at, offset: storeNextByte(__Raw.addressFromBits(at), offset: digitsEnd, value: terminatorByte))
 	end 'storedDecimal'
 
 	// imageBlock is a new block of a count of words and the bytes of their texts, the image's path the first text, whose address is
 	// the first word; it stores at an address where the texts after the path go.
 	function imageBlock(words Count, textBytes Count, image Count, length Count, atAddress Count) returns Count
 		let block = allocUncounted(__Raw.wrappingAdd(wordsBytes(words), right: textBytes))
-		let at = fieldAt(block, offset: wordsBytes(words))
-		__Raw.storeWord(block, offset: 0, value: at)
+		let at = fieldAt(__Raw.addressBits(block), offset: wordsBytes(words))
+		__Raw.storeWord(__Raw.addressBits(block), offset: 0, value: at)
 		__Raw.storeWord(atAddress, offset: 0, value: storedText(at, bytes: image, length: length))
-		return block
+		return __Raw.addressBits(block)
 	end 'imageBlock'
 #endif
 
@@ -278,7 +278,7 @@
 		let markerEnd = reaperMarkerEnd(parent, buffer: buffer, lengthAddress: __Raw.addressOf(length))
 		if markerEnd == 0 then return false
 		let childAt = __Raw.wrappingAdd(markerEnd, right: 1)
-		if bytesStop(buffer, from: childAt, limit: length, sought: terminatorByte) >= length then return false
+		if bytesStop(__Raw.addressFromBits(buffer), from: childAt, limit: length, sought: terminatorByte) >= length then return false
 		var shown = 0 as Count
 		if not decimalRead(__Raw.wrappingAdd(buffer, right: childAt), valueAddress: __Raw.addressOf(shown)) then return false
 		return shown == child or shown == 0
@@ -372,7 +372,7 @@
 	function holdUntilEnded(child Count)
 		let info = allocUncounted(linuxSiginfoBytes)
 		while true 'wait'
-			let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait, arg5: noUsage)
+			let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: __Raw.addressBits(info), arg4: linuxWaitExited or linuxWaitNoWait, arg5: noUsage)
 			if not interrupted(answered) 'answered'
 				freeUncounted(info)
 				return
@@ -392,16 +392,16 @@
 	// /proc/self/exe is otherwise named "exe") and is the subreaper of what it starts.
 	function startedRecord(name String) returns Count
 		let run = allocUncounted(runRecordBytes)
-		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsNothing)
-		__Raw.storeWord(run, offset: runTracedOffset, value: unset)
-		__Raw.storeWord(run, offset: runRelayOffset, value: noRelay)
-		let shown = fieldAt(run, offset: runRelayRecordOffset)
+		__Raw.storeWord(__Raw.addressBits(run), offset: runLeadsOffset, value: childLeadsNothing)
+		__Raw.storeWord(__Raw.addressBits(run), offset: runTracedOffset, value: unset)
+		__Raw.storeWord(__Raw.addressBits(run), offset: runRelayOffset, value: noRelay)
+		let shown = fieldAt(__Raw.addressBits(run), offset: runRelayRecordOffset)
 		let length = __Raw.stringLength(name)
-		copyBytes(__Raw.stringBytes(name), target: shown, count: length)
+		copyBytes(__Raw.stringBytesAddress(name), target: __Raw.addressFromBits(shown), count: length)
 		__Raw.storeByte(shown, offset: length, value: terminatorByte)
 		_ = __Raw.syscall2(linuxSysPrctl, arg1: linuxPrSetName, arg2: shown)
 		_ = __Raw.syscall2(linuxSysPrctl, arg1: prSetChildSubreaper, arg2: 1)
-		return run
+		return __Raw.addressBits(run)
 	end 'startedRecord'
 
 	// startReaped starts the program at path, with the vector that the words the process started with hold from the argument at
@@ -415,9 +415,9 @@
 		let made = __Raw.syscall2(linuxSysPipe2, arg1: status, arg2: linuxOpenCloseOnExec)
 		if failed(made) then return made
 		prepareClone(run, given: given)
-		let vector = __Raw.wrappingAdd(processStart(), right: wordsBytes(__Raw.wrappingAdd(at, right: 1)))
+		let vector = __Raw.wrappingAdd(__Raw.addressBits(processStart()), right: wordsBytes(__Raw.wrappingAdd(at, right: 1)))
 		let envp = environmentSnapshot()
-		let pid = cloneExec(run, path: path, vector: vector, directory: noDirectory, envp: envp, writers: noForkLock, kept: everySignal)
+		let pid = cloneExec(run, path: path, vector: vector, directory: noDirectory, envp: __Raw.addressBits(envp), writers: noForkLock, kept: everySignal)
 		freeUncounted(envp)
 		closeFd(pipeFd(status, writeEnd: true))
 		if failed(pid) 'unstarted'
@@ -551,14 +551,14 @@
 		var listing = true
 		var whole = false
 		while listing 'batches'
-			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: directory, arg2: buffer, arg3: directoryBufferBytes)
+			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: directory, arg2: __Raw.addressBits(buffer), arg3: directoryBufferBytes)
 			if failed(filled) or filled == 0 'done'
 				listing = false
 				whole = filled == 0
 			end 'done' else 'batch'
 				var at = 0 as Count
 				while at < filled 'records'
-					let record = __Raw.wrappingAdd(buffer, right: at)
+					let record = __Raw.wrappingAdd(__Raw.addressBits(buffer), right: at)
 					let fd = decimalArgument(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
 					if fd != noFd and fd >= standardStreams and fd != directory and nextKept(kept, count: count, from: fd) != fd then closeFd(fd)
 					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
@@ -609,9 +609,9 @@
 	// never what the child started.
 	function reaperLoop(run Count, child Count, serverWatch Count, relay Count, program Count, signals Count)
 		let polls = allocUncounted(reaperPollCount * linuxPollFdBytes)
-		pollSet(polls, index: reaperPollProgram, fd: program)
-		pollSet(polls, index: reaperPollRelay, fd: relay)
-		pollSet(polls, index: reaperPollSignals, fd: signals)
+		pollSet(__Raw.addressBits(polls), index: reaperPollProgram, fd: program)
+		pollSet(__Raw.addressBits(polls), index: reaperPollRelay, fd: relay)
+		pollSet(__Raw.addressBits(polls), index: reaperPollSignals, fd: signals)
 		let scratch = fieldAt(run, offset: runRelayRecordOffset)
 		var released = false
 		var reapAsked = false
@@ -628,15 +628,15 @@
 		// What the child ended with, as its reap reads it.
 		var reapedStatus = 0 as Count
 		let atOnce = allocUncounted(linuxTimespecBytes)
-		__Raw.storeWord(atOnce, offset: 0, value: 0)
-		__Raw.storeWord(atOnce, offset: wordBytes, value: 0)
+		__Raw.storeWord(__Raw.addressBits(atOnce), offset: 0, value: 0)
+		__Raw.storeWord(__Raw.addressBits(atOnce), offset: wordBytes, value: 0)
 		let shortly = allocUncounted(linuxTimespecBytes)
-		__Raw.storeWord(shortly, offset: 0, value: 0)
-		__Raw.storeWord(shortly, offset: wordBytes, value: descendantPauseMicros * nanosPerMicro)
+		__Raw.storeWord(__Raw.addressBits(shortly), offset: 0, value: 0)
+		__Raw.storeWord(__Raw.addressBits(shortly), offset: wordBytes, value: descendantPauseMicros * nanosPerMicro)
 		// How long the watch of a running child that a tracer holds is waited on before the next listing: a slice that each such wait
 		// doubles.
 		let sliced = allocUncounted(linuxTimespecBytes)
-		__Raw.storeWord(sliced, offset: 0, value: 0)
+		__Raw.storeWord(__Raw.addressBits(sliced), offset: 0, value: 0)
 		var slice = endSliceNanos
 		let unreaped = allocUncounted(unreapedBytes)
 		var endedBefore = 0 as Count
@@ -648,12 +648,12 @@
 				pinned = 0
 			end 'reap'
 			var taken = 0 as Count
-			__Raw.storeWord(unreaped, offset: unreapedEndedOffset, value: 0)
-			__Raw.storeWord(unreaped, offset: unreapedRunningOffset, value: 0)
+			__Raw.storeWord(__Raw.addressBits(unreaped), offset: unreapedEndedOffset, value: 0)
+			__Raw.storeWord(__Raw.addressBits(unreaped), offset: unreapedRunningOffset, value: 0)
 			var refused = unset
-			let listed = reapOthers(pinned, takenAddress: __Raw.addressOf(taken), unreapedAddress: unreaped if childlessAsked else 0, refusedAddress: __Raw.addressOf(refused))
+			let listed = reapOthers(pinned, takenAddress: __Raw.addressOf(taken), unreapedAddress: __Raw.addressBits(unreaped) if childlessAsked else 0, refusedAddress: __Raw.addressOf(refused))
 			listingPause = noPause if refused == unset else pauseAfter(listingPause)
-			let ended = __Raw.loadWord(unreaped, offset: unreapedEndedOffset)
+			let ended = __Raw.loadWord(__Raw.addressBits(unreaped), offset: unreapedEndedOffset)
 			let newlyEnded = ended != endedBefore
 			endedBefore = ended
 			let onlyEnded = listed == __Raw.wrappingAdd(childrenHeld(pinned), right: ended)
@@ -671,48 +671,48 @@
 				releaseAnswered = released
 			end 'answer'
 			if released and pinned == 0 and childless then exitProcess(0)
-			var timeout = atOnce if taken != 0 and onlyEnded else noTimeout
+			var timeout = __Raw.addressBits(atOnce) if taken != 0 and onlyEnded else noTimeout
 			var watch = unpolledFd
 			// Where the held child still runs, its SIGCHLD wakes the loop.
 			if childlessAsked and relayed 'awaited'
-				let running = __Raw.loadWord(unreaped, offset: unreapedRunningOffset)
+				let running = __Raw.loadWord(__Raw.addressBits(unreaped), offset: unreapedRunningOffset)
 				if taken != 0 or newlyEnded 'relist'
-					timeout = atOnce
+					timeout = __Raw.addressBits(atOnce)
 				end 'relist' else if running != 0 'runs'
 					let opened = pidfdOpened(running)
 					if failed(opened) 'unwatched'
-						timeout = shortly
+						timeout = __Raw.addressBits(shortly)
 					end 'unwatched' else 'watched'
 						watch = opened
 						// The pidfd of a process that a tracer holds may tell of no end of it (endedUncollected).
 						if tracedProcess(running) 'held'
-							__Raw.storeWord(sliced, offset: wordBytes, value: slice)
-							timeout = sliced
+							__Raw.storeWord(__Raw.addressBits(sliced), offset: wordBytes, value: slice)
+							timeout = __Raw.addressBits(sliced)
 							slice = nextSlice(slice)
 						end 'held'
 					end 'watched'
 				end 'runs' else 'unsaid'
-					timeout = shortly
+					timeout = __Raw.addressBits(shortly)
 				end 'unsaid'
 			end 'awaited'
 			let pause = serverPause if listingPause == noPause or (serverPause != noPause and serverPause < listingPause) else listingPause
 			if timeout == noTimeout and pause != noPause 'unsettled'
-				__Raw.storeWord(sliced, offset: wordBytes, value: pause)
-				timeout = sliced
+				__Raw.storeWord(__Raw.addressBits(sliced), offset: wordBytes, value: pause)
+				timeout = __Raw.addressBits(sliced)
 			end 'unsettled'
-			pollSet(polls, index: reaperPollChild, fd: watch)
-			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
+			pollSet(__Raw.addressBits(polls), index: reaperPollChild, fd: watch)
+			let ready = __Raw.syscall5(linuxSysPpoll, arg1: __Raw.addressBits(polls), arg2: reaperPollCount, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
 			if watch != unpolledFd then closeFd(watch)
 			if not failed(ready) 'woken'
-				if pollAnswered(polls, index: reaperPollProgram) 'programEnded'
+				if pollAnswered(__Raw.addressBits(polls), index: reaperPollProgram) 'programEnded'
 					treeEndedForGood()
 					exitProcess(0)
 				end 'programEnded'
-				let signalled = pollAnswered(polls, index: reaperPollSignals)
+				let signalled = pollAnswered(__Raw.addressBits(polls), index: reaperPollSignals)
 				if signalled then drainSignals(signals, buffer: scratch)
 				if relayed then serverPause = noPause
 				if not relayed and (signalled or serverPause != noPause) then foreignServerLooked(serverWatch, child: child, statusAddress: __Raw.addressOf(serverStatus), pauseAddress: __Raw.addressOf(serverPause))
-				if pollAnswered(polls, index: reaperPollRelay) 'asked'
+				if pollAnswered(__Raw.addressBits(polls), index: reaperPollRelay) 'asked'
 					let asked = relayAsked(relay, buffer: scratch)
 					if asked == relayAskedReap then reapAsked = true
 					if asked == relayAskedChildless 'childlessAsked'
@@ -722,11 +722,11 @@
 					if asked == relayAskedRelease 'released'
 						released = true
 						childlessAsked = false
-						pollSet(polls, index: reaperPollRelay, fd: unpolledFd)
+						pollSet(__Raw.addressBits(polls), index: reaperPollRelay, fd: unpolledFd)
 					end 'released'
 				end 'asked'
 			end 'woken' else if not interrupted(ready) 'unpolled'
-				sleepMicros(__Raw.threadContext(), micros: descendantPauseMicros)
+				sleepMicros(__Raw.threadContextRecord(), micros: descendantPauseMicros)
 			end 'unpolled'
 		end 'serve'
 	end 'reaperLoop'
@@ -739,7 +739,7 @@
 			var forNow = unset
 			_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false, forNowAddress: __Raw.addressOf(forNow))
 			if forNow == unset or deadlinePassed(deadline, now: monotonicNanos()) then return
-			sleepMicros(__Raw.threadContext(), micros: descendantPauseMicros)
+			sleepMicros(__Raw.threadContextRecord(), micros: descendantPauseMicros)
 		end 'ends'
 	end 'treeEndedForGood'
 
@@ -814,7 +814,7 @@
 	// or the kernel's, where no test does.
 	function statusPlanted(status Count) returns Count
 		let text = __Raw.frameBuffer(plantedStatusBytes)
-		let length = osEnvironmentBytes(reaperStatusVariable, room: text, capacity: plantedStatusBytes - 1)
+		let length = osEnvironmentBytes(reaperStatusVariable, room: __Raw.addressFromBits(text), capacity: plantedStatusBytes - 1)
 		if length == 0 then return status
 		__Raw.storeByte(text, offset: length, value: terminatorByte)
 		var planted = 0 as Count
@@ -828,9 +828,9 @@
 	// unreaped, and says whether it did.
 	function childStatusRelayed(record Count, relay Count, child Count, serverWatch Count, serverStatus Count) returns bool
 		let info = allocUncounted(linuxSiginfoBytes)
-		let ended = childEnded(child, info: info, options: linuxWaitNoWait, usage: fieldAt(record, offset: relayStatusRusageOffset))
+		let ended = childEnded(child, info: __Raw.addressBits(info), options: linuxWaitNoWait, usage: fieldAt(record, offset: relayStatusRusageOffset))
 		if ended 'ended'
-			__Raw.storeWord(record, offset: 0, value: statusTold(statusPlanted(waitStatusOfSiginfo(info)), serverStatus: serverStatus) or (serverStatusMark(serverWatch, child: child) if serverStatus == noServerStatus else 0))
+			__Raw.storeWord(record, offset: 0, value: statusTold(statusPlanted(waitStatusOfSiginfo(__Raw.addressBits(info))), serverStatus: serverStatus) or (serverStatusMark(serverWatch, child: child) if serverStatus == noServerStatus else 0))
 			_ = relaySend(relay, record: record, length: relayStatusBytes)
 		end 'ended'
 		freeUncounted(info)
@@ -874,7 +874,7 @@
 		let token = startWord(1 + launchTokenIndex)
 		let run = startedRecord(launcherName)
 		let untaken = takeStreams(run, given: ownStreams)
-		if untaken != 0 then launchFailed(cStringOf(nullDeviceName) if (untaken and nullDeviceMark) != 0 else path, errno: untaken and failureCodeMask, errors: stderrFd, token: token)
+		if untaken != 0 then launchFailed(__Raw.addressBits(cStringOf(nullDeviceName)) if (untaken and nullDeviceMark) != 0 else path, errno: untaken and failureCodeMask, errors: stderrFd, token: token)
 		// Past the streams, so that it takes the place of none that was closed.
 		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
 		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: childStream(run, stream: stderrFd), token: token)
@@ -918,7 +918,7 @@
 	// isVerb is whether the zero-terminated argument at an address is the verb's name.
 	function isVerb(argument Count, name String) returns bool
 		let length = __Raw.stringLength(name)
-		return cLength(argument) == length and bytesEqual(argument, other: __Raw.stringBytes(name), count: length)
+		return cLength(__Raw.addressFromBits(argument)) == length and bytesEqual(__Raw.addressFromBits(argument), other: __Raw.stringBytesAddress(name), count: length)
 	end 'isVerb'
 
 	// launcherOfToken is whether a process of /proc is a launcher given a token (its command line is the launcher's path, then the
@@ -926,21 +926,21 @@
 	function launcherOfToken(token Count, pidAddress Count) returns bool
 		let directory = openPath(procDirectory, flags: linuxOpenDirectory, mode: 0)
 		if failed(directory) then return false
-		let tokenLength = cLength(token)
+		let tokenLength = cLength(__Raw.addressFromBits(token))
 		let listing = allocUncounted(directoryBufferBytes)
 		let command = allocUncounted(askCommandBytes)
 		var found = false
 		var reading = true
 		while reading 'batches'
-			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: directory, arg2: listing, arg3: directoryBufferBytes)
+			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: directory, arg2: __Raw.addressBits(listing), arg3: directoryBufferBytes)
 			if failed(filled) or filled == 0 'done'
 				reading = false
 			end 'done' else 'batch'
 				var at = 0 as Count
 				while at < filled and not found 'records'
-					let record = __Raw.wrappingAdd(listing, right: at)
+					let record = __Raw.wrappingAdd(__Raw.addressBits(listing), right: at)
 					let pid = decimalArgument(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
-					if pid != noFd and launcherHolds(pid, command: command, token: token, tokenLength: tokenLength) 'launcher'
+					if pid != noFd and launcherHolds(pid, command: __Raw.addressBits(command), token: token, tokenLength: tokenLength) 'launcher'
 						__Raw.storeWord(pidAddress, offset: 0, value: pid)
 						found = true
 					end 'launcher'
@@ -965,9 +965,9 @@
 		if not commandMarker(command, length: length, atAddress: __Raw.addressOf(markerAt), endAddress: __Raw.addressOf(markerEnd)) then return false
 		if not launchMarkerOf(__Raw.wrappingAdd(command, right: markerAt), length: __Raw.wrappingSub(markerEnd, right: markerAt)) then return false
 		let tokenAt = __Raw.wrappingAdd(markerEnd, right: 1)
-		let tokenEnd = bytesStop(command, from: tokenAt, limit: length, sought: terminatorByte)
+		let tokenEnd = bytesStop(__Raw.addressFromBits(command), from: tokenAt, limit: length, sought: terminatorByte)
 		if tokenEnd >= length or __Raw.wrappingSub(tokenEnd, right: tokenAt) != tokenLength then return false
-		return bytesEqual(__Raw.wrappingAdd(command, right: tokenAt), other: token, count: tokenLength)
+		return bytesEqual(__Raw.addressFromBits(__Raw.wrappingAdd(command, right: tokenAt)), other: __Raw.addressFromBits(token), count: tokenLength)
 	end 'launcherHolds'
 
 	// startsNoRun is whether the process of an id is a run's reaper or WSL's launcher, of a form that serves a program: a subreaper
@@ -975,12 +975,12 @@
 	// whose program has ended (adoptChild). A process that is gone is neither.
 	function startsNoRun(pid Count) returns bool
 		let command = allocUncounted(askCommandBytes)
-		let length = commandRead(pid, command: command)
+		let length = commandRead(pid, command: __Raw.addressBits(command))
 		var markerAt = 0 as Count
 		var markerEnd = 0 as Count
 		var serves = false
-		if commandMarker(command, length: length, atAddress: __Raw.addressOf(markerAt), endAddress: __Raw.addressOf(markerEnd)) 'marked'
-			let marker = __Raw.wrappingAdd(command, right: markerAt)
+		if commandMarker(__Raw.addressBits(command), length: length, atAddress: __Raw.addressOf(markerAt), endAddress: __Raw.addressOf(markerEnd)) 'marked'
+			let marker = __Raw.wrappingAdd(__Raw.addressBits(command), right: markerAt)
 			let markerLength = __Raw.wrappingSub(markerEnd, right: markerAt)
 			serves = markerOfLength(marker, length: markerLength, name: reaperName) or launchMarkerOf(marker, length: markerLength)
 		end 'marked'
@@ -992,7 +992,7 @@
 	// failure of the open or the read where the process is gone.
 	function commandRead(pid Count, command Count) returns Count
 		let path = __Raw.frameBuffer(procPathBytes)
-		let fd = openPathBytes(path, length: cLength(procPath(path, pid: pid, tail: cmdlineSuffix)), flags: linuxOpenReadOnly, mode: 0)
+		let fd = openPathBytes(path, length: cLength(__Raw.addressFromBits(procPath(path, pid: pid, tail: cmdlineSuffix))), flags: linuxOpenReadOnly, mode: 0)
 		if failed(fd) then return fd
 		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: command, arg3: askCommandBytes)
 		closeFd(fd)
@@ -1003,9 +1003,9 @@
 	// marker, ended by its NUL within what was read, and stores where it starts and where its NUL is at two addresses.
 	function commandMarker(command Count, length Count, atAddress Count, endAddress Count) returns bool
 		if failed(length) then return false
-		let markerAt = __Raw.wrappingAdd(bytesStop(command, from: 0, limit: length, sought: terminatorByte), right: 1)
+		let markerAt = __Raw.wrappingAdd(bytesStop(__Raw.addressFromBits(command), from: 0, limit: length, sought: terminatorByte), right: 1)
 		if markerAt >= length then return false
-		let markerEnd = bytesStop(command, from: markerAt, limit: length, sought: terminatorByte)
+		let markerEnd = bytesStop(__Raw.addressFromBits(command), from: markerAt, limit: length, sought: terminatorByte)
 		if markerEnd >= length then return false
 		__Raw.storeWord(atAddress, offset: 0, value: markerAt)
 		__Raw.storeWord(endAddress, offset: 0, value: markerEnd)
@@ -1028,21 +1028,21 @@
 	// exited 126 or 127 by itself; it exits as a shell's exec does.
 	function launchFailed(path Count, errno Count, errors Count, token Count)
 		let slot = __Raw.frameBuffer(slotBytes)
-		initSlot(slot, handle: errors)
-		writeText(slot, text: launchFailedPrefix)
-		_ = writeSlot(slot, data: path, length: cLength(path))
-		writeText(slot, text: launchFailedErrno)
-		writeNumber(slot, n: errno, unsigned: true)
-		writeText(slot, text: launchFailedEnd)
+		initSlot(__Raw.addressFromBits(slot), handle: errors)
+		writeText(__Raw.addressFromBits(slot), text: launchFailedPrefix)
+		_ = writeSlot(__Raw.addressFromBits(slot), data: __Raw.addressFromBits(path), length: cLength(__Raw.addressFromBits(path)))
+		writeText(__Raw.addressFromBits(slot), text: launchFailedErrno)
+		writeNumber(__Raw.addressFromBits(slot), n: errno, unsigned: true)
+		writeText(__Raw.addressFromBits(slot), text: launchFailedEnd)
 		launchNumber(slot, prefix: launchFailedReport, n: errno, token: token)
 		exitProcess(launchNotFoundExitCode if errno == linuxEnoent else launchUnexecutedExitCode)
 	end 'launchFailed'
 
 	function launchNumber(slot Count, prefix String, n Count, token Count)
 		let report = __Raw.frameBuffer(launchNumberReportBytes)
-		let reportEnd = storeNextDecimal(report, offset: storeNextText(report, offset: 0, text: prefix), n: n)
+		let reportEnd = storeNextDecimal(__Raw.addressFromBits(report), offset: storeNextText(__Raw.addressFromBits(report), offset: 0, text: prefix), n: n)
 		__Raw.storeByte(report, offset: reportEnd, value: lineFeedByte)
-		writeFramedLines(slot, report: report, length: __Raw.wrappingAdd(reportEnd, right: 1), token: token, tokenLength: cLength(token))
+		writeFramedLines(slot, report: report, length: __Raw.wrappingAdd(reportEnd, right: 1), token: token, tokenLength: cLength(__Raw.addressFromBits(token)))
 	end 'launchNumber'
 
 	// launchLoop serves the program until it has ended, and then ends the launcher as it ended (endAsProgram), once the ending form
@@ -1075,7 +1075,7 @@
 					let signal = signalOf(status)
 					if signal != noSignal 'signalled'
 						let slot = __Raw.frameBuffer(slotBytes)
-						initSlot(slot, handle: errors)
+						initSlot(__Raw.addressFromBits(slot), handle: errors)
 						launchNumber(slot, prefix: launchSignalReport, n: signal, token: reporting)
 					end 'signalled'
 				end 'atTheExit'
@@ -1140,8 +1140,8 @@
 		_ = belowEnded(osProcessId(), errors: errors, token: token, eachFramed: false)
 		if token == noToken then return
 		let slot = __Raw.frameBuffer(slotBytes)
-		initSlot(slot, handle: errors)
-		writeFramedLines(slot, report: __Raw.stringBytes(launchDeadlineReport), length: __Raw.stringLength(launchDeadlineReport), token: token, tokenLength: cLength(token))
+		initSlot(__Raw.addressFromBits(slot), handle: errors)
+		writeFramedLines(slot, report: __Raw.stringBytes(launchDeadlineReport), length: __Raw.stringLength(launchDeadlineReport), token: token, tokenLength: cLength(__Raw.addressFromBits(token)))
 	end 'deadlineEnded'
 
 	// What belowEnded came to.
@@ -1172,10 +1172,10 @@
 		if token != noToken and eachFramed 'framed'
 			let length = foundReport(found, report: 0, capacity: 0)
 			let report = allocUncounted(__Raw.wrappingAdd(length, right: 1))
-			_ = foundReport(found, report: report, capacity: length)
+			_ = foundReport(found, report: __Raw.addressBits(report), capacity: length)
 			let slot = __Raw.frameBuffer(slotBytes)
-			initSlot(slot, handle: errors)
-			writeFramedLines(slot, report: report, length: length, token: token, tokenLength: cLength(token))
+			initSlot(__Raw.addressFromBits(slot), handle: errors)
+			writeFramedLines(slot, report: __Raw.addressBits(report), length: length, token: token, tokenLength: cLength(__Raw.addressFromBits(token)))
 			freeUncounted(report)
 		end 'framed'
 		if token != noToken and verdict != leftEnded then launchEndIncomplete(errors, verdict: verdict, unended: unended, refused: refused)
@@ -1190,22 +1190,22 @@
 	// then the error of a signal that the system refused a process left running (refused, an OsErrorCode), where there is one.
 	function launchEndIncomplete(errors Count, verdict Count, unended Count, refused Count)
 		let slot = __Raw.frameBuffer(slotBytes)
-		initSlot(slot, handle: errors)
+		initSlot(__Raw.addressFromBits(slot), handle: errors)
 		if verdict == leftUnlisted 'unlisted'
-			writeText(slot, text: launchUnlistedMessage)
+			writeText(__Raw.addressFromBits(slot), text: launchUnlistedMessage)
 		end 'unlisted' else if verdict == leftUnfinished 'unfinished'
-			writeText(slot, text: launchUnfinishedMessage)
+			writeText(__Raw.addressFromBits(slot), text: launchUnfinishedMessage)
 		end 'unfinished' else if verdict == leftSurvived 'survived'
-			writeText(slot, text: launchSurvivedPrefix)
-			writeNumber(slot, n: unended, unsigned: true)
-			writeText(slot, text: launchSurvivedSuffix)
+			writeText(__Raw.addressFromBits(slot), text: launchSurvivedPrefix)
+			writeNumber(__Raw.addressFromBits(slot), n: unended, unsigned: true)
+			writeText(__Raw.addressFromBits(slot), text: launchSurvivedSuffix)
 		end 'survived' else 'complete'
 			panic("the launcher reports an end that was complete as one that was not")
 		end 'complete'
 		if refused == 0 then return
-		writeText(slot, text: launchRefusedPrefix)
-		writeNumber(slot, n: refused, unsigned: true)
-		writeText(slot, text: launchFailedEnd)
+		writeText(__Raw.addressFromBits(slot), text: launchRefusedPrefix)
+		writeNumber(__Raw.addressFromBits(slot), n: refused, unsigned: true)
+		writeText(__Raw.addressFromBits(slot), text: launchFailedEnd)
 	end 'launchEndIncomplete'
 
 	// endAsProgram ends the launcher as its program ended: with its exit code, or by the signal that ended
@@ -1257,7 +1257,7 @@
 		var child = 0 as Count
 		var reading = true
 		while reading 'reads'
-			let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: text, arg3: childrenFileBytes)
+			let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.addressBits(text), arg3: childrenFileBytes)
 			if failed(length) 'unread'
 				if refusedForNow(errnoOf(length)) then __Raw.storeWord(refusedAddress, offset: 0, value: set)
 				left = __Raw.wrappingAdd(left, right: 1)
@@ -1266,7 +1266,7 @@
 				reading = false
 			end 'done' else 'read'
 				for at in 0 upto length 'bytes'
-					let byte = __Raw.loadByte(text, offset: at)
+					let byte = __Raw.loadByte(__Raw.addressBits(text), offset: at)
 					if isDigit(byte) 'digit'
 						child = decimalStep(child, digit: byte)
 					end 'digit' else if child != 0 'id'
@@ -1298,8 +1298,8 @@
 	// tree holds, is counted, and any other runs.
 	function noteUnreaped(child Count, unreapedAddress Count)
 		let scratch = allocUncounted(statScratchBytes)
-		let read = statRead(child, scratch: scratch)
-		if processShowsEnded(fieldAt(scratch, offset: detailsStatBytes), read: read, pid: child) 'ended'
+		let read = statRead(child, scratch: __Raw.addressBits(scratch))
+		if processShowsEnded(fieldAt(__Raw.addressBits(scratch), offset: detailsStatBytes), read: read, pid: child) 'ended'
 			__Raw.storeWord(unreapedAddress, offset: unreapedEndedOffset, value: __Raw.wrappingAdd(__Raw.loadWord(unreapedAddress, offset: unreapedEndedOffset), right: 1))
 		end 'ended' else 'runs'
 			__Raw.storeWord(unreapedAddress, offset: unreapedRunningOffset, value: child)

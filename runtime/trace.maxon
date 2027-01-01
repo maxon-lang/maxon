@@ -119,75 +119,71 @@ enum SignalRegister
 	fp
 end 'SignalRegister'
 
-// stoppedRegister is a register of the code that a fault or a signal stopped: on Linux and macOS from the signal's context, on
-// Windows from the CONTEXT the vectored handler was given.
-function stoppedRegister(registers Count, register SignalRegister) returns Count
-	#if os(Linux) or os(macOS)
-		return __Raw.loadWord(signalRegisterAddress(registers, register: register), offset: 0)
-	#endif
-	#if os(Windows)
-		return match register 'register'
-			pc gives __Raw.loadWord(registers, offset: windowsContextRipOffset)
-			sp gives __Raw.loadWord(registers, offset: windowsContextRspOffset)
-			fp gives __Raw.loadWord(registers, offset: windowsContextRbpOffset)
-		end 'register'
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'stoppedRegister'
+#if not os(Wasi)
+	// stoppedRegister is a register of the code that a fault or a signal stopped: on Linux and macOS from the signal's context, on
+	// Windows from the CONTEXT the vectored handler was given.
+	function stoppedRegister(registers Count, register SignalRegister) returns Count
+		#if os(Linux) or os(macOS)
+			return __Raw.loadWord(signalRegisterAddress(registers, register: register), offset: 0)
+		#endif
+		#if os(Windows)
+			return match register 'register'
+				pc gives __Raw.loadWord(registers, offset: windowsContextRipOffset)
+				sp gives __Raw.loadWord(registers, offset: windowsContextRspOffset)
+				fp gives __Raw.loadWord(registers, offset: windowsContextRbpOffset)
+			end 'register'
+		#endif
+	end 'stoppedRegister'
 
-// threadStack is whether the stack of context's thread holds an address of live stack, and what a walk of the records above it may
-// read, a low end up to a high one, nothing where it does not. The guard counts as the stack's, since an overflow leaves the stack pointer there,
-// but low is past it. Nothing below a live address is sure to be there: on Windows the system commits a stack as it grows, and no word
-// tells the guard of a thread's own (contextStackGuardOffset is 0). The top is contextStackRootOffset, below which every return address
-// is into the program's code.
-function threadStack(context Count, live Count) returns (bool, Count, Count)
-	#if os(Windows) or os(Linux) or os(macOS)
-		let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
-		let floor = __Raw.wrappingAdd(guard, right: stackGuardBytes)
-		let top = __Raw.loadWord(context, offset: contextStackRootOffset)
-		let held = live >= guard and live <= top
-		return (held, live if live > floor else floor, top if held else noStackTop)
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'threadStack'
+	// threadStack is whether the stack of context's thread holds an address of live stack, and what a walk of the records above it may
+	// read, a low end up to a high one, nothing where it does not. The guard counts as the stack's, since an overflow leaves the stack pointer there,
+	// but low is past it. Nothing below a live address is sure to be there: on Windows the system commits a stack as it grows, and no word
+	// tells the guard of a thread's own (contextStackGuardOffset is 0). The top is contextStackRootOffset, below which every return address
+	// is into the program's code.
+	function threadStack(context Count, live Count) returns (bool, Count, Count)
+		#if os(Windows) or os(Linux) or os(macOS)
+			let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
+			let floor = __Raw.wrappingAdd(guard, right: stackGuardBytes)
+			let top = __Raw.loadWord(context, offset: contextStackRootOffset)
+			let held = live >= guard and live <= top
+			return (held, live if live > floor else floor, top if held else noStackTop)
+		#endif
+	end 'threadStack'
 
-// failedStackHolds is threadStack for the list of a failure, whose stack pointer may be the stack's from below its guard (pastLowEnd), g being
-// the green thread that the thread names.
-function failedStackHolds(context Count, g Count, live Count) returns (bool, Count, Count)
-	let (held, low, high) = threadStack(context, live: live)
-	if held then return (true, low, high)
-	if not pastLowEnd(context, g: g, live: live) then return (false, low, high)
-	return (true, low, __Raw.loadWord(context, offset: contextStackRootOffset))
-end 'failedStackHolds'
+	// failedStackHolds is threadStack for the list of a failure, whose stack pointer may be the stack's from below its guard (pastLowEnd), g being
+	// the green thread that the thread names.
+	function failedStackHolds(context Count, g Count, live Count) returns (bool, Count, Count)
+		let (held, low, high) = threadStack(context, live: live)
+		if held then return (true, low, high)
+		if not pastLowEnd(context, g: g, live: live) then return (false, low, high)
+		return (true, low, __Raw.loadWord(context, offset: contextStackRootOffset))
+	end 'failedStackHolds'
 
-// pastLowEnd is whether a stack pointer below the guard of the own stack of context's thread is that stack's: code of the system's that
-// takes a frame of many pages and touches none on the way down has it there at an overflow. It is not where it lies on the thread's signal
-// stack or in the guard below that, since a handler runs there.
-//
-// A thread in a call that was made on its green thread g's stack, or on its own by the scheduler while the thread names g, is on its own,
-// however far down. One that names no green thread may have yet to switch off the stack of the one that it named last, so there the
-// stack pointer has to be as near to the guard as that of a fault that is a stack overflow (stackFaultReach). A green thread's stack that lies as near below the guard is still taken for the thread's
-// own: the list then reads the own stack from the guard up, which a frame pointer into the green one's leads nowhere in.
-function pastLowEnd(context Count, g Count, live Count) returns bool
-	#if os(Linux) or os(macOS)
-		let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
-		if live >= guard then return false
-		if g == noGreen 'unnamed'
-			if __Raw.wrappingSub(guard, right: live) > stackFaultReach then return false
-		end 'unnamed' else if not leftGreenStack(context, g: g) 'stays'
-			let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
-			if not recordedCall(context) or called < guard or called > __Raw.loadWord(context, offset: contextStackRootOffset) then return false
-		end 'stays'
-		let signals = __Raw.loadWord(context, offset: contextSignalStackOffset)
-		return signals == noStack or live < __Raw.wrappingSub(signals, right: stackGuardBytes) or live > __Raw.wrappingAdd(signals, right: faultStackGuarantee)
-	#else
-		return false
-	#endif
-end 'pastLowEnd'
+	// pastLowEnd is whether a stack pointer below the guard of the own stack of context's thread is that stack's: code of the system's that
+	// takes a frame of many pages and touches none on the way down has it there at an overflow. It is not where it lies on the thread's signal
+	// stack or in the guard below that, since a handler runs there.
+	//
+	// A thread in a call that was made on its green thread g's stack, or on its own by the scheduler while the thread names g, is on its own,
+	// however far down. One that names no green thread may have yet to switch off the stack of the one that it named last, so there the
+	// stack pointer has to be as near to the guard as that of a fault that is a stack overflow (stackFaultReach). A green thread's stack that lies as near below the guard is still taken for the thread's
+	// own: the list then reads the own stack from the guard up, which a frame pointer into the green one's leads nowhere in.
+	function pastLowEnd(context Count, g Count, live Count) returns bool
+		#if os(Linux) or os(macOS)
+			let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
+			if live >= guard then return false
+			if g == noGreen 'unnamed'
+				if __Raw.wrappingSub(guard, right: live) > stackFaultReach then return false
+			end 'unnamed' else if not leftGreenStack(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g)) 'stays'
+				let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+				if not recordedCall(__Raw.addressFromBits(context)) or called < guard or called > __Raw.loadWord(context, offset: contextStackRootOffset) then return false
+			end 'stays'
+			let signals = __Raw.loadWord(context, offset: contextSignalStackOffset)
+			return signals == noStack or live < __Raw.wrappingSub(signals, right: stackGuardBytes) or live > __Raw.wrappingAdd(signals, right: faultStackGuarantee)
+		#else
+			return false
+		#endif
+	end 'pastLowEnd'
+#endif
 
 // RunningStack is which of the running thread's stacks holds an address: its green thread's, with what a call of the green thread uses
 // of the thread's own (rt.hostCall, rt.onWorkerStack), or its own.
@@ -197,73 +193,77 @@ enum RunningStack
 	neither
 end 'RunningStack'
 
-// greenStackHolds is the bounds of threadStack of the stack of the green thread g, and throws where it does not hold the address.
-// Its bounds are its switch record's (switchedStackSpan), since the thread that runs it may be off that stack. The top is the
-// stack's too: on arm64 the stack pointer of a green thread that has yet to run stands there until its first function makes a frame.
-function greenStackHolds(g Count, live Count) returns (Count, Count) throws Miss
-	let span = switchedStackSpan(g)
-	if live < spanLow(span) or live > spanEnd(span) then throw Miss.notFound
-	return (live, spanEnd(span))
-end 'greenStackHolds'
+#if not os(Wasi)
+	// greenStackHolds is the bounds of threadStack of the stack of the green thread g, and throws where it does not hold the address.
+	// Its bounds are its switch record's (switchedStackSpan), since the thread that runs it may be off that stack. The top is the
+	// stack's too: on arm64 the stack pointer of a green thread that has yet to run stands there until its first function makes a frame.
+	function greenStackHolds(g Count, live Count) returns (Count, Count) throws Miss
+		let span = switchedStackSpan(__Raw.addressFromBits(g))
+		if live < spanLow(span) or live > spanEnd(span) then throw Miss.notFound
+		return (live, spanEnd(span))
+	end 'greenStackHolds'
 
-// runningStack is threadStack of either stack of the running thread, its green thread's (greenStackHolds) or its own (failedStackHolds).
-//
-// While a call has left the green thread's stack (leftGreenStack), what runs on the thread's own is the call's, below the frame record that
-// it makes there (workerFrame), which is then the bound above: a walk that comes to it goes on in the green thread's stack
-// (nextFrameRecord). On x64 the stack pointer is above that record from its load to the push that starts the record, and nothing lies
-// between the two bounds.
-function runningStack(live Count) returns (RunningStack, Count, Count)
-	let context = __Raw.threadContext()
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g != noGreen 'green'
-		if let bounds = try greenStackHolds(g, live: live) 'held'
-			let (from, top) = bounds
-			return (RunningStack.green, from, top)
-		end 'held'
-	end 'green'
-	let (held, low, high) = failedStackHolds(context, g: g, live: live)
-	if not held then return (RunningStack.neither, low, high)
-	let bound = threadBound(context, g: g)
-	return (RunningStack.green if g != noGreen and leftGreenStack(context, g: g) else RunningStack.thread, low, bound)
-end 'runningStack'
+	// runningStack is threadStack of either stack of the running thread, its green thread's (greenStackHolds) or its own (failedStackHolds).
+	//
+	// While a call has left the green thread's stack (leftGreenStack), what runs on the thread's own is the call's, below the frame record that
+	// it makes there (workerFrame), which is then the bound above: a walk that comes to it goes on in the green thread's stack
+	// (nextFrameRecord). On x64 the stack pointer is above that record from its load to the push that starts the record, and nothing lies
+	// between the two bounds.
+	function runningStack(live Count) returns (RunningStack, Count, Count)
+		let context = __Raw.threadContext()
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		if g != noGreen 'green'
+			if let bounds = try greenStackHolds(g, live: live) 'held'
+				let (from, top) = bounds
+				return (RunningStack.green, from, top)
+			end 'held'
+		end 'green'
+		let (held, low, high) = failedStackHolds(context, g: g, live: live)
+		if not held then return (RunningStack.neither, low, high)
+		let bound = threadBound(context, g: g)
+		return (RunningStack.green if g != noGreen and leftGreenStack(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g)) else RunningStack.thread, low, bound)
+	end 'runningStack'
 
-// threadBound is what the frame records on the own stack of context's thread lie below: the record of the call that left the stack of the
-// green thread g, where one did, and else the stack's root.
-function threadBound(context Count, g Count) returns Count
-	let root = __Raw.loadWord(context, offset: contextStackRootOffset)
-	if g == noGreen or not leftGreenStack(context, g: g) then return root
-	let made = workerFrame(context)
-	return made if made < root else root
-end 'threadBound'
+	// threadBound is what the frame records on the own stack of context's thread lie below: the record of the call that left the stack of the
+	// green thread g, where one did, and else the stack's root.
+	function threadBound(context Count, g Count) returns Count
+		let root = __Raw.loadWord(context, offset: contextStackRootOffset)
+		if g == noGreen or not leftGreenStack(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g)) then return root
+		let made = workerFrame(context)
+		return made if made < root else root
+	end 'threadBound'
+#endif
 
 // recordedCall is whether the thread of a context has a system record: it is in the system's code, or in a function that runs on the
 // worker's stack.
-function recordedCall(context Count) returns bool
-	return __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordPcOffset) != noReturn
+function recordedCall(context __Address) returns bool
+	return __Raw.loadAcquireAt(context, offset: contextSystemRecordOffset + systemRecordPcOffset) != noReturn
 end 'recordedCall'
 
 // leftGreenStack is whether the call that the record of a context's thread is of was made on the stack of a green thread. The scheduler's
 // own calls are not, though the thread still names the green thread that it has just switched from (stopFinding).
-function leftGreenStack(context Count, g Count) returns bool
-	return recordedCall(context) and onStackOf(g, address: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset))
+function leftGreenStack(context __Address, g __Address) returns bool
+	return recordedCall(context) and onStackOf(g, address: __Raw.loadAddress(context, offset: contextSystemRecordOffset + systemRecordSpOffset))
 end 'leftGreenStack'
 
 // onStackOf is whether an address is of a green thread's stack.
-function onStackOf(g Count, address Count) returns bool
+function onStackOf(g __Address, address __Address) returns bool
 	let span = switchedStackSpan(g)
-	return address >= spanLow(span) and address <= spanEnd(span)
+	return __Raw.addressBits(address) >= spanLow(span) and __Raw.addressBits(address) <= spanEnd(span)
 end 'onStackOf'
 
-// workerFrame is the address of the frame record that a call which leaves the running green thread's stack runs with on the thread's
-// own, below the stack pointer that the switch to the green thread kept.
-function workerFrame(context Count) returns Count
-	#if arch(arm64)
-		let below = workerFrameBelowArm64
-	#else
-		let below = workerFrameBelowX64
-	#endif
-	return __Raw.wrappingSub(__Raw.loadWord(threadSwitch(context), offset: switchSpOffset), right: below)
-end 'workerFrame'
+#if not os(Wasi)
+	// workerFrame is the address of the frame record that a call which leaves the running green thread's stack runs with on the thread's
+	// own, below the stack pointer that the switch to the green thread kept.
+	function workerFrame(context Count) returns Count
+		#if arch(arm64)
+			let below = workerFrameBelowArm64
+		#else
+			let below = workerFrameBelowX64
+		#endif
+		return __Raw.wrappingSub(__Raw.loadWord(__Raw.addressBits(threadSwitch(__Raw.addressFromBits(context))), offset: switchSpOffset), right: below)
+	end 'workerFrame'
+#endif
 
 // mostNestedDoors is far past the doors that a thread uses in one another.
 let mostNestedDoors = 64 as Count
@@ -285,479 +285,486 @@ enum DoorStack
 	neither
 end 'DoorStack'
 
-// doorStack is which stack of context's thread holds the bytes from low up to past. A word there may be read. On Windows, where no word
-// tells how far down a thread's own stack is committed (threadStack), it is so from the frame of the running code up, and context has to be
-// the running thread's: a sample, which walks another's, starts on the green thread's stack. The thread's own is looked at up to top.
-function doorStack(context Count, low Count, past Count, top Count) returns DoorStack
-	#if os(Linux) or os(macOS)
-		let signals = __Raw.loadWord(context, offset: contextSignalStackOffset)
-		if signals != noStack and low >= signals and low <= past and past <= __Raw.wrappingAdd(signals, right: faultStackGuarantee) then return DoorStack.signal
-		let floor = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextStackGuardOffset), right: stackGuardBytes)
-	#else
-		let floor = __Raw.frameBuffer(wordBytes)
-	#endif
-	return DoorStack.own if low >= floor and low <= past and past <= top else DoorStack.neither
-end 'doorStack'
+#if not os(Wasi)
+	// doorStack is which stack of context's thread holds the bytes from low up to past. A word there may be read. On Windows, where no word
+	// tells how far down a thread's own stack is committed (threadStack), it is so from the frame of the running code up, and context has to be
+	// the running thread's: a sample, which walks another's, starts on the green thread's stack. The thread's own is looked at up to top.
+	function doorStack(context Count, low Count, past Count, top Count) returns DoorStack
+		#if os(Linux) or os(macOS)
+			let signals = __Raw.loadWord(context, offset: contextSignalStackOffset)
+			if signals != noStack and low >= signals and low <= past and past <= __Raw.wrappingAdd(signals, right: faultStackGuarantee) then return DoorStack.signal
+			let floor = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextStackGuardOffset), right: stackGuardBytes)
+		#else
+			let floor = __Raw.frameBuffer(wordBytes)
+		#endif
+		return DoorStack.own if low >= floor and low <= past and past <= top else DoorStack.neither
+	end 'doorStack'
 
-// doorOver is the frame record of the nested door in whose call the code at a stack pointer of context's thread is, or noDoor where that is
-// the door that the thread's system record is of. The debugger asks the same of a list that is whole by the same rule (FrameWalk.doorOver,
-// debugger/walk.maxon), so a change of the one is a change of the other: a door that a signal's handler used later, or one further down the
-// code's own stack, is passed over.
-//
-// A failure is listed from whatever memory it left, so no word of a door's frame is read before the frame is found to lie on a stack of the
-// thread, below the bound of the walk that goes on from it (threadBound), further out than the one before. Its record holds a return into
-// the program's code, since nothing else calls a door. A list that is none is torn, which is told beside the door, and then the door is
-// noDoor: what a walk leaves out by that, leavesOut tells. The debugger's walk has no way to say so, and ends there.
-function doorOver(context Count, g Count, sp Count) returns (Count, bool)
-	#if arch(arm64)
-		let below = nestedDoorBelowArm64
-	#else
-		let below = nestedDoorBelowX64
-	#endif
-	let code = doorStack(context, low: sp, past: sp, top: __Raw.loadWord(context, offset: contextStackRootOffset))
-	let bound = threadBound(context, g: g)
-	var stack = DoorStack.signal
-	var inner = noDoor
-	var door = __Raw.loadWord(context, offset: contextNestedDoorOffset)
-	for _ in 0 upto mostNestedDoors 'doors'
-		if door == noDoor then return (noDoor, false)
-		let kept = __Raw.wrappingSub(door, right: below)
-		let on = doorStack(context, low: kept, past: __Raw.wrappingAdd(door, right: frameRecordBytes), top: bound)
-		if on == DoorStack.neither or code == DoorStack.neither or (door and wordAlignMask) != 0 then break 'doors'
-		let further = door > inner if on == stack else stack == DoorStack.signal
-		if not further or not inCode(placeOfCall(returnHeld(noGreen, slot: __Raw.wrappingAdd(door, right: frameReturnOffset)))) then break 'doors'
-		let around = door >= sp if on == code else on == DoorStack.own
-		if around then return (door, false)
-		inner = door
-		stack = on
-		door = __Raw.loadWord(kept, offset: 0)
-	end 'doors'
-	return (noDoor, true)
-end 'doorOver'
+	// doorOver is the frame record of the nested door in whose call the code at a stack pointer of context's thread is, or noDoor where that is
+	// the door that the thread's system record is of. The debugger asks the same of a list that is whole by the same rule (FrameWalk.doorOver,
+	// debugger/walk.maxon), so a change of the one is a change of the other: a door that a signal's handler used later, or one further down the
+	// code's own stack, is passed over.
+	//
+	// A failure is listed from whatever memory it left, so no word of a door's frame is read before the frame is found to lie on a stack of the
+	// thread, below the bound of the walk that goes on from it (threadBound), further out than the one before. Its record holds a return into
+	// the program's code, since nothing else calls a door. A list that is none is torn, which is told beside the door, and then the door is
+	// noDoor: what a walk leaves out by that, leavesOut tells. The debugger's walk has no way to say so, and ends there.
+	function doorOver(context Count, g Count, sp Count) returns (Count, bool)
+		#if arch(arm64)
+			let below = nestedDoorBelowArm64
+		#else
+			let below = nestedDoorBelowX64
+		#endif
+		let code = doorStack(context, low: sp, past: sp, top: __Raw.loadWord(context, offset: contextStackRootOffset))
+		let bound = threadBound(context, g: g)
+		var stack = DoorStack.signal
+		var inner = noDoor
+		var door = __Raw.loadWord(context, offset: contextNestedDoorOffset)
+		for _ in 0 upto mostNestedDoors 'doors'
+			if door == noDoor then return (noDoor, false)
+			let kept = __Raw.wrappingSub(door, right: below)
+			let on = doorStack(context, low: kept, past: __Raw.wrappingAdd(door, right: frameRecordBytes), top: bound)
+			if on == DoorStack.neither or code == DoorStack.neither or (door and wordAlignMask) != 0 then break 'doors'
+			let further = door > inner if on == stack else stack == DoorStack.signal
+			if not further or not inCode(placeOfCall(returnHeld(noGreen, slot: __Raw.wrappingAdd(door, right: frameReturnOffset)))) then break 'doors'
+			let around = door >= sp if on == code else on == DoorStack.own
+			if around then return (door, false)
+			inner = door
+			stack = on
+			door = __Raw.loadWord(kept, offset: 0)
+		end 'doors'
+		return (noDoor, true)
+	end 'doorOver'
 
-// askerFrame is the frame record that leads to the code that called the door in whose call the frame record caller is: where the list of a
-// full stack or area starts, past the runtime's own calls that found it full. Where the thread's records do not lead to one it is caller,
-// from which the chain of frame records leads through those calls to every other.
-function askerFrame(context Count, g Count, caller Count) returns Count
-	if not recordedCall(context) then return caller
-	let (door, torn) = doorOver(context, g: g, sp: caller)
-	if torn then return caller
-	let asker = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset) if door == noDoor else __Raw.loadWord(door, offset: 0)
-	let (_, low, high) = runningStack(asker)
-	if not isRecord(asker, low: low, high: high) or (asker < caller and not onStackOf(g, address: asker)) then return caller
-	return asker
-end 'askerFrame'
+	// askerFrame is the frame record that leads to the code that called the door in whose call the frame record caller is: where the list of a
+	// full stack or area starts, past the runtime's own calls that found it full. Where the thread's records do not lead to one it is caller,
+	// from which the chain of frame records leads through those calls to every other.
+	function askerFrame(context Count, g Count, caller Count) returns Count
+		if not recordedCall(__Raw.addressFromBits(context)) then return caller
+		let (door, torn) = doorOver(context, g: g, sp: caller)
+		if torn then return caller
+		let asker = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset) if door == noDoor else __Raw.loadWord(door, offset: 0)
+		let (_, low, high) = runningStack(asker)
+		if not isRecord(asker, low: low, high: high) or (asker < caller and not onStackOf(__Raw.addressFromBits(g), address: __Raw.addressFromBits(asker))) then return caller
+		return asker
+	end 'askerFrame'
 
-// failingStart gives the lowest address of the stack that is live, then where the list of a failing stack starts, its first call's
-// place and fp. A fault's list starts at the code that registers say was stopped, whose stack pointer that address is. Any other's
-// starts at the caller's call of the function whose frame record is own, which must not return before the walk ends: the calls made
-// after it would write over its frame.
-// On Windows a thread's own stack is committed in one run down from its base, and a stack pointer that is broken is bounded there by own, below
-// the fault, since the handler stays on that stack. A green thread's stack may be read whole.
-function failingStart(registers Count, own Count) returns (Count, Count, Count)
-	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
-	if registers == noRegisters then return (own, placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(own, right: frameReturnOffset))), __Raw.loadWord(own, offset: 0))
-	let first = stoppedPlace(g, registers: registers)
-	let onto = switchedOnto(registers)
-	let fp = stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
-	let sp = stoppedStackPointer(registers)
-	#if os(Windows)
-		if sp < own and (g == noGreen or not onStackOf(g, address: sp)) then return (own, first, fp)
-	#endif
-	return (sp, first, fp)
-end 'failingStart'
+	// failingStart gives the lowest address of the stack that is live, then where the list of a failing stack starts, its first call's
+	// place and fp. A fault's list starts at the code that registers say was stopped, whose stack pointer that address is. Any other's
+	// starts at the caller's call of the function whose frame record is own, which must not return before the walk ends: the calls made
+	// after it would write over its frame.
+	// On Windows a thread's own stack is committed in one run down from its base, and a stack pointer that is broken is bounded there by own, below
+	// the fault, since the handler stays on that stack. A green thread's stack may be read whole.
+	function failingStart(registers Count, own Count) returns (Count, Count, Count)
+		let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+		if registers == noRegisters then return (own, placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(own, right: frameReturnOffset))), __Raw.loadWord(own, offset: 0))
+		let first = stoppedPlace(g, registers: registers)
+		let onto = switchedOnto(registers)
+		let fp = stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
+		let sp = stoppedStackPointer(registers)
+		#if os(Windows)
+			if sp < own and (g == noGreen or not onStackOf(__Raw.addressFromBits(g), address: __Raw.addressFromBits(sp))) then return (own, first, fp)
+		#endif
+		return (sp, first, fp)
+	end 'failingStart'
 
-// switchedOnto is the switch record whose stack the stopped code stands on where its other registers may still be those of the stack it
-// left, or noSwitch. rt.stackSwitch loads the stack pointer before the frame pointer and, on arm64, before the return, which it pops from
-// that stack last: from the load up to that pop the record's frame pointer and the word at the stack pointer are the whole of the new
-// stack's, and at any other instruction the registers are of one stack. Go's unwinder stops at a routine that writes the stack pointer
-// (FuncFlagSPWrite); here the record that the switch loads is at hand, as the one is that its traceback.go goes on from at systemstack.
-// Every call of the runtime's passes the context's pair, which only the stopped thread writes, and no other thread runs on the record's
-// stack or gives the record back, so what is read here holds still.
-function switchedOnto(registers Count) returns Count
-	if not inSwitch(stoppedRegister(registers, register: SignalRegister.pc)) then return noSwitch
-	let onto = __Raw.loadWord(__Raw.threadContext(), offset: contextSwitchToOffset)
-	if onto == noSwitch or __Raw.loadWord(onto, offset: switchSpOffset) != stoppedRegister(registers, register: SignalRegister.sp) then return noSwitch
-	return onto
-end 'switchedOnto'
+	// switchedOnto is the switch record whose stack the stopped code stands on where its other registers may still be those of the stack it
+	// left, or noSwitch. rt.stackSwitch loads the stack pointer before the frame pointer and, on arm64, before the return, which it pops from
+	// that stack last: from the load up to that pop the record's frame pointer and the word at the stack pointer are the whole of the new
+	// stack's, and at any other instruction the registers are of one stack. Go's unwinder stops at a routine that writes the stack pointer
+	// (FuncFlagSPWrite); here the record that the switch loads is at hand, as the one is that its traceback.go goes on from at systemstack.
+	// Every call of the runtime's passes the context's pair, which only the stopped thread writes, and no other thread runs on the record's
+	// stack or gives the record back, so what is read here holds still.
+	function switchedOnto(registers Count) returns Count
+		if not inSwitch(stoppedRegister(registers, register: SignalRegister.pc)) then return noSwitch
+		let onto = __Raw.loadWord(__Raw.threadContext(), offset: contextSwitchToOffset)
+		if onto == noSwitch or __Raw.loadWord(onto, offset: switchSpOffset) != stoppedRegister(registers, register: SignalRegister.sp) then return noSwitch
+		return onto
+	end 'switchedOnto'
 
-// stoppedPlace is the place in the code that registers say was stopped on a green thread, or on a thread's own stack for noGreen: the
-// program counter, but for the two of the entry stub's routines that go on at another. rt.returnPreempt goes on at the return that was
-// changed, whose call is the place. Where rt.asyncPreempt has no record that leads to the code that was stopped (preemptedFrom), it goes on
-// at the address in its resume slot; SIGQUIT finds a thread at its first instruction that it had to wait for the preemption signal's handler on (initPreemption).
-function stoppedPlace(g Count, registers Count) returns Count
-	let stopped = stoppedRegister(registers, register: SignalRegister.pc)
-	if g == noGreen then return stopped
-	if inReturnStub(stopped) then return placeOfCall(__Raw.loadWord(g, offset: greenReturnToOffset))
-	let from = preemptedFrom(registers)
-	return stopped if from == notPreempted else __Raw.loadWord(resumeSlot(from), offset: 0)
-end 'stoppedPlace'
+	// stoppedPlace is the place in the code that registers say was stopped on a green thread, or on a thread's own stack for noGreen: the
+	// program counter, but for the two of the entry stub's routines that go on at another. rt.returnPreempt goes on at the return that was
+	// changed, whose call is the place. Where rt.asyncPreempt has no record that leads to the code that was stopped (preemptedFrom), it goes on
+	// at the address in its resume slot; SIGQUIT finds a thread at its first instruction that it had to wait for the preemption signal's handler on (initPreemption).
+	function stoppedPlace(g Count, registers Count) returns Count
+		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
+		if g == noGreen then return stopped
+		if inReturnStub(stopped) then return placeOfCall(__Raw.loadWord(g, offset: greenReturnToOffset))
+		let from = preemptedFrom(registers)
+		return stopped if from == notPreempted else __Raw.loadWord(__Raw.addressBits(resumeSlot(__Raw.addressFromBits(from))), offset: 0)
+	end 'stoppedPlace'
+#endif
 
 // notPreempted is preemptedFrom's answer where the registers are those of the code they were read in.
 let notPreempted = 0 as Count
 
-// preemptedFrom is the stack pointer that the program's code was stopped with, where registers say that the thread stands in
-// rt.asyncPreempt with the frame pointer of that code: before the stub has made its frame record, which would lead to that code, and
-// after it has given the record up.
-function preemptedFrom(registers Count) returns Count
-	#if os(Windows) or os(Linux) or os(macOS)
-		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
-		if not inPreemptStub(stopped) then return notPreempted
-		let facts = __Raw.traceFactsAddress()
-		let below = __Raw.wrappingSub(facts, right: stopped)
-		let at = __Raw.wrappingSub(__Raw.loadWord(facts, offset: traceFactsPreemptStartOffset), right: below)
-		let left = __Raw.wrappingSub(below, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))
-		let sp = stoppedRegister(registers, register: SignalRegister.sp)
-		if at == 0 'start'
-			#if os(Windows)
-				return __Raw.wrappingAdd(sp, right: wordBytes)
+#if not os(Wasi)
+	// preemptedFrom is the stack pointer that the program's code was stopped with, where registers say that the thread stands in
+	// rt.asyncPreempt with the frame pointer of that code: before the stub has made its frame record, which would lead to that code, and
+	// after it has given the record up.
+	function preemptedFrom(registers Count) returns Count
+		#if os(Windows) or os(Linux) or os(macOS)
+			let stopped = stoppedRegister(registers, register: SignalRegister.pc)
+			if not inPreemptStub(stopped) then return notPreempted
+			let facts = __Raw.traceFactsAddress()
+			let below = __Raw.wrappingSub(facts, right: stopped)
+			let at = __Raw.wrappingSub(__Raw.loadWord(facts, offset: traceFactsPreemptStartOffset), right: below)
+			let left = __Raw.wrappingSub(below, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))
+			let sp = stoppedRegister(registers, register: SignalRegister.sp)
+			if at == 0 'start'
+				#if os(Windows)
+					return __Raw.wrappingAdd(sp, right: wordBytes)
+				#else
+					return sp
+				#endif
+			end 'start'
+			#if arch(arm64)
+				// The release of the frame, and then the branch.
+				if left <= asyncPreemptArm64EpilogueBytes / 2 then return sp
+				if at < asyncPreemptArm64PrologueBytes or left <= asyncPreemptArm64EpilogueBytes then return __Raw.wrappingAdd(sp, right: asyncPreemptArm64FrameBytes)
 			#else
-				return sp
+				// The ret, one byte, returns through the resume slot.
+				if left <= 1 then return __Raw.wrappingAdd(sp, right: wordBytes)
+				if at < asyncPreemptX64PrologueBytes then return __Raw.wrappingAdd(sp, right: asyncPreemptX64FrameBytes)
 			#endif
-		end 'start'
-		#if arch(arm64)
-			// The release of the frame, and then the branch.
-			if left <= asyncPreemptArm64EpilogueBytes / 2 then return sp
-			if at < asyncPreemptArm64PrologueBytes or left <= asyncPreemptArm64EpilogueBytes then return __Raw.wrappingAdd(sp, right: asyncPreemptArm64FrameBytes)
-		#else
-			// The ret, one byte, returns through the resume slot.
-			if left <= 1 then return __Raw.wrappingAdd(sp, right: wordBytes)
-			if at < asyncPreemptX64PrologueBytes then return __Raw.wrappingAdd(sp, right: asyncPreemptX64FrameBytes)
 		#endif
-	#endif
-	return notPreempted
-end 'preemptedFrom'
+		return notPreempted
+	end 'preemptedFrom'
 
-// inPreemptStub is whether an address is in rt.asyncPreempt.
-function inPreemptStub(address Count) returns bool
-	return inStub(address, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset)
-end 'inPreemptStub'
+	// inPreemptStub is whether an address is in rt.asyncPreempt.
+	function inPreemptStub(address Count) returns bool
+		return inStub(address, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset)
+	end 'inPreemptStub'
 
-// inReturnStub is whether an address is in rt.returnPreempt.
-function inReturnStub(address Count) returns bool
-	return inStub(address, start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset)
-end 'inReturnStub'
+	// inReturnStub is whether an address is in rt.returnPreempt.
+	function inReturnStub(address Count) returns bool
+		return inStub(address, start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset)
+	end 'inReturnStub'
 
-// inSwitch is whether an address is in rt.stackSwitch.
-function inSwitch(address Count) returns bool
-	return inStub(address, start: traceFactsSwitchStartOffset, past: traceFactsSwitchEndOffset)
-end 'inSwitch'
+	// inSwitch is whether an address is in rt.stackSwitch.
+	function inSwitch(address Count) returns bool
+		return inStub(address, start: traceFactsSwitchStartOffset, past: traceFactsSwitchEndOffset)
+	end 'inSwitch'
 
-// stopPassed has a walk that comes to the frame record of rt.asyncPreempt, at frame, go on at the code that the monitor stopped, whose
-// registers the stub's frame then holds (savedRegisters): place is the instruction it was stopped at, low the stack pointer that it had, and
-// frame its frame pointer. It says whether the record lies between low and high. The stub calls rt.stackSwitch alone, which has no record, so
-// every walk that passes the stub starts there, and each record further on holds a return.
-function stopPassed(mutates place Count, mutates frame Count, mutates low Count, high Count) returns bool
-	let record = frame
-	if not isRecord(record, low: low, high: high) then return false
-	place = __Raw.loadWord(record, offset: frameReturnOffset)
-	frame = __Raw.loadWord(record, offset: 0)
-	low = __Raw.wrappingAdd(record, right: frameRecordBytes)
-	return true
-end 'stopPassed'
+	// stopPassed has a walk that comes to the frame record of rt.asyncPreempt, at frame, go on at the code that the monitor stopped, whose
+	// registers the stub's frame then holds (savedRegisters): place is the instruction it was stopped at, low the stack pointer that it had, and
+	// frame its frame pointer. It says whether the record lies between low and high. The stub calls rt.stackSwitch alone, which has no record, so
+	// every walk that passes the stub starts there, and each record further on holds a return.
+	function stopPassed(mutates place Count, mutates frame Count, mutates low Count, high Count) returns bool
+		let record = frame
+		if not isRecord(record, low: low, high: high) then return false
+		place = __Raw.loadWord(record, offset: frameReturnOffset)
+		frame = __Raw.loadWord(record, offset: 0)
+		low = __Raw.wrappingAdd(record, right: frameRecordBytes)
+		return true
+	end 'stopPassed'
 
-// stoppedLink is the address of the word that keeps the link register of the code that registers are of, where rt.asyncPreempt keeps it
-// (savedRegisters) below the stack pointer that the code had, or in the frame of a signal. x64 has none.
-function stoppedLink(registers Count, stackPointer Count) returns Count
-	#if arch(arm64)
-		if registers == savedRegisters then return __Raw.wrappingSub(stackPointer, right: frameRecordBytes + asyncPreemptArm64LinkBelowRecordBytes)
-		return signalLinkAddress(registers)
-	#else
-		return noSavedLink
-	#endif
-end 'stoppedLink'
+	// stoppedLink is the address of the word that keeps the link register of the code that registers are of, where rt.asyncPreempt keeps it
+	// (savedRegisters) below the stack pointer that the code had, or in the frame of a signal. x64 has none.
+	function stoppedLink(registers Count, stackPointer Count) returns Count
+		#if arch(arm64)
+			if registers == savedRegisters then return __Raw.wrappingSub(stackPointer, right: frameRecordBytes + asyncPreemptArm64LinkBelowRecordBytes)
+			return signalLinkAddress(registers)
+		#else
+			return noSavedLink
+		#endif
+	end 'stoppedLink'
 
-// returnReadable is whether a word that stoppedReturn or switchReturn answers may be read: it keeps the link register, or lies in
-// the stack between low and high.
-function returnReadable(slot Count, link Count, low Count, high Count) returns bool
-	return slot == link or (slot >= low and __Raw.wrappingAdd(slot, right: wordBytes) <= high)
-end 'returnReadable'
+	// returnReadable is whether a word that stoppedReturn or switchReturn answers may be read: it keeps the link register, or lies in
+	// the stack between low and high.
+	function returnReadable(slot Count, link Count, low Count, high Count) returns bool
+		return slot == link or (slot >= low and __Raw.wrappingAdd(slot, right: wordBytes) <= high)
+	end 'returnReadable'
 
-// stoppedStackPointer is the stack pointer of the code at stoppedPlace.
-function stoppedStackPointer(registers Count) returns Count
-	let from = preemptedFrom(registers)
-	return stoppedRegister(registers, register: SignalRegister.sp) if from == notPreempted else from
-end 'stoppedStackPointer'
+	// stoppedStackPointer is the stack pointer of the code at stoppedPlace.
+	function stoppedStackPointer(registers Count) returns Count
+		let from = preemptedFrom(registers)
+		return stoppedRegister(registers, register: SignalRegister.sp) if from == notPreempted else from
+	end 'stoppedStackPointer'
 
-// runtimeStackHead begins the line of the list of a stack that is a thread's own, outside any green thread, and gives the place after its
-// head. Every such stack is the runtime's, but main's where it has no scheduler (mainThreadHead).
-function runtimeStackHead(line Count) returns Count
-	__Raw.storeWord(line, offset: 0, value: runtimeStackLabel)
-	__Raw.storeWord(line, offset: wordBytes, value: runtimeStackLabelEnd)
-	return runtimeStackLabelBytes
-end 'runtimeStackHead'
+	// runtimeStackHead begins the line of the list of a stack that is a thread's own, outside any green thread, and gives the place after its
+	// head. Every such stack is the runtime's, but main's where it has no scheduler (mainThreadHead).
+	function runtimeStackHead(line __Address) returns Count
+		__Raw.storeWordAt(line, offset: 0, value: runtimeStackLabel)
+		__Raw.storeWordAt(line, offset: wordBytes, value: runtimeStackLabelEnd)
+		return runtimeStackLabelBytes
+	end 'runtimeStackHead'
+#endif
 
 // traceLine is the line for a list of offsets made in a buffer of traceListBytes.
-function traceLine(buffer Count) returns Count
-	let line = __Raw.wrappingAdd(buffer, right: traceLineWords)
-	__Raw.storeWord(line, offset: traceStateOffset, value: tracesOffsets)
-	__Raw.storeWord(line, offset: traceSeenOffset, value: set)
+function traceLine(buffer __Address) returns __Address
+	let line = __Raw.displace(buffer, bytes: traceLineWords)
+	__Raw.storeWordAt(line, offset: traceStateOffset, value: tracesOffsets)
+	__Raw.storeWordAt(line, offset: traceSeenOffset, value: set)
 	return line
 end 'traceLine'
 
-// traceHeader writes a trace's first line, whose build ID is spelled as the sidecar's.
-function traceHeader(line Count)
-	traceBuild(line, text: traceHeaderText, id: __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset))
-end 'traceHeader'
+#if not os(Wasi)
+	// traceHeader writes a trace's first line, whose build ID is spelled as the sidecar's.
+	function traceHeader(line __Address)
+		traceBuild(line, text: traceHeaderText, id: __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset))
+	end 'traceHeader'
 
-// traceBuild writes a line that ends with a build ID.
-function traceBuild(line Count, text String, id Count)
-	let at = traceText(line, at: 0, text: text)
-	dumpLine(line, length: writeHex(line, at: at, past: __Raw.wrappingAdd(at, right: wordHexDigits), n: id))
-end 'traceBuild'
+	// traceBuild writes a line that ends with a build ID.
+	function traceBuild(line __Address, text String, id Count)
+		let at = traceText(line, at: 0, text: text)
+		dumpLine(line, length: writeHex(line, at: at, past: __Raw.wrappingAdd(at, right: wordHexDigits), n: id))
+	end 'traceBuild'
 
-// returnHeld is the return address that a word of the stack of a green thread, or of a thread's own for noGreen, holds: its own where the
-// runtime changed it to stop the green thread there (stopAtReturn). The word is read again after that, since a stop that lands in
-// between may put its own address back and change a nearer return, whose address the green thread's record then holds. Every read
-// of a return address off a stack goes through here.
-function returnHeld(g Count, slot Count) returns Count
-	let held = __Raw.loadAcquire(slot, offset: 0)
-	if g == noGreen or not inReturnStub(held) then return held
-	let changed = __Raw.loadAcquire(g, offset: greenReturnToOffset)
-	let again = __Raw.loadAcquire(slot, offset: 0)
-	return changed if again == held else again
-end 'returnHeld'
+	// returnHeld is the return address that a word of the stack of a green thread, or of a thread's own for noGreen, holds: its own where the
+	// runtime changed it to stop the green thread there (stopAtReturn). The word is read again after that, since a stop that lands in
+	// between may put its own address back and change a nearer return, whose address the green thread's record then holds. Every read
+	// of a return address off a stack goes through here.
+	function returnHeld(g Count, slot Count) returns Count
+		let held = __Raw.loadAcquire(slot, offset: 0)
+		if g == noGreen or not inReturnStub(held) then return held
+		let changed = __Raw.loadAcquire(g, offset: greenReturnToOffset)
+		let again = __Raw.loadAcquire(slot, offset: 0)
+		return changed if again == held else again
+	end 'returnHeld'
 
-// inStub is whether an address is in a routine of the entry stub's, by the words of the trace facts that say where it starts and where it
-// is past: the address of the routine itself would put it, and the scheduler with it, in every program that can write a trace.
-function inStub(address Count, start Count, past Count) returns bool
-	let facts = __Raw.traceFactsAddress()
-	let below = __Raw.wrappingSub(facts, right: address)
-	return below <= __Raw.loadWord(facts, offset: start) and below > __Raw.loadWord(facts, offset: past)
-end 'inStub'
+	// inStub is whether an address is in a routine of the entry stub's, by the words of the trace facts that say where it starts and where it
+	// is past: the address of the routine itself would put it, and the scheduler with it, in every program that can write a trace.
+	function inStub(address Count, start Count, past Count) returns bool
+		let facts = __Raw.traceFactsAddress()
+		let below = __Raw.wrappingSub(facts, right: address)
+		return below <= __Raw.loadWord(facts, offset: start) and below > __Raw.loadWord(facts, offset: past)
+	end 'inStub'
+#endif
 
-// isStubStart is whether an address is the first instruction of a routine of the entry stub's, by the word of the trace facts that says
-// where it starts.
-function isStubStart(address Count, start Count) returns bool
-	let facts = __Raw.traceFactsAddress()
-	return __Raw.wrappingSub(facts, right: address) == __Raw.loadWord(facts, offset: start)
-end 'isStubStart'
+#if not os(Wasi)
+	// isStubStart is whether an address is the first instruction of a routine of the entry stub's, by the word of the trace facts that says
+	// where it starts.
+	function isStubStart(address Count, start Count) returns bool
+		let facts = __Raw.traceFacts()
+		return __Raw.wrappingSub(__Raw.addressBits(facts), right: address) == __Raw.loadWordAt(facts, offset: start)
+	end 'isStubStart'
+#endif
 
-// traceFrames ends the line begun up to at with the calls of the stack of a green thread, or of a thread's own for noGreen: the one at first, then, where registers say how the
-// code there was stopped, the caller of a function without a frame record, not counted (traceCaller), then the call of each frame record from fp up,
-// while each record lies between low and high and above the one before. Wherever a caller may be left out between two calls, or behind the
-// last, the list says so (leavesOut), among the calls that the cut leaves out too. The chain is walked once to count it and again to write it,
-// so that a deep stack keeps both its ends: the outer half shows how a recursion began. By name, a call may give no line or several,
-// and the cut stays that of the offsets. Where no call has shown in the whole list, all of them are written, as Go's traceback1 does
-// (tracebackWithRuntime); what the first walk left in the line, the head and calls outside, is made again, unless the calls outside
-// filled the line and are written out. A list without a line leaves the head out, and so does one that the naming ended before it
-// named a call: its items would be calls left out, outside and missing alone, and the offsets before it give the calls. Go's
-// traceback1 and traceback2.
-function traceFrames(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count)
-	let context = __Raw.threadContext()
-	let from = frameBehind(context, g: g, place: first, frame: fp, called: calledByProgram(g, registers: registers, low: low, high: high), low: low, high: high)
-	var calls = 1 as Count
-	var frame = from
-	var least = low
-	var most = high
-	var slot = 0 as Count
-	while nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) 'counted'
-		calls = __Raw.wrappingAdd(calls, right: 1)
-	end 'counted'
-	let leftOut = __Raw.wrappingSub(calls, right: 2 * traceEndCalls) if calls > 2 * traceEndCalls else 0
-	let state = __Raw.loadWord(line, offset: traceStateOffset)
-	if state != tracesOffsets then __Raw.storeWord(line, offset: traceSeenOffset, value: unset)
-	if state > tracesOffsets then __Raw.storeWord(line, offset: traceStateOffset, value: mxdbgOriginRuntime)
-	var past = at
-	while true 'walks'
-		var place = first
-		// pastHead is the call's index less traceEndCalls, which below traceEndCalls wraps past any number left out.
-		var pastHead = __Raw.wrappingSub(0, right: traceEndCalls)
-		frame = from
-		least = low
-		most = high
-		past = at
-		while __Raw.loadWord(line, offset: traceStateOffset) != tracesStopped 'calls'
-			if past >= traceLineMost 'full'
-				past = traceText(line, at: past, text: "")
-				__Raw.storeWord(line, offset: traceSeenOffset, value: set)
-			end 'full'
-			if pastHead >= leftOut 'kept'
-				past = traceCall(line, at: past, place: place)
-				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceCaller(line, at: past, g: g, first: first, registers: registers, fp: from, low: low, high: high)
-			end 'kept' else if pastHead == 0 'cut'
-				past = traceItem(line, at: past)
-				__Raw.storeWord32(line, offset: past, value: leftOutStart)
-				past = traceNumber(line, at: __Raw.wrappingAdd(past, right: leftOutStartBytes), n: leftOut)
-				__Raw.storeWord(line, offset: past, value: leftOutEnd)
-				__Raw.storeWord32(line, offset: __Raw.wrappingAdd(past, right: wordBytes), value: leftOutLast)
-				past = __Raw.wrappingAdd(past, right: leftOutEndBytes)
-			end 'cut'
-			if leavesOut(context, g: g, place: place, frame: frame, low: least, high: most) then past = traceMissing(line, at: past)
-			pastHead = __Raw.wrappingAdd(pastHead, right: 1)
-			if not nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) then break 'calls'
-			place = placeOfCall(returnHeld(g, slot: slot))
-		end 'calls'
-		if __Raw.loadWord(line, offset: traceSeenOffset) != unset or __Raw.loadWord(line, offset: traceStateOffset) != mxdbgOriginRuntime then break 'walks'
-		__Raw.storeWord(line, offset: traceStateOffset, value: allShown)
-	end 'walks'
-	let whole = __Raw.loadWord(line, offset: traceStateOffset) != tracesStopped
-	if __Raw.loadWord(line, offset: traceSeenOffset) != unset or (whole and past != at) then dumpLine(line, length: past)
-end 'traceFrames'
-
-// leavesOut is whether a list whose last call is at place may leave a caller out where its walk goes on from a frame pointer
-// (nextFrameRecord), and is the one that tells it of every list, however the walk began. A frame record there leads to the caller. A walk
-// that goes on at a door leaves none out where the chain led to the bound, or nothing of the program's can lie before that door (behindDoor).
-// That the list of doors names the way says nothing of the calls below the door. Any other walk ends, and has every caller where it came to
-// the bound, or to the 0 of the deepest frame, which the program's code made: the system's may have a 0 there anywhere.
-function leavesOut(context Count, g Count, place Count, frame Count, low Count, high Count) returns bool
-	if isRecord(frame, low: low, high: high) then return false
-	if goesOnOver(context, g: g, low: low, high: high) then return frame != high and frame != behindDoor
-	return high == noStackTop or (frame != high and (frame != 0 or not inCode(place)))
-end 'leavesOut'
-
-// traceMissing puts in a line, at a place of it, that a caller may be missing there, and gives the place that the line goes on at. A line whose
-// last call has a long name is written out first (dumpLineBytes), and one that is stopped says nothing.
-//
-// The words are not put by dumpText, whose check of the line's room panics, and the room is there behind traceLineMost. A panic that the
-// listing of a program without the scheduler can reach closes a cycle of calls, since the fatal door lists, and the link, finding no
-// bound, then keeps the growth of the areas (backend.areasFit) in every such program.
-function traceMissing(line Count, at Count) returns Count
-	if __Raw.loadWord(line, offset: traceStateOffset) == tracesStopped then return at
-	var past = traceText(line, at: at, text: "") if at >= traceLineMost else at
-	past = traceItem(line, at: past)
-	let words = __Raw.stringBytes(missingText)
-	let length = __Raw.stringLength(missingText)
-	for i in 0 upto length 'bytes'
-		__Raw.storeByte(line, offset: __Raw.wrappingAdd(past, right: i), value: __Raw.loadByte(words, offset: i))
-	end 'bytes'
-	return __Raw.wrappingAdd(past, right: length)
-end 'traceMissing'
-
-// traceCaller puts in a line the caller of the function that was stopped at first, where registers say how it was stopped, and gives the
-// place that the line goes on at. Its frame record holds that caller where it has one, and the list then has it from there. Else the map
-// of the code tells where the return lies (stoppedReturn), as for a sample of a CPU profile, and the caller is as certain as
-// the others, and so it is for rt.stackSwitch (switchReturn). The map says nothing of the rest of the entry stub's code and of the system's,
-// so there a caller is only likely (traceLikely). Behind the stub's code, which may have been called by one that has no record, the list
-// says that one may be missing. Behind the system's, outside the code, it says so where no likely caller is found, unless the records lead
-// to the call by which the thread left for that code (leadsToRecordedCall): a thread that waits there says no such thing. Where no record
-// lies at fp the list itself may say it in that place (leavesOut), and it is said once. Code that rt.returnPreempt goes on in has made a
-// call, and so has its frame record.
-//
-// The link puts traceLikely in its place in a program without the scheduler.
-function traceCaller(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
-	#if os(Windows) or os(Linux) or os(macOS)
-		if registers == noRegisters then return at
-		let saved = registers == savedRegisters
-		if not saved and inReturnStub(stoppedRegister(registers, register: SignalRegister.pc)) then return at
-		let row = codeRowAt(first)
-		let kind = rowKind(mapRowFields(__Raw.codeMapAddress(), row: row))
-		let switches = inSwitch(first)
+#if not os(Wasi)
+	// traceFrames ends the line begun up to at with the calls of the stack of a green thread, or of a thread's own for noGreen: the one at first, then, where registers say how the
+	// code there was stopped, the caller of a function without a frame record, not counted (traceCaller), then the call of each frame record from fp up,
+	// while each record lies between low and high and above the one before. Wherever a caller may be left out between two calls, or behind the
+	// last, the list says so (leavesOut), among the calls that the cut leaves out too. The chain is walked once to count it and again to write it,
+	// so that a deep stack keeps both its ends: the outer half shows how a recursion began. By name, a call may give no line or several,
+	// and the cut stays that of the offsets. Where no call has shown in the whole list, all of them are written, as Go's traceback1 does
+	// (tracebackWithRuntime); what the first walk left in the line, the head and calls outside, is made again, unless the calls outside
+	// filled the line and are written out. A list without a line leaves the head out, and so does one that the naming ended before it
+	// named a call: its items would be calls left out, outside and missing alone, and the offsets before it give the calls. Go's
+	// traceback1 and traceback2.
+	function traceFrames(line __Address, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count)
+		let context = __Raw.threadContext()
+		let from = frameBehind(context, g: g, place: first, frame: fp, called: calledByProgram(g, registers: registers, low: low, high: high), low: low, high: high)
+		var calls = 1 as Count
+		var frame = from
+		var least = low
+		var most = high
+		var slot = 0 as Count
+		while nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) 'counted'
+			calls = __Raw.wrappingAdd(calls, right: 1)
+		end 'counted'
+		let leftOut = __Raw.wrappingSub(calls, right: 2 * traceEndCalls) if calls > 2 * traceEndCalls else 0
+		let state = __Raw.loadWordAt(line, offset: traceStateOffset)
+		if state != tracesOffsets then __Raw.storeWordAt(line, offset: traceSeenOffset, value: unset)
+		if state > tracesOffsets then __Raw.storeWordAt(line, offset: traceStateOffset, value: mxdbgOriginRuntime)
 		var past = at
-		if high != noStackTop and (switches or (kind != codeOutside and kind != codeOpaque)) 'known'
-			let link = stoppedLink(registers, stackPointer: low)
-			let slot = switchReturn(registers, stackPointer: low) if switches else stoppedReturn(row, instruction: first, stackPointer: low, link: link)
-			if slot == noReturnSlot then return at
-			if returnReadable(slot, link: link, low: low, high: high) and (saved or isListedFrom(low, registers: registers)) then return traceCall(line, at: at, place: placeOfCall(returnHeld(g, slot: slot)))
-		end 'known' else if not saved 'likely'
-			past = traceLikely(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
-			if kind == codeOutside and high != noStackTop 'outside'
-				if likelyReturn(g, registers: registers, fp: fp, low: low, high: high) != noReturn then return past
-				if leadsToRecordedCall(g, fp: fp, low: low, high: high) then return past
-			end 'outside'
-		end 'likely'
-		if leavesOut(__Raw.threadContext(), g: g, place: first, frame: fp, low: low, high: high) then return past
-		return traceMissing(line, at: past)
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'traceCaller'
+		while true 'walks'
+			var place = first
+			// pastHead is the call's index less traceEndCalls, which below traceEndCalls wraps past any number left out.
+			var pastHead = __Raw.wrappingSub(0, right: traceEndCalls)
+			frame = from
+			least = low
+			most = high
+			past = at
+			while __Raw.loadWordAt(line, offset: traceStateOffset) != tracesStopped 'calls'
+				if past >= traceLineMost 'full'
+					past = traceText(line, at: past, text: "")
+					__Raw.storeWordAt(line, offset: traceSeenOffset, value: set)
+				end 'full'
+				if pastHead >= leftOut 'kept'
+					past = traceCall(line, at: past, place: place)
+					if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceCaller(line, at: past, g: g, first: first, registers: registers, fp: from, low: low, high: high)
+				end 'kept' else if pastHead == 0 'cut'
+					past = traceItem(line, at: past)
+					__Raw.storeWord32At(line, offset: past, value: leftOutStart)
+					past = traceNumber(line, at: __Raw.wrappingAdd(past, right: leftOutStartBytes), n: leftOut)
+					__Raw.storeWordAt(line, offset: past, value: leftOutEnd)
+					__Raw.storeWord32At(line, offset: __Raw.wrappingAdd(past, right: wordBytes), value: leftOutLast)
+					past = __Raw.wrappingAdd(past, right: leftOutEndBytes)
+				end 'cut'
+				if leavesOut(context, g: g, place: place, frame: frame, low: least, high: most) then past = traceMissing(line, at: past)
+				pastHead = __Raw.wrappingAdd(pastHead, right: 1)
+				if not nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) then break 'calls'
+				place = placeOfCall(returnHeld(g, slot: slot))
+			end 'calls'
+			if __Raw.loadWordAt(line, offset: traceSeenOffset) != unset or __Raw.loadWordAt(line, offset: traceStateOffset) != mxdbgOriginRuntime then break 'walks'
+			__Raw.storeWordAt(line, offset: traceStateOffset, value: allShown)
+		end 'walks'
+		let whole = __Raw.loadWordAt(line, offset: traceStateOffset) != tracesStopped
+		if __Raw.loadWordAt(line, offset: traceSeenOffset) != unset or (whole and past != at) then dumpLine(line, length: past)
+	end 'traceFrames'
 
-// isListedFrom is whether registers hold the stack pointer that a list starts from: one that failingStart did not take is broken.
-function isListedFrom(low Count, registers Count) returns bool
-	#if os(Windows)
-		return stoppedRegister(registers, register: SignalRegister.sp) == low
-	#else
-		return true
-	#endif
-end 'isListedFrom'
+	// leavesOut is whether a list whose last call is at place may leave a caller out where its walk goes on from a frame pointer
+	// (nextFrameRecord), and is the one that tells it of every list, however the walk began. A frame record there leads to the caller. A walk
+	// that goes on at a door leaves none out where the chain led to the bound, or nothing of the program's can lie before that door (behindDoor).
+	// That the list of doors names the way says nothing of the calls below the door. Any other walk ends, and has every caller where it came to
+	// the bound, or to the 0 of the deepest frame, which the program's code made: the system's may have a 0 there anywhere.
+	function leavesOut(context Count, g Count, place Count, frame Count, low Count, high Count) returns bool
+		if isRecord(frame, low: low, high: high) then return false
+		if goesOnOver(context, g: g, low: low, high: high) then return frame != high and frame != behindDoor
+		return high == noStackTop or (frame != high and (frame != 0 or not inCode(place)))
+	end 'leavesOut'
 
-// leadsToRecordedCall is whether the chain of records from fp comes to the call by which the running thread left for the system's code,
-// or for the worker's stack: its system record holds the return into the code that made that call (Go's m.libcallpc, from which its
-// sigprof walks). The program's caller is then listed, whatever records the system's code keeps, Windows's none.
-function leadsToRecordedCall(g Count, fp Count, low Count, high Count) returns bool
-	let context = __Raw.threadContext()
-	if not recordedCall(context) then return false
-	let recorded = __Raw.wrappingAdd(context, right: contextSystemRecordOffset + systemRecordPcOffset)
-	let called = returnHeld(g, slot: recorded)
-	var frame = fp
-	var least = low
-	var most = high
-	var slot = 0 as Count
-	while nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) 'records'
-		if returnHeld(g, slot: slot) == called then return true
-	end 'records'
-	return false
-end 'leadsToRecordedCall'
+	// traceMissing puts in a line, at a place of it, that a caller may be missing there, and gives the place that the line goes on at. A line whose
+	// last call has a long name is written out first (dumpLineBytes), and one that is stopped says nothing.
+	//
+	// The words are not put by dumpText, whose check of the line's room panics, and the room is there behind traceLineMost. A panic that the
+	// listing of a program without the scheduler can reach closes a cycle of calls, since the fatal door lists, and the link, finding no
+	// bound, then keeps the growth of the areas (backend.areasFit) in every such program.
+	function traceMissing(line __Address, at Count) returns Count
+		if __Raw.loadWordAt(line, offset: traceStateOffset) == tracesStopped then return at
+		var past = traceText(line, at: at, text: "") if at >= traceLineMost else at
+		past = traceItem(line, at: past)
+		let words = __Raw.stringBytes(missingText)
+		let length = __Raw.stringLength(missingText)
+		for i in 0 upto length 'bytes'
+			__Raw.storeByteAt(line, offset: __Raw.wrappingAdd(past, right: i), value: __Raw.loadByte(words, offset: i))
+		end 'bytes'
+		return __Raw.wrappingAdd(past, right: length)
+	end 'traceMissing'
 
-// switchReturn is the address of the word that holds the return of rt.stackSwitch at a stop in it: the one at the stack pointer, on x64 at
-// each of its instructions and on arm64 between the load of the new stack's pointer and the pop (switchedOnto), and else the one that keeps
-// arm64's link register, which the switch pushes and leaves as it is.
-function switchReturn(registers Count, stackPointer Count) returns Count
-	#if arch(arm64)
-		if switchedOnto(registers) == noSwitch then return signalLinkAddress(registers)
-	#endif
-	return stackPointer
-end 'switchReturn'
+	// traceCaller puts in a line the caller of the function that was stopped at first, where registers say how it was stopped, and gives the
+	// place that the line goes on at. Its frame record holds that caller where it has one, and the list then has it from there. Else the map
+	// of the code tells where the return lies (stoppedReturn), as for a sample of a CPU profile, and the caller is as certain as
+	// the others, and so it is for rt.stackSwitch (switchReturn). The map says nothing of the rest of the entry stub's code and of the system's,
+	// so there a caller is only likely (traceLikely). Behind the stub's code, which may have been called by one that has no record, the list
+	// says that one may be missing. Behind the system's, outside the code, it says so where no likely caller is found, unless the records lead
+	// to the call by which the thread left for that code (leadsToRecordedCall): a thread that waits there says no such thing. Where no record
+	// lies at fp the list itself may say it in that place (leavesOut), and it is said once. Code that rt.returnPreempt goes on in has made a
+	// call, and so has its frame record.
+	//
+	// The link puts traceLikely in its place in a program without the scheduler.
+	function traceCaller(line __Address, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
+		#if os(Windows) or os(Linux) or os(macOS)
+			if registers == noRegisters then return at
+			let saved = registers == savedRegisters
+			if not saved and inReturnStub(stoppedRegister(registers, register: SignalRegister.pc)) then return at
+			let row = codeRowAt(first)
+			let kind = rowKind(mapRowFields(__Raw.codeMapAddress(), row: row))
+			let switches = inSwitch(first)
+			var past = at
+			if high != noStackTop and (switches or (kind != codeOutside and kind != codeOpaque)) 'known'
+				let link = stoppedLink(registers, stackPointer: low)
+				let slot = switchReturn(registers, stackPointer: low) if switches else stoppedReturn(row, instruction: first, stackPointer: low, link: link)
+				if slot == noReturnSlot then return at
+				if returnReadable(slot, link: link, low: low, high: high) and (saved or isListedFrom(low, registers: registers)) then return traceCall(line, at: at, place: placeOfCall(returnHeld(g, slot: slot)))
+			end 'known' else if not saved 'likely'
+				past = traceLikely(line, at: at, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
+				if kind == codeOutside and high != noStackTop 'outside'
+					if likelyReturn(g, registers: registers, fp: fp, low: low, high: high) != noReturn then return past
+					if leadsToRecordedCall(g, fp: fp, low: low, high: high) then return past
+				end 'outside'
+			end 'likely'
+			if leavesOut(__Raw.threadContext(), g: g, place: first, frame: fp, low: low, high: high) then return past
+			return traceMissing(line, at: past)
+		#endif
+	end 'traceCaller'
 
-// likelyReturn is where a leaf that has made no frame returns to, which no record of its chain holds, as far as the registers of the
-// stopped code tell, or noReturn. That is on arm64 the link register, Go's unwinder taking lr for a frameless function, and on x64 the
-// first address of the code among the words at the stack pointer that lie below the first frame record on that stack, which need not be
-// at fp (nextFrameRecord), or below the stack's top, high, where it has none. The one the first record holds is listed already, and is no
-// answer. A stack pointer below low, as an overflow leaves it, is not read from, and one in neither stack, high being noStackTop, leaves
-// the stopped code alone listed.
-function likelyReturn(g Count, registers Count, fp Count, low Count, high Count) returns Count
-	if registers == noRegisters or high == noStackTop then return noReturn
-	var past = high
-	var frame = fp
-	var least = low
-	var most = high
-	var slot = 0 as Count
-	var listed = noReturn
-	if nextFrameRecord(__Raw.threadContext(), g: g, frame: frame, low: least, high: most, slot: slot) 'framed'
-		if slot >= low and slot < high then past = __Raw.wrappingSub(slot, right: frameReturnOffset)
-		listed = returnHeld(g, slot: slot)
-	end 'framed'
-	var returned = listed
-	#if arch(arm64)
-		let link = returnHeld(g, slot: signalLinkAddress(registers))
-		if inCode(placeOfCall(link)) then returned = link
-	#else
-		var word = stoppedStackPointer(registers)
-		let reach = __Raw.wrappingAdd(word, right: frameWordsBytes(x64LeafReturnWords))
-		if reach < past then past = reach
-		while returnReadable(word, link: noSavedLink, low: low, high: past) 'words'
-			let held = returnHeld(g, slot: word)
-			if inCode(placeOfCall(held)) 'found'
-				returned = held
-				break 'words'
-			end 'found'
-			word = __Raw.wrappingAdd(word, right: wordBytes)
-		end 'words'
-	#endif
-	return noReturn if returned == listed else returned
-end 'likelyReturn'
+	// isListedFrom is whether registers hold the stack pointer that a list starts from: one that failingStart did not take is broken.
+	function isListedFrom(low Count, registers Count) returns bool
+		#if os(Windows)
+			return stoppedRegister(registers, register: SignalRegister.sp) == low
+		#else
+			return true
+		#endif
+	end 'isListedFrom'
 
-// traceLikely puts in a line, marked, the likely caller of the function that was stopped at first (likelyReturn), and gives the place
-// that the line goes on at. A function that has its frame may give one that it does not return to, which by name is left out where the
-// sidecar says so (nameFramed).
-function traceLikely(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
-	let returned = likelyReturn(g, registers: registers, fp: fp, low: low, high: high)
-	if returned == noReturn or (__Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets and nameFramed(line, place: first)) then return at
-	let seen = __Raw.loadWord(line, offset: traceSeenOffset)
-	let marked = traceCall(line, at: at, place: placeOfCall(returned))
-	if __Raw.loadWord(line, offset: traceSeenOffset) == seen and __Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets then return marked
-	__Raw.storeByte(line, offset: marked, value: likelyMark)
-	return __Raw.wrappingAdd(marked, right: 1)
-end 'traceLikely'
+	// leadsToRecordedCall is whether the chain of records from fp comes to the call by which the running thread left for the system's code,
+	// or for the worker's stack: its system record holds the return into the code that made that call (Go's m.libcallpc, from which its
+	// sigprof walks). The program's caller is then listed, whatever records the system's code keeps, Windows's none.
+	function leadsToRecordedCall(g Count, fp Count, low Count, high Count) returns bool
+		let context = __Raw.threadContext()
+		if not recordedCall(__Raw.addressFromBits(context)) then return false
+		let recorded = __Raw.wrappingAdd(context, right: contextSystemRecordOffset + systemRecordPcOffset)
+		let called = returnHeld(g, slot: recorded)
+		var frame = fp
+		var least = low
+		var most = high
+		var slot = 0 as Count
+		while nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) 'records'
+			if returnHeld(g, slot: slot) == called then return true
+		end 'records'
+		return false
+	end 'leadsToRecordedCall'
+
+	// switchReturn is the address of the word that holds the return of rt.stackSwitch at a stop in it: the one at the stack pointer, on x64 at
+	// each of its instructions and on arm64 between the load of the new stack's pointer and the pop (switchedOnto), and else the one that keeps
+	// arm64's link register, which the switch pushes and leaves as it is.
+	function switchReturn(registers Count, stackPointer Count) returns Count
+		#if arch(arm64)
+			if switchedOnto(registers) == noSwitch then return signalLinkAddress(registers)
+		#endif
+		return stackPointer
+	end 'switchReturn'
+
+	// likelyReturn is where a leaf that has made no frame returns to, which no record of its chain holds, as far as the registers of the
+	// stopped code tell, or noReturn. That is on arm64 the link register, Go's unwinder taking lr for a frameless function, and on x64 the
+	// first address of the code among the words at the stack pointer that lie below the first frame record on that stack, which need not be
+	// at fp (nextFrameRecord), or below the stack's top, high, where it has none. The one the first record holds is listed already, and is no
+	// answer. A stack pointer below low, as an overflow leaves it, is not read from, and one in neither stack, high being noStackTop, leaves
+	// the stopped code alone listed.
+	function likelyReturn(g Count, registers Count, fp Count, low Count, high Count) returns Count
+		if registers == noRegisters or high == noStackTop then return noReturn
+		var past = high
+		var frame = fp
+		var least = low
+		var most = high
+		var slot = 0 as Count
+		var listed = noReturn
+		if nextFrameRecord(__Raw.threadContext(), g: g, frame: frame, low: least, high: most, slot: slot) 'framed'
+			if slot >= low and slot < high then past = __Raw.wrappingSub(slot, right: frameReturnOffset)
+			listed = returnHeld(g, slot: slot)
+		end 'framed'
+		var returned = listed
+		#if arch(arm64)
+			let link = returnHeld(g, slot: signalLinkAddress(registers))
+			if inCode(placeOfCall(link)) then returned = link
+		#else
+			var word = stoppedStackPointer(registers)
+			let reach = __Raw.wrappingAdd(word, right: frameWordsBytes(x64LeafReturnWords))
+			if reach < past then past = reach
+			while returnReadable(word, link: noSavedLink, low: low, high: past) 'words'
+				let held = returnHeld(g, slot: word)
+				if inCode(placeOfCall(held)) 'found'
+					returned = held
+					break 'words'
+				end 'found'
+				word = __Raw.wrappingAdd(word, right: wordBytes)
+			end 'words'
+		#endif
+		return noReturn if returned == listed else returned
+	end 'likelyReturn'
+
+	// traceLikely puts in a line, marked, the likely caller of the function that was stopped at first (likelyReturn), and gives the place
+	// that the line goes on at. A function that has its frame may give one that it does not return to, which by name is left out where the
+	// sidecar says so (nameFramed).
+	function traceLikely(line __Address, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
+		let returned = likelyReturn(g, registers: registers, fp: fp, low: low, high: high)
+		if returned == noReturn or (__Raw.loadWordAt(line, offset: traceStateOffset) != tracesOffsets and nameFramed(line, place: first)) then return at
+		let seen = __Raw.loadWordAt(line, offset: traceSeenOffset)
+		let marked = traceCall(line, at: at, place: placeOfCall(returned))
+		if __Raw.loadWordAt(line, offset: traceSeenOffset) == seen and __Raw.loadWordAt(line, offset: traceStateOffset) != tracesOffsets then return marked
+		__Raw.storeByteAt(line, offset: marked, value: likelyMark)
+		return __Raw.wrappingAdd(marked, right: 1)
+	end 'traceLikely'
+#endif
 
 // traceStored ends the line begun up to at with the calls of a stack kept earlier, count return addresses at frames (runningFrames).
-function traceStored(line Count, at Count, frames Count, count Count)
+function traceStored(line __Address, at Count, frames __Address, count Count)
 	var past = at
 	for i in 0 upto count 'frames'
 		if past >= traceLineMost then past = traceText(line, at: past, text: "")
-		past = traceCall(line, at: past, place: placeOfCall(__Raw.loadWord(frames, offset: frameWordsBytes(i))))
+		past = traceCall(line, at: past, place: placeOfCall(__Raw.loadWordAt(frames, offset: frameWordsBytes(i))))
 	end 'frames'
 	dumpLine(line, length: past)
 end 'traceStored'
@@ -767,23 +774,27 @@ end 'traceStored'
 // lies another function. Every return address that is listed goes through here, and an instruction that a signal or the monitor stopped code
 // at, which is no return, does not (stoppedPlace, stopPassed), as in Go's unwinder (symPC).
 function placeOfCall(returned Count) returns Count
-	if isStubStart(returned, start: traceFactsGreenStartOffset) then return returned
+	#if not os(Wasi)
+		if isStubStart(returned, start: traceFactsGreenStartOffset) then return returned
+	#endif
 	return __Raw.wrappingSub(returned, right: 1)
 end 'placeOfCall'
 
 // traceCall puts a call in a line at a place of it, which has the room, and gives where the line goes on: its offset in the code or, in
 // the names' line, its names, or outside where the system's code or a broken stack gave it. The code is shorter than 4 GB, so the
 // digits of an offset fit a word.
-function traceCall(line Count, at Count, place Count) returns Count
+function traceCall(line __Address, at Count, place Count) returns Count
 	if not inCode(place) 'outside'
 		let room = traceItem(line, at: at)
-		__Raw.storeWord(line, offset: room, value: outsideText)
+		__Raw.storeWordAt(line, offset: room, value: outsideText)
 		return __Raw.wrappingAdd(room, right: wordBytes)
 	end 'outside'
-	if __Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets then return nameCall(__Raw.wrappingSub(line, right: namesLineOffset), at: at, place: place)
-	__Raw.storeWord32(line, offset: at, value: traceCallLead)
+	#if not os(Wasi)
+		if __Raw.loadWordAt(line, offset: traceStateOffset) != tracesOffsets then return nameCall(__Raw.wrappingSub(__Raw.addressBits(line), right: namesLineOffset), at: at, place: place)
+	#endif
+	__Raw.storeWord32At(line, offset: at, value: traceCallLead)
 	let digitsAt = __Raw.wrappingAdd(at, right: traceCallLeadBytes)
-	var rest = __Raw.wrappingSub(place, right: __Raw.codeStartAddress())
+	var rest = __Raw.wrappingSub(place, right: __Raw.addressBits(__Raw.codeStart()))
 	var past = digitsAt
 	var text = 0 as DigitsText
 	while true 'digits'
@@ -794,7 +805,7 @@ function traceCall(line Count, at Count, place Count) returns Count
 		rest = rest shr hexDigitBits
 		if rest == 0 then break 'digits'
 	end 'digits'
-	__Raw.storeWord(line, offset: digitsAt, value: text as Count)
+	__Raw.storeWordAt(line, offset: digitsAt, value: text as Count)
 	return past
 end 'traceCall'
 
@@ -805,7 +816,7 @@ let digitBits = 8
 
 // traceNumber puts the decimal digits of a number in a line at a place, and gives the place after them. Digits past
 // the eighth are left out, which only the calls of a stack of more than 1.6 GB or a line of a broken sidecar have.
-function traceNumber(line Count, at Count, n Count) returns Count
+function traceNumber(line __Address, at Count, n Count) returns Count
 	var rest = n
 	var past = at
 	var text = 0 as DigitsText
@@ -815,24 +826,24 @@ function traceNumber(line Count, at Count, n Count) returns Count
 		rest = rest / decimalBase
 		if rest == 0 then break 'digits'
 	end 'digits'
-	__Raw.storeWord(line, offset: at, value: text as Count)
+	__Raw.storeWordAt(line, offset: at, value: text as Count)
 	return past
 end 'traceNumber'
 
 // inCode is whether an address is one of the program's code.
 function inCode(address Count) returns bool
-	return address >= __Raw.codeStartAddress() and address < __Raw.codeEndAddress()
+	return address >= __Raw.addressBits(__Raw.codeStart()) and address < __Raw.addressBits(__Raw.codeEnd())
 end 'inCode'
 
 // traceItem starts an item of a list, which listed by name has a line of its own.
-function traceItem(line Count, at Count) returns Count
-	if __Raw.loadWord(line, offset: traceStateOffset) == tracesOffsets then return at
-	__Raw.storeWord16(line, offset: at, value: itemLead)
+function traceItem(line __Address, at Count) returns Count
+	if __Raw.loadWordAt(line, offset: traceStateOffset) == tracesOffsets then return at
+	__Raw.storeWord16At(line, offset: at, value: itemLead)
 	return __Raw.wrappingAdd(at, right: itemLeadBytes)
 end 'traceItem'
 
 // traceText writes out what a line holds up to at, then text, and gives the place that the line goes on at: its start.
-function traceText(line Count, at Count, text String) returns Count
+function traceText(line __Address, at Count, text String) returns Count
 	_ = writeSlot(standardError(), data: line, length: at)
 	writeText(standardError(), text: text)
 	return 0
@@ -850,14 +861,14 @@ function hexLength(n Count) returns Count
 end 'hexLength'
 
 // writeHex writes the last hex digits of a word in a buffer from a place up to past, and gives past.
-function writeHex(buffer Count, at Count, past Count, n Count) returns Count
+function writeHex(buffer __Address, at Count, past Count, n Count) returns Count
 	var place = past
 	var value = n
 	while place != at 'digit'
 		place = __Raw.wrappingSub(place, right: 1)
 		let digit = value and hexDigitMask
 		let spelled = __Raw.wrappingAdd(digit, right: (digitZero as Count) if digit < decimalBase else hexLetterBase)
-		__Raw.storeByte(buffer, offset: place, value: (spelled and 0xFF) as Byte)
+		__Raw.storeByteAt(buffer, offset: place, value: (spelled and 0xFF) as Byte)
 		value = value shr hexDigitBits
 	end 'digit'
 	return past
@@ -878,108 +889,110 @@ function frameWordsBytes(words Count) returns Count
 	return shiftedUp(words, bits: wordBytesShift)
 end 'frameWordsBytes'
 
-// nextFrameRecord is the one step of every walk of the stack of a green thread, or of a thread's own for noGreen: whether a frame record
-// lies at frame, whole inside the stack between low and high and word-aligned, and where one does, frame and low move on to its
-// caller's, and slot is where the return address is read (returnHeld). A chain ends at a caller outside the stack, unaligned or not
-// above, as the 0 of the deepest frame is (emitDeepestFrame), and what it leaves out by that, leavesOut tells. A high below one record's
-// room, as the 0 of a stack whose bound nothing wrote, holds none.
-//
-// Where the chain ends on context's thread's own stack in the call of a door (goesOnOver), as it does behind the system's code (frameBehind),
-// the walk goes on at that door: at the frame record of a nested one (doorOver), and else where the outermost was called, on the green thread's
-// stack or on this one, by the thread's system record. Go's unwinder goes so from systemstack to the M's curg.
-function nextFrameRecord(context Count, g Count, mutates frame Count, mutates low Count, mutates high Count, mutates slot Count) returns bool
-	var record = frame
-	if not isRecord(record, low: low, high: high) 'ended'
-		slot = 0
-		if not goesOnOver(context, g: g, low: low, high: high) then return false
-		(record, _) = doorOver(context, g: g, sp: low)
-		if record == noDoor 'outermost'
-			let left = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
-			slot = __Raw.wrappingAdd(left, right: systemRecordPcOffset)
-			frame = __Raw.loadWord(left, offset: systemRecordFpOffset)
-			low = __Raw.loadWord(left, offset: systemRecordSpOffset)
-			if g != noGreen and leftGreenStack(context, g: g) then high = spanEnd(switchedStackSpan(g))
-			return true
+#if not os(Wasi)
+	// nextFrameRecord is the one step of every walk of the stack of a green thread, or of a thread's own for noGreen: whether a frame record
+	// lies at frame, whole inside the stack between low and high and word-aligned, and where one does, frame and low move on to its
+	// caller's, and slot is where the return address is read (returnHeld). A chain ends at a caller outside the stack, unaligned or not
+	// above, as the 0 of the deepest frame is (emitDeepestFrame), and what it leaves out by that, leavesOut tells. A high below one record's
+	// room, as the 0 of a stack whose bound nothing wrote, holds none.
+	//
+	// Where the chain ends on context's thread's own stack in the call of a door (goesOnOver), as it does behind the system's code (frameBehind),
+	// the walk goes on at that door: at the frame record of a nested one (doorOver), and else where the outermost was called, on the green thread's
+	// stack or on this one, by the thread's system record. Go's unwinder goes so from systemstack to the M's curg.
+	function nextFrameRecord(context Count, g Count, mutates frame Count, mutates low Count, mutates high Count, mutates slot Count) returns bool
+		var record = frame
+		if not isRecord(record, low: low, high: high) 'ended'
+			slot = 0
+			if not goesOnOver(context, g: g, low: low, high: high) then return false
+			(record, _) = doorOver(context, g: g, sp: low)
+			if record == noDoor 'outermost'
+				let left = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+				slot = __Raw.wrappingAdd(left, right: systemRecordPcOffset)
+				frame = __Raw.loadWord(left, offset: systemRecordFpOffset)
+				low = __Raw.loadWord(left, offset: systemRecordSpOffset)
+				if g != noGreen and leftGreenStack(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g)) then high = spanEnd(switchedStackSpan(__Raw.addressFromBits(g)))
+				return true
+			end 'outermost'
+		end 'ended'
+		slot = __Raw.wrappingAdd(record, right: frameReturnOffset)
+		frame = __Raw.loadWord(record, offset: 0)
+		low = __Raw.wrappingAdd(record, right: frameRecordBytes)
+		frame = frameBehind(context, g: g, place: placeOfCall(returnHeld(g, slot: slot)), frame: frame, called: false, low: low, high: high)
+		return true
+	end 'nextFrameRecord'
+
+	// goesOnOver is whether a walk that has come to low, below a bound, and ends there goes on at a door that context's thread is in the call of:
+	// where a call left the stack of the green thread g, or where one was made on the thread's own stack above low. The record of an earlier call
+	// says so by its pc (recordedCall), and that of a later one, as the door by which a fault's handler lists has, by lying below low or on the
+	// signal stack.
+	function goesOnOver(context Count, g Count, low Count, high Count) returns bool
+		if context == noThread or not recordedCall(__Raw.addressFromBits(context)) then return false
+		if g != noGreen and leftGreenStack(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g)) then return high == threadBound(context, g: g)
+		let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+		return high == __Raw.loadWord(context, offset: contextStackRootOffset) and low < called and called <= high
+	end 'goesOnOver'
+
+	// frameBehind is the frame pointer that a walk goes on from behind a call at place. The system's code may have any address of the live stack
+	// there, and what lies at it need be no frame record. So behind such code a walk whose door is certain goes by the frame pointer only where the
+	// records lead to that door's own, and else at the door itself (behindDoor), which called that code. called says that the program called it
+	// with no door (calledByProgram), and the frame pointer is then the program's own. A place in a door's own code has nothing of the
+	// program's before that door, and its frame pointer may be of the stack that the door is leaving.
+	function frameBehind(context Count, g Count, place Count, frame Count, called bool, low Count, high Count) returns Count
+		let given = chainEnded if frame == behindDoor else frame
+		let outside = not inCode(place)
+		if (called if outside else not inDoor(place)) or not goesOnOver(context, g: g, low: low, high: high) then return given
+		var (door, torn) = doorOver(context, g: g, sp: low)
+		if torn then return given
+		if not outside then return given if given == high or isRecord(given, low: low, high: high) else behindDoor
+		if door == noDoor 'outermost'
+			let left = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+			door = high if g != noGreen and leftGreenStack(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g)) else __Raw.wrappingSub(left, right: frameRecordBytes)
 		end 'outermost'
-	end 'ended'
-	slot = __Raw.wrappingAdd(record, right: frameReturnOffset)
-	frame = __Raw.loadWord(record, offset: 0)
-	low = __Raw.wrappingAdd(record, right: frameRecordBytes)
-	frame = frameBehind(context, g: g, place: placeOfCall(returnHeld(g, slot: slot)), frame: frame, called: false, low: low, high: high)
-	return true
-end 'nextFrameRecord'
+		return given if leadsToRecord(given, record: door, low: low, high: high) else behindDoor
+	end 'frameBehind'
 
-// goesOnOver is whether a walk that has come to low, below a bound, and ends there goes on at a door that context's thread is in the call of:
-// where a call left the stack of the green thread g, or where one was made on the thread's own stack above low. The record of an earlier call
-// says so by its pc (recordedCall), and that of a later one, as the door by which a fault's handler lists has, by lying below low or on the
-// signal stack.
-function goesOnOver(context Count, g Count, low Count, high Count) returns bool
-	if context == noThread or not recordedCall(context) then return false
-	if g != noGreen and leftGreenStack(context, g: g) then return high == threadBound(context, g: g)
-	let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
-	return high == __Raw.loadWord(context, offset: contextStackRootOffset) and low < called and called <= high
-end 'goesOnOver'
+	// inDoor is whether an address is in the code of a door.
+	function inDoor(address Count) returns bool
+		if inStub(address, start: traceFactsHostCallStartOffset, past: traceFactsHostCallEndOffset) then return true
+		if inStub(address, start: traceFactsOnWorkerStackStartOffset, past: traceFactsOnWorkerStackEndOffset) then return true
+		return inStub(address, start: traceFactsMoveStackStartOffset, past: traceFactsMoveStackEndOffset)
+	end 'inDoor'
 
-// frameBehind is the frame pointer that a walk goes on from behind a call at place. The system's code may have any address of the live stack
-// there, and what lies at it need be no frame record. So behind such code a walk whose door is certain goes by the frame pointer only where the
-// records lead to that door's own, and else at the door itself (behindDoor), which called that code. called says that the program called it
-// with no door (calledByProgram), and the frame pointer is then the program's own. A place in a door's own code has nothing of the
-// program's before that door, and its frame pointer may be of the stack that the door is leaving.
-function frameBehind(context Count, g Count, place Count, frame Count, called bool, low Count, high Count) returns Count
-	let given = chainEnded if frame == behindDoor else frame
-	let outside = not inCode(place)
-	if (called if outside else not inDoor(place)) or not goesOnOver(context, g: g, low: low, high: high) then return given
-	var (door, torn) = doorOver(context, g: g, sp: low)
-	if torn then return given
-	if not outside then return given if given == high or isRecord(given, low: low, high: high) else behindDoor
-	if door == noDoor 'outermost'
-		let left = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
-		door = high if g != noGreen and leftGreenStack(context, g: g) else __Raw.wrappingSub(left, right: frameRecordBytes)
-	end 'outermost'
-	return given if leadsToRecord(given, record: door, low: low, high: high) else behindDoor
-end 'frameBehind'
+	// leadsToRecord is whether the chain of frame records from frame comes to a record.
+	function leadsToRecord(frame Count, record Count, low Count, high Count) returns bool
+		var at = frame
+		var least = low
+		while at < record and isRecord(at, low: least, high: high) 'records'
+			least = __Raw.wrappingAdd(at, right: frameRecordBytes)
+			at = __Raw.loadWord(at, offset: 0)
+		end 'records'
+		return at == record
+	end 'leadsToRecord'
 
-// inDoor is whether an address is in the code of a door.
-function inDoor(address Count) returns bool
-	if inStub(address, start: traceFactsHostCallStartOffset, past: traceFactsHostCallEndOffset) then return true
-	if inStub(address, start: traceFactsOnWorkerStackStartOffset, past: traceFactsOnWorkerStackEndOffset) then return true
-	return inStub(address, start: traceFactsMoveStackStartOffset, past: traceFactsMoveStackEndOffset)
-end 'inDoor'
-
-// leadsToRecord is whether the chain of frame records from frame comes to a record.
-function leadsToRecord(frame Count, record Count, low Count, high Count) returns bool
-	var at = frame
-	var least = low
-	while at < record and isRecord(at, low: least, high: high) 'records'
-		least = __Raw.wrappingAdd(at, right: frameRecordBytes)
-		at = __Raw.loadWord(at, offset: 0)
-	end 'records'
-	return at == record
-end 'leadsToRecord'
-
-// calledByProgram is whether code outside the program's, which registers say was stopped at the stack pointer low, was called by the
-// program's with no door: a call of an address that holds no code. Its caller's frame is then in the frame pointer. A return into the program
-// does not say it alone, since one of an earlier call may lie at the stack pointer. The program makes such a call through a register, and
-// nothing has run since, so a register still holds the address that the code was stopped at. Code that ran on from there holds it in none.
-function calledByProgram(g Count, registers Count, low Count, high Count) returns bool
-	#if os(Windows) or os(Linux) or os(macOS)
-		if registers == noRegisters or registers == savedRegisters or high == noStackTop then return false
-		#if arch(arm64)
-			let slot = signalLinkAddress(registers)
-		#else
-			let slot = stoppedStackPointer(registers)
-			if slot != low or not returnReadable(slot, link: noSavedLink, low: low, high: high) then return false
+	// calledByProgram is whether code outside the program's, which registers say was stopped at the stack pointer low, was called by the
+	// program's with no door: a call of an address that holds no code. Its caller's frame is then in the frame pointer. A return into the program
+	// does not say it alone, since one of an earlier call may lie at the stack pointer. The program makes such a call through a register, and
+	// nothing has run since, so a register still holds the address that the code was stopped at. Code that ran on from there holds it in none.
+	function calledByProgram(g Count, registers Count, low Count, high Count) returns bool
+		#if os(Windows) or os(Linux) or os(macOS)
+			if registers == noRegisters or registers == savedRegisters or high == noStackTop then return false
+			#if arch(arm64)
+				let slot = signalLinkAddress(registers)
+			#else
+				let slot = stoppedStackPointer(registers)
+				if slot != low or not returnReadable(slot, link: noSavedLink, low: low, high: high) then return false
+			#endif
+			let caller = placeOfCall(returnHeld(g, slot: slot))
+			let stopped = stoppedRegister(registers, register: SignalRegister.pc)
+			if not inCode(caller) or inDoor(caller) or stoppedRegister(registers, register: SignalRegister.fp) == stopped then return false
+			let general = generalRegisters(registers)
+			for number in 0 upto generalRegisterCount 'registers'
+				if __Raw.loadWord(general, offset: frameWordsBytes(number)) == stopped then return true
+			end 'registers'
 		#endif
-		let caller = placeOfCall(returnHeld(g, slot: slot))
-		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
-		if not inCode(caller) or inDoor(caller) or stoppedRegister(registers, register: SignalRegister.fp) == stopped then return false
-		let general = generalRegisters(registers)
-		for number in 0 upto generalRegisterCount 'registers'
-			if __Raw.loadWord(general, offset: frameWordsBytes(number)) == stopped then return true
-		end 'registers'
-	#endif
-	return false
-end 'calledByProgram'
+		return false
+	end 'calledByProgram'
+#endif
 
 #if os(Windows) or os(Linux) or os(macOS)
 	#if arch(arm64)
@@ -1007,45 +1020,49 @@ end 'calledByProgram'
 	end 'generalRegisters'
 #endif
 
-// isRecord is whether a frame record can lie at an address, whole inside the stack between low and high and word-aligned.
-function isRecord(record Count, low Count, high Count) returns bool
-	if record < low or record >= high or (record and wordAlignMask) != 0 then return false
-	return __Raw.wrappingAdd(record, right: frameRecordBytes) <= high
-end 'isRecord'
+#if not os(Wasi)
+	// isRecord is whether a frame record can lie at an address, whole inside the stack between low and high and word-aligned.
+	function isRecord(record Count, low Count, high Count) returns bool
+		if record < low or record >= high or (record and wordAlignMask) != 0 then return false
+		return __Raw.wrappingAdd(record, right: frameRecordBytes) <= high
+	end 'isRecord'
+#endif
 
 // everyRecord, as runningFrames' caller, lists the chain from its start: no return address is 0.
 let everyRecord = 0 as Count
 
-// runningFrames writes the return address of each record of the chain from fp, a frame record of the running thread's code,
-// innermost first, to the words from into, at most most of them, and gives how many records the chain holds, counting at most
-// one past most, which says the stack was deeper. The walk reads only above fp, which is live, in the stack that holds it
-// (runningStack). A record in neither stack is a broken stack, a fatal error.
-//
-// With a caller, the list starts at the first record that returns to it, and a chain with none is fatal too. caller is what a
-// function above fp read in its own record's return slot, which a stop that was asked for may have changed to
-// rt.returnPreempt: the walk then looks for where that goes on to, as it reads each slot (returnHeld).
-function runningFrames(fp Count, into Count, most Count, caller Count = everyRecord) returns Count
-	var (_, low, high) = runningStack(fp)
-	let context = __Raw.threadContext()
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	var wanted = caller
-	if g != noGreen and inReturnStub(caller) then wanted = __Raw.loadWord(g, offset: greenReturnToOffset)
-	var frame = fp
-	var found = 0 as Count
-	var slot = 0 as Count
-	while found <= most 'frames'
-		if not nextFrameRecord(context, g: g, frame: frame, low: low, high: high, slot: slot) then break 'frames'
-		let returned = returnHeld(g, slot: slot)
-		if found == 0 and wanted != everyRecord and returned != wanted then continue 'frames'
-		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returned)
-		found = __Raw.wrappingAdd(found, right: 1)
-	end 'frames'
-	if found == 0 then runtimeFatal("no frame record of the running thread's stacks, or none that returns to the caller a walk starts at")
-	return found
-end 'runningFrames'
+#if not os(Wasi)
+	// runningFrames writes the return address of each record of the chain from fp, a frame record of the running thread's code,
+	// innermost first, to the words from into, at most most of them, and gives how many records the chain holds, counting at most
+	// one past most, which says the stack was deeper. The walk reads only above fp, which is live, in the stack that holds it
+	// (runningStack). A record in neither stack is a broken stack, a fatal error.
+	//
+	// With a caller, the list starts at the first record that returns to it, and a chain with none is fatal too. caller is what a
+	// function above fp read in its own record's return slot, which a stop that was asked for may have changed to
+	// rt.returnPreempt: the walk then looks for where that goes on to, as it reads each slot (returnHeld).
+	function runningFrames(fp Count, into Count, most Count, caller Count = everyRecord) returns Count
+		var (_, low, high) = runningStack(fp)
+		let context = __Raw.threadContext()
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		var wanted = caller
+		if g != noGreen and inReturnStub(caller) then wanted = __Raw.loadWord(g, offset: greenReturnToOffset)
+		var frame = fp
+		var found = 0 as Count
+		var slot = 0 as Count
+		while found <= most 'frames'
+			if not nextFrameRecord(context, g: g, frame: frame, low: low, high: high, slot: slot) then break 'frames'
+			let returned = returnHeld(g, slot: slot)
+			if found == 0 and wanted != everyRecord and returned != wanted then continue 'frames'
+			if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returned)
+			found = __Raw.wrappingAdd(found, right: 1)
+		end 'frames'
+		if found == 0 then runtimeFatal("no frame record of the running thread's stacks, or none that returns to the caller a walk starts at")
+		return found
+	end 'runningFrames'
+#endif
 
 // dumpLine ends a line of a length and writes it to standard error.
-function dumpLine(line Count, length Count)
-	__Raw.storeByte(line, offset: length, value: dumpLineEnd)
+function dumpLine(line __Address, length Count)
+	__Raw.storeByteAt(line, offset: length, value: dumpLineEnd)
 	_ = writeSlot(standardError(), data: line, length: __Raw.wrappingAdd(length, right: 1))
 end 'dumpLine'

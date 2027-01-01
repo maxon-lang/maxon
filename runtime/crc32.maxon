@@ -39,7 +39,7 @@ end 'cpuHasCrc32'
 	// Updates the complemented running CRC-32 over the byte span.
 	// Caller must ensure featureCrc32 is set, count is a multiple of 16 and at least 16, and the span length is
 	// safepoint-bounded so no single call runs unboundedly without yielding.
-	function rtCrc32Update(crc Word32, box Count, start Count, count Count) returns Word32
+	function rtCrc32Update(crc Word32, box __Address, start Count, count Count) returns Word32
 		var at = cryptoSpanData(box, at: start, bytes: count)
 		if count == 0 then return crc
 		if count < crc32VectorBytes or (count and crc32VectorMask) != 0 then runtimeFatal(cryptoWrongSize)
@@ -49,31 +49,31 @@ end 'cpuHasCrc32'
 		var rem = count
 		if rem >= crc32QuadBytes 'quad'
 			let k12 = __Raw.vectorOfWords(crc32Fold4Low, high: crc32Fold4High)
-			var x0 = __Raw.vectorXor(__Raw.vectorLoad(at, offset: 0), right: initial)
-			var x1 = __Raw.vectorLoad(at, offset: crc32VectorBytes)
-			var x2 = __Raw.vectorLoad(at, offset: crc32VectorBytes * 2)
-			var x3 = __Raw.vectorLoad(at, offset: crc32VectorBytes * 3)
-			at = __Raw.wrappingAdd(at, right: crc32QuadBytes)
+			var x0 = __Raw.vectorXor(__Raw.vectorLoadAt(at, offset: 0), right: initial)
+			var x1 = __Raw.vectorLoadAt(at, offset: crc32VectorBytes)
+			var x2 = __Raw.vectorLoadAt(at, offset: crc32VectorBytes * 2)
+			var x3 = __Raw.vectorLoadAt(at, offset: crc32VectorBytes * 3)
+			at = __Raw.displace(at, bytes: crc32QuadBytes)
 			rem = rem - crc32QuadBytes
 			while rem >= crc32QuadBytes 'foldQuad'
-				x0 = crc32FoldBlock(x0, constants: k12, next: __Raw.vectorLoad(at, offset: 0))
-				x1 = crc32FoldBlock(x1, constants: k12, next: __Raw.vectorLoad(at, offset: crc32VectorBytes))
-				x2 = crc32FoldBlock(x2, constants: k12, next: __Raw.vectorLoad(at, offset: crc32VectorBytes * 2))
-				x3 = crc32FoldBlock(x3, constants: k12, next: __Raw.vectorLoad(at, offset: crc32VectorBytes * 3))
-				at = __Raw.wrappingAdd(at, right: crc32QuadBytes)
+				x0 = crc32FoldBlock(x0, constants: k12, next: __Raw.vectorLoadAt(at, offset: 0))
+				x1 = crc32FoldBlock(x1, constants: k12, next: __Raw.vectorLoadAt(at, offset: crc32VectorBytes))
+				x2 = crc32FoldBlock(x2, constants: k12, next: __Raw.vectorLoadAt(at, offset: crc32VectorBytes * 2))
+				x3 = crc32FoldBlock(x3, constants: k12, next: __Raw.vectorLoadAt(at, offset: crc32VectorBytes * 3))
+				at = __Raw.displace(at, bytes: crc32QuadBytes)
 				rem = rem - crc32QuadBytes
 			end 'foldQuad'
 			x1 = crc32FoldBlock(x0, constants: k34, next: x1)
 			x2 = crc32FoldBlock(x1, constants: k34, next: x2)
 			x = crc32FoldBlock(x2, constants: k34, next: x3)
 		end 'quad' else 'single'
-			x = __Raw.vectorXor(__Raw.vectorLoad(at, offset: 0), right: initial)
-			at = __Raw.wrappingAdd(at, right: crc32VectorBytes)
+			x = __Raw.vectorXor(__Raw.vectorLoadAt(at, offset: 0), right: initial)
+			at = __Raw.displace(at, bytes: crc32VectorBytes)
 			rem = rem - crc32VectorBytes
 		end 'single'
 		while rem >= crc32VectorBytes 'foldSingle'
-			x = crc32FoldBlock(x, constants: k34, next: __Raw.vectorLoad(at, offset: 0))
-			at = __Raw.wrappingAdd(at, right: crc32VectorBytes)
+			x = crc32FoldBlock(x, constants: k34, next: __Raw.vectorLoadAt(at, offset: 0))
+			at = __Raw.displace(at, bytes: crc32VectorBytes)
 			rem = rem - crc32VectorBytes
 		end 'foldSingle'
 		let mask32 = __Raw.vectorOfWords(crc32WordMask, high: 0)
@@ -89,26 +89,26 @@ end 'cpuHasCrc32'
 	// Updates the complemented running CRC-32 over the byte span.
 	// Caller must ensure featureCrc32 is set and the span length is safepoint-bounded so no single call runs unboundedly
 	// without yielding.
-	function rtCrc32Update(crc Word32, box Count, start Count, count Count) returns Word32
+	function rtCrc32Update(crc Word32, box __Address, start Count, count Count) returns Word32
 		var at = cryptoSpanData(box, at: start, bytes: count)
 		var sum = crc as Count
 		var rem = count
 		while rem >= 8 'words64'
-			sum = __Raw.arm64Crc32Word64(sum, value: __Raw.loadWord(at, offset: 0))
-			at = __Raw.wrappingAdd(at, right: 8)
+			sum = __Raw.arm64Crc32Word64(sum, value: __Raw.loadWordAt(at, offset: 0))
+			at = __Raw.displace(at, bytes: 8)
 			rem = rem - 8
 		end 'words64'
 		if rem >= 4 'word32'
-			sum = __Raw.arm64Crc32Word(sum, value: __Raw.loadWord32(at, offset: 0))
-			at = __Raw.wrappingAdd(at, right: 4)
+			sum = __Raw.arm64Crc32Word(sum, value: __Raw.loadWord32At(at, offset: 0))
+			at = __Raw.displace(at, bytes: 4)
 			rem = rem - 4
 		end 'word32'
 		if rem >= 2 'half16'
-			sum = __Raw.arm64Crc32Half(sum, value: __Raw.loadWord16(at, offset: 0))
-			at = __Raw.wrappingAdd(at, right: 2)
+			sum = __Raw.arm64Crc32Half(sum, value: __Raw.loadWord16At(at, offset: 0))
+			at = __Raw.displace(at, bytes: 2)
 			rem = rem - 2
 		end 'half16'
-		if rem >= 1 then sum = __Raw.arm64Crc32Byte(sum, value: __Raw.loadByte(at, offset: 0) as Count)
+		if rem >= 1 then sum = __Raw.arm64Crc32Byte(sum, value: __Raw.loadByteAt(at, offset: 0) as Count)
 		return (sum and crc32WordMask) as Word32
 	end 'rtCrc32Update'
 #endif

@@ -138,7 +138,7 @@
 	// foreignRecord is foreignRecordPlain with what the program keeps of callbacks.
 	function foreignRecord() returns Count
 		let worker = foreignRecordPlain()
-		__Raw.storeWord(worker, offset: foreignOwnRequest + foreignRequestParentOffset, value: allocUncounted(callbacksBytes))
+		__Raw.storeWord(worker, offset: foreignOwnRequest + foreignRequestParentOffset, value: __Raw.addressBits(allocUncounted(callbacksBytes)))
 		return worker
 	end 'foreignRecord'
 
@@ -355,7 +355,7 @@
 		end 'slots'
 		if table != 0 then _ = servedPagesFreed(table, bytes: foreignSlots * boundSlotBytes)
 		foreignRoomLetGo(fieldAt(callbacks, offset: callbacksLent))
-		freeUncounted(callbacks)
+		freeUncounted(__Raw.addressFromBits(callbacks))
 		foreignClosePlain(worker)
 	end 'foreignClose'
 
@@ -444,7 +444,7 @@
 	function foreignSlotTaken(worker Count, box Count, callbackType Count) returns Count
 		let callbacks = foreignCallbacks(worker)
 		let thunk = wordAt(callbackType, offset: foreignCallbackTypeThunkOffset)
-		let capturesNothing = neverCounted(box)
+		let capturesNothing = neverCounted(__Raw.addressFromBits(box))
 		let code = wordAt(box, offset: closureCodeOffset) if capturesNothing else 0
 		if capturesNothing 'known'
 			var at = wordAt(callbacks, offset: callbacksNamed)
@@ -469,10 +469,10 @@
 		__Raw.storeWord(slot, offset: boundSlotWrites, value: wordAt(callbackType, offset: foreignCallbackTypeWritesOffset))
 		__Raw.storeWord(slot, offset: boundSlotCode, value: code)
 		__Raw.storeWord(slot, offset: boundSlotLive, value: 1)
-		if capturesNothing then listPush(callbacks, head: callbacksNamed, item: slot, link: boundSlotNext)
+		if capturesNothing then listPush(__Raw.addressFromBits(callbacks), head: callbacksNamed, item: __Raw.addressFromBits(slot), link: boundSlotNext)
 		let isTold = wordAt(slot, offset: boundSlotTold) == entry and wordAt(slot, offset: boundSlotToldResult) == result
 		if not isTold and wordAt(slot, offset: boundSlotUntold) == 0 'untold'
-			listPush(callbacks, head: callbacksUntold, item: slot, link: boundSlotUntoldNext)
+			listPush(__Raw.addressFromBits(callbacks), head: callbacksUntold, item: __Raw.addressFromBits(slot), link: boundSlotUntoldNext)
 			__Raw.storeWord(slot, offset: boundSlotUntold, value: 1)
 			__Raw.storeWord(callbacks, offset: callbacksUntoldCount, value: __Raw.wrappingAdd(wordAt(callbacks, offset: callbacksUntoldCount), right: 1))
 		end 'untold'
@@ -482,7 +482,7 @@
 	// foreignSlotFree takes a slot that was never taken, with the address that C calls it by, or else the one that has been free for longest, or gives 0.
 	function foreignSlotFree(callbacks Count, callbackType Count) returns Count
 		let taken = wordAt(callbacks, offset: callbacksTaken)
-		if taken == foreignSlots then return fifoTake(callbacks, head: callbacksFreeFirst, tail: callbacksFreeLast, link: boundSlotNext)
+		if taken == foreignSlots then return __Raw.addressBits(fifoTake(__Raw.addressFromBits(callbacks), head: callbacksFreeFirst, tail: callbacksFreeLast, link: boundSlotNext))
 		__Raw.storeWord(callbacks, offset: callbacksTaken, value: __Raw.wrappingAdd(taken, right: 1))
 		let slot = foreignSlotAt(callbacks, index: taken)
 		let stub = __Raw.wrappingAdd(wordAt(callbackType, offset: foreignCallbackTypeStubsOffset), right: entriesBytes(taken, each: wordAt(callbackType, offset: foreignCallbackTypeStubBytesOffset)))
@@ -508,7 +508,7 @@
 		if wordAt(slot, offset: boundSlotLive) != 0 or wordAt(slot, offset: boundSlotRuns) != 0 or wordAt(slot, offset: boundSlotCode) != 0 then return
 		__Raw.storeWord(slot, offset: boundSlotGeneration, value: __Raw.wrappingAdd(wordAt(slot, offset: boundSlotGeneration), right: 1))
 		__Raw.storeWord(slot, offset: boundSlotNext, value: listEnd)
-		fifoAppend(callbacks, head: callbacksFreeFirst, tail: callbacksFreeLast, first: slot, last: slot, link: boundSlotNext)
+		fifoAppend(__Raw.addressFromBits(callbacks), head: callbacksFreeFirst, tail: callbacksFreeLast, first: __Raw.addressFromBits(slot), last: __Raw.addressFromBits(slot), link: boundSlotNext)
 		foreignBoxDropped(slot)
 	end 'foreignSlotSettled'
 

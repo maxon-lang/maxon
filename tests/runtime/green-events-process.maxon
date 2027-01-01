@@ -57,7 +57,7 @@ let testChildrenMostNanos = 16000000000 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -73,14 +73,14 @@ end 'testCoordinator'
 // long as the run's thread waits on its child.
 function testExit()
 	let ticks = alloc(testTicksBytes)
-	__Raw.storeWord(ticks, offset: 0, value: 0)
-	__Raw.storeWord(ticks, offset: wordBytes, value: 0)
+	__Raw.storeWordAt(ticks, offset: 0, value: 0)
+	__Raw.storeWordAt(ticks, offset: wordBytes, value: 0)
 	let ticker = greenSpawn(__Raw.codeAddress("testTicker"))
-	greenSetArgument(ticker, index: 0, value: ticks)
-	greenReady(ticker)
+	greenSetArgument(ticker, index: 0, value: __Raw.addressBits(ticks))
+	greenReady(__Raw.addressFromBits(ticker))
 	let result = runCollected(runStarted(testShellTokens(testExitThree), argc: testShellTokenCount, output: spawnOutputCollect, flags: 0), ms: noDeadline)
 	// The ticker stops once the word after its count is set.
-	__Raw.storeRelease(ticks, offset: wordBytes, value: 1)
+	__Raw.storeReleaseAt(ticks, offset: wordBytes, value: 1)
 	_ = greenAwait(ticker)
 	if subprocessResultStatusKind(result) != resultExited then panic("a run of a child failed")
 	if subprocessResultStatusCode(result) != 3 then panic("a child's exit code was not 3")
@@ -88,7 +88,7 @@ function testExit()
 		panic("a child's output or error was not what it wrote")
 	end 'text'
 	subprocessResultRelease(result)
-	if __Raw.loadWord(ticks, offset: 0) < testTicksLeast 'starved'
+	if __Raw.loadWordAt(ticks, offset: 0) < testTicksLeast 'starved'
 		panic("the green threads beside a run of a child did not run while it waited")
 	end 'starved'
 	free(ticks)
@@ -127,11 +127,11 @@ function testConcurrent()
 	for i in 0 upto testChildren 'spawn'
 		let run = greenSpawn(__Raw.codeAddress("testChild"))
 		greenSetArgument(run, index: 0, value: i)
-		__Raw.storeWord(runs, offset: i * wordBytes, value: run)
-		greenReady(run)
+		__Raw.storeWordAt(runs, offset: i * wordBytes, value: run)
+		greenReady(__Raw.addressFromBits(run))
 	end 'spawn'
 	for i in 0 upto testChildren 'await'
-		if greenAwait(__Raw.loadWord(runs, offset: i * wordBytes)) != 0 'wrong'
+		if greenAwait(__Raw.loadWordAt(runs, offset: i * wordBytes)) != 0 'wrong'
 			panic("a child's run read another child's output")
 		end 'wrong'
 	end 'await'
@@ -155,7 +155,7 @@ function testChild(g Count) returns Count
 end 'testChild'
 
 // testShellTokens is a new blob of the command line of the host's shell that runs a command.
-function testShellTokens(command String) returns Count
+function testShellTokens(command String) returns __Address
 	let argv = bytesWithOwnBox()
 	token(argv, text: testShell)
 	token(argv, text: testShellRuns)
@@ -167,7 +167,7 @@ let testShellTokenCount = 3 as Count
 
 // testSleeperTokens is a new blob of the command line of the host's program that waits testSleeperSeconds: ping, which waits about a
 // second for each ping past the first, on Windows, and sleep elsewhere.
-function testSleeperTokens() returns Count
+function testSleeperTokens() returns __Address
 	let argv = bytesWithOwnBox()
 	#if os(Windows)
 		token(argv, text: "ping.exe")

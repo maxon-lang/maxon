@@ -244,7 +244,7 @@
 	function holderRefusesWrites(directory Count, path String) returns bool
 		let holder = holderPathOf(path)
 		let result = accessAt(directory, cPath: holder, mode: linuxAccessWrite)
-		freeUncounted(holder)
+		freeUncounted(__Raw.addressFromBits(holder))
 		return failed(result) and errnoOf(result) == linuxEperm
 	end 'holderRefusesWrites'
 
@@ -252,7 +252,7 @@
 	function holderPathOf(path String) returns Count
 		let bytes = __Raw.stringBytes(path)
 		let length = lengthWithoutRun(bytes, length: __Raw.stringLength(path), separators: false, keeping: 0)
-		return cPathOf(".") if length == 0 else cPathOfBytes(bytes, length: length)
+		return __Raw.addressBits(cPathOf(".") if length == 0 else cPathOfBytes(__Raw.addressFromBits(bytes), length: length))
 	end 'holderPathOf'
 
 	function setTimesCall(cPath Count, times Count) returns Count
@@ -390,7 +390,7 @@
 	//
 	// The kernel places a mapping at a multiple of its own page, which may be less than pageBytes, so reservePages asks for the
 	// most that a multiple of pageBytes can lie past one and gives back what it does not need, Go's sysReserveAligned (malloc.go).
-	function reservePages(bytes Count) returns Count throws Miss
+	function reservePages(bytes Count) returns __Address throws Miss
 		let system = physPageSize()
 		let slack = __Raw.wrappingSub(pageBytes, right: system) if system < pageBytes else 0
 		let range = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: __Raw.wrappingAdd(bytes, right: slack), arg3: linuxProtNone, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)
@@ -400,21 +400,21 @@
 		if before != 0 'before'
 			if failed(unmapBlock(range, bytes: before)) then throw Miss.notFound
 		end 'before'
-		if before == slack then return block
+		if before == slack then return __Raw.addressFromBits(block)
 		if failed(unmapBlock(__Raw.wrappingAdd(block, right: bytes), bytes: __Raw.wrappingSub(slack, right: before))) then throw Miss.notFound
-		return block
+		return __Raw.addressFromBits(block)
 	end 'reservePages'
 
-	function mapPages(block Count, bytes Count) returns Count
-		return osErrorOf(__Raw.syscall6(linuxSysMmap, arg1: block, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapFixed, arg5: noFd, arg6: noMappingOffset))
+	function mapPages(block __Address, bytes Count) returns Count
+		return osErrorOf(__Raw.syscall6(linuxSysMmap, arg1: __Raw.addressBits(block), arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapFixed, arg5: noFd, arg6: noMappingOffset))
 	end 'mapPages'
 
-	function usedPages(block Count, bytes Count) returns Count
+	function usedPages(block __Address, bytes Count) returns Count
 		return 0
 	end 'usedPages'
 
-	function unusedPages(block Count, bytes Count) returns Count
-		if not failed(__Raw.syscall3(linuxSysMadvise, arg1: block, arg2: bytes, arg3: linuxMadvDontNeed)) then return 0
+	function unusedPages(block __Address, bytes Count) returns Count
+		if not failed(__Raw.syscall3(linuxSysMadvise, arg1: __Raw.addressBits(block), arg2: bytes, arg3: linuxMadvDontNeed)) then return 0
 		return mapPages(block, bytes: bytes)
 	end 'unusedPages'
 
@@ -444,7 +444,7 @@
 			let flags = fdExecFlags(fd)
 			if not failed(flags) then continue 'fds'
 			if errnoOf(flags) != linuxEbadf then panic("cannot check a standard fd")
-			if __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenReadWrite, arg4: 0) != fd 'unopened'
+			if __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: __Raw.addressBits(path), arg3: linuxOpenReadWrite, arg4: 0) != fd 'unopened'
 				panic("cannot open the null device at a standard fd that is closed")
 			end 'unopened'
 		end 'fds'
@@ -623,7 +623,7 @@
 		var answer = prioritySet
 		var listing = true
 		while listing 'batches'
-			let filled = syscallRetrying(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: directoryBufferBytes)
+			let filled = syscallRetrying(linuxSysGetdents64, arg1: fd, arg2: __Raw.addressBits(buffer), arg3: directoryBufferBytes)
 			if failed(filled) 'failed'
 				answer = priorityRefused
 				listing = false
@@ -632,10 +632,10 @@
 			end 'done' else 'batch'
 				var at = 0 as Count
 				while at < filled and answer == prioritySet 'records'
-					let record = __Raw.wrappingAdd(buffer, right: at)
+					let record = __Raw.wrappingAdd(__Raw.addressBits(buffer), right: at)
 					let name = __Raw.wrappingAdd(record, right: linuxDirentNameOffset)
 					// `.` and `..` are no threads.
-					if let tid = try decimalNumber(name, from: 0, until: cLength(name)) 'task'
+					if let tid = try decimalNumber(__Raw.addressFromBits(name), from: 0, until: cLength(__Raw.addressFromBits(name))) 'task'
 						let read = __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: tid)
 						if not failed(read) and __Raw.wrappingSub(linuxNiceBias, right: read) != nice 'other'
 							let set = __Raw.syscall3(linuxSysSetpriority, arg1: linuxPrioProcess, arg2: tid, arg3: nice)
@@ -744,14 +744,14 @@
 	// else sees it, so that it waits as an open file's fd does (fileEntryOf decides that from what it is). An open that a file
 	// system holds (a hung NFS server's, a FUSE daemon's) holds every spawn back as long.
 	function openWriterBytes(path Count, length Count, flags Count, mode Count, forkLock Count, directory Count = atCwd()) returns Count
-		let cPath = cPathOfBytes(path, length: length)
+		let cPath = cPathOfBytes(__Raw.addressFromBits(path), length: length)
 		enterBlocking()
 		holdForkShared(forkLock)
-		var fd = syscallRetrying(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
+		var fd = syscallRetrying(linuxSysOpenat, arg1: directory, arg2: __Raw.addressBits(cPath), arg3: flags or linuxOpenNonblock, arg4: mode)
 		if not failed(fd) then listWriter(forkLock, fd: fd)
 		releaseForkShared(forkLock)
 		if failed(fd) and errnoOf(fd) == linuxEnxio 'unreadFifo'
-			fd = syscallRetrying(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
+			fd = syscallRetrying(linuxSysOpenat, arg1: directory, arg2: __Raw.addressBits(cPath), arg3: flags, arg4: mode)
 		end 'unreadFifo' else if not failed(fd) 'opened'
 			makeBlocking(fd)
 		end 'opened'
@@ -858,9 +858,9 @@
 	function fileSystemType(fd Count) returns Count throws Miss
 		let statfs = allocUncounted(linuxStatfsBytes)
 		enterBlocking()
-		let result = syscallRetrying(linuxSysFstatfs, arg1: fd, arg2: statfs)
+		let result = syscallRetrying(linuxSysFstatfs, arg1: fd, arg2: __Raw.addressBits(statfs))
 		exitBlocking()
-		let kind = __Raw.loadWord(statfs, offset: linuxStatfsTypeOffset)
+		let kind = __Raw.loadWord(__Raw.addressBits(statfs), offset: linuxStatfsTypeOffset)
 		freeUncounted(statfs)
 		if failed(result) then throw Miss.notFound
 		return kind
@@ -896,9 +896,9 @@
 		let newPath = cPathOf(destination)
 		enterBlocking()
 		#if arch(arm64)
-			let result = syscallRetrying(linuxSysRenameat2, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: noFlags)
+			let result = syscallRetrying(linuxSysRenameat2, arg1: atCwd(), arg2: __Raw.addressBits(oldPath), arg3: atCwd(), arg4: __Raw.addressBits(newPath), arg5: noFlags)
 		#else
-			let result = syscallRetrying(linuxSysRename, arg1: oldPath, arg2: newPath)
+			let result = syscallRetrying(linuxSysRename, arg1: __Raw.addressBits(oldPath), arg2: __Raw.addressBits(newPath))
 		#endif
 		exitBlocking()
 		freeUncounted(oldPath)
@@ -940,10 +940,10 @@
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()
-		var result = renameAtCall(atCwd(), oldPath: oldPath, newDirectory: atCwd(), newPath: newPath, flags: linuxRenameNoReplace)
+		var result = renameAtCall(atCwd(), oldPath: __Raw.addressBits(oldPath), newDirectory: atCwd(), newPath: __Raw.addressBits(newPath), flags: linuxRenameNoReplace)
 		exitBlocking()
 		let refusal = osErrorOf(result)
-		if refusal == linuxEinval or refusal == linuxEnosys then result = linkThenUnlink(oldPath, newPath: newPath, refusal: result)
+		if refusal == linuxEinval or refusal == linuxEnosys then result = linkThenUnlink(__Raw.addressBits(oldPath), newPath: __Raw.addressBits(newPath), refusal: result)
 		freeUncounted(oldPath)
 		freeUncounted(newPath)
 		endWithError(errorAddress, osError: osErrorOf(result), table: renameFailures())
@@ -973,18 +973,18 @@
 	// nothing.
 	function absolutePathRead(path Count, length Count) returns (Count, Count, Count)
 		if length == 0 then return (noBox, length, linuxEnoent)
-		if isPathSeparator(__Raw.loadByte(path, offset: 0) as Count) then return (cStringOfBytes(path, length: length), length, 0)
+		if isPathSeparator(__Raw.loadByte(path, offset: 0) as Count) then return (__Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(path), length: length)), length, 0)
 		let directory = allocUncounted(linuxPathBytes)
-		let (errno, directoryLength) = currentDirectoryRead(directory)
+		let (errno, directoryLength) = currentDirectoryRead(__Raw.addressBits(directory))
 		var joinedLength = length
 		var joined = noBox
 		if errno == 0 'read'
 			let prefix = __Raw.wrappingAdd(directoryLength, right: 1)
 			joinedLength = __Raw.wrappingAdd(prefix, right: length)
-			joined = allocUncounted(__Raw.wrappingAdd(joinedLength, right: 1))
-			copyBytes(directory, target: joined, count: directoryLength)
+			joined = __Raw.addressBits(allocUncounted(__Raw.wrappingAdd(joinedLength, right: 1)))
+			copyBytes(directory, target: __Raw.addressFromBits(joined), count: directoryLength)
 			__Raw.storeByte(joined, offset: directoryLength, value: pathSeparator)
-			copyBytes(path, target: __Raw.wrappingAdd(joined, right: prefix), count: length)
+			copyBytes(__Raw.addressFromBits(path), target: __Raw.addressFromBits(__Raw.wrappingAdd(joined, right: prefix)), count: length)
 		end 'read'
 		freeUncounted(directory)
 		return (joined, joinedLength, errno)
@@ -1030,7 +1030,7 @@
 			end 'tooLong'
 			// Past the root alone, the byte before the name is the separator.
 			__Raw.storeByte(physical, offset: __Raw.wrappingSub(nameOffset, right: 1), value: pathSeparator)
-			copyBytes(name, target: __Raw.wrappingAdd(physical, right: nameOffset), count: nameLength)
+			copyBytes(__Raw.addressFromBits(name), target: __Raw.addressFromBits(__Raw.wrappingAdd(physical, right: nameOffset)), count: nameLength)
 			physicalLength = grown
 			__Raw.storeByte(physical, offset: physicalLength, value: terminatorByte)
 			let statted = statCString(physical, stat: stat, followLinks: false)
@@ -1048,7 +1048,7 @@
 				errno = linuxEloop
 				break 'names'
 			end 'loop'
-			let targetLength = readLinkCall(physical, buffer: target, room: linuxPathBytes, directory: atCwd())
+			let targetLength = readLinkCall(physical, buffer: __Raw.addressBits(target), room: linuxPathBytes, directory: atCwd())
 			if failed(targetLength) 'unfollowed'
 				errno = errnoOf(targetLength)
 				break 'names'
@@ -1061,17 +1061,17 @@
 			let splicedLength = __Raw.wrappingAdd(targetLength, right: after)
 			let spliced = allocUncounted(__Raw.wrappingAdd(splicedLength, right: 1))
 			copyBytes(target, target: spliced, count: targetLength)
-			copyBytes(__Raw.wrappingAdd(rest, right: position), target: __Raw.wrappingAdd(spliced, right: targetLength), count: after)
-			freeUncounted(rest)
-			rest = spliced
+			copyBytes(__Raw.addressFromBits(__Raw.wrappingAdd(rest, right: position)), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(spliced), right: targetLength)), count: after)
+			freeUncounted(__Raw.addressFromBits(rest))
+			rest = __Raw.addressBits(spliced)
 			restLength = splicedLength
 			position = 0
-			let absolute = targetLength > 0 and isPathSeparator(__Raw.loadByte(target, offset: 0) as Count)
+			let absolute = targetLength > 0 and isPathSeparator(__Raw.loadByte(__Raw.addressBits(target), offset: 0) as Count)
 			physicalLength = 1 if absolute else parentLength
 		end 'names'
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		freeUncounted(target)
-		freeUncounted(rest)
+		freeUncounted(__Raw.addressFromBits(rest))
 		return (errno, physicalLength)
 	end 'walkLinks'
 
@@ -1080,17 +1080,17 @@
 	// search permission on the directories before the last name. It sets the error word with a __ManagedDirectoryError's case
 	// and gives 0 where the path names nothing or cannot be walked. A path that holds a NUL is the empty one, which names nothing.
 	function directoryResolve(path Count, errorAddress Count) returns Count
-		let data = collectionData(path)
-		let (pending, pendingLength, unread) = absolutePathRead(data, length: pathExtentOf(data, length: collectionLength(path)))
+		let data = collectionData(__Raw.addressFromBits(path))
+		let (pending, pendingLength, unread) = absolutePathRead(__Raw.addressBits(data), length: pathExtentOf(data, length: collectionLength(__Raw.addressFromBits(path))))
 		var errno = unread
 		var bytes = 0 as Count
 		if errno == 0 'walk'
 			let physical = allocUncounted(linuxPathBytes)
-			let (walked, physicalLength) = walkLinks(pending, length: pendingLength, physical: physical)
+			let (walked, physicalLength) = walkLinks(pending, length: pendingLength, physical: __Raw.addressBits(physical))
 			errno = walked
 			if errno == 0 'resolved'
-				bytes = bytesWithOwnBox()
-				appendBytesOf(bytes, address: physical, length: physicalLength)
+				bytes = __Raw.addressBits(bytesWithOwnBox())
+				appendBytesOf(__Raw.addressFromBits(bytes), address: physical, length: physicalLength)
 			end 'resolved'
 			freeUncounted(physical)
 		end 'walk'
@@ -1105,14 +1105,14 @@
 	function storeCreatedTime(cPath Count, stat Count, created Count, createdNanos Count) returns Count
 		let record = allocUncounted(linuxStatxBytes)
 		enterBlocking()
-		let result = syscallRetrying(linuxSysStatx, arg1: atCwd(), arg2: cPath, arg3: noFlags, arg4: linuxStatxBirthTime, arg5: record)
+		let result = syscallRetrying(linuxSysStatx, arg1: atCwd(), arg2: cPath, arg3: noFlags, arg4: linuxStatxBirthTime, arg5: __Raw.addressBits(record))
 		exitBlocking()
 		var seconds = 0 as Count
 		var nanos = 0 as Count
 		var flag = infoNotReportedFlag as Count
-		if not failed(result) and (__Raw.loadWord32(record, offset: linuxStatxMaskOffset) and linuxStatxBirthTime) != 0 'reported'
-			seconds = __Raw.loadWord(record, offset: linuxStatxCreatedOffset)
-			nanos = __Raw.loadWord32(record, offset: linuxStatxCreatedNanosOffset)
+		if not failed(result) and (__Raw.loadWord32(__Raw.addressBits(record), offset: linuxStatxMaskOffset) and linuxStatxBirthTime) != 0 'reported'
+			seconds = __Raw.loadWord(__Raw.addressBits(record), offset: linuxStatxCreatedOffset)
+			nanos = __Raw.loadWord32(__Raw.addressBits(record), offset: linuxStatxCreatedNanosOffset)
 			flag = 0
 		end 'reported'
 		freeUncounted(record)
@@ -1126,9 +1126,9 @@
 		let cPath = cPathOf(path)
 		enterBlocking()
 		#if arch(arm64)
-			let result = syscallRetrying(linuxSysMkdirat, arg1: atCwd(), arg2: cPath, arg3: linuxDirectoryMode)
+			let result = syscallRetrying(linuxSysMkdirat, arg1: atCwd(), arg2: __Raw.addressBits(cPath), arg3: linuxDirectoryMode)
 		#else
-			let result = syscallRetrying(linuxSysMkdir, arg1: cPath, arg2: linuxDirectoryMode)
+			let result = syscallRetrying(linuxSysMkdir, arg1: __Raw.addressBits(cPath), arg2: linuxDirectoryMode)
 		#endif
 		exitBlocking()
 		freeUncounted(cPath)
@@ -1150,7 +1150,7 @@
 		var listError = 0 as Count
 		while listing 'batches'
 			enterBlocking()
-			let filled = syscallRetrying(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: directoryBufferBytes)
+			let filled = syscallRetrying(linuxSysGetdents64, arg1: fd, arg2: __Raw.addressBits(buffer), arg3: directoryBufferBytes)
 			exitBlocking()
 			if failed(filled) 'failed'
 				listError = errnoOf(filled)
@@ -1160,15 +1160,15 @@
 			end 'done' else 'batch'
 				var at = 0 as Count
 				while at < filled 'records'
-					let record = __Raw.wrappingAdd(buffer, right: at)
-					listEntry(entries, path: path, record: record, suffix: suffix, kinds: kindBytes, regular: regular)
+					let record = __Raw.wrappingAdd(__Raw.addressBits(buffer), right: at)
+					listEntry(__Raw.addressBits(entries), path: path, record: record, suffix: suffix, kinds: kindBytes, regular: regular)
 					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
 				end 'records'
 			end 'batch'
 		end 'batches'
 		freeUncounted(buffer)
 		closeFd(fd)
-		return listingEnded(entries, kinds: kindBytes, osError: listError, errorAddress: errorAddress)
+		return listingEnded(__Raw.addressBits(entries), kinds: kindBytes, osError: listError, errorAddress: errorAddress)
 	end 'listing'
 
 	// futexWait sleeps while the 32-bit word at an address holds a value, until a wake of the word. It may return early,
@@ -1287,7 +1287,7 @@
 	// The wait is called through a word that only a start stores (holdForkAlone), so that a program that starts no process links none
 	// of what a blocking call takes.
 	function startsHeldAtExit(ending ProgramEnd)
-		let scheduler = schedulerOfThread()
+		let scheduler = __Raw.addressBits(schedulerOfThread())
 		if not endCompleted(ending) or scheduler == noScheduler then return
 		let forkLock = __Raw.wrappingAdd(scheduler, right: schedForkLockOffset)
 		var state = __Raw.loadAcquire(forkLock, offset: 0)
@@ -1357,9 +1357,9 @@
 	function unlistWriter(forkLock Count, fd Count)
 		if forkLock == noForkLock then return
 		let scheduler = schedulerOfForkLock(forkLock)
-		lock(scheduler, offset: schedLockOffset)
+		lock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
 		entriesRemove(__Raw.loadWord(scheduler, offset: schedWritersOffset), counted: scheduler, countOffset: schedWriterCountOffset, each: wordBytes, value: fd)
-		unlock(scheduler, offset: schedLockOffset)
+		unlock(__Raw.addressFromBits(scheduler), offset: schedLockOffset)
 	end 'unlistWriter'
 
 	// closeWriters is the first step of the child of a clone that holds the fork lock alone: it closes its copy of each fd on the
@@ -1382,17 +1382,17 @@
 	// thread's fs (rt.threadStart), its context's address among them; every frame record of the thread lies below them, the bound a
 	// walk of its frames keeps to (contextStackRootOffset), as the main thread's.
 	// A clone refused for want of processes is asked again (startRetried).
-	function startThread(context Count, bytes Count = stackReserveBytes)
-		var block = __Raw.loadWord(context, offset: contextStackGuardOffset)
+	function startThread(context __Address, bytes Count = stackReserveBytes)
+		var block = __Raw.loadWord(__Raw.addressBits(context), offset: contextStackGuardOffset)
 		if block == noStack 'unmapped'
 			block = mapReserve(bytes)
 			if failed(block) then panic("cannot map a worker thread's stack")
 			if failed(guardPage(block, bytes: linuxPageBytes)) then panic("cannot guard a worker thread's stack")
-			__Raw.storeWord(context, offset: contextStackGuardOffset, value: block)
+			__Raw.storeWord(__Raw.addressBits(context), offset: contextStackGuardOffset, value: block)
 		end 'unmapped'
 		let top = __Raw.wrappingAdd(block, right: __Raw.wrappingSub(bytes, right: threadWordsBytes))
-		__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
-		__Raw.storeWord(top, offset: threadPointerOffset, value: context)
+		__Raw.storeWord(__Raw.addressBits(context), offset: contextStackRootOffset, value: top)
+		__Raw.storeWord(top, offset: threadPointerOffset, value: __Raw.addressBits(context))
 		startRetried(top)
 	end 'startThread'
 

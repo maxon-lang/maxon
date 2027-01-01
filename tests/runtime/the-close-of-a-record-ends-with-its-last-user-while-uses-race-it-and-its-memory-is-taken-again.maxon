@@ -57,7 +57,7 @@ let spinRounds = 40 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -66,24 +66,24 @@ function testCoordinator(g Count) returns Count
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let place = alloc(placeBytes)
-	__Raw.storeWord(place, offset: placeLockOffset, value: 0)
-	__Raw.storeWord(place, offset: placeRecordOffset, value: 0)
-	__Raw.storeWord(place, offset: placeEndedOffset, value: 0)
-	__Raw.storeWord(place, offset: placeTurnOffset, value: 0)
-	__Raw.storeWord(place, offset: placeUsedOffset, value: unset)
+	__Raw.storeWordAt(place, offset: placeLockOffset, value: 0)
+	__Raw.storeAddress(place, offset: placeRecordOffset, value: __Raw.nullAddress())
+	__Raw.storeWordAt(place, offset: placeEndedOffset, value: 0)
+	__Raw.storeWordAt(place, offset: placeTurnOffset, value: 0)
+	__Raw.storeWordAt(place, offset: placeUsedOffset, value: unset)
 	let users = lotStarted(__Raw.codeAddress("testUser"), argument: place, count: testUsers)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testThread"), argument: place)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testThread"), argument: place)
 	let record = alloc(recordBytes)
 	for owner in 0 upto closeRounds 'rounds'
 		testOwn(record, owner: owner)
 		testPublish(place, record: record)
 		if owner mod 3 != 0 then greenSleep(stepNanos * (owner mod 3))
-		testPublish(place, record: 0)
+		testPublish(place, record: __Raw.nullAddress())
 		testClose(record)
 	end 'rounds'
 	_ = lotAwaited(users, count: testUsers)
 	awaitCount(place, offset: placeEndedOffset, count: 1)
-	if __Raw.loadAcquire(place, offset: placeUsedOffset) == set then writeText(standardError(), text: "judged uses\n")
+	if __Raw.loadAcquireAt(place, offset: placeUsedOffset) == set then writeText(standardError(), text: "judged uses\n")
 	testWrite("each close ended with the last user of its record\n")
 	testDrops(place, record: record)
 	testWrite("each close that raced its last user's drop waited for it\n")
@@ -91,7 +91,7 @@ function testCoordinator(g Count) returns Count
 	testClose(record)
 	if usersEntered(record, users: recordUsersOffset) 'late'
 		usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
-		panic("a user was counted in once the close was over, and its drop left {__Raw.loadAcquire(record, offset: recordSemOffset)} units")
+		panic("a user was counted in once the close was over, and its drop left {__Raw.loadAcquireAt(record, offset: recordSemOffset)} units")
 	end 'late'
 	testWrite("a user that comes after the close is refused, and gives no unit\n")
 	free(record)
@@ -101,70 +101,70 @@ function testCoordinator(g Count) returns Count
 end 'testCoordinator'
 
 // testOwn makes a new record of the memory, whose last owner has closed it.
-function testOwn(record Count, owner Count)
-	__Raw.storeWord(record, offset: recordUsersOffset, value: 0)
-	__Raw.storeWord(record, offset: recordSemOffset, value: 0)
-	__Raw.storeWord(record, offset: recordBusyOffset, value: 0)
-	__Raw.storeWord(record, offset: recordOwnerOffset, value: owner)
+function testOwn(record __Address, owner Count)
+	__Raw.storeWordAt(record, offset: recordUsersOffset, value: 0)
+	__Raw.storeWordAt(record, offset: recordSemOffset, value: 0)
+	__Raw.storeWordAt(record, offset: recordBusyOffset, value: 0)
+	__Raw.storeWordAt(record, offset: recordOwnerOffset, value: owner)
 end 'testOwn'
 
-function testPublish(place Count, record Count)
+function testPublish(place __Address, record __Address)
 	lock(place, offset: placeLockOffset)
-	__Raw.storeWord(place, offset: placeRecordOffset, value: record)
+	__Raw.storeAddress(place, offset: placeRecordOffset, value: record)
 	unlock(place, offset: placeLockOffset)
 end 'testPublish'
 
-function testClose(record Count)
+function testClose(record __Address)
 	usersClosed(record, users: recordUsersOffset, sem: recordSemOffset)
-	if usersCount(record, users: recordUsersOffset) != 0 or __Raw.loadAcquire(record, offset: recordBusyOffset) != 0 then panic("a record was closed while a user was at it")
-	if __Raw.loadAcquire(record, offset: recordSemOffset) != 0 then panic("the close of a record left a unit")
+	if usersCount(record, users: recordUsersOffset) != 0 or __Raw.loadAcquireAt(record, offset: recordBusyOffset) != 0 then panic("a record was closed while a user was at it")
+	if __Raw.loadAcquireAt(record, offset: recordSemOffset) != 0 then panic("the close of a record left a unit")
 end 'testClose'
 
 // testDrops closes a record as its only user drops it, round after round: the closer counts the user in, gives it its turn and closes.
-function testDrops(place Count, record Count)
+function testDrops(place __Address, record __Address)
 	testPublish(place, record: record)
 	let user = lotStarted(__Raw.codeAddress("testDropper"), argument: place, count: 1)
 	for round in 0 upto dropRounds 'rounds'
 		testOwn(record, owner: round)
 		if not usersEntered(record, users: recordUsersOffset) then panic("a new record is closed")
-		greenSemRelease(__Raw.wrappingAdd(place, right: placeTurnOffset), handoff: false)
+		greenSemRelease(__Raw.displace(place, bytes: placeTurnOffset), handoff: false)
 		testClose(record)
 	end 'rounds'
 	_ = lotAwaited(user, count: 1)
-	testPublish(place, record: 0)
+	testPublish(place, record: __Raw.nullAddress())
 end 'testDrops'
 
-function testDropper(g Count) returns Count
-	let place = greenArgument(g, index: 0)
-	let record = __Raw.loadAcquire(place, offset: placeRecordOffset)
+function testDropper(g __Address) returns Count
+	let place = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+	let record = __Raw.loadAddressAcquire(place, offset: placeRecordOffset)
 	// Where another processor can run the closer meanwhile the user keeps its own, so that its drop races the close: parked, it would run
 	// only once the closer has parked too.
 	let races = procCount(schedulerOfThread()) > 1
 	for _ in 0 upto dropRounds 'rounds'
-		while races and __Raw.loadAcquire(place, offset: placeTurnOffset) == 0 'spin'
+		while races and __Raw.loadAcquireAt(place, offset: placeTurnOffset) == 0 'spin'
 			__Raw.spinPause()
 		end 'spin'
-		greenSemAcquire(__Raw.wrappingAdd(place, right: placeTurnOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+		greenSemAcquire(__Raw.displace(place, bytes: placeTurnOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: __Raw.nullAddress())
 		usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
 	end 'rounds'
 	return 0
 end 'testDropper'
 
 // testFind counts a user in at the record that is published, and gives it, or 0 where none is.
-function testFind(place Count) returns Count
+function testFind(place __Address) returns __Address
 	lock(place, offset: placeLockOffset)
-	let record = __Raw.loadWord(place, offset: placeRecordOffset)
-	if record != 0 and not usersEntered(record, users: recordUsersOffset) then panic("a record that is published is closed")
+	let record = __Raw.loadAddress(place, offset: placeRecordOffset)
+	if record != __Raw.nullAddress() and not usersEntered(record, users: recordUsersOffset) then panic("a record that is published is closed")
 	unlock(place, offset: placeLockOffset)
 	return record
 end 'testFind'
 
 // testUse uses the record that is published, staying at it for nanos where a green thread is to sleep there, and spinning where not.
-function testUse(place Count, nanos Count)
+function testUse(place __Address, nanos Count)
 	let record = testFind(place)
-	if record == 0 then return
-	let owner = __Raw.loadAcquire(record, offset: recordOwnerOffset)
-	_ = __Raw.atomicAdd(record, offset: recordBusyOffset, value: 1)
+	if record == __Raw.nullAddress() then return
+	let owner = __Raw.loadAcquireAt(record, offset: recordOwnerOffset)
+	_ = __Raw.atomicAddAt(record, offset: recordBusyOffset, value: 1)
 	if nanos != 0 'sleeps'
 		greenSleep(nanos)
 	end 'sleeps' else 'spins'
@@ -174,14 +174,14 @@ function testUse(place Count, nanos Count)
 	end 'spins'
 	if not usersEntered(record, users: recordUsersOffset) then panic("a close did not wait for a user that came before it")
 	usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
-	if __Raw.loadAcquire(record, offset: recordOwnerOffset) != owner then panic("a record was taken again while a user was at it")
-	_ = __Raw.atomicAdd(record, offset: recordBusyOffset, value: stepDown)
+	if __Raw.loadAcquireAt(record, offset: recordOwnerOffset) != owner then panic("a record was taken again while a user was at it")
+	_ = __Raw.atomicAddAt(record, offset: recordBusyOffset, value: stepDown)
 	usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
-	__Raw.storeRelease(place, offset: placeUsedOffset, value: set)
+	__Raw.storeReleaseAt(place, offset: placeUsedOffset, value: set)
 end 'testUse'
 
-function testUser(g Count) returns Count
-	let place = greenArgument(g, index: 0)
+function testUser(g __Address) returns Count
+	let place = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
 	for round in 0 upto useRounds 'rounds'
 		testUse(place, nanos: stepNanos if round mod 2 == 0 else 0)
 		greenSleep(stepNanos)
@@ -189,7 +189,7 @@ function testUser(g Count) returns Count
 	return 0
 end 'testUser'
 
-function testThread(context Count) returns Count
+function testThread(context __Address) returns Count
 	setThreadIdentity(context)
 	let place = testThreadArgument(context)
 	for _ in 0 upto useRounds 'rounds'

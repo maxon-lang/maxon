@@ -24,18 +24,18 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function watchingWrite(g Count) returns Count
-	return eventWaitBeside(greenArgument(g, index: 0), mode: eventWrite, deadline: eventDeadline(watcherBound))
+function watchingWrite(g __Address) returns Count
+	return eventWaitBeside(greenArgument(__Raw.addressBits(g), index: 0), mode: eventWrite, deadline: eventDeadline(watcherBound))
 end 'watchingWrite'
 
-function heldWatcher(entry Count) returns Count
-	operationStarted(entry, mode: eventWrite)
+function heldWatcher(entry __Address) returns Count
+	operationStarted(__Raw.addressBits(entry), mode: eventWrite)
 	return startHeld(__Raw.codeAddress("watchingWrite"), argument: entry, holds: testHoldBeside, step: "the watcher")
 end 'heldWatcher'
 
 function deliveredBetween(port Count, ownerFirst bool) returns bool
-	let entry = entryTake(schedulerOfThread(), kind: entryKindHandle, handle: invalidHandle)
-	let watcher = heldWatcher(entry)
+	let entry = entryTake(__Raw.addressBits(schedulerOfThread()), kind: entryKindHandle, handle: invalidHandle)
+	let watcher = heldWatcher(__Raw.addressFromBits(entry))
 	deliverWrite(port, entry: entry)
 	if ownerFirst and not operationEnded(entry, mode: eventWrite) then panic("the owner missed the delivered packet")
 	letHeldGo()
@@ -49,12 +49,12 @@ function deliveredBetween(port Count, ownerFirst bool) returns bool
 end 'deliveredBetween'
 
 function interrupted(port Count, close bool)
-	let entry = entryTake(schedulerOfThread(), kind: entryKindHandle, handle: invalidHandle)
-	let watcher = heldWatcher(entry)
+	let entry = entryTake(__Raw.addressBits(schedulerOfThread()), kind: entryKindHandle, handle: invalidHandle)
+	let watcher = heldWatcher(__Raw.addressFromBits(entry))
 	if close 'evict'
 		eventEvict(entry)
 	end 'evict' else 'cancel'
-		_ = cancelWaits(__Raw.threadContext(), g: watcher)
+		_ = cancelWaits(__Raw.threadContextRecord(), g: __Raw.addressFromBits(watcher))
 	end 'cancel'
 	letHeldGo()
 	let expected = eventClosed if close else eventCancelled
@@ -73,6 +73,6 @@ function deliverWrite(port Count, entry Count)
 	let got = dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: port, arg2: packet, arg3: 1, arg4: __Raw.addressOf(count), arg5: 0, arg6: notAlertable))
 	if got == 0 or count != 1 then panic("the packet was missing")
 	let delivered = __Raw.loadWord(packet, offset: windowsEntryKeyOffset)
-	if eventQueuedForCompletion(schedulerOfThread(), entry: packet, key: delivered, list: noGreen) != noGreen then panic("the watcher parked before it was released")
+	if eventQueuedForCompletion(__Raw.addressBits(schedulerOfThread()), entry: packet, key: delivered, list: noGreen) != noGreen then panic("the watcher parked before it was released")
 	if __Raw.loadAcquire(entry, offset: eventWrite) != eventQueued then panic("the write was not delivered")
 end 'deliverWrite'

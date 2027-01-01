@@ -61,17 +61,17 @@
 
 	let testFileMode = 420 as Count
 
-	function testAnswers(context Count)
+	function testAnswers(context __Address)
 		let words = testThreadArgument(context)
 		sleepUntil(schedulerOfThread(), record: words, offset: testReadyOffset, bits: set, value: set)
-		let calls = __Raw.loadWord(words, offset: testCallsOffset)
-		let call = __Raw.frameBuffer(handedBytes)
+		let calls = __Raw.loadWordAt(words, offset: testCallsOffset)
+		let call = __Raw.frameBufferAt(handedBytes)
 		var over = false
 		while not over 'answers'
 			if handedCallTaken(calls, call: call) 'taken'
-				over = __Raw.loadAcquire(words, offset: testOverOffset) == set
-				let refuse = __Raw.loadAcquire(words, offset: testRefuseOffset) == __Raw.wrappingAdd(handedCallNumber(call), right: 1)
-				if handedCallGiven(calls, call: call, errno: eintr if refuse else 0) and refuse then __Raw.storeRelease(words, offset: testRefuseOffset, value: 0)
+				over = __Raw.loadAcquireAt(words, offset: testOverOffset) == set
+				let refuse = __Raw.loadAcquireAt(words, offset: testRefuseOffset) == __Raw.wrappingAdd(handedCallNumber(call), right: 1)
+				if handedCallGiven(calls, call: call, errno: eintr if refuse else 0) and refuse then __Raw.storeReleaseAt(words, offset: testRefuseOffset, value: 0)
 			end 'taken'
 		end 'answers'
 		countTold(words, offset: testEndedOffset)
@@ -79,24 +79,24 @@
 	end 'testAnswers'
 
 	// testRefuses has the next call of a number answered with EINTR.
-	function testRefuses(words Count, number Count)
-		__Raw.storeRelease(words, offset: testRefuseOffset, value: __Raw.wrappingAdd(number, right: 1))
+	function testRefuses(words __Address, number Count)
+		__Raw.storeReleaseAt(words, offset: testRefuseOffset, value: __Raw.wrappingAdd(number, right: 1))
 	end 'testRefuses'
 
 	// testSays says a row: whether the call was refused, and whether its function had its answer.
-	function testSays(words Count, name String, held bool)
-		let refused = __Raw.loadAcquire(words, offset: testRefuseOffset) == 0
+	function testSays(words __Address, name String, held bool)
+		let refused = __Raw.loadAcquireAt(words, offset: testRefuseOffset) == 0
 		print("{name}: {"made again" if held and refused else "not made again" if refused else "no call was refused"}\n")
 	end 'testSays'
 
 	// testCalls makes each call in a directory of the test's own.
-	function testCalls(words Count, directory String)
+	function testCalls(words __Address, directory String)
 		let error = keep(wordBytes)
 		let cDirectory = cPathOf(directory)
-		let inner = cPathOf("{directory}/inner")
-		let link = cPathOf("{directory}/link")
-		let hard = cPathOf("{directory}/hard")
-		let renamed = cPathOf("{directory}/renamed")
+		let inner = __Raw.addressBits(cPathOf("{directory}/inner"))
+		let link = __Raw.addressBits(cPathOf("{directory}/link"))
+		let hard = __Raw.addressBits(cPathOf("{directory}/hard"))
+		let renamed = __Raw.addressBits(cPathOf("{directory}/renamed"))
 		let stat = __Raw.frameBuffer(statRecordBytes)
 		testRefuses(words, number: testMakeNumber)
 		testSays(words, name: "a directory is made", held: osCreateDirectory(directory))
@@ -105,17 +105,17 @@
 		testRefuses(words, number: linuxSysMkdirat)
 		testSays(words, name: "a directory of the at family", held: not failed(makeDirectoryAt(atCwd(), cPath: inner, mode: linuxDirectoryMode)))
 		testRefuses(words, number: linuxSysGetcwd)
-		let (unread, length) = currentDirectoryRead(keep(linuxPathBytes))
+		let (unread, length) = currentDirectoryRead(__Raw.addressBits(keep(linuxPathBytes)))
 		testSays(words, name: "the working directory", held: unread == 0 and length != 0)
 		let file = "{directory}/file"
-		let cFile = cPathOf(file)
+		let cFile = __Raw.addressBits(cPathOf(file))
 		let made = openPath(file, flags: linuxOpenCreateNew, mode: testFileMode)
 		if failed(made) then panic("the test's file was not made")
 		testRefuses(words, number: linuxSysSymlinkat)
 		testSays(words, name: "a symbolic link", held: not failed(makeLinkAt(cFile, directory: atCwd(), cPath: link)))
 		_ = makeLinkAt(cFile, directory: atCwd(), cPath: link)
 		testRefuses(words, number: linuxSysReadlinkat)
-		testSays(words, name: "a symbolic link is read", held: readLinkCall(link, buffer: keep(linuxPathBytes), room: linuxPathBytes, directory: atCwd()) == __Raw.stringLength(file))
+		testSays(words, name: "a symbolic link is read", held: readLinkCall(link, buffer: __Raw.addressBits(keep(linuxPathBytes)), room: linuxPathBytes, directory: atCwd()) == __Raw.stringLength(file))
 		testRefuses(words, number: linuxSysLinkat)
 		testSays(words, name: "a hard link", held: not failed(hardLink(cFile, newPath: hard)))
 		testRefuses(words, number: linuxSysNewfstatat)
@@ -131,30 +131,30 @@
 		testRefuses(words, number: linuxSysStatx)
 		let created = keep(wordBytes)
 		let createdNanos = keep(wordBytes)
-		testSays(words, name: "a birth time", held: storeCreatedTime(cFile, stat: stat, created: created, createdNanos: createdNanos) == 0)
+		testSays(words, name: "a birth time", held: storeCreatedTime(cFile, stat: stat, created: __Raw.addressBits(created), createdNanos: __Raw.addressBits(createdNanos)) == 0)
 		testRefuses(words, number: linuxSysFstatfs)
 		testSays(words, name: "a file system's kind", held: fileSystemKnown(made))
 		testRefuses(words, number: linuxSysGetdents64)
-		let entries = osList(directory, suffix: "", errorAddress: error)
-		let listed = __Raw.loadWord(error, offset: 0) == 0
+		let entries = osList(directory, suffix: "", errorAddress: __Raw.addressBits(error))
+		let listed = __Raw.loadWordAt(error, offset: 0) == 0
 		testSays(words, name: "a list of entries", held: listed)
 		if listed then dropListing(entries)
 		testRefuses(words, number: linuxSysGetdents64)
 		let (walked, _) = setTasksPriority(osPriority())
 		testSays(words, name: "the priorities of the tasks", held: walked == prioritySet)
 		testRefuses(words, number: testRenameNumber)
-		osRename(file, destination: "{directory}/renamed", through: 0, errorAddress: error)
-		testSays(words, name: "a rename", held: __Raw.loadWord(error, offset: 0) == 0)
+		osRename(file, destination: "{directory}/renamed", through: 0, errorAddress: __Raw.addressBits(error))
+		testSays(words, name: "a rename", held: __Raw.loadWordAt(error, offset: 0) == 0)
 		testRefuses(words, number: linuxSysRenameat)
 		testSays(words, name: "a rename of the at family", held: not failed(renameAtCall(atCwd(), oldPath: renamed, newDirectory: atCwd(), newPath: cFile, flags: noFlags)))
 		testRefuses(words, number: linuxSysRenameat2)
 		testSays(words, name: "a rename that replaces nothing", held: not failed(renameAtCall(atCwd(), oldPath: cFile, newDirectory: atCwd(), newPath: renamed, flags: renameExclusive)))
 		let room = keep(imagePathRoomBytes)
 		testRefuses(words, number: linuxSysReadlinkat)
-		let (named, _) = presentImagePath(room, stat: stat)
+		let (named, _) = presentImagePath(__Raw.addressBits(room), stat: stat)
 		testSays(words, name: "the running image's name", held: named != 0)
 		testRefuses(words, number: linuxSysNewfstatat)
-		let (statted, _) = presentImagePath(room, stat: stat)
+		let (statted, _) = presentImagePath(__Raw.addressBits(room), stat: stat)
 		testSays(words, name: "the running image's status", held: statted != 0)
 		testRefuses(words, number: linuxSysUnlinkat)
 		testSays(words, name: "a file is removed", held: not failed(unlinkPath(renamed, flags: 0)))
@@ -164,9 +164,9 @@
 		_ = unlinkPath(link, flags: 0)
 		_ = unlinkPath(hard, flags: 0)
 		_ = unlinkPath(inner, flags: linuxAtRemoveDirectory)
-		_ = unlinkPath(cDirectory, flags: linuxAtRemoveDirectory)
-		for path in [cDirectory, cFile, inner, link, hard, renamed] 'paths'
-			freeUncounted(path)
+		_ = unlinkPath(__Raw.addressBits(cDirectory), flags: linuxAtRemoveDirectory)
+		for path in [__Raw.addressBits(cDirectory), cFile, inner, link, hard, renamed] 'paths'
+			freeUncounted(__Raw.addressFromBits(path))
 		end 'paths'
 	end 'testCalls'
 #endif
@@ -178,24 +178,24 @@ function main() returns ExitCode
 		// The filter is of the one OS thread.
 		_ = schedPin()
 		var refused = 0 as Count
-		let directory = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-eintr-{osProcessId()}-{monotonicNanos()}"
+		let directory = "{osTemporaryPath(__Raw.localAddress(refused))}/maxon-eintr-{osProcessId()}-{monotonicNanos()}"
 		let numbers = keep(testNumberCount * wordBytes)
 		let each = [testMakeNumber, linuxSysMkdirat, linuxSysGetcwd, linuxSysSymlinkat, linuxSysReadlinkat, linuxSysLinkat, linuxSysNewfstatat, linuxSysFstat, linuxSysFtruncate, linuxSysFaccessat2, linuxSysUtimensat, linuxSysStatx, linuxSysFstatfs, linuxSysGetdents64, testRenameNumber, linuxSysRenameat, linuxSysRenameat2, linuxSysUnlinkat]
 		for i in 0 upto testNumberCount 'numbers'
-			__Raw.storeWord(numbers, offset: i * wordBytes, value: try each.get(i) otherwise panic("a number that the list has not"))
+			__Raw.storeWordAt(numbers, offset: i * wordBytes, value: try each.get(i) otherwise panic("a number that the list has not"))
 		end 'numbers'
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		// The answering thread is started before the filter, which a thread it starts would have too.
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAnswers"), argument: words)
-		__Raw.storeWord(words, offset: testCallsOffset, value: callsOfNumbersHandedOver(numbers, count: testNumberCount))
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testAnswers"), argument: words)
+		__Raw.storeWordAt(words, offset: testCallsOffset, value: callsOfNumbersHandedOver(numbers, count: testNumberCount))
 		setAndWake(scheduler, round: words, offset: testReadyOffset)
 		testCalls(words, directory: directory)
 		// The answering thread ends with the next call that reaches it.
-		__Raw.storeRelease(words, offset: testOverOffset, value: set)
-		_ = currentDirectoryRead(keep(linuxPathBytes))
+		__Raw.storeReleaseAt(words, offset: testOverOffset, value: set)
+		_ = currentDirectoryRead(__Raw.addressBits(keep(linuxPathBytes)))
 		awaitCount(words, offset: testEndedOffset, count: 1)
-		closeFd(__Raw.loadWord(words, offset: testCallsOffset))
+		closeFd(__Raw.loadWordAt(words, offset: testCallsOffset))
 		_ = schedUnpin()
 	#endif
 	return 0

@@ -26,10 +26,10 @@ let idleWithinNanos = 8000 * nanosPerMilli
 let idleWhere = "while every processor was idle"
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let record = alloc(heldRecordBytes)
-	runHeld(scheduler, record: record, code: __Raw.codeAddress("heldWorker"), lifter: __Raw.codeAddress("lifter"))
+	runHeld(scheduler, record: record, code: __Raw.codeAddress("heldWorker"), lifter: __Raw.codeOf("lifter"))
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	free(record)
 	lifterWrite("a hold lifted while every processor was idle was seen by the monitor's next round, its sleeps within their short bound\n")
@@ -38,17 +38,17 @@ end 'main'
 
 // lifter judges, from a thread that holds no processor, that the monitor neither slept deeply nor asked a sleep past its short bound
 // while the worker was held and every processor was idle, then lifts the hold and judges the monitor's next round (liftJudged).
-function lifter(context Count) returns Count
+function lifter(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
 	let scheduler = schedulerOf(context)
 	holdMonitor(scheduler)
 	if not lookUntil(UnsignalledState.everyProcessorIdle, withinNanos: idleWithinNanos) then panic("a processor was still running after {idleWithinNanos / nanosPerMilli} ms, the worker held and the monitor held between two rounds")
-	let rests = __Raw.loadAcquire(scheduler, offset: schedMonitorIdleLapsOffset)
+	let rests = __Raw.loadAcquireAt(scheduler, offset: schedMonitorIdleLapsOffset)
 	releaseMonitor(scheduler)
 	sleepMicros(context, micros: liftAfterMicros)
 	holdMonitor(scheduler)
-	let rested = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedMonitorIdleLapsOffset), right: rests)
+	let rested = __Raw.wrappingSub(__Raw.loadAcquireAt(scheduler, offset: schedMonitorIdleLapsOffset), right: rests)
 	if rested != 0 then panic("the monitor found nothing left to watch in {rested} rounds while a green thread was held and every processor was idle, so a lift would be seen only at its next wake")
 	monitorSleptWithin(scheduler, where: idleWhere)
 	releaseMonitor(scheduler)

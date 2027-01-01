@@ -188,12 +188,12 @@
 			osError = osErrorOf(statFd(fd, stat: stat))
 			if osError == 0 then giveFileOwner(fd, stat: stat, owner: owner, group: group)
 		end 'taken'
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		if osError != 0 'failed'
 			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
 			return 0
 		end 'failed'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return posixModeWord(mode)
 	end 'keepOwnerOfHandle'
 
@@ -249,7 +249,7 @@
 	function nonblockingSlot(slot Count) returns bool
 		let verdict = __Raw.loadAcquire(slot, offset: slotVerdictOffset)
 		if verdict != 0 then return verdict == slotNonblocking
-		let fd = slotHandle(slot)
+		let fd = slotHandle(__Raw.addressFromBits(slot))
 		var flags = fdStatusFlags(fd)
 		while interrupted(flags) 'again'
 			flags = fdStatusFlags(fd)
@@ -263,20 +263,20 @@
 	// Go's internal/poll/fd_unix.go FD.Read retries after readiness. A standard stream must work without a
 	// scheduler, so the thread polls one fd inside the read's blocking bracket, where its processor can be taken.
 	// On macOS a FIFO with no writer can give no event, so even a quiet poll must lead back to read (readWithoutWaitingForClose).
-	function readSlot(slot Count, buffer Count, length Count, osErrorAddress Count) returns Count
+	function readSlot(slot __Address, buffer __Address, length Count, osErrorAddress __Address) returns Count
 		if length == 0 then return 0
 		let fd = slotHandle(slot)
 		enterBlocking()
-		var result = readRetrying(fd, buffer: buffer, length: length)
+		var result = readRetrying(fd, buffer: __Raw.addressBits(buffer), length: length)
 		#if os(macOS)
 			var timeout = fifoPollFirstMs
 		#endif
 		while unready(result) 'again'
 			#if os(Linux)
-				if slot != __Raw.stdinAddress() or not nonblockingSlot(slot) then break 'again'
+				if slot != __Raw.stdinSlot() or not nonblockingSlot(__Raw.addressBits(slot)) then break 'again'
 				let ready = pollStream(fd, writing: false)
 			#else
-				if slot == __Raw.stdinAddress() and not nonblockingSlot(slot) then break 'again'
+				if slot == __Raw.stdinSlot() and not nonblockingSlot(__Raw.addressBits(slot)) then break 'again'
 				let ready = pollMac(fd, events: macosPollIn, timeoutMs: timeout)
 				timeout = fifoPollMostMs if timeout >= fifoPollMostMs / 2 else timeout * 2
 			#endif
@@ -285,11 +285,11 @@
 				result = ready
 				break 'again'
 			end 'refused'
-			result = readRetrying(fd, buffer: buffer, length: length)
+			result = readRetrying(fd, buffer: __Raw.addressBits(buffer), length: length)
 		end 'again'
 		exitBlocking()
 		if failed(result) 'refused'
-			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(result))
+			__Raw.storeWord(__Raw.addressBits(osErrorAddress), offset: 0, value: errnoOf(result))
 			return 0
 		end 'refused'
 		return result
@@ -422,7 +422,7 @@
 	// newStat is room for a struct stat, scratch that a system call fills in the blocking bracket, which may resume the green
 	// thread on another thread, so it comes and goes through the heap's uncounted doors.
 	function newStat() returns Count
-		return allocUncounted(statRecordBytes)
+		return __Raw.addressBits(allocUncounted(statRecordBytes))
 	end 'newStat'
 
 	function statSize(stat Count) returns Count
@@ -448,7 +448,7 @@
 		let result = statFd(fd, stat: stat)
 		let kind = statMode(stat) and modeTypeMask
 		let size = statSize(stat) if kind == posixModeRegular else 0
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		if failed(result) then throw Miss.notFound
 		return (kind, size)
 	end 'fdKind'
@@ -468,7 +468,7 @@
 	// or gives -errno, as statCString does for a zero-terminated path.
 	function statPath(path String, stat Count, followLinks bool) returns Count
 		let cPath = cPathOf(path)
-		let result = statCString(cPath, stat: stat, followLinks: followLinks)
+		let result = statCString(__Raw.addressBits(cPath), stat: stat, followLinks: followLinks)
 		freeUncounted(cPath)
 		return result
 	end 'statPath'
@@ -478,7 +478,7 @@
 		let stat = newStat()
 		let result = statCString(cPath, stat: stat, followLinks: followLinks)
 		let kind = posixModeKind(statMode(stat) and modeTypeMask)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		if failed(result) then throw Miss.notFound
 		return kind
 	end 'entryAt'
@@ -494,7 +494,7 @@
 		let stat = newStat()
 		let result = statCString(cPath, stat: stat, followLinks: true)
 		let mode = statMode(stat)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		if failed(result) or (mode and modeTypeMask) == modeDirectory then throw Miss.notFound
 		return mode
 	end 'programModeAt'
@@ -519,7 +519,7 @@
 	function typeBitsOf(fd Count) returns Count
 		let stat = newStat()
 		let bits = 0 if failed(sysFstat(fd, stat: stat)) else statMode(stat) and modeTypeMask
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return bits
 	end 'typeBitsOf'
 
@@ -546,7 +546,7 @@
 			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
 			return false
 		end 'failed'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return true
 	end 'statReported'
 
@@ -556,7 +556,7 @@
 		let stat = newStat()
 		let isRead = statReported(path, stat: stat, followLinks: followLinks, errorAddress: errorAddress)
 		let mode = statMode(stat)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return posixModeWord(mode) if isRead else 0
 	end 'osFileMode'
 
@@ -565,7 +565,7 @@
 		let stat = newStat()
 		let isRead = statReported(path, stat: stat, followLinks: true, errorAddress: errorAddress)
 		let device = statDevice(stat)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return device if isRead else 0
 	end 'osFileDevice'
 
@@ -576,22 +576,22 @@
 	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
 		let cPath = cPathOf(path)
 		let stat = newStat()
-		let osError = osErrorOf(statCString(cPath, stat: stat, followLinks: true))
+		let osError = osErrorOf(statCString(__Raw.addressBits(cPath), stat: stat, followLinks: true))
 		if osError != 0 'failed'
 			freeUncounted(cPath)
-			freeUncounted(stat)
+			freeUncounted(__Raw.addressFromBits(stat))
 			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
 			return 0
 		end 'failed'
-		var flags = storeCreatedTime(cPath, stat: stat, created: created, createdNanos: createdNanos)
+		var flags = storeCreatedTime(__Raw.addressBits(cPath), stat: stat, created: created, createdNanos: createdNanos)
 		freeUncounted(cPath)
 		if statIsDirectory(stat) then flags = flags or infoDirectoryFlag
 		if (statMode(stat) and modeOwnerWrite) == 0 then flags = flags or infoReadOnlyFlag
 		__Raw.storeWord(size, offset: 0, value: statSize(stat))
 		__Raw.storeWord(attributes, offset: 0, value: flags)
 		let modified = storeStatTimes(stat, accessed: accessed, accessedNanos: accessedNanos, modifiedNanos: modifiedNanos)
-		freeUncounted(stat)
-		succeed(errorAddress)
+		freeUncounted(__Raw.addressFromBits(stat))
+		succeed(__Raw.addressFromBits(errorAddress))
 		return modified
 	end 'osFileStat'
 
@@ -623,7 +623,7 @@
 		let stat = newStat()
 		let statted = statFd(fd, stat: stat)
 		let size = statSize(stat)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		if failed(statted) 'sized'
 			_ = closeFileHandle(fd, writes: false)
 			endWithError(errorAddress, osError: errnoOf(statted), table: fileAccessFailures())
@@ -640,7 +640,7 @@
 		let stat = newStat()
 		let statted = statFd(fd, stat: stat)
 		storeIdentity(stat, identity: identity)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return osErrorOf(statted)
 	end 'logFileIdentity'
 
@@ -664,7 +664,7 @@
 		let stat = newStat()
 		let statted = statCString(cPath, stat: stat, followLinks: true)
 		storeIdentity(stat, identity: identity)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return not failed(statted)
 	end 'fileIdentityAt'
 
@@ -680,28 +680,28 @@
 		enterBlocking()
 		let (name, length) = presentImagePath(room, stat: stat)
 		exitBlocking()
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return (name, length)
 	end 'presentImage'
 
 	// executableText is the full path of the running executable (os.maxon): the name that its file has now (presentImagePath),
 	// or noBox where it has none.
-	function executableText(lengthAddress Count) returns Count
+	function executableText(lengthAddress __Address) returns __Address
 		let room = allocUncounted(imagePathRoomBytes)
-		let (name, length) = presentImage(room)
+		let (name, length) = presentImage(__Raw.addressBits(room))
 		var text = noBox
 		if name != 0 'named'
-			text = cStringOfBytes(name, length: length)
-			__Raw.storeWord(lengthAddress, offset: 0, value: length)
+			text = __Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(name), length: length))
+			__Raw.storeWord(__Raw.addressBits(lengthAddress), offset: 0, value: length)
 		end 'named'
 		freeUncounted(room)
-		return text
+		return __Raw.addressFromBits(text)
 	end 'executableText'
 
 	// osCurrentPath is the working directory, as Go's syscall.Getwd gives it.
 	function osCurrentPath(errorAddress Count) returns String
 		let buffer = allocUncounted(pathRoomBytes)
-		let (failure, length) = currentDirectoryRead(buffer)
+		let (failure, length) = currentDirectoryRead(__Raw.addressBits(buffer))
 		if failure != 0 'failed'
 			freeUncounted(buffer)
 			endWithError(errorAddress, osError: failure, table: resolveFailures())
@@ -709,7 +709,7 @@
 		end 'failed'
 		let text = stringOfBytes(buffer, length: length)
 		freeUncounted(buffer)
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return text
 	end 'osCurrentPath'
 
@@ -718,7 +718,7 @@
 		let stat = newStat()
 		let statted = statFd(fd, stat: stat)
 		__Raw.storeWord(sizeAddress, offset: 0, value: statSize(stat))
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return osErrorOf(statted)
 	end 'sizeOfFileHandle'
 
@@ -728,12 +728,12 @@
 	function osSetTimes(path String, accessed Count, accessedNanos Count, modified Count, modifiedNanos Count, errorAddress Count)
 		let cPath = cPathOf(path)
 		let times = allocUncounted(timespecBytes + timespecBytes)
-		__Raw.storeWord(times, offset: 0, value: accessed)
-		__Raw.storeWord(times, offset: timespecNanosOffset, value: accessedNanos)
-		__Raw.storeWord(times, offset: timespecBytes, value: modified)
-		__Raw.storeWord(times, offset: timespecBytes + timespecNanosOffset, value: modifiedNanos)
+		__Raw.storeWord(__Raw.addressBits(times), offset: 0, value: accessed)
+		__Raw.storeWord(__Raw.addressBits(times), offset: timespecNanosOffset, value: accessedNanos)
+		__Raw.storeWord(__Raw.addressBits(times), offset: timespecBytes, value: modified)
+		__Raw.storeWord(__Raw.addressBits(times), offset: timespecBytes + timespecNanosOffset, value: modifiedNanos)
 		enterBlocking()
-		let result = setTimesCall(cPath, times: times)
+		let result = setTimesCall(__Raw.addressBits(cPath), times: __Raw.addressBits(times))
 		exitBlocking()
 		freeUncounted(times)
 		freeUncounted(cPath)
@@ -758,11 +758,11 @@
 	// ledDirectoryError looks at a path that a separator ends, the separators cut, through every link: 0 where it leads to a
 	// directory, ENOENT where it names anything else, and otherwise the errno of the look.
 	function ledDirectoryError(path String) returns Count
-		let cPath = cPathOfBytes(__Raw.stringBytes(path), length: lengthBeforeLastSeparators(path))
+		let cPath = cPathOfBytes(__Raw.stringBytesAddress(path), length: lengthBeforeLastSeparators(path))
 		let stat = newStat()
-		let errno = osErrorOf(statCString(cPath, stat: stat, followLinks: true))
+		let errno = osErrorOf(statCString(__Raw.addressBits(cPath), stat: stat, followLinks: true))
 		let directory = statIsDirectory(stat)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		freeUncounted(cPath)
 		if errno != 0 then return errno
 		return 0 if directory else enoent
@@ -775,8 +775,8 @@
 	// there, and gives the errno or 0, or notTakenError, and the class of the entry, which tells of an entry that the deletion
 	// does not take.
 	function deletedEntryError(path String, deletion Deletion) returns (Count, EntryClass)
-		let cPath = cPathOfBytes(__Raw.stringBytes(path), length: lengthBeforeLastSeparators(path))
-		let (errno, class) = deletedEntry(cPath, deletion: deletion)
+		let cPath = cPathOfBytes(__Raw.stringBytesAddress(path), length: lengthBeforeLastSeparators(path))
+		let (errno, class) = deletedEntry(__Raw.addressBits(cPath), deletion: deletion)
 		freeUncounted(cPath)
 		return (errno, class)
 	end 'deletedEntryError'
@@ -809,7 +809,7 @@
 		let stat = newStat()
 		let errno = osErrorOf(statCString(cPath, stat: stat, followLinks: false))
 		let class = classOfKind(posixModeKind(statMode(stat) and modeTypeMask))
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return (errno, class)
 	end 'classAt'
 
@@ -845,7 +845,7 @@
 	// linkTextAtPath is linkTextAt of a path of the working directory.
 	function linkTextAtPath(path String, osErrorAddress Count) returns String
 		let cPath = cPathOf(path)
-		let text = linkTextAt(cPath, directory: atCwd(), errnoAddress: osErrorAddress)
+		let text = linkTextAt(__Raw.addressBits(cPath), directory: atCwd(), errnoAddress: osErrorAddress)
 		freeUncounted(cPath)
 		return text
 	end 'linkTextAtPath'
@@ -854,17 +854,17 @@
 	// string with the errno.
 	function linkTextAt(cPath Count, directory Count, errnoAddress Count) returns String
 		let buffer = allocUncounted(pathRoomBytes)
-		let length = readLinkCall(cPath, buffer: buffer, room: pathRoomBytes, directory: directory)
+		let length = readLinkCall(cPath, buffer: __Raw.addressBits(buffer), room: pathRoomBytes, directory: directory)
 		if failed(length) 'refused'
 			freeUncounted(buffer)
 			__Raw.storeWord(errnoAddress, offset: 0, value: errnoOf(length))
 			return noString()
 		end 'refused'
 		let text = __Raw.stringRoom(length)
-		copyBytes(buffer, target: text, count: length)
+		copyBytes(buffer, target: __Raw.addressFromBits(text), count: length)
 		freeUncounted(buffer)
 		__Raw.storeWord(errnoAddress, offset: 0, value: 0)
-		return stringOfRoom(text, length: length)
+		return stringOfRoom(__Raw.addressFromBits(text), length: length)
 	end 'linkTextAt'
 
 	// isDotName is whether the zero-terminated name of a directory entry is `.` or `..`, which a listing leaves out.
@@ -901,7 +901,7 @@
 			let fileType = __Raw.loadByte(record, offset: macosDirentTypeOffset)
 		#endif
 		if isDotName(name) then return
-		let nameLength = cLength(name)
+		let nameLength = cLength(__Raw.addressFromBits(name))
 		pushListed(entries, path: path, name: name, nameLength: nameLength, suffix: suffix, kinds: kinds, kind: listedKind(fileType, regular: regular))
 	end 'listEntry'
 
@@ -916,7 +916,7 @@
 		for _ in 0 upto startTries 'tries'
 			let answer = __Raw.callCode1(code, arg1: argument)
 			if answer != eagain then return answer
-			sleepMicros(context, micros: gap / nanosPerMicro)
+			sleepMicros(__Raw.addressFromBits(context), micros: gap / nanosPerMicro)
 			gap = __Raw.wrappingAdd(gap, right: nanosPerMilli)
 		end 'tries'
 		return eagain
@@ -945,7 +945,7 @@
 				startAnswered(answer)
 				return
 			end 'answered'
-			sleepMicros(context, micros: gap / nanosPerMicro)
+			sleepMicros(__Raw.addressFromBits(context), micros: gap / nanosPerMicro)
 			gap = __Raw.wrappingAdd(gap, right: nanosPerMilli)
 		end 'tries'
 		startAnswered(eagain)
@@ -962,27 +962,27 @@
 	// that no scheduler has given a block (WSL's launcher). A signal ends a nanosleep, whatever SA_RESTART says, so the sleep is
 	// made again for the time left to its deadline on the monotonic clock. On macOS the monitor sleeps on its critical timer
 	// instead (monitorTimerSleep), whose round a signal only shortens.
-	function sleepMicros(context Count, micros Count)
+	function sleepMicros(context __Address, micros Count)
 		#if os(macOS)
-			let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-			if scheduler != noScheduler and __Raw.loadWord(scheduler, offset: schedMonitorOffset) == context 'monitor'
+			let scheduler = __Raw.loadWord(__Raw.addressBits(context), offset: contextSchedulerOffset)
+			if scheduler != noScheduler and __Raw.loadWord(scheduler, offset: schedMonitorOffset) == __Raw.addressBits(context) 'monitor'
 				monitorTimerSleep(__Raw.loadWord(scheduler, offset: schedMonitorTimerOffset), micros: micros)
 				return
 			end 'monitor'
 		#endif
 		let block = threadBlock(context)
 		let framed = __Raw.frameBuffer(timespecBytes)
-		let time = framed if block == noThreadBlock else __Raw.wrappingAdd(block, right: threadBlockClockOffset)
+		let time = framed if block == __Raw.nullAddress() else __Raw.wrappingAdd(__Raw.addressBits(block), right: threadBlockClockOffset)
 		var left = try micros * nanosPerMicro otherwise eventNoDeadline
 		let deadline = try monotonicNanos() + left otherwise eventNoDeadline
 		while left != 0 'asleep'
 			storeTimespec(time, nanos: left)
 			#if os(macOS)
-				markAsleep(context)
+				markAsleep(__Raw.addressBits(context))
 			#endif
 			_ = sysNanosleep(time, remaining: noRemaining)
 			#if os(macOS)
-				markAwake(context)
+				markAwake(__Raw.addressBits(context))
 			#endif
 			left = leftUntil(deadline, now: monotonicNanos())
 		end 'asleep'
@@ -1011,10 +1011,10 @@
 	// closeStack takes the memory of the stack of a span away and makes its addresses a guard, so that whoever uses one faults.
 	function closeStack(span Count)
 		let bytes = mappedBytes(spanBytes(span))
-		let unused = unusedPages(spanLow(span), bytes: bytes)
-		if unused != 0 then pagesRefused(noArena, errno: unused, reason: "the memory of a stack that a green thread left cannot be given back to the system")
+		let unused = unusedPages(__Raw.addressFromBits(spanLow(span)), bytes: bytes)
+		if unused != 0 then pagesRefused(__Raw.addressFromBits(noArena), errno: unused, reason: "the memory of a stack that a green thread left cannot be given back to the system")
 		let guarded = guardPage(spanLow(span), bytes: bytes)
-		if failed(guarded) then pagesRefused(noArena, errno: errnoOf(guarded), reason: "a stack that a green thread left cannot be made a guard")
+		if failed(guarded) then pagesRefused(__Raw.addressFromBits(noArena), errno: errnoOf(guarded), reason: "a stack that a green thread left cannot be made a guard")
 	end 'closeStack'
 
 	// unmapSignalStack unmaps the signal stack of a thread that has ended, its guard page with it, as the thread's start mapped them.
@@ -1026,7 +1026,7 @@
 	// releaseStack gives the mapping of the stack of a span back to the system.
 	function releaseStack(span Count)
 		let unmapped = unmapBlock(__Raw.wrappingSub(spanLow(span), right: stackGuardBytes), bytes: __Raw.wrappingAdd(stackGuardBytes, right: mappedBytes(spanBytes(span))))
-		if failed(unmapped) then pagesRefused(noArena, errno: errnoOf(unmapped), reason: stackKeptReason)
+		if failed(unmapped) then pagesRefused(__Raw.addressFromBits(noArena), errno: errnoOf(unmapped), reason: stackKeptReason)
 	end 'releaseStack'
 #endif
 
@@ -1074,22 +1074,22 @@
 		let oldPath = cPathOf(existing)
 		let newPath = cPathOf(path)
 		enterBlocking()
-		let errno = osErrorOf(hardLink(oldPath, newPath: newPath, followLinks: true))
+		let errno = osErrorOf(hardLink(__Raw.addressBits(oldPath), newPath: __Raw.addressBits(newPath), followLinks: true))
 		exitBlocking()
 		freeUncounted(newPath)
 		if errno == exdev 'volume'
-			failWith(errorAddress, errorCase: hardLinkOtherVolume)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: hardLinkOtherVolume)
 		end 'volume' else if unsupportedOperation(errno) 'unsupported'
-			failWith(errorAddress, errorCase: hardLinkUnsupported)
-		end 'unsupported' else if errno == eisdir or (errno == eperm and directoryAt(oldPath)) 'directory'
-			failWith(errorAddress, errorCase: hardLinkIsDirectory)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: hardLinkUnsupported)
+		end 'unsupported' else if errno == eisdir or (errno == eperm and directoryAt(__Raw.addressBits(oldPath))) 'directory'
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: hardLinkIsDirectory)
 		end 'directory' else if errno == eperm 'refused'
 			#if os(Linux)
-				let failure = hardLinkUnsupported if refusesHardLinks(oldPath) else hardLinkNotPermitted
+				let failure = hardLinkUnsupported if refusesHardLinks(__Raw.addressBits(oldPath)) else hardLinkNotPermitted
 			#else
 				let failure = hardLinkNotPermitted
 			#endif
-			failWith(errorAddress, errorCase: failure)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: failure)
 		end 'refused' else 'ordinary'
 			endWithError(errorAddress, osError: errno, table: hardLinkFailures())
 		end 'ordinary'
@@ -1133,22 +1133,22 @@
 	function atOpen(path String, errorAddress Count) returns Count
 		let fd = openPath(path, flags: openDirectoryFlags, mode: 0)
 		if not failed(fd) 'held'
-			succeed(errorAddress)
+			succeed(__Raw.addressFromBits(errorAddress))
 			return fd
 		end 'held'
 		let errno = errnoOf(fd)
 		if errno == enotdir 'kind'
-			failWith(errorAddress, errorCase: heldOtherKind if osExists(path) else heldNotFound)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind if osExists(path) else heldNotFound)
 			return 0
 		end 'kind'
 		// A loop of links is a path that cannot be followed, not an entry of another kind.
-		failWith(errorAddress, errorCase: heldFailed if errno == eloop else heldFailureOf(errno))
+		failWith(__Raw.addressFromBits(errorAddress), errorCase: heldFailed if errno == eloop else heldFailureOf(errno))
 		return 0
 	end 'atOpen'
 
 	function atOpenDirectory(directory Count, name String, errorAddress Count) returns Count
 		let fd = openedAt(directory, name: name, flags: openDirectoryFlags or openNoFollow)
-		endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: heldFailureOf(osErrorOf(fd)))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osErrorOf(fd), errorCase: heldFailureOf(osErrorOf(fd)))
 		return fd
 	end 'atOpenDirectory'
 
@@ -1158,7 +1158,7 @@
 		if plain and not looksAtPlain then return plainFileAt(directory, name: name, errorAddress: errorAddress)
 		let fd = openedAt(directory, name: name, flags: openReadOnly or openNoFollow or openNonblock)
 		if failed(fd) 'refused'
-			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
+			endWithCase(__Raw.addressFromBits(errorAddress), osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
 			return 0
 		end 'refused'
 		var refusal = heldFailed as Count
@@ -1166,13 +1166,13 @@
 			let (kind, size) = opened
 			if kind == posixModeRegular 'regular'
 				makeBlocking(fd)
-				succeed(errorAddress)
+				succeed(__Raw.addressFromBits(errorAddress))
 				return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: size)
 			end 'regular'
 			refusal = heldOtherKind
 		end 'read'
 		_ = closeFileHandle(fd, writes: false)
-		failWith(errorAddress, errorCase: refusal)
+		failWith(__Raw.addressFromBits(errorAddress), errorCase: refusal)
 		return 0
 	end 'atOpenFile'
 
@@ -1181,11 +1181,11 @@
 	function openPathBytes(path Count, length Count, flags Count, mode Count, directory Count = atCwd()) returns Count
 		if length < shortPathBytes 'short'
 			let room = __Raw.frameBuffer(shortPathBytes)
-			storeCPath(room, bytes: path, length: length)
+			storeCPath(__Raw.addressFromBits(room), bytes: __Raw.addressFromBits(path), length: length)
 			return openTerminated(room, flags: flags, mode: mode, directory: directory)
 		end 'short'
-		let cPath = cPathOfBytes(path, length: length)
-		let fd = openTerminated(cPath, flags: flags, mode: mode, directory: directory)
+		let cPath = cPathOfBytes(__Raw.addressFromBits(path), length: length)
+		let fd = openTerminated(__Raw.addressBits(cPath), flags: flags, mode: mode, directory: directory)
 		freeUncounted(cPath)
 		return fd
 	end 'openPathBytes'
@@ -1193,10 +1193,10 @@
 	function plainFileAt(directory Count, name String, errorAddress Count) returns Count
 		let fd = openedAt(directory, name: name, flags: openReadOnly or openNoFollow)
 		if failed(fd) 'refused'
-			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
+			endWithCase(__Raw.addressFromBits(errorAddress), osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
 			return 0
 		end 'refused'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: 0)
 	end 'plainFileAt'
 
@@ -1204,20 +1204,20 @@
 	function atCreateFile(directory Count, name String, executable bool, errorAddress Count) returns Count
 		let fd = createdAt(directory, name: name, mode: executableFileMode if executable else ordinaryFileMode)
 		if failed(fd) 'refused'
-			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: heldFailureOf(osErrorOf(fd)))
+			endWithCase(__Raw.addressFromBits(errorAddress), osError: osErrorOf(fd), errorCase: heldFailureOf(osErrorOf(fd)))
 			return 0
 		end 'refused'
-		succeed(errorAddress)
+		succeed(__Raw.addressFromBits(errorAddress))
 		return fileBoxOf(fd, entry: noEntry, writes: true, lockRecord: noFileLock, size: 0)
 	end 'atCreateFile'
 
 	function atCreateDirectory(directory Count, name String, ownerOnly bool, errorAddress Count)
 		let cName = cPathOf(name)
 		enterBlocking()
-		let result = makeDirectoryAt(directory, cPath: cName, mode: ownerDirectoryMode if ownerOnly else sharedDirectoryMode)
+		let result = makeDirectoryAt(directory, cPath: __Raw.addressBits(cName), mode: ownerDirectoryMode if ownerOnly else sharedDirectoryMode)
 		exitBlocking()
 		freeUncounted(cName)
-		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: heldFailureOf(osErrorOf(result)))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osErrorOf(result), errorCase: heldFailureOf(osErrorOf(result)))
 	end 'atCreateDirectory'
 
 	// A link has no kind of its target here, which directoryIfMissing says of a Windows link.
@@ -1226,7 +1226,7 @@
 		let cTarget = cPathOf(target)
 		let base = atCwd() if inWorkingDirectory else directory
 		enterBlocking()
-		let result = makeLinkAt(cTarget, directory: base, cPath: cPath)
+		let result = makeLinkAt(__Raw.addressBits(cTarget), directory: base, cPath: __Raw.addressBits(cPath))
 		exitBlocking()
 		freeUncounted(cTarget)
 		freeUncounted(cPath)
@@ -1235,17 +1235,17 @@
 			// symlinkat answers EPERM both for a file system with no symbolic links and for an immutable directory.
 			if osErrorOf(result) == eperm and holderRefusesWrites(base, path: path) then errorCase = heldNotPermitted
 		#endif
-		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: errorCase)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osErrorOf(result), errorCase: errorCase)
 	end 'atCreateLink'
 
 	function osCreateJunction(path String, target String, errorAddress Count)
-		failWith(errorAddress, errorCase: heldUnsupported)
+		failWith(__Raw.addressFromBits(errorAddress), errorCase: heldUnsupported)
 	end 'osCreateJunction'
 
 	// heldStat fills a struct stat of the entry of a name of a directory itself, and gives its errno, or 0.
 	function heldStat(directory Count, name String, stat Count) returns Count
 		let cName = cPathOf(name)
-		let result = statCString(cName, stat: stat, followLinks: false, directory: directory)
+		let result = statCString(__Raw.addressBits(cName), stat: stat, followLinks: false, directory: directory)
 		freeUncounted(cName)
 		return osErrorOf(result)
 	end 'heldStat'
@@ -1254,8 +1254,8 @@
 		let stat = newStat()
 		let errno = heldStat(directory, name: name, stat: stat)
 		let mode = statMode(stat)
-		freeUncounted(stat)
-		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		freeUncounted(__Raw.addressFromBits(stat))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: errno, errorCase: heldFailureOf(errno))
 		return 0 if errno != 0 else posixModeWord(mode)
 	end 'atMode'
 
@@ -1264,8 +1264,8 @@
 		let errno = heldStat(directory, name: name, stat: stat)
 		let identity = __Raw.frameBuffer(fileIdentityBytes)
 		storeIdentity(stat, identity: identity)
-		freeUncounted(stat)
-		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		freeUncounted(__Raw.addressFromBits(stat))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: errno, errorCase: heldFailureOf(errno))
 		if errno != 0 then return 0
 		return identityByteArray(identity)
 	end 'atIdentity'
@@ -1273,13 +1273,13 @@
 	function atReadLink(directory Count, name String, errorAddress Count) returns String
 		let cName = cPathOf(name)
 		var errno = 0 as Count
-		let text = linkTextAt(cName, directory: directory, errnoAddress: __Raw.addressOf(errno))
+		let text = linkTextAt(__Raw.addressBits(cName), directory: directory, errnoAddress: __Raw.addressOf(errno))
 		freeUncounted(cName)
 		if errno == einval 'notALink'
-			failWith(errorAddress, errorCase: heldOtherKind)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: heldOtherKind)
 			return text
 		end 'notALink'
-		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: errno, errorCase: heldFailureOf(errno))
 		return text
 	end 'atReadLink'
 
@@ -1289,16 +1289,16 @@
 		let stat = newStat()
 		let errno = osErrorOf(statFd(directory, stat: stat))
 		let alone = statOwner(stat) == effectiveUser() and (statMode(stat) and modeSharedWriteBits) == 0
-		freeUncounted(stat)
-		endWithCase(errorAddress, osError: errno, errorCase: heldFailureOf(errno))
+		freeUncounted(__Raw.addressFromBits(stat))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: errno, errorCase: heldFailureOf(errno))
 		return errno == 0 and alone
 	end 'atIsWritableByThisUserAlone'
 
 	function atDeleteFile(directory Count, name String, errorAddress Count)
 		let cName = cPathOf(name)
-		let (errno, isDirectory) = unlinkedFile(directory, cPath: cName)
+		let (errno, isDirectory) = unlinkedFile(directory, cPath: __Raw.addressBits(cName))
 		freeUncounted(cName)
-		endWithCase(errorAddress, osError: errno, errorCase: heldOtherKind if isDirectory else heldFailureOf(errno))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: errno, errorCase: heldOtherKind if isDirectory else heldFailureOf(errno))
 	end 'atDeleteFile'
 
 	// unlinkedFile unlinks the entry of a name of a directory, and gives the errno or 0, and whether it was refused since
@@ -1313,15 +1313,15 @@
 	function directoryItselfAt(directory Count, cPath Count) returns bool
 		let stat = newStat()
 		let isDirectory = not failed(statCString(cPath, stat: stat, followLinks: false, directory: directory)) and statIsDirectory(stat)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		return isDirectory
 	end 'directoryItselfAt'
 
 	function atDeleteDirectory(directory Count, name String, errorAddress Count)
 		let cName = cPathOf(name)
-		let result = unlinkedAt(directory, cPath: cName, flags: atRemoveDirectory)
+		let result = unlinkedAt(directory, cPath: __Raw.addressBits(cName), flags: atRemoveDirectory)
 		freeUncounted(cName)
-		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: deleteDirectoryFailureOf(osErrorOf(result)))
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osErrorOf(result), errorCase: deleteDirectoryFailureOf(osErrorOf(result)))
 	end 'atDeleteDirectory'
 
 	// unlinkedAt is unlinkPath of a name of a directory, in the blocking bracket.
@@ -1353,12 +1353,12 @@
 		let cName = cPathOf(name)
 		let cToName = cPathOf(toName)
 		enterBlocking()
-		let result = hardLink(cName, newPath: cToName, directory: directory, newDirectory: to) if links else renameAtCall(directory, oldPath: cName, newDirectory: to, newPath: cToName, flags: flags)
+		let result = hardLink(__Raw.addressBits(cName), newPath: __Raw.addressBits(cToName), directory: directory, newDirectory: to) if links else renameAtCall(directory, oldPath: __Raw.addressBits(cName), newDirectory: to, newPath: __Raw.addressBits(cToName), flags: flags)
 		exitBlocking()
 		let errno = osErrorOf(result)
-		let failure = heldHardLinkFailureOf(directory, cPath: cName, errno: errno) if links else renameFailureOf(errno)
+		let failure = heldHardLinkFailureOf(directory, cPath: __Raw.addressBits(cName), errno: errno) if links else renameFailureOf(errno)
 		freeUncounted(cName)
 		freeUncounted(cToName)
-		endWithCase(errorAddress, osError: errno, errorCase: failure)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: errno, errorCase: failure)
 	end 'namedAt'
 #endif

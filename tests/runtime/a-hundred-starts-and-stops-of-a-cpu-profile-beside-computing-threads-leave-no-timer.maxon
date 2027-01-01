@@ -36,11 +36,11 @@
 	let testWordsBytes = 16 as Count
 
 	// testWorks computes until it runs, after the last stop, on a thread with no timer.
-	function testWorks(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testWorks(g __Address) returns Count
+		let words = greenArgument(__Raw.addressBits(g), index: 0)
 		while true 'turns'
 			computeFor(testTurnNanos)
-			let timed = timerOf(__Raw.threadContext()) != 0
+			let timed = timerOf(__Raw.threadContextRecord()) != 0
 			if timed then __Raw.storeRelease(words, offset: testTimedOffset, value: set)
 			let stopped = __Raw.loadAcquire(words, offset: testStoppedOffset)
 			if stopped == unset then continue 'turns'
@@ -61,16 +61,16 @@ function main() returns ExitCode
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		let profile = sourcedRingProfileBegun()
 		let workers = lotStarted(__Raw.codeAddress("testWorks"), argument: words, count: testWorkers)
-		reportIs("a computing thread has a timer while it runs", ok: lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testTimedOffset), was: unset), withinNanos: testWaitNanos))
+		reportIs("a computing thread has a timer while it runs", ok: lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testTimedOffset), was: unset), withinNanos: testWaitNanos))
 		for _ in 0 upto testRounds 'rounds'
 			setProfileRate(profile, rate: noProfileRate)
 			setProfileRate(profile, rate: profileRate)
 			computeFor(testTurnNanos)
 		end 'rounds'
 		ringProfileEnded(profile)
-		__Raw.storeRelease(words, offset: testStoppedOffset, value: monotonicNanos())
+		__Raw.storeReleaseAt(words, offset: testStoppedOffset, value: monotonicNanos())
 		reportIs("the computing threads gave their timers up after the last stop", ok: lotAwaited(workers, count: testWorkers) == testWorkers)
-		reportIs("main has no timer", ok: timerOf(__Raw.threadContext()) == 0)
+		reportIs("main has no timer", ok: timerOf(__Raw.threadContextRecord()) == 0)
 		reportIs("the itimer is off", ok: processTimerMicros() == 0)
 		reportIs("no timer is left", ok: timersLeft() == 0)
 	#endif

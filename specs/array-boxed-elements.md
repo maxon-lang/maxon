@@ -16,8 +16,8 @@ take makes no instance for it. The library alone calls it.
 The call asks how the element is laid out, as `sizeof` does: a static let that asks is one for each instance of its type, and code
 that asks must be given the element type.
 
-Where it holds, `__Builtins.boxesAsWords(array)` is the array itself, seen as an array of the pointers, and
-`__Builtins.boxComparatorAsWords(cmp)` a comparator of the elements, seen as one of the pointers. The library's sorts move boxed
+Where it holds, `__Builtins.boxesAsAddresses(array)` is the array itself, seen as an array of the addresses, and
+`__Builtins.boxComparatorAsAddresses(cmp)` a comparator of the elements, seen as one of the addresses. The library's sorts move boxed
 elements by them. An element type held any other way traps there, and the library alone calls them. The view of the array is lent,
 never moved, and the view of the comparator borrows what its closure captured.
 
@@ -370,7 +370,7 @@ end 'main'
 error E3185: <fragment>:3:25: call to '__Builtins.elementsAreBoxed' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
 ```
 
-<!-- test: error.boxes-as-words-refused-outside-the-library-tiers -->
+<!-- test: error.boxes-as-addresses-refused-outside-the-library-tiers -->
 Outside `stdlib/` and `runtime/` the call is refused at the member it names. It has no public replacement.
 ```maxon
 typealias Small = int(0 to 1000)
@@ -386,15 +386,15 @@ end 'byCount'
 function main() returns ExitCode
 	var rows = Rows.create(0)
 	rows.sortBy(byCount)
-	let words = __Builtins.boxesAsWords(rows)
+	let views = __Builtins.boxesAsAddresses(rows)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:15:25: call to '__Builtins.boxesAsWords' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:15:25: call to '__Builtins.boxesAsAddresses' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
 ```
 
-<!-- test: error.box-comparator-as-words-refused-outside-the-library-tiers -->
+<!-- test: error.box-comparator-as-addresses-refused-outside-the-library-tiers -->
 Outside `stdlib/` and `runtime/` the call is refused at the member it names. It has no public replacement.
 ```maxon
 typealias Small = int(0 to 1000)
@@ -410,28 +410,28 @@ end 'byCount'
 function main() returns ExitCode
 	var rows = Rows.create(0)
 	rows.sortBy(byCount)
-	let words = __Builtins.boxComparatorAsWords(byCount)
+	let views = __Builtins.boxComparatorAsAddresses(byCount)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:15:25: call to '__Builtins.boxComparatorAsWords' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
+error E3185: <fragment>:15:25: call to '__Builtins.boxComparatorAsAddresses' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — it has no public replacement
 ```
 
-<!-- test: error.boxes-as-words-requires-an-array -->
+<!-- test: error.boxes-as-addresses-requires-an-array -->
 <!-- tier: stdlib -->
 The view is of an array of any element, and of nothing else.
 ```maxon
 function main() returns ExitCode
-	let words = __Builtins.boxesAsWords(5)
+	let views = __Builtins.boxesAsAddresses(5)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:25: '__Builtins.boxesAsWords' requires an array, but its argument is int
+error E3005: <fragment>:3:25: '__Builtins.boxesAsAddresses' requires an array, but its argument is int
 ```
 
-<!-- test: error.box-comparator-as-words-requires-a-function-that-borrows -->
+<!-- test: error.box-comparator-as-addresses-requires-a-function-that-borrows -->
 <!-- tier: stdlib -->
 The view is of a function value that borrows each parameter: one that a parameter may be changed by takes the address of a place, which
 is no box.
@@ -443,16 +443,16 @@ typealias SmallArray = Array with Small
 typealias Changing = function(mutates SmallArray, SmallArray) returns Ordering
 
 function told(cmp Changing) returns Small
-	let words = __Builtins.boxComparatorAsWords(cmp)
+	let views = __Builtins.boxComparatorAsAddresses(cmp)
 	return 1
 end 'told'
 
 function main() returns ExitCode
-	let words = __Builtins.boxComparatorAsWords(5)
+	let views = __Builtins.boxComparatorAsAddresses(5)
 	return told(function(mutates a SmallArray, b SmallArray) gives Ordering.equalTo)
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:25: '__Builtins.boxComparatorAsWords' requires a function value that borrows its parameters, but its argument is function
-error E3005: <fragment>:14:25: '__Builtins.boxComparatorAsWords' requires a function value that borrows its parameters, but its argument is int
+error E3005: <fragment>:9:25: '__Builtins.boxComparatorAsAddresses' requires a function value that borrows its parameters, but its argument is function
+error E3005: <fragment>:14:25: '__Builtins.boxComparatorAsAddresses' requires a function value that borrows its parameters, but its argument is int
 ```

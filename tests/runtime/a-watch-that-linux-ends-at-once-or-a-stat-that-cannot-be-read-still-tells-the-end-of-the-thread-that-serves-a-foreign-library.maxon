@@ -157,20 +157,20 @@ end 'main'
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 		let call = keep(callBytes)
 		fillWords(call, bytes: callBytes, word: 0)
-		let caller = startHelper(__Raw.codeAddress("endsUnread"), argument: call)
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(call, right: callReaperOffset))
-		let reaper = __Raw.loadWord(call, offset: callReaperOffset)
+		let caller = startHelper(__Raw.codeAddress("endsUnread"), argument: __Raw.addressBits(call))
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(call, bytes: callReaperOffset)))
+		let reaper = __Raw.loadWordAt(call, offset: callReaperOffset)
 		let before = descriptorsRefused(reaper)
-		__Raw.storeRelease(call, offset: callUnreadOffset, value: set)
+		__Raw.storeReleaseAt(call, offset: callUnreadOffset, value: set)
 		testStateChanged(schedulerOfThread())
 		greenSleep(unreadNanos)
-		print("while the reaper can read nothing the call waits: {__Raw.loadAcquire(call, offset: callDoneOffset) == unset}\n")
+		print("while the reaper can read nothing the call waits: {__Raw.loadAcquireAt(call, offset: callDoneOffset) == unset}\n")
 		descriptorsGiven(before, process: reaper)
 		_ = greenAwait(caller)
 	end 'readsNothing'
 
-	function endsUnread(g Count) returns Count
-		let call = greenArgument(g, index: 0)
+	function endsUnread(g __Address) returns Count
+		let call = greenArgument(__Raw.addressBits(g), index: 0)
 		var c = Threads.opened()
 		c.startOther()
 		let reaper = try c.getppid() otherwise panic("the worker has no parent")
@@ -237,12 +237,12 @@ end 'main'
 	// leavesAlone ends the first thread of the other program, whose process another thread ends.
 	function leavesAlone() returns ExitCode
 		if not schedPin() then panic("main cannot keep its thread")
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("endsProcess"), argument: 0)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("endsProcess"), argument: __Raw.nullAddress())
 		_ = __Raw.syscall1(linuxSysExit, arg1: 0)
 		panic("the first thread did not leave")
 	end 'leavesAlone'
 
-	function endsProcess(context Count)
+	function endsProcess(context __Address)
 		sleepMicros(context, micros: leavingNanos / nanosPerMicro)
 		exitProcess(leavingCode)
 	end 'endsProcess'

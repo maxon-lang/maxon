@@ -9,8 +9,8 @@
 // it (hashfinish.maxon), in software on every tier. The link leaves the start's write out of a program whose code never reads
 // the state (ir.linkOptions), which then reads neither the environment nor the system's entropy.
 
-// HashInput is a span the fold reads (hashfold.maxon): the address of its first byte.
-typealias HashInput = int(0 to u64.max)
+// The fold (hashfold.maxon) reads a span of bytes at the address of its first byte, by hashLoadWord, hashLoadHalf and
+// hashLoadByte below.
 
 // hashMulHigh is the fold's high word of the 128-bit product of two words (hashfinish.maxon).
 function hashMulHigh(left HashWord, right HashWord) returns HashWord
@@ -49,16 +49,16 @@ let hashTierUnavailableTail = " is not available on this host: its best hash tie
 
 // hashSeed is the fold of no bytes under the process's secret, as __Builtins.hashSeed reads it.
 function hashSeed() returns Count
-	return __Raw.loadWord(__Raw.hashStateAddress(), offset: hashSeedOffset)
+	return __Raw.loadWordAt(__Raw.hashState(), offset: hashSeedOffset)
 end 'hashSeed'
 
 // drawHashSeed is __Builtins.drawHashSeed: 8 fresh bytes of the system's entropy, or in a process whose secret is pinned
 // the next of the seeds the secret draws, so that a pinned run draws the same ones.
 function drawHashSeed() returns Count
-	let state = __Raw.hashStateAddress()
-	if __Raw.loadWord(state, offset: hashPinnedOffset) == hashPinned 'pinned'
-		let index = __Raw.atomicAdd(state, offset: hashDrawsOffset, value: 1)
-		return hashDrawn(index as HashWord, secret: __Raw.loadWord(state, offset: hashSecretOffset) as HashWord) as Count
+	let state = __Raw.hashState()
+	if __Raw.loadWordAt(state, offset: hashPinnedOffset) == hashPinned 'pinned'
+		let index = __Raw.atomicAddAt(state, offset: hashDrawsOffset, value: 1)
+		return hashDrawn(index as HashWord, secret: __Raw.loadWordAt(state, offset: hashSecretOffset) as HashWord) as Count
 	end 'pinned'
 	return drawEntropy()
 end 'drawHashSeed'
@@ -76,10 +76,10 @@ end 'hashEnvironmentIgnored'
 
 // mainContext is the main thread's context: a thread's own while the scheduler is not made, since only the main thread
 // runs then.
-function mainContext(context Count) returns Count
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noBox then return context
-	return __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
+function mainContext(context __Address) returns __Address
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
+	if scheduler == __Raw.nullAddress() then return context
+	return __Raw.loadAddress(scheduler, offset: schedMainThreadOffset)
 end 'mainContext'
 
 // hashAtStart writes the process's hash state, of the pinned secret or a drawn one, as Go's schedinit fills the hash keys of its
@@ -94,33 +94,33 @@ end 'mainContext'
 // refuses them at bring-up. The pin is read into the function's frame, and parsed from there as two words, since a page of the
 // page heap taken and given back before main would be one a scavenge finds free in a program that freed nothing.
 function hashAtStart()
-	let state = __Raw.hashStateAddress()
-	let room = __Raw.frameBuffer(hashPinBytes)
+	let state = __Raw.hashState()
+	let room = __Raw.frameBufferAt(hashPinBytes)
 	let honoured = hashEnvironmentHonoured()
 	var length = 0 as Count
 	if honoured then length = osEnvironmentBytes(hashSeedVariable, room: room, capacity: hashPinBytes)
 	var secret = 0 as Count
 	if length != 0 'pinned'
-		let low = __Raw.loadWord(room, offset: 0) as HashWord
-		let high = __Raw.loadWord(room, offset: wordBytes) as HashWord
+		let low = __Raw.loadWordAt(room, offset: 0) as HashWord
+		let high = __Raw.loadWordAt(room, offset: wordBytes) as HashWord
 		if length != hashSecretDigits or not hashIsSecretWords(low, high: high) 'malformed'
 			refuseVariable(hashSeedRefusalPrefix, value: room, length: length, tail: hashSeedRefusalTail)
 		end 'malformed'
 		secret = hashSecretOfWords(low, high: high) as Count
-		__Raw.storeWord(state, offset: hashPinnedOffset, value: hashPinned)
+		__Raw.storeWordAt(state, offset: hashPinnedOffset, value: hashPinned)
 	end 'pinned' else 'drawn'
 		secret = drawEntropy()
 	end 'drawn'
 	let tier = chooseHashTier(room, honoured: honoured)
-	__Raw.storeWord(state, offset: hashSecretOffset, value: secret)
-	__Raw.storeWord(state, offset: hashTierOffset, value: tier)
-	__Raw.storeWord(state, offset: hashSeedOffset, value: hashSpanByTier(0, count: 0, seed: secret, aes: tier == hashTierAes))
+	__Raw.storeWordAt(state, offset: hashSecretOffset, value: secret)
+	__Raw.storeWordAt(state, offset: hashTierOffset, value: tier)
+	__Raw.storeWordAt(state, offset: hashSeedOffset, value: hashSpanByTier(__Raw.nullAddress(), count: 0, seed: secret, aes: tier == hashTierAes))
 end 'hashAtStart'
 
 // chooseHashTier is the tier of the process: the best its processor runs, or, where the environment is honoured, the one
 // MAXON_HASH_TIER names, read into room; a name that is no tier, or a tier the processor cannot run, ends the process with
 // maxon's message and exit code 1.
-function chooseHashTier(room Count, honoured bool) returns Count
+function chooseHashTier(room __Address, honoured bool) returns Count
 	var best = hashTierSoftware
 	if cpuHasAes() then best = hashTierAes
 	if not honoured then return best
@@ -130,21 +130,21 @@ function chooseHashTier(room Count, honoured bool) returns Count
 		first then return hashTierSoftware
 		second then break
 	end 'named'
-	if best != hashTierAes then refuseVariable(hashTierRefusalPrefix, value: __Raw.stringBytes(hashTierAesName), length: __Raw.stringLength(hashTierAesName), tail: hashTierUnavailableTail)
+	if best != hashTierAes then refuseVariable(hashTierRefusalPrefix, value: __Raw.stringBytesAddress(hashTierAesName), length: __Raw.stringLength(hashTierAesName), tail: hashTierUnavailableTail)
 	return hashTierAes
 end 'chooseHashTier'
 
 // hashTierIsAes is whether the process folds spans by the AES tier.
 function hashTierIsAes() returns bool
-	return __Raw.loadWord(__Raw.hashStateAddress(), offset: hashTierOffset) == hashTierAes
+	return __Raw.loadWordAt(__Raw.hashState(), offset: hashTierOffset) == hashTierAes
 end 'hashTierIsAes'
 
 // hashSpanByTier is the fold of the count bytes at an address under a seed by the AES tier where aes, else by the software
 // fold.
-function hashSpanByTier(input Count, count Count, seed Count, aes bool) returns Count
+function hashSpanByTier(input __Address, count Count, seed Count, aes bool) returns Count
 	sanitizeRange("rt.hashSpanByTier", address: input, count: count)
 	if aes then return aesHashSpan(input, count: count, seed: seed)
-	return hashSpan(input as HashInput, count: count, seed: seed as HashWord) as Count
+	return hashSpan(input, count: count, seed: seed as HashWord) as Count
 end 'hashSpanByTier'
 
 #if os(Windows)
@@ -152,27 +152,27 @@ end 'hashSpanByTier'
 	// and is whether the system gave them. ProcessPrng is found as Go's loadOptionalSyscalls (runtime/os_windows.go) finds
 	// it, but at the first draw, so that a program that draws nothing loads nothing; the main thread's context keeps its
 	// address. Threads whose first draws race each find the same one, and the library is never freed.
-	function fillEntropy(at Count, count Count) returns bool
-		let main = mainContext(__Raw.threadContext())
-		var prng = __Raw.loadAcquire(main, offset: contextProcessPrngOffset)
+	function fillEntropy(at __Address, count Count) returns bool
+		let main = mainContext(__Raw.threadContextRecord())
+		var prng = __Raw.loadAcquireAt(main, offset: contextProcessPrngOffset)
 		if prng == 0 'unfound'
 			let module = libraryLoad("bcryptprimitives.dll")
 			if module == 0 then return false
 			prng = libraryFunction(module, name: "ProcessPrng")
 			if prng == 0 then return false
-			__Raw.storeRelease(main, offset: contextProcessPrngOffset, value: prng)
+			__Raw.storeReleaseAt(main, offset: contextProcessPrngOffset, value: prng)
 		end 'unfound'
-		return dword(__Raw.callHost2(prng, arg1: at, arg2: count)) != 0
+		return dword(__Raw.callHost2(prng, arg1: __Raw.addressBits(at), arg2: count)) != 0
 	end 'fillEntropy'
 #endif
 
 #if os(Linux)
 	// fillEntropy overwrites count bytes at an address with the system's entropy, from getrandom, made again when a signal
 	// breaks it off or it gives fewer than were asked for, and is whether the system gave them.
-	function fillEntropy(at Count, count Count) returns bool
+	function fillEntropy(at __Address, count Count) returns bool
 		var filled = 0 as Count
 		while filled < count 'fill'
-			let got = __Raw.syscall3(linuxSysGetrandom, arg1: __Raw.wrappingAdd(at, right: filled), arg2: __Raw.wrappingSub(count, right: filled), arg3: 0)
+			let got = __Raw.syscall3(linuxSysGetrandom, arg1: __Raw.wrappingAdd(__Raw.addressBits(at), right: filled), arg2: __Raw.wrappingSub(count, right: filled), arg3: 0)
 			if failed(got) 'failed'
 				if not interrupted(got) then return false
 			end 'failed' else 'got'
@@ -186,13 +186,13 @@ end 'hashSpanByTier'
 // drawEntropy is 8 bytes of the system's entropy, for a hash seed: without them there is none to give, and the program ends.
 function drawEntropy() returns Count
 	var word = 0 as Count
-	if not fillEntropy(__Raw.addressOf(word), count: hashSecretBytes) then panic("the operating system refused to supply the entropy for a hash seed")
+	if not fillEntropy(__Raw.localAddress(word), count: hashSecretBytes) then panic("the operating system refused to supply the entropy for a hash seed")
 	return word
 end 'drawEntropy'
 
 // randomFill is __Builtins.fillRandom: it overwrites every byte of a byte array with the system's entropy, in one request
 // of the system's, and gives 0, or randomFillRefused where the system gives none, which Random throws as its error.
-function randomFill(array Count) returns Count
+function randomFill(array __Address) returns Count
 	let length = collectionLength(array)
 	if length == 0 then return randomFillDone
 	if not fillEntropy(collectionPlace(array, index: 0, elementBytes: byteBytes), count: length) then return randomFillRefused
@@ -200,7 +200,7 @@ function randomFill(array Count) returns Count
 end 'randomFill'
 
 // hashBytes is __Builtins.hashBytes: the fold of the count bytes of a byte array from an index under a seed.
-function hashBytes(array Count, at Count, count Count, seed Count) returns Count
+function hashBytes(array __Address, at Count, count Count, seed Count) returns Count
 	let length = collectionLength(array)
 	if at > length or count > length - at then panic("a hashed span reaches past the end of its array")
 	return hashSpanByTier(collectionPlace(array, index: at, elementBytes: byteBytes), count: count, seed: seed, aes: hashTierIsAes())
@@ -208,7 +208,7 @@ end 'hashBytes'
 
 // hashWords is __Builtins.hashArrayStorage of an array that holds a word to an element: the fold of the bytes of all its
 // words under a seed, each word's least significant byte first, as the array holds them.
-function hashWords(array Count, seed Count) returns Count
+function hashWords(array __Address, seed Count) returns Count
 	let length = collectionLength(array)
 	return hashSpanByTier(collectionPlace(array, index: 0, elementBytes: wordBytes), count: collectionBytes(length, elementBytes: wordBytes), seed: seed, aes: hashTierIsAes())
 end 'hashWords'
@@ -216,14 +216,14 @@ end 'hashWords'
 // hashWidenedBytes is __Builtins.hashArrayStorage of an array of integers that no alias names and that holds one to a byte:
 // the fold of its bytes each widened to a word, as hashWords folds the array of words that holds the same values, since such
 // an element is maxon's int, which its array holds in eight bytes.
-function hashWidenedBytes(array Count, seed Count) returns Count
+function hashWidenedBytes(array __Address, seed Count) returns Count
 	let length = collectionLength(array)
-	if length == 0 then return hashSpanByTier(0, count: 0, seed: seed, aes: hashTierIsAes())
+	if length == 0 then return hashSpanByTier(__Raw.nullAddress(), count: 0, seed: seed, aes: hashTierIsAes())
 	let bytes = collectionBytes(length, elementBytes: wordBytes)
 	let words = allocUncounted(bytes)
 	let source = collectionPlace(array, index: 0, elementBytes: byteBytes)
 	for i in 0 upto length 'each'
-		__Raw.storeWord(words, offset: collectionBytes(i, elementBytes: wordBytes), value: __Raw.loadByte(source, offset: i) as Count)
+		__Raw.storeWordAt(words, offset: collectionBytes(i, elementBytes: wordBytes), value: __Raw.loadByteAt(source, offset: i) as Count)
 	end 'each'
 	let folded = hashSpanByTier(words, count: bytes, seed: seed, aes: hashTierIsAes())
 	freeUncounted(words)
@@ -241,7 +241,7 @@ function hashText(text String, seed Count) returns Count
 		end 'aes'
 		return hashShortFold(__Raw.stringFirstWord(text) as HashWord, rest: inlineRest(text) as HashWord, count: count, seed: seed as HashWord) as Count
 	end 'inline'
-	return hashSpanByTier(__Raw.stringFirstWord(text), count: count, seed: seed, aes: hashTierIsAes())
+	return hashSpanByTier(__Raw.stringHeldAddress(text), count: count, seed: seed, aes: hashTierIsAes())
 end 'hashText'
 
 // hashStringBytes is __Builtins.hashBytes of a string: the fold of the count bytes of the string from an index under a
@@ -250,24 +250,24 @@ function hashStringBytes(text String, at Count, count Count, seed Count) returns
 	let length = stringLength(text)
 	if at > length or count > length - at then panic("a hashed span reaches past the end of its string")
 	if at == 0 and count == length then return hashText(text, seed: seed)
-	return hashSpanByTier(__Raw.wrappingAdd(__Raw.stringBytes(text), right: at), count: count, seed: seed, aes: hashTierIsAes())
+	return hashSpanByTier(__Raw.displace(__Raw.stringBytesAddress(text), bytes: at), count: count, seed: seed, aes: hashTierIsAes())
 end 'hashStringBytes'
 
-function hashLoadWord(input HashInput, at Count) returns HashWord
-	return __Raw.loadWord(input as Count, offset: at) as HashWord
+function hashLoadWord(input __Address, at Count) returns HashWord
+	return __Raw.loadWordAt(input, offset: at) as HashWord
 end 'hashLoadWord'
 
-function hashLoadHalf(input HashInput, at Count) returns HashWord
-	return __Raw.loadWord32(input as Count, offset: at) as HashWord
+function hashLoadHalf(input __Address, at Count) returns HashWord
+	return __Raw.loadWord32At(input, offset: at) as HashWord
 end 'hashLoadHalf'
 
-function hashLoadByte(input HashInput, at Count) returns HashWord
-	return __Raw.loadByte(input as Count, offset: at) as HashWord
+function hashLoadByte(input __Address, at Count) returns HashWord
+	return __Raw.loadByteAt(input, offset: at) as HashWord
 end 'hashLoadByte'
 
 // bytesReadWord is a read of an ordered word: the width bytes of a byte array from an index, the first the most
 // significant where bigEndian, which fails with indexOutOfBounds when they are not all inside it.
-function bytesReadWord(array Count, at Count, width Count, bigEndian bool, errorAddress Count) returns Count
+function bytesReadWord(array __Address, at Count, width Count, bigEndian bool, errorAddress __Address) returns Count
 	let length = collectionLength(array)
 	if at >= length or length - at < width 'outside'
 		failWith(errorAddress, errorCase: arrayIndexOutOfBounds)
@@ -277,7 +277,7 @@ function bytesReadWord(array Count, at Count, width Count, bigEndian bool, error
 	let data = collectionPlace(array, index: at, elementBytes: byteBytes)
 	var word = 0 as HashWord
 	for i in 0 upto width 'bytes'
-		word = word or ((__Raw.loadByte(data, offset: i) as HashWord) shl orderedWordShift(i, width: width, bigEndian: bigEndian))
+		word = word or ((__Raw.loadByteAt(data, offset: i) as HashWord) shl orderedWordShift(i, width: width, bigEndian: bigEndian))
 	end 'bytes'
 	return word as Count
 end 'bytesReadWord'
@@ -296,59 +296,59 @@ let lowHalfMask = 0xFFFFFFFF as Count
 // bytesWriteWord writes the low width bytes of a word over the bytes of an array from at on, the least significant first, as
 // writeWord64, writeWord32 and writeWord16 do where the call is not made a store (opt/buffers.maxon): the caller checked
 // that the bytes are inside the array.
-function bytesWriteWord(array Count, at Count, word Count, width Count)
+function bytesWriteWord(array __Address, at Count, word Count, width Count)
 	sanitizeRange("rt.bytesWriteWord", address: array, count: arrayHeaderBytes)
-	let place = __Raw.wrappingAdd(collectionData(array), right: at)
+	let place = __Raw.displace(collectionData(array), bytes: at)
 	if width == wordBytes 'word'
-		__Raw.storeWord(place, offset: 0, value: word)
+		__Raw.storeWordAt(place, offset: 0, value: word)
 		return
 	end 'word'
 	if width == halfWordBytes 'half'
-		__Raw.storeWord32(place, offset: 0, value: word and lowHalfMask)
+		__Raw.storeWord32At(place, offset: 0, value: word and lowHalfMask)
 		return
 	end 'half'
 	for i in 0 upto width 'bytes'
-		__Raw.storeByte(place, offset: i, value: orderedWordByte(word as HashWord, index: i, width: width, bigEndian: false))
+		__Raw.storeByteAt(place, offset: i, value: orderedWordByte(word as HashWord, index: i, width: width, bigEndian: false))
 	end 'bytes'
 end 'bytesWriteWord'
 
-function bytesAppendWord(array Count, word Count, width Count, bigEndian bool)
+function bytesAppendWord(array __Address, word Count, width Count, bigEndian bool)
 	let at = collectionExtend(array, count: width, elementBytes: byteBytes)
 	if width == wordBytes 'word'
 		if bigEndian 'swapped'
 			let high = ((swapBytes32(word and lowHalfMask) as HashWord) shl 32) as Count
-			__Raw.storeWord(at, offset: 0, value: high or swapBytes32(word shr 32))
+			__Raw.storeWordAt(at, offset: 0, value: high or swapBytes32(word shr 32))
 			return
 		end 'swapped'
-		__Raw.storeWord(at, offset: 0, value: word)
+		__Raw.storeWordAt(at, offset: 0, value: word)
 		return
 	end 'word'
 	if width == halfWordBytes 'half'
-		__Raw.storeWord32(at, offset: 0, value: swapBytes32(word and lowHalfMask) if bigEndian else word and lowHalfMask)
+		__Raw.storeWord32At(at, offset: 0, value: swapBytes32(word and lowHalfMask) if bigEndian else word and lowHalfMask)
 		return
 	end 'half'
 	for i in 0 upto width 'bytes'
-		__Raw.storeByte(at, offset: i, value: orderedWordByte(word as HashWord, index: i, width: width, bigEndian: bigEndian))
+		__Raw.storeByteAt(at, offset: i, value: orderedWordByte(word as HashWord, index: i, width: width, bigEndian: bigEndian))
 	end 'bytes'
 end 'bytesAppendWord'
 
 // hashElements is hashWords of an array of elements of bytes bytes each, a number that hashWords does not take: the fold of
 // the bytes its elements take, as the array holds them.
-function hashElements(array Count, seed Count, bytes Count) returns Count
+function hashElements(array __Address, seed Count, bytes Count) returns Count
 	let length = collectionLength(array)
 	return hashSpanByTier(collectionPlace(array, index: 0, elementBytes: bytes), count: collectionBytes(length, elementBytes: bytes), seed: seed, aes: hashTierIsAes())
 end 'hashElements'
 
 // hashWidenedElements is hashWidenedBytes of an array of elements of bytes bytes each, 1, 2 or 4, with their sign where
 // signed: the fold of the words that hold the same values.
-function hashWidenedElements(array Count, seed Count, bytes Count, signed bool) returns Count
+function hashWidenedElements(array __Address, seed Count, bytes Count, signed bool) returns Count
 	let length = collectionLength(array)
-	if length == 0 then return hashSpanByTier(0, count: 0, seed: seed, aes: hashTierIsAes())
+	if length == 0 then return hashSpanByTier(__Raw.nullAddress(), count: 0, seed: seed, aes: hashTierIsAes())
 	let folding = collectionBytes(length, elementBytes: wordBytes)
 	let words = allocUncounted(folding)
 	let source = collectionPlace(array, index: 0, elementBytes: bytes)
 	for i in 0 upto length 'each'
-		__Raw.storeWord(words, offset: collectionBytes(i, elementBytes: wordBytes), value: widenedElement(source, offset: collectionBytes(i, elementBytes: bytes), bytes: bytes, signed: signed))
+		__Raw.storeWordAt(words, offset: collectionBytes(i, elementBytes: wordBytes), value: widenedElement(source, offset: collectionBytes(i, elementBytes: bytes), bytes: bytes, signed: signed))
 	end 'each'
 	let folded = hashSpanByTier(words, count: folding, seed: seed, aes: hashTierIsAes())
 	freeUncounted(words)
@@ -356,14 +356,14 @@ function hashWidenedElements(array Count, seed Count, bytes Count, signed bool) 
 end 'hashWidenedElements'
 
 // widenedElement is the word that holds the value of the element of bytes bytes at offset.
-function widenedElement(source Count, offset Count, bytes Count, signed bool) returns Count
+function widenedElement(source __Address, offset Count, bytes Count, signed bool) returns Count
 	var value = 0 as Count
 	if bytes == byteBytes 'byte'
-		value = __Raw.loadByte(source, offset: offset) as Count
+		value = __Raw.loadByteAt(source, offset: offset) as Count
 	end 'byte' else if bytes == quarterWordBytes 'quarter'
-		value = __Raw.loadWord16(source, offset: offset)
+		value = __Raw.loadWord16At(source, offset: offset)
 	end 'quarter' else if bytes == halfWordBytes 'half'
-		value = __Raw.loadWord32(source, offset: offset)
+		value = __Raw.loadWord32At(source, offset: offset)
 	end 'half' else 'other'
 		panic("an element is widened from 1, 2 or 4 bytes")
 	end 'other'

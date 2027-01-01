@@ -100,7 +100,7 @@ function suspended(mask Count, size Count) returns Count
 end 'suspended'
 
 function testTaken(signalContext Count)
-	let record = testThreadArgument(__Raw.threadContext())
+	let record = testThreadArgument(__Raw.threadContextRecord())
 	if not ownSignal(signalContext, record: record) then return
 	countTaken(record)
 end 'testTaken'
@@ -117,9 +117,9 @@ end 'sendOwn'
 
 function suspensions()
 	let record = alloc(takenRecordBytes)
-	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
-	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
-	takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTaken"))
+	__Raw.storeWordAt(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
+	takesSignals(__Raw.threadContextRecord(), record: record, code: __Raw.codeAddress("testTaken"))
 	handleOnThreads(linuxSigusr2, restarts: false)
 	let own = maskNow()
 	_ = signalsBlockedWith(signalSetBit(linuxSigusr2))
@@ -159,16 +159,16 @@ function children()
 	print("vfork: the child runs in its parent's memory, and the parent goes on once the child is gone: {written}, {forkedOver(child) == childCode}\n")
 end 'children'
 
-function pipeMade() returns Count
+function pipeMade() returns __Address
 	let pair = alloc(pairBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("no pipe")
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenCloseOnExec)) then panic("no pipe")
 	return pair
 end 'pipeMade'
 
 function places()
 	let pair = pipeMade()
 	let other = pipeMade()
-	let value = __Raw.frameBuffer(wordBytes)
+	let value = __Raw.frameBufferAt(wordBytes)
 	let placed = dup2(writerOf(other), to: writerOf(pair))
 	print("dup2: an fd takes the place of a pipe's only writer, whose number it has, and the pipe ends: {placed == writerOf(pair)}, {answerName(readTo(readerOf(pair), buffer: value, count: wordBytes))}\n")
 	print("dup2: the fd is one that an execve keeps: {not closedOnExec(placed)}\n")

@@ -56,7 +56,7 @@ end 'main'
 		let words = useRecord(testRate, lives: unset, reads: false)
 		let record = keep(testRecordBytes)
 		fillWords(record, bytes: testRecordBytes, word: 0)
-		__Raw.storeWord(record, offset: testWordsOffset, value: words)
+		__Raw.storeAddress(record, offset: testWordsOffset, value: words)
 		noteclear(record, offset: testSignalsOffset)
 		noteclear(record, offset: testWorksOffset)
 		profileHooked()
@@ -65,46 +65,46 @@ end 'main'
 		// No profile samples main's thread, whose use is not to be told beside the other's.
 		let context = __Raw.threadContext()
 		leaveProfiles(context)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSampled"), argument: record)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testSampled"), argument: record)
 		awaitCount(words, offset: useHereOffset, count: 1)
 		testHoldsChange(scheduler, clear: 0, add: testHoldWalkMeet or testStepMarked)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testLetsGo"), argument: record)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testLetsGo"), argument: record)
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		notewakeup(record, offset: testWorksOffset)
 		awaitCount(words, offset: useDoneOffset, count: 1)
 		let (file, length) = cpuProfileEnded(testPath)
 		threadsLetGo(words)
-		joinProfiles(context, scheduler: scheduler)
+		joinProfiles(context, scheduler: __Raw.addressBits(scheduler))
 		_ = schedUnpin()
-		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample)
+		let samples = recordsOf(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: length), tag: mxcpuRecSample)
 		reportIs("the thread took its samples", ok: samples >= testSamples)
 		useTold("the samples of a thread that meets the profile", words: words, file: file, length: length, moreInside: 0, moreOutside: 0, few: testSlack, many: testSlack)
 		fileRemoved(testPath)
 	end 'testMet'
 
 	// testLetsGo has the thread take its samples while the start is held where the thread has its mark, and then lets the start go on.
-	function testLetsGo(context Count)
+	function testLetsGo(context __Address)
 		let record = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
-		let thread = __Raw.loadAcquire(record, offset: testContextOffset)
+		let thread = __Raw.loadAddressAcquire(record, offset: testContextOffset)
 		while true 'walks'
-			holdUntil(scheduler, hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
-			if __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) > openToProfiles then break 'walks'
+			holdUntil(__Raw.addressBits(scheduler), hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
+			if __Raw.loadAcquireAt(thread, offset: contextProfileMarkOffset) > openToProfiles then break 'walks'
 			testHoldsChange(scheduler, clear: testWalkMeetHeld, add: 0)
 		end 'walks'
 		notewakeup(record, offset: testSignalsOffset)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: testTakenOffset), was: unset), withinNanos: testLooksNanos) then panic("the thread never took its samples")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(record, bytes: testTakenOffset), was: unset), withinNanos: testLooksNanos) then panic("the thread never took its samples")
 		testHoldsChange(scheduler, clear: testHoldWalkMeet or testStepMarked or testWalkMeetHeld, add: 0)
 		endTestThread(context)
 	end 'testLetsGo'
 
 	// testSampled is there as the profile starts, takes its samples in the start, and works behind it where no signal reaches it.
-	function testSampled(context Count)
+	function testSampled(context __Address)
 		let record = testThreadArgument(context)
-		let words = __Raw.loadWord(record, offset: testWordsOffset)
+		let words = __Raw.loadAddress(record, offset: testWordsOffset)
 		setThreadIdentity(context)
-		joinProfiles(context, scheduler: schedulerOf(context))
-		__Raw.storeRelease(record, offset: testContextOffset, value: context)
+		joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(schedulerOf(context)))
+		__Raw.storeAddressRelease(record, offset: testContextOffset, value: context)
 		let before = ownUse(words)
 		countTold(words, offset: useHereOffset)
 		notesleep(record, offset: testSignalsOffset)
@@ -112,7 +112,7 @@ end 'main'
 			signalOwnThread(profileSignal)
 		end 'samples'
 		_ = asynchronousSignalsBlocked()
-		__Raw.storeRelease(record, offset: testTakenOffset, value: set)
+		__Raw.storeReleaseAt(record, offset: testTakenOffset, value: set)
 		notesleep(record, offset: testWorksOffset)
 		let begun = ownUse(words)
 		worksFor(words, tenths: testTenths, from: begun)

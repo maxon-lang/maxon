@@ -130,7 +130,7 @@ function main() returns ExitCode
 	let nonce = residueHeld(context, offset: testNonceOffset, box: residueBox(aesGcmNonceBytes, seed: 7))
 	let counterBlock = residueHeld(context, offset: testCounterBlockOffset, box: residueBox(aesBlockBytes, seed: 0))
 	copyForward(collectionData(nonce), target: collectionData(counterBlock), count: aesGcmNonceBytes)
-	__Raw.storeByte(collectionData(counterBlock), offset: aesBlockBytes - 1, value: 1)
+	__Raw.storeByteAt(collectionData(counterBlock), offset: aesBlockBytes - 1, value: 1)
 	_ = residueHeld(context, offset: testDataOffset, box: residueBox(testStreamBytes, seed: 0))
 	let additional = residueHeld(context, offset: testAdditionalOffset, box: residueBox(testAdditionalBytes, seed: 11))
 	let text = residueHeld(context, offset: testTextOffset, box: residueBox(testTextBytes, seed: 0))
@@ -139,22 +139,22 @@ function main() returns ExitCode
 	let secretWords = testScheduleWords + testTableWords + testSubkeyWords + testStreamWords + testReversedWords + testReversedWords
 	let secrets = alloc(secretWords * wordBytes)
 	copyForward(collectionData(schedule), target: secrets, count: testScheduleWords * wordBytes)
-	var at = __Raw.wrappingAdd(secrets, right: testScheduleWords * wordBytes)
+	var at = __Raw.displace(secrets, bytes: testScheduleWords * wordBytes)
 	copyForward(collectionData(keyBlock), target: at, count: testTableWords * wordBytes)
-	at = __Raw.wrappingAdd(at, right: testTableWords * wordBytes)
+	at = __Raw.displace(at, bytes: testTableWords * wordBytes)
 	let subkey = residueBox(aesBlockBytes, seed: 0)
 	aesEncryptBlock(subkey, outputAt: 0, schedule: schedule, input: block, inputAt: 0)
 	copyForward(collectionData(subkey), target: at, count: testSubkeyWords * wordBytes)
-	at = __Raw.wrappingAdd(at, right: testSubkeyWords * wordBytes)
+	at = __Raw.displace(at, bytes: testSubkeyWords * wordBytes)
 	let stream = residueBox(testStreamBytes, seed: 0)
 	aesCtrXor(stream, bufferAt: 0, schedule: schedule, counterBlock: counterBlock, counterOffset: 0, blocks: testStreamBytes / aesBlockBytes)
 	copyForward(collectionData(stream), target: at, count: testStreamWords * wordBytes)
-	at = __Raw.wrappingAdd(at, right: testStreamWords * wordBytes)
-	let tag = __Raw.wrappingAdd(collectionData(sealed), right: testTextBytes)
-	testBothOrders(at, low: __Raw.loadWord(tag, offset: 0) xor __Raw.loadWord(collectionData(stream), offset: 0), high: __Raw.loadWord(tag, offset: wordBytes) xor __Raw.loadWord(collectionData(stream), offset: wordBytes))
-	at = __Raw.wrappingAdd(at, right: testReversedWords * wordBytes)
-	testBothOrders(at, low: __Raw.loadWord(collectionData(nonce), offset: 0), high: __Raw.loadWord32(collectionData(nonce), offset: wordBytes) as Count)
-	let scan = ResidueScan.make(__Raw.codeAddress("testEnter"), context: context, secrets: secrets, secretWords: secretWords)
+	at = __Raw.displace(at, bytes: testStreamWords * wordBytes)
+	let tag = __Raw.displace(collectionData(sealed), bytes: testTextBytes)
+	testBothOrders(at, low: __Raw.loadWordAt(tag, offset: 0) xor __Raw.loadWordAt(collectionData(stream), offset: 0), high: __Raw.loadWordAt(tag, offset: wordBytes) xor __Raw.loadWordAt(collectionData(stream), offset: wordBytes))
+	at = __Raw.displace(at, bytes: testReversedWords * wordBytes)
+	testBothOrders(at, low: __Raw.loadWordAt(collectionData(nonce), offset: 0), high: __Raw.loadWord32At(collectionData(nonce), offset: wordBytes) as Count)
+	let scan = ResidueScan.make(__Raw.codeOf("testEnter"), context: context, secrets: secrets, secretWords: secretWords)
 	scan.control("words given back", which: testLent)
 	scan.control("aesExpandSchedule", which: testExpandWork)
 	scan.control("aesCryptBlock", which: testCryptWork)
@@ -177,18 +177,18 @@ function main() returns ExitCode
 	free(subkey)
 	free(secrets)
 	for offset in 1 upto testContextBytes / wordBytes 'boxes'
-		free(__Raw.loadWord(context, offset: offset * wordBytes))
+		free(__Raw.loadAddress(context, offset: offset * wordBytes))
 	end 'boxes'
 	free(context)
 	return 0
 end 'main'
 
 // testBothOrders writes a block of two words at at, and after it the block of its bytes in the other order.
-function testBothOrders(at Count, low Count, high Count)
-	__Raw.storeWord(at, offset: 0, value: low)
-	__Raw.storeWord(at, offset: wordBytes, value: high)
-	__Raw.storeWord(at, offset: wordBytes * 2, value: testReversed(high))
-	__Raw.storeWord(at, offset: wordBytes * 3, value: testReversed(low))
+function testBothOrders(at __Address, low Count, high Count)
+	__Raw.storeWordAt(at, offset: 0, value: low)
+	__Raw.storeWordAt(at, offset: wordBytes, value: high)
+	__Raw.storeWordAt(at, offset: wordBytes * 2, value: testReversed(high))
+	__Raw.storeWordAt(at, offset: wordBytes * 3, value: testReversed(low))
 end 'testBothOrders'
 
 function testReversed(word Count) returns Count
@@ -199,34 +199,34 @@ let testHalfMask = 0xFFFFFFFF as Count
 
 let testHalfBits = 32 as Count
 
-function testEnter(context Count) returns Count
-	let which = __Raw.loadWord(context, offset: residueWhichOffset)
-	let schedule = __Raw.loadWord(context, offset: testScheduleOffset)
-	let keyBlock = __Raw.loadWord(context, offset: testKeyBlockOffset)
-	let block = __Raw.loadWord(context, offset: testBlockOffset)
-	let output = __Raw.loadWord(context, offset: testOutputOffset)
-	let counterBlock = __Raw.loadWord(context, offset: testCounterBlockOffset)
-	let data = __Raw.loadWord(context, offset: testDataOffset)
-	let nonce = __Raw.loadWord(context, offset: testNonceOffset)
-	let additional = __Raw.loadWord(context, offset: testAdditionalOffset)
-	let text = __Raw.loadWord(context, offset: testTextOffset)
-	let sealed = __Raw.loadWord(context, offset: testSealedOffset)
+function testEnter(context __Address) returns Count
+	let which = __Raw.loadWordAt(context, offset: residueWhichOffset)
+	let schedule = __Raw.loadAddress(context, offset: testScheduleOffset)
+	let keyBlock = __Raw.loadAddress(context, offset: testKeyBlockOffset)
+	let block = __Raw.loadAddress(context, offset: testBlockOffset)
+	let output = __Raw.loadAddress(context, offset: testOutputOffset)
+	let counterBlock = __Raw.loadAddress(context, offset: testCounterBlockOffset)
+	let data = __Raw.loadAddress(context, offset: testDataOffset)
+	let nonce = __Raw.loadAddress(context, offset: testNonceOffset)
+	let additional = __Raw.loadAddress(context, offset: testAdditionalOffset)
+	let text = __Raw.loadAddress(context, offset: testTextOffset)
+	let sealed = __Raw.loadAddress(context, offset: testSealedOffset)
 	if which == testLent 'lent'
 		var low = 0 as Count
 		var high = 0 as Count
-		residueLent(__Raw.loadWord(schedule, offset: arrayDataOffset), depth: 1, low: low, high: high)
+		residueLent(__Raw.loadAddress(schedule, offset: arrayDataOffset), depth: 1, low: low, high: high)
 	end 'lent' else if which == testExpandWork 'expandWork'
-		aesExpandSchedule(collectionData(__Raw.loadWord(context, offset: testNewScheduleOffset)), key: collectionData(__Raw.loadWord(context, offset: testKeyOffset)), keyWords: aesShortKeyWords, rounds: aesShortRounds)
+		aesExpandSchedule(collectionData(__Raw.loadAddress(context, offset: testNewScheduleOffset)), key: collectionData(__Raw.loadAddress(context, offset: testKeyOffset)), keyWords: aesShortKeyWords, rounds: aesShortRounds)
 	end 'expandWork' else if which == testCryptWork 'cryptWork'
 		aesCryptBlock(output, outputAt: 0, schedule: schedule, input: block, inputAt: 0, decrypting: false)
 	end 'cryptWork' else if which == testStreamWork 'streamWork'
 		aesCtrStream(collectionData(schedule), rounds: aesShortRounds, counterData: collectionData(counterBlock), counterOffset: 0, at: collectionData(data), bytes: testStreamBlocks * aesBlockBytes)
 	end 'streamWork' else if which == testKeyBlockWork 'keyBlockWork'
-		aesGcmKeyBlock(collectionData(__Raw.loadWord(context, offset: testNewKeyBlockOffset)), scheduled: collectionData(schedule), rounds: aesShortRounds)
+		aesGcmKeyBlock(collectionData(__Raw.loadAddress(context, offset: testNewKeyBlockOffset)), scheduled: collectionData(schedule), rounds: aesShortRounds)
 	end 'keyBlockWork' else if which == testGcmWork 'gcmWork'
 		_ = aesGcmCore(collectionData(output), source: collectionData(text), length: testTextBytes, keyBlock: keyBlock, nonce: collectionData(nonce), nonceBytes: aesGcmNonceBytes, additionalData: collectionData(additional), additionalBytes: testAdditionalBytes, opening: false)
 	end 'gcmWork' else if which == testExpand 'expand'
-		aesExpandKey(__Raw.loadWord(context, offset: testNewScheduleOffset), key: __Raw.loadWord(context, offset: testKeyOffset))
+		aesExpandKey(__Raw.loadAddress(context, offset: testNewScheduleOffset), key: __Raw.loadAddress(context, offset: testKeyOffset))
 	end 'expand' else if which == testEncrypt 'encrypt'
 		aesEncryptBlock(output, outputAt: 0, schedule: schedule, input: block, inputAt: 0)
 	end 'encrypt' else if which == testDecrypt 'decrypt'
@@ -234,7 +234,7 @@ function testEnter(context Count) returns Count
 	end 'decrypt' else if which == testStream 'stream'
 		aesCtrXor(data, bufferAt: 0, schedule: schedule, counterBlock: counterBlock, counterOffset: 0, blocks: testStreamBlocks)
 	end 'stream' else if which == testInit 'init'
-		aesGcmInitSpans(__Raw.loadWord(context, offset: testNewKeyBlockOffset), schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
+		aesGcmInitSpans(__Raw.loadAddress(context, offset: testNewKeyBlockOffset), schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
 	end 'init' else if which == testSeal 'seal'
 		aesGcmSealSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, plaintext: text, plaintextAt: 0, plaintextCount: testTextBytes)
 	end 'seal' else if which == testOpen 'open'

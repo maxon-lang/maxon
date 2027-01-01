@@ -22,8 +22,8 @@ service Relay has stopPolicy Drain
 	end 'create'
 
 	// hold names the service's record in the word at record, and keeps the service from the messages behind it until goes is set.
-	export function hold(record Count, called Count, goes Count)
-		__Raw.storeWord(record, offset: 0, value: runningService())
+	export function hold(record __Address, called __Address, goes __Address)
+		__Raw.storeWordAt(record, offset: 0, value: runningService())
 		inCallUntilSet(called, goes: goes)
 	end 'hold'
 
@@ -47,7 +47,7 @@ function main() returns ExitCode
 	let second = newWord()
 	let secondGoes = newWord()
 	try relay.hold(record, called: first, goes: firstGoes) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: first)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(first))
 	fills(relay.handle, n: before)
 	try relay.pass() otherwise panic("a live service takes the send")
 	fills(relay.handle, n: drained)
@@ -55,20 +55,20 @@ function main() returns ExitCode
 	fills(relay.handle, n: turnBehaviours - before - drained - 2)
 	let sending = async sendsOne(relay.handle, task: task)
 	Scheduler.yield()
-	watchUntil(__Raw.codeAddress("parkedAtSend"), argument: __Raw.loadWord(task, offset: 0))
+	watchUntil(__Raw.codeAddress("parkedAtSend"), argument: __Raw.loadWordAt(task, offset: 0))
 	letGo(firstGoes)
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: second)
-	let svc = __Raw.loadWord(record, offset: 0)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(second))
+	let svc = __Raw.loadAddress(record, offset: 0)
 	if countedAhead(svc) >= slackLine then panic("the relay holds more than half a turn")
-	if not slowsSenders(svc) then panic("a send to a relay that drains on is not slowed")
-	if __Raw.loadAcquire(__Raw.loadWord(task, offset: 0), offset: greenSendOnOffset) != svc then panic("a start of a relay that drains on let the task go")
+	if not slowsSenders(__Raw.addressBits(svc)) then panic("a send to a relay that drains on is not slowed")
+	if __Raw.loadAddressAcquire(__Raw.addressFromBits(__Raw.loadWordAt(task, offset: 0)), offset: greenSendOnOffset) != svc then panic("a start of a relay that drains on let the task go")
 	letGo(secondGoes)
 	await sending
 	letGo(receiverGoes)
 	relay.stop()
 	held.ends()
-	for word in [receiverGoes, record, task, first, firstGoes, second, secondGoes] 'words'
-		free(word)
+	for word in [__Raw.addressBits(receiverGoes), __Raw.addressBits(record), __Raw.addressBits(task), __Raw.addressBits(first), __Raw.addressBits(firstGoes), __Raw.addressBits(second), __Raw.addressBits(secondGoes)] 'words'
+		free(__Raw.addressFromBits(word))
 	end 'words'
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	print("a relay that drains on for a waiting task slows its other senders and lets the task go as it is muted\n")
@@ -82,8 +82,8 @@ function fills(relay Relay.handle, n Count)
 end 'fills'
 
 // sendsOne is the task, whose send the relay slows.
-function sendsOne(consumes relay Relay.handle, task Count)
-	__Raw.storeRelease(task, offset: 0, value: greenCurrent())
+function sendsOne(consumes relay Relay.handle, task __Address)
+	__Raw.storeAddressRelease(task, offset: 0, value: greenCurrent())
 	try relay.fill() otherwise panic("a live service takes the send")
 end 'sendsOne'
 

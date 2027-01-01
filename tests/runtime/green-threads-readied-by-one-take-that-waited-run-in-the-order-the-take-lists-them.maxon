@@ -24,53 +24,53 @@ let ranOffset = ranCountOffset + wordBytes
 let recordBytes = ranOffset + waiterCount * wordBytes
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldEventWait or testHoldNoPreempt)
 	let keepers = newKeepers()
 	keepOtherProcessors(keepers)
 	let record = alloc(recordBytes)
-	__Raw.storeWord(record, offset: ranCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: ranCountOffset, value: 0)
 	let waiters = alloc(waiterCount * wordBytes)
 	for i in 0 upto waiterCount 'spawn'
-		__Raw.storeWord(record, offset: entriesOffset + i * wordBytes, value: eventUserNew())
+		__Raw.storeWordAt(record, offset: entriesOffset + i * wordBytes, value: eventUserNew())
 		let g = greenSpawn(__Raw.codeAddress("testWaiter"))
-		greenSetArgument(g, index: 0, value: record)
+		greenSetArgument(g, index: 0, value: __Raw.addressBits(record))
 		greenSetArgument(g, index: 1, value: i)
-		__Raw.storeWord(waiters, offset: i * wordBytes, value: g)
-		greenReady(g)
+		__Raw.storeWordAt(waiters, offset: i * wordBytes, value: g)
+		greenReady(__Raw.addressFromBits(g))
 	end 'spawn'
 	enterBlocking()
 	for i in 0 upto waiterCount 'parking'
 		watchOnThread(__Raw.codeAddress("entryReadWaits"), argument: entryOf(record, number: i))
 	end 'parking'
-	watchOnThread(__Raw.codeAddress("takeHeld"), argument: scheduler)
+	watchOnThread(__Raw.codeAddress("takeHeld"), argument: __Raw.addressBits(scheduler))
 	for i in 0 upto waiterCount 'signal'
 		eventSignal(entryOf(record, number: waiterCount - 1 - i))
 	end 'signal'
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-	watchOnThread(__Raw.codeAddress("everyWaiterRan"), argument: record)
+	watchOnThread(__Raw.codeAddress("everyWaiterRan"), argument: __Raw.addressBits(record))
 	exitBlocking()
-	letKeepersGo(keepers)
+	letKeepersGo(__Raw.addressBits(keepers))
 	for i in 0 upto waiterCount 'join'
-		if greenAwait(__Raw.loadWord(waiters, offset: i * wordBytes)) != 0 then panic("waiter {i}'s wait did not end with its event")
+		if greenAwait(__Raw.loadWordAt(waiters, offset: i * wordBytes)) != 0 then panic("waiter {i}'s wait did not end with its event")
 		eventUserFree(entryOf(record, number: i))
 	end 'join'
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	write(standardOutputStream, text: "readied together by one take that waited, run in the order of its list:")
 	for i in 0 upto waiterCount 'ran'
-		write(standardOutputStream, text: " {__Raw.loadWord(record, offset: ranOffset + i * wordBytes)}")
+		write(standardOutputStream, text: " {__Raw.loadWordAt(record, offset: ranOffset + i * wordBytes)}")
 	end 'ran'
 	write(standardOutputStream, text: "\n")
 	for i in 0 upto waiterCount 'order'
-		if __Raw.loadWord(record, offset: slotOf(ranOffset, index: i)) != i then panic("the green threads that one take readied ran out of the order of its list")
+		if __Raw.loadWordAt(record, offset: slotOf(ranOffset, index: i)) != i then panic("the green threads that one take readied ran out of the order of its list")
 	end 'order'
 	free(waiters)
 	free(record)
 	return 0
 end 'main'
 
-function entryOf(record Count, number Count) returns Count
-	return __Raw.loadWord(record, offset: slotOf(entriesOffset, index: number))
+function entryOf(record __Address, number Count) returns Count
+	return __Raw.loadWordAt(record, offset: slotOf(entriesOffset, index: number))
 end 'entryOf'
 
 // slotOf is the offset of the word of an index of the words that begin at an offset.
@@ -80,25 +80,25 @@ end 'slotOf'
 
 // takeHeld is whether the thread that claimed the event queue is held before its take, with the processor it idled the one that no
 // green thread keeps, and no take of the monitor's is under way: one it began before the claim would take a part of the events.
-function takeHeld(scheduler Count) returns Count
+function takeHeld(scheduler __Address) returns Count
 	let held = testHeld(scheduler, bits: testEndHeld) and noHandIsUp(scheduler) != unset
-	return set if held and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 1 else unset
+	return set if held and __Raw.loadAcquireAt(scheduler, offset: schedIdleProcCountOffset) == 1 else unset
 end 'takeHeld'
 
 // testWaiter waits on its event and then writes its number where the order is kept: it gives 0, or 1 when its wait ended
 // otherwise.
 function testWaiter(g Count) returns Count
-	let record = greenArgument(g, index: 0)
+	let record = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let number = greenArgument(g, index: 1)
 	if eventWait(entryOf(record, number: number), mode: eventRead, deadline: eventNoDeadline) != eventReady then return 1
-	let at = __Raw.atomicAdd(record, offset: ranCountOffset, value: 1)
-	__Raw.storeWord(record, offset: slotOf(ranOffset, index: at), value: number)
+	let at = __Raw.atomicAddAt(record, offset: ranCountOffset, value: 1)
+	__Raw.storeWordAt(record, offset: slotOf(ranOffset, index: at), value: number)
 	testStateChanged(schedulerOfThread())
 	return 0
 end 'testWaiter'
 
-function everyWaiterRan(record Count) returns Count
-	return set if __Raw.loadAcquire(record, offset: ranCountOffset) == waiterCount else unset
+function everyWaiterRan(record __Address) returns Count
+	return set if __Raw.loadAcquireAt(record, offset: ranCountOffset) == waiterCount else unset
 end 'everyWaiterRan'
 
 // wasm32-wasi has one thread and no scheduler.

@@ -1,6 +1,5 @@
 // The words that a function gives back beside its result, in registers, or on wasm32 as further results: the elements past the first
-// of a tuple of numbers that it returns (registerElements), and those its mutates parameters of an integer, a bool or an
-// enum end with. Registers are assigned as Go's ABIInternal assigns results: the first element in the result register, then each
+// of a tuple of words that it returns (registerElements), and those its mutates parameters of one word end with (isOneWord). Registers are assigned as Go's ABIInternal assigns results: the first element in the result register, then each
 // word in the word registers in this order, the tuple's elements before any parameter's word.
 //
 // Of such a tuple a call passes no area: it takes each element behind the call (TakeElement) into an area of its own, and the
@@ -77,11 +76,11 @@ export type WordPlan
 		if tuple > 0 and mayGiveWords(tt, reads: reads, entry: entry, givesElements: true) then elements = tuple
 		var i = 0 as Count
 		for param in entry.params 'params'
-			if ast.isByAddress(param.conv) and isOneNumber(tt, reads: reads, t: entry.paramTypeAt(i)) 'number'
+			if ast.isByAddress(param.conv) and isOneWord(tt, reads: reads, t: entry.paramTypeAt(i)) 'word'
 				if self.registers() == 0 and not mayGiveWords(tt, reads: reads, entry: entry, givesElements: false) then return
 				if self.registers() == p.wordResults() then return
 				words.push(try ast.leadingParams(entry) + i otherwise panic("ir: too many parameters"))
-			end 'number'
+			end 'word'
 			i = table.successor(i)
 		end 'params'
 	end 'findIn'
@@ -106,14 +105,14 @@ function wordRegistersOfElements(count Count) returns Count
 end 'wordRegistersOfElements'
 
 // registerElements is how many elements a result of the type t, given by the convention result, has where they come back in
-// registers, and 0 where it does not: a tuple that is not lent, each element one number, with no more elements than the result
+// registers, and 0 where it does not: a tuple that is not lent, each element one word, with no more elements than the result
 // register and the word registers hold.
 function registerElements(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, result ast.ResultConv, t ast.TypeID) returns Count
 	if result == ast.ResultConv.resultBorrowed or t == ast.noType or not ast.isTupleType(tt, reads: reads, t: t) then return 0
 	let count = ast.typeEntry(tt, reads: reads, t: t).typeArgs.count()
 	if count > table.successor(p.wordResults()) then return 0
 	for i in 0 upto count 'elements'
-		if not isOneNumber(tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: t).typeArgAt(i)) then return 0
+		if not isOneWord(tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: t).typeArgAt(i)) then return 0
 	end 'elements'
 	return count
 end 'registerElements'
@@ -129,10 +128,11 @@ function mayGiveWords(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry,
 	return ast.expandedBy(entry, tt: tt, reads: reads) == ast.Expansion.notExpanded
 end 'mayGiveWords'
 
-function isOneNumber(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+// isOneWord is whether a value of the type t is one word that nothing drops and no register class but the integers' holds.
+function isOneWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	let kind = ast.typeKind(tt, reads: reads, t: t)
-	return kind == ast.TypeKind.intRange or kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy
-end 'isOneNumber'
+	return kind == ast.TypeKind.intRange or kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy or ast.isRawWordType(tt, reads: reads, t: t)
+end 'isOneWord'
 
 // givesWords is whether the function f gives any word back beside its result.
 function givesWords(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
@@ -429,7 +429,7 @@ function markAddressed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	for i in 0 upto count 'arguments'
 		if word == free then return
 		let param = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(i).ty)
-		if not ast.isByAddress(c.info(p).paramSpecAt(i).conv) or not isOneNumber(ms.types, reads: p.types, t: param) then continue 'arguments'
+		if not ast.isByAddress(c.info(p).paramSpecAt(i).conv) or not isOneWord(ms.types, reads: p.types, t: param) then continue 'arguments'
 		let made = l.b.f.instrAt(madeAt(l, r: argAt(l.args, index: first + i)))
 		let slot = slotAddrSlot(made) if made.op == Opcode.opSlotAddr else noSlotLent
 		let binding = slotBinding(l, slot: slot) if slot != noSlotLent else noBinding

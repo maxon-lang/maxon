@@ -97,10 +97,10 @@ end 'memfdCreate'
 function nameOf(bytes Count) returns Count
 	let name = keep(__Raw.wrappingAdd(bytes, right: 1))
 	for at in 0 upto bytes 'letters'
-		__Raw.storeByte(name, offset: at, value: 0x61 as Byte)
+		__Raw.storeByteAt(name, offset: at, value: 0x61 as Byte)
 	end 'letters'
-	__Raw.storeByte(name, offset: bytes, value: 0 as Byte)
-	return name
+	__Raw.storeByteAt(name, offset: bytes, value: 0 as Byte)
+	return __Raw.addressBits(name)
 end 'nameOf'
 
 // made is a file of memory of a number of bytes, which can be sealed.
@@ -192,23 +192,23 @@ function lengths()
 	closeIt(sealed)
 end 'lengths'
 
-function fileLimit(given Count, old Count)
-	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitFsize, arg3: given, arg4: old)) then panic("the limit of a file's length was not read or set")
+function fileLimit(given __Address, old __Address)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitFsize, arg3: __Raw.addressBits(given), arg4: __Raw.addressBits(old))) then panic("the limit of a file's length was not read or set")
 end 'fileLimit'
 
 // fileLimitLowered sets the limit of a file's length, and gives what it was, for fileLimitBack.
-function fileLimitLowered() returns Count
+function fileLimitLowered() returns __Address
 	let kept = alloc(limitBytes)
-	let lowered = __Raw.frameBuffer(limitBytes)
-	fileLimit(0, old: kept)
-	__Raw.storeWord(lowered, offset: 0, value: testFileLimit)
-	__Raw.storeWord(lowered, offset: wordBytes, value: __Raw.loadWord(kept, offset: wordBytes))
-	fileLimit(lowered, old: 0)
+	let lowered = __Raw.frameBufferAt(limitBytes)
+	fileLimit(__Raw.nullAddress(), old: kept)
+	__Raw.storeWordAt(lowered, offset: 0, value: testFileLimit)
+	__Raw.storeWordAt(lowered, offset: wordBytes, value: __Raw.loadWordAt(kept, offset: wordBytes))
+	fileLimit(lowered, old: __Raw.nullAddress())
 	return kept
 end 'fileLimitLowered'
 
-function fileLimitBack(kept Count)
-	fileLimit(kept, old: 0)
+function fileLimitBack(kept __Address)
+	fileLimit(kept, old: __Raw.nullAddress())
 	free(kept)
 end 'fileLimitBack'
 
@@ -282,10 +282,10 @@ function losses()
 	let isLost = __Raw.loadWord(view, offset: wordBytes) == 0 and __Raw.loadWord(view, offset: linuxPageBytes) == 0
 	print("mmap: what a shorter file lost reads as zeros once it is longer again, and what it kept is there: {isLost}, {__Raw.loadWord(view, offset: 0) == testWord}\n")
 	_ = ftruncate(fd, bytes: linuxPageBytes)
-	let pair = __Raw.frameBuffer(pairBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
-	let past = writeFrom(writerOf(pair), buffer: __Raw.wrappingAdd(view, right: linuxPageBytes), count: wordBytes)
-	print("mmap: a call that is given an address past the end of the file: {answerName(past)}, and before it: {answerName(writeFrom(writerOf(pair), buffer: view, count: wordBytes))}\n")
+	let pair = __Raw.frameBufferAt(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
+	let past = writeFrom(writerOf(pair), buffer: __Raw.addressFromBits(__Raw.wrappingAdd(view, right: linuxPageBytes)), count: wordBytes)
+	print("mmap: a call that is given an address past the end of the file: {answerName(past)}, and before it: {answerName(writeFrom(writerOf(pair), buffer: __Raw.addressFromBits(view), count: wordBytes))}\n")
 	closeIt(readerOf(pair))
 	closeIt(writerOf(pair))
 	_ = unmapped(view, bytes: 2 * linuxPageBytes)
@@ -321,13 +321,13 @@ function lseek(fd Count, by Count, whence Count) returns Count
 	return __Raw.syscall3(linuxSysLseek, arg1: fd, arg2: by, arg3: whence)
 end 'lseek'
 
-function pread(fd Count, buffer Count, count Count, place Count) returns Count
-	return __Raw.syscall4(linuxSysPread64, arg1: fd, arg2: buffer, arg3: count, arg4: place)
+function pread(fd Count, buffer __Address, count Count, place Count) returns Count
+	return __Raw.syscall4(linuxSysPread64, arg1: fd, arg2: __Raw.addressBits(buffer), arg3: count, arg4: place)
 end 'pread'
 
 function transfers()
 	let fd = made(0)
-	let words = __Raw.frameBuffer(2 * wordBytes)
+	let words = __Raw.frameBufferAt(2 * wordBytes)
 	fillWords(words, bytes: 2 * wordBytes, word: testWord)
 	let sent = writeFrom(fd, buffer: words, count: 2 * wordBytes)
 	print("write: a file of memory has the bytes, and its position moves on: {answerName(sent)}, {answerName(lseek(fd, by: 0, whence: linuxSeekCur))}, {lengthOf(fd)}\n")
@@ -335,11 +335,11 @@ function transfers()
 	let atEnd = readTo(fd, buffer: words, count: wordBytes)
 	_ = lseek(fd, by: wordBytes, whence: 0)
 	let read = readTo(fd, buffer: words, count: 2 * wordBytes)
-	print("read: at the end, and from a place: {answerName(atEnd)}, {answerName(read)}, {__Raw.loadWord(words, offset: 0) == testWord}\n")
+	print("read: at the end, and from a place: {answerName(atEnd)}, {answerName(read)}, {__Raw.loadWordAt(words, offset: 0) == testWord}\n")
 	let view = viewOf(fd, offset: 0, bytes: linuxPageBytes)
 	__Raw.storeWord(view, offset: 0, value: otherWord)
 	_ = pread(fd, buffer: words, count: wordBytes, place: 0)
-	let isRead = __Raw.loadWord(words, offset: 0) == otherWord
+	let isRead = __Raw.loadWordAt(words, offset: 0) == otherWord
 	_ = lseek(fd, by: wordBytes, whence: 0)
 	_ = writeFrom(fd, buffer: words, count: wordBytes)
 	print("pread64: what a mapping stored, and a mapping what a write wrote: {isRead}, {__Raw.loadWord(view, offset: wordBytes) == otherWord}\n")
@@ -362,7 +362,7 @@ function transfers()
 end 'transfers'
 
 // lastPlaces are transfers at the last bytes that a file may have, for which a file of memory has places.
-function lastPlaces(words Count)
+function lastPlaces(words __Address)
 	let fd = made(0)
 	let last = lseek(fd, by: lastOffset, whence: 0)
 	let past = writeFrom(fd, buffer: words, count: 1)
@@ -377,7 +377,7 @@ end 'lastPlaces'
 function sealedWrites()
 	let fd = made(wordBytes)
 	_ = addSeals(fd, seals: linuxSealGrow or linuxSealShrink)
-	let words = __Raw.frameBuffer(2 * wordBytes)
+	let words = __Raw.frameBufferAt(2 * wordBytes)
 	fillWords(words, bytes: 2 * wordBytes, word: testWord)
 	let past = writeFrom(fd, buffer: words, count: 2 * wordBytes)
 	let within = writeFrom(fd, buffer: words, count: wordBytes)

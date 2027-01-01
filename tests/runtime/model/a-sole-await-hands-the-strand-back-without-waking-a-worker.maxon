@@ -13,13 +13,13 @@ enum Arrival
 	beforeReturn
 end 'Arrival'
 
-function independent(g Count) returns Count
+function independent(g __Address) returns __Address
 	if greenCurrent() != g then panic("the independent thread ran on the wrong record")
 	return g
 end 'independent'
 
 // Leave the first ready between its publication and its wake. The handoff must see the competing work.
-function publish(g Count, global bool)
+function publish(g __Address, global bool)
 	if global 'shared'
 		let scheduler = schedulerOfThread()
 		if not markReady(g) then panic("the independent thread was already runnable")
@@ -27,22 +27,22 @@ function publish(g Count, global bool)
 		globalPut(scheduler, g: g)
 		unlock(scheduler, offset: schedLockOffset)
 	end 'shared' else 'local'
-		if not queueReady(__Raw.threadContext(), g: g) then panic("the local thread was already runnable")
+		if not queueReady(__Raw.threadContextRecord(), g: g) then panic("the local thread was already runnable")
 	end 'local'
 end 'publish'
 
 // Keep this processor busy. A park here would let the owner take the work itself and hide a missing wake.
-function requireWorker(g Count, lost String)
+function requireWorker(g __Address, lost String)
 	let scheduler = schedulerOfThread()
-	while __Raw.loadAcquire(g, offset: greenWaiterOffset) != greenFinished 'running'
-		if threadsRunning(scheduler) == oneWorker and __Raw.loadAcquire(g, offset: greenWaiterOffset) != greenFinished 'alone'
+	while __Raw.addressBits(__Raw.loadAddressAcquire(g, offset: greenWaiterOffset)) != greenFinished 'running'
+		if threadsRunning(scheduler) == oneWorker and __Raw.addressBits(__Raw.loadAddressAcquire(g, offset: greenWaiterOffset)) != greenFinished 'alone'
 			panic("{lost}")
 		end 'alone'
 		__Raw.spinPause()
 	end 'running'
 end 'requireWorker'
 
-function arriveAfterHandoff(g Count, global bool)
+function arriveAfterHandoff(g __Address, global bool)
 	if global 'shared'
 		if not queueUnowned(schedulerOfThread(), g: g) then panic("the unowned ready failed")
 	end 'shared' else 'local'
@@ -51,7 +51,7 @@ function arriveAfterHandoff(g Count, global bool)
 	requireWorker(g, lost: "the later global ready woke nobody" if global else "the later local ready woke nobody")
 end 'arriveAfterHandoff'
 
-function beside(g Count, global bool, arrival Arrival) returns Count
+function beside(g __Address, global bool, arrival Arrival) returns __Address
 	match arrival 'order'
 		beforeChild then requireWorker(g, lost: "global work was left without a worker" if global else "local work was left without a worker")
 		inChild then arriveAfterHandoff(g, global: global)
@@ -62,33 +62,33 @@ end 'beside'
 
 function checkArrival(global bool, arrival Arrival)
 	awaitRunning(oneWorker)
-	let g = greenSpawn(__Raw.codeAddress("independent"))
+	let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("independent")))
 	if arrival == Arrival.beforeChild then publish(g, global: global)
 	let result = await async beside(g, global: global, arrival: arrival)
 	if arrival == Arrival.beforeReturn then requireWorker(g, lost: "the return left work without a worker")
-	if result != g or greenAwait(g) != g then panic("the wrong thread ran")
+	if result != g or greenAwait(__Raw.addressBits(g)) != __Raw.addressBits(g) then panic("the wrong thread ran")
 end 'checkArrival'
 
 // A global yield can arrive after the local ready decided to leave the handoff to this processor.
 // Hold the global thread on the processor until another worker has taken runnext.
 function checkFairTurn()
 	awaitRunning(oneWorker)
-	let context = __Raw.threadContext()
-	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	while not globalsTurn(proc) 'turn'
+	let context = __Raw.threadContextRecord()
+	let proc = __Raw.loadAddress(context, offset: contextProcOffset)
+	while not globalsTurn(__Raw.addressBits(proc)) 'turn'
 		stepCount(proc, offset: procSchedTickOffset)
 	end 'turn'
 	let next = greenSpawn(__Raw.codeAddress("independent"))
 	let other = greenSpawn(__Raw.codeAddress("fairTurn"))
 	greenSetArgument(other, index: 0, value: next)
-	ready(context, g: next, handoff: true)
-	publish(other, global: true)
+	ready(context, g: __Raw.addressFromBits(next), handoff: true)
+	publish(__Raw.addressFromBits(other), global: true)
 	_ = greenAwait(other)
 	_ = greenAwait(next)
 end 'checkFairTurn'
 
 function fairTurn(g Count) returns Count
-	requireWorker(greenArgument(g, index: 0), lost: "a fairness turn stranded the handoff")
+	requireWorker(__Raw.addressFromBits(greenArgument(g, index: 0)), lost: "a fairness turn stranded the handoff")
 	return 0
 end 'fairTurn'
 

@@ -25,7 +25,7 @@ let testKeptNanos = 20000 as Count
 function main() returns ExitCode
 	__Raw.storeRelease(offthreads(), offset: offthreadBoundOffset, value: testThreads)
 	__Raw.storeWord(offthreads(), offset: offthreadKeptNanosOffset, value: testKeptNanos)
-	let gates = __Raw.frameBuffer(testAskers * wordBytes)
+	let gates = __Raw.frameBufferAt(testAskers * wordBytes)
 	let askers = __Raw.frameBuffer(testAskers * wordBytes)
 	var taken = 0 as Count
 	var left = 0 as Count
@@ -33,8 +33,8 @@ function main() returns ExitCode
 	var records = 0 as Count
 	for round in 0 upto testRounds 'rounds'
 		for i in 0 upto testAskers 'ask'
-			__Raw.storeWord(gates, offset: i * wordBytes, value: gateNew(testDeadlineNanos if i == 0 else waitsForGood))
-			__Raw.storeWord(askers, offset: i * wordBytes, value: startParty(__Raw.codeAddress("testAsks"), argument: __Raw.loadWord(gates, offset: i * wordBytes)))
+			__Raw.storeWordAt(gates, offset: i * wordBytes, value: gateNew(testDeadlineNanos if i == 0 else waitsForGood))
+			__Raw.storeWord(askers, offset: i * wordBytes, value: startParty(__Raw.codeAddress("testAsks"), argument: __Raw.loadAddress(gates, offset: i * wordBytes)))
 		end 'ask'
 		for i in 0 upto testAskers 'cancel'
 			if (i + round) mod 2 == 0 then cancelFromHere(__Raw.loadWord(askers, offset: i * wordBytes))
@@ -48,7 +48,7 @@ function main() returns ExitCode
 		end 'answers'
 		records = __Raw.wrappingAdd(records, right: testRecordsLeft())
 		for i in 0 upto testAskers 'given'
-			let gate = __Raw.loadWord(gates, offset: i * wordBytes)
+			let gate = __Raw.loadWordAt(gates, offset: i * wordBytes)
 			dropped = __Raw.wrappingAdd(dropped, right: gateCount(gate, offset: gateDroppedOffset))
 			gateGiven(gate)
 		end 'given'
@@ -62,26 +62,26 @@ end 'main'
 // testRecordsLeft is how many records of calls are not given back once both threads are done with every call before: each is in a call that
 // the test holds, and those two calls are the only ones.
 function testRecordsLeft() returns Count
-	let first = gateNew(waitsForGood)
-	let second = gateNew(waitsForGood)
+	let first = __Raw.addressFromBits(gateNew(waitsForGood))
+	let second = __Raw.addressFromBits(gateNew(waitsForGood))
 	let one = startParty(__Raw.codeAddress("testAsksHeld"), argument: first)
 	let other = startParty(__Raw.codeAddress("testAsksHeld"), argument: second)
-	callBegun(first)
-	callBegun(second)
+	callBegun(__Raw.addressBits(first))
+	callBegun(__Raw.addressBits(second))
 	let records = __Raw.wrappingSub(recordsLeft(), right: testThreads)
-	gateOpened(first)
-	gateOpened(second)
+	gateOpened(__Raw.addressBits(first))
+	gateOpened(__Raw.addressBits(second))
 	if greenAwait(one) != eventReady or greenAwait(other) != eventReady then panic("a call that the test held was not answered")
-	gateGiven(first)
-	gateGiven(second)
+	gateGiven(__Raw.addressBits(first))
+	gateGiven(__Raw.addressBits(second))
 	return records
 end 'testRecordsLeft'
 
 // testAsks asks for a call that ends at once, and testAsksHeld for one that the test lets go.
-function testAsks(g Count) returns Count
-	return asksFor(__Raw.codeAddress("standInAnswers"), gate: greenArgument(g, index: 0))
+function testAsks(g __Address) returns Count
+	return asksFor(__Raw.codeAddress("standInAnswers"), gate: greenArgument(__Raw.addressBits(g), index: 0))
 end 'testAsks'
 
-function testAsksHeld(g Count) returns Count
-	return asksHeld(greenArgument(g, index: 0))
+function testAsksHeld(g __Address) returns Count
+	return asksHeld(greenArgument(__Raw.addressBits(g), index: 0))
 end 'testAsksHeld'

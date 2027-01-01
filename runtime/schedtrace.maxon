@@ -58,7 +58,7 @@ let traceLineEnd = "\n"
 
 // schedTrace is the trace point of an event of a green thread g, or of a processor (traceProcStart, traceProcStop): nothing in a
 // build without --async-trace.
-function schedTrace(event Count, subject Count)
+function schedTrace(event Count, subject __Address)
 end 'schedTrace'
 
 // schedTraceBlock is the trace point of the running green thread's block for a reason, before it parks: nothing in a build
@@ -67,18 +67,18 @@ end 'schedTrace'
 function schedTraceBlock(event Count)
 end 'schedTraceBlock'
 
-function schedTraceWrite(event Count, subject Count)
-	let context = __Raw.threadContext()
+function schedTraceWrite(event Count, subject __Address)
+	let context = __Raw.threadContextRecord()
 	var processor = 0 as Count
-	if context != 0 'scheduled'
-		let proc = __Raw.loadWord(context, offset: contextProcOffset)
-		if proc != noProc then processor = __Raw.loadWord(proc, offset: procIdOffset)
+	if context != __Raw.nullAddress() 'scheduled'
+		let proc = __Raw.loadAddress(context, offset: contextProcOffset)
+		if proc != __Raw.nullAddress() then processor = __Raw.loadWordAt(proc, offset: procIdOffset)
 	end 'scheduled'
 	let ofProc = event == traceProcStart or event == traceProcStop
-	let id = __Raw.loadWord(subject, offset: procIdOffset if ofProc else greenIdOffset)
+	let id = __Raw.loadWordAt(subject, offset: procIdOffset if ofProc else greenIdOffset)
 	// The monitor stops a processor that its thread holds no longer, so a processor's event names its own.
 	if ofProc then processor = id
-	let line = __Raw.frameBuffer(traceLineBytes)
+	let line = __Raw.frameBufferAt(traceLineBytes)
 	var at = storeNextText(line, offset: 0, text: traceEventName(event))
 	if not ofProc 'green'
 		at = storeNextText(line, offset: at, text: traceGreenField)
@@ -88,11 +88,11 @@ function schedTraceWrite(event Count, subject Count)
 	at = storeNextDecimal(line, offset: at, n: processor)
 	at = storeNextText(line, offset: at, text: traceLineEnd)
 	_ = writeSlot(standardError(), data: line, length: at)
-	if context != 0 then traceToStream(event, subject: id, processor: processor)
+	if context != __Raw.nullAddress() then traceToStream(event, subject: id, processor: processor)
 end 'schedTraceWrite'
 
 function schedTraceBlockWrite(event Count)
-	schedTraceWrite(event, subject: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))
+	schedTraceWrite(event, subject: __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextGreenOffset))
 end 'schedTraceBlockWrite'
 
 // The held schedule: a program built with --async-trace that asyncTraceVariable asks for it takes every step that the host's timing
@@ -108,32 +108,32 @@ end 'schedTraceBlockWrite'
 
 // scheduleHoldAtStart is the start's hook for the held schedule, before the monitor starts, and scheduleHeld whether the schedule is
 // held: nothing and false in a build without --async-trace, whose lowering folds each hold away.
-function scheduleHoldAtStart(scheduler Count)
+function scheduleHoldAtStart(scheduler __Address)
 end 'scheduleHoldAtStart'
 
-function scheduleHeld(scheduler Count) returns bool
+function scheduleHeld(scheduler __Address) returns bool
 	return false
 end 'scheduleHeld'
 
-function scheduleHoldRead(scheduler Count)
+function scheduleHoldRead(scheduler __Address)
 	var failed = 0 as Count
-	let text = osEnvironmentVariable(asyncTraceVariable, errorAddress: __Raw.addressOf(failed))
+	let text = osEnvironmentVariable(asyncTraceVariable, errorAddress: __Raw.localAddress(failed))
 	if failed != 0 or text != asyncTraceHeld then return
 	testHoldsChange(scheduler, clear: 0, add: testHoldMonitor or testHoldSchedule)
 end 'scheduleHoldRead'
 
-function scheduleHeldLook(scheduler Count) returns bool
+function scheduleHeldLook(scheduler __Address) returns bool
 	return testHeld(scheduler, bits: testHoldSchedule)
 end 'scheduleHeldLook'
 
 // traceToStream writes the event into the debug stream's ring where a monitor attached it, as its log entries are written.
 function traceToStream(event Count, subject Count, processor Count)
 	let base = dsBase()
-	if base == dsDark then return
+	if base == __Raw.nullAddress() then return
 	let entry = dsReserve(base, eventType: event, size: traceEntryBytes)
-	if entry == dsNoEntry then return
-	__Raw.storeWord(entry, offset: traceEntryOffSubject, value: subject)
-	__Raw.storeWord(entry, offset: traceEntryOffProc, value: processor)
+	if entry == __Raw.nullAddress() then return
+	__Raw.storeWordAt(entry, offset: traceEntryOffSubject, value: subject)
+	__Raw.storeWordAt(entry, offset: traceEntryOffProc, value: processor)
 	dsCommit(base, entry: entry)
 end 'traceToStream'
 

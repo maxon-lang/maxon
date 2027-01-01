@@ -42,8 +42,8 @@ function main() returns ExitCode
 end 'main'
 
 function pipeEnds() returns (Count, Count)
-	let pair = __Raw.frameBuffer(pairBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
+	let pair = __Raw.frameBufferAt(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pair), arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
 	return (readerOf(pair), writerOf(pair))
 end 'pipeEnds'
 
@@ -54,8 +54,8 @@ function counterTwice() returns (Count, Count)
 end 'counterTwice'
 
 function writeWord(fd Count)
-	let value = __Raw.frameBuffer(wordBytes)
-	__Raw.storeWord(value, offset: 0, value: 1)
+	let value = __Raw.frameBufferAt(wordBytes)
+	__Raw.storeWordAt(value, offset: 0, value: 1)
 	if writeFrom(fd, buffer: value, count: wordBytes) != wordBytes then panic("a word was not written")
 end 'writeWord'
 
@@ -64,7 +64,7 @@ function closePair(reader Count, writer Count)
 	if writer != reader then closeIt(writer)
 end 'closePair'
 
-function readsWord(fd Count) returns Count
+function readsWord(fd Count) returns __Address
 	return transferRecord(fd, buffer: keep(wordBytes), count: wordBytes)
 end 'readsWord'
 
@@ -85,16 +85,16 @@ function passedBy(ends (Count, Count)) returns bool
 end 'passedBy'
 
 // oneDone comes back once one of two threads that wait has its answer.
-function oneDone(first Count, second Count)
-	let two = __Raw.frameBuffer(2 * wordBytes)
-	__Raw.storeWord(two, offset: 0, value: first)
-	__Raw.storeWord(two, offset: wordBytes, value: second)
+function oneDone(first __Address, second __Address)
+	let two = __Raw.frameBufferAt(2 * wordBytes)
+	__Raw.storeAddress(two, offset: 0, value: first)
+	__Raw.storeAddress(two, offset: wordBytes, value: second)
 	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
-	watchUntil(__Raw.codeAddress("eitherIsDone"), argument: two)
+	watchUntil(__Raw.codeAddress("eitherIsDone"), argument: __Raw.addressBits(two))
 end 'oneDone'
 
-function eitherIsDone(two Count) returns Count
-	return set if isDone(__Raw.loadWord(two, offset: 0)) or isDone(__Raw.loadWord(two, offset: wordBytes)) else unset
+function eitherIsDone(two __Address) returns Count
+	return set if isDone(__Raw.loadWordAt(two, offset: 0)) or isDone(__Raw.loadWordAt(two, offset: wordBytes)) else unset
 end 'eitherIsDone'
 
 // inTurn is whether each of two threads that wait in a read has a word, of which the second is sent once one of them has the first.
@@ -134,8 +134,8 @@ function accepts() returns bool
 	return true
 end 'accepts'
 
-function waitsAtQueue(context Count) returns Count
-	let queue = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+function waitsAtQueue(context __Address) returns Count
+	let queue = __Raw.loadWordAt(testThreadArgument(context), offset: waitArgumentOffset)
 	beginWait(context)
 	// A search breaks some waits off.
 	let events = __Raw.frameBuffer(linuxEpollEventBytes)
@@ -156,8 +156,8 @@ function edges() returns bool
 	let queue = queueOf(counter, events: linuxEpollIn or linuxEpollEt)
 	let first = waitRecordOf(queue, name: 0)
 	let second = waitRecordOf(queue, name: 0)
-	_ = startWait(__Raw.codeAddress("waitsAtQueue"), record: first)
-	_ = startWait(__Raw.codeAddress("waitsAtQueue"), record: second)
+	_ = startWait(__Raw.codeOf("waitsAtQueue"), record: first)
+	_ = startWait(__Raw.codeOf("waitsAtQueue"), record: second)
 	writeWord(counter)
 	oneDone(first, second: second)
 	writeWord(counter)
@@ -168,17 +168,17 @@ function edges() returns bool
 	return told == 1 and other == 1
 end 'edges'
 
-function waitsInPoll(context Count) returns Count
+function waitsInPoll(context __Address) returns Count
 	let record = testThreadArgument(context)
 	let entry = __Raw.frameBuffer(linuxPollFdBytes)
-	__Raw.storeWord(entry, offset: 0, value: __Raw.loadWord(record, offset: waitArgumentOffset))
+	__Raw.storeWord(entry, offset: 0, value: __Raw.loadWordAt(record, offset: waitArgumentOffset))
 	__Raw.storeWord32(entry, offset: linuxPollFdEventsOffset, value: linuxPollIn)
 	let time = __Raw.frameBuffer(linuxTimespecBytes)
 	storeTimespec(time, nanos: pollMillis * nanosPerMilli)
 	beginWait(context)
 	let began = monotonicNanos()
 	let result = __Raw.syscall5(linuxSysPpoll, arg1: entry, arg2: 1, arg3: time, arg4: 0, arg5: linuxSignalMaskBytes)
-	__Raw.storeWord(record, offset: tookOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
+	__Raw.storeWordAt(record, offset: tookOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
 	endWait(context, result: result)
 	return 0
 end 'waitsInPoll'
@@ -186,19 +186,19 @@ end 'waitsInPoll'
 function polls() returns bool
 	let (reader, writer) = paired(linuxSockStream)
 	let record = alloc(pollRecordBytes)
-	__Raw.storeWord(record, offset: waitArgumentOffset, value: reader)
-	_ = startWait(__Raw.codeAddress("waitsInPoll"), record: record)
+	__Raw.storeWordAt(record, offset: waitArgumentOffset, value: reader)
+	_ = startWait(__Raw.codeOf("waitsInPoll"), record: record)
 	writeWord(writer)
 	_ = receiveWord(reader, flags: linuxMsgDontwait)
 	let result = awaitWait(record)
-	let took = __Raw.loadWord(record, offset: tookOffset)
+	let took = __Raw.loadWordAt(record, offset: tookOffset)
 	free(record)
 	closePair(reader, writer: writer)
 	return result == 1 or (result == 0 and took >= pollMillis * nanosPerMilli)
 end 'polls'
 
 // toldNotToWait has a thread wait in a long write to an end, by the code at writes, whose open file is told not to wait then, and is the record of the wait.
-function toldNotToWait(writer Count, writes Count) returns Count
+function toldNotToWait(writer Count, writes __Code) returns __Address
 	let record = transferRecord(writer, buffer: keep(longBytes), count: longBytes)
 	_ = startWait(writes, record: record)
 	if failed(__Raw.syscall3(linuxSysFcntl, arg1: writer, arg2: linuxFcntlSetFlags, arg3: statusOf(writer) or linuxOpenNonblock)) then panic("an open file was not told")
@@ -206,8 +206,8 @@ function toldNotToWait(writer Count, writes Count) returns Count
 end 'toldNotToWait'
 
 // writesAndEnds ends the sending half once it has written, so that who reads learns that no more comes, however much was written.
-function writesAndEnds(context Count) returns Count
-	let writer = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+function writesAndEnds(context __Address) returns Count
+	let writer = __Raw.loadWordAt(testThreadArgument(context), offset: waitArgumentOffset)
 	beginWait(context)
 	let wrote = writeFrom(writer, buffer: keep(longBytes), count: longBytes)
 	_ = shut(writer, how: linuxShutWrite)
@@ -217,7 +217,7 @@ end 'writesAndEnds'
 
 function goesOn(ends (Count, Count)) returns bool
 	let (reader, writer) = ends
-	let record = toldNotToWait(writer, writes: __Raw.codeAddress("writesAndEnds"))
+	let record = toldNotToWait(writer, writes: __Raw.codeOf("writesAndEnds"))
 	let bytes = keep(longBytes)
 	var came = 0 as Count
 	var read = readTo(reader, buffer: bytes, count: longBytes)

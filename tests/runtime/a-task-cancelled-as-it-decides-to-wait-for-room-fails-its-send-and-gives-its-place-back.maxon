@@ -39,16 +39,16 @@ service CancelledJoinReceiver has stopPolicy Drain
 end 'CancelledJoinReceiver'
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
 	let receiver = spawn CancelledJoinReceiver.create()
 	if not (try await receiver.handle.ready() otherwise false) then panic("the receiver did not start")
 	try receiver.handle.hold() otherwise panic("an open mailbox takes the send")
 	let slot = alloc(wordBytes)
-	__Raw.storeWord(slot, offset: 0, value: noGreen)
+	__Raw.storeWordAt(slot, offset: 0, value: noGreen)
 	let canceller = greenSpawn(__Raw.codeAddress("cancelHeld"))
-	greenSetArgument(canceller, index: 0, value: slot)
-	greenReady(canceller)
+	greenSetArgument(canceller, index: 0, value: __Raw.addressBits(slot))
+	greenReady(__Raw.addressFromBits(canceller))
 	let pouring = async pour(receiver.handle, slot: slot)
 	let poured = await pouring
 	_ = greenAwait(canceller)
@@ -63,8 +63,8 @@ end 'main'
 
 // pour names its green thread in slot for the canceller, then sends until a send fails, which only the cancel can fail, and
 // gives how many it sent.
-function pour(r CancelledJoinReceiver.handle, slot Count) returns Count
-	__Raw.storeRelease(slot, offset: 0, value: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))
+function pour(r CancelledJoinReceiver.handle, slot __Address) returns Count
+	__Raw.storeAddressRelease(slot, offset: 0, value: __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextGreenOffset))
 	for i in 0 upto flood 'fill'
 		try r.step() otherwise (e) 'refused'
 			match e 'why'
@@ -80,9 +80,9 @@ end 'pour'
 // coroutine, as a cancel of its promise asks it to end early, and ends the hold. testJoinDecided is cleared with it, so that no
 // release marks testCatchUpLooked, which the receiver waits for.
 function cancelHeld(g Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	enterBlocking()
-	holdUntil(scheduler, hold: testHoldSlowedJoin, bits: testJoinDecided, value: testJoinDecided)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldSlowedJoin, bits: testJoinDecided, value: testJoinDecided)
 	exitBlocking()
 	asyncRequestCancel(__Raw.loadAcquire(greenArgument(g, index: 0), offset: 0))
 	testHoldsChange(scheduler, clear: testHoldSlowedJoin or testJoinDecided, add: 0)
@@ -92,9 +92,9 @@ end 'cancelHeld'
 // waitForEnd holds the receiver's message in a blocking call, which leaves its processor to the others, until the test ends
 // every hold.
 function waitForEnd()
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	enterBlocking()
-	holdUntil(scheduler, hold: testHoldNoPreempt, bits: testCatchUpLooked, value: testCatchUpLooked)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldNoPreempt, bits: testCatchUpLooked, value: testCatchUpLooked)
 	exitBlocking()
 end 'waitForEnd'
 

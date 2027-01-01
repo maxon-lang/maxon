@@ -21,20 +21,20 @@ let lockSleepNanos = 8000 * nanosPerMilli
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let owner = greenSpawn(__Raw.codeAddress("lockOwner"))
-	greenReady(owner)
+	greenReady(__Raw.addressFromBits(owner))
 	_ = greenAwait(owner)
 	return 0
 end 'main'
 
 // lockOwner holds the lock while it starts the waiters.
 function lockOwner(g Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let record = keep(lockRecordBytes)
 	lock(record, offset: lockWordOffset)
 	for i in 0 upto lockWaiters 'start'
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("lockWaiter"), argument: record)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("lockWaiter"), argument: record)
 	end 'start'
-	let lockAddress = __Raw.wrappingAdd(record, right: lockWordOffset)
+	let lockAddress = __Raw.displace(record, bytes: lockWordOffset)
 	if not lookUntil(UnsignalledState.asleepOnRuntimeLock(lockAddress, sleepers: lockWaiters), withinNanos: lockSleepNanos) 'awake'
 		panic("the {lockWaiters} threads that ask for a held lock do not all sleep on it")
 	end 'awake'
@@ -45,7 +45,7 @@ function lockOwner(g Count) returns Count
 end 'lockOwner'
 
 // lockWaiter takes the lock once, then stops on the idle list as a worker does, which the leak check waits for.
-function lockWaiter(context Count) returns Count
+function lockWaiter(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
 	lock(record, offset: lockWordOffset)

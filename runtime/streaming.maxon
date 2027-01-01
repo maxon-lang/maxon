@@ -123,9 +123,9 @@
 		while streamUnread(stream) == 0 'fill'
 			if streamPulled(stream) != 0 then continue 'fill'
 			if not lookCut(stream) then return
-			mutexUnlock(stream, offset: streamClaimOffset)
+			mutexUnlock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 			lookAwaited(stream)
-			mutexLock(stream, offset: streamClaimOffset)
+			mutexLock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 		end 'fill'
 	end 'claimFilled'
 
@@ -139,8 +139,8 @@
 
 	// lookAwaited waits until the look of a stream that is under way is over.
 	function lookAwaited(stream Count)
-		mutexLock(stream, offset: streamLookOffset)
-		mutexUnlock(stream, offset: streamLookOffset)
+		mutexLock(__Raw.addressFromBits(stream), offset: streamLookOffset)
+		mutexUnlock(__Raw.addressFromBits(stream), offset: streamLookOffset)
 	end 'lookAwaited'
 
 	// readStream gives a new byte array of at most most of the bytes of a stream that were read and not given yet, parked where there
@@ -148,9 +148,9 @@
 	function readStream(stream Count, most Count) returns Count
 		let bytes = bytesWithOwnBox()
 		claimFilled(stream)
-		_ = streamGiven(stream, bytes: bytes, most: most)
-		mutexUnlock(stream, offset: streamClaimOffset)
-		return bytes
+		_ = streamGiven(stream, bytes: __Raw.addressBits(bytes), most: most)
+		mutexUnlock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
+		return __Raw.addressBits(bytes)
 	end 'readStream'
 
 	// streamUnread is how many of the bytes of a stream that were read are not given yet, which the claim's holder reads.
@@ -165,7 +165,7 @@
 		let available = streamUnread(stream)
 		if available == 0 then return false
 		let taken = available if available < most else most
-		appendBytesOf(bytes, address: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: cursor), length: taken)
+		appendBytesOf(__Raw.addressFromBits(bytes), address: __Raw.addressFromBits(__Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: cursor)), length: taken)
 		if taken == available 'drained'
 			__Raw.storeRelease(stream, offset: streamLengthOffset, value: 0)
 			__Raw.storeRelease(stream, offset: streamReadOffset, value: 0)
@@ -185,10 +185,10 @@
 	// the deadline cleared).
 	function readHeld(stream Count) returns Count
 		let bytes = bytesWithOwnBox()
-		mutexLock(stream, offset: streamLookOffset)
+		mutexLock(__Raw.addressFromBits(stream), offset: streamLookOffset)
 		let key = __Raw.loadAcquire(stream, offset: endKeyOffset)
 		eventReadDeadlinePassed(key, passed: true)
-		mutexLock(stream, offset: streamClaimOffset)
+		mutexLock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 		eventReadDeadlinePassed(key, passed: false)
 		let entry = entryOfWord(stream, offset: endKeyOffset)
 		if wordAt(stream, offset: streamStateOffset) == streamOpen and entry != noEntry 'open'
@@ -201,10 +201,10 @@
 				left = __Raw.wrappingSub(left, right: took) if took < left else 0
 			end 'held'
 		end 'open'
-		_ = streamGiven(stream, bytes: bytes, most: readMostLimit)
-		mutexUnlock(stream, offset: streamClaimOffset)
-		mutexUnlock(stream, offset: streamLookOffset)
-		return bytes
+		_ = streamGiven(stream, bytes: __Raw.addressBits(bytes), most: readMostLimit)
+		mutexUnlock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
+		mutexUnlock(__Raw.addressFromBits(stream), offset: streamLookOffset)
+		return __Raw.addressBits(bytes)
 	end 'readHeld'
 
 	// subprocessAwaitReadable parks the calling green thread until the child's output (stream 0) or its error (1) holds bytes that
@@ -217,7 +217,7 @@
 		let record = streamOf(child, which: stream)
 		if record != 0 'piped'
 			claimFilled(record)
-			mutexUnlock(record, offset: streamClaimOffset)
+			mutexUnlock(__Raw.addressFromBits(record), offset: streamClaimOffset)
 		end 'piped'
 		childDrop(child)
 	end 'subprocessAwaitReadable'
@@ -228,11 +228,11 @@
 	// child; the stream's state (subprocessStdoutState) says which of the first, third and last it was.
 	function subprocessReadAvailable(handle Count, stream Count, most Count) returns Count
 		let child = streamingHold(handle)
-		if child == 0 then return bytesNew()
+		if child == 0 then return __Raw.addressBits(bytesNew())
 		let record = streamOf(child, which: stream)
 		var bytes = 0 as Count
 		if record == 0 or most == 0 or most >= readMostLimit 'nothing'
-			bytes = bytesNew()
+			bytes = __Raw.addressBits(bytesNew())
 		end 'nothing' else 'read'
 			bytes = readStream(record, most: most)
 		end 'read'
@@ -246,9 +246,9 @@
 	// says which, open for the first.
 	function subprocessReadHeld(handle Count, stream Count) returns Count
 		let child = streamingHold(handle)
-		if child == 0 then return bytesNew()
+		if child == 0 then return __Raw.addressBits(bytesNew())
 		let record = streamOf(child, which: stream)
-		let bytes = bytesNew() if record == 0 else readHeld(record)
+		let bytes = __Raw.addressBits(bytesNew()) if record == 0 else readHeld(record)
 		childDrop(child)
 		return bytes
 	end 'subprocessReadHeld'
@@ -466,7 +466,7 @@
 			// A close must drain the payload after publication. Hold the input through it as Go's fdMutex.incref holds a descriptor.
 			endHold(true, hold: testHoldQueueInput)
 			var payload = 0 as Count
-			if length != 0 then payload = bytesHeldOf(data, length: length)
+			if length != 0 then payload = __Raw.addressBits(bytesHeldOf(data, length: length))
 			__Raw.storeWord(input, offset: inputTextOffset, value: payload)
 			__Raw.storeWord(input, offset: inputLengthOffset, value: length)
 			__Raw.storeRelease(input, offset: inputDoneOffset, value: 0)
@@ -551,7 +551,7 @@
 		end 'parked'
 		let wait = childWait(child)
 		__Raw.storeRelease(wait, offset: waitCutOffset, value: cutByNothing)
-		storeSequential(wait, offset: waitSurvivedOffset, value: unset)
+		storeSequential(__Raw.addressFromBits(wait), offset: waitSurvivedOffset, value: unset)
 		// The answer of a run whose end did not finish is known, so a wait that no deadline bounds has nothing to park for; one with a
 		// deadline ends at it what of the tree survived. The run's end is read after the reset, so that one that comes now is not lost:
 		// the reset is by storeSequential, or it could land after that read, over the note of the end (outlivedNoted). Before the
@@ -657,10 +657,10 @@
 	// the child's release has evicted what its calls park on (releaseStreaming). Each of the two comes before its walk of the list under the
 	// lock (waitersWoken), so a wait that is listed after the walk finds it here.
 	function lossWaiterAdd(wait Count, entry Count) returns bool
-		lock(wait, offset: waitLossLockOffset)
+		lock(__Raw.addressFromBits(wait), offset: waitLossLockOffset)
 		let parks = not runStatusLost(wait) and not evicted(entryOfWord(wait, offset: waitProgressKeyOffset))
-		if parks then listPush(wait, head: waitLossWaitersOffset, item: entry, link: entryLinkOffset)
-		unlock(wait, offset: waitLossLockOffset)
+		if parks then listPush(__Raw.addressFromBits(wait), head: waitLossWaitersOffset, item: __Raw.addressFromBits(entry), link: entryLinkOffset)
+		unlock(__Raw.addressFromBits(wait), offset: waitLossLockOffset)
 		return parks
 	end 'lossWaiterAdd'
 
@@ -693,8 +693,8 @@
 		freeRoute(wait)
 		freeStream(fieldAt(wait, offset: waitOutputOffset))
 		freeStream(fieldAt(wait, offset: waitErrorOffset))
-		freeUncounted(wordAt(child, offset: childQueueOffset))
-		freeUncounted(run)
-		freeUncounted(child)
+		freeUncounted(__Raw.addressFromBits(wordAt(child, offset: childQueueOffset)))
+		freeUncounted(__Raw.addressFromBits(run))
+		freeUncounted(__Raw.addressFromBits(child))
 	end 'releaseStreaming'
 #endif

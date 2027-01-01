@@ -42,8 +42,8 @@ end 'main'
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		let yielder = lotStarted(__Raw.codeAddress("testYieldingGreen"), argument: words, count: 1)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testNeverYields"), argument: words)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("compute thread never started")
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testNeverYields"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("compute thread never started")
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		var beside = Functions.create(2)
 		beside.push(__Raw.codeAddress("testYieldingGreen"))
@@ -52,11 +52,11 @@ end 'main'
 		testAwaitsSamples(profile, code: __Raw.codeAddress("testYieldingGreen"), beside: beside, deadline: deadline)
 		testAwaitsSamples(profile, code: __Raw.codeAddress("testNeverYields"), beside: beside, deadline: deadline)
 		let (file, length) = cpuProfileEnded(testPath)
-		__Raw.storeRelease(words, offset: testStopOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testStopOffset, value: set)
 		_ = lotAwaited(yielder, count: 1)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("compute thread never stopped")
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("compute thread never stopped")
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
@@ -78,14 +78,14 @@ end 'main'
 		var found = samplesThrough(ringRecords(profile), past: ringPast(profile), code: code, beside: beside)
 		while found < testSamples 'samples'
 			let now = monotonicNanos()
-			if now >= deadline or not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: written), withinNanos: __Raw.wrappingSub(deadline, right: now)) then panic("{found} of {testSamples} samples came, where the profile has {samplesTaken(profile)} and {samplesLostOf(profile)} lost")
+			if now >= deadline or not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset)), was: written), withinNanos: __Raw.wrappingSub(deadline, right: now)) then panic("{found} of {testSamples} samples came, where the profile has {samplesTaken(profile)} and {samplesLostOf(profile)} lost")
 			written = ringWritten(profile)
 			found = samplesThrough(ringRecords(profile), past: ringPast(profile), code: code, beside: beside)
 		end 'samples'
 	end 'testAwaitsSamples'
 
-	function testYieldingGreen(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testYieldingGreen(g __Address) returns Count
+		let words = greenArgument(__Raw.addressBits(g), index: 0)
 		var acc = 1 as Count
 		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
 			for _ in 0 upto 4000 'burst'
@@ -97,19 +97,19 @@ end 'main'
 		return 0
 	end 'testYieldingGreen'
 
-	function testNeverYields(context Count)
+	function testNeverYields(context __Address)
 		let words = testThreadArgument(context)
 		setThreadIdentity(context)
-		joinProfiles(context, scheduler: schedulerOf(context))
-		__Raw.storeRelease(words, offset: testReadyOffset, value: set)
+		joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(schedulerOf(context)))
+		__Raw.storeReleaseAt(words, offset: testReadyOffset, value: set)
 		var acc = 1 as Count
-		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
+		while __Raw.loadAcquireAt(words, offset: testStopOffset) == unset 'work'
 			for _ in 0 upto 4000 'burst'
 				acc = __Raw.wrappingAdd(acc, right: 5)
 			end 'burst'
 		end 'work'
 		if acc == 0 then print("unreachable\n")
-		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testDoneOffset, value: set)
 		endTestThread(context)
 	end 'testNeverYields'
 #endif

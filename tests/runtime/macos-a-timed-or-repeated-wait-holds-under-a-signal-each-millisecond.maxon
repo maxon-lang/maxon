@@ -72,27 +72,27 @@ type TestRow
 	export let began as Count
 	export let sent as Count
 
-	export static function begin(words Count) returns Self
+	export static function begin(words __Address) returns Self
 		let now = monotonicNanos()
-		__Raw.storeRelease(words, offset: testUntilOffset, value: __Raw.wrappingAdd(now, right: testSignalNanos))
-		return Self{began: now, sent: __Raw.loadAcquire(words, offset: testSentOffset)}
+		__Raw.storeReleaseAt(words, offset: testUntilOffset, value: __Raw.wrappingAdd(now, right: testSignalNanos))
+		return Self{began: now, sent: __Raw.loadAcquireAt(words, offset: testSentOffset)}
 	end 'begin'
 
 	// say prints the row's verdict: that its wait took atLeast and ended while the signals came, or what it did instead.
-	export function say(words Count, name String, atLeast Count)
+	export function say(words __Address, name String, atLeast Count)
 		let took = __Raw.wrappingSub(monotonicNanos(), right: self.began)
-		let signals = __Raw.wrappingSub(__Raw.loadAcquire(words, offset: testSentOffset), right: self.sent)
-		__Raw.storeRelease(words, offset: testUntilOffset, value: 0)
+		let signals = __Raw.wrappingSub(__Raw.loadAcquireAt(words, offset: testSentOffset), right: self.sent)
+		__Raw.storeReleaseAt(words, offset: testUntilOffset, value: 0)
 		var verdict = "held"
-		if took < atLeast or __Raw.loadAcquire(words, offset: testEarlyOffset) != unset 'early'
+		if took < atLeast or __Raw.loadAcquireAt(words, offset: testEarlyOffset) != unset 'early'
 			verdict = "ended early, after {took / nanosPerMicro} us"
 		end 'early' else if took >= testSignalNanos 'late'
 			verdict = "lasted past the signals, {took / nanosPerMilli} ms"
 		end 'late' else if signals < testFewestSignals 'quiet'
 			verdict = "had {signals} signals"
 		end 'quiet'
-		__Raw.storeRelease(words, offset: testEarlyOffset, value: unset)
-		__Raw.storeRelease(words, offset: testMadeOffset, value: unset)
+		__Raw.storeReleaseAt(words, offset: testEarlyOffset, value: unset)
+		__Raw.storeReleaseAt(words, offset: testMadeOffset, value: unset)
 		write(standardOutputStream, text: "{name}: {verdict}\n")
 	end 'say'
 end 'TestRow'
@@ -102,7 +102,7 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
 	let words = keep(testBytes)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testSignals"), argument: words)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testSignals"), argument: words)
 	testNoteSleep(words)
 	testThreadSleep(words)
 	testTimedPoll(words)
@@ -117,81 +117,81 @@ function main() returns ExitCode
 	testPipeRead(words)
 	testPipeWrite(words)
 	testFileLock(words)
-	__Raw.storeRelease(words, offset: testStopOffset, value: set)
+	__Raw.storeReleaseAt(words, offset: testStopOffset, value: set)
 	return 0
 end 'main'
 
 // testSignals sends every other thread of the scheduler's, and the monitor, the preemption signal each millisecond while a row
 // asks for it.
-function testSignals(context Count)
+function testSignals(context __Address)
 	let words = testThreadArgument(context)
 	let scheduler = schedulerOfThread()
-	while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'signalling'
-		if monotonicNanos() < __Raw.loadAcquire(words, offset: testUntilOffset) 'asked'
-			var other = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-			while other != noThread 'threads'
+	while __Raw.loadAcquireAt(words, offset: testStopOffset) == unset 'signalling'
+		if monotonicNanos() < __Raw.loadAcquireAt(words, offset: testUntilOffset) 'asked'
+			var other = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+			while other != __Raw.nullAddress() 'threads'
 				if other != context then testSignal(words, context: other)
-				other = __Raw.loadWord(other, offset: contextAllNextOffset)
+				other = __Raw.loadAddress(other, offset: contextAllNextOffset)
 			end 'threads'
-			testSignal(words, context: __Raw.loadWord(scheduler, offset: schedMonitorOffset))
+			testSignal(words, context: __Raw.loadAddress(scheduler, offset: schedMonitorOffset))
 		end 'asked'
 		sleepMicros(context, micros: testSignalMicros)
 	end 'signalling'
 	endTestThread(context)
 end 'testSignals'
 
-function testSignal(words Count, context Count)
-	if __Raw.loadAcquire(context, offset: contextEndOffset) != threadEndNone then return
-	let thread = __Raw.loadAcquire(context, offset: contextThreadOffset)
+function testSignal(words __Address, context __Address)
+	if __Raw.loadAcquireAt(context, offset: contextEndOffset) != threadEndNone then return
+	let thread = __Raw.loadAcquireAt(context, offset: contextThreadOffset)
 	if thread == noThread then return
 	threadSignalled(thread, signal: preemptionSignal)
-	_ = __Raw.atomicAdd(words, offset: testSentOffset, value: 1)
+	_ = __Raw.atomicAddAt(words, offset: testSentOffset, value: 1)
 end 'testSignal'
 
-function testStarted(code Count, words Count) returns Count
+function testStarted(code Count, words __Address) returns Count
 	let g = greenSpawn(code)
-	greenSetArgument(g, index: 0, value: words)
-	greenReady(g)
+	greenSetArgument(g, index: 0, value: __Raw.addressBits(words))
+	greenReady(__Raw.addressFromBits(g))
 	return g
 end 'testStarted'
 
 // testEnded notes that a row's wait ended before what it waits for was made to come.
-function testEnded(words Count)
-	if __Raw.loadAcquire(words, offset: testMadeOffset) == unset then __Raw.storeRelease(words, offset: testEarlyOffset, value: set)
+function testEnded(words __Address)
+	if __Raw.loadAcquireAt(words, offset: testMadeOffset) == unset then __Raw.storeReleaseAt(words, offset: testEarlyOffset, value: set)
 end 'testEnded'
 
-function testMade(words Count)
-	__Raw.storeRelease(words, offset: testMadeOffset, value: set)
+function testMade(words __Address)
+	__Raw.storeReleaseAt(words, offset: testMadeOffset, value: set)
 end 'testMade'
 
-function testNoteSleep(words Count)
+function testNoteSleep(words __Address)
 	let note = keep(wordBytes)
 	let row = TestRow.begin(words)
 	if notetsleep(note, offset: 0, nanos: testWaitNanos) then panic("nobody woke the note")
 	row.say(words, name: "a timed sleep on a note", atLeast: testWaitNanos)
 end 'testNoteSleep'
 
-function testThreadSleep(words Count)
+function testThreadSleep(words __Address)
 	let row = TestRow.begin(words)
-	sleepMicros(__Raw.threadContext(), micros: testWaitNanos / nanosPerMicro)
+	sleepMicros(__Raw.threadContextRecord(), micros: testWaitNanos / nanosPerMicro)
 	row.say(words, name: "a thread's sleep", atLeast: testWaitNanos)
 end 'testThreadSleep'
 
 // A pipe that nobody writes.
-function testTimedPoll(words Count)
+function testTimedPoll(words __Address)
 	systemPipeMade(testPipe(words))
 	let row = TestRow.begin(words)
-	if pollReadable(pipeFd(testPipe(words), writeEnd: false), timeoutMs: testWaitMillis) then panic("a pipe that nobody writes has something to read")
+	if pollReadable(pipeFd(__Raw.addressBits(testPipe(words)), writeEnd: false), timeoutMs: testWaitMillis) then panic("a pipe that nobody writes has something to read")
 	row.say(words, name: "a timed poll", atLeast: testWaitNanos)
 	systemPipeClosed(testPipe(words))
 end 'testTimedPoll'
 
-function testUntimedPoll(words Count)
+function testUntimedPoll(words __Address)
 	systemPipeMade(testPipe(words))
 	let row = TestRow.begin(words)
 	let g = testStarted(__Raw.codeAddress("testLateWriter"), words: words)
 	enterBlocking()
-	let ready = pollMac(pipeFd(testPipe(words), writeEnd: false), events: macosPollIn, timeoutMs: pollForever)
+	let ready = pollMac(pipeFd(__Raw.addressBits(testPipe(words)), writeEnd: false), events: macosPollIn, timeoutMs: pollForever)
 	exitBlocking()
 	testEnded(words)
 	if failed(ready) or ready == 0 then panic("the poll gave {ready}")
@@ -201,7 +201,7 @@ function testUntimedPoll(words Count)
 end 'testUntimedPoll'
 
 // The sleep's timer ends the event queue's wait of an idle thread, or a round of the monitor.
-function testGreenSleep(words Count)
+function testGreenSleep(words __Address)
 	let row = TestRow.begin(words)
 	greenSleep(testWaitNanos)
 	row.say(words, name: "a green thread's sleep", atLeast: testWaitNanos)
@@ -211,29 +211,29 @@ function testAgain(argument Count) returns Count
 	return eagain
 end 'testAgain'
 
-function testRetries(words Count)
+function testRetries(words __Address)
 	let row = TestRow.begin(words)
 	if retryOnEAGAIN(__Raw.codeAddress("testAgain"), argument: 0) != eagain then panic("the tries gave another answer")
 	row.say(words, name: "the gaps of the tries of a start that answers EAGAIN", atLeast: testRetryNanos)
 end 'testRetries'
 
-function testPipe(words Count) returns Count
-	return __Raw.wrappingAdd(words, right: testPipeOffset)
+function testPipe(words __Address) returns __Address
+	return __Raw.displace(words, bytes: testPipeOffset)
 end 'testPipe'
 
 // A channel that no anchor writes, and no group to resume.
-function testAnchorWait(words Count)
+function testAnchorWait(words __Address)
 	systemPipeMade(testPipe(words))
 	let row = TestRow.begin(words)
 	enterBlocking()
-	let answered = anchorAnswers(pipeFd(testPipe(words), writeEnd: false), anchor: 0, deadline: __Raw.wrappingAdd(monotonicNanos(), right: testWaitNanos))
+	let answered = anchorAnswers(pipeFd(__Raw.addressBits(testPipe(words)), writeEnd: false), anchor: 0, deadline: __Raw.wrappingAdd(monotonicNanos(), right: testWaitNanos))
 	exitBlocking()
 	if answered then panic("a pipe that nobody writes answered")
 	row.say(words, name: "the wait for an anchor's answer", atLeast: testWaitNanos)
 	systemPipeClosed(testPipe(words))
 end 'testAnchorWait'
 
-function testWorkerEnd(words Count)
+function testWorkerEnd(words __Address)
 	let worker = foreignOpen()
 	if foreignBegin(worker, arguments: 0, places: 0) != foreignOk then panic("the worker did not start")
 	let row = TestRow.begin(words)
@@ -249,20 +249,20 @@ function testRun(seconds String, deadlineMs Count) returns bool
 	return ran.status.exitedWith(0)
 end 'testRun'
 
-function testRunDeadline(words Count)
+function testRunDeadline(words __Address)
 	let row = TestRow.begin(words)
 	if testRun("5", deadlineMs: testWaitMillis) then panic("a run past its deadline ended by itself")
 	row.say(words, name: "a run's deadline", atLeast: testWaitNanos)
 end 'testRunDeadline'
 
-function testChildWait(words Count)
+function testChildWait(words __Address)
 	let row = TestRow.begin(words)
 	if not testRun("0.2", deadlineMs: testSignalNanos * 2 / nanosPerMilli) then panic("the child did not end by its own exit of 0")
 	row.say(words, name: "the wait for a child's end", atLeast: testWaitNanos)
 end 'testChildWait'
 
 function testLocker(g Count) returns Count
-	let words = greenArgument(g, index: 0)
+	let words = __Raw.addressFromBits(greenArgument(g, index: 0))
 	lock(words, offset: testLockOffset)
 	testEnded(words)
 	unlock(words, offset: testLockOffset)
@@ -270,7 +270,7 @@ function testLocker(g Count) returns Count
 end 'testLocker'
 
 // testHoldsLock takes the lock, says so and keeps it for testWaitNanos, in which the signals do not shorten its sleep.
-function testHoldsLock(context Count)
+function testHoldsLock(context __Address)
 	let words = testThreadArgument(context)
 	lock(words, offset: testLockOffset)
 	setAndWake(schedulerOfThread(), round: words, offset: testHeldOffset)
@@ -281,9 +281,9 @@ function testHoldsLock(context Count)
 end 'testHoldsLock'
 
 // The row begins before the lock is taken, so that the holder keeps it past testWaitNanos of the row.
-function testLockWait(words Count)
+function testLockWait(words __Address)
 	let row = TestRow.begin(words)
-	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testHoldsLock"), argument: words)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("testHoldsLock"), argument: words)
 	sleepUntil(schedulerOfThread(), record: words, offset: testHeldOffset, bits: set, value: set)
 	let g = testStarted(__Raw.codeAddress("testLocker"), words: words)
 	_ = greenAwait(g)
@@ -291,20 +291,20 @@ function testLockWait(words Count)
 end 'testLockWait'
 
 function testLateWriter(g Count) returns Count
-	let words = greenArgument(g, index: 0)
+	let words = __Raw.addressFromBits(greenArgument(g, index: 0))
 	greenSleep(testWaitNanos)
 	testMade(words)
 	pipeByteWritten(testPipe(words))
 	return 0
 end 'testLateWriter'
 
-function testPipeRead(words Count)
+function testPipeRead(words __Address)
 	systemPipeMade(testPipe(words))
 	let byte = keep(wordBytes)
 	let row = TestRow.begin(words)
 	let g = testStarted(__Raw.codeAddress("testLateWriter"), words: words)
 	enterBlocking()
-	let got = readRetrying(pipeFd(testPipe(words), writeEnd: false), buffer: byte, length: 1)
+	let got = readRetrying(pipeFd(__Raw.addressBits(testPipe(words)), writeEnd: false), buffer: __Raw.addressBits(byte), length: 1)
 	exitBlocking()
 	testEnded(words)
 	if got != 1 then panic("the read gave {got}")
@@ -315,50 +315,50 @@ end 'testPipeRead'
 
 // The reader takes a pipe's worth at a time, with a pause between, so that the writer finds the pipe full again and again.
 function testSlowReader(g Count) returns Count
-	let words = greenArgument(g, index: 0)
+	let words = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let buffer = keep(testReadBytes)
 	var had = 0 as Count
 	var sum = 0 as Count
 	while had < testWrittenBytes 'reads'
 		enterBlocking()
-		let got = readRetrying(pipeFd(testPipe(words), writeEnd: false), buffer: buffer, length: testReadBytes)
+		let got = readRetrying(pipeFd(__Raw.addressBits(testPipe(words)), writeEnd: false), buffer: __Raw.addressBits(buffer), length: testReadBytes)
 		exitBlocking()
 		if failed(got) or got == 0 then panic("the pipe's read gave {got} after {had} bytes")
 		for i in 0 upto got 'bytes'
-			sum = __Raw.wrappingAdd(sum, right: __Raw.loadByte(buffer, offset: i) as Count)
+			sum = __Raw.wrappingAdd(sum, right: __Raw.loadByteAt(buffer, offset: i) as Count)
 		end 'bytes'
 		had = __Raw.wrappingAdd(had, right: got)
 		greenSleep(testReaderPauseNanos)
 	end 'reads'
-	__Raw.storeRelease(words, offset: testSumOffset, value: sum)
-	__Raw.storeRelease(words, offset: testReadOffset, value: had)
+	__Raw.storeReleaseAt(words, offset: testSumOffset, value: sum)
+	__Raw.storeReleaseAt(words, offset: testReadOffset, value: had)
 	return 0
 end 'testSlowReader'
 
-function testPipeWrite(words Count)
+function testPipeWrite(words __Address)
 	systemPipeMade(testPipe(words))
 	let data = keep(testWrittenBytes)
 	var sum = 0 as Count
 	for i in 0 upto testWrittenBytes 'bytes'
 		let byte = i and 0xFF
-		__Raw.storeByte(data, offset: i, value: byte as Byte)
+		__Raw.storeByteAt(data, offset: i, value: byte as Byte)
 		sum = __Raw.wrappingAdd(sum, right: byte)
 	end 'bytes'
 	let row = TestRow.begin(words)
 	let g = testStarted(__Raw.codeAddress("testSlowReader"), words: words)
 	enterBlocking()
-	let refused = writeAll(pipeFd(testPipe(words), writeEnd: true), data: data, length: testWrittenBytes)
+	let refused = writeAll(pipeFd(__Raw.addressBits(testPipe(words)), writeEnd: true), data: __Raw.addressBits(data), length: testWrittenBytes)
 	exitBlocking()
 	if refused != 0 then panic("the write gave the errno {refused}")
 	_ = greenAwait(g)
-	if __Raw.loadAcquire(words, offset: testReadOffset) != testWrittenBytes or __Raw.loadAcquire(words, offset: testSumOffset) != sum then panic("the reader did not have what was written")
+	if __Raw.loadAcquireAt(words, offset: testReadOffset) != testWrittenBytes or __Raw.loadAcquireAt(words, offset: testSumOffset) != sum then panic("the reader did not have what was written")
 	row.say(words, name: "a write to a pipe that is full", atLeast: testReaderPauseNanos)
 	systemPipeClosed(testPipe(words))
 end 'testPipeWrite'
 
 function testLockPath() returns String
 	var refused = 0 as Count
-	return "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-signalled-lock-{osProcessId()}"
+	return "{osTemporaryPath(__Raw.localAddress(refused))}/maxon-signalled-lock-{osProcessId()}"
 end 'testLockPath'
 
 function testLockFile() returns Count
@@ -368,7 +368,7 @@ function testLockFile() returns Count
 end 'testLockFile'
 
 function testFileLocker(g Count) returns Count
-	let words = greenArgument(g, index: 0)
+	let words = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let fd = testLockFile()
 	let refused = lockFileHandle(fd, exclusive: true, wait: true)
 	testEnded(words)
@@ -378,7 +378,7 @@ function testFileLocker(g Count) returns Count
 end 'testFileLocker'
 
 // A lock of flock's is its open file's, so a second open of the file waits for the first.
-function testFileLock(words Count)
+function testFileLock(words __Address)
 	let fd = testLockFile()
 	if lockFileHandle(fd, exclusive: true, wait: false) != 0 then panic("a lock that nobody holds was not taken")
 	let row = TestRow.begin(words)

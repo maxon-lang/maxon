@@ -23,8 +23,8 @@ service Relay has stopPolicy Drain
 	end 'create'
 
 	// hold names the service's record in the word at record, and keeps the service from the messages behind it until goes is set.
-	export function hold(record Count, called Count, goes Count)
-		__Raw.storeWord(record, offset: 0, value: runningService())
+	export function hold(record __Address, called __Address, goes __Address)
+		__Raw.storeWordAt(record, offset: 0, value: runningService())
 		inCallUntilSet(called, goes: goes)
 	end 'hold'
 
@@ -48,31 +48,31 @@ function main() returns ExitCode
 	let second = newWord()
 	let secondGoes = newWord()
 	try relay.hold(record, called: first, goes: firstGoes) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: first)
-	let svc = __Raw.loadWord(record, offset: 0)
-	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("doesNothing"))
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(first))
+	let svc = __Raw.loadAddress(record, offset: 0)
+	let place = ReservedPlace.taken(svc, code: __Raw.codeOf("doesNothing"))
 	shareIs(svc, share: noShare)
 	try relay.pass() otherwise panic("a live service takes the send")
 	fillRelay(relay.handle, n: drained)
 	try relay.hold(record, called: second, goes: secondGoes) otherwise panic("a live service takes the send")
 	fillRelay(relay.handle, n: left)
-	__Raw.storeWord(greenCurrent(), offset: greenSentOffset, value: 1)
+	__Raw.storeWordAt(greenCurrent(), offset: greenSentOffset, value: 1)
 	shareIs(svc, share: 1)
 	let guard = greenSpawn(__Raw.codeAddress("drivesRelay"))
-	for (i, word) in [svc, greenCurrent(), sent, firstGoes, second, secondGoes].enumerated() 'words'
+	for (i, word) in [__Raw.addressBits(svc), __Raw.addressBits(greenCurrent()), __Raw.addressBits(sent), __Raw.addressBits(firstGoes), __Raw.addressBits(second), __Raw.addressBits(secondGoes)].enumerated() 'words'
 		greenSetArgument(guard, index: i as Count, value: word)
 	end 'words'
-	greenReady(guard)
+	greenReady(__Raw.addressFromBits(guard))
 	try relay.fill() otherwise panic("a live service takes the send")
 	opens(sent)
-	if __Raw.loadAcquire(receiverGoes, offset: 0) == set then panic("the receiver went on before the task did")
+	if __Raw.loadAcquireAt(receiverGoes, offset: 0) == set then panic("the receiver went on before the task did")
 	_ = greenAwait(guard)
 	place.givesBack()
 	opens(receiverGoes)
 	relay.stop()
 	held.ends()
-	for word in [receiverGoes, record, sent, first, firstGoes, second, secondGoes] 'free'
-		free(word)
+	for word in [__Raw.addressBits(receiverGoes), __Raw.addressBits(record), __Raw.addressBits(sent), __Raw.addressBits(first), __Raw.addressBits(firstGoes), __Raw.addressBits(second), __Raw.addressBits(secondGoes)] 'free'
+		free(__Raw.addressFromBits(word))
 	end 'free'
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	print("a relay that drained on for a task that waited its turn let it go as it was muted\n")
@@ -81,17 +81,17 @@ end 'main'
 
 // drivesRelay has the relay go on once main waits its turn, and looks at it where it is held next, less than half a turn left.
 function drivesRelay(g Count) returns Count
-	let svc = greenArgument(g, index: 0)
+	let svc = __Raw.addressFromBits(greenArgument(g, index: 0))
 	let waiting = greenArgument(g, index: 1)
 	watchUntil(__Raw.codeAddress("waitsOrSent"), argument: g)
 	if __Raw.loadAcquire(greenArgument(g, index: 2), offset: 0) == set then panic("a task past its share sent on beside one that waits")
-	if slowsSenders(svc) then panic("the relay is behind before it is listed")
-	opens(greenArgument(g, index: 3))
+	if slowsSenders(__Raw.addressBits(svc)) then panic("the relay is behind before it is listed")
+	opens(__Raw.addressFromBits(greenArgument(g, index: 3)))
 	watchUntil(__Raw.codeAddress("wordIsSet"), argument: greenArgument(g, index: 4))
 	if countedAhead(svc) > slackLine then panic("the relay holds more than half a turn")
-	if not slowsSenders(svc) then panic("a relay that drains on for a task that waits its turn is not behind")
+	if not slowsSenders(__Raw.addressBits(svc)) then panic("a relay that drains on for a task that waits its turn is not behind")
 	if not waitsOn(svc, g: waiting) then panic("a start of a relay that drains on let the task go")
-	opens(greenArgument(g, index: 5))
+	opens(__Raw.addressFromBits(greenArgument(g, index: 5)))
 	return 0
 end 'drivesRelay'
 

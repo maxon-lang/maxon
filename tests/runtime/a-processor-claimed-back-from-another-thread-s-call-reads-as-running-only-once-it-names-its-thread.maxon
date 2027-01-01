@@ -36,7 +36,7 @@ let testFirstBackOffset = 24 as Count
 let testRoundBytes = 32 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
 	let others = __Raw.wrappingSub(procCount(scheduler), right: 1)
 	let holders = alloc(testHoldersBytes)
@@ -57,41 +57,41 @@ function main() returns ExitCode
 end 'main'
 
 // testHolder holds its processor until main lets the holders go, the last of them to hold one telling main that all do.
-function testHolder(g Count) returns Count
-	let holders = greenArgument(g, index: lotArgument)
+function testHolder(g __Address) returns Count
+	let holders = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: lotArgument))
 	let scheduler = schedulerOfThread()
 	lock(scheduler, offset: schedHoldLockOffset)
-	let holding = __Raw.wrappingAdd(__Raw.loadWord(holders, offset: testHoldingOffset), right: 1)
-	__Raw.storeWord(holders, offset: testHoldingOffset, value: holding)
-	if holding == __Raw.wrappingSub(procCount(scheduler), right: 1) then __Raw.storeRelease(holders, offset: testAllHoldOffset, value: set)
+	let holding = __Raw.wrappingAdd(__Raw.loadWordAt(holders, offset: testHoldingOffset), right: 1)
+	__Raw.storeWordAt(holders, offset: testHoldingOffset, value: holding)
+	if holding == __Raw.wrappingSub(procCount(scheduler), right: 1) then __Raw.storeReleaseAt(holders, offset: testAllHoldOffset, value: set)
 	holdsChangeLocked(scheduler, clear: 0, add: 0)
 	sleepUntil(scheduler, record: holders, offset: testHoldersGoOffset, bits: set, value: set)
 	return 0
 end 'testHolder'
 
 // testRound runs one round on main's processor, the one no holder holds.
-function testRound(scheduler Count, round Count)
-	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+function testRound(scheduler __Address, round __Address)
+	let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
 	for at in [testSecondContextOffset, testFirstGoOffset, testFirstBackOffset] 'words'
-		__Raw.storeRelease(round, offset: at, value: unset)
+		__Raw.storeReleaseAt(round, offset: at, value: unset)
 	end 'words'
 	let first = greenSpawn(__Raw.codeAddress("testFirst"))
-	greenSetArgument(first, index: 0, value: round)
-	greenReady(first)
+	greenSetArgument(first, index: 0, value: __Raw.addressBits(round))
+	greenReady(__Raw.addressFromBits(first))
 	enterBlocking()
 	while true 'takes'
-		holdUntil(scheduler, hold: testHoldRetake, bits: testRetakeHeld, value: testRetakeHeld)
-		let second = __Raw.loadAcquire(round, offset: testSecondContextOffset)
-		let inCall = __Raw.loadAcquire(proc, offset: procStatusOffset) == procSyscall
-		if inCall and second != unset and __Raw.loadAcquire(proc, offset: procThreadOffset) == second then break 'takes'
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldRetake, bits: testRetakeHeld, value: testRetakeHeld)
+		let second = __Raw.loadAddressAcquire(round, offset: testSecondContextOffset)
+		let inCall = __Raw.loadAcquireAt(proc, offset: procStatusOffset) == procSyscall
+		if inCall and second != __Raw.nullAddress() and __Raw.loadAddressAcquire(proc, offset: procThreadOffset) == second then break 'takes'
 		testHoldsChange(scheduler, clear: testRetakeHeld, add: 0)
 	end 'takes'
 	setAndWake(scheduler, round: round, offset: testFirstGoOffset)
-	holdUntil(scheduler, hold: testHoldClaimBack, bits: testClaimBackHeld, value: testClaimBackHeld)
-	let context = __Raw.loadAcquire(round, offset: testFirstContextOffset)
-	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
-	let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
-	if status == procRunning and thread != context then panic("a processor claimed back from another thread's call read as running with thread {thread}, not {context}")
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldClaimBack, bits: testClaimBackHeld, value: testClaimBackHeld)
+	let context = __Raw.loadAddressAcquire(round, offset: testFirstContextOffset)
+	let status = __Raw.loadAcquireAt(proc, offset: procStatusOffset)
+	let thread = __Raw.loadAddressAcquire(proc, offset: procThreadOffset)
+	if status == procRunning and thread != context then panic("a processor claimed back from another thread's call read as running with thread {__Raw.addressBits(thread)}, not {__Raw.addressBits(context)}")
 	testHoldsChange(scheduler, clear: testClaimBackHeld or testRetakeHeld, add: 0)
 	exitBlocking()
 	_ = greenAwait(first)
@@ -99,13 +99,13 @@ end 'testRound'
 
 // testFirst readies the second green thread and enters a call that lasts until main lets it end.
 function testFirst(g Count) returns Count
-	let round = greenArgument(g, index: 0)
-	let context = __Raw.threadContext()
+	let round = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let context = __Raw.threadContextRecord()
 	let scheduler = schedulerOf(context)
-	__Raw.storeRelease(round, offset: testFirstContextOffset, value: context)
+	__Raw.storeAddressRelease(round, offset: testFirstContextOffset, value: context)
 	let second = greenSpawn(__Raw.codeAddress("testSecond"))
-	greenSetArgument(second, index: 0, value: round)
-	greenReady(second)
+	greenSetArgument(second, index: 0, value: __Raw.addressBits(round))
+	greenReady(__Raw.addressFromBits(second))
 	enterBlocking()
 	sleepUntil(scheduler, record: round, offset: testFirstGoOffset, bits: set, value: set)
 	exitBlocking()
@@ -116,10 +116,10 @@ end 'testFirst'
 
 // testSecond enters a call that lasts until the first green thread's call has ended.
 function testSecond(g Count) returns Count
-	let round = greenArgument(g, index: 0)
-	let context = __Raw.threadContext()
+	let round = __Raw.addressFromBits(greenArgument(g, index: 0))
+	let context = __Raw.threadContextRecord()
 	let scheduler = schedulerOf(context)
-	__Raw.storeRelease(round, offset: testSecondContextOffset, value: context)
+	__Raw.storeAddressRelease(round, offset: testSecondContextOffset, value: context)
 	enterBlocking()
 	sleepUntil(scheduler, record: round, offset: testFirstBackOffset, bits: set, value: set)
 	exitBlocking()

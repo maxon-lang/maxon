@@ -56,21 +56,21 @@
 
 	function testSignalled(signalContext Count)
 		if __Raw.loadWord32(signalInfoAddress(signalContext), offset: linuxSiginfoSignoOffset) != linuxSigprof then panic("another signal than SIGPROF reached the handler")
-		let words = __Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset)
-		_ = __Raw.atomicAdd(words, offset: testCountOffset, value: 1)
+		let words = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextTestArgumentOffset)
+		_ = __Raw.atomicAddAt(words, offset: testCountOffset, value: 1)
 		pipeByteWritten(testAcks(words))
 	end 'testSignalled'
 
-	function testAcks(words Count) returns Count
-		return __Raw.wrappingAdd(words, right: testAckOffset)
+	function testAcks(words __Address) returns __Address
+		return __Raw.displace(words, bytes: testAckOffset)
 	end 'testAcks'
 
-	function testEvents(words Count) returns Count
-		return __Raw.wrappingAdd(words, right: testEventOffset)
+	function testEvents(words __Address) returns __Address
+		return __Raw.displace(words, bytes: testEventOffset)
 	end 'testEvents'
 
-	function testCount(words Count) returns Count
-		return __Raw.loadAcquire(words, offset: testCountOffset)
+	function testCount(words __Address) returns Count
+		return __Raw.loadAcquireAt(words, offset: testCountOffset)
 	end 'testCount'
 
 	function testAwaitAsleep(pid Count)
@@ -82,13 +82,13 @@
 		_ = __Raw.syscall1(linuxSysExit, arg1: 1)
 	end 'testHelperGone'
 
-	function testHelper(words Count, parent Count, event TestEvent)
+	function testHelper(words __Address, parent Count, event TestEvent)
 		_ = __Raw.syscall5(linuxSysPrctl, arg1: prSetParentDeathSignal, arg2: linuxSigkill, arg3: 0, arg4: 0, arg5: 0)
 		let buffer = keep(wordBytes)
 		for _ in 0 upto testSignalsWanted 'signals'
 			testAwaitAsleep(parent)
 			if failed(__Raw.syscall3(linuxSysTgkill, arg1: parent, arg2: parent, arg3: linuxSigprof)) then testHelperGone()
-			if readRetrying(pipeFd(testAcks(words), writeEnd: false), buffer: buffer, length: 1) != 1 then testHelperGone()
+			if readRetrying(pipeFd(__Raw.addressBits(testAcks(words)), writeEnd: false), buffer: __Raw.addressBits(buffer), length: 1) != 1 then testHelperGone()
 		end 'signals'
 		if event != TestEvent.nothing then testAwaitAsleep(parent)
 		match event 'event'
@@ -99,22 +99,22 @@
 		end 'event'
 	end 'testHelper'
 
-	function testUnlocked(words Count)
-		if unlockFileHandle(__Raw.loadWord(words, offset: testLockedOffset)) != 0 then testHelperGone()
+	function testUnlocked(words __Address)
+		if unlockFileHandle(__Raw.loadWordAt(words, offset: testLockedOffset)) != 0 then testHelperGone()
 	end 'testUnlocked'
 
-	function testDrained(words Count)
+	function testDrained(words __Address)
 		let buffer = keep(testReadBytes)
 		var had = 0 as Count
 		while had < testWrittenBytes 'reads'
-			let got = readRetrying(pipeFd(testEvents(words), writeEnd: false), buffer: buffer, length: testReadBytes)
+			let got = readRetrying(pipeFd(__Raw.addressBits(testEvents(words)), writeEnd: false), buffer: __Raw.addressBits(buffer), length: testReadBytes)
 			if failed(got) or got == 0 then testHelperGone()
 			had = __Raw.wrappingAdd(had, right: got)
 		end 'reads'
 	end 'testDrained'
 
-	function testForked(words Count, event TestEvent) returns Count
-		__Raw.storeRelease(words, offset: testCountOffset, value: 0)
+	function testForked(words __Address, event TestEvent) returns Count
+		__Raw.storeReleaseAt(words, offset: testCountOffset, value: 0)
 		systemPipeMade(testAcks(words))
 		let parent = __Raw.syscall0(linuxSysGetpid)
 		let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
@@ -127,7 +127,7 @@
 	end 'testForked'
 
 	// testReaped waits for the helper and says the row's verdict.
-	function testReaped(words Count, child Count, name String, held bool)
+	function testReaped(words __Address, child Count, name String, held bool)
 		let status = __Raw.frameBuffer(wordBytes)
 		__Raw.storeWord(status, offset: 0, value: 0)
 		var waited = __Raw.syscall4(linuxSysWait4, arg1: child, arg2: status, arg3: 0, arg4: 0)
@@ -139,73 +139,73 @@
 		print("{name}: {"held" if held else "did not hold"}\n")
 	end 'testReaped'
 
-	function testSleep(words Count)
+	function testSleep(words __Address)
 		let child = testForked(words, event: TestEvent.nothing)
 		var held = true
 		while testCount(words) < testSignalsWanted 'sleeps'
 			let began = monotonicNanos()
-			sleepMicros(__Raw.threadContext(), micros: testWaitNanos / nanosPerMicro)
+			sleepMicros(__Raw.threadContextRecord(), micros: testWaitNanos / nanosPerMicro)
 			if __Raw.wrappingSub(monotonicNanos(), right: began) < testWaitNanos then held = false
 		end 'sleeps'
 		testReaped(words, child: child, name: "a sleep", held: held)
 	end 'testSleep'
 
-	function testDeadline(words Count)
+	function testDeadline(words __Address)
 		systemPipeMade(testEvents(words))
 		let child = testForked(words, event: TestEvent.nothing)
 		var held = true
 		while testCount(words) < testSignalsWanted 'waits'
 			let bound = __Raw.wrappingAdd(monotonicNanos(), right: testWaitNanos)
-			if readableBy(pipeFd(testEvents(words), writeEnd: false), bound: bound) or monotonicNanos() < bound then held = false
+			if readableBy(pipeFd(__Raw.addressBits(testEvents(words)), writeEnd: false), bound: bound) or monotonicNanos() < bound then held = false
 		end 'waits'
 		testReaped(words, child: child, name: "a wait to a deadline that comes", held: held)
 		systemPipeClosed(testEvents(words))
 	end 'testDeadline'
 
-	function testBounded(words Count)
+	function testBounded(words __Address)
 		systemPipeMade(testEvents(words))
 		let child = testForked(words, event: TestEvent.aByte)
-		let ready = readableBy(pipeFd(testEvents(words), writeEnd: false), bound: __Raw.wrappingAdd(monotonicNanos(), right: testNeverNanos))
+		let ready = readableBy(pipeFd(__Raw.addressBits(testEvents(words)), writeEnd: false), bound: __Raw.wrappingAdd(monotonicNanos(), right: testNeverNanos))
 		testReaped(words, child: child, name: "a wait to a deadline for what comes", held: ready and testCount(words) == testSignalsWanted)
 		systemPipeClosed(testEvents(words))
 	end 'testBounded'
 
-	function testUnbounded(words Count)
+	function testUnbounded(words __Address)
 		systemPipeMade(testEvents(words))
 		let child = testForked(words, event: TestEvent.aByte)
 		var block = 0 as Count
-		let ready = pollLinux(pipeFd(testEvents(words), writeEnd: false), events: linuxPollIn, block: __Raw.addressOf(block), timeout: 0)
+		let ready = pollLinux(pipeFd(__Raw.addressBits(testEvents(words)), writeEnd: false), events: linuxPollIn, block: __Raw.addressOf(block), timeout: 0)
 		testReaped(words, child: child, name: "a wait with no deadline", held: ready == 1 and testCount(words) == testSignalsWanted)
 		systemPipeClosed(testEvents(words))
 	end 'testUnbounded'
 
-	function testRead(words Count)
+	function testRead(words __Address)
 		systemPipeMade(testEvents(words))
 		let child = testForked(words, event: TestEvent.aByte)
 		let byte = keep(wordBytes)
-		let got = sysRead(pipeFd(testEvents(words), writeEnd: false), buffer: byte, length: 1)
+		let got = sysRead(pipeFd(__Raw.addressBits(testEvents(words)), writeEnd: false), buffer: __Raw.addressBits(byte), length: 1)
 		testReaped(words, child: child, name: "a read that waits", held: got == 1 and testCount(words) == testSignalsWanted)
 		systemPipeClosed(testEvents(words))
 	end 'testRead'
 
-	function testWrite(words Count)
+	function testWrite(words __Address)
 		systemPipeMade(testEvents(words))
 		let data = keep(testWrittenBytes)
 		fillWords(data, bytes: testWrittenBytes, word: 0)
 		let child = testForked(words, event: TestEvent.aDrain)
-		let refused = writeAll(pipeFd(testEvents(words), writeEnd: true), data: data, length: testWrittenBytes)
+		let refused = writeAll(pipeFd(__Raw.addressBits(testEvents(words)), writeEnd: true), data: __Raw.addressBits(data), length: testWrittenBytes)
 		testReaped(words, child: child, name: "a write to a pipe that is full", held: refused == 0 and testCount(words) == testSignalsWanted)
 		systemPipeClosed(testEvents(words))
 	end 'testWrite'
 
 	// A lock of flock's is its open file's, which the helper shares with the program, so a second open of the file waits.
-	function testLock(words Count)
+	function testLock(words __Address)
 		var refused = 0 as Count
-		let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-signalled-wait-{osProcessId()}"
+		let path = "{osTemporaryPath(__Raw.localAddress(refused))}/maxon-signalled-wait-{osProcessId()}"
 		let locked = openPath(path, flags: linuxOpenLock, mode: testLockMode)
 		let waiting = openPath(path, flags: linuxOpenLock, mode: testLockMode)
 		if failed(locked) or failed(waiting) or lockFileHandle(locked, exclusive: true, wait: false) != 0 then panic("the file was not locked")
-		__Raw.storeWord(words, offset: testLockedOffset, value: locked)
+		__Raw.storeWordAt(words, offset: testLockedOffset, value: locked)
 		let child = testForked(words, event: TestEvent.anUnlock)
 		let taken = lockFileHandle(waiting, exclusive: true, wait: true)
 		testReaped(words, child: child, name: "a wait for a file's lock", held: taken == 0 and testCount(words) == testSignalsWanted)
@@ -217,13 +217,13 @@
 
 function main() returns ExitCode
 	#if os(Linux)
-		print("the program has no scheduler: {schedulerOfThread() == noScheduler}\n")
+		print("the program has no scheduler: {schedulerOfThread() == __Raw.nullAddress()}\n")
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		if not setAction(linuxSigprof, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalsPastHandler()) then panic("the action of SIGPROF was not set")
-		let context = __Raw.threadContext()
-		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: words)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
+		let context = __Raw.threadContextRecord()
+		__Raw.storeAddress(context, offset: contextTestArgumentOffset, value: words)
+		__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
 		testSleep(words)
 		testDeadline(words)
 		testBounded(words)

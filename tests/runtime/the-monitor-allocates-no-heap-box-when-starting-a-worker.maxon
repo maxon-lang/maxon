@@ -5,23 +5,23 @@
 //> monitor heap empty
 
 function main() returns ExitCode
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let context = __Raw.threadContextRecord()
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let count = procCount(scheduler)
 	let done = alloc(wordBytes)
-	__Raw.storeRelease(done, offset: 0, value: unset)
+	__Raw.storeReleaseAt(done, offset: 0, value: unset)
 	let runners = lotStarted(__Raw.codeAddress("testRunner"), argument: done, count: count)
-	watchUntil(__Raw.codeAddress("testWorkerStarted"), argument: scheduler)
+	watchUntil(__Raw.codeAddress("testWorkerStarted"), argument: __Raw.addressBits(scheduler))
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	__Raw.storeRelease(done, offset: 0, value: set)
+	__Raw.storeReleaseAt(done, offset: 0, value: set)
 	_ = lotAwaited(runners, count: count)
 	free(done)
 	let monitor = monitorThread(scheduler)
-	if monitor == noThread then panic("the monitor thread was not started")
-	let heap = __Raw.loadAcquire(monitor, offset: contextHeapOffset)
-	if heap != noHeap 'allocated'
-		let out = __Raw.loadWord(heap, offset: heapOutOffset)
+	if monitor == __Raw.nullAddress() then panic("the monitor thread was not started")
+	let heap = __Raw.loadAddressAcquire(monitor, offset: contextHeapOffset)
+	if heap != __Raw.nullAddress() 'allocated'
+		let out = __Raw.loadWordAt(heap, offset: heapOutOffset)
 		if out != 0 then panic("the monitor thread took {out} box(es) from its heap while starting a worker")
 		panic("the monitor thread created a heap record while starting a worker")
 	end 'allocated'
@@ -30,19 +30,19 @@ function main() returns ExitCode
 end 'main'
 
 // testWorkerStarted is whether the monitor has taken a processor and more threads have started than there are processors.
-function testWorkerStarted(scheduler Count) returns Count
-	let started = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset) > procCount(scheduler)
-	return set if started and __Raw.loadAcquire(scheduler, offset: schedRetakesOffset) > 0 else unset
+function testWorkerStarted(scheduler __Address) returns Count
+	let started = __Raw.loadAcquireAt(scheduler, offset: schedMachinesOffset) > procCount(scheduler)
+	return set if started and __Raw.loadAcquireAt(scheduler, offset: schedRetakesOffset) > 0 else unset
 end 'testWorkerStarted'
 
 // testRunner yields until main is done, and tells of each thread it finds started, since a green thread's own wake starts one with no
 // word of it.
-function testRunner(g Count) returns Count
-	let done = greenArgument(g, index: 0)
+function testRunner(g __Address) returns Count
+	let done = greenArgument(__Raw.addressBits(g), index: 0)
 	let scheduler = schedulerOfThread()
 	var seen = 0 as Count
 	while __Raw.loadAcquire(done, offset: 0) == unset 'spin'
-		let machines = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
+		let machines = __Raw.loadAcquireAt(scheduler, offset: schedMachinesOffset)
 		if machines != seen 'started'
 			seen = machines
 			testStateChanged(scheduler)

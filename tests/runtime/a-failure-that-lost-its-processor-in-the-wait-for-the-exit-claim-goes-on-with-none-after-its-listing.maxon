@@ -25,19 +25,19 @@ let testWordsBytes = 16 as Count
 function main() returns ExitCode
 	othersKept()
 	let scheduler = schedulerOfThread()
-	let context = __Raw.threadContext()
+	let context = __Raw.threadContextRecord()
 	let slot = standardSlot(standardOutputStream)
 	let words = keep(testWordsBytes)
-	__Raw.storeWord(words, offset: testProcOffset, value: __Raw.loadWord(context, offset: contextProcOffset))
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testHolds"), argument: words)
-	while __Raw.loadAcquire(words, offset: testHeldOffset) == unset 'held'
+	__Raw.storeAddress(words, offset: testProcOffset, value: __Raw.loadAddress(context, offset: contextProcOffset))
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testHolds"), argument: words)
+	while __Raw.loadAcquireAt(words, offset: testHeldOffset) == unset 'held'
 		__Raw.spinPause()
 	end 'held'
 	failureListed()
-	writeText(slot, text: "after the listing: no processor\n" if __Raw.loadWord(context, offset: contextProcOffset) == noProc else "after the listing: a processor\n")
+	writeText(slot, text: "after the listing: no processor\n" if __Raw.loadAddress(context, offset: contextProcOffset) == __Raw.nullAddress() else "after the listing: a processor\n")
 	enterBlocking()
 	exitBlocking()
-	__Raw.storeRelease(__Raw.loadWord(context, offset: contextGreenOffset), offset: greenPreemptOffset, value: set)
+	__Raw.storeReleaseAt(__Raw.loadAddress(context, offset: contextGreenOffset), offset: greenPreemptOffset, value: set)
 	preemptionPoint()
 	writeText(slot, text: "the call and the ask ended\n")
 	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
@@ -45,16 +45,16 @@ function main() returns ExitCode
 end 'main'
 
 // testHolds has the exit claim until the monitor, which it lets go once the failure waits for the claim, has taken main's processor.
-function testHolds(context Count)
+function testHolds(context __Address)
 	let scheduler = schedulerOf(context)
 	let words = testThreadArgument(context)
 	lock(scheduler, offset: schedExitClaimOffset)
-	__Raw.storeRelease(words, offset: testHeldOffset, value: set)
+	__Raw.storeReleaseAt(words, offset: testHeldOffset, value: set)
 	while not exitClaimWaited(scheduler) 'waited'
 		__Raw.spinPause()
 	end 'waited'
 	releaseMonitor(scheduler)
-	while __Raw.loadAcquire(__Raw.loadWord(words, offset: testProcOffset), offset: procStatusOffset) == procSyscall 'taken'
+	while __Raw.loadAcquireAt(__Raw.loadAddress(words, offset: testProcOffset), offset: procStatusOffset) == procSyscall 'taken'
 		__Raw.spinPause()
 	end 'taken'
 	unlock(scheduler, offset: schedExitClaimOffset)

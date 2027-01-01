@@ -90,22 +90,22 @@ function trial(label String, pastBound bool, flags Count, rendezvous Count)
 	let short = testShortTreeEnd if pastBound else 0
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldChildListed or short)
 	let record = alloc(runRecordBytes)
-	__Raw.storeWord(record, offset: runFlagsOffset, value: flags)
-	__Raw.storeWord(record, offset: runDeadlineOffset, value: runReachedMs if pastBound else runUnreachedMs)
-	__Raw.storeWord(record, offset: runRendezvousOffset, value: rendezvous)
-	__Raw.storeWord(record, offset: runReaperOffset, value: 0)
-	__Raw.storeWord(record, offset: runBetweenOffset, value: set if pastBound else unset)
+	__Raw.storeWordAt(record, offset: runFlagsOffset, value: flags)
+	__Raw.storeWordAt(record, offset: runDeadlineOffset, value: runReachedMs if pastBound else runUnreachedMs)
+	__Raw.storeWordAt(record, offset: runRendezvousOffset, value: rendezvous)
+	__Raw.storeWordAt(record, offset: runReaperOffset, value: 0)
+	__Raw.storeWordAt(record, offset: runBetweenOffset, value: set if pastBound else unset)
 	let runner = greenSpawn(__Raw.codeAddress("runChildMain"))
-	greenSetArgument(runner, index: 0, value: record)
-	greenReady(runner)
-	var member = noMember
+	greenSetArgument(runner, index: 0, value: __Raw.addressBits(record))
+	greenReady(__Raw.addressFromBits(runner))
+	var member = __Raw.nullAddress()
 	var memberOpen = noHandle
 	var between = noShell
 	var starter = noShell
 	var settled = false
 	var adopted = false
 	while awaitHeld(testHoldChildListed) 'holds'
-		if member == noMember 'first'
+		if member == __Raw.nullAddress() 'first'
 			member = memberMet(rendezvous, step: "{label}: the member of the second shell")
 			memberOpen = opened(memberPid(member))
 			starter = decimalOf(memberSaid(member))
@@ -126,20 +126,20 @@ function trial(label String, pastBound bool, flags Count, rendezvous Count)
 			starter = noShell
 		end 'last'
 		if starter == noShell and not settled 'moved'
-			adopted = parentOf(memberPid(member)) == __Raw.loadAcquire(record, offset: runReaperOffset)
+			adopted = parentOf(memberPid(member)) == __Raw.loadAcquireAt(record, offset: runReaperOffset)
 			settled = true
 		end 'moved'
 		letHeldGo()
 	end 'holds'
 	_ = greenAwait(runner)
-	let kind = __Raw.loadWord(record, offset: runKindOffset)
-	print("{label}: the run reached its deadline: {__Raw.loadWord(record, offset: runHeldOffset) != 0}\n")
+	let kind = __Raw.loadWordAt(record, offset: runKindOffset)
+	print("{label}: the run reached its deadline: {__Raw.loadWordAt(record, offset: runHeldOffset) != 0}\n")
 	if pastBound then print("{label}: part of its tree outlived the deadline's end: {kind == resultTreeNotEnded}\n")
 	print("{label}: its member was the reaper's child once its shell had ended: {adopted}\n")
-	let running = member != noMember and not openHasEnded(memberOpen)
+	let running = member != __Raw.nullAddress() and not openHasEnded(memberOpen)
 	print("{label}: its member is running: {running}\n")
 	if running then _ = signalProcess(memberPid(member), signal: linuxSigkill)
-	if member != noMember 'met'
+	if member != __Raw.nullAddress() 'met'
 		osProcessClose(memberOpen)
 		memberLetGo(member)
 	end 'met'

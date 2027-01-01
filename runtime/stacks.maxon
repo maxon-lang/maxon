@@ -25,10 +25,12 @@ function stackClassBytes(class Count) returns Count
 	return shiftedUp(stackClassUnit, bits: class)
 end 'stackClassBytes'
 
-// stackSpan is the span of the stack of a class that starts at an address, its lowest.
-function stackSpan(low Count, class Count) returns Count
-	return __Raw.wrappingAdd(low, right: stackClassBytes(class)) or class
-end 'stackSpan'
+#if not os(Wasi)
+	// stackSpan is the span of the stack of a class that starts at an address, its lowest.
+	function stackSpan(low Count, class Count) returns Count
+		return __Raw.wrappingAdd(low, right: stackClassBytes(class)) or class
+	end 'stackSpan'
+#endif
 
 function stackClass(span Count) returns Count
 	return span and stackClassMask
@@ -48,33 +50,37 @@ end 'spanLow'
 
 // switchedStackSpan is the span of a green thread's stack, or of its last, by its switch record, which outlives the stack: a thread off the
 // stack that names the green thread keeps no other from running it to its end (leaveGreen).
-function switchedStackSpan(g Count) returns Count
-	return __Raw.loadAcquire(__Raw.wrappingAdd(g, right: greenSwitchOffset), offset: stackRecordSpanOffset)
+function switchedStackSpan(g __Address) returns Count
+	return __Raw.loadAcquireAt(__Raw.displace(g, bytes: greenSwitchOffset), offset: stackRecordSpanOffset)
 end 'switchedStackSpan'
 
-// stackLimit is the limit of a stack of a span: what lies between it and the stack's low end is for what a function that passed its check takes
-// under it, for the hand-written code under that and, on Windows, for the frame that the system's dispatch of an exception writes under the
-// stack pointer.
-function stackLimit(span Count) returns Count
-	#if os(Windows)
-		return __Raw.wrappingAdd(spanLow(span), right: __Raw.wrappingAdd(dispatchRoom(), right: stackUnderLimitBytes))
-	#else
-		return __Raw.wrappingAdd(spanLow(span), right: stackUnderLimitBytes)
-	#endif
-end 'stackLimit'
+#if not os(Wasi)
+	// stackLimit is the limit of a stack of a span: what lies between it and the stack's low end is for what a function that passed its check takes
+	// under it, for the hand-written code under that and, on Windows, for the frame that the system's dispatch of an exception writes under the
+	// stack pointer.
+	function stackLimit(span Count) returns Count
+		#if os(Windows)
+			return __Raw.wrappingAdd(spanLow(span), right: __Raw.wrappingAdd(dispatchRoom(), right: stackUnderLimitBytes))
+		#else
+			return __Raw.wrappingAdd(spanLow(span), right: stackUnderLimitBytes)
+		#endif
+	end 'stackLimit'
 
-// limitStack sets the limit in the record of a stack. It is the one place that does.
-function limitStack(record Count, limit Count)
-	__Raw.storeWord(record, offset: stackRecordLimitOffset, value: limit)
-end 'limitStack'
+	// limitStack sets the limit in the record of a stack. It is the one place that does.
+	function limitStack(record Count, limit Count)
+		__Raw.storeWord(record, offset: stackRecordLimitOffset, value: limit)
+	end 'limitStack'
+#endif
 
 // everyCheck is a limit that no stack pointer is above, so that every check comes to rt.moreStack.
 let everyCheck = 0xFFFFFFFFFFFFFFFF as Count
 
-// stackMoves is how many entry checks of a thread come between two moves, as MAXON_MOVE_STACKS says, or 0 where stacks move only to grow.
-function stackMoves(scheduler Count) returns Count
-	return __Raw.loadAcquire(scheduler, offset: schedMoveStacksOffset)
-end 'stackMoves'
+#if not os(Wasi)
+	// stackMoves is how many entry checks of a thread come between two moves, as MAXON_MOVE_STACKS says, or 0 where stacks move only to grow.
+	function stackMoves(scheduler Count) returns Count
+		return __Raw.loadAcquire(scheduler, offset: schedMoveStacksOffset)
+	end 'stackMoves'
+#endif
 
 // How far a move of a stack is (contextMovingOffset). While the words are copied, the old stack is the green thread's as it was, and a
 // walk of it finds all of it. Only a stop that came at a return meanwhile would change a word that is copied already (stopFinding). While
@@ -178,7 +184,7 @@ let stackChanges = 2 as Count
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		if g == noGreen then runtimeFatal(checkFailed)
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let span = switchedStackSpan(g)
+		let span = switchedStackSpan(__Raw.addressFromBits(g))
 		let moves = stackMoves(scheduler)
 		let below = moves != 0 and noteAsker(context, g: g, wanted: wanted, lowest: lowest, top: spanEnd(span))
 		let fits = hasRoom(span, wanted: wanted, top: spanEnd(span))
@@ -191,8 +197,8 @@ let stackChanges = 2 as Count
 			if moves == 0 then runtimeFatal(checkFailed)
 			// A signal comes as a call into the system returns, which most of a move is, and no stop is taken in one: a green thread that moved at
 			// every check would hardly ever be stopped. So one that is asked to stop stays where it is, until the ask has changed a return of it.
-			if askPending(g) and __Raw.loadWord(g, offset: greenReturnSlotOffset) == noReturnSlot then return 0
-			if addWord(context, offset: contextMoveChecksOffset, change: 1) < moves then return 0
+			if askPending(__Raw.addressFromBits(g)) and __Raw.loadWord(g, offset: greenReturnSlotOffset) == noReturnSlot then return 0
+			if addWord(__Raw.addressFromBits(context), offset: contextMoveChecksOffset, change: 1) < moves then return 0
 			// No growth comes under a function that asked for its whole depth, so no move of the mode's does.
 			if below and underAsked(context, g: g, wanted: wanted, lowest: lowest, top: spanEnd(span)) then return 0
 		end 'fits'
@@ -208,7 +214,7 @@ let stackChanges = 2 as Count
 	// apart. It gives it up in a frozen world too, which an end does not (putOtherStack): the dump reads no stack that a move leaves
 	// (dumpGreenStack).
 	function goneOver(context Count, scheduler Count, g Count, class Count, lowest Count) returns Count
-		let span = switchedStackSpan(g)
+		let span = switchedStackSpan(__Raw.addressFromBits(g))
 		let error = systemError()
 		let distance = stackMoved(context, g: g, onto: takeStack(context, scheduler: scheduler, class: class), lowest: lowest)
 		if stackMoves(scheduler) != 0 'moved'
@@ -248,7 +254,7 @@ let stackChanges = 2 as Count
 	// is the one point that each green thread which waits passes: its frames are few there, and no other thread runs it before it is over. The
 	// status still says that it runs, so a ready that comes meanwhile is its permit (markReady).
 	function shrinkStack(clock Count, g Count)
-		__Raw.storeWord(g, offset: greenShrinkRestOffset, value: __Raw.wrappingAdd(clock, right: shiftedUp(spanBytes(switchedStackSpan(g)), bits: shrinkRestShift)))
+		__Raw.storeWord(g, offset: greenShrinkRestOffset, value: __Raw.wrappingAdd(clock, right: shiftedUp(spanBytes(switchedStackSpan(__Raw.addressFromBits(g))), bits: shrinkRestShift)))
 		_ = __Raw.moveStack(__Raw.codeAddress("stackShrunk"), arg1: g)
 	end 'shrinkStack'
 
@@ -257,12 +263,12 @@ let stackChanges = 2 as Count
 		let context = __Raw.threadContext()
 		let words = __Raw.frameBuffer(callWordsBytes)
 		freeSpare(greenArea(g), own: false, words: words)
-		let span = switchedStackSpan(g)
+		let span = switchedStackSpan(__Raw.addressFromBits(g))
 		let unneeded = limitedAtMiddle(greenArea(g), span: span)
 		let class = shrunkClass(span, lowest: lowest, unneeded: unneeded)
 		// Next to nothing of a stack that was never needed is copied, and no growth went before.
 		if unneeded and class != stackClass(span) then __Raw.storeWord(g, offset: greenShrinkRestOffset, value: 0)
-		if class == firstStackClass() and not linkedArea(g) 'least'
+		if class == firstStackClass() and not linkedArea(__Raw.addressFromBits(g)) 'least'
 			__Raw.storeWord(g, offset: greenShrinkAtOffset, value: neverShrinks)
 		end 'least' else 'more'
 			mayShrink(g)
@@ -384,7 +390,7 @@ let stackChanges = 2 as Count
 	// stack.
 	function stackOverflowed()
 		let context = __Raw.threadContext()
-		panicFrom(fullStack if __Raw.loadWord(context, offset: contextGreenOffset) != noGreen else noRegisters, message: "stack overflow")
+		panicFrom(__Raw.addressFromBits(fullStack if __Raw.loadWord(context, offset: contextGreenOffset) != noGreen else noRegisters), message: "stack overflow")
 	end 'stackOverflowed'
 
 	// stackMoved copies what the running green thread's stack holds from lowest up to the same place under the top of another stack, has all
@@ -393,7 +399,7 @@ let stackChanges = 2 as Count
 	function stackMoved(context Count, g Count, onto Count, lowest Count) returns Count
 		let record = greenArea(g)
 		let system = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
-		let top = spanEnd(switchedStackSpan(g))
+		let top = spanEnd(switchedStackSpan(__Raw.addressFromBits(g)))
 		let distance = __Raw.wrappingSub(spanEnd(onto), right: top)
 		let door = __Raw.loadWord(system, offset: systemRecordSpOffset)
 		let caller = __Raw.loadWord(system, offset: systemRecordFpOffset)
@@ -425,7 +431,7 @@ let stackChanges = 2 as Count
 	// moveStacksReady makes the ring of the stacks that moves leave, before main runs, where MAXON_MOVE_STACKS is set.
 	function moveStacksReady(scheduler Count, moves Count)
 		if moves == 0 then return
-		__Raw.storeWord(scheduler, offset: schedRetiredStacksOffset, value: keep(retiredRingBytes))
+		__Raw.storeWord(scheduler, offset: schedRetiredStacksOffset, value: __Raw.addressBits(keep(retiredRingBytes)))
 		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: moves)
 		keepMoveCountFile(scheduler)
 	end 'moveStacksReady'
@@ -433,12 +439,12 @@ let stackChanges = 2 as Count
 	// keepMoveCountFile keeps the path that MAXON_MOVE_COUNT_FILE names for the end of the run, where it names one.
 	function keepMoveCountFile(scheduler Count)
 		let text = environmentText(moveCountFileVariable)
-		if text == noBox then return
-		let length = terminatedLength(text)
+		if text == __Raw.nullAddress() then return
+		let length = terminatedLength(__Raw.addressBits(text))
 		if length != 0 'named'
-			let box = keep(__Raw.wrappingAdd(length, right: wordBytes))
+			let box = __Raw.addressBits(keep(__Raw.wrappingAdd(length, right: wordBytes)))
 			__Raw.storeWord(box, offset: 0, value: length)
-			copyBytes(text, target: __Raw.wrappingAdd(box, right: wordBytes), count: length)
+			copyBytes(text, target: __Raw.addressFromBits(__Raw.wrappingAdd(box, right: wordBytes)), count: length)
 			__Raw.storeWord(scheduler, offset: schedMoveCountFileOffset, value: box)
 		end 'named'
 		freeUncounted(text)
@@ -457,8 +463,8 @@ let stackChanges = 2 as Count
 		let file = openLogFile(__Raw.wrappingAdd(box, right: wordBytes), length: __Raw.loadWord(box, offset: 0), osErrorAddress: __Raw.addressOf(error))
 		if file == 0 then return
 		let slot = __Raw.frameBuffer(slotBytes * wordBytes)
-		initSlot(slot, handle: file)
-		_ = writeSlot(slot, data: word, length: wordBytes)
+		initSlot(__Raw.addressFromBits(slot), handle: file)
+		_ = writeSlot(__Raw.addressFromBits(slot), data: __Raw.addressFromBits(word), length: wordBytes)
 	end 'writeMoveCount'
 
 	// retireStack puts the stack of a span that nobody has any more, a dump neither, out of everybody's reach, so that a use of an address of
@@ -474,20 +480,22 @@ let stackChanges = 2 as Count
 	end 'retireStack'
 #endif
 
-// stackIs has the record of a green thread's stack be of the stack of a span, with the limit that its checks meet. The span is what others
-// look at (switchedStackSpan), a door too (backend/workerstack.maxon), and is written whole. The bounds are the
-// thread's own to read, for its wipe and in the handler of its fault on Windows: between two of these stores they hold nothing, and never what
-// lies from the low end of one stack to the high end of the other. No order of these stores helps a reader that another processor runs
-// beside them, which loads one word before them and one after.
-function stackIs(record Count, span Count, limit Count)
-	__Raw.storeRelease(record, offset: switchStackBaseOffset, value: 0)
-	__Raw.storeRelease(record, offset: switchStackLowOffset, value: spanLow(span))
-	__Raw.storeRelease(record, offset: switchStackBaseOffset, value: spanEnd(span))
-	__Raw.storeRelease(record, offset: stackRecordSpanOffset, value: span)
-	limitStack(record, limit: limit)
-end 'stackIs'
+#if not os(Wasi)
+	// stackIs has the record of a green thread's stack be of the stack of a span, with the limit that its checks meet. The span is what others
+	// look at (switchedStackSpan), a door too (backend/workerstack.maxon), and is written whole. The bounds are the
+	// thread's own to read, for its wipe and in the handler of its fault on Windows: between two of these stores they hold nothing, and never what
+	// lies from the low end of one stack to the high end of the other. No order of these stores helps a reader that another processor runs
+	// beside them, which loads one word before them and one after.
+	function stackIs(record Count, span Count, limit Count)
+		__Raw.storeRelease(record, offset: switchStackBaseOffset, value: 0)
+		__Raw.storeRelease(record, offset: switchStackLowOffset, value: spanLow(span))
+		__Raw.storeRelease(record, offset: switchStackBaseOffset, value: spanEnd(span))
+		__Raw.storeRelease(record, offset: stackRecordSpanOffset, value: span)
+		limitStack(record, limit: limit)
+	end 'stackIs'
 
-// movedLimit is the limit of a stack of a span, or everyCheck where stacks move.
-function movedLimit(scheduler Count, span Count) returns Count
-	return stackLimit(span) if stackMoves(scheduler) == 0 else everyCheck
-end 'movedLimit'
+	// movedLimit is the limit of a stack of a span, or everyCheck where stacks move.
+	function movedLimit(scheduler Count, span Count) returns Count
+		return stackLimit(span) if stackMoves(scheduler) == 0 else everyCheck
+	end 'movedLimit'
+#endif

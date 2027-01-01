@@ -216,11 +216,11 @@
 		if rate < mxcpuMinRate or rate > mxcpuMaxRate then runtimeFatalNumbered("a CPU profile takes from 1 to 1000 samples a second, not ", n: rate, rest: "")
 		let room = pagesTaken(profilePathBytes)
 		let bytes = __Raw.stringBytes(path)
-		let length = lesser(pathExtentOf(bytes, length: __Raw.stringLength(path)), right: profilePathMost)
+		let length = lesser(pathExtentOf(__Raw.addressFromBits(bytes), length: __Raw.stringLength(path)), right: profilePathMost)
 		#if os(Windows)
-			_ = utf16FromUtf8(bytes, byteLength: length, dst: room)
+			_ = utf16FromUtf8(__Raw.addressFromBits(bytes), byteLength: length, dst: __Raw.addressFromBits(room))
 		#else
-			if length != 0 then copyBytes(bytes, target: room, count: length)
+			if length != 0 then copyBytes(__Raw.addressFromBits(bytes), target: __Raw.addressFromBits(room), count: length)
 		#endif
 		#if os(macOS)
 			let started = profileGate(room, rate: rate)
@@ -251,7 +251,7 @@
 				if address == 0 then break 'functions'
 				__Raw.storeWord(lateWordAt(functions, index: left), offset: 0, value: address)
 				left = __Raw.wrappingSub(left, right: 1)
-				name = __Raw.wrappingAdd(name, right: __Raw.wrappingAdd(cLength(name), right: 1))
+				name = __Raw.wrappingAdd(name, right: __Raw.wrappingAdd(cLength(__Raw.addressFromBits(name)), right: 1))
 			end 'functions'
 			exitBlocking()
 			if left == 0 'whole'
@@ -261,7 +261,7 @@
 			if rate == noProfileRate 'asked'
 				let slot = standardError()
 				writeText(slot, text: cpuProfileLackStart)
-				_ = writeSlot(slot, data: name, length: cLength(name))
+				_ = writeSlot(slot, data: __Raw.addressFromBits(name), length: cLength(__Raw.addressFromBits(name)))
 				writeText(slot, text: cpuProfileLackEnd)
 				exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
 			end 'asked'
@@ -277,7 +277,7 @@
 		// MAXON_CPU_PROFILE asks for in the value at from, where rate is noProfileRate, or one of the program's into the path there.
 		function profileDoor(from Count, rate Count) returns (CpuProfileStart, Count)
 			if rate != noProfileRate then return startProfileInto(from, rate: rate)
-			profileAsked(from, length: cLength(from))
+			profileAsked(from, length: cLength(__Raw.addressFromBits(from)))
 			return (CpuProfileStart.started, 0)
 		end 'profileDoor'
 	#endif
@@ -306,8 +306,8 @@
 		#endif
 		__Raw.storeWord(profile, offset: cpuProfileFileOffset, value: file)
 		__Raw.storeWord(profile, offset: cpuProfileErrorOffset, value: 0)
-		noteclear(profile, offset: cpuProfileWakeOffset)
-		noteclear(profile, offset: cpuProfileDoneOffset)
+		noteclear(__Raw.addressFromBits(profile), offset: cpuProfileWakeOffset)
+		noteclear(__Raw.addressFromBits(profile), offset: cpuProfileDoneOffset)
 		let started = monotonicNanos()
 		__Raw.storeWord(profile, offset: cpuProfileStartedOffset, value: started)
 		__Raw.storeWord(profile, offset: cpuProfileEndedOffset, value: 0)
@@ -321,7 +321,7 @@
 		// The writer comes after the mark, which it takes away where a write fails.
 		let starter = __Raw.threadContext()
 		setProfileRate(profile, rate: rate, apart: starter)
-		startRuntimeThread(schedulerOfThread(), thread: writer)
+		startRuntimeThread(__Raw.addressBits(schedulerOfThread()), thread: writer)
 		#if os(Windows) or os(macOS)
 			startProfileTicker(profile, ticker: ticker)
 		#endif
@@ -402,14 +402,14 @@
 			_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
 		#else
 			let value = takeVariableAtStart(cpuProfileVariable)
-			if value == noBox then return
+			if value == __Raw.nullAddress() then return
 			#if os(macOS)
-				if profileCharacter(value) == 0 then return
-				_ = profileGate(value, rate: noProfileRate)
+				if profileCharacter(__Raw.addressBits(value)) == 0 then return
+				_ = profileGate(__Raw.addressBits(value), rate: noProfileRate)
 			#else
 				let length = cLength(value)
 				if length == 0 then return
-				profileAsked(value, length: length)
+				profileAsked(__Raw.addressBits(value), length: length)
 			#endif
 		#endif
 	end 'cpuProfileAtStart'
@@ -454,12 +454,12 @@
 			let shown = __Raw.frameBuffer(refusalShownBytes * maxUtf8BytesPerUnit)
 			// By no function of the heap's file, which a program without a heap does not link.
 			let shownUnits = length if length < refusalShownBytes else refusalShownBytes
-			let shownBytes = utf8FromUtf16(value, units: shownUnits, dst: shown)
+			let shownBytes = utf8FromUtf16(__Raw.addressFromBits(value), units: shownUnits, dst: __Raw.addressFromBits(shown))
 		#else
 			let shown = value
 			let shownBytes = length
 		#endif
-		refuseVariable(prefix, value: shown, length: shownBytes, tail: tail, osError: osError)
+		refuseVariable(prefix, value: __Raw.addressFromBits(shown), length: shownBytes, tail: tail, osError: osError)
 	end 'refuseSystemValue'
 
 	// secureExecution is whether the system says that the process has privileges that its starter has not, as of a set-user-id or
@@ -486,7 +486,7 @@
 	// profileCharacter is the byte of the variable's value at an address, or on Windows the unit.
 	function profileCharacter(address Count) returns Count
 		#if os(Windows)
-			return unitAt(address, index: 0)
+			return unitAt(__Raw.addressFromBits(address), index: 0)
 		#else
 			return __Raw.loadByte(address, offset: 0) as Count
 		#endif
@@ -504,14 +504,14 @@
 			stopProfileTicker(profile)
 		#endif
 		__Raw.storeWord(profile, offset: cpuProfileEndedOffset, value: monotonicNanos())
-		notewakeup(profile, offset: cpuProfileWakeOffset)
+		notewakeup(__Raw.addressFromBits(profile), offset: cpuProfileWakeOffset)
 		enterBlocking()
-		notesleep(profile, offset: cpuProfileDoneOffset)
+		notesleep(__Raw.addressFromBits(profile), offset: cpuProfileDoneOffset)
 		exitBlocking()
 		let osError = __Raw.loadWord(profile, offset: cpuProfileErrorOffset)
 		unmapRing(profile)
 		// Before the unlock's look at the word of the program's end, which stores that word before it looks at this one (profileEndLock).
-		storeSequential(profile, offset: cpuProfileRunsOffset, value: unset)
+		storeSequential(__Raw.addressFromBits(profile), offset: cpuProfileRunsOffset, value: unset)
 		profileUnlock(profile)
 		return (CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed, osError)
 	end 'stopCpuProfile'
@@ -528,7 +528,7 @@
 		let (started, osError) = startCpuProfile(path, rate: mxcpuDefaultRate)
 		#if os(macOS)
 			if osError == macosEnosys 'lacking'
-				succeed(errorAddress)
+				succeed(__Raw.addressFromBits(errorAddress))
 				return ownProfileUnsupported
 			end 'lacking'
 		#endif
@@ -539,7 +539,7 @@
 	// cpuProfileStop is CpuProfile.stop: whether a profile that the program itself started ran.
 	function cpuProfileStop(errorAddress Count) returns bool
 		let (stopped, osError) = stopCpuProfile()
-		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+		endWithCase(__Raw.addressFromBits(errorAddress), osError: osError, errorCase: managedFileWriteFailed)
 		return stopped != CpuProfileStop.noneRan
 	end 'cpuProfileStop'
 
@@ -575,7 +575,7 @@
 		__Raw.storeRelease(profile, offset: cpuProfileMarkOffset, value: noProfileMark)
 		unlockSamples(profile)
 		__Raw.storeWord(profile, offset: cpuProfileStatusOffset, value: status)
-		notewakeup(profile, offset: cpuProfileWakeOffset)
+		notewakeup(__Raw.addressFromBits(profile), offset: cpuProfileWakeOffset)
 		var due = endingNotDue
 		while not noteIsWoken(profile, offset: cpuProfileDoneOffset) 'writes'
 			if profileEndTries(status) 'bound'
@@ -599,7 +599,7 @@
 	function profileEndTries(status Count) returns bool
 		if status == mxcpuStatusAborted then return true
 		let scheduler = schedulerOfThread()
-		return scheduler != noScheduler and exitClaimWaited(scheduler)
+		return scheduler != __Raw.nullAddress() and exitClaimWaited(scheduler)
 	end 'profileEndTries'
 
 	// profileLocked takes the profile's lock for a start or a stop where a profile runs or runs none, as runs says, and is whether it did. The one that
@@ -615,7 +615,7 @@
 	// profileLock and profileUnlock take and give the profile's lock, the runtime's mutex: a stop waits for the writer with it held, so who waits
 	// for it parks. A program without the scheduler has no one to park, and the link puts the two after them in their place there.
 	function profileLock(profile Count)
-		mutexLock(profile, offset: cpuProfileMutexOffset)
+		mutexLock(__Raw.addressFromBits(profile), offset: cpuProfileMutexOffset)
 	end 'profileLock'
 
 	function profileUnlock(profile Count)
@@ -623,7 +623,7 @@
 			__Raw.storeRelease(profile, offset: cpuProfileEndLockOffset, value: endHasLock)
 			return
 		end 'left'
-		mutexUnlock(profile, offset: cpuProfileMutexOffset)
+		mutexUnlock(__Raw.addressFromBits(profile), offset: cpuProfileMutexOffset)
 	end 'profileUnlock'
 
 	function profileLockAlone(profile Count)
@@ -644,18 +644,18 @@
 	function profileEndLock(profile Count, status Count) returns Count
 		if __Raw.loadAcquire(profile, offset: cpuProfileEndLockOffset) == endHasLock then return unset
 		var due = endingNotDue
-		var has = mutexTryLock(profile, offset: cpuProfileMutexOffset)
+		var has = mutexTryLock(__Raw.addressFromBits(profile), offset: cpuProfileMutexOffset)
 		if not has 'held'
 			if status == mxcpuStatusAborted then return unset
 			let scheduler = schedulerOfThread()
-			leaveProcForGood(__Raw.threadContext())
-			storeSequential(profile, offset: cpuProfileEndLockOffset, value: endWaitsForLock)
+			leaveProcForGood(__Raw.addressFromBits(__Raw.threadContext()))
+			storeSequential(__Raw.addressFromBits(profile), offset: cpuProfileEndLockOffset, value: endWaitsForLock)
 			while not has 'waits'
 				let written = stopAwaitsWriter(profile)
 				if written and noteIsWoken(profile, offset: cpuProfileDoneOffset) then return unset
-				if endingWaitOver(scheduler, lost: not written or exitClaimWaited(scheduler), dueAddress: __Raw.addressOf(due)) then return unset
+				if endingWaitOver(scheduler, lost: not written or exitClaimWaited(scheduler), dueAddress: __Raw.addressFromBits(__Raw.addressOf(due))) then return unset
 				threadNap(endingNapNanos)
-				has = __Raw.loadAcquire(profile, offset: cpuProfileEndLockOffset) == endHasLock or mutexTryLock(profile, offset: cpuProfileMutexOffset)
+				has = __Raw.loadAcquire(profile, offset: cpuProfileEndLockOffset) == endHasLock or mutexTryLock(__Raw.addressFromBits(profile), offset: cpuProfileMutexOffset)
 			end 'waits'
 		end 'held'
 		__Raw.storeRelease(profile, offset: cpuProfileEndLockOffset, value: endHasLock)
@@ -762,7 +762,7 @@
 
 	// profileThreads is the first of the threads that a profile samples, which contextAllNextOffset links: those that run green threads.
 	function profileThreads() returns Count
-		return __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
+		return __Raw.loadAcquire(__Raw.addressBits(schedulerOfThread()), offset: schedAllThreadsOffset)
 	end 'profileThreads'
 
 	// profileThreadsAlone is profileThreads in a program without the scheduler, which the link puts in its place: the main thread. The first start,
@@ -771,7 +771,7 @@
 		let main = __Raw.mainContextAddress()
 		if __Raw.loadAcquire(main, offset: contextProfileMarkOffset) != noProfileMark then return main
 		initThreadOn(noScheduler, context: main, block: semaMade(pagesTaken(threadBlockBytes)))
-		setThreadIdentity(main)
+		setThreadIdentity(__Raw.addressFromBits(main))
 		openProfileWords(main)
 		return main
 	end 'profileThreadsAlone'
@@ -1069,7 +1069,7 @@
 		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		if __Raw.loadAcquire(context, offset: contextMovingOffset) == stackChanges then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
-		if recordedCall(context) then return sampleOfCall(context, g: g, stopped: stopped, into: into)
+		if recordedCall(__Raw.addressFromBits(context)) then return sampleOfCall(context, g: g, stopped: stopped, into: into)
 		var place = stoppedPlace(g, registers: registers)
 		var stackPointer = stoppedStackPointer(registers)
 		var frame = stoppedRegister(registers, register: SignalRegister.fp)
@@ -1188,7 +1188,7 @@
 		#if os(Windows) or os(macOS)
 			if offset == cpuProfileTickerOffset then code = __Raw.codeAddress("profileTickerMain")
 		#endif
-		return newRuntimeThread(schedulerOfThread(), code: code)
+		return newRuntimeThread(__Raw.addressBits(schedulerOfThread()), code: code)
 	end 'newProfileThread'
 
 	// newProfileThreadAlone is newProfileThread in a program without the scheduler, which the link puts in its place. The context and its block are
@@ -1230,7 +1230,7 @@
 		let profile = __Raw.cpuProfileAddress()
 		var error = 0 as Count
 		while error == 0 'writes'
-			let asked = notetsleep(profile, offset: cpuProfileWakeOffset, nanos: profileWritePeriod)
+			let asked = notetsleep(__Raw.addressFromBits(profile), offset: cpuProfileWakeOffset, nanos: profileWritePeriod)
 			_ = profileHook(profileHookThread, first: testHoldProfileWriter, second: testProfileWriterHeld)
 			error = ringTaken(profile)
 			if asked and error == 0 'asked'
@@ -1245,7 +1245,7 @@
 		#if os(Linux) or os(macOS)
 			blockEverySignal()
 		#endif
-		notewakeup(profile, offset: cpuProfileDoneOffset)
+		notewakeup(__Raw.addressFromBits(profile), offset: cpuProfileDoneOffset)
 	end 'profileWriterMain'
 
 	// profileFileClosed closes the file and gives 0 or the errno of a write whose failure the file system kept for the close. A close that a
@@ -1395,7 +1395,7 @@
 	// profileDuration is the time from the profile's start to its stop, or to now where no stop has said when it was.
 	function profileDuration(context Count, profile Count) returns Count
 		var ended = __Raw.loadWord(profile, offset: cpuProfileEndedOffset)
-		if ended == 0 then ended = nanotime(context)
+		if ended == 0 then ended = nanotime(__Raw.addressFromBits(context))
 		return __Raw.wrappingSub(ended, right: __Raw.loadWord(profile, offset: cpuProfileStartedOffset))
 	end 'profileDuration'
 
@@ -1469,7 +1469,7 @@
 
 	// cpuProfileAtStart refuses the variable, since the system has no other thread and no signal that could sample the program.
 	function cpuProfileAtStart()
-		let room = __Raw.frameBuffer(refusalShownBytes)
+		let room = __Raw.frameBufferAt(refusalShownBytes)
 		let length = heldValueBytes(cpuProfileVariable, room: room, capacity: refusalShownBytes)
 		if length != 0 then refuseVariable(cpuProfileRefusalPrefix, value: room, length: length, tail: cpuProfileSystemTail)
 	end 'cpuProfileAtStart'

@@ -131,7 +131,7 @@
 		if port != 0 then closeExceptionPort(port)
 		let task = __Raw.loadWord(record, offset: claimTaskOffset)
 		if task != 0 then _ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: task)
-		freeUncounted(record)
+		freeUncounted(__Raw.addressFromBits(record))
 	end 'claimFreed'
 
 	// abandonedClaim gives back what a claim that failed part of the way holds, which has no event entry yet, and gives 0, the
@@ -150,25 +150,25 @@
 	function claimExceptions(task Count) returns Count
 		let own = machResult(__Raw.callImport0("mach_task_self"))
 		let record = allocUncounted(claimRecordBytes)
-		__Raw.storeWord(record, offset: claimPortOffset, value: 0)
-		__Raw.storeWord(record, offset: claimTaskOffset, value: 0)
-		__Raw.storeWord(record, offset: claimCountOffset, value: 0)
-		if machResult(__Raw.callImport4("mach_port_mod_refs", arg1: own, arg2: task, arg3: macosMachPortRightSend, arg4: 1)) != machSuccessCode then return abandonedClaim(record)
-		__Raw.storeWord(record, offset: claimTaskOffset, value: task)
+		__Raw.storeWord(__Raw.addressBits(record), offset: claimPortOffset, value: 0)
+		__Raw.storeWord(__Raw.addressBits(record), offset: claimTaskOffset, value: 0)
+		__Raw.storeWord(__Raw.addressBits(record), offset: claimCountOffset, value: 0)
+		if machResult(__Raw.callImport4("mach_port_mod_refs", arg1: own, arg2: task, arg3: macosMachPortRightSend, arg4: 1)) != machSuccessCode then return abandonedClaim(__Raw.addressBits(record))
+		__Raw.storeWord(__Raw.addressBits(record), offset: claimTaskOffset, value: task)
 		var name = 0 as Count
-		if machResult(__Raw.callImport3("mach_port_allocate", arg1: own, arg2: macosMachPortRightReceive, arg3: __Raw.addressOf(name))) != machSuccessCode then return abandonedClaim(record)
+		if machResult(__Raw.callImport3("mach_port_allocate", arg1: own, arg2: macosMachPortRightReceive, arg3: __Raw.addressOf(name))) != machSuccessCode then return abandonedClaim(__Raw.addressBits(record))
 		let port = machResult(name)
 		if machResult(__Raw.callImport4("mach_port_insert_right", arg1: own, arg2: port, arg3: port, arg4: macosMachMsgTypeMakeSend)) != machSuccessCode 'unsendable'
 			_ = __Raw.callImport4("mach_port_mod_refs", arg1: own, arg2: port, arg3: macosMachPortRightReceive, arg4: __Raw.wrappingSub(0, right: 1))
-			return abandonedClaim(record)
+			return abandonedClaim(__Raw.addressBits(record))
 		end 'unsendable'
-		__Raw.storeWord(record, offset: claimPortOffset, value: port)
-		if saveExceptionPorts(task, record: record) != machSuccessCode then return abandonedClaim(record)
+		__Raw.storeWord(__Raw.addressBits(record), offset: claimPortOffset, value: port)
+		if saveExceptionPorts(task, record: __Raw.addressBits(record)) != machSuccessCode then return abandonedClaim(__Raw.addressBits(record))
 		let set = machResult(__Raw.callImport5("task_set_exception_ports", arg1: task, arg2: macosExcMaskDebugger, arg3: port, arg4: macosExceptionDefaultCodes, arg5: macosArmThreadState64))
-		if set != machSuccessCode then return abandonedClaim(record)
+		if set != machSuccessCode then return abandonedClaim(__Raw.addressBits(record))
 		// An exception raised before the filter is added is reported as it is, and a wait looks at the port before it parks.
-		storeEntryKey(record, offset: claimEntryOffset, entry: portWatched(port))
-		return record
+		storeEntryKey(__Raw.addressBits(record), offset: claimEntryOffset, entry: portWatched(port))
+		return __Raw.addressBits(record)
 	end 'claimExceptions'
 
 	// portWatched gives the event entry of the Mach receive right named port, which eventForget gives back and which the
@@ -196,7 +196,7 @@
 				break 'open'
 			end 'holds'
 			// This wait's own count is the one.
-			if usersCount(entry, users: entryWaitingOffset) != 1 then panic("two coroutines wait for one port's message")
+			if usersCount(__Raw.addressFromBits(entry), users: entryWaitingOffset) != 1 then panic("two coroutines wait for one port's message")
 			let status = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
 			if status == eventReady then continue 'open'
 			answer = arrivalOf(status)
@@ -244,17 +244,17 @@
 	// its behavior and its flavor. It gives what task_get_exception_ports gave; a read that failed writes a count of 0.
 	function readExceptionPorts(task Count, out Count) returns Count
 		let record = allocUncounted(claimRecordBytes)
-		let read = saveExceptionPorts(task, record: record)
-		let count = __Raw.loadWord32(record, offset: claimCountOffset)
+		let read = saveExceptionPorts(task, record: __Raw.addressBits(record))
+		let count = __Raw.loadWord32(__Raw.addressBits(record), offset: claimCountOffset)
 		__Raw.storeWord(out, offset: 0, value: count)
 		for index in 0 upto macosExcTypesCount 'ports'
 			if index >= count then break 'ports'
 			let from = index * machWordBytes
 			let to = wordBytes + index * handlerWords * wordBytes
-			__Raw.storeWord(out, offset: to, value: __Raw.loadWord32(record, offset: claimMasksOffset + from))
-			__Raw.storeWord(out, offset: to + wordBytes, value: __Raw.loadWord32(record, offset: claimPortsOffset + from))
-			__Raw.storeWord(out, offset: to + 2 * wordBytes, value: __Raw.loadWord32(record, offset: claimBehaviorsOffset + from))
-			__Raw.storeWord(out, offset: to + 3 * wordBytes, value: __Raw.loadWord32(record, offset: claimFlavorsOffset + from))
+			__Raw.storeWord(out, offset: to, value: __Raw.loadWord32(__Raw.addressBits(record), offset: claimMasksOffset + from))
+			__Raw.storeWord(out, offset: to + wordBytes, value: __Raw.loadWord32(__Raw.addressBits(record), offset: claimPortsOffset + from))
+			__Raw.storeWord(out, offset: to + 2 * wordBytes, value: __Raw.loadWord32(__Raw.addressBits(record), offset: claimBehaviorsOffset + from))
+			__Raw.storeWord(out, offset: to + 3 * wordBytes, value: __Raw.loadWord32(__Raw.addressBits(record), offset: claimFlavorsOffset + from))
 		end 'ports'
 		freeUncounted(record)
 		return read
@@ -266,7 +266,7 @@
 	// than that it never ends.
 	function receivedWithin(buffer Count, port Count, timeoutMs Count) returns Count
 		let context = __Raw.threadContext()
-		let deadline = __Raw.wrappingAdd(nanotime(context), right: try timeoutMs * nanosPerMilli otherwise panic("a receive's time past a word of nanoseconds"))
+		let deadline = __Raw.wrappingAdd(nanotime(__Raw.addressFromBits(context)), right: try timeoutMs * nanosPerMilli otherwise panic("a receive's time past a word of nanoseconds"))
 		var millis = timeoutMs
 		while true 'receive'
 			let received = machResult(__Raw.callImport7("mach_msg", arg1: buffer, arg2: macosMachRcvMsg or macosMachRcvTimeout or macosMachRcvInterrupt, arg3: 0, arg4: exceptionBufferBytes, arg5: port, arg6: millis, arg7: ownPort))
@@ -283,26 +283,26 @@
 	function receiveException(port Count, event Count, timeoutMs Count) returns Count
 		let buffer = allocUncounted(exceptionBufferBytes)
 		enterBlocking()
-		let received = receivedWithin(buffer, port: port, timeoutMs: timeoutMs)
+		let received = receivedWithin(__Raw.addressBits(buffer), port: port, timeoutMs: timeoutMs)
 		exitBlocking()
 		if received != machSuccessCode 'none'
 			freeUncounted(buffer)
 			return received
 		end 'none'
-		let id = __Raw.loadWord32(buffer, offset: macosMachMsgIdOffset)
-		let size = __Raw.loadWord32(buffer, offset: macosMachMsgSizeOffset)
-		let descriptors = __Raw.loadWord32(buffer, offset: macosExceptionDescriptorsOffset)
-		let disposition = __Raw.loadWord32(buffer, offset: macosMachMsgBitsOffset) and macosMachMsgRemoteBitsMask
+		let id = __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosMachMsgIdOffset)
+		let size = __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosMachMsgSizeOffset)
+		let descriptors = __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosExceptionDescriptorsOffset)
+		let disposition = __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosMachMsgBitsOffset) and macosMachMsgRemoteBitsMask
 		if id != macosExceptionRaiseId or size < macosExceptionRequestBytes or descriptors != 2 or disposition != macosMachMsgTypeMoveSendOnce 'foreign'
 			panic("the debugger's exception port received a message that is no mach_exception_raise request: id {id}, {size} bytes, {descriptors} descriptors, reply disposition {disposition}")
 		end 'foreign'
-		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: __Raw.loadWord32(buffer, offset: macosExceptionTaskOffset))
-		let codes = __Raw.loadWord32(buffer, offset: macosExceptionCodeCountOffset)
-		__Raw.storeWord(event, offset: eventThreadOffset, value: __Raw.loadWord32(buffer, offset: macosExceptionThreadOffset))
-		__Raw.storeWord(event, offset: eventExceptionOffset, value: __Raw.loadWord32(buffer, offset: macosExceptionTypeOffset))
-		__Raw.storeWord(event, offset: eventCodeOffset, value: __Raw.loadWord(buffer, offset: macosExceptionCodesOffset) if codes > 0 else 0)
-		__Raw.storeWord(event, offset: eventSubcodeOffset, value: __Raw.loadWord(buffer, offset: macosExceptionCodesOffset + 8) if codes > 1 else 0)
-		__Raw.storeWord(event, offset: eventReplyOffset, value: __Raw.loadWord32(buffer, offset: macosMachMsgRemotePortOffset))
+		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosExceptionTaskOffset))
+		let codes = __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosExceptionCodeCountOffset)
+		__Raw.storeWord(event, offset: eventThreadOffset, value: __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosExceptionThreadOffset))
+		__Raw.storeWord(event, offset: eventExceptionOffset, value: __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosExceptionTypeOffset))
+		__Raw.storeWord(event, offset: eventCodeOffset, value: __Raw.loadWord(__Raw.addressBits(buffer), offset: macosExceptionCodesOffset) if codes > 0 else 0)
+		__Raw.storeWord(event, offset: eventSubcodeOffset, value: __Raw.loadWord(__Raw.addressBits(buffer), offset: macosExceptionCodesOffset + 8) if codes > 1 else 0)
+		__Raw.storeWord(event, offset: eventReplyOffset, value: __Raw.loadWord32(__Raw.addressBits(buffer), offset: macosMachMsgRemotePortOffset))
 		freeUncounted(buffer)
 		return machSuccessCode
 	end 'receiveException'
@@ -313,15 +313,15 @@
 	function replyException(reply Count, handled Count) returns Count
 		let message = allocUncounted(replyBufferBytes)
 		for word in 0 upto replyBufferBytes / wordBytes 'clear'
-			__Raw.storeWord(message, offset: word * wordBytes, value: 0)
+			__Raw.storeWord(__Raw.addressBits(message), offset: word * wordBytes, value: 0)
 		end 'clear'
-		__Raw.storeWord32(message, offset: macosMachMsgBitsOffset, value: macosMachMsgTypeMoveSendOnce)
-		__Raw.storeWord32(message, offset: macosMachMsgSizeOffset, value: macosExceptionReplyBytes)
-		__Raw.storeWord32(message, offset: macosMachMsgRemotePortOffset, value: reply)
-		__Raw.storeWord32(message, offset: macosMachMsgIdOffset, value: macosExceptionReplyId)
-		__Raw.storeWord(message, offset: macosExceptionReplyNdrOffset, value: macosExceptionReplyNdr)
-		__Raw.storeWord32(message, offset: macosExceptionReplyCodeOffset, value: machSuccessCode if handled != 0 else macosKernFailure)
-		let sent = machResult(__Raw.callImport7("mach_msg", arg1: message, arg2: macosMachSendMsg, arg3: macosExceptionReplyBytes, arg4: 0, arg5: ownPort, arg6: 0, arg7: ownPort))
+		__Raw.storeWord32(__Raw.addressBits(message), offset: macosMachMsgBitsOffset, value: macosMachMsgTypeMoveSendOnce)
+		__Raw.storeWord32(__Raw.addressBits(message), offset: macosMachMsgSizeOffset, value: macosExceptionReplyBytes)
+		__Raw.storeWord32(__Raw.addressBits(message), offset: macosMachMsgRemotePortOffset, value: reply)
+		__Raw.storeWord32(__Raw.addressBits(message), offset: macosMachMsgIdOffset, value: macosExceptionReplyId)
+		__Raw.storeWord(__Raw.addressBits(message), offset: macosExceptionReplyNdrOffset, value: macosExceptionReplyNdr)
+		__Raw.storeWord32(__Raw.addressBits(message), offset: macosExceptionReplyCodeOffset, value: machSuccessCode if handled != 0 else macosKernFailure)
+		let sent = machResult(__Raw.callImport7("mach_msg", arg1: __Raw.addressBits(message), arg2: macosMachSendMsg, arg3: macosExceptionReplyBytes, arg4: 0, arg5: ownPort, arg6: 0, arg7: ownPort))
 		freeUncounted(message)
 		return sent
 	end 'replyException'

@@ -44,12 +44,12 @@ function hasAvx2() returns bool
 end 'hasAvx2'
 
 // find32 is the place of the first byte of the 32 at buf that is wanted, or 32.
-function find32(buf Count, wanted Byte) returns Word
+function find32(buf __Address, wanted Byte) returns Word
 	__Raw.avx2Level()
 	#if arch(x64)
 		let spread = (wanted as Count) * everyByteOne
 		let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
-		let hits = __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern))
+		let hits = __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(buf, offset: 0), right: pattern))
 		if hits == 0 then return oneVectorBytes
 		return (__Builtins.trailingZeros(hits) / __Raw.vectorMatchStride()) as Word
 	#else
@@ -59,13 +59,13 @@ end 'find32'
 
 // find64 is the place of the first byte of the 64 at buf that is wanted, or 64: the two vectors are compared and tested together,
 // and only a hit has the mask of each taken.
-function find64(buf Count, wanted Byte) returns Word
+function find64(buf __Address, wanted Byte) returns Word
 	__Raw.avx2Level()
 	#if arch(x64)
 		let spread = (wanted as Count) * everyByteOne
 		let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
-		let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern)
-		let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 32), right: pattern)
+		let first = __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(buf, offset: 0), right: pattern)
+		let second = __Raw.vector256CompareBytesEqual(__Raw.vector256LoadAt(buf, offset: 32), right: pattern)
 		if __Raw.vector256MatchMask(__Raw.vector256Or(first, right: second)) == 0 then return twoVectorBytes
 		let inFirst = __Raw.vector256MatchMask(first)
 		if inFirst != 0 then return (__Builtins.trailingZeros(inFirst) / __Raw.vectorMatchStride()) as Word
@@ -76,15 +76,15 @@ function find64(buf Count, wanted Byte) returns Word
 end 'find64'
 
 // testFill makes the 64 bytes at buf the other byte but for the wanted one at the places first and second.
-function testFill(buf Count, first Index, second Index)
+function testFill(buf __Address, first Index, second Index)
 	for i in 0 upto 64 'bytes'
 		var value = otherByte
 		if i == first or i == second then value = wantedByte
-		__Raw.storeByte(buf, offset: i as Count, value: value)
+		__Raw.storeByteAt(buf, offset: i as Count, value: value)
 	end 'bytes'
 end 'testFill'
 
-function testPlaces32(buf Count) returns bool
+function testPlaces32(buf __Address) returns bool
 	__Raw.avx2Level()
 	var ok = true
 	for k in 0 upto 32 'places'
@@ -94,7 +94,7 @@ function testPlaces32(buf Count) returns bool
 	return ok
 end 'testPlaces32'
 
-function testPlaces64(buf Count) returns bool
+function testPlaces64(buf __Address) returns bool
 	__Raw.avx2Level()
 	var ok = true
 	for k in 0 upto 64 'places'
@@ -105,7 +105,7 @@ function testPlaces64(buf Count) returns bool
 end 'testPlaces64'
 
 // testFirstOfTwo puts a second hit at every place past the first, in the same vector and in the other, and the first is found.
-function testFirstOfTwo(buf Count) returns bool
+function testFirstOfTwo(buf __Address) returns bool
 	__Raw.avx2Level()
 	var ok = true
 	for k in 0 upto 63 'firsts'
@@ -119,7 +119,7 @@ function testFirstOfTwo(buf Count) returns bool
 end 'testFirstOfTwo'
 
 // testNoHit searches buffers whose wanted byte is in neither vector, or past the 32 bytes that find32 reads.
-function testNoHit(buf Count) returns bool
+function testNoHit(buf __Address) returns bool
 	__Raw.avx2Level()
 	testFill(buf, first: noPlace, second: noPlace)
 	var ok = find32(buf, wanted: wantedByte) == oneVectorBytes and find64(buf, wanted: wantedByte) == twoVectorBytes

@@ -12,25 +12,25 @@
 //> held while it delivers: the release waited yes, the new handle's read state empty
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	heldRound(scheduler, hold: testHoldTakenRead, name: "held before its sequence is checked")
 	heldRound(scheduler, hold: testHoldDeliveringRead, name: "held while it delivers")
 	return 0
 end 'main'
 
 // heldRound holds the take of a pipe's read event at one point of a hold, and writes what the fresh owner of its entry was left.
-function heldRound(scheduler Count, hold Count, name String)
+function heldRound(scheduler __Address, hold Count, name String)
 	let ends = allocUncounted(2 * wordBytes)
 	let first = pipeEntry(ends, which: "first")
 	testHoldsChange(scheduler, clear: everyHold, add: hold)
-	writeTo(__Raw.loadWord(ends, offset: wordBytes), text: "x")
-	holdUntil(scheduler, hold: hold, bits: testTakenReadHeld, value: testTakenReadHeld)
+	writeTo(__Raw.loadWordAt(ends, offset: wordBytes), text: "x")
+	holdUntil(__Raw.addressBits(scheduler), hold: hold, bits: testTakenReadHeld, value: testTakenReadHeld)
 	eventRelease(first)
 	closeEnds(ends)
 	let fresh = pipeEntry(ends, which: "fresh")
 	if fresh != first then panic("the fresh pipe took another entry")
 	testHoldsChange(scheduler, clear: hold, add: 0)
-	holdUntil(scheduler, hold: testTakenReadHeld, bits: testTakenReadHeld, value: 0)
+	holdUntil(__Raw.addressBits(scheduler), hold: testTakenReadHeld, bits: testTakenReadHeld, value: 0)
 	let waited = "yes" if testHeld(scheduler, bits: testReleaseDraining) else "no"
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let state = "empty" if __Raw.loadAcquire(fresh, offset: eventRead) == eventNobody else "holds the old pipe's event"
@@ -41,22 +41,22 @@ function heldRound(scheduler Count, hold Count, name String)
 end 'heldRound'
 
 // pipeEntry makes a pipe into the two words at ends and registers its read end, and gives the entry.
-function pipeEntry(ends Count, which String) returns Count
-	if not eventPipe(ends) then panic("cannot make the {which} pipe")
-	let entry = eventRegister(__Raw.loadWord(ends, offset: 0), kind: entryKindHandle)
+function pipeEntry(ends __Address, which String) returns Count
+	if not eventPipe(__Raw.addressBits(ends)) then panic("cannot make the {which} pipe")
+	let entry = eventRegister(__Raw.loadWordAt(ends, offset: 0), kind: entryKindHandle)
 	if entry == noEntry then panic("cannot register the {which} pipe")
 	return entry
 end 'pipeEntry'
 
 // closeEnds closes both ends of a pipe.
-function closeEnds(ends Count)
-	closeFd(__Raw.loadWord(ends, offset: 0))
-	closeFd(__Raw.loadWord(ends, offset: wordBytes))
+function closeEnds(ends __Address)
+	closeFd(__Raw.loadWordAt(ends, offset: 0))
+	closeFd(__Raw.loadWordAt(ends, offset: wordBytes))
 end 'closeEnds'
 
 // writeTo writes a text whole to a pipe's end through a slot of its own, as the runtime writes every handle.
 function writeTo(handle Count, text String)
-	let slot = __Raw.frameBuffer(slotBytes)
+	let slot = __Raw.frameBufferAt(slotBytes)
 	initSlot(slot, handle: handle)
-	_ = writeSlotBlocking(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	_ = writeSlotBlocking(slot, data: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'writeTo'

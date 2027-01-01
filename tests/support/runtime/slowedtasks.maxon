@@ -3,291 +3,292 @@
 // with: runtime/calls
 // with: runtime/cancelledloops
 // with: runtime/handservices
+#if not os(Wasi)
+	// Hold is a message that keeps its service in a blocking call from its start until ends.
+	export type Hold
+		let words as __Address
 
-// Hold is a message that keeps its service in a blocking call from its start until ends.
-export type Hold
-	let words as Count
+		// queued puts such a message on a service, behind what is queued on it.
+		export static function queued(svc __Address) returns Self
+			let words = twoWords()
+			handPlace(svc, code: __Raw.codeOf("holdsUntilSet"), word: words)
+			return Self{words: words}
+		end 'queued'
 
-	// queued puts such a message on a service, behind what is queued on it.
-	export static function queued(svc Count) returns Self
-		let words = twoWords()
-		handPlace(svc, code: __Raw.codeAddress("holdsUntilSet"), word: words)
-		return Self{words: words}
-	end 'queued'
+		// awaits waits until the service has come to the message.
+		export function awaits()
+			watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(self.words))
+		end 'awaits'
 
-	// awaits waits until the service has come to the message.
-	export function awaits()
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: self.words)
-	end 'awaits'
+		// goesWord is the word whose setting ends the hold (opens).
+		export function goesWord() returns __Address
+			return __Raw.displace(self.words, bytes: wordBytes)
+		end 'goesWord'
 
-	// goesWord is the word whose setting ends the hold (opens).
-	export function goesWord() returns Count
-		return __Raw.wrappingAdd(self.words, right: wordBytes)
-	end 'goesWord'
+		export function ends()
+			opens(self.goesWord())
+		end 'ends'
 
-	export function ends()
-		opens(self.goesWord())
-	end 'ends'
+		export function forget(consumes self)
+			free(self.words)
+		end 'forget'
+	end 'Hold'
 
-	export function forget(consumes self)
-		free(self.words)
-	end 'forget'
-end 'Hold'
+	// heldBy is the hold of a service in its first message.
+	export function heldBy(svc __Address) returns Hold
+		let hold = Hold.queued(svc)
+		hold.awaits()
+		return hold
+	end 'heldBy'
 
-// heldBy is the hold of a service in its first message.
-export function heldBy(svc Count) returns Hold
-	let hold = Hold.queued(svc)
-	hold.awaits()
-	return hold
-end 'heldBy'
+	function twoWords() returns __Address
+		let words = alloc(2 * wordBytes)
+		__Raw.storeWordAt(words, offset: 0, value: unset)
+		__Raw.storeWordAt(words, offset: wordBytes, value: unset)
+		return words
+	end 'twoWords'
 
-function twoWords() returns Count
-	let words = alloc(2 * wordBytes)
-	__Raw.storeWord(words, offset: 0, value: unset)
-	__Raw.storeWord(words, offset: wordBytes, value: unset)
-	return words
-end 'twoWords'
+	function holdsUntilSet(record __Address) returns Count
+		handStarts(record)
+		inCallUntilSet(handWord(record), goes: __Raw.displace(handWord(record), bytes: wordBytes))
+		handEnds(record)
+		return 0
+	end 'holdsUntilSet'
 
-function holdsUntilSet(record Count) returns Count
-	handStarts(record)
-	inCallUntilSet(handWord(record), goes: __Raw.wrappingAdd(handWord(record), right: wordBytes))
-	handEnds(record)
-	return 0
-end 'holdsUntilSet'
+	// opens sets the word at an address and has the test's waits look again.
+	export function opens(word __Address)
+		__Raw.storeReleaseAt(word, offset: 0, value: set)
+		testStateChanged(schedulerOfThread())
+	end 'opens'
 
-// opens sets the word at an address and has the test's waits look again.
-export function opens(word Count)
-	__Raw.storeRelease(word, offset: 0, value: set)
-	testStateChanged(schedulerOfThread())
-end 'opens'
+	// fills queues messages that do nothing.
+	export function fills(svc __Address, n Count)
+		for _ in 0 upto n 'fill'
+			handPlace(svc, code: __Raw.codeOf("doesNothing"))
+		end 'fill'
+	end 'fills'
 
-// fills queues messages that do nothing.
-export function fills(svc Count, n Count)
-	for _ in 0 upto n 'fill'
-		handPlace(svc, code: __Raw.codeAddress("doesNothing"))
-	end 'fill'
-end 'fills'
+	function doesNothing(record __Address) returns Count
+		handStarts(record)
+		handEnds(record)
+		return 0
+	end 'doesNothing'
 
-function doesNothing(record Count) returns Count
-	handStarts(record)
-	handEnds(record)
-	return 0
-end 'doesNothing'
+	// Tally counts the messages of the test's tasks that a service has started, and keeps how many it had started by each.
+	export type Tally
+		let words as __Address
 
-// Tally counts the messages of the test's tasks that a service has started, and keeps how many it had started by each.
-export type Tally
-	let words as Count
+		export static function make(most Count) returns Self
+			let words = alloc(__Raw.wrappingAdd(tallyFirst, right: tallyWords(most)))
+			__Raw.storeWordAt(words, offset: 0, value: 0)
+			return Self{words: words}
+		end 'make'
 
-	export static function make(most Count) returns Self
-		let words = alloc(__Raw.wrappingAdd(tallyFirst, right: tallyWords(most)))
-		__Raw.storeWord(words, offset: 0, value: 0)
-		return Self{words: words}
-	end 'make'
+		export function word() returns Count
+			return __Raw.addressBits(self.words)
+		end 'word'
 
-	export function word() returns Count
-		return self.words
-	end 'word'
+		export function count() returns Count
+			return __Raw.loadAcquireAt(self.words, offset: 0)
+		end 'count'
 
-	export function count() returns Count
-		return __Raw.loadAcquire(self.words, offset: 0)
-	end 'count'
+		// startOf is how many messages the service had started, with this one, as the message of an index of those counted started.
+		export function startOf(index Count) returns Count
+			return __Raw.loadWordAt(self.words, offset: __Raw.wrappingAdd(tallyFirst, right: tallyWords(index)))
+		end 'startOf'
 
-	// startOf is how many messages the service had started, with this one, as the message of an index of those counted started.
-	export function startOf(index Count) returns Count
-		return __Raw.loadWord(self.words, offset: __Raw.wrappingAdd(tallyFirst, right: tallyWords(index)))
-	end 'startOf'
+		// awaits waits until so many are counted.
+		export function awaits(n Count)
+			let wanted = twoWords()
+			__Raw.storeAddress(wanted, offset: 0, value: self.words)
+			__Raw.storeWordAt(wanted, offset: wordBytes, value: n)
+			watchUntil(__Raw.codeAddress("isCounted"), argument: __Raw.addressBits(wanted))
+			free(wanted)
+		end 'awaits'
 
-	// awaits waits until so many are counted.
-	export function awaits(n Count)
-		let wanted = twoWords()
-		__Raw.storeWord(wanted, offset: 0, value: self.words)
-		__Raw.storeWord(wanted, offset: wordBytes, value: n)
-		watchUntil(__Raw.codeAddress("isCounted"), argument: wanted)
-		free(wanted)
-	end 'awaits'
+		export function forget(consumes self)
+			free(self.words)
+		end 'forget'
+	end 'Tally'
 
-	export function forget(consumes self)
-		free(self.words)
-	end 'forget'
-end 'Tally'
+	let tallyFirst = wordBytes
 
-let tallyFirst = wordBytes
+	function tallyWords(n Count) returns Count
+		return try n * wordBytes otherwise panic("a tally past memory")
+	end 'tallyWords'
 
-function tallyWords(n Count) returns Count
-	return try n * wordBytes otherwise panic("a tally past memory")
-end 'tallyWords'
+	function isCounted(wanted __Address) returns Count
+		return set if __Raw.loadAcquire(__Raw.loadWordAt(wanted, offset: 0), offset: 0) >= __Raw.loadWordAt(wanted, offset: wordBytes) else unset
+	end 'isCounted'
 
-function isCounted(wanted Count) returns Count
-	return set if __Raw.loadAcquire(__Raw.loadWord(wanted, offset: 0), offset: 0) >= __Raw.loadWord(wanted, offset: wordBytes) else unset
-end 'isCounted'
+	function counts(record __Address) returns Count
+		handStarts(record)
+		let words = handWord(record)
+		let started = __Raw.loadWord(__Raw.loadWordAt(record, offset: recordWordOffset(0)), offset: serviceHandledOffset)
+		__Raw.storeWordAt(words, offset: __Raw.wrappingAdd(tallyFirst, right: tallyWords(__Raw.loadWordAt(words, offset: 0))), value: started)
+		_ = __Raw.atomicAddAt(words, offset: 0, value: 1)
+		testStateChanged(schedulerOfThread())
+		handEnds(record)
+		return 0
+	end 'counts'
 
-function counts(record Count) returns Count
-	handStarts(record)
-	let words = handWord(record)
-	let started = __Raw.loadWord(__Raw.loadWord(record, offset: recordWordOffset(0)), offset: serviceHandledOffset)
-	__Raw.storeWord(words, offset: __Raw.wrappingAdd(tallyFirst, right: tallyWords(__Raw.loadWord(words, offset: 0))), value: started)
-	_ = __Raw.atomicAdd(words, offset: 0, value: 1)
-	testStateChanged(schedulerOfThread())
-	handEnds(record)
-	return 0
-end 'counts'
+	// startSender starts a green thread that sends one message, which the tally counts, and waits until the service has slowed it.
+	export function startSender(svc __Address, tally Tally) returns Count
+		let g = startsSends(svc, tally: tally, n: 1)
+		awaitSlowed(g)
+		return g
+	end 'startSender'
 
-// startSender starts a green thread that sends one message, which the tally counts, and waits until the service has slowed it.
-export function startSender(svc Count, tally Tally) returns Count
-	let g = startsSends(svc, tally: tally, n: 1)
-	awaitSlowed(g)
-	return g
-end 'startSender'
+	// startsSends starts a green thread that sends so many messages, which the tally counts, until one is refused, and gives how many were taken.
+	export function startsSends(svc __Address, tally Tally, n Count) returns Count
+		let g = greenSpawn(__Raw.codeAddress("sendsMany"))
+		greenSetArgument(g, index: 0, value: __Raw.addressBits(svc))
+		greenSetArgument(g, index: 1, value: tally.word())
+		greenSetArgument(g, index: 2, value: n)
+		greenSetArgument(g, index: 3, value: unset)
+		greenReady(__Raw.addressFromBits(g))
+		return g
+	end 'startsSends'
 
-// startsSends starts a green thread that sends so many messages, which the tally counts, until one is refused, and gives how many were taken.
-export function startsSends(svc Count, tally Tally, n Count) returns Count
-	let g = greenSpawn(__Raw.codeAddress("sendsMany"))
-	greenSetArgument(g, index: 0, value: svc)
-	greenSetArgument(g, index: 1, value: tally.word())
-	greenSetArgument(g, index: 2, value: n)
-	greenSetArgument(g, index: 3, value: unset)
-	greenReady(g)
-	return g
-end 'startsSends'
+	function sendsMany(g Count) returns Count
+		var taken = 0 as Count
+		while taken < greenArgument(g, index: 2) and handSend(__Raw.addressFromBits(greenArgument(g, index: 0)), code: __Raw.codeOf("counts"), word: greenArgument(g, index: 1)) 'sends'
+			taken = __Raw.wrappingAdd(taken, right: 1)
+		end 'sends'
+		opens(__Raw.addressFromBits(__Raw.wrappingAdd(g, right: greenArgumentOffset(3))))
+		return taken
+	end 'sendsMany'
 
-function sendsMany(g Count) returns Count
-	var taken = 0 as Count
-	while taken < greenArgument(g, index: 2) and handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("counts"), word: greenArgument(g, index: 1)) 'sends'
-		taken = __Raw.wrappingAdd(taken, right: 1)
-	end 'sends'
-	opens(__Raw.wrappingAdd(g, right: greenArgumentOffset(3)))
-	return taken
-end 'sendsMany'
+	// waitsAtSend is whether such a green thread comes to wait at a send before its last is over.
+	export function waitsAtSend(g Count) returns bool
+		watchUntil(__Raw.codeAddress("isParkedOrDone"), argument: g)
+		return greenArgument(g, index: 3) == unset
+	end 'waitsAtSend'
 
-// waitsAtSend is whether such a green thread comes to wait at a send before its last is over.
-export function waitsAtSend(g Count) returns bool
-	watchUntil(__Raw.codeAddress("isParkedOrDone"), argument: g)
-	return greenArgument(g, index: 3) == unset
-end 'waitsAtSend'
+	// awaitSent waits until such a green thread has sent its last, and keeps the caller's strand meanwhile.
+	export function awaitSent(g Count)
+		watchUntil(__Raw.codeAddress("hasSent"), argument: g)
+	end 'awaitSent'
 
-// awaitSent waits until such a green thread has sent its last, and keeps the caller's strand meanwhile.
-export function awaitSent(g Count)
-	watchUntil(__Raw.codeAddress("hasSent"), argument: g)
-end 'awaitSent'
+	function hasSent(g Count) returns Count
+		return __Raw.loadAcquire(g, offset: greenArgumentOffset(3))
+	end 'hasSent'
 
-function hasSent(g Count) returns Count
-	return __Raw.loadAcquire(g, offset: greenArgumentOffset(3))
-end 'hasSent'
+	function isParkedOrDone(g Count) returns Count
+		return set if parkedFor(g, reason: sendWaitReason) else hasSent(g)
+	end 'isParkedOrDone'
 
-function isParkedOrDone(g Count) returns Count
-	return set if parkedFor(g, reason: sendWaitReason) else hasSent(g)
-end 'isParkedOrDone'
-
-// shareIs gives a service the share of a speed, as its last reading of the clock. A release reads the clock anew only once slackLine more
-// messages have started, or four turns of them where the share is noShare.
-export function shareIs(svc Count, share Count)
-	lock(svc, offset: serviceMutedLockOffset)
-	keepShare(svc, share: share)
-	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
-	keepShare(svc, share: share, at: shareInForce)
-	unlock(svc, offset: serviceMutedLockOffset)
-end 'shareIs'
-
-// ReservedPlace is the send of a task that has reserved and not yet come to the lock of its service's list (serviceReserve has answered
-// sendWaits): its place is parked, so a task beside it has only its share, though the service need not be behind.
-export type ReservedPlace
-	let message as Count
-
-	export static function taken(svc Count, code Count, word Count = 0) returns Self
-		_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: reservedUnits)
-		let message = handRecordOf(svc, code: code, word: word)
-		// No enqueue time (queueParked).
-		__Raw.storeWord(requestSlot(message), offset: requestNextOffset, value: unset)
-		return Self{message: message}
-	end 'taken'
-
-	// record is the message's record, for another green thread to have the place by (of).
-	export function record() returns Count
-		return self.message
-	end 'record'
-
-	export static function of(record Count) returns Self
-		return Self{message: record}
-	end 'of'
-
-	// queues is what the task does where it finds nothing to wait for (servicePark).
-	export function queues(consumes self)
-		let svc = self.service()
+	// shareIs gives a service the share of a speed, as its last reading of the clock. A release reads the clock anew only once slackLine more
+	// messages have started, or four turns of them where the share is noShare.
+	export function shareIs(svc __Address, share Count)
 		lock(svc, offset: serviceMutedLockOffset)
-		let idle = queueParked(svc, record: self.message)
+		keepShare(svc, share: share)
+		__Raw.storeWordAt(svc, offset: serviceShareHandledOffset, value: __Raw.loadWordAt(svc, offset: serviceHandledOffset))
+		keepShare(svc, share: share, at: shareInForce)
 		unlock(svc, offset: serviceMutedLockOffset)
-		if idle then schedPush(self.message)
-	end 'queues'
+	end 'shareIs'
 
-	// givesBack is what a cancel of the task does (cancelledLeaves), at a service that is open.
-	export function givesBack(consumes self)
-		_ = __Raw.atomicAdd(self.service(), offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: reservedUnits))
-		freeUncounted(self.message)
-	end 'givesBack'
+	// ReservedPlace is the send of a task that has reserved and not yet come to the lock of its service's list (serviceReserve has answered
+	// sendWaits): its place is parked, so a task beside it has only its share, though the service need not be behind.
+	export type ReservedPlace
+		let message as __Address
 
-	function service() returns Count
-		return __Raw.loadWord(self.message, offset: recordWordOffset(0))
-	end 'service'
-end 'ReservedPlace'
+		export static function taken(svc __Address, code __Code, word Count = 0) returns Self
+			_ = __Raw.atomicAddAt(svc, offset: serviceGateOffset, value: reservedUnits)
+			let message = handRecordOf(svc, code: code, word: __Raw.addressFromBits(word))
+			// No enqueue time (queueParked).
+			__Raw.storeAddress(requestSlot(message), offset: requestNextOffset, value: __Raw.nullAddress())
+			return Self{message: message}
+		end 'taken'
 
-// A place in the gate, counted among the parked ones too.
-let reservedUnits = serviceParkedUnit or 1
+		// record is the message's record, for another green thread to have the place by (of).
+		export function record() returns __Address
+			return self.message
+		end 'record'
 
-// putInBatches is how many entries went on the global run queue beside another in their batch.
-function putInBatches(scheduler Count) returns Count
-	return __Raw.loadAcquire(scheduler, offset: schedGlobalBesideOffset)
-end 'putInBatches'
+		export static function of(record __Address) returns Self
+			return Self{message: record}
+		end 'of'
 
-// sendsOne is a coroutine that names itself in the word at task and sends one message, which the tally counts. It gives whether the send was
-// taken.
-export function sendsOne(svc Count, tally Count, task Count) returns bool
-	__Raw.storeRelease(task, offset: 0, value: greenCurrent())
-	return handSend(svc, code: __Raw.codeAddress("counts"), word: tally)
-end 'sendsOne'
+		// queues is what the task does where it finds nothing to wait for (servicePark).
+		export function queues(consumes self)
+			let svc = self.service()
+			lock(svc, offset: serviceMutedLockOffset)
+			let idle = queueParked(svc, record: self.message)
+			unlock(svc, offset: serviceMutedLockOffset)
+			if idle then schedPush(self.message)
+		end 'queues'
 
-// awaitSlowed waits until a green thread is parked at its send.
-export function awaitSlowed(g Count)
-	watchUntil(__Raw.codeAddress("isParkedAtSend"), argument: g)
-end 'awaitSlowed'
+		// givesBack is what a cancel of the task does (cancelledLeaves), at a service that is open.
+		export function givesBack(consumes self)
+			_ = __Raw.atomicAddAt(self.service(), offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: reservedUnits))
+			freeUncounted(self.message)
+		end 'givesBack'
 
-function isParkedAtSend(g Count) returns Count
-	return set if parkedFor(g, reason: sendWaitReason) else unset
-end 'isParkedAtSend'
+		function service() returns __Address
+			return __Raw.loadAddress(self.message, offset: recordWordOffset(0))
+		end 'service'
+	end 'ReservedPlace'
 
-// isKeptMuted is whether the service that names itself in a word has its release kept, a watch's condition.
-function isKeptMuted(name Count) returns Count
-	let own = __Raw.loadAcquire(name, offset: 0)
-	if own == unset then return unset
-	return set if __Raw.loadAcquire(own, offset: serviceWaitOffset) >= waitMuted else unset
-end 'isKeptMuted'
+	// A place in the gate, counted among the parked ones too.
+	let reservedUnits = serviceParkedUnit or 1
 
-// waitsOn is whether a task is on the ring of a service that slows it.
-export function waitsOn(svc Count, g Count) returns bool
-	return __Raw.loadAcquire(g, offset: greenSendOnOffset) == svc
-end 'waitsOn'
+	// putInBatches is how many entries went on the global run queue beside another in their batch.
+	function putInBatches(scheduler __Address) returns Count
+		return __Raw.loadAcquireAt(scheduler, offset: schedGlobalBesideOffset)
+	end 'putInBatches'
 
-// endsByLast ends a service by a last message, behind every one queued, and waits for the end. The words of the holds are then its caller's
-// to free.
-export function endsByLast(svc Count)
-	let ended = serviceStopped(handleOf(svc))
-	handPlace(svc, code: __Raw.codeAddress("closes"))
-	_ = asyncAwait(ended)
-end 'endsByLast'
+	// sendsOne is a coroutine that names itself in the word at task and sends one message, which the tally counts. It gives whether the send was
+	// taken.
+	export function sendsOne(svc __Address, tally Count, task __Address) returns bool
+		__Raw.storeAddressRelease(task, offset: 0, value: greenCurrent())
+		return handSend(svc, code: __Raw.codeOf("counts"), word: tally)
+	end 'sendsOne'
 
-// handEndQueued queues the end of the state of a service that its caller has closed (shutdownRecord).
-export function handEndQueued(svc Count)
-	serviceAcquire(handRecord(svc, code: __Raw.codeAddress("endsState")), goesOn: requestGoesOn)
-end 'handEndQueued'
+	// awaitSlowed waits until a green thread is parked at its send.
+	export function awaitSlowed(g Count)
+		watchUntil(__Raw.codeAddress("isParkedAtSend"), argument: g)
+	end 'awaitSlowed'
 
-function endsState(record Count) returns Count
-	serviceEndStart(__Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset))
-	handEnds(record)
-	return 0
-end 'endsState'
+	function isParkedAtSend(g Count) returns Count
+		return set if parkedFor(g, reason: sendWaitReason) else unset
+	end 'isParkedAtSend'
 
-function closes(record Count) returns Count
-	handStarts(record)
-	handClose(__Raw.loadWord(record, offset: recordWordOffset(0)))
-	handEnds(record)
-	return 0
-end 'closes'
+	// isKeptMuted is whether the service that names itself in a word has its release kept, a watch's condition.
+	function isKeptMuted(name __Address) returns Count
+		let own = __Raw.loadAcquireAt(name, offset: 0)
+		if own == unset then return unset
+		return set if __Raw.loadAcquire(own, offset: serviceWaitOffset) >= waitMuted else unset
+	end 'isKeptMuted'
+
+	// waitsOn is whether a task is on the ring of a service that slows it.
+	export function waitsOn(svc __Address, g Count) returns bool
+		return __Raw.loadAddressAcquire(__Raw.addressFromBits(g), offset: greenSendOnOffset) == svc
+	end 'waitsOn'
+
+	// endsByLast ends a service by a last message, behind every one queued, and waits for the end. The words of the holds are then its caller's
+	// to free.
+	export function endsByLast(svc __Address)
+		let ended = serviceStopped(handleOf(__Raw.addressBits(svc)))
+		handPlace(svc, code: __Raw.codeOf("closes"))
+		_ = asyncAwait(ended)
+	end 'endsByLast'
+
+	// handEndQueued queues the end of the state of a service that its caller has closed (shutdownRecord).
+	export function handEndQueued(svc __Address)
+		serviceAcquire(handRecord(svc, code: __Raw.codeOf("endsState")), goesOn: requestGoesOn)
+	end 'handEndQueued'
+
+	function endsState(record __Address) returns Count
+		serviceEndStart(__Raw.wrappingAdd(__Raw.loadWordAt(record, offset: recordWordOffset(0)), right: serviceStateOffset))
+		handEnds(record)
+		return 0
+	end 'endsState'
+
+	function closes(record __Address) returns Count
+		handStarts(record)
+		handClose(__Raw.loadAddress(record, offset: recordWordOffset(0)))
+		handEnds(record)
+		return 0
+	end 'closes'
+#endif

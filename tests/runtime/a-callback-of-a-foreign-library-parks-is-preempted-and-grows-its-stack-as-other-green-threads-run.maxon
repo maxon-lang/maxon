@@ -85,21 +85,21 @@ let oneProcessorMode = "one"
 		return __Raw.wrappingAdd(first, right: handCalled(handArgument(call, index: 1), words: words, count: 1))
 	end 'callsBoth'
 
-	function thunk(box Count, library Count, area Count) returns Count
+	function thunk(box __Address, library Count, area Count) returns Count
 		let bench = wordAt(library, offset: 0)
 		let asks = given(area, index: 0)
 		if asks == asksPlain then gives(area, result: 20)
 		if asks == asksAwait 'awaits'
 			let helper = greenSpawn(__Raw.codeAddress("callsOther"))
 			greenSetArgument(helper, index: 0, value: wordAt(bench, offset: benchOther))
-			greenReady(helper)
+			greenReady(__Raw.addressFromBits(helper))
 			gives(area, result: __Raw.wrappingAdd(greenAwait(helper), right: 2))
 		end 'awaits'
 		if asks == asksCompute 'computes'
 			__Raw.storeRelease(bench, offset: benchFlag, value: 0)
 			let setter = greenSpawn(__Raw.codeAddress("setsFlag"))
 			greenSetArgument(setter, index: 0, value: bench)
-			greenReady(setter)
+			greenReady(__Raw.addressFromBits(setter))
 			while __Raw.loadAcquire(bench, offset: benchFlag) == 0 'computing'
 				__Raw.spinPause()
 			end 'computing'
@@ -132,7 +132,7 @@ let oneProcessorMode = "one"
 	end 'setsFlag'
 
 	function chosenDepth() returns Count
-		return depth if stackMoves(schedulerOfThread()) == 0 else movedDepth
+		return depth if stackMoves(__Raw.addressBits(schedulerOfThread())) == 0 else movedDepth
 	end 'chosenDepth'
 
 	function deep(left Count) returns Count
@@ -143,10 +143,10 @@ let oneProcessorMode = "one"
 	// called makes a call of the C function with a callback of its own, and gives the result.
 	function called(bench Count, asks Count) returns Count
 		let worker = wordAt(bench, offset: benchWorker)
-		let box = boxOf(0, captured: 0)
+		let box = boxOf(__Raw.nullCode(), captured: 0)
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: 2, places: 0), step: "the begin of a call")
-		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(0), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(0), box: __Raw.addressBits(box), library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
 		foreignWord(worker, at: foreignArgumentOffset(1), value: asks)
 		done(worker, status: foreignCall(worker, index: functionIndex, givesText: 0), step: "a call")
 		let result = foreignResult(worker)
@@ -158,9 +158,9 @@ let oneProcessorMode = "one"
 	// ranOnce is new words of a function of bindsTwo: how often it ran, and what it gives.
 	function ranOnce(result Count) returns Count
 		let words = allocUncounted(2 * wordBytes)
-		__Raw.storeWord(words, offset: 0, value: 0)
-		__Raw.storeWord(words, offset: wordBytes, value: result)
-		return words
+		__Raw.storeWordAt(words, offset: 0, value: 0)
+		__Raw.storeWordAt(words, offset: wordBytes, value: result)
+		return __Raw.addressBits(words)
 	end 'ranOnce'
 
 	// cancels cancels the green thread that waits for it.
@@ -174,23 +174,23 @@ let oneProcessorMode = "one"
 		let bench = greenArgument(g, index: 0)
 		let worker = wordAt(bench, offset: benchWorker)
 		let lentAs = wordAt(bench, offset: benchType)
-		let first = boxOf(0, captured: ranOnce(1))
-		let second = boxOf(0, captured: ranOnce(10))
+		let first = boxOf(__Raw.nullCode(), captured: ranOnce(1))
+		let second = boxOf(__Raw.nullCode(), captured: ranOnce(10))
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: 3, places: 0), step: "the begin of a call")
-		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(0), box: first, library: bench, callbackType: lentAs), step: "the binding of a callback")
-		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(1), box: second, library: bench, callbackType: lentAs), step: "the binding of another")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(0), box: __Raw.addressBits(first), library: bench, callbackType: lentAs), step: "the binding of a callback")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(1), box: __Raw.addressBits(second), library: bench, callbackType: lentAs), step: "the binding of another")
 		foreignWord(worker, at: foreignArgumentOffset(2), value: asksCancelled)
 		let canceller = greenSpawn(__Raw.codeAddress("cancels"))
 		greenSetArgument(canceller, index: 0, value: g)
-		greenReady(canceller)
+		greenReady(__Raw.addressFromBits(canceller))
 		_ = greenAwait(canceller)
 		done(worker, status: foreignCall(worker, index: bothIndex, givesText: 0), step: "a call with two functions")
 		let result = foreignResult(worker)
 		foreignLeave(worker)
 		let once = wordAt(capturedBy(first), offset: 0) == 1 and wordAt(capturedBy(second), offset: 0) == 1
-		freeUncounted(capturedBy(first))
-		freeUncounted(capturedBy(second))
+		freeUncounted(__Raw.addressFromBits(capturedBy(first)))
+		freeUncounted(__Raw.addressFromBits(capturedBy(second)))
 		freeUncounted(first)
 		freeUncounted(second)
 		return __Raw.wrappingAdd(result, right: eachOnce if once else 0)
@@ -202,7 +202,7 @@ let oneProcessorMode = "one"
 	function cancelledBetween(bench Count) returns String
 		let calling = greenSpawn(__Raw.codeAddress("bindsTwo"))
 		greenSetArgument(calling, index: 0, value: bench)
-		greenReady(calling)
+		greenReady(__Raw.addressFromBits(calling))
 		let gave = greenAwait(calling)
 		let left = wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksLentCount)
 		return "returned {gave mod eachOnce}, each ran once: {gave >= eachOnce}, left bound: {left}"
@@ -213,16 +213,16 @@ let oneProcessorMode = "one"
 		let worker = handWorker()
 		handKnown(worker, index: functionIndex, code: __Raw.codeAddress("calls"))
 		handKnown(worker, index: bothIndex, code: __Raw.codeAddress("callsBoth"))
-		__Raw.storeWord(bench, offset: benchWorker, value: worker)
-		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("thunk"), name: "Waits"))
-		__Raw.storeWord(bench, offset: benchOther, value: other)
-		return bench
+		__Raw.storeWordAt(bench, offset: benchWorker, value: worker)
+		__Raw.storeWordAt(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("thunk"), name: "Waits"))
+		__Raw.storeWordAt(bench, offset: benchOther, value: other)
+		return __Raw.addressBits(bench)
 	end 'benchOf'
 
 	function benchEnded(bench Count)
 		foreignClose(wordAt(bench, offset: benchWorker))
 		callbackTypeDropped(wordAt(bench, offset: benchType))
-		freeUncounted(bench)
+		freeUncounted(__Raw.addressFromBits(bench))
 	end 'benchEnded'
 
 	function harness()

@@ -1,0 +1,68 @@
+// `__Raw.addressFromBits` is the one step from a number to an address, which a target whose pointers are narrower than a word
+// checks. Each function of runtime/ that takes it in code that wasm32-wasi compiles is listed here with why its number is an
+// address, so that a new one is weighed before it lands (docs/COMPILER.md, "The typed words").
+
+// The path from this file's directory, which its test process starts in.
+let runtimeFromHere = "../../runtime"
+
+let conversionName = "addressFromBits"
+
+let rawName = "__Raw"
+
+// The ledger: a row is a file of runtime/, a function and how many conversions it writes, then why.
+let ledger = ["deadlock.maxon deadlockFatal 1: the sentinel noFailingStack, in the word that is otherwise a register record's address", "dump.maxon dumpArm 2: an armed record's address, which an event state word holds with its posted tag", "dump.maxon dumpTail 1: a request slot's address, which a service's tail word holds where it is no state", "dump.maxon entryStateOf 1: an event state word, asked whether it holds an armed record", "eventqueue.maxon cancelEventWait 1: eventClaimedByCancel, a state of an event word that otherwise holds its waiter's address", "eventqueue.maxon claimEventWake 1: the claim, a state written into that event word", "green.maxon finished 1: the sentinel greenFinished, in a green thread's waiter word", "green.maxon isSelector 1: the sentinel greenFinished, compared with a waiter word", "heap.maxon boxCapacity 1: the address of a central record, which the box's header holds beside flags", "heap.maxon newChunk 1: a chunk's address, which comes back from the worker's stack as the call's number", "mutex.maxon mutexHolder 1: mainMachine, the holder's name where there is no green thread", "pages.maxon chunkAlloc 1: a chunk's address, which comes back from the worker's stack as the call's number", "pages.maxon pageAlloc 1: a span's address, which comes back from the worker's stack as the call's number", "parallel.maxon chunkFailed 1: a loop's error word, the address of its box where it owns one", "parallel.maxon reportQueue 1: one checked sum of the queues' address and a chunk's place", "profile.maxon profileReadWord 1: an address that the program gives as a number of its own", "profile.maxon profileWriteWord 1: an address that the program gives as a number of its own", "sanitize.maxon recordNear 1: a word of the directory without its large box tag", "sanitize.maxon tagLaterPages 1: a record's address with the large box tag", "sched.maxon keepApart 1: the start of a block of keep, rounded up to sharingBytes", "sched.maxon mutexWaitListHead 1: a context's address, which a lock's word holds above its flags", "sched.maxon wordWait 1: a context's address with the waiting tag", "sema.maxon semUnqueue 1: a waiter's semaphore word, which holds the semaphore's address or a state", "service.maxon cancelSendWait 1: the sentinel sendWithdrawn, in a task's send word", "service.maxon cancelledLeaves 1: the sentinel sendWithdrawn, in a task's send word", "service.maxon holderOf 1: a hold's owner, which its word keeps under holdTag beside counts", "service.maxon replyGive 1: the sentinel greenFinished, in a promise's waiter word", "strand.maxon cancelWaits 2: the sentinel cancelled, in a green thread's cancel word", "strand.maxon isCancelled 1: the sentinel cancelled, compared with a cancel word", "waitchain.maxon walkFrom 1: a parent's address, which a walk word holds with its finished bit", "wasi.maxon cabiRealloc 2: the old block that the host gives, a number of its ABI", "wasi.maxon giveBackList 1: a string's pointer that the host wrote in a list, 32 bits of its ABI", "wasi.maxon makeOnceRecord 2: the once-record's word, at a fixed address below the program's data", "wasi.maxon placeString 1: a string's pointer that the host wrote in a list, 32 bits of its ABI", "wasi.maxon reservePages 1: the memory that memory.grow gives, a page number times the page's bytes", "wasi.maxon wallNanos 3: the return area, at a fixed address below the program's data", "wasi.maxon wasiProcessStart 8: the return area, at a fixed address, and the list pointers that the host writes there", "wasi.maxon writeSlot 1: the return area, at a fixed address below the program's data"]
+
+// conversionsIn adds, for each conversion that a file of the runtime writes in what a build under conditions compiles, the
+// name of the function that writes it.
+function conversionsIn(path FilePath, conditions syntax.BuildConditions, mutates found StringArray)
+	let text = try File.readText(path) otherwise panic("address ledger: {path.path} cannot be read")
+	let src = syntax.sourceOf(text, path: path.path)
+	var errs = diag.ErrorList.create(0)
+	let resolved = try syntax.buildTokens(src, conditions: conditions, everyBranch: false, recovers: false, errs: errs) otherwise panic("address ledger: {path.path} does not lex")
+	var writer = ""
+	var before = ""
+	var last = ""
+	for token in resolved.toks 'tokens'
+		let word = src.text.sliceBytes(token.start as Count, endPos: token.endOffset()).clone()
+		if last == "function" then writer = word.clone()
+		if word == conversionName and last == "." and before == rawName then found.push(writer.clone())
+		before = last.clone()
+		last = word.clone()
+	end 'tokens'
+end 'conversionsIn'
+
+// rowsOf is a ledger row without its reason for each function of a file, in the order of the names.
+function rowsOf(name String, functions StringArray, mutates rows StringArray)
+	var sorted = functions.clone()
+	sorted.sort()
+	var at = 0 as Count
+	while at < sorted.count() 'functions'
+		let writer = sorted.get(at).clone()
+		var count = 0 as Count
+		while at < sorted.count() and sorted.get(at) == writer 'same'
+			count = try count + 1 otherwise panic("address ledger: more conversions than a count holds")
+			at = at + 1
+		end 'same'
+		rows.push("{name} {writer} {count}")
+	end 'functions'
+end 'rowsOf'
+
+test 'each conversion of a number to an address in what wasm32-wasi compiles of the runtime is in the ledger'
+	let conditions = syntax.BuildConditions.make(targetOrPanic("wasm32-wasi"), debugStream: false, bootstrap: false)
+	let directory = try FilePath.from(runtimeFromHere) otherwise panic("address ledger: {runtimeFromHere} is not a path")
+	var rows = StringArray.create(0)
+	for path in try Directory.list(directory) otherwise panic("address ledger: runtime/ cannot be listed") 'files'
+		if not path.path.endsWith(sourceSuffix) then continue 'files'
+		let name = path.filename()
+		var functions = StringArray.create(0)
+		conversionsIn(path, conditions: conditions, found: functions)
+		rowsOf(name, functions: functions, rows: rows)
+	end 'files'
+	rows.sort()
+	var expected = StringArray.create(0)
+	for row in ledger 'ledger'
+		expected.push((try row.split(":").get(0) otherwise panic("address ledger: a row with no name")).clone())
+	end 'ledger'
+	expected.sort()
+	table.assertEqStr(rows.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the conversions of runtime/ and the rows of the ledger")
+end 'each conversion of a number to an address in what wasm32-wasi compiles of the runtime is in the ledger'

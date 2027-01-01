@@ -27,25 +27,25 @@ let testRecordBytes = 16 as Count
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	runLogStart()
-	let readers = lotStarted(__Raw.codeAddress("testYieldingReader"), argument: 0, count: testReaders)
+	let readers = lotStarted(__Raw.codeAddress("testYieldingReader"), argument: __Raw.nullAddress(), count: testReaders)
 	_ = lotAwaited(readers, count: testReaders)
 	runLogStop()
 	print("the readers that yielded went on with the run log on\n")
-	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: keep(preemptCountsBytes))
+	__Raw.storeAddressRelease(scheduler, offset: schedPreemptCountsOffset, value: keep(preemptCountsBytes))
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testThreadOffset, value: 0)
-	__Raw.storeWord(shared, offset: testDoneOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testThreadOffset, value: 0)
+	__Raw.storeWordAt(shared, offset: testDoneOffset, value: 0)
 	let signaller = lotStarted(__Raw.codeAddress("testSignaller"), argument: shared, count: 1)
 	let reader = lotStarted(__Raw.codeAddress("testSignalledReader"), argument: shared, count: 1)
 	_ = lotAwaited(reader, count: 1)
 	_ = lotAwaited(signaller, count: 1)
 	free(shared)
-	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: 0)
+	__Raw.storeAddressRelease(scheduler, offset: schedPreemptCountsOffset, value: __Raw.nullAddress())
 	print("the reader that was signalled went on with the preemptions counted\n")
 	return 0
 end 'main'
 
-function testYieldingReader(g Count) returns Count
+function testYieldingReader(g __Address) returns Count
 	var last = 0 as Count
 	for _ in 0 upto testYields 'yields'
 		last = testRead(last)
@@ -54,8 +54,8 @@ function testYieldingReader(g Count) returns Count
 	return 0
 end 'testYieldingReader'
 
-function testSignalledReader(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+function testSignalledReader(g __Address) returns Count
+	let shared = greenArgument(__Raw.addressBits(g), index: 0)
 	let pin = schedPinToken()
 	__Raw.storeRelease(shared, offset: testThreadOffset, value: __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset))
 	var last = 0 as Count
@@ -68,8 +68,8 @@ function testSignalledReader(g Count) returns Count
 end 'testSignalledReader'
 
 // testSignaller sends the reader's thread the preemption signal again and again until it has read.
-function testSignaller(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
+function testSignaller(g __Address) returns Count
+	let shared = greenArgument(__Raw.addressBits(g), index: 0)
 	while __Raw.loadAcquire(shared, offset: testDoneOffset) == 0 'reading'
 		let thread = __Raw.loadAcquire(shared, offset: testThreadOffset)
 		if thread != 0 then threadSignalled(thread, signal: preemptionSignal)

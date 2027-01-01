@@ -37,23 +37,23 @@ function main() returns ExitCode
 		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 		let greens = __Raw.wrappingAdd(try procCount(scheduler) * startStacksCached otherwise panic("too many processors"), right: 1)
 		let record = alloc(testGreenAt(greens))
-		__Raw.storeWord(record, offset: testGreensOffset, value: greens)
-		__Raw.storeWord(record, offset: testStepsOffset, value: 0)
+		__Raw.storeWordAt(record, offset: testGreensOffset, value: greens)
+		__Raw.storeWordAt(record, offset: testStepsOffset, value: 0)
 		for i in 0 upto greens 'made'
 			let g = greenSpawn(__Raw.codeAddress("testRuns"))
-			__Raw.storeWord(record, offset: testGreenAt(i), value: g)
-			__Raw.storeWord(record, offset: testRanAt(i), value: 0)
-			greenSetArgument(g, index: 0, value: __Raw.wrappingAdd(record, right: testRanAt(i)))
+			__Raw.storeWordAt(record, offset: testGreenAt(i), value: g)
+			__Raw.storeWordAt(record, offset: testRanAt(i), value: 0)
+			greenSetArgument(g, index: 0, value: __Raw.addressBits(__Raw.displace(record, bytes: testRanAt(i))))
 		end 'made'
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testDebugger"), argument: record)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testDebugger"), argument: record)
 		awaitCount(record, offset: testStepsOffset, count: testLocked)
 		for i in 0 upto greens 'start'
-			greenReady(__Raw.loadWord(record, offset: testGreenAt(i)))
+			greenReady(__Raw.loadAddress(record, offset: testGreenAt(i)))
 		end 'start'
 		awaitCount(record, offset: testStepsOffset, count: testJudged)
 		for i in 0 upto greens 'ends'
-			let g = __Raw.loadWord(record, offset: testGreenAt(i))
-			greenReady(g)
+			let g = __Raw.loadWordAt(record, offset: testGreenAt(i))
+			greenReady(__Raw.addressFromBits(g))
 			_ = greenAwait(g)
 		end 'ends'
 		testHoldsChange(scheduler, clear: everyHold, add: 0)
@@ -79,15 +79,15 @@ end 'main'
 		return 0
 	end 'testRuns'
 
-	function testDebugger(context Count) returns Count
+	function testDebugger(context __Address) returns Count
 		setThreadIdentity(context)
 		let record = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
-		let greens = __Raw.loadWord(record, offset: testGreensOffset)
+		let greens = __Raw.loadWordAt(record, offset: testGreensOffset)
 		let world = newWorld(scheduler)
-		lockStacks(scheduler)
+		lockStacks(__Raw.addressBits(scheduler))
 		countTold(record, offset: testStepsOffset)
-		if not lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(scheduler, right: schedStackLockOffset), sleepers: 1), withinNanos: testSleepNanos) then panic("no thread came to sleep on the lock of the stacks' lists")
+		if not lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.displace(scheduler, bytes: schedStackLockOffset), sleepers: 1), withinNanos: testSleepNanos) then panic("no thread came to sleep on the lock of the stacks' lists")
 		var (stopped, refused) = testAsked(world, scheduler: scheduler, record: record, greens: greens)
 		while not stopped 'again'
 			__Raw.spinPause()
@@ -96,9 +96,9 @@ end 'main'
 		unlock(scheduler, offset: schedStackLockOffset)
 		var held = false
 		for i in 0 upto greens 'held'
-			let g = __Raw.loadWord(record, offset: testGreenAt(i))
+			let g = __Raw.loadWordAt(record, offset: testGreenAt(i))
 			if __Raw.loadWord(g, offset: greenHoldOffset) != greenHeld then continue 'held'
-			if not staysHeld(scheduler, g: g, runs: __Raw.wrappingAdd(record, right: testRanAt(i)), was: 0) then panic("green thread {i} ran, and a debugger had been told that it is held")
+			if not staysHeld(scheduler, g: g, runs: __Raw.displace(record, bytes: testRanAt(i)), was: 0) then panic("green thread {i} ran, and a debugger had been told that it is held")
 			held = true
 		end 'held'
 		if held then writeText(standardError(), text: "judged held\n")
@@ -111,12 +111,12 @@ end 'main'
 
 	// testAsked stops the world and asks for a hold of each green thread that has not run, and counts those that are refused. It says false,
 	// and holds none, where the world did not stop, and then the count of the refused.
-	function testAsked(world Count, scheduler Count, record Count, greens Count) returns (bool, Count)
+	function testAsked(world __Address, scheduler __Address, record __Address, greens Count) returns (bool, Count)
 		if not worldStops(world, scheduler: scheduler) then return (false, 0)
 		var refused = 0 as Count
 		for i in 0 upto greens 'greens'
-			if __Raw.loadAcquire(record, offset: testRanAt(i)) != 0 then continue 'greens'
-			let g = __Raw.loadWord(record, offset: testGreenAt(i))
+			if __Raw.loadAcquireAt(record, offset: testRanAt(i)) != 0 then continue 'greens'
+			let g = __Raw.loadWordAt(record, offset: testGreenAt(i))
 			if holdRefused(scheduler, g: g) 'refused'
 				refused = __Raw.wrappingAdd(refused, right: 1)
 			end 'refused' else 'accepted'
@@ -127,9 +127,9 @@ end 'main'
 		return (true, refused)
 	end 'testAsked'
 
-	function testLiftAll(scheduler Count, record Count, greens Count)
+	function testLiftAll(scheduler __Address, record __Address, greens Count)
 		for i in 0 upto greens 'greens'
-			let g = __Raw.loadWord(record, offset: testGreenAt(i))
+			let g = __Raw.loadWordAt(record, offset: testGreenAt(i))
 			if __Raw.loadWord(g, offset: greenHoldOffset) == greenHeld then holdGreen(scheduler, g: g, held: false)
 		end 'greens'
 	end 'testLiftAll'

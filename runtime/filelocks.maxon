@@ -143,21 +143,21 @@ let fileLockTryError = 1 as Count
 	// fileLockRecord is the record of a file opened to be locked, from its handle and the bytes of its path.
 	function fileLockRecord(handle Count, path Count, length Count) returns Count
 		let record = allocUncounted(__Raw.wrappingAdd(fileLockPathOffset, right: length))
-		let identity = __Raw.wrappingAdd(record, right: fileLockIdentityOffset)
+		let identity = __Raw.wrappingAdd(__Raw.addressBits(record), right: fileLockIdentityOffset)
 		let osError = logFileIdentity(handle, identity: identity)
 		let known = osError == 0 and (__Raw.loadWord(identity, offset: identityInodeOffset) != noFileIndex or __Raw.loadWord(identity, offset: identityInodeHighOffset) != noFileIndex)
-		__Raw.storeWord(record, offset: fileLockTrustOffset, value: fileLockTrustUnasked if known else fileLockUntrusted)
-		__Raw.storeWord(record, offset: fileLockEntryOffset, value: allocUncounted(lockFileBytes))
-		__Raw.storeWord(record, offset: fileLockPathLengthOffset, value: length)
-		copyBytes(path, target: __Raw.wrappingAdd(record, right: fileLockPathOffset), count: length)
-		return record
+		__Raw.storeWord(__Raw.addressBits(record), offset: fileLockTrustOffset, value: fileLockTrustUnasked if known else fileLockUntrusted)
+		__Raw.storeWord(__Raw.addressBits(record), offset: fileLockEntryOffset, value: __Raw.addressBits(allocUncounted(lockFileBytes)))
+		__Raw.storeWord(__Raw.addressBits(record), offset: fileLockPathLengthOffset, value: length)
+		copyBytes(__Raw.addressFromBits(path), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(record), right: fileLockPathOffset)), count: length)
+		return __Raw.addressBits(record)
 	end 'fileLockRecord'
 
 	// fileLockEnded gives up the lock of a file that the system has closed, where its record holds one, and frees the record.
 	function fileLockEnded(record Count)
 		fileLockGiven(record)
-		freeUncounted(__Raw.loadWord(record, offset: fileLockEntryOffset))
-		freeUncounted(record)
+		freeUncounted(__Raw.addressFromBits(__Raw.loadWord(record, offset: fileLockEntryOffset)))
+		freeUncounted(__Raw.addressFromBits(record))
 	end 'fileLockEnded'
 
 	// fileLockAcquire takes the lock of a record's file, waiting for it where wait is set, and gives the system's error or 0: Go's lock of
@@ -175,15 +175,15 @@ let fileLockTryError = 1 as Count
 		__Raw.storeWord(record, offset: fileLockFollowersOffset, value: listEnd)
 		__Raw.storeWord(record, offset: fileLockLastFollowerOffset, value: listEnd)
 		let root = fileLockRoot(record)
-		lock(root, offset: fileRootLockOffset)
+		lock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 		let file = fileLockEnters(root, record: record)
 		var picked = false
 		while true 'look'
 			while wait and (fileLockHeldBefore(file, record: record) if picked else fileLockComesLater(file, record: record)) 'behind'
 				if __Raw.loadWord(record, offset: fileLockTrustOffset) == fileLockTrustUnasked 'unasked'
-					unlock(root, offset: fileRootLockOffset)
+					unlock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 					fileLockAskTrust(record, handle: handle)
-					lock(root, offset: fileRootLockOffset)
+					lock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 					continue 'behind'
 				end 'unasked'
 				if picked then fileLockGoes(file, record: record, picked: false)
@@ -192,12 +192,12 @@ let fileLockTryError = 1 as Count
 			end 'behind'
 			fileLockCount(file, counts: lockFileTriesOffset, kind: kind, change: 1)
 			let changes = __Raw.loadWord(file, offset: lockFileChangesOffset)
-			unlock(root, offset: fileRootLockOffset)
+			unlock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 			endHold(true, hold: testHoldFileLockTry)
 			let tried = fileLockTryError if holdTaken(testFailFileLockTry) else lockFileHandle(handle, exclusive: exclusive, wait: false)
 			endHold(true, hold: testHoldFileLockRefused if lockHeldByAnother(tried) else testHoldFileLockTaken)
 			if wait and tried != 0 then fileLockAskTrust(record, handle: handle)
-			lock(root, offset: fileRootLockOffset)
+			lock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 			fileLockCount(file, counts: lockFileTriesOffset, kind: kind, change: __Raw.wrappingSub(0, right: 1))
 			let trusted = __Raw.loadWord(record, offset: fileLockTrustOffset) == fileLockTrusted
 			let refused = wait and trusted and lockHeldByAnother(tried)
@@ -228,7 +228,7 @@ let fileLockTryError = 1 as Count
 		fileLockCount(file, counts: lockFileInSystemOffset, kind: kind, change: 1)
 		fileLockUnlocked(root, file: file, tries: true)
 		let waited = fileLockFromSystem(handle, exclusive: kind == set)
-		lock(root, offset: fileRootLockOffset)
+		lock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 		fileLockCount(file, counts: lockFileInSystemOffset, kind: kind, change: __Raw.wrappingSub(0, right: 1))
 		fileLockSettled(root, file: file, record: record, osError: waited)
 		return waited
@@ -263,7 +263,7 @@ let fileLockTryError = 1 as Count
 		endHold(true, hold: testHoldFileLockFreed)
 		let root = fileLockRoot(record)
 		__Raw.storeWord(record, offset: fileLockHeldOffset, value: unset)
-		lock(root, offset: fileRootLockOffset)
+		lock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 		let file = __Raw.loadWord(record, offset: fileLockEntryOffset)
 		fileLockHoldsStep(file, record: record, change: __Raw.wrappingSub(0, right: 1))
 		fileLockLeaves(root, record: record)
@@ -278,9 +278,9 @@ let fileLockTryError = 1 as Count
 
 	// fileLockTable is the table of file locks, made by the first lock (keptOnce).
 	function fileLockTable() returns Count
-		let table = __Raw.loadAcquire(onceRecord(), offset: schedFileLocksOffset)
+		let table = __Raw.loadAcquire(__Raw.addressBits(onceRecord()), offset: schedFileLocksOffset)
 		if table != 0 then return table
-		return keptOnce(schedFileLocksOffset, made: keep(fileLockTableBytes), bytes: fileLockTableBytes)
+		return __Raw.addressBits(keptOnce(schedFileLocksOffset, made: keep(fileLockTableBytes), bytes: fileLockTableBytes))
 	end 'fileLockTable'
 
 	// fileLockRoot is the root of a record's file, Go's rootFor.
@@ -297,15 +297,15 @@ let fileLockTryError = 1 as Count
 		let own = __Raw.loadWord(record, offset: fileLockEntryOffset)
 		let identity = __Raw.wrappingAdd(record, right: fileLockIdentityOffset)
 		var file = __Raw.loadWord(root, offset: fileRootFirstOffset)
-		while file != listEnd and not sameIdentity(__Raw.wrappingAdd(file, right: lockFileIdentityOffset), second: identity) 'find'
+		while file != listEnd and not sameIdentity(__Raw.addressFromBits(__Raw.wrappingAdd(file, right: lockFileIdentityOffset)), second: __Raw.addressFromBits(identity)) 'find'
 			file = __Raw.loadWord(file, offset: lockFileNextOffset)
 		end 'find'
 		if file == listEnd 'first'
-			copyBytes(identity, target: __Raw.wrappingAdd(own, right: lockFileIdentityOffset), count: fileIdentityBytes)
-			dlistPush(root, head: fileRootFirstOffset, item: own, prev: lockFilePrevOffset, next: lockFileNextOffset)
+			copyBytes(__Raw.addressFromBits(identity), target: __Raw.addressFromBits(__Raw.wrappingAdd(own, right: lockFileIdentityOffset)), count: fileIdentityBytes)
+			dlistPush(__Raw.addressFromBits(root), head: fileRootFirstOffset, item: __Raw.addressFromBits(own), prev: lockFilePrevOffset, next: lockFileNextOffset)
 			return own
 		end 'first'
-		listPush(file, head: lockFileSparesOffset, item: own, link: lockFileNextOffset)
+		listPush(__Raw.addressFromBits(file), head: lockFileSparesOffset, item: __Raw.addressFromBits(own), link: lockFileNextOffset)
 		__Raw.storeWord(record, offset: fileLockEntryOffset, value: file)
 		return file
 	end 'fileLockEnters'
@@ -314,12 +314,12 @@ let fileLockTryError = 1 as Count
 	// leaves the root.
 	function fileLockLeaves(root Count, record Count)
 		let file = __Raw.loadWord(record, offset: fileLockEntryOffset)
-		let spare = listPop(file, head: lockFileSparesOffset, link: lockFileNextOffset)
-		if spare == listEnd 'last'
-			dlistRemove(root, head: fileRootFirstOffset, item: file, prev: lockFilePrevOffset, next: lockFileNextOffset)
+		let spare = listPop(__Raw.addressFromBits(file), head: lockFileSparesOffset, link: lockFileNextOffset)
+		if spare == __Raw.nullAddress() 'last'
+			dlistRemove(__Raw.addressFromBits(root), head: fileRootFirstOffset, item: __Raw.addressFromBits(file), prev: lockFilePrevOffset, next: lockFileNextOffset)
 			return
 		end 'last'
-		__Raw.storeWord(record, offset: fileLockEntryOffset, value: spare)
+		__Raw.storeWord(record, offset: fileLockEntryOffset, value: __Raw.addressBits(spare))
 	end 'fileLockLeaves'
 
 	// fileLockWord is the place of a kind's word of a file's two, where kind is set for the exclusive one.
@@ -328,12 +328,12 @@ let fileLockTryError = 1 as Count
 	end 'fileLockWord'
 
 	function fileLockCount(file Count, counts Count, kind Count, change Count)
-		_ = addWord(file, offset: fileLockWord(counts, kind: kind), change: change)
+		_ = addWord(__Raw.addressFromBits(file), offset: fileLockWord(counts, kind: kind), change: change)
 	end 'fileLockCount'
 
 	function fileLockHoldsStep(file Count, record Count, change Count)
 		fileLockCount(file, counts: lockFileHoldsOffset, kind: __Raw.loadWord(record, offset: fileLockExclusiveOffset), change: change)
-		_ = addWord(file, offset: lockFileChangesOffset, change: 1)
+		_ = addWord(__Raw.addressFromBits(file), offset: lockFileChangesOffset, change: 1)
 	end 'fileLockHoldsStep'
 
 	// fileLockGoes puts a wait among its file's gating ones or those that are out once it is picked, and takes it off once its try has ended.
@@ -344,13 +344,13 @@ let fileLockTryError = 1 as Count
 			return
 		end 'gates'
 		let strand = fileLockStrand(record)
-		lock(strand, offset: greenStrandLockOffset)
+		lock(__Raw.addressFromBits(strand), offset: greenStrandLockOffset)
 		if picked 'out'
-			dlistPush(strand, head: greenLocksOutOffset, item: record, prev: fileLockOutPrevOffset, next: fileLockOutNextOffset)
+			dlistPush(__Raw.addressFromBits(strand), head: greenLocksOutOffset, item: __Raw.addressFromBits(record), prev: fileLockOutPrevOffset, next: fileLockOutNextOffset)
 		end 'out' else 'back'
-			dlistRemove(strand, head: greenLocksOutOffset, item: record, prev: fileLockOutPrevOffset, next: fileLockOutNextOffset)
+			dlistRemove(__Raw.addressFromBits(strand), head: greenLocksOutOffset, item: __Raw.addressFromBits(record), prev: fileLockOutPrevOffset, next: fileLockOutNextOffset)
 		end 'back'
-		unlock(strand, offset: greenStrandLockOffset)
+		unlock(__Raw.addressFromBits(strand), offset: greenStrandLockOffset)
 	end 'fileLockGoes'
 
 	// fileLockConflicts is whether some of a file's records that counts counts keep a lock of the kind out.
@@ -394,11 +394,11 @@ let fileLockTryError = 1 as Count
 	// fileLockPark queues a record that is kept out and parks its owner until it is picked, and takes the root's lock again. A pick that comes
 	// before the park leaves its unit.
 	function fileLockPark(root Count, file Count, record Count, again bool)
-		if not again then __Raw.storeWord(record, offset: fileLockTicketOffset, value: addWord(file, offset: lockFileTicketsOffset, change: 1))
+		if not again then __Raw.storeWord(record, offset: fileLockTicketOffset, value: addWord(__Raw.addressFromBits(file), offset: lockFileTicketsOffset, change: 1))
 		fileLockQueue(file, record: record)
 		fileLockUnlocked(root, file: file, tries: true)
-		greenSemAcquire(__Raw.wrappingAdd(record, right: fileLockUnitOffset), lifo: false, greenThread: true, reason: fileLockWaitReason, subject: record)
-		lock(root, offset: fileRootLockOffset)
+		greenSemAcquire(__Raw.addressFromBits(__Raw.wrappingAdd(record, right: fileLockUnitOffset)), lifo: false, greenThread: true, reason: fileLockWaitReason, subject: __Raw.addressFromBits(record))
+		lock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 	end 'fileLockPark'
 
 	// fileLockStrand is the root of the strand of a record's green thread, noGreen where it is alone, which it stays while it waits: only a
@@ -419,18 +419,18 @@ let fileLockTryError = 1 as Count
 	// is one whose followers all came before it.
 	function fileLockFollows(record Count) returns bool
 		let strand = fileLockStrand(record)
-		lock(strand, offset: greenStrandLockOffset)
+		lock(__Raw.addressFromBits(strand), offset: greenStrandLockOffset)
 		var at = __Raw.loadWord(strand, offset: greenLocksOutOffset)
 		while at != listEnd and not fileLockLeads(at, record: record) 'find'
 			at = __Raw.loadWord(at, offset: fileLockOutNextOffset)
 		end 'find'
-		unlock(strand, offset: greenStrandLockOffset)
+		unlock(__Raw.addressFromBits(strand), offset: greenStrandLockOffset)
 		if at == listEnd then return false
 		let last = fileLockLastBehind(record)
 		__Raw.storeWord(record, offset: fileLockNextOffset, value: __Raw.loadWord(record, offset: fileLockFollowersOffset))
 		__Raw.storeWord(record, offset: fileLockFollowersOffset, value: listEnd)
 		__Raw.storeWord(record, offset: fileLockLastFollowerOffset, value: listEnd)
-		fifoAppend(at, head: fileLockFollowersOffset, tail: fileLockLastFollowerOffset, first: record, last: last, link: fileLockNextOffset)
+		fifoAppend(__Raw.addressFromBits(at), head: fileLockFollowersOffset, tail: fileLockLastFollowerOffset, first: __Raw.addressFromBits(record), last: __Raw.addressFromBits(last), link: fileLockNextOffset)
 		return true
 	end 'fileLockFollows'
 
@@ -449,10 +449,10 @@ let fileLockTryError = 1 as Count
 
 	// fileLockLetsFollow has the first of the waits behind a record, whose asking has ended, take its place in the queue with the others behind it.
 	function fileLockLetsFollow(file Count, record Count)
-		let next = fifoTake(record, head: fileLockFollowersOffset, tail: fileLockLastFollowerOffset, link: fileLockNextOffset)
-		if next == listEnd then return
-		copyBytes(__Raw.wrappingAdd(record, right: fileLockFollowersOffset), target: __Raw.wrappingAdd(next, right: fileLockFollowersOffset), count: 2 * wordBytes)
-		fileLockQueue(file, record: next)
+		let next = fifoTake(__Raw.addressFromBits(record), head: fileLockFollowersOffset, tail: fileLockLastFollowerOffset, link: fileLockNextOffset)
+		if next == __Raw.nullAddress() then return
+		copyBytes(__Raw.addressFromBits(__Raw.wrappingAdd(record, right: fileLockFollowersOffset)), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(next), right: fileLockFollowersOffset)), count: 2 * wordBytes)
+		fileLockQueue(file, record: __Raw.addressBits(next))
 	end 'fileLockLetsFollow'
 
 	// fileLockQueue puts a record in the queue of its kind by its ticket, a new one's place or the one that it had before it was picked.
@@ -468,7 +468,7 @@ let fileLockTryError = 1 as Count
 		if second == listEnd then return first
 		let inOrder = fileLockBefore(first, second: second)
 		let head = first if inOrder else second
-		listPush(head, head: fileLockChildrenOffset, item: second if inOrder else first, link: fileLockNextOffset)
+		listPush(__Raw.addressFromBits(head), head: fileLockChildrenOffset, item: __Raw.addressFromBits(second if inOrder else first), link: fileLockNextOffset)
 		return head
 	end 'fileLockJoined'
 
@@ -479,8 +479,8 @@ let fileLockTryError = 1 as Count
 		let first = __Raw.loadWord(file, offset: queue)
 		var pairs = listEnd
 		while __Raw.loadWord(first, offset: fileLockChildrenOffset) != listEnd 'pair'
-			let one = listPop(first, head: fileLockChildrenOffset, link: fileLockNextOffset)
-			let pair = fileLockJoined(one, second: listPop(first, head: fileLockChildrenOffset, link: fileLockNextOffset))
+			let one = listPop(__Raw.addressFromBits(first), head: fileLockChildrenOffset, link: fileLockNextOffset)
+			let pair = fileLockJoined(__Raw.addressBits(one), second: __Raw.addressBits(listPop(__Raw.addressFromBits(first), head: fileLockChildrenOffset, link: fileLockNextOffset)))
 			__Raw.storeWord(pair, offset: fileLockNextOffset, value: pairs)
 			pairs = pair
 		end 'pair'
@@ -503,10 +503,10 @@ let fileLockTryError = 1 as Count
 	// once its owner is woken.
 	function fileLockUnlocked(root Count, file Count, tries bool)
 		var at = fileLockPick(file, tries: tries)
-		unlock(root, offset: fileRootLockOffset)
+		unlock(__Raw.addressFromBits(root), offset: fileRootLockOffset)
 		while at != listEnd 'wake'
 			let next = __Raw.loadWord(at, offset: fileLockNextOffset)
-			greenSemRelease(__Raw.wrappingAdd(at, right: fileLockUnitOffset), handoff: false)
+			greenSemRelease(__Raw.addressFromBits(__Raw.wrappingAdd(at, right: fileLockUnitOffset)), handoff: false)
 			at = next
 		end 'wake'
 	end 'fileLockUnlocked'

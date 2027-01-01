@@ -12,16 +12,16 @@ service Sender has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function sends(receiver Receiver.handle, record Count, sent Count)
-		let own = runningService()
+	export function sends(receiver Receiver.handle, record __Address, sent __Address)
+		let own = __Raw.addressFromBits(runningService())
 		try receiver.fills() otherwise panic("a live service takes the send")
 		if onRing(record, sender: own) != 1 then panic("the first send did not list the sender")
-		let first = __Raw.loadWord(own, offset: serviceMarkOffset)
-		if __Raw.loadAcquire(record, offset: serviceReleaseAtOffset) != first then panic("the release point is not the oldest entry's mark")
+		let first = __Raw.loadWordAt(own, offset: serviceMarkOffset)
+		if __Raw.loadAcquireAt(record, offset: serviceReleaseAtOffset) != first then panic("the release point is not the oldest entry's mark")
 		_ = await async sendsAgain(receiver)
-		let second = __Raw.loadWord(own, offset: serviceMarkOffset)
+		let second = __Raw.loadWordAt(own, offset: serviceMarkOffset)
 		if second != __Raw.wrappingAdd(first, right: 1) then panic("the second send moved the mark from {first} to {second}")
-		if __Raw.loadAcquire(record, offset: serviceReleaseAtOffset) != second then panic("the release point did not move with the mark")
+		if __Raw.loadAcquireAt(record, offset: serviceReleaseAtOffset) != second then panic("the release point did not move with the mark")
 		letGo(sent)
 	end 'sends'
 end 'Sender'
@@ -38,7 +38,7 @@ function main() returns ExitCode
 	let held = Held.start(goes)
 	let sender = spawn Sender.create()
 	try sender.sends(held.owner.handle, record: held.record, sent: sent) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: sent)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(sent))
 	sender.requestStop()
 	letGo(goes)
 	sender.stop()

@@ -11,38 +11,38 @@
 	// stack pointer is above (everyCheck), and gives what it gives.
 	export function onMovingStack(code Count) returns Count
 		if movesDescend(movesDepth) == 0 then panic("a level of the descent is lost")
-		let before = stackMoves(schedulerOfThread())
+		let before = stackMoves(__Raw.addressBits(schedulerOfThread()))
 		if before == 0 'still'
-			moveStacksReady(schedulerOfThread(), moves: 1)
+			moveStacksReady(__Raw.addressBits(schedulerOfThread()), moves: 1)
 			emptyStackCaches(schedulerOfThread())
 		end 'still' else 'moving'
-			__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: 1)
+			__Raw.storeReleaseAt(schedulerOfThread(), offset: schedMoveStacksOffset, value: 1)
 		end 'moving'
 		// Where stacks move for this test alone, that of the green thread that calls is of the other kind, and a park would give up what it does
 		// not use of it.
-		__Raw.storeWord(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
+		__Raw.storeWordAt(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
 		let g = greenSpawn(__Raw.codeAddress("movesStart"))
 		greenSetArgument(g, index: 0, value: code)
-		greenReady(g)
+		greenReady(__Raw.addressFromBits(g))
 		let given = greenAwait(g)
 		// The mode goes back to what it was: a stack of the page heap's that is given up while stacks move is closed as a mapping.
-		__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: before)
+		__Raw.storeReleaseAt(schedulerOfThread(), offset: schedMoveStacksOffset, value: before)
 		return given
 	end 'onMovingStack'
 
 	// emptyStackCaches has no processor keep a free stack, for good, as where the variable was set from the start.
-	export function emptyStackCaches(scheduler Count)
+	export function emptyStackCaches(scheduler __Address)
 		for i in 0 upto procCount(scheduler) 'processors'
-			let proc = __Raw.loadAcquire(scheduler, offset: __Raw.wrappingAdd(schedProcessorsOffset, right: frameWordsBytes(i)))
-			if proc == noProc then continue 'processors'
-			fillWords(__Raw.wrappingAdd(proc, right: procStacksOffset), bytes: stackCaches * stackCacheBytes, word: 0)
+			let proc = __Raw.loadAddressAcquire(scheduler, offset: __Raw.wrappingAdd(schedProcessorsOffset, right: frameWordsBytes(i)))
+			if proc == __Raw.nullAddress() then continue 'processors'
+			fillWords(__Raw.displace(proc, bytes: procStacksOffset), bytes: stackCaches * stackCacheBytes, word: 0)
 		end 'processors'
 	end 'emptyStackCaches'
 
-	function movesStart(g Count) returns Count
+	function movesStart(g __Address) returns Count
 		if movesDescend(movesDepth) == 0 then panic("a level of the descent is lost")
 		_ = __Raw.setStackLimit(stackLimit(switchedStackSpan(g)))
-		return __Raw.callCode1(greenArgument(g, index: 0), arg1: g)
+		return __Raw.callCode1(greenArgument(__Raw.addressBits(g), index: 0), arg1: __Raw.addressBits(g))
 	end 'movesStart'
 
 	function movesDescend(n Count) returns Count

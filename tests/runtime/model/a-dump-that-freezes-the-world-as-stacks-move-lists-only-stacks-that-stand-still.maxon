@@ -70,16 +70,16 @@ let testAskedTwice = 12 as Count
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
 		let scheduler = schedulerOfThread()
-		__Raw.storeRelease(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("testDumped"))
+		__Raw.storeReleaseAt(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("testDumped"))
 		let shared = alloc(testRecordBytes)
 		fillWords(shared, bytes: testRecordBytes, word: 0)
-		__Raw.storeRelease(shared, offset: testGreenWord(testMain), value: greenCurrent())
+		__Raw.storeAddressRelease(shared, offset: testGreenWord(testMain), value: greenCurrent())
 		testStarts(__Raw.codeAddress("testPingHands"), who: testPing, shared: shared)
 		testStarts(__Raw.codeAddress("testPongHands"), who: testPong, shared: shared)
 		testStarts(__Raw.codeAddress("testMateHands"), who: testMate, shared: shared)
 		testStarts(__Raw.codeAddress("testSpins"), who: testBeside, shared: shared)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAsker"), argument: shared)
-		testHands(shared, who: testMain, other: testMate)
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testAsker"), argument: shared)
+		testHands(__Raw.addressBits(shared), who: testMain, other: testMate)
 	#endif
 	return 1
 end 'main'
@@ -98,11 +98,11 @@ function testUnitWord(who Count) returns Count
 end 'testUnitWord'
 
 #if os(Linux) or os(macOS)
-	function testStarts(code Count, who Count, shared Count)
+	function testStarts(code Count, who Count, shared __Address)
 		let g = greenSpawn(code)
-		greenSetArgument(g, index: 0, value: shared)
-		__Raw.storeRelease(shared, offset: testGreenWord(who), value: g)
-		greenReady(g)
+		greenSetArgument(g, index: 0, value: __Raw.addressBits(shared))
+		__Raw.storeReleaseAt(shared, offset: testGreenWord(who), value: g)
+		greenReady(__Raw.addressFromBits(g))
 	end 'testStarts'
 
 	function testSpins(g Count) returns Count
@@ -135,9 +135,9 @@ end 'testUnitWord'
 			lap = __Raw.wrappingAdd(lap, right: 1)
 			let levels = testDepth if lap mod testDeepLaps == 0 else testShallowDepth
 			_ = testDescend(shared, who: who, levels: levels)
-			__Raw.storeWord(greenCurrent(), offset: greenShrinkAtOffset, value: 0)
-			greenSemRelease(__Raw.wrappingAdd(shared, right: testUnitWord(other)), handoff: false)
-			greenSemAcquire(__Raw.wrappingAdd(shared, right: testUnitWord(who)), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+			__Raw.storeWordAt(greenCurrent(), offset: greenShrinkAtOffset, value: 0)
+			greenSemRelease(__Raw.addressFromBits(__Raw.wrappingAdd(shared, right: testUnitWord(other))), handoff: false)
+			greenSemAcquire(__Raw.addressFromBits(__Raw.wrappingAdd(shared, right: testUnitWord(who))), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: __Raw.nullAddress())
 		end 'laps'
 	end 'testHands'
 
@@ -150,7 +150,7 @@ end 'testUnitWord'
 
 	// testAsker is a thread of the test's, which runs no green thread and which no freeze stops. Once it has waited a while, it sends the
 	// signal of the dump to one of the others that runs a green thread, as its aim says.
-	function testAsker(context Count) returns Count
+	function testAsker(context __Address) returns Count
 		setThreadIdentity(context)
 		let shared = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
@@ -160,15 +160,15 @@ end 'testUnitWord'
 		let misses = (draw / testMostWaitNanos / testAims) mod 2 == 1
 		let aimed = __Raw.wrappingAdd(nanotime(context), right: draw mod testMostWaitNanos)
 		let until = __Raw.wrappingAdd(aimed, right: testMostLookNanos)
-		var found = noThread
-		while found == noThread 'looks'
+		var found = __Raw.nullAddress()
+		while found == __Raw.nullAddress() 'looks'
 			threadNap(testLookNanos)
 			let time = nanotime(context)
 			if time >= aimed then found = testLooks(scheduler, shared: shared, aim: aim if time < until else testAimAny)
 		end 'looks'
 		if misses then testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
-		__Raw.storeWord(found, offset: contextTestArgumentOffset, value: shared)
-		threadSignalled(__Raw.loadWord(found, offset: contextThreadOffset), signal: dumpSignal)
+		__Raw.storeAddress(found, offset: contextTestArgumentOffset, value: shared)
+		threadSignalled(__Raw.loadWordAt(found, offset: contextThreadOffset), signal: dumpSignal)
 		while true 'sleeps'
 			threadNap(testStillNanos)
 		end 'sleeps'
@@ -176,19 +176,19 @@ end 'testUnitWord'
 	end 'testAsker'
 
 	// testLooks is a thread that is as aimed for, or noThread.
-	function testLooks(scheduler Count, shared Count, aim Count) returns Count
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			let g = __Raw.loadAcquire(thread, offset: contextGreenOffset)
-			if g != noGreen and __Raw.loadAcquire(thread, offset: contextThreadOffset) != noThread and testAimed(shared, thread: thread, g: g, aim: aim) then return thread
-			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+	function testLooks(scheduler __Address, shared __Address, aim Count) returns __Address
+		var thread = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
+			let g = __Raw.loadAddressAcquire(thread, offset: contextGreenOffset)
+			if g != __Raw.nullAddress() and __Raw.loadAcquireAt(thread, offset: contextThreadOffset) != noThread and testAimed(shared, thread: thread, g: g, aim: aim) then return thread
+			thread = __Raw.loadAddress(thread, offset: contextAllNextOffset)
 		end 'threads'
-		return noThread
+		return __Raw.nullAddress()
 	end 'testLooks'
 
-	function testAimed(shared Count, thread Count, g Count, aim Count) returns bool
-		let moving = __Raw.loadAcquire(thread, offset: contextMovingOffset)
-		if aim == testAimChanging then return moving == stackChanges and g == __Raw.loadAcquire(shared, offset: testGreenWord(testMain))
+	function testAimed(shared __Address, thread __Address, g __Address, aim Count) returns bool
+		let moving = __Raw.loadAcquireAt(thread, offset: contextMovingOffset)
+		if aim == testAimChanging then return moving == stackChanges and g == __Raw.loadAddressAcquire(shared, offset: testGreenWord(testMain))
 		if aim == testAimCopying then return moving == stackCopied
 		return true
 	end 'testAimed'
@@ -196,41 +196,41 @@ end 'testUnitWord'
 	// testDumped is what the handler of SIGQUIT calls on the thread that took the signal: the dump's claim, its freeze and its list of the
 	// green threads' stacks, then a look at what was listed.
 	function testDumped(signalContext Count, scheduler Count)
-		let context = __Raw.threadContext()
-		let shared = __Raw.loadWord(context, offset: contextTestArgumentOffset)
-		if __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context or set) != unset then __Raw.exitProcess(testAskedTwice)
-		let stopped = __Raw.loadWord(context, offset: contextGreenOffset)
-		let changing = __Raw.loadWord(context, offset: contextMovingOffset) == stackChanges
-		freezeWorld(scheduler, writer: context)
-		let line = traceLine(__Raw.frameBuffer(traceListBytes))
+		let context = __Raw.threadContextRecord()
+		let shared = __Raw.loadAddress(context, offset: contextTestArgumentOffset)
+		if __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: __Raw.addressBits(context) or set) != unset then __Raw.exitProcess(testAskedTwice)
+		let stopped = __Raw.loadAddress(context, offset: contextGreenOffset)
+		let changing = __Raw.loadWordAt(context, offset: contextMovingOffset) == stackChanges
+		freezeWorld(scheduler, writer: __Raw.addressBits(context))
+		let line = traceLine(__Raw.frameBufferAt(traceListBytes))
 		dumpThreads(line, scheduler: scheduler, registers: signalContext, own: noListingFrame, now: 0)
 		// Main's green thread is the oldest, so the list ends with its line.
-		if changing and stopped == __Raw.loadAcquire(shared, offset: testGreenWord(testMain)) then testRequireUnlisted(line, g: stopped)
+		if changing and stopped == __Raw.loadAddressAcquire(shared, offset: testGreenWord(testMain)) then testRequireUnlisted(line, g: stopped)
 		testRequireStill(shared)
 		writeText(standardSlot(standardOutputStream), text: "every stack that the dump listed stands still\n")
 		__Raw.exitProcess(0)
 	end 'testDumped'
 
-	function testRequireUnlisted(line Count, g Count)
-		let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
-		let past = dumpText(wanted, at: dumpGreenHead(wanted, g: g, now: 0), text: " in a signal's handler, its stack unavailable")
+	function testRequireUnlisted(line __Address, g __Address)
+		let wanted = traceLine(__Raw.frameBufferAt(traceListBytes))
+		let past = dumpText(wanted, at: dumpGreenHead(wanted, g: __Raw.addressBits(g), now: 0), text: " in a signal's handler, its stack unavailable")
 		if not bytesEqual(line, other: wanted, count: past) then __Raw.exitProcess(testListedMoving)
 	end 'testRequireUnlisted'
 
 	// testRequireStill sleeps, and ends the run where a green thread whose calls the dump listed has taken a turn since.
-	function testRequireStill(shared Count)
+	function testRequireStill(shared __Address)
 		let turns = __Raw.frameBuffer(testMovers * wordBytes)
 		for who in 0 upto testMovers 'counts'
-			__Raw.storeWord(turns, offset: frameWordsBytes(who), value: __Raw.loadAcquire(shared, offset: testTurnsWord(who)))
+			__Raw.storeWord(turns, offset: frameWordsBytes(who), value: __Raw.loadAcquireAt(shared, offset: testTurnsWord(who)))
 		end 'counts'
 		for _ in 0 upto testStillNaps 'naps'
 			threadNap(testStillNanos)
 		end 'naps'
 		var listed = false
 		for who in 0 upto testMovers 'looks'
-			let g = __Raw.loadAcquire(shared, offset: testGreenWord(who))
+			let g = __Raw.loadAcquireAt(shared, offset: testGreenWord(who))
 			if g == noGreen or __Raw.loadWord(g, offset: greenTracedOffset) != set then continue 'looks'
-			if __Raw.loadAcquire(shared, offset: testTurnsWord(who)) != __Raw.loadWord(turns, offset: frameWordsBytes(who)) then __Raw.exitProcess(testListedRan)
+			if __Raw.loadAcquireAt(shared, offset: testTurnsWord(who)) != __Raw.loadWord(turns, offset: frameWordsBytes(who)) then __Raw.exitProcess(testListedRan)
 			listed = true
 		end 'looks'
 		if listed then writeText(standardError(), text: "judged still\n")

@@ -44,16 +44,16 @@ function floatWordOffset(i Count) returns Count
 	return try i * wordBytes otherwise panic("runtime: a big integer past its box")
 end 'floatWordOffset'
 
-function floatLimbAt(big Count, i Count) returns FloatLimb
-	return try __Raw.loadWord(big, offset: floatWordOffset(i)) as FloatLimb otherwise panic("runtime: a limb past 32 bits")
+function floatLimbAt(big __Address, i Count) returns FloatLimb
+	return try __Raw.loadWordAt(big, offset: floatWordOffset(i)) as FloatLimb otherwise panic("runtime: a limb past 32 bits")
 end 'floatLimbAt'
 
-function floatSetLimb(big Count, i Count, v Count)
-	__Raw.storeWord(big, offset: floatWordOffset(i), value: v)
+function floatSetLimb(big __Address, i Count, v Count)
+	__Raw.storeWordAt(big, offset: floatWordOffset(i), value: v)
 end 'floatSetLimb'
 
 // floatTrimmed is the length of a big integer of n limbs without the zero limbs on top.
-function floatTrimmed(big Count, n Count) returns Count
+function floatTrimmed(big __Address, n Count) returns Count
 	var k = n
 	while k > 0 and floatLimbAt(big, i: k - 1) == 0 'top'
 		k = k - 1
@@ -62,7 +62,7 @@ function floatTrimmed(big Count, n Count) returns Count
 end 'floatTrimmed'
 
 // floatMulSmall sets the big integer of n limbs to itself times m, and gives its length.
-function floatMulSmall(big Count, n Count, m FloatLimb) returns Count
+function floatMulSmall(big __Address, n Count, m FloatLimb) returns Count
 	let factor = m as Count
 	var carry = 0 as FloatLimb
 	for i in 0 upto n 'each'
@@ -76,7 +76,7 @@ function floatMulSmall(big Count, n Count, m FloatLimb) returns Count
 end 'floatMulSmall'
 
 // floatShl sets the big integer of n limbs to itself times 2^bits, and gives its length.
-function floatShl(big Count, n Count, bits Count) returns Count
+function floatShl(big __Address, n Count, bits Count) returns Count
 	let whole = bits / floatLimbBits
 	let part = (bits mod floatLimbBits) as FloatShift
 	let top = __Raw.wrappingAdd(n, right: whole)
@@ -97,7 +97,7 @@ function floatShl(big Count, n Count, bits Count) returns Count
 end 'floatShl'
 
 // floatDivSmall sets the big integer of n limbs to itself over d and gives the remainder.
-function floatDivSmall(big Count, n Count, d FloatDivisor) returns FloatLimb
+function floatDivSmall(big __Address, n Count, d FloatDivisor) returns FloatLimb
 	let divisor = d as Count
 	var rem = 0 as FloatLimb
 	var i = n
@@ -112,7 +112,7 @@ end 'floatDivSmall'
 
 // floatExactDigits writes the decimal digits of m * 2^e, for an m that is not 0, the most significant first, to the
 // digits at out, and gives how many there are. The value is 0.digits * 10^scale, the scale floatDecimal sets.
-function floatExactDigits(scratch Count, m Count, e FullRangeInt, out Count) returns Count
+function floatExactDigits(scratch __Address, m Count, e FullRangeInt, out __Address) returns Count
 	let big = scratch
 	floatSetLimb(big, i: 0, v: m and floatLimbMask)
 	floatSetLimb(big, i: 1, v: m shr floatLimbBits)
@@ -130,7 +130,7 @@ function floatExactDigits(scratch Count, m Count, e FullRangeInt, out Count) ret
 			left = left - 1
 		end 'fives'
 	end 'down'
-	let chunks = __Raw.wrappingAdd(scratch, right: floatChunksOffset)
+	let chunks = __Raw.displace(scratch, bytes: floatChunksOffset)
 	var count = 0 as Count
 	while n > 0 'divide'
 		floatSetLimb(chunks, i: count, v: floatDivSmall(big, n: n, d: floatDecimalChunk) as Count)
@@ -154,7 +154,7 @@ function floatExactDigits(scratch Count, m Count, e FullRangeInt, out Count) ret
 		var at = __Raw.wrappingAdd(written, right: width)
 		for _ in 0 upto width 'digits'
 			at = __Raw.wrappingSub(at, right: 1)
-			__Raw.storeByte(out, offset: at, value: floatZeroByte + (value mod 10) as Byte)
+			__Raw.storeByteAt(out, offset: at, value: floatZeroByte + (value mod 10) as Byte)
 			value = value / 10
 		end 'digits'
 		written = __Raw.wrappingAdd(written, right: width)
@@ -163,9 +163,9 @@ function floatExactDigits(scratch Count, m Count, e FullRangeInt, out Count) ret
 end 'floatExactDigits'
 
 // floatSignificant is how many of the count digits at d are left once the zeros on the end are dropped.
-function floatSignificant(d Count, count Count) returns Count
+function floatSignificant(d __Address, count Count) returns Count
 	var used = count
-	while used > 1 and __Raw.loadByte(d, offset: used - 1) == floatZeroByte 'trim'
+	while used > 1 and __Raw.loadByteAt(d, offset: used - 1) == floatZeroByte 'trim'
 		used = used - 1
 	end 'trim'
 	return used
@@ -173,7 +173,7 @@ end 'floatSignificant'
 
 // floatDecimal writes the exact decimal digits of m * 2^e to out, and gives how many of them are significant and the
 // decimal's scale: a negative e is that many places of 10.
-function floatDecimal(scratch Count, m Count, e FullRangeInt, out Count) returns (Count, FullRangeInt)
+function floatDecimal(scratch __Address, m Count, e FullRangeInt, out __Address) returns (Count, FullRangeInt)
 	let count = floatExactDigits(scratch, m: m, e: e, out: out)
 	let digits = try count as FullRangeInt otherwise panic("runtime: a decimal past the word")
 	var scale = digits
@@ -196,11 +196,11 @@ function floatShortestText(bits Count, precision FloatPrecision) returns String
 	let magnitude = bits and floatMagnitudeMaskOf(precision)
 	let infinity = floatInfinityOf(precision)
 	let negative = bits >= floatSignMask(precision) and magnitude <= infinity
-	if magnitude > infinity then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "nan")
-	if magnitude == infinity then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "inf")
-	if magnitude == 0 then return floatTextOf(negative, digits: 0, count: 0, scale: 0, word: "0.0")
+	if magnitude > infinity then return floatTextOf(negative, digits: __Raw.nullAddress(), count: 0, scale: 0, word: "nan")
+	if magnitude == infinity then return floatTextOf(negative, digits: __Raw.nullAddress(), count: 0, scale: 0, word: "inf")
+	if magnitude == 0 then return floatTextOf(negative, digits: __Raw.nullAddress(), count: 0, scale: 0, word: "0.0")
 	let (digits, power) = floatShortest(magnitude, precision: precision)
-	let text = __Raw.frameBuffer(floatShortestBytes)
+	let text = __Raw.frameBufferAt(floatShortestBytes)
 	let count = storeNextDecimal(text, offset: 0, n: digits)
 	let scale = try (count as FullRangeInt) + (power as FullRangeInt) otherwise panic("runtime: a scale past the word")
 	return floatTextOf(negative, digits: text, count: count, scale: scale, word: "")
@@ -214,7 +214,7 @@ function ftoaExact(bits Count) returns String
 	if magnitude == floatInfinityOf(FloatPrecision.double) then return "inf"
 	if magnitude == 0 then return "0.0"
 	let scratch = allocUncounted(floatScratchBytes)
-	let exact = __Raw.wrappingAdd(scratch, right: floatExactOffset)
+	let exact = __Raw.displace(scratch, bytes: floatExactOffset)
 	let (exactCount, exactScale) = floatDecimal(scratch, m: floatSignificand(magnitude, precision: FloatPrecision.double) as Count, e: floatExponent(magnitude, precision: FloatPrecision.double) as FullRangeInt, out: exact)
 	let text = floatTextOf(false, digits: exact, count: exactCount, scale: exactScale, word: "")
 	freeUncounted(scratch)
@@ -236,7 +236,7 @@ end 'rtScaleFloat32Decimal'
 
 // floatTextOf is a new string of the sign and either the word, or the count digit characters at digits with the scale,
 // written with a point: 0.000ddd, ddd000.0 or dd.ddd.
-function floatTextOf(negative bool, digits Count, count Count, scale FullRangeInt, word String) returns String
+function floatTextOf(negative bool, digits __Address, count Count, scale FullRangeInt, word String) returns String
 	let sign = 1 as Count if negative else 0
 	let wordLength = stringLength(word)
 	var length = __Raw.wrappingAdd(sign, right: wordLength)
@@ -257,14 +257,14 @@ function floatTextOf(negative bool, digits Count, count Count, scale FullRangeIn
 			end 'point'
 		end 'integral'
 	end 'number'
-	let out = __Raw.stringRoom(length)
+	let out = __Raw.stringRoomAddress(length)
 	var at = 0 as Count
 	if negative 'minus'
-		__Raw.storeByte(out, offset: 0, value: floatMinusByte)
+		__Raw.storeByteAt(out, offset: 0, value: floatMinusByte)
 		at = 1
 	end 'minus'
 	if wordLength != 0 'word'
-		copyBytes(__Raw.stringBytes(word), target: __Raw.wrappingAdd(out, right: at), count: wordLength)
+		copyBytes(__Raw.stringBytesAddress(word), target: __Raw.displace(out, bytes: at), count: wordLength)
 		return floatText(out, length: length)
 	end 'word'
 	if scale <= 0 'fraction'
@@ -293,17 +293,17 @@ end 'floatTextOf'
 
 // floatText is the string that owns the room of a float's text, whose every byte is a digit, a sign, a point or a letter
 // of a word, so below 0x80.
-function floatText(room Count, length Count) returns String
+function floatText(room __Address, length Count) returns String
 	return ownedString(room, length: length, ascii: true)
 end 'floatText'
 
-function floatPut(out Count, at Count, value Byte) returns Count
-	__Raw.storeByte(out, offset: at, value: value)
+function floatPut(out __Address, at Count, value Byte) returns Count
+	__Raw.storeByteAt(out, offset: at, value: value)
 	return __Raw.wrappingAdd(at, right: 1)
 end 'floatPut'
 
-function floatPutDigits(out Count, at Count, digits Count, from Count, until Count) returns Count
+function floatPutDigits(out __Address, at Count, digits __Address, from Count, until Count) returns Count
 	let count = __Raw.wrappingSub(until, right: from)
-	copyBytes(__Raw.wrappingAdd(digits, right: from), target: __Raw.wrappingAdd(out, right: at), count: count)
+	copyBytes(__Raw.displace(digits, bytes: from), target: __Raw.displace(out, bytes: at), count: count)
 	return __Raw.wrappingAdd(at, right: count)
 end 'floatPutDigits'

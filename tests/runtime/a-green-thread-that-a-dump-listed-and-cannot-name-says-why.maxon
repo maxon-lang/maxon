@@ -13,11 +13,11 @@
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: 0, add: testWatch)
-	let waiter = greenSpawn(__Raw.codeAddress("testWaits"))
+	let waiter = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testWaits")))
 	greenReady(waiter)
-	awaitParked(waiter)
+	awaitParked(__Raw.addressBits(waiter))
 	_ = testListed(scheduler, g: waiter, names: false)
-	__Raw.storeRelease(waiter, offset: greenStatusOffset, value: greenRunning)
+	__Raw.storeReleaseAt(waiter, offset: greenStatusOffset, value: greenRunning)
 	report("a green thread listed as offsets says why it has no names", ok: testSays(testListed(scheduler, g: waiter, names: true), g: waiter, text: " changing threads, its stack unavailable"))
 	// The list's own green thread runs, so it has no list of offsets.
 	_ = testListed(scheduler, g: greenCurrent(), names: false)
@@ -36,27 +36,27 @@ function testWaits(g Count) returns Count
 end 'testWaits'
 
 // testListed is the line that a pass of a trace makes of a green thread, whose rest is zeroes.
-function testListed(scheduler Count, g Count, names bool) returns Count
+function testListed(scheduler __Address, g __Address, names bool) returns __Address
 	let room = alloc(traceListBytes)
 	fillWords(room, bytes: traceListBytes, word: 0)
 	let line = traceLine(room)
-	if names then __Raw.storeWord(line, offset: traceStateOffset, value: mxdbgOriginRuntime)
-	dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g, switched: false), switched: false, now: 0)
+	if names then __Raw.storeWordAt(line, offset: traceStateOffset, value: mxdbgOriginRuntime)
+	dumpGreenStack(line, scheduler: __Raw.addressBits(scheduler), g: __Raw.addressBits(g), status: heldForList(__Raw.addressBits(g), switched: false), switched: false, now: 0)
 	return line
 end 'testListed'
 
 // testEnded is whether a line was ended and so written: nothing else puts a line's end in it.
-function testEnded(line Count) returns bool
+function testEnded(line __Address) returns bool
 	for at in 0 upto dumpLineBytes 'bytes'
-		if __Raw.loadByte(line, offset: at) == dumpLineEnd then return true
+		if __Raw.loadByteAt(line, offset: at) == dumpLineEnd then return true
 	end 'bytes'
 	return false
 end 'testEnded'
 
 // testSays is whether the line of a green thread was written, its head and then a text.
-function testSays(line Count, g Count, text String) returns bool
-	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
-	let past = dumpText(wanted, at: dumpGreenHead(wanted, g: g, now: 0), text: text)
-	__Raw.storeByte(wanted, offset: past, value: dumpLineEnd)
+function testSays(line __Address, g __Address, text String) returns bool
+	let wanted = traceLine(__Raw.frameBufferAt(traceListBytes))
+	let past = dumpText(wanted, at: dumpGreenHead(wanted, g: __Raw.addressBits(g), now: 0), text: text)
+	__Raw.storeByteAt(wanted, offset: past, value: dumpLineEnd)
 	return bytesEqual(line, other: wanted, count: __Raw.wrappingAdd(past, right: 1))
 end 'testSays'

@@ -1431,14 +1431,14 @@ let schedCarveOffset = 240 as Count
 // schedLockLostOffset is where the scheduler's record holds 1 once a thread has failed under a lock of the runtime's, which it holds for good (exitClaimWait): the lock waits of the thread that ends the process are bounded from then on (endingLockAwaited).
 let schedLockLostOffset = 264 as Count
 
-// schedFreeVectorsOffset is where the scheduler's record holds the rooms of stopped green threads' vector registers (preemptVectorsBytes) that are free, each linked to the next by its first word, 0 for none, under the lock (Go's xRegAlloc).
-let schedFreeVectorsOffset = 288 as Count
-
 // schedPinnedOffset is where the scheduler's record holds how many green threads are pinned to their threads, stepped atomically, so a scheduler with none never reads a green thread's pin.
 let schedPinnedOffset = 272 as Count
 
 // schedPreemptAsksOffset is where the scheduler's record holds how many times the monitor has asked a green thread to stop (preemptOne), once a slice and not again for an ask it repeats on the slice's schedtick, to whichever green thread then runs, which only the monitor writes and the tests of its pace read.
 let schedPreemptAsksOffset = 280 as Count
+
+// schedFreeVectorsOffset is where the scheduler's record holds the rooms of stopped green threads' vector registers (preemptVectorsBytes) that are free, each linked to the next by its first word, 0 for none, under the lock (Go's xRegAlloc).
+let schedFreeVectorsOffset = 288 as Count
 
 // schedPreemptStopsOffset is where the scheduler's record holds how many times the monitor has signalled or suspended a thread to stop its green thread, an ask or an ask again, which only the monitor writes and the tests of its pace read.
 let schedPreemptStopsOffset = 296 as Count
@@ -1472,6 +1472,24 @@ let schedWritersOffset = 368 as Count
 
 // schedWriterCapacityOffset is where the scheduler's record holds how many fds the writers' list has room for on Linux, which an open for writing that finds it full doubles (trackedSlot), so that the list refuses no open the kernel allows.
 let schedWriterCapacityOffset = 376 as Count
+
+// schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change but the mark of a signal's handler (handlerHold).
+let schedTestHoldsOffset = 384 as Count
+
+// schedStealOrderOffset is where the scheduler's record holds the address of the order a round of a steal looks at the processors in (Go's stealOrder), a record past the processors' addresses, written once as the scheduler is made.
+let schedStealOrderOffset = 456 as Count
+
+// schedTickBeginOffset is where the scheduler's record holds, on Windows, the address of winmm's timeBeginPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
+let schedTickBeginOffset = 464 as Count
+
+// schedTickEndOffset is where the scheduler's record holds, on Windows, the address of winmm's timeEndPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
+let schedTickEndOffset = 472 as Count
+
+// schedTickReleasesOffset is where the scheduler's record holds how many times timeEndPeriod has given the fine timer tick back (osRelax), which the tests of the monitor's sleep read.
+let schedTickReleasesOffset = 480 as Count
+
+// schedTickRetakesOffset is where the scheduler's record holds how many times timeBeginPeriod has asked for the fine timer tick (osRelax), first as the scheduler is made and then after each release, which the tests of the monitor's sleep read.
+let schedTickRetakesOffset = 488 as Count
 
 // schedWatchStepsOffset is where a test of the runtime has the scheduler's record hold the address of a word to which each end of a service and each cancel of a watch add the watches they look at, 0 in every other program.
 let schedWatchStepsOffset = 496 as Count
@@ -1512,9 +1530,6 @@ let schedTimerStartsOffset = 584 as Count
 // schedGlobalPushesOffset is where the scheduler's record holds how many green threads and behaviours have been put on the global run queue, stepped under the lock.
 let schedGlobalPushesOffset = 592 as Count
 
-// schedGlobalBesideOffset is where the scheduler's record holds how many entries have been put on the global run queue beside another in their batch, which takes one hold of the lock, stepped under it: all of a batch but one, so that a single put steps nothing.
-let schedGlobalBesideOffset = 776 as Count
-
 // schedRecordsCarvedOffset is where the scheduler's record holds how many green threads' records have been carved, never taken from a free list, stepped atomically.
 let schedRecordsCarvedOffset = 600 as Count
 
@@ -1524,9 +1539,6 @@ let schedRecycledOffset = 608 as Count
 // schedParkWakesOffset is where the scheduler's record holds how many times a thread's wait has returned: stopped on its event (waitStopped) or in the event queue's wait, stepped atomically.
 let schedParkWakesOffset = 616 as Count
 
-// schedServiceTableOffset is where the scheduler's record holds the service table (servicetable.maxon): its lock, its lists of freed records and how many records it has carved, made with the scheduler.
-let schedServiceTableOffset = 648 as Count
-
 // schedDescendantsOffset is where the scheduler's record holds the tracking of the process's descendants (process.maxon), decided before main runs: 0 where the process does not track them, and else the address of the tracking's record.
 let schedDescendantsOffset = 624 as Count
 
@@ -1535,6 +1547,9 @@ let schedSystemRootsOffset = 632 as Count
 
 // schedServiceDirectoryOffset is where the scheduler's record holds the service table's directory, the address of each of its segments by its number, a word each, 0 until it is carved: a handle's index is found by one load of it and an offset in the segment.
 let schedServiceDirectoryOffset = 640 as Count
+
+// schedServiceTableOffset is where the scheduler's record holds the service table (servicetable.maxon): its lock, its lists of freed records and how many records it has carved, made with the scheduler.
+let schedServiceTableOffset = 648 as Count
 
 // schedLogTableOffset is where the scheduler's record holds the table of the log sinks (logsinks.maxon), 0 until the first sink or write to a standard stream, set once by a compare-and-swap.
 let schedLogTableOffset = 656 as Count
@@ -1578,8 +1593,8 @@ let schedMainGreenOffset = 760 as Count
 // schedWaitCreateOffset is where the scheduler's record holds, on Windows, the address of ntdll's NtCreateWaitCompletionPacket, found by name with its two siblings when the event queue is made, 0 where ntdll lacks any of the three (Wine): the wait timer then has no packet, and a child's exit cannot be watched.
 let schedWaitCreateOffset = 768 as Count
 
-// schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change but the mark of a signal's handler (handlerHold).
-let schedTestHoldsOffset = 384 as Count
+// schedGlobalBesideOffset is where the scheduler's record holds how many entries have been put on the global run queue beside another in their batch, which takes one hold of the lock, stepped under it: all of a batch but one, so that a single put steps nothing.
+let schedGlobalBesideOffset = 776 as Count
 
 // schedDescendantWalkOffset is where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
 let schedDescendantWalkOffset = 784 as Count
@@ -1587,17 +1602,17 @@ let schedDescendantWalkOffset = 784 as Count
 // schedDescendantExaminedOffset is where the scheduler's record holds how many distinct processes the last end of a tree or of the descendants examined (process.maxon, walkRecord), which a test of the runtime reads: the cost of an end, which is its tree's and not the machine's.
 let schedDescendantExaminedOffset = 792 as Count
 
-// schedAnchorPipeOffset is where the scheduler's record holds, on macOS and on a Linux that gives the program no pidfd of itself, the watched end of the program's life descriptor (subprocess.maxon, programEndWatched) plus one, 0 until the first start that needs it makes it; its other end, which no child inherits, is closed only by the program's end, which every anchor and reaper reads as its own.
-let schedAnchorPipeOffset = 816 as Count
-
-// schedTreesOffset is where the scheduler's record holds, on macOS, the program's record of its trees (macos_anchor.maxon, treesRecord), 0 until the first: the children that the event queue reaps and leaves zombies while each holds its group's id for a member that has not ended, and the anchors the program started and has not reaped.
-let schedTreesOffset = 824 as Count
-
 // schedHoldsOffset is where the scheduler's record holds how many green threads' records hold greenHeld, written only by a debugger while every thread of the program is stopped: execute reads it as soon as it has named its switch onto a green thread (contextSwitchToOffset), and reads the record's hold only when it is not 0.
 let schedHoldsOffset = 800 as Count
 
 // schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carveGreen pushes a whole record on with a compare-exchange and nothing ever leaves (Go's allgs); the dump, the report of a deadlock and the debugger walk it from an acquire, with no lock.
 let schedAllGreensOffset = 808 as Count
+
+// schedAnchorPipeOffset is where the scheduler's record holds, on macOS and on a Linux that gives the program no pidfd of itself, the watched end of the program's life descriptor (subprocess.maxon, programEndWatched) plus one, 0 until the first start that needs it makes it; its other end, which no child inherits, is closed only by the program's end, which every anchor and reaper reads as its own.
+let schedAnchorPipeOffset = 816 as Count
+
+// schedTreesOffset is where the scheduler's record holds, on macOS, the program's record of its trees (macos_anchor.maxon, treesRecord), 0 until the first: the children that the event queue reaps and leaves zombies while each holds its group's id for a member that has not ended, and the anchors the program started and has not reaped.
+let schedTreesOffset = 824 as Count
 
 // schedNextGreenIdOffset is where the scheduler's record holds the first id of the batch that a processor takes next (greenIdBatch), the one after noGreenId from makeScheduler on, stepped atomically.
 let schedNextGreenIdOffset = 832 as Count
@@ -1617,6 +1632,9 @@ let schedNewThreadsOffset = 864 as Count
 // schedNewThreadsWaitingOffset is where the scheduler's record holds 1 while the template thread waits for a thread to start (Go's newmHandoff.waiting), under schedNewThreadsLockOffset.
 let schedNewThreadsWaitingOffset = 872 as Count
 
+// schedNewThreadsNoteOffset is where the scheduler's record holds the note that the template thread sleeps on (Go's newmHandoff.wake).
+let schedNewThreadsNoteOffset = 880 as Count
+
 // schedEndedThreadsOffset is where the scheduler's record holds how many of the threads it has started have ended (Go's sched.nmfreed), stepped under the scheduler's lock.
 let schedEndedThreadsOffset = 888 as Count
 
@@ -1625,18 +1643,6 @@ let schedEndedOffset = 896 as Count
 
 // schedPageCallHoldCodeOffset is where the scheduler's record holds the address of the test hold of a call of the system on pages that the page heap makes with its lock let go (pageCallHold), which the caller calls through it (beforePageCall), stored as the scheduler is made.
 let schedPageCallHoldCodeOffset = 904 as Count
-
-// schedNewThreadsNoteOffset is where the scheduler's record holds the note that the template thread sleeps on (Go's newmHandoff.wake).
-let schedNewThreadsNoteOffset = 880 as Count
-
-// schedStealOrderOffset is where the scheduler's record holds the address of the order a round of a steal looks at the processors in (Go's stealOrder), a record past the processors' addresses, written once as the scheduler is made.
-let schedStealOrderOffset = 456 as Count
-
-// schedExitingOffset is where the scheduler's record holds the claimant that took the exit claim for good (takeExitClaim, exitClaimant): the green thread that took it, or the thread's context off one, 0 before: exit re-enters with the same claimant, which finds the claim its own on whatever thread runs it.
-let schedExitingOffset = 1056 as Count
-
-// schedHoldSleepersOffset is where the scheduler's record holds the newest thread that sleeps on a test's hold (holdSleep), linked through its block's wait link, under schedHoldLockOffset, 0 for none.
-let schedHoldSleepersOffset = 1064 as Count
 
 // schedHoldLockOffset is where the scheduler's record holds the lock of its sleepers on a test's hold (schedHoldSleepersOffset), a runtime lock (lock2).
 let schedHoldLockOffset = 912 as Count
@@ -1668,18 +1674,6 @@ let schedMonitorIdleLapsOffset = 976 as Count
 // schedMonitorNoteWakesOffset is where the scheduler's record holds how many of the monitor's sleeps while every processor was idle a thread that took a processor ended, which only the monitor writes and the tests of its sleep read.
 let schedMonitorNoteWakesOffset = 984 as Count
 
-// schedTickBeginOffset is where the scheduler's record holds, on Windows, the address of winmm's timeBeginPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
-let schedTickBeginOffset = 464 as Count
-
-// schedTickEndOffset is where the scheduler's record holds, on Windows, the address of winmm's timeEndPeriod where the system makes no high-resolution waitable timer (askFineTimerTick), 0 where it makes one.
-let schedTickEndOffset = 472 as Count
-
-// schedTickReleasesOffset is where the scheduler's record holds how many times timeEndPeriod has given the fine timer tick back (osRelax), which the tests of the monitor's sleep read.
-let schedTickReleasesOffset = 480 as Count
-
-// schedTickRetakesOffset is where the scheduler's record holds how many times timeBeginPeriod has asked for the fine timer tick (osRelax), first as the scheduler is made and then after each release, which the tests of the monitor's sleep read.
-let schedTickRetakesOffset = 488 as Count
-
 // schedDumpCodeOffset is where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
 let schedDumpCodeOffset = 992 as Count
 
@@ -1704,6 +1698,12 @@ let schedOwedOffset = 1040 as Count
 // schedSyscallNoProcOffset is where the scheduler's record holds how many green threads are in a blocking call that the monitor has taken the processor of (Go's nGsyscallNoP), stepped atomically: raised by the monitor once it has taken one (retake) and lowered in the hold of the scheduler's lock that gives the green thread another processor or queues it (callEnded); the drain's end is not decided while it is not 0.
 let schedSyscallNoProcOffset = 1048 as Count
 
+// schedExitingOffset is where the scheduler's record holds the claimant that took the exit claim for good (takeExitClaim, exitClaimant): the green thread that took it, or the thread's context off one, 0 before: exit re-enters with the same claimant, which finds the claim its own on whatever thread runs it.
+let schedExitingOffset = 1056 as Count
+
+// schedHoldSleepersOffset is where the scheduler's record holds the newest thread that sleeps on a test's hold (holdSleep), linked through its block's wait link, under schedHoldLockOffset, 0 for none.
+let schedHoldSleepersOffset = 1064 as Count
+
 // schedMonitorLongestSleepOffset is where the scheduler's record holds the longest sleep in microseconds that the monitor has asked for between two rounds (monitorMain's sleepMicros, not its deep sleep, monitorRest), which only the monitor writes, as it grows, and the tests of its rounds read: one past monitorLongestMicros is a round a debugger's lift waits longer for than the monitor's bound.
 let schedMonitorLongestSleepOffset = 1072 as Count
 
@@ -1716,14 +1716,14 @@ let schedRunLogOnOffset = 1088 as Count
 // schedRunLogFullOffset is where the scheduler's record holds the newest buffer of run records that is full or that a stop flushed from a processor (Go's trace.full), linked through runBufferNextOffset, under the lock, 0 for none.
 let schedRunLogFullOffset = 1096 as Count
 
+// schedMainEndedOffset is where the scheduler's record holds 1 once main has returned in an executable that counts its allocations: no message starts after it, and what has started goes on; and drainDecided once the end of the main thread's run of the scheduler is decided, which comes with every processor idle and no green thread in a blocking call, and after which nothing runs.
+let schedMainEndedOffset = 1104 as Count
+
 // schedLateClaimantOffset is where the scheduler's record holds the context of the thread that a test of the runtime names as the one that claims the event queue once main has returned (testHoldLateClaim), 0 in every other program.
 let schedLateClaimantOffset = 1112 as Count
 
 // schedClaimWaitCodeOffset is where the scheduler's record holds the address of the wait for the exit claim in a blocking call (exitClaimWait), which takeExitClaim calls through it, stored as the scheduler is made: the call's end reaches the fatal door, which takes the claim again, a cycle the link refuses a stack depth through.
 let schedClaimWaitCodeOffset = 1120 as Count
-
-// schedMainEndedOffset is where the scheduler's record holds 1 once main has returned in an executable that counts its allocations: no message starts after it, and what has started goes on; and drainDecided once the end of the main thread's run of the scheduler is decided, which comes with every processor idle and no green thread in a blocking call, and after which nothing runs.
-let schedMainEndedOffset = 1104 as Count
 
 // schedTestEndOffset is where the scheduler's record holds, in an executable of tests started with a token, the address of the record that the exit door writes last (testEndMake): its count of bytes, then the bytes; 0 in every other process.
 let schedTestEndOffset = 1128 as Count
@@ -2013,14 +2013,14 @@ let greenStatusOffset = 0 as Count
 // greenLinkOffset is where a green thread holds the next of the list it is on: the global run queue or a list of free records.
 let greenLinkOffset = 8 as Count
 
-// greenStackOffset is where a green thread holds the span of its stack (stackRecordSpanOffset), 0 until it first runs and after it finishes.
-let greenStackOffset = 664 as Count
+// greenDropSettleOffset is where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
+let greenDropSettleOffset = 16 as Count
 
-// greenCodeOffset is where a green thread holds the address of the code it runs, which is called with greenArgOffset's word.
-let greenCodeOffset = 672 as Count
+// greenDropLinkOffset is where a dropped promise's record holds the next of the queue it is on, 0 (noGreen) for the last.
+let greenDropLinkOffset = 24 as Count
 
-// greenArgOffset is where a green thread holds the word its code is called with: a behaviour's record, or the green thread itself.
-let greenArgOffset = 472 as Count
+// greenErrorOffset is where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
+let greenErrorOffset = 32 as Count
 
 // greenResultOffset is where a green thread holds the word its code gave back once it finished, and until then, from a stop that its ask was taken at (rt.asyncPreempt) until it runs again, that the frame of rt.asyncPreempt is on its stack: on arm64 the address of the room that keeps its vector registers (preemptVectorsBytes), elsewhere stoppedWhole, and notStopped at any other time. Both have the one word because every switch to the green thread reads it (execute), and it lies on a cache line that the switch reads anyway.
 let greenResultOffset = 40 as Count
@@ -2061,8 +2061,8 @@ let greenStrandTailOffset = 456 as Count
 // greenStrandLockOffset is where the root of a strand holds the lock of its holder and its queue, 1 while it is held.
 let greenStrandLockOffset = 464 as Count
 
-// greenErrorOffset is where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
-let greenErrorOffset = 32 as Count
+// greenArgOffset is where a green thread holds the word its code is called with: a behaviour's record, or the green thread itself.
+let greenArgOffset = 472 as Count
 
 // greenLastFailureOffset is where a green thread holds the last failure that a call of the runtime's subprocess and process rows recorded on it (setLastError), 0 while none has, as a thread holds its errno: a failure another green thread records meanwhile never replaces the one the caller reads after its call.
 let greenLastFailureOffset = 480 as Count
@@ -2103,9 +2103,6 @@ let greenMuteOffset = 568 as Count
 // greenMarkOffset is where a task parked on a service that slows it holds its mark: the count of the service's messages that must start before it is let go.
 let greenMarkOffset = 576 as Count
 
-// greenSendOnOffset is where a task parked at a send holds the service whose ring of slowed senders it is on, 0 (noService) while it is on none, and 1 (sendWithdrawn) from a cancel that gave its place back until the task, let go, reads it and clears it: written, but for that clear, only under that service's lock, by the park that joins the ring and by whoever takes it off, which readies it, so that a cancel that finds it named takes it off itself (cancelSendWait).
-let greenSendOnOffset = 680 as Count
-
 // greenTimerHeapOffset is where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
 let greenTimerHeapOffset = 584 as Count
 
@@ -2136,8 +2133,14 @@ let greenParkSubjectOffset = 648 as Count
 // greenWalkOffset is where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
 let greenWalkOffset = 656 as Count
 
-// greenShrinkAtOffset is where a green thread holds the scheduler's clock (schedClockOffset) from which a park of it looks whether its stack may shrink, 0 from its start on a stack above the first size, neverShrinks while its stack is of the first size and its area has no block but the one in its record.
-let greenShrinkAtOffset = 880 as Count
+// greenStackOffset is where a green thread holds the span of its stack (stackRecordSpanOffset), 0 until it first runs and after it finishes.
+let greenStackOffset = 664 as Count
+
+// greenCodeOffset is where a green thread holds the address of the code it runs, which is called with greenArgOffset's word.
+let greenCodeOffset = 672 as Count
+
+// greenSendOnOffset is where a task parked at a send holds the service whose ring of slowed senders it is on, 0 (noService) while it is on none, and 1 (sendWithdrawn) from a cancel that gave its place back until the task, let go, reads it and clears it: written, but for that clear, only under that service's lock, by the park that joins the ring and by whoever takes it off, which readies it, so that a cancel that finds it named takes it off itself (cancelSendWait).
+let greenSendOnOffset = 680 as Count
 
 // greenHeapAllocsOffset is where a green thread holds what its count of allocations adds to the count of the heap of the thread it runs on: what the heaps it ran on before counted while it ran, less what the heap it runs on had counted when it came to it; only its own thread reads and writes it.
 let greenHeapAllocsOffset = 688 as Count
@@ -2150,9 +2153,6 @@ let greenHeapBytesOffset = 704 as Count
 
 // greenParkedAtOffset is where a green thread holds the scheduler's clock (schedClockOffset) as its last park read it, Go's g.waitsince, which only the dump of the runtime's state reads: how long a green thread that waits has waited, to within the monitor's longest sleep.
 let greenParkedAtOffset = 712 as Count
-
-// greenTracedOffset is where a green thread holds set once the pass of offsets of a trace has listed its calls, so that the pass of names says why where it cannot list them again. A trace is written once, in a frozen world, so the word is never cleared.
-let greenTracedOffset = 888 as Count
 
 // greenChildrenOffset is where a green thread holds the first of its cancel children, linked through greenSiblingNextOffset, 0 (noGreen) for none, under its children lock.
 let greenChildrenOffset = 720 as Count
@@ -2175,11 +2175,8 @@ let greenDropHeadOffset = 760 as Count
 // greenDropTailOffset is where a green thread holds the last of the promises its drops have cancelled and not settled, 0 (noGreen) for none.
 let greenDropTailOffset = 768 as Count
 
-// greenDropLinkOffset is where a dropped promise's record holds the next of the queue it is on, 0 (noGreen) for the last.
-let greenDropLinkOffset = 24 as Count
-
-// greenDropSettleOffset is where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
-let greenDropSettleOffset = 16 as Count
+// greenAskerOffset is where a green thread whose stack moves by MAXON_MOVE_STACKS holds how deep the outermost call of a function that asks for its whole depth may still run (noteAsker), 0 where none does.
+let greenAskerOffset = 776 as Count
 
 // greenTimerSeqOffset is where a green thread holds the place in arm order of the last arm of its timer, of the arms on the heap that the timer is on or goes onto (procTimerSeqOffset), written under its timer lock (greenTimerLockOffset); its slot on the heap keeps a copy.
 let greenTimerSeqOffset = 784 as Count
@@ -2205,8 +2202,11 @@ let greenSentOffset = 864 as Count
 // greenShrinkRestOffset is where a green thread holds the scheduler's clock from which its stack may shrink again: what greenShrinkAtOffset becomes as the stack grows or its area is linked a block.
 let greenShrinkRestOffset = 872 as Count
 
-// greenAskerOffset is where a green thread whose stack moves by MAXON_MOVE_STACKS holds how deep the outermost call of a function that asks for its whole depth may still run (noteAsker), 0 where none does.
-let greenAskerOffset = 776 as Count
+// greenShrinkAtOffset is where a green thread holds the scheduler's clock (schedClockOffset) from which a park of it looks whether its stack may shrink, 0 from its start on a stack above the first size, neverShrinks while its stack is of the first size and its area has no block but the one in its record.
+let greenShrinkAtOffset = 880 as Count
+
+// greenTracedOffset is where a green thread holds set once the pass of offsets of a trace has listed its calls, so that the pass of names says why where it cannot list them again. A trace is written once, in a frozen world, so the word is never cleared.
+let greenTracedOffset = 888 as Count
 
 // greenAreaOffset is where a green thread's record has the first block of the area of its stack.
 let greenAreaOffset = 896 as Count
@@ -3030,7 +3030,7 @@ let heapPagesOffset = 2176 as Count
 // heapScratchOffset is where a heap's record holds the scratch byte array its thread keeps (runtime/scratch.maxon), or 0 while it keeps none: a word of the OS thread, which a green thread's take moves out.
 let heapScratchOffset = 2184 as Count
 
-// heapLargeSlotsOffset is where a heap's record holds its kept large blocks, a block's address or 0 a word each, to heapRecordBytes.
+// heapLargeSlotsOffset is where a heap's record holds its kept large blocks, a block's address or 0 each, as wide as a pointer, to heapRecordBytes.
 let heapLargeSlotsOffset = 2192 as Count
 
 // heapRecordBytes is the size of a heap's record in a build not given --sanitize, and the end of its kept large blocks: the sanitizer's words follow it, so that no other build's record or code changes with them.
@@ -3090,7 +3090,7 @@ let segmentBelowOffset = 0 as Count
 // segmentAboveOffset is where a segment of a stack of the central record holds the segment above it, a word that only a segment with one above it has set; the first spare segment holds how many spare ones there are.
 let segmentAboveOffset = 8 as Count
 
-// segmentSlotsOffset is where a segment's slots start, an address a word, to the end of its page.
+// segmentSlotsOffset is where a segment's slots start, an address each, as wide as a pointer, to the end of its page.
 let segmentSlotsOffset = 16 as Count
 
 // mxheapMagic is the first word of a .mxheap file, the bytes MXHP and four zeros.

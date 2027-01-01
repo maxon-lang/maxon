@@ -36,41 +36,41 @@ function main() returns ExitCode
 	let thieves = alloc(testThieves * wordBytes)
 	let remaining = alloc(wordBytes)
 	let waits = alloc(testWaiters * wordBytes)
-	__Raw.storeRelease(remaining, offset: 0, value: testWaiters)
+	__Raw.storeReleaseAt(remaining, offset: 0, value: testWaiters)
 	let ended = eventUserNew()
 	for i in 0 upto testWaiters 'spawnWaiters'
 		let at = i * wordBytes
 		let entry = eventUserNew()
-		__Raw.storeWord(entries, offset: at, value: entry)
-		__Raw.storeWord(waits, offset: at, value: 0)
+		__Raw.storeWordAt(entries, offset: at, value: entry)
+		__Raw.storeWordAt(waits, offset: at, value: 0)
 		let g = greenSpawn(__Raw.codeAddress("testWaiter"))
 		greenSetArgument(g, index: 0, value: entry)
-		greenSetArgument(g, index: 1, value: remaining)
+		greenSetArgument(g, index: 1, value: __Raw.addressBits(remaining))
 		greenSetArgument(g, index: 2, value: ended)
-		greenSetArgument(g, index: 3, value: __Raw.wrappingAdd(waits, right: at))
-		__Raw.storeWord(waiters, offset: at, value: g)
+		greenSetArgument(g, index: 3, value: __Raw.addressBits(__Raw.displace(waits, bytes: at)))
+		__Raw.storeWordAt(waiters, offset: at, value: g)
 	end 'spawnWaiters'
 	for i in 0 upto testThieves 'spawnThieves'
 		let g = greenSpawn(__Raw.codeAddress("testThief"))
-		greenSetArgument(g, index: 0, value: remaining)
-		greenSetArgument(g, index: 1, value: waiters)
-		greenSetArgument(g, index: 2, value: entries)
-		greenSetArgument(g, index: 3, value: waits)
-		__Raw.storeWord(thieves, offset: i * wordBytes, value: g)
-		greenReady(g)
+		greenSetArgument(g, index: 0, value: __Raw.addressBits(remaining))
+		greenSetArgument(g, index: 1, value: __Raw.addressBits(waiters))
+		greenSetArgument(g, index: 2, value: __Raw.addressBits(entries))
+		greenSetArgument(g, index: 3, value: __Raw.addressBits(waits))
+		__Raw.storeWordAt(thieves, offset: i * wordBytes, value: g)
+		greenReady(__Raw.addressFromBits(g))
 	end 'spawnThieves'
 	for i in 0 upto testWaiters 'readyWaiters'
-		greenReady(__Raw.loadWord(waiters, offset: i * wordBytes))
+		greenReady(__Raw.loadAddress(waiters, offset: i * wordBytes))
 	end 'readyWaiters'
 	let status = eventWait(ended, mode: eventRead, deadline: eventNoDeadline)
 	if status != eventReady then panic("the wait for the waiters ended with status {status}")
 	for i in 0 upto testWaiters 'joinWaiters'
 		let at = i * wordBytes
-		_ = greenAwait(__Raw.loadWord(waiters, offset: at))
-		eventUserFree(__Raw.loadWord(entries, offset: at))
+		_ = greenAwait(__Raw.loadWordAt(waiters, offset: at))
+		eventUserFree(__Raw.loadWordAt(entries, offset: at))
 	end 'joinWaiters'
 	for i in 0 upto testThieves 'joinThieves'
-		_ = greenAwait(__Raw.loadWord(thieves, offset: i * wordBytes))
+		_ = greenAwait(__Raw.loadWordAt(thieves, offset: i * wordBytes))
 	end 'joinThieves'
 	eventUserFree(ended)
 	free(waits)
@@ -101,8 +101,8 @@ end 'testThief'
 // thread counts a lock held, as Go's acquirem does, from before it reads its context to its return from the steal (stopHeldOff).
 function testSteal()
 	locksHeldStep(1)
-	let context = __Raw.threadContext()
-	_ = stealTimers(context, proc: runningProc(context))
+	let context = __Raw.threadContextRecord()
+	_ = stealTimers(__Raw.addressBits(context), proc: __Raw.addressBits(runningProc(context)))
 	locksHeldStep(stepDown)
 end 'testSteal'
 
@@ -110,16 +110,16 @@ end 'testSteal'
 // pending. Read under its timer lock, under which runTimersAt claims a deadline's wake and clears the timer, the three hold
 // together only once the waiter's own late claim is past and no timer is left to claim it, and nothing else ends its wait.
 function testRequireNoneLost(thief Count)
-	let waiters = greenArgument(thief, index: 1)
-	let entries = greenArgument(thief, index: 2)
+	let waiters = __Raw.addressFromBits(greenArgument(thief, index: 1))
+	let entries = __Raw.addressFromBits(greenArgument(thief, index: 2))
 	let waits = greenArgument(thief, index: 3)
 	for i in 0 upto testWaiters 'waiters'
 		let at = i * wordBytes
-		let g = __Raw.loadWord(waiters, offset: at)
+		let g = __Raw.loadAddress(waiters, offset: at)
 		lockEntry(g)
-		let held = __Raw.loadAcquire(__Raw.loadWord(entries, offset: at), offset: eventRead) == g
-		let untimed = __Raw.loadAcquire(g, offset: greenWhenOffset) == noTimer
-		let parked = __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
+		let held = __Raw.loadAddressAcquire(__Raw.loadAddress(entries, offset: at), offset: eventRead) == g
+		let untimed = __Raw.loadAcquireAt(g, offset: greenWhenOffset) == noTimer
+		let parked = __Raw.loadAcquireAt(g, offset: greenStatusOffset) == greenWaiting
 		unlockEntry(g)
 		if held and untimed and parked 'lost'
 			let wait = __Raw.loadAcquire(waits, offset: at)

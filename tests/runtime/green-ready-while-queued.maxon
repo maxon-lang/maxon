@@ -19,7 +19,7 @@ let testWaiterArgument = 1 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
@@ -28,12 +28,12 @@ function testCoordinator(g Count) returns Count
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let record = alloc(testRecordBytes)
 	let waiter = greenSpawn(__Raw.codeAddress("testWaiter"))
-	greenSetArgument(waiter, index: testRecordArgument, value: record)
+	greenSetArgument(waiter, index: testRecordArgument, value: __Raw.addressBits(record))
 	let readier = greenSpawn(__Raw.codeAddress("testReadier"))
-	greenSetArgument(readier, index: testRecordArgument, value: record)
+	greenSetArgument(readier, index: testRecordArgument, value: __Raw.addressBits(record))
 	greenSetArgument(readier, index: testWaiterArgument, value: waiter)
-	greenReady(waiter)
-	greenReady(readier)
+	greenReady(__Raw.addressFromBits(waiter))
+	greenReady(__Raw.addressFromBits(readier))
 	_ = greenAwait(waiter)
 	_ = greenAwait(readier)
 	free(record)
@@ -43,9 +43,9 @@ end 'testCoordinator'
 
 // testWaiter yields until it has been readied, then parks on that ready, which came while it ran or was queued.
 function testWaiter(g Count) returns Count
-	let record = greenArgument(g, index: testRecordArgument)
+	let record = __Raw.addressFromBits(greenArgument(g, index: testRecordArgument))
 	countTold(record, offset: testYieldedOffset)
-	while __Raw.atomicAdd(record, offset: testReadiedOffset, value: 0) == 0 'yield'
+	while __Raw.atomicAddAt(record, offset: testReadiedOffset, value: 0) == 0 'yield'
 		greenYield()
 	end 'yield'
 	greenPark(awaitsWaitReason, subject: noParkSubject)
@@ -54,10 +54,10 @@ end 'testWaiter'
 
 // testReadier readies the waiter once it has started yielding.
 function testReadier(g Count) returns Count
-	let record = greenArgument(g, index: testRecordArgument)
+	let record = __Raw.addressFromBits(greenArgument(g, index: testRecordArgument))
 	awaitCount(record, offset: testYieldedOffset, count: 1)
-	greenReady(greenArgument(g, index: testWaiterArgument))
-	_ = __Raw.atomicAdd(record, offset: testReadiedOffset, value: 1)
+	greenReady(__Raw.addressFromBits(greenArgument(g, index: testWaiterArgument)))
+	_ = __Raw.atomicAddAt(record, offset: testReadiedOffset, value: 1)
 	return 0
 end 'testReadier'
 

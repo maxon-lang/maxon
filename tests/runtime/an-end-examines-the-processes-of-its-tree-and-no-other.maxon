@@ -37,13 +37,13 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let rendezvous = rendezvousOpen()
 	endBoth("children", rendezvous: rendezvous)
-	__Raw.storeRelease(scheduler, offset: schedDescendantWalkOffset, value: walkByListing)
+	__Raw.storeReleaseAt(scheduler, offset: schedDescendantWalkOffset, value: walkByListing)
 	endBoth("listing", rendezvous: rendezvous)
 	rendezvousClose(rendezvous)
-	let tracking = descendantTracking(scheduler)
-	awaitStarted(0)
+	let tracking = __Raw.addressFromBits(descendantTracking(__Raw.addressBits(scheduler)))
+	awaitStarted(__Raw.nullAddress())
 	lock(tracking, offset: trackHostLockOffset)
-	let listed = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+	let listed = __Raw.loadWordAt(tracking, offset: trackHostCountOffset)
 	unlock(tracking, offset: trackHostLockOffset)
 	print("started children still listed: {listed}\n")
 	return 0
@@ -54,7 +54,7 @@ function endBoth(way String, rendezvous Count)
 	let port = portOfRendezvous(rendezvous)
 	let tree = scriptRun(treeScript, port: port, output: spawnOutputDiscard)
 	let treeMembers = membersMet(rendezvous)
-	awaitStarted(1)
+	awaitStarted(__Raw.addressFromBits(1))
 	let answer = endDescendants()
 	print("{way}: the end of the descendants ended its tree: {descendantsEndComplete(answer)}, examined {examined()} of 6\n")
 	membersLetGo(treeMembers)
@@ -73,7 +73,7 @@ function endBoth(way String, rendezvous Count)
 	let run = scriptRun(treeScript, port: port, output: spawnOutputDiscard)
 	let alongside = scriptRun(siblingScript, port: port, output: spawnOutputDiscard)
 	let runMembers = membersMet(rendezvous)
-	__Raw.storeRelease(schedulerOf(__Raw.threadContext()), offset: schedDescendantExaminedOffset, value: 0)
+	__Raw.storeReleaseAt(schedulerOf(__Raw.threadContextRecord()), offset: schedDescendantExaminedOffset, value: 0)
 	let runEnd = subprocessEndTree(run)
 	print("{way}: the end of a run ended its tree: {runEnd == 0}, examined {examined()} of 5\n")
 	membersLetGo(runMembers)
@@ -86,20 +86,20 @@ end 'endBoth'
 function endDescendants() returns Count
 	let report = bytesWithOwnBox()
 	bytesFill(report, count: wordBytes, value: 0)
-	let answer = osEndDescendants(report, capacity: wordBytes)
+	let answer = osEndDescendants(__Raw.addressBits(report), capacity: wordBytes)
 	dropBytes(report)
 	return answer
 end 'endDescendants'
 
 function examined() returns Count
-	return __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedDescendantExaminedOffset)
+	return __Raw.loadAcquireAt(schedulerOf(__Raw.threadContextRecord()), offset: schedDescendantExaminedOffset)
 end 'examined'
 
 // membersMet waits until the members of one tree have come, each of which the tree's shell has started by then, and gives their list.
 function membersMet(rendezvous Count) returns Count
 	var members = idsNew(wordBytes)
 	for _ in 0 upto membersOfTree 'members'
-		members = idsWithWord(members, value: heldMember(rendezvous, line: memberLine, step: "a member of the tree"))
+		members = idsWithWord(members, value: __Raw.addressBits(heldMember(rendezvous, line: memberLine, step: "a member of the tree")))
 	end 'members'
 	return members
 end 'membersMet'
@@ -107,9 +107,9 @@ end 'membersMet'
 // membersLetGo gives back the members of a tree that has been ended.
 function membersLetGo(members Count)
 	for i in 0 upto idsCount(members) 'members'
-		memberLetGo(__Raw.loadWord(idsAt(members, index: i, each: wordBytes), offset: 0))
+		memberLetGo(__Raw.loadAddress(__Raw.addressFromBits(idsAt(members, index: i, each: wordBytes)), offset: 0))
 	end 'members'
-	freeUncounted(members)
+	freeUncounted(__Raw.addressFromBits(members))
 end 'membersLetGo'
 
 // finish waits for the run of a handle, which an end has ended, and gives the handle back.

@@ -6,16 +6,16 @@
 
 function main() returns ExitCode
 	let done = beginCompanion()
-	let ends = alloc(pipeEndBytes)
+	let ends = __Raw.addressBits(alloc(pipeEndBytes))
 	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
 	let entry = eventRegister(endOf(ends, writeEnd: false), kind: entryKindHandle)
 	if entry == noEntry then panic("the event queue refused the pipe")
 	let reader = greenSpawn(__Raw.codeAddress("readPipe"))
 	greenSetArgument(reader, index: 0, value: entry)
-	greenSetArgument(reader, index: 1, value: done)
+	greenSetArgument(reader, index: 1, value: __Raw.addressBits(done))
 	// Run the reader on this processor without waking another that could claim the event queue before the await.
-	let context = __Raw.threadContext()
-	if not queueReady(context, g: reader) then panic("the reader was not queued")
+	let context = __Raw.threadContextRecord()
+	if not queueReady(context, g: __Raw.addressFromBits(reader)) then panic("the reader was not queued")
 	goyield(context)
 	if not readWaits(entry) then panic("the reader did not park")
 	_ = await async writePipe(endOf(ends, writeEnd: true), done: done)
@@ -23,7 +23,7 @@ function main() returns ExitCode
 	eventForget(entry)
 	closeSystemHandle(endOf(ends, writeEnd: false))
 	closeSystemHandle(endOf(ends, writeEnd: true))
-	free(ends)
+	free(__Raw.addressFromBits(ends))
 	finishCompanion(done)
 	print("a processor took the pipe's event\n")
 	return 0
@@ -31,16 +31,16 @@ end 'main'
 
 function readPipe(g Count) returns Count
 	let buffer = alloc(wordBytes)
-	let read = eventTransfer(greenArgument(g, index: 0), mode: eventRead, buffer: buffer, length: 1, deadline: eventNoDeadline)
+	let read = eventTransfer(greenArgument(g, index: 0), mode: eventRead, buffer: __Raw.addressBits(buffer), length: 1, deadline: eventNoDeadline)
 	if read != 1 then panic("the pipe gave {read} instead of a byte")
 	free(buffer)
-	countTold(greenArgument(g, index: 1), offset: 0)
+	countTold(__Raw.addressFromBits(greenArgument(g, index: 1)), offset: 0)
 	return 0
 end 'readPipe'
 
-function writePipe(handle Count, done Count) returns Count
-	let slot = __Raw.frameBuffer(slotBytes)
+function writePipe(handle Count, done __Address) returns Count
+	let slot = __Raw.frameBufferAt(slotBytes)
 	initSlot(slot, handle: handle)
-	if writeSlot(slot, data: __Raw.stringBytes("x"), length: 1) != 0 then panic("the pipe refused a byte")
+	if writeSlot(slot, data: __Raw.stringBytesAddress("x"), length: 1) != 0 then panic("the pipe refused a byte")
 	return keepUntilCompanion(done)
 end 'writePipe'

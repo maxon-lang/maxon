@@ -824,7 +824,6 @@ function samplesOf(kind TypeKind) returns StringList
 		enumTy gives ["of1", "of256", "of257"]
 		unionTy gives ["colour", "sparedByte", "fullByte", "fullHalf", "maybeI8", "maybeLong", "maybeBool", "maybeCase"]
 		builtinSlotKey gives ["slotKey"]
-		builtinRawWord gives ["rawAddress"]
 		builtinVector128 gives ["vector"]
 		builtinVector256 gives ["vector256"]
 		invalid or
@@ -834,6 +833,7 @@ function samplesOf(kind TypeKind) returns StringList
 		primString or
 		primCharacter or
 		primCString or
+		builtinRawWord or
 		builtinArray or
 		builtinLogSink or
 		builtinFrozen or
@@ -873,6 +873,23 @@ function addSamples(mutates laid LaidTypes)
 	laid.addUnion("maybeBool", cases: "bool,")
 	laid.addUnion("maybeCase", cases: "of256,")
 end 'addSamples'
+
+test 'a raw word of the runtime s is as wide as an address, as an element and as a field'
+	var laid = LaidTypes.make()
+	addSamples(laid)
+	laid.addRecord("Holds rawAddress", fields: "u8 rawAddress u8")
+	let t = laid.typeOf("rawAddress")
+	let element = elementKind(laid.ms.types, reads: laid.p.types, b: laid.p.builtins, t: t)
+	for target in knownTargets() 'targets'
+		for purpose in [LayoutPurpose.numeric, LayoutPurpose.proposed] 'purposes'
+			let address = addressRoom(HoldingKind.address, target: target, purpose: purpose)
+			let stride = storageStride(laid.ms.types, reads: laid.p.types, t: t, holding: element, target: target, purpose: purpose)
+			expectCount(stride, expected: address.bytes, label: "an element on {target.name()} for {purpose.name}")
+			let want = "0 4 8 of 12 by 4" if address.bytes == 4 else "0 8 16 of 24 by 8"
+			table.assertEqStr(laid.contents("Holds rawAddress", target: target, purpose: purpose), expected: want, label: "a field on {target.name()} for {purpose.name}")
+		end 'purposes'
+	end 'targets'
+end 'a raw word of the runtime s is as wide as an address, as an element and as a field'
 
 test 'the measure of the language and the narrow layouts of the emitted code agree on every kind of value that holds no reference'
 	var laid = LaidTypes.make()

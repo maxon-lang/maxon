@@ -39,11 +39,11 @@ let ranOffset = wordBytes
 let recordBytes = ranOffset + timerCount * wordBytes
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
 	holdMonitor(scheduler)
 	let record = alloc(recordBytes)
-	__Raw.storeWord(record, offset: ranCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: ranCountOffset, value: 0)
 	let sleepers = alloc(timerCount * wordBytes)
 	freshArms(record, sleepers: sleepers)
 	armedAgainWhereDead(record, sleepers: sleepers)
@@ -55,9 +55,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function freshArms(record Count, sleepers Count)
+function freshArms(record __Address, sleepers __Address)
 	// Read once no stop can move main (testHoldNoPreempt), as in each round: an await may give main another thread.
-	let context = __Raw.threadContext()
+	let context = __Raw.threadContextRecord()
 	let due = dueSoon(context)
 	for number in 0 upto timerCount 'arm'
 		keepSleeper(sleepers, number: number, g: sleeperArmed(context, record: record, number: number, due: due))
@@ -65,8 +65,8 @@ function freshArms(record Count, sleepers Count)
 	runOut(context, record: record, sleepers: sleepers, due: due, label: "five fresh arms")
 end 'freshArms'
 
-function armedAgainWhereDead(record Count, sleepers Count)
-	let context = __Raw.threadContext()
+function armedAgainWhereDead(record __Address, sleepers __Address)
+	let context = __Raw.threadContextRecord()
 	let due = dueSoon(context)
 	let before = bystanderArmed(context, due: __Raw.wrappingSub(due, right: 1))
 	let a = sleeperArmed(context, record: record, number: sleeperA, due: __Raw.wrappingAdd(due, right: dueAheadNanos))
@@ -80,8 +80,8 @@ function armedAgainWhereDead(record Count, sleepers Count)
 	_ = greenAwait(before)
 end 'armedAgainWhereDead'
 
-function armedAgainForTheSameMoment(record Count, sleepers Count)
-	let context = __Raw.threadContext()
+function armedAgainForTheSameMoment(record __Address, sleepers __Address)
+	let context = __Raw.threadContextRecord()
 	let due = dueSoon(context)
 	let later = __Raw.wrappingAdd(due, right: dueAheadNanos)
 	let before = bystanderArmed(context, due: __Raw.wrappingSub(due, right: 1))
@@ -101,49 +101,49 @@ function armedAgainForTheSameMoment(record Count, sleepers Count)
 	_ = greenAwait(second)
 end 'armedAgainForTheSameMoment'
 
-function dueSoon(context Count) returns Count
+function dueSoon(context __Address) returns Count
 	return __Raw.wrappingAdd(nanotime(context), right: dueAheadNanos)
 end 'dueSoon'
 
-function armAt(context Count, g Count, due Count)
+function armAt(context __Address, g __Address, due Count)
 	if not greenTimerArm(context, g: g, due: due, checkCancel: false) then panic("a timer was not armed")
 end 'armAt'
 
 // sleeperArmed is a sleeper of a number whose timer is armed at due.
-function sleeperArmed(context Count, record Count, number Count, due Count) returns Count
-	let g = greenSpawn(__Raw.codeAddress("testSleeper"))
-	greenSetArgument(g, index: 0, value: record)
-	greenSetArgument(g, index: 1, value: number)
+function sleeperArmed(context __Address, record __Address, number Count, due Count) returns __Address
+	let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testSleeper")))
+	greenSetArgument(__Raw.addressBits(g), index: 0, value: __Raw.addressBits(record))
+	greenSetArgument(__Raw.addressBits(g), index: 1, value: number)
 	armAt(context, g: g, due: due)
 	return g
 end 'sleeperArmed'
 
 // bystanderArmed is a green thread that only holds a place on the heap, its timer armed at due.
-function bystanderArmed(context Count, due Count) returns Count
+function bystanderArmed(context __Address, due Count) returns Count
 	let g = greenSpawn(__Raw.codeAddress("testBystander"))
-	armAt(context, g: g, due: due)
+	armAt(context, g: __Raw.addressFromBits(g), due: due)
 	return g
 end 'bystanderArmed'
 
-function keepSleeper(sleepers Count, number Count, g Count)
-	__Raw.storeWord(sleepers, offset: shiftedUp(number, bits: wordBytesShift), value: g)
+function keepSleeper(sleepers __Address, number Count, g __Address)
+	__Raw.storeAddress(sleepers, offset: shiftedUp(number, bits: wordBytesShift), value: g)
 end 'keepSleeper'
 
 // runOut keeps the processor past due, lets the sleepers run and writes the order they ran in.
-function runOut(context Count, record Count, sleepers Count, due Count, label String)
+function runOut(context __Address, record __Address, sleepers __Address, due Count, label String)
 	while nanotime(context) <= due 'past'
 		__Raw.spinPause()
 	end 'past'
 	for i in 0 upto timerCount 'join'
-		_ = greenAwait(__Raw.loadWord(sleepers, offset: i * wordBytes))
+		_ = greenAwait(__Raw.loadWordAt(sleepers, offset: i * wordBytes))
 	end 'join'
 	write(standardOutputStream, text: label)
 	write(standardOutputStream, text: ", run in the order: ")
 	for i in 0 upto timerCount 'ran'
-		write(standardOutputStream, text: letterOf(__Raw.loadWord(record, offset: ranOffset + i * wordBytes)))
+		write(standardOutputStream, text: letterOf(__Raw.loadWordAt(record, offset: ranOffset + i * wordBytes)))
 	end 'ran'
 	write(standardOutputStream, text: "\n")
-	__Raw.storeWord(record, offset: ranCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: ranCountOffset, value: 0)
 end 'runOut'
 
 // testSleeper writes its number where the order is kept.

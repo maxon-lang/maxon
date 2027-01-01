@@ -26,41 +26,41 @@ function testRoundBytes(round Count) returns Count
 end 'testRoundBytes'
 
 // testHeld is the pages the heap holds of the system.
-function testHeld(pages Count) returns Count
-	return __Raw.wrappingAdd(__Raw.loadWord(pages, offset: pagesInUseOffset), right: __Raw.loadWord(pages, offset: pagesRetainedOffset))
+function testHeld(pages __Address) returns Count
+	return __Raw.wrappingAdd(__Raw.loadWordAt(pages, offset: pagesInUseOffset), right: __Raw.loadWordAt(pages, offset: pagesRetainedOffset))
 end 'testHeld'
 
 function main() returns ExitCode
 	let pages = runningPages()
 	let room = testFilledPages * pageBytes
 	let boxes = alloc(room / 5000 * wordBytes)
-	let most = __Raw.wrappingAdd(__Raw.loadWord(pages, offset: pagesInUseOffset), right: testFilledPages + scavengeFreedPages + testSlackPages)
+	let most = __Raw.wrappingAdd(__Raw.loadWordAt(pages, offset: pagesInUseOffset), right: testFilledPages + scavengeFreedPages + testSlackPages)
 	for round in 0 upto testRounds 'rounds'
 		let bytes = testRoundBytes(round)
 		let count = try room / bytes otherwise panic("a box of no size")
 		for at in 0 upto count 'fill'
-			__Raw.storeWord(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: allocUncounted(bytes))
+			__Raw.storeAddress(boxes, offset: shiftedUp(at, bits: wordBytesShift), value: allocUncounted(bytes))
 		end 'fill'
 		let held = testHeld(pages)
 		if held > most then panic("round {round} holds {held} pages, more than {most}")
 		for at in 0 upto count 'drop'
-			freeUncounted(__Raw.loadWord(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
+			freeUncounted(__Raw.loadAddress(boxes, offset: shiftedUp(at, bits: wordBytesShift)))
 		end 'drop'
-		let covered = __Raw.loadWord(pages, offset: pagesCoveredOffset)
+		let covered = __Raw.loadWordAt(pages, offset: pagesCoveredOffset)
 		if covered >= scavengeFreedPages then panic("{covered} pages are covered after round {round}")
 	end 'rounds'
 	print("after each round fewer than {scavengeFreedPages} pages wait for a trim\n")
 	print("no round holds more than its own pages and those\n")
 	free(boxes)
 	pageFree(pages, run: pageAlloc(pages, count: testLastPages, zeroFrom: 0, zeroTo: 0), count: testLastPages)
-	let retained = __Raw.loadWord(pages, offset: pagesRetainedOffset)
+	let retained = __Raw.loadWordAt(pages, offset: pagesRetainedOffset)
 	if retained < testLastPages then panic("{retained} pages are retained once a run of {testLastPages} was freed")
 	print("the run freed last stays committed\n")
 	_ = heapScavenge()
-	if __Raw.loadWord(pages, offset: pagesCoveredOffset) != 0 then panic("{__Raw.loadWord(pages, offset: pagesCoveredOffset)} pages are covered after a scavenge")
+	if __Raw.loadWordAt(pages, offset: pagesCoveredOffset) != 0 then panic("{__Raw.loadWordAt(pages, offset: pagesCoveredOffset)} pages are covered after a scavenge")
 	var arena = pages
-	while arena != noArena 'arenas'
-		let groups = __Raw.loadWord(arena, offset: arenaPagesOffset) shr __Raw.loadWord(arena, offset: arenaGroupShiftOffset)
+	while arena != __Raw.nullAddress() 'arenas'
+		let groups = __Raw.loadWordAt(arena, offset: arenaPagesOffset) shr __Raw.loadWordAt(arena, offset: arenaGroupShiftOffset)
 		if highestReleasable(arena, below: groups) != noReleasable then panic("a scavenge left a group of pages that a release gives back")
 		arena = arenaAfter(arena)
 	end 'arenas'

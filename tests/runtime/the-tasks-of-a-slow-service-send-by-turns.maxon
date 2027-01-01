@@ -40,8 +40,8 @@ function senderOffset(index Count) returns Count
 	return try sendersOffset + index * wordBytes otherwise panic("a sender outside the test")
 end 'senderOffset'
 
-function senderAt(shared Count, index Count) returns Count
-	return __Raw.loadWord(shared, offset: senderOffset(index))
+function senderAt(shared __Address, index Count) returns Count
+	return __Raw.loadWordAt(shared, offset: senderOffset(index))
 end 'senderAt'
 
 function main() returns ExitCode
@@ -50,21 +50,21 @@ function main() returns ExitCode
 	let hold = heldBy(svc)
 	let shared = alloc(sharedBytes)
 	for _ in 0 upto slowingLine 'fill'
-		handPlace(svc, code: __Raw.codeAddress("lasts"), word: shared)
+		handPlace(svc, code: __Raw.codeOf("lasts"), word: shared)
 	end 'fill'
 	for offset in [lastOffset, handledOffset, turnsOffset] 'words'
-		__Raw.storeWord(shared, offset: offset, value: 0)
+		__Raw.storeWordAt(shared, offset: offset, value: 0)
 	end 'words'
 	for i in 0 upto senders 'start'
 		let g = asyncNew(__Raw.codeAddress("sends"))
-		greenSetArgument(g, index: serviceArgument, value: svc)
-		greenSetArgument(g, index: sharedArgument, value: shared)
+		greenSetArgument(g, index: serviceArgument, value: __Raw.addressBits(svc))
+		greenSetArgument(g, index: sharedArgument, value: __Raw.addressBits(shared))
 		greenSetArgument(g, index: doneArgument, value: unset)
-		__Raw.storeWord(shared, offset: senderOffset(i), value: g)
+		__Raw.storeWordAt(shared, offset: senderOffset(i), value: g)
 		asyncStart(g)
 	end 'start'
 	Scheduler.yield()
-	watchUntil(__Raw.codeAddress("allWaiting"), argument: shared)
+	watchUntil(__Raw.codeAddress("allWaiting"), argument: __Raw.addressBits(shared))
 	hold.ends()
 	for i in 0 upto senders 'await'
 		asyncWait(senderAt(shared, index: i))
@@ -74,8 +74,8 @@ function main() returns ExitCode
 	for i in 0 upto senders 'take'
 		_ = asyncTake(senderAt(shared, index: i))
 	end 'take'
-	let handled = __Raw.loadWord(shared, offset: handledOffset)
-	let turns = __Raw.loadWord(shared, offset: turnsOffset)
+	let handled = __Raw.loadWordAt(shared, offset: handledOffset)
+	let turns = __Raw.loadWordAt(shared, offset: turnsOffset)
 	free(shared)
 	hold.forget()
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
@@ -87,46 +87,46 @@ end 'main'
 
 function sends(g Count) returns Count
 	for _ in 0 upto sendsEach 'each'
-		if not handSend(greenArgument(g, index: serviceArgument), code: __Raw.codeAddress("step"), word: g) then panic("a send that nothing cancels was refused")
+		if not handSend(__Raw.addressFromBits(greenArgument(g, index: serviceArgument)), code: __Raw.codeOf("step"), word: g) then panic("a send that nothing cancels was refused")
 	end 'each'
-	opens(__Raw.wrappingAdd(g, right: greenArgumentOffset(doneArgument)))
+	opens(__Raw.addressFromBits(__Raw.wrappingAdd(g, right: greenArgumentOffset(doneArgument))))
 	return 0
 end 'sends'
 
-function allWaiting(shared Count) returns Count
+function allWaiting(shared __Address) returns Count
 	for i in 0 upto senders 'senders'
 		let g = senderAt(shared, index: i)
 		if __Raw.loadAcquire(g, offset: greenArgumentOffset(doneArgument)) == set then continue 'senders'
-		if not waitsOn(greenArgument(g, index: serviceArgument), g: g) or not parkedFor(g, reason: sendWaitReason) then return unset
+		if not waitsOn(__Raw.addressFromBits(greenArgument(g, index: serviceArgument)), g: g) or not parkedFor(g, reason: sendWaitReason) then return unset
 	end 'senders'
 	return set
 end 'allWaiting'
 
 // Waiting keeps the queue from draining. Spending a share's time keeps the measured share at one even when nobody was released.
-function slowMessage(shared Count)
-	watchUntil(__Raw.codeAddress("allWaiting"), argument: shared)
+function slowMessage(shared __Address)
+	watchUntil(__Raw.codeAddress("allWaiting"), argument: __Raw.addressBits(shared))
 	let until = __Raw.wrappingAdd(monotonicNanos(), right: shareNanos)
 	while monotonicNanos() < until 'busy'
 		__Raw.spinPause()
 	end 'busy'
 end 'slowMessage'
 
-function lasts(record Count) returns Count
+function lasts(record __Address) returns Count
 	handStarts(record)
 	slowMessage(handWord(record))
 	handEnds(record)
 	return 0
 end 'lasts'
 
-function step(record Count) returns Count
+function step(record __Address) returns Count
 	handStarts(record)
 	let sender = handWord(record)
-	let shared = greenArgument(sender, index: sharedArgument)
+	let shared = __Raw.addressFromBits(greenArgument(__Raw.addressBits(sender), index: sharedArgument))
 	slowMessage(shared)
 	let handled = addWord(shared, offset: handledOffset, change: 1)
-	let other = __Raw.atomicExchange(shared, offset: lastOffset, value: sender) != sender
+	let other = __Raw.atomicExchangeAddress(shared, offset: lastOffset, value: sender) != sender
 	if other and handled <= heldTo then _ = addWord(shared, offset: turnsOffset, change: 1)
-	if handled == firstShare + 1 and __Raw.loadWord(shared, offset: turnsOffset) == 1 then panic("one sender exceeded its first share of {firstShare}")
+	if handled == firstShare + 1 and __Raw.loadWordAt(shared, offset: turnsOffset) == 1 then panic("one sender exceeded its first share of {firstShare}")
 	handEnds(record)
 	return 0
 end 'step'

@@ -9,17 +9,17 @@ let testHoldMicros = 20000 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
-	greenReady(started)
+	greenReady(__Raw.addressFromBits(started))
 	_ = greenAwait(started)
 	return 0
 end 'main'
 
 function testCoordinator(g Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let holds = newWord()
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("testHolder"), argument: holds)
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: holds)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("testHolder"), argument: holds)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(holds))
 	free(holds)
 	testWrite("a thread held a box past the drain\n")
 	return 0
@@ -27,14 +27,14 @@ end 'testCoordinator'
 
 // testHolder is the holder's thread, with its context: it sets the word it is given once it holds its box, waits for the end of the
 // drain with it, and then, past the count it would have been in, frees it and stops on the idle list, which the leak check waits for.
-function testHolder(context Count) returns Count
+function testHolder(context __Address) returns Count
 	setThreadIdentity(context)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
 	let box = alloc(wordBytes)
-	if heapLive(__Raw.loadWord(context, offset: contextHeapOffset)) != 1 then panic("the holder's heap does not count its box alone")
-	__Raw.storeRelease(testThreadArgument(context), offset: 0, value: set)
+	if heapLive(__Raw.loadAddress(context, offset: contextHeapOffset)) != 1 then panic("the holder's heap does not count its box alone")
+	__Raw.storeReleaseAt(testThreadArgument(context), offset: 0, value: set)
 	testStateChanged(scheduler)
-	watchOnThread(__Raw.codeAddress("testDrained"), argument: scheduler)
+	watchOnThread(__Raw.codeAddress("testDrained"), argument: __Raw.addressBits(scheduler))
 	sleepMicros(context, micros: testHoldMicros)
 	free(box)
 	endTestThread(context)
@@ -42,8 +42,8 @@ function testHolder(context Count) returns Count
 end 'testHolder'
 
 // testDrained is whether the main thread has ended its drain and taken the exit claim.
-function testDrained(scheduler Count) returns Count
-	return set if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == __Raw.loadWord(scheduler, offset: schedMainThreadOffset) else unset
+function testDrained(scheduler __Address) returns Count
+	return set if __Raw.loadAddressAcquire(scheduler, offset: schedExitingOffset) == __Raw.loadAddress(scheduler, offset: schedMainThreadOffset) else unset
 end 'testDrained'
 
 function testWrite(text String)

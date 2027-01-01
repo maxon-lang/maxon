@@ -125,7 +125,7 @@
 	export function endingProfileBegun(writer Count)
 		if not endingProfileStarted(writer) then return
 		sampleWritten()
-		if writer != writerFails then noteAwaited(__Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileHookWordOffset), offset: endStandsOffset)
+		if writer != writerFails then noteAwaited(__Raw.loadAddress(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: cpuProfileHookWordOffset), offset: endStandsOffset)
 	end 'endingProfileBegun'
 
 	// endingProfileStarted is whether this run is to have a profile, which it starts.
@@ -134,10 +134,10 @@
 		if ownArgument(profiledArgument) != profiledWord then return false
 		let record = keep(endRecordBytes)
 		fillWords(record, bytes: endRecordBytes, word: 0)
-		__Raw.storeWord(record, offset: endWriterOffset, value: writer)
-		let profile = __Raw.cpuProfileAddress()
-		__Raw.storeWord(profile, offset: cpuProfileHookWordOffset, value: record)
-		__Raw.storeRelease(profile, offset: cpuProfileHookOffset, value: __Raw.codeAddress("endingAsks"))
+		__Raw.storeWordAt(record, offset: endWriterOffset, value: writer)
+		let profile = __Raw.addressFromBits(__Raw.cpuProfileAddress())
+		__Raw.storeAddress(profile, offset: cpuProfileHookWordOffset, value: record)
+		__Raw.storeReleaseAt(profile, offset: cpuProfileHookOffset, value: __Raw.codeAddress("endingAsks"))
 		let (started, osError) = startCpuProfile(endPath(endAsked()), rate: profileRate)
 		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
 		return true
@@ -146,24 +146,24 @@
 	// endingAsks is where the profile may be held (profileHook).
 	function endingAsks(what Count, first Count, second Count) returns Count
 		if what == profileHookHeld then return 1 if first == testHoldNoProfileSource else 0
-		let profile = __Raw.cpuProfileAddress()
-		if what == profileHookStarted and __Raw.loadWord(__Raw.loadWord(profile, offset: cpuProfileHookWordOffset), offset: endWriterOffset) == starterEndWaits 'starter'
+		let profile = __Raw.addressFromBits(__Raw.cpuProfileAddress())
+		if what == profileHookStarted and __Raw.loadWord(__Raw.loadWordAt(profile, offset: cpuProfileHookWordOffset), offset: endWriterOffset) == starterEndWaits 'starter'
 			enterBlocking()
 			endAwaitsLock()
 			exitBlocking()
 		end 'starter'
 		if what != profileHookThread then return 0
 		if first == testHoldTickWake 'ticker'
-			let run = __Raw.loadWord(profile, offset: cpuProfileHookWordOffset)
+			let run = __Raw.loadWordAt(profile, offset: cpuProfileHookWordOffset)
 			let fails = __Raw.loadWord(run, offset: endWriterOffset) == tickerFails and __Raw.loadAcquire(run, offset: endStandsOffset) == noteWoken
 			if fails then panic("the ticker fails")
 		end 'ticker'
 		if first != testHoldProfileWriter then return 0
-		let written = ringWritten(profile)
-		if written == mxcpuHeaderBytes or written != __Raw.loadWord(profile, offset: cpuProfileTakenOffset) then return 0
-		let record = __Raw.loadWord(profile, offset: cpuProfileHookWordOffset)
-		if __Raw.loadAcquire(record, offset: endStandsOffset) == noteWoken then return 0
-		let writer = __Raw.loadWord(record, offset: endWriterOffset)
+		let written = ringWritten(__Raw.addressBits(profile))
+		if written == mxcpuHeaderBytes or written != __Raw.loadWordAt(profile, offset: cpuProfileTakenOffset) then return 0
+		let record = __Raw.loadAddress(profile, offset: cpuProfileHookWordOffset)
+		if __Raw.loadAcquireAt(record, offset: endStandsOffset) == noteWoken then return 0
+		let writer = __Raw.loadWordAt(record, offset: endWriterOffset)
 		if writer == writerFails then panic("the writer fails")
 		notewakeup(record, offset: endStandsOffset)
 		if writer == writerGone then notesleep(record, offset: endNeverOffset)
@@ -181,7 +181,7 @@
 		end 'looks'
 	end 'endAwaitsLock'
 
-	function noteAwaited(record Count, offset Count)
+	function noteAwaited(record __Address, offset Count)
 		enterBlocking()
 		notesleep(record, offset: offset)
 		exitBlocking()
@@ -190,13 +190,13 @@
 	// outsideEndAwaited is for a run that something else than the caller ends.
 	export function outsideEndAwaited()
 		let never = keep(wordBytes)
-		__Raw.storeWord(never, offset: 0, value: 0)
+		__Raw.storeWordAt(never, offset: 0, value: 0)
 		noteAwaited(never, offset: 0)
 		panic("nobody wakes the note")
 	end 'outsideEndAwaited'
 
 	// awaitProfileStored looks until a word of the profile's that was 0 is stored.
 	export function awaitProfileStored(offset Count)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: offset), was: 0), withinNanos: endedMs * nanosPerMilli) then panic("nobody stored the profile's word at {offset}")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: offset)), was: 0), withinNanos: endedMs * nanosPerMilli) then panic("nobody stored the profile's word at {offset}")
 	end 'awaitProfileStored'
 #endif

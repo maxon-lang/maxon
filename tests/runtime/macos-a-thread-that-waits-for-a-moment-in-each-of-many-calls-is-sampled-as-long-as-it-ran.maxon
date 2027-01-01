@@ -59,18 +59,18 @@ end 'main'
 		systemPipeMade(words)
 		ticksTallied()
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		__Raw.storeWord(words, offset: testHeldBackOffset, value: set if heldBack else unset)
+		__Raw.storeWordAt(words, offset: testHeldBackOffset, value: set if heldBack else unset)
 		let writer = lotStarted(__Raw.codeAddress("testWrites"), argument: words, count: 1)
 		let reader = lotStarted(__Raw.codeAddress("testReads"), argument: words, count: 1)
 		_ = lotAwaited(reader, count: 1)
 		_ = lotAwaited(writer, count: 1)
 		let (file, length) = cpuProfileEnded(testPath)
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let samples = samplesThrough(first, past: past, code: __Raw.codeAddress("testReads"), beside: [__Raw.codeAddress("testWrites")])
 		let within = testPeriods / 5
 		let ok = samples >= __Raw.wrappingSub(testPeriods, right: within) and samples <= __Raw.wrappingAdd(testPeriods, right: within)
-		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		let thread = __Raw.loadAddressAcquire(words, offset: testContextOffset)
 		let missed = ticksMissed(thread)
 		if heldBack 'held'
 			reportIs("the ticker held back again and again, they are its processor time beside what the ticks left out lost, within a fifth", ok: ok)
@@ -79,7 +79,7 @@ end 'main'
 			reportIs("the samples of the reader are its processor time, within a fifth", ok: ok)
 		end 'free'
 		if not ok 'missed'
-			let leftOut = __Raw.loadWord(thread, offset: contextLeftOutOffset)
+			let leftOut = __Raw.loadWordAt(thread, offset: contextLeftOutOffset)
 			print("{samples} samples for {testPeriods} periods beside {missed} lost by {leftOut} ticks left out, {ticksLost(thread)} lost in all\n")
 			printTicks(testRate)
 		end 'missed'
@@ -88,24 +88,24 @@ end 'main'
 
 	// testReads reads until its thread has used its time beside what ticks left out lost and what its calls are still owed, and closes its end, at
 	// which the writer's next write fails. It holds the ticker and lets it go by turns, where the test holds it back.
-	function testReads(g Count) returns Count
-		let words = greenArgument(g, index: 0)
-		let pipe = pipeFd(words, writeEnd: false)
+	function testReads(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+		let pipe = pipeFd(__Raw.addressBits(words), writeEnd: false)
 		let block = keep(testBlockBytes)
 		let scheduler = schedulerOfThread()
 		_ = schedPin()
-		let thread = __Raw.threadContext()
-		__Raw.storeRelease(words, offset: testContextOffset, value: thread)
+		let thread = __Raw.threadContextRecord()
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: thread)
 		let began = threadCpuTime()
 		var used = 0 as Count
-		let heldBack = __Raw.loadWord(words, offset: testHeldBackOffset) == set
+		let heldBack = __Raw.loadWordAt(words, offset: testHeldBackOffset) == set
 		var held = false
 		while used / testPeriod < __Raw.wrappingAdd(testPeriods, right: testUnsampled(thread)) 'reads'
 			let holds = heldBack and (used / testHeldNanos and 1) == 0
 			if holds != held then testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: testHoldTickWake if holds else 0)
 			held = holds
 			enterBlocking()
-			let got = __Raw.callImport3("read", arg1: pipe, arg2: block, arg3: testBlockBytes)
+			let got = __Raw.importCall3("read", arg1: pipe, arg2: block, arg3: testBlockBytes)
 			exitBlocking()
 			if got == 0 or got > testBlockBytes then panic("a read of the pipe gave {got}")
 			used = __Raw.wrappingSub(threadCpuTime(), right: began)
@@ -118,19 +118,19 @@ end 'main'
 
 	// testUnsampled is how many of the periods that a thread has used are no samples that are due: those that ticks left out lost, and the few that
 	// its calls are still owed.
-	function testUnsampled(thread Count) returns Count
+	function testUnsampled(thread __Address) returns Count
 		return __Raw.wrappingAdd(ticksMissed(thread), right: ticksOwed(thread, period: testPeriod))
 	end 'testUnsampled'
 
-	function testWrites(g Count) returns Count
-		let pipe = pipeFd(greenArgument(g, index: 0), writeEnd: true)
+	function testWrites(g __Address) returns Count
+		let pipe = pipeFd(greenArgument(__Raw.addressBits(g), index: 0), writeEnd: true)
 		let block = keep(testBlockBytes)
 		_ = schedPin()
 		var got = testBlockBytes
 		while got != 0 and got <= testBlockBytes 'writes'
 			procyield(testWriterWork)
 			enterBlocking()
-			got = __Raw.callImport3("write", arg1: pipe, arg2: block, arg3: testBlockBytes)
+			got = __Raw.importCall3("write", arg1: pipe, arg2: block, arg3: testBlockBytes)
 			exitBlocking()
 		end 'writes'
 		_ = schedUnpin()

@@ -42,7 +42,7 @@ let sharedBytes = 32 as Count
 
 let testMark = 0x5A as Count
 
-function testRun(pages Count, count Count) returns Count
+function testRun(pages __Address, count Count) returns __Address
 	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: runBytes(count))
 end 'testRun'
 
@@ -50,50 +50,50 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	_ = schedPin()
-	let pages = newArena(noArena, count: 1)
+	let pages = newArena(__Raw.nullAddress(), count: 1)
 	pagesMonitored(pages)
 	// The pages from the header's end to a group's start, so that the run below starts one.
 	let header = headerPages(arenaPages)
 	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testBelowPages), right: header))
 	let below = testRun(pages, count: testBelowPages)
-	let start = __Raw.wrappingAdd(below, right: runBytes(testBelowPages))
+	let start = __Raw.displace(below, bytes: runBytes(testBelowPages))
 	let shared = alloc(sharedBytes)
-	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
+	__Raw.storeAddress(shared, offset: sharedPagesOffset, value: pages)
 	holdMonitor(scheduler)
-	let thread = startTestThread(scheduler, code: __Raw.codeAddress("taker"), argument: shared)
-	let inUse = __Raw.loadAcquire(pages, offset: pagesInUseOffset)
+	let thread = startTestThread(scheduler, code: __Raw.codeOf("taker"), argument: shared)
+	let inUse = __Raw.loadAcquireAt(pages, offset: pagesInUseOffset)
 	awaitHeldCommit(scheduler, shared: shared, gate: sharedTakeOffset)
 	let takeLockFree = pagesLockIsFree(pages)
 	var takeInUse = 0 as Count
 	var takeApart = false
 	var scavenged = false
-	var beside = noBox
+	var beside = __Raw.nullAddress()
 	if takeLockFree 'free'
-		takeInUse = __Raw.wrappingSub(__Raw.loadAcquire(pages, offset: pagesInUseOffset), right: inUse)
+		takeInUse = __Raw.wrappingSub(__Raw.loadAcquireAt(pages, offset: pagesInUseOffset), right: inUse)
 		let extended = pageExtend(pages, run: below, count: testBelowPages, more: 1)
 		beside = testRun(pages, count: testBesidePages)
-		takeApart = not extended and beside == __Raw.wrappingAdd(start, right: runBytes(testRunPages))
+		takeApart = not extended and beside == __Raw.displace(start, bytes: runBytes(testRunPages))
 		pageFree(pages, run: below, count: testBelowPages)
-		scavenged = callOnWorkerStack(__Raw.codeAddress("scavengeNow"), word: pages) == runBytes(testBelowPages)
+		scavenged = callOnWorkerStack(__Raw.codeOf("scavengeNow"), word: pages) == runBytes(testBelowPages)
 	end 'free'
 	testHoldsChange(scheduler, clear: testHoldCommit, add: 0)
 	testHoldsChange(scheduler, clear: testCommitHeld, add: 0)
 	// The extension starts with the pages of the run beside, which are committed, and goes on into pages never used.
-	if beside != noBox then pageFree(pages, run: beside, count: testBesidePages)
-	let inUseBeforeExtension = __Raw.loadAcquire(pages, offset: pagesInUseOffset)
+	if beside != __Raw.nullAddress() then pageFree(pages, run: beside, count: testBesidePages)
+	let inUseBeforeExtension = __Raw.loadAcquireAt(pages, offset: pagesInUseOffset)
 	awaitHeldCommit(scheduler, shared: shared, gate: sharedExtendOffset)
 	let extendLockFree = pagesLockIsFree(pages)
 	var extendInUse = 0 as Count
 	var extendApart = false
 	if extendLockFree 'free'
-		extendInUse = __Raw.wrappingSub(__Raw.loadAcquire(pages, offset: pagesInUseOffset), right: inUseBeforeExtension)
+		extendInUse = __Raw.wrappingSub(__Raw.loadAcquireAt(pages, offset: pagesInUseOffset), right: inUseBeforeExtension)
 		let later = testRun(pages, count: testBesidePages)
-		extendApart = later == __Raw.wrappingAdd(start, right: runBytes(testRunPages + testMorePages))
+		extendApart = later == __Raw.displace(start, bytes: runBytes(testRunPages + testMorePages))
 	end 'free'
 	testHoldsChange(scheduler, clear: testHoldCommit, add: 0)
 	awaitStopped(thread)
 	releaseMonitor(scheduler)
-	let whole = __Raw.loadAcquire(shared, offset: sharedWholeOffset) == set
+	let whole = __Raw.loadAcquireAt(shared, offset: sharedWholeOffset) == set
 	free(shared)
 	print("the lock is free while a take commits {takeLockFree}\n")
 	print("the take's pages are in use then {takeInUse}\n")
@@ -107,28 +107,28 @@ function main() returns ExitCode
 end 'main'
 
 // awaitHeldCommit opens one of the taker's gates and sleeps until the taker is held before the commit that follows it.
-function awaitHeldCommit(scheduler Count, shared Count, gate Count)
-	__Raw.storeRelease(shared, offset: gate, value: set)
+function awaitHeldCommit(scheduler __Address, shared __Address, gate Count)
+	__Raw.storeReleaseAt(shared, offset: gate, value: set)
 	testStateChanged(scheduler)
-	holdUntil(scheduler, hold: testWatch, bits: testCommitHeld, value: testCommitHeld)
+	holdUntil(__Raw.addressBits(scheduler), hold: testWatch, bits: testCommitHeld, value: testCommitHeld)
 end 'awaitHeldCommit'
 
 // taker arms the hold itself, right before the call whose commit it is to hold, so that no other commit of the program meets it.
-function taker(context Count) returns Count
+function taker(context __Address) returns Count
 	setThreadIdentity(context)
 	let shared = testThreadArgument(context)
 	let scheduler = schedulerOfThread()
-	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedTakeOffset))
+	let pages = __Raw.loadAddress(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: sharedTakeOffset)))
 	testHoldsChange(scheduler, clear: 0, add: testHoldCommit)
 	let run = testRun(pages, count: testRunPages)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedExtendOffset))
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.addressBits(__Raw.displace(shared, bytes: sharedExtendOffset)))
 	testHoldsChange(scheduler, clear: 0, add: testHoldCommit)
 	let extended = pageExtend(pages, run: run, count: testRunPages, more: testMorePages)
 	if extended 'holds'
 		let last = __Raw.wrappingSub(runBytes(testRunPages + testMorePages), right: wordBytes)
-		__Raw.storeWord(run, offset: last, value: testMark)
-		if __Raw.loadWord(run, offset: last) == testMark then __Raw.storeRelease(shared, offset: sharedWholeOffset, value: set)
+		__Raw.storeWordAt(run, offset: last, value: testMark)
+		if __Raw.loadWordAt(run, offset: last) == testMark then __Raw.storeReleaseAt(shared, offset: sharedWholeOffset, value: set)
 	end 'holds'
 	endTestThread(context)
 	return 0

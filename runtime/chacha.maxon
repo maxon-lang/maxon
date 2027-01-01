@@ -40,7 +40,7 @@ end 'cpuHasChaCha'
 // (each an array, the index of its first byte and its count) from block counter, written into output from outputAt, which
 // may be the data itself; a key, a nonce or an output of the wrong size, output that overlaps the data elsewhere, or a
 // counter that the data would wrap ends the program.
-function chacha20XorSpans(output Count, outputAt Count, key Count, keyAt Count, keyCount Count, nonce Count, nonceAt Count, nonceCount Count, counter Count, data Count, dataAt Count, dataCount Count)
+function chacha20XorSpans(output __Address, outputAt Count, key __Address, keyAt Count, keyCount Count, nonce __Address, nonceAt Count, nonceCount Count, counter Count, data __Address, dataAt Count, dataCount Count)
 	if keyCount != chachaKeyBytes or nonceCount != chachaNonceBytes then runtimeFatal(chachaWrongSize)
 	let source = cryptoSpanData(data, at: dataAt, bytes: dataCount)
 	let target = cryptoOutputRegion(output, outputAt: outputAt, outputBytes: dataCount, source: source, sourceBytes: dataCount)
@@ -51,7 +51,7 @@ end 'chacha20XorSpans'
 // chacha20XorRangeSpans is __Builtins.chacha20XorRange: the bytes of the buffer from from to until XORed where they are with
 // the key stream of the key's and the nonce's spans from block counter; a key or a nonce of the wrong size, a range outside
 // the buffer, or a counter that the bytes would wrap ends the program.
-function chacha20XorRangeSpans(buffer Count, from Count, until Count, key Count, keyAt Count, keyCount Count, nonce Count, nonceAt Count, nonceCount Count, counter Count)
+function chacha20XorRangeSpans(buffer __Address, from Count, until Count, key __Address, keyAt Count, keyCount Count, nonce __Address, nonceAt Count, nonceCount Count, counter Count)
 	if keyCount != chachaKeyBytes or nonceCount != chachaNonceBytes or from > until or until > collectionLength(buffer) 'sizes'
 		runtimeFatal(chachaWrongSize)
 	end 'sizes'
@@ -63,15 +63,15 @@ end 'chacha20XorRangeSpans'
 // chachaStream XORs the key stream from block counter into the bytes of the data, chachaGroupBlocks blocks a group, and
 // ends the program where the bytes would wrap the counter; the last chunk shorter than 16 bytes, if any, is XORed by the
 // words of its key stream once the groups are done.
-function chachaStream(target Count, source Count, bytes Count, key Count, nonce Count, counter Count)
+function chachaStream(target __Address, source __Address, bytes Count, key __Address, nonce __Address, counter Count)
 	if bytes == 0 then return
 	let blocks = __Raw.wrappingAdd(bytes, right: 63) shr chachaBlockShift
 	if counter > chachaWordMask or blocks > chachaCounterLimit - counter then runtimeFatal(chachaWrongSize)
 	let rotate16 = __Raw.vectorOfWords(0x0504070601000302, high: 0x0D0C0F0E09080B0A)
 	let rotate8 = __Raw.vectorOfWords(0x0605040702010003, high: 0x0E0D0C0F0A09080B)
 	let row0 = __Raw.vectorOfWords(0x3320646E61707865, high: 0x6B20657479622D32)
-	let nonceFirst = ((__Raw.loadWord32(nonce, offset: 0) as CryptoBits) shl 32) as Count
-	let nonceRest = __Raw.loadWord(__Raw.wrappingAdd(nonce, right: 4), offset: 0)
+	let nonceFirst = ((__Raw.loadWord32At(nonce, offset: 0) as CryptoBits) shl 32) as Count
+	let nonceRest = __Raw.loadWordAt(__Raw.displace(nonce, bytes: 4), offset: 0)
 	var block = counter
 	var done = 0 as Count
 	var partAt = bytes
@@ -79,21 +79,21 @@ function chachaStream(target Count, source Count, bytes Count, key Count, nonce 
 	var partHigh = 0 as Count
 	while done < bytes 'groups'
 		var a0 = row0
-		var b0 = __Raw.vectorLoad(key, offset: 0)
-		var c0 = __Raw.vectorLoad(key, offset: 16)
+		var b0 = __Raw.vectorLoadAt(key, offset: 0)
+		var c0 = __Raw.vectorLoadAt(key, offset: 16)
 		var d0 = chachaCounterRow(block, index: 0, nonceFirst: nonceFirst, nonceRest: nonceRest)
 		var a1 = row0
-		var b1 = __Raw.vectorLoad(key, offset: 0)
-		var c1 = __Raw.vectorLoad(key, offset: 16)
+		var b1 = __Raw.vectorLoadAt(key, offset: 0)
+		var c1 = __Raw.vectorLoadAt(key, offset: 16)
 		var d1 = chachaCounterRow(block, index: 1, nonceFirst: nonceFirst, nonceRest: nonceRest)
 		#if arch(arm64)
 			var a2 = row0
-			var b2 = __Raw.vectorLoad(key, offset: 0)
-			var c2 = __Raw.vectorLoad(key, offset: 16)
+			var b2 = __Raw.vectorLoadAt(key, offset: 0)
+			var c2 = __Raw.vectorLoadAt(key, offset: 16)
 			var d2 = chachaCounterRow(block, index: 2, nonceFirst: nonceFirst, nonceRest: nonceRest)
 			var a3 = row0
-			var b3 = __Raw.vectorLoad(key, offset: 0)
-			var c3 = __Raw.vectorLoad(key, offset: 16)
+			var b3 = __Raw.vectorLoadAt(key, offset: 0)
+			var c3 = __Raw.vectorLoadAt(key, offset: 16)
 			var d3 = chachaCounterRow(block, index: 3, nonceFirst: nonceFirst, nonceRest: nonceRest)
 		#endif
 		for _ in 0 upto chachaDoubleRounds 'rounds'
@@ -120,7 +120,7 @@ function chachaStream(target Count, source Count, bytes Count, key Count, nonce 
 		block = __Raw.wrappingAdd(block, right: chachaGroupBlocks)
 	end 'groups'
 	if partAt < bytes 'part'
-		cryptoXorTail(__Raw.wrappingAdd(source, right: partAt), target: __Raw.wrappingAdd(target, right: partAt), bytes: bytes - partAt, streamLow: partLow, streamHigh: partHigh)
+		cryptoXorTail(__Raw.displace(source, bytes: partAt), target: __Raw.displace(target, bytes: partAt), bytes: bytes - partAt, streamLow: partLow, streamHigh: partHigh)
 	end 'part'
 end 'chachaStream'
 
@@ -161,18 +161,18 @@ end 'chachaQuarterStep'
 
 // chachaBlockXor XORs a block's key stream, its rows a, b, c and d after the rounds added to the rows it began as (row0, the
 // key's halves and counterRow), into the data's bytes from at.
-function chachaBlockXor(a __Vector128, b __Vector128, c __Vector128, d __Vector128, row0 __Vector128, key Count, counterRow __Vector128, source Count, target Count, at Count, bytes Count, mutates partAt Count, mutates partLow Count, mutates partHigh Count)
+function chachaBlockXor(a __Vector128, b __Vector128, c __Vector128, d __Vector128, row0 __Vector128, key __Address, counterRow __Vector128, source __Address, target __Address, at Count, bytes Count, mutates partAt Count, mutates partLow Count, mutates partHigh Count)
 	chachaRowXor(__Raw.vectorAddLanes32(a, right: row0), source: source, target: target, at: at, bytes: bytes, partAt: partAt, partLow: partLow, partHigh: partHigh)
-	chachaRowXor(__Raw.vectorAddLanes32(b, right: __Raw.vectorLoad(key, offset: 0)), source: source, target: target, at: __Raw.wrappingAdd(at, right: 16), bytes: bytes, partAt: partAt, partLow: partLow, partHigh: partHigh)
-	chachaRowXor(__Raw.vectorAddLanes32(c, right: __Raw.vectorLoad(key, offset: 16)), source: source, target: target, at: __Raw.wrappingAdd(at, right: 32), bytes: bytes, partAt: partAt, partLow: partLow, partHigh: partHigh)
+	chachaRowXor(__Raw.vectorAddLanes32(b, right: __Raw.vectorLoadAt(key, offset: 0)), source: source, target: target, at: __Raw.wrappingAdd(at, right: 16), bytes: bytes, partAt: partAt, partLow: partLow, partHigh: partHigh)
+	chachaRowXor(__Raw.vectorAddLanes32(c, right: __Raw.vectorLoadAt(key, offset: 16)), source: source, target: target, at: __Raw.wrappingAdd(at, right: 32), bytes: bytes, partAt: partAt, partLow: partLow, partHigh: partHigh)
 	chachaRowXor(__Raw.vectorAddLanes32(d, right: counterRow), source: source, target: target, at: __Raw.wrappingAdd(at, right: 48), bytes: bytes, partAt: partAt, partLow: partLow, partHigh: partHigh)
 end 'chachaBlockXor'
 
 // chachaRowXor XORs a row of key stream into the 16 bytes from at where the data has them all, and where it has fewer keeps
 // the row's two words and where they start for the last chunk's XOR.
-function chachaRowXor(stream __Vector128, source Count, target Count, at Count, bytes Count, mutates partAt Count, mutates partLow Count, mutates partHigh Count)
+function chachaRowXor(stream __Vector128, source __Address, target __Address, at Count, bytes Count, mutates partAt Count, mutates partLow Count, mutates partHigh Count)
 	if __Raw.wrappingAdd(at, right: 16) <= bytes 'whole'
-		__Raw.vectorStore(target, offset: at, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at), right: stream))
+		__Raw.vectorStoreAt(target, offset: at, value: __Raw.vectorXor(__Raw.vectorLoadAt(source, offset: at), right: stream))
 	end 'whole' else if at < bytes 'part'
 		partAt = at
 		partLow = __Raw.vectorWord(stream, lane: 0)

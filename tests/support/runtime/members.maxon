@@ -51,7 +51,7 @@
 	let decimalTen = 10 as Count
 
 	// loopbackAddress is a new byte array of 127.0.0.1.
-	export function loopbackAddress() returns Count
+	export function loopbackAddress() returns __Address
 		let address = bytesWithOwnBox()
 		for byte in [127 as Byte, 0, 0, 1] 'bytes'
 			bytesInsert(address, index: bytesLength(address), value: byte)
@@ -63,7 +63,7 @@
 	export function rendezvousOpen() returns Count
 		var refused = 0 as Count
 		let address = loopbackAddress()
-		let rendezvous = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
+		let rendezvous = socketListen(__Raw.addressBits(address), port: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
 		dropBytes(address)
 		if rendezvous == 0 then panic("the test cannot listen on the loopback")
 		return rendezvous
@@ -76,7 +76,7 @@
 
 	// memberMet waits for the next member to come and say its line, and is the member, which memberLetGo or memberLetEnd gives back. The
 	// step names what the test waits for, in the panic of a wait that ends without it.
-	export function memberMet(rendezvous Count, step String) returns Count
+	export function memberMet(rendezvous Count, step String) returns __Address
 		var refused = 0 as Count
 		socketSetReadDeadline(rendezvous, ms: memberWithinMs)
 		let connection = socketAccept(rendezvous, errorAddress: __Raw.addressOf(refused))
@@ -84,9 +84,9 @@
 		let line = lineOf(connection, step: step)
 		let idLength = bytesStop(collectionData(line), from: 0, limit: bytesLength(line), sought: spaceByte)
 		let member = alloc(metMemberBytes)
-		__Raw.storeWord(member, offset: metMemberConnectionOffset, value: connection)
-		__Raw.storeWord(member, offset: metMemberPidOffset, value: decimalOf(bytesToStringSpan(line, at: 0, count: idLength)))
-		__Raw.storeWord(member, offset: metMemberSaidOffset, value: line)
+		__Raw.storeWordAt(member, offset: metMemberConnectionOffset, value: connection)
+		__Raw.storeWordAt(member, offset: metMemberPidOffset, value: decimalOf(bytesToStringSpan(line, at: 0, count: idLength)))
+		__Raw.storeAddress(member, offset: metMemberSaidOffset, value: line)
 		return member
 	end 'memberMet'
 
@@ -101,7 +101,7 @@
 	end 'comerMet'
 
 	// heldMember is memberMet of a member that is to say a line.
-	export function heldMember(rendezvous Count, line String, step String) returns Count
+	export function heldMember(rendezvous Count, line String, step String) returns __Address
 		let member = memberMet(rendezvous, step: step)
 		let said = memberSaid(member)
 		if not streq(said, right: line) then panic("{step}: the member that came said \"{said}\" and not \"{line}\"")
@@ -109,33 +109,33 @@
 	end 'heldMember'
 
 	// memberThatSaid is the one of two members, which came in an order that nothing decides, that said a line.
-	export function memberThatSaid(line String, one Count, other Count) returns Count
+	export function memberThatSaid(line String, one __Address, other __Address) returns __Address
 		if streq(memberSaid(one), right: line) then return one
 		if streq(memberSaid(other), right: line) then return other
 		panic("the members said \"{memberSaid(one)}\" and \"{memberSaid(other)}\", and neither \"{line}\"")
 	end 'memberThatSaid'
 
 	// memberPid is the id of a member, which is its own while the member is held.
-	export function memberPid(member Count) returns Count
-		return __Raw.loadWord(member, offset: metMemberPidOffset)
+	export function memberPid(member __Address) returns Count
+		return __Raw.loadWordAt(member, offset: metMemberPidOffset)
 	end 'memberPid'
 
 	// memberSaid is what a member said, past its id.
-	export function memberSaid(member Count) returns String
-		let line = __Raw.loadWord(member, offset: metMemberSaidOffset)
+	export function memberSaid(member __Address) returns String
+		let line = __Raw.loadAddress(member, offset: metMemberSaidOffset)
 		let start = __Raw.wrappingAdd(bytesStop(collectionData(line), from: 0, limit: bytesLength(line), sought: spaceByte), right: 1)
 		return bytesToStringSpan(line, at: start, count: __Raw.wrappingSub(__Raw.wrappingSub(bytesLength(line), right: 1), right: start))
 	end 'memberSaid'
 
 	// memberLetGo lets a member go on, or gives back one that has been killed.
-	export function memberLetGo(member Count)
-		disconnected(__Raw.loadWord(member, offset: metMemberConnectionOffset))
-		dropBytes(__Raw.loadWord(member, offset: metMemberSaidOffset))
+	export function memberLetGo(member __Address)
+		disconnected(__Raw.loadWordAt(member, offset: metMemberConnectionOffset))
+		dropBytes(__Raw.loadAddress(member, offset: metMemberSaidOffset))
 		free(member)
 	end 'memberLetGo'
 
 	// memberLetEnd lets go a member that waits for it and has nothing else to do, and returns once its process has ended.
-	export function memberLetEnd(member Count)
+	export function memberLetEnd(member __Address)
 		let pid = memberPid(member)
 		let open = osProcessOpen(pid, start: 0, check: 0)
 		if failed(open) then panic("the held member {pid} did not open")
@@ -146,13 +146,13 @@
 
 	// lineOf is a new byte array of the line that a member says, its line feed included. One that ends before it has said it fails the
 	// step.
-	function lineOf(connection Count, step String) returns Count
+	function lineOf(connection Count, step String) returns __Address
 		var refused = 0 as Count
 		let line = bytesWithOwnBox()
 		bytesReserve(line, count: lineMost)
 		socketSetReadDeadline(connection, ms: memberWithinMs)
 		while bytesLength(line) == 0 or bytesGet(line, index: __Raw.wrappingSub(bytesLength(line), right: 1)) != lineFeedByte 'untilTheLine'
-			let got = socketReadAppending(connection, buffer: line, most: __Raw.wrappingSub(lineMost, right: bytesLength(line)), errorAddress: __Raw.addressOf(refused))
+			let got = socketReadAppending(connection, buffer: __Raw.addressBits(line), most: __Raw.wrappingSub(lineMost, right: bytesLength(line)), errorAddress: __Raw.addressOf(refused))
 			if got == 0 then panic("{step}: the member that came ended before its line did")
 		end 'untilTheLine'
 		return line
@@ -167,14 +167,14 @@
 	function connected(port String, line String) returns Count
 		var refused = 0 as Count
 		let address = loopbackAddress()
-		let connection = socketConnect(address, port: decimalOf(port), ms: memberWithinMs, datagram: false, errorAddress: __Raw.addressOf(refused))
+		let connection = socketConnect(__Raw.addressBits(address), port: decimalOf(port), ms: memberWithinMs, datagram: false, errorAddress: __Raw.addressOf(refused))
 		dropBytes(address)
 		if connection == 0 then panic("no test is at the rendezvous to hear {line}")
 		let text = bytesWithOwnBox()
 		bytesAppendStr(text, text: "{osProcessId()} {line}\n")
 		var sent = 0 as Count
 		while sent < bytesLength(text) 'sends'
-			sent = __Raw.wrappingAdd(sent, right: socketSendFrom(connection, buffer: text, at: sent, count: __Raw.wrappingSub(bytesLength(text), right: sent), errorAddress: __Raw.addressOf(refused)))
+			sent = __Raw.wrappingAdd(sent, right: socketSendFrom(connection, buffer: __Raw.addressBits(text), at: sent, count: __Raw.wrappingSub(bytesLength(text), right: sent), errorAddress: __Raw.addressOf(refused)))
 			if refused != 0 then panic("the test left the rendezvous before it heard {line}")
 		end 'sends'
 		dropBytes(text)
@@ -203,7 +203,7 @@
 		let connection = connected(port, line: line)
 		let rest = bytesWithOwnBox()
 		bytesReserve(rest, count: 1)
-		_ = socketReadAppending(connection, buffer: rest, most: 1, errorAddress: __Raw.addressOf(refused))
+		_ = socketReadAppending(connection, buffer: __Raw.addressBits(rest), most: 1, errorAddress: __Raw.addressOf(refused))
 		dropBytes(rest)
 		disconnected(connection)
 	end 'heldByTest'
@@ -285,27 +285,27 @@
 
 	export function ownPath() returns String
 		var refused = 0 as Count
-		let path = osExecutablePath(__Raw.addressOf(refused))
+		let path = osExecutablePath(__Raw.localAddress(refused))
 		if refused != 0 then panic("this program's own path is unknown")
 		return path
 	end 'ownPath'
 
 	// programOf is the program that a blob of tokens names, its first, which a test's spawn executes.
-	export function programOf(blob Count) returns String
+	export function programOf(blob __Address) returns String
 		let data = collectionData(blob)
-		return stringOfBytes(data, length: terminatedLength(data))
+		return stringOfBytes(data, length: terminatedLength(__Raw.addressBits(data)))
 	end 'programOf'
 
 	// tokensSpawned starts a program of argc tokens, whose blob it drops, with this program's environment and no input, its output and its
 	// errors both collected or both discarded, and gives what the spawn answered.
-	export function tokensSpawned(argv Count, argc Count, output Count, flags Count) returns Count
-		let answer = subprocessSpawn(programOf(argv), argv: argv, argc: argc, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: output, stdoutData: "", stdoutLimit: largestStreamLimit, stderrKind: output, stderrData: "", stderrLimit: largestStreamLimit, flags: flags, stdinLength: 0)
+	export function tokensSpawned(argv __Address, argc Count, output Count, flags Count) returns Count
+		let answer = subprocessSpawn(programOf(argv), argv: __Raw.addressBits(argv), argc: argc, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: output, stdoutData: "", stdoutLimit: largestStreamLimit, stderrKind: output, stderrData: "", stderrLimit: largestStreamLimit, flags: flags, stdinLength: 0)
 		dropBytes(argv)
 		return answer
 	end 'tokensSpawned'
 
 	// detached starts a program of argc tokens, whose blob it drops, as a detached child, and gives its id.
-	function detached(argv Count, argc Count) returns Count
+	function detached(argv __Address, argc Count) returns Count
 		let word = tokensSpawned(argv, argc: argc, output: spawnOutputDiscard, flags: spawnFlagDetach)
 		if word == noHandle then panic("the detached child did not start")
 		let pid = osProcessIdentityPid(word)
@@ -314,15 +314,15 @@
 	end 'detached'
 
 	// token adds a text and its NUL to a blob of tokens.
-	export function token(argv Count, text String)
+	export function token(argv __Address, text String)
 		bytesAppendStr(argv, text: text)
 		bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
 	end 'token'
 
 	// dropBytes frees a byte array and its buffer, where it has one.
-	export function dropBytes(array Count)
-		let data = __Raw.loadWord(array, offset: arrayDataOffset)
-		if data != 0 then free(data)
+	export function dropBytes(array __Address)
+		let data = __Raw.loadAddress(array, offset: arrayDataOffset)
+		if data != __Raw.nullAddress() then free(data)
 		free(array)
 	end 'dropBytes'
 
@@ -332,23 +332,23 @@
 	export function awaitHeld(hold Count) returns bool
 		let scheduler = schedulerOfThread()
 		enterBlocking()
-		holdUntil(scheduler, hold: hold, bits: testEndHeld, value: testEndHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: hold, bits: testEndHeld, value: testEndHeld)
 		exitBlocking()
 		return testHeld(scheduler, bits: testEndHeld)
 	end 'awaitHeld'
 
 	#if os(Linux) or os(macOS)
 		// childUnrecorded takes a child off the record of those that the program started, and gives its entry there.
-		export function childUnrecorded(tracking Count, pid Count) returns Count
+		export function childUnrecorded(tracking __Address, pid Count) returns __Address
 			let entry = alloc(startedEntryBytes)
 			lock(tracking, offset: trackHostLockOffset)
-			let before = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+			let before = __Raw.loadWordAt(tracking, offset: trackHostCountOffset)
 			for i in 0 upto before 'entries'
-				let started = __Raw.wrappingAdd(__Raw.loadWord(tracking, offset: trackHostOffset), right: entriesBytes(i, each: startedEntryBytes))
-				if __Raw.loadWord(started, offset: 0) == pid then copyBytes(started, target: entry, count: startedEntryBytes)
+				let started = __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.loadWordAt(tracking, offset: trackHostOffset), right: entriesBytes(i, each: startedEntryBytes)))
+				if __Raw.loadWordAt(started, offset: 0) == pid then copyBytes(started, target: entry, count: startedEntryBytes)
 			end 'entries'
-			entriesRemove(__Raw.loadWord(tracking, offset: trackHostOffset), counted: tracking, countOffset: trackHostCountOffset, each: startedEntryBytes, value: pid)
-			let after = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+			entriesRemove(__Raw.loadWordAt(tracking, offset: trackHostOffset), counted: __Raw.addressBits(tracking), countOffset: trackHostCountOffset, each: startedEntryBytes, value: pid)
+			let after = __Raw.loadWordAt(tracking, offset: trackHostCountOffset)
 			unlock(tracking, offset: trackHostLockOffset)
 			if after == before then panic("the member {pid} was on no record of the program's children")
 			return entry
@@ -356,9 +356,9 @@
 
 		// childRecordedAgain puts the child back before an end that ends it. Off the record it is an orphan that the program took over, which the
 		// end waits for, and its own run would wait for it a second time.
-		export function childRecordedAgain(tracking Count, entry Count)
+		export function childRecordedAgain(tracking __Address, entry __Address)
 			lock(tracking, offset: trackHostLockOffset)
-			copyBytes(entry, target: trackedSlot(tracking, listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, each: startedEntryBytes), count: startedEntryBytes)
+			copyBytes(entry, target: __Raw.addressFromBits(trackedSlot(__Raw.addressBits(tracking), listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, each: startedEntryBytes)), count: startedEntryBytes)
 			unlock(tracking, offset: trackHostLockOffset)
 			free(entry)
 		end 'childRecordedAgain'
@@ -366,19 +366,19 @@
 
 	// startHeld sets the holds alone and starts a green thread with a code and an argument, which it gives once the thread stands at one of
 	// them. The step names the thread in the panic of one that returned and never stood there.
-	export function startHeld(code Count, argument Count, holds Count, step String) returns Count
+	export function startHeld(code Count, argument __Address, holds Count, step String) returns Count
 		let started = startToHold(code, argument: argument, holds: holds)
 		if not awaitHeld(holds) then panic("{step} was never held")
 		return started
 	end 'startHeld'
 
 	// startToHold is startHeld that waits for no hold: whether the green thread came to one is awaitHeld's answer.
-	export function startToHold(code Count, argument Count, holds Count) returns Count
+	export function startToHold(code Count, argument __Address, holds Count) returns Count
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: holds)
 		let started = greenSpawn(__Raw.codeAddress("heldStartRunner"))
-		greenSetArgument(started, index: 0, value: argument)
+		greenSetArgument(started, index: 0, value: __Raw.addressBits(argument))
 		greenSetArgument(started, index: 1, value: code)
-		greenReady(started)
+		greenReady(__Raw.addressFromBits(started))
 		return started
 	end 'startToHold'
 

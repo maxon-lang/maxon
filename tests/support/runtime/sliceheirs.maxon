@@ -22,7 +22,7 @@
 	// heirIsAsked is whether the heir of the running green thread's slice starts asked to stop, the slice having been asked by the
 	// function at code, one of the test's that is called with the processor. The monitor and every stop are held meanwhile. A round in
 	// which another processor steals the heir shows nothing and is made again.
-	export function heirIsAsked(code Count) returns bool
+	export function heirIsAsked(code __Code) returns bool
 		let scheduler = schedulerOfThread()
 		let round = alloc(roundBytes)
 		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
@@ -37,31 +37,31 @@
 		return found == heirAsked
 	end 'heirIsAsked'
 
-	function heirRound(round Count, code Count) returns Count
+	function heirRound(round __Address, code __Code) returns Count
 		let heir = greenSpawn(__Raw.codeAddress("heirLooks"))
-		greenSetArgument(heir, index: 0, value: round)
-		let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
-		__Raw.storeWord(round, offset: roundProcOffset, value: proc)
-		__Raw.storeWord(round, offset: roundTickOffset, value: __Raw.loadWord(proc, offset: procSchedTickOffset))
+		greenSetArgument(heir, index: 0, value: __Raw.addressBits(round))
+		let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
+		__Raw.storeAddress(round, offset: roundProcOffset, value: proc)
+		__Raw.storeWordAt(round, offset: roundTickOffset, value: __Raw.loadWordAt(proc, offset: procSchedTickOffset))
 		// An ask of the monitor's before it was held is none of the test's.
-		__Raw.storeRelease(proc, offset: procPostedAskOffset, value: noSchedTick)
-		_ = __Raw.callCode1(code, arg1: proc)
+		__Raw.storeReleaseAt(proc, offset: procPostedAskOffset, value: noSchedTick)
+		_ = __Raw.invokeForAddress1(code, arg1: proc)
 		// Another thread that runs this green thread after its park leaves its ask unset (execute).
-		__Raw.storeRelease(greenCurrent(), offset: greenPreemptOffset, value: unset)
-		greenReady(heir)
+		__Raw.storeReleaseAt(greenCurrent(), offset: greenPreemptOffset, value: unset)
+		greenReady(__Raw.addressFromBits(heir))
 		_ = greenAwait(heir)
-		return __Raw.loadWord(round, offset: roundFoundOffset)
+		return __Raw.loadWordAt(round, offset: roundFoundOffset)
 	end 'heirRound'
 
 	// heirLooks says whether it was started asked, where it inherits the slice the ask was made on.
 	function heirLooks(g Count) returns Count
-		let round = greenArgument(g, index: 0)
-		let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+		let round = __Raw.addressFromBits(greenArgument(g, index: 0))
+		let proc = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextProcOffset)
 		let asked = __Raw.loadAcquire(g, offset: greenPreemptOffset) == set
-		let inherits = proc == __Raw.loadWord(round, offset: roundProcOffset) and __Raw.loadWord(proc, offset: procSchedTickOffset) == __Raw.loadWord(round, offset: roundTickOffset)
+		let inherits = proc == __Raw.loadAddress(round, offset: roundProcOffset) and __Raw.loadWordAt(proc, offset: procSchedTickOffset) == __Raw.loadWordAt(round, offset: roundTickOffset)
 		var found = heirStolen
 		if inherits then found = heirAsked if asked else heirUnasked
-		__Raw.storeWord(round, offset: roundFoundOffset, value: found)
+		__Raw.storeWordAt(round, offset: roundFoundOffset, value: found)
 		return 0
 	end 'heirLooks'
 #endif

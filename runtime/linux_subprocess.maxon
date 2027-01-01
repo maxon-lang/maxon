@@ -294,7 +294,7 @@
 		let words = __Raw.wrappingAdd(__Raw.wrappingAdd(argc, right: reaperVectorIndex), right: 2)
 		let nameLength = __Raw.stringLength(reaperName)
 		let room = allocUncounted(imagePathRoomBytes)
-		let (image, imageLength) = reaperImage(room)
+		let (image, imageLength) = reaperImage(__Raw.addressBits(room))
 		let nameBytes = __Raw.wrappingAdd(nameLength, right: 1)
 		let markedBytes = __Raw.wrappingAdd(nameBytes, right: 1)
 		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(imageLength, right: 1), right: __Raw.wrappingAdd(nameBytes, right: markedBytes)), right: reaperDecimalsBytes)
@@ -334,7 +334,7 @@
 	function releaseReaperArguments(run Count)
 		closeFd(relayFd(run, reaperEnd: true))
 		closeFd(wordAt(run, offset: runProgramEndOffset))
-		freeUncounted(wordAt(run, offset: runReaperVectorOffset))
+		freeUncounted(__Raw.addressFromBits(wordAt(run, offset: runReaperVectorOffset)))
 	end 'releaseReaperArguments'
 
 	// reaperStarted reads what becomes of the child, while the thread blocks as on the status pipe, and keeps the child's pid and the
@@ -491,7 +491,7 @@
 	// programMask is the mask that the thread of a clone had, with SIGCHLD where this process was started with it blocked: every thread of the
 	// runtime lets that one through (setThreadIdentity), and a child is to have it as this process had, Go's msigrestore in the child.
 	function programMask(run Count) returns Count
-		let scheduler = schedulerOfThread()
+		let scheduler = __Raw.addressBits(schedulerOfThread())
 		let started = 0 as Count if scheduler == noScheduler else wordAt(scheduler, offset: schedStartBlockedOffset)
 		return wordAt(run, offset: runCloneMaskOffset) or (started and signalSetBit(linuxSigchld))
 	end 'programMask'
@@ -774,7 +774,7 @@
 		var opened = 0 as Count
 		let child = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		var entry = noEntry
-		if child != noMember and not testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
+		if child != noMember and not testHeld(schedulerOf(__Raw.addressFromBits(__Raw.threadContext())), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
 		if entry == noEntry 'unwatched'
 			let left = unwatchedEnded(wait, child: child)
 			if child != noMember then memberRelease(child)
@@ -821,9 +821,9 @@
 	function childExited(wait Count, child Count) returns bool
 		if __Raw.loadAcquire(wait, offset: waitReapedOffset) >= reapSettled then return true
 		if not endedNow(wait) then return false
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		childReaped(wait)
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		return true
 	end 'childExited'
 
@@ -861,9 +861,9 @@
 	// unreaped: a streaming child's exit watcher settles its run here, and an end asks here whether the child runs. It never waits.
 	function childExitSeen(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		let exited = relayExited(wait, child: child)
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		return exited
 	end 'childExitSeen'
 
@@ -902,9 +902,9 @@
 	function statusAwaited(wait Count)
 		let child = wordAt(wait, offset: waitChildOffset)
 		if lookedUntil(__Raw.codeAddress("exitLooked"), subject: wait, deadline: treeEndDeadline(), greenThread: greenWalk()) then return
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		if not relayExited(wait, child: child) then markLost(wait, child: child)
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 	end 'statusAwaited'
 
 	// What waitLostKeyOffset holds where the status is lost and the system gave no watch of the child, a system without pidfds or a process at
@@ -978,13 +978,13 @@
 	function treeAwaited(wait Count) returns bool
 		let run = runOfWait(wait)
 		let deadline = treeEndDeadline()
-		mutexLock(run, offset: runTreeLockOffset)
+		mutexLock(__Raw.addressFromBits(run), offset: runTreeLockOffset)
 		let watch = relayWatchNew(relayFd(run, reaperEnd: false))
 		storeEntryKey(run, offset: runTreeKeyOffset, entry: watch)
 		let came = treeWatched(wait, watch: watch, deadline: deadline)
 		storeEntryKey(run, offset: runTreeKeyOffset, entry: noEntry)
 		if watch != noEntry then eventExitFree(watch)
-		mutexUnlock(run, offset: runTreeLockOffset)
+		mutexUnlock(__Raw.addressFromBits(run), offset: runTreeLockOffset)
 		return came and not reaperSilent(wait)
 	end 'treeAwaited'
 
@@ -1040,7 +1040,7 @@
 	// read, under the same look, by whoever asked for it.
 	function treeSaidChildless(wait Count) returns bool
 		let run = runOfWait(wait)
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		if wordAt(run, offset: runChildlessOffset) == unset 'unsaid'
 			let record = fieldAt(run, offset: runRelayRecordOffset)
 			var got = relayRead(relayFd(run, reaperEnd: false), record: record)
@@ -1057,7 +1057,7 @@
 			end 'other'
 		end 'unsaid'
 		let said = wordAt(run, offset: runChildlessOffset) != unset
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		return said
 	end 'treeSaidChildless'
 

@@ -75,33 +75,33 @@ function testCrosses(scans Count) returns Count
 	let record = __Raw.runningStackRecord()
 	let moves = areaPast(record) != __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
 	let found = alloc(wordBytes)
-	__Raw.storeWord(found, offset: 0, value: 0)
+	__Raw.storeWordAt(found, offset: 0, value: 0)
 	if not moves then moveArea(record)
 	let sum = testTakes(found, scans: scans, a: testReal, b: testReal + 1.0, c: testReal + 2.0, d: testReal + 3.0)
 	if scans == 1 and testLeft(testSum) then testNotes(found, bit: testGiveLeftBit)
 	if not moves then areaStands(record)
 	if sum == testSum then testNotes(found, bit: testWholeBit)
-	let all = __Raw.loadWord(found, offset: 0)
+	let all = __Raw.loadWordAt(found, offset: 0)
 	free(found)
 	return all
 end 'testCrosses'
 
-function testTakes(found Count, scans Count, a TestReal, b TestReal, c TestReal, d TestReal) returns TestReal
-	let room = __Raw.frameBuffer(testRoomBytes)
-	_ = __Raw.callCode2(__Raw.codeAddress("testPlace"), arg1: found, arg2: room)
+function testTakes(found __Address, scans Count, a TestReal, b TestReal, c TestReal, d TestReal) returns TestReal
+	let room = __Raw.frameBufferAt(testRoomBytes)
+	_ = __Raw.invoke2(__Raw.codeOf("testPlace"), arg1: found, arg2: room)
 	if scans == 1 and testLeft(testReal) then testNotes(found, bit: testTakeLeftBit)
 	return a + b + c + d
 end 'testTakes'
 
 // testPlace is given a room by its address, so that it lies in the area. The record names the first room of a block, which is the room of
 // every take of an area that moves (areaCut).
-function testPlace(found Count, room Count) returns Count
-	if __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordAreaBlockOffset) == room then testNotes(found, bit: testGivenBit)
+function testPlace(found __Address, room __Address) returns Count
+	if __Raw.loadAddress(__Raw.addressFromBits(__Raw.runningStackRecord()), offset: stackRecordAreaBlockOffset) == room then testNotes(found, bit: testGivenBit)
 	return 0
 end 'testPlace'
 
-function testNotes(found Count, bit Count)
-	__Raw.storeWord(found, offset: 0, value: __Raw.loadWord(found, offset: 0) or bit)
+function testNotes(found __Address, bit Count)
+	__Raw.storeWordAt(found, offset: 0, value: __Raw.loadWordAt(found, offset: 0) or bit)
 end 'testNotes'
 
 function testBits(real TestReal) returns Count
@@ -111,7 +111,7 @@ end 'testBits'
 // testLeft is whether the thread's own stack has the bits of a number below the stack pointer that it goes on at.
 function testLeft(real TestReal) returns bool
 	let wanted = testBits(real)
-	let bottom = __Raw.wrappingSub(__Raw.loadWord(threadSwitch(__Raw.threadContext()), offset: switchSpOffset), right: testScanBytes)
+	let bottom = __Raw.wrappingSub(__Raw.loadWordAt(threadSwitch(__Raw.threadContextRecord()), offset: switchSpOffset), right: testScanBytes)
 	var at = 0 as Count
 	while at < testScanBytes 'words'
 		if __Raw.loadWord(bottom, offset: at) == wanted then return true
@@ -138,11 +138,11 @@ function testBlocks(_ Count) returns Count
 	let source = alloc(testVectorsBytes)
 	let out = alloc(testVectorsBytes)
 	let found = alloc(wordBytes)
-	__Raw.storeWord(found, offset: 0, value: 0)
+	__Raw.storeWordAt(found, offset: 0, value: 0)
 	var at = 0 as Count
 	while at < testVectorsBytes 'words'
-		__Raw.storeWord(source, offset: at, value: (testWordSpread * (__Raw.wrappingAdd(at, right: wordBytes) as WordBits)) as Count)
-		__Raw.storeWord(out, offset: at, value: 0)
+		__Raw.storeWordAt(source, offset: at, value: (testWordSpread * (__Raw.wrappingAdd(at, right: wordBytes) as WordBits)) as Count)
+		__Raw.storeWordAt(out, offset: at, value: 0)
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'words'
 	let limit = __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
@@ -152,7 +152,7 @@ function testBlocks(_ Count) returns Count
 	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
 	if sum == testReal + (testReal + 1.0) then testNotes(found, bit: testWholeBit)
 	if testSame(source, out: out) then testNotes(found, bit: testVectorsBit)
-	let all = __Raw.loadWord(found, offset: 0)
+	let all = __Raw.loadWordAt(found, offset: 0)
 	free(found)
 	free(out)
 	free(source)
@@ -164,10 +164,10 @@ function testFillBlock(record Count)
 	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.loadWord(record, offset: stackRecordAreaTopOffset))
 end 'testFillBlock'
 
-function testSame(source Count, out Count) returns bool
+function testSame(source __Address, out __Address) returns bool
 	var at = 0 as Count
 	while at < testVectorsBytes 'words'
-		if __Raw.loadWord(source, offset: at) != __Raw.loadWord(out, offset: at) then return false
+		if __Raw.loadWordAt(source, offset: at) != __Raw.loadWordAt(out, offset: at) then return false
 		at = __Raw.wrappingAdd(at, right: wordBytes)
 	end 'words'
 	return true
@@ -175,78 +175,78 @@ end 'testSame'
 
 // testFrees gives its room back with a block kept above it, that of the function it calls, which the give returns to the system while the
 // result is in its register.
-function testFrees(found Count, a TestReal, b TestReal) returns TestReal
-	let room = __Raw.frameBuffer(testRoomBytes)
-	_ = __Raw.callCode2(__Raw.codeAddress("testPlace"), arg1: found, arg2: room)
+function testFrees(found __Address, a TestReal, b TestReal) returns TestReal
+	let room = __Raw.frameBufferAt(testRoomBytes)
+	_ = __Raw.invoke2(__Raw.codeOf("testPlace"), arg1: found, arg2: room)
 	testFillBlock(__Raw.runningStackRecord())
 	_ = testTakes(found, scans: 0, a: a, b: b, c: a, d: b)
 	return a + b
 end 'testFrees'
 
 // testHolds takes its area past its first return, with a vector in every register that a call may change.
-function testHolds(found Count, source Count, out Count) returns Count
-	let v0 = __Raw.vectorLoad(source, offset: 0)
-	let v1 = __Raw.vectorLoad(source, offset: 16)
-	let v2 = __Raw.vectorLoad(source, offset: 32)
-	let v3 = __Raw.vectorLoad(source, offset: 48)
-	let v4 = __Raw.vectorLoad(source, offset: 64)
-	let v5 = __Raw.vectorLoad(source, offset: 80)
-	let v6 = __Raw.vectorLoad(source, offset: 96)
-	let v7 = __Raw.vectorLoad(source, offset: 112)
-	let v8 = __Raw.vectorLoad(source, offset: 128)
-	let v9 = __Raw.vectorLoad(source, offset: 144)
-	let v10 = __Raw.vectorLoad(source, offset: 160)
-	let v11 = __Raw.vectorLoad(source, offset: 176)
-	let v12 = __Raw.vectorLoad(source, offset: 192)
-	let v13 = __Raw.vectorLoad(source, offset: 208)
-	let v14 = __Raw.vectorLoad(source, offset: 224)
-	let v15 = __Raw.vectorLoad(source, offset: 240)
-	let v16 = __Raw.vectorLoad(source, offset: 256)
-	let v17 = __Raw.vectorLoad(source, offset: 272)
-	let v18 = __Raw.vectorLoad(source, offset: 288)
-	let v19 = __Raw.vectorLoad(source, offset: 304)
-	let v20 = __Raw.vectorLoad(source, offset: 320)
-	let v21 = __Raw.vectorLoad(source, offset: 336)
-	let v22 = __Raw.vectorLoad(source, offset: 352)
-	let v23 = __Raw.vectorLoad(source, offset: 368)
-	let v24 = __Raw.vectorLoad(source, offset: 384)
-	let v25 = __Raw.vectorLoad(source, offset: 400)
-	let v26 = __Raw.vectorLoad(source, offset: 416)
-	let v27 = __Raw.vectorLoad(source, offset: 432)
-	let v28 = __Raw.vectorLoad(source, offset: 448)
-	let v29 = __Raw.vectorLoad(source, offset: 464)
-	if __Raw.loadWord(source, offset: 0) == 0 then return 0
-	let room = __Raw.frameBuffer(testRoomBytes)
-	__Raw.storeWord(room, offset: 0, value: source)
-	__Raw.vectorStore(out, offset: 0, value: v0)
-	__Raw.vectorStore(out, offset: 16, value: v1)
-	__Raw.vectorStore(out, offset: 32, value: v2)
-	__Raw.vectorStore(out, offset: 48, value: v3)
-	__Raw.vectorStore(out, offset: 64, value: v4)
-	__Raw.vectorStore(out, offset: 80, value: v5)
-	__Raw.vectorStore(out, offset: 96, value: v6)
-	__Raw.vectorStore(out, offset: 112, value: v7)
-	__Raw.vectorStore(out, offset: 128, value: v8)
-	__Raw.vectorStore(out, offset: 144, value: v9)
-	__Raw.vectorStore(out, offset: 160, value: v10)
-	__Raw.vectorStore(out, offset: 176, value: v11)
-	__Raw.vectorStore(out, offset: 192, value: v12)
-	__Raw.vectorStore(out, offset: 208, value: v13)
-	__Raw.vectorStore(out, offset: 224, value: v14)
-	__Raw.vectorStore(out, offset: 240, value: v15)
-	__Raw.vectorStore(out, offset: 256, value: v16)
-	__Raw.vectorStore(out, offset: 272, value: v17)
-	__Raw.vectorStore(out, offset: 288, value: v18)
-	__Raw.vectorStore(out, offset: 304, value: v19)
-	__Raw.vectorStore(out, offset: 320, value: v20)
-	__Raw.vectorStore(out, offset: 336, value: v21)
-	__Raw.vectorStore(out, offset: 352, value: v22)
-	__Raw.vectorStore(out, offset: 368, value: v23)
-	__Raw.vectorStore(out, offset: 384, value: v24)
-	__Raw.vectorStore(out, offset: 400, value: v25)
-	__Raw.vectorStore(out, offset: 416, value: v26)
-	__Raw.vectorStore(out, offset: 432, value: v27)
-	__Raw.vectorStore(out, offset: 448, value: v28)
-	__Raw.vectorStore(out, offset: 464, value: v29)
-	return __Raw.callCode2(__Raw.codeAddress("testPlace"), arg1: found, arg2: room)
+function testHolds(found __Address, source __Address, out __Address) returns Count
+	let v0 = __Raw.vectorLoadAt(source, offset: 0)
+	let v1 = __Raw.vectorLoadAt(source, offset: 16)
+	let v2 = __Raw.vectorLoadAt(source, offset: 32)
+	let v3 = __Raw.vectorLoadAt(source, offset: 48)
+	let v4 = __Raw.vectorLoadAt(source, offset: 64)
+	let v5 = __Raw.vectorLoadAt(source, offset: 80)
+	let v6 = __Raw.vectorLoadAt(source, offset: 96)
+	let v7 = __Raw.vectorLoadAt(source, offset: 112)
+	let v8 = __Raw.vectorLoadAt(source, offset: 128)
+	let v9 = __Raw.vectorLoadAt(source, offset: 144)
+	let v10 = __Raw.vectorLoadAt(source, offset: 160)
+	let v11 = __Raw.vectorLoadAt(source, offset: 176)
+	let v12 = __Raw.vectorLoadAt(source, offset: 192)
+	let v13 = __Raw.vectorLoadAt(source, offset: 208)
+	let v14 = __Raw.vectorLoadAt(source, offset: 224)
+	let v15 = __Raw.vectorLoadAt(source, offset: 240)
+	let v16 = __Raw.vectorLoadAt(source, offset: 256)
+	let v17 = __Raw.vectorLoadAt(source, offset: 272)
+	let v18 = __Raw.vectorLoadAt(source, offset: 288)
+	let v19 = __Raw.vectorLoadAt(source, offset: 304)
+	let v20 = __Raw.vectorLoadAt(source, offset: 320)
+	let v21 = __Raw.vectorLoadAt(source, offset: 336)
+	let v22 = __Raw.vectorLoadAt(source, offset: 352)
+	let v23 = __Raw.vectorLoadAt(source, offset: 368)
+	let v24 = __Raw.vectorLoadAt(source, offset: 384)
+	let v25 = __Raw.vectorLoadAt(source, offset: 400)
+	let v26 = __Raw.vectorLoadAt(source, offset: 416)
+	let v27 = __Raw.vectorLoadAt(source, offset: 432)
+	let v28 = __Raw.vectorLoadAt(source, offset: 448)
+	let v29 = __Raw.vectorLoadAt(source, offset: 464)
+	if __Raw.loadWordAt(source, offset: 0) == 0 then return 0
+	let room = __Raw.frameBufferAt(testRoomBytes)
+	__Raw.storeAddress(room, offset: 0, value: source)
+	__Raw.vectorStoreAt(out, offset: 0, value: v0)
+	__Raw.vectorStoreAt(out, offset: 16, value: v1)
+	__Raw.vectorStoreAt(out, offset: 32, value: v2)
+	__Raw.vectorStoreAt(out, offset: 48, value: v3)
+	__Raw.vectorStoreAt(out, offset: 64, value: v4)
+	__Raw.vectorStoreAt(out, offset: 80, value: v5)
+	__Raw.vectorStoreAt(out, offset: 96, value: v6)
+	__Raw.vectorStoreAt(out, offset: 112, value: v7)
+	__Raw.vectorStoreAt(out, offset: 128, value: v8)
+	__Raw.vectorStoreAt(out, offset: 144, value: v9)
+	__Raw.vectorStoreAt(out, offset: 160, value: v10)
+	__Raw.vectorStoreAt(out, offset: 176, value: v11)
+	__Raw.vectorStoreAt(out, offset: 192, value: v12)
+	__Raw.vectorStoreAt(out, offset: 208, value: v13)
+	__Raw.vectorStoreAt(out, offset: 224, value: v14)
+	__Raw.vectorStoreAt(out, offset: 240, value: v15)
+	__Raw.vectorStoreAt(out, offset: 256, value: v16)
+	__Raw.vectorStoreAt(out, offset: 272, value: v17)
+	__Raw.vectorStoreAt(out, offset: 288, value: v18)
+	__Raw.vectorStoreAt(out, offset: 304, value: v19)
+	__Raw.vectorStoreAt(out, offset: 320, value: v20)
+	__Raw.vectorStoreAt(out, offset: 336, value: v21)
+	__Raw.vectorStoreAt(out, offset: 352, value: v22)
+	__Raw.vectorStoreAt(out, offset: 368, value: v23)
+	__Raw.vectorStoreAt(out, offset: 384, value: v24)
+	__Raw.vectorStoreAt(out, offset: 400, value: v25)
+	__Raw.vectorStoreAt(out, offset: 416, value: v26)
+	__Raw.vectorStoreAt(out, offset: 432, value: v27)
+	__Raw.vectorStoreAt(out, offset: 448, value: v28)
+	__Raw.vectorStoreAt(out, offset: 464, value: v29)
+	return __Raw.invoke2(__Raw.codeOf("testPlace"), arg1: found, arg2: room)
 end 'testHolds'

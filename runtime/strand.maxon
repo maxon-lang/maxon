@@ -10,53 +10,55 @@
 // root does.
 
 // strandQueue puts a member at the end of the strand's queue of the members that wait to run, under its lock.
-function strandQueue(root Count, g Count)
-	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
+function strandQueue(root __Address, g __Address)
+	__Raw.storeAddress(g, offset: greenLinkOffset, value: __Raw.nullAddress())
 	fifoAppend(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, first: g, last: g, link: greenLinkOffset)
 end 'strandQueue'
 
 // strandRelease is the member g giving up the strand it holds: to the member that waits first, which it readies, or to
 // none until a member that waits for something else is readied and takes it.
-function strandRelease(context Count, root Count, g Count, awaited Count = noGreen)
+function strandRelease(context __Address, root __Address, g __Address, awaited __Address = __Raw.nullAddress())
 	lock(root, offset: greenStrandLockOffset)
-	if __Raw.loadWord(root, offset: greenStrandHolderOffset) != g 'notHeld'
+	if __Raw.loadAddress(root, offset: greenStrandHolderOffset) != g 'notHeld'
 		panic("a member of a strand gives up the strand while another holds it")
 	end 'notHeld'
 	let next = fifoTake(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, link: greenLinkOffset)
-	let sole = next != noGreen and next == awaited and __Raw.loadWord(root, offset: greenStrandHeadOffset) == noGreen
-	let handoff = sole and __Raw.loadAcquire(next, offset: greenStatusOffset) == greenIdle
-	__Raw.storeWord(root, offset: greenStrandHolderOffset, value: next)
+	let sole = next != __Raw.nullAddress() and next == awaited and __Raw.loadAddress(root, offset: greenStrandHeadOffset) == __Raw.nullAddress()
+	let handoff = sole and __Raw.loadAcquireAt(next, offset: greenStatusOffset) == greenIdle
+	__Raw.storeAddress(root, offset: greenStrandHolderOffset, value: next)
 	unlock(root, offset: greenStrandLockOffset)
-	if next != noGreen then ready(context, g: next, handoff: handoff)
+	if next != __Raw.nullAddress() then ready(context, g: next, handoff: handoff)
 end 'strandRelease'
 
 // strandAcquire has the member g, which a ready let run again, take the strand: at once when no member holds it, and else
 // once the holder hands it over, which it waits for parked in the queue.
-function strandAcquire(root Count, g Count)
+function strandAcquire(root __Address, g __Address)
 	if not strandTaken(root, g: g) then waitForStrand(root, g: g)
 end 'strandAcquire'
 
 // strandTakenForTag is added to the holder word of a strand that is taken for a member which has not run since (strandTakenFor).
 let strandTakenForTag = 1 as Count
 
-// strandTakenFor is whether a strand that no member held was taken for its member g, which waits parked and which the caller then readies: g is
-// so certain to run, whatever the other members do meanwhile, and finds the strand its own as its park ends (strandTaken). A strand that is
-// only seen to be free may be another's by then.
-function strandTakenFor(root Count, g Count) returns bool
-	lock(root, offset: greenStrandLockOffset)
-	let free = __Raw.loadWord(root, offset: greenStrandHolderOffset) == noGreen
-	if free then __Raw.storeWord(root, offset: greenStrandHolderOffset, value: __Raw.wrappingAdd(g, right: strandTakenForTag))
-	unlock(root, offset: greenStrandLockOffset)
-	return free
-end 'strandTakenFor'
+#if not os(Wasi)
+	// strandTakenFor is whether a strand that no member held was taken for its member g, which waits parked and which the caller then readies: g is
+	// so certain to run, whatever the other members do meanwhile, and finds the strand its own as its park ends (strandTaken). A strand that is
+	// only seen to be free may be another's by then.
+	function strandTakenFor(root Count, g Count) returns bool
+		lock(__Raw.addressFromBits(root), offset: greenStrandLockOffset)
+		let free = __Raw.loadWord(root, offset: greenStrandHolderOffset) == noGreen
+		if free then __Raw.storeWord(root, offset: greenStrandHolderOffset, value: __Raw.wrappingAdd(g, right: strandTakenForTag))
+		unlock(__Raw.addressFromBits(root), offset: greenStrandLockOffset)
+		return free
+	end 'strandTakenFor'
+#endif
 
 // strandTaken is whether the member g took the strand, which no member held or which was taken for g; else g is in the strand's queue, and its caller is to wait
 // for the strand (waitForStrand).
-function strandTaken(root Count, g Count) returns bool
+function strandTaken(root __Address, g __Address) returns bool
 	lock(root, offset: greenStrandLockOffset)
-	let holder = __Raw.loadWord(root, offset: greenStrandHolderOffset)
-	if holder == noGreen or holder == __Raw.wrappingAdd(g, right: strandTakenForTag) 'free'
-		__Raw.storeWord(root, offset: greenStrandHolderOffset, value: g)
+	let holder = __Raw.loadAddress(root, offset: greenStrandHolderOffset)
+	if holder == __Raw.nullAddress() or holder == __Raw.displace(g, bytes: strandTakenForTag) 'free'
+		__Raw.storeAddress(root, offset: greenStrandHolderOffset, value: g)
 		unlock(root, offset: greenStrandLockOffset)
 		return true
 	end 'free'
@@ -71,215 +73,219 @@ end 'strandTaken'
 // that read the hand-over there and ran on would leave the ready to land later, as a permit that ends a wait of another
 // cause early, or on its record once it has finished. One park takes the one ready, which the permit keeps when it comes
 // before the park. A ready of another cause cannot come: a member waits for one thing at a time.
-function waitForStrand(root Count, g Count)
+function waitForStrand(root __Address, g __Address)
 	schedTraceBlock(traceGoBlockSync)
-	parkGreen(__Raw.threadContext(), g: g, reason: strandWaitReason, subject: root)
-	if __Raw.loadAcquire(root, offset: greenStrandHolderOffset) != g 'early'
+	parkGreen(__Raw.threadContextRecord(), g: g, reason: strandWaitReason, subject: root)
+	if __Raw.loadAddressAcquire(root, offset: greenStrandHolderOffset) != g 'early'
 		panic("a member of a strand was readied before the strand was handed to it")
 	end 'early'
 end 'waitForStrand'
 
-// strandYield is a yield of the member g that holds the strand: when another member waits to run, it gets the strand and
-// goes to the global run queue on a slice of its own (readyYielded), and g waits behind the members queued already; it
-// gives whether it did, and so whether the yield is done.
-function strandYield(context Count, root Count, g Count) returns bool
-	lock(root, offset: greenStrandLockOffset)
-	let next = fifoTake(root, head: greenStrandHeadOffset, tail: greenStrandTailOffset, link: greenLinkOffset)
-	if next == noGreen 'alone'
-		unlock(root, offset: greenStrandLockOffset)
+#if not os(Wasi)
+	// strandYield is a yield of the member g that holds the strand: when another member waits to run, it gets the strand and
+	// goes to the global run queue on a slice of its own (readyYielded), and g waits behind the members queued already; it
+	// gives whether it did, and so whether the yield is done.
+	function strandYield(context Count, root Count, g Count) returns bool
+		lock(__Raw.addressFromBits(root), offset: greenStrandLockOffset)
+		let next = fifoTake(__Raw.addressFromBits(root), head: greenStrandHeadOffset, tail: greenStrandTailOffset, link: greenLinkOffset)
+		if next == __Raw.nullAddress() 'alone'
+			unlock(__Raw.addressFromBits(root), offset: greenStrandLockOffset)
+			return false
+		end 'alone'
+		strandQueue(__Raw.addressFromBits(root), g: __Raw.addressFromBits(g))
+		__Raw.storeWord(root, offset: greenStrandHolderOffset, value: __Raw.addressBits(next))
+		unlock(__Raw.addressFromBits(root), offset: greenStrandLockOffset)
+		readyYielded(context, g: __Raw.addressBits(next))
+		waitForStrand(__Raw.addressFromBits(root), g: __Raw.addressFromBits(g))
+		return true
+	end 'strandYield'
+
+	// asyncNew is a coroutine of the running green thread's strand that runs code, the thunk of the function an `async` call
+	// starts, with the coroutine: not yet runnable, for its arguments to be written. The first coroutine a green thread makes
+	// makes it the root of a strand, which it holds. It takes over the part of a parallel loop whose
+	// chunk the green thread runs, as Go's newproc1 (proc.go) hands on a goroutine's labels: a promise that an iteration starts is
+	// awaited or ended in that iteration, so the coroutine never outlives the chunk.
+	function asyncNew(code Count) returns Count
+		let parent = greenCurrent()
+		var root = __Raw.loadWord(__Raw.addressBits(parent), offset: greenStrandOffset)
+		if root == noGreen 'first'
+			root = __Raw.addressBits(parent)
+			// A part of a loop that this green thread waits for may be walking up through it (familyRoot).
+			__Raw.storeRelease(__Raw.addressBits(parent), offset: greenStrandOffset, value: __Raw.addressBits(parent))
+			__Raw.storeWord(__Raw.addressBits(parent), offset: greenStrandHolderOffset, value: __Raw.addressBits(parent))
+		end 'first'
+		let g = greenSpawn(code)
+		__Raw.storeWord(g, offset: greenStrandOffset, value: root)
+		__Raw.storeWord(g, offset: greenPartOffset, value: __Raw.loadWord(__Raw.addressBits(parent), offset: greenPartOffset))
+		return g
+	end 'asyncNew'
+
+	// asyncStart publishes a coroutine whose arguments are written, as maxon's __gt_ready does last: it waits to run in its
+	// strand's queue, behind the members queued before it, and runs once the members that run before it wait.
+	function asyncStart(g Count)
+		let root = __Raw.loadWord(g, offset: greenStrandOffset)
+		lock(__Raw.addressFromBits(root), offset: greenStrandLockOffset)
+		strandQueue(__Raw.addressFromBits(root), g: __Raw.addressFromBits(g))
+		unlock(__Raw.addressFromBits(root), offset: greenStrandLockOffset)
+	end 'asyncStart'
+
+	// asyncAwait is `await` of a promise whose function throws nothing: it waits for the coroutine to finish, gives the value its
+	// function returned, and frees the coroutine.
+	function asyncAwait(promise Count) returns Count
+		asyncWait(promise)
+		return greenTake(promise)
+	end 'asyncAwait'
+
+	// asyncWait is the wait of `await` of a promise, which asyncError and asyncTake then read where its function throws.
+	function asyncWait(promise Count)
+		_ = awaitPromises(onePromise, promise: promise, reason: awaitsWaitReason)
+	end 'asyncWait'
+
+	// asyncDropWait is the wait of a promise that was dropped (asyncDrop), which its settle routine makes: asyncWait with the
+	// reason dropsWaitReason, which the report of a deadlock words as a drop.
+	function asyncDropWait(promise Count)
+		_ = awaitPromises(onePromise, promise: promise, reason: dropsWaitReason)
+	end 'asyncDropWait'
+
+	// asyncAwaitAny is maxon's awaitAny of an array of promises: it gives the index of the first that has finished, a slot that a
+	// take left empty holding none, and otherwise waits for one. It consumes no promise. An array with no promise in any slot has
+	// nothing that could ready the wait, and a service or a pending timer would hide the deadlock check, so it panics at once.
+	function asyncAwaitAny(array Count) returns Count
+		if not holdsPromise(array) then panicWith(awaitAnyOfNothing)
+		return awaitPromises(array, promise: noGreen, reason: awaitsAnyWaitReason)
+	end 'asyncAwaitAny'
+
+	// holdsPromise is whether any slot of an array an awaitAny waits on holds a promise, as completedIn and selectPromises read it.
+	function holdsPromise(array Count) returns bool
+		for i in 0 upto awaitedCount(__Raw.addressFromBits(array)) 'each'
+			if awaitedAt(__Raw.addressFromBits(array), promise: __Raw.addressFromBits(noGreen), index: i) != __Raw.nullAddress() then return true
+		end 'each'
 		return false
-	end 'alone'
-	strandQueue(root, g: g)
-	__Raw.storeWord(root, offset: greenStrandHolderOffset, value: next)
-	unlock(root, offset: greenStrandLockOffset)
-	readyYielded(context, g: next)
-	waitForStrand(root, g: g)
-	return true
-end 'strandYield'
+	end 'holdsPromise'
 
-// asyncNew is a coroutine of the running green thread's strand that runs code, the thunk of the function an `async` call
-// starts, with the coroutine: not yet runnable, for its arguments to be written. The first coroutine a green thread makes
-// makes it the root of a strand, which it holds. It takes over the part of a parallel loop whose
-// chunk the green thread runs, as Go's newproc1 (proc.go) hands on a goroutine's labels: a promise that an iteration starts is
-// awaited or ended in that iteration, so the coroutine never outlives the chunk.
-function asyncNew(code Count) returns Count
-	let parent = greenCurrent()
-	var root = __Raw.loadWord(parent, offset: greenStrandOffset)
-	if root == noGreen 'first'
-		root = parent
-		// A part of a loop that this green thread waits for may be walking up through it (familyRoot).
-		__Raw.storeRelease(parent, offset: greenStrandOffset, value: parent)
-		__Raw.storeWord(parent, offset: greenStrandHolderOffset, value: parent)
-	end 'first'
-	let g = greenSpawn(code)
-	__Raw.storeWord(g, offset: greenStrandOffset, value: root)
-	__Raw.storeWord(g, offset: greenPartOffset, value: __Raw.loadWord(parent, offset: greenPartOffset))
-	return g
-end 'asyncNew'
+	// awaitPromises waits until a promise that an await or an awaitAny waits on has finished, and gives its index (completedIn).
+	// A coroutine whose promise is cancelled, when it enters or while it waits, cancels each coroutine it waits on and then waits
+	// for their finish, as Go's propagateCancel has a context's children cancelled with it (cancelCtx.cancel): the cancel wakes
+	// its wait (selectPromises), and the cascade runs here, on the waiter's own green thread, never on the canceller's, since only
+	// a promise's owner reads it and frees it once it has taken it. Each coroutine so cancelled does the same in its own waits.
+	function awaitPromises(array Count, promise Count, reason Count) returns Count
+		let g = greenCurrent()
+		var cascaded = false
+		var woken = false
+		while true 'wait'
+			let found = completedIn(array, promise: promise)
+			if found != noneFinished then return found
+			let cancelledNow = isCancelled(g)
+			if woken and (cascaded or not cancelledNow) then panic("an await was woken with no promise finished")
+			if cancelledNow and not cascaded 'cascade'
+				cancelAwaited(array, promise: promise)
+				cascaded = true
+			end 'cascade'
+			selectPromises(__Raw.addressBits(g), array: array, promise: promise, cancellable: not cascaded, reason: reason)
+			woken = true
+		end 'wait'
+	end 'awaitPromises'
 
-// asyncStart publishes a coroutine whose arguments are written, as maxon's __gt_ready does last: it waits to run in its
-// strand's queue, behind the members queued before it, and runs once the members that run before it wait.
-function asyncStart(g Count)
-	let root = __Raw.loadWord(g, offset: greenStrandOffset)
-	lock(root, offset: greenStrandLockOffset)
-	strandQueue(root, g: g)
-	unlock(root, offset: greenStrandLockOffset)
-end 'asyncStart'
+	// cancelAwaited asks each coroutine among the promises an await or an awaitAny waits on to end early (asyncRequestCancel): the
+	// await that waits still takes what each gives.
+	function cancelAwaited(array Count, promise Count)
+		for i in 0 upto awaitedCount(__Raw.addressFromBits(array)) 'each'
+			let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.addressFromBits(promise), index: i)
+			if p != __Raw.nullAddress() then asyncRequestCancel(__Raw.addressBits(p))
+		end 'each'
+	end 'cancelAwaited'
 
-// asyncAwait is `await` of a promise whose function throws nothing: it waits for the coroutine to finish, gives the value its
-// function returned, and frees the coroutine.
-function asyncAwait(promise Count) returns Count
-	asyncWait(promise)
-	return greenTake(promise)
-end 'asyncAwait'
+	// asyncError is what the function of a coroutine that asyncWait waited for failed with, 0 when it returned.
+	function asyncError(promise Count) returns Count
+		return __Raw.loadWord(promise, offset: greenErrorOffset)
+	end 'asyncError'
 
-// asyncWait is the wait of `await` of a promise, which asyncError and asyncTake then read where its function throws.
-function asyncWait(promise Count)
-	_ = awaitPromises(onePromise, promise: promise, reason: awaitsWaitReason)
-end 'asyncWait'
-
-// asyncDropWait is the wait of a promise that was dropped (asyncDrop), which its settle routine makes: asyncWait with the
-// reason dropsWaitReason, which the report of a deadlock words as a drop.
-function asyncDropWait(promise Count)
-	_ = awaitPromises(onePromise, promise: promise, reason: dropsWaitReason)
-end 'asyncDropWait'
-
-// asyncAwaitAny is maxon's awaitAny of an array of promises: it gives the index of the first that has finished, a slot that a
-// take left empty holding none, and otherwise waits for one. It consumes no promise. An array with no promise in any slot has
-// nothing that could ready the wait, and a service or a pending timer would hide the deadlock check, so it panics at once.
-function asyncAwaitAny(array Count) returns Count
-	if not holdsPromise(array) then panicWith(awaitAnyOfNothing)
-	return awaitPromises(array, promise: noGreen, reason: awaitsAnyWaitReason)
-end 'asyncAwaitAny'
-
-// holdsPromise is whether any slot of an array an awaitAny waits on holds a promise, as completedIn and selectPromises read it.
-function holdsPromise(array Count) returns bool
-	for i in 0 upto awaitedCount(array) 'each'
-		if awaitedAt(array, promise: noGreen, index: i) != noGreen then return true
-	end 'each'
-	return false
-end 'holdsPromise'
-
-// awaitPromises waits until a promise that an await or an awaitAny waits on has finished, and gives its index (completedIn).
-// A coroutine whose promise is cancelled, when it enters or while it waits, cancels each coroutine it waits on and then waits
-// for their finish, as Go's propagateCancel has a context's children cancelled with it (cancelCtx.cancel): the cancel wakes
-// its wait (selectPromises), and the cascade runs here, on the waiter's own green thread, never on the canceller's, since only
-// a promise's owner reads it and frees it once it has taken it. Each coroutine so cancelled does the same in its own waits.
-function awaitPromises(array Count, promise Count, reason Count) returns Count
-	let g = greenCurrent()
-	var cascaded = false
-	var woken = false
-	while true 'wait'
-		let found = completedIn(array, promise: promise)
-		if found != noneFinished then return found
-		let cancelledNow = isCancelled(g)
-		if woken and (cascaded or not cancelledNow) then panic("an await was woken with no promise finished")
-		if cancelledNow and not cascaded 'cascade'
-			cancelAwaited(array, promise: promise)
-			cascaded = true
-		end 'cascade'
-		selectPromises(g, array: array, promise: promise, cancellable: not cascaded, reason: reason)
-		woken = true
-	end 'wait'
-end 'awaitPromises'
-
-// cancelAwaited asks each coroutine among the promises an await or an awaitAny waits on to end early (asyncRequestCancel): the
-// await that waits still takes what each gives.
-function cancelAwaited(array Count, promise Count)
-	for i in 0 upto awaitedCount(array) 'each'
-		let p = awaitedAt(array, promise: promise, index: i)
-		if p != noGreen then asyncRequestCancel(p)
-	end 'each'
-end 'cancelAwaited'
-
-// asyncError is what the function of a coroutine that asyncWait waited for failed with, 0 when it returned.
-function asyncError(promise Count) returns Count
-	return __Raw.loadWord(promise, offset: greenErrorOffset)
-end 'asyncError'
-
-// asyncTake gives the value the function of a coroutine that asyncWait waited for returned, and frees the coroutine.
-function asyncTake(promise Count) returns Count
-	return greenTake(promise)
-end 'asyncTake'
+	// asyncTake gives the value the function of a coroutine that asyncWait waited for returned, and frees the coroutine.
+	function asyncTake(promise Count) returns Count
+		return greenTake(promise)
+	end 'asyncTake'
+#endif
 
 // cancelled is a coroutine's greenCancelOffset once its promise is cancelled.
 let cancelled = 1 as Count
 
-// unwanted is a coroutine's greenUnwantedOffset once its promise was ended with nobody to take what it gives.
-let unwanted = 1 as Count
+#if not os(Wasi)
+	// unwanted is a coroutine's greenUnwantedOffset once its promise was ended with nobody to take what it gives.
+	let unwanted = 1 as Count
 
-// asyncCancel is the first half of a promise's cancel, which the compiled code follows with an await of it that drops what it
-// gives: the coroutine's thunk does not start a function that has not started, and its waits end (endCoroutineWaits). The unwanted word
-// is written before the mark, so that a coroutine that sees the one sees the other. Go has no such half: a goroutine whose
-// context is done runs on (context.go, cancelCtx.cancel), where a promise that is ended owns its coroutine alone. A reply's
-// cell stays as it is: its message runs on. A watch of a service's stop is taken off the watchers and
-// given at once (unwatch).
-function asyncCancel(promise Count)
-	if isCell(promise) 'cell'
-		if isWatch(promise) then unwatch(promise)
-		return
-	end 'cell'
-	__Raw.storeWord(promise, offset: greenUnwantedOffset, value: unwanted)
-	endCoroutineWaits(promise)
-end 'asyncCancel'
+	// asyncCancel is the first half of a promise's cancel, which the compiled code follows with an await of it that drops what it
+	// gives: the coroutine's thunk does not start a function that has not started, and its waits end (endCoroutineWaits). The unwanted word
+	// is written before the mark, so that a coroutine that sees the one sees the other. Go has no such half: a goroutine whose
+	// context is done runs on (context.go, cancelCtx.cancel), where a promise that is ended owns its coroutine alone. A reply's
+	// cell stays as it is: its message runs on. A watch of a service's stop is taken off the watchers and
+	// given at once (unwatch).
+	function asyncCancel(promise Count)
+		if isCell(__Raw.addressFromBits(promise)) 'cell'
+			if isWatch(__Raw.addressFromBits(promise)) then unwatch(promise)
+			return
+		end 'cell'
+		__Raw.storeWord(promise, offset: greenUnwantedOffset, value: unwanted)
+		endCoroutineWaits(promise)
+	end 'asyncCancel'
 
-// asyncDrop is the drop of a promise, given the settle routine of its type: a cancel, and a place at the end of the running green
-// thread's queue of dropped promises, which asyncSettleDrops ends the wait of. It never waits, so a drop of a value cancels every
-// promise the value holds before it waits for any, as Go's cancelCtx.cancel (context.go) cancels every child before anyone waits:
-// a coroutine that has not started and that a wait would let run then never starts. The queue is intrusive, as Go's list of the
-// sudogs of a g is (runtime2.go, g.waiting and sudog.waitlink), so a drop allocates nothing. Only the green thread that drops
-// touches it: a finish reaches a queued record by its waiter word alone, and only the settle routine frees the record.
-function asyncDrop(promise Count, settle Count)
-	asyncCancel(promise)
-	__Raw.storeWord(promise, offset: greenDropSettleOffset, value: settle)
-	__Raw.storeWord(promise, offset: greenDropLinkOffset, value: noGreen)
-	fifoAppend(greenCurrent(), head: greenDropHeadOffset, tail: greenDropTailOffset, first: promise, last: promise, link: greenDropLinkOffset)
-end 'asyncDrop'
+	// asyncDrop is the drop of a promise, given the settle routine of its type: a cancel, and a place at the end of the running green
+	// thread's queue of dropped promises, which asyncSettleDrops ends the wait of. It never waits, so a drop of a value cancels every
+	// promise the value holds before it waits for any, as Go's cancelCtx.cancel (context.go) cancels every child before anyone waits:
+	// a coroutine that has not started and that a wait would let run then never starts. The queue is intrusive, as Go's list of the
+	// sudogs of a g is (runtime2.go, g.waiting and sudog.waitlink), so a drop allocates nothing. Only the green thread that drops
+	// touches it: a finish reaches a queued record by its waiter word alone, and only the settle routine frees the record.
+	function asyncDrop(promise Count, settle Count)
+		asyncCancel(promise)
+		__Raw.storeWord(promise, offset: greenDropSettleOffset, value: settle)
+		__Raw.storeWord(promise, offset: greenDropLinkOffset, value: noGreen)
+		fifoAppend(greenCurrent(), head: greenDropHeadOffset, tail: greenDropTailOffset, first: __Raw.addressFromBits(promise), last: __Raw.addressFromBits(promise), link: greenDropLinkOffset)
+	end 'asyncDrop'
 
-// asyncSettleDrops waits for each promise that the running green thread's drops queued, and drops what its coroutine gave,
-// which may queue more: the loop takes those too, so a chain of promises whose results hold promises takes one frame. Code off
-// a green thread drops no promise.
-function asyncSettleDrops()
-	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
-	if g == noGreen then return
-	while true 'settle'
-		let promise = fifoTake(g, head: greenDropHeadOffset, tail: greenDropTailOffset, link: greenDropLinkOffset)
-		if promise == noGreen then return
-		_ = __Raw.callCode1(__Raw.loadWord(promise, offset: greenDropSettleOffset), arg1: promise)
-	end 'settle'
-end 'asyncSettleDrops'
+	// asyncSettleDrops waits for each promise that the running green thread's drops queued, and drops what its coroutine gave,
+	// which may queue more: the loop takes those too, so a chain of promises whose results hold promises takes one frame. Code off
+	// a green thread drops no promise.
+	function asyncSettleDrops()
+		let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+		if g == noGreen then return
+		while true 'settle'
+			let promise = fifoTake(__Raw.addressFromBits(g), head: greenDropHeadOffset, tail: greenDropTailOffset, link: greenDropLinkOffset)
+			if promise == __Raw.nullAddress() then return
+			_ = __Raw.callCode1(__Raw.loadWord(__Raw.addressBits(promise), offset: greenDropSettleOffset), arg1: __Raw.addressBits(promise))
+		end 'settle'
+	end 'asyncSettleDrops'
 
-// asyncRequestCancel asks the coroutine of a promise that is still awaited to end early, as Go's cancelCtx.cancel (context.go)
-// marks a context done and leaves its goroutine to be waited for: one that has not started still runs its function, as a
-// goroutine started under a cancelled context does (propagateCancel), since its await takes what that gives. A reply's
-// cell and a stop watch are no coroutine: the message runs on, and the watch is given when its service stops.
-function asyncRequestCancel(promise Count)
-	if isCell(promise) then return
-	endCoroutineWaits(promise)
-end 'asyncRequestCancel'
+	// asyncRequestCancel asks the coroutine of a promise that is still awaited to end early, as Go's cancelCtx.cancel (context.go)
+	// marks a context done and leaves its goroutine to be waited for: one that has not started still runs its function, as a
+	// goroutine started under a cancelled context does (propagateCancel), since its await takes what that gives. A reply's
+	// cell and a stop watch are no coroutine: the message runs on, and the watch is given when its service stops.
+	function asyncRequestCancel(promise Count)
+		if isCell(__Raw.addressFromBits(promise)) then return
+		endCoroutineWaits(promise)
+	end 'asyncRequestCancel'
 
-// endCoroutineWaits marks a promise's coroutine cancelled (cancelWaits), and then its cancel children and theirs (cancelChildren),
-// as Go's cancelCtx.cancel cancels a context's children after it has closed its own done channel. A second cancel of a promise
-// walks no children, which the first cancelled; it may cut short a wait of the coroutine begun since the first that the mark
-// does not end by itself (greenPause, a Windows completion wait), each of which looks again and goes on.
-function endCoroutineWaits(promise Count)
-	let context = __Raw.threadContext()
-	if cancelWaits(context, g: promise) then cancelChildren(context, root: promise)
-end 'endCoroutineWaits'
+	// endCoroutineWaits marks a promise's coroutine cancelled (cancelWaits), and then its cancel children and theirs (cancelChildren),
+	// as Go's cancelCtx.cancel cancels a context's children after it has closed its own done channel. A second cancel of a promise
+	// walks no children, which the first cancelled; it may cut short a wait of the coroutine begun since the first that the mark
+	// does not end by itself (greenPause, a Windows completion wait), each of which looks again and goes on.
+	function endCoroutineWaits(promise Count)
+		let context = __Raw.threadContext()
+		if cancelWaits(__Raw.addressFromBits(context), g: __Raw.addressFromBits(promise)) then cancelChildren(context, root: promise)
+	end 'endCoroutineWaits'
+#endif
 
 // cancelWaits marks the green thread g cancelled: a sleep or a wait on an event entry it is in ends at once, as do the ones it
 // makes after, and so do its wait in quiesce and its wait at a send to a service that slows it (cancelSendWait), whose
 // send then fails, as do its later sends that would be slowed (serviceReserve); and its wait in an await or an awaitAny,
 // whose selector the exchange takes from the cancel word, wakes for it to ask what it waits on to end early (awaitPromises). It
 // says whether g was not cancelled before.
-function cancelWaits(context Count, g Count) returns bool
-	let waiter = __Raw.atomicExchange(g, offset: greenCancelOffset, value: cancelled)
+function cancelWaits(context __Address, g __Address) returns bool
+	let waiter = __Raw.atomicExchangeAddress(g, offset: greenCancelOffset, value: __Raw.addressFromBits(cancelled))
 	if isSelector(waiter) then wakeWaiter(context, waiter: waiter)
 	expireSleep(context, g: g)
 	cancelEventWait(context, g: g)
 	cancelQuiesce(context, g: g)
 	cancelSendWait(g)
-	return waiter != cancelled
+	return waiter != __Raw.addressFromBits(cancelled)
 end 'cancelWaits'
 
 // The cancel tree, Go's context.go: a green thread that the runtime runs on behalf of the running green thread, which waits for
@@ -293,76 +299,80 @@ end 'cancelWaits'
 // at once when the parent is done already: the look at the parent's mark is under the children lock, which a cascade takes after
 // the mark (cancelChildren), so the cascade finds the child or the attach finds the mark. Go leaves a child of a done parent off
 // the list; here it is listed all the same, so that its detach is one path.
-function attachChild(parent Count, child Count)
+function attachChild(parent __Address, child __Address)
 	lock(parent, offset: greenChildrenLockOffset)
-	__Raw.storeWord(child, offset: greenCancelParentOffset, value: parent)
+	__Raw.storeAddress(child, offset: greenCancelParentOffset, value: parent)
 	dlistPush(parent, head: greenChildrenOffset, item: child, prev: greenSiblingPrevOffset, next: greenSiblingNextOffset)
-	if isCancelled(parent) then _ = cancelWaits(__Raw.threadContext(), g: child)
+	if isCancelled(parent) then _ = cancelWaits(__Raw.threadContextRecord(), g: child)
 	unlock(parent, offset: greenChildrenLockOffset)
 end 'attachChild'
 
 // detachChild takes child off its parent's cancel children, as Go's removeChild. The child's cancel word stays as it is: the child
 // finishes with the helper's run, and a green thread's record is made again (newGreen) before another run uses it. A child
 // has no children of its own once it is detached, since it waits for each first.
-function detachChild(child Count)
-	let parent = __Raw.loadWord(child, offset: greenCancelParentOffset)
-	if parent == noGreen then panic("a green thread that is no cancel child is detached")
-	if __Raw.loadWord(child, offset: greenChildrenOffset) != noGreen then panic("a cancel child is detached with children of its own")
+function detachChild(child __Address)
+	let parent = __Raw.loadAddress(child, offset: greenCancelParentOffset)
+	if parent == __Raw.nullAddress() then panic("a green thread that is no cancel child is detached")
+	if __Raw.loadAddress(child, offset: greenChildrenOffset) != __Raw.nullAddress() then panic("a cancel child is detached with children of its own")
 	lock(parent, offset: greenChildrenLockOffset)
 	dlistRemove(parent, head: greenChildrenOffset, item: child, prev: greenSiblingPrevOffset, next: greenSiblingNextOffset)
-	__Raw.storeWord(child, offset: greenCancelParentOffset, value: noGreen)
+	__Raw.storeAddress(child, offset: greenCancelParentOffset, value: __Raw.nullAddress())
 	unlock(parent, offset: greenChildrenLockOffset)
 end 'detachChild'
 
-// cancelChildren cancels the cancel children of root, and theirs, as Go's cancelCtx.cancel cancels each child while it holds its
-// own mutex: a list is walked under its children lock, held until the walk has left it, so that no child at or below the walk is
-// detached and its record reused meanwhile. The walk keeps no stack: it goes down into a child's list and back up through each
-// child's parent word, holding the lock of every list on its path, a parent's before its child's. A child that was cancelled
-// already is not walked into, since the cancel that marked it walked its children then, and one attached after finds its mark.
-function cancelChildren(context Count, root Count)
-	lock(root, offset: greenChildrenLockOffset)
-	var list = root
-	var at = __Raw.loadWord(root, offset: greenChildrenOffset)
-	while true 'walk'
-		if at == noGreen 'ended'
-			unlock(list, offset: greenChildrenLockOffset)
-			if list == root then return
-			// The list's own place in its parent's list is held by the parent's lock, which the walk still holds.
-			at = __Raw.loadWord(list, offset: greenSiblingNextOffset)
-			list = __Raw.loadWord(list, offset: greenCancelParentOffset)
-			continue 'walk'
-		end 'ended'
-		if cancelWaits(context, g: at) 'down'
-			lock(at, offset: greenChildrenLockOffset)
-			list = at
-			at = __Raw.loadWord(at, offset: greenChildrenOffset)
-			continue 'walk'
-		end 'down'
-		at = __Raw.loadWord(at, offset: greenSiblingNextOffset)
-	end 'walk'
-end 'cancelChildren'
+#if not os(Wasi)
+	// cancelChildren cancels the cancel children of root, and theirs, as Go's cancelCtx.cancel cancels each child while it holds its
+	// own mutex: a list is walked under its children lock, held until the walk has left it, so that no child at or below the walk is
+	// detached and its record reused meanwhile. The walk keeps no stack: it goes down into a child's list and back up through each
+	// child's parent word, holding the lock of every list on its path, a parent's before its child's. A child that was cancelled
+	// already is not walked into, since the cancel that marked it walked its children then, and one attached after finds its mark.
+	function cancelChildren(context Count, root Count)
+		lock(__Raw.addressFromBits(root), offset: greenChildrenLockOffset)
+		var list = root
+		var at = __Raw.loadWord(root, offset: greenChildrenOffset)
+		while true 'walk'
+			if at == noGreen 'ended'
+				unlock(__Raw.addressFromBits(list), offset: greenChildrenLockOffset)
+				if list == root then return
+				// The list's own place in its parent's list is held by the parent's lock, which the walk still holds.
+				at = __Raw.loadWord(list, offset: greenSiblingNextOffset)
+				list = __Raw.loadWord(list, offset: greenCancelParentOffset)
+				continue 'walk'
+			end 'ended'
+			if cancelWaits(__Raw.addressFromBits(context), g: __Raw.addressFromBits(at)) 'down'
+				lock(__Raw.addressFromBits(at), offset: greenChildrenLockOffset)
+				list = at
+				at = __Raw.loadWord(at, offset: greenChildrenOffset)
+				continue 'walk'
+			end 'down'
+			at = __Raw.loadWord(at, offset: greenSiblingNextOffset)
+		end 'walk'
+	end 'cancelChildren'
 
-// asyncComplete is whether the coroutine or the reply of a promise has finished, which its finish publishes by the exchange
-// of greenFinished into its waiter.
-function asyncComplete(promise Count) returns bool
-	return __Raw.atomicAdd(promise, offset: greenWaiterOffset, value: 0) == greenFinished
-end 'asyncComplete'
+	// asyncComplete is whether the coroutine or the reply of a promise has finished, which its finish publishes by the exchange
+	// of greenFinished into its waiter.
+	function asyncComplete(promise Count) returns bool
+		return __Raw.atomicAdd(promise, offset: greenWaiterOffset, value: 0) == greenFinished
+	end 'asyncComplete'
 
-// asyncHandle is maxon's `p.inner`: the promise's green thread, which the promise's word is.
-function asyncHandle(promise Count) returns Count
-	return promise
-end 'asyncHandle'
+	// asyncHandle is maxon's `p.inner`: the promise's green thread, which the promise's word is.
+	function asyncHandle(promise Count) returns Count
+		return promise
+	end 'asyncHandle'
+#endif
 
 // isCancelled is whether the running green thread is a coroutine whose promise was cancelled.
-function isCancelled(g Count) returns bool
-	return __Raw.loadAcquire(g, offset: greenCancelOffset) == cancelled
+function isCancelled(g __Address) returns bool
+	return __Raw.loadAddressAcquire(g, offset: greenCancelOffset) == __Raw.addressFromBits(cancelled)
 end 'isCancelled'
 
-// asyncCancelled is isCancelled of the running green thread, for a loop of the library's whose waits a cancel need not cut short: a read
-// that finds bytes never waits.
-function asyncCancelled() returns bool
-	return isCancelled(greenCurrent())
-end 'asyncCancelled'
+#if not os(Wasi)
+	// asyncCancelled is isCancelled of the running green thread, for a loop of the library's whose waits a cancel need not cut short: a read
+	// that finds bytes never waits.
+	function asyncCancelled() returns bool
+		return isCancelled(greenCurrent())
+	end 'asyncCancelled'
+#endif
 
 // longestSleepNanos is the most a sleep waits, about 146 years, so that its deadline never passes the clock's word.
 let longestSleepNanos = 0x4000000000000000 as Count
@@ -383,11 +393,13 @@ function sleepNanos(milliseconds Count) returns Count
 	return asked if asked < longestSleepNanos else longestSleepNanos
 end 'sleepNanos'
 
-// schedYield is maxon's Scheduler.yield(): the members of the strand that wait to run, else the green threads that are
-// runnable, run before the caller goes on.
-function schedYield()
-	greenYield()
-end 'schedYield'
+#if not os(Wasi)
+	// schedYield is maxon's Scheduler.yield(): the members of the strand that wait to run, else the green threads that are
+	// runnable, run before the caller goes on.
+	function schedYield()
+		greenYield()
+	end 'schedYield'
+#endif
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// mainRun is what the entry stub calls in place of main, with the code that calls main: main runs as a green thread, as Go
@@ -430,13 +442,13 @@ end 'aloneAtStart'
 
 // workerMainAlone is workerMain in a program without the scheduler, which the link puts in its place: the threads that the runtime makes there
 // are a CPU profile's writer and ticker.
-function workerMainAlone(context Count)
+function workerMainAlone(context __Address)
 	#if os(Windows) or os(Linux) or os(macOS)
-		profileThreadMain(context)
-		endOwnArea(context)
+		profileThreadMain(__Raw.addressBits(context))
+		endOwnArea(__Raw.addressBits(context))
 	#endif
 	#if os(Windows) or os(macOS)
-		__Raw.storeRelease(context, offset: contextEndOffset, value: threadEndGone)
+		__Raw.storeReleaseAt(context, offset: contextEndOffset, value: threadEndGone)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -460,26 +472,26 @@ end 'workerMainAlone'
 		affinityAtStart()
 		descendantsAtStart()
 		let context = __Raw.threadContext()
-		let scheduler = schedulerOf(context)
+		let scheduler = schedulerOf(__Raw.addressFromBits(context))
 		// Before the first green thread's record, whose area is moved as it is made (makeArea).
-		moveStacksReady(scheduler, moves: moves)
+		moveStacksReady(__Raw.addressBits(scheduler), moves: moves)
 		#if os(Windows)
 			firstStackAtStart()
 		#endif
 		let g = greenSpawn(__Raw.codeAddress("mainBody"))
-		__Raw.storeRelease(scheduler, offset: schedMainGreenOffset, value: g)
+		__Raw.storeRelease(__Raw.addressBits(scheduler), offset: schedMainGreenOffset, value: g)
 		greenSetArgument(g, index: mainCodeArgument, value: code)
 		greenSetArgument(g, index: mainCountsArgument, value: counts)
 		testEndAtStart(scheduler)
 		sanitizeProgramRuns(true)
-		_ = queueReady(context, g: g)
+		_ = queueReady(__Raw.addressFromBits(context), g: __Raw.addressFromBits(g))
 		drainScheduler(context)
 		let result = greenTake(g)
 		let live = liveCount(scheduler)
 		if live != 0 then liveAtMainEnd(live)
-		writeMoveCount(scheduler)
-		descendantsAtExit(scheduler)
-		return exitCodeAfter(scheduler, code: result)
+		writeMoveCount(__Raw.addressBits(scheduler))
+		descendantsAtExit(__Raw.addressBits(scheduler))
+		return exitCodeAfter(__Raw.addressBits(scheduler), code: result)
 	end 'runMainGreen'
 
 	// The arguments of main's green thread: the code that calls main, and whether the executable counts its allocations.
@@ -505,7 +517,7 @@ end 'workerMainAlone'
 	// and sockets. Every write has reached standard output and error already, unbuffered. The code is main's, or the one
 	// Process.setExitCode set last before main returned.
 	function endProcess(scheduler Count, code Count)
-		takeExitClaim(__Raw.threadContext())
+		takeExitClaim(__Raw.addressFromBits(__Raw.threadContext()))
 		writeSlowedSends(scheduler)
 		writePreemptCounts(scheduler)
 		writeMoveCount(scheduler)

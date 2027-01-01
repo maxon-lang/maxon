@@ -8,13 +8,13 @@
 let readBytes = 16 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let ends = alloc(pipeEndBytes)
-	if not eventPipe(ends) then panic("cannot make a pipe")
-	let reader = eventRegister(__Raw.loadWord(ends, offset: 0), kind: entryKindHandle)
-	if reader == noEntry then panic("the event queue refused a pipe's end")
+	if not eventPipe(__Raw.addressBits(ends)) then panic("cannot make a pipe")
+	let reader = __Raw.addressFromBits(eventRegister(__Raw.loadWordAt(ends, offset: 0), kind: entryKindHandle))
+	if reader == __Raw.nullAddress() then panic("the event queue refused a pipe's end")
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
-	let env = newLoop(__Raw.codeAddress("readUntilCancelled"), argument: reader, reason: eventWaitReason)
+	let env = newLoop(__Raw.codeOf("readUntilCancelled"), argument: reader, reason: eventWaitReason)
 	let canceller = startCanceller(env, target: env)
 	let looping = async runLoop(env)
 	let word = await looping
@@ -22,18 +22,18 @@ function main() returns ExitCode
 	checkLoop(env, word: word, name: "the loop")
 	free(env)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	eventForget(reader)
-	closeSystemHandle(__Raw.loadWord(ends, offset: 0))
-	closeSystemHandle(__Raw.loadWord(ends, offset: wordBytes))
+	eventForget(__Raw.addressBits(reader))
+	closeSystemHandle(__Raw.loadWordAt(ends, offset: 0))
+	closeSystemHandle(__Raw.loadWordAt(ends, offset: wordBytes))
 	free(ends)
 	print("a helper's read of a pipe ended with its coroutine's cancel\n")
 	return 0
 end 'main'
 
 // readUntilCancelled is a helper's wait of a read of the pipe's entry, which nothing writes: it gives set where the read ended cancelled.
-function readUntilCancelled(reader Count) returns Count
+function readUntilCancelled(reader __Address) returns Count
 	let buffer = alloc(readBytes)
-	let result = eventTransfer(reader, mode: eventRead, buffer: buffer, length: readBytes, deadline: eventNoDeadline)
+	let result = eventTransfer(__Raw.addressBits(reader), mode: eventRead, buffer: __Raw.addressBits(buffer), length: readBytes, deadline: eventNoDeadline)
 	free(buffer)
 	return set if result == transferCancelled else unset
 end 'readUntilCancelled'

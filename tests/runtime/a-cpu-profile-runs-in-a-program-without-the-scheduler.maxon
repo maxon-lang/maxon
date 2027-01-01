@@ -28,7 +28,7 @@ let testRate = 200 as Count
 
 function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
-		reportIs("the program has no scheduler", ok: schedulerOfThread() == noScheduler)
+		reportIs("the program has no scheduler", ok: schedulerOfThread() == __Raw.nullAddress())
 		print("a stop with none: {testStop()}\n")
 		print("a directory that does not exist: {testStart("none/{testPath}")}\n")
 		reportIs("SIGPROF has its default action", ok: testDefault())
@@ -54,20 +54,20 @@ end 'main'
 		end 'computes'
 		print("its stop: {testStop()}\n")
 		let (file, length) = fileRead(testPath)
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
-		let headed = __Raw.loadWord(file, offset: mxcpuMagicOffset) == mxcpuMagic and __Raw.loadWord(file, offset: mxcpuVersionOffset) == mxcpuVersion and __Raw.loadWord(file, offset: mxcpuRateOffset) == testRate
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
+		let headed = __Raw.loadWordAt(file, offset: mxcpuMagicOffset) == mxcpuMagic and __Raw.loadWordAt(file, offset: mxcpuVersionOffset) == mxcpuVersion and __Raw.loadWordAt(file, offset: mxcpuRateOffset) == testRate
 		reportIs("its file has the rate, whole samples and one end", ok: headed and testWhole(first, past: past) and recordsOf(first, past: past, tag: mxcpuRecEnd) == 1)
 		fileRemoved(testPath)
 	end 'testProfile'
 
 	// testWhole is whether the records have a sample, and none but such as a walk gives: a place alone, or places of the program's code.
-	function testWhole(first Count, past Count) returns bool
+	function testWhole(first __Address, past __Address) returns bool
 		var samples = 0 as Count
 		var at = first
 		while at < past 'records'
-			let tag = __Raw.loadWord(at, offset: mxcpuRecTagOffset)
-			if tag == mxcpuRecEnd and __Raw.loadWord(at, offset: mxcpuEndStatusOffset) != mxcpuStatusCompleted then return false
+			let tag = __Raw.loadWordAt(at, offset: mxcpuRecTagOffset)
+			if tag == mxcpuRecEnd and __Raw.loadWordAt(at, offset: mxcpuEndStatusOffset) != mxcpuStatusCompleted then return false
 			if tag == mxcpuRecSample 'sample'
 				if not testWalked(at) then return false
 				samples = __Raw.wrappingAdd(samples, right: 1)
@@ -77,7 +77,7 @@ end 'main'
 		return samples != 0
 	end 'testWhole'
 
-	function testWalked(sample Count) returns bool
+	function testWalked(sample __Address) returns bool
 		let frames = sampleFrames(sample)
 		let flags = sampleFlags(sample)
 		if frames == 0 or frames > mxcpuMostFrames then return false

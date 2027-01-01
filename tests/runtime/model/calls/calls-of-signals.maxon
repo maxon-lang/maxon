@@ -152,7 +152,7 @@ let leftRecordBytes = 64 as Count
 function main() returns ExitCode
 	keepRuntimeSignals()
 	let record = countedRecord()
-	takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTaken"))
+	takesSignals(__Raw.threadContextRecord(), record: record, code: __Raw.codeAddress("testTaken"))
 	actions(record)
 	returns(record)
 	masks(record)
@@ -166,27 +166,27 @@ function main() returns ExitCode
 end 'main'
 
 // countedRecord is a new record that counts SIGUSR2.
-function countedRecord() returns Count
+function countedRecord() returns __Address
 	let record = alloc(recordBytes)
-	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
-	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
-	__Raw.storeWord(record, offset: takenBlockOffset, value: 0)
+	__Raw.storeWordAt(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
+	__Raw.storeWordAt(record, offset: takenBlockOffset, value: 0)
 	return record
 end 'countedRecord'
 
 function testTaken(signalContext Count)
-	let record = testThreadArgument(__Raw.threadContext())
+	let record = testThreadArgument(__Raw.threadContextRecord())
 	if not ownSignal(signalContext, record: record) then return
-	__Raw.storeWord(record, offset: takenMaskOffset, value: maskNow())
-	__Raw.storeWord(record, offset: takenThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	__Raw.storeWordAt(record, offset: takenMaskOffset, value: maskNow())
+	__Raw.storeWordAt(record, offset: takenThreadOffset, value: __Raw.syscall0(linuxSysGettid))
 	let stack = __Raw.frameBuffer(linuxStackRecordBytes)
 	if failed(alternateStack(0, old: stack)) then panic("the alternate stack was not read in the handler")
-	__Raw.storeWord(record, offset: takenStackFlagsOffset, value: __Raw.loadWord32(stack, offset: stackFlagsAt))
+	__Raw.storeWordAt(record, offset: takenStackFlagsOffset, value: __Raw.loadWord32(stack, offset: stackFlagsAt))
 	__Raw.storeWord32(stack, offset: stackFlagsAt, value: ssDisable)
-	__Raw.storeWord(record, offset: takenStackChangeOffset, value: alternateStack(stack, old: 0))
+	__Raw.storeWordAt(record, offset: takenStackChangeOffset, value: alternateStack(stack, old: 0))
 	let blocked = __Raw.loadWord(signalContext, offset: ucontextMaskOffset)
-	__Raw.storeWord(signalContext, offset: ucontextMaskOffset, value: blocked or __Raw.loadWord(record, offset: takenBlockOffset))
-	__Raw.storeWord(record, offset: takenContextFlagsOffset, value: __Raw.loadWord32(signalContext, offset: ucontextStackOffset + stackFlagsAt))
+	__Raw.storeWord(signalContext, offset: ucontextMaskOffset, value: blocked or __Raw.loadWordAt(record, offset: takenBlockOffset))
+	__Raw.storeWordAt(record, offset: takenContextFlagsOffset, value: __Raw.loadWord32(signalContext, offset: ucontextStackOffset + stackFlagsAt))
 	countTaken(record)
 end 'testTaken'
 
@@ -234,7 +234,7 @@ function sendOwn(signal Count) returns Count
 	return __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: __Raw.syscall0(linuxSysGettid), arg3: signal)
 end 'sendOwn'
 
-function actions(record Count)
+function actions(record __Address)
 	let given = __Raw.frameBuffer(linuxSigactionBytes)
 	let found = __Raw.frameBuffer(linuxSigactionBytes)
 	let handler = __Raw.preemptHandlerAddress()
@@ -262,12 +262,12 @@ function actions(record Count)
 	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
 	print("rt_sigaction: a new action, and an old one, at an address that is not mapped: {answerName(action(linuxSigusr2, given: faultingAddress, old: 0, size: linuxSignalMaskBytes))}, {answerName(action(linuxSigusr2, given: 0, old: faultingAddress, size: linuxSignalMaskBytes))}\n")
 	_ = sendOwn(linuxSigusr2)
-	let inside = __Raw.loadWord(record, offset: takenMaskOffset)
+	let inside = __Raw.loadWordAt(record, offset: takenMaskOffset)
 	print("rt_sigaction: a handler runs with its signal and its action's mask blocked: {blocks(inside, signal: linuxSigusr2) and blocks(inside, signal: linuxSighup)}\n")
 	storeAction(given, handler: handler, flags: preemptActionFlags or saNodefer, mask: 0)
 	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
 	_ = sendOwn(linuxSigusr2)
-	print("rt_sigaction: a handler with SA_NODEFER leaves its own signal unblocked: {not blocks(__Raw.loadWord(record, offset: takenMaskOffset), signal: linuxSigusr2)}\n")
+	print("rt_sigaction: a handler with SA_NODEFER leaves its own signal unblocked: {not blocks(__Raw.loadWordAt(record, offset: takenMaskOffset), signal: linuxSigusr2)}\n")
 	storeAction(given, handler: handler, flags: preemptActionFlags or linuxSaResethand, mask: 0)
 	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
 	let before = taken(record)
@@ -276,20 +276,20 @@ function actions(record Count)
 	print("rt_sigaction: a handler with SA_RESETHAND runs once and leaves the default action: {takenSince(record, before: before)}, {__Raw.loadWord(found, offset: linuxSigactionHandlerOffset) == linuxSigDefault}\n")
 end 'actions'
 
-function returns(record Count)
+function returns(record __Address)
 	handleOnThreads(linuxSigusr2, restarts: true)
 	let before = maskNow()
 	let answer = sendOwn(linuxSigusr2)
 	print("rt_sigreturn: a thread goes on from its handler with the answer of the call that the signal came in: {answerName(answer)}\n")
 	print("rt_sigreturn: the mask is then what it was before the handler: {maskNow() == before}\n")
-	__Raw.storeWord(record, offset: takenBlockOffset, value: signalSetBit(linuxSigwinch))
+	__Raw.storeWordAt(record, offset: takenBlockOffset, value: signalSetBit(linuxSigwinch))
 	_ = sendOwn(linuxSigusr2)
-	__Raw.storeWord(record, offset: takenBlockOffset, value: 0)
+	__Raw.storeWordAt(record, offset: takenBlockOffset, value: 0)
 	print("rt_sigreturn: a mask that the handler leaves in its context is the thread's after it returns: {maskNow() == (before or signalSetBit(linuxSigwinch))}\n")
 	_ = changeMask(linuxSigSetMask, mask: before)
 end 'returns'
 
-function masks(record Count)
+function masks(record __Address)
 	let kept = maskNow()
 	let done = changeMask(linuxSigBlock, mask: signalSetBit(linuxSighup) or signalSetBit(linuxSigusr2))
 	let blocked = maskNow()
@@ -322,7 +322,7 @@ end 'masks'
 
 // alternateStacks changes the thread's alternate stack with every signal blocked, since a signal that came while it is away
 // would have its handler on the green thread's stack.
-function alternateStacks(record Count)
+function alternateStacks(record __Address)
 	let kept = maskNow()
 	_ = changeMask(linuxSigBlock, mask: everySignal)
 	let original = __Raw.frameBuffer(linuxStackRecordBytes)
@@ -374,14 +374,14 @@ function alternateStacks(record Count)
 	print("sigaltstack: SS_ONSTACK as the flags of a new stack: {answerName(onstack)}\n")
 	handleOnThreads(linuxSigusr2, restarts: true)
 	_ = sendOwn(linuxSigusr2)
-	print("sigaltstack: a handler with SA_ONSTACK is told that it runs on the stack: {__Raw.loadWord(record, offset: takenStackFlagsOffset) == ssOnstack}\n")
-	print("sigaltstack: a change of the stack that the thread runs on: {answerName(__Raw.loadWord(record, offset: takenStackChangeOffset))}\n")
+	print("sigaltstack: a handler with SA_ONSTACK is told that it runs on the stack: {__Raw.loadWordAt(record, offset: takenStackFlagsOffset) == ssOnstack}\n")
+	print("sigaltstack: a change of the stack that the thread runs on: {answerName(__Raw.loadWordAt(record, offset: takenStackChangeOffset))}\n")
 	_ = sendOwn(linuxSigusr2)
-	let keptPlain = __Raw.loadWord(record, offset: takenContextFlagsOffset)
+	let keptPlain = __Raw.loadWordAt(record, offset: takenContextFlagsOffset)
 	storeStack(given, base: base, flags: ssOnstack, size: size)
 	_ = alternateStack(given, old: 0)
 	_ = sendOwn(linuxSigusr2)
-	let keptOnstack = __Raw.loadWord(record, offset: takenContextFlagsOffset)
+	let keptOnstack = __Raw.loadWordAt(record, offset: takenContextFlagsOffset)
 	_ = alternateStack(original, old: 0)
 	print("sigaltstack: a signal's context holds the stack's flags as they were set, with 0 and with SS_ONSTACK: {keptPlain}, {keptOnstack}\n")
 	print("sigaltstack: a stack, and room for the old one, at an address that is not mapped: {answerName(away)}, {answerName(lost)}\n")
@@ -394,20 +394,20 @@ end 'alternateStacks'
 function leftStacks()
 	setSignal(linuxSigusr2, handler: __Raw.preemptHandlerAddress(), flags: __Raw.wrappingSub(preemptActionFlags, right: saOnstack))
 	let record = alloc(leftRecordBytes)
-	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
-	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
-	__Raw.storeWord(record, offset: leftDoneOffset, value: unset)
+	__Raw.storeWordAt(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWordAt(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
+	__Raw.storeWordAt(record, offset: leftDoneOffset, value: unset)
 	let scheduler = schedulerOfThread()
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("leavesStacks"), argument: record)
+	_ = startTestThread(scheduler, code: __Raw.codeOf("leavesStacks"), argument: record)
 	sleepUntil(scheduler, record: record, offset: leftDoneOffset, bits: set, value: set)
 	handleOnThreads(linuxSigusr2, restarts: true)
-	print("rt_sigreturn: an alternate stack that a handler off the thread's leaves in its context is the thread's after it returns: {__Raw.loadWord(record, offset: leftTakenOffset) == set}\n")
-	print("rt_sigreturn: a stack too small that such a handler leaves is not taken: {__Raw.loadWord(record, offset: leftRefusedOffset) == set}\n")
+	print("rt_sigreturn: an alternate stack that a handler off the thread's leaves in its context is the thread's after it returns: {__Raw.loadWordAt(record, offset: leftTakenOffset) == set}\n")
+	print("rt_sigreturn: a stack too small that such a handler leaves is not taken: {__Raw.loadWordAt(record, offset: leftRefusedOffset) == set}\n")
 	free(record)
 end 'leftStacks'
 
 // leavesStacks sends itself the signal twice, its handler leaving a stack of the thread's own mapping and then one too small.
-function leavesStacks(context Count) returns Count
+function leavesStacks(context __Address) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
 	takesSignals(context, record: record, code: __Raw.codeAddress("leavesAStack"))
@@ -416,13 +416,13 @@ function leavesStacks(context Count) returns Count
 	if failed(alternateStack(0, old: original)) then panic("the alternate stack of the thread was not read")
 	let large = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: largeStackBytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)
 	if failed(large) then panic("a stack was not mapped")
-	__Raw.storeWord(record, offset: leftAskedOffset, value: given)
+	__Raw.storeWordAt(record, offset: leftAskedOffset, value: given)
 	storeStack(given, base: large, flags: 0, size: largeStackBytes)
 	_ = sendOwn(linuxSigusr2)
-	__Raw.storeWord(record, offset: leftTakenOffset, value: set if hasStack(large, size: largeStackBytes) else unset)
+	__Raw.storeWordAt(record, offset: leftTakenOffset, value: set if hasStack(large, size: largeStackBytes) else unset)
 	storeStack(given, base: large, flags: 0, size: tooSmallStackBytes)
 	_ = sendOwn(linuxSigusr2)
-	__Raw.storeWord(record, offset: leftRefusedOffset, value: set if hasStack(large, size: largeStackBytes) else unset)
+	__Raw.storeWordAt(record, offset: leftRefusedOffset, value: set if hasStack(large, size: largeStackBytes) else unset)
 	if failed(alternateStack(original, old: 0)) then panic("the alternate stack of the thread was not put back")
 	_ = __Raw.syscall2(linuxSysMunmap, arg1: large, arg2: largeStackBytes)
 	takesNoSignals(context)
@@ -432,9 +432,9 @@ function leavesStacks(context Count) returns Count
 end 'leavesStacks'
 
 function leavesAStack(signalContext Count)
-	let record = testThreadArgument(__Raw.threadContext())
+	let record = testThreadArgument(__Raw.threadContextRecord())
 	if not ownSignal(signalContext, record: record) then return
-	let asked = __Raw.loadWord(record, offset: leftAskedOffset)
+	let asked = __Raw.loadWordAt(record, offset: leftAskedOffset)
 	for at in 0 upto linuxStackRecordBytes / wordBytes 'words'
 		__Raw.storeWord(signalContext, offset: ucontextStackOffset + at * wordBytes, value: __Raw.loadWord(asked, offset: at * wordBytes))
 	end 'words'
@@ -467,7 +467,7 @@ end 'storeStack'
 	end 'paused'
 #endif
 
-function waitsInPause(context Count) returns Count
+function waitsInPause(context __Address) returns Count
 	beginWait(context)
 	endWait(context, result: paused())
 	return 0
@@ -487,15 +487,15 @@ end 'pauses'
 // breaks the pause off with no handler run, so it goes on.
 function stoppedPause()
 	let record = countedRecord()
-	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr1)
-	let answers = __Raw.frameBuffer(pairBytes)
-	let hold = __Raw.frameBuffer(pairBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: answers, arg2: 0)) or failed(__Raw.syscall2(linuxSysPipe2, arg1: hold, arg2: 0)) then panic("no pipes for the copy")
+	__Raw.storeWordAt(record, offset: takenOwnSignalOffset, value: linuxSigusr1)
+	let answers = __Raw.frameBufferAt(pairBytes)
+	let hold = __Raw.frameBufferAt(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(answers), arg2: 0)) or failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(hold), arg2: 0)) then panic("no pipes for the copy")
 	let words = __Raw.frameBuffer(pauseAnswerBytes)
 	let child = forked()
 	if child == 0 'copy'
 		closeIt(writerOf(hold))
-		takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTaken"))
+		takesSignals(__Raw.threadContextRecord(), record: record, code: __Raw.codeAddress("testTaken"))
 		__Raw.storeWord(words, offset: 0, value: paused())
 		__Raw.storeWord(words, offset: wordBytes, value: taken(record))
 		_ = __Raw.syscall3(linuxSysWrite, arg1: writerOf(answers), arg2: words, arg3: pauseAnswerBytes)
@@ -529,11 +529,11 @@ end 'awaitChange'
 // brokenPause sends a thread that pauses SIGUSR1, after SIGUSR2 where that is ignored.
 function brokenPause(how String, ignored bool)
 	let record = alloc(waitRecordBytes)
-	let thread = startWait(__Raw.codeAddress("waitsInPause"), record: record)
+	let thread = startWait(__Raw.codeOf("waitsInPause"), record: record)
 	if ignored then threadSignalled(thread, signal: linuxSigusr2)
 	threadSignalled(thread, signal: linuxSigusr1)
 	let result = awaitWait(record)
-	print("{how}: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	print("{how}: {__Raw.loadWordAt(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
 	free(record)
 end 'brokenPause'
 
@@ -546,21 +546,21 @@ function kill(process Count, signal Count) returns Count
 end 'kill'
 
 // waitsForASignal takes signals as main does, and waits on the word of its record until main has seen its handler run.
-function waitsForASignal(context Count) returns Count
+function waitsForASignal(context __Address) returns Count
 	let record = testThreadArgument(context)
-	let taking = __Raw.loadWord(record, offset: waitArgumentOffset)
+	let taking = __Raw.loadWordAt(record, offset: waitArgumentOffset)
 	beginWait(context)
-	takesSignals(context, record: taking, code: __Raw.codeAddress("testTaken"))
-	let word = __Raw.wrappingAdd(record, right: waitWordOffset)
-	while __Raw.loadAcquire(word, offset: 0) == 0 'untilSeen'
-		_ = __Raw.syscall4(linuxSysFutex, arg1: word, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	takesSignals(context, record: __Raw.addressFromBits(taking), code: __Raw.codeAddress("testTaken"))
+	let word = __Raw.displace(record, bytes: waitWordOffset)
+	while __Raw.loadAcquireAt(word, offset: 0) == 0 'untilSeen'
+		_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.addressBits(word), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
 	end 'untilSeen'
-	__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
+	__Raw.storeAddress(context, offset: contextTestArgumentOffset, value: record)
 	endWait(context, result: 0)
 	return 0
 end 'waitsForASignal'
 
-function sendings(record Count)
+function sendings(record __Address)
 	let pid = __Raw.syscall0(linuxSysGetpid)
 	let own = __Raw.syscall0(linuxSysGettid)
 	print("tgkill: signal 0 to a thread of the process: {answerName(tgkill(pid, thread: own, signal: noSignal))}\n")
@@ -571,16 +571,16 @@ function sendings(record Count)
 	print("tgkill: a thread id is a C int, whatever the rest of its word holds: {answerName(tgkill(pid, thread: own or pastCInt, signal: noSignal))}\n")
 	let others = countedRecord()
 	let waiter = alloc(waitRecordBytes)
-	__Raw.storeWord(waiter, offset: waitArgumentOffset, value: others)
-	__Raw.storeWord(waiter, offset: waitWordOffset, value: 0)
-	let thread = startWait(__Raw.codeAddress("waitsForASignal"), record: waiter)
+	__Raw.storeWordAt(waiter, offset: waitArgumentOffset, value: __Raw.addressBits(others))
+	__Raw.storeWordAt(waiter, offset: waitWordOffset, value: 0)
+	let thread = startWait(__Raw.codeOf("waitsForASignal"), record: waiter)
 	_ = tgkill(pid, thread: thread, signal: linuxSigusr2)
 	awaitTaken(others, before: 0)
-	__Raw.storeRelease(waiter, offset: waitWordOffset, value: 1)
-	_ = __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(waiter, right: waitWordOffset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1)
+	__Raw.storeReleaseAt(waiter, offset: waitWordOffset, value: 1)
+	_ = __Raw.syscall3(linuxSysFutex, arg1: __Raw.addressBits(__Raw.displace(waiter, bytes: waitWordOffset)), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1)
 	_ = awaitWait(waiter)
-	print("tgkill: a signal to another thread runs its handler on that thread: {taken(others)}, {__Raw.loadWord(others, offset: takenThreadOffset) == thread}\n")
-	print("tgkill: the handler is told that a tgkill of the process sent it: {__Raw.loadWord(others, offset: takenCodeOffset) == sentByTgkill and __Raw.loadWord(others, offset: takenSenderOffset) == pid}\n")
+	print("tgkill: a signal to another thread runs its handler on that thread: {taken(others)}, {__Raw.loadWordAt(others, offset: takenThreadOffset) == thread}\n")
+	print("tgkill: the handler is told that a tgkill of the process sent it: {__Raw.loadWordAt(others, offset: takenCodeOffset) == sentByTgkill and __Raw.loadWordAt(others, offset: takenSenderOffset) == pid}\n")
 	free(waiter)
 	free(others)
 	print("kill: signal 0 to the process: {answerName(kill(pid, signal: noSignal))}\n")
@@ -589,12 +589,12 @@ function sendings(record Count)
 end 'sendings'
 
 // sendsProcess has whichever thread the system gives a signal of the process to take it as main does.
-function sendsProcess(record Count, pid Count)
+function sendsProcess(record __Address, pid Count)
 	takesSignalsEverywhere(record, code: __Raw.codeAddress("testTaken"))
-	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr1)
+	__Raw.storeWordAt(record, offset: takenOwnSignalOffset, value: linuxSigusr1)
 	handleOnThreads(linuxSigusr1, restarts: true)
 	let before = taken(record)
 	_ = kill(pid, signal: linuxSigusr1)
 	awaitTaken(record, before: before)
-	print("kill: a signal to the process runs its handler once, and the handler is told that a kill of the process sent it: {takenSince(record, before: before)}, {__Raw.loadWord(record, offset: takenCodeOffset) == sentByKill and __Raw.loadWord(record, offset: takenSenderOffset) == pid}\n")
+	print("kill: a signal to the process runs its handler once, and the handler is told that a kill of the process sent it: {takenSince(record, before: before)}, {__Raw.loadWordAt(record, offset: takenCodeOffset) == sentByKill and __Raw.loadWordAt(record, offset: takenSenderOffset) == pid}\n")
 end 'sendsProcess'

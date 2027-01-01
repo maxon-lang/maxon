@@ -346,7 +346,7 @@
 
 	// copyUsage gives a usage the figures of another, which is how a result keeps what its run's wait measured.
 	function copyUsage(target Count, source Count)
-		copyBytes(source, target: target, count: usageBytes)
+		copyBytes(__Raw.addressFromBits(source), target: __Raw.addressFromBits(target), count: usageBytes)
 	end 'copyUsage'
 
 	// A stream and the input each hold, first, the key of the event entry of the end of its pipe that the run uses (storeEntryKey), noEntry for a stream that is
@@ -748,12 +748,12 @@
 		__Raw.storeWord(stream, offset: streamWaitOffset, value: wait)
 		__Raw.storeWord(stream, offset: streamReadOffset, value: 0)
 		__Raw.storeWord(stream, offset: streamStateOffset, value: streamOpen if wordAt(stream, offset: endKeyOffset) != noEntry else streamAtEof)
-		mutexInit(stream, offset: streamClaimOffset)
+		mutexInit(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 		__Raw.storeWord(stream, offset: streamDrainMeasuredOffset, value: unset)
 		__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
 		__Raw.storeWord(stream, offset: streamEndOffset, value: streamNotEnded)
 		__Raw.storeWord(stream, offset: streamErrorOffset, value: 0)
-		mutexInit(stream, offset: streamLookOffset)
+		mutexInit(__Raw.addressFromBits(stream), offset: streamLookOffset)
 	end 'startStream'
 
 	// streamRoom makes room for a read past a stream's text, which grows by doubling, and gives how much there is.
@@ -766,9 +766,9 @@
 			let needed = __Raw.wrappingAdd(length, right: readChunkBytes)
 			let grown = doubled if doubled > needed else needed
 			let room = allocUncounted(grown)
-			if length != 0 then copyBytes(text, target: room, count: length)
-			freeUncounted(text)
-			__Raw.storeWord(stream, offset: streamTextOffset, value: room)
+			if length != 0 then copyBytes(__Raw.addressFromBits(text), target: room, count: length)
+			freeUncounted(__Raw.addressFromBits(text))
+			__Raw.storeWord(stream, offset: streamTextOffset, value: __Raw.addressBits(room))
 			__Raw.storeWord(stream, offset: streamCapacityOffset, value: grown)
 		end 'grow'
 		return __Raw.wrappingSub(wordAt(stream, offset: streamCapacityOffset), right: length)
@@ -776,7 +776,7 @@
 
 	// freeStream frees the text of a stream.
 	function freeStream(stream Count)
-		freeUncounted(wordAt(stream, offset: streamTextOffset))
+		freeUncounted(__Raw.addressFromBits(wordAt(stream, offset: streamTextOffset)))
 	end 'freeStream'
 
 	// What ended a run before its child and its output did (waitCutOffset), also read by a watch while the waiter publishes the end:
@@ -885,7 +885,7 @@
 	function startHelper(code Count, argument Count) returns Count
 		let helper = greenSpawn(code)
 		greenSetArgument(helper, index: 0, value: argument)
-		greenReady(helper)
+		greenReady(__Raw.addressFromBits(helper))
 		return helper
 	end 'startHelper'
 
@@ -915,16 +915,16 @@
 	// run's wait has given its result. The deadline, an end that the caller asks for (endTreeOf) and the close of the end (closeEnd) may come at once
 	// from green threads of their own; the caller gives the end back with the state it leaves it in (endGiven). No cancel ends the wait.
 	function endClaim(wait Count) returns Count
-		mutexLock(wait, offset: waitEndLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitEndLockOffset)
 		let state = wordAt(wait, offset: waitKilledOffset)
-		if state == endClosed then mutexUnlock(wait, offset: waitEndLockOffset)
+		if state == endClosed then mutexUnlock(__Raw.addressFromBits(wait), offset: waitEndLockOffset)
 		return state
 	end 'endClaim'
 
 	// endGiven gives back the end that the caller holds (endClaim), in a state.
 	function endGiven(wait Count, state Count)
 		__Raw.storeWord(wait, offset: waitKilledOffset, value: state)
-		mutexUnlock(wait, offset: waitEndLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitEndLockOffset)
 	end 'endGiven'
 
 	// endAttempted ends the tree of a child whose end the caller holds (endClaim) in the state endNotMade or endIncomplete, and gives the
@@ -1042,7 +1042,7 @@
 			if wordAt(wait, offset: waitLeftVerdictOffset) == leftAwaited and treeAwaited(wait) 'ended'
 				let none = foundNew(osProcessId(), record: noMember)
 				noteLeft(wait, found: none, verdict: leftEnded, unended: 0)
-				freeUncounted(none)
+				freeUncounted(__Raw.addressFromBits(none))
 			end 'ended' else 'ending'
 				_ = endTree(wait, names: true)
 				if wordAt(wait, offset: waitLeftVerdictOffset) != leftEnded then after = endIncomplete
@@ -1058,8 +1058,8 @@
 	function noteLeft(wait Count, found Count, verdict Count, unended Count)
 		let length = foundReport(found, report: 0, capacity: 0)
 		let room = allocUncounted(__Raw.wrappingAdd(length, right: 1))
-		_ = foundReport(found, report: room, capacity: length)
-		__Raw.storeWord(wait, offset: waitLeftOffset, value: room)
+		_ = foundReport(found, report: __Raw.addressBits(room), capacity: length)
+		__Raw.storeWord(wait, offset: waitLeftOffset, value: __Raw.addressBits(room))
 		__Raw.storeWord(wait, offset: waitLeftLengthOffset, value: length)
 		__Raw.storeWord(wait, offset: waitLeftUnendedOffset, value: unended)
 		// A caller can ask for the report while the streaming child's exit watcher is still writing it.
@@ -1069,7 +1069,7 @@
 	// freeLeft frees the report that the end at the child's exit kept in a wait, once the run is let go.
 	function freeLeft(wait Count)
 		let room = wordAt(wait, offset: waitLeftOffset)
-		if room != 0 then freeUncounted(room)
+		if room != 0 then freeUncounted(__Raw.addressFromBits(room))
 	end 'freeLeft'
 
 	// closeEnd closes the end of an attached run's tree once its wait has its answer, before what an end reads is let go (finishRun): an
@@ -1120,9 +1120,9 @@
 		#if os(Linux)
 			return hostSignal(wordAt(wait, offset: waitChildOffset), number: dumpSignal) == 0
 		#else
-			mutexLock(wait, offset: waitLookLockOffset)
+			mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 			let asked = not isReaped(wait) and askDump(wordAt(wait, offset: waitPidOffset))
-			mutexUnlock(wait, offset: waitLookLockOffset)
+			mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 			return asked
 		#endif
 	end 'childAsked'
@@ -1161,7 +1161,7 @@
 	// os/exec_windows.go Process.wait), so a context's cancel does not end it either; its Cmd ends a child by a kill and waits on.
 	function exitParked(wait Count, deadline Count)
 		var watch = noEntry
-		mutexLock(wait, offset: waitLookLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		if not isReaped(wait) 'running'
 			#if os(Windows)
 				watch = eventExitNew(wordAt(wait, offset: waitChildOffset), identity: noIdentity)
@@ -1175,7 +1175,7 @@
 				if not tracedProcess(pid) then watch = eventExitNew(pid, identity: uniqueNow(pid))
 			#endif
 		end 'running'
-		mutexUnlock(wait, offset: waitLookLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 		if watch == noEntry then return
 		_ = eventWaitUncancelled(watch, mode: eventRead, deadline: deadline)
 		eventExitFree(watch)
@@ -1239,10 +1239,10 @@
 		let verbLength = __Raw.stringLength(verb)
 		let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: verbLength), right: 1))
 		let programLength = wordAt(route, offset: routeProgramLengthOffset)
-		copyBytes(fieldAt(route, offset: __Raw.wrappingAdd(routeBytesOffset, right: programLength)), target: blob, count: length)
-		copyBytes(__Raw.stringBytes(verb), target: fieldAt(blob, offset: length), count: verbLength)
-		__Raw.storeByte(blob, offset: __Raw.wrappingAdd(length, right: verbLength), value: 0)
-		let request = newRunRequest(fieldAt(route, offset: routeBytesOffset), programLength: programLength, blob: blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
+		copyBytes(__Raw.addressFromBits(fieldAt(route, offset: __Raw.wrappingAdd(routeBytesOffset, right: programLength))), target: blob, count: length)
+		copyBytes(__Raw.stringBytesAddress(verb), target: __Raw.addressFromBits(fieldAt(__Raw.addressBits(blob), offset: length)), count: verbLength)
+		__Raw.storeByte(__Raw.addressBits(blob), offset: __Raw.wrappingAdd(length, right: verbLength), value: 0)
+		let request = newRunRequest(fieldAt(route, offset: routeBytesOffset), programLength: programLength, blob: __Raw.addressBits(blob), argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
 		let handle = spawnAnswer(request, held: 0, mode: childAttached)
 		freeUncounted(blob)
 		if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return routeUnsaid
@@ -1300,7 +1300,7 @@
 	// freeRoute frees the route that a child's wait kept, once the run is let go.
 	function freeRoute(wait Count)
 		let route = wordAt(wait, offset: waitRouteOffset)
-		if route != noRoute then freeUncounted(route)
+		if route != noRoute then freeUncounted(__Raw.addressFromBits(route))
 	end 'freeRoute'
 
 	// The states of the settle of a run at its child's exit (waitSettleOffset): not made, and made.
@@ -1380,14 +1380,14 @@
 	// since the end of the tree may wait out its bound (treeAwaited) meanwhile.
 	function settleRun(wait Count)
 		if settled(wait) then return
-		mutexLock(wait, offset: waitSettleLockOffset)
+		mutexLock(__Raw.addressFromBits(wait), offset: waitSettleLockOffset)
 		if not settled(wait) 'make'
 			exitEnd(wait)
 			inputClose(fieldAt(wait, offset: waitInputOffset))
 			__Raw.storeRelease(wait, offset: waitSettleOffset, value: settleMade)
 			runProgressed(wait)
 		end 'make'
-		mutexUnlock(wait, offset: waitSettleLockOffset)
+		mutexUnlock(__Raw.addressFromBits(wait), offset: waitSettleLockOffset)
 	end 'settleRun'
 
 	// settled is whether a run is settled at its child's exit (settleRun).
@@ -1422,12 +1422,12 @@
 	function settleOutput(stream Count, endedBy Count)
 		_ = __Raw.compareExchange(stream, offset: streamEndOffset, expected: streamNotEnded, desired: endedBy)
 		eventKeyed(__Raw.loadAcquire(stream, offset: endKeyOffset), evicts: true)
-		mutexLock(stream, offset: streamClaimOffset)
+		mutexLock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 		var reading = true
 		while reading 'drain'
 			reading = streamPulled(stream) != 0
 		end 'drain'
-		mutexUnlock(stream, offset: streamClaimOffset)
+		mutexUnlock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 	end 'settleOutput'
 
 	// readerClaim is the claim of a stream's reader (streamClaimOffset), made where a test of the runtime holds the reader before its
@@ -1435,7 +1435,7 @@
 	// run that settles it (settleOutput), which waits for the claim.
 	function readerClaim(stream Count)
 		endHold(true, hold: testHoldRunRead)
-		mutexLock(stream, offset: streamClaimOffset)
+		mutexLock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 	end 'readerClaim'
 
 	// streamPulled reads a stream's pipe once into its text (readChunk) where the stream is open, which the caller holds
@@ -1572,7 +1572,7 @@
 	function eventWaitAttached(entry Count, deadline Count, parent Count) returns Count
 		if parent == noGreen then return eventWait(entry, mode: eventRead, deadline: deadline)
 		let g = greenCurrent()
-		attachChild(parent, child: g)
+		attachChild(__Raw.addressFromBits(parent), child: g)
 		let status = eventWait(entry, mode: eventRead, deadline: deadline)
 		endHold(true, hold: testHoldRunWait)
 		detachChild(g)
@@ -1664,7 +1664,7 @@
 			ended = waitForRun(wait, deadline: deadline, until: untilOutputEnded, cancelledWith: parent)
 		end 'exited'
 		if not ended 'cancel'
-			if not isCancelled(g) then panic("the wait for a run ended otherwise than by its end, its deadline or a cancel")
+			if not isCancelled(__Raw.addressFromBits(g)) then panic("the wait for a run ended otherwise than by its end, its deadline or a cancel")
 			_ = claimCut(wait, cause: cutByCancel)
 			let cut = runCut(wait)
 			if cut == cutByCancel then cancelEnd(wait)
@@ -1697,7 +1697,7 @@
 			readerClaim(stream)
 			reading = streamPulled(stream) != 0
 			if not reading then releaseStreamEnd(stream)
-			mutexUnlock(stream, offset: streamClaimOffset)
+			mutexUnlock(__Raw.addressFromBits(stream), offset: streamClaimOffset)
 		end 'read'
 		return 0
 	end 'streamReaderMain'
@@ -1888,7 +1888,7 @@
 		greenSetArgument(exitWaiter, index: 0, value: wait)
 		greenSetArgument(exitWaiter, index: 1, value: runDeadline(deadlineMs))
 		greenSetArgument(exitWaiter, index: 2, value: cancelledWith)
-		greenReady(exitWaiter)
+		greenReady(__Raw.addressFromBits(exitWaiter))
 		var outputReader = noGreen
 		if endKeyOf(wait, stream: waitOutputOffset) != noEntry 'output'
 			outputReader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: outputRecord)
@@ -1963,7 +1963,7 @@
 	// __Raw.stringBytesAt and its length __Raw.stringLengthAt of it at 0.
 	function argumentAt(arguments Count, index Count) returns Count
 		if index >= osArrayLimit then panic("too many arguments to quote")
-		return __Raw.wrappingAdd(collectionData(arguments), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
+		return __Raw.wrappingAdd(__Raw.addressBits(collectionData(__Raw.addressFromBits(arguments))), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
 	end 'argumentAt'
 
 	// startRequest starts the child that a request describes in a run, as each system's startChild does, with the tracking of the
@@ -1988,7 +1988,7 @@
 			startStream(fieldAt(wait, offset: waitOutputOffset), wait: wait)
 			startStream(fieldAt(wait, offset: waitErrorOffset), wait: wait)
 		end 'attached'
-		freeUncounted(request)
+		freeUncounted(__Raw.addressFromBits(request))
 		return failure
 	end 'startOver'
 
@@ -1997,12 +1997,12 @@
 	// (finishRun). It gives 0, or the failure of the start with the run freed.
 	function runRequest(request Count, blob Count, run Count, deadlineMs Count) returns Count
 		let failure = startRequest(request, run: run)
-		freeUncounted(blob)
+		freeUncounted(__Raw.addressFromBits(blob))
 		if failure != 0 'failed'
-			freeUncounted(run)
+			freeUncounted(__Raw.addressFromBits(run))
 			return failure
 		end 'failed'
-		awaitChild(waitOf(run), deadlineMs: deadlineMs, cancelledWith: greenCurrent())
+		awaitChild(waitOf(run), deadlineMs: deadlineMs, cancelledWith: __Raw.addressBits(greenCurrent()))
 		finishRun(run)
 		return 0
 	end 'runRequest'
@@ -2017,8 +2017,8 @@
 	// the run freed and the call succeeded.
 	function runExitCode(run Count, errorAddress Count) returns Count
 		let code = shellExitCodeOf(wordAt(waitOf(run), offset: waitStatusOffset))
-		freeUncounted(run)
-		succeed(errorAddress)
+		freeUncounted(__Raw.addressFromBits(run))
+		succeed(__Raw.addressFromBits(errorAddress))
 		return code
 	end 'runExitCode'
 
@@ -2046,9 +2046,9 @@
 		function commandLineBlob(line String) returns Count
 			let lineBytes = __Raw.stringLength(line)
 			let blob = allocUncounted(__Raw.wrappingAdd(lineBytes, right: 1))
-			if lineBytes != 0 then copyBytes(__Raw.stringBytes(line), target: blob, count: lineBytes)
+			if lineBytes != 0 then copyBytes(__Raw.stringBytesAddress(line), target: blob, count: lineBytes)
 			_ = storeNextByte(blob, offset: lineBytes, value: 0)
-			return blob
+			return __Raw.addressBits(blob)
 		end 'commandLineBlob'
 
 		// commandLineProgramLength is the length of the program at the front of a command line's blob: none, the raw line naming it.
@@ -2070,15 +2070,15 @@
 			let flagBytes = __Raw.stringLength(commandShellFlag)
 			let lineBytes = __Raw.stringLength(line)
 			let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(shellBytes, right: flagBytes), right: __Raw.wrappingAdd(lineBytes, right: 3)))
-			copyBytes(__Raw.stringBytes(commandShell), target: blob, count: shellBytes)
+			copyBytes(__Raw.stringBytesAddress(commandShell), target: blob, count: shellBytes)
 			var at = storeNextByte(blob, offset: shellBytes, value: 0)
-			copyBytes(__Raw.stringBytes(commandShellFlag), target: __Raw.wrappingAdd(blob, right: at), count: flagBytes)
+			copyBytes(__Raw.stringBytesAddress(commandShellFlag), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(blob), right: at)), count: flagBytes)
 			at = storeNextByte(blob, offset: __Raw.wrappingAdd(at, right: flagBytes), value: 0)
 			if lineBytes != 0 'some'
-				copyBytes(__Raw.stringBytes(line), target: __Raw.wrappingAdd(blob, right: at), count: lineBytes)
+				copyBytes(__Raw.stringBytesAddress(line), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(blob), right: at)), count: lineBytes)
 			end 'some'
 			_ = storeNextByte(blob, offset: __Raw.wrappingAdd(at, right: lineBytes), value: 0)
-			return blob
+			return __Raw.addressBits(blob)
 		end 'commandLineBlob'
 
 		// commandLineProgramLength is the length of the program at the front of a command line's blob: the shell's path, its first token.
@@ -2102,25 +2102,25 @@
 	// refuses, fails with spawnFailed, a start that failed after the child ran, whose end of the child's tree did not finish, with
 	// treeNotEnded, and a wait that a cancel ended, which has no status to give, with statusLost.
 	function osRunCommandLine(line String, errorAddress Count) returns Count
-		if bytesHoldNul(__Raw.stringBytes(line), length: __Raw.stringLength(line)) 'nul'
-			failWith(errorAddress, errorCase: runProcessSpawnFailed)
+		if bytesHoldNul(__Raw.stringBytesAddress(line), length: __Raw.stringLength(line)) 'nul'
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: runProcessSpawnFailed)
 			return 0
 		end 'nul'
 		let blob = commandLineBlob(line)
 		let request = newRunRequest(blob, programLength: commandLineProgramLength(), blob: blob, argc: commandLineArgc, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, flags: commandLineFlags)
 		let run = allocUncounted(runRecordBytes)
-		let failure = runRequest(request, blob: blob, run: run, deadlineMs: noDeadline)
+		let failure = runRequest(request, blob: blob, run: __Raw.addressBits(run), deadlineMs: noDeadline)
 		if failure != 0 'failed'
-			failWith(errorAddress, errorCase: runProcessTreeNotEnded if failureClassOf(failure) == failureClassTreeNotEnded else runProcessSpawnFailed)
+			failWith(__Raw.addressFromBits(errorAddress), errorCase: runProcessTreeNotEnded if failureClassOf(failure) == failureClassTreeNotEnded else runProcessSpawnFailed)
 			return 0
 		end 'failed'
 		// The streams are this process's, so they hold no text: their rooms go as an expired run's do.
-		freeStreams(run)
-		let verdict = runVerdict(waitOf(run))
-		if verdict == verdictExited then return runExitCode(run, errorAddress: errorAddress)
+		freeStreams(__Raw.addressBits(run))
+		let verdict = runVerdict(waitOf(__Raw.addressBits(run)))
+		if verdict == verdictExited then return runExitCode(__Raw.addressBits(run), errorAddress: errorAddress)
 		if verdict != verdictLost and verdict != verdictCancelled then panic("a command line's run, which has no deadline, no handle and no pipe, answered other than its exit")
 		freeUncounted(run)
-		failWith(errorAddress, errorCase: runProcessStatusLost)
+		failWith(__Raw.addressFromBits(errorAddress), errorCase: runProcessStatusLost)
 		return 0
 	end 'osRunCommandLine'
 
@@ -2143,28 +2143,28 @@
 		var answer = 0 as Count
 		let path = environmentText(searchPathVariable)
 		var pathLength = 0 as Count
-		if path != noBox then pathLength = terminatedLength(path)
+		if path != __Raw.nullAddress() then pathLength = terminatedLength(__Raw.addressBits(path))
 		var start = 0 as Count
 		// An empty value holds no entry, where one beside a separator holds an empty entry.
 		while pathLength != 0 and start <= pathLength and answer == 0 'directories'
-			let stop = searchEntryStop(path, from: start, limit: pathLength)
-			let (entry, entryLength) = searchEntry(path, from: start, to: stop)
+			let stop = searchEntryStop(__Raw.addressBits(path), from: start, limit: pathLength)
+			let (entry, entryLength) = searchEntry(__Raw.addressBits(path), from: start, to: stop)
 			start = __Raw.wrappingAdd(stop, right: 1)
 			if entry == 0 then continue 'directories'
 			let absolute = isAbsolutePath(entry, length: entryLength)
 			let (found, executable) = programInEntry(entry, directoryLength: entryLength, name: name, nameLength: length, extensions: extensions)
-			freeUncounted(entry)
+			freeUncounted(__Raw.addressFromBits(entry))
 			if found == 0 then continue 'directories'
 			if not executable 'refused'
 				if refused == 0 'first'
 					refused = found
 				end 'first' else 'passed'
-					freeUncounted(found)
+					freeUncounted(__Raw.addressFromBits(found))
 				end 'passed'
 				continue 'directories'
 			end 'refused'
 			if kept != 0 and not sameFile(found, second: kept) 'another'
-				freeUncounted(found)
+				freeUncounted(__Raw.addressFromBits(found))
 				break 'directories'
 			end 'another'
 			if absolute 'named'
@@ -2172,7 +2172,7 @@
 			end 'named' else if kept == 0 'held'
 				kept = found
 			end 'held' else 'again'
-				freeUncounted(found)
+				freeUncounted(__Raw.addressFromBits(found))
 			end 'again'
 		end 'directories'
 		freeUncounted(path)
@@ -2180,12 +2180,12 @@
 		if relative 'only'
 			answer = kept
 		end 'only' else 'spent'
-			freeUncounted(kept)
+			freeUncounted(__Raw.addressFromBits(kept))
 		end 'spent'
 		if answer == 0 'none'
 			answer = refused
 		end 'none' else 'unrefused'
-			freeUncounted(refused)
+			freeUncounted(__Raw.addressFromBits(refused))
 		end 'unrefused'
 		return (answer, relative)
 	end 'walkedSearchPath'
@@ -2193,8 +2193,8 @@
 	// sameFile is whether two zero-terminated paths name one file.
 	function sameFile(first Count, second Count) returns bool
 		let identities = allocUncounted(fileIdentityBytes + fileIdentityBytes)
-		let other = __Raw.wrappingAdd(identities, right: fileIdentityBytes)
-		let same = fileIdentityAt(first, identity: identities) and fileIdentityAt(second, identity: other) and sameIdentity(identities, second: other)
+		let other = __Raw.wrappingAdd(__Raw.addressBits(identities), right: fileIdentityBytes)
+		let same = fileIdentityAt(first, identity: __Raw.addressBits(identities)) and fileIdentityAt(second, identity: other) and sameIdentity(identities, second: __Raw.addressFromBits(other))
 		freeUncounted(identities)
 		return same
 	end 'sameFile'
@@ -2203,9 +2203,9 @@
 	function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
 		let length = __Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 1)
 		let path = allocUncounted(__Raw.wrappingAdd(length, right: 1))
-		storeJoined(path, directory: directory, directoryLength: directoryLength, name: name, nameLength: nameLength, separate: true)
-		__Raw.storeByte(path, offset: length, value: 0)
-		return path
+		storeJoined(path, directory: __Raw.addressFromBits(directory), directoryLength: directoryLength, name: __Raw.addressFromBits(name), nameLength: nameLength, separate: true)
+		__Raw.storeByte(__Raw.addressBits(path), offset: length, value: 0)
+		return __Raw.addressBits(path)
 	end 'joinedPath'
 
 	#if os(Windows)
@@ -2231,14 +2231,14 @@
 			for i in 0 upto argc 'write'
 				let word = first if i == 0 else __Raw.wrappingAdd(blob, right: offset)
 				if i != 0 then written = storeNextByte(line, offset: written, value: spaceByte)
-				written = __Raw.wrappingAdd(written, right: quoteArgument(word, length: terminatedLength(word), dst: __Raw.wrappingAdd(line, right: written)))
+				written = __Raw.wrappingAdd(written, right: quoteArgument(word, length: terminatedLength(word), dst: __Raw.wrappingAdd(__Raw.addressBits(line), right: written)))
 				offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(tokenLengthAt(blob, offset: offset), right: 1))
 			end 'write'
 			if written >= textUnitLimit then panic("command line too long to convert")
 			let wide = allocUncounted((written + 1) * wideUnitBytes)
 			_ = utf16FromUtf8(line, byteLength: written, dst: wide)
 			freeUncounted(line)
-			return wide
+			return __Raw.addressBits(wide)
 		end 'commandLineOfBlob'
 
 		// commandLineOfStart is the command line of a child whose program the lookup found: the tokens of its blob quoted
@@ -2269,8 +2269,8 @@
 
 		// freeStartTexts frees what a start made of its program, the application (none for a raw line) and the command line.
 		function freeStartTexts(application Count, command Count)
-			if application != noApplication then freeUncounted(application)
-			freeUncounted(command)
+			if application != noApplication then freeUncounted(__Raw.addressFromBits(application))
+			freeUncounted(__Raw.addressFromBits(command))
 		end 'freeStartTexts'
 
 		function inheritedBytes(count Count) returns Count
@@ -2335,15 +2335,15 @@
 			// The call that asks for the size fails by design.
 			_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))
 			let list = allocUncounted(listBytes)
-			if dword(__Raw.callImport4("InitializeProcThreadAttributeList", arg1: list, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))) == 0 'unlisted'
+			if dword(__Raw.callImport4("InitializeProcThreadAttributeList", arg1: __Raw.addressBits(list), arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))) == 0 'unlisted'
 				let failure = win32Error()
 				freeUncounted(list)
 				return failure
 			end 'unlisted'
-			var failure = attributeSet(list, attribute: attributeHandleList, value: inherited, bytes: inheritedBytes(inheritedCount))
-			if failure == 0 and job != noJob then failure = attributeSet(list, attribute: attributeJobList, value: __Raw.addressOf(bornIn), bytes: wordBytes)
+			var failure = attributeSet(__Raw.addressBits(list), attribute: attributeHandleList, value: inherited, bytes: inheritedBytes(inheritedCount))
+			if failure == 0 and job != noJob then failure = attributeSet(__Raw.addressBits(list), attribute: attributeJobList, value: __Raw.addressOf(bornIn), bytes: wordBytes)
 			if failure == 0 'created'
-				__Raw.storeWord(startup, offset: startupAttributeListOffset, value: list)
+				__Raw.storeWord(startup, offset: startupAttributeListOffset, value: __Raw.addressBits(list))
 				// A traced child (DEBUG_ONLY_THIS_PROCESS) is the debuggee of its creating thread, and StreamingSubprocess.spawnTraceable
 				// may be called before the caller pins to its machine, so it stays unbracketed lest exitBlocking move the green thread
 				// before the pin is taken. For every other child, win32Error reads the creating thread's last error before exitBlocking.
@@ -2354,7 +2354,7 @@
 				if not traced then exitBlocking()
 				if traced and failure == 0 then debuggeeNoted(wordAt(process, offset: processHandleOffset), pid: __Raw.loadWord32(process, offset: processIdOffset))
 			end 'created'
-			_ = __Raw.callImport1("DeleteProcThreadAttributeList", arg1: list)
+			_ = __Raw.callImport1("DeleteProcThreadAttributeList", arg1: __Raw.addressBits(list))
 			freeUncounted(list)
 			return failure
 		end 'createChild'
@@ -2401,7 +2401,7 @@
 			// A job whose end the system refused may hold a process that no member's handle reached, which the end could not list.
 			if refused != 0 then noteCause(__Raw.addressOf(cause), cause: leftUnlisted)
 			if names then noteLeft(wait, found: found, verdict: endVerdict(cause, unended: unended), unended: unended)
-			freeUncounted(found)
+			freeUncounted(__Raw.addressFromBits(found))
 			return refused
 		end 'endTree'
 
@@ -2409,10 +2409,10 @@
 		// started.
 		function jobActiveProcesses(job Count) returns Count
 			let accounting = allocUncounted(jobAccountingBytes)
-			if dword(__Raw.callImport5("QueryInformationJobObject", arg1: job, arg2: jobBasicAccountingInformation, arg3: accounting, arg4: jobAccountingBytes, arg5: noReturnSize)) == 0 'refused'
+			if dword(__Raw.callImport5("QueryInformationJobObject", arg1: job, arg2: jobBasicAccountingInformation, arg3: __Raw.addressBits(accounting), arg4: jobAccountingBytes, arg5: noReturnSize)) == 0 'refused'
 				panic("cannot read the accounting of a child's job")
 			end 'refused'
-			let active = __Raw.loadWord32(accounting, offset: jobActiveProcessesOffset)
+			let active = __Raw.loadWord32(__Raw.addressBits(accounting), offset: jobActiveProcessesOffset)
 			freeUncounted(accounting)
 			return active
 		end 'jobActiveProcesses'
@@ -2451,7 +2451,7 @@
 		// os/exec has no such job: its Wait leaves what the child started to the system, which is the orphan an attached run must not leave.
 		function processWatchClose(tree Count)
 			let record = liveTreesRecord()
-			lock(record, offset: liveTreesLockOffset)
+			lock(__Raw.addressFromBits(record), offset: liveTreesLockOffset)
 			entriesRemove(__Raw.loadWord(record, offset: runJobsListOffset), counted: record, countOffset: runJobsCountOffset, each: wordBytes, value: tree)
 			if jobActiveProcesses(treeJob(tree)) == 0 'empty'
 				treeClosed(tree)
@@ -2459,7 +2459,7 @@
 				treeMembersReleased(tree)
 				trackedAppend(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, value: tree)
 			end 'live'
-			unlock(record, offset: liveTreesLockOffset)
+			unlock(__Raw.addressFromBits(record), offset: liveTreesLockOffset)
 			liveTreesSwept()
 		end 'processWatchClose'
 
@@ -2467,11 +2467,11 @@
 		// of a finished or released one whose tree still runs. An end at the program's exit names none of them (endsAtExit), since each
 		// such tree ends with the program, as the job's close ends it. Go has no counterpart: its runs leave no job.
 		function ownRunMember(process Count) returns bool
-			let record = __Raw.loadAcquire(onceRecord(), offset: schedLiveTreesOffset)
+			let record = __Raw.loadAcquire(__Raw.addressBits(onceRecord()), offset: schedLiveTreesOffset)
 			if record == 0 then return false
-			lock(record, offset: liveTreesLockOffset)
+			lock(__Raw.addressFromBits(record), offset: liveTreesLockOffset)
 			let member = jobsHold(record, listOffset: runJobsListOffset, countOffset: runJobsCountOffset, process: process) or jobsHold(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, process: process)
-			unlock(record, offset: liveTreesLockOffset)
+			unlock(__Raw.addressFromBits(record), offset: liveTreesLockOffset)
 			return member
 		end 'ownRunMember'
 
@@ -2490,12 +2490,12 @@
 		// messages than came since the last start or end. The count of a job's processes is asked, never awaited: Windows does not promise
 		// JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO.
 		function liveTreesSwept()
-			let scheduler = schedulerOf(__Raw.threadContext())
-			let tracking = descendantTracking(scheduler)
+			let scheduler = schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))
+			let tracking = descendantTracking(__Raw.addressBits(scheduler))
 			if tracking != trackOff then treeSwept(__Raw.loadWord(tracking, offset: trackHostOffset), holds: true)
-			let record = __Raw.loadAcquire(scheduler, offset: schedLiveTreesOffset)
+			let record = __Raw.loadAcquire(__Raw.addressBits(scheduler), offset: schedLiveTreesOffset)
 			if record == 0 then return
-			lock(record, offset: liveTreesLockOffset)
+			lock(__Raw.addressFromBits(record), offset: liveTreesLockOffset)
 			let runs = __Raw.loadWord(record, offset: runJobsListOffset)
 			for i in 0 upto __Raw.loadWord(record, offset: runJobsCountOffset) 'runs'
 				treeSwept(__Raw.loadWord(runs, offset: entriesBytes(i, each: wordBytes)), holds: true)
@@ -2516,14 +2516,14 @@
 				end 'runs'
 			end 'trees'
 			__Raw.storeRelease(record, offset: liveTreesCountOffset, value: count)
-			unlock(record, offset: liveTreesLockOffset)
+			unlock(__Raw.addressFromBits(record), offset: liveTreesLockOffset)
 		end 'liveTreesSwept'
 
 		// liveTreesRecord is the program's record of its live trees, which the first that needs it makes.
 		function liveTreesRecord() returns Count
-			let made = __Raw.loadAcquire(onceRecord(), offset: schedLiveTreesOffset)
+			let made = __Raw.loadAcquire(__Raw.addressBits(onceRecord()), offset: schedLiveTreesOffset)
 			if made != 0 then return made
-			return keptOnce(schedLiveTreesOffset, made: keep(liveTreesRecordBytes), bytes: liveTreesRecordBytes)
+			return __Raw.addressBits(keptOnce(schedLiveTreesOffset, made: keep(liveTreesRecordBytes), bytes: liveTreesRecordBytes))
 		end 'liveTreesRecord'
 
 		// outerTree is the tree of the outer job of a wait's child (attachedResumed), whose members are the child's tree.
@@ -2558,9 +2558,9 @@
 		// blocks, made under the look at the child (waitLookLockOffset), since the look that takes the status closes the handle.
 		function endedNow(wait Count) returns bool
 			if isReaped(wait) then return true
-			mutexLock(wait, offset: waitLookLockOffset)
+			mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 			let ended = isReaped(wait) or handleSignalled(wordAt(wait, offset: waitChildOffset))
-			mutexUnlock(wait, offset: waitLookLockOffset)
+			mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 			return ended
 		end 'endedNow'
 
@@ -2596,12 +2596,12 @@
 		// the process's figures are not to be had.
 		function noteChildUsage(usage Count, child Count)
 			let times = allocUncounted(processTimesBytes)
-			if readProcessTimes(child, times: times) then noteUsageTicks(usage, userTicks: __Raw.loadWord(times, offset: processTimesUserOffset), systemTicks: __Raw.loadWord(times, offset: processTimesKernelOffset))
+			if readProcessTimes(child, times: __Raw.addressBits(times)) then noteUsageTicks(usage, userTicks: __Raw.loadWord(__Raw.addressBits(times), offset: processTimesUserOffset), systemTicks: __Raw.loadWord(__Raw.addressBits(times), offset: processTimesKernelOffset))
 			freeUncounted(times)
 			let counters = allocUncounted(windowsProcessMemoryCountersBytes)
-			if readMemoryCounters(child, counters: counters) 'memory'
-				noteUsageBytes(usage, bytes: __Raw.loadWord(counters, offset: windowsProcessMemoryCountersPeakWorkingSetOffset), offset: usagePeakMemoryOffset, known: usageHasMemory)
-				noteUsageBytes(usage, bytes: __Raw.loadWord(counters, offset: windowsProcessMemoryCountersPeakPagefileOffset), offset: usagePeakCommitOffset, known: usageHasCommit)
+			if readMemoryCounters(child, counters: __Raw.addressBits(counters)) 'memory'
+				noteUsageBytes(usage, bytes: __Raw.loadWord(__Raw.addressBits(counters), offset: windowsProcessMemoryCountersPeakWorkingSetOffset), offset: usagePeakMemoryOffset, known: usageHasMemory)
+				noteUsageBytes(usage, bytes: __Raw.loadWord(__Raw.addressBits(counters), offset: windowsProcessMemoryCountersPeakPagefileOffset), offset: usagePeakCommitOffset, known: usageHasCommit)
 			end 'memory'
 			freeUncounted(counters)
 		end 'noteChildUsage'
@@ -2631,9 +2631,9 @@
 		// the handle after: every look asks isReaped first.
 		function childExited(wait Count, child Count) returns bool
 			if isReaped(wait) then return true
-			mutexLock(wait, offset: waitLookLockOffset)
+			mutexLock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 			let exited = isReaped(wait) or statusTaken(wait, child: child)
-			mutexUnlock(wait, offset: waitLookLockOffset)
+			mutexUnlock(__Raw.addressFromBits(wait), offset: waitLookLockOffset)
 			return exited
 		end 'childExited'
 
@@ -2648,7 +2648,7 @@
 			let usage = fieldAt(wait, offset: waitUsageOffset)
 			if wordAt(usage, offset: usageKnownOffset) == 0 then noteChildUsage(usage, child: child)
 			let key = __Raw.loadAcquire(wait, offset: waitProcessKeyOffset)
-			if key != noEntry then waitPacketUntie(schedulerOf(__Raw.threadContext()), entry: entryOfKey(key))
+			if key != noEntry then waitPacketUntie(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))), entry: entryOfKey(key))
 			closeHandle(child)
 			__Raw.storeRelease(wait, offset: waitReapedOffset, value: set)
 			eventKeyed(key, evicts: false)
@@ -2713,14 +2713,14 @@
 		// inheritableSecurity is a new SECURITY_ATTRIBUTES whose handle a child inherits, which the caller frees.
 		function inheritableSecurity() returns Count
 			let security = allocUncounted(securityBytes)
-			__Raw.storeWord32(security, offset: securityLengthOffset, value: securityBytes)
-			__Raw.storeWord32(security, offset: securityInheritOffset, value: 1)
-			return security
+			__Raw.storeWord32(__Raw.addressBits(security), offset: securityLengthOffset, value: securityBytes)
+			__Raw.storeWord32(__Raw.addressBits(security), offset: securityInheritOffset, value: 1)
+			return __Raw.addressBits(security)
 		end 'inheritableSecurity'
 
 		// openNullStream is a handle of the null device that a child inherits, open for reading and writing (openInheritable).
 		function openNullStream() returns (Count, Count)
-			return openInheritable(wideOf(nullDeviceName), access: genericRead or genericWrite, disposition: openExisting)
+			return openInheritable(__Raw.addressBits(wideOf(nullDeviceName)), access: genericRead or genericWrite, disposition: openExisting)
 		end 'openNullStream'
 
 		// openStreamFile is a handle that a child inherits of the file that the bytes of a path name, open to read an existing file, or
@@ -2739,8 +2739,8 @@
 			enterBlocking()
 			let handle = createFile(widePath, access: access, security: security, disposition: disposition, flags: fileAttributeNormal, win32Address: __Raw.addressOf(win32))
 			exitBlocking()
-			freeUncounted(widePath)
-			freeUncounted(security)
+			freeUncounted(__Raw.addressFromBits(widePath))
+			freeUncounted(__Raw.addressFromBits(security))
 			return (handle, win32)
 		end 'openInheritable'
 
@@ -2771,8 +2771,8 @@
 		// job's limits say which it was.
 		function jobForbidsBreakaway() returns bool
 			let record = allocUncounted(jobRecordBytes)
-			let known = dword(__Raw.callImport5("QueryInformationJobObject", arg1: 0, arg2: jobExtendedLimitInformation, arg3: record, arg4: jobRecordBytes, arg5: noReturnSize)) != 0
-			let limits = __Raw.loadWord32(record, offset: jobLimitFlagsOffset)
+			let known = dword(__Raw.callImport5("QueryInformationJobObject", arg1: 0, arg2: jobExtendedLimitInformation, arg3: __Raw.addressBits(record), arg4: jobRecordBytes, arg5: noReturnSize)) != 0
+			let limits = __Raw.loadWord32(__Raw.addressBits(record), offset: jobLimitFlagsOffset)
 			freeUncounted(record)
 			return known and (limits and (jobBreakawayOk or jobSilentBreakawayOk)) == 0
 		end 'jobForbidsBreakaway'
@@ -2785,7 +2785,7 @@
 		function leadOwnTree(child Count, pid Count) returns bool
 			let name = treeJobName(pid)
 			let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: name)
-			freeUncounted(name)
+			freeUncounted(__Raw.addressFromBits(name))
 			if job == 0 then return false
 			var held = jobLimitsSet(job, flags: jobBreakawayOk) and ntSuccess(jobJoinStatus(job, process: child))
 			var given = 0 as Count
@@ -2799,10 +2799,10 @@
 		function wideEnvironmentOf(block Count, length Count) returns Count
 			let wide = allocUncounted(try (length + 2) * wideUnitBytes otherwise panic("an environment past memory"))
 			var units = 0 as Count
-			if length != 0 then units = utf16FromUtf8(block, byteLength: length, dst: wide)
+			if length != 0 then units = utf16FromUtf8(__Raw.addressFromBits(block), byteLength: length, dst: wide)
 			storeUnit(wide, index: units, value: 0)
 			storeUnit(wide, index: __Raw.wrappingAdd(units, right: 1), value: 0)
-			return wide
+			return __Raw.addressBits(wide)
 		end 'wideEnvironmentOf'
 
 		// directoryLimitRefused is whether CreateProcessW's failure, win32, is its refusal of a working directory that exists: the
@@ -2813,7 +2813,7 @@
 			if win32 != codeInvalidDirectory or length == 0 then return false
 			let wide = widePathOfBytes(wordAt(request, offset: requestDirectoryOffset), length: length)
 			let exists = directoryAt(wide)
-			freeUncounted(wide)
+			freeUncounted(__Raw.addressFromBits(wide))
 			return exists
 		end 'directoryLimitRefused'
 
@@ -2841,15 +2841,15 @@
 				let (found, relative, unanchored) = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: wordAt(request, offset: requestDirectoryLengthOffset))
 				if unanchored != 0 then return systemFailure(failureStepDirectory, code: unanchored)
 				if relative 'relative'
-					freeUncounted(found)
+					freeUncounted(__Raw.addressFromBits(found))
 					return systemFailure(failureStepRelative, code: codeFileNotFound)
 				end 'relative'
 				if found == 0 then return systemFailure(failureStepProgram, code: codeFileNotFound)
 				application = widePathOfBytes(found, length: terminatedLength(found))
 				command = commandLineOfStart(found, blob: blob, argc: wordAt(request, offset: requestArgcOffset))
-				freeUncounted(found)
+				freeUncounted(__Raw.addressFromBits(found))
 			end 'program' else 'raw'
-				command = wideOfBytes(blob, length: tokenLengthAt(blob, offset: 0))
+				command = __Raw.addressBits(wideOfBytes(__Raw.addressFromBits(blob), length: tokenLengthAt(blob, offset: 0)))
 			end 'raw'
 			let opened = openRunStreams(request, run: run)
 			if opened != 0 'unopened'
@@ -2870,7 +2870,7 @@
 			var wideDirectory = noCurrentDirectory as Count
 			let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 			if directoryLength != 0 'directory'
-				wideDirectory = wideOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
+				wideDirectory = __Raw.addressBits(wideOfBytes(__Raw.addressFromBits(wordAt(request, offset: requestDirectoryOffset)), length: directoryLength))
 			end 'directory'
 			var creation = extendedStartupInfoPresent as Count
 			if guarded then creation = creation or createSuspended
@@ -2903,8 +2903,8 @@
 			end 'outside'
 			let refusedDirectory = directoryLimitRefused(win32, request: request)
 			freeStartTexts(application, command: command)
-			if wideEnvironment != noEnvironment then freeUncounted(wideEnvironment)
-			if wideDirectory != noCurrentDirectory then freeUncounted(wideDirectory)
+			if wideEnvironment != noEnvironment then freeUncounted(__Raw.addressFromBits(wideEnvironment))
+			if wideDirectory != noCurrentDirectory then freeUncounted(__Raw.addressFromBits(wideDirectory))
 			closeChildStreams(run, request: request)
 			let wait = waitOf(run)
 			let guard = wordAt(run, offset: runGuardOffset)
@@ -3057,8 +3057,8 @@
 				let byte = __Raw.loadByte(path, offset: at)
 				if byte != listQuoteByte then written = storeNextByte(entry, offset: written, value: byte)
 			end 'entry'
-			__Raw.storeByte(entry, offset: written, value: 0)
-			if written != 0 then return (entry, written)
+			__Raw.storeByte(__Raw.addressBits(entry), offset: written, value: 0)
+			if written != 0 then return (__Raw.addressBits(entry), written)
 			freeUncounted(entry)
 			return (0, 0)
 		end 'searchEntry'
@@ -3078,9 +3078,9 @@
 		function fullPathOf(wide Count) returns Count
 			let buffer = fullWidePath(wide, slack: 0)
 			if buffer == 0 then return 0
-			let path = utf8TerminatedOf(buffer, units: wideLength(buffer))
-			freeUncounted(buffer)
-			return path
+			let path = utf8TerminatedOf(__Raw.addressFromBits(buffer), units: wideLength(__Raw.addressFromBits(buffer)))
+			freeUncounted(__Raw.addressFromBits(buffer))
+			return __Raw.addressBits(path)
 		end 'fullPathOf'
 
 		// programIn is the file that a directory holds under a name and an extension (the working directory for no directory, no
@@ -3096,28 +3096,28 @@
 			let text = allocUncounted(__Raw.wrappingAdd(total, right: 1))
 			var at = 0 as Count
 			if directoryLength != 0 'directory'
-				copyBytes(directory, target: text, count: directoryLength)
+				copyBytes(__Raw.addressFromBits(directory), target: text, count: directoryLength)
 				at = storeNextByte(text, offset: directoryLength, value: pathSeparator)
 			end 'directory'
 			if nameLength != 0 'name'
-				copyBytes(name, target: __Raw.wrappingAdd(text, right: at), count: nameLength)
+				copyBytes(__Raw.addressFromBits(name), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(text), right: at)), count: nameLength)
 				at = __Raw.wrappingAdd(at, right: nameLength)
 			end 'name'
 			if extensionLength != 0 'extension'
-				copyBytes(extension, target: __Raw.wrappingAdd(text, right: at), count: extensionLength)
+				copyBytes(__Raw.addressFromBits(extension), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(text), right: at)), count: extensionLength)
 			end 'extension'
-			let probe = widePathOfBytes(text, length: total)
+			let probe = widePathOfBytes(__Raw.addressBits(text), length: total)
 			var matches = false
 			if let kind = try entryAt(probe, followLinks: true) 'there'
 				matches = (kind == modeKindDirectory) == wantDirectory
 			end 'there'
-			freeUncounted(probe)
+			freeUncounted(__Raw.addressFromBits(probe))
 			var found = 0 as Count
 			if matches 'file'
 				// The full path is read from the name as given, so that it is spelled without the extended prefix that the probe's
 				// form may carry: a batch file's command line names it (commandLineOfStart).
 				let wide = wideOfBytes(text, length: total)
-				found = fullPathOf(wide)
+				found = fullPathOf(__Raw.addressBits(wide))
 				freeUncounted(wide)
 			end 'file'
 			freeUncounted(text)
@@ -3140,13 +3140,13 @@
 		// pathExt).
 		function searchedExtensions() returns Count
 			var set = environmentText(extensionsVariable)
-			if set != noBox and terminatedLength(set) == 0 'empty'
+			if set != __Raw.nullAddress() and terminatedLength(__Raw.addressBits(set)) == 0 'empty'
 				freeUncounted(set)
-				set = noBox
+				set = __Raw.addressFromBits(noBox)
 			end 'empty'
 			var source = set
-			if source == noBox then source = cStringOfBytes(__Raw.stringBytes(defaultExtensions), length: __Raw.stringLength(defaultExtensions))
-			let length = terminatedLength(source)
+			if source == __Raw.nullAddress() then source = cStringOfBytes(__Raw.stringBytesAddress(defaultExtensions), length: __Raw.stringLength(defaultExtensions))
+			let length = terminatedLength(__Raw.addressBits(source))
 			// Each entry gains a dot at most, and the list holds no more entries than bytes.
 			let list = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: length), right: 1))
 			var written = 0 as Count
@@ -3155,16 +3155,16 @@
 				let stop = bytesStop(source, from: start, limit: length, sought: listSeparatorByte)
 				if stop != start 'present'
 					if written != 0 then written = storeNextByte(list, offset: written, value: listSeparatorByte)
-					if __Raw.loadByte(source, offset: start) as Count != extensionDotByte then written = storeNextByte(list, offset: written, value: extensionDotByte as Byte)
+					if __Raw.loadByte(__Raw.addressBits(source), offset: start) as Count != extensionDotByte then written = storeNextByte(list, offset: written, value: extensionDotByte as Byte)
 					let entryLength = __Raw.wrappingSub(stop, right: start)
-					copyBytes(__Raw.wrappingAdd(source, right: start), target: __Raw.wrappingAdd(list, right: written), count: entryLength)
+					copyBytes(__Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(source), right: start)), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(list), right: written)), count: entryLength)
 					written = __Raw.wrappingAdd(written, right: entryLength)
 				end 'present'
 				start = __Raw.wrappingAdd(stop, right: 1)
 			end 'entries'
-			__Raw.storeByte(list, offset: written, value: 0)
+			__Raw.storeByte(__Raw.addressBits(list), offset: written, value: 0)
 			freeUncounted(source)
-			return list
+			return __Raw.addressBits(list)
 		end 'searchedExtensions'
 
 		// foundIn is the program that a directory holds under a name (lp_windows.go, findExecutable): the name as given where it has
@@ -3177,7 +3177,7 @@
 			let extensionsLength = terminatedLength(extensions)
 			var start = 0 as Count
 			while start < extensionsLength 'extensions'
-				let stop = bytesStop(extensions, from: start, limit: extensionsLength, sought: listSeparatorByte)
+				let stop = bytesStop(__Raw.addressFromBits(extensions), from: start, limit: extensionsLength, sought: listSeparatorByte)
 				let found = programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: __Raw.wrappingAdd(extensions, right: start), extensionLength: __Raw.wrappingSub(stop, right: start), wantDirectory: false)
 				if found != 0 then return found
 				start = __Raw.wrappingAdd(stop, right: 1)
@@ -3191,15 +3191,15 @@
 		// directory's drive, and is refused for a directory on a share, which has none; any other is under the directory. It gives
 		// 0 where it refuses or where Windows gives the directory no full path, and the error, 0 with a path.
 		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count) returns (Count, Count)
-			if directoryLength == 0 or isAbsolutePath(name, length: length) then return (cStringOfBytes(name, length: length), 0)
-			let wide = wideOfBytes(directory, length: directoryLength)
-			let whole = fullPathOf(wide)
+			if directoryLength == 0 or isAbsolutePath(name, length: length) then return (__Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(name), length: length)), 0)
+			let wide = wideOfBytes(__Raw.addressFromBits(directory), length: directoryLength)
+			let whole = fullPathOf(__Raw.addressBits(wide))
 			var failure = 0 as Count
 			if whole == 0 then failure = win32Error()
 			freeUncounted(wide)
 			if holdStands(testRefuseAnchor) then failure = codeAccessDenied
 			if failure != 0 'unanchored'
-				freeUncounted(whole)
+				freeUncounted(__Raw.addressFromBits(whole))
 				return (0, failure)
 			end 'unanchored'
 			let wholeLength = terminatedLength(whole)
@@ -3209,20 +3209,20 @@
 				if startsWithDrive(whole, length: wholeLength, at: 0) and (drive or asciiCaseOffset) == ((__Raw.loadByte(whole, offset: 0) as Count) or asciiCaseOffset) 'same'
 					joined = joinedPath(whole, directoryLength: wholeLength, name: __Raw.wrappingAdd(name, right: drivePrefixBytes), nameLength: __Raw.wrappingSub(length, right: drivePrefixBytes))
 				end 'same' else 'other'
-					joined = cStringOfBytes(name, length: length)
+					joined = __Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(name), length: length))
 				end 'other'
 			end 'drive' else if isPathSeparator(__Raw.loadByte(name, offset: 0) as Count) 'rooted'
 				if not startsWithDrive(whole, length: wholeLength, at: 0) 'shared'
-					freeUncounted(whole)
+					freeUncounted(__Raw.addressFromBits(whole))
 					return (0, codeBadPathname)
 				end 'shared'
-				joined = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(drivePrefixBytes, right: length), right: 1))
-				storeJoined(joined, directory: whole, directoryLength: drivePrefixBytes, name: name, nameLength: length, separate: false)
+				joined = __Raw.addressBits(allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(drivePrefixBytes, right: length), right: 1)))
+				storeJoined(__Raw.addressFromBits(joined), directory: __Raw.addressFromBits(whole), directoryLength: drivePrefixBytes, name: __Raw.addressFromBits(name), nameLength: length, separate: false)
 				__Raw.storeByte(joined, offset: __Raw.wrappingAdd(drivePrefixBytes, right: length), value: 0)
 			end 'rooted' else 'under'
 				joined = joinedPath(whole, directoryLength: wholeLength, name: name, nameLength: length)
 			end 'under'
-			freeUncounted(whole)
+			freeUncounted(__Raw.addressFromBits(whole))
 			return (joined, 0)
 		end 'pathInDirectory'
 
@@ -3248,14 +3248,14 @@
 					let pathLength = terminatedLength(path)
 					found = foundIn(0, directoryLength: 0, name: path, nameLength: pathLength, extensions: extensions)
 					if found == 0 then found = programIn(0, directoryLength: 0, name: path, nameLength: pathLength, extension: 0, extensionLength: 0, wantDirectory: true)
-					freeUncounted(path)
+					freeUncounted(__Raw.addressFromBits(path))
 				end 'anchored'
 			end 'carried' else 'searched'
 				var held = 0 as Count
 				if not environmentIsSet(currentDirectoryVariable) then held = foundIn(0, directoryLength: 0, name: name, nameLength: length, extensions: extensions)
 				(found, relative) = walkedSearchPath(name, length: length, extensions: extensions, held: held)
 			end 'searched'
-			freeUncounted(extensions)
+			freeUncounted(__Raw.addressFromBits(extensions))
 			return (found, relative, failure)
 		end 'resolveProgram'
 	#endif
@@ -3264,7 +3264,7 @@
 		// forkLockMade is the address of the fork lock, the scheduler's word (schedForkLockOffset), which it makes when there is none yet:
 		// a spawn's, and on Linux an open's or a close's of a file open for writing, whose fd must be on the list a later clone reads.
 		function forkLockMade() returns Count
-			return __Raw.wrappingAdd(schedulerOf(__Raw.threadContext()), right: schedForkLockOffset)
+			return __Raw.wrappingAdd(__Raw.addressBits(schedulerOf(__Raw.addressFromBits(__Raw.threadContext()))), right: schedForkLockOffset)
 		end 'forkLockMade'
 
 		// Decoding a wait status: the low seven bits are the signal that ended the child, 0 when it exited, with its code in
@@ -3428,10 +3428,10 @@
 			let vector = allocUncounted(try (argc + 1) * wordBytes otherwise panic("too many arguments for memory"))
 			var offset = 0 as Count
 			for i in 0 upto argc 'tokens'
-				__Raw.storeWord(vector, offset: try i * wordBytes otherwise panic("too many arguments for memory"), value: __Raw.wrappingAdd(blob, right: offset))
+				__Raw.storeWord(__Raw.addressBits(vector), offset: try i * wordBytes otherwise panic("too many arguments for memory"), value: __Raw.wrappingAdd(blob, right: offset))
 				offset = __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(terminatedLength(__Raw.wrappingAdd(blob, right: offset)), right: 1))
 			end 'tokens'
-			return vector
+			return __Raw.addressBits(vector)
 		end 'argumentVector'
 
 		// environmentEntries is how many NAME=VALUE entries an environment block of a length holds: the NUL-ended texts before the empty
@@ -3449,7 +3449,7 @@
 		// childEnvironment is a new vector of the entries of a request's child, as the system's calls read an environment, which the
 		// caller frees once they return: those of the block that the request holds, or the process's own at this moment.
 		function childEnvironment(request Count) returns Count
-			if wordAt(request, offset: requestEnvironmentOwnOffset) == 0 then return environmentSnapshot()
+			if wordAt(request, offset: requestEnvironmentOwnOffset) == 0 then return __Raw.addressBits(environmentSnapshot())
 			let block = wordAt(request, offset: requestEnvironmentOffset)
 			return argumentVector(block, argc: environmentEntries(block, length: wordAt(request, offset: requestEnvironmentLengthOffset)))
 		end 'childEnvironment'
@@ -3563,14 +3563,14 @@
 		// Go has no counterpart: no process of its own outlives its starter to end what the starter left.
 		function programEndWatched(watchedAddress Count) returns Count
 			let scheduler = schedulerOfThread()
-			var stored = __Raw.loadAcquire(scheduler, offset: schedAnchorPipeOffset)
+			var stored = __Raw.loadAcquire(__Raw.addressBits(scheduler), offset: schedAnchorPipeOffset)
 			if stored == 0 'unmade'
 				var watched = 0 as Count
 				var held = 0 as Count
 				let failure = programEndMade(__Raw.addressOf(watched), heldAddress: __Raw.addressOf(held))
 				if failure != 0 then return failure
 				let fresh = __Raw.wrappingAdd(watched, right: 1)
-				stored = __Raw.compareExchange(scheduler, offset: schedAnchorPipeOffset, expected: 0, desired: fresh)
+				stored = __Raw.compareExchange(__Raw.addressBits(scheduler), offset: schedAnchorPipeOffset, expected: 0, desired: fresh)
 				if stored == 0 'won'
 					stored = fresh
 				end 'won' else 'lost'
@@ -3645,16 +3645,16 @@
 		let dotByteOfSegment = 0x2E as Byte
 
 		function searchEntryStop(path Count, from Count, limit Count) returns Count
-			return bytesStop(path, from: from, limit: limit, sought: searchPathSeparator)
+			return bytesStop(__Raw.addressFromBits(path), from: from, limit: limit, sought: searchPathSeparator)
 		end 'searchEntryStop'
 
 		// searchEntry is a new zero-terminated copy of the directory that the entry of PATH from from to stop names, the working
 		// directory for an empty one, as Go's LookPath reads it (lp_unix.go), and its length.
 		function searchEntry(path Count, from Count, to Count) returns (Count, Count)
 			let length = __Raw.wrappingSub(to, right: from)
-			if length != 0 then return (cStringOfBytes(__Raw.wrappingAdd(path, right: from), length: length), length)
+			if length != 0 then return (__Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(__Raw.wrappingAdd(path, right: from)), length: length)), length)
 			let workingLength = __Raw.stringLength(currentDirectoryEntry)
-			return (cStringOfBytes(__Raw.stringBytes(currentDirectoryEntry), length: workingLength), workingLength)
+			return (__Raw.addressBits(cStringOfBytes(__Raw.stringBytesAddress(currentDirectoryEntry), length: workingLength)), workingLength)
 		end 'searchEntry'
 
 		function isAbsolutePath(path Count, length Count) returns bool
@@ -3684,15 +3684,15 @@
 			if isAbsolutePath(path, length: length) then return (path, 0)
 			if holdStands(testRefuseAnchor) then return (0, errnoAccess)
 			let buffer = allocUncounted(pathRoomBytes)
-			let (failure, directoryLength) = currentDirectoryRead(buffer)
+			let (failure, directoryLength) = currentDirectoryRead(__Raw.addressBits(buffer))
 			if failure != 0 'unread'
 				freeUncounted(buffer)
 				return (0, failure)
 			end 'unread'
 			let skipped = pastDotSegments(path, length: length)
-			let whole = joinedPath(buffer, directoryLength: directoryLength, name: __Raw.wrappingAdd(path, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped))
+			let whole = joinedPath(__Raw.addressBits(buffer), directoryLength: directoryLength, name: __Raw.wrappingAdd(path, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped))
 			freeUncounted(buffer)
-			freeUncounted(path)
+			freeUncounted(__Raw.addressFromBits(path))
 			return (whole, 0)
 		end 'anchoredPath'
 
@@ -3701,7 +3701,7 @@
 		function programInEntry(directory Count, directoryLength Count, name Count, nameLength Count, extensions Count) returns (Count, bool)
 			let candidate = joinedPath(directory, directoryLength: directoryLength, name: name, nameLength: nameLength)
 			let mode = try programModeAt(candidate) otherwise 'none'
-				freeUncounted(candidate)
+				freeUncounted(__Raw.addressFromBits(candidate))
 				return (0, false)
 			end 'none'
 			let executable = mayExecute(candidate, mode: mode)
@@ -3715,11 +3715,11 @@
 		// it where the name is relative, the directory itself under the working directory where it is relative. Where that one
 		// cannot be read it gives 0 and why, which is 0 with a path.
 		function pathInDirectory(name Count, length Count, directory Count, directoryLength Count) returns (Count, Count)
-			if directoryLength == 0 or isAbsolutePath(name, length: length) then return (cStringOfBytes(name, length: length), 0)
+			if directoryLength == 0 or isAbsolutePath(name, length: length) then return (__Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(name), length: length)), 0)
 			let skipped = pastDotSegments(name, length: length)
 			let joined = joinedPath(directory, directoryLength: directoryLength, name: __Raw.wrappingAdd(name, right: skipped), nameLength: __Raw.wrappingSub(length, right: skipped))
 			let (whole, failure) = anchoredPath(joined)
-			if failure != 0 then freeUncounted(joined)
+			if failure != 0 then freeUncounted(__Raw.addressFromBits(joined))
 			return (whole, failure)
 		end 'pathInDirectory'
 
@@ -3751,13 +3751,13 @@
 			let (program, relative, unanchored) = resolveProgram(wordAt(request, offset: requestProgramOffset), length: wordAt(request, offset: requestProgramLengthOffset), directory: wordAt(request, offset: requestDirectoryOffset), directoryLength: directoryLength)
 			if unanchored != 0 then return systemFailure(failureStepDirectory, code: unanchored)
 			if relative 'relative'
-				freeUncounted(program)
+				freeUncounted(__Raw.addressFromBits(program))
 				return systemFailure(failureStepRelative, code: errnoNoEntry)
 			end 'relative'
 			if program == 0 then return systemFailure(failureStepProgram, code: errnoNoEntry)
 			let opened = openRunStreams(request, run: run)
 			if opened != 0 'unopened'
-				freeUncounted(program)
+				freeUncounted(__Raw.addressFromBits(program))
 				return opened
 			end 'unopened'
 			placeChildStreams(fieldAt(run, offset: runChildStreamsOffset), run: run, request: request)
@@ -3766,12 +3766,12 @@
 			let tracking = trackingAtHand()
 			if worker != noWorkerStart and tracking != trackOff then ownStartCounted(tracking, worker: worker)
 			var directory = noDirectory as Count
-			if directoryLength != 0 then directory = cStringOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
+			if directoryLength != 0 then directory = __Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(wordAt(request, offset: requestDirectoryOffset)), length: directoryLength))
 			let failure = launchChild(run, request: request, path: program, vector: vector, directory: directory, envp: envp)
-			if directory != noDirectory then freeUncounted(directory)
-			freeUncounted(envp)
-			freeUncounted(vector)
-			freeUncounted(program)
+			if directory != noDirectory then freeUncounted(__Raw.addressFromBits(directory))
+			freeUncounted(__Raw.addressFromBits(envp))
+			freeUncounted(__Raw.addressFromBits(vector))
+			freeUncounted(__Raw.addressFromBits(program))
 			closeChildStreams(run, request: request)
 			let wait = waitOf(run)
 			if failure != 0 'unlaunched'
@@ -3842,7 +3842,7 @@
 		// ends would keep the program from ending. One that the event queue refuses to watch is kept for the passes to look at, and on
 		// Linux the monitor (unwatchedKept). A test has each refused with testRefuseDetachedWatch.
 		function noteDetached(pid Count)
-			let watch = noEntry if testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseDetachedWatch) else eventProcessNew(pid)
+			let watch = noEntry if testHeld(schedulerOf(__Raw.addressFromBits(__Raw.threadContext())), bits: testRefuseDetachedWatch) else eventProcessNew(pid)
 			if watch == noEntry 'refused'
 				unwatchedKept(pid)
 			end 'refused' else 'watched'
@@ -3872,8 +3872,8 @@
 
 		// unwatchedKept puts a child on the record of the unwatched, until a pass or a look of the monitor's reaps it (unwatchedReaped).
 		function unwatchedKept(pid Count)
-			var record = __Raw.loadAcquire(onceRecord(), offset: schedUnwatchedOffset)
-			if record == 0 then record = keptOnce(schedUnwatchedOffset, made: keep(unwatchedRecordBytes), bytes: unwatchedRecordBytes)
+			var record = __Raw.loadAcquire(__Raw.addressBits(onceRecord()), offset: schedUnwatchedOffset)
+			if record == 0 then record = __Raw.addressBits(keptOnce(schedUnwatchedOffset, made: keep(unwatchedRecordBytes), bytes: unwatchedRecordBytes))
 			trackedPush(record, lockOffset: unwatchedLockOffset, listOffset: unwatchedListOffset, countOffset: unwatchedCountOffset, capacityOffset: unwatchedCapacityOffset, value: pid)
 		end 'unwatchedKept'
 
@@ -3882,11 +3882,11 @@
 		// it and none does once it was reaped, when the id may be another child's. The looks go from the record's end down, where an id put
 		// back lands on no index still to come.
 		function unwatchedReaped()
-			let record = __Raw.loadAcquire(onceRecord(), offset: schedUnwatchedOffset)
+			let record = __Raw.loadAcquire(__Raw.addressBits(onceRecord()), offset: schedUnwatchedOffset)
 			if record == 0 then return
-			lock(record, offset: unwatchedLockOffset)
+			lock(__Raw.addressFromBits(record), offset: unwatchedLockOffset)
 			var index = __Raw.loadWord(record, offset: unwatchedCountOffset)
-			unlock(record, offset: unwatchedLockOffset)
+			unlock(__Raw.addressFromBits(record), offset: unwatchedLockOffset)
 			while index != 0 'unwatched'
 				index = __Raw.wrappingSub(index, right: 1)
 				let pid = unwatchedTaken(record, index: index)
@@ -3896,14 +3896,14 @@
 
 		// unwatchedTaken takes the id at an index off the record of the unwatched, or gives noUnwatched where another pass left fewer.
 		function unwatchedTaken(record Count, index Count) returns Count
-			lock(record, offset: unwatchedLockOffset)
+			lock(__Raw.addressFromBits(record), offset: unwatchedLockOffset)
 			var pid = noUnwatched
 			if index < __Raw.loadWord(record, offset: unwatchedCountOffset) 'there'
 				let entries = __Raw.loadWord(record, offset: unwatchedListOffset)
 				pid = __Raw.loadWord(entries, offset: entriesBytes(index, each: wordBytes))
 				entriesRemoveAt(entries, counted: record, countOffset: unwatchedCountOffset, each: wordBytes, index: index)
 			end 'there'
-			unlock(record, offset: unwatchedLockOffset)
+			unlock(__Raw.addressFromBits(record), offset: unwatchedLockOffset)
 			return pid
 		end 'unwatchedTaken'
 
@@ -3916,7 +3916,7 @@
 			// owes the reap of a detached child and of a reaper let go, either of which may live as long as the program, and a thread
 			// for each would be held all that time.
 			function unwatchedLooked(now Count)
-				let record = __Raw.loadAcquire(onceRecord(), offset: schedUnwatchedOffset)
+				let record = __Raw.loadAcquire(__Raw.addressBits(onceRecord()), offset: schedUnwatchedOffset)
 				if record == 0 then return
 				if __Raw.wrappingSub(now, right: __Raw.loadWord(record, offset: unwatchedLookedAtOffset)) < scavengePeriodNanos then return
 				__Raw.storeWord(record, offset: unwatchedLookedAtOffset, value: now)

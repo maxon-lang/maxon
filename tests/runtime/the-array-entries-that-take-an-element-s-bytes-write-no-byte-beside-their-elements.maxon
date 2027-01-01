@@ -67,9 +67,9 @@ end 'times'
 // Fenced is an array in a room of its own, between two fences, and the model of its elements. high is the most elements it
 // has held.
 type Fenced
-	var box as Count
-	var room as Count
-	var model as Count
+	var box as __Address
+	var room as __Address
+	var model as __Address
 	var bytes as Count
 	var record as bool
 	var high as Count
@@ -79,8 +79,8 @@ type Fenced
 		let room = alloc(size)
 		fillBytes(room, count: size, value: fence)
 		let box = alloc(arrayHeaderBytes)
-		__Raw.storeWord(box, offset: arrayDataOffset, value: __Raw.wrappingAdd(room, right: fenceBytes))
-		__Raw.storeWord(box, offset: arrayCapacityOffset, value: roomElements)
+		__Raw.storeAddress(box, offset: arrayDataOffset, value: __Raw.displace(room, bytes: fenceBytes))
+		__Raw.storeWordAt(box, offset: arrayCapacityOffset, value: roomElements)
 		return Fenced{box: box, room: room, model: arrayWithOwnBox(), bytes: bytes, record: record, high: 0 as Count}
 	end 'make'
 
@@ -90,10 +90,10 @@ type Fenced
 		if length > high then high = length
 		let differs = differsFrom(box, model: model, bytes: bytes, record: record)
 		if not differs.isEmpty() then return "{call}: {differs}"
-		let data = __Raw.wrappingAdd(room, right: fenceBytes)
+		let data = __Raw.displace(room, bytes: fenceBytes)
 		if not fenced(room, count: fenceBytes) then return "{call}: the fence before the room"
 		let past = times(high, b: bytes)
-		if not fenced(__Raw.wrappingAdd(data, right: past), count: __Raw.wrappingSub(__Raw.wrappingAdd(times(roomElements, b: bytes), right: fenceBytes), right: past)) then return "{call}: a byte past the elements"
+		if not fenced(__Raw.displace(data, bytes: past), count: __Raw.wrappingSub(__Raw.wrappingAdd(times(roomElements, b: bytes), right: fenceBytes), right: past)) then return "{call}: a byte past the elements"
 		return "ok"
 	end 'check'
 
@@ -105,9 +105,9 @@ type Fenced
 end 'Fenced'
 
 // fenced is whether each of the count bytes from at holds the fence.
-function fenced(at Count, count Count) returns bool
+function fenced(at __Address, count Count) returns bool
 	for i in 0 upto count 'bytes'
-		if __Raw.loadByte(at, offset: i) != fence then return false
+		if __Raw.loadByteAt(at, offset: i) != fence then return false
 	end 'bytes'
 	return true
 end 'fenced'
@@ -120,21 +120,21 @@ function elementByte(value Count, place Count, record bool) returns Byte
 	return (__Raw.wrappingAdd(value, right: place) and 0xFF) as Byte
 end 'elementByte'
 
-function writeRecord(at Count, value Count, bytes Count)
+function writeRecord(at __Address, value Count, bytes Count)
 	for place in 0 upto bytes 'bytes'
-		__Raw.storeByte(at, offset: place, value: elementByte(value, place: place, record: true))
+		__Raw.storeByteAt(at, offset: place, value: elementByte(value, place: place, record: true))
 	end 'bytes'
 end 'writeRecord'
 
 // differsFrom is empty where the array holds the elements of the model, and else what differs first.
-function differsFrom(box Count, model Count, bytes Count, record bool) returns String
+function differsFrom(box __Address, model __Address, bytes Count, record bool) returns String
 	let length = arrayLength(model)
 	if arrayLength(box) != length then return "length {arrayLength(box)}, not {length}"
 	for i in 0 upto length 'elements'
-		let value = __Raw.loadWord(arrayElem(model, index: i), offset: 0)
+		let value = __Raw.loadWordAt(arrayElem(model, index: i), offset: 0)
 		let at = recordsElem(box, index: i, bytes: bytes)
 		for place in 0 upto bytes 'bytes'
-			if __Raw.loadByte(at, offset: place) != elementByte(value, place: place, record: record) then return "byte {place} of element {i} of {length}"
+			if __Raw.loadByteAt(at, offset: place) != elementByte(value, place: place, record: record) then return "byte {place} of element {i} of {length}"
 		end 'bytes'
 	end 'elements'
 	return ""
@@ -280,12 +280,12 @@ function growth(bytes Count) returns String
 			let length = arrayLength(box)
 			let used = times(length, b: bytes)
 			let spare = __Raw.wrappingSub(times(arrayCapacity(box), b: bytes), right: used)
-			fillBytes(__Raw.wrappingAdd(collectionData(box), right: used), count: spare, value: fence)
+			fillBytes(__Raw.displace(collectionData(box), bytes: used), count: spare, value: fence)
 			value = __Raw.wrappingAdd(value, right: testStep)
 			arrayInsertSized(box, index: 1, word: value, bytes: bytes)
 			arrayInsert(model, index: 1, element: value)
 			let past = __Raw.wrappingAdd(used, right: bytes)
-			if not fenced(__Raw.wrappingAdd(collectionData(box), right: past), count: __Raw.wrappingSub(spare, right: bytes)) then return "insert {i}: a byte past the elements"
+			if not fenced(__Raw.displace(collectionData(box), bytes: past), count: __Raw.wrappingSub(spare, right: bytes)) then return "insert {i}: a byte past the elements"
 			let differs = differsFrom(box, model: model, bytes: bytes, record: false)
 			if not differs.isEmpty() then return "insert {i}: {differs}"
 		end 'inserts'

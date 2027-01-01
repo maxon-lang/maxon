@@ -22,23 +22,23 @@ function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 		let blocker = greenSpawn(__Raw.codeAddress("testBlocker"))
-		greenReady(blocker)
+		greenReady(__Raw.addressFromBits(blocker))
 		_ = greenAwait(blocker)
 	#endif
 	return 0
 end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
-	function testBlocker(g Count) returns Count
+	function testBlocker(g __Address) returns Count
 		let scheduler = schedulerOfThread()
 		let other = greenSpawn(__Raw.codeAddress("testOther"))
 		let seen = alloc(testSeenBytes)
-		__Raw.storeWord(seen, offset: testSchedulerOffset, value: scheduler)
-		__Raw.storeWord(seen, offset: testRetakesOffset, value: __Raw.loadAcquire(scheduler, offset: schedRetakesOffset))
+		__Raw.storeAddress(seen, offset: testSchedulerOffset, value: scheduler)
+		__Raw.storeWordAt(seen, offset: testRetakesOffset, value: __Raw.loadAcquireAt(scheduler, offset: schedRetakesOffset))
 		// Queued on this processor, which another thread takes over with it.
-		greenReady(other)
+		greenReady(__Raw.addressFromBits(other))
 		enterBlocking()
-		watchOnThread(__Raw.codeAddress("testTaken"), argument: seen)
+		watchOnThread(__Raw.codeAddress("testTaken"), argument: __Raw.addressBits(seen))
 		let sum = testDeep(testDepth)
 		exitBlocking()
 		print("the monitor took the processor: {testTaken(seen) == set}\n")
@@ -48,12 +48,12 @@ end 'main'
 		return 0
 	end 'testBlocker'
 
-	function testOther(g Count) returns Count
+	function testOther(g __Address) returns Count
 		return testGrown(g, sum: testDeep(testDepth))
 	end 'testOther'
 
 	// testGrown is the sum, or 0 where the stack of the green thread is not as large as the calls that made it take.
-	function testGrown(g Count, sum Count) returns Count
+	function testGrown(g __Address, sum Count) returns Count
 		return sum if spanBytes(switchedStackSpan(g)) >= testGrownBytes else 0
 	end 'testGrown'
 
@@ -62,9 +62,9 @@ end 'main'
 	end 'testSay'
 
 	// testTaken is whether the monitor has taken a processor since the words that it is given were written.
-	function testTaken(seen Count) returns Count
-		let retakes = __Raw.loadAcquire(__Raw.loadWord(seen, offset: testSchedulerOffset), offset: schedRetakesOffset)
-		return set if retakes > __Raw.loadWord(seen, offset: testRetakesOffset) else unset
+	function testTaken(seen __Address) returns Count
+		let retakes = __Raw.loadAcquireAt(__Raw.loadAddress(seen, offset: testSchedulerOffset), offset: schedRetakesOffset)
+		return set if retakes > __Raw.loadWordAt(seen, offset: testRetakesOffset) else unset
 	end 'testTaken'
 
 	// testDeep adds up the levels of its calls, each of which keeps more words over the one below it than registers do.

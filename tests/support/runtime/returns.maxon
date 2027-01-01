@@ -33,36 +33,36 @@
 	// changeReturn changes the nearest return into the program's code that the chain of frame records from frame out holds, as an ask does
 	// that finds the green thread in a function of the runtime's whose record is at frame, and says whether it did.
 	export function changeReturn(frame Count) returns bool
-		let context = __Raw.threadContext()
+		let context = __Raw.threadContextRecord()
 		let instruction = framedAt(__Raw.codeAddress("parallelRunUpTo"))
 		let link = __Raw.frameBuffer(wordBytes)
 		__Raw.storeWord(link, offset: 0, value: instruction)
-		return stopAtReturn(context, g: __Raw.loadWord(context, offset: contextGreenOffset), instruction: instruction, stackPointer: frame, framePointer: frame, link: link)
+		return stopAtReturn(__Raw.addressBits(context), g: __Raw.addressBits(__Raw.loadAddress(context, offset: contextGreenOffset)), instruction: instruction, stackPointer: frame, framePointer: frame, link: link)
 	end 'changeReturn'
 
 	// stopAsReturned has the function whose frame record is own stop as it returns to the program's code.
 	export function stopAsReturned(own Count)
-		__Raw.storeRelease(greenCurrent(), offset: greenPreemptOffset, value: set)
+		__Raw.storeReleaseAt(greenCurrent(), offset: greenPreemptOffset, value: set)
 		if not changeReturn(own) then panic("no return of a function of the program's was changed")
 	end 'stopAsReturned'
 
 	// stopsTaken is how many stops every processor's green threads have taken.
 	export function stopsTaken() returns Count
-		return procSum(schedulerOfThread(), offset: procPreemptsOffset)
+		return procSum(__Raw.addressBits(schedulerOfThread()), offset: procPreemptsOffset)
 	end 'stopsTaken'
 
 	// countsKept has the scheduler keep the counts of preemption, and gives their record, and countsLeft has it keep none, so that the
 	// program does not write them as it ends, unless its environment asks for them.
-	export function countsKept() returns Count
+	export function countsKept() returns __Address
 		let kept = preemptCounts(schedulerOfThread())
-		if kept != 0 then return kept
+		if kept != __Raw.nullAddress() then return kept
 		let counts = keep(preemptCountsBytes)
-		__Raw.storeRelease(schedulerOfThread(), offset: schedPreemptCountsOffset, value: counts)
+		__Raw.storeAddressRelease(schedulerOfThread(), offset: schedPreemptCountsOffset, value: counts)
 		return counts
 	end 'countsKept'
 
 	export function countsLeft()
-		if not switchedOn(countPreemptsVariable) then __Raw.storeRelease(schedulerOfThread(), offset: schedPreemptCountsOffset, value: 0)
+		if not switchedOn(countPreemptsVariable) then __Raw.storeAddressRelease(schedulerOfThread(), offset: schedPreemptCountsOffset, value: __Raw.nullAddress())
 	end 'countsLeft'
 
 	// The record of the asks of a green thread: it, a word that ends them, and how many threads ask.
@@ -84,37 +84,37 @@
 
 	// asksBegun has a thread of the test's ask a green thread to stop again and again, wherever it is, and gives the record that ends
 	// them. Each ask has the test's watches look again, since what it changed is a state of the green thread that nothing tells.
-	export function asksBegun(g Count) returns Count
+	export function asksBegun(g Count) returns __Address
 		let asks = alloc(asksBytes)
-		__Raw.storeWord(asks, offset: asksOfOffset, value: g)
-		__Raw.storeWord(asks, offset: asksEndOffset, value: unset)
-		__Raw.storeWord(asks, offset: asksUnderWayOffset, value: set)
-		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("asking"), argument: asks)
+		__Raw.storeWordAt(asks, offset: asksOfOffset, value: g)
+		__Raw.storeWordAt(asks, offset: asksEndOffset, value: unset)
+		__Raw.storeWordAt(asks, offset: asksUnderWayOffset, value: set)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeOf("asking"), argument: asks)
 		return asks
 	end 'asksBegun'
 
-	export function asksEnded(asks Count)
-		__Raw.storeRelease(asks, offset: asksEndOffset, value: set)
-		watchUntil(__Raw.codeAddress("asksAreOver"), argument: asks)
+	export function asksEnded(asks __Address)
+		__Raw.storeReleaseAt(asks, offset: asksEndOffset, value: set)
+		watchUntil(__Raw.codeAddress("asksAreOver"), argument: __Raw.addressBits(asks))
 		free(asks)
 	end 'asksEnded'
 
-	function asksAreOver(asks Count) returns Count
-		return set if __Raw.loadAcquire(asks, offset: asksUnderWayOffset) == unset else unset
+	function asksAreOver(asks __Address) returns Count
+		return set if __Raw.loadAcquireAt(asks, offset: asksUnderWayOffset) == unset else unset
 	end 'asksAreOver'
 
-	function asking(context Count)
+	function asking(context __Address)
 		let asks = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
 		var longer = 0 as Count
-		while __Raw.loadAcquire(asks, offset: asksEndOffset) == unset 'asks'
-			askToStop(scheduler, g: __Raw.loadWord(asks, offset: asksOfOffset))
+		while __Raw.loadAcquireAt(asks, offset: asksEndOffset) == unset 'asks'
+			askToStop(__Raw.addressBits(scheduler), g: __Raw.loadWordAt(asks, offset: asksOfOffset))
 			testStateChanged(scheduler)
 			sleepMicros(context, micros: __Raw.wrappingAdd(askPauseMicros, right: longer))
 			longer = __Raw.wrappingAdd(longer, right: 1)
 			if longer == askPauses then longer = 0
 		end 'asks'
-		__Raw.storeRelease(asks, offset: asksUnderWayOffset, value: unset)
+		__Raw.storeReleaseAt(asks, offset: asksUnderWayOffset, value: unset)
 		testStateChanged(scheduler)
 		endTestThread(context)
 	end 'asking'

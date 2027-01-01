@@ -79,21 +79,21 @@
 			broker = brokerOpened(own, queue: queue)
 		end 'terminal'
 		// The answer that a start which waits for it reads (anchorHeard): the signal actions are set, and a broker has lent the terminal.
-		_ = sysWrite(anchorStartInput, data: buffer, length: anchorAnswerBytes)
+		_ = sysWrite(anchorStartInput, data: __Raw.addressBits(buffer), length: anchorAnswerBytes)
 		_ = unblockSignals(everySignal)
 		let events = allocUncounted(entriesBytes(anchorEventSlots, each: macosKeventBytes))
 		var started = false
 		while true 'serve'
-			let count = anchorEventsTaken(queue, events: events, waits: not started and not brokerWatches(broker), nanos: anchorLookNanos)
+			let count = anchorEventsTaken(queue, events: __Raw.addressBits(events), waits: not started and not brokerWatches(broker), nanos: anchorLookNanos)
 			if starterEnded() 'programEnded'
 				brokerOrphaned(broker)
 				groupEnded(own)
 				brokerOrphaned(broker)
 				__Raw.exitProcess(0)
 			end 'programEnded'
-			if broker != noBroker then brokerHears(broker, events: events, count: count)
-			if not started and inputEnded(anchorStartInput, buffer: buffer) 'started'
-				if broker != noBroker then brokerEnds(broker, events: events)
+			if broker != noBroker then brokerHears(broker, events: __Raw.addressBits(events), count: count)
+			if not started and inputEnded(anchorStartInput, buffer: __Raw.addressBits(buffer)) 'started'
+				if broker != noBroker then brokerEnds(broker, events: __Raw.addressBits(events))
 				closeFd(anchorStartInput)
 				started = true
 			end 'started'
@@ -123,8 +123,8 @@
 	// watchFor has the anchor's kqueue report a filter's event of an ident.
 	function watchFor(queue Count, filter Count, ident Count)
 		let change = allocUncounted(macosKeventBytes)
-		fillKevent(change, ident: ident, filter: filter, flags: macosEvAddClear, fflags: noFilterFlags, key: ident, data: noFilterData)
-		let made = checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: change, arg3: oneChange, arg4: noEvents, arg5: noKevents, arg6: noTimeout))
+		fillKevent(__Raw.addressBits(change), ident: ident, filter: filter, flags: macosEvAddClear, fflags: noFilterFlags, key: ident, data: noFilterData)
+		let made = checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: __Raw.addressBits(change), arg3: oneChange, arg4: noEvents, arg5: noKevents, arg6: noTimeout))
 		freeUncounted(change)
 		if failed(made) then panic("an anchor could not watch what it waits for")
 	end 'watchFor'
@@ -209,7 +209,7 @@
 	// runReaperOf is whether the process of an id is a run's anchor (anchorOf), the reaper of a run's tree on macOS.
 	function runReaperOf(pid Count) returns bool
 		let args = allocUncounted(procArgsBytes)
-		let anchor = anchorOf(pid, buffer: args)
+		let anchor = anchorOf(pid, buffer: __Raw.addressBits(args))
 		freeUncounted(args)
 		return anchor
 	end 'runReaperOf'
@@ -258,10 +258,10 @@
 		if unread == 0 'read'
 			let told = argumentCountOf(pid)
 			let asStarted = failed(told) or told == count
-			return (HeldImage.programs if sameIdentity(seen, second: identity) and asStarted else HeldImage.another, 0)
+			return (HeldImage.programs if sameIdentity(__Raw.addressFromBits(seen), second: __Raw.addressFromBits(identity)) and asStarted else HeldImage.another, 0)
 		end 'read'
 		let look = allocUncounted(stopLookBytes)
-		let live = lookLive(pidLook(pid, look: look))
+		let live = lookLive(pidLook(pid, look: __Raw.addressBits(look)))
 		freeUncounted(look)
 		return (HeldImage.untold if live else HeldImage.ended, unread)
 	end 'heldImage'
@@ -273,20 +273,20 @@
 		let stat = newStat()
 		let statted = statCString(path, stat: stat, followLinks: true)
 		storeIdentity(stat, identity: found)
-		freeUncounted(stat)
+		freeUncounted(__Raw.addressFromBits(stat))
 		if failed(statted) then return errnoOf(statted) == macosEnoent or errnoOf(statted) == macosEnotdir
-		return not sameIdentity(found, second: identity)
+		return not sameIdentity(__Raw.addressFromBits(found), second: __Raw.addressFromBits(identity))
 	end 'leadsElsewhere'
 
 	// volumePath is a new zero-terminated path of the file of an identity in volumeRoot.
 	function volumePath(identity Count) returns Count
 		let path = allocUncounted(macosPathBytes)
 		let rootLength = __Raw.stringLength(volumeRoot)
-		copyBytes(__Raw.stringBytes(volumeRoot), target: path, count: rootLength)
+		copyBytes(__Raw.stringBytesAddress(volumeRoot), target: path, count: rootLength)
 		let deviceEnd = storeNextDecimal(path, offset: rootLength, n: __Raw.loadWord(identity, offset: identityDeviceOffset))
 		let inodeAt = storeNextByte(path, offset: deviceEnd, value: volumeSeparator)
-		_ = storedDecimal(fieldAt(path, offset: inodeAt), value: __Raw.loadWord(identity, offset: identityInodeOffset))
-		return path
+		_ = storedDecimal(fieldAt(__Raw.addressBits(path), offset: inodeAt), value: __Raw.loadWord(identity, offset: identityInodeOffset))
+		return __Raw.addressBits(path)
 	end 'volumePath'
 
 	// imageName is a new zero-terminated copy of the best name there is of this program's image, its anchor's first argument and the
@@ -294,9 +294,9 @@
 	// or where it has none, the path of its identity.
 	function imageName(byIdentity Count) returns Count
 		var length = 0 as Count
-		let path = executableText(__Raw.addressOf(length))
-		if path != noBox then return path
-		return cStringOfBytes(byIdentity, length: cLength(byIdentity))
+		let path = executableText(__Raw.localAddress(length))
+		if path != __Raw.nullAddress() then return __Raw.addressBits(path)
+		return __Raw.addressBits(cStringOfBytes(__Raw.addressFromBits(byIdentity), length: cLength(__Raw.addressFromBits(byIdentity))))
 	end 'imageName'
 
 	// anchorImageStarted starts an anchor of this program's image and of no other, held at its entry (anchorLetRun). It is started by the
@@ -372,15 +372,15 @@
 		if imageIdentity(osProcessId(), identity: identity) != 0 then panic("this program's own image could not be read")
 		let byIdentity = volumePath(identity)
 		let name = imageName(byIdentity)
-		let vector = anchorVector(viewOf(name, length: cLength(name), ascii: false), brokers: brokers)
-		freeUncounted(name)
+		let vector = anchorVector(viewOf(__Raw.addressFromBits(name), length: cLength(__Raw.addressFromBits(name)), ascii: false), brokers: brokers)
+		freeUncounted(__Raw.addressFromBits(name))
 		let notes = keyNotesWriter() if brokers else noFd
 		let lend = lendNoted(channel) if brokers else noLend
 		var pid = 0 as Count
 		var byPath = 0 as Count
 		let failure = anchorImageStarted(identity, byIdentity: byIdentity, vector: vector, input: programEnd, start: anchorsEnd, output: notes, count: anchorCount(brokers), pidAddress: __Raw.addressOf(pid), byPathAddress: __Raw.addressOf(byPath))
-		freeUncounted(vector)
-		freeUncounted(byIdentity)
+		freeUncounted(__Raw.addressFromBits(vector))
+		freeUncounted(__Raw.addressFromBits(byIdentity))
 		closeFd(anchorsEnd)
 		if failure != 0 'unstarted'
 			lendOver(channel)
@@ -428,12 +428,12 @@
 		let actions = allocUncounted(macosSpawnObjectBytes)
 		let attributes = allocUncounted(macosSpawnObjectBytes)
 		var pid = 0 as Count
-		var error = spawnObjects(actions, attributes: attributes)
+		var error = spawnObjects(__Raw.addressBits(actions), attributes: __Raw.addressBits(attributes))
 		if error == 0 'made'
-			error = firstFailure(0, result: addPlaced(actions, fd: input, at: anchorInput))
-			error = firstFailure(error, result: addPlaced(actions, fd: null if output == noFd else output, at: anchorStandardOutput))
-			error = firstFailure(error, result: addPlaced(actions, fd: null, at: anchorStandardError))
-			error = firstFailure(error, result: addPlaced(actions, fd: start, at: anchorStartInput))
+			error = firstFailure(0, result: addPlaced(__Raw.addressBits(actions), fd: input, at: anchorInput))
+			error = firstFailure(error, result: addPlaced(__Raw.addressBits(actions), fd: null if output == noFd else output, at: anchorStandardOutput))
+			error = firstFailure(error, result: addPlaced(__Raw.addressBits(actions), fd: null, at: anchorStandardError))
+			error = firstFailure(error, result: addPlaced(__Raw.addressBits(actions), fd: start, at: anchorStartInput))
 			var flags = groupSpawnFlags
 			var defaults = defaultSignals()
 			var blocked = everySignal
@@ -442,13 +442,13 @@
 				defaults = defaults or signalSetBit(macosSighup)
 				blocked = blocked xor signalSetBit(macosSighup)
 			end 'ending'
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: flags))
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: group))
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigmask", arg1: attributes, arg2: __Raw.addressOf(blocked)))
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: __Raw.addressBits(attributes), arg2: flags))
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: __Raw.addressBits(attributes), arg2: group))
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: __Raw.addressBits(attributes), arg2: __Raw.addressOf(defaults)))
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigmask", arg1: __Raw.addressBits(attributes), arg2: __Raw.addressOf(blocked)))
 			var noVariables = 0 as Count
-			if error == 0 then error = spawnProgram(path, actions: actions, attributes: attributes, vector: vector, envp: __Raw.addressOf(noVariables), pidAddress: __Raw.addressOf(pid))
-			spawnObjectsDestroy(actions, attributes: attributes)
+			if error == 0 then error = spawnProgram(path, actions: __Raw.addressBits(actions), attributes: __Raw.addressBits(attributes), vector: vector, envp: __Raw.addressOf(noVariables), pidAddress: __Raw.addressOf(pid))
+			spawnObjectsDestroy(__Raw.addressBits(actions), attributes: __Raw.addressBits(attributes))
 		end 'made'
 		freeUncounted(actions)
 		freeUncounted(attributes)
@@ -461,10 +461,10 @@
 	// (eventSocketPair), stores its read and write ends at two addresses, and says whether the system made it.
 	function pipeMade(readerAddress Count, writerAddress Count, answered bool) returns bool
 		let ends = allocUncounted(wordsBytes(2))
-		let made = eventSocketPair(ends) if answered else eventPipe(ends)
+		let made = eventSocketPair(__Raw.addressBits(ends)) if answered else eventPipe(__Raw.addressBits(ends))
 		if made 'made'
-			__Raw.storeWord(readerAddress, offset: 0, value: __Raw.loadWord(ends, offset: 0))
-			__Raw.storeWord(writerAddress, offset: 0, value: __Raw.loadWord(ends, offset: wordBytes))
+			__Raw.storeWord(readerAddress, offset: 0, value: __Raw.loadWord(__Raw.addressBits(ends), offset: 0))
+			__Raw.storeWord(writerAddress, offset: 0, value: __Raw.loadWord(__Raw.addressBits(ends), offset: wordBytes))
 		end 'made'
 		freeUncounted(ends)
 		return made
@@ -549,10 +549,10 @@
 		if not ending and stateOf(pid) != stateZombie then return false
 		if not leaderHoldsGroup(pid) then return false
 		let record = treesRecord()
-		lock(record, offset: treesLockOffset)
+		lock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		let list = __Raw.loadWord(record, offset: heldZombiesListOffset)
 		if list == heldZombiesSettled 'settled'
-			unlock(record, offset: treesLockOffset)
+			unlock(__Raw.addressFromBits(record), offset: treesLockOffset)
 			return false
 		end 'settled'
 		var held = list
@@ -561,7 +561,7 @@
 			armReapTimer()
 		end 'first'
 		__Raw.storeWord(record, offset: heldZombiesListOffset, value: idsWithWord(held, value: pid))
-		unlock(record, offset: treesLockOffset)
+		unlock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		return true
 	end 'heldZombieDeferred'
 
@@ -580,7 +580,7 @@
 		for i in 0 upto idsCount(list) 'zombies'
 			orphanReap(heldZombieAt(list, index: i))
 		end 'zombies'
-		freeUncounted(list)
+		freeUncounted(__Raw.addressFromBits(list))
 	end 'heldZombiesLook'
 
 	// heldZombiesAtExit settles the held zombies once main has returned: no zombie is held from then on, the reap timer of a list it
@@ -597,15 +597,15 @@
 			let pid = heldZombieAt(list, index: i)
 			if not leaderHoldsGroup(pid) then orphanWaited(pid)
 		end 'zombies'
-		freeUncounted(list)
+		freeUncounted(__Raw.addressFromBits(list))
 	end 'heldZombiesAtExit'
 
 	// heldZombiesTaken takes the list word of the held zombies under the lock, leaving after in its place, and gives it.
 	function heldZombiesTaken(record Count, after Count) returns Count
-		lock(record, offset: treesLockOffset)
+		lock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		let list = __Raw.loadWord(record, offset: heldZombiesListOffset)
 		if list != heldZombiesSettled then __Raw.storeWord(record, offset: heldZombiesListOffset, value: after)
-		unlock(record, offset: treesLockOffset)
+		unlock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		return list
 	end 'heldZombiesTaken'
 
@@ -617,7 +617,7 @@
 	function treesRecord() returns Count
 		let made = treesMade()
 		if made != noTreesRecord then return made
-		return keptOnce(schedTreesOffset, made: keep(treesRecordBytes), bytes: treesRecordBytes)
+		return __Raw.addressBits(keptOnce(schedTreesOffset, made: keep(treesRecordBytes), bytes: treesRecordBytes))
 	end 'treesRecord'
 
 	// treesMade is the program's record of its trees where it has made one (treesRecord), and else noTreesRecord: a program that has
@@ -625,7 +625,7 @@
 	// that finds none makes none, since the making (schedulerOf) links the scheduler into every program that reaches the reader, an end
 	// of a tree among them.
 	function treesMade() returns Count
-		let scheduler = schedulerOfThread()
+		let scheduler = __Raw.addressBits(schedulerOfThread())
 		if scheduler == noScheduler then return noTreesRecord
 		return __Raw.loadAcquire(scheduler, offset: schedTreesOffset)
 	end 'treesMade'
@@ -635,20 +635,20 @@
 	// mark it (anchorOf), go with its exit, and its zombie holds its run's group while a member lives (heldZombieDeferred).
 	function anchorKept(pid Count, unique Count)
 		let record = treesRecord()
-		lock(record, offset: treesLockOffset)
+		lock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		let slot = trackedSlot(record, listOffset: anchorsListOffset, countOffset: anchorsCountOffset, capacityOffset: anchorsCapacityOffset, each: holderEntryBytes)
 		__Raw.storeWord(slot, offset: holderGroupOffset, value: pid)
 		__Raw.storeWord(slot, offset: holderUniqueOffset, value: unique)
-		unlock(record, offset: treesLockOffset)
+		unlock(__Raw.addressFromBits(record), offset: treesLockOffset)
 	end 'anchorKept'
 
 	// anchorReaped takes a child that a wait reaped off the program's record of its anchors: its id is free from then.
 	function anchorReaped(pid Count)
 		let record = treesMade()
 		if record == noTreesRecord then return
-		lock(record, offset: treesLockOffset)
+		lock(__Raw.addressFromBits(record), offset: treesLockOffset)
 		entriesRemove(__Raw.loadWord(record, offset: anchorsListOffset), counted: record, countOffset: anchorsCountOffset, each: holderEntryBytes, value: pid)
-		unlock(record, offset: treesLockOffset)
+		unlock(__Raw.addressFromBits(record), offset: treesLockOffset)
 	end 'anchorReaped'
 
 	// anchorsHeld is a list of heldGroupsOf with an entry added for the group of each anchor in the program's record of its anchors,

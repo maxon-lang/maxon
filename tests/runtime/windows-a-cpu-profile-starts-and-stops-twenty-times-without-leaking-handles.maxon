@@ -39,7 +39,7 @@ end 'main'
 #if os(Windows)
 	function testStopDuringTickAndTwentyCycles()
 		let scheduler = schedulerOfThread()
-		let profile = __Raw.cpuProfileAddress()
+		let profile = __Raw.addressFromBits(__Raw.cpuProfileAddress())
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		let warmWorkers = computersStarted(words)
@@ -51,13 +51,13 @@ end 'main'
 		// Test stop during an in-progress tick using testHoldTickWake.
 		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
 		sourcedCpuProfileBegun(testHeldPath, rate: testRate)
-		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
 		let runningMark = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset)
 		let stopper = lotStarted(__Raw.codeAddress("testStopper"), argument: words, count: 1)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileThreadsMarkOffset), was: runningMark), withinNanos: 2000000000) then panic("stopper never cleared profile mark")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.addressFromBits(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileThreadsMarkOffset)), was: runningMark), withinNanos: 2000000000) then panic("stopper never cleared profile mark")
 		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		_ = lotAwaited(stopper, count: 1)
-		let stopDuringTickOk = __Raw.loadAcquire(words, offset: testStoppedOkOffset) == set
+		let stopDuringTickOk = __Raw.loadAcquireAt(words, offset: testStoppedOkOffset) == set
 		fileRemoved(testHeldPath)
 		awaitProfileThreadsGone(profile)
 		computersEnded(warmWorkers, words: words)
@@ -69,11 +69,11 @@ end 'main'
 			sourcedCpuProfileBegun(testPath, rate: testRate)
 			computesUntilWritten(profile)
 			let (file, length) = cpuProfileEnded(testPath)
-			let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-			let past = __Raw.wrappingAdd(file, right: length)
+			let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+			let past = __Raw.displace(file, bytes: length)
 			let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 			let lost = lostTold(first, past: past)
-			let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+			let due = __Raw.loadWordAt(profile, offset: cpuProfileTickDueOffset)
 			if __Raw.wrappingAdd(taken, right: lost) != due 'mismatch'
 				print("cycle {i}: taken {taken}, lost {lost}, due {due}\n")
 				allCyclesOk = false
@@ -91,15 +91,15 @@ end 'main'
 		if baseAfter != baseBefore then print("handles before {handlesBefore} (sched {schedBefore}), after {handlesAfter} (sched {schedAfter})\n")
 	end 'testStopDuringTickAndTwentyCycles'
 
-	function testStopper(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testStopper(g __Address) returns Count
+		let words = greenArgument(__Raw.addressBits(g), index: 0)
 		let (stopped, osError) = stopCpuProfile()
 		if stopped == CpuProfileStop.completed and osError == 0 then __Raw.storeRelease(words, offset: testStoppedOkOffset, value: set)
 		return 0
 	end 'testStopper'
 
-	function testComputeWorker(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testComputeWorker(g __Address) returns Count
+		let words = greenArgument(__Raw.addressBits(g), index: 0)
 		var acc = 1 as Count
 		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
 			for _ in 0 upto 1000 'burst'
@@ -113,20 +113,20 @@ end 'main'
 	end 'testComputeWorker'
 
 	// computersStarted is a lot of two green threads that compute until computersEnded.
-	function computersStarted(words Count) returns Count
-		__Raw.storeRelease(words, offset: testStopOffset, value: unset)
+	function computersStarted(words __Address) returns __Address
+		__Raw.storeReleaseAt(words, offset: testStopOffset, value: unset)
 		return lotStarted(__Raw.codeAddress("testComputeWorker"), argument: words, count: 2)
 	end 'computersStarted'
 
-	function computersEnded(lot Count, words Count)
-		__Raw.storeRelease(words, offset: testStopOffset, value: set)
+	function computersEnded(lot __Address, words __Address)
+		__Raw.storeReleaseAt(words, offset: testStopOffset, value: set)
 		_ = lotAwaited(lot, count: 2)
 	end 'computersEnded'
 
 	// handlesAtRest is how many handles the process holds, and how many of them are those that the scheduler's
 	// threads keep, both read with every other thread parked and the monitor held, so that no thread is born between the two
 	// reads or stands in a birth at them.
-	function handlesAtRest(scheduler Count) returns (Count, Count)
+	function handlesAtRest(scheduler __Address) returns (Count, Count)
 		holdMonitor(scheduler)
 		if not othersParkedUntil(2000000000) then panic("the other threads never came to rest")
 		let ofScheduler = schedulerHandles(scheduler)
@@ -135,21 +135,21 @@ end 'main'
 		return (handles, ofScheduler)
 	end 'handlesAtRest'
 
-	function awaitProfileThreadsGone(profile Count)
-		let ticker = __Raw.loadWord(profile, offset: cpuProfileTickerOffset)
-		if ticker != noThread and not lookUntil(UnsignalledState.goneFromContext(ticker, number: threadNumber(ticker)), withinNanos: 2000000000) then panic("ticker thread never exited")
-		let writer = __Raw.loadWord(profile, offset: cpuProfileWriterOffset)
-		if writer != noThread and not lookUntil(UnsignalledState.goneFromContext(writer, number: threadNumber(writer)), withinNanos: 2000000000) then panic("writer thread never exited")
+	function awaitProfileThreadsGone(profile __Address)
+		let ticker = __Raw.loadAddress(profile, offset: cpuProfileTickerOffset)
+		if ticker != __Raw.nullAddress() and not lookUntil(UnsignalledState.goneFromContext(ticker, number: threadNumber(ticker)), withinNanos: 2000000000) then panic("ticker thread never exited")
+		let writer = __Raw.loadAddress(profile, offset: cpuProfileWriterOffset)
+		if writer != __Raw.nullAddress() and not lookUntil(UnsignalledState.goneFromContext(writer, number: threadNumber(writer)), withinNanos: 2000000000) then panic("writer thread never exited")
 	end 'awaitProfileThreadsGone'
 
-	function schedulerHandles(scheduler Count) returns Count
+	function schedulerHandles(scheduler __Address) returns Count
 		var count = 0 as Count
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			if __Raw.loadAcquire(thread, offset: contextThreadOffset) != 0 then count = __Raw.wrappingAdd(count, right: 1)
-			let block = __Raw.loadWord(thread, offset: contextBlockOffset)
-			if block != 0 and __Raw.loadWord(block, offset: threadBlockSemaOffset) != 0 then count = __Raw.wrappingAdd(count, right: 1)
-			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+		var thread = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
+			if __Raw.loadAcquireAt(thread, offset: contextThreadOffset) != 0 then count = __Raw.wrappingAdd(count, right: 1)
+			let block = __Raw.loadAddress(thread, offset: contextBlockOffset)
+			if block != __Raw.nullAddress() and __Raw.loadWordAt(block, offset: threadBlockSemaOffset) != 0 then count = __Raw.wrappingAdd(count, right: 1)
+			thread = __Raw.loadAddressAcquire(thread, offset: contextAllNextOffset)
 		end 'threads'
 		return count
 	end 'schedulerHandles'
@@ -161,9 +161,9 @@ end 'main'
 	end 'handlesOpen'
 
 	// computesUntilWritten computes until the profile that runs has written a record, which its ticker has then sampled.
-	function computesUntilWritten(profile Count)
+	function computesUntilWritten(profile __Address)
 		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testSampleNanos)
-		while __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) <= mxcpuHeaderBytes 'computes'
+		while __Raw.loadAcquireAt(profile, offset: cpuProfileWrittenOffset) <= mxcpuHeaderBytes 'computes'
 			if monotonicNanos() >= deadline then panic("no sample of a profile was written")
 			procyield(100)
 		end 'computes'

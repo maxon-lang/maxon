@@ -12,17 +12,17 @@
 function main() returns ExitCode
 	let context = __Raw.threadContext()
 	let scheduler = schedulerOfThread()
-	let proc = runningProc(context)
+	let proc = runningProc(__Raw.addressFromBits(context))
 	// Nothing stops main, and no round of the monitor's comes to wait for the lock.
 	keepThread(scheduler)
 	drainFreeRecords(scheduler, proc: proc)
 	let held = schedulerLockHeld(scheduler)
 	let before = recordsCarved(scheduler)
-	let first = newGreen(context, code: __Raw.codeAddress("neverRuns"), kind: greenAwaited)
+	let first = __Raw.addressFromBits(newGreen(context, code: __Raw.codeAddress("neverRuns"), kind: greenAwaited))
 	let carved = recordsCarved(scheduler) == __Raw.wrappingAdd(before, right: 1)
 	// The processor's own list is empty, so the next is the scheduler's.
-	putFreeGreen(scheduler, proc: noProc, g: first)
-	let second = newGreen(context, code: __Raw.codeAddress("neverRuns"), kind: greenAwaited)
+	putFreeGreen(scheduler, proc: __Raw.nullAddress(), g: first)
+	let second = __Raw.addressFromBits(newGreen(context, code: __Raw.codeAddress("neverRuns"), kind: greenAwaited))
 	let taken = second == first and recordsCarved(scheduler) == __Raw.wrappingAdd(before, right: 1)
 	putFreeGreen(scheduler, proc: proc, g: second)
 	let unwaited = schedulerLockFreed(held)
@@ -33,15 +33,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function recordsCarved(scheduler Count) returns Count
-	return __Raw.loadAcquire(scheduler, offset: schedRecordsCarvedOffset)
+function recordsCarved(scheduler __Address) returns Count
+	return __Raw.loadAcquireAt(scheduler, offset: schedRecordsCarvedOffset)
 end 'recordsCarved'
 
 // drainFreeRecords takes every free record that the processor and the scheduler list, and one new one.
-function drainFreeRecords(scheduler Count, proc Count)
+function drainFreeRecords(scheduler __Address, proc __Address)
 	let before = recordsCarved(scheduler)
 	while recordsCarved(scheduler) == before 'free'
-		_ = takeFreeGreen(scheduler, proc: proc)
+		_ = takeFreeGreen(__Raw.addressBits(scheduler), proc: __Raw.addressBits(proc))
 	end 'free'
 end 'drainFreeRecords'
 

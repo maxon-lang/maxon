@@ -47,7 +47,7 @@ end 'main'
 		let scheduler = schedulerOfThread()
 		let profile = __Raw.cpuProfileAddress()
 		_ = schedPin()
-		let words = workerStarted(scheduler, code: __Raw.codeAddress("testSuspendedWorker"))
+		let words = workerStarted(scheduler, code: __Raw.codeOf("testSuspendedWorker"))
 		// Main is out of the profiles until this one has ended, so that no loss of its own passes for the worker's.
 		let context = __Raw.threadContext()
 		leaveProfiles(context)
@@ -57,18 +57,18 @@ end 'main'
 		// The word of the ticker's losses says nothing here, since the next sample of any thread empties it: a tick is over once the ticker
 		// stands at its next wake.
 		awaitTickWake(scheduler)
-		let worker = __Raw.loadAcquire(words, offset: testContextOffset)
+		let worker = __Raw.loadAddressAcquire(words, offset: testContextOffset)
 		let used = workerUse(worker)
 		while __Raw.wrappingSub(workerUse(worker), right: used) < testDuePeriods * (nanosPerSecond / testRate) 'runs'
 			procyield(100)
 		end 'runs'
 		let handle = workerSuspended(words)
-		let countBefore = __Raw.loadAcquire(words, offset: testCounterOffset)
+		let countBefore = __Raw.loadAcquireAt(words, offset: testCounterOffset)
 		testHoldsChange(scheduler, clear: testTickWakeHeld, add: 0)
 		awaitTickWake(scheduler)
 		let dueBefore = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
 		// The next tick is held in the sample of a second worker, which is then suspended as the first is, so that neither runs.
-		let otherWords = workerStarted(scheduler, code: __Raw.codeAddress("testSampledWorker"))
+		let otherWords = workerStarted(scheduler, code: __Raw.codeOf("testSampledWorker"))
 		testHoldsChange(scheduler, clear: 0, add: testHoldSample)
 		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		if not lookUntil(UnsignalledState.handlerHeld(testSampleHeld), withinNanos: testTimeoutNanos) then panic("the second worker was not sampled")
@@ -85,17 +85,17 @@ end 'main'
 		let longTickPeriods = longTick / (nanosPerSecond / testRate)
 		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		let (file, length) = cpuProfileEnded(testPath)
-		joinProfiles(context, scheduler: scheduler)
-		let countWhileSuspended = __Raw.loadAcquire(words, offset: testCounterOffset)
+		joinProfiles(context, scheduler: __Raw.addressBits(scheduler))
+		let countWhileSuspended = __Raw.loadAcquireAt(words, offset: testCounterOffset)
 		workerResumed(handle)
 		workerResumed(otherHandle)
 		// Verify worker resumes and makes forward progress before stopping it.
-		let advanced = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testCounterOffset), was: countWhileSuspended), withinNanos: 2000000000)
+		let advanced = lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testCounterOffset), was: countWhileSuspended), withinNanos: 2000000000)
 		workerStopped(words)
 		workerStopped(otherWords)
 		_ = schedUnpin()
-		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
-		let past = __Raw.wrappingAdd(file, right: length)
+		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
@@ -119,26 +119,26 @@ end 'main'
 		fileRemoved(testPath)
 	end 'testSecondSuspender'
 
-	function workerUse(worker Count) returns Count
-		return try useOfThread(worker) otherwise panic("the system did not say how long the worker has run")
+	function workerUse(worker __Address) returns Count
+		return try useOfThread(__Raw.addressBits(worker)) otherwise panic("the system did not say how long the worker has run")
 	end 'workerUse'
 
-	function awaitTickWake(scheduler Count)
-		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
+	function awaitTickWake(scheduler __Address)
+		holdUntil(__Raw.addressBits(scheduler), hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
 	end 'awaitTickWake'
 
 	// workerStarted starts a worker, and gives its words once it computes.
-	function workerStarted(scheduler Count, code Count) returns Count
+	function workerStarted(scheduler __Address, code __Code) returns __Address
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		_ = startTestThread(scheduler, code: code, argument: words)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: 2000000000) then panic("worker never stored context")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testContextOffset), was: 0), withinNanos: 2000000000) then panic("worker never stored context")
 		return words
 	end 'workerStarted'
 
 	// workerSuspended suspends a worker, and gives its thread's handle.
-	function workerSuspended(words Count) returns Count
-		let handle = __Raw.loadAcquire(__Raw.loadAcquire(words, offset: testContextOffset), offset: contextThreadOffset)
+	function workerSuspended(words __Address) returns Count
+		let handle = __Raw.loadAcquireAt(__Raw.loadAddressAcquire(words, offset: testContextOffset), offset: contextThreadOffset)
 		if handle == 0 then panic("worker has no thread handle")
 		if dword(__Raw.callImport1("SuspendThread", arg1: handle)) == suspendFailed then panic("SuspendThread failed")
 		return handle
@@ -148,32 +148,32 @@ end 'main'
 		if dword(__Raw.callImport1("ResumeThread", arg1: handle)) == resumeFailed then panic("ResumeThread failed")
 	end 'workerResumed'
 
-	function workerStopped(words Count)
-		__Raw.storeRelease(words, offset: testStopOffset, value: set)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("worker never stopped")
+	function workerStopped(words __Address)
+		__Raw.storeReleaseAt(words, offset: testStopOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("worker never stopped")
 	end 'workerStopped'
 
-	function testSuspendedWorker(context Count)
+	function testSuspendedWorker(context __Address)
 		computesUntilStopped(context)
 		endTestThread(context)
 	end 'testSuspendedWorker'
 
-	function testSampledWorker(context Count)
+	function testSampledWorker(context __Address)
 		computesUntilStopped(context)
 		endTestThread(context)
 	end 'testSampledWorker'
 
-	function computesUntilStopped(context Count)
+	function computesUntilStopped(context __Address)
 		let words = testThreadArgument(context)
 		setThreadIdentity(context)
-		joinProfiles(context, scheduler: schedulerOf(context))
-		__Raw.storeRelease(words, offset: testContextOffset, value: context)
+		joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(schedulerOf(context)))
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: context)
 		var n = 0 as Count
-		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
+		while __Raw.loadAcquireAt(words, offset: testStopOffset) == unset 'work'
 			n = __Raw.wrappingAdd(n, right: 1)
-			__Raw.storeRelease(words, offset: testCounterOffset, value: n)
+			__Raw.storeReleaseAt(words, offset: testCounterOffset, value: n)
 			procyield(20)
 		end 'work'
-		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testDoneOffset, value: set)
 	end 'computesUntilStopped'
 #endif

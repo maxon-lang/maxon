@@ -2,134 +2,135 @@
 // thread that never ends, as where there is one processor, and one of them then fails in its test's own way. The first ends the program.
 // with: runtime/lots
 // with: runtime/threads
+#if not os(Wasi)
+	// wasm32-wasi has none of the facilities this file reaches (threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+	#if os(Windows) or os(Linux) or os(macOS)
+		// What the panic, the thread with the claim and the green threads that keep the processors share: whether the thread has the claim, how
+		// many green threads keep a processor, and the code of the failure.
+		let testHeldOffset = 0 as Count
 
-// wasm32-wasi has none of the facilities this file reaches (threads): what follows is compiled for the other systems alone, as the runtime's own files are.
-#if os(Windows) or os(Linux) or os(macOS)
-	// What the panic, the thread with the claim and the green threads that keep the processors share: whether the thread has the claim, how
-	// many green threads keep a processor, and the code of the failure.
-	let testHeldOffset = 0 as Count
+		let testKeepingOffset = 8 as Count
 
-	let testKeepingOffset = 8 as Count
+		let testFailureOffset = 16 as Count
 
-	let testFailureOffset = 16 as Count
+		// Where the scheduler's record holds the lock that the green thread fails under, or unset, and whether it has that lock, which the thread
+		// with the claim waits for before it gives the claim back.
+		let testLocksOffset = 24 as Count
 
-	// Where the scheduler's record holds the lock that the green thread fails under, or unset, and whether it has that lock, which the thread
-	// with the claim waits for before it gives the claim back.
-	let testLocksOffset = 24 as Count
+		let testLockedOffset = 32 as Count
 
-	let testLockedOffset = 32 as Count
+		// The code that the claimant exits with, or unset for a panic.
+		let testExitOffset = 40 as Count
 
-	// The code that the claimant exits with, or unset for a panic.
-	let testExitOffset = 40 as Count
+		let testWordsBytes = 48 as Count
 
-	let testWordsBytes = 48 as Count
+		// The number of the green thread that fails, in its lot.
+		let testFailing = 1 as Count
 
-	// The number of the green thread that fails, in its lot.
-	let testFailing = 1 as Count
+		// panicWaitsForProcessor runs the parties: the failure is code that is called with a word it does not read.
+		export function panicWaitsForProcessor(failure Count)
+			write(standardOutputStream, text: "a panic waits for a processor\n")
+			claimantsMeet(failure, locks: unset, exit: unset)
+		end 'panicWaitsForProcessor'
 
-	// panicWaitsForProcessor runs the parties: the failure is code that is called with a word it does not read.
-	export function panicWaitsForProcessor(failure Count)
-		write(standardOutputStream, text: "a panic waits for a processor\n")
-		claimantsMeet(failure, locks: unset, exit: unset)
-	end 'panicWaitsForProcessor'
+		// panicMeetsLockedFailure runs the parties where the green thread that fails takes a lock of the scheduler's record once the panic sleeps on
+		// the claim and before it is given it, and fails under it once the panic has the claim.
+		export function panicMeetsLockedFailure(lockOffset Count, failure Count)
+			write(standardOutputStream, text: "a panic waits for a processor\n")
+			claimantsMeet(failure, locks: lockOffset, exit: unset)
+		end 'panicMeetsLockedFailure'
 
-	// panicMeetsLockedFailure runs the parties where the green thread that fails takes a lock of the scheduler's record once the panic sleeps on
-	// the claim and before it is given it, and fails under it once the panic has the claim.
-	export function panicMeetsLockedFailure(lockOffset Count, failure Count)
-		write(standardOutputStream, text: "a panic waits for a processor\n")
-		claimantsMeet(failure, locks: lockOffset, exit: unset)
-	end 'panicMeetsLockedFailure'
+		// exitMeetsLockedFailure is panicMeetsLockedFailure, of the scheduler's lock, where the claimant is a Process.exit with a code that is not 0.
+		export function exitMeetsLockedFailure(code Count, failure Count)
+			write(standardOutputStream, text: "a claimant waits for a processor\n")
+			claimantsMeet(failure, locks: schedLockOffset, exit: code)
+		end 'exitMeetsLockedFailure'
 
-	// exitMeetsLockedFailure is panicMeetsLockedFailure, of the scheduler's lock, where the claimant is a Process.exit with a code that is not 0.
-	export function exitMeetsLockedFailure(code Count, failure Count)
-		write(standardOutputStream, text: "a claimant waits for a processor\n")
-		claimantsMeet(failure, locks: schedLockOffset, exit: code)
-	end 'exitMeetsLockedFailure'
+		function claimantsMeet(failure Count, locks Count, exit Count)
+			let scheduler = schedulerOfThread()
+			testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+			let words = keep(testWordsBytes)
+			__Raw.storeWordAt(words, offset: testFailureOffset, value: failure)
+			__Raw.storeWordAt(words, offset: testLocksOffset, value: locks)
+			__Raw.storeWordAt(words, offset: testExitOffset, value: exit)
+			_ = startTestThread(scheduler, code: __Raw.codeOf("testHolds"), argument: words)
+			while __Raw.loadAcquireAt(words, offset: testHeldOffset) == unset 'held'
+				__Raw.spinPause()
+			end 'held'
+			let failed = greenSpawn(__Raw.codeAddress("testClaims"))
+			greenSetArgument(failed, index: 0, value: __Raw.addressBits(words))
+			greenReady(__Raw.addressFromBits(failed))
+			_ = greenAwait(failed)
+		end 'claimantsMeet'
 
-	function claimantsMeet(failure Count, locks Count, exit Count)
-		let scheduler = schedulerOfThread()
-		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
-		let words = keep(testWordsBytes)
-		__Raw.storeWord(words, offset: testFailureOffset, value: failure)
-		__Raw.storeWord(words, offset: testLocksOffset, value: locks)
-		__Raw.storeWord(words, offset: testExitOffset, value: exit)
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testHolds"), argument: words)
-		while __Raw.loadAcquire(words, offset: testHeldOffset) == unset 'held'
-			__Raw.spinPause()
-		end 'held'
-		let failed = greenSpawn(__Raw.codeAddress("testClaims"))
-		greenSetArgument(failed, index: 0, value: words)
-		greenReady(failed)
-		_ = greenAwait(failed)
-	end 'claimantsMeet'
-
-	// testHolds has the exit claim until the green threads that the panic started keep every processor, the panic's too, whose call the
-	// monitor took it from.
-	function testHolds(context Count)
-		let scheduler = schedulerOf(context)
-		let words = testThreadArgument(context)
-		lock(scheduler, offset: schedExitClaimOffset)
-		__Raw.storeRelease(words, offset: testHeldOffset, value: set)
-		while __Raw.loadAcquire(words, offset: testKeepingOffset) != procCount(scheduler) 'keeping'
-			__Raw.spinPause()
-		end 'keeping'
-		while __Raw.loadWord(words, offset: testLocksOffset) != unset and __Raw.loadAcquire(words, offset: testLockedOffset) == unset 'locking'
-			__Raw.spinPause()
-		end 'locking'
-		unlock(scheduler, offset: schedExitClaimOffset)
-		endTestThread(context)
-	end 'testHolds'
-
-	function testClaims(g Count) returns Count
-		let words = greenArgument(g, index: 0)
-		_ = lotStarted(__Raw.codeAddress("testKeeps"), argument: words, count: procCount(schedulerOfThread()))
-		let code = __Raw.loadWord(words, offset: testExitOffset)
-		if code != unset then osExitAtOnce(code)
-		panic("the panic wins")
-	end 'testClaims'
-
-	// testKeeps keeps its processor, and one of the lot fails, under a lock where the case names one, once the claimant is named: the claim's
-	// word alone may be the monitor's, which takes it for a moment for each thread that it stops.
-	function testKeeps(g Count) returns Count
-		let scheduler = schedulerOfThread()
-		let words = greenArgument(g, index: lotArgument)
-		_ = __Raw.atomicAdd(words, offset: testKeepingOffset, value: 1)
-		let failing = greenArgument(g, index: lotNumberArgument) == testFailing
-		let lockOffset = __Raw.loadWord(words, offset: testLocksOffset)
-		if failing and lockOffset != unset 'locks'
-			while __Raw.loadAcquire(words, offset: testKeepingOffset) != procCount(scheduler) 'keeping'
+		// testHolds has the exit claim until the green threads that the panic started keep every processor, the panic's too, whose call the
+		// monitor took it from.
+		function testHolds(context __Address)
+			let scheduler = schedulerOf(context)
+			let words = testThreadArgument(context)
+			lock(scheduler, offset: schedExitClaimOffset)
+			__Raw.storeReleaseAt(words, offset: testHeldOffset, value: set)
+			while __Raw.loadAcquireAt(words, offset: testKeepingOffset) != procCount(scheduler) 'keeping'
 				__Raw.spinPause()
 			end 'keeping'
-			// Before it sleeps on the claim, the claimant's stack may grow, which takes the lock of the free stacks: held from earlier on until
-			// the claimant is named, that lock would keep it from the claim for good.
-			while mutexWaitListHead(scheduler, v: __Raw.loadAcquire(scheduler, offset: schedExitClaimOffset)) == noThread 'awake'
+			while __Raw.loadWordAt(words, offset: testLocksOffset) != unset and __Raw.loadAcquireAt(words, offset: testLockedOffset) == unset 'locking'
 				__Raw.spinPause()
-			end 'awake'
-			if lockOffset == schedStackLockOffset then return callOnWorkerStack(__Raw.codeAddress("testFailsUnderStacksLock"), word: words)
-			lock(scheduler, offset: lockOffset)
+			end 'locking'
+			unlock(scheduler, offset: schedExitClaimOffset)
+			endTestThread(context)
+		end 'testHolds'
+
+		function testClaims(g Count) returns Count
+			let words = __Raw.addressFromBits(greenArgument(g, index: 0))
+			_ = lotStarted(__Raw.codeAddress("testKeeps"), argument: words, count: procCount(schedulerOfThread()))
+			let code = __Raw.loadWordAt(words, offset: testExitOffset)
+			if code != unset then osExitAtOnce(code)
+			panic("the panic wins")
+		end 'testClaims'
+
+		// testKeeps keeps its processor, and one of the lot fails, under a lock where the case names one, once the claimant is named: the claim's
+		// word alone may be the monitor's, which takes it for a moment for each thread that it stops.
+		function testKeeps(g __Address) returns Count
+			let scheduler = schedulerOfThread()
+			let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: lotArgument))
+			_ = __Raw.atomicAddAt(words, offset: testKeepingOffset, value: 1)
+			let failing = greenArgument(__Raw.addressBits(g), index: lotNumberArgument) == testFailing
+			let lockOffset = __Raw.loadWordAt(words, offset: testLocksOffset)
+			if failing and lockOffset != unset 'locks'
+				while __Raw.loadAcquireAt(words, offset: testKeepingOffset) != procCount(scheduler) 'keeping'
+					__Raw.spinPause()
+				end 'keeping'
+				// Before it sleeps on the claim, the claimant's stack may grow, which takes the lock of the free stacks: held from earlier on until
+				// the claimant is named, that lock would keep it from the claim for good.
+				while mutexWaitListHead(scheduler, v: __Raw.loadAcquireAt(scheduler, offset: schedExitClaimOffset)) == __Raw.nullAddress() 'awake'
+					__Raw.spinPause()
+				end 'awake'
+				if lockOffset == schedStackLockOffset then return callOnWorkerStack(__Raw.codeOf("testFailsUnderStacksLock"), word: words)
+				lock(scheduler, offset: lockOffset)
+				return testFailsOnceClaimed(words)
+			end 'locks'
+			while not failing or not exitUnderWay(scheduler) 'keeps'
+				__Raw.spinPause()
+			end 'keeps'
+			return testFailsNow(words)
+		end 'testKeeps'
+
+		// testFailsUnderStacksLock takes the lock of the free stacks, which is taken on a thread's own stack alone, and fails under it.
+		function testFailsUnderStacksLock(words __Address) returns Count
+			lockStacks(__Raw.addressBits(schedulerOfThread()))
 			return testFailsOnceClaimed(words)
-		end 'locks'
-		while not failing or not exitUnderWay(scheduler) 'keeps'
-			__Raw.spinPause()
-		end 'keeps'
-		return testFailsNow(words)
-	end 'testKeeps'
+		end 'testFailsUnderStacksLock'
 
-	// testFailsUnderStacksLock takes the lock of the free stacks, which is taken on a thread's own stack alone, and fails under it.
-	function testFailsUnderStacksLock(words Count) returns Count
-		lockStacks(schedulerOfThread())
-		return testFailsOnceClaimed(words)
-	end 'testFailsUnderStacksLock'
+		function testFailsOnceClaimed(words __Address) returns Count
+			__Raw.storeReleaseAt(words, offset: testLockedOffset, value: set)
+			while not exitUnderWay(schedulerOfThread()) 'claimed'
+				__Raw.spinPause()
+			end 'claimed'
+			return testFailsNow(words)
+		end 'testFailsOnceClaimed'
 
-	function testFailsOnceClaimed(words Count) returns Count
-		__Raw.storeRelease(words, offset: testLockedOffset, value: set)
-		while not exitUnderWay(schedulerOfThread()) 'claimed'
-			__Raw.spinPause()
-		end 'claimed'
-		return testFailsNow(words)
-	end 'testFailsOnceClaimed'
-
-	function testFailsNow(words Count) returns Count
-		return __Raw.callCode1(__Raw.loadWord(words, offset: testFailureOffset), arg1: unset)
-	end 'testFailsNow'
+		function testFailsNow(words __Address) returns Count
+			return __Raw.callCode1(__Raw.loadWordAt(words, offset: testFailureOffset), arg1: unset)
+		end 'testFailsNow'
+	#endif
 #endif

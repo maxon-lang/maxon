@@ -41,7 +41,7 @@ function heldWait(rendezvous Count, ends bool) returns bool
 	let member = heldMember(rendezvous, line: memberLine, step: "the process that is waited for")
 	let open = opened(memberPid(member))
 	let wait = alloc(waitBytes)
-	__Raw.storeWord(wait, offset: waitOpenOffset, value: open)
+	__Raw.storeWordAt(wait, offset: waitOpenOffset, value: open)
 	var waiter = startToHold(__Raw.codeAddress("waiterMain"), argument: wait, holds: testHoldLooked)
 	// A wait whose deadline passed before its first look is over with that look, and none of what this case is about: another is started.
 	while not awaitHeld(testHoldLooked) 'over'
@@ -53,20 +53,20 @@ function heldWait(rendezvous Count, ends bool) returns bool
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	_ = greenAwait(waiter)
 	if not ends then memberLeaves(member, open: open)
-	let ended = __Raw.loadWord(wait, offset: waitEndedOffset) == set
+	let ended = __Raw.loadWordAt(wait, offset: waitEndedOffset) == set
 	free(wait)
 	osProcessClose(open)
 	return ended
 end 'heldWait'
 
 // memberLeaves lets a member go and returns once its process has ended, by no wait of the runtime's, which the hold would keep.
-function memberLeaves(member Count, open Count)
+function memberLeaves(member __Address, open Count)
 	memberLetGo(member)
 	if not lookUntil(UnsignalledState.exitOver(open), withinNanos: memberEndsWithinMs * nanosPerMilli) then panic("the member did not end")
 end 'memberLeaves'
 
-function waiterMain(g Count) returns Count
-	let wait = greenArgument(g, index: 0)
+function waiterMain(g __Address) returns Count
+	let wait = greenArgument(__Raw.addressBits(g), index: 0)
 	let record = processHold(__Raw.loadWord(wait, offset: waitOpenOffset))
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: boundNanos)
 	#if os(Windows)

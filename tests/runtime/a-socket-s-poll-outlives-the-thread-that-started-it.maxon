@@ -19,10 +19,10 @@ function main() returns ExitCode
 	let entry = pairEntry(record)
 	let thread = newWord()
 	// Main may have come to hold another thread than its own, and then one green thread runs on main's, which never exits, and starts no poll.
-	while __Raw.loadWord(thread, offset: 0) == 0 'started'
+	while __Raw.loadWordAt(thread, offset: 0) == 0 'started'
 		_ = greenAwait(startParty(__Raw.codeAddress("testPoller"), argument: entry, second: thread))
 	end 'started'
-	let handle = __Raw.loadWord(thread, offset: 0)
+	let handle = __Raw.loadWordAt(thread, offset: 0)
 	enterBlocking()
 	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: waitForever))
 	exitBlocking()
@@ -30,7 +30,7 @@ function main() returns ExitCode
 	print("the thread that started the poll exited\n")
 	closeHandle(handle)
 	free(thread)
-	print("the poll is pending: {(__Raw.loadAcquire(entry, offset: pollStateOffset) and pollPending) != 0}\n")
+	print("the poll is pending: {(__Raw.loadAcquireAt(entry, offset: pollStateOffset) and pollPending) != 0}\n")
 	let waiter = startParty(__Raw.codeAddress("testWaiter"), argument: entry)
 	// Beside main runs the thread that waits in the event queue, whose claim main has given back.
 	awaitPlaced(scheduler, watching: 1)
@@ -41,14 +41,14 @@ function main() returns ExitCode
 end 'main'
 
 // testPoller starts the poll for a wait to read and leaves main a handle of the thread that it ends.
-function testPoller(g Count) returns Count
+function testPoller(g __Address) returns Count
 	_ = schedPin()
-	if not endsWithItsGreen(__Raw.threadContext()) then return 0
-	if not pollWant(greenArgument(g, index: 0), mode: eventRead) then panic("the poll was refused")
-	__Raw.storeWord(greenArgument(g, index: 1), offset: 0, value: ownThreadHandle())
+	if not endsWithItsGreen(__Raw.threadContextRecord()) then return 0
+	if not pollWant(greenArgument(__Raw.addressBits(g), index: 0), mode: eventRead) then panic("the poll was refused")
+	__Raw.storeWord(greenArgument(__Raw.addressBits(g), index: 1), offset: 0, value: ownThreadHandle())
 	return 0
 end 'testPoller'
 
-function testWaiter(g Count) returns Count
-	return eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline)
+function testWaiter(g __Address) returns Count
+	return eventWait(greenArgument(__Raw.addressBits(g), index: 0), mode: eventRead, deadline: eventNoDeadline)
 end 'testWaiter'

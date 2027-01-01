@@ -49,7 +49,7 @@ function main() returns ExitCode
 	if streq(argument, right: childArgument) 'child'
 		if __Raw.syscall0(linuxSysGettid) != osProcessId() then panic("the leading thread did not run main")
 		print("execve: the new image received argument {argument}\n")
-		startUncounted(__Raw.codeAddress("endGroup"), record: 0)
+		startUncounted(__Raw.codeAddress("endGroup"), record: __Raw.nullAddress())
 		_ = __Raw.syscall1(linuxSysExit, arg1: leaderCode)
 		panic("the leader outlived its exit")
 	end 'child'
@@ -74,16 +74,16 @@ end 'executeSelf'
 function groupExit()
 	let path = cStringOf(ownPath())
 	let argument = cStringOf(childArgument)
-	let vector = __Raw.frameBuffer(3 * wordBytes)
-	__Raw.storeWord(vector, offset: 0, value: path)
-	__Raw.storeWord(vector, offset: wordBytes, value: argument)
-	__Raw.storeWord(vector, offset: 2 * wordBytes, value: 0)
-	let words = __Raw.frameBuffer(cloneWordsBytes)
-	__Raw.storeWord(words, offset: cloneCodeOffset, value: __Raw.codeAddress("executeSelf"))
-	__Raw.storeWord(words, offset: clonePathOffset, value: path)
-	__Raw.storeWord(words, offset: cloneVectorOffset, value: vector)
-	__Raw.storeWord(words, offset: cloneEnvpOffset, value: fieldAt(vector, offset: 2 * wordBytes))
-	let child = __Raw.onWorkerStack(__Raw.codeAddress("cloneChild"), arg1: words)
+	let vector = __Raw.frameBufferAt(3 * wordBytes)
+	__Raw.storeAddress(vector, offset: 0, value: path)
+	__Raw.storeAddress(vector, offset: wordBytes, value: argument)
+	__Raw.storeWordAt(vector, offset: 2 * wordBytes, value: 0)
+	let words = __Raw.frameBufferAt(cloneWordsBytes)
+	__Raw.storeWordAt(words, offset: cloneCodeOffset, value: __Raw.codeAddress("executeSelf"))
+	__Raw.storeAddress(words, offset: clonePathOffset, value: path)
+	__Raw.storeAddress(words, offset: cloneVectorOffset, value: vector)
+	__Raw.storeWordAt(words, offset: cloneEnvpOffset, value: fieldAt(__Raw.addressBits(vector), offset: 2 * wordBytes))
+	let child = __Raw.onWorkerStack(__Raw.codeAddress("cloneChild"), arg1: __Raw.addressBits(words))
 	if failed(child) then panic("clone failed: {errnoOf(child)}")
 	freeUncounted(argument)
 	freeUncounted(path)
@@ -111,8 +111,8 @@ function openFiles(process Count) returns Count
 end 'openFiles'
 
 function killedChild()
-	let pipe = __Raw.frameBuffer(pairBytes)
-	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pipe, arg2: 0)) then panic("no pipe to hold the child")
+	let pipe = __Raw.frameBufferAt(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressBits(pipe), arg2: 0)) then panic("no pipe to hold the child")
 	let child = forked()
 	if child == 0 'copy'
 		closeIt(writerOf(pipe))
@@ -174,13 +174,13 @@ end 'imageMade'
 
 function written(fd Count, text String)
 	let bytes = cStringOf(text)
-	required(__Raw.syscall3(linuxSysWrite, arg1: fd, arg2: bytes, arg3: text.byteLength()))
+	required(__Raw.syscall3(linuxSysWrite, arg1: fd, arg2: __Raw.addressBits(bytes), arg3: text.byteLength()))
 	freeUncounted(bytes)
 end 'written'
 
 function executed(path String, vector Count = 0) returns String
 	let name = cStringOf(path)
-	let result = __Raw.syscall3(linuxSysExecve, arg1: name, arg2: vector, arg3: 0)
+	let result = __Raw.syscall3(linuxSysExecve, arg1: __Raw.addressBits(name), arg2: vector, arg3: 0)
 	freeUncounted(name)
 	return answerName(result)
 end 'executed'
@@ -195,7 +195,7 @@ end 'answerWhileWritten'
 // refusedMemoryImage executes a file of memory, which the open file that memfd_create gives may write but does not hold open to be written.
 function refusedMemoryImage()
 	let name = cStringOf("no-program")
-	let own = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: linuxMfdCloexec)
+	let own = __Raw.syscall2(linuxSysMemfdCreate, arg1: __Raw.addressBits(name), arg2: linuxMfdCloexec)
 	freeUncounted(name)
 	required(own)
 	written(own, text: "no program\n")

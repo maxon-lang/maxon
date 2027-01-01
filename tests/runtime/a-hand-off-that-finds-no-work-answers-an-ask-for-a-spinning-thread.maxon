@@ -15,17 +15,17 @@ function main() returns ExitCode
 	// The spinner waits for no green thread back from a call, so that mark is set with the hold.
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt or testHoldLostWake or testNoProcSeen)
 	wakeProc(scheduler)
-	holdUntil(scheduler, hold: testHoldLostWake, bits: testSpinnerIdled, value: testSpinnerIdled)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldLostWake, bits: testSpinnerIdled, value: testSpinnerIdled)
 	let taken = idleProcTaken(scheduler)
-	if taken == noProc then panic("the spinner idled no processor")
+	if taken == __Raw.nullAddress() then panic("the spinner idled no processor")
 	let ran = alloc(wordBytes)
-	__Raw.storeWord(ran, offset: 0, value: 0)
+	__Raw.storeWordAt(ran, offset: 0, value: 0)
 	let readied = greenSpawn(__Raw.codeAddress("markRan"))
-	greenSetArgument(readied, index: 0, value: ran)
-	greenReady(readied)
-	if idleProcTaken(scheduler) != noProc then panic("a processor is idle at the ask")
-	handOffProc(scheduler, proc: taken)
-	while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+	greenSetArgument(readied, index: 0, value: __Raw.addressBits(ran))
+	greenReady(__Raw.addressFromBits(readied))
+	if idleProcTaken(scheduler) != __Raw.nullAddress() then panic("a processor is idle at the ask")
+	handOffProc(__Raw.addressBits(scheduler), proc: __Raw.addressBits(taken))
+	while __Raw.loadAcquireAt(ran, offset: 0) == 0 'waiting'
 		__Raw.spinPause()
 	end 'waiting'
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
@@ -36,7 +36,7 @@ function main() returns ExitCode
 end 'main'
 
 // idleProcTaken takes an idle processor, or asks for a spinning thread where none is.
-function idleProcTaken(scheduler Count) returns Count
+function idleProcTaken(scheduler __Address) returns __Address
 	lock(scheduler, offset: schedLockOffset)
 	let proc = idleProcGetSpinning(scheduler)
 	unlock(scheduler, offset: schedLockOffset)

@@ -109,9 +109,9 @@ let dsEntryAlignBias = 7 as Count
 
 let dsEntryAlignMask = 0xFFFFFFFFFFFFFFF8 as Count
 
-// What the scheduler's word holds before the first thread attaches, which it does once under schedDebugStreamLockOffset (Go's
-// sync.Once under a runtime lock); then the stream's state, a kept block.
-let dsUnattached = 0 as Count
+// The scheduler's word of the stream is null before the first thread attaches, which it does once under
+// schedDebugStreamLockOffset (Go's sync.Once under a runtime lock), and after that the address of the stream's state,
+// a kept block.
 
 // The stream's state: the segment's base (dsDark for a dark producer), the lock of the ring, the doorbell the producer has
 // opened (dsNoDoor until its first ring) and the name it opens it by.
@@ -130,14 +130,14 @@ let dsNoDoor = 0 as Count
 // The most bytes of the segment's name that are read: maxon's names are 31 bytes.
 let dsNameRoom = 256 as Count
 
-// dsDark is the base of a producer that no monitor reads, and dsNoEntry an entry that the stream did not take.
+// dsDark is the base of a producer that no monitor reads, as the calls that map a segment give it.
 let dsDark = 0 as Count
 
-let dsNoEntry = 0 as Count
+// An entry that the stream did not take is the null address.
 
 // debugStreamEnabled is whether a monitor reads the stream, enabled() of a build given --debugstream.
 function debugStreamEnabled() returns bool
-	return dsBase() != dsDark
+	return dsBase() != __Raw.nullAddress()
 end 'debugStreamEnabled'
 
 // debugStreamPhase writes a phase's begin or end, by its code (maxon's 0x60 or 0x61): its name's id in the low 16 bits of the
@@ -145,16 +145,16 @@ end 'debugStreamEnabled'
 function debugStreamPhase(code Count, nameId Count, unitId Count)
 	let base = dsBase()
 	let entry = dsOpenEntry(base, eventType: code, size: dsLogPhaseEntryBytes, fields: (nameId and dsLowHalf) or dsUnitField(unitId))
-	if entry != dsNoEntry then dsCommit(base, entry: entry)
+	if entry != __Raw.nullAddress() then dsCommit(base, entry: entry)
 end 'debugStreamPhase'
 
 // debugStreamEvent writes an event: its name's id, its category and level, its unit and its two arguments.
 function debugStreamEvent(nameId Count, category Count, level Count, unitId Count, first Count, second Count)
 	let base = dsBase()
 	let entry = dsOpenEntry(base, eventType: dsEvLogEvent, size: dsLogEventEntryBytes, fields: dsPackedFields(category, level: level, field: nameId, unitId: unitId))
-	if entry == dsNoEntry then return
-	__Raw.storeWord(entry, offset: dsLogOffArg0, value: first)
-	__Raw.storeWord(entry, offset: dsLogOffArg1, value: second)
+	if entry == __Raw.nullAddress() then return
+	__Raw.storeWordAt(entry, offset: dsLogOffArg0, value: first)
+	__Raw.storeWordAt(entry, offset: dsLogOffArg1, value: second)
 	dsCommit(base, entry: entry)
 end 'debugStreamEvent'
 
@@ -166,19 +166,19 @@ function debugStreamText(category Count, level Count, unitId Count, message Stri
 	let size = __Raw.wrappingAdd(dsLogTextFixedBytes, right: __Raw.wrappingAdd(length, right: dsEntryAlignBias) and dsEntryAlignMask)
 	let base = dsBase()
 	let entry = dsOpenEntry(base, eventType: dsEvLogText, size: size, fields: dsPackedFields(category, level: level, field: length, unitId: unitId))
-	if entry == dsNoEntry then return
-	if length != 0 then copyBytes(__Raw.stringBytes(message), target: __Raw.wrappingAdd(entry, right: dsLogOffArg0), count: length)
+	if entry == __Raw.nullAddress() then return
+	if length != 0 then copyBytes(__Raw.stringBytesAddress(message), target: __Raw.displace(entry, bytes: dsLogOffArg0), count: length)
 	dsCommit(base, entry: entry)
 end 'debugStreamText'
 
 // dsOpenEntry reserves an entry of a type and a size and writes its identity and its fields, and gives it uncommitted, or
 // dsNoEntry where the producer is dark or the ring has no room for it.
-function dsOpenEntry(base Count, eventType Count, size Count, fields Count) returns Count
-	if base == dsDark then return dsNoEntry
+function dsOpenEntry(base __Address, eventType Count, size Count, fields Count) returns __Address
+	if base == __Raw.nullAddress() then return __Raw.nullAddress()
 	let entry = dsReserve(base, eventType: eventType, size: size)
-	if entry == dsNoEntry then return dsNoEntry
+	if entry == __Raw.nullAddress() then return __Raw.nullAddress()
 	dsWriteIdentity(entry)
-	__Raw.storeWord(entry, offset: dsLogOffFields, value: fields)
+	__Raw.storeWordAt(entry, offset: dsLogOffFields, value: fields)
 	return entry
 end 'dsOpenEntry'
 
@@ -197,66 +197,66 @@ function dsPackedFields(category Count, level Count, field Count, unitId Count) 
 end 'dsPackedFields'
 
 // dsWriteIdentity writes the green thread and the processor's id that write the entry, 0 each off the scheduler.
-function dsWriteIdentity(entry Count)
-	let context = __Raw.threadContext()
+function dsWriteIdentity(entry __Address)
+	let context = __Raw.threadContextRecord()
 	var green = 0 as Count
 	var processor = 0 as Count
-	if context != 0 'scheduled'
-		green = __Raw.loadWord(context, offset: contextGreenOffset)
-		let proc = __Raw.loadWord(context, offset: contextProcOffset)
-		if proc != 0 then processor = __Raw.loadWord(proc, offset: procIdOffset)
+	if context != __Raw.nullAddress() 'scheduled'
+		green = __Raw.addressBits(__Raw.loadAddress(context, offset: contextGreenOffset))
+		let proc = __Raw.loadAddress(context, offset: contextProcOffset)
+		if proc != __Raw.nullAddress() then processor = __Raw.loadWordAt(proc, offset: procIdOffset)
 	end 'scheduled'
-	__Raw.storeWord(entry, offset: dsLogOffGt, value: green)
-	__Raw.storeWord(entry, offset: dsLogOffPid, value: processor)
+	__Raw.storeWordAt(entry, offset: dsLogOffGt, value: green)
+	__Raw.storeWordAt(entry, offset: dsLogOffPid, value: processor)
 end 'dsWriteIdentity'
 
 // dsBase is the base of the segment the producer writes, or dsDark; the first call attaches.
-function dsBase() returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
-	var state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
-	if state == dsUnattached 'unattached'
+function dsBase() returns __Address
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
+	var state = __Raw.loadAddressAcquire(scheduler, offset: schedDebugStreamOffset)
+	if state == __Raw.nullAddress() 'unattached'
 		lock(scheduler, offset: schedDebugStreamLockOffset)
-		state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
-		if state == dsUnattached 'attach'
+		state = __Raw.loadAddressAcquire(scheduler, offset: schedDebugStreamOffset)
+		if state == __Raw.nullAddress() 'attach'
 			state = keep(dsStateBytes)
-			__Raw.storeWord(state, offset: dsStateBase, value: dsAttach(state))
-			__Raw.storeRelease(scheduler, offset: schedDebugStreamOffset, value: state)
+			__Raw.storeAddress(state, offset: dsStateBase, value: dsAttach(state))
+			__Raw.storeAddressRelease(scheduler, offset: schedDebugStreamOffset, value: state)
 		end 'attach'
 		unlock(scheduler, offset: schedDebugStreamLockOffset)
 	end 'unattached'
-	return __Raw.loadWord(state, offset: dsStateBase)
+	return __Raw.loadAddress(state, offset: dsStateBase)
 end 'dsBase'
 
 // dsState is the stream's state, once dsBase has attached.
-function dsState() returns Count
-	return __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedDebugStreamOffset)
+function dsState() returns __Address
+	return __Raw.loadAddressAcquire(schedulerOf(__Raw.threadContextRecord()), offset: schedDebugStreamOffset)
 end 'dsState'
 
 // dsAttach maps the segment MAXON_DEBUGSTREAM names and claims it, keeps the name of its doorbell in the state, and gives its
 // base, or dsDark where the producer stays dark: a wasm32-wasi program has no shared section to map, and the driver refuses the
 // option for it.
-function dsAttach(state Count) returns Count
+function dsAttach(state __Address) returns __Address
 	#if os(Windows) or os(Linux) or os(macOS)
 		let room = allocUncounted(dsNameRoom)
 		let length = osEnvironmentBytes(debugStreamVariable, room: room, capacity: dsNameRoom)
 		if length == 0 'unset'
 			freeUncounted(room)
-			return dsDark
+			return __Raw.nullAddress()
 		end 'unset'
 		let base = dsSegmentAdopted(viewOf(room, length: length, ascii: false))
 		if base == dsDark or not dsClaimed(base) 'refused'
 			freeUncounted(room)
-			return dsDark
+			return __Raw.nullAddress()
 		end 'refused'
-		__Raw.storeWord(state, offset: dsStateDoorName, value: dsDoorNameKept(viewOf(room, length: length, ascii: false)))
+		__Raw.storeAddress(state, offset: dsStateDoorName, value: __Raw.addressFromBits(dsDoorNameKept(viewOf(room, length: length, ascii: false))))
 		freeUncounted(room)
 		// A door that is there is opened now: a program that has used up its descriptors by its first ring could not open it then, and
 		// its reader would sleep on.
-		_ = dsDoorOpening(state)
-		return base
+		_ = dsDoorOpening(__Raw.addressBits(state))
+		return __Raw.addressFromBits(base)
 	#endif
 	#if os(Wasi)
-		return dsDark
+		return __Raw.nullAddress()
 	#endif
 end 'dsAttach'
 
@@ -291,58 +291,58 @@ end 'dsAttach'
 
 // dsReserve places the header of an entry of a type and a size, uncommitted, and gives the entry's address, or dsNoEntry where the
 // ring has no room, which drops the event and counts it.
-function dsReserve(base Count, eventType Count, size Count) returns Count
+function dsReserve(base __Address, eventType Count, size Count) returns __Address
 	let state = dsState()
 	lock(state, offset: dsStateLock)
-	let ring = __Raw.loadWord(base, offset: dsOffBufferSize)
+	let ring = __Raw.loadWordAt(base, offset: dsOffBufferSize)
 	let mask = __Raw.wrappingSub(ring, right: 1)
-	var used = __Raw.wrappingSub(__Raw.loadWord(base, offset: dsOffWriteCursor), right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
-	if used > __Raw.loadWord(base, offset: dsOffPeakUsed) then __Raw.storeWord(base, offset: dsOffPeakUsed, value: used)
+	var used = __Raw.wrappingSub(__Raw.loadWordAt(base, offset: dsOffWriteCursor), right: __Raw.loadAcquireAt(base, offset: dsOffReadCursor))
+	if used > __Raw.loadWordAt(base, offset: dsOffPeakUsed) then __Raw.storeWordAt(base, offset: dsOffPeakUsed, value: used)
 	if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, state: state)
-	var cursor = __Raw.loadWord(base, offset: dsOffWriteCursor)
+	var cursor = __Raw.loadWordAt(base, offset: dsOffWriteCursor)
 	var position = cursor and mask
 	if __Raw.wrappingAdd(position, right: size) > ring 'wraps'
 		// No entry straddles the ring's end: a padding entry, born committed, fills the tail.
 		let padding = __Raw.wrappingSub(ring, right: position)
 		let header = ((padding as WordBits) shl (dsEntrySizeShift as WordBits)) as Count or dsEvPadding or dsEntryCommittedBit
-		__Raw.storeWord(dsEntryAt(base, position: position), offset: 0, value: header)
+		__Raw.storeWordAt(dsEntryAt(base, position: position), offset: 0, value: header)
 		cursor = __Raw.wrappingAdd(cursor, right: padding)
-		__Raw.storeRelease(base, offset: dsOffWriteCursor, value: cursor)
-		used = __Raw.wrappingSub(cursor, right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
+		__Raw.storeReleaseAt(base, offset: dsOffWriteCursor, value: cursor)
+		used = __Raw.wrappingSub(cursor, right: __Raw.loadAcquireAt(base, offset: dsOffReadCursor))
 		if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, state: state)
 		position = 0
 	end 'wraps'
 	let entry = dsEntryAt(base, position: position)
-	let elapsed = __Raw.wrappingSub(monotonicNanos() / nanosPerMilli, right: __Raw.loadWord(base, offset: dsOffStartTimestamp))
+	let elapsed = __Raw.wrappingSub(monotonicNanos() / nanosPerMilli, right: __Raw.loadWordAt(base, offset: dsOffStartTimestamp))
 	let sizeBits = (size as WordBits) shl (dsEntrySizeShift as WordBits)
 	let timeBits = ((elapsed and dsLowWord32) as WordBits) shl (dsEntryTimestampShift as WordBits)
 	let header = eventType or (sizeBits or timeBits) as Count
-	__Raw.storeWord(entry, offset: 0, value: header)
-	__Raw.storeRelease(base, offset: dsOffWriteCursor, value: __Raw.wrappingAdd(cursor, right: size))
+	__Raw.storeWordAt(entry, offset: 0, value: header)
+	__Raw.storeReleaseAt(base, offset: dsOffWriteCursor, value: __Raw.wrappingAdd(cursor, right: size))
 	_ = addWord(base, offset: dsOffTotalEvents, change: 1)
 	unlock(state, offset: dsStateLock)
 	return entry
 end 'dsReserve'
 
 // dsDropped counts an event the ring had no room for and lets the lock go.
-function dsDropped(base Count, state Count) returns Count
+function dsDropped(base __Address, state __Address) returns __Address
 	_ = addWord(base, offset: dsOffDroppedEvents, change: 1)
 	unlock(state, offset: dsStateLock)
-	return dsNoEntry
+	return __Raw.nullAddress()
 end 'dsDropped'
 
 // dsEntryAt is the address of the entry at a position of the ring, in bytes.
-function dsEntryAt(base Count, position Count) returns Count
-	return __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position))
+function dsEntryAt(base __Address, position Count) returns __Address
+	return __Raw.displace(base, bytes: __Raw.wrappingAdd(dsHeaderBytes, right: position))
 end 'dsEntryAt'
 
 // dsCommit sets the committed bit of an entry whose payload is written, which makes it readable, and rings the reader that
 // waits for it. The store is done before the load of the armed fill after it (storeSequential).
-function dsCommit(base Count, entry Count)
-	let header = __Raw.loadWord(entry, offset: 0) or dsEntryCommittedBit
+function dsCommit(base __Address, entry __Address)
+	let header = __Raw.loadWordAt(entry, offset: 0) or dsEntryCommittedBit
 	storeSequential(entry, offset: 0, value: header)
 	#if os(Windows) or os(Linux) or os(macOS)
-		if __Raw.loadAcquire(base, offset: dsOffDoorFill) != 0 then dsRing(base)
+		if __Raw.loadAcquireAt(base, offset: dsOffDoorFill) != 0 then dsRing(__Raw.addressBits(base))
 	#endif
 end 'dsCommit'
 
@@ -428,9 +428,9 @@ end 'dsCommit'
 		let made = dsDoorNameOf(name)
 		let bytes = dsDoorNameBytes(name)
 		let kept = keep(bytes)
-		copyBytes(made, target: kept, count: bytes)
-		freeUncounted(made)
-		return kept
+		copyBytes(__Raw.addressFromBits(made), target: kept, count: bytes)
+		freeUncounted(__Raw.addressFromBits(made))
+		return __Raw.addressBits(kept)
 	end 'dsDoorNameKept'
 
 	// dsDoorNameOf is a new name of the doorbell beside the segment of a name, as the system's calls take it, which the caller
@@ -441,15 +441,15 @@ end 'dsCommit'
 		let suffixLength = __Raw.stringLength(dsDoorSuffix)
 		let length = __Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: suffixLength)
 		let path = allocUncounted(__Raw.wrappingAdd(length, right: 1))
-		if directoryLength != 0 then copyBytes(__Raw.stringBytes(dsDoorDirectory), target: path, count: directoryLength)
-		if nameLength != 0 then copyBytes(__Raw.stringBytes(name), target: __Raw.wrappingAdd(path, right: directoryLength), count: nameLength)
-		copyBytes(__Raw.stringBytes(dsDoorSuffix), target: __Raw.wrappingAdd(path, right: __Raw.wrappingAdd(directoryLength, right: nameLength)), count: suffixLength)
+		if directoryLength != 0 then copyBytes(__Raw.stringBytesAddress(dsDoorDirectory), target: path, count: directoryLength)
+		if nameLength != 0 then copyBytes(__Raw.stringBytesAddress(name), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(path), right: directoryLength)), count: nameLength)
+		copyBytes(__Raw.stringBytesAddress(dsDoorSuffix), target: __Raw.addressFromBits(__Raw.wrappingAdd(__Raw.addressBits(path), right: __Raw.wrappingAdd(directoryLength, right: nameLength))), count: suffixLength)
 		#if os(Windows)
 			let wide = wideOfBytes(path, length: length)
 			freeUncounted(path)
-			return wide
+			return __Raw.addressBits(wide)
 		#else
-			return path
+			return __Raw.addressBits(path)
 		#endif
 	end 'dsDoorNameOf'
 
@@ -473,7 +473,7 @@ end 'dsCommit'
 		let wanted = __Raw.loadAcquire(base, offset: dsOffDoorFill)
 		if wanted == 0 or dsUsed(base) < wanted then return
 		if __Raw.compareExchange(base, offset: dsOffDoorFill, expected: wanted, desired: 0) != wanted then return
-		let state = dsState()
+		let state = __Raw.addressBits(dsState())
 		match dsDoorOpening(state) 'door'
 			held then dsRung(base, door: __Raw.loadAcquire(state, offset: dsStateDoor))
 			gone then dsDoorAbandoned(state)
@@ -524,7 +524,7 @@ end 'dsCommit'
 			while failed(written) and errnoOf(written) == dsInterrupted 'again'
 				written = sysWrite(fd, data: ring, length: doorRingBytes)
 			end 'again'
-			if failed(written) and errnoOf(written) == epipe then dsDoorAbandoned(dsState())
+			if failed(written) and errnoOf(written) == epipe then dsDoorAbandoned(__Raw.addressBits(dsState()))
 		#endif
 	end 'dsRung'
 
@@ -563,13 +563,13 @@ end 'dsCommit'
 			return 0
 		end 'second'
 		let door = keep(doorBytes)
-		__Raw.storeWord(door, offset: doorViewOffset, value: view)
-		if not dsDoorListens(door, name: name) 'unmade'
+		__Raw.storeWord(__Raw.addressBits(door), offset: doorViewOffset, value: view)
+		if not dsDoorListens(__Raw.addressBits(door), name: name) 'unmade'
 			__Raw.storeRelease(view, offset: dsOffDoorMade, value: 0)
 			shmUnmap(view, bytes: dsSegmentBytes)
 			return 0
 		end 'unmade'
-		return door
+		return __Raw.addressBits(door)
 	end 'debugStreamDoorNew'
 
 	// dsDoorListens makes the FIFO or the event of a door's segment and registers the reader's end, and says whether the system
@@ -578,7 +578,7 @@ end 'dsCommit'
 		let path = dsDoorNameOf(name)
 		#if os(Windows)
 			let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: path)
-			freeUncounted(path)
+			freeUncounted(__Raw.addressFromBits(path))
 			if event == 0 then return false
 			__Raw.storeWord(door, offset: doorListenOffset, value: eventObjectNew())
 			__Raw.storeWord(door, offset: doorFdOffset, value: event)
@@ -591,7 +591,7 @@ end 'dsCommit'
 				made = dsFifoMade(path)
 			end 'leftover'
 			if failed(made) 'unmade'
-				freeUncounted(path)
+				freeUncounted(__Raw.addressFromBits(path))
 				return false
 			end 'unmade'
 			let fd = dsFifoOpened(path, flags: dsDoorListenFlags)
@@ -600,7 +600,7 @@ end 'dsCommit'
 			if entry == noEntry 'unheard'
 				if not failed(fd) then closeFd(fd)
 				dsFifoUnlinked(path)
-				freeUncounted(path)
+				freeUncounted(__Raw.addressFromBits(path))
 				return false
 			end 'unheard'
 			__Raw.storeWord(door, offset: doorListenOffset, value: entry)
@@ -614,9 +614,9 @@ end 'dsCommit'
 	// to wait for a ring, 0 where the ring holds the fill already or the door is closed. A fill counts from an entry the reader
 	// can take: it stops at one its producer still writes, whose commit rings.
 	function debugStreamDoorArm(door Count, fill Count) returns Count
-		if not usersEntered(door, users: doorUsersOffset) then return 0
+		if not usersEntered(__Raw.addressFromBits(door), users: doorUsersOffset) then return 0
 		let armed = dsDoorArmed(door, fill: fill)
-		usersLeft(door, users: doorUsersOffset, sem: doorSemOffset)
+		usersLeft(__Raw.addressFromBits(door), users: doorUsersOffset, sem: doorSemOffset)
 		return 1 if armed else 0
 	end 'debugStreamDoorArm'
 
@@ -639,8 +639,8 @@ end 'dsCommit'
 	function dsFillReached(view Count, fill Count) returns bool
 		if dsUsed(view) < fill then return false
 		let mask = __Raw.wrappingSub(__Raw.loadWord(view, offset: dsOffBufferSize), right: 1)
-		let entry = dsEntryAt(view, position: __Raw.loadWord(view, offset: dsOffReadCursor) and mask)
-		return (__Raw.loadAcquire(entry, offset: 0) and dsEntryCommittedBit) != 0
+		let entry = dsEntryAt(__Raw.addressFromBits(view), position: __Raw.loadWord(view, offset: dsOffReadCursor) and mask)
+		return (__Raw.loadAcquireAt(entry, offset: 0) and dsEntryCommittedBit) != 0
 	end 'dsFillReached'
 
 	#if os(Linux) or os(macOS)
@@ -667,16 +667,16 @@ end 'dsCommit'
 			if path == 0 then return
 			__Raw.storeWord(door, offset: doorPathOffset, value: 0)
 			dsFifoUnlinked(path)
-			freeUncounted(path)
+			freeUncounted(__Raw.addressFromBits(path))
 		end 'dsDoorUnnamed'
 	#endif
 
 	// debugStreamDoorWait parks until a producer rings the door: 1 once one has, 0 where the coroutine is cancelled or the door
 	// is closed.
 	function debugStreamDoorWait(door Count) returns Count
-		if not usersEntered(door, users: doorUsersOffset) then return 0
+		if not usersEntered(__Raw.addressFromBits(door), users: doorUsersOffset) then return 0
 		let rung = dsDoorRung(door)
-		usersLeft(door, users: doorUsersOffset, sem: doorSemOffset)
+		usersLeft(__Raw.addressFromBits(door), users: doorUsersOffset, sem: doorSemOffset)
 		return 1 if rung else 0
 	end 'debugStreamDoorWait'
 
@@ -712,7 +712,7 @@ end 'dsCommit'
 		let view = __Raw.loadWord(door, offset: doorViewOffset)
 		_ = __Raw.atomicExchange(view, offset: dsOffDoorFill, value: 0)
 		eventEvict(__Raw.loadWord(door, offset: doorListenOffset))
-		usersClosed(door, users: doorUsersOffset, sem: doorSemOffset)
+		usersClosed(__Raw.addressFromBits(door), users: doorUsersOffset, sem: doorSemOffset)
 		eventRelease(__Raw.loadWord(door, offset: doorListenOffset))
 		#if os(Windows)
 			closeHandle(__Raw.loadWord(door, offset: doorFdOffset))

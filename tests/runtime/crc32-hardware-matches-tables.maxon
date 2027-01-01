@@ -96,10 +96,10 @@ function referenceCrc32Bytes(data ByteArray, start Count, len Count) returns Wor
 	return ((rem xor crcWordMask) and crcWordMask) as Word32
 end 'referenceCrc32Bytes'
 
-function referenceCrc32Raw(addr Count, len Count) returns Word32
+function referenceCrc32Raw(addr __Address, len Count) returns Word32
 	var rem = crcWordMask
 	for i in 0 upto len 'bytes'
-		let b = __Raw.loadByte(addr, offset: i) as Count
+		let b = __Raw.loadByteAt(addr, offset: i) as Count
 		rem = rem xor b
 		for _ in 0 upto 8 'bits'
 			if (rem and 1) != 0 'odd'
@@ -114,13 +114,13 @@ end 'referenceCrc32Raw'
 
 function crc32WithFeatures(data ByteArray, start Count, len Count, features Count) returns Word32
 	let saved = cpuFeatures()
-	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: features)
+	__Raw.storeWordAt(__Raw.cpuFeatures(), offset: 0, value: features)
 	let endAt = try start + len otherwise panic("overflow")
 	let view = try data.slice(start as ElementIndex, endIndex: endAt as ElementIndex) otherwise panic("slice")
 	var crc = Crc32.create()
 	crc.update(view)
 	let value = crc.value()
-	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: saved)
+	__Raw.storeWordAt(__Raw.cpuFeatures(), offset: 0, value: saved)
 	return value
 end 'crc32WithFeatures'
 
@@ -230,7 +230,7 @@ function checkRandomSplits(hwFeatures Count, tblFeatures Count)
 		let total = (nextRand(rng) mod 8192) + 1
 		let expected = crc32WithFeatures(buf, start: 0, len: total, features: tblFeatures)
 		let saved = cpuFeatures()
-		__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: hwFeatures)
+		__Raw.storeWordAt(__Raw.cpuFeatures(), offset: 0, value: hwFeatures)
 		var crc = Crc32.create()
 		var pos = 0 as Count
 		while pos < total 'pieces'
@@ -250,7 +250,7 @@ function checkRandomSplits(hwFeatures Count, tblFeatures Count)
 			pos = pos + piece
 		end 'pieces'
 		let got = crc.value()
-		__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: saved)
+		__Raw.storeWordAt(__Raw.cpuFeatures(), offset: 0, value: saved)
 		if got != expected then panic("random split mismatch")
 	end 'trials'
 	write(standardOutputStream, text: "random splits seed=0x9E3779B97F4A7C15 ok\n")
@@ -265,12 +265,12 @@ function checkGuardPage()
 		if usedPages(block, bytes: pageBytes) != 0 then panic("usedPages failed")
 		var rng = crcSeed
 		for i in 0 upto pageBytes 'fill'
-			__Raw.storeByte(block, offset: i, value: (nextRand(rng) and 0xFF) as Byte)
+			__Raw.storeByteAt(block, offset: i, value: (nextRand(rng) and 0xFF) as Byte)
 		end 'fill'
 		let fakeBox = alloc(24)
-		__Raw.storeWord(fakeBox, offset: 0, value: pageBytes)
-		__Raw.storeWord(fakeBox, offset: 8, value: pageBytes)
-		__Raw.storeWord(fakeBox, offset: 16, value: block)
+		__Raw.storeWordAt(fakeBox, offset: 0, value: pageBytes)
+		__Raw.storeWordAt(fakeBox, offset: 8, value: pageBytes)
+		__Raw.storeAddress(fakeBox, offset: 16, value: block)
 		let extraLens = GuardLens from [512, 1024, 4096]
 		for len in 0 upto 257 'shortLens'
 			#if arch(x64)
@@ -288,7 +288,7 @@ function checkGuardPage()
 end 'checkGuardPage'
 
 #if arch(x64) or arch(arm64)
-	function checkGuardSpan(fakeBox Count, base Count, pageBytes Count, len Count)
+	function checkGuardSpan(fakeBox __Address, base __Address, pageBytes Count, len Count)
 		#if arch(x64)
 			let full = try len - (len and 15) otherwise panic("full")
 		#else
@@ -298,14 +298,14 @@ end 'checkGuardPage'
 		// Exact end of page 1.
 		let exactStart = pageBytes - full
 		let exactHw = not rtCrc32Update(not (0 as Word32), box: fakeBox, start: exactStart, count: full)
-		let exactRef = referenceCrc32Raw(__Raw.wrappingAdd(base, right: exactStart), len: full)
+		let exactRef = referenceCrc32Raw(__Raw.displace(base, bytes: exactStart), len: full)
 		if exactHw != exactRef then panic("guard exact mismatch")
 		// All 15 remaining alignments right before the guard page (off = 0 was checked above).
 		for off in 1 upto 16 'offs'
 			if off <= exactStart 'fits'
 				let start = exactStart - off
 				let hw = not rtCrc32Update(not (0 as Word32), box: fakeBox, start: start, count: full)
-				let expected = referenceCrc32Raw(__Raw.wrappingAdd(base, right: start), len: full)
+				let expected = referenceCrc32Raw(__Raw.displace(base, bytes: start), len: full)
 				if hw != expected then panic("guard offset mismatch")
 			end 'fits'
 		end 'offs'
@@ -325,6 +325,6 @@ function main() returns ExitCode
 		write(standardErrorStream, text: "the processor has no hardware CRC-32 instructions: hardware checks are passed over\n")
 		write(standardOutputStream, text: "lengths and offsets ok\nrandom splits seed=0x9E3779B97F4A7C15 ok\nguard page ok\n")
 	end 'noHardware'
-	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: originalFeatures)
+	__Raw.storeWordAt(__Raw.cpuFeatures(), offset: 0, value: originalFeatures)
 	return 0
 end 'main'

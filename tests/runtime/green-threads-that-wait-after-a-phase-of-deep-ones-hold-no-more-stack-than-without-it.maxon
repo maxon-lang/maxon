@@ -48,14 +48,14 @@ end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// testStart has the green threads start and waits until each is parked.
-	function testStart(list Count)
+	function testStart(list __Address)
 		for i in 0 upto testGreens 'start'
-			let g = greenSpawn(__Raw.codeAddress("testParks"))
-			__Raw.storeWord(list, offset: i * wordBytes, value: g)
+			let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testParks")))
+			__Raw.storeAddress(list, offset: i * wordBytes, value: g)
 			greenReady(g)
 		end 'start'
 		for i in 0 upto testGreens 'parks'
-			startsParked(__Raw.loadWord(list, offset: i * wordBytes))
+			startsParked(__Raw.loadAddress(list, offset: i * wordBytes))
 		end 'parks'
 	end 'testStart'
 
@@ -65,29 +65,29 @@ end 'main'
 	end 'testParks'
 
 	// testPages is how many pages the stacks have but for the ones that the processors cache.
-	function testPages(scheduler Count) returns Count
+	function testPages(scheduler __Address) returns Count
 		var cached = 0 as Count
 		for size in 0 upto stackCaches 'sizes'
 			let count = cachedStacks(scheduler, size: size)
 			cached = __Raw.wrappingAdd(cached, right: shiftedUp(count, bits: __Raw.wrappingAdd(stackClassShift, right: __Raw.wrappingAdd(firstStackClass(), right: size))))
 		end 'sizes'
-		return __Raw.wrappingSub(__Raw.loadAcquire(runningPages(), offset: pagesStacksOffset), right: cached shr pageShift)
+		return __Raw.wrappingSub(__Raw.loadAcquireAt(runningPages(), offset: pagesStacksOffset), right: cached shr pageShift)
 	end 'testPages'
 
 	// testBytes is the size of all their stacks.
-	function testBytes(list Count) returns Count
+	function testBytes(list __Address) returns Count
 		var sum = 0 as Count
 		for i in 0 upto testGreens 'stacks'
-			sum = __Raw.wrappingAdd(sum, right: spanBytes(switchedStackSpan(__Raw.loadWord(list, offset: i * wordBytes))))
+			sum = __Raw.wrappingAdd(sum, right: spanBytes(switchedStackSpan(__Raw.loadAddress(list, offset: i * wordBytes))))
 		end 'stacks'
 		return sum
 	end 'testBytes'
 
-	function testEnd(list Count)
+	function testEnd(list __Address)
 		for i in 0 upto testGreens 'ends'
-			let g = __Raw.loadWord(list, offset: i * wordBytes)
+			let g = __Raw.loadAddress(list, offset: i * wordBytes)
 			greenReady(g)
-			_ = greenAwait(g)
+			_ = greenAwait(__Raw.addressBits(g))
 		end 'ends'
 	end 'testEnd'
 
@@ -97,16 +97,16 @@ end 'main'
 		var class = 0 as Count
 		for i in 0 upto testMostDeepOnes 'deep'
 			if i >= testDeepOnes and class == largestStartClass then return
-			let g = greenSpawn(__Raw.codeAddress("testGoesDeep"))
+			let g = __Raw.addressFromBits(greenSpawn(__Raw.codeAddress("testGoesDeep")))
 			greenReady(g)
 			startsParked(g)
 			greenReady(g)
-			class = greenAwait(g)
+			class = greenAwait(__Raw.addressBits(g))
 		end 'deep'
 		panic("the deep green threads start on stacks of class {class}")
 	end 'testDeepPhase'
 
-	function testGoesDeep(g Count) returns Count
+	function testGoesDeep(g __Address) returns Count
 		let class = stackClass(switchedStackSpan(g))
 		if startsDown(startsDeep()) != startsDeep() then panic("a level is lost")
 		greenPark(awaitsWaitReason, subject: noParkSubject)

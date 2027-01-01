@@ -30,26 +30,26 @@ end 'main'
 // heldRound holds a worker, readies it, yields while it reads the worker's flag unset, releases it and awaits it. A worker that
 // parks is readied once and held once it waits in its park.
 function heldRound(pins bool, parks bool)
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	let flag = alloc(flagBytes)
-	__Raw.storeWord(flag, offset: 0, value: unset)
+	__Raw.storeWordAt(flag, offset: 0, value: unset)
 	let worker = greenSpawn(__Raw.codeAddress("heldWorker"))
-	greenSetArgument(worker, index: flagArgument, value: flag)
+	greenSetArgument(worker, index: flagArgument, value: __Raw.addressBits(flag))
 	greenSetArgument(worker, index: pinArgument, value: set if pins else unset)
 	greenSetArgument(worker, index: parkArgument, value: set if parks else unset)
 	if parks 'parked'
-		greenReady(worker)
+		greenReady(__Raw.addressFromBits(worker))
 		awaitParked(worker)
 	end 'parked'
 	holdGreen(scheduler, g: worker, held: true)
-	greenReady(worker)
+	greenReady(__Raw.addressFromBits(worker))
 	for i in 0 upto heldYields 'held'
 		greenYield()
-		if __Raw.loadAcquire(flag, offset: 0) != unset then panic("a held green thread ran, at yield {i} (pinned: {pins}, parked: {parks})")
+		if __Raw.loadAcquireAt(flag, offset: 0) != unset then panic("a held green thread ran, at yield {i} (pinned: {pins}, parked: {parks})")
 	end 'held'
 	holdGreen(scheduler, g: worker, held: false)
 	_ = greenAwait(worker)
-	if __Raw.loadAcquire(flag, offset: 0) != set then panic("a released green thread finished without setting its flag")
+	if __Raw.loadAcquireAt(flag, offset: 0) != set then panic("a released green thread finished without setting its flag")
 	free(flag)
 end 'heldRound'
 

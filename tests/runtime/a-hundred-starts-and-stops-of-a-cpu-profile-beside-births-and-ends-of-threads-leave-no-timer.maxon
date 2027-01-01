@@ -49,13 +49,13 @@ function main() returns ExitCode
 		reportIs("the threads were born and ended beside the starts", ok: beside)
 		var unmarked = true
 		var untimed = true
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			unmarked = unmarked and __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) <= openToProfiles
+		var thread = __Raw.loadAddressAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != __Raw.nullAddress() 'threads'
+			unmarked = unmarked and __Raw.loadAcquireAt(thread, offset: contextProfileMarkOffset) <= openToProfiles
 			#if os(Linux)
 				untimed = untimed and timerOf(thread) == 0
 			#endif
-			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+			thread = __Raw.loadAddressAcquire(thread, offset: contextAllNextOffset)
 		end 'threads'
 		reportIs("every thread is out of the profile", ok: unmarked)
 		reportIs("no thread has a timer", ok: untimed)
@@ -74,36 +74,36 @@ end 'main'
 #if os(Linux) or os(macOS)
 	// testLot has a lot of threads be born and end while this one starts and stops the profile, and is whether they did in every round of it: a
 	// round goes on until a birth has come since the last.
-	function testLot(scheduler Count, words Count, profile Count) returns bool
+	function testLot(scheduler __Address, words __Address, profile Count) returns bool
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		for _ in 0 upto testThreads 'threads'
-			_ = startTestThread(scheduler, code: __Raw.codeAddress("testLives"), argument: words)
+			_ = startTestThread(scheduler, code: __Raw.codeOf("testLives"), argument: words)
 		end 'threads'
 		var beside = true
 		for _ in 0 upto testRounds / testLots 'rounds'
-			let born = __Raw.loadAcquire(words, offset: testBornOffset)
+			let born = __Raw.loadAcquireAt(words, offset: testBornOffset)
 			setProfileRate(profile, rate: noProfileRate)
 			setProfileRate(profile, rate: profileRate)
-			beside = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testBornOffset), was: born), withinNanos: 8000 * nanosPerMilli) and beside
+			beside = lookUntil(UnsignalledState.storedAtNoCall(__Raw.displace(words, bytes: testBornOffset), was: born), withinNanos: 8000 * nanosPerMilli) and beside
 		end 'rounds'
-		__Raw.storeRelease(words, offset: testOverOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testOverOffset, value: set)
 		awaitCount(words, offset: testEndedOffset, count: testThreads)
 		return beside
 	end 'testLot'
 
-	function testLives(context Count)
+	function testLives(context __Address)
 		let words = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
 		setThreadIdentity(context)
-		while __Raw.loadAcquire(words, offset: testOverOffset) == unset 'lives'
-			joinProfiles(context, scheduler: scheduler)
-			_ = __Raw.atomicAdd(words, offset: testBornOffset, value: 1)
+		while __Raw.loadAcquireAt(words, offset: testOverOffset) == unset 'lives'
+			joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(scheduler))
+			_ = __Raw.atomicAddAt(words, offset: testBornOffset, value: 1)
 			let blocked = asynchronousSignalsBlocked()
-			leaveProfiles(context)
+			leaveProfiles(__Raw.addressBits(context))
 			if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("the thread did not get its signals back")
 		end 'lives'
 		// Before main is told and stops the profile: a thread that joins as the timers are counted may have one that its context does not name yet.
-		joinProfiles(context, scheduler: scheduler)
+		joinProfiles(__Raw.addressBits(context), scheduler: __Raw.addressBits(scheduler))
 		countTold(words, offset: testEndedOffset)
 		endTestThread(context)
 	end 'testLives'

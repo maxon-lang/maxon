@@ -3,84 +3,85 @@
 // how many places are asked about, then each place, in bytes from the code's first. The program holds the search to every byte of the
 // code and to the addresses about it, writes a line of the map's rows, its code's bytes and the most rows that start in one page,
 // and then for each place a line of its row's start and what the row says: kind, pushes, prologue and asking.
+#if not os(Wasi)
+	let readerWordBytes = 8 as Count
 
-let readerWordBytes = 8 as Count
+	function main() returns ExitCode
+		let arguments = CommandLine.args()
+		let named = try arguments.get(1) otherwise panic("codemap reader: no file is named")
+		let path = try FilePath.from(named) otherwise panic("codemap reader: {named} is no path")
+		let file = try File.readBinary(path) otherwise panic("codemap reader: cannot read {named}")
+		let mapBytes = fileWord(file, at: 0)
+		let map = __Raw.addressBits(keep(mapBytes))
+		for i in 0 upto mapBytes 'map'
+			__Raw.storeByte(map, offset: i, value: try file.get(__Raw.wrappingAdd(readerWordBytes, right: i)) otherwise panic("codemap reader: the file ends in the map"))
+		end 'map'
+		holdEveryByte(map)
+		holdOutside(map)
+		print("{mapRows(map)} {mapCodeBytes(map)} {mostRowsOfAPage(map)}\n")
+		var at = __Raw.wrappingAdd(readerWordBytes, right: mapBytes)
+		let places = fileWord(file, at: at)
+		for _ in 0 upto places 'places'
+			at = __Raw.wrappingAdd(at, right: readerWordBytes)
+			let address = __Raw.wrappingAdd(codeFirst(map), right: fileWord(file, at: at))
+			let row = mapRowOf(map, address: address)
+			let fields = mapRowFields(map, row: row)
+			print("{__Raw.wrappingSub(mapRowStart(map, row: row), right: codeFirst(map))} {rowKind(fields)} {rowPushes(fields)} {rowPrologueBytes(fields)} {rowAsks(fields)}\n")
+		end 'places'
+		return 0
+	end 'main'
 
-function main() returns ExitCode
-	let arguments = CommandLine.args()
-	let named = try arguments.get(1) otherwise panic("codemap reader: no file is named")
-	let path = try FilePath.from(named) otherwise panic("codemap reader: {named} is no path")
-	let file = try File.readBinary(path) otherwise panic("codemap reader: cannot read {named}")
-	let mapBytes = fileWord(file, at: 0)
-	let map = keep(mapBytes)
-	for i in 0 upto mapBytes 'map'
-		__Raw.storeByte(map, offset: i, value: try file.get(__Raw.wrappingAdd(readerWordBytes, right: i)) otherwise panic("codemap reader: the file ends in the map"))
-	end 'map'
-	holdEveryByte(map)
-	holdOutside(map)
-	print("{mapRows(map)} {mapCodeBytes(map)} {mostRowsOfAPage(map)}\n")
-	var at = __Raw.wrappingAdd(readerWordBytes, right: mapBytes)
-	let places = fileWord(file, at: at)
-	for _ in 0 upto places 'places'
-		at = __Raw.wrappingAdd(at, right: readerWordBytes)
-		let address = __Raw.wrappingAdd(codeFirst(map), right: fileWord(file, at: at))
-		let row = mapRowOf(map, address: address)
-		let fields = mapRowFields(map, row: row)
-		print("{__Raw.wrappingSub(mapRowStart(map, row: row), right: codeFirst(map))} {rowKind(fields)} {rowPushes(fields)} {rowPrologueBytes(fields)} {rowAsks(fields)}\n")
-	end 'places'
-	return 0
-end 'main'
+	function fileWord(file ByteArray, at Count) returns Count
+		var word = 0 as Count
+		var i = readerWordBytes
+		while i > 0 'bytes'
+			i = i - 1
+			let byte = try file.get(__Raw.wrappingAdd(at, right: i)) otherwise panic("codemap reader: the file ends in a word")
+			word = __Raw.wrappingAdd(shiftedUp(word, bits: 8), right: byte as Count)
+		end 'bytes'
+		return word
+	end 'fileWord'
 
-function fileWord(file ByteArray, at Count) returns Count
-	var word = 0 as Count
-	var i = readerWordBytes
-	while i > 0 'bytes'
-		i = i - 1
-		let byte = try file.get(__Raw.wrappingAdd(at, right: i)) otherwise panic("codemap reader: the file ends in a word")
-		word = __Raw.wrappingAdd(shiftedUp(word, bits: 8), right: byte as Count)
-	end 'bytes'
-	return word
-end 'fileWord'
+	// holdEveryByte holds the map to rows that start one past the other from the code's first byte to its end, and the search to finding
+	// every byte of the code in the one row that it lies in.
+	function holdEveryByte(map Count)
+		let first = codeFirst(map)
+		let codeBytes = mapCodeBytes(map)
+		if mapRowStart(map, row: 0) != first then panic("the first row does not start at the code's first byte")
+		var row = 0 as Count
+		var ends = mapRowStart(map, row: 1)
+		if ends <= first then panic("the second row does not start past the first")
+		for offset in 0 upto codeBytes 'bytes'
+			let at = __Raw.wrappingAdd(first, right: offset)
+			if at == ends 'next'
+				row = __Raw.wrappingAdd(row, right: 1)
+				let after = mapRowStart(map, row: __Raw.wrappingAdd(row, right: 1))
+				if after <= ends then panic("row {row} is followed by one that does not start past it")
+				ends = after
+			end 'next'
+			let found = mapRowOf(map, address: at)
+			if found != row then panic("the byte {offset} of the code is found in row {found}, and it lies in row {row}")
+		end 'bytes'
+		if __Raw.wrappingAdd(row, right: 2) != mapRows(map) or ends != codeEndOf(map) then panic("the rows end at row {row} of {mapRows(map)}, not where the code does")
+		if mapRowStart(map, row: __Raw.wrappingAdd(row, right: 1)) != __Raw.wrappingAdd(first, right: codeBytes) then panic("the last row does not start where the code ends")
+	end 'holdEveryByte'
 
-// holdEveryByte holds the map to rows that start one past the other from the code's first byte to its end, and the search to finding
-// every byte of the code in the one row that it lies in.
-function holdEveryByte(map Count)
-	let first = codeFirst(map)
-	let codeBytes = mapCodeBytes(map)
-	if mapRowStart(map, row: 0) != first then panic("the first row does not start at the code's first byte")
-	var row = 0 as Count
-	var ends = mapRowStart(map, row: 1)
-	if ends <= first then panic("the second row does not start past the first")
-	for offset in 0 upto codeBytes 'bytes'
-		let at = __Raw.wrappingAdd(first, right: offset)
-		if at == ends 'next'
-			row = __Raw.wrappingAdd(row, right: 1)
-			let after = mapRowStart(map, row: __Raw.wrappingAdd(row, right: 1))
-			if after <= ends then panic("row {row} is followed by one that does not start past it")
-			ends = after
-		end 'next'
-		let found = mapRowOf(map, address: at)
-		if found != row then panic("the byte {offset} of the code is found in row {found}, and it lies in row {row}")
-	end 'bytes'
-	if __Raw.wrappingAdd(row, right: 2) != mapRows(map) or ends != codeEndOf(map) then panic("the rows end at row {row} of {mapRows(map)}, not where the code does")
-	if mapRowStart(map, row: __Raw.wrappingAdd(row, right: 1)) != __Raw.wrappingAdd(first, right: codeBytes) then panic("the last row does not start where the code ends")
-end 'holdEveryByte'
+	// holdOutside holds the search to finding the last row, of codeOutside, past the code and below it.
+	function holdOutside(map Count)
+		let first = codeFirst(map)
+		let codeEnd = codeEndOf(map)
+		for address in [codeEnd, __Raw.wrappingAdd(codeEnd, right: 1), __Raw.wrappingAdd(codeEnd, right: 0x40000000), __Raw.wrappingSub(first, right: 1)] 'outside'
+			let row = mapRowOf(map, address: address)
+			if row != __Raw.wrappingSub(mapRows(map), right: 1) or rowKind(mapRowFields(map, row: row)) != codeOutside then panic("the address {__Raw.wrappingSub(address, right: first)} bytes past the code's first is found in row {row}")
+		end 'outside'
+	end 'holdOutside'
 
-// holdOutside holds the search to finding the last row, of codeOutside, past the code and below it.
-function holdOutside(map Count)
-	let first = codeFirst(map)
-	let codeEnd = codeEndOf(map)
-	for address in [codeEnd, __Raw.wrappingAdd(codeEnd, right: 1), __Raw.wrappingAdd(codeEnd, right: 0x40000000), __Raw.wrappingSub(first, right: 1)] 'outside'
-		let row = mapRowOf(map, address: address)
-		if row != __Raw.wrappingSub(mapRows(map), right: 1) or rowKind(mapRowFields(map, row: row)) != codeOutside then panic("the address {__Raw.wrappingSub(address, right: first)} bytes past the code's first is found in row {row}")
-	end 'outside'
-end 'holdOutside'
-
-function mostRowsOfAPage(map Count) returns Count
-	var most = 0 as Count
-	for page in 0 upto __Raw.wrappingAdd(mapLastPage(map), right: 1) 'pages'
-		let rows = __Raw.wrappingSub(mapPageFirstRow(map, page: __Raw.wrappingAdd(page, right: 1)), right: mapPageFirstRow(map, page: page))
-		if rows > most then most = rows
-	end 'pages'
-	return most
-end 'mostRowsOfAPage'
+	function mostRowsOfAPage(map Count) returns Count
+		var most = 0 as Count
+		for page in 0 upto __Raw.wrappingAdd(mapLastPage(map), right: 1) 'pages'
+			let rows = __Raw.wrappingSub(mapPageFirstRow(map, page: __Raw.wrappingAdd(page, right: 1)), right: mapPageFirstRow(map, page: page))
+			if rows > most then most = rows
+		end 'pages'
+		return most
+	end 'mostRowsOfAPage'
+#endif

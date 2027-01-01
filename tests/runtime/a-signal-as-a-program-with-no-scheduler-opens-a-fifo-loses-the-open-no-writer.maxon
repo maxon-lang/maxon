@@ -51,12 +51,12 @@
 		let testWriting = macosOpenWriteOnly or openNonblock
 	#endif
 
-	function testReady(words Count) returns Count
-		return __Raw.wrappingAdd(words, right: testReadyOffset)
+	function testReady(words __Address) returns __Address
+		return __Raw.displace(words, bytes: testReadyOffset)
 	end 'testReady'
 
-	function testHad(words Count) returns Count
-		return __Raw.wrappingAdd(words, right: testHadOffset)
+	function testHad(words __Address) returns __Address
+		return __Raw.displace(words, bytes: testHadOffset)
 	end 'testHad'
 
 	// testKilled sends a process a signal.
@@ -89,7 +89,7 @@
 	end 'testReadable'
 
 	// testHelper is the forked process's part: the signals of each round, and its writer.
-	function testHelper(words Count, program Count, path String)
+	function testHelper(words __Address, program Count, path String)
 		let byte = keep(wordBytes)
 		for _ in 0 upto testRoundCount 'rounds'
 			pipeByteWritten(testReady(words))
@@ -103,7 +103,7 @@
 			end 'uncounted'
 			if sysWrite(writer, data: __Raw.stringBytes(testWritten), length: __Raw.stringLength(testWritten)) != __Raw.stringLength(testWritten) then panic("the word was not written")
 			closeFd(writer)
-			while not testReadable(pipeFd(testHad(words), writeEnd: false)) 'reading'
+			while not testReadable(pipeFd(__Raw.addressBits(testHad(words)), writeEnd: false)) 'reading'
 				testKilled(program, signal: profileSignal)
 				if monotonicNanos() > deadline 'lost'
 					write(standardErrorStream, text: "a reader's open lost its writer\n")
@@ -111,19 +111,19 @@
 					testExited()
 				end 'lost'
 			end 'reading'
-			if readRetrying(pipeFd(testHad(words), writeEnd: false), buffer: byte, length: 1) != 1 then panic("the word was not said to be had")
+			if readRetrying(pipeFd(__Raw.addressBits(testHad(words)), writeEnd: false), buffer: __Raw.addressBits(byte), length: 1) != 1 then panic("the word was not said to be had")
 		end 'rounds'
 	end 'testHelper'
 
 	// testRounds is the program's part, and whether each reader had the word.
-	function testRounds(words Count, path String) returns bool
+	function testRounds(words __Address, path String) returns bool
 		let buffer = keep(testReadBytes)
 		var all = true
 		for _ in 0 upto testRoundCount 'rounds'
-			if readRetrying(pipeFd(testReady(words), writeEnd: false), buffer: buffer, length: 1) != 1 then panic("no round was ready")
+			if readRetrying(pipeFd(__Raw.addressBits(testReady(words)), writeEnd: false), buffer: __Raw.addressBits(buffer), length: 1) != 1 then panic("no round was ready")
 			let fd = openPath(path, flags: openReadOnly, mode: 0)
 			if failed(fd) then panic("the FIFO was not opened to read")
-			if readRetrying(fd, buffer: buffer, length: testReadBytes) != __Raw.stringLength(testWritten) then all = false
+			if readRetrying(fd, buffer: __Raw.addressBits(buffer), length: testReadBytes) != __Raw.stringLength(testWritten) then all = false
 			closeFd(fd)
 			pipeByteWritten(testHad(words))
 		end 'rounds'
@@ -133,20 +133,20 @@
 
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
-		print("the program has no scheduler: {schedulerOfThread() == noScheduler}\n")
+		print("the program has no scheduler: {schedulerOfThread() == __Raw.nullAddress()}\n")
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		systemPipeMade(testReady(words))
 		systemPipeMade(testHad(words))
 		var refused = 0 as Count
-		let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-profiled-open-{osProcessId()}-{monotonicNanos()}"
+		let path = "{osTemporaryPath(__Raw.localAddress(refused))}/maxon-profiled-open-{osProcessId()}-{monotonicNanos()}"
 		let cPath = cPathOf(path)
-		if failed(dsFifoMade(cPath)) then panic("the FIFO was not made")
+		if failed(dsFifoMade(__Raw.addressBits(cPath))) then panic("the FIFO was not made")
 		freeUncounted(cPath)
 		if not setAction(profileSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalsPastHandler()) then panic("the action of SIGPROF was not set")
-		let context = __Raw.threadContext()
-		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: words)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
+		let context = __Raw.threadContextRecord()
+		__Raw.storeAddress(context, offset: contextTestArgumentOffset, value: words)
+		__Raw.storeWordAt(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
 		let program = osProcessId()
 		let child = forked()
 		if child == 0 'helper'
@@ -156,7 +156,7 @@ function main() returns ExitCode
 		let all = testRounds(words, path: path)
 		if forkedOver(child) != 0 then panic("the helper failed")
 		print("the opens of {testRoundCount} readers had what their writer wrote\n" if all else "a reader had another word\n")
-		print("signals reached the program: {__Raw.loadAcquire(words, offset: testCountOffset) != 0}\n")
+		print("signals reached the program: {__Raw.loadAcquireAt(words, offset: testCountOffset) != 0}\n")
 		systemPipeClosed(testReady(words))
 		systemPipeClosed(testHad(words))
 		osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))

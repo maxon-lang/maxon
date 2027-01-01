@@ -28,11 +28,11 @@ let doorRoomBytes = 4096 as Count
 
 function main() returns ExitCode
 	#if os(Windows)
-		let name = __Raw.frameBuffer(doorTextBytes)
-		let value = __Raw.frameBuffer(doorTextBytes)
-		_ = utf16FromUtf8(__Raw.stringBytes(doorName), byteLength: __Raw.stringLength(doorName), dst: name)
-		_ = utf16FromUtf8(__Raw.stringBytes(doorValue), byteLength: __Raw.stringLength(doorValue), dst: value)
-		if dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: name, arg2: value)) == 0 then panic("the variable was not set")
+		let name = __Raw.frameBufferAt(doorTextBytes)
+		let value = __Raw.frameBufferAt(doorTextBytes)
+		_ = utf16FromUtf8(__Raw.stringBytesAddress(doorName), byteLength: __Raw.stringLength(doorName), dst: name)
+		_ = utf16FromUtf8(__Raw.stringBytesAddress(doorValue), byteLength: __Raw.stringLength(doorValue), dst: value)
+		if dword(__Raw.importCall2("SetEnvironmentVariableW", arg1: name, arg2: value)) == 0 then panic("the variable was not set")
 	#else
 		#if os(Linux)
 			let pageBytes = auxiliaryValue(linuxAtPagesz)
@@ -40,15 +40,15 @@ function main() returns ExitCode
 			let image = auxiliaryValue(linuxAtSysinfoEhdr)
 		#endif
 		let entries = startEnvironment()
-		if __Raw.loadWord(entries, offset: 0) == terminatorWord or __Raw.loadWord(entries, offset: wordBytes) == terminatorWord then panic("the start has fewer than two entries")
-		let first = __Raw.frameBuffer(doorTextBytes)
-		let second = __Raw.frameBuffer(doorTextBytes)
+		if __Raw.loadAddress(entries, offset: 0) == __Raw.nullAddress() or __Raw.loadWordAt(entries, offset: wordBytes) == 0 then panic("the start has fewer than two entries")
+		let first = __Raw.frameBufferAt(doorTextBytes)
+		let second = __Raw.frameBufferAt(doorTextBytes)
 		planted(first, text: firstEntry)
 		planted(second, text: secondEntry)
-		__Raw.storeWord(entries, offset: 0, value: first)
-		__Raw.storeWord(entries, offset: wordBytes, value: second)
+		__Raw.storeAddress(entries, offset: 0, value: first)
+		__Raw.storeAddress(entries, offset: wordBytes, value: second)
 	#endif
-	let room = __Raw.frameBuffer(doorRoomBytes)
+	let room = __Raw.frameBufferAt(doorRoomBytes)
 	let length = doorRead(room)
 	print("read as it was set: ")
 	printAnswer(bytesAreText(room, length: length, text: doorValue))
@@ -57,7 +57,7 @@ function main() returns ExitCode
 	#if os(Windows)
 		removeVariableAtStart(doorName)
 	#else
-		if takeVariableAtStart(doorName) == noBox then panic("the start finds no variable")
+		if takeVariableAtStart(doorName) == __Raw.nullAddress() then panic("the start finds no variable")
 	#endif
 	print("read after the removal: ")
 	print("nothing\n" if doorRead(room) == 0 else "something\n")
@@ -65,7 +65,7 @@ function main() returns ExitCode
 	#if os(Windows)
 		printAnswer(variableFound())
 	#else
-		printAnswer(__Raw.loadWord(entryPlace(startEnvironment(), name: __Raw.stringBytes(doorName), length: __Raw.stringLength(doorName)), offset: 0) != terminatorWord)
+		printAnswer(__Raw.loadWordAt(entryPlace(startEnvironment(), name: __Raw.stringBytesAddress(doorName), length: __Raw.stringLength(doorName)), offset: 0) != 0)
 		#if os(Linux)
 			if pageBytes == 0 or auxiliaryValue(linuxAtPagesz) != pageBytes or auxiliaryValue(linuxAtClktck) != ticks or auxiliaryValue(linuxAtSysinfoEhdr) != image then panic("the auxiliary vector reads differently after the removal")
 		#endif
@@ -74,10 +74,10 @@ function main() returns ExitCode
 end 'main'
 
 // doorRead reads the variable as a start does, and gives the bytes of its value in room.
-function doorRead(room Count) returns Count
+function doorRead(room __Address) returns Count
 	#if os(Windows)
 		let (copy, value, units) = try environmentValueInCopy(doorName) otherwise return 0
-		let length = utf8FromUtf16(value, units: units, dst: room)
+		let length = utf8FromUtf16(__Raw.addressFromBits(value), units: units, dst: room)
 		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
 		return length
 	#else
@@ -100,9 +100,9 @@ end 'printAnswer'
 
 #if os(Linux) or os(macOS)
 	// planted writes a text and its zero to room.
-	function planted(room Count, text String)
+	function planted(room __Address, text String)
 		let length = __Raw.stringLength(text)
-		copyBytes(__Raw.stringBytes(text), target: room, count: length)
-		__Raw.storeByte(room, offset: length, value: terminatorByte)
+		copyBytes(__Raw.stringBytesAddress(text), target: room, count: length)
+		__Raw.storeByteAt(room, offset: length, value: terminatorByte)
 	end 'planted'
 #endif

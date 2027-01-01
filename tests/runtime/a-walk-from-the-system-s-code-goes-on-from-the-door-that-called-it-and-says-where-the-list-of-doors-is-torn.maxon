@@ -41,7 +41,7 @@ function main() returns ExitCode
 	sleepMs(0)
 	stackStands()
 	let room = keep(testRoomBytes)
-	let answer = __Raw.onWorkerStack(__Raw.codeAddress("testOuter"), arg1: room)
+	let answer = __Raw.onWorkerStack(__Raw.codeAddress("testOuter"), arg1: __Raw.addressBits(room))
 	print("the program goes on {testYesNo(answer == 3)}\n")
 	return 0
 end 'main'
@@ -62,25 +62,25 @@ function testInner(room Count) returns Count
 	testWhole("from the first of them", from: __Raw.loadWord(room, offset: testMiddleOffset))
 	testWhole("above both", from: __Raw.loadWord(room, offset: testOuterOffset))
 	testLikely(__Raw.loadWord(room, offset: testInnerOffset))
-	let context = __Raw.threadContext()
-	let door = __Raw.loadWord(context, offset: contextNestedDoorOffset)
+	let context = __Raw.threadContextRecord()
+	let door = __Raw.loadAddress(context, offset: contextNestedDoorOffset)
 	let from = __Raw.loadWord(room, offset: testInnerOffset)
-	testTorn("begins at no address of a stack", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: strayFrame, from: from)
-	testTorn("begins on the green thread's stack", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset), from: from)
-	testTorn("begins between two words", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: __Raw.wrappingAdd(door, right: 1), from: from)
+	testTorn("begins at no address of a stack", word: __Raw.displace(context, bytes: contextNestedDoorOffset), torn: __Raw.addressFromBits(strayFrame), from: from)
+	testTorn("begins on the green thread's stack", word: __Raw.displace(context, bytes: contextNestedDoorOffset), torn: __Raw.loadAddress(context, offset: contextSystemRecordOffset + systemRecordFpOffset), from: from)
+	testTorn("begins between two words", word: __Raw.displace(context, bytes: contextNestedDoorOffset), torn: __Raw.displace(door, bytes: 1), from: from)
 	#if arch(arm64)
-		let link = __Raw.wrappingSub(door, right: nestedDoorBelowArm64)
+		let link = __Raw.displaceBack(door, bytes: nestedDoorBelowArm64)
 	#else
-		let link = __Raw.wrappingSub(door, right: nestedDoorBelowX64)
+		let link = __Raw.displaceBack(door, bytes: nestedDoorBelowX64)
 	#endif
-	testTorn("begins past the call that left the stack", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: workerFrame(context), from: from)
-	testTorn("begins at a record that no door made", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: testFalseRecord(from), from: from)
+	testTorn("begins past the call that left the stack", word: __Raw.displace(context, bytes: contextNestedDoorOffset), torn: __Raw.addressFromBits(workerFrame(__Raw.addressBits(context))), from: from)
+	testTorn("begins at a record that no door made", word: __Raw.displace(context, bytes: contextNestedDoorOffset), torn: __Raw.addressFromBits(testFalseRecord(from)), from: from)
 	// Both doors lie below the frame of testOuter, so a walk from there passes over them and reads the word that each keeps.
 	let above = __Raw.loadWord(room, offset: testOuterOffset)
 	testTorn("goes round", word: link, torn: door, from: above)
-	testTorn("goes down", word: link, torn: __Raw.wrappingSub(door, right: wordBytes), from: above)
-	testTorn("goes on past the call that left the stack", word: link, torn: workerFrame(context), from: above)
-	testTorn("leaves the stack", word: link, torn: __Raw.loadWord(context, offset: contextStackRootOffset), from: above)
+	testTorn("goes down", word: link, torn: __Raw.displaceBack(door, bytes: wordBytes), from: above)
+	testTorn("goes on past the call that left the stack", word: link, torn: __Raw.addressFromBits(workerFrame(__Raw.addressBits(context))), from: above)
+	testTorn("leaves the stack", word: link, torn: __Raw.loadAddress(context, offset: contextStackRootOffset), from: above)
 	return 1
 end 'testInner'
 
@@ -96,10 +96,10 @@ end 'testFalseRecord'
 // testWhole holds the walk from code whose stack pointer is at a frame record, and whose frame pointer is stray, to the one that begins with
 // that record: the same callers, but for the one that the record itself holds.
 function testWhole(name String, from Count)
-	let whole = __Raw.frameBuffer(testFramesBytes)
+	let whole = __Raw.frameBufferAt(testFramesBytes)
 	let count = testFrames(from, frame: from, into: whole)
-	let walked = __Raw.frameBuffer(testFramesBytes)
-	let same = testSame(walked, count: testFrames(from, frame: strayFrame, into: walked), as: __Raw.wrappingAdd(whole, right: wordBytes), of: __Raw.wrappingSub(count, right: 1))
+	let walked = __Raw.frameBufferAt(testFramesBytes)
+	let same = testSame(walked, count: testFrames(from, frame: strayFrame, into: walked), as: __Raw.displace(whole, bytes: wordBytes), of: __Raw.wrappingSub(count, right: 1))
 	print("{name}: the walk has every caller {testYesNo(same)}, and says that it has them {testYesNo(not testSays(from))}\n")
 end 'testWhole'
 
@@ -108,29 +108,29 @@ end 'testWhole'
 function testLikely(from Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		let g = greenCurrent()
-		let returned = returnHeld(g, slot: __Raw.wrappingAdd(from, right: frameReturnOffset))
+		let returned = returnHeld(__Raw.addressBits(g), slot: __Raw.wrappingAdd(from, right: frameReturnOffset))
 		let registers = stoppedWith(strayFrame, stackPointer: from, framePointer: strayFrame, link: returned)
-		let likely = likelyReturn(g, registers: registers, fp: strayFrame, low: from, high: workerFrame(__Raw.threadContext()))
+		let likely = likelyReturn(__Raw.addressBits(g), registers: registers, fp: strayFrame, low: from, high: workerFrame(__Raw.threadContext()))
 		print("the likely caller of the stopped code is the one above it {testYesNo(likely == returned)}\n")
 	#endif
 end 'testLikely'
 
 // testTorn has a word of the list of doors be torn for one walk.
-function testTorn(name String, word Count, torn Count, from Count)
-	let context = __Raw.threadContext()
-	let kept = __Raw.loadWord(word, offset: 0)
-	let walked = __Raw.frameBuffer(testFramesBytes)
-	__Raw.storeWord(word, offset: 0, value: torn)
+function testTorn(name String, word __Address, torn __Address, from Count)
+	let context = __Raw.threadContextRecord()
+	let kept = __Raw.loadAddress(word, offset: 0)
+	let walked = __Raw.frameBufferAt(testFramesBytes)
+	__Raw.storeAddress(word, offset: 0, value: torn)
 	let count = testFrames(from, frame: strayFrame, into: walked)
 	let says = testSays(from)
-	__Raw.storeWord(word, offset: 0, value: kept)
-	let left = count > 1 and __Raw.loadWord(walked, offset: 0) == __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordPcOffset)
+	__Raw.storeAddress(word, offset: 0, value: kept)
+	let left = count > 1 and __Raw.loadAddress(walked, offset: 0) == __Raw.loadAddress(context, offset: contextSystemRecordOffset + systemRecordPcOffset)
 	print("a list that {name}: the call that left the stack alone {testYesNo(left)}, and says that callers may be missing {testYesNo(says)}\n")
 end 'testTorn'
 
 // testFrames writes the returns that a walk from a frame pointer finds, on the worker's stack from a stack pointer up and on, and gives
 // how many.
-function testFrames(sp Count, frame Count, into Count) returns Count
+function testFrames(sp Count, frame Count, into __Address) returns Count
 	let context = __Raw.threadContext()
 	let g = greenCurrent()
 	var at = frame
@@ -138,8 +138,8 @@ function testFrames(sp Count, frame Count, into Count) returns Count
 	var high = workerFrame(context)
 	var slot = 0 as Count
 	var count = 0 as Count
-	while count < testFramesMost and nextFrameRecord(context, g: g, frame: at, low: low, high: high, slot: slot) 'records'
-		__Raw.storeWord(into, offset: frameWordsBytes(count), value: returnHeld(g, slot: slot))
+	while count < testFramesMost and nextFrameRecord(context, g: __Raw.addressBits(g), frame: at, low: low, high: high, slot: slot) 'records'
+		__Raw.storeWordAt(into, offset: frameWordsBytes(count), value: returnHeld(__Raw.addressBits(g), slot: slot))
 		count = __Raw.wrappingAdd(count, right: 1)
 	end 'records'
 	return count
@@ -149,7 +149,7 @@ end 'testFrames'
 // missing.
 function testSays(sp Count) returns bool
 	let context = __Raw.threadContext()
-	let g = greenCurrent()
+	let g = __Raw.addressBits(greenCurrent())
 	var place = strayFrame
 	var low = sp
 	var high = workerFrame(context)
@@ -163,10 +163,10 @@ function testSays(sp Count) returns bool
 	panic("a walk with no end")
 end 'testSays'
 
-function testSame(found Count, count Count, as Count, of Count) returns bool
+function testSame(found __Address, count Count, as __Address, of Count) returns bool
 	if count != of or count < 2 then return false
 	for i in 0 upto count 'returns'
-		if __Raw.loadWord(found, offset: frameWordsBytes(i)) != __Raw.loadWord(as, offset: frameWordsBytes(i)) then return false
+		if __Raw.loadWordAt(found, offset: frameWordsBytes(i)) != __Raw.loadWordAt(as, offset: frameWordsBytes(i)) then return false
 	end 'returns'
 	return true
 end 'testSame'

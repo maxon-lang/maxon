@@ -52,11 +52,11 @@ function main() returns ExitCode
 		let workers = lotStarted(__Raw.codeAddress("testWorks"), argument: words, count: testWorkers)
 		let senders = sendersStarted(testSenders)
 		_ = lotAwaited(lotStarted(__Raw.codeAddress("testStarts"), argument: words, count: testStarters), count: testStarters)
-		__Raw.storeRelease(words, offset: testEndOffset, value: set)
+		__Raw.storeReleaseAt(words, offset: testEndOffset, value: set)
 		let right = lotAwaited(workers, count: testWorkers)
 		sendersStopped(senders)
-		report("every file is whole", ok: __Raw.loadAcquire(words, offset: testWrongOffset) == 0)
-		report("every file has samples", ok: __Raw.loadAcquire(words, offset: testEmptyOffset) == 0)
+		report("every file is whole", ok: __Raw.loadAcquireAt(words, offset: testWrongOffset) == 0)
+		report("every file has samples", ok: __Raw.loadAcquireAt(words, offset: testEmptyOffset) == 0)
 		report("the work was done", ok: right == testWorkers)
 	#endif
 	return 0
@@ -68,9 +68,9 @@ end 'main'
 	end 'report'
 
 	// testStarts runs its rounds of profiles, each into the file of its number, and waits its turn while the other one's runs.
-	function testStarts(g Count) returns Count
-		let words = greenArgument(g, index: 0)
-		let path = "round{greenArgument(g, index: 1)}.mxcpu"
+	function testStarts(g __Address) returns Count
+		let words = greenArgument(__Raw.addressBits(g), index: 0)
+		let path = "round{greenArgument(__Raw.addressBits(g), index: 1)}.mxcpu"
 		var rounds = 0 as Count
 		while rounds < testRounds 'rounds'
 			let (started, _) = startCpuProfile(path, rate: profileRate)
@@ -90,21 +90,21 @@ end 'main'
 
 	function testJudge(path String, words Count)
 		let (file, length) = fileRead(path)
-		let past = __Raw.wrappingAdd(file, right: length)
-		var at = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.displace(file, bytes: length)
+		var at = __Raw.displace(file, bytes: mxcpuHeaderBytes)
 		var samples = 0 as Count
 		var ended = false
 		var whole = true
 		while at < past 'records'
-			let tag = __Raw.loadWord(at, offset: mxcpuRecTagOffset)
+			let tag = __Raw.loadWordAt(at, offset: mxcpuRecTagOffset)
 			whole = whole and not ended
 			if tag == mxcpuRecSample 'sample'
 				samples = __Raw.wrappingAdd(samples, right: 1)
 				whole = whole and testBounded(at)
 			end 'sample' else if tag == mxcpuRecLost 'lost'
-				whole = whole and __Raw.loadWord(at, offset: mxcpuLostCountOffset) != 0
+				whole = whole and __Raw.loadWordAt(at, offset: mxcpuLostCountOffset) != 0
 			end 'lost' else 'end'
-				ended = tag == mxcpuRecEnd and __Raw.loadWord(at, offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted
+				ended = tag == mxcpuRecEnd and __Raw.loadWordAt(at, offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted
 			end 'end'
 			at = profileRecordAfter(at)
 		end 'records'
@@ -112,7 +112,7 @@ end 'main'
 		if samples == 0 then _ = __Raw.atomicAdd(words, offset: testEmptyOffset, value: 1)
 	end 'testJudge'
 
-	function testBounded(sample Count) returns bool
+	function testBounded(sample __Address) returns bool
 		let frames = sampleFrames(sample)
 		let flags = sampleFlags(sample)
 		if frames == 0 or frames > mxcpuMostFrames then return false
@@ -121,8 +121,8 @@ end 'main'
 	end 'testBounded'
 
 	// testWorks goes through what a sample may find a thread in until main ends it, and gives 0 where every sum was right.
-	function testWorks(g Count) returns Count
-		let words = greenArgument(g, index: 0)
+	function testWorks(g __Address) returns Count
+		let words = greenArgument(__Raw.addressBits(g), index: 0)
 		var wrong = 0 as Count
 		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'works'
 			if testSum(testDepth) != testDepth then wrong = 1
@@ -144,8 +144,8 @@ end 'main'
 		var made = 0 as Count
 		for i in 0 upto count 'boxes'
 			let box = allocUncounted(__Raw.wrappingAdd(frameWordsBytes(i), right: wordBytes))
-			__Raw.storeWord(box, offset: 0, value: i)
-			if __Raw.loadWord(box, offset: 0) == i then made = __Raw.wrappingAdd(made, right: 1)
+			__Raw.storeWordAt(box, offset: 0, value: i)
+			if __Raw.loadWordAt(box, offset: 0) == i then made = __Raw.wrappingAdd(made, right: 1)
 			freeUncounted(box)
 		end 'boxes'
 		return made

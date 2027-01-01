@@ -18,19 +18,19 @@ let testContextOffset = 8 as Count
 let testRecordBytes = 16 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
+	let scheduler = schedulerOf(__Raw.threadContextRecord())
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
 	testHoldsChange(scheduler, clear: 0, add: testHoldEnterBlocking)
 	let shared = alloc(testRecordBytes)
-	__Raw.storeRelease(shared, offset: testFlagOffset, value: unset)
-	__Raw.storeRelease(shared, offset: testContextOffset, value: noThread)
+	__Raw.storeReleaseAt(shared, offset: testFlagOffset, value: unset)
+	__Raw.storeAddressRelease(shared, offset: testContextOffset, value: __Raw.nullAddress())
 	let looper = greenSpawn(__Raw.codeAddress("testLooper"))
-	greenSetArgument(looper, index: 0, value: shared)
-	greenReady(looper)
+	greenSetArgument(looper, index: 0, value: __Raw.addressBits(shared))
+	greenReady(__Raw.addressFromBits(looper))
 	for _ in 0 upto testLooks 'looks'
 		testLook(scheduler, shared: shared)
 	end 'looks'
-	__Raw.storeRelease(shared, offset: testFlagOffset, value: set)
+	__Raw.storeReleaseAt(shared, offset: testFlagOffset, value: set)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	_ = greenAwait(looper)
 	free(shared)
@@ -40,21 +40,21 @@ end 'main'
 
 // testLook sleeps on the holds' wake until the looper is held in enterBlocking, reads the status and then the thread word of its
 // processor, and lets it go on.
-function testLook(scheduler Count, shared Count)
-	holdUntil(scheduler, hold: testHoldEnterBlocking, bits: testEnterBlockingHeld, value: testEnterBlockingHeld)
-	let context = __Raw.loadAcquire(shared, offset: testContextOffset)
-	let proc = __Raw.loadAcquire(context, offset: contextProcOffset)
-	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
-	let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
+function testLook(scheduler __Address, shared __Address)
+	holdUntil(__Raw.addressBits(scheduler), hold: testHoldEnterBlocking, bits: testEnterBlockingHeld, value: testEnterBlockingHeld)
+	let context = __Raw.loadAddressAcquire(shared, offset: testContextOffset)
+	let proc = __Raw.loadAddressAcquire(context, offset: contextProcOffset)
+	let status = __Raw.loadAcquireAt(proc, offset: procStatusOffset)
+	let thread = __Raw.loadAddressAcquire(proc, offset: procThreadOffset)
 	if status != procRunning then panic("a processor whose green thread was held before its call read as {status}, not running")
-	if thread != context then panic("a processor that read as running named thread {thread}, not {context}")
+	if thread != context then panic("a processor that read as running named thread {__Raw.addressBits(thread)}, not {__Raw.addressBits(context)}")
 	testHoldsChange(scheduler, clear: testEnterBlockingHeld, add: 0)
 end 'testLook'
 
 function testLooper(g Count) returns Count
-	let shared = greenArgument(g, index: 0)
-	while __Raw.loadAcquire(shared, offset: testFlagOffset) == unset 'calls'
-		__Raw.storeRelease(shared, offset: testContextOffset, value: __Raw.threadContext())
+	let shared = __Raw.addressFromBits(greenArgument(g, index: 0))
+	while __Raw.loadAcquireAt(shared, offset: testFlagOffset) == unset 'calls'
+		__Raw.storeAddressRelease(shared, offset: testContextOffset, value: __Raw.threadContextRecord())
 		enterBlocking()
 		exitBlocking()
 	end 'calls'
