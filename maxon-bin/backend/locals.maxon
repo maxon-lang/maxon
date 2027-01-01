@@ -366,6 +366,9 @@ type LocalHarvest
 	var groupValue as project.CountList
 	var shareOf as project.CountList
 	var describer as project.CountList
+	// By named word, whether a later one of its group says the same (markRepeats), and the words of a group as sorting finds that.
+	var repeated as BoolList
+	var alike as project.CountList
 	// The names of the function's locals: by debug entry, the number of a local's name among nameCount in the order of the
 	// names (nameOf); the key of each named word (wordKey); and a listing by key (bucketByKey) in keyFirst and keyMembers, of
 	// the named words while harvest groups them and of the records while finish adds the gaps of the parameters.
@@ -415,7 +418,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -518,13 +521,31 @@ type LocalHarvest
 		end 'framed' else 'placed'
 			// The records of a value described once are every sharer's, whichever body declares it.
 			within = f.debugAt(head.binding).body if sole == noValue else ir.ownBody
+			self.markRepeats(first, upTo: upTo)
 			for m in first upto upTo 'words'
+				if table.itemAt(repeated, at: table.itemAt(keyMembers, at: m)) then continue 'words'
 				self.addMember(m, fn: fn, s: s, c: c, shared: sole != noValue, rank: try (m - first) * table.successor(places.rankRoom) otherwise panic("backend: a piece's rank past a count"))
 			end 'words'
 			words.sweep(places, spots: spots, fn: fn, c: c, lay: lay)
 		end 'placed'
 		groupPast.push(words.outBinding.count())
 	end 'describeGroup'
+
+	// markRepeats marks each word of the group from first up to upTo of keyMembers that a later one says again. Each word adds all
+	// the stretches of its value, so a name given one value many times would cost the product of the two. The last one stays, as
+	// its rank is the one that decides.
+	function markRepeats(mutates self, first Count, upTo Count)
+		if upTo == table.successor(first) then return
+		alike.clear()
+		for m in first upto upTo 'members'
+			alike.push(table.itemAt(keyMembers, at: m))
+		end 'members'
+		alike.sortBy(function(a Count, b Count) gives table.countOrderAfter(placeOrder(named, a: a, b: b), a: a, b: b))
+		for k in 1 upto alike.count() 'sorted'
+			let before = table.itemAt(alike, at: table.predecessor(k))
+			if placeOrder(named, a: before, b: table.itemAt(alike, at: k)) == Ordering.equalTo then table.setItemAt(repeated, at: before, value: true)
+		end 'sorted'
+	end 'markRepeats'
 
 	function memberAt(m Count) returns borrowed MNamed
 		return try named.get(table.itemAt(keyMembers, at: m)) otherwise panic("named: index out of range")
@@ -757,6 +778,7 @@ type LocalHarvest
 			wordKey.push(wordKeyOf(nameOf, binding: entry.binding, word: entry.word))
 			order.push(j as Count)
 		end 'words'
+		ir.resetFlags(repeated, n: named.count())
 		bucketByKey(order, keyOf: wordKey, keyCount: try nameCount * recordWords otherwise panic("backend: more names than a count holds"), first: keyFirst, members: keyMembers)
 	end 'groupWords'
 
@@ -1476,6 +1498,18 @@ function wordKeyOf(nameOf project.CountList, binding Count, word Count) returns 
 	if name == noName then panic("backend: a named word of a debug entry that is not a local")
 	return try name * recordWords + word otherwise panic("backend: more names than a count holds")
 end 'wordKeyOf'
+
+// placeOrder orders the words a and b of named, which are one word of one name, by everything that says where they are: two that
+// are equal have the same pieces and runs.
+function placeOrder(named MNamedList, a Count, b Count) returns Ordering
+	let left = try named.get(a) otherwise panic("named: index out of range")
+	let right = try named.get(b) otherwise panic("named: index out of range")
+	let byValue = table.countOrderAfter(table.countOrder(left.binding, b: right.binding), a: left.value, b: right.value)
+	let byIncoming = table.countOrderAfter(byValue, a: left.incoming, b: right.incoming)
+	if byIncoming != Ordering.equalTo then return byIncoming
+	let byReg = left.reg.compare(right.reg)
+	return byReg if byReg != Ordering.equalTo else left.disp.compare(right.disp)
+end 'placeOrder'
 
 // bucketByKey lists the places by their keys (keyOf, each below keyCount), those of one key in the order of places: the places
 // of the key k are those of members from first[k] up to first[k + 1].
