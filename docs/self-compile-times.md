@@ -2503,6 +2503,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 02:36:53 | c5d25d11 | An array's clone made to be appended is never made, and the library makes no array only to append it | 503424 | 8665 | 7775 | 6509 | 22180288 | 1540.2 | 1577.9 | eric-pc x64-windows | Peak MB +2.6% since 440f6b71, Instructions +1.15% since 440f6b71 | 4381 | 127895 | 1.4 | 1.0 | 0.3 | 27378 | — | 241431099924 (index 90.550757, 6b006e4d) |
 | 2027-01-01 02:45:12 | b75a3053 | Log writers, tests of ranges of addresses and a converted register pass the verifier of what registers hold | 503431 | 8496 | 7739 | 6515 | 22180608 | 1540.0 | 1578.0 | eric-pc x64-windows | Peak MB +2.6% since 440f6b71, Instructions +2.12% since 440f6b71 | 4373 | 127895 | 0.6 | 0.6 | 0.4 | 27242 | — | 240627643849 (index 91.419631, 6b006e4d) |
 | 2027-01-01 02:45:23 | 025a1d15 | A sweep after E5001's test no longer stops the compiler where it has made an area's address again | 503433 | 8633 | 7952 | 6638 | 22180608 | 1538.0 | 1573.5 | eric-pc x64-windows | Peak MB +2.4% since 440f6b71, Lint +0.7%, Instructions +0.99% since 440f6b71 | 4359 | 127895 | 1.6 | 3.3 | 0.3 | 27438 | — | 240840900599 (index 90.407408, 6b006e4d) |
+| 2027-01-01 03:00:04 | 403fde3e | A record that a unit only declares is completed by C++'s one definition or by the header that is read (#1251) | 503934 | 8588 | 7711 | 6493 | 22202880 | 1542.3 | 1579.8 | eric-pc x64-windows | Peak MB +2.6% since 440f6b71, Lint +0.3% since 025a1d15, Instructions +1.87% since 440f6b71 | 4370 | 127895 | 0.7 | 1.3 | 0.2 | 27349 | — | 242405745199 (index 91.193880, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4203,6 +4204,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 02:36:53 | c5d25d11 | eric-pc x64-windows | 6 | 36560894 | 8630.5 | 66140 | 1001.9 | 1.996 | 5.84 | 4.38 | — | 25917538 | 2.001 |
 | 2027-01-01 02:45:12 | b75a3053 | eric-pc x64-windows | 6 | 36560894 | 8630.5 | 67000 | 1001.7 | 1.996 | 6.03 | 4.45 | — | 25917538 | 2.001 |
 | 2027-01-01 02:45:23 | 025a1d15 | eric-pc x64-windows | 6 | 36560894 | 8630.5 | 66937 | 1002.0 | 1.996 | 5.91 | 4.42 | — | 25917538 | 2.001 |
+| 2027-01-01 03:00:04 | 403fde3e | eric-pc x64-windows | 6 | 36560894 | 8630.5 | 66000 | 1003.0 | 1.996 | 5.86 | 4.38 | — | 25917538 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
