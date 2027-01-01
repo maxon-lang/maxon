@@ -1,0 +1,53 @@
+// The second reads of a field in a turn are merged with the first across the store of another field, and that store writes neither the
+// fields nor the place of the record, so each may be read again where its value finds no register. A field that is stored between the
+// read and the use may not, nor one whose value is used past a call.
+// expect-ir: run has 4 rereads
+// expect-ir: stored has 1 rereads
+// expect-ir: called has no rereads
+
+typealias Word = bits(64)
+
+type Fields
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var last as Word
+
+	static function make(a Word, b Word, c Word) returns Fields
+		return Fields{a: a, b: b, c: c, last: 0}
+	end 'make'
+end 'Fields'
+
+// run reads the place of r once a turn, and three fields.
+function run(mutates r Fields, turns Word) returns Word
+	if turns == 0 then return run(r, turns: 1)
+	var total = 0 as Word
+	var left = turns
+	while left > 0 'turns'
+		total = total + r.a * 3 + r.b * 5 + r.c * 7
+		r.last = total
+		total = total + r.a + r.b + r.c
+		left = left - 1
+	end 'turns'
+	return total
+end 'run'
+
+// stored may read the place of r again, whose word no store of a field changes, and not the field.
+function stored(mutates r Fields, n Word) returns Word
+	if n == 0 then return stored(r, n: 1)
+	let before = r.a
+	r.a = n
+	return before * n
+end 'stored'
+
+function called(mutates r Fields, n Word) returns Word
+	if n == 0 then return called(r, n: 1)
+	let before = r.a
+	return before * run(r, turns: n)
+end 'called'
+
+function main() returns ExitCode
+	var r = Fields.make(1, b: 2, c: 3)
+	print("{run(r, turns: 2)} {stored(r, n: 9)} {called(r, n: 1)} {r.last}\n")
+	return 0
+end 'main'

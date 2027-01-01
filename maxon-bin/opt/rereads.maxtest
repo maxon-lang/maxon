@@ -1,0 +1,424 @@
+// The reads that register allocation may make again (rereads.maxon): each test holds one clause of what ends such a read (motion.maxon,
+// endsReread), or of how the paths to its uses are walked, to a function where it says yes and one where it says no.
+
+let boxed = ir.RegForm.managed
+
+function settledFor(consumes s TwoWords, arch ast.TargetArch) returns ir.IrFunction
+	var ending = s
+	var f = ending.b.b.finish()
+	var rereads = Rereads.new(arch)
+	rereads.settle(f)
+	return f
+end 'settledFor'
+
+// expectReread holds the function of s, whose blocks have their ends, to whether the read that gives r may be made again.
+function expectReread(label String, consumes s TwoWords, r ir.Reg, want bool)
+	let f = settledFor(s, arch: ast.TargetArch.x64)
+	if f.isReread(ir.regIndex(r)) != want then panic("{label}: %{r} {"may not" if want else "may"} be read again")
+end 'expectReread'
+
+// expectUsedLast is expectReread of the function that goes on to use r in the block at.
+function expectUsedLast(label String, consumes s TwoWords, r ir.Reg, want bool, at ir.BlockID = 0)
+	var ending = s
+	let other = ending.y
+	_ = returnsReads(ending, block: at, left: r, right: other)
+	expectReread(label, s: ending, r: r, want: want)
+end 'expectUsedLast'
+
+function drops(mutates s TwoWords, r ir.Reg)
+	s.b.b.emit(s.entry, i: ir.newDrop(r, ty: ir.indexOf(0), shell: false))
+end 'drops'
+
+test 'a field is read again past a store of another field, and not past one that shares a byte with it'
+	var p = ir.irProject()
+	for offset in [0, 4, 8, 12, 16] 'stores'
+		var s = TwoWords.start(p)
+		let read = fieldRead(s, offset: 8)
+		fieldWrite(s, offset: offset, src: s.y)
+		expectUsedLast("a store at {offset}", s: s, r: read, want: offset == 0 or offset == 16)
+	end 'stores'
+end 'a field is read again past a store of another field, and not past one that shares a byte with it'
+
+test 'a field is not read again past a store at an address that may be its own'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let read = fieldRead(s, offset: 8)
+	storesField(s, block: s.entry, obj: s.y, offset: 0, src: s.x)
+	expectUsedLast("a store at y", s: s, r: read, want: false)
+end 'a field is not read again past a store at an address that may be its own'
+
+test 'no read is made again past a call, one that is handed the address of its place, nor past a write that names no place'
+	var p = ir.irProject()
+	for between in [Interposed.nothing, Interposed.arithmetic, Interposed.read, Interposed.allocation, Interposed.call, Interposed.safepoint, Interposed.releaseStore, Interposed.atomicExchange, Interposed.rawStore] 'between'
+		var s = TwoWords.start(p)
+		let read = fieldRead(s, offset: 8)
+		let x = s.x
+		if between != Interposed.nothing then interposes(s, first: x, between: between)
+		let writes = between == Interposed.call or between == Interposed.safepoint or between == Interposed.releaseStore or between == Interposed.atomicExchange or between == Interposed.rawStore
+		expectUsedLast(between.name, s: s, r: read, want: not writes)
+	end 'between'
+	for offset in [0, 8] 'handed'
+		var s = TwoWords.start(p)
+		let read = fieldRead(s, offset: 8)
+		let handed = fieldAddress(s, block: s.entry, obj: s.x, offset: offset)
+		emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(handed))
+		expectUsedLast("a call handed the address of the field at {offset}", s: s, r: read, want: false)
+	end 'handed'
+end 'no read is made again past a call, one that is handed the address of its place, nor past a write that names no place'
+
+test 'the instruction that uses a value last ends its read where it writes the place'
+	var p = ir.irProject()
+	for calls in [true, false] 'calls'
+		var s = TwoWords.start(p)
+		let read = fieldRead(s, offset: 8)
+		if calls then emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(read))
+		if not calls then fieldWrite(s, offset: 16, src: read)
+		s.returnsSum(s.x, right: s.y)
+		expectReread("calls {calls}", s: s, r: read, want: not calls)
+	end 'calls'
+end 'the instruction that uses a value last ends its read where it writes the place'
+
+test 'a drop of any register ends the reads through registers, but not that of a slot or of the place that a parameter lends'
+	var p = ir.irProject()
+	var ofRoot = TwoWords.start(p)
+	let root = fieldRead(ofRoot, offset: 0, form: boxed)
+	let inBox = loadsField(ofRoot, block: ofRoot.entry, obj: root, offset: 8)
+	drops(ofRoot, r: root)
+	expectUsedLast("a drop of the box", s: ofRoot, r: inBox, want: false)
+	var ofOther = TwoWords.start(p)
+	let other = fieldRead(ofOther, offset: 0, form: boxed)
+	let field = fieldRead(ofOther, offset: 8)
+	drops(ofOther, r: other)
+	expectUsedLast("a drop of another box", s: ofOther, r: field, want: false)
+	var ofSlot = TwoWords.start(p)
+	let owned = fieldRead(ofSlot, offset: 0, form: boxed)
+	let slot = lentSlot(ofSlot, by: Holder.area)
+	let inSlot = loadsSlot(ofSlot, slot: slot)
+	drops(ofSlot, r: owned)
+	expectUsedLast("a slot", s: ofSlot, r: inSlot, want: true)
+	var lent = TwoWords.start(p)
+	let place = lent.x
+	let inPlace = readPlace(lent, address: place)
+	drops(lent, r: lent.y)
+	expectUsedLast("a lent place", s: lent, r: inPlace, want: true)
+	var given = TwoWords.start(p)
+	let box = given.b.b.f.newReg(boxed.kind())
+	given.b.b.emit(given.entry, i: ir.newLoadParam(box, param: 0))
+	let first = readPlace(given, address: box)
+	drops(given, r: box)
+	expectUsedLast("the first word of a box that a parameter gives", s: given, r: first, want: false)
+end 'a drop of any register ends the reads through registers, but not that of a slot or of the place that a parameter lends'
+
+test 'a write on the way round a loop ends a read of before the loop, where the use of a later turn may meet it'
+	var p = ir.irProject()
+	for offset in [8, 16] 'stores'
+		var s = TwoWords.start(p)
+		let read = fieldRead(s, offset: 8)
+		let turn = entersTurn(s)
+		let next = storesSum(s, at: turn, offset: offset, r: read)
+		turnsAgain(s, at: turn, turn: turn, cond: next)
+		expectReread("a store at {offset}", s: s, r: read, want: offset == 16)
+	end 'stores'
+end 'a write on the way round a loop ends a read of before the loop, where the use of a later turn may meet it'
+
+test 'a write past the last use in a turn ends no read that each turn makes'
+	var p = ir.irProject()
+	for usedPast in [false, true] 'blocks'
+		var s = TwoWords.start(p)
+		let turn = entersTurn(s)
+		let past = s.b.block()
+		let read = loadsField(s, block: turn, obj: s.x, offset: 8)
+		_ = storesSum(s, at: past if usedPast else turn, offset: 8, r: read)
+		jumps(s, from: turn, to: past)
+		turnsAgain(s, at: past, turn: turn, cond: s.y)
+		expectReread("a turn, used in another block {usedPast}", s: s, r: read, want: true)
+	end 'blocks'
+end 'a write past the last use in a turn ends no read that each turn makes'
+
+test 'a write on one path to a use ends the read, and one on a path that does not use the value does not'
+	var p = ir.irProject()
+	for offset in [8, 16] 'stores'
+		for joins in [true, false] 'joins'
+			var s = TwoWords.start(p)
+			let read = fieldRead(s, offset: 8)
+			let (storing, joined) = entersArm(s)
+			storesField(s, block: storing, obj: s.x, offset: offset, src: s.y)
+			if joins then jumps(s, from: storing, to: joined)
+			if not joins then s.b.b.terminate(storing, t: ir.newRet(s.y))
+			expectUsedLast("a store at {offset}, joins {joins}", s: s, r: read, want: offset == 16 or not joins, at: joined)
+		end 'joins'
+	end 'stores'
+end 'a write on one path to a use ends the read, and one on a path that does not use the value does not'
+
+test 'a use in one block says nothing of a use in the next, past a block that writes and lies behind both'
+	var p = ir.irProject()
+	for offset in [8, 16] 'stores'
+		var s = TwoWords.start(p)
+		let last = s.b.block()
+		let storing = s.b.block()
+		let read = fieldRead(s, offset: 8)
+		fieldWrite(s, offset: 24, src: read)
+		jumps(s, from: s.entry, to: storing)
+		storesField(s, block: storing, obj: s.x, offset: offset, src: s.y)
+		jumps(s, from: storing, to: last)
+		expectUsedLast("a store at {offset}", s: s, r: read, want: offset == 16, at: last)
+	end 'stores'
+end 'a use in one block says nothing of a use in the next, past a block that writes and lies behind both'
+
+test 'a value that an edge passes on is used at the end of its block'
+	var p = ir.irProject()
+	for offset in [8, 16] 'stores'
+		var s = TwoWords.start(p)
+		let passed = s.b.block()
+		let read = fieldRead(s, offset: 8)
+		fieldWrite(s, offset: offset, src: s.y)
+		s.b.jumpTo(s.entry, target: passed, args: ir.regs1(read))
+		let given = s.b.param(passed)
+		_ = returnsReads(s, block: passed, left: given, right: s.y)
+		expectReread("a store at {offset}", s: s, r: read, want: offset == 16)
+	end 'stores'
+end 'a value that an edge passes on is used at the end of its block'
+
+// AddressMade is how the address of a read is made of the value of another, and whether the function shows that the place of that one is
+// no part of what is read.
+enum AddressMade
+	field
+	fieldAddress
+	element
+	elementOfField
+	elementAtIt
+	sum
+end 'AddressMade'
+
+// placedBox is the box that the place at s.x holds, read in the entry of s.
+function placedBox(mutates s TwoWords, p ast.Project) returns ir.Reg
+	let owns = held(s, p: p, kind: ir.StoragePlaceKind.part, holding: ast.HoldingKind.box)
+	return fieldRead(s, offset: 0, at: owns, form: boxed)
+end 'placedBox'
+
+function readThrough(mutates s TwoWords, box ir.Reg, by AddressMade) returns ir.Reg
+	let (entry, other) = (s.entry, s.y)
+	if by == AddressMade.field then return loadsField(s, block: entry, obj: box, offset: 8)
+	let inBox = fieldAddress(s, block: entry, obj: box, offset: 8)
+	let address = match by 'by'
+		field or
+		fieldAddress gives inBox
+		element gives strideAddressOf(s, data: box, index: other)
+		elementOfField gives strideAddressOf(s, data: inBox, index: other)
+		elementAtIt gives strideAddressOf(s, data: other, index: box)
+		sum gives s.b.bin(entry, op: ir.BinOp.binAdd, left: box, right: other, fail: ir.noBlock)
+	end 'by'
+	return readPlace(s, address: address)
+end 'readThrough'
+
+// expectBased holds the function of s to whether the read that gives box may be made again, and the one that gives field through it.
+function expectBased(label String, consumes s TwoWords, box ir.Reg, field ir.Reg, wantBox bool, wantField bool)
+	let f = settledFor(s, arch: ast.TargetArch.x64)
+	if f.isReread(ir.regIndex(box)) != wantBox then panic("{label}: the box {"may not" if wantBox else "may"} be read again")
+	if f.isReread(ir.regIndex(field)) != wantField then panic("{label}: the field {"may not" if wantField else "may"} be read again")
+end 'expectBased'
+
+test 'a box is not read again for a use of a field that was read through it, once its own place was written'
+	var p = ir.irProject()
+	for ofPlace in [true, false] 'stores'
+		var s = TwoWords.start(p)
+		let box = placedBox(s, p: p)
+		let field = readThrough(s, box: box, by: AddressMade.field)
+		storesField(s, block: s.entry, obj: s.x if ofPlace else box, offset: 0, src: s.y)
+		_ = returnsReads(s, block: s.entry, left: field, right: s.y)
+		expectBased("a store at the place of the box {ofPlace}", s: s, box: box, field: field, wantBox: not ofPlace, wantField: true)
+	end 'stores'
+end 'a box is not read again for a use of a field that was read through it, once its own place was written'
+
+test 'whichever instruction makes the address of a read, a use of the value is one of what the address is made of'
+	var p = ir.irProject()
+	for by in AddressMade.allCases 'by'
+		var s = TwoWords.start(p)
+		let box = placedBox(s, p: p)
+		let field = readThrough(s, box: box, by: by)
+		fieldWrite(s, offset: 0, src: s.y)
+		_ = returnsReads(s, block: s.entry, left: field, right: s.y)
+		expectBased(by.name, s: s, box: box, field: field, wantBox: false, wantField: by != AddressMade.elementAtIt and by != AddressMade.sum)
+	end 'by'
+end 'whichever instruction makes the address of a read, a use of the value is one of what the address is made of'
+
+test 'a read whose address is made of more registers than are looked at is not made again past a write'
+	var p = ir.irProject()
+	for sums in [2, mostBases] 'chains'
+		var s = TwoWords.start(p)
+		var data = s.x
+		for _ in 0 upto sums 'sums'
+			data = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: data, right: s.y, fail: ir.noBlock)
+		end 'sums'
+		let index = s.y
+		let address = strideAddressOf(s, data: data, index: index)
+		let read = readPlace(s, address: address)
+		_ = slotOf(s.b.b, block: s.entry, src: s.y)
+		expectUsedLast("{sums} sums", s: s, r: read, want: sums != mostBases)
+	end 'chains'
+end 'a read whose address is made of more registers than are looked at is not made again past a write'
+
+test 'a box from a lent place and its fields are read again across a store of another field, in the turns of a loop too'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let turn = s.b.block()
+	jumps(s, from: s.entry, to: turn)
+	let owns = held(s, p: p, kind: ir.StoragePlaceKind.part, holding: ast.HoldingKind.box)
+	let box = s.b.b.f.newReg(boxed.kind())
+	s.b.b.emit(turn, i: ir.newLoadAt(box, addr: s.x, filled: false, place: owns))
+	var fields = ir.RegList.create(0)
+	for i in 0 upto 4 'fields'
+		fields.push(loadsField(s, block: turn, obj: box, offset: i * 8))
+	end 'fields'
+	storesField(s, block: turn, obj: box, offset: 64, src: s.y)
+	var total = s.y
+	for r in fields 'sums'
+		total = s.b.bin(turn, op: ir.BinOp.binAdd, left: total, right: r, fail: ir.noBlock)
+	end 'sums'
+	turnsAgain(s, at: turn, turn: turn, cond: total)
+	fields.push(box)
+	let f = settledFor(s, arch: ast.TargetArch.x64)
+	for r in fields 'marks'
+		if not f.isReread(ir.regIndex(r)) then panic("%{r} may not be read again")
+	end 'marks'
+end 'a box from a lent place and its fields are read again across a store of another field, in the turns of a loop too'
+
+test 'a write of the place of a box on one path to the use of its field ends the read of the box alone'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let box = placedBox(s, p: p)
+	let field = readThrough(s, box: box, by: AddressMade.field)
+	let (storing, joined) = entersArm(s)
+	storesField(s, block: storing, obj: s.x, offset: 0, src: s.y)
+	jumps(s, from: storing, to: joined)
+	_ = returnsReads(s, block: joined, left: field, right: s.y)
+	expectBased("a store on one path", s: s, box: box, field: field, wantBox: false, wantField: true)
+end 'a write of the place of a box on one path to the use of its field ends the read of the box alone'
+
+test 'a store of an element ends the read of an element, and not that of a field, whichever operation stores it'
+	var p = ir.irProject()
+	for raw in [true, false] 'raw'
+		for ofField in [true, false] 'reads'
+			var s = TwoWords.start(p)
+			let index = fieldRead(s, offset: 16)
+			let read = fieldRead(s, offset: 8) if ofField else elementAt(s, index: s.y)
+			let elements = s.y
+			let address = strideAddressOf(s, data: elements, index: index)
+			s.b.b.emit(s.entry, i: ir.newStoreRaw(address, src: s.x, width: ir.RawWidth.width64) if raw else ir.newStoreAt(address, src: s.x, place: ir.rawAccess()))
+			expectUsedLast("raw {raw}, of a field {ofField}", s: s, r: read, want: ofField)
+		end 'reads'
+	end 'raw'
+end 'a store of an element ends the read of an element, and not that of a field, whichever operation stores it'
+
+test 'a push to the array of a place leaves the place as it is, and one to another array may write it'
+	var p = ir.irProject()
+	let arrays = ["of the place", "of another place", "of no place"]
+	for i in 0 upto arrays.count() 'arrays'
+		var s = TwoWords.start(p)
+		let (place, elsewhere) = (s.x, s.y)
+		let read = readPlace(s, address: place)
+		let other = readPlace(s, address: elsewhere)
+		let array = read if i == 0 else other if i == 1 else elsewhere
+		let push = s.b.b.callRuntime(ir.noReg, symbol: ir.Rt.rtBytesInsert, args: ir.RegList from [array, s.y, s.y], routine: ast.noFunc, proven: false)
+		s.b.b.emit(s.entry, i: push)
+		expectUsedLast(arrays.get(i), s: s, r: read, want: i == 0)
+	end 'arrays'
+end 'a push to the array of a place leaves the place as it is, and one to another array may write it'
+
+// stringBytes is the address of the bytes of the String of, written in the frame box 0 where its words hold them.
+function stringBytes(mutates s TwoWords, of ir.Reg) returns ir.Reg
+	let bytes = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(s.entry, i: ir.newStrBytes(bytes, src: of, box: 0))
+	return bytes
+end 'stringBytes'
+
+test 'the bytes that a String holds in its words are not read again once another StrBytes wrote the box they are in'
+	var p = ir.irProject()
+	for again in [true, false] 'again'
+		var s = TwoWords.start(p)
+		let (first, second) = (s.x, s.y)
+		let bytes = stringBytes(s, of: first)
+		let inBox = readPlace(s, address: bytes)
+		let field = fieldRead(s, offset: 8)
+		if again then _ = stringBytes(s, of: second)
+		let sum = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: inBox, right: field, fail: ir.noBlock)
+		s.b.b.terminate(s.entry, t: ir.newRet(sum))
+		let f = settledFor(s, arch: ast.TargetArch.arm64)
+		if f.isReread(ir.regIndex(inBox)) == again then panic("again {again}: the byte of the box is marked {not again}")
+		if not f.isReread(ir.regIndex(field)) then panic("again {again}: the field is not marked")
+	end 'again'
+end 'the bytes that a String holds in its words are not read again once another StrBytes wrote the box they are in'
+
+// Shared is a read that no pass may take for one of the function's own memory, or one that names no place.
+enum Shared
+	acquire
+	raw
+	global
+	context
+	length
+	vector
+end 'Shared'
+
+test 'a read of what another thread may write, and one that names no place, is never made again'
+	var p = ir.irProject()
+	for shared in Shared.allCases 'shared'
+		var s = TwoWords.start(p)
+		let made = s.b.b.f.newReg(ir.IrKind.kindVector if shared == Shared.vector else ir.IrKind.kindScalar)
+		let read = match shared 'read'
+			acquire gives ir.newLoadAcquire(made, addr: s.x)
+			raw gives ir.newLoadRaw(made, addr: s.x, width: ir.RawWidth.width64)
+			global gives ir.newLoadGlobal(made, symbol: ir.Rt.rtStdout)
+			context gives ir.newThreadContext(made)
+			length gives ir.newLength(made, src: s.x, of: ir.Collection.collectionArray)
+			vector gives ir.newVecLoad(made, addr: s.x)
+		end 'read'
+		s.b.b.emit(s.entry, i: read)
+		expectUsedLast(shared.name, s: s, r: made, want: false)
+	end 'shared'
+end 'a read of what another thread may write, and one that names no place, is never made again'
+
+test 'a read whose walks look at more than their bound is not made again'
+	var p = ir.irProject()
+	for between in [farthestWalk, table.successor(farthestWalk)] 'between'
+		var s = TwoWords.start(p)
+		let read = fieldRead(s, offset: 0)
+		writesFieldsPast(s, count: between)
+		expectUsedLast("{between} stores", s: s, r: read, want: between == farthestWalk)
+	end 'between'
+	for between in [farthestWalk, table.successor(farthestWalk)] 'blocks'
+		var s = TwoWords.start(p)
+		let read = fieldRead(s, offset: 0)
+		// The walks look at nothing in a function that writes nothing, so the last block writes past the use.
+		var at = s.entry
+		for _ in 0 upto between 'chain'
+			let next = s.b.block()
+			jumps(s, from: at, to: next)
+			at = next
+		end 'chain'
+		let sum = storesSum(s, at: at, offset: 0, r: read)
+		s.b.b.terminate(at, t: ir.newRet(sum))
+		expectReread("{between} blocks", s: s, r: read, want: between == farthestWalk)
+	end 'blocks'
+end 'a read whose walks look at more than their bound is not made again'
+
+test 'the marks that a function came with go, in its bodies too, and wasm32 gets none'
+	var p = ir.irProject()
+	var inner = TwoWords.start(p)
+	let kept = fieldRead(inner, offset: 8)
+	let gone = fieldRead(inner, offset: 16)
+	fieldWrite(inner, offset: 16, src: inner.y)
+	inner.returnsSum(kept, right: gone)
+	let body = settledFor(inner, arch: ast.TargetArch.x64)
+	for arch in ast.TargetArch.allCases 'arch'
+		var s = TwoWords.start(p)
+		s.returnsSum(s.x, right: s.y)
+		var f = s.b.b.finish()
+		f.bodies.push(body.clone())
+		f.bodies.get(0).rereads = Array.filled(body.regs.count(), value: true)
+		f.rereads = Array.filled(f.regs.count(), value: true)
+		var rereads = Rereads.new(arch)
+		rereads.settle(f)
+		if f.isReread(ir.regIndex(s.y)) or f.bodies.get(0).isReread(ir.regIndex(gone)) then panic("{arch.name}: a mark that the code does not bear stays")
+		if f.bodies.get(0).isReread(ir.regIndex(kept)) != (arch != ast.TargetArch.wasm32) then panic("{arch.name}: the read of the body is marked wrong")
+	end 'arch'
+end 'the marks that a function came with go, in its bodies too, and wasm32 gets none'

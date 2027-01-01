@@ -210,6 +210,49 @@ function doorCallsIn(irText String) returns Count
 	return calls
 end 'doorCallsIn'
 
+// expectFreshMarks holds the marks of fns, functions of staged (ir.IrFunction.rereads), to those that a new look at each finds, and gives how
+// many there are.
+function expectFreshMarks(label String, staged StagedProgram, fns ir.IrFunctionList) returns Count
+	var rereads = opt.Rereads.new(hostTarget().arch)
+	var again = fns.clone()
+	for mutates f in again 'functions'
+		rereads.settle(f)
+	end 'functions'
+	let text = moduleText(staged, fns: fns)
+	table.assertEqStr(text, expected: moduleText(staged, fns: again), label: label)
+	return countRereads(text.split(newlineText))
+end 'expectFreshMarks'
+
+// The program of two modules whose callee reads the fields of a record again past a store of another field, and elements between.
+let rereadMain = "function main() returns ExitCode\n\tvar fields = lib.Fields.make(1, b: 2)\n\tvar counts = lib.Counts.create(0)\n\tfor i in 0 upto 4 'fill'\n\t\tcounts.push(i)\n\tend 'fill'\n\tprint(\"\{lib.mixed(fields, counts: counts)\} \{fields.last\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let rereadCallee = "export typealias Counts = Array with Count\n\nexport typealias Total = bits(64)\n\nexport type Fields\n\texport var a as Total\n\texport var b as Total\n\texport var last as Total\n\n\texport static function make(a Total, b Total) returns Fields\n\t\treturn Fields\{a: a, b: b, last: 0\}\n\tend 'make'\nend 'Fields'\n\nexport function mixed(mutates fields Fields, counts Counts) returns Total\n\tif counts.count() == 0 then return mixed(fields, counts: [1])\n\tvar total = 0 as Total\n\tfor at in 0 upto counts.count() 'counts'\n\t\ttotal = total + fields.a * 3 + fields.b * 5 + (counts.get(at) as Total)\n\t\tfields.last = total\n\t\ttotal = total + fields.a + fields.b + (counts.get(at) as Total)\n\tend 'counts'\n\treturn total\nend 'mixed'\n"
+
+test 'the marks of the reads to make again are those of the code that each emit gets, checked by --sanitize, unchecked again and plain'
+	var made = TestDirectory.make("sanitize", of: "rereads")
+	let plain = stagedProgram(runtimeSanitizing(made, sanitizes: false), made: made, name: "plain", caller: rereadMain, callee: rereadCallee)
+	let sanitized = stagedProgram(runtimeSanitizing(made, sanitizes: true), made: made, name: "sanitized", caller: rereadMain, callee: rereadCallee)
+	made.ended()
+	let plainWork = workOf(plain, name: "mixed")
+	let unmarked = expectFreshMarks("the plain code", staged: plain, fns: plainWork.code) == 0
+	let checked = workOf(sanitized, name: "mixed")
+	let checkedUnmarked = expectFreshMarks("the checked code", staged: sanitized, fns: checked.code) == 0
+	// Every register of what it is made of is marked, so that a mark kept from there shows.
+	var stale = ir.IrFunctionList.create(0)
+	for f in checked.inlineSource 'functions'
+		var marked = f.clone()
+		marked.rereads = Array.filled(f.regs.count(), value: true)
+		stale.push(marked)
+	end 'functions'
+	let forms = Relowering.new(ir.IrFunctionList.create(0), inRuntime: false, unchecked: freeze(stale), sanitized: true, refusal: StopAsk.never, arch: hostTarget().arch)
+	var bare = ir.IrFunctionList.create(0)
+	for i in 0 upto checked.inlineSource.count() 'unchecked'
+		bare.push(try forms.uncheckedOf(i) otherwise panic("sanitize: a sanitized module has no unchecked form"))
+	end 'unchecked'
+	let bareUnmarked = expectFreshMarks("the unchecked code", staged: sanitized, fns: bare) == 0
+	if unmarked or checkedUnmarked or bareUnmarked then panic("sanitize: no read is marked in the plain code ({unmarked}), the checked ({checkedUnmarked}) or the unchecked ({bareUnmarked})")
+end 'the marks of the reads to make again are those of the code that each emit gets, checked by --sanitize, unchecked again and plain'
+
 test 'a leaf that a caller of another module inlines is the same inline source and function table under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
 	var made = TestDirectory.make("sanitize", of: "modules")
 	let (plain, sanitized) = stagedPrograms(made)

@@ -1,0 +1,215 @@
+// The plain reads whose places hold their values to the last use of them (ir.IrFunction.rereads). At a use of such a value register
+// allocation may read the place again, where every other value that finds no register is stored to the frame and loaded from there.
+//
+// The fact is one of paths: no instruction between the read and a use, on any path, may write the place or end it (motion.maxon,
+// endsReread). It is found by a walk from each use back to the read, which every way back meets, since the read dominates its uses. So
+// nothing may change the code between here and instruction selection: a write that moved before a use would leave a mark that gives a
+// stale value, and nothing would say so.
+//
+// Register allocation may read the address of such a read again first, where that is a read's value too and is in no register. So a use
+// of what a read gave is also a use of each value that its own address is made of (findBases), whether or not the read is marked in the
+// end: that the marks do not depend on the order they are found in is worth the few that this leaves out. The value that an address of an
+// address is made of is not read again, so the uses go one step and no further.
+
+// farthestWalk is how many segments and instructions that may write the walks of one read look at in all, which keeps the cost of a read
+// constant. Past it the read is not marked.
+let farthestWalk = 64 as Count
+
+// mostBases is how many registers findBases looks at for one read. A read whose address is made of more is not marked.
+let mostBases = 8 as Count
+
+export type Rereads
+	var flow as ir.Flow
+	var own as SelfStores
+	// stands is, by register, whether it is a read of a place that no use looked at has met a write of.
+	var stands as Array with bool
+	// enders are the instructions that may end a read made again (mayEndReread), segment after segment, and endersFrom where in it each
+	// segment's start, with the end after the last.
+	var enders as Array with Count
+	var endersFrom as Array with Count
+	// bases are the reads that the address of each read is made of, those of one register from basesFrom up to basesTo.
+	var bases as ir.RegList
+	var basesFrom as Array with Count
+	var basesTo as Array with Count
+	// looked is, by register, how much its walks have looked at.
+	var looked as Array with Count
+	// judgedIn is, by register, the last segment plus 1 that a use was judged in, and judgedTo the place in enders up to which it was, so
+	// that a later use there looks only at what stands between.
+	var judgedIn as Array with Count
+	var judgedTo as Array with Count
+	// entered is, by segment, the walk that last entered it, of those counted by walks.
+	var entered as Array with Count
+	var walks as Count
+	var stack as Array with Count
+	var regs as ir.RegList
+	let arch as ast.TargetArch
+
+	export static function new(arch ast.TargetArch) returns Rereads
+		return Rereads{flow: ir.Flow.new(), own: SelfStores.new(), stands: Array.create(0), enders: Array.create(0), endersFrom: Array.create(0), bases: ir.RegList.create(0), basesFrom: Array.create(0), basesTo: Array.create(0), looked: Array.create(0), judgedIn: Array.create(0), judgedTo: Array.create(0), entered: Array.create(0), walks: 0, stack: Array.create(0), regs: ir.RegList.create(0), arch: arch}
+	end 'new'
+
+	// settle marks the reads of f and of the bodies of its closures and behaviours, and takes away every mark that they came with.
+	export function settle(mutates self, mutates f ir.IrFunction)
+		f.rereads.clear()
+		for i in 0 upto f.bodies.count() 'bodies'
+			self.settle(f.bodies.get(i))
+		end 'bodies'
+		let allocates = match arch 'arch'
+			x64 or
+			arm64 gives true
+			wasm32 gives false
+		end 'arch'
+		if not allocates or f.refusals.count() > 0 or f.blocks.count() == 0 or not readsMemory(f) then return
+		flow.buildPaths(f)
+		self.findReads(f)
+		self.findEnders(f)
+		if enders.count() > 0 'judge'
+			table.resetCounts(looked, n: f.regs.count())
+			self.findBases(f)
+			own.find(f, defs: flow.defs)
+			table.resetCounts(judgedIn, n: f.regs.count())
+			table.resetCounts(judgedTo, n: f.regs.count())
+			table.resetCounts(entered, n: flow.segCount())
+			walks = 0
+			for s in 0 upto flow.segCount() 'segments'
+				self.judgeUses(f, s: s)
+			end 'segments'
+		end 'judge'
+		if stands.contains(true) then f.rereads = stands.clone()
+	end 'settle'
+
+	function findReads(mutates self, f ir.IrFunction)
+		ir.resetFlags(stands, n: f.regs.count())
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if motionOf(x) != Motion.read then continue 'instrs'
+			_ = try spotOf(f, defs: flow.defs, x: x) otherwise continue 'instrs'
+			table.setItemAt(stands, at: ir.regIndex(x.dst), value: true)
+		end 'instrs'
+	end 'findReads'
+
+	// findBases finds what the address of each read is made of: a read that gives a register that the read's instruction reads, or one that
+	// an instruction which only makes an address reads, since selection may write that into the load.
+	function findBases(mutates self, f ir.IrFunction)
+		bases.clear()
+		table.resetCounts(basesFrom, n: f.regs.count())
+		table.resetCounts(basesTo, n: f.regs.count())
+		for r in 0 upto stands.count() 'reads'
+			if not stands.get(r) then continue 'reads'
+			table.setItemAt(basesFrom, at: r, value: bases.count())
+			regs.clear()
+			ir.instrReads(f, x: f.instrAt(defOf(flow.defs, r: ir.regOf(r))), out: regs)
+			var i = 0 as Count
+			while i < regs.count() and i < mostBases 'address'
+				let part = table.itemAt(regs, at: i)
+				i = table.successor(i)
+				if table.itemAt(stands, at: ir.regIndex(part)) 'read'
+					bases.push(part)
+				end 'read' else if hasDef(flow.defs, r: part) and makesAddress(f.instrAt(defOf(flow.defs, r: part))) 'made'
+					ir.instrReads(f, x: f.instrAt(defOf(flow.defs, r: part)), out: regs)
+				end 'made'
+			end 'address'
+			table.setItemAt(basesTo, at: r, value: bases.count())
+			if i < regs.count() then table.setItemAt(looked, at: r, value: farthestWalk)
+		end 'reads'
+	end 'findBases'
+
+	function findEnders(mutates self, f ir.IrFunction)
+		enders.clear()
+		endersFrom.clear()
+		for s in 0 upto flow.segCount() 'segments'
+			endersFrom.push(enders.count())
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				if mayEndReread(f.instrAt(k)) then enders.push(k)
+			end 'instrs'
+		end 'segments'
+		endersFrom.push(enders.count())
+	end 'findEnders'
+
+	// judgeUses takes from stands each read that a use in the segment s may not make again.
+	function judgeUses(mutates self, f ir.IrFunction, s Count)
+		var past = table.itemAt(endersFrom, at: s)
+		let stop = table.itemAt(endersFrom, at: table.successor(s))
+		for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+			if past < stop and table.itemAt(enders, at: past) == k then past = table.successor(past)
+			regs.clear()
+			ir.instrReads(f, x: f.instrAt(k), out: regs)
+			self.judge(f, s: s, past: past)
+		end 'instrs'
+		if flow.endsInFailure(s) then return
+		regs.clear()
+		ir.termReads(f, t: f.blockAt(flow.segBlockAt(s)).term, out: regs)
+		self.judge(f, s: s, past: past)
+	end 'judgeUses'
+
+	// judge judges the registers that one instruction of the segment s uses, where the enders of s up to the place past run before it or
+	// are the instruction itself.
+	function judge(mutates self, f ir.IrFunction, s Count, past Count)
+		for i in 0 upto regs.count() 'uses'
+			let r = ir.regIndex(table.itemAt(regs, at: i))
+			self.judgeUse(f, r: r, s: s, past: past)
+			for b in table.itemAt(basesFrom, at: r) upto table.itemAt(basesTo, at: r) 'bases'
+				self.judgeUse(f, r: ir.regIndex(table.itemAt(bases, at: b)), s: s, past: past)
+			end 'bases'
+		end 'uses'
+	end 'judge'
+
+	function judgeUse(mutates self, f ir.IrFunction, r Count, s Count, past Count)
+		if table.itemAt(stands, at: r) and not self.holdsTo(f, r: r, s: s, past: past) then table.setItemAt(stands, at: r, value: false)
+	end 'judgeUse'
+
+	// holdsTo is whether nothing on a path from the read that gives the register numbered r to such a use of it ends the read.
+	function holdsTo(mutates self, f ir.IrFunction, r Count, s Count, past Count) returns bool
+		let home = flow.defs.segAt(r)
+		let isJudged = table.itemAt(judgedIn, at: r) == table.successor(s)
+		let from = table.itemAt(judgedTo, at: r) if isJudged else table.itemAt(endersFrom, at: s)
+		table.setItemAt(judgedIn, at: r, value: table.successor(s))
+		table.setItemAt(judgedTo, at: r, value: past)
+		if not self.passes(f, r: r, s: s, from: from, past: past) then return false
+		if isJudged or home == s then return true
+		walks = table.successor(walks)
+		stack.clear()
+		enterAlong(stack, edges: flow.graph.pred, s: s, seen: entered, mark: walks)
+		while stack.count() > 0 'walk'
+			let at = stack.pop()
+			if not self.looksOn(r) or not self.passes(f, r: r, s: at, from: table.itemAt(endersFrom, at: at), past: table.itemAt(endersFrom, at: table.successor(at))) then return false
+			if at != home then enterAlong(stack, edges: flow.graph.pred, s: at, seen: entered, mark: walks)
+		end 'walk'
+		return true
+	end 'holdsTo'
+
+	// passes is whether none of the enders of the segment s from the place from up to past ends the read that gives r, but those before it.
+	function passes(mutates self, f ir.IrFunction, r Count, s Count, from Count, past Count) returns bool
+		let read = defOf(flow.defs, r: ir.regOf(r))
+		let isHome = flow.defs.segAt(r) == s
+		var i = past
+		while i > from 'enders'
+			i = table.predecessor(i)
+			let k = table.itemAt(enders, at: i)
+			if isHome and k < read then return true
+			if not self.looksOn(r) then return false
+			let place = try spotOf(f, defs: flow.defs, x: f.instrAt(read)) otherwise panic("opt: a read that stands of no spot")
+			if endsReread(f, defs: flow.defs, own: own, x: f.instrAt(k), read: f.instrAt(read), place: place) then return false
+		end 'enders'
+		return true
+	end 'passes'
+
+	// looksOn counts one more look for the register numbered r, and is whether it is within the bound.
+	function looksOn(mutates self, r Count) returns bool
+		table.countUp(looked, at: r)
+		return table.itemAt(looked, at: r) <= farthestWalk
+	end 'looksOn'
+end 'Rereads'
+
+// makesAddress is whether x gives an address made of the registers it reads.
+function makesAddress(x ir.Instr) returns bool
+	let op = x.op
+	return op == ir.Opcode.opFieldAddr or op == ir.Opcode.opElemAddrAt or op == ir.Opcode.opElemAddr or op == ir.Opcode.opStrPtr or (op == ir.Opcode.opBin and ir.binOp(x) == ir.BinOp.binAdd)
+end 'makesAddress'
+
+function readsMemory(f ir.IrFunction) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		if motionOf(f.instrAt(k)) == Motion.read then return true
+	end 'instrs'
+	return false
+end 'readsMemory'

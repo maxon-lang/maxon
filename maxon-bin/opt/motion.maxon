@@ -69,6 +69,14 @@
 // plus its case's key: the OwnAt then stores the new array with that key, so such a loop changes no key, and keeps the
 // array of each case it pushes to in a register.
 //
+// A read that is made again. Register allocation may read a place again where a value read from it is used, in place of keeping the
+// value (ir.IrFunction.rereads), and it does so past a drop of what the place is in, where the program reads the value and never the
+// place. So two things that end no read of the program end that one (endsReread), and no pass that merges or moves reads asks of them:
+// - a drop of a register, which may free the box of any place but a slot and the place that a parameter lends;
+// - a StrBytes, which writes a String's bytes in the frame box it names, for a read of the bytes that a StrBytes gave the address of: two
+//   copies of one, as of a loop unrolled, write the bytes of two Strings in one box.
+// The instruction that uses the value counts too: selection may write it as several, one of which uses the value after another wrote.
+//
 // Faults. An operation that goes to a failure block (a guard, a bounds check, checked arithmetic) or that the hardware
 // stops on (an unchecked division or remainder, which a guard before it makes safe) runs only where it ran: it is merged
 // with an earlier identical one, which already passed, and moved only to a point where it ran first anyway.
@@ -422,6 +430,30 @@ function boxWritePlace(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns ir.Reg
 	let at = try boxGiver(f, defs: defs, x: x) otherwise return ir.noReg
 	return reachedPlace(f.instrAt(at))
 end 'boxWritePlace'
+
+// writesBeside is whether x, a clobber of f, is one of the narrow writes that leave what read reads at place as it is: a store of an
+// element, for a read of none, and a write of the box that place holds and of its buffer.
+function writesBeside(f ir.IrFunction, defs ir.Defs, x ir.Instr, read ir.Instr, place Spot) returns bool
+	if storesElement(f, defs: defs, x: x) then return readsBeyondElements(f, defs: defs, x: read)
+	let written = boxWritePlace(f, defs: defs, x: x)
+	if written == ir.noReg then return false
+	return Spot.of(f, defs: defs, address: written, offset: 0, bytes: place.bytes).startsAt(f, defs: defs, other: place)
+end 'writesBeside'
+
+// mayEndReread is whether x may end some read that is made again, by its operation alone (endsReread).
+function mayEndReread(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opStrBytes or motionOf(x) == Motion.clobber
+end 'mayEndReread'
+
+// endsReread is whether read, a read of f at place, may give another value or fault where it is made again after x, for which
+// mayEndReread holds. own is the self stores of f.
+function endsReread(f ir.IrFunction, defs ir.Defs, own SelfStores, x ir.Instr, read ir.Instr, place Spot) returns bool
+	if x.op == ir.Opcode.opDrop then return not place.inSlot and not (readsLentPlace(f, defs: defs, x: read) and f.kindAt(place.root) == ir.IrKind.kindScalar)
+	if x.op == ir.Opcode.opStrBytes then return not place.inSlot and definedBy(f, defs: defs, r: place.root, op: ir.Opcode.opStrBytes)
+	if writesBeside(f, defs: defs, x: x, read: read, place: place) then return false
+	if not plainStore(x) then return true
+	return mayTouch(f, defs: defs, own: own, write: try spotOf(f, defs: defs, x: x) otherwise panic("opt: a plain store of no spot"), read: place)
+end 'endsReread'
 
 // reachedPlace is the place that x reaches its array through: the address a load read it from, or that of an OwnAt
 // (ownedPlace); or noReg.

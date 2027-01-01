@@ -1662,11 +1662,12 @@ since fix fixes each test again as its fixes left it until a pass changes nothin
 A program under `tests/ir/` holds the optimized IR of its functions to claims, so that a regression in generated code fails the
 gate (`maxon-bin/dev/irexpect.maxon`). It must compile clean and is never run. Its `// expect-ir:` directives each name a function by
 the symbol the IR text gives it (`sum`, `Counter.bump`, `first[Count]`) and say one of `<function> has no <op>`, `<function> has some <op>`,
-`<function> has <N> <op>`, `<function> calls <symbol>`, `<function> does not call <symbol>`, `<function> has no frame boxes` or
-`<function> has <N> frame boxes`, where `<op>` is an IR operation as
+`<function> has <N> <op>`, `<function> calls <symbol>`, `<function> does not call <symbol>`, `<function> has no frame boxes`,
+`<function> has <N> frame boxes`, `<function> has no rereads` or `<function> has <N> rereads`, where `<op>` is an IR operation as
 `--emit-ir` prints it after the optimizer (`bounds`, `length.array`, `add.u`; written without its dotted ending, as `add` or `cmp`, it
 is every operation that begins so), `<symbol>` a function of the program or a runtime entry (`rt.array.elem`), and the frame boxes the
-count that the function's header gives (`frame boxes N`, left out when it is 0). The runner reads the text
+count that the function's header gives (`frame boxes N`, left out when it is 0), and the rereads the reads whose lines end in `reread`: those
+that register allocation may make again where the value is used (`ir.IrFunction.rereads`). The runner reads the text
 of the IR that the program's own compile made, in memory (`Options.keepsIrText`, `ir.moduleIrText`), with no file written, and always
 for the host's target, so that no result depends on the target: a run for another target leaves these programs out as unsupported on this target.
 A directive that names a function that the IR does not have, an operation that the printer has no name for (`ir.printedOpNames`,
@@ -6718,6 +6719,15 @@ what a later pass such as reference counting or an optimization changes.
     anything but a branch reads, and one of an operand of any kind but scalar, which may be dropped or moved on the way. A local bound to a comparison that goes has
     no register, and the debugger shows it optimized out up to its next value, as it does one bound to a comparison that
     fuses into its only branch.
+  - **The reads to make again** (`maxon-bin/opt/rereads.maxon`) are no pass: `opt.settleRereads` changes no instruction, and marks in
+    `ir.IrFunction.rereads` each plain read whose place holds its value at every use of it, and at every use of a value that another
+    plain read gives and whose address is made of it, so that register allocation may read the place again. It is the last step of a module's inline, after
+    the digests of its summary, on the code its emit gets, and once more on the copy that `--sanitize` checks and on the one whose
+    checks were taken out again: the marks are in no digest and in no cached function, and code that is changed after them has marks
+    that say nothing. What ends such a read is `endsReread` of `maxon-bin/opt/motion.maxon`: what ends a read for the merging of reads, a
+    drop of any register (but not for a slot or the place that a parameter lends) and, for the bytes that a `strbytes` gave the address
+    of, another `strbytes`. The walk back from each use to the read looks at no more than `farthestWalk` blocks and writes for one read. `wasm32`,
+    whose code has no registers to allocate, gets no marks.
   - **Switch lowering** (`maxon-bin/opt/switches.maxon`) runs after the elements of arrays, so that the loads of one parameter or
     one field that the tests of a chain each made are one register: a chain of blocks that hold nothing but constants and the
     equality of one register with one of them, and a branch on it, with the false edge the one edge into the next, however it

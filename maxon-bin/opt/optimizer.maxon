@@ -76,6 +76,8 @@ export enum OptPhase
 	carries
 	// frameBoxes is the frame boxes that the instructions name laid out again (frameboxes.maxon).
 	frameBoxes
+	// rereads is the reads whose places hold their values to the last use found (rereads.maxon).
+	rereads
 	// ownership is the ownership verifier after the passes, under --verify-ir (ownershipcheck.maxon).
 	ownership
 	// summary is the module's summary for the build cache.
@@ -124,6 +126,7 @@ export type Optimizer
 	export var carries as CarryPairs
 	export var sanitizer as Sanitizer
 	var layout as FrameLayout
+	var rereads as Rereads
 	// trim drops what a function's copies left it that its code does not use, before its callers copy it (ir.BodyTrim).
 	var trim as ir.BodyTrim
 	export var threader as Threader
@@ -151,7 +154,7 @@ export type Optimizer
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile)}
 	end 'new'
 
 	export function plantCounterFault(mutates self, fault CounterPlant)
@@ -572,6 +575,7 @@ export function sanitizedCode(mutates o Optimizer, p ast.Project, ms ast.ModuleS
 		sanitizeFunction(o, p: p, ms: ms, f: code.get(i))
 		ast.functionEnds(p, ms: ms)
 	end 'functions'
+	settleRereads(o, fns: code)
 	return code
 end 'sanitizedCode'
 
@@ -588,3 +592,12 @@ function sanitizeFunction(mutates o Optimizer, p ast.Project, ms ast.ModuleState
 	o.checked(f, phase: OptPhase.sanitize)
 	backendOrder(o, f: f)
 end 'sanitizeFunction'
+
+// settleRereads marks the reads of fns, the code that an emit gets, that register allocation may make again (rereads.maxon). It runs
+// once everything that changes the code has run: a mark says nothing of code that a later pass left.
+export function settleRereads(mutates o Optimizer, mutates fns ir.IrFunctionList)
+	for mutates f in fns 'functions'
+		o.rereads.settle(f)
+	end 'functions'
+	o.lap(OptPhase.rereads)
+end 'settleRereads'

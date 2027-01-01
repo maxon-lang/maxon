@@ -37,10 +37,12 @@ plus the dialect's own `isPure`, which this pass is the first reader of:
   somebody adds. ⚠ **There is no runtime discriminator for this one and the case below says so**: the
   only difference a wrong answer would make is how many times the program traps, and one trap ends it.
   The emitted code (`--emit-ir`) shows the two `idivReg`; nothing in the suite pins them.
-- **MEMORY IS OUT, entirely and on purpose.** A `loadIndirect` is `isPure: false` — a load's value can
-  be changed by a store the pass cannot see — so it is neither in the roster nor past the purity gate.
-  Two loads of one address are left as two, ALWAYS, with no attempt at store invalidation. Hoisting
-  loads needs an aliasing analysis the pass does not have.
+- **A LOAD IS IN, as far as nothing may have written what it reads.** Two loads of one place are one across
+  a store that writes another place and share a value with a store that writes that place: what a store
+  may touch is told by its address alone, never by its type. A call, a join whose ways in disagree and
+  the header of a loop that writes end what is known. A load that is merged keeps its value past the
+  store, and where no register holds that value the place may be read again, as long as nothing on any
+  path to its uses writes it, frees it or is a call.
 - **FLOATS ARE IN**, and unlike constant folding that needs no argument about NaNs or signed zero:
   CSE changes no value, it reuses one the program already computed, so the bits are the bits the
   second `mulsd` would have produced.

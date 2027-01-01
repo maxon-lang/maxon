@@ -2059,6 +2059,8 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 		keyModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, looks: optimizer.looks())
 	end 'summary'
 	optimizer.lap(opt.OptPhase.summary)
+	// Last, since the marks say nothing of code that is changed after them: a pass over fns goes before this line.
+	opt.settleRereads(optimizer, fns: fns)
 	work.inlineSource = freeze(fns)
 	if ast.sanitizesModule(view, m: work.home.module) 'sanitized'
 		work.code = freeze(opt.sanitizedCode(optimizer, p: view, ms: ms, fns: work.inlineSource))
@@ -2200,7 +2202,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			return giveTask(work, ms: ms, stage: Stage.emit)
 		end 'hit'
 	end 'probe'
-	var forms = Relowering.new(exchange(work.copies, value: ir.IrFunctionList.create(0)), inRuntime: ast.isRuntimeModule(view, modID: ms.module), unchecked: share(work.inlineSource), sanitized: ast.sanitizesModule(view, m: work.home.module), refusal: c.refusal)
+	var forms = Relowering.new(exchange(work.copies, value: ir.IrFunctionList.create(0)), inRuntime: ast.isRuntimeModule(view, modID: ms.module), unchecked: share(work.inlineSource), sanitized: ast.sanitizesModule(view, m: work.home.module), refusal: c.refusal, arch: c.options.target.arch)
 	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, shares: timing.shares, clock: timing.emit, errs: errs)
 	if c.refusal.isAsked() then return giveTask(work, ms: ms, stage: Stage.emit)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
@@ -2289,15 +2291,18 @@ type Relowering implements backend.SourceForms
 	var sanitized as bool
 	// refusal is the compile's (Compile.refusal).
 	var refusal as StopAsk
+	let codeArch as ast.TargetArch
 
-	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes unchecked frozen with ir.IrFunctionList, sanitized bool, refusal StopAsk) returns Relowering
-		return Relowering{copies: copies, inRuntime: inRuntime, unchecked: unchecked, sanitized: sanitized, refusal: refusal.clone()}
+	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes unchecked frozen with ir.IrFunctionList, sanitized bool, refusal StopAsk, arch ast.TargetArch) returns Relowering
+		return Relowering{copies: copies, inRuntime: inRuntime, unchecked: unchecked, sanitized: sanitized, refusal: refusal.clone(), codeArch: arch}
 	end 'new'
 
 	function uncheckedOf(at Count) returns ir.IrFunction throws backend.Miss
 		if not sanitized then throw backend.Miss.notFound
 		var bare = (try unchecked.get(at) otherwise panic("unchecked: index out of range")).clone()
 		opt.removeShiftTests(bare)
+		var rereads = opt.Rereads.new(codeArch)
+		rereads.settle(bare)
 		return bare
 	end 'uncheckedOf'
 

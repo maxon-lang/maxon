@@ -205,7 +205,7 @@ type TakenPlaces
 			end 'again'
 			if contact == Contact.reaches and motionOf(x) == Motion.clobber or self.movesPlace(x) then return
 		end 'instrs'
-		enterNext(stack, flow: flow, s: s, seen: pastFill)
+		enterAlong(stack, edges: flow.graph.succ, s: s, seen: pastFill, mark: true)
 	end 'pastFillIn'
 
 	// takenBy is whether r is a parameter of the block that the segment s starts.
@@ -275,9 +275,7 @@ type TakenPlaces
 	function mayChange(mutates self, f ir.IrFunction, x ir.Instr, read ir.Instr) returns bool
 		if x.op == ir.Opcode.opDrop then return owners.contains(ir.dropSrc(x))
 		if motionOf(x) != Motion.clobber or self.contactOf(f, x: x) == Contact.apart then return false
-		if storesElement(f, defs: flow.defs, x: x) then return not readsBeyondElements(f, defs: flow.defs, x: read)
-		let pushed = boxWritePlace(f, defs: flow.defs, x: x)
-		return pushed == ir.noReg or not self.isPlace(f, address: pushed)
+		return not writesBeside(f, defs: flow.defs, x: x, read: read, place: place)
 	end 'mayChange'
 
 	// findBorrows finds what is projected out of the register that the value was read into, through the parameters it is passed
@@ -352,7 +350,7 @@ type TakenPlaces
 				return
 			end 'changed'
 		end 'instrs'
-		enterNext(pending, flow: flow, s: s, seen: fresh)
+		enterAlong(pending, edges: flow.graph.succ, s: s, seen: fresh, mark: true)
 	end 'freshIn'
 
 	// changes is whether x ends what the place held: it writes, moves or drops the place, drops what holds it, or is a call that
@@ -402,7 +400,7 @@ type TakenPlaces
 				return
 			end 'gone'
 		end 'terminator'
-		enterNext(stack, flow: flow, s: s, seen: stale)
+		enterAlong(stack, edges: flow.graph.succ, s: s, seen: stale, mark: true)
 	end 'staleIn'
 
 	// pastDrop walks from the TakeAt by each register that names the value it gives, itself and the parameters it is passed to,
@@ -447,7 +445,7 @@ type TakenPlaces
 				end 'args'
 			end 'edges'
 		end 'passes'
-		enterNext(pending, flow: flow, s: s, seen: fresh)
+		enterAlong(pending, edges: flow.graph.succ, s: s, seen: fresh, mark: true)
 	end 'namedIn'
 
 	// gives is whether x drops the value that name holds, or is a call that takes it.
@@ -517,15 +515,15 @@ type TakenPlaces
 	end 'operandsApart'
 end 'TakenPlaces'
 
-// enterNext adds to stack each segment after s that seen does not mark, and marks it.
-function enterNext(mutates stack Array with Count, flow ir.Flow, s Count, mutates seen Array with bool)
-	for e in flow.graph.succ.rowStart(s) upto flow.graph.succ.rowEnd(s) 'edges'
-		let next = flow.graph.succ.entryAt(e)
-		if table.itemAt(seen, at: next) then continue 'edges'
-		table.setItemAt(seen, at: next, value: true)
+// enterAlong adds to stack each segment that an edge of edges leads to from s and whose place in seen does not hold mark, and marks it.
+function enterAlong(mutates stack Array with Count, edges table.Csr, s Count, mutates seen Array with T, mark T) uses T where T implements Equatable and Copyable and Droppable
+	for e in edges.rowStart(s) upto edges.rowEnd(s) 'edges'
+		let next = edges.entryAt(e)
+		if table.itemAt(seen, at: next) == mark then continue 'edges'
+		table.setItemAt(seen, at: next, value: mark.clone())
 		stack.push(next)
 	end 'edges'
-end 'enterNext'
+end 'enterAlong'
 
 // holdsTake is whether f has a TakeAt.
 function holdsTake(f ir.IrFunction) returns bool

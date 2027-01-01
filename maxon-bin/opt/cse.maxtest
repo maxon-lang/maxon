@@ -256,7 +256,7 @@ test 'a read of a comparison on a side of a branch on it reads the number of the
 	let yes = s.b.block()
 	let no = s.b.block()
 	let above = s.b.cmp(s.entry, op: ir.CmpOp.cmpGt, left: s.x, right: s.y)
-	s.b.branchWith(s.entry, cond: above, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	branches(s, at: s.entry, cond: above, ifTrue: yes, ifFalse: no)
 	let sum = s.b.bin(yes, op: ir.BinOp.binAdd, left: above, right: s.x, fail: ir.noBlock)
 	s.b.b.terminate(yes, t: ir.newRet(sum))
 	s.b.b.terminate(no, t: ir.newRet(above))
@@ -293,7 +293,7 @@ test 'a check that reads a comparison its path decides still says that it passed
 	let no = s.b.block()
 	let failed = s.b.block()
 	let above = s.b.cmp(s.entry, op: ir.CmpOp.cmpGt, left: s.x, right: s.y)
-	s.b.branchWith(s.entry, cond: above, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	branches(s, at: s.entry, cond: above, ifTrue: yes, ifFalse: no)
 	_ = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: failed)
 	let again = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: failed)
 	s.b.b.terminate(yes, t: ir.newRet(again))
@@ -329,10 +329,10 @@ function appliedTwice(mutates p ast.Project, first BinForm, second BinForm, know
 	let late = s.b.block()
 	let other = s.b.block()
 	let differ = s.b.cmp(s.entry, op: ir.CmpOp.cmpNe, left: s.y, right: s.x)
-	s.b.branchWith(s.entry, cond: differ, ifTrue: early, trueArgs: ir.RegList.create(0), ifFalse: other, falseArgs: ir.RegList.create(0))
+	branches(s, at: s.entry, cond: differ, ifTrue: early, ifFalse: other)
 	let right = differ if known else s.y
 	let one = applied(s.b.b, block: early, left: s.x, right: right, form: first)
-	s.b.jumpTo(early, target: late, args: ir.RegList.create(0))
+	jumps(s, from: early, to: late)
 	let two = applied(s.b.b, block: late, left: s.x, right: right, form: second)
 	let sum = s.b.bin(late, op: ir.BinOp.binAdd, left: one, right: two, fail: ir.noBlock)
 	s.b.b.terminate(late, t: ir.newRet(sum))
@@ -557,11 +557,7 @@ function vectorFromWordsCount(withCall bool) returns Count
 	var p = ir.irProject()
 	var s = TwoWords.start(p)
 	let w1 = vecWordFrom(s.b.b, block: s.entry, low: s.x, high: s.y)
-	if withCall 'call'
-		let called = s.b.b.f.newReg(ir.IrKind.kindScalar)
-		let callInstr = interposed(s, first: w1, made: called, between: Interposed.call)
-		s.b.b.emit(s.entry, i: callInstr)
-	end 'call'
+	if withCall then interposes(s, first: w1, between: Interposed.call)
 	let w2 = vecWordFrom(s.b.b, block: s.entry, low: s.x, high: s.y)
 	s.returnsSum(w1, right: w2)
 	var f = s.b.b.finish()
@@ -617,6 +613,64 @@ function storesField(mutates s TwoWords, block ir.BlockID, obj ir.Reg, offset Co
 	s.b.b.emit(block, i: ir.newStoreField(obj, offset: offset, src: src, borrow: false, place: at))
 end 'storesField'
 
+// jumps ends the block from with a jump, and branches ends at with a branch on cond, to blocks that take nothing.
+function jumps(mutates s TwoWords, from ir.BlockID, to ir.BlockID)
+	s.b.jumpTo(from, target: to, args: ir.RegList.create(0))
+end 'jumps'
+
+function branches(mutates s TwoWords, at ir.BlockID, cond ir.Reg, ifTrue ir.BlockID, ifFalse ir.BlockID)
+	s.b.branchWith(at, cond: cond, ifTrue: ifTrue, trueArgs: ir.RegList.create(0), ifFalse: ifFalse, falseArgs: ir.RegList.create(0))
+end 'branches'
+
+// turnsAgain ends the block at of a loop with the branch on cond back to turn, and past the loop returns a word that it leaves alone.
+function turnsAgain(mutates s TwoWords, at ir.BlockID, turn ir.BlockID, cond ir.Reg)
+	let done = s.b.block()
+	branches(s, at: at, cond: cond, ifTrue: turn, ifFalse: done)
+	s.b.b.terminate(done, t: ir.newRet(s.y))
+end 'turnsAgain'
+
+// entersTurn ends the entry of s with a jump to a block of its own, which it gives.
+function entersTurn(mutates s TwoWords) returns ir.BlockID
+	let turn = s.b.block()
+	let entry = s.entry
+	jumps(s, from: entry, to: turn)
+	return turn
+end 'entersTurn'
+
+// entersArm ends the entry of s with a branch to an arm and to the block that the arm's end is to join, and gives the two.
+function entersArm(mutates s TwoWords) returns (ir.BlockID, ir.BlockID)
+	let arm = s.b.block()
+	let joined = s.b.block()
+	let (entry, cond) = (s.entry, s.y)
+	branches(s, at: entry, cond: cond, ifTrue: arm, ifFalse: joined)
+	return (arm, joined)
+end 'entersArm'
+
+// storesSum stores the sum of r and the second word in a field of the box s.x, in the block at, and gives it.
+function storesSum(mutates s TwoWords, at ir.BlockID, offset Count, r ir.Reg) returns ir.Reg
+	let (x, y) = (s.x, s.y)
+	let sum = s.b.bin(at, op: ir.BinOp.binAdd, left: r, right: y, fail: ir.noBlock)
+	storesField(s, block: at, obj: x, offset: offset, src: sum)
+	return sum
+end 'storesSum'
+
+// interposes emits what between names at the end of the entry of s.
+function interposes(mutates s TwoWords, first ir.Reg, between Interposed)
+	let made = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	let other = interposed(s, first: first, made: made, between: between)
+	s.b.b.emit(s.entry, i: other)
+end 'interposes'
+
+// writesFieldsPast stores count words in the box s.x past its first.
+function writesFieldsPast(mutates s TwoWords, count Count)
+	let word = s.y
+	var at = 0 as Count
+	for _ in 0 upto count 'stores'
+		at = sum(at, b: 8)
+		fieldWrite(s, offset: at, src: word)
+	end 'stores'
+end 'writesFieldsPast'
+
 // returnsReads ends block with the return of the sum of left and right, which it gives.
 function returnsReads(mutates s TwoWords, block ir.BlockID, left ir.Reg, right ir.Reg) returns ir.Reg
 	let sum = s.b.bin(block, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
@@ -667,11 +721,17 @@ function elementAt(mutates s TwoWords, index ir.Reg) returns ir.Reg
 	return s.b.wordElement(s.entry, data: s.x, index: index, place: ir.rawPlace)
 end 'elementAt'
 
-// strideAddress is the address of the element of stride bytes at index plus disp of the elements at s.x, made in the entry of s.
-function strideAddress(mutates s TwoWords, index ir.Reg, stride Count = ir.wordBytes, disp ir.Word = ir.noDisplacement) returns ir.Reg
+// strideAddressOf is the address of the element of stride bytes at index plus disp of the elements at data, made in the entry of s,
+// and strideAddress one of the elements at s.x.
+function strideAddressOf(mutates s TwoWords, data ir.Reg, index ir.Reg, stride Count = ir.wordBytes, disp ir.Word = ir.noDisplacement) returns ir.Reg
 	let address = s.b.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.b.emit(s.entry, i: ir.newElemAddrAt(address, data: s.x, index: index, stride: stride, disp: disp, units: false))
+	s.b.b.emit(s.entry, i: ir.newElemAddrAt(address, data: data, index: index, stride: stride, disp: disp, units: false))
 	return address
+end 'strideAddressOf'
+
+function strideAddress(mutates s TwoWords, index ir.Reg, stride Count = ir.wordBytes, disp ir.Word = ir.noDisplacement) returns ir.Reg
+	let data = s.x
+	return strideAddressOf(s, data: data, index: index, stride: stride, disp: disp)
 end 'strideAddress'
 
 // writer is a function that may write through the address it is given.
@@ -817,12 +877,10 @@ end 'a store of a part of an element of any stride answers a read of the part, a
 test 'a field stored on one arm of a branch is read again after it'
 	var p = ir.irProject()
 	var s = TwoWords.start(p)
-	let storing = s.b.block()
-	let joined = s.b.block()
 	let first = fieldRead(s, offset: 8)
-	s.b.branchWith(s.entry, cond: s.y, ifTrue: storing, trueArgs: ir.RegList.create(0), ifFalse: joined, falseArgs: ir.RegList.create(0))
+	let (storing, joined) = entersArm(s)
 	storesField(s, block: storing, obj: s.x, offset: 8, src: s.y)
-	s.b.jumpTo(storing, target: joined, args: ir.RegList.create(0))
+	jumps(s, from: storing, to: joined)
 	let second = loadsField(s, block: joined, obj: s.x, offset: 8)
 	let sum = returnsReads(s, block: joined, left: first, right: second)
 	_ = expectSumOf("after the join", s: s, sum: sum, wantLeft: first, wantRight: second)
@@ -831,16 +889,12 @@ end 'a field stored on one arm of a branch is read again after it'
 test 'a field that a loop stores is read again at the start of each turn'
 	var p = ir.irProject()
 	var s = TwoWords.start(p)
-	let turn = s.b.block()
-	let done = s.b.block()
 	fieldWrite(s, offset: 8, src: s.y)
-	s.b.jumpTo(s.entry, target: turn, args: ir.RegList.create(0))
+	let turn = entersTurn(s)
 	let read = loadsField(s, block: turn, obj: s.x, offset: 8)
-	let next = s.b.bin(turn, op: ir.BinOp.binAdd, left: read, right: s.y, fail: ir.noBlock)
-	storesField(s, block: turn, obj: s.x, offset: 8, src: next)
+	let next = storesSum(s, at: turn, offset: 8, r: read)
 	let again = loadsField(s, block: turn, obj: s.x, offset: 8)
-	s.b.branchWith(turn, cond: again, ifTrue: turn, trueArgs: ir.RegList.create(0), ifFalse: done, falseArgs: ir.RegList.create(0))
-	s.b.b.terminate(done, t: ir.newRet(s.y))
+	turnsAgain(s, at: turn, turn: turn, cond: again)
 	var f = s.b.b.finish()
 	_ = eliminated(f)
 	if ir.binLeft(instrOf(f, r: next)) != read then panic("the turn starts with a value of before the loop")
@@ -857,7 +911,7 @@ test 'a store back of a field goes, past a check and past stores of other fields
 		let sum = sumsChecked(s.b.b, block: s.entry, left: word, right: s.y, unsigned: true, checked: true)
 		fieldWrite(s, offset: 0 if apart else 4, src: sum)
 		fieldWrite(s, offset: 8, src: word)
-		s.b.jumpTo(s.entry, target: after, args: ir.RegList.create(0))
+		jumps(s, from: s.entry, to: after)
 		let again = loadsField(s, block: after, obj: s.x, offset: 24)
 		let total = returnsReads(s, block: after, left: other, right: again)
 		let f = expectSumOf("apart {apart}", s: s, sum: total, wantLeft: other, wantRight: other)
@@ -1074,9 +1128,7 @@ test 'a read looks back past no more stores than its bound'
 	for between in [farthestLook, table.successor(farthestLook)] 'between'
 		var s = TwoWords.start(p)
 		let first = fieldRead(s, offset: 0)
-		for i in 0 upto between 'stores'
-			fieldWrite(s, offset: (try i * 8 otherwise panic("an offset past memory")) + 8, src: s.y)
-		end 'stores'
+		writesFieldsPast(s, count: between)
 		let second = fieldRead(s, offset: 0)
 		expectReadAs("{between} stores", s: s, first: first, second: second, wantFirst: first, wantSecond: first if between == farthestLook else second)
 	end 'between'
