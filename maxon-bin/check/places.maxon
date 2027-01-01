@@ -36,6 +36,11 @@ type Place
 		return Place{root: root, depth: 0 as PlaceDepth, first: 0 as Count, second: 0 as Count, firstStep: PlaceStep.field, secondStep: PlaceStep.field, counted: false}
 	end 'local'
 
+	// ofPair is the place that a tree keys the relation of the groups hi and lo by: one field of the root hi.
+	static function ofPair(hi Count, lo Count) returns Place
+		return Place{root: hi, depth: 1 as PlaceDepth, first: lo, second: 0 as Count, firstStep: PlaceStep.field, secondStep: PlaceStep.field, counted: false}
+	end 'ofPair'
+
 	// ofArgument is the value of the argument at node (rangeArgument): a step into a root past the slots of the function's
 	// locals, since a state keeps the span of a root itself by its slot.
 	static function ofArgument(node Count, slots Count) returns Place
@@ -317,16 +322,16 @@ type RangeState
 		ended = false
 	end 'passNone'
 
-	// relate records that hi - lo >= gap, the spots of the places being in spots.
-	function relate(mutates self, hi Place, lo Place, gap ast.I128, mutates spots SpotTree)
-		compared.relate(hi, lo: lo, gap: gap, spots: spots)
+	// relate records that hi - lo >= gap.
+	function relate(mutates self, hi Place, lo Place, gap ast.I128, mutates store CompareStore)
+		compared.relate(hi, lo: lo, gap: gap, store: store)
 	end 'relate'
 
 	// relateMidpoint records what a place m that was just given a proven midpoint of low and high knows: m - low >= 0 and
 	// high - m >= 1, each only where m is not the place of the other side, which the write changed.
-	function relateMidpoint(mutates self, m Place, low Place, high Place, mutates spots SpotTree)
-		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero(), spots: spots)
-		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one(), spots: spots)
+	function relateMidpoint(mutates self, m Place, low Place, high Place, mutates store CompareStore)
+		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero(), store: store)
+		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one(), store: store)
 	end 'relateMidpoint'
 end 'RangeState'
 
@@ -638,18 +643,17 @@ type ArenaMark
 	export var nodes as Count
 	export var facts as Count
 	export var factNodes as Count
-	export var spots as Count
-	export var spotNodes as Count
+	export var compared as StoreMark
 
-	static function at(states Count, chunks Count, nodes Count, facts Count, factNodes Count, spots Count, spotNodes Count) returns ArenaMark
-		return ArenaMark{states: states, chunks: chunks, nodes: nodes, facts: facts, factNodes: factNodes, spots: spots, spotNodes: spotNodes}
+	static function at(states Count, chunks Count, nodes Count, facts Count, factNodes Count, consumes compared StoreMark) returns ArenaMark
+		return ArenaMark{states: states, chunks: chunks, nodes: nodes, facts: facts, factNodes: factNodes, compared: compared}
 	end 'at'
 end 'ArenaMark'
 
 typealias ArenaMarks = Array with ArenaMark
 
 // States makes the states of the functions being analysed, and holds the spans of their locals in one SpanTrie and the
-// facts of their fields in one FactTree and the spots of the other places they compare in one SpotTree. Every state
+// facts of their fields in one FactTree and what they compare in one CompareStore. Every state
 // of a function is dropped when the function has been walked, and a function nested in one, the body of a behaviour, drops
 // its states before the one around it does, so the arenas are stacks that release cuts back to a mark. A state from before
 // the newest mark is not changed until that mark is released: what it made would be cut with the mark.
@@ -657,7 +661,7 @@ type States
 	export var list as RangeStateList
 	export var trie as SpanTrie
 	export var facts as FactTree
-	export var spots as SpotTree
+	export var store as CompareStore
 	export var marks as ArenaMarks
 	// forks is how many states were made, whose groups each have ids of their own (Comparisons.fork).
 	var forks as Count
@@ -671,12 +675,12 @@ type States
 		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
 		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: ast.maxElementCount, typed: root, kept: true))
-		return States{list: list, trie: trie, facts: FactTree.new(), spots: SpotTree.new(), marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
+		return States{list: list, trie: trie, facts: FactTree.new(), store: CompareStore.new(), marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
 	end 'new'
 
 	// mark is where the arena is, which release goes back to.
 	function mark(mutates self) returns Count
-		marks.push(ArenaMark.at(list.count(), chunks: trie.chunks.count(), nodes: trie.nodes.count(), facts: facts.entryPlaces.count(), factNodes: facts.nodes.count(), spots: spots.entryPlaces.count(), spotNodes: spots.nodes.count()))
+		marks.push(ArenaMark.at(list.count(), chunks: trie.chunks.count(), nodes: trie.nodes.count(), facts: facts.entryPlaces.count(), factNodes: facts.nodes.count(), compared: store.mark(forks)))
 		trie.chunkMark = trie.chunks.count()
 		trie.nodeMark = trie.nodes.count()
 		return list.count()
@@ -691,7 +695,7 @@ type States
 		end 'pop'
 		trie.cut(top.chunks, nodeCount: top.nodes)
 		facts.cut(top.facts, nodeCount: top.factNodes)
-		spots.cut(top.spots, nodeCount: top.spotNodes)
+		store.cut(top.compared)
 		trie.chunkMark = 0 as Count
 		trie.nodeMark = 0 as Count
 		if marks.count() == 0 then return
@@ -751,7 +755,7 @@ type States
 	// forget takes out what the state s knows of the value of the place p beyond its type, and, but where compares, how it compares with
 	// other places.
 	function forget(mutates self, s Count, p Place, compares bool)
-		if not compares and self.listAt(s).compared.isKnown(p, spots: spots) then (try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.forget([p.clone()], spots: spots)
+		if not compares and self.listAt(s).compared.isKnown(p, store: store) then (try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.forget([p.clone()], store: store)
 		if not p.isLocal() 'field'
 			let fields = facts.removed(self.listAt(s).fields, p: p)
 			self.setFields(s, root: fields)
@@ -777,7 +781,7 @@ type States
 	end 'knownAt'
 
 	function leastAt(s Count, hi Place, lo Place) returns ast.I128 throws ast.Miss
-		return try self.listAt(s).compared.least(hi, lo: lo, spots: spots)
+		return try self.listAt(s).compared.least(hi, lo: lo, store: store)
 	end 'leastAt'
 
 	// spanAt is the span of the local at slot in the state s.
@@ -826,14 +830,14 @@ type States
 	function drop(mutates self, s Count, gone Gone)
 		let fields = facts.dropped(self.listAt(s).fields, gone: gone)
 		self.setFields(s, root: fields)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.drop(gone, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.drop(gone, store: store)
 	end 'drop'
 
 	// shiftPlace moves what is known of how p compares with other places by exactly by, as 'p = p + by' does where the sum is
 	// exact; what names a place inside p or holding it goes. The caller gives p its new span.
 	function shiftPlace(mutates self, s Count, p Place, by ast.I128)
 		self.drop(s, gone: Gone.apart(p.clone()))
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(p, by: by, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(p, by: by, store: store)
 	end 'shiftPlace'
 
 	// affect applies what a call that changes nothing else the state follows inside the collection at holder does to its
@@ -872,7 +876,7 @@ type States
 			if grows then moved = Span.make(facts.valueOf(node).lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
 			self.refine(s, p: measure, v: moved)
 		end 'count'
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.loosen(measure, rises: grows, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.loosen(measure, rises: grows, store: store)
 	end 'widenCount'
 
 	// keepTables is a place that a call changes but for the tables in it, which it may only grow: a fact that has a table's
@@ -900,7 +904,7 @@ type States
 			self.drop(s, gone: Gone.overlapping(measure))
 			return
 		end 'never'
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(measure, by: by, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(measure, by: by, store: store)
 	end 'shiftCount'
 
 	// narrow refines p to v in the state s, where a v that holds no value means that no path passes, and p is forgotten. Where no path
@@ -927,17 +931,17 @@ type States
 
 	// record is relate without its test of a path that none passes.
 	function record(mutates self, s Count, hi Place, lo Place, gap ast.I128)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relate(hi, lo: lo, gap: gap, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relate(hi, lo: lo, gap: gap, store: store)
 	end 'record'
 
 	// recordMidpoint is RangeState.relateMidpoint in the state s.
 	function recordMidpoint(mutates self, s Count, m Place, low Place, high Place)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relateMidpoint(m, low: low, high: high, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relateMidpoint(m, low: low, high: high, store: store)
 	end 'recordMidpoint'
 
 	// equate is Comparisons.equate in the state s.
 	function equate(mutates self, s Count, v Place, w Place, by ast.I128)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.equate(v, w: w, by: by, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.equate(v, w: w, by: by, store: store)
 	end 'equate'
 
 	// liesApart is whether the relations of the state s put hi more than gap above lo.
@@ -968,7 +972,7 @@ type States
 		end 'assignable'
 		let fields = factsKept(facts, root: self.listAt(s).fields, scans: scans, loop: loop, mutable: mutable)
 		self.setFields(s, root: fields)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.keepThrough(scans, loop: loop, mutable: mutable, spots: spots)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.keepThrough(scans, loop: loop, mutable: mutable, store: store)
 	end 'keepThrough'
 
 	// knownSpan is what the state s knows of a place that a relation names, for bounding another through it: a local's span
@@ -984,19 +988,19 @@ type States
 	// tightened is the span cur of the place p in the state s, cut by each place whose span is known and that the relations compare with
 	// p, or that lies a constant apart from it: q - p >= g puts p at most q's highest less g, and p - q >= g at least q's lowest plus g.
 	function tightened(s Count, p Place, cur Span) returns Span
-		let spot = try self.listAt(s).compared.known(p, spots: spots) otherwise return cur.clone()
+		let spot = try self.listAt(s).compared.known(p, store: store) otherwise return cur.clone()
 		var out = cur.clone()
 		if self.listAt(s).compared.isRow(spot.group) 'tabled'
-			let above = self.listAt(s).compared.rowFrom(spot.group, down: false)
+			let above = self.listAt(s).compared.rowFrom(spot.group, down: false, store: store)
 			if self.listAt(s).compared.tables.isEmpty() 'apart'
 				self.cutByOthers(out, s: s, p: p, spot: spot, above: above, below: above)
 			end 'apart' else 'row'
-				self.cutByOthers(out, s: s, p: p, spot: spot, above: above, below: self.listAt(s).compared.rowFrom(spot.group, down: true))
+				self.cutByOthers(out, s: s, p: p, spot: spot, above: above, below: self.listAt(s).compared.rowFrom(spot.group, down: true, store: store))
 			end 'row'
 		end 'tabled' else 'related'
-			let leads = self.listAt(s).compared.leads()
-			let above = self.listAt(s).compared.gapsBy(leads, group: spot.group, down: false)
-			self.cutByOthers(out, s: s, p: p, spot: spot, above: above, below: self.listAt(s).compared.gapsBy(leads, group: spot.group, down: true))
+			let leads = self.listAt(s).compared.leads(store)
+			let above = self.listAt(s).compared.gapsBy(leads, group: spot.group, down: false, store: store)
+			self.cutByOthers(out, s: s, p: p, spot: spot, above: above, below: self.listAt(s).compared.gapsBy(leads, group: spot.group, down: true, store: store))
 		end 'related'
 		return out
 	end 'tightened'
@@ -1019,17 +1023,17 @@ type States
 	// cutBySpots is cutByOthers of the places of the spot tree at node.
 	function cutBySpots(mutates out Span, s Count, node Count, p Place, spot Spot, above GroupGaps, below GroupGaps)
 		if node == noFacts then return
-		self.cutBySpots(out, s: s, node: spots.leftOf(node), p: p, spot: spot, above: above, below: below)
+		self.cutBySpots(out, s: s, node: store.spots.leftOf(node), p: p, spot: spot, above: above, below: below)
 		self.cutBySpot(out, s: s, node: node, p: p, spot: spot, above: above, below: below)
-		self.cutBySpots(out, s: s, node: spots.rightOf(node), p: p, spot: spot, above: above, below: below)
+		self.cutBySpots(out, s: s, node: store.spots.rightOf(node), p: p, spot: spot, above: above, below: below)
 	end 'cutBySpots'
 
 	// cutBySpot is cutByOthers of the one place of the spot tree that node holds.
 	function cutBySpot(mutates out Span, s Count, node Count, p Place, spot Spot, above GroupGaps, below GroupGaps)
-		let group = spots.valueOf(node).group
-		if spots.placeOf(node).same(p) or not (above.has(group) or below.has(group)) then return
-		let known = try self.knownSpan(s, p: spots.placeOf(node)) otherwise return
-		cutBeside(out, known: known, apart: spot.by.sub(spots.valueOf(node).by), above: above, below: below, group: group)
+		let group = store.spots.valueOf(node).group
+		if store.spots.placeOf(node).same(p) or not (above.has(group) or below.has(group)) then return
+		let known = try self.knownSpan(s, p: store.spots.placeOf(node)) otherwise return
+		cutBeside(out, known: known, apart: spot.by.sub(store.spots.valueOf(node).by), above: above, below: below, group: group)
 	end 'cutBySpot'
 
 	// sideSpan is the span of a side's place in the state s, cut by its relations, or the constant of a side with none.
@@ -1137,7 +1141,7 @@ type States
 		let number = self.newFork()
 		let left = try list.get(a) otherwise panic("ranges: a state past the arena's")
 		let right = try list.get(b) otherwise panic("ranges: a state past the arena's")
-		let compared = Comparisons.joined(left.compared, b: right.compared, number: number, tabling: tabling, spots: spots)
+		let compared = Comparisons.joined(left.compared, b: right.compared, number: number, tabling: tabling, store: store)
 		(try list.get(out) otherwise panic("ranges: a state past the arena's")).compared = compared
 		return out
 	end 'joined'

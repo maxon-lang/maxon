@@ -1,0 +1,219 @@
+// How the places of states compare is checked against the model of it: by state, the least that each place lies above
+// each other one, closed under chains. Random forks, relations, bindings, moves, drops and joins must leave every state
+// answering as its model does, so that no branch sees what another changed.
+
+typealias ModelGap = int(-1000000000 to 1000000000)
+
+// modelPlaces is how many places a run compares, and modelSlots the locals of its states.
+let modelPlaces = 6 as Count
+
+let modelSlots = 6 as Count
+
+// Model is what is known of a state: by hi and then lo whether and how far hi lies above lo, and a value of each place
+// that keeps all of it, by which only true relations are drawn.
+type Model
+	export var known as PlaceFlags
+	export var gaps as ModelGaps
+	export var values as ModelGaps
+
+	static function empty() returns Model
+		var values = ModelGaps.create(0)
+		for _ in 0 upto modelPlaces 'places'
+			values.push(0)
+		end 'places'
+		var gaps = ModelGaps.create(0)
+		for _ in 0 upto modelPlaces * modelPlaces 'pairs'
+			gaps.push(0)
+		end 'pairs'
+		return Model{known: PlaceFlags.filled(modelPlaces * modelPlaces, value: false), gaps: gaps, values: values}
+	end 'empty'
+
+	function has(hi Count, lo Count) returns bool
+		return table.itemAt(self.known, at: pairAt(hi, lo: lo))
+	end 'has'
+
+	function gapOf(hi Count, lo Count) returns ModelGap
+		return table.itemAt(self.gaps, at: pairAt(hi, lo: lo))
+	end 'gapOf'
+
+	function setGap(mutates self, hi Count, lo Count, gap ModelGap)
+		table.setItemAt(gaps, at: pairAt(hi, lo: lo), value: gap)
+	end 'setGap'
+
+	// raise has hi lie at least gap above lo, where that says more than what is known.
+	function raise(mutates self, hi Count, lo Count, gap ModelGap)
+		if hi == lo or (self.has(hi, lo: lo) and self.gapOf(hi, lo: lo) >= gap) then return
+		table.setItemAt(known, at: pairAt(hi, lo: lo), value: true)
+		self.setGap(hi, lo: lo, gap: gap)
+	end 'raise'
+
+	function close(mutates self)
+		for k in 0 upto modelPlaces 'by'
+			for i in 0 upto modelPlaces 'from'
+				for j in 0 upto modelPlaces 'to'
+					if not self.has(i, lo: k) or not self.has(k, lo: j) then continue 'to'
+					let gap = try (self.gapOf(i, lo: k) + self.gapOf(k, lo: j)) as ModelGap otherwise panic("comparisons: a gap past the model's")
+					self.raise(i, lo: j, gap: gap)
+				end 'to'
+			end 'from'
+		end 'by'
+	end 'close'
+
+	// forgetPlace takes out what says how high p lies above others, where above, and how high others lie above it, where
+	// below.
+	function forgetPlace(mutates self, p Count, above bool, below bool)
+		for x in 0 upto modelPlaces 'others'
+			if x == p then continue 'others'
+			if above then table.setItemAt(known, at: pairAt(p, lo: x), value: false)
+			if below then table.setItemAt(known, at: pairAt(x, lo: p), value: false)
+		end 'others'
+	end 'forgetPlace'
+
+	// shift moves p by exactly by.
+	function shift(mutates self, p Count, by ModelGap)
+		for x in 0 upto modelPlaces 'others'
+			if x == p then continue 'others'
+			if self.has(p, lo: x) then self.setGap(p, lo: x, gap: movedBy(self.gapOf(p, lo: x), by: by))
+			if self.has(x, lo: p) then self.setGap(x, lo: p, gap: movedBy(self.gapOf(x, lo: p), by: 0 - by))
+		end 'others'
+		table.setItemAt(values, at: p, value: movedBy(table.itemAt(self.values, at: p), by: by))
+	end 'shift'
+
+	static function joined(a Model, b Model) returns Model
+		var out = a.clone()
+		for i in 0 upto modelPlaces 'from'
+			for j in 0 upto modelPlaces 'to'
+				if not a.has(i, lo: j) then continue 'to'
+				if not b.has(i, lo: j) 'lost'
+					table.setItemAt(out.known, at: pairAt(i, lo: j), value: false)
+					continue 'to'
+				end 'lost'
+				if b.gapOf(i, lo: j) < a.gapOf(i, lo: j) then out.setGap(i, lo: j, gap: b.gapOf(i, lo: j))
+			end 'to'
+		end 'from'
+		return out
+	end 'joined'
+end 'Model'
+
+typealias ModelGaps = Array with ModelGap
+
+function movedBy(gap ModelGap, by ModelGap) returns ModelGap
+	return try (gap + by) as ModelGap otherwise panic("comparisons: a gap or a value past the model's")
+end 'movedBy'
+
+typealias Models = Array with Model
+
+typealias StateNumbers = Array with Count
+
+function pairAt(hi Count, lo Count) returns Count
+	return try hi * modelPlaces + lo otherwise panic("comparisons: a pair past the model")
+end 'pairAt'
+
+// modelPlace is the place of the number p: two locals, two fields of one local and one of another, and the count of a
+// field, so that places lie in the locals' chunks and in the tree.
+function modelPlace(p Count) returns Place
+	if p < 2 then return Place.local(p)
+	if p < 4 then return try placeField(Place.local(3 as Count), field: p) otherwise panic("comparisons: a field of a local")
+	let field = try placeField(Place.local(p), field: 0 as Count) otherwise panic("comparisons: a field of a local")
+	return field if p == 4 else placeCount(field)
+end 'modelPlace'
+
+// checkState panics unless the state s answers for every two places as the model does.
+function checkState(states States, s Count, model Model, seed Count, step Count)
+	for i in 0 upto modelPlaces 'from'
+		for j in 0 upto modelPlaces 'to'
+			if i == j then continue 'to'
+			var found = true
+			var gap = ast.I128.zero()
+			if let least = try states.leastAt(s, hi: modelPlace(i), lo: modelPlace(j)) 'known'
+				gap = least.clone()
+			end 'known' else 'unknown'
+				found = false
+			end 'unknown'
+			if found != model.has(i, lo: j) then panic("comparisons: seed {seed} step {step}: {i} above {j} is known to the state is {found}, to the model {model.has(i, lo: j)}")
+			if found and not gap.eq(ast.I128.fromInt(model.gapOf(i, lo: j) as FullRangeInt)) then panic("comparisons: seed {seed} step {step}: {i} above {j} differs from the model's {model.gapOf(i, lo: j)}")
+		end 'to'
+	end 'from'
+end 'checkState'
+
+// runModel makes the changes of one seed on states and on their models.
+function runModel(seed Count, steps Count, mutates joins Count)
+	var d = Draws.seeded(seed as Word64)
+	var states = States.new()
+	// A join holds what it finds in a table or in relations: each is forced on a third of the seeds.
+	if seed mod 3 == 1 then states.tabling = ast.GapTabling.forced(true)
+	if seed mod 3 == 2 then states.tabling = ast.GapTabling.forced(false)
+	var live = StateNumbers.create(0)
+	var models = Models.create(0)
+	live.push(states.state(modelSlots))
+	models.push(Model.empty())
+	for step in 0 upto steps 'steps'
+		let at = d.below(live.count())
+		let s = try live.get(at) otherwise panic("comparisons: no state")
+		var model = (try models.get(at) otherwise panic("comparisons: no model")).clone()
+		var made = s
+		let kind = d.below(20)
+		let p = d.below(modelPlaces)
+		let q = try (p + 1 + d.below(modelPlaces - 1)) mod modelPlaces otherwise panic("comparisons: places to draw")
+		if kind < 7 'relate'
+			let gap = try (table.itemAt(model.values, at: p) - table.itemAt(model.values, at: q) - (try d.below(3) as ModelGap otherwise panic("comparisons: a gap"))) as ModelGap otherwise panic("comparisons: a gap past the model's")
+			states.record(s, hi: modelPlace(p), lo: modelPlace(q), gap: ast.I128.fromInt(gap as FullRangeInt))
+			model.raise(p, lo: q, gap: gap)
+			model.close()
+		end 'relate' else if kind < 9 'equate'
+			let by = ((try d.below(5) as ModelGap otherwise panic("comparisons: a move")) - 2) as ModelGap
+			states.forget(s, p: modelPlace(p), compares: false)
+			states.equate(s, v: modelPlace(p), w: modelPlace(q), by: ast.I128.fromInt(by as FullRangeInt))
+			model.forgetPlace(p, above: true, below: true)
+			table.setItemAt(model.values, at: p, value: movedBy(table.itemAt(model.values, at: q), by: by))
+			model.raise(p, lo: q, gap: by)
+			model.raise(q, lo: p, gap: (0 - by) as ModelGap)
+			model.close()
+		end 'equate' else if kind < 11 'shift'
+			let by = ((try d.below(5) as ModelGap otherwise panic("comparisons: a move")) - 2) as ModelGap
+			states.shiftPlace(s, p: modelPlace(p), by: ast.I128.fromInt(by as FullRangeInt))
+			model.shift(p, by: by)
+		end 'shift' else if kind < 13 'loosen'
+			let rises = d.below(2) == 0
+			(try states.list.get(s) otherwise panic("comparisons: no state {s}")).compared.loosen(modelPlace(p), rises: rises, store: states.store)
+			model.forgetPlace(p, above: not rises, below: rises)
+			let move = try d.below(3) as ModelGap otherwise panic("comparisons: a move past the model's")
+			table.setItemAt(model.values, at: p, value: movedBy(table.itemAt(model.values, at: p), by: move if rises else 0 - move))
+		end 'loosen' else if kind < 15 'drop'
+			states.forget(s, p: modelPlace(p), compares: false)
+			model.forgetPlace(p, above: true, below: true)
+		end 'drop' else if kind < 17 or live.count() < 2 'fork'
+			made = states.copyOf(s)
+		end 'fork' else 'join'
+			let beside = try (at + 1 + d.below(live.count() - 1)) mod live.count() otherwise panic("comparisons: no state")
+			let other = try live.get(beside) otherwise panic("comparisons: no state")
+			made = states.joined(s, b: other)
+			model = Model.joined(model, b: try models.get(beside) otherwise panic("comparisons: no model"))
+			joins = table.successor(joins)
+		end 'join'
+		// A fork and a join leave the states they were made of, so the next changes show that none sees another's.
+		var kept = at
+		if made != s 'new'
+			if live.count() < 4 'room'
+				live.push(made)
+				models.push(model.clone())
+				kept = live.count() - 1
+			end 'room' else 'full'
+				kept = d.below(live.count())
+			end 'full'
+		end 'new'
+		try live.set(kept, value: made) otherwise panic("comparisons: no state")
+		try models.set(kept, value: model.clone()) otherwise panic("comparisons: no model")
+		checkState(states, s: made, model: model, seed: seed, step: step)
+		let beside = d.below(live.count())
+		checkState(states, s: try live.get(beside) otherwise panic("comparisons: no state"), model: try models.get(beside) otherwise panic("comparisons: no model"), seed: seed, step: step)
+	end 'steps'
+end 'runModel'
+
+test 'states that fork, relate, move, drop and join answer as the model of each does'
+	var joins = 0 as Count
+	for seed in 0 upto 3000 'seeds'
+		runModel(seed as Count, steps: 40 as Count, joins: joins)
+	end 'seeds'
+	if joins < 5000 then panic("comparisons: the runs joined only {joins} times")
+end 'states that fork, relate, move, drop and join answer as the model of each does'

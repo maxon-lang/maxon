@@ -410,14 +410,23 @@ enum WalkShape
 	comparesThenWrites
 	// comparesThenLoops compares two fields in each of many ifs and then runs as many loops.
 	comparesThenLoops
+	// comparesAlone compares two fields in each of many ifs.
+	comparesAlone
+	// comparesThenNarrows compares two fields in each of many ifs and then narrows one of each pair in as many more.
+	comparesThenNarrows
+	// comparesThenRulesOut is comparesThenNarrows whose second ifs have a side that no value passes, on which the comparison of
+	// each pair is taken out.
+	comparesThenRulesOut
 	// readsThenLoops reads many elements at an index a local holds and then runs as many loops, none of which writes it.
 	readsThenLoops
 	// readsThenMoves is readsThenLoops whose loops write the index, so that each asks of every read whether it has moved.
 	readsThenMoves
 end 'WalkShape'
 
-// walkedCounts are the rungs of the ladder of the walk shapes.
-function walkedCounts() returns NarrowCounts
+// walkedCounts are the rungs of the ladder of a walk shape. readsThenMoves climbs low, where even a walk that goes over
+// every write since each read ends.
+function walkedCounts(shape WalkShape) returns NarrowCounts
+	if shape == WalkShape.readsThenMoves then return [250, 500, 1000] as NarrowCounts
 	return [500, 1000, 2000, 4000] as NarrowCounts
 end 'walkedCounts'
 
@@ -428,6 +437,9 @@ function stepsPerDoubling(shape WalkShape) returns Count
 		factsThenLoops or
 		comparesThenWrites or
 		comparesThenLoops or
+		comparesAlone or
+		comparesThenNarrows or
+		comparesThenRulesOut or
 		readsThenLoops gives 3 as Count
 		readsThenMoves gives 5 as Count
 	end 'shape'
@@ -447,10 +459,14 @@ end 'walkedRead'
 function walkedPair(shape WalkShape, i Count) returns (String, String)
 	let narrows = "\tif r.a{i} > {i} 'c{i}'\n\t\tacc = {i}\n\tend 'c{i}'\n"
 	let compares = "\tif r.a{i} > r.b{i} then return 0\n"
+	let narrowsSide = "\tif r.b{i} < 500 'n{i}'\n\t\tacc = {i}\n\tend 'n{i}'\n"
 	return match shape 'shape'
 		factsThenLoops gives (narrows, walkedLoop(i, moves: ""))
 		comparesThenWrites gives (compares, "\tr.c{i} = {i}\n")
 		comparesThenLoops gives (compares, walkedLoop(i, moves: ""))
+		comparesAlone gives (compares, "")
+		comparesThenNarrows gives (compares, narrowsSide)
+		comparesThenRulesOut gives ("\tif r.a{i} >= r.b{i} then return 0\n", "\tif r.b{i} > 0 'n{i}'\n\t\tacc = {i}\n\tend 'n{i}'\n")
 		readsThenLoops gives (walkedRead(i), walkedLoop(i, moves: ""))
 		readsThenMoves gives (walkedRead(i), walkedLoop(i, moves: "\t\tat = 0\n"))
 	end 'shape'
@@ -480,7 +496,7 @@ end 'walkingSource'
 function walkSteps(shape WalkShape) returns ShapeSteps
 	var files = nestHost()
 	var names = StringArray.create(0)
-	for count in walkedCounts() 'write'
+	for count in walkedCounts(shape) 'write'
 		names.push("walked{count}")
 		addNest(files, name: "walked{count}", source: walkingSource(shape, sized: count))
 	end 'write'
@@ -492,7 +508,7 @@ test 'the range analysis seeks what a loop or a write drops among what it change
 	for shape in WalkShape.allCases 'shapes'
 		let steps = walkSteps(shape)
 		var before = noSteps
-		for (i, rung) in walkedCounts().enumerated() 'rungs'
+		for (i, rung) in walkedCounts(shape).enumerated() 'rungs'
 			let sized = rung as Count
 			let now = try steps.get(i) otherwise panic("rangesteps: no count {i}")
 			if now < sized or (before != noSteps and now > before * stepsPerDoubling(shape)) then steep = "{steep}\n{shape}: {now} steps for {sized}, after {before} for half as many"
@@ -501,3 +517,26 @@ test 'the range analysis seeks what a loop or a write drops among what it change
 	end 'shapes'
 	if steep != "" then panic("rangesteps: a loop or a write takes more steps than what it changes:{steep}")
 end 'the range analysis seeks what a loop or a write drops among what it changes, not among all that is known'
+
+// bytesChecking is the bytes allocated to check a module of the shape's function alone.
+function bytesChecking(shape WalkShape, sized NarrowCount) returns HeapBytes
+	var files = nestHost()
+	addNest(files, name: "sized", source: walkingSource(shape, sized: sized))
+	let before = HeapStats.process().bytes
+	_ = moduleSteps(files, names: ["sized"] as StringArray)
+	return try HeapStats.process().bytes - before otherwise panic("rangesteps: fewer bytes allocated than before")
+end 'bytesChecking'
+
+test 'the range analysis shares what a state knows with the states that come of it'
+	var steep = ""
+	for shape in [WalkShape.comparesAlone, WalkShape.comparesThenWrites, WalkShape.comparesThenNarrows] 'shapes'
+		var before = 0 as HeapBytes
+		for count in [1000, 2000, 4000] as NarrowCounts 'rungs'
+			let now = bytesChecking(shape, sized: count)
+			// A state that copies what is known for each statement takes four times the bytes for twice the statements.
+			if before != 0 and now > before * 3 then steep = "{steep}\n{shape}: {now} bytes for {count}, after {before} for half as many"
+			before = now
+		end 'rungs'
+	end 'shapes'
+	if steep != "" then panic("rangesteps: the states of a function copy what they know:{steep}")
+end 'the range analysis shares what a state knows with the states that come of it'

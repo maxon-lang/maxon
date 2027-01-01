@@ -99,9 +99,15 @@ function copiedState(mutates into States, from States, at Count) returns Count
 	for fact in fieldFactsOf(from, s: at) 'fields'
 		into.refine(s, p: fact.at, v: fact.span)
 	end 'fields'
-	into.listAt(s).compared = from.listAt(at).compared.clone()
-	let others = copiedSpots(into, from: from, node: from.listAt(at).compared.others)
-	into.listAt(s).compared.others = others
+	let held = from.listAt(at).compared.clone()
+	var compared = held.clone()
+	let others = copiedSpots(into, from: from, node: held.others)
+	compared.others = others
+	compared.pairs = noFacts
+	for (i, relation) in held.relationList().enumerated() 'relations'
+		compared.placeRelation(i as Count, relation: relation.clone(), store: into.store)
+	end 'relations'
+	(try into.list.get(s) otherwise panic("rules: no state {s}")).compared = compared
 	into.listAt(s).past = from.listAt(at).past
 	return s
 end 'copiedState'
@@ -109,10 +115,10 @@ end 'copiedState'
 // copiedSpots is the spot tree of from at node, made in into's arena.
 function copiedSpots(mutates into States, from States, node Count) returns Count
 	if node == noFacts then return noFacts
-	let left = copiedSpots(into, from: from, node: from.spots.leftOf(node))
-	let right = copiedSpots(into, from: from, node: from.spots.rightOf(node))
-	let entry = into.spots.newEntry(from.spots.placeOf(node).clone(), value: from.spots.valueOf(node).clone())
-	return into.spots.made(entry, left: left, right: right)
+	let left = copiedSpots(into, from: from, node: from.store.spots.leftOf(node))
+	let right = copiedSpots(into, from: from, node: from.store.spots.rightOf(node))
+	let entry = into.store.spots.newEntry(from.store.spots.placeOf(node).clone(), value: from.store.spots.valueOf(node).clone())
+	return into.store.spots.made(entry, left: left, right: right)
 end 'copiedSpots'
 
 // singleState is the state at of states alone, as theState.
@@ -268,16 +274,16 @@ typealias Members = Array with Member
 // comparedMembers are the places that the state compares, and where each lies.
 function comparedMembers(st States) returns Members
 	var out = Members.create(0)
-	for p in st.listAt(theState).compared.places(st.spots) 'places'
-		out.push(Member.make(p.clone(), spot: try st.listAt(theState).compared.known(p, spots: st.spots) otherwise panic("rules: a place that is compared lies nowhere")))
+	for p in st.listAt(theState).compared.places(st.store) 'places'
+		out.push(Member.make(p.clone(), spot: try st.listAt(theState).compared.known(p, store: st.store) otherwise panic("rules: a place that is compared lies nowhere")))
 	end 'places'
 	return out
 end 'comparedMembers'
 
 // groupedGap is what one relation says of how far the group hi lies above the group lo, 0 for one group.
-function groupedGap(compared Comparisons, hi Count, lo Count) returns ast.I128 throws ast.Miss
+function groupedGap(compared Comparisons, hi Count, lo Count, store CompareStore) returns ast.I128 throws ast.Miss
 	if hi == lo then return ast.I128.zero()
-	return table.itemAt(compared.relations, at: try compared.relationOf(hi, lo: lo)).gap.clone()
+	return compared.relationAt(try compared.relationOf(hi, lo: lo, store: store)).gap.clone()
 end 'groupedGap'
 
 function knownGaps(st States) returns KnownGaps
@@ -286,7 +292,7 @@ function knownGaps(st States) returns KnownGaps
 	for (i, x) in members.enumerated() 'above'
 		for (j, y) in members.enumerated() 'below'
 			if i == j then continue 'below'
-			let between = try groupedGap(st.listAt(theState).compared, hi: x.spot.group, lo: y.spot.group) otherwise continue 'below'
+			let between = try groupedGap(st.listAt(theState).compared, hi: x.spot.group, lo: y.spot.group, store: st.store) otherwise continue 'below'
 			out.push(KnownGap.make(x.at.clone(), lo: y.at.clone(), gap: between.add(x.spot.by).sub(y.spot.by)))
 		end 'below'
 	end 'above'
@@ -1064,7 +1070,7 @@ type Bounds
 		end 'gaps'
 		out.spanFacts = out.qs.count()
 		out.gapFacts = out.his.count()
-		if derive and st.listAt(theState).compared.places(st.spots).count() > 0 then out.derive(st, places: places)
+		if derive and st.listAt(theState).compared.places(st.store).count() > 0 then out.derive(st, places: places)
 		return out
 	end 'of'
 
@@ -1464,8 +1470,8 @@ end 'a join of two paths from one state keeps only what both know, whatever one 
 
 // groupAt is the group that the place p lies in in the state s of states, by its id.
 function groupAt(states States, s Count, p Place) returns Count
-	let spot = try states.listAt(s).compared.known(p, spots: states.spots) otherwise panic("rules: a place that was compared lies nowhere")
-	let group = (try states.listAt(s).compared.groups.get(spot.group) otherwise panic("rules: no group {spot.group}")).clone()
+	let spot = try states.listAt(s).compared.known(p, store: states.store) otherwise panic("rules: a place that was compared lies nowhere")
+	let group = states.listAt(s).compared.groupAt(spot.group).clone()
 	return try group.id.number() otherwise panic("rules: the group {spot.group} of a place is a gap")
 end 'groupAt'
 
@@ -1484,7 +1490,7 @@ test 'states past a test that no value meets keep the groups of what it does not
 			s = states.copyOf(theState)
 			states.narrow(s, p: count, v: Span.make(ast.I128.one(), hi: ast.I128.zero()))
 		end 'narrowed'
-		if states.listAt(s).compared.isKnown(count, spots: states.spots) then panic("rules: a state past a test knows how the place tested compared")
+		if states.listAt(s).compared.isKnown(count, store: states.store) then panic("rules: a state past a test knows how the place tested compared")
 		states.record(s, hi: count, lo: quantityPlace(0), gap: gap)
 		let group = groupAt(states, s: s, p: count)
 		if tested.contains(group) then panic("rules: the place tested lies in the group {group} of another state")
@@ -1502,9 +1508,10 @@ function checkJoins(starts Abstracts, u Universe)
 			var states = starts.get(i).clone()
 			let b = copiedState(states, from: starts.get(j), at: theState)
 			// The two were made apart, so no group or chunk of the one is one of the other.
-			for g in 0 upto states.listAt(b).compared.groups.count() 'groups'
-				let id = starts.count() + g
-				(try states.listAt(b).compared.groups.get(g) otherwise panic("rules: no group {g}")).id = GroupName.of(id)
+			for g in 0 upto states.listAt(b).compared.groupCount 'groups'
+				var group = states.listAt(b).compared.groupAt(g).clone()
+				group.id = GroupName.of(try starts.count() + g otherwise panic("rules: a group past every number"))
+				(try states.list.get(b) otherwise panic("rules: no state {b}")).compared.setGroup(g, group: group, store: states.store)
 			end 'groups'
 			var locals = SpotChunks.create(0)
 			for (c, chunk) in states.listAt(b).compared.locals.enumerated() 'chunks'

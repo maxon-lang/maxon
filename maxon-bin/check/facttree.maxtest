@@ -14,19 +14,24 @@ end 'PlaceSpan'
 
 typealias PlaceSpanList = Array with PlaceSpan
 
-// FactDraws is a seeded linear congruential sequence.
-type FactDraws
+// Draws is a seeded linear congruential sequence, which the random models of this directory draw from.
+type Draws
 	var state as Word64
 
-	static function seeded(seed Word64) returns FactDraws
-		return FactDraws{state: seed}
+	static function seeded(seed Word64) returns Draws
+		return Draws{state: seed}
 	end 'seeded'
 
 	function below(mutates self, n Count) returns Count
 		state = state * 6364136223846793005 + 1442695040888963407
-		return try ((state shr 33) as Count) mod n otherwise panic("facttree: nothing to draw from")
+		return try ((state shr 33) as Count) mod n otherwise panic("check: nothing to draw from")
 	end 'below'
-end 'FactDraws'
+
+	// drawn is below of a number that a fact of the ownership model holds.
+	function drawn(mutates self, n Count) returns Drawn
+		return try self.below(n) as Drawn otherwise panic("check: a number past the most a fact of a run holds")
+	end 'drawn'
+end 'Draws'
 
 // FactUniverse is how many locals and fields the places of a run are drawn from.
 type FactUniverse
@@ -39,7 +44,7 @@ type FactUniverse
 	end 'make'
 end 'FactUniverse'
 
-function drawnStep(mutates d FactDraws) returns PlaceStep
+function drawnStep(mutates d Draws) returns PlaceStep
 	let kind = d.below(4)
 	if kind == 0 then return PlaceStep.element
 	if kind == 1 then return PlaceStep.someElement
@@ -47,7 +52,7 @@ function drawnStep(mutates d FactDraws) returns PlaceStep
 end 'drawnStep'
 
 // drawnPlace is any place of the universe, a local itself among them.
-function drawnPlace(mutates d FactDraws, u FactUniverse) returns Place
+function drawnPlace(mutates d Draws, u FactUniverse) returns Place
 	var p = Place.local(d.below(u.roots))
 	for _ in 0 upto d.below(3) 'steps'
 		p = try placeStep(p, step: drawnStep(d), number: d.below(u.numbers)) otherwise panic("facttree: a step past the depth")
@@ -56,20 +61,20 @@ function drawnPlace(mutates d FactDraws, u FactUniverse) returns Place
 end 'drawnPlace'
 
 // drawnFactPlace is a place whose facts a tree holds: any but a local itself.
-function drawnFactPlace(mutates d FactDraws, u FactUniverse) returns Place
+function drawnFactPlace(mutates d Draws, u FactUniverse) returns Place
 	let p = drawnPlace(d, u: u)
 	return placeCount(p) if p.isLocal() else p
 end 'drawnFactPlace'
 
 // drawnSpan is a span around 0, above it or below it, that may exclude 0 where its bounds do not.
-function drawnSpan(mutates d FactDraws) returns Span
+function drawnSpan(mutates d Draws) returns Span
 	let lo = ast.I128.fromCount(d.below(9)).sub(ast.I128.fromCount(4 as Count))
 	var span = Span.make(lo.clone(), hi: lo.add(ast.I128.fromCount(d.below(4))))
 	span.nonZero = d.below(4) == 0
 	return span
 end 'drawnSpan'
 
-function drawnTables(mutates d FactDraws, u FactUniverse) returns PlaceList
+function drawnTables(mutates d Draws, u FactUniverse) returns PlaceList
 	var tables = PlaceList.create(0)
 	for _ in 0 upto d.below(3) 'tables'
 		var table = drawnPlace(d, u: u)
@@ -79,7 +84,7 @@ function drawnTables(mutates d FactDraws, u FactUniverse) returns PlaceList
 	return tables
 end 'drawnTables'
 
-function drawnGone(mutates d FactDraws, u FactUniverse) returns Gone
+function drawnGone(mutates d Draws, u FactUniverse) returns Gone
 	var p = drawnPlace(d, u: u)
 	let kind = d.below(5)
 	if kind == 0 then return Gone.overlapping(p)
@@ -94,7 +99,7 @@ end 'drawnGone'
 
 // drawnScans is the scan of one loop whose body has a few effects, many of them on the collections of the counts held, so
 // that one fact is often moved by several.
-function drawnScans(mutates d FactDraws, u FactUniverse, model PlaceSpanList) returns LoopScans
+function drawnScans(mutates d Draws, u FactUniverse, model PlaceSpanList) returns LoopScans
 	var scans = LoopScans.new()
 	_ = scans.enter(1 as ast.NodeID)
 	for _ in 0 upto table.successor(d.below(5)) 'effects'
@@ -215,7 +220,7 @@ function sameTreeShape(a FactTree, x Count, b FactTree, y Count) returns bool
 end 'sameTreeShape'
 
 // assertShape holds the tree at root to the shape that its facts make when written in another order.
-function assertShape(mutates d FactDraws, tree FactTree, root Count, model PlaceSpanList, what String)
+function assertShape(mutates d Draws, tree FactTree, root Count, model PlaceSpanList, what String)
 	var other = FactTree.new()
 	var again = noFacts
 	var left = model.clone()
@@ -246,7 +251,7 @@ typealias VersionPlaces = Array with Count
 let lineCount = 4 as Count
 
 // drawnOrHeld is a drawn place or, once in heldIn where the model holds any, one of its places.
-function drawnOrHeld(mutates d FactDraws, u FactUniverse, model PlaceSpanList, heldIn Count) returns Place
+function drawnOrHeld(mutates d Draws, u FactUniverse, model PlaceSpanList, heldIn Count) returns Place
 	var p = drawnFactPlace(d, u: u)
 	if not model.isEmpty() and d.below(heldIn) == 0 then p = table.itemAt(model, at: d.below(model.count())).at.clone()
 	return p
@@ -274,7 +279,7 @@ end 'assertGathers'
 
 // checkedRun gives the most facts that a join of the run kept.
 function checkedRun(seed Word64, u FactUniverse) returns Count
-	var d = FactDraws.seeded(seed)
+	var d = Draws.seeded(seed)
 	var tree = FactTree.new()
 	var versions = Versions.create(0)
 	versions.push(Version.make(noFacts, model: PlaceSpanList.create(0)))
@@ -411,7 +416,7 @@ test 'a loop asks of every compared place and every index that its effects can m
 	let u = FactUniverse.make(4 as Count, numbers: 3 as Count, steps: 0 as Count)
 	var moved = 0 as Count
 	for seed in 1 upto movedSeeds 'seeds'
-		var d = FactDraws.seeded(seed)
+		var d = Draws.seeded(seed)
 		var states = States.new()
 		let s = states.state(u.roots)
 		for _ in 0 upto relationsDrawn 'relations'
@@ -425,14 +430,14 @@ test 'a loop asks of every compared place and every index that its effects can m
 		end 'roots'
 		let scans = drawnScans(d, u: u, model: PlaceSpanList.create(0))
 		let compared = states.listAt(s).compared.clone()
-		let found = compared.mayBeMoved(scans, loop: 0 as Count, mutable: mutable, spots: states.spots)
+		let found = compared.mayBeMoved(scans, loop: 0 as Count, mutable: mutable, store: states.store)
 		for (i, p) in found.enumerated() 'found'
-			if not compared.isKnown(p, spots: states.spots) then panic("facttree: seed {seed} finds a place that is not compared")
+			if not compared.isKnown(p, store: states.store) then panic("facttree: seed {seed} finds a place that is not compared")
 			for (j, other) in found.enumerated() 'others'
 				if i != j and other.same(p) then panic("facttree: seed {seed} finds a place twice")
 			end 'others'
 		end 'found'
-		for p in compared.places(states.spots) 'places'
+		for p in compared.places(states.store) 'places'
 			if scans.effectOn(0 as Count, q: p, mutable: mutable) == ast.CountEffect.countKeep then continue 'places'
 			moved = table.successor(moved)
 			if not listsPlace(found, p: p) then panic("facttree: seed {seed} does not find a place the loop moves")
