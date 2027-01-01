@@ -2,7 +2,8 @@
 // other, and at most one symbolic bound, `value + slack <= other` of unsigned words with no wrap, where other is a
 // register. Inlining is what makes it worth asking again of code that the checker judged: a mask, a guard or a counter of
 // the caller reaches the index that a helper tests. Its readers are its questions (prove): a check that cannot fail goes, a
-// branch on a comparison that is decided becomes a jump, and a division is told what its operands are (dividedWithin).
+// branch on a comparison that is decided becomes a jump, one that no branch reads becomes the number it is, and a division is
+// told what its operands are (dividedWithin).
 //
 // A node is the definition of a register, which has the register's number, or a fact about a register from a place on: a
 // branch taken, or a check that passed. A fact narrows the node that stood for its register before it. One walk of the
@@ -16,6 +17,13 @@
 // time goes to the next rung of a fixed ladder (lowRung, highRung), and a bound loses slack once and then goes, so a node
 // rises a fixed number of times however the loops nest, and the work is linear in the operands. Two passes down over the
 // nodes in the walk's order then give back what the ladder left out, as the end that a loop's test puts to its counter.
+//
+// A fact also says something of a register that is not in the condition: a condition on the register and a constant, a
+// sum or a difference, is one on the register where that cannot wrap (learnBase). A word at most another that
+// is not that other is below it, which a join takes a name for from its own tests where an input has no bound (nameOf). A
+// difference with no check does not wrap where its right side is a floor of its left one, a register it is never below,
+// which the passes down find for such differences alone (findFloors). A question reads past a sum with a constant on either
+// side (limitBase, pendBehind).
 //
 // What the claims rest on:
 // - A rule gives a set that holds every value its operation can give where its operands lie in the sets of theirs. So
@@ -249,7 +257,7 @@ end 'wordEnd'
 // remainderRange is rangeOfBin of a remainder. Of words of 0 or more, as magnitudes says a and b hold alone, it is below the
 // divisor, and any other has the sign of the left word. A remainder by 0 gives nothing.
 function remainderRange(magnitudes bool, a ValueRange, b ValueRange, mutates out ValueRange)
-	let greatest = table.predecessor(max(1, b.most if magnitudes else max(magnitude(b.low), magnitude(b.high))))
+	let greatest = table.predecessor(max(1, b.most if magnitudes else max(magnitudeOf(b.low), magnitudeOf(b.high))))
 	if magnitudes 'magnitudes'
 		let whole = a.most < b.least
 		out.setUnsigned(a.least if whole else 0, last: a.most if whole else min(a.most, greatest))
@@ -259,10 +267,6 @@ function remainderRange(magnitudes bool, a ValueRange, b ValueRange, mutates out
 	let below = try 0 - reach otherwise panic("opt: a remainder of more than a word")
 	out.meetSigned(0 if a.low >= 0 else max(a.low, below), last: 0 if a.high <= 0 else min(a.high, reach))
 end 'remainderRange'
-
-function magnitude(x ir.Word) returns Count
-	return ir.bitsOfWord(x) if x >= 0 else ir.wrapSub(0, b: ir.bitsOfWord(x))
-end 'magnitude'
 
 // filled is x with every bit below its highest set, the greatest word that has no bit above it.
 function filled(x Count) returns Count
@@ -366,7 +370,7 @@ end 'dividedWithin'
 
 // isHalf is whether every word of r is one of 32 bits read as signed.
 function isHalf(r ValueRange) returns bool
-	return r.low >= ast.minSigned32 as ir.Word and r.high <= ast.maxSigned32 as ir.Word
+	return not ir.isPast32Bits(r.low, unsigned: false) and not ir.isPast32Bits(r.high, unsigned: false)
 end 'isHalf'
 
 // UpperBound is a symbolic bound, or none: a value plus slack is at most other, as unsigned words that no sum wraps.
@@ -547,6 +551,8 @@ type ValueRanges
 	// many nodes, edges and bounds it looked at to do so, over every function it was given.
 	var removed as Count
 	var decided as Count
+	// settled is how many comparisons that no branch reads the pass made the numbers they are.
+	var settled as Count
 	var steps as Count
 	var editor as Editor
 	// editing is whether an answer began the edits of the function (edit).
@@ -558,12 +564,16 @@ type ValueRanges
 	var tested as Array with Count
 	var orderings as Array with Count
 	var comparedAt as Array with Count
+	// By register: whether a branch reads it.
+	var conditions as Array with bool
 	var isAny as Array with bool
 	var isGiven as Array with bool
 	// The questions, each by its instruction, or the comparison that a branch reads, the segment it is asked in, and the nodes of
 	// its operands there, the right one plus 1 or noNode where it has one operand.
 	var questions as Array with Count
 	var questionSegs as Array with Count
+	// By question: whether it is of the branch that reads the comparison, rather than of the instruction itself.
+	var questionOfBranch as Array with bool
 	var questionLeft as Array with Count
 	var questionRight as Array with Count
 	// The places that facts hold from, numbered in the order of the walk (number): the segments, segs of them, and after them
@@ -597,6 +607,14 @@ type ValueRanges
 	var factUnsigned as Array with bool
 	var factOther as Array with Count
 	var factWord as ir.WordList
+	// By fact: what the condition adds to the register, or, of one that puts the register above the other side, takes from it;
+	// and whether that sum may wrap.
+	var factOffset as Array with Count
+	var factWraps as Array with bool
+	// By node: a register that the node is never below as an unsigned word, or ir.noReg, found where floorsAsked says that a
+	// difference may wrap without one.
+	var floors as ir.RegList
+	var floorsAsked as bool
 	var factsOf as table.Csr
 	// The inputs of each join, a chain by its register: the node, and the place it reads it at. watched is whether the join is
 	// read again where the other register of its bound rises at that place.
@@ -636,7 +654,7 @@ type ValueRanges
 	var otherBound as UpperBound
 
 	static function new() returns ValueRanges
-		return ValueRanges{removed: 0, decided: 0, tested: Array.create(0), orderings: Array.create(0), comparedAt: Array.create(0), isAny: Array.create(0), isGiven: Array.create(0), questionLeft: Array.create(0), questionRight: Array.create(0), steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), editing: false, edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
+		return ValueRanges{removed: 0, decided: 0, settled: 0, tested: Array.create(0), orderings: Array.create(0), comparedAt: Array.create(0), conditions: Array.create(0), isAny: Array.create(0), isGiven: Array.create(0), questionLeft: Array.create(0), questionRight: Array.create(0), steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), editing: false, edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), questionOfBranch: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factOffset: Array.create(0), factWraps: Array.create(0), floors: ir.RegList.create(0), floorsAsked: false, factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
 	end 'new'
 
 	// asks is whether f has a question that the ranges may answer, by scans of it that need no flow. An operand can be told from
@@ -661,10 +679,15 @@ type ValueRanges
 			table.setItemAt(isAny, at: ir.regIndex(f.blockParam(0, i: j)), value: true)
 			table.setItemAt(isGiven, at: ir.regIndex(f.blockParam(0, i: j)), value: true)
 		end 'given'
+		ir.resetFlags(conditions, n: f.regs.count())
+		for block in 0 upto f.blocks.count() 'conditions'
+			if f.blockAt(block).term.kind == ir.TermKind.termBranch then table.setItemAt(conditions, at: ir.regIndex(ir.branchCond(f.blockAt(block).term)), value: true)
+		end 'conditions'
 		var asked = false
 		for k in 0 upto f.instrs.count() 'questions'
 			let x = f.instrAt(k)
-			if not asked and mayAsk(x) and self.mayAnswer(x) then asked = true
+			// A comparison that a branch reads is asked of that branch below.
+			if not asked and mayAsk(x) and (x.op != ir.Opcode.opCmp or not table.itemAt(conditions, at: ir.regIndex(x.dst))) and self.mayAnswer(x) then asked = true
 			if x.dst == ir.noReg then continue 'questions'
 			if self.givesAny(x) then table.setItemAt(isAny, at: ir.regIndex(x.dst), value: true)
 			if x.op != ir.Opcode.opBin and x.op != ir.Opcode.opSelect then table.setItemAt(isGiven, at: ir.regIndex(x.dst), value: true)
@@ -674,7 +697,7 @@ type ValueRanges
 			let k = try self.askedOf(f, block: block) otherwise continue 'branches'
 			let x = f.instrAt(k)
 			let given = table.itemAt(isGiven, at: ir.regIndex(x.a)) and table.itemAt(isGiven, at: ir.regIndex(x.b))
-			if ordersWords(x) and not given then return true
+			if ordersWords(x) and not given and not isLoopTest(f, block: block, x: x) then return true
 		end 'branches'
 		return false
 	end 'asks'
@@ -684,20 +707,13 @@ type ValueRanges
 		if orders then table.countUp(orderings, at: ir.regIndex(r))
 	end 'countTest'
 
-	// askedOf is the comparison that the branch which ends block b of f reads, where the ranges may decide it. They cannot that
-	// of a loop's test, or only of a loop that never ends or never runs again: one that a parameter of its own block is
-	// compared in, or that goes back to a block laid before it.
+	// askedOf is the comparison that the branch which ends block b of f reads, where its operands may be told.
 	function askedOf(f ir.IrFunction, block Count) returns Count throws Miss
 		if f.blockAt(block).term.kind != ir.TermKind.termBranch then throw Miss.notFound
 		let at = table.itemAt(comparedAt, at: ir.regIndex(ir.branchCond(f.blockAt(block).term)))
-		if at == noNode or branchesBack(f.blockAt(block).term, block: block) then throw Miss.notFound
+		if at == noNode then throw Miss.notFound
 		let k = table.predecessor(at)
-		let x = f.instrAt(k)
-		if not self.mayAnswer(x) then throw Miss.notFound
-		for j in 0 upto f.blockAt(block).paramCount 'params'
-			let param = f.blockParam(block, i: j)
-			if param == x.a or param == x.b then throw Miss.notFound
-		end 'params'
+		if not self.mayAnswer(f.instrAt(k)) then throw Miss.notFound
 		return k
 	end 'askedOf'
 
@@ -714,8 +730,9 @@ type ValueRanges
 			binMod or
 			binDiv or
 			binShr gives not self.isTold(x.a, by: x) and not self.isTold(x.b, by: x)
+			// A checked difference of unsigned words is at most its left side, whatever the right one is.
+			binSub gives not self.isTold(x.a, by: x) or not (ir.binHasFail(x) and ir.binUnsigned(x)) and not self.isTold(x.b, by: x)
 			binAdd or
-			binSub or
 			binMul or
 			binOr or
 			binXor or
@@ -774,25 +791,19 @@ type ValueRanges
 		if not states.isReached(one) or (other != noNode and not states.isReached(table.predecessor(other))) then return
 		let op = f.instrAt(k).op
 		if op == ir.Opcode.opBounds 'bounds'
-			if not self.isAtMostBy(one, limit: table.predecessor(other), by: 1, s: s, analysis: analysis) then return
+			if not self.isAtMostBy(f, one: one, limit: table.predecessor(other), by: 1, s: s, analysis: analysis) then return
 			self.edit(f)
 			editor.remove(k)
 			removed = table.successor(removed)
 			self.passOver(ir.regIndex(ir.boundsIndex(f.instrAt(k))), s: table.successor(s), analysis: analysis)
-		end 'bounds' else if op == ir.Opcode.opGuard 'guard'
+		end 'bounds' else if op == ir.Opcode.opCmp 'compared'
+			self.answerCompare(f, i: i, analysis: analysis)
+		end 'compared' else if op == ir.Opcode.opGuard 'guard'
 			if not self.holdsGuard(f.instrAt(k), one: one) then return
 			self.edit(f)
 			editor.remove(k)
 			removed = table.successor(removed)
-		end 'guard' else if op == ir.Opcode.opCmp 'branch'
-			let said = self.decideOrder(ir.cmpOp(f.instrAt(k)), unsigned: ir.cmpUnsigned(f.instrAt(k)), one: one, other: table.predecessor(other), s: s, analysis: analysis)
-			if said == Decided.unknown then return
-			let block = analysis.flow.segBlockAt(s)
-			let jump = takenSide(f.blockAt(block).term, holds: said == Decided.holds)
-			self.edit(f)
-			editor.retarget(f, b: block, t: jump)
-			decided = table.successor(decided)
-		end 'branch' else if op == ir.Opcode.opNeg 'negation'
+		end 'guard' else if op == ir.Opcode.opNeg 'negation'
 			states.load(one, into: a)
 			if a.low == ir.minWord then return
 			self.edit(f)
@@ -804,11 +815,30 @@ type ValueRanges
 			if told.flags == f.instrAt(k).flags then return
 			self.edit(f)
 			editor.restate(f, k: k, x: told)
-		end 'division' else if self.passesCheck(f.instrAt(k), one: one, other: table.predecessor(other), s: s, analysis: analysis) 'exact'
+		end 'division' else if self.passesCheck(f, x: f.instrAt(k), one: one, other: table.predecessor(other), s: s, analysis: analysis) 'exact'
 			self.edit(f)
 			editor.uncheck(f, k: k)
 		end 'exact'
 	end 'answer'
+
+	// answerCompare makes of the comparison of question i what the ranges and the bounds decide of it: its branch goes to the
+	// side that it takes, or, where no branch reads it, it is the number it is.
+	function answerCompare(mutates self, mutates f ir.IrFunction, i Count, analysis Analysis)
+		let k = table.itemAt(questions, at: i)
+		let s = table.itemAt(questionSegs, at: i)
+		let x = f.instrAt(k)
+		let said = self.decideOrder(f, op: ir.cmpOp(x), unsigned: ir.cmpUnsigned(x), one: table.itemAt(questionLeft, at: i), other: table.predecessor(table.itemAt(questionRight, at: i)), s: s, analysis: analysis)
+		if said == Decided.unknown then return
+		self.edit(f)
+		if not table.itemAt(questionOfBranch, at: i) 'value'
+			editor.replace(k, x: ir.newConst(x.dst, value: 1 if said == Decided.holds else 0))
+			settled = table.successor(settled)
+			return
+		end 'value'
+		let block = analysis.flow.segBlockAt(s)
+		editor.retarget(f, b: block, t: takenSide(f.blockAt(block).term, holds: said == Decided.holds))
+		decided = table.successor(decided)
+	end 'answerCompare'
 
 	// holdsGuard is whether the guard x holds of every word that the node one can be. One that fails for each is left as it is:
 	// a guard that always fails ends what follows it, which the fold makes of one on a constant alone.
@@ -822,13 +852,13 @@ type ValueRanges
 	// passesCheck is whether the checked sum, difference, product or left shift x of the nodes one and other never fails in
 	// segment s: by their ranges, or, of unsigned words, because the one is as far below a register as the sum adds, or the
 	// right side of the difference at most its left one.
-	function passesCheck(mutates self, x ir.Instr, one Count, other Count, s Count, analysis Analysis) returns bool
+	function passesCheck(mutates self, f ir.IrFunction, x ir.Instr, one Count, other Count, s Count, analysis Analysis) returns bool
 		let op = ir.binOp(x)
 		states.load(one, into: a)
 		states.load(other, into: b)
 		if neverFails(op, unsigned: ir.binUnsigned(x), a: a, b: b) then return true
 		if not ir.binUnsigned(x) then return false
-		if op == ir.BinOp.binSub then return self.isAtMostBy(other, limit: one, by: 0, s: s, analysis: analysis)
+		if op == ir.BinOp.binSub then return self.isAtMostBy(f, one: other, limit: one, by: 0, s: s, analysis: analysis)
 		return op == ir.BinOp.binAdd and (self.hasRoom(one, more: b.most) or self.hasRoom(other, more: a.most))
 	end 'passesCheck'
 
@@ -840,7 +870,7 @@ type ValueRanges
 
 	// decideOrder is what the ranges and the bounds say, in segment s, of the comparison op of the nodes one and other, read as
 	// unsigned says: words that are not below 0 are in one order either way.
-	function decideOrder(mutates self, op ir.CmpOp, unsigned bool, one Count, other Count, s Count, analysis Analysis) returns Decided
+	function decideOrder(mutates self, f ir.IrFunction, op ir.CmpOp, unsigned bool, one Count, other Count, s Count, analysis Analysis) returns Decided
 		states.load(one, into: a)
 		states.load(other, into: b)
 		let said = decidedByRanges(op, unsigned: unsigned, a: a, b: b)
@@ -848,25 +878,25 @@ type ValueRanges
 		let ordered = unsigned or (a.low >= 0 and b.low >= 0)
 		if isOrder(op) and not ordered then return Decided.unknown
 		return match op 'op'
-			cmpLt gives self.boundedLess(one, other: other, s: s, analysis: analysis)
-			cmpGt gives self.boundedLess(other, other: one, s: s, analysis: analysis)
-			cmpGe gives opposite(self.boundedLess(one, other: other, s: s, analysis: analysis))
-			cmpLe gives opposite(self.boundedLess(other, other: one, s: s, analysis: analysis))
-			cmpEq gives Decided.fails if self.isApart(one, other: other, s: s, analysis: analysis) else Decided.unknown
-			cmpNe gives Decided.holds if self.isApart(one, other: other, s: s, analysis: analysis) else Decided.unknown
+			cmpLt gives self.boundedLess(f, one: one, other: other, s: s, analysis: analysis)
+			cmpGt gives self.boundedLess(f, one: other, other: one, s: s, analysis: analysis)
+			cmpGe gives opposite(self.boundedLess(f, one: one, other: other, s: s, analysis: analysis))
+			cmpLe gives opposite(self.boundedLess(f, one: other, other: one, s: s, analysis: analysis))
+			cmpEq gives Decided.fails if self.isApart(f, one: one, other: other, s: s, analysis: analysis) else Decided.unknown
+			cmpNe gives Decided.holds if self.isApart(f, one: one, other: other, s: s, analysis: analysis) else Decided.unknown
 		end 'op'
 	end 'decideOrder'
 
 	// boundedLess is what the bounds say of whether the node one is less than other, as unsigned words.
-	function boundedLess(mutates self, one Count, other Count, s Count, analysis Analysis) returns Decided
-		if self.isAtMostBy(one, limit: other, by: 1, s: s, analysis: analysis) then return Decided.holds
-		if self.isAtMostBy(other, limit: one, by: 0, s: s, analysis: analysis) then return Decided.fails
+	function boundedLess(mutates self, f ir.IrFunction, one Count, other Count, s Count, analysis Analysis) returns Decided
+		if self.isAtMostBy(f, one: one, limit: other, by: 1, s: s, analysis: analysis) then return Decided.holds
+		if self.isAtMostBy(f, one: other, limit: one, by: 0, s: s, analysis: analysis) then return Decided.fails
 		return Decided.unknown
 	end 'boundedLess'
 
 	// isApart is whether a bound puts one of two nodes below the other.
-	function isApart(mutates self, one Count, other Count, s Count, analysis Analysis) returns bool
-		return self.isAtMostBy(one, limit: other, by: 1, s: s, analysis: analysis) or self.isAtMostBy(other, limit: one, by: 1, s: s, analysis: analysis)
+	function isApart(mutates self, f ir.IrFunction, one Count, other Count, s Count, analysis Analysis) returns bool
+		return self.isAtMostBy(f, one: one, limit: other, by: 1, s: s, analysis: analysis) or self.isAtMostBy(f, one: other, limit: one, by: 1, s: s, analysis: analysis)
 	end 'isApart'
 
 	// walk visits the segments the entry reaches in preorder of the dominator tree, whose children are in reverse postorder,
@@ -876,6 +906,7 @@ type ValueRanges
 		regs = f.regs.count()
 		questions.clear()
 		questionSegs.clear()
+		questionOfBranch.clear()
 		questionLeft.clear()
 		questionRight.clear()
 		renewed.clear()
@@ -888,6 +919,8 @@ type ValueRanges
 		factUnsigned.clear()
 		factOther.clear()
 		factWord.clear()
+		factOffset.clear()
+		factWraps.clear()
 		inputNext.clear()
 		inputNode.clear()
 		inputPlace.clear()
@@ -972,6 +1005,7 @@ type ValueRanges
 		let x = f.instrAt(k)
 		if not self.mayAnswer(x) then return
 		if x.op == ir.Opcode.opBin and ir.isDivisionOp(ir.binOp(x)) and isConstantDef(f, defOf: analysis.flow.defs.instr, r: x.b) then return
+		if x.op == ir.Opcode.opCmp and isCondition(f, block: analysis.flow.segBlockAt(s), r: x.dst) then return
 		self.ask(x, k: k, s: s)
 	end 'askOf'
 
@@ -979,13 +1013,14 @@ type ValueRanges
 	// there: what the way to the branch says of them counts, and where the comparison stands does not.
 	function askBranch(mutates self, f ir.IrFunction, block Count, s Count)
 		let k = try self.askedOf(f, block: block) otherwise return
-		self.ask(f.instrAt(k), k: k, s: s)
+		self.ask(f.instrAt(k), k: k, s: s, ofBranch: true)
 	end 'askBranch'
 
-	function ask(mutates self, x ir.Instr, k Count, s Count)
+	function ask(mutates self, x ir.Instr, k Count, s Count, ofBranch bool = false)
 		let alone = x.op == ir.Opcode.opGuard or x.op == ir.Opcode.opNeg
 		questions.push(k)
 		questionSegs.push(s)
+		questionOfBranch.push(ofBranch)
 		questionLeft.push(table.itemAt(latest, at: ir.regIndex(x.a)))
 		questionRight.push(noNode if alone else table.successor(table.itemAt(latest, at: ir.regIndex(x.b))))
 	end 'ask'
@@ -1092,11 +1127,41 @@ type ValueRanges
 		if leftNode == rightNode then return
 		if leftNode != noNode then self.addFact(f, r: fact.left, op: op, other: rightNode, word: fact.rightValue, place: place)
 		if rightNode != noNode then self.addFact(f, r: fact.right, op: mirroredCmp(op), other: leftNode, word: fact.leftValue, place: place)
+		if leftNode != noNode then self.learnBase(f, sum: fact.left, op: op, other: rightNode, word: fact.rightValue, place: place, analysis: analysis)
+		if rightNode != noNode then self.learnBase(f, sum: fact.right, op: mirroredCmp(op), other: leftNode, word: fact.leftValue, place: place, analysis: analysis)
 	end 'learn'
 
+	// learnBase learns of a register what a condition says of sum, where that is the register plus a constant and the
+	// condition puts it below other or at most it, or the register less a constant and the condition puts it above other or
+	// at least it.
+	function learnBase(mutates self, f ir.IrFunction, sum ir.Reg, op ir.CmpOp, other Count, word ir.Word, place Count, analysis Analysis)
+		if not fact.unsigned then return
+		let at = analysis.flow.defs.instrAt(ir.regIndex(sum))
+		if at == ir.noDef then return
+		let x = f.instrAt(at as Count)
+		let (base, by) = try offsetOf(f, x: x, op: op, analysis: analysis) otherwise return
+		self.addFact(f, r: base, op: op, other: other, word: word, place: place, offset: ir.bitsOfWord(by), wraps: not (ir.binHasFail(x) and ir.binUnsigned(x)))
+	end 'learnBase'
+
+	// offsetOf is the register and the constant, above 0, that x is the register plus, where op puts x below a word, or the
+	// register less, as unsigned words, where op puts x above one.
+	function offsetOf(f ir.IrFunction, x ir.Instr, op ir.CmpOp, analysis Analysis) returns (ir.Reg, ir.Word) throws Miss
+		if op == ir.CmpOp.cmpLt or op == ir.CmpOp.cmpLe 'sum'
+			let (base, added) = try constantSum(f, defOf: analysis.flow.defs.instr, x: x)
+			if added <= 0 then throw Miss.notFound
+			return (base, added)
+		end 'sum'
+		if op != ir.CmpOp.cmpGt and op != ir.CmpOp.cmpGe then throw Miss.notFound
+		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binSub or not ir.binUnsigned(x) then throw Miss.notFound
+		let taken = try constantOf(f, defOf: analysis.flow.defs.instr, r: ir.binRight(x))
+		if taken <= 0 then throw Miss.notFound
+		return (ir.binLeft(x), taken)
+	end 'offsetOf'
+
 	// addFact gives register r a node from place on, which says that op holds of it and the node other, or, where that is
-	// noNode, the number word.
-	function addFact(mutates self, f ir.IrFunction, r ir.Reg, op ir.CmpOp, other Count, word ir.Word, place Count)
+	// noNode, the number word. Of an offset above 0, it is said of r plus the offset where op puts that below the other side,
+	// and of r less the offset, which does not wrap, where it puts it above.
+	function addFact(mutates self, f ir.IrFunction, r ir.Reg, op ir.CmpOp, other Count, word ir.Word, place Count, offset Count = 0, wraps bool = false)
 		let at = ir.regIndex(r)
 		if f.regAt(at) != ir.IrKind.kindScalar then return
 		let before = table.itemAt(latest, at: at)
@@ -1108,6 +1173,8 @@ type ValueRanges
 		factUnsigned.push(fact.unsigned)
 		factOther.push(other)
 		factWord.push(word)
+		factOffset.push(offset)
+		factWraps.push(wraps)
 		renewed.push(at)
 		renewedFrom.push(before)
 		table.setItemAt(latest, at: at, value: node)
@@ -1159,6 +1226,8 @@ type ValueRanges
 		ir.resetFlags(queued, n: nodes)
 		ir.resetFlags(awaited, n: nodes)
 		queue.clear()
+		floors.clear()
+		floorsAsked = false
 		self.reachBack(f, analysis: analysis, everyRegister: everyRegister)
 		first = true
 		for i in 0 upto order.count() 'rise'
@@ -1190,6 +1259,10 @@ type ValueRanges
 			let n = table.itemAt(order, at: i)
 			table.setItemAt(queued, at: n, value: table.itemAt(states.climbed, at: n))
 		end 'climbed'
+		if floorsAsked 'differences'
+			self.findFloors(f, analysis: analysis)
+			self.queueFloored(f, analysis: analysis)
+		end 'differences'
 		for _ in 0 upto loweringPasses 'passes'
 			for i in 0 upto order.count() 'lower'
 				let n = table.itemAt(order, at: i)
@@ -1245,6 +1318,8 @@ type ValueRanges
 			for e in factsOf.rowStart(r) upto factsOf.rowEnd(r) 'facts'
 				let i = factsOf.entryAt(e)
 				self.reads(sum(regs, b: i), of: table.itemAt(factBefore, at: i), input: noChain)
+				// A fact that puts the register apart from another reads the bound of the register's own node too.
+				if table.itemAt(factOp, at: i) == ir.CmpOp.cmpNe then self.reads(sum(regs, b: i), of: r, input: noChain)
 				let other = table.itemAt(factOther, at: i)
 				if other != noNode then self.reads(sum(regs, b: i), of: table.predecessor(other), input: noChain)
 			end 'facts'
@@ -1332,8 +1407,7 @@ type ValueRanges
 		let state = table.itemAt(states.bounds, at: n)
 		if state == BoundState.gone then return false
 		if state == BoundState.unsettled 'first'
-			if not self.passesBound(n, input: input, analysis: analysis) then return false
-			let named = otherBound.other
+			let named = try self.nameOf(n, input: input, analysis: analysis) otherwise return false
 			let by = self.joinedBy(n, named: named, analysis: analysis)
 			self.boundOfInputs(n, other: by, analysis: analysis)
 			if bound.stands then return states.raiseBound(n, from: bound)
@@ -1354,6 +1428,22 @@ type ValueRanges
 		states.loadBound(table.itemAt(inputNode, at: input), into: otherBound)
 		return otherBound.stands and analysis.flow.reaches(otherBound.other, seg: analysis.flow.defs.segAt(n), key: analysis.flow.defs.place(ir.regOf(n)))
 	end 'passesBound'
+
+	// nameOf is the register that a bound of the join n is looked for by, as input names it: the one of its own bound, or,
+	// where it has none, as a constant has not, one that a test of n puts it apart from. An inclusive loop's top is named so,
+	// which n is at most from there on only if every input is.
+	function nameOf(mutates self, n Count, input Count, analysis Analysis) returns ir.Reg throws Miss
+		if self.passesBound(n, input: input, analysis: analysis) then return otherBound.other
+		if otherBound.stands or not states.isReached(table.itemAt(inputNode, at: input)) then throw Miss.notFound
+		for e in factsOf.rowStart(n) upto factsOf.rowEnd(n) 'facts'
+			let i = factsOf.entryAt(e)
+			let other = table.itemAt(factOther, at: i)
+			if table.itemAt(factOp, at: i) != ir.CmpOp.cmpNe or other == noNode then continue 'facts'
+			let name = ir.regOf(self.regOf(table.predecessor(other)))
+			if analysis.flow.reaches(name, seg: analysis.flow.defs.segAt(n), key: analysis.flow.defs.place(ir.regOf(n))) then return name
+		end 'facts'
+		throw Miss.notFound
+	end 'nameOf'
 
 	// joinedBy is the register that a bound of the join n is looked for by, named being the one that an input of it names.
 	// A node holds one bound, and a minimum is at most either side: a select takes a register that has a bound of its own,
@@ -1480,15 +1570,63 @@ type ValueRanges
 		if out.never then return
 		let op = table.itemAt(factOp, at: i)
 		let unsigned = table.itemAt(factUnsigned, at: i)
+		if table.itemAt(factOffset, at: i) > 0 'offset'
+			self.computeOffsetFact(i, before: before, other: other, op: op)
+			return
+		end 'offset'
 		meetCondition(out, op: op, unsigned: unsigned, other: b)
 		states.loadBound(before, into: bound)
 		if other == noNode or out.never then return
+		let by = ir.regOf(self.regOf(table.predecessor(other)))
+		// A word at most another that is not that other is below it.
+		if op == ir.CmpOp.cmpNe 'apart'
+			if self.isAtMostAlready(by, node: before) or self.isAtMostAlready(by, node: table.itemAt(factReg, at: i)) then self.tightenBound(by, slack: 1)
+			return
+		end 'apart'
 		let ordered = unsigned or out.low >= 0
 		if op != ir.CmpOp.cmpEq and not (ordered and (op == ir.CmpOp.cmpLt or op == ir.CmpOp.cmpLe)) then return
-		let slack = 1 as ir.Word if op == ir.CmpOp.cmpLt else 0 as ir.Word
-		let by = ir.regOf(self.regOf(table.predecessor(other)))
-		if not bound.stands or bound.other != by or bound.slack < slack then bound.set(by, slackOf: slack)
+		self.tightenBound(by, slack: 1 if op == ir.CmpOp.cmpLt else 0)
 	end 'computeFact'
+
+	// isAtMostAlready is whether the bound of node says that it is at most by.
+	function isAtMostAlready(mutates self, by ir.Reg, node Count) returns bool
+		states.loadBound(node, into: otherBound)
+		return otherBound.stands and otherBound.other == by
+	end 'isAtMostAlready'
+
+	// computeOffsetFact is computeFact of the fact at place i, which is of the register plus or less an offset, out and bound
+	// holding what the node before it does and b the other side. Where the sum may wrap, the condition says nothing of the
+	// register.
+	function computeOffsetFact(mutates self, i Count, before Count, other Count, op ir.CmpOp)
+		states.loadBound(before, into: bound)
+		let offset = table.itemAt(factOffset, at: i)
+		if op == ir.CmpOp.cmpGt or op == ir.CmpOp.cmpGe 'above'
+			if not (table.itemAt(factWraps, at: i) and out.least < offset) then self.meetAbove(sum(offset, b: 1 if op == ir.CmpOp.cmpGt else 0))
+			return
+		end 'above'
+		if table.itemAt(factWraps, at: i) and out.most > ir.allBits - offset then return
+		let need = sum(offset, b: 1 if op == ir.CmpOp.cmpLt else 0)
+		if b.most < need 'none'
+			out.never = true
+			return
+		end 'none'
+		out.meetUnsigned(0, last: b.most - need)
+		if other != noNode and not out.never then self.tightenBound(ir.regOf(self.regOf(table.predecessor(other))), slack: need)
+	end 'computeOffsetFact'
+
+	// meetAbove has out be at least need above the least that b is.
+	function meetAbove(mutates self, need Count)
+		if b.least > ir.allBits - need 'none'
+			out.never = true
+			return
+		end 'none'
+		out.meetUnsigned(sum(b.least, b: need), last: ir.allBits)
+	end 'meetAbove'
+
+	// tightenBound makes bound the one by register by with slack, unless it has more slack by that register.
+	function tightenBound(mutates self, by ir.Reg, slack Count)
+		if not bound.stands or bound.other != by or ir.bitsOfWord(bound.slack) < slack then bound.setSlack(by, slackOf: slack)
+	end 'tightenBound'
 
 	// computeBin makes out and bound what the operation x, instruction k, gives of its operands.
 	function computeBin(mutates self, x ir.Instr, k Count)
@@ -1502,7 +1640,7 @@ type ValueRanges
 		rangeOfBin(op, unsigned: unsigned, checked: checked, a: a, b: b, out: out)
 		match op 'op'
 			binAdd then self.boundSum(k)
-			binSub then self.boundDifference(x, wraps: a.least < b.most and not (checked and unsigned))
+			binSub then self.boundDifference(x, wraps: a.least < b.most and not (checked and unsigned) and not self.floored(x, k: k))
 			binAnd then self.boundMask(k)
 			binDiv or
 			binShr or
@@ -1534,6 +1672,118 @@ type ValueRanges
 		if not wraps then bound.set(ir.binLeft(x), slackOf: ir.wordOfBits(min(b.least, ir.maxWordBits)))
 	end 'boundDifference'
 
+	// floored is whether the floor of the left side of the difference x, instruction k, keeps it from wrapping, and says in
+	// floorsAsked that one is to be looked for.
+	function floored(mutates self, x ir.Instr, k Count) returns bool
+		if not ir.binUnsigned(x) then return false
+		floorsAsked = true
+		return floors.count() > 0 and self.isAtLeast(table.itemAt(left, at: k), floor: ir.regOf(self.regOf(table.itemAt(right, at: k))))
+	end 'floored'
+
+	// isAtLeast is whether node n is never below the register floor.
+	function isAtLeast(n Count, floor ir.Reg) returns bool
+		return ir.regOf(self.regOf(n)) == floor or table.itemAt(floors, at: n) == floor
+	end 'isAtLeast'
+
+	// findFloors finds the floor of each node: a counter that only rises is never below the register that it starts at. Each
+	// node is offered one floor, and those that do not hold are taken away until none is left that does not.
+	function findFloors(mutates self, f ir.IrFunction, analysis Analysis)
+		let nodes = sum(regs, b: factReg.count())
+		floors.clear()
+		for _ in 0 upto nodes 'nodes'
+			floors.push(ir.noReg)
+		end 'nodes'
+		work.clear()
+		for i in 0 upto order.count() 'offer'
+			let n = table.itemAt(order, at: i)
+			if not table.itemAt(wanted, at: self.regOf(n)) or not states.isReached(n) then continue 'offer'
+			let floor = self.offeredFloor(f, n: n, analysis: analysis)
+			if floor == ir.noReg then continue 'offer'
+			table.setItemAt(floors, at: n, value: floor)
+			work.push(n)
+		end 'offer'
+		while work.count() > 0 'unheld'
+			let n = work.pop()
+			if table.itemAt(floors, at: n) == ir.noReg or self.keepsFloor(f, n: n, analysis: analysis) then continue 'unheld'
+			table.setItemAt(floors, at: n, value: ir.noReg)
+			var link = table.itemAt(useHead, at: n)
+			while link != noChain 'readers'
+				let use = table.predecessor(link)
+				link = table.itemAt(useNext, at: use)
+				work.push(table.itemAt(useNode, at: use))
+			end 'readers'
+		end 'unheld'
+	end 'findFloors'
+
+	// offeredFloor is the floor that node n may have, by what the nodes that come before it in the order have, or ir.noReg.
+	function offeredFloor(mutates self, f ir.IrFunction, n Count, analysis Analysis) returns ir.Reg
+		if n >= regs then return table.itemAt(floors, at: table.itemAt(factBefore, at: n - regs))
+		if self.isJoined(n, analysis: analysis) 'joined'
+			var link = table.itemAt(inputHead, at: n)
+			while link != noChain 'inputs'
+				let input = table.predecessor(link)
+				link = table.itemAt(inputNext, at: input)
+				let given = table.itemAt(inputNode, at: input)
+				if not states.isReached(given) then continue 'inputs'
+				for floor in [ir.regOf(self.regOf(given)), table.itemAt(floors, at: given)] as ir.RegList 'offers'
+					if self.mayBeFloor(f, floor: floor, join: n, analysis: analysis) then return floor
+				end 'offers'
+			end 'inputs'
+			return ir.noReg
+		end 'joined'
+		let at = analysis.flow.defs.instrAt(n)
+		if at == ir.noDef or f.instrAt(at as Count).op != ir.Opcode.opBin or ir.binOp(f.instrAt(at as Count)) != ir.BinOp.binAdd then return ir.noReg
+		let k = at as Count
+		var side = table.itemAt(left, at: k)
+		if isConstantDef(f, defOf: analysis.flow.defs.instr, r: ir.regOf(self.regOf(side))) then side = table.itemAt(right, at: k)
+		if table.itemAt(floors, at: side) != ir.noReg then return table.itemAt(floors, at: side)
+		let named = ir.regOf(self.regOf(side))
+		return ir.noReg if isConstantDef(f, defOf: analysis.flow.defs.instr, r: named) else named
+	end 'offeredFloor'
+
+	// mayBeFloor is whether floor is a register, no constant, that is the same one on every way to where the join n is defined.
+	function mayBeFloor(f ir.IrFunction, floor ir.Reg, join Count, analysis Analysis) returns bool
+		if floor == ir.noReg or isConstantDef(f, defOf: analysis.flow.defs.instr, r: floor) then return false
+		return analysis.flow.reaches(floor, seg: analysis.flow.defs.segAt(join), key: analysis.flow.defs.place(ir.regOf(join)))
+	end 'mayBeFloor'
+
+	// keepsFloor is whether the floor of node n holds by those of the nodes it reads: a fact's is that of the node before it,
+	// a join's that of every input, and a sum's that of an operand where the sum cannot wrap.
+	function keepsFloor(mutates self, f ir.IrFunction, n Count, analysis Analysis) returns bool
+		let floor = table.itemAt(floors, at: n)
+		if n >= regs then return self.isAtLeast(table.itemAt(factBefore, at: n - regs), floor: floor)
+		if self.isJoined(n, analysis: analysis) 'joined'
+			var link = table.itemAt(inputHead, at: n)
+			while link != noChain 'inputs'
+				let input = table.predecessor(link)
+				link = table.itemAt(inputNext, at: input)
+				steps = table.successor(steps)
+				let given = table.itemAt(inputNode, at: input)
+				if states.isReached(given) and not self.isAtLeast(given, floor: floor) then return false
+			end 'inputs'
+			return true
+		end 'joined'
+		let k = try analysis.flow.defs.instrAt(n) as Count otherwise panic("opt: a floor of a node that nothing gives")
+		let x = f.instrAt(k)
+		if not ir.binUnsigned(x) then return false
+		let one = table.itemAt(left, at: k)
+		let other = table.itemAt(right, at: k)
+		if not self.isAtLeast(one, floor: floor) and not self.isAtLeast(other, floor: floor) then return false
+		return ir.binHasFail(x) or self.passesCheck(f, x: x, one: one, other: other, s: analysis.flow.defs.segAt(n), analysis: analysis)
+	end 'keepsFloor'
+
+	// queueFloored has the passes down look again at each difference that a floor keeps from wrapping.
+	function queueFloored(mutates self, f ir.IrFunction, analysis Analysis)
+		for i in 0 upto order.count() 'differences'
+			let n = table.itemAt(order, at: i)
+			if n >= regs then continue 'differences'
+			let at = analysis.flow.defs.instrAt(n)
+			if at == ir.noDef or not table.itemAt(wanted, at: n) then continue 'differences'
+			let x = f.instrAt(at as Count)
+			if x.op == ir.Opcode.opBin and ir.binOp(x) == ir.BinOp.binSub and self.floored(x, k: at as Count) then table.setItemAt(queued, at: n, value: true)
+		end 'differences'
+	end 'queueFloored'
+
 	// boundMask makes bound the one with more slack of those of the operands of the mask k, which gives no more than either.
 	function boundMask(mutates self, k Count)
 		states.loadBound(table.itemAt(left, at: k), into: bound)
@@ -1555,9 +1805,9 @@ type ValueRanges
 	// isAtMostBy is whether node one and by more are at most the node limit in segment s, as unsigned words that do not wrap:
 	// where the most that it can be, or a register that it is at most by one bound after another, leaves by below the least
 	// that limit can be or below its register.
-	function isAtMostBy(mutates self, one Count, limit Count, by ir.Word, s Count, analysis Analysis) returns bool
+	function isAtMostBy(mutates self, f ir.IrFunction, one Count, limit Count, by ir.Word, s Count, analysis Analysis) returns bool
 		let register = self.regOf(limit)
-		if self.regOf(one) == register then return by <= 0
+		let (under, above) = self.limitBase(f, register: register, s: s, analysis: analysis)
 		states.load(limit, into: b)
 		pendingNode.clear()
 		pendingNeed.clear()
@@ -1571,7 +1821,8 @@ type ValueRanges
 			at = table.successor(at)
 			states.load(n, into: a)
 			if a.never then continue 'steps'
-			if isAtMost(a.most, need: need, limit: b.least) then return true
+			if isAtMost(a.most, need: need, limit: b.least) or (self.regOf(n) == under and need <= above) then return true
+			self.pendBehind(f, n: n, need: need, s: s, analysis: analysis)
 			states.loadBound(n, into: bound)
 			if not bound.stands then continue 'steps'
 			let rest = try need - bound.slack otherwise panic("opt: more slack than steps can add")
@@ -1581,6 +1832,34 @@ type ValueRanges
 		end 'steps'
 		return false
 	end 'isAtMostBy'
+
+	// limitBase is a register that the register of a limit is that far above at segment s: its own, by 0, or the one that it
+	// is the sum of with a constant, where that sum cannot wrap.
+	function limitBase(mutates self, f ir.IrFunction, register Count, s Count, analysis Analysis) returns (Count, ir.Word)
+		let (base, added, checked) = try self.sumBehind(f, r: register, analysis: analysis) otherwise return (register, 0)
+		states.load(self.nodeAt(ir.regIndex(base), place: s, analysis: analysis), into: a)
+		if not checked and not a.never and a.most > ir.allBits - ir.bitsOfWord(added) then return (register, 0)
+		return (ir.regIndex(base), added)
+	end 'limitBase'
+
+	// pendBehind has a question look at what node n is a sum of with a constant: that register is below a limit by that much
+	// more only where the sum does not wrap, so a proof that it is proves the sum below it by need.
+	function pendBehind(mutates self, f ir.IrFunction, n Count, need ir.Word, s Count, analysis Analysis)
+		let (base, added, _) = try self.sumBehind(f, r: self.regOf(n), analysis: analysis) otherwise return
+		let more = try need + added otherwise return
+		self.pend(self.telling(self.nodeAt(ir.regIndex(base), place: s, analysis: analysis)), need: more)
+	end 'pendBehind'
+
+	// sumBehind is the register and the constant, 0 or more, that register r is the sum of, and whether the sum is checked as
+	// one of unsigned words.
+	function sumBehind(f ir.IrFunction, r Count, analysis Analysis) returns (ir.Reg, ir.Word, bool) throws Miss
+		let at = analysis.flow.defs.instrAt(r)
+		if at == ir.noDef or f.instrAt(at as Count).dst != ir.regOf(r) then throw Miss.notFound
+		let x = f.instrAt(at as Count)
+		let (base, by) = try constantSum(f, defOf: analysis.flow.defs.instr, x: x)
+		if by < 0 then throw Miss.notFound
+		return (base, by, ir.binHasFail(x) and ir.binUnsigned(x))
+	end 'sumBehind'
 
 	// passOver has the questions pass over the fact that a check which went gave its index r in the segment s after it: they
 	// find what proved it by themselves, and a register that is read at against many lengths would show them those facts alone.
@@ -1699,10 +1978,15 @@ function isAtMost(most Count, need ir.Word, limit Count) returns bool
 	return more <= limit and most <= limit - more
 end 'isAtMost'
 
-// mayAsk is whether the ranges may change the instruction x: a check that they may show to hold, or a division they may prove
-// something of.
+// isCondition is whether the branch that ends block b of f reads the register r.
+function isCondition(f ir.IrFunction, block Count, r ir.Reg) returns bool
+	return f.blockAt(block).term.kind == ir.TermKind.termBranch and ir.branchCond(f.blockAt(block).term) == r
+end 'isCondition'
+
+// mayAsk is whether the ranges may change the instruction x: a check or a comparison that they may show the outcome of, or
+// a division they may prove something of.
 function mayAsk(x ir.Instr) returns bool
-	if x.op == ir.Opcode.opBounds or x.op == ir.Opcode.opGuard then return true
+	if x.op == ir.Opcode.opBounds or x.op == ir.Opcode.opGuard or x.op == ir.Opcode.opCmp then return true
 	if x.op == ir.Opcode.opNeg then return ir.negHasFail(x)
 	return x.op == ir.Opcode.opBin and (ir.binHasFail(x) or (ir.isDivisionOp(ir.binOp(x)) and not (ir.binUnsigned(x) and ir.binProven(x))))
 end 'mayAsk'
@@ -1711,6 +1995,18 @@ end 'mayAsk'
 function testsOperands(x ir.Instr) returns bool
 	return x.op == ir.Opcode.opCmp or x.op == ir.Opcode.opBounds or x.op == ir.Opcode.opGuard or (x.op == ir.Opcode.opBin and ir.binHasFail(x))
 end 'testsOperands'
+
+// isLoopTest is whether the comparison x, which the branch that ends block reads, is a loop's test, as far as its place
+// says: one that a parameter of its own block is compared in, or that goes back to a block laid before it. The ranges
+// decide such a test only of a loop that never ends or never runs again, so it alone does not call for them.
+function isLoopTest(f ir.IrFunction, block Count, x ir.Instr) returns bool
+	if branchesBack(f.blockAt(block).term, block: block) then return true
+	for j in 0 upto f.blockAt(block).paramCount 'params'
+		let param = f.blockParam(block, i: j)
+		if param == x.a or param == x.b then return true
+	end 'params'
+	return false
+end 'isLoopTest'
 
 // branchesBack is whether the branch t of block leads to a block laid no later than it.
 function branchesBack(t ir.Term, block Count) returns bool

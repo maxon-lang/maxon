@@ -128,6 +128,7 @@ export type Sanitizer
 			signedRange(first, last) then self.testRange(f, value: test.reg, first: first, last: last, unsigned: false, taken: taken, what: "the signed range {test.subject}")
 			unsignedRange(first, last) then self.testRange(f, value: test.reg, first: ir.wordOfBits(first), last: ir.wordOfBits(last), unsigned: true, taken: taken, what: "the unsigned range {test.subject}")
 			below(other, slack) then self.testSymbolicBound(f, value: test.reg, other: other, slack: slack, taken: taken, what: "the bound {test.subject}")
+			null then self.testNull(f, value: test.reg, taken: taken, what: "the null word {test.subject}")
 			nothing then self.testNoValue(f, taken: taken, what: "no value {test.subject}")
 		end 'set'
 	end 'testClaim'
@@ -137,6 +138,15 @@ export type Sanitizer
 		let zero = constReg(f, value: 0)
 		self.testClaimed(f, value: zero, limit: zero, taken: taken, symbol: ir.Rt.rtSanitizeNoValue, what: what, details: Array.create(0))
 	end 'testNoValue'
+
+	// testNull writes the test that value is the null word of its form.
+	function testNull(mutates self, mutates f ir.IrFunction, value ir.Reg, taken ir.Reg, what String)
+		let none = f.newRegLike(value)
+		f.instrs.push(ir.newConst(none, value: 0))
+		let other = unsignedComparison(f, op: ir.CmpOp.cmpNe, left: value, right: none)
+		let one = constReg(f, value: 1)
+		self.testClaimedRange(f, value: other, limit: one, taken: taken, what: what, of: value, first: 0, last: 0, unsigned: true)
+	end 'testNull'
 
 	// numberOf is a register of the word of r that an order or a difference may take, which the verifier lets none do of a
 	// float32 (ir.FloatChecker): the bits of a float are read as a number off a mask of them, here one of every bit. Nor does it let one
@@ -163,9 +173,13 @@ export type Sanitizer
 		end 'offset'
 		let words = ir.wrapAdd(ir.wrapSub(ir.bitsOfWord(last), b: ir.bitsOfWord(first)), b: 1)
 		let limit = constReg(f, value: ir.wordOfBits(words))
-		let details = [value, self.trapWord(f, value: first), self.trapWord(f, value: last), self.trapWord(f, value: 1 if unsigned else 0)]
-		self.testClaimed(f, value: offset, limit: limit, taken: taken, symbol: ir.Rt.rtSanitizeValueRange, what: what, details: details)
+		self.testClaimedRange(f, value: offset, limit: limit, taken: taken, what: what, of: value, first: first, last: last, unsigned: unsigned)
 	end 'testRange'
+
+	function testClaimedRange(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, what String, of ir.Reg, first ir.Word, last ir.Word, unsigned bool)
+		let details = [of, self.trapWord(f, value: first), self.trapWord(f, value: last), self.trapWord(f, value: 1 if unsigned else 0)]
+		self.testClaimed(f, value: value, limit: limit, taken: taken, symbol: ir.Rt.rtSanitizeValueRange, what: what, details: details)
+	end 'testClaimedRange'
 
 	// testSymbolicBound writes the test that value plus slack is at most other, as two tests that no sum wraps in: other at
 	// least slack, and then value at most other less slack.

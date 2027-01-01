@@ -9,6 +9,8 @@ union ClaimedSet
 	unsignedRange(first Count, last Count)
 	// below: the register plus slack is at most the register other, as unsigned words that no sum wraps.
 	below(other ir.Reg, slack Count)
+	// null: the register is the word that names nothing.
+	null
 	// nothing: no run comes here.
 	nothing
 end 'ClaimedSet'
@@ -94,9 +96,8 @@ type ClaimTests
 	function add(mutates self, f ir.IrFunction, flow ir.Flow, claim Claim)
 		// A constant's own value cannot be wrong.
 		if isConstantDef(f, defOf: flow.defs.instr, r: claim.reg) then return
-		var sets = setsOf(claim)
+		var sets = setsOf(f, claim: claim)
 		if sets.count() == 0 then return
-		if not claim.range.never and not isOneWord(f.regAt(ir.regIndex(claim.reg))) then return
 		let start = startOf(f, flow: flow, claim: claim)
 		let cond = start.cond
 		let position = start.position.clone()
@@ -105,6 +106,7 @@ type ClaimTests
 				below(other, _) gives whereBoth(f, flow: flow, position: position, other: other, conditional: cond != ir.noReg)
 				signedRange or
 				unsignedRange or
+				null or
 				nothing gives position.clone()
 			end 'set'
 			self.put(f, position: spot, test: ClaimTest.make(claim.reg, set: set.clone(), cond: cond, holds: start.holds, span: start.span, subject: start.subject.clone()))
@@ -163,26 +165,41 @@ function edgeStart(f ir.IrFunction, flow ir.Flow, s Count, holds bool) returns C
 	return ClaimStart.make(ClaimPosition.make(block, at: ir.firstGiven(f, b: block), seg: s), cond: ir.branchCond(f.blockAt(block).term), holds: holds, span: f.blockAt(block).term.span, subject: "on an edge of a branch")
 end 'edgeStart'
 
-// isOneWord is whether a register of kind holds one word that a test can compare. One of another kind can be given a set,
-// where edges pass it nothing but constants, but no question of the analysis reads that set.
-function isOneWord(kind ir.IrKind) returns bool
-	return match kind 'kind'
-		kindScalar or
-		kindManaged gives true
-		kindString or
-		kindVector or
-		kindVector256 or
-		kindTagged gives false
-	end 'kind'
-end 'isOneWord'
+// ClaimableAs is what a test can ask of the word of a register.
+enum ClaimableAs
+	// number is that it lies in a range or below another one.
+	number
+	// nullOrNot is that it names nothing: no number is made of it (ir.newConvert), and it is compared with its own like alone.
+	nullOrNot
+	// noWord is nothing. Edges may pass such a register constants alone, which gives it a set that no question of the analysis reads.
+	noWord
+end 'ClaimableAs'
 
-// setsOf is what there is to test of claim: nothing of a set that is every word.
-function setsOf(claim Claim) returns ClaimedSets
+function claimableAs(form ir.RegForm) returns ClaimableAs
+	return match form 'form'
+		number or
+		address or
+		managed gives ClaimableAs.number
+		code or
+		reference gives ClaimableAs.nullOrNot
+		tagged or
+		string or
+		vector or
+		vector256 gives ClaimableAs.noWord
+	end 'form'
+end 'claimableAs'
+
+// setsOf is what there is to test of claim: nothing of a set that is every word, nor of what the register's form, or that of the
+// other side of a bound, lets no test ask.
+function setsOf(f ir.IrFunction, claim Claim) returns ClaimedSets
 	var sets = ClaimedSets.create(0)
 	if claim.range.never 'never'
 		sets.push(ClaimedSet.nothing)
 		return sets
 	end 'never'
+	let asked = claimableAs(f.formAt(claim.reg))
+	if asked == ClaimableAs.nullOrNot and claim.range.most == 0 then sets.push(ClaimedSet.null)
+	if asked != ClaimableAs.number then return sets
 	let low = claim.range.low
 	let high = claim.range.high
 	let signed = low > ir.minWord or high < ir.maxWord
@@ -192,7 +209,7 @@ function setsOf(claim Claim) returns ClaimedSets
 	// A set that lies on one side of the sign bit is the same words read either way, which one test holds.
 	let same = (low < 0) == (high < 0) and least == ir.bitsOfWord(low) and most == ir.bitsOfWord(high)
 	if (least > 0 or most < ir.allBits) and not same then sets.push(ClaimedSet.unsignedRange(least, last: most))
-	if claim.bound.stands then sets.push(ClaimedSet.below(claim.bound.other, slack: ir.bitsOfWord(claim.bound.slack)))
+	if claim.bound.stands and claimableAs(f.formAt(claim.bound.other)) == ClaimableAs.number then sets.push(ClaimedSet.below(claim.bound.other, slack: ir.bitsOfWord(claim.bound.slack)))
 	return sets
 end 'setsOf'
 

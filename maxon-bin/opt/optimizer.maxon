@@ -385,12 +385,8 @@ end 'splitAccesses'
 // a proof compares.
 function settleByRanges(mutates o Optimizer, mutates f ir.IrFunction)
 	if o.ranges.asks(f) 'asked'
-		if not o.cse.editor.keepsShape 'reshaped'
-			o.analysis.dominators(f)
-		end 'reshaped' else if o.cse.editor.changed 'renumbered'
-			o.analysis.flow.renumber(f)
-			if o.verifies and not o.analysis.flow.isFlowOf(f, fresh: o.debugFlow) then panic("opt: the flow that elimination kept of '{o.ownership.nameOf(f)}' is not that of the function")
-		end 'renumbered'
+		let renumbered = o.analysis.follow(f, editor: o.cse.editor)
+		if renumbered and o.verifies and not o.analysis.flow.isFlowOf(f, fresh: o.debugFlow) then panic("opt: the flow that elimination kept of '{o.ownership.nameOf(f)}' is not that of the function")
 		if o.ranges.prove(f, analysis: o.analysis) then o.checked(f, phase: OptPhase.ranges)
 	end 'asked'
 	o.lap(OptPhase.ranges)
@@ -402,12 +398,12 @@ end 'settleByRanges'
 // as an operation of the copy's size, and one written here lets a comparison fuse, which makes the code smaller. A run
 // that writes is refine's, ahead of the elements pass.
 function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction, writes bool)
-	let decidedBefore = sum(o.cse.decided, b: o.ranges.decided)
+	let decidedBefore = sum(o.cse.decided, b: sum(o.ranges.decided, b: o.ranges.settled))
 	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts, writes: writes)
 	o.checked(f, phase: OptPhase.cse)
 	settleByRanges(o, f: f)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
-	if sum(o.cse.decided, b: o.ranges.decided) != decidedBefore then threadAndFold(o, f: f, raises: true, keepsPreheaders: writes)
+	if sum(o.cse.decided, b: sum(o.ranges.decided, b: o.ranges.settled)) != decidedBefore then threadAndFold(o, f: f, raises: true, keepsPreheaders: writes)
 end 'mergeCommon'
 
 // sourceOf is the source form of the function at place at of fns, a module's functions as lowerModule lowered them and

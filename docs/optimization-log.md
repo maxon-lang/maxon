@@ -3563,7 +3563,7 @@ The single checks do not add up to all of them (about 0.6 against 2.28 ns for `S
 
 **Not taken.** `spread` mixes the map's seed into a 32-bit `hash()`, and the cheaper form drops the seed, which is what protects a map of `Count` keys from chosen ones. A directory of table references, the largest single term of a lookup, needs several entries to name one table, and a value has one owner.
 
-**Three rules measured and left out.** `Map`'s mask is a stored field and its check compares a unit of the group's memory with the buffer's length, so no rule on `x and (length - 1)` reaches it; the compiler's own `IntMap` and `StringMap` have that shape. In `Cse.provenBelow`: `n - c` below n where n is at least c, `x and (n - c)` likewise, and a loop's parameter whose every incoming value is one of them. Of the some 620 masked tests of that shape 608 reach their check through such a parameter, the probe loop's index, so the mask alone removes few. The three remove 294, 13 and about 600 of the 38,040 bounds tests in the IR of `maxon-bin/`, and a build of `tools/convert` (callgrind, one thread, a pinned hash seed) runs 27,784,660,256 instructions in place of 27,800,785,941 and 27,795,608,433 in two runs: 0.05% fewer, under the 0.2% set for them beforehand.
+**Three rules measured and left out.** `Map`'s mask is a stored field and its check compares a unit of the group's memory with the buffer's length, so no rule on `x and (length - 1)` reaches it; the compiler's own `IntMap` and `StringMap` have that shape. In `Cse.provenBelow`: `n - c` below n where n is at least c, `x and (n - c)` likewise, and a loop's parameter whose every incoming value is one of them. Of the some 620 masked tests of that shape 608 reach their check through such a parameter, the probe loop's index, so the mask alone removes few. The three remove 294, 13 and about 600 of the 38,040 bounds tests in the IR of `maxon-bin/`, and a build of `tools/convert` (callgrind, one thread, a pinned hash seed) runs 27,784,660,256 instructions in place of 27,800,785,941 and 27,795,608,433 in two runs: 0.05% fewer, under the 0.2% set for them beforehand. All three are facts of the range analysis since 2027-01-01 (#1247, the entry at the end of this file): it bounds a difference by what it is taken from, a mask by either operand and a loop's parameter by what every incoming value is bounded by, and the probe loop of a table whose mask is its count less 1 holds no bounds test. Elimination has no rule that proves an index.
 
 ### Result — 2026-12-31, the directory of a `Map` holds its tables, and a lookup reads one entry where every table has split (#635)
 
@@ -3842,3 +3842,22 @@ A coroutine and a message still make the one box that keeps the words past the c
 | 5 | 10 | 7 | 20 | 15 |
 
 With no store in the loop the address holds as many words or more, and a hot loop over 8, 16 or 32 words takes the same time either way. With the callee's copy, each of the 224 programs of the search computes as many words as before the change.
+
+### Result — 2027-01-01, one range analysis of the optimized IR takes out the checks that inlined code shows cannot fail (#1247)
+
+`opt/valueranges.maxon` runs right after common subexpression elimination, on the code that inlining made. For each register that a check, a branch or a division reaches back to, it finds a signed and an unsigned interval and at most one bound `value + slack <= register`, from the operations, the branches passed and the checks passed. With them it removes bounds tests and guards, takes the check off a sum, a difference, a product, a shift or a negation, sends a branch to the side its comparison takes, and marks a division unsigned, of 32 bits or never overflowing. It holds the rules by which elimination proved an index below a length or unchecked a sum that a passed one covers. `--sanitize` tests its claims of numbers, addresses and boxes, and of a reference that it is null.
+
+x64-linux, a cloud machine of 4 cores (Ice Lake server, 2.6 GHz), median of 7 alternating runs in seconds. **Before** is the compiler of the parent of 38f075a7, the first landing; **by hand** is the same program with the test taken out of the hot loop.
+
+| program, hot loop | before | now | by hand |
+|---|---:|---:|---:|
+| `/` and `mod` by a masked argument | 1.216 | 0.728 | |
+| an index masked below a count that a guard holds | 1.248 | 1.062 | 1.058 |
+| two arrays under one guard in an inlined helper | 0.994 | 0.813 | |
+| a probe loop of a power-of-two table | 1.080 | 1.052 | 1.052 |
+
+The division gains by its 32-bit form, which needs the proof (#1243). The two twins by hand are binaries built for #1247 by a compiler changed to drop the one test.
+
+**In the IR of `maxon-bin/`.** The first landing removed 1,362 of 32,245 bounds tests. The landing of the other checks reads on one tree of sources, 76800f32 / with it: checked arithmetic 29,904 / 20,377, guards 20,541 / 15,326, bounds tests 41,274 / 41,534. (The message of ea46180f says 12,400 of 78,500 checked operations: that count took in other checks than arithmetic.) The last, which moved elimination's rules, reads likewise, ea46180f / with it: bounds tests 42,163 / 42,041, checked arithmetic 20,501 / 20,451, guards 15,210 / 15,209. 26 bounds tests more are in functions that now copy a callee grown small enough and 148 fewer in the others, and no function has more tests than its new copies bring. A count of bounds tests over the whole task on one tree says nothing: other changes in between expand calls into tests.
+
+**Cost.** The rise of a value is bounded, so the analysis is linear in the function, and it is not asked of a function with no question that it may answer. Building `apps/maxgrep` by callgrind, one thread and a pinned hash seed, takes 48.17 billion instructions, against 48.15 billion with the compiler before the last landing (ea46180f). Measured as the task went, with the work of others in the figures: 49.1 billion before 38f075a7, 47.4 billion at 76800f32, 47.2 billion once the rules had moved.

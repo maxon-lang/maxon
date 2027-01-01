@@ -6580,8 +6580,8 @@ what a later pass such as reference counting or an optimization changes.
     values of one register are compared by their constants only where the larger, `K`, is that of a sum of the register and
     `K` that cannot wrap, and the smaller is at least 0 in the comparison's signedness (`orderedByWords`): a checked sum,
     which the loop reads only past its check, or one that a checked sum which passed on every path into the loop covers
-    (`PassedSums.covers`, the rule common subexpression elimination unchecks such a sum by, so a bound whose check it took
-    off in the module that inlines it still counts). Then no sum from 0 to `K` wraps and the words order as the values do;
+    (`PassedSums.covers`, so a sum still counts where its own check is gone, as the ranges of values take it off in the module
+    that inlines it). Then no sum from 0 to `K` wraps and the words order as the values do;
     otherwise the count is unknown. The count bounds the growth, at most `maxUnrolledInstrs` (384) operations a loop, not counting what only lends a value: a `framearea`, a `framecopy`, a `setfield` with `borrow` and the `field` that reads the word it stores (`sizeToCopy`). Whether a loop is copied decides whether its values must fit the registers in a loop, so it does not turn on how many words a lend moves. What is copied is the loop's region: its blocks and the
     blocks outside it that only its failing instructions enter (a bounds check's failure block). A failure is the one way
     into its block, so each copy gets its own copy of them, whose operations count toward the growth, and what they go on
@@ -6658,37 +6658,23 @@ what a later pass such as reference counting or an optimization changes.
     carry or borrow out), since a branch on any other word says only that it is not 0. An argument that a branch passes
     along its own edge is known by the edge's side in the same way, so `a and b`, which passes `a` on where `a` fails, reads
     `a` by its branch alone. The copy that the inliner measures a leaf on gets no such constants, since each would count as
-    an operation of its size. What the
-    walk knows also proves an index below a length, as unsigned words: a branch's comparison on the side that says so,
-    and a block parameter that every edge into it gives a value so proven below one length defined above the block, as a
-    counted loop's index is at its header (below the length at the guard and at each iteration's test); a bounds check
-    of a proven index against its length goes with its failure block. A branch on `index <= length - n` (`n` a constant,
-    no wrap) where the path also holds `length >= n` proves the index below the length by `n`, so `index + c` is below it for
-    each `c` under `n`. A checked `x + C` (`C` a constant) that passed says that `x + C` does not wrap, everywhere the path
-    past its check dominates: a checked `x + c` of the same signedness there, with `c` from 0 to `C`, cannot fail either and
-    loses its check (a `c` past `C` keeps it), and a branch that says an unsigned `x + C` that does not wrap is at most a
-    length (`x + C <= length`, or `x + C > length` on its false side; `<` proves one more) proves `x` below the length by
-    `C`, as the subtraction's form does, so `if (try at + 3 otherwise return 0) > s.byteLength() then return` leaves the
-    reads at `at`, `at + 1` and `at + 2` with no check. A comparison of two sums of one register and constants (the register
-    alone adds 0) is decided as the unroller's count decides one (`orderedByWords`), where the larger sum is checked or such
-    a passed sum covers it: the guard that rotation leaves before `for pos in at upto at + 3`, `at >= at + 3`, is false. A branch that compares a value with a constant `n` of 0 or more and says it is at least `n` (`>=`, `>`
-    and `==`, `!=` with 0 where unsigned, each in either order and on either side of the branch) puts the value at least `n` on
-    the path, whatever the test's form, so a constant index below `n` is proven below that value
-    (`if needle.byteLength() == 0 then return 0` proves `needle.byteAt(0)`); an unsigned `<` of such an index and the length is decided, and a fold after the pass removes the
-    branches it decided and the joins of constants they leave. A read of an ordered word that the library's fit test
-    (`readOrderedWord`) has passed is then one load and a byte swap with no second test: SHA-2's block read goes from 31 to 21
-    instructions a word.
+    an operation of its size.
+    Whether an index is below a length, or a sum free of a wrap, is for the ranges of values to say (below).
   - **Ranges of values** (`maxon-bin/opt/valueranges.maxon`) take out what cannot fail for a reason that only the inlined code
     shows: a mask or a remainder, a guard in an inlined helper, a counter. They remove a `bounds` whose index is below its length
     and a `guard` that every word of its operand passes; they take the check off a sum, a difference, a product, a left shift or
     a negation that the ends of its operands' ranges pass (`ir.evalBin`), or, of unsigned words, that a bound leaves room for;
     they write on a quotient or a remainder that it is unsigned, `proven` or `fits` where the ranges say so (`fits` is of the
     width that the division runs at); and a branch on a comparison that the ranges or the bounds decide goes to its side, which
-    the threading and the fold that then run take. A guard or a check that always fails stays. They run right after common
+    the threading and the fold that then run take. A comparison that no branch reads and that they decide is the number it is.
+    A guard or a check that always fails stays. A read of an ordered word that the library's fit test (`readOrderedWord`) has
+    passed is then one load and a byte swap with no second test: SHA-2's block read goes from 31 to 21 instructions a word.
+    They run right after common
     subexpression elimination, when the lengths and the masks that a proof compares are one register each, in the inliner's
     measure of a leaf too, and are timed as the phase `ranges` of `--timings`. Two scans choose the functions
     (`ValueRanges.asks`): one whose checks and divisions read words that nothing tells from any word is left out, and so is one
-    whose only questions are equalities, comparisons of its arguments or loops' tests. The dominators and the loops that the
+    whose only questions are equalities, comparisons of its arguments or loops' tests. A checked difference of unsigned words
+    is told from any word where its left side is, since it is at most that. The dominators and the loops that the
     elimination worked with stay in use where it removed no block and no edge (`Editor.keepsShape`), with the segments and the
     definitions found again (`ir.Flow.renumber`), and `--verify-ir` holds that flow against one made anew.
     What a value can be is a signed and an unsigned interval of the word, each narrowed by the other, and at most one symbolic
@@ -6699,7 +6685,15 @@ what a later pass such as reference counting or an optimization changes.
     the least word; the upper ones the greatest signed word, the greatest word), and a bound that loses slack a second time goes,
     so the work is linear in the operands however the loops nest; two passes downwards then give a counter back the end that its
     test puts to it, over the nodes that climbed and those that read one that they lowered. A question follows bounds from
-    the index to the length for at most 8 steps (`i < n`, `n <= a.count()`) and compares the intervals on the way. The ranges of an operation come from `ir.evalBin` at the ends of its operands'. A sum, a
+    the index to the length for at most 8 steps (`i < n`, `n <= a.count()`) and compares the intervals on the way, and reads
+    past a sum with a constant on either side: a word below a limit by that much more has the sum below it, and a limit that
+    is a register and a constant that cannot wrap is as far above the register.
+    A condition on `x + c` (`c` a constant above 0) that puts the sum below another word says so of `x`, where the sum
+    cannot wrap, and one on `x - c` that puts the difference above another word puts `x` that much higher, where the
+    difference cannot wrap. `x != y` of an `x` at most `y` puts it below `y`: a counter that steps by 1 up to the end that
+    its loop tests with `!=`, whose bound is named by that test where its start, a constant, has none. A difference with no
+    check does not wrap where the right side is a floor of the left one: a register that the left one is never below, which a
+    counter that only rises has in the one it starts at, found only where such a difference asks. The ranges of an operation come from `ir.evalBin` at the ends of its operands'. A sum, a
     difference or a product with no check may wrap, and has a range only where its operands' ranges leave no room for that; a
     missing check, `proven` and `fits` say nothing, since code motion lifts such an operation above the branch its proof rests on.
     A bound passes into a block's parameter only by a register whose definition dominates the block from above it, and never by one
@@ -11835,7 +11829,8 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   each fail to their own door (`rt.sanitizeValueRange`, `rt.sanitizeValueBound`), and a value that the analysis says nothing
   reaches fails to `rt.sanitizeNoValue`. The report's kind is `wrong value range`, and its detail names the claim: `the
   signed range of the result of Bin: 6 is outside 0 to 5`. Left out are the whole word, a constant's own value, a fact that
-  says what the node before it says, and a register that is not one word (a `String`, which no question of the analysis reads).
+  says what the node before it says, a register that is not one word (a `String`, which no question of the analysis reads), and of
+  a reference to code or a tagged reference, of which no number is made (`claimableAs`), all but that it is the null word.
   No test stands between the links of a chain of carries, and a debug anchor at a block's end stays ahead of the tests
   there, behind the call whose word it says. In a function that moves floats (`ir.movesFloats`) a test reads its registers off
   a mask of every bit, since the verifier lets no order or difference take a float32 for a number. The interpreter has no part

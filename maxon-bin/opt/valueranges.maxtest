@@ -609,13 +609,18 @@ test 'an operation with no check, or that a flag says was proved, says nothing o
 	end 'proofs'
 end 'an operation with no check, or that a flag says was proved, says nothing of its operands'
 
+// rest is left less right in the entry block, under a check of the difference where checked says so.
+function rest(mutates s FitStart, left ir.Reg, right ir.Reg, checked bool) returns ir.Reg
+	let failure = sumsFailure(s.b) if checked else ir.noBlock
+	let less = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: left, right: right, unsigned: true, fail: failure))
+	return less
+end 'rest'
+
 // oneLess is value less 1, under a check of the difference where checked says so.
 function oneLess(mutates s FitStart, value ir.Reg, checked bool) returns ir.Reg
 	let one = fitsKonst(s.b, block: s.entry, value: 1)
-	let failure = sumsFailure(s.b) if checked else ir.noBlock
-	let less = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: value, right: one, unsigned: true, fail: failure))
-	return less
+	return rest(s, left: value, right: one, checked: checked)
 end 'oneLess'
 
 // lessOne reads at the index's low bits less 1, below 7, under a check of the difference where checked says so.
@@ -1176,14 +1181,21 @@ function decidedIn(shape ProofShape) returns Count
 	return provenIn(f).decided
 end 'decidedIn'
 
-// testedAgain branches on op of the index and the length, or of the two turned round, where the index is below the length as
-// unsigned words, or where joined says so past the join of that arm with the other. The op reads them as unsigned says.
-function testedAgain(mutates s FitStart, op ir.CmpOp, turned bool, joined bool, unsigned bool)
+// armJoined is the block that follows the arm where the index is below the length as unsigned words, which the other edge
+// of that test reaches too where joined says so, and the block that it goes to otherwise.
+function armJoined(mutates s FitStart, joined bool) returns (ir.BlockID, ir.BlockID)
 	let arm = s.b.newBlock()
 	let next = s.b.newBlock()
 	let exit = s.b.newBlock()
 	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: s.length, ifTrue: arm, ifFalse: next if joined else exit)
 	s.b.terminate(arm, t: ir.newJump(next))
+	return (next, exit)
+end 'armJoined'
+
+// testedAgain branches on op of the index and the length, or of the two turned round, where the index is below the length as
+// unsigned words, or where joined says so past the join of that arm with the other. The op reads them as unsigned says.
+function testedAgain(mutates s FitStart, op ir.CmpOp, turned bool, joined bool, unsigned bool)
+	let (next, exit) = armJoined(s, joined: joined)
 	let again = fitsCmp(s.b, block: next, op: op, left: s.length if turned else s.index, right: s.index if turned else s.length, unsigned: unsigned)
 	s.b.terminate(next, t: ir.newBranch(again, ifTrue: exit, ifFalse: exit))
 	returnFrom(s, block: exit)
@@ -1277,3 +1289,166 @@ test 'a division is one of 32 bits only where the branch that says so leads'
 		end 'instrs'
 	end 'arms'
 end 'a division is one of 32 bits only where the branch that says so leads'
+
+// order is a test of value by another register, so that the analysis takes value for one that it may learn something of.
+function order(mutates s FitStart, block ir.BlockID, value ir.Reg)
+	_ = fitsCmp(s.b, block: block, op: ir.CmpOp.cmpLt, left: value, right: value)
+end 'order'
+
+// pastTest branches in block on op of left and right, and gives the block that the branch goes to where that holds: the other
+// one returns.
+function pastTest(mutates s FitStart, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.BlockID
+	let yes = s.b.newBlock()
+	let no = s.b.newBlock()
+	fitsBranch(s.b, block: block, op: op, left: left, right: right, ifTrue: yes, ifFalse: no)
+	returnFrom(s, block: no)
+	return yes
+end 'pastTest'
+
+// sumTested reads at the index below length where the index plus 3, checked as checked says, is below 9.
+function sumTested(mutates s FitStart, checked bool, length ir.Word)
+	let three = fitsKonst(s.b, block: s.entry, value: 3)
+	let total = sumsChecked(s.b, block: s.entry, left: s.index, right: three, unsigned: true, checked: checked)
+	let nine = fitsKonst(s.b, block: s.entry, value: 9)
+	let read = pastTest(s, block: s.entry, op: ir.CmpOp.cmpLt, left: total, right: nine)
+	readBelowNumber(s, block: read, index: s.index, length: length)
+	order(s, block: read, value: s.index)
+	returnFrom(s, block: read)
+end 'sumTested'
+
+// restTested reads at the number index below the length, where the length less 4, checked as checked says, is at least 8.
+function restTested(mutates s FitStart, checked bool, index ir.Word)
+	let four = fitsKonst(s.b, block: s.entry, value: 4)
+	let less = rest(s, left: s.length, right: four, checked: checked)
+	let eight = fitsKonst(s.b, block: s.entry, value: 8)
+	let read = pastTest(s, block: s.entry, op: ir.CmpOp.cmpGe, left: less, right: eight)
+	let at = fitsKonst(s.b, block: read, value: index)
+	sumsBounds(s.b, block: read, index: at, length: s.length)
+	order(s, block: read, value: s.length)
+	returnFrom(s, block: read)
+end 'restTested'
+
+// apartTested reads at the index below the length where the two are not one word, past a test that the index is at most the
+// length where atMost says so.
+function apartTested(mutates s FitStart, atMost bool)
+	var apart = s.entry
+	if atMost then apart = pastTest(s, block: s.entry, op: ir.CmpOp.cmpLe, left: s.index, right: s.length)
+	let read = pastTest(s, block: apart, op: ir.CmpOp.cmpNe, left: s.index, right: s.length)
+	sumsBounds(s.b, block: read, index: s.index, length: s.length)
+	returnFrom(s, block: read)
+end 'apartTested'
+
+// lowOf is the low three bits of value.
+function lowOf(mutates s FitStart, value ir.Reg) returns ir.Reg
+	let seven = fitsKonst(s.b, block: s.entry, value: 7)
+	return fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: value, right: seven)
+end 'lowOf'
+
+// headed is the header of a loop whose counter starts at start, and that counter.
+function headed(mutates s FitStart, start ir.Reg) returns (ir.BlockID, ir.Reg)
+	let head = s.b.newBlock()
+	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+	passCounter(s.b, from: s.entry, head: head, value: start)
+	return (head, i)
+end 'headed'
+
+// countedTo counts from 0 by step until the counter is the limit, and reads at the counter below it.
+function countedTo(mutates s FitStart, step ir.Word)
+	let limit = lowOf(s, value: s.length)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	let (head, i) = headed(s, start: zero)
+	let body = pastTest(s, block: head, op: ir.CmpOp.cmpNe, left: i, right: limit)
+	sumsBounds(s.b, block: body, index: i, length: limit)
+	let by = fitsKonst(s.b, block: body, value: step)
+	let next = sumsChecked(s.b, block: body, left: i, right: by, unsigned: true, checked: true)
+	passCounter(s.b, from: body, head: head, value: next)
+end 'countedTo'
+
+// countedFrom runs a counter from the index's low bits, by 1 up or, where down says so, down, while it is below the length,
+// and reads at what it is past its start, a difference with no check, below the length.
+function countedFrom(mutates s FitStart, down bool)
+	let start = lowOf(s, value: s.index)
+	let (head, i) = headed(s, start: start)
+	let body = pastTest(s, block: head, op: ir.CmpOp.cmpLt, left: i, right: s.length)
+	let past = fitsBin(s.b, block: body, op: ir.BinOp.binSub, left: i, right: start)
+	sumsBounds(s.b, block: body, index: past, length: s.length)
+	let one = fitsKonst(s.b, block: body, value: 1)
+	let next = fitsBin(s.b, block: body, op: ir.BinOp.binSub if down else ir.BinOp.binAdd, left: i, right: one)
+	passCounter(s.b, from: body, head: head, value: next)
+end 'countedFrom'
+
+// sumsRead reads at the index plus by below the length plus 1, checked as checked says, where the index is below the length.
+function sumsRead(mutates s FitStart, by ir.Word, checked bool)
+	let read = pastTest(s, block: s.entry, op: ir.CmpOp.cmpLt, left: s.index, right: s.length)
+	let one = fitsKonst(s.b, block: read, value: 1)
+	let more = sumsChecked(s.b, block: read, left: s.length, right: one, unsigned: true, checked: checked)
+	let at = plus(s, block: read, value: s.index, by: by)
+	sumsBounds(s.b, block: read, index: at, length: more)
+	returnFrom(s, block: read)
+end 'sumsRead'
+
+// readFromEnd reads below a limit at the place the index counts back from its last one, both differences checked.
+function readFromEnd(mutates s FitStart)
+	let limit = lowOf(s, value: s.length)
+	let last = oneLess(s, value: limit, checked: true)
+	let at = rest(s, left: last, right: s.index, checked: true)
+	sumsBounds(s.b, block: s.entry, index: at, length: limit)
+	returnFrom(s, block: s.entry)
+end 'readFromEnd'
+
+test 'a checked difference of unsigned words is asked of by its left side alone'
+	expectProofs("from the end", removed: 1, shape: function(mutates s FitStart) gives readFromEnd(s))
+end 'a checked difference of unsigned words is asked of by its left side alone'
+
+test 'a condition on a sum or a difference with a constant says something of the register only where it does not wrap'
+	expectProofs("a checked sum", removed: 1, shape: function(mutates s FitStart) gives sumTested(s, checked: true, length: 6))
+	expectProofs("a checked sum, one below", removed: 0, shape: function(mutates s FitStart) gives sumTested(s, checked: true, length: 5))
+	expectProofs("an unchecked sum", removed: 0, shape: function(mutates s FitStart) gives sumTested(s, checked: false, length: 6))
+	expectProofs("a checked difference", removed: 1, shape: function(mutates s FitStart) gives restTested(s, checked: true, index: 11))
+	expectProofs("a checked difference, one past", removed: 0, shape: function(mutates s FitStart) gives restTested(s, checked: true, index: 12))
+	expectProofs("an unchecked difference", removed: 0, shape: function(mutates s FitStart) gives restTested(s, checked: false, index: 11))
+end 'a condition on a sum or a difference with a constant says something of the register only where it does not wrap'
+
+test 'a word at most another that is not that other is below it, and a counter that steps onto its end stays below it'
+	expectProofs("at most and apart", removed: 1, shape: function(mutates s FitStart) gives apartTested(s, atMost: true))
+	expectProofs("apart alone", removed: 0, shape: function(mutates s FitStart) gives apartTested(s, atMost: false))
+	expectProofs("by 1", removed: 1, shape: function(mutates s FitStart) gives countedTo(s, step: 1))
+	expectProofs("by 2", removed: 0, shape: function(mutates s FitStart) gives countedTo(s, step: 2))
+end 'a word at most another that is not that other is below it, and a counter that steps onto its end stays below it'
+
+test 'a counter less its start is below the length only where the counter never goes below the start'
+	expectProofs("up", removed: 1, shape: function(mutates s FitStart) gives countedFrom(s, down: false))
+	expectProofs("down", removed: 0, shape: function(mutates s FitStart) gives countedFrom(s, down: true))
+end 'a counter less its start is below the length only where the counter never goes below the start'
+
+test 'a sum with a constant is below another as far as their registers are, where the other does not wrap'
+	expectProofs("one more below one more", removed: 1, shape: function(mutates s FitStart) gives sumsRead(s, by: 1, checked: true))
+	expectProofs("two more below one more", removed: 0, shape: function(mutates s FitStart) gives sumsRead(s, by: 2, checked: true))
+	expectProofs("a limit that may wrap", removed: 0, shape: function(mutates s FitStart) gives sumsRead(s, by: 1, checked: false))
+end 'a sum with a constant is below another as far as their registers are, where the other does not wrap'
+
+// comparedAgain gives what the index below the length is, in the arm that a branch says so, or where joined says so past
+// the join of that arm with the other.
+function comparedAgain(mutates s FitStart, joined bool)
+	let (next, exit) = armJoined(s, joined: joined)
+	let again = fitsCmp(s.b, block: next, op: ir.CmpOp.cmpLt, left: s.index, right: s.length)
+	s.b.terminate(next, t: ir.newRet(again))
+	returnFrom(s, block: exit)
+end 'comparedAgain'
+
+// comparesLeft is how many comparisons of f are made.
+function comparesLeft(f ir.IrFunction) returns Count
+	var left = 0 as Count
+	for x in f.instrs 'instrs'
+		if x.op == ir.Opcode.opCmp then left = table.successor(left)
+	end 'instrs'
+	return left
+end 'comparesLeft'
+
+test 'a comparison that no branch reads is the number that the bounds make it'
+	for joined in [false, true] 'arms'
+		let f = settledBy(function(mutates s FitStart) gives comparedAgain(s, joined: joined))
+		let left = 2 as Count if joined else 1 as Count
+		if comparesLeft(f) != left then panic("joined {joined}: {comparesLeft(f)} comparisons are left, not {left}")
+	end 'arms'
+end 'a comparison that no branch reads is the number that the bounds make it'
