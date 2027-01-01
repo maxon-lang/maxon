@@ -16,6 +16,10 @@ let RefusedDirName = "refused"
 
 let BuildsDirSuffix = "-builds"
 
+// RefusedCompiles is how often a refused build of a warm cache compiles: with the records of resolves the cache holds, then with
+// none, so that its diagnostics are an uncached build's.
+let RefusedCompiles = 2 as Count
+
 let BaseExitCode = 46 as ExitInt
 
 let ContestExitCode = 134 as ExitInt
@@ -68,21 +72,21 @@ function programBuilds(staged harness.TreeCase, programDir String, root FilePath
 	return harness.SameOutputBuilds.cachedAt(staged.root.join("{programDir}{BuildsDirSuffix}"), cacheRoot: root)
 end 'programBuilds'
 
-// expectCompiledOnce holds the last build of builds, labelled label, to one compile of its program and none of the runtime: the
+// expectProgramCompiles holds the last build of builds, labelled label, to compiles compiles of its program and none of the runtime: the
 // first build of the case kept the runtime in the cache that every later build takes, and a compile done again would parse and
 // check every module, the library's among them, a second time.
-function expectCompiledOnce(builds harness.SameOutputBuilds, label String) throws TestFailure
+function expectProgramCompiles(builds harness.SameOutputBuilds, compiles Count, label String) throws TestFailure
 	let rows = try harness.compileRowsOf(builds.metrics, what: "the '{label}' build")
 	let spelled = harness.rowsSpelling(rows)
 	try Expect.isFalse(harness.hasGoal(rows, goal: harness.UnitsGoal), message: "the '{label}' build wrote a `{harness.UnitsGoal}` row, so it compiled the runtime the first build kept in its cache: {spelled}")
-	try Expect.equal(rows.count(), expected: 1, message: "the '{label}' build wrote {rows.count()} compile rows, so it compiled its program more than once: {spelled}")
-end 'expectCompiledOnce'
+	try Expect.equal(rows.count(), expected: compiles, message: "the '{label}' build did not compile its program {compiles} times: {spelled}")
+end 'expectProgramCompiles'
 
 // keepWarm builds run on a cache that an earlier build filled, holds it to compiling no runtime and its program to exiting
 // exitCode, and is the count of modules it lowered.
 function keepWarm(mutates builds harness.SameOutputBuilds, run harness.BuildRun, exitCode ExitInt, staged harness.TreeCase) returns Count throws TestFailure
 	try builds.keep(run)
-	try expectCompiledOnce(builds, label: run.label)
+	try expectProgramCompiles(builds, compiles: 1, label: run.label)
 	let ran = harness.spawnIn(Executable.path(builds.output.clone()), arguments: StringArray.create(0), staged: staged.root, what: "the program of the '{run.label}' build")
 	try Expect.isTrue(ran.status.exitedWith(exitCode), message: "the program of the '{run.label}' build {ran.status.description()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
 	return try harness.countOf(builds.metrics, name: harness.ModulesLoweredCount, what: "the '{run.label}' build")
@@ -117,7 +121,7 @@ test 'programs that declare the names of the library, built in either order on o
 	let baseOnB = try keepWarm(base, run: rootRun(staged, programDir: BaseDirName, root: rootB, rootName: RootBName), exitCode: BaseExitCode, staged: staged)
 	let refusedOnB = rootRun(staged, programDir: RefusedDirName, root: rootB, rootName: RootBName)
 	let secondRefusal = harness.normalizedOutput(try refused.refusal(refusedOnB), staged: staged.tree)
-	try expectCompiledOnce(refused, label: refusedOnB.label)
+	try expectProgramCompiles(refused, compiles: RefusedCompiles, label: refusedOnB.label)
 	try base.expectSame()
 	try contest.expectSame()
 	try Expect.equal(secondRefusal, expected: firstRefusal, message: "the '{refusedOnB.label}' build, on a cache that base and contest filled, wrote other diagnostics than the '{refusedOnA.label}' build")
