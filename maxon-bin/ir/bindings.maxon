@@ -966,15 +966,17 @@ export type PastAnchors
 		end 'opening'
 	end 'markOpening'
 
-	// joinPaths keeps f's debug list true where a pass makes block b go along the edge in slot kept of its terminator
-	// whatever it went along before, every edge's path being a run of jumps from its target that meets the others at lands.
-	// The kept path's blocks then run for them all, so where they meet, each binding that the paths leave unalike has no
-	// known value: at the end of b where the kept edge enters lands itself, and at the start of lands otherwise, unless lands
-	// defines or ends it there. A slot that another path defined is defined there too, and what b's terminator did on an edge
-	// alone is left to the kept edge's, on every path. names is what each register is read as, itself where it goes past its
-	// end, and defs the instructions that make constants. It gives in differing the parameters of the kept path's blocks that
-	// another path binds to another value, which take the kept path's from here on unless the pass passes them another.
-	export function joinPaths(mutates self, mutates f IrFunction, b Count, kept Count, lands Count, names RegList, defs Defs, mutates differing RegList)
+	// joinPaths keeps f's debug list true where a pass makes block b go one way whatever it went before, every edge's path
+	// being a run of jumps from its target that meets the others at lands. The way it goes is that of the edge in slot kept
+	// of its terminator, whose blocks then run for them all where keptRuns; otherwise b goes straight to lands, having made
+	// what every path made, and what the kept path says in its blocks is said again at the end of b. Where the paths meet,
+	// each binding that they leave unalike has no known value, unless lands defines or ends it there: at the start of lands
+	// where the kept path's blocks lead to it, and at the end of b otherwise. A slot that another path defined is defined
+	// there too, and what b's terminator did on an edge alone is left to the kept edge's, on every path. names is what each
+	// register is read as, itself where it goes past its end, and defs the instructions that make constants. It gives in
+	// differing the parameters of the kept path's blocks that another path binds to another value, which take the kept
+	// path's from here on unless the pass passes them another.
+	export function joinPaths(mutates self, mutates f IrFunction, b Count, kept Count, lands Count, keptRuns bool, names RegList, defs Defs, mutates differing RegList)
 		differing.clear()
 		visitBlock(edges, f: f, b: b)
 		atBranch.clear()
@@ -1005,12 +1007,14 @@ export type PastAnchors
 		end 'edges'
 		self.joinStatements(f, b: b, kept: kept, lands: lands)
 		self.dropUnrun(f, b: b, ran: ownCount(f, b: b), kept: kept)
+		if not keptRuns then self.sayKeptAgain(f, b: b, kept: kept)
 		if split.count() == 0 and slotted.count() == 0 then return
 		var at = b
 		var offset = ownCount(f, b: b)
 		// What is said at the end of b is said once the branch ran, on the kept edge.
 		var edge = kept
-		if joins != lands 'past'
+		// Where the kept path runs no more, b goes straight to lands, which other blocks may enter too.
+		if joins != lands and keptRuns 'past'
 			at = lands
 			offset = 0
 			edge = noAnchor
@@ -1036,6 +1040,16 @@ export type PastAnchors
 			self.index(f, i: table.predecessor(f.debug.count()))
 		end 'split'
 	end 'joinPaths'
+
+	// sayKeptAgain says on the edge in slot kept of block b, which comes behind everything b makes, what the kept path says
+	// in the blocks past b of each binding that the paths leave alike.
+	function sayKeptAgain(mutates self, mutates f IrFunction, b Count, kept Count)
+		for n in 0 upto keptPath.count() 'kept'
+			let one = (try keptPath.get(n) otherwise panic("ir: a path's binding past its list")).clone()
+			if split.contains(one.binding) or f.debugAt(one.entry).block == b then continue 'kept'
+			self.carry(f, i: one.entry, block: b, offset: ownCount(f, b: b), edge: kept, exact: true, reg: one.reg, joined: false)
+		end 'kept'
+	end 'sayKeptAgain'
 
 	// joinStatements drops each statement on the path along the edge in slot kept of block b's terminator, as edges holds it,
 	// that another edge's path does not run too: the kept path then runs for every path, and a stop on the statement would be

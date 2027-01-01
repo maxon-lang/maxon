@@ -5379,9 +5379,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   terminator's edges, which `ir.replaceTerm` renames whenever a pass rewrites a terminator and `--verify-ir` holds to an
   edge the terminator has. A lowered switch puts what its chain of tests defined on each lowered edge, exactly where only
   the paths that ran it take that edge and as an end of the value where some others do; a jump table's block takes it on
-  every path. A pass that sends several paths along one of them (the fold's join of a `branch` or a `switch` whose edges
-  meet, if-conversion) ends, where they meet, each local that the paths leave unalike (`ir.PastAnchors.joinPaths`), and the
-  fold ends every definition that names a parameter the paths passed unalike values, or a value computed from one. An edge
+  every path. A pass that makes several paths one (the fold's join of a `branch` or a `switch` whose edges meet,
+  if-conversion) ends, where they meet, each local that the paths leave unalike (`ir.PastAnchors.joinPaths`), and the
+  fold ends every definition that names a parameter the paths passed unalike values, or a value computed from one. The
+  fold's join runs the blocks of one of the paths. If-conversion runs none of them, so what they all say of a local in
+  their blocks is said again on the jump that replaces the branch. An edge
   that a pass threads past a block takes what the block and the edge it left by define and end, and nothing of the block's
   other edges. Even on a jump with just one edge, these entries take effect after the jump's code, so a stop on
   the jump sees the local before the assignment in the block it passes. When a check always fails, the fold keeps

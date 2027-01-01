@@ -13,7 +13,8 @@
 // reads back the constants that are known addresses, and on each pass of a loop its own values (constantsSteps). The elements program's dump must
 // hold, on every target, the records of the array elements that its loops keep in registers (elementsExpected), and on a
 // served host a batch session reads those elements on each pass of each loop, in the frame that owns the array and in a
-// caller's, and after the loop (elementsSteps). The programs are the corpus's
+// caller's, and after the loop (elementsSteps). On a served host a batch session of the selects program reads the locals that
+// its branches choose, update and give another name, before and after the choices (selectsSteps). The programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On a served host the
 // batch sessions of a program that writes to both streams and reads its input are held to their output events, a detached
 // one fed its commands while it runs to writing nothing between a ready line and its next command, and those of
@@ -25,7 +26,7 @@ let overflowLine = "overflow.maxon:3:2  (in export::down)"
 // function, the run to it, its locals, a step over a line, a field, the backtrace and a word that is no command.
 let conversationInput = "break named\nrun\nlocals\nnext\nprint pair.left\nbt\nbogus\n"
 
-let debugPrograms = ["overflow", "locals", "holdings", "params", "constants", "split", "elements", "stopped-local", "outer"]
+let debugPrograms = ["overflow", "locals", "holdings", "params", "constants", "split", "elements", "selects", "stopped-local", "outer"]
 
 let debugProgramPrefix = "debug-info-"
 
@@ -1297,6 +1298,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "split"), steps: splitSteps(try sys.readText(FilePath.joinedSpelling(root, name: "split.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "elements"), steps: elementsSteps(try sys.readText(FilePath.joinedSpelling(root, name: elementsFile))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "params.maxon"))))
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "selects"), steps: selectsSteps(try sys.readText(FilePath.joinedSpelling(root, name: selectsFile))))
 			try outerSession(suite, root: root)
 			try outputSessions(suite, root: root)
 			try launchSessions(suite, root: root)
@@ -1642,6 +1644,7 @@ function placeStops(source String) returns PlaceStops
 	stops.push(PlaceStop.make("print(\"turning", owner: "turned", reads: [countOf("pair.first", display: "45"), countOf("pair.second", display: "5")]))
 	stops.push(PlaceStop.make("print(\"turned", owner: "turned", reads: [countOf("pair.first", display: "46"), countOf("pair.second", display: "5")]))
 	stops.push(PlaceStop.make("mood = Mood", owner: "calmed", reads: [moodOf("busy"), optimizedOut("loud", typeName: "bool")]))
+	stops.push(PlaceStop.make("loud = not loud", owner: "calmed", reads: [moodOf("calm")]))
 	stops.push(PlaceStop.make("print(\"calmed", owner: "calmed", reads: [moodOf("calm"), valueOf("loud", typeName: "bool", kind: "Primitive", display: "false")]))
 	stops.push(PlaceStop.make("print(\"wrapping", owner: "wrapped", reads: [textOf("label", display: quoted("n45", length: 3))]))
 	stops.push(PlaceStop.make("print(\"wrapped", owner: "wrapped", reads: [textOf("label", display: quoted("<n45>", length: 5))]))
@@ -1735,26 +1738,82 @@ function notYet(name String) returns SessionStep
 	return SessionStep.make("print {name}", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"not-live-here\"\}\}"]))
 end 'notYet'
 
-// paramsSteps break on paramsLoop, where the session of the params program source stops once, and at each of placeStops, and
-// run to the exit.
-function paramsSteps(source String) returns SessionSteps
-	let stops = placeStops(source)
-	var all = SessionSteps.create(0)
-	all.push(breakIn(paramsLoop, file: paramsFile))
+// pushPlaceStops sets a breakpoint on the line of each of stops in file, whose text is source, runs the program by start,
+// continues to each of stops in turn and reads there, and runs to the exit.
+function pushPlaceStops(mutates all SessionSteps, source String, file String, consumes start SessionStep, stops PlaceStops)
 	var set = StringArray.create(0)
 	for stop in stops 'breaks'
 		if set.contains(stop.marker) then continue 'breaks'
 		set.push(stop.marker.clone())
-		all.push(breakAt(lineOf(source, marker: stop.marker), owner: stop.owner, file: paramsFile))
+		all.push(breakAt(lineOf(source, marker: stop.marker), owner: stop.owner, file: file))
 	end 'breaks'
-	all.push(stopIn("run", owner: paramsLoop))
+	all.push(start)
 	for stop in stops 'stops'
-		all.push(stopAt("continue", reason: "breakpoint", owner: stop.owner, line: lineOf(source, marker: stop.marker), file: paramsFile))
+		all.push(stopAt("continue", reason: "breakpoint", owner: stop.owner, line: lineOf(source, marker: stop.marker), file: file))
 		all.append(stop.reads.clone())
 	end 'stops'
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+end 'pushPlaceStops'
+
+// paramsSteps break on paramsLoop, where the session of the params program source stops once, and at each of placeStops, and
+// run to the exit.
+function paramsSteps(source String) returns SessionSteps
+	var all = SessionSteps.create(0)
+	all.push(breakIn(paramsLoop, file: paramsFile))
+	pushPlaceStops(all, source: source, file: paramsFile, start: stopIn("run", owner: paramsLoop), stops: placeStops(source))
 	return all
 end 'paramsSteps'
+
+let selectsFile = "selects.maxon"
+
+// selectStops are the stops of the selects program, in the order it reaches them: each reads a local before a choice or
+// after it. The held of mirrored is given a value that nothing computes, and the mood of compared one that no word of the
+// program holds, so neither may answer with the value before.
+function selectStops() returns PlaceStops
+	var stops = PlaceStops.create(0)
+	stops.push(PlaceStop.make("print(\"bound", owner: "bound", reads: [countOf("pick", display: "45")]))
+	stops.push(PlaceStop.make("print(\"loning", owner: "lone", reads: [countOf("held", display: "44")]))
+	stops.push(PlaceStop.make("print(\"lone", owner: "lone", reads: [countOf("held", display: "7")]))
+	stops.push(PlaceStop.make("print(\"bothing", owner: "both", reads: [countOf("held", display: "44")]))
+	stops.push(PlaceStop.make("print(\"both ", owner: "both", reads: [countOf("held", display: "7")]))
+	stops.push(PlaceStop.make("print(\"matched", owner: "matched", reads: [valueOf("kind", typeName: "int(11 to 13)", kind: "IntRanged", display: "11")]))
+	stops.push(PlaceStop.make("print(\"pairing", owner: "paired", reads: [countOf("low", display: "44"), countOf("high", display: "72")]))
+	stops.push(PlaceStop.make("print(\"paired", owner: "paired", reads: [countOf("low", display: "3"), countOf("high", display: "4")]))
+	stops.push(PlaceStop.make("print(\"counting", owner: "counted", reads: [countOf("tally", display: "44")]))
+	stops.push(PlaceStop.make("print(\"counted", owner: "counted", reads: [countOf("tally", display: "45")]))
+	for (seeded, raised, capped) in [("4", "10", "10"), ("44", "44", "20")] 'clamps'
+		stops.push(PlaceStop.make("print(\"clamping", owner: "clamped", reads: [countOf("level", display: seeded)]))
+		stops.push(PlaceStop.make("if level > 20", owner: "clamped", reads: [countOf("level", display: raised)]))
+		stops.push(PlaceStop.make("print(\"clamped", owner: "clamped", reads: [countOf("level", display: capped)]))
+	end 'clamps'
+	for best in ["44", "44", "60", "60"] 'turns'
+		stops.push(PlaceStop.make("print(\"turn", owner: "looped", reads: [countOf("best", display: best)]))
+	end 'turns'
+	stops.push(PlaceStop.make("print(\"looped", owner: "looped", reads: [countOf("best", display: "60")]))
+	stops.push(PlaceStop.make("print(\"sharing", owner: "shared", reads: [countOf("held", display: "47"), countOf("kept", display: "47")]))
+	stops.push(PlaceStop.make("print(\"shared", owner: "shared", reads: [countOf("held", display: "5"), countOf("kept", display: "47")]))
+	stops.push(PlaceStop.make("high = not high", owner: "flipped", reads: [valueOf("weight", typeName: "int(3 to 4)", kind: "IntRanged", display: "3")]))
+	stops.push(PlaceStop.make("print(\"flipped", owner: "flipped", reads: [valueOf("weight", typeName: "int(3 to 4)", kind: "IntRanged", display: "3"), valueOf("high", typeName: "bool", kind: "Primitive", display: "false")]))
+	stops.push(PlaceStop.make("print(\"mirroring", owner: "mirrored", reads: [countOf("held", display: "44"), countOf("second", display: "45")]))
+	stops.push(PlaceStop.make("print(\"mirrored", owner: "mirrored", reads: [notYet("held"), countOf("second", display: "8")]))
+	stops.push(PlaceStop.make("print(\"twicing", owner: "twiced", reads: [countOf("first", display: "1"), countOf("second", display: "2")]))
+	stops.push(PlaceStop.make("print(\"twiced", owner: "twiced", reads: [countOf("first", display: "30"), countOf("second", display: "40")]))
+	stops.push(PlaceStop.make("print(\"rebounding", owner: "rebound", reads: [countOf("held", display: "44")]))
+	stops.push(PlaceStop.make("print(\"second", owner: "rebound", reads: [countOf("held", display: "172"), countOf("kept", display: "30")]))
+	stops.push(PlaceStop.make("print(\"rebound ", owner: "rebound", reads: [countOf("held", display: "172"), countOf("kept", display: "30")]))
+	stops.push(PlaceStop.make("print(\"rebounding", owner: "rebound", reads: [countOf("held", display: "44")]))
+	stops.push(PlaceStop.make("print(\"rebound ", owner: "rebound", reads: [countOf("held", display: "36"), countOf("kept", display: "44")]))
+	stops.push(PlaceStop.make("print(\"\{mood\}", owner: "compared", reads: [optimizedOut("mood", typeName: "Mood")]))
+	return stops
+end 'selectStops'
+
+// selectsSteps break on main and at each of selectStops of the selects program source, and run to the exit.
+function selectsSteps(source String) returns SessionSteps
+	var all = SessionSteps.create(0)
+	all.push(breakIn("main", file: selectsFile))
+	pushPlaceStops(all, source: source, file: selectsFile, start: stopIn("run", owner: "main"), stops: selectStops())
+	return all
+end 'selectsSteps'
 
 let arm64WordBytes = 4
 

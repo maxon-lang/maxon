@@ -1,0 +1,193 @@
+// The program whose locals the debug info step reads around branches that the compiler makes choices or one branch of.
+// Every choice turns on a seed that only the run knows. bound, lone, both and matched choose one value, paired two,
+// counted updates one, clamped chooses two in a row and looped one that the next turn reads. shared holds two names in one
+// register until a choice gives one of them another value, and flipped reads the condition of a choice and replaces it.
+// mirrored gives on both ways a value that nothing reads, and so nothing computes. twiced and rebound test one comparison
+// in two `if`s, which become one branch: rebound's takes another name for a value that the first gave, and then replaces it.
+// compared gives a local that only a later branch reads.
+typealias Sorted = Array with Count
+
+enum Mood
+	calm
+	busy
+end 'Mood'
+
+function bound(seed Count) returns Count
+	let pick = seed xor 1 if seed > 40 else seed xor 2
+	print("bound {pick}\n")
+	return pick
+end 'bound'
+
+function lone(seed Count) returns Count
+	var held = seed
+	print("loning\n")
+	if seed > 40 'high'
+		held = 7
+	end 'high'
+	print("lone {held}\n")
+	return held
+end 'lone'
+
+function both(seed Count) returns Count
+	var held = seed
+	print("bothing {held}\n")
+	if seed > 40 'high'
+		held = 7
+	end 'high' else 'low'
+		held = 9
+	end 'low'
+	print("both {held}\n")
+	return held
+end 'both'
+
+function matched(seed Count) returns Count
+	let kind = match seed mod 2 'parity'
+		0 gives 11
+		default gives 13
+	end 'parity'
+	print("matched {kind}\n")
+	return kind
+end 'matched'
+
+function paired(seed Count) returns Count
+	var low = seed
+	var high = seed xor 100
+	print("pairing\n")
+	if seed > 40 'big'
+		low = 3
+		high = 4
+	end 'big'
+	print("paired {low} {high}\n")
+	return low xor high
+end 'paired'
+
+function counted(seed Count) returns Count
+	var tally = seed
+	print("counting\n")
+	if seed > 40 'big'
+		tally = try tally + 1 otherwise panic("a seed past the last count")
+	end 'big'
+	print("counted {tally}\n")
+	return tally
+end 'counted'
+
+function clamped(seed Count) returns Count
+	var level = seed
+	print("clamping\n")
+	if level < 10 then level = 10
+	if level > 20 then level = 20
+	print("clamped {level}\n")
+	return level
+end 'clamped'
+
+function looped(values Sorted, seed Count) returns Count
+	var best = seed
+	var total = 0 as Count
+	for v in values 'values'
+		print("turn {best}\n")
+		if v > best then best = v
+		total = total xor best
+	end 'values'
+	print("looped {best}\n")
+	return total
+end 'looped'
+
+function shared(seed Count) returns Count
+	var held = seed xor 3
+	let kept = held
+	print("sharing {kept}\n")
+	if seed > 40 then held = 5
+	print("shared {held} {kept}\n")
+	return held xor kept
+end 'shared'
+
+function flipped(seed Count) returns Count
+	var high = seed > 40
+	print("flipping\n")
+	let weight = 3 if high else 4
+	high = not high
+	print("flipped {weight}\n")
+	told(weight, high: high)
+	return weight
+end 'flipped'
+
+// told takes a bool as its argument, so it is a word of the program and not only what a branch tests.
+function told(weight Count, high bool)
+	for turn in 0 upto 2 'twice'
+		print("{turn} {weight} {high}\n")
+	end 'twice'
+end 'told'
+
+function mirrored(seed Count) returns Count
+	var held = seed
+	var second = seed xor 1
+	let other = seed xor 64
+	print("mirroring {held} {second}\n")
+	if seed > 40 'high'
+		held = other
+		second = 8
+	end 'high' else 'low'
+		held = other
+		second = 9
+	end 'low'
+	print("mirrored {second}\n")
+	return seed xor second
+end 'mirrored'
+
+function twiced(seed Count, other Count) returns Count
+	var first = 1 as Count
+	var second = 2 as Count
+	let less = seed < other
+	print("twicing\n")
+	if less then first = 30
+	if less then second = 40
+	print("twiced {first} {second}\n")
+	return first xor second
+end 'twiced'
+
+function rebound(seed Count, other Count) returns Count
+	var held = seed
+	let less = seed < other
+	print("rebounding\n")
+	if less 'first'
+		held = 30
+		print("first\n")
+	end 'first'
+	let kept = held
+	held = other
+	if less 'second'
+		print("second\n")
+	end 'second'
+	print("rebound {kept}\n")
+	return held xor kept
+end 'rebound'
+
+function compared(seed Count)
+	var mood = Mood.busy
+	if seed > 40 then mood = Mood.calm
+	print("comparing\n")
+	print("{mood}\n")
+end 'compared'
+
+function main() returns ExitCode
+	let seed = CommandLine.args().count() xor 45
+	print("{bound(seed)}\n")
+	print("{lone(seed)}\n")
+	print("{both(seed)}\n")
+	print("{matched(seed)}\n")
+	print("{paired(seed)}\n")
+	print("{counted(seed)}\n")
+	print("{clamped(seed xor 40)}\n")
+	print("{clamped(seed)}\n")
+	var values = [3, 60, 20] as Sorted
+	values.push(seed)
+	print("{looped(values, seed: seed)}\n")
+	print("{shared(seed)}\n")
+	print("{flipped(seed)}\n")
+	print("{mirrored(seed)}\n")
+	print("{twiced(seed, other: seed xor 128)}\n")
+	print("{rebound(seed, other: seed xor 128)}\n")
+	print("{rebound(seed, other: seed xor 8)}\n")
+	compared(seed)
+	return 0
+end 'main'

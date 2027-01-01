@@ -164,18 +164,23 @@ type ParamSlots
 		changes.clear()
 		for i in 0 upto f.debug.count() 'entries'
 			let block = f.debugAt(i).block
-			// A joined definition gives the binding no value: it names what every way in already gave it.
-			if not f.debugAt(i).changesBinding() or f.debugAt(i).joined or block == ir.noAnchor or block == home then continue 'entries'
-			if not walk.reached(block) or self.holdsStore(block) then continue 'entries'
-			if f.debugAt(i).binding == binding or (f.debugAt(i).endsScopes() and f.debugAt(i).endsScopeOf(f.debugAt(binding))) then changes.push(block)
+			// A joined definition gives the binding no value: it names what every way in already gave it. One that gives it param
+			// leaves it param's.
+			if not f.debugAt(i).changesBinding() or f.debugAt(i).joined or block == ir.noAnchor then continue 'entries'
+			if f.debugAt(i).definesRegisterValue() and f.debugAt(i).reg == param then continue 'entries'
+			if block != home and (not walk.reached(block) or self.holdsStore(block)) then continue 'entries'
+			if f.debugAt(i).binding == binding or (f.debugAt(i).endsScopes() and f.debugAt(i).endsScopeOf(f.debugAt(binding))) then changes.push(i)
 		end 'entries'
 		for i in 0 upto changes.count() 'changes'
-			let changed = table.itemAt(changes, at: i)
-			if self.readsParam(f, b: changed, param: param) then return true
+			let entry = table.itemAt(changes, at: i)
+			let changed = f.debugAt(entry).block
+			// What the block reads ahead of the change reads the value the binding still has.
+			let behind = f.debugAt(entry).offset if f.debugAt(entry).edge == ir.noAnchor else ir.ownCount(f, b: changed)
+			if self.readsParam(f, b: changed, from: behind, param: param) then return true
 			self.walkPastStores(f, from: changed)
 			for j in 0 upto walk.found.count() 'past'
 				let at = table.itemAt(walk.found, at: j)
-				if at != home and self.readsParam(f, b: at, param: param) then return true
+				if at != home and self.readsParam(f, b: at, from: 0, param: param) then return true
 			end 'past'
 		end 'changes'
 		return false
@@ -191,8 +196,13 @@ type ParamSlots
 		walk.takeRest(f)
 	end 'walkPastStores'
 
-	function readsParam(mutates self, f ir.IrFunction, b Count, param ir.Reg) returns bool
-		ir.blockReads(f, b: b, out: reads)
+	// readsParam is whether block b reads param past the first from of its instructions.
+	function readsParam(mutates self, f ir.IrFunction, b Count, from Count, param ir.Reg) returns bool
+		reads.clear()
+		for k in sum(f.blockAt(b).first, b: from) upto f.blockAt(b).endAt 'instrs'
+			ir.instrReads(f, x: f.instrAt(k), out: reads)
+		end 'instrs'
+		ir.termReads(f, t: f.blockAt(b).term, out: reads)
 		return reads.contains(param)
 	end 'readsParam'
 
