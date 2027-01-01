@@ -299,7 +299,7 @@ function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 		if term.y.counted and term.x.isPlace() and ast.isKeyType(p, ms: ms, t: term.x.ty) 'key'
 			r.found.unprovenKey = true
 		end 'key'
-		rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver))
+		rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver, neverRuns: isDead(r, s: r.st)))
 		return
 	end 'terms'
 end 'rangeProvePreconditions'
@@ -407,8 +407,8 @@ end 'runEndSide'
 // unprovenText is the error of a call that site makes that does not prove the comparison term of the precondition of owner: it
 // names the call, the comparison, its line and what each place it compares is at the call, and where to prove it, or, where
 // a side is a parameter the call leaves to its default, which the analysis does not follow into the declaration, that the
-// argument be written.
-function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, term ast.RequireTerm, info ast.CallInfo, receiver ast.NodeID) returns String
+// argument be written. A call that never runs is judged as any other, and no test before it helps, which the error says instead.
+function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, term ast.RequireTerm, info ast.CallInfo, receiver ast.NodeID, neverRuns bool) returns String
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).name.clone()
 	var places = ast.StringList.create(0)
 	if let first = try argumentText(p, ms: ms, owner: owner, site: site, side: term.x, info: info, receiver: receiver) 'first'
@@ -419,11 +419,13 @@ function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site 
 	end 'second'
 	let given = "" if places.count() == 0 else ", where {places.joined(separator: " and ")}"
 	let words = SiteWords.of(site, name: name)
+	let refused = "{words.subject} does not prove '{term.text}' of its precondition 'requires {term.lineText}'{given}"
+	if neverRuns then return "{refused}: it never runs, since the tests on the way to it leave no value, and code that never runs is checked like any other; remove it, or change those tests"
 	var fix = words.fix.clone()
 	if let defaulted = try defaultedParam(term, info: info) 'defaulted'
 		fix = "write the argument '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).paramAt(defaulted).name}', since a call proves nothing of a default it leaves out"
 	end 'defaulted'
-	return "{words.subject} does not prove '{term.text}' of its precondition 'requires {term.lineText}'{given}: the range analysis does not know it here; {fix}"
+	return "{refused}: the range analysis does not know it here; {fix}"
 end 'unprovenText'
 
 // defaultedParam is the index of a parameter that a side of the comparison term names and the call leaves to its default.

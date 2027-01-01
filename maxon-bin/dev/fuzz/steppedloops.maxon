@@ -1,0 +1,160 @@
+// The loops from a number to a few more that every proof program runs, in `steppedLoops`, which the unroller counts only where the sum
+// that ends them cannot wrap. The numbers lie by both ends of the word, held below its last one by a clause, a test or a mask, or by
+// nothing, and at times by one that leaves the sum room to wrap. A loop that is tested before its first turn runs none where the sum
+// wraps, whatever it is taken to run, so some are tested behind each turn alone. The generator knows how many turns each runs
+// (wantedLine).
+
+let steppedName = "steppedLoops"
+
+// steppedSeedOffset keeps the draws of these loops apart from those of the seed's other parts.
+let steppedSeedOffset = 433494437 as Count
+
+// SteppedCount is a step, a distance from the last word or a count of turns.
+typealias SteppedCount = int(0 to 255)
+
+let steppedFunctions = 8 as Count
+
+let steppedByLeast = 2 as SteppedCount
+
+let steppedByExtra = 3 as SteppedCount
+
+// steppedRoomPast is how far from the last word the numbers go, past every step.
+let steppedRoomPast = 7 as SteppedCount
+
+let steppedInnerTurns = 3 as SteppedCount
+
+let steppedNestedPercent = 40 as Count
+
+// steppedOutside is what a function gives of a number that its test does not let through, more than any loop runs.
+let steppedOutside = 99 as Count
+
+// SteppedNumber is what the loops count: words whose sums wrap, or numbers whose sums have to be proved or tried.
+enum SteppedNumber
+	word = "SteppedWord"
+	whole = "Count"
+	signed = "SteppedSigned"
+
+	// below is the number of this kind that lies room below the last one.
+	function below(room SteppedCount) returns String
+		let last = maxWord if self == SteppedNumber.signed else maxCount
+		return "{last - (room as Count)}"
+	end 'below'
+
+	// far is the numbers of this kind that lie by no last one.
+	function far() returns StringList
+		return ["i64.min", "-2", "0"] as StringList if self == SteppedNumber.signed else ["0", "5"] as StringList
+	end 'far'
+end 'SteppedNumber'
+
+// SteppedHold is what holds the number below the last one.
+enum SteppedHold
+	nothing
+	clause
+	test
+	lowMask
+	// highMask puts the number among the last 256.
+	highMask
+end 'SteppedHold'
+
+type SteppedGen
+	var rng as Rand
+	var out as StringList
+	// calls is the body of steppedLoops.
+	var calls as StringList
+
+	static function new(seed Count) returns SteppedGen
+		return SteppedGen{rng: Rand.new((seed mod maxWord) + steppedSeedOffset), out: StringList.create(0), calls: StringList.create(0)}
+	end 'new'
+
+	// loop is the lines of a loop from `from` to by more, which adds to turns.
+	function loop(mutates self, behind bool, nested bool) returns StringList
+		var body = ["turns = turns + 1"] as StringList
+		if nested then body = joined(joined(["{kwFor} _ {kwIn} 0 {kwUpto} {steppedInnerTurns} 'inner'"] as StringList, after: indented(body)), after: ["{kwEnd} 'inner'"] as StringList)
+		if not behind then return joined(joined(["{kwFor} _ {kwIn} from {kwUpto} stop 'each'"] as StringList, after: indented(body)), after: ["{kwEnd} 'each'"] as StringList)
+		body.push("at = at + 1")
+		body.push("{kwIf} at >= stop {kwThen} {kwBreak} 'each'")
+		return joined(joined(["{kwVar} at = from", "{kwWhile} {kwTrue} 'each'"] as StringList, after: indented(body)), after: ["{kwEnd} 'each'"] as StringList)
+	end 'loop'
+
+	function stepped(mutates self, number Count)
+		let kind = chosen(self.rng, from: SteppedNumber.allCases)
+		let wraps = kind == SteppedNumber.word
+		let hold = chosen(self.rng, from: SteppedHold.allCases)
+		let by = try self.rng.atLeast(steppedByLeast as Count, extra: steppedByExtra as Count) as SteppedCount otherwise panic("fuzz: a step past its range")
+		// The sum of a word may be left room to wrap, and that of a number has to be proved.
+		let drawn = try self.rng.pick((by as Count) + 1) as SteppedCount otherwise panic("fuzz: a step past its range")
+		let least = drawn if wraps else by
+		let limit = kind.below(least)
+		let behind = wraps and self.rng.chance(50)
+		let nested = self.rng.chance(steppedNestedPercent)
+		let name = "stepped{number}"
+		self.out.push("{kwFunction} {name}(given {kind.rawValue}) {kwReturns} Count{" {kwRequires} given <= {limit}" if hold == SteppedHold.clause else ""}")
+		if hold == SteppedHold.test then self.out.push("{tabs(1)}{kwIf} given > {limit} {kwThen} {kwReturn} {steppedOutside}")
+		let from = match hold 'hold'
+			nothing or
+			clause or
+			test gives "given"
+			lowMask gives "given {kwAnd} 255"
+			highMask gives "given {kwOr} {kind.below(255)}"
+		end 'hold'
+		self.out.push("{tabs(1)}{kwLet} from = {from}")
+		let tries = not wraps and (hold == SteppedHold.nothing or hold == SteppedHold.highMask)
+		self.out.push("{tabs(1)}{kwLet} stop = {"{kwTry} from + {by} {kwOtherwise} {kwReturn} {steppedOutside}" if tries else "from + {by}"}")
+		self.out.push("{tabs(1)}{kwVar} turns = 0 {kwAs} Count")
+		let loop = self.loop(behind, nested: nested)
+		self.out.append(indented(loop))
+		self.out.push("{tabs(1)}{kwReturn} turns")
+		self.out.push("{kwEnd} '{name}'")
+		self.out.push("")
+		self.call(name, kind: kind, hold: hold, by: by, least: least, behind: behind, turnsEach: steppedInnerTurns if nested else 1)
+	end 'stepped'
+
+	// call has steppedLoops call the function name on numbers by both ends, read out of an array, so that no copy of it knows one.
+	function call(mutates self, name String, kind SteppedNumber, hold SteppedHold, by SteppedCount, least SteppedCount, behind bool, turnsEach SteppedCount)
+		var given = StringList.create(0)
+		var wanted = StringList.create(0)
+		for far in kind.far() 'far'
+			given.push(far.clone())
+			wanted.push("{(by as Count) * (turnsEach as Count)}")
+		end 'far'
+		for room in 0 as SteppedCount to steppedRoomPast 'near'
+			let held = hold == SteppedHold.clause or hold == SteppedHold.test
+			if hold == SteppedHold.clause and room < least then continue 'near'
+			given.push("{kind.below(room)}")
+			// Past the last word, a loop tested behind its turns ends with the first, or, from the last one, goes on from 0 to what is left.
+			let past = 0 as SteppedCount if not behind else by if room == 0 else 1 as SteppedCount
+			let fits = room >= by or hold == SteppedHold.lowMask
+			let outside = (held and room < least) or (not fits and kind != SteppedNumber.word)
+			wanted.push("{steppedOutside}" if outside else "{((by if fits else past) as Count) * (turnsEach as Count)}")
+		end 'near'
+		let list = "{name}Given"
+		self.calls.push("{tabs(1)}{kwLet} {list} = [{given.joined(separator: ", ")}] {kwAs} {kind.rawValue}s")
+		for (i, number) in given.enumerated() 'each'
+			let shown = "{name}({number})="
+			let read = "{kwTry} {list}.get({i}) {kwOtherwise} 0"
+			let call = [printedText("{shown}{braced("{name}({read})")}")] as StringList
+			let guarded = ["{kwLet} {name}At{i} = {read}", "{kwIf} {name}At{i} <= {kind.below(least)} {kwThen} {printedText("{shown}{braced("{name}({name}At{i})")}")}"] as StringList
+			self.calls.append(indented(heldToLine("{shown}{element(wanted, at: i as Count)}", shown: guarded if hold == SteppedHold.clause else call)))
+		end 'each'
+	end 'call'
+end 'SteppedGen'
+
+// steppedText declares the functions of the seed's program and `steppedLoops`, which calls each.
+function steppedText(seed Count) returns String
+	var g = SteppedGen.new(seed)
+	g.out.push("{kwTypealias} SteppedWord = bits(64)")
+	g.out.push("")
+	g.out.push("{kwTypealias} SteppedWords = Array {kwWith} SteppedWord")
+	g.out.push("")
+	g.out.push("{kwTypealias} SteppedSigned = int(i64.min {kwTo} i64.max)")
+	g.out.push("")
+	g.out.push("{kwTypealias} SteppedSigneds = Array {kwWith} SteppedSigned")
+	g.out.push("")
+	for number in 0 upto steppedFunctions 'functions'
+		g.stepped(number)
+	end 'functions'
+	g.out.push("{kwFunction} {steppedName}()")
+	g.out.append(g.calls.clone())
+	g.out.push("{kwEnd} '{steppedName}'")
+	return g.out.joined(separator: "\n")
+end 'steppedText'

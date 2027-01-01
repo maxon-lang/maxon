@@ -117,10 +117,10 @@ function loadArrayOfClauseFact(mutates r table.CacheReader) returns Array with C
 	var a as Array with ClauseFact
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(62, count: n)
+	let first = r.block(66, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 62 otherwise panic("cache: a place past memory")
+		let at = try first + i * 66 otherwise panic("cache: a place past memory")
 		a.push(ClauseFact.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
@@ -581,24 +581,70 @@ end 'storeClauseFact'
 extension ClauseFact
 	static function cacheLoadAt(r table.CacheReader, at Count) returns ClauseFact
 		let theLeft = loadClauseSideAt(r, at: at)
-		let theAbove = r.word64At(at, offset: 26) as Count
-		let theCompares = try ClauseCompare.fromRawValue(r.word8At(at, offset: 34) as Count) otherwise panic("cache: a stored ClauseCompare is out of its range")
-		let theRight = loadClauseSideAt(r, at: try at + 35 otherwise panic("cache: a place past memory"))
-		let theReadsUnsigned = r.flagAt(at, offset: 61)
+		let theAbove = r.word64At(at, offset: 28) as Count
+		let theCompares = try ClauseCompare.fromRawValue(r.word8At(at, offset: 36) as Count) otherwise panic("cache: a stored ClauseCompare is out of its range")
+		let theRight = loadClauseSideAt(r, at: try at + 37 otherwise panic("cache: a place past memory"))
+		let theReadsUnsigned = r.flagAt(at, offset: 65)
 		return ClauseFact{left: theLeft, above: theAbove, compares: theCompares, right: theRight, readsUnsigned: theReadsUnsigned}
 	end 'cacheLoadAt'
 end 'ClauseFact'
+
+function storeClausePlace(mutates w table.CacheWriter, v ClausePlace)
+	let start = w.length()
+	match v 'v'
+		parameter(p0) then storeClausePlaceParameter(w, p0: p0)
+		field(p0, p1) then storeClausePlaceField(w, p0: p0, p1: p1)
+		nested(p0, p1, p2) then storeClausePlaceNested(w, p0: p0, p1: p1, p2: p2)
+	end 'v'
+	w.fill(start, size: 26)
+end 'storeClausePlace'
+
+function storeClausePlaceParameter(mutates w table.CacheWriter, p0 Count)
+	w.word8(0 as Word64)
+	w.word64(p0 as Word64)
+end 'storeClausePlaceParameter'
+
+function storeClausePlaceField(mutates w table.CacheWriter, p0 Count, p1 Count)
+	w.word8(1 as Word64)
+	w.word64(p0 as Word64)
+	w.word64(p1 as Word64)
+end 'storeClausePlaceField'
+
+function storeClausePlaceNested(mutates w table.CacheWriter, p0 Count, p1 ClauseStep, p2 Count)
+	w.word8(2 as Word64)
+	w.word64(p0 as Word64)
+	storeClauseStep(w, v: p1)
+	w.word64(p2 as Word64)
+end 'storeClausePlaceNested'
+
+function loadClausePlaceAt(r table.CacheReader, at Count) returns ClausePlace
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 'parameter'
+		let theWord = r.word64At(at, offset: 1) as Count
+		return ClausePlace.parameter(theWord)
+	end 'parameter'
+	if tag == 1 'field'
+		let theWord = r.word64At(at, offset: 1) as Count
+		let theOffset = r.word64At(at, offset: 9) as Count
+		return ClausePlace.field(theWord, offset: theOffset)
+	end 'field'
+	if tag == 2 'nested'
+		let theWord = r.word64At(at, offset: 1) as Count
+		let theOuter = loadClauseStepAt(r, at: try at + 9 otherwise panic("cache: a place past memory"))
+		let theOffset = r.word64At(at, offset: 18) as Count
+		return ClausePlace.nested(theWord, outer: theOuter, offset: theOffset)
+	end 'nested'
+	panic("cache: a stored ClausePlace has no case {tag}")
+end 'loadClausePlaceAt'
 
 function storeClauseSide(mutates w table.CacheWriter, v ClauseSide)
 	let start = w.length()
 	match v 'v'
 		constant(p0) then storeClauseSideConstant(w, p0: p0)
-		parameter(p0) then storeClauseSideParameter(w, p0: p0)
+		number(p0, p1) then storeClauseSideNumber(w, p0: p0, p1: p1)
 		length(p0, p1) then storeClauseSideLength(w, p0: p0, p1: p1)
-		field(p0, p1) then storeClauseSideField(w, p0: p0, p1: p1)
-		nested(p0, p1, p2) then storeClauseSideNested(w, p0: p0, p1: p1, p2: p2)
 	end 'v'
-	w.fill(start, size: 26)
+	w.fill(start, size: 28)
 end 'storeClauseSide'
 
 function storeClauseSideConstant(mutates w table.CacheWriter, p0 Word)
@@ -606,29 +652,17 @@ function storeClauseSideConstant(mutates w table.CacheWriter, p0 Word)
 	w.word64(p0 as Word64)
 end 'storeClauseSideConstant'
 
-function storeClauseSideParameter(mutates w table.CacheWriter, p0 Count)
+function storeClauseSideNumber(mutates w table.CacheWriter, p0 ClausePlace, p1 AccessCode)
 	w.word8(1 as Word64)
-	w.word64(p0 as Word64)
-end 'storeClauseSideParameter'
+	storeClausePlace(w, v: p0)
+	w.word8(p1 as Word64)
+end 'storeClauseSideNumber'
 
-function storeClauseSideLength(mutates w table.CacheWriter, p0 Count, p1 Collection)
+function storeClauseSideLength(mutates w table.CacheWriter, p0 ClausePlace, p1 Collection)
 	w.word8(2 as Word64)
-	w.word64(p0 as Word64)
+	storeClausePlace(w, v: p0)
 	w.word8(p1.ordinal as Word64)
 end 'storeClauseSideLength'
-
-function storeClauseSideField(mutates w table.CacheWriter, p0 Count, p1 Count)
-	w.word8(3 as Word64)
-	w.word64(p0 as Word64)
-	w.word64(p1 as Word64)
-end 'storeClauseSideField'
-
-function storeClauseSideNested(mutates w table.CacheWriter, p0 Count, p1 ClauseStep, p2 Count)
-	w.word8(4 as Word64)
-	w.word64(p0 as Word64)
-	storeClauseStep(w, v: p1)
-	w.word64(p2 as Word64)
-end 'storeClauseSideNested'
 
 function loadClauseSideAt(r table.CacheReader, at Count) returns ClauseSide
 	let tag = r.word8At(at, offset: 0)
@@ -636,26 +670,16 @@ function loadClauseSideAt(r table.CacheReader, at Count) returns ClauseSide
 		let theValue = r.word64At(at, offset: 1) as Word
 		return ClauseSide.constant(theValue)
 	end 'constant'
-	if tag == 1 'parameter'
-		let theWord = r.word64At(at, offset: 1) as Count
-		return ClauseSide.parameter(theWord)
-	end 'parameter'
+	if tag == 1 'number'
+		let theAt = loadClausePlaceAt(r, at: try at + 1 otherwise panic("cache: a place past memory"))
+		let theBits = try (r.word8At(at, offset: 27) as AccessCode) otherwise panic("cache: a stored AccessCode is out of its range")
+		return ClauseSide.number(theAt, bits: theBits)
+	end 'number'
 	if tag == 2 'length'
-		let theWord = r.word64At(at, offset: 1) as Count
-		let theOf = try Collection.fromRawValue(r.word8At(at, offset: 9) as Count) otherwise panic("cache: a stored Collection is out of its range")
-		return ClauseSide.length(theWord, of: theOf)
+		let theAt = loadClausePlaceAt(r, at: try at + 1 otherwise panic("cache: a place past memory"))
+		let theOf = try Collection.fromRawValue(r.word8At(at, offset: 27) as Count) otherwise panic("cache: a stored Collection is out of its range")
+		return ClauseSide.length(theAt, of: theOf)
 	end 'length'
-	if tag == 3 'field'
-		let theWord = r.word64At(at, offset: 1) as Count
-		let theOffset = r.word64At(at, offset: 9) as Count
-		return ClauseSide.field(theWord, offset: theOffset)
-	end 'field'
-	if tag == 4 'nested'
-		let theWord = r.word64At(at, offset: 1) as Count
-		let theOuter = loadClauseStepAt(r, at: try at + 9 otherwise panic("cache: a place past memory"))
-		let theOffset = r.word64At(at, offset: 18) as Count
-		return ClauseSide.nested(theWord, outer: theOuter, offset: theOffset)
-	end 'nested'
 	panic("cache: a stored ClauseSide has no case {tag}")
 end 'loadClauseSideAt'
 

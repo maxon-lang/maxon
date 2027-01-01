@@ -950,16 +950,13 @@ type InlinePlan
 	// treeKnown is what the copies on the walk's path down the tree know of their registers (seedKnown), a level for each
 	// function on it: its first level, from findPlanFacts on, is f's own constants.
 	var treeKnown as KnownWords
-	// noPassed is the sums whose checks pass on the way into a loop of a copy, of which the plan, which has no dominators of
-	// the tree it walks, knows none: a loop the copy bounds only by a sum that such a check covers is a level of the nest.
-	var noPassed as PassedSums
 	// order is what the reads of the copies are held to (requireReadable), and intoDecl the declaration of the function being
 	// copied into, which a read that breaks it names.
 	var order as frozen with CopyOrder
 	var intoDecl as ast.FuncID
 
 	static function new() returns InlinePlan
-		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, calls: freeze(ModuleCalls.of(ir.IrFunctionList.create(0), slot: 0)), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new(), order: freeze(CopyOrder.none()), intoDecl: ast.noFunc}
+		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, calls: freeze(ModuleCalls.of(ir.IrFunctionList.create(0), slot: 0)), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), order: freeze(CopyOrder.none()), intoDecl: ast.noFunc}
 	end 'new'
 
 	// beside readies the plan for some functions of the module that other plans the copies of, with what other found of its loops.
@@ -1729,8 +1726,9 @@ function runsShort(mutates plan InlinePlan, g ir.IrFunction, l Count, knownBase 
 		end 'in'
 	end 'preds'
 	if latches != 1 or entries != 1 then return false
-	_ = try plan.counter.count(g, defOf: plan.defOf, given: plan.treeKnown, passed: plan.noPassed, base: knownBase, head: head, latch: latch, entering: entering, inLoop: plan.inLoop, limit: maxUnrolledTrips) otherwise return false
-	return true
+	_ = try plan.counter.count(g, defOf: plan.defOf, given: plan.treeKnown, base: knownBase, head: head, latch: latch, entering: entering, inLoop: plan.inLoop, limit: maxUnrolledTrips) otherwise return false
+	// The plan has no dominators of the tree it walks, so it can show of no sum with no check that it does not wrap.
+	return plan.counter.assumed.count() == 0
 end 'runsShort'
 
 // copiesEveryCall is the walk of treeCost over the calls of g, whose blocks' loop depths plan.blockDepths holds from base
@@ -2097,6 +2095,7 @@ end 'expandEach'
 function expandAndJudge(mutates o Optimizer, mutates f ir.IrFunction, place Count, slot Count, preemptible Preemptible, mutates judged JudgedList, p ast.Project, ms ast.ModuleState)
 	ast.functionBegins(p, ms: ms, f: f.decl)
 	expandForInlining(o, f: f)
+	if f.clauseFacts.count() > 0 then settleClauses(o, f: f)
 	judgeAt(o, f: f, place: place, slot: slot, preemptible: preemptible, judged: judged)
 	ast.functionEnds(p, ms: ms)
 end 'expandAndJudge'

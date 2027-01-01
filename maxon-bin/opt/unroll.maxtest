@@ -177,3 +177,50 @@ test 'the words that a lend copies weigh nothing in the size of a loop, and thos
 	let size = sizeToCopy(f, blocks: [0])
 	if size != 6 then panic("unroll: a block of five instructions, a lend and a return weighs {size}")
 end 'the words that a lend copies weigh nothing in the size of a loop, and those of a value of its own do'
+
+// ShortLoopCount is how many loops a case of trip counts has.
+typealias ShortLoopCount = int(0 to 1000)
+
+let shortLoops = 40 as ShortLoopCount
+
+// shortLoopSolves unrolls a function of loops loops, one after another, each from a masked word to 3 above it, and answers how many
+// times the round solved the ranges. The sum that bounds a loop has a check where checked says so.
+function shortLoopSolves(loops ShortLoopCount, checked bool) returns Count
+	var p = ir.irProject()
+	var bp = ir.BpFn.new(p)
+	var at = bp.block()
+	let fails = bp.block()
+	bp.b.terminate(fails, t: ir.newTrap())
+	let given = bp.loadedParam(at, param: 0)
+	let mask = bp.konst(at, value: 255)
+	let start = bp.bin(at, op: ir.BinOp.binAnd, left: given, right: mask, fail: ir.noBlock)
+	let one = bp.konst(at, value: 1)
+	let three = bp.konst(at, value: 3)
+	for _ in 0 upto loops 'loops'
+		let body = bp.block()
+		let after = bp.block()
+		let stop = bp.bin(at, op: ir.BinOp.binAdd, left: start, right: three, fail: fails if checked else ir.noBlock)
+		bp.jumpTo(at, target: body, args: ir.regs1(start))
+		let i = bp.param(body)
+		let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		let more = bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: stop)
+		bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: after, falseArgs: ir.RegList.create(0))
+		at = after
+	end 'loops'
+	bp.b.terminate(at, t: ir.newRet(start))
+	var (f, analysis, facts) = loopsFound(bp)
+	ir.markOrigins(f)
+	var unroller = Unroller.new()
+	unroller.beginFunction()
+	var ranges = ValueRanges.new()
+	_ = unroller.unroll(f, analysis: analysis, facts: facts, ranges: ranges)
+	if unroller.unrolled != loops as Count then panic("unroll: {unroller.unrolled} of {loops} loops to a sum that cannot wrap were unrolled")
+	return ranges.described
+end 'shortLoopSolves'
+
+test 'a round solves the ranges once for all its loops, and not where each bound has a check'
+	let asked = shortLoopSolves(shortLoops, checked: false)
+	if asked != 1 then panic("unroll: a round of {shortLoops} loops solved the ranges {asked} times")
+	let trusted = shortLoopSolves(shortLoops, checked: true)
+	if trusted != 0 then panic("unroll: a round of loops to checked sums solved the ranges {trusted} times")
+end 'a round solves the ranges once for all its loops, and not where each bound has a check'

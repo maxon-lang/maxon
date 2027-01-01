@@ -1,0 +1,324 @@
+// The functions with `requires` clauses that every proof program calls, in `clausedCalls`. What a clause proves is a fact of
+// the function's IR, which the optimizer drops checks by, so each function has a twin of the same body and no clause: its
+// caller, which met the clause by a test of the same words, prints what the twin gives as what the function must give
+// (wantedLine). A clause speaks of constants, of numbers (a parameter, a narrow or a whole field) and of counts (an array's, a
+// text's, a field's), and the arguments leave it no room, or a little. The bodies read, add and compare on both sides of
+// what the clause proves.
+
+let clausedName = "clausedCalls"
+
+// clausedSeedOffset keeps the draws of these functions apart from those of the seed's other parts.
+let clausedSeedOffset = 715827883 as Count
+
+// clausedFormsEach is how many times a program has a function of each form.
+let clausedFormsEach = 2 as Count
+
+let clausedCountLeast = 4 as Count
+
+let clausedCountExtra = 5 as Count
+
+let clausedAboveExtra = 4 as Count
+
+// The arguments leave a clause less than clausedRoomExtra of room.
+let clausedRoomExtra = 2 as Count
+
+let clausedStepsLeast = 3 as Count
+
+let clausedStepsExtra = 3 as Count
+
+// A body reaches clausedPastExtra places below what its clause proves, or fewer, and as many past it.
+let clausedPastExtra = 4 as Count
+
+// clausedTurnsPercent is how often a function calls itself, so that its callers call it and hold no copy of it.
+let clausedTurnsPercent = 50 as Count
+
+// clausedFar is past every count, and the callers hold an index below it so that the sum in their test cannot pass the word.
+let clausedFar = 1000 as Count
+
+// ClausedForm is what the clauses of a function compare.
+enum ClausedForm
+	// room is a count and a constant.
+	room
+	// below is a number and a count.
+	below
+	// between is a number and a second one, which another clause holds to a count.
+	between
+	// apart is two signed numbers, at an end of the word.
+	apart
+	// floor is a signed field and a constant, and the field and a number.
+	floor
+end 'ClausedForm'
+
+// ClausedRoot is what the count of a clause is the count of, by how a parameter of it is declared.
+enum ClausedRoot
+	array = "xs Counts"
+	text = "text String"
+	field = "holder Holder"
+
+	function count() returns String
+		return match self 'root'
+			array gives "xs.count()"
+			text gives "text.byteLength()"
+			field gives "holder.items.count()"
+		end 'root'
+	end 'count'
+
+	function read(at String) returns String
+		return match self 'root'
+			array gives "clauseRead(xs, at: {at})"
+			text gives "clauseByte(text, at: {at})"
+			field gives "clauseRead(holder.items, at: {at})"
+		end 'root'
+	end 'read'
+
+	// made is the declaration of a value with count elements.
+	function made(count Count, salt Count) returns String
+		return match self 'root'
+			array gives "{kwLet} xs = fresh({count}, salt: {salt})"
+			text gives "{kwLet} text = {quoted("abcdefghijklmnop".sliceBytes(0, endPos: count))}"
+			field gives "{kwLet} holder = Holder.make(fresh({count}, salt: {salt}))"
+		end 'root'
+	end 'made'
+
+	function argument() returns String
+		let words = self.rawValue.split(" ")
+		return (try words.get(0) otherwise panic("fuzz: a parameter of no name")).clone()
+	end 'argument'
+end 'ClausedRoot'
+
+// ClausedPlace is where the number of a clause is.
+enum ClausedPlace
+	whole
+	small
+	narrow
+	wide
+
+	function param() returns String
+		return match self 'place'
+			whole gives "at Count"
+			small gives "at Small"
+			narrow or
+			wide gives "cell ClauseCell"
+		end 'place'
+	end 'param'
+
+	function written() returns String
+		return match self 'place'
+			whole or
+			small gives "at"
+			narrow gives "cell.narrow"
+			wide gives "cell.wide"
+		end 'place'
+	end 'written'
+
+	function made(value Count) returns String
+		return match self 'place'
+			whole gives "{kwLet} at = idx({value})"
+			small gives "{kwLet} at = {value} {kwAs} Small"
+			narrow gives "{kwLet} cell = ClauseCell.make(-1, narrow: {value}, wide: {clausedFar})"
+			wide gives "{kwLet} cell = ClauseCell.make(-1, narrow: 200, wide: {value})"
+		end 'place'
+	end 'made'
+
+	function argument() returns String
+		return match self 'place'
+			whole or
+			small gives "at: at"
+			narrow or
+			wide gives "cell: cell"
+		end 'place'
+	end 'argument'
+end 'ClausedPlace'
+
+type ClausedGen
+	var rng as Rand
+	var out as StringList
+	// calls is the body of clausedCalls.
+	var calls as StringList
+	var made as Count
+
+	static function new(seed Count) returns ClausedGen
+		return ClausedGen{rng: Rand.new((seed mod maxWord) + clausedSeedOffset), out: StringList.create(0), calls: StringList.create(0), made: 0}
+	end 'new'
+
+	function declarations(mutates self)
+		self.out.push("{kwTypealias} ClauseWord = int(i64.min {kwTo} i64.max)")
+		self.out.push("")
+		self.out.push("{kwTypealias} ClauseLow = int(-100 {kwTo} 100)")
+		self.out.push("")
+		self.out.push("{kwType} ClauseCell")
+		self.out.push("{tabs(1)}{kwVar} low {kwAs} ClauseLow")
+		self.out.push("{tabs(1)}{kwVar} narrow {kwAs} Small")
+		self.out.push("{tabs(1)}{kwVar} wide {kwAs} Count")
+		self.out.push("")
+		self.out.push("{tabs(1)}{kwStatic} {kwFunction} make(low ClauseLow, narrow Small, wide Count) {kwReturns} ClauseCell")
+		self.out.push("{tabs(2)}{kwReturn} ClauseCell{braced("low: low, narrow: narrow, wide: wide")}")
+		self.out.push("{tabs(1)}{kwEnd} 'make'")
+		self.out.push("{kwEnd} 'ClauseCell'")
+		self.out.push("")
+		self.helper("clauseRead(xs Counts, at Count) {kwReturns} Count", gives: "{kwTry} xs.get(at) {kwOtherwise} 7")
+		self.helper("clauseByte(text String, at Count) {kwReturns} Count", gives: "text.byteAt(at) {kwAs} Count {kwIf} at < text.byteLength() {kwElse} 7")
+		self.helper("clauseUp(at Count, by Count) {kwReturns} Count", gives: "{kwTry} at + by {kwOtherwise} {clausedFar}")
+		self.helper("clauseLess(a Count, b Count) {kwReturns} Count", gives: "1 {kwIf} a < b {kwElse} 2")
+		self.helper("clauseAdd(a ClauseWord, b ClauseWord) {kwReturns} ClauseWord", gives: "{kwTry} a + b {kwOtherwise} 11")
+		self.helper("clauseTake(a ClauseWord, b ClauseWord) {kwReturns} ClauseWord", gives: "{kwTry} a - b {kwOtherwise} 13")
+		self.helper("clauseMix(h ClauseWord, v ClauseWord) {kwReturns} ClauseWord", gives: "({kwTry} h * 3 {kwOtherwise} 5) {kwXor} v")
+		self.helper("clauseOrder(a ClauseWord, b ClauseWord) {kwReturns} ClauseWord", gives: "1 {kwIf} a <= b {kwElse} 2")
+	end 'declarations'
+
+	function helper(mutates self, head String, gives String)
+		let parts = head.split("(")
+		let name = try parts.get(0) otherwise panic("fuzz: a function of no name")
+		self.out.push("{kwFunction} {head}")
+		self.out.push("{tabs(1)}{kwReturn} {gives}")
+		self.out.push("{kwEnd} '{name}'")
+		self.out.push("")
+	end 'helper'
+
+	// near is a distance from 0 up to a little past proven.
+	function near(mutates self, proven Count) returns Count
+		let least = try proven - clausedPastExtra otherwise 0
+		return self.rng.atLeast(least, extra: try proven - least + clausedPastExtra otherwise panic("fuzz: a distance past memory"))
+	end 'near'
+
+	function stepCount(mutates self) returns Count
+		return self.rng.atLeast(clausedStepsLeast, extra: clausedStepsExtra)
+	end 'stepCount'
+
+	// function writes the function and its twin, whose bodies mix steps, and the call of both where the tests hold.
+	function twins(mutates self, params StringList, clauses StringList, steps StringList, result String, setup StringList, tests StringList, arguments StringList)
+		let number = self.made
+		self.made = table.successor(number)
+		let turns = self.rng.chance(clausedTurnsPercent)
+		let mixer = "mix" if result == "Count" else "clauseMix"
+		for name in ["claused{number}", "unclaused{number}"] 'both'
+			let counted = joined(params, after: ["turns Count"] as StringList)
+			self.out.push("{kwFunction} {name}({counted.joined(separator: ", ")}) {kwReturns} {result}")
+			if name.startsWith("claused") 'clauses'
+				for clause in clauses 'each'
+					self.out.push("{tabs(1)}{kwRequires} {clause}")
+				end 'each'
+				self.out.push("")
+			end 'clauses'
+			self.out.push("{tabs(1)}{kwVar} acc = 1 {kwAs} {result}")
+			for step in steps 'steps'
+				self.out.push("{tabs(1)}acc = {mixer}(acc, v: {step})")
+			end 'steps'
+			if turns 'again'
+				let again = joined(arguments, after: ["turns: turns - 1"] as StringList)
+				self.out.push("{tabs(1)}{kwIf} turns > 0 {kwThen} acc = {mixer}(acc, v: {name}({again.joined(separator: ", ")}))")
+			end 'again'
+			self.out.push("{tabs(1)}{kwReturn} acc")
+			self.out.push("{kwEnd} '{name}'")
+			self.out.push("")
+		end 'both'
+		let given = joined(arguments, after: ["turns: 2"] as StringList).joined(separator: ", ")
+		self.out.push("{kwFunction} clausedCall{number}()")
+		self.out.append(indented(setup))
+		self.out.push("{tabs(1)}{kwIf} {tests.joined(separator: " {kwAnd} ")} 'met'")
+		self.out.append(indented(indented(heldToLine("claused{number}={braced("unclaused{number}({given})")}", shown: [printedText("claused{number}={braced("claused{number}({given})")}")]))))
+		self.out.push("{tabs(1)}{kwEnd} 'met'")
+		self.out.push("{kwEnd} 'clausedCall{number}'")
+		self.out.push("")
+		self.calls.push("{tabs(1)}clausedCall{number}()")
+	end 'twins'
+
+	function roomForm(mutates self, root ClausedRoot)
+		let count = self.rng.atLeast(clausedCountLeast, extra: clausedCountExtra)
+		let least = try count - self.rng.pick(clausedRoomExtra) otherwise panic("fuzz: an array of less than its least")
+		var steps = StringList.create(0)
+		for _ in 0 upto self.stepCount() 'steps'
+			let near = self.near(least)
+			steps.push("clauseLess({near}, b: {root.count()})" if self.rng.chance(30) else root.read("{near}"))
+		end 'steps'
+		let clause = "{root.count()} >= {least}"
+		self.twins([root.rawValue.clone()], clauses: [clause.clone()], steps: steps, result: "Count", setup: [root.made(count, salt: self.rng.pick(9))], tests: [clause.clone()], arguments: [root.argument()])
+	end 'roomForm'
+
+	// belowForm holds a number below a count, and where through by way of a second number.
+	function belowForm(mutates self, root ClausedRoot, place ClausedPlace, through bool)
+		let count = self.rng.atLeast(clausedCountLeast, extra: clausedCountExtra)
+		let above = self.rng.atLeast(1, extra: clausedAboveExtra)
+		let value = try count - above - self.rng.pick(clausedRoomExtra) otherwise 0
+		let at = place.written()
+		let index = "{at} {kwAs} Count"
+		var steps = StringList.create(0)
+		for _ in 0 upto self.stepCount() 'steps'
+			let up = "clauseUp({index}, by: {self.near(above)})"
+			steps.push("clauseLess({up}, b: {root.count()})" if self.rng.chance(30) else root.read(up))
+		end 'steps'
+		let bound = "limit" if through else root.count()
+		var clauses = ["{at} + {above} <= {bound}"] as StringList
+		// A `<` asks that both sides have one type.
+		let isCount = place == ClausedPlace.whole or place == ClausedPlace.wide
+		if above == 1 and isCount and self.rng.chance(50) then clauses = ["{at} < {bound}"] as StringList
+		var params = [root.rawValue.clone(), place.param()] as StringList
+		var setup = [root.made(count, salt: self.rng.pick(9)), place.made(value)] as StringList
+		var arguments = [root.argument(), place.argument()] as StringList
+		if through 'through'
+			clauses.push("limit <= {root.count()}")
+			params.push("limit Count")
+			setup.push("{kwLet} limit = idx({count})")
+			arguments.push("limit: limit")
+		end 'through'
+		self.twins(params, clauses: clauses, steps: steps, result: "Count", setup: setup, tests: joined(["{at} < {clausedFar}"] as StringList, after: clauses), arguments: arguments)
+	end 'belowForm'
+
+	function signedSteps(mutates self, above Count, low String, high String) returns StringList
+		var steps = StringList.create(0)
+		for _ in 0 upto self.stepCount() 'steps'
+			let near = self.near(above)
+			steps.push(chosen(self.rng, from: ["clauseAdd({low}, b: {near})", "clauseTake({high}, b: {near})", "clauseTake({high}, b: {low})", "clauseOrder({low}, b: {high})", "clauseOrder(clauseAdd({low}, b: {near}), b: {high})"] as StringList))
+		end 'steps'
+		return steps
+	end 'signedSteps'
+
+	// apartForm holds two signed numbers apart, both by the first or by the last number of the word.
+	function apartForm(mutates self)
+		let above = self.rng.atLeast(1, extra: clausedAboveExtra)
+		let apart = try above + self.rng.pick(clausedRoomExtra) otherwise panic("fuzz: a distance past memory")
+		let first = self.rng.chance(50)
+		let low = "i64.min" if first else "i64.max - {apart}"
+		let high = "i64.min + {apart}" if first else "i64.max"
+		let steps = self.signedSteps(above, low: "low", high: "high")
+		let setup = ["{kwLet} low = {low} {kwAs} ClauseWord", "{kwLet} high = {high} {kwAs} ClauseWord"] as StringList
+		self.twins(["low ClauseWord", "high ClauseWord"], clauses: ["low + {above} <= high"], steps: steps, result: "ClauseWord", setup: setup, tests: ["low < high"], arguments: ["low", "high: high"])
+	end 'apartForm'
+
+	function floorForm(mutates self)
+		let below = self.rng.atLeast(1, extra: clausedAboveExtra)
+		let clauses = ["cell.low >= -{below}", "cell.low <= high"] as StringList
+		var steps = self.signedSteps(below, low: "cell.low {kwAs} ClauseWord", high: "high {kwAs} ClauseWord")
+		steps.push("clauseOrder(-{self.near(below)}, b: high {kwAs} ClauseWord)")
+		steps.push("clauseOrder(-{self.near(below)}, b: cell.low {kwAs} ClauseWord)")
+		let setup = ["{kwLet} cell = ClauseCell.make(-{below}, narrow: 0, wide: 0)", "{kwLet} high = {chosen(self.rng, from: ["-{below}", "100"] as StringList)} {kwAs} ClauseLow"] as StringList
+		self.twins(["cell ClauseCell", "high ClauseLow"], clauses: clauses, steps: steps, result: "ClauseWord", setup: setup, tests: clauses, arguments: ["cell", "high: high"])
+	end 'floorForm'
+
+	function form(mutates self, form ClausedForm)
+		let root = chosen(self.rng, from: ClausedRoot.allCases)
+		let place = chosen(self.rng, from: ClausedPlace.allCases)
+		match form 'forms'
+			room then self.roomForm(root)
+			below then self.belowForm(root, place: place, through: false)
+			between then self.belowForm(root, place: place, through: true)
+			apart then self.apartForm()
+			floor then self.floorForm()
+		end 'forms'
+	end 'form'
+end 'ClausedGen'
+
+// clausedText declares the functions of the seed's program and `clausedCalls`, which calls each.
+function clausedText(seed Count) returns String
+	var g = ClausedGen.new(seed)
+	g.declarations()
+	for _ in 0 upto clausedFormsEach 'rounds'
+		for form in ClausedForm.allCases 'forms'
+			g.form(form)
+		end 'forms'
+	end 'rounds'
+	g.out.push("{kwFunction} {clausedName}()")
+	g.out.append(g.calls.clone())
+	g.out.push("{kwEnd} '{clausedName}'")
+	return g.out.joined(separator: "\n")
+end 'clausedText'

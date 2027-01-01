@@ -1,0 +1,91 @@
+// Each body keeps the check that its clause only seems to prove needless: of an array that it changes before the read, of a signed number
+// beside an unsigned one, of a Table's count, of a variable copied from the parameter and changed since, and of an array that the code of
+// another coroutine filled while an `await` waited. So does a caller that changes the array after the call whose clause bounded it: the
+// facts of readFirst are of its own body.
+// expect-ir: popped has some bounds
+// expect-ir: mixed has some trap
+// expect-ir: counted has some bounds
+// expect-ir: moved has some bounds
+// expect-ir: awaited has some bounds
+// expect-ir: changedAfter has some bounds
+// expect-ir: pastTheClause has some bounds
+typealias Counts = Array with Count
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias CellKey = int(0 to i64.max) implements TableKey
+
+typealias Cells = Table with (CellKey, Count)
+
+function readAt(xs Counts, i Count) returns Count
+	return try xs.get(i) otherwise panic("past")
+end 'readAt'
+
+function popped(mutates xs Counts) returns Count requires xs.count() >= 4
+	_ = xs.pop()
+	_ = xs.pop()
+	return readAt(xs, i: 3)
+end 'popped'
+
+function less(a Full, b Full) returns Full
+	return try a - b otherwise panic("too low")
+end 'less'
+
+function mixed(a Full, b Signed) returns Full requires b >= 0
+	return less(a, b: 5)
+end 'mixed'
+
+function counted(xs Counts, cells Cells, i Count) returns Count requires i < cells.count()
+	return readAt(xs, i: i)
+end 'counted'
+
+function moved(xs Counts, i Count) returns Count requires i < xs.count()
+	var at = i
+	if at < 100 then at = at + 1
+	return readAt(xs, i: at)
+end 'moved'
+
+function filled(n Count) returns Counts
+	var xs = Counts.create(0)
+	for i in 0 upto n 'fill'
+		xs.push(i)
+	end 'fill'
+	return xs
+end 'filled'
+
+function awaited(xs Counts, n Count) returns Count requires xs.count() >= 4
+	let other = async filled(n)
+	let first = readAt(xs, i: 3)
+	let ys = await other
+	return first xor readAt(ys, i: 3)
+end 'awaited'
+
+function readFirst(xs Counts) returns Count requires xs.count() >= 1
+	return readAt(xs, i: 0)
+end 'readFirst'
+
+function changedAfter(mutates xs Counts) returns Count requires xs.count() >= 1
+	let first = readFirst(xs)
+	_ = xs.pop()
+	return first xor readAt(xs, i: 0)
+end 'changedAfter'
+
+function pastTheClause(xs Counts) returns Count requires xs.count() >= 4
+	return readAt(xs, i: 4)
+end 'pastTheClause'
+
+function main() returns ExitCode
+	var xs = filled(6)
+	var cells = Cells.create()
+	_ = cells.push(1)
+	if xs.count() >= 5 then print("{pastTheClause(xs)}\n")
+	if 0 < cells.count() then print("{counted(xs, cells: cells, i: 0)}\n")
+	if 1 < xs.count() then print("{moved(xs, i: 1)}\n")
+	if xs.count() >= 4 then print("{awaited(xs, n: 6)}\n")
+	if xs.count() >= 4 then print("{popped(xs)}\n")
+	if xs.count() >= 1 then print("{changedAfter(xs)}\n")
+	print("{mixed(7, b: 2)}\n")
+	return 0
+end 'main'

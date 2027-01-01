@@ -71,17 +71,21 @@ export type Sanitizer
 	end 'sanitize'
 
 	// testClaims writes into f, a function of the module of p that ms holds, not counting the bodies it holds, the tests of what
-	// ranges says of its registers (sanitizeranges.maxon), and says whether there was one. It comes before sanitize, whose
-	// checks would be facts to the analysis.
-	function testClaims(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, mutates ranges ValueRanges, mutates analysis Analysis) returns bool
+	// its clauses say where it is entered and, where ofRegisters, of what ranges says of its registers (sanitizeranges.maxon), and
+	// says whether there was one. It comes before sanitize, whose checks would be facts to the analysis.
+	function testClaims(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, mutates ranges ValueRanges, mutates analysis Analysis, ofRegisters bool) returns bool
 		analysis.dominators(f)
-		claimed.plan(f, flow: analysis.flow, claims: ranges.claims(f, analysis: analysis))
-		if claimed.tests.count() == 0 then return false
+		let claims = ranges.claims(f, analysis: analysis) if ofRegisters else Claims.create(0)
+		claimed.plan(f, flow: analysis.flow, claims: claims)
+		if claimed.tests.count() == 0 and f.clauseFacts.count() == 0 then return false
 		claimsFloats = ir.movesFloats(p, tt: ms.types, f: f)
 		let name = ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
 		let blocks = f.blocks.count()
 		var b = 0 as Count
+		let entrySpan = spanBefore(f, position: ClaimPosition.make(0, at: f.blockAt(0).first, seg: 0))
+		place = ir.namedPlace(p, f: f, name: name, span: entrySpan)
 		var old = rw.begin(f)
+		self.testClauses(f)
 		for x in old.drain() 'instrs'
 			while rw.walk.endsAt(f, k: rw.k) 'ends'
 				self.endClaimedBlock(f, p: p, name: name, b: b)
@@ -99,6 +103,20 @@ export type Sanitizer
 		rw.finish(f, old: old)
 		return true
 	end 'testClaims'
+
+	// testClauses writes, at the start of the entry of f, the test of each fact of its clauses, by reads of its own. It comes before
+	// every test of a claim, which may rest on a fact.
+	function testClauses(mutates self, mutates f ir.IrFunction)
+		for i in 0 upto f.clauseFacts.count() 'facts'
+			let clause = (try f.clauseFacts.get(i) otherwise panic("opt: a fact past those of the clauses")).clone()
+			let left = writeSide(f, side: clause.left)
+			let right = writeSide(f, side: clause.right)
+			let broken = brokenClause(f, clause: clause, left: left, right: right)
+			let one = constReg(f, value: 1)
+			let readsUnsigned = self.trapWord(f, value: 1 if clause.readsUnsigned else 0)
+			self.testBelow(f, value: broken, limit: one, symbol: ir.Rt.rtSanitizeClause, what: clause.text(), details: [left, right, readsUnsigned])
+		end 'facts'
+	end 'testClauses'
 
 	function endClaimedBlock(mutates self, mutates f ir.IrFunction, p ast.Project, name String, b Count)
 		let past = f.instrs.count()
@@ -553,10 +571,27 @@ end 'uncheckedOp'
 
 // unsignedComparison is the register of an unsigned comparison of left and right, which f's instructions then end in.
 function unsignedComparison(mutates f ir.IrFunction, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.Reg
-	let r = f.newReg(ir.IrKind.kindScalar)
-	f.instrs.push(ir.newCmp(r, op: op, left: left, right: right, unsigned: true))
-	return r
+	return orderedAs(f, op: op, left: left, right: right, unsigned: true)
 end 'unsignedComparison'
+
+function orderedAs(mutates f ir.IrFunction, op ir.CmpOp, left ir.Reg, right ir.Reg, unsigned bool) returns ir.Reg
+	let r = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newCmp(r, op: op, left: left, right: right, unsigned: unsigned))
+	return r
+end 'orderedAs'
+
+// brokenClause writes, at the end of f's instructions, a register that is 1 where the words left and right break clause, and else 0.
+// What one is above the other is a word, so no sum of the fact is made, which might wrap.
+function brokenClause(mutates f ir.IrFunction, clause ir.ClauseFact, left ir.Reg, right ir.Reg) returns ir.Reg
+	let equal = clause.compares == ir.ClauseCompare.equal
+	if clause.above == 0 and equal then return unsignedComparison(f, op: ir.CmpOp.cmpNe, left: left, right: right)
+	let past = orderedAs(f, op: ir.CmpOp.cmpGt, left: left, right: right, unsigned: clause.readsUnsigned)
+	if clause.above == 0 then return past
+	let apart = uncheckedOp(f, op: ir.BinOp.binSub, left: right, right: left)
+	let above = constReg(f, value: ir.wordOfBits(clause.above))
+	let other = unsignedComparison(f, op: ir.CmpOp.cmpNe if equal else ir.CmpOp.cmpLt, left: apart, right: above)
+	return uncheckedOp(f, op: ir.BinOp.binOr, left: past, right: other)
+end 'brokenClause'
 
 // textReg is a register of a String of text, which out makes.
 function textReg(mutates f ir.IrFunction, mutates out ir.InstrList, consumes text String) returns ir.Reg

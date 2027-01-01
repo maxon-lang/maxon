@@ -1,0 +1,136 @@
+// Which instructions of a function read a side of one of its clauses' facts (ir.ClauseFact), and the reads that --sanitize tests
+// a fact by. A side names a parameter that the function is only lent, so each read of it gives the word that the fact is of.
+
+// readsSide is whether the instruction x of f, whose registers defOf gives the instructions of, gives the word that side is.
+function readsSide(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, side ir.ClauseSide) returns bool
+	return match side 'side'
+		constant gives false
+		number(at, bits) gives readsClausePlace(f, defOf: defOf, x: x, at: at) and readBits(x) == bits
+		length(at, of) gives x.op == ir.Opcode.opLength and ir.lengthOf(x) == of and isReadOf(f, defOf: defOf, r: ir.lengthSrc(x), at: at)
+	end 'side'
+end 'readsSide'
+
+// readsClause is whether x reads a side of a fact of the clauses of f.
+function readsClause(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr) returns bool
+	if x.op != ir.Opcode.opLoadParam and x.op != ir.Opcode.opLoadField and x.op != ir.Opcode.opLength then return false
+	for clause in f.clauseFacts 'facts'
+		if readsSide(f, defOf: defOf, x: x, side: clause.left) or readsSide(f, defOf: defOf, x: x, side: clause.right) then return true
+	end 'facts'
+	return false
+end 'readsClause'
+
+// isGivenSide is whether side is a constant, which no instruction reads.
+function isGivenSide(side ir.ClauseSide) returns bool
+	return match side 'side'
+		constant gives true
+		number or
+		length gives false
+	end 'side'
+end 'isGivenSide'
+
+// sideEnd is the least word that side can be by what it is alone, or the greatest where upper says so, as unsigned says it is read.
+function sideEnd(side ir.ClauseSide, unsigned bool, upper bool) returns ir.Word
+	var range = ValueRange.new()
+	match side 'side'
+		constant(value) then range.setWord(value)
+		number(_, bits) then rangeOfMoved(bits, out: range)
+		length then range.setUnsigned(0, last: ast.maxElementCount - 1)
+	end 'side'
+	return range.endOf(unsigned, upper: upper)
+end 'sideEnd'
+
+// readBits is the bits that x, a read of a place, moves.
+function readBits(x ir.Instr) returns ir.AccessCode
+	return ir.bitsMoved(x.placed()) if x.op == ir.Opcode.opLoadField else ir.wholeSlot
+end 'readBits'
+
+// isReadOf is whether what gives the register r reads the place at.
+function isReadOf(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg, at ir.ClausePlace) returns bool
+	let k = table.itemAt(defOf, at: ir.regIndex(r))
+	return k != ir.noDef and readsClausePlace(f, defOf: defOf, x: f.instrAt(k as Count), at: at)
+end 'isReadOf'
+
+// readsClausePlace is whether x reads the place at, as many bytes of it as there may be.
+function readsClausePlace(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, at ir.ClausePlace) returns bool
+	return match at 'at'
+		parameter(word) gives x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == word
+		field(word, offset) gives readsField(f, defOf: defOf, x: x, of: ir.ClausePlace.parameter(word), offset: offset)
+		nested(word, outer, offset) gives readsNested(f, defOf: defOf, x: x, word: word, outer: outer, offset: offset)
+	end 'at'
+end 'readsClausePlace'
+
+function readsNested(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, word Count, outer ir.ClauseStep, offset Count) returns bool
+	return match outer 'outer'
+		addressed(start) gives readsField(f, defOf: defOf, x: x, of: ir.ClausePlace.parameter(word), offset: sum(start, b: offset))
+		loaded(start) gives readsField(f, defOf: defOf, x: x, of: ir.ClausePlace.field(word, offset: start), offset: offset)
+	end 'outer'
+end 'readsNested'
+
+// readsField is whether x reads the field at the byte offset of the record that the place of holds or has the address of, however
+// many addresses of records held in place lie between.
+function readsField(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, of ir.ClausePlace, offset Count) returns bool
+	if x.op != ir.Opcode.opLoadField then return false
+	var base = ir.loadFieldObj(x)
+	var past = ir.loadFieldOffset(x)
+	while past <= offset 'outward'
+		let k = table.itemAt(defOf, at: ir.regIndex(base))
+		if k == ir.noDef then return false
+		let holder = f.instrAt(k as Count)
+		if holder.op != ir.Opcode.opFieldAddr then return past == offset and readsClausePlace(f, defOf: defOf, x: holder, at: of)
+		base = ir.fieldAddrObj(holder)
+		past = sum(past, b: ir.fieldAddrOffset(holder))
+	end 'outward'
+	return false
+end 'readsField'
+
+// writeSide writes, at the end of f's instructions, what gives the word that side is where f was just entered, and gives its register.
+function writeSide(mutates f ir.IrFunction, side ir.ClauseSide) returns ir.Reg
+	return match side 'side'
+		constant(value) gives constReg(f, value: value)
+		number(at, bits) gives writePlace(f, at: at, form: ir.RegForm.number, bits: bits)
+		length(at, of) gives writeLength(f, at: at, of: of)
+	end 'side'
+end 'writeSide'
+
+function writeLength(mutates f ir.IrFunction, at ir.ClausePlace, of ir.Collection) returns ir.Reg
+	let held = writePlace(f, at: at, form: ir.RegForm.string if of == ir.Collection.collectionString else ir.RegForm.address, bits: ir.wholeSlot)
+	let count = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newLength(count, src: held, of: of))
+	return count
+end 'writeLength'
+
+// writePlace is writeSide of the place at, which holds what form says, in the bits bits.
+function writePlace(mutates f ir.IrFunction, at ir.ClausePlace, form ir.RegForm, bits ir.AccessCode) returns ir.Reg
+	return match at 'at'
+		parameter(word) gives writeParam(f, word: word, form: form)
+		field(word, offset) gives writeFieldOf(f, word: word, offset: offset, form: form, bits: bits)
+		nested(word, outer, offset) gives writeNested(f, word: word, outer: outer, offset: offset, form: form, bits: bits)
+	end 'at'
+end 'writePlace'
+
+function writeNested(mutates f ir.IrFunction, word Count, outer ir.ClauseStep, offset Count, form ir.RegForm, bits ir.AccessCode) returns ir.Reg
+	let (start, isBox) = match outer 'outer'
+		addressed(at) gives (at, false)
+		loaded(at) gives (at, true)
+	end 'outer'
+	if not isBox then return writeFieldOf(f, word: word, offset: sum(start, b: offset), form: form, bits: bits)
+	let box = writeFieldOf(f, word: word, offset: start, form: ir.RegForm.address, bits: ir.wholeSlot)
+	return writeField(f, of: box, offset: offset, form: form, bits: bits)
+end 'writeNested'
+
+function writeFieldOf(mutates f ir.IrFunction, word Count, offset Count, form ir.RegForm, bits ir.AccessCode) returns ir.Reg
+	let holder = writeParam(f, word: word, form: ir.RegForm.address)
+	return writeField(f, of: holder, offset: offset, form: form, bits: bits)
+end 'writeFieldOf'
+
+function writeParam(mutates f ir.IrFunction, word Count, form ir.RegForm) returns ir.Reg
+	let r = f.newFormReg(form)
+	f.instrs.push(ir.newLoadParam(r, param: word))
+	return r
+end 'writeParam'
+
+function writeField(mutates f ir.IrFunction, of ir.Reg, offset Count, form ir.RegForm, bits ir.AccessCode) returns ir.Reg
+	let r = f.newFormReg(form)
+	f.instrs.push(ir.newLoadField(r, obj: of, offset: offset, place: ir.rawForm(form) if bits == ir.wholeSlot else ir.rawMoved(bits)))
+	return r
+end 'writeField'

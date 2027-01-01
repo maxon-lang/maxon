@@ -125,14 +125,8 @@ export type Unroller
 	var trips as Count
 	var counter as TripCounter
 	var nothingKnown as KnownWords
-	// passedAtLoop is the sums whose checks passed on every path into the loop being decided (findPassed), kept for the round:
-	// passedPath is the segments whose checks it holds, from the entry down the dominator tree, passedHeights how many sums it
-	// held after each, and passedOn, by segment, its place in passedPath plus one, or 0.
-	var passedAtLoop as PassedSums
-	var passedPath as Array with Count
-	var passedHeights as Array with Count
-	var passedOn as Array with Count
-	var passedPending as Array with Count
+	// asked is whether the ranges were solved in this round, whose decisions are all of one f.
+	var asked as bool
 	// copies is how many copies rewrite makes: trips, or one where the first iteration is peeled, or, where chained, one fewer
 	// than the loop's body is repeated in it.
 	var copies as Count
@@ -172,7 +166,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, mergesCopies: false, holdsCopies: false, leftAround: false, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, mergesCopies: false, holdsCopies: false, leftAround: false, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), asked: false, regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -181,7 +175,7 @@ export type Unroller
 	// room is left as it is, and a later one may still fit; one whose rewrite would read or edit what the rewrite of a loop
 	// the round already copies edits waits for the next round. f is in SSA form and keeps the verifier's rules; what the
 	// round leaves needs SSA construction and the fold.
-	export function unroll(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
+	function unroll(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts, mutates ranges ValueRanges) returns bool
 		self.beginRound(f)
 		plans.clear()
 		planBlocks.clear()
@@ -189,7 +183,7 @@ export type Unroller
 		leftAround = false
 		var nested = false
 		for l in 0 upto facts.loops.loopCount() 'loops'
-			if self.decide(f, l: l, analysis: analysis, facts: facts) and self.claim(f) 'copied'
+			if self.decide(f, l: l, analysis: analysis, facts: facts, ranges: ranges) and self.claim(f) 'copied'
 				if whole then fullRoom = try fullRoom - grown otherwise panic("opt: an unroll past the function's room")
 				if whole and facts.loops.parentAt(l) != ir.noLoop then nested = true
 				if not whole then room = try room - grown otherwise panic("opt: a copy past the function's room")
@@ -260,23 +254,22 @@ export type Unroller
 		regionMarked.clear()
 		regionBlocks.clear()
 		loopSpan = 0
-		self.truncatePassed(0)
+		asked = false
 		counter.prepare(f)
 	end 'beginRound'
 
 	// decide finds whether loop l may be unrolled, and how many times it runs, or else whether its body is repeated in it
 	// (splits) or its first iteration is peeled (peels), which is one copy. A loop whose copies add more than what is left
 	// of the function's room for its kind of copy is left as it is, and a later one that adds less may still be copied.
-	function decide(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns bool
+	function decide(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts, mutates ranges ValueRanges) returns bool
 		let size = try self.shape(f, l: l, analysis: analysis, facts: facts) otherwise return false
 		chained = false
 		whole = false
-		self.findPassed(f, analysis: analysis)
 		counter.scopeTo(regionBlocks, span: loopSpan)
 		var counted = false
-		if let counts = try counter.count(f, defOf: analysis.flow.defs.instr, given: nothingKnown, passed: passedAtLoop, base: 0, head: head, latch: latch, entering: entering, inLoop: inLoop, limit: maxCountedTrips) 'constant'
+		if let counts = try counter.count(f, defOf: analysis.flow.defs.instr, given: nothingKnown, base: 0, head: head, latch: latch, entering: entering, inLoop: inLoop, limit: maxCountedTrips) 'constant'
 			trips = counts
-			counted = true
+			counted = self.assumedHold(f, analysis: analysis, ranges: ranges)
 		end 'constant'
 		let few = counted and trips <= maxUnrolledTrips
 		let added = try size * trips otherwise table.successor(max(wholeLimit, fullRoom))
@@ -299,53 +292,18 @@ export type Unroller
 		return self.findOutside(f)
 	end 'decide'
 
-	// findPassed makes passedAtLoop the sums of a register and a constant whose checks passed on every path into the loop's
-	// header: the checks before the segments that dominate it. It moves from the segments the last loop's sums came from to
-	// this one's along the dominator tree, so that the loops of a function, which a round decides one after another, learn
-	// the check of each segment once.
-	function findPassed(mutates self, f ir.IrFunction, analysis Analysis)
-		let start = analysis.flow.segBaseAt(head)
-		passedPending.clear()
-		var kept = 0 as Count
-		if start != 0 'chain'
-			var s = analysis.flow.graph.idomAt(start)
-			while true 'up'
-				while passedOn.count() <= s 'room'
-					passedOn.push(0)
-				end 'room'
-				kept = table.itemAt(passedOn, at: s)
-				if kept != 0 then break 'up'
-				passedPending.push(s)
-				if s == 0 then break 'up'
-				s = analysis.flow.graph.idomAt(s)
-			end 'up'
-		end 'chain'
-		self.truncatePassed(kept)
-		var left = passedPending.count()
-		while left > 0 'down'
-			left = table.predecessor(left)
-			let s = table.itemAt(passedPending, at: left)
-			if let k = try passedCheck(f, flow: analysis.flow, s: s) 'check'
-				passedAtLoop.learnCheck(f, defOf: analysis.flow.defs.instr, x: f.instrAt(k))
-			end 'check'
-			passedPath.push(s)
-			passedHeights.push(passedAtLoop.count())
-			table.setItemAt(passedOn, at: s, value: passedPath.count())
-		end 'down'
-	end 'findPassed'
-
-	// truncatePassed forgets the segments of passedPath from place n on, with their sums.
-	function truncatePassed(mutates self, n Count)
-		while passedPath.count() > n 'forget'
-			let top = table.predecessor(passedPath.count())
-			table.setItemAt(passedOn, at: table.itemAt(passedPath, at: top), value: 0)
-			passedPath.truncate(top)
-		end 'forget'
-		passedHeights.truncate(n)
-		var sums = 0 as Count
-		if n > 0 then sums = table.itemAt(passedHeights, at: table.predecessor(n))
-		passedAtLoop.truncate(sums)
-	end 'truncatePassed'
+	// assumedHold is whether no sum that the count of the loop rests on wraps, as far as its latch, which ends in the
+	// loop's test, reads it.
+	function assumedHold(mutates self, f ir.IrFunction, analysis Analysis, mutates ranges ValueRanges) returns bool
+		if counter.assumed.count() == 0 then return true
+		if not asked then ranges.describe(f, analysis: analysis)
+		asked = true
+		let test = table.predecessor(analysis.flow.segBaseAt(table.successor(latch)))
+		for k in counter.assumed 'sums'
+			if not ranges.neverWraps(f, k: k, s: test, analysis: analysis) then return false
+		end 'sums'
+		return true
+	end 'assumedHold'
 
 	// claim is whether the rewrite of the loop decide found reads and edits nothing that the rewrite of a loop the round
 	// already copies edits, or edits what it reads, and if so claims what it reads and edits: the instructions and
@@ -1001,8 +959,8 @@ end 'KnownWords'
 //
 // A value is a register beside a word added to it, or a constant (no register). A register the loop does not define is
 // itself plus 0, a sum or a difference of a value and a constant moves the word, and anything else is unknown. Two values
-// of one register compare as their words only where that is what the machine does (orderedByWords), so the count of a loop
-// from at to at + 3 is 3 whatever at holds.
+// of one register compare as their words where the smaller word is at least 0 and the larger one that of a sum that cannot
+// wrap, so that none between them wraps: the count of a loop from at to at + 3 is 3 whatever at holds.
 type TripCounter
 	// The loop being counted: its header, and where the registers of the function start in the KnownWords it was given.
 	var header as Count
@@ -1029,9 +987,10 @@ type TripCounter
 	var scoped as bool
 	var defined as ir.RegList
 	var edges as ir.SuccessorVisitor
+	var assumed as Array with Count
 
 	static function new() returns TripCounter
-		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), bases: ir.RegList.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextBases: ir.RegList.create(0), nextValues: ir.WordList.create(0), loopDefined: Array.create(0), stamp: 0, paramReads: ir.RegList.create(0), prepared: false, members: Array.create(0), scoped: false, defined: ir.RegList.create(0), edges: ir.SuccessorVisitor.new()}
+		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), bases: ir.RegList.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextBases: ir.RegList.create(0), nextValues: ir.WordList.create(0), loopDefined: Array.create(0), stamp: 0, paramReads: ir.RegList.create(0), prepared: false, members: Array.create(0), scoped: false, defined: ir.RegList.create(0), edges: ir.SuccessorVisitor.new(), assumed: Array.create(0)}
 	end 'new'
 
 	// prepare finds what the counts of f's loops share, once for them all: the registers that stand for f's parameters. A
@@ -1055,9 +1014,10 @@ type TripCounter
 	// the loop runs its body where that is a constant no more than limit. head is the loop's header, latch
 	// the one block of it that goes back to head, entering the one block outside it that enters it, and inLoop its blocks;
 	// defOf is the instruction that defines each register, or ir.noDef, given what is known of the registers from base on,
-	// and passed the sums whose checks passed on every path into the loop. The test is the latch's where rotation left it
-	// there, and the header's otherwise (exitTest).
-	function count(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, mutates passed PassedSums, base Count, head Count, latch Count, entering Count, inLoop Array with bool, limit Count) returns Count throws Miss
+	// and assumed becomes the sums with no check, by instruction, that the count is right for only where none of them wraps. The
+	// test is the latch's where rotation left it there, and the header's otherwise (exitTest).
+	function count(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, base Count, head Count, latch Count, entering Count, inLoop Array with bool, limit Count) returns Count throws Miss
+		assumed.clear()
 		let (cond, staysOnTrue, atLatch) = try exitTest(f, head: head, latch: latch, inLoop: inLoop)
 		let start = try soleEdge(edges, f: f, from: entering, to: head)
 		let back = try soleEdge(edges, f: f, from: latch, to: head)
@@ -1077,17 +1037,17 @@ type TripCounter
 			bases.push(ir.noReg)
 			nextBases.push(ir.noReg)
 		end 'bases'
-		self.step(f, defOf: defOf, given: given, passed: passed, from: start)
+		self.step(f, defOf: defOf, given: given, from: start)
 		// A test at the latch follows the body, so the run whose test leaves has run the body; one at the header leaves first.
 		var trips = 0 as Count
 		if atLatch then trips = 1
 		while true 'runs'
-			let (relative, c) = try self.evaluate(f, defOf: defOf, given: given, passed: passed, r: cond, depth: 0)
+			let (relative, c) = try self.evaluate(f, defOf: defOf, given: given, r: cond, depth: 0)
 			if relative != ir.noReg then throw Miss.notFound
 			if (c != 0) != staysOnTrue then return trips
 			trips = table.successor(trips)
 			if trips > limit then throw Miss.notFound
-			self.step(f, defOf: defOf, given: given, passed: passed, from: back)
+			self.step(f, defOf: defOf, given: given, from: back)
 		end 'runs'
 	end 'count'
 
@@ -1121,12 +1081,12 @@ type TripCounter
 
 	// step gives the header's parameters the values of the arguments from pool place from on, evaluated with the values
 	// they have.
-	function step(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, mutates passed PassedSums, from Count)
+	function step(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, from Count)
 		let pc = f.blockAt(header).paramCount
 		for i in 0 upto pc 'next'
 			let arg = f.argAt(sum(from, b: i))
 			table.setItemAt(nextKnown, at: i, value: false)
-			let (relative, v) = try self.evaluate(f, defOf: defOf, given: given, passed: passed, r: arg, depth: 0) otherwise continue 'next'
+			let (relative, v) = try self.evaluate(f, defOf: defOf, given: given, r: arg, depth: 0) otherwise continue 'next'
 			table.setItemAt(nextKnown, at: i, value: true)
 			table.setItemAt(nextBases, at: i, value: relative)
 			table.setItemAt(nextValues, at: i, value: v)
@@ -1140,7 +1100,7 @@ type TripCounter
 
 	// evaluate is what r holds when the header's parameters hold theirs, where that is known: the register given first plus
 	// the word, or the constant word where the register is ir.noReg.
-	function evaluate(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, mutates passed PassedSums, r ir.Reg, depth Count) returns (ir.Reg, ir.Word) throws Miss
+	function evaluate(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, r ir.Reg, depth Count) returns (ir.Reg, ir.Word) throws Miss
 		if depth > maxCounterDepth then throw Miss.notFound
 		for i in 0 upto f.blockAt(header).paramCount 'params'
 			if f.blockParam(header, i: i) == r 'param'
@@ -1156,7 +1116,7 @@ type TripCounter
 			let x = f.instrAt(at as Count)
 			if x.op == ir.Opcode.opConst then return (ir.noReg, ir.constValue(x))
 			if x.op == ir.Opcode.opBin or x.op == ir.Opcode.opCmp 'op'
-				let (base, value) = try self.evaluateOp(f, defOf: defOf, given: given, passed: passed, x: x, depth: depth) otherwise 'unknown'
+				let (base, value) = try self.evaluateOp(f, defOf: defOf, given: given, x: x, depth: depth) otherwise 'unknown'
 					return try self.heldThroughout(r)
 				end 'unknown'
 				return (base, value)
@@ -1177,19 +1137,22 @@ type TripCounter
 
 	// evaluateOp is what x, an arithmetic operation or a comparison, gives (evaluate), where that is known. A sum with a
 	// constant moves a register's word by the word's arithmetic: whether the register plus the word wrapped is asked where
-	// two of them are compared (orderedByWords).
-	function evaluateOp(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, mutates passed PassedSums, x ir.Instr, depth Count) returns (ir.Reg, ir.Word) throws Miss
+	// two of them are compared (cannotWrap).
+	function evaluateOp(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, x ir.Instr, depth Count) returns (ir.Reg, ir.Word) throws Miss
 		let bin = x.op == ir.Opcode.opBin
 		let left = ir.binLeft(x) if bin else ir.cmpLeft(x)
 		let right = ir.binRight(x) if bin else ir.cmpRight(x)
-		let (leftBase, a, rightBase, b) = try self.evaluatePair(f, defOf: defOf, given: given, passed: passed, left: left, right: right, depth: depth)
+		let (leftBase, a, rightBase, b) = try self.evaluatePair(f, defOf: defOf, given: given, left: left, right: right, depth: depth)
 		if not bin 'cmp'
 			if leftBase != rightBase then throw Miss.notFound
 			let unsigned = ir.cmpUnsigned(x)
 			if leftBase == ir.noReg then return (ir.noReg, 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: unsigned) else 0)
-			let leftCannotWrap = self.cannotWrap(f, defOf: defOf, given: given, passed: passed, r: left, base: leftBase, by: a, unsigned: unsigned, depth: depth)
-			let rightCannotWrap = self.cannotWrap(f, defOf: defOf, given: given, passed: passed, r: right, base: leftBase, by: b, unsigned: unsigned, depth: depth)
-			let holds = try orderedByWords(ir.cmpOp(x), unsigned: unsigned, a: a, b: b, leftCannotWrap: leftCannotWrap, rightCannotWrap: rightCannotWrap)
+			let leftAtMost = ir.evalCmp(ir.CmpOp.cmpLe, a: a, b: b, unsigned: unsigned)
+			if not ir.evalCmp(ir.CmpOp.cmpGe, a: a if leftAtMost else b, b: 0, unsigned: unsigned) then throw Miss.notFound
+			let rightHolds = leftAtMost and self.cannotWrap(f, defOf: defOf, given: given, r: right, base: leftBase, by: b, unsigned: unsigned, depth: depth)
+			let ordered = rightHolds or ((a == b or not leftAtMost) and self.cannotWrap(f, defOf: defOf, given: given, r: left, base: leftBase, by: a, unsigned: unsigned, depth: depth))
+			if not ordered then throw Miss.notFound
+			let holds = ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: unsigned)
 			return (ir.noReg, 1 if holds else 0)
 		end 'cmp'
 		let op = ir.binOp(x)
@@ -1204,23 +1167,24 @@ type TripCounter
 	end 'evaluateOp'
 
 	// cannotWrap is whether r adds by to base, of the signedness unsigned says, with a sum that cannot wrap: a checked one,
-	// whose value the loop reads only past its check, or one that a sum that passed on the way into the loop covers.
-	function cannotWrap(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, mutates passed PassedSums, r ir.Reg, base ir.Reg, by ir.Word, unsigned bool, depth Count) returns bool
+	// whose value the loop reads only past its check, or any other, which it puts into assumed for the caller of count to hold.
+	function cannotWrap(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, r ir.Reg, base ir.Reg, by ir.Word, unsigned bool, depth Count) returns bool
 		let at = table.itemAt(defOf, at: ir.regIndex(r))
 		if at == ir.noDef then return false
 		let x = f.instrAt(at as Count)
 		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binUnsigned(x) != unsigned then return false
-		let (leftBase, a, rightBase, b) = try self.evaluatePair(f, defOf: defOf, given: given, passed: passed, left: ir.binLeft(x), right: ir.binRight(x), depth: depth) otherwise return false
+		let (leftBase, a, rightBase, b) = try self.evaluatePair(f, defOf: defOf, given: given, left: ir.binLeft(x), right: ir.binRight(x), depth: depth) otherwise return false
 		let addsRight = rightBase == ir.noReg and b == by and leftBase == base and a == 0
 		let addsLeft = leftBase == ir.noReg and a == by and rightBase == base and b == 0
 		if not addsRight and not addsLeft then return false
-		return ir.binHasFail(x) or passed.covers(ir.binLeft(x) if addsRight else ir.binRight(x), by: by, isUnsigned: unsigned)
+		if not ir.binHasFail(x) and not assumed.contains(at as Count) then assumed.push(at as Count)
+		return true
 	end 'cannotWrap'
 
 	// evaluatePair is left and right evaluated a level below depth (evaluate), where both are known.
-	function evaluatePair(f ir.IrFunction, defOf Array with ir.Index, given KnownWords, mutates passed PassedSums, left ir.Reg, right ir.Reg, depth Count) returns (ir.Reg, ir.Word, ir.Reg, ir.Word) throws Miss
-		let (leftBase, a) = try self.evaluate(f, defOf: defOf, given: given, passed: passed, r: left, depth: table.successor(depth))
-		let (rightBase, b) = try self.evaluate(f, defOf: defOf, given: given, passed: passed, r: right, depth: table.successor(depth))
+	function evaluatePair(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, left ir.Reg, right ir.Reg, depth Count) returns (ir.Reg, ir.Word, ir.Reg, ir.Word) throws Miss
+		let (leftBase, a) = try self.evaluate(f, defOf: defOf, given: given, r: left, depth: table.successor(depth))
+		let (rightBase, b) = try self.evaluate(f, defOf: defOf, given: given, r: right, depth: table.successor(depth))
 		return (leftBase, a, rightBase, b)
 	end 'evaluatePair'
 end 'TripCounter'

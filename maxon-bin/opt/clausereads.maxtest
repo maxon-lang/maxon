@@ -1,0 +1,152 @@
+// What the range analysis learns of the facts of a function's clauses, and which reads it learns them behind (clausereads.maxon).
+
+// indexGiven and lengthGiven are the numbers that FitStart's function is given.
+let indexGiven = ir.ClausePlace.parameter(1)
+
+let lengthGiven = ir.ClausePlace.parameter(0)
+
+function sideAt(at ir.ClausePlace, bits ir.AccessCode = ir.wholeSlot) returns ir.ClauseSide
+	return ir.ClauseSide.number(at.clone(), bits: bits)
+end 'sideAt'
+
+// apart is the fact that the index plus above is at most the length.
+function apart(above Count, unsigned bool) returns ir.ClauseFact
+	return ir.ClauseFact.of(sideAt(indexGiven), above: above, compares: ir.ClauseCompare.atMost, right: sideAt(lengthGiven), readsUnsigned: unsigned)
+end 'apart'
+
+// atLeast is the fact that what is at the place at is at least value.
+function atLeast(at ir.ClausePlace, value ir.Word, unsigned bool) returns ir.ClauseFact
+	return ir.ClauseFact.of(ir.ClauseSide.constant(value), above: 0, compares: ir.ClauseCompare.atMost, right: sideAt(at), readsUnsigned: unsigned)
+end 'atLeast'
+
+// expectClauses holds the checks that the analysis takes out of the function that shape makes, of a function with facts, to removed.
+function expectClauses(label String, removed Count, facts ir.ClauseFactList, shape ProofShape)
+	var s = FitStart.start("clauses")
+	shape(s)
+	var f = s.b.finish()
+	f.clauseFacts = facts.clone()
+	let got = provenIn(f).removed
+	if got != removed then panic("{label}: {got} checks went, not {removed}")
+end 'expectClauses'
+
+// readUpTo checks the index plus each number from 0 to last against the length.
+function readUpTo(mutates s FitStart, last ir.Word)
+	sumsBounds(s.b, block: s.entry, index: s.index, length: s.length)
+	for by in 1 to last 'reads'
+		let at = plus(s, block: s.entry, value: s.index, by: by)
+		sumsBounds(s.b, block: s.entry, index: at, length: s.length)
+	end 'reads'
+	returnFrom(s, block: s.entry)
+end 'readUpTo'
+
+test 'a fact of two words proves the checks that what it leaves between them covers, and no more'
+	let shape = function(mutates s FitStart) gives readUpTo(s, last: 4)
+	expectClauses("with no clause", removed: 0, facts: ir.ClauseFactList.create(0), shape: shape)
+	expectClauses("at most", removed: 0, facts: [apart(0, unsigned: true)], shape: shape)
+	expectClauses("below", removed: 1, facts: [apart(1, unsigned: true)], shape: shape)
+	expectClauses("three below", removed: 3, facts: [apart(3, unsigned: true)], shape: shape)
+	expectClauses("signed, where the index may be below 0", removed: 0, facts: [apart(3, unsigned: false)], shape: shape)
+	expectClauses("signed, from 0 on", removed: 3, facts: [apart(3, unsigned: false), atLeast(indexGiven, value: 0, unsigned: false)], shape: shape)
+	let equal = ir.ClauseFact.of(sideAt(indexGiven), above: 3, compares: ir.ClauseCompare.equal, right: sideAt(lengthGiven), readsUnsigned: true)
+	expectClauses("equal to three below", removed: 3, facts: [equal], shape: shape)
+end 'a fact of two words proves the checks that what it leaves between them covers, and no more'
+
+// readInArms reads the index against the length in two arms, each of which reads the length for itself.
+function readInArms(mutates s FitStart)
+	let first = s.b.newBlock()
+	let second = s.b.newBlock()
+	below(s, block: s.entry, value: s.index, limit: 40, yes: first, no: second)
+	for arm in [first, second] 'arms'
+		let length = fitsParam(s.b, block: arm, param: 0)
+		sumsBounds(s.b, block: arm, index: s.index, length: length)
+		returnFrom(s, block: arm)
+	end 'arms'
+end 'readInArms'
+
+test 'a fact is learned behind each read of its side, beside the latest read of the other side on the path'
+	expectClauses("arms", removed: 2, facts: [apart(1, unsigned: true)], shape: function(mutates s FitStart) gives readInArms(s))
+end 'a fact is learned behind each read of its side, beside the latest read of the other side on the path'
+
+// guardBoth tests that the length and the index are not below 0, as signed words.
+function guardBoth(mutates s FitStart)
+	for r in [s.length, s.index] 'words'
+		let fail = sumsFailure(s.b)
+		s.b.emit(s.entry, i: ir.newGuard(r, kind: ir.GuardKind.guardNonNegative, bound: 0, fail: fail))
+	end 'words'
+	returnFrom(s, block: s.entry)
+end 'guardBoth'
+
+test 'a distance past the greatest signed word is a distance of two signed words'
+	let shape = function(mutates s FitStart) gives guardBoth(s)
+	expectClauses("no distance", removed: 0, facts: [apart(0, unsigned: false)], shape: shape)
+	expectClauses("half a word", removed: 1, facts: [apart(9223372036854775808, unsigned: false)], shape: shape)
+	expectClauses("a whole word", removed: 1, facts: [apart(18446744073709551615, unsigned: false)], shape: shape)
+end 'a distance past the greatest signed word is a distance of two signed words'
+
+// readOfRecord is a function that reads, of the record whose address its first parameter is, the field at the byte offset through an
+// address at start, in the bits bits, and tests it below 4.
+function readOfRecord(start Count, offset Count, bits ir.AccessCode, param Count) returns ir.IrFunction
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "field", paramCount: 2)
+	var holder = f.newAddress()
+	f.instrs.push(ir.newLoadParam(holder, param: param))
+	if start > 0 'inside'
+		let inner = f.newAddress()
+		f.instrs.push(ir.newFieldAddr(inner, obj: holder, offset: start, place: ir.rawArea()))
+		holder = inner
+	end 'inside'
+	let read = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newLoadField(read, obj: holder, offset: offset, place: ir.rawMoved(bits)))
+	endInOneBlock(f, ret: read)
+	return f
+end 'readOfRecord'
+
+// readsLast is whether the last instruction of f reads the side.
+function readsLast(f ir.IrFunction, side ir.ClauseSide) returns bool
+	var defOf = Array.create(0) as Array with ir.Index
+	findDefs(f, defOf: defOf)
+	return readsSide(f, defOf: defOf, x: f.instrAt(table.predecessor(f.instrs.count())), side: side)
+end 'readsLast'
+
+test 'a field is read by its object, its byte and the bits that are moved, however many addresses lead there'
+	let half = ir.movedAs(2, signed: false)
+	let signedHalf = ir.movedAs(2, signed: true)
+	let side = sideAt(ir.ClausePlace.field(0, offset: 8), bits: half)
+	if not readsLast(readOfRecord(0, offset: 8, bits: half, param: 0), side: side) then panic("the field's own read is not found")
+	if not readsLast(readOfRecord(6, offset: 2, bits: half, param: 0), side: side) then panic("a read through an address in the record is not found")
+	if readsLast(readOfRecord(0, offset: 8, bits: half, param: 1), side: side) then panic("a read of another object is taken for the field's")
+	if readsLast(readOfRecord(0, offset: 10, bits: half, param: 0), side: side) then panic("a read of another field is taken for the field's")
+	if readsLast(readOfRecord(8, offset: 8, bits: half, param: 0), side: side) then panic("a read past the field is taken for the field's")
+	if readsLast(readOfRecord(0, offset: 8, bits: signedHalf, param: 0), side: side) then panic("a read that extends the sign is taken for the field's")
+	if readsLast(readOfRecord(0, offset: 8, bits: ir.movedAs(1, signed: false), param: 0), side: side) then panic("a read of one byte is taken for the field's")
+	let nested = sideAt(ir.ClausePlace.nested(0, outer: ir.ClauseStep.addressed(6), offset: 2), bits: half)
+	if not readsLast(readOfRecord(0, offset: 8, bits: half, param: 0), side: nested) then panic("a read of a record held in place is not found")
+	let boxed = sideAt(ir.ClausePlace.nested(0, outer: ir.ClauseStep.loaded(6), offset: 2), bits: half)
+	if readsLast(readOfRecord(6, offset: 2, bits: half, param: 0), side: boxed) then panic("a read of a record held in place is taken for one of a box")
+end 'a field is read by its object, its byte and the bits that are moved, however many addresses lead there'
+
+test 'the reads that a fact is tested by are reads of its sides'
+	let places = [ir.ClausePlace.parameter(1), ir.ClausePlace.field(1, offset: 8), ir.ClausePlace.nested(1, outer: ir.ClauseStep.addressed(8), offset: 6), ir.ClausePlace.nested(1, outer: ir.ClauseStep.loaded(8), offset: 6)]
+	for place in places 'places'
+		for bits in [ir.movedAs(2, signed: false), ir.movedAs(4, signed: true), ir.movedAs(8, signed: false)] 'bits'
+			expectReadBack(ir.ClauseSide.number(place.clone(), bits: ir.wholeSlot if isParameter(place) else bits))
+		end 'bits'
+		for of in [ir.Collection.collectionArray, ir.Collection.collectionString] 'collections'
+			expectReadBack(ir.ClauseSide.length(place.clone(), of: of))
+		end 'collections'
+	end 'places'
+end 'the reads that a fact is tested by are reads of its sides'
+
+function isParameter(at ir.ClausePlace) returns bool
+	return match at 'at'
+		parameter gives true
+		field or
+		nested gives false
+	end 'at'
+end 'isParameter'
+
+function expectReadBack(side ir.ClauseSide)
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "written", paramCount: 2)
+	let r = writeSide(f, side: side)
+	endInOneBlock(f, ret: r)
+	if not readsLast(f, side: side) then panic("what is written for a side of a fact does not read it")
+end 'expectReadBack'

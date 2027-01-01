@@ -135,7 +135,7 @@ let calleeModule = "lib"
 let calleeFunction = "second"
 
 // reportDoors are the entries of the runtime that a failed check of --sanitize calls.
-let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeShift, ir.Rt.rtSanitizeDivisionOperand, ir.Rt.rtSanitizeDivisionOverflow, ir.Rt.rtSanitizeValueRange, ir.Rt.rtSanitizeValueBound, ir.Rt.rtSanitizeNoValue, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress, ir.Rt.rtSanitizeRead]
+let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeShift, ir.Rt.rtSanitizeDivisionOperand, ir.Rt.rtSanitizeDivisionOverflow, ir.Rt.rtSanitizeValueRange, ir.Rt.rtSanitizeValueBound, ir.Rt.rtSanitizeNoValue, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress, ir.Rt.rtSanitizeRead, ir.Rt.rtSanitizeClause]
 
 // StagedProgram is a program of two modules compiled through the stages of a compile, whose run keeps what each module's inline
 // and emit made, and the text of its IR.
@@ -352,6 +352,29 @@ test 'a build without --sanitize carries no call of a report door of the sanitiz
 	if doorCallsIn(sanitized.irText) == 0 then panic("sanitize: a build with --sanitize calls no report door of the sanitizer")
 	if doorCallsIn(written) == 0 then panic("sanitize: --emit-ir of a build with --sanitize shows no check")
 end 'a build without --sanitize carries no call of a report door of the sanitizer, and --emit-ir of a build with it shows the checks'
+
+// testsItsClause is whether the function of functions named name calls the report door of a broken clause.
+function testsItsClause(functions IrFunctionTexts, name String) returns bool
+	for f in functions 'functions'
+		if f.name == name then return countCalls(f.lines, symbol: ir.rtText(ir.Rt.rtSanitizeClause)) > 0
+	end 'functions'
+	panic("sanitize: the IR text has no function {name}")
+end 'testsItsClause'
+
+let emptyProgramSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+test 'a sanitized build tests the clause of each search of the runtime for a byte where it is entered, and a plain build does not'
+	var made = TestDirectory.make("sanitize", of: "runtime-clauses")
+	var sanitizing = ast.RuntimeSwitches.none()
+	sanitizing.sanitizes = true
+	let plain = irFunctionTexts(switchedProbe(made, name: "plain", source: emptyProgramSource, switches: ast.RuntimeSwitches.none(), what: "sanitize").generated.irText)
+	let sanitized = irFunctionTexts(switchedProbe(made, name: "sanitized", source: emptyProgramSource, switches: sanitizing, what: "sanitize").generated.irText)
+	made.ended()
+	for name in ["strFindByte", "strFindByteShort", "strFindByteWords"] 'searches'
+		if testsItsClause(plain, name: name) then panic("sanitize: a build without --sanitize tests the clause of {name}")
+		if not testsItsClause(sanitized, name: name) then panic("sanitize: a build with --sanitize does not test the clause of {name}")
+	end 'searches'
+end 'a sanitized build tests the clause of each search of the runtime for a byte where it is entered, and a plain build does not'
 
 // noFault is what loweredFault says of a program in which the ownership verifier finds nothing.
 let noFault = "nothing"

@@ -402,6 +402,17 @@ function settleByRanges(mutates o Optimizer, mutates f ir.IrFunction)
 	o.lap(OptPhase.ranges)
 end 'settleByRanges'
 
+// settleClauses is settleByRanges of f, whose clauses say something, before a copy of it is taken: a fact of a clause holds in f
+// alone, and its copies go without it, so a check that it decides has to go here.
+function settleClauses(mutates o Optimizer, mutates f ir.IrFunction)
+	if not o.ranges.asks(f) then return
+	let decidedBefore = sum(o.ranges.decided, b: o.ranges.settled)
+	o.analysis.dominators(f)
+	if o.ranges.prove(f, analysis: o.analysis) then o.checked(f, phase: OptPhase.ranges)
+	if sum(o.ranges.decided, b: o.ranges.settled) != decidedBefore then threadAndFold(o, f: f, raises: true)
+	o.lap(OptPhase.ranges)
+end 'settleClauses'
+
 // mergeCommon merges what f computes twice (cse.maxon), whose dominators and loop facts o.analysis and o.facts hold, and
 // takes the checks and the branches that the ranges of the values then decide.
 // writes says to write the numbers that known conditions are, which the measure of a copy leaves out: a constant counts
@@ -448,7 +459,7 @@ end 'splitWordWrites'
 // so.
 function unrollLoops(mutates o Optimizer, mutates f ir.IrFunction)
 	while true 'rounds'
-		if o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
+		if o.unroller.unroll(f, analysis: o.analysis, facts: o.facts, ranges: o.ranges) 'unrolled'
 			o.checked(f, phase: OptPhase.unrolling)
 			construct(o, f: f)
 			threadAndFold(o, f: f, raises: true)
@@ -682,7 +693,11 @@ end 'emittedCodeOfEach'
 // finishFunction makes f, a function of a module's inline source, what the module's emit compiles (emittedCode).
 function finishFunction(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, sanitizes bool)
 	refine(o, f: f, p: p, ms: ms)
-	if sanitizes then sanitizeFunction(o, p: p, ms: ms, f: f)
+	if sanitizes 'checked'
+		sanitizeFunction(o, p: p, ms: ms, f: f)
+	end 'checked' else if p.switches.sanitizes 'runtimeTier'
+		testRuntimeFacts(o, p: p, ms: ms, f: f)
+	end 'runtimeTier'
 	settleRereads(o, f: f)
 end 'finishFunction'
 
@@ -704,13 +719,23 @@ function sanitizeFunction(mutates o Optimizer, p ast.Project, ms ast.ModuleState
 	for i in 0 upto f.bodies.count() 'bodies'
 		sanitizeFunction(o, p: p, ms: ms, f: f.bodies.get(i))
 	end 'bodies'
-	let claimed = o.sanitizer.testClaims(f, p: p, ms: ms, ranges: o.ranges, analysis: o.analysis)
+	let claimed = o.sanitizer.testClaims(f, p: p, ms: ms, ranges: o.ranges, analysis: o.analysis, ofRegisters: true)
 	let tested = o.sanitizer.sanitize(f, p: p, ms: ms)
 	o.lap(OptPhase.sanitize)
 	if not (claimed or tested) then return
 	o.checked(f, phase: OptPhase.sanitize)
 	backendOrder(o, f: f)
 end 'sanitizeFunction'
+
+// testRuntimeFacts writes into f, a function of the runtime's tier under --sanitize, the tests of what its clauses say where it is
+// entered, and no other check, as the tier holds the door of the reports.
+function testRuntimeFacts(mutates o Optimizer, p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction)
+	if f.refusals.count() > 0 or f.clauseFacts.count() == 0 then return
+	_ = o.sanitizer.testClaims(f, p: p, ms: ms, ranges: o.ranges, analysis: o.analysis, ofRegisters: false)
+	o.lap(OptPhase.sanitize)
+	o.checked(f, phase: OptPhase.sanitize)
+	backendOrder(o, f: f)
+end 'testRuntimeFacts'
 
 // settleRereads marks the reads of f, the code that an emit gets, that register allocation may make again (rereads.maxon). It runs
 // once everything that changes the code has run: a mark says nothing of code that a later pass left.

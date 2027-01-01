@@ -199,11 +199,17 @@ end 'a clause that compares two places says what is added to the first'
 
 test 'a clause that names a field says where the code reads it'
 	var trial = ClauseTrial.make()
-	table.assertEqStr(trial.said(fieldOfParam(TrialParam.pair, first: 0), op: "<=", y: number(9)), expected: "p12@0 <= 9 unsigned", label: "a field of a record held in place")
-	table.assertEqStr(trial.said(fieldOfParam(TrialParam.pair, first: 1), op: "<=", y: number(9)), expected: "p12@2 <= 9 signed", label: "a signed field")
-	table.assertEqStr(trial.said(fieldOfParam(TrialParam.holder, first: 4, by: 1), op: "<=", y: countOf(TrialParam.items)), expected: "p13@40 + 1 <= p5.length(array) unsigned", label: "a field of a box")
-	table.assertEqStr(trial.said(nestedOfParam(TrialParam.holder, first: 1, second: 1), op: "<", y: number(9)), expected: "p13+16@2 <= 8 signed", label: "a field of a record among its holder's own words")
-	table.assertEqStr(trial.said(nestedOfParam(TrialParam.holder, first: 2, second: 1), op: "<", y: number(9)), expected: "p13@24@16 <= 8 unsigned", label: "a field of a record in a box of its own")
+	table.assertEqStr(trial.said(fieldOfParam(TrialParam.pair, first: 0), op: "<=", y: number(9)), expected: "p12@0 as u8 <= 9 unsigned", label: "a field of a record held in place")
+	table.assertEqStr(trial.said(fieldOfParam(TrialParam.pair, first: 1), op: "<=", y: number(9)), expected: "p12@2 as i16 <= 9 signed", label: "a signed field")
+	table.assertEqStr(trial.said(fieldOfParam(TrialParam.holder, first: 4, by: 1), op: "<=", y: countOf(TrialParam.items)), expected: "p13@40 as u8 + 1 <= p5.length(array) unsigned", label: "a field of a box")
+	table.assertEqStr(trial.said(nestedOfParam(TrialParam.holder, first: 1, second: 1), op: "<", y: number(9)), expected: "p13+16@2 as i16 <= 8 signed", label: "a field of a record among its holder's own words")
+	table.assertEqStr(trial.said(nestedOfParam(TrialParam.holder, first: 2, second: 1), op: "<", y: number(9)), expected: "p13@24@16 as u8 <= 8 unsigned", label: "a field of a record in a box of its own")
+	var countOfField = fieldOfParam(TrialParam.holder, first: 3)
+	countOfField.counted = true
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: countOfField), expected: "p0 + 1 <= p13@32.length(array) unsigned", label: "the count of a field")
+	var countOfNested = nestedOfParam(TrialParam.holder, first: 2, second: 0)
+	countOfNested.counted = true
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: countOfNested), expected: "p0 + 1 <= p13@24@0.length(string) unsigned", label: "the count of a field of a field")
 	trial.ended()
 end 'a clause that names a field says where the code reads it'
 
@@ -231,9 +237,6 @@ test 'a comparison whose sides the code may change, reads in two ways or reads b
 	for param in [TrialParam.fixed, TrialParam.view, TrialParam.entries, TrialParam.sides] 'counts'
 		table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: countOf(param)), expected: NoClauseFact.unmeasured.name, label: "the count of {param.name}")
 	end 'counts'
-	var countOfField = fieldOfParam(TrialParam.holder, first: 3)
-	countOfField.counted = true
-	table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: countOfField), expected: NoClauseFact.countOfField.name, label: "the count of a field")
 	table.assertEqStr(trial.said(of(TrialParam.signed), op: "<", y: of(TrialParam.natural)), expected: NoClauseFact.mixedSigns.name, label: "a signed word beside an unsigned one")
 	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: of(TrialParam.other, by: 1)), expected: NoClauseFact.heldBack.name, label: "a number added to the second")
 	table.assertEqStr(trial.said(of(TrialParam.small), op: ">=", y: number(-1)), expected: NoClauseFact.pastWord.name, label: "a negative number beside an unsigned word")
@@ -321,10 +324,19 @@ end 'expectClauseFault'
 test 'the digest of a function tells each part of a fact apart, and its text writes each fact below its head'
 	var p = irProject()
 	var f = IrFunction.new(interpFunction(p, name: "outer", convs: [ast.Convention.convLet]), name: "outer", paramCount: 1)
-	let word = ClauseSide.parameter(0)
+	let word = ClauseSide.number(ClausePlace.parameter(0), bits: wholeSlot)
 	let bound = ClauseSide.constant(9)
 	var facts = [ClauseFact.of(word, above: 0, compares: ClauseCompare.atMost, right: bound, readsUnsigned: true), ClauseFact.of(word, above: 0, compares: ClauseCompare.atMost, right: ClauseSide.constant(8), readsUnsigned: true), ClauseFact.of(word, above: 1, compares: ClauseCompare.atMost, right: bound, readsUnsigned: true), ClauseFact.of(word, above: 0, compares: ClauseCompare.equal, right: bound, readsUnsigned: true), ClauseFact.of(word, above: 0, compares: ClauseCompare.atMost, right: bound, readsUnsigned: false)] as ClauseFactList
-	for side in [ClauseSide.parameter(1), ClauseSide.length(1, of: Collection.collectionArray), ClauseSide.length(1, of: Collection.collectionString), ClauseSide.field(1, offset: 8), ClauseSide.nested(1, outer: ClauseStep.addressed(8), offset: 8), ClauseSide.nested(1, outer: ClauseStep.loaded(8), offset: 8), ClauseSide.nested(1, outer: ClauseStep.loaded(16), offset: 8)] 'sides'
+	let places = [ClausePlace.parameter(1), ClausePlace.field(1, offset: 8), ClausePlace.nested(1, outer: ClauseStep.addressed(8), offset: 8), ClausePlace.nested(1, outer: ClauseStep.loaded(8), offset: 8), ClausePlace.nested(1, outer: ClauseStep.loaded(8), offset: 0)]
+	var sides = Array.create(0) as Array with ClauseSide
+	for place in places 'places'
+		sides.push(ClauseSide.number(place.clone(), bits: wholeSlot))
+		sides.push(ClauseSide.number(place.clone(), bits: movedAs(2, signed: false)))
+		sides.push(ClauseSide.number(place.clone(), bits: movedAs(2, signed: true)))
+		sides.push(ClauseSide.length(place.clone(), of: Collection.collectionArray))
+		sides.push(ClauseSide.length(place.clone(), of: Collection.collectionString))
+	end 'places'
+	for side in sides 'sides'
 		facts.push(ClauseFact.of(side, above: 0, compares: ClauseCompare.atMost, right: bound, readsUnsigned: true))
 	end 'sides'
 	let ms = ast.ModuleState.ofFinished()

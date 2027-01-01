@@ -1,0 +1,72 @@
+// A loop from a start to the start plus a constant runs a known number of times wherever that sum cannot wrap, whatever shows that it
+// cannot: a clause of the function, the caller's own test of the clause around the copy, a guard in the source, and a mask in a helper,
+// which takes the check off a sum that bounds a loop around one that is unrolled first. The compares left are the guards, and of signed
+// numbers the one test that stands before the loop.
+// expect-ir: clauseHolds has no cmp
+// expect-ir: clauseHolds has no bounds
+// expect-ir: copyHolds has 2 cmp
+// expect-ir: copyHolds has no bounds
+// expect-ir: guardHolds has 1 cmp
+// expect-ir: signedGuardHolds has 2 cmp
+// expect-ir: maskHolds has no cmp
+// expect-ir: maskHolds has no trap
+typealias Word = bits(64)
+
+typealias Signed = int(i64.min to i64.max)
+
+function clauseHolds(s String, at BytePos) returns Word requires at + 3 <= s.byteLength()
+	var total = 0 as Word
+	for pos in at upto at + 3 'each'
+		total = total + (s.byteAtOrPanic(pos as Count) as Word)
+	end 'each'
+	return total
+end 'clauseHolds'
+
+function copyHolds(s String, at BytePos) returns Word
+	if at > 1000 or at + 3 > s.byteLength() then return 0
+	return clauseHolds(s, at: at)
+end 'copyHolds'
+
+function guardHolds(at Count) returns Word
+	var total = 0 as Word
+	if at <= 1000 'small'
+		for pos in at upto at + 3 'each'
+			total = (total xor (pos as Word)) * 31
+		end 'each'
+	end 'small'
+	return total
+end 'guardHolds'
+
+function signedGuardHolds(at Signed) returns Signed
+	var total = 0 as Signed
+	if at <= 1000 'small'
+		for pos in at upto at + 3 'each'
+			total = total xor pos
+		end 'each'
+	end 'small'
+	return total
+end 'signedGuardHolds'
+
+function low(x Count) returns Count
+	return x and 255
+end 'low'
+
+function maskHolds(x Count) returns Word
+	let first = low(x)
+	let stop = try first + 2 otherwise panic("out of range")
+	var total = 0 as Word
+	for j in first upto stop 'outer'
+		for k in 0 upto 4 'inner'
+			total = (total xor (j as Word)) * 31 + (k as Word)
+		end 'inner'
+	end 'outer'
+	return total
+end 'maskHolds'
+
+function main() returns ExitCode
+	let n = CommandLine.args().count()
+	let text = "abcdefgh{n}"
+	if 1 + 3 <= text.byteLength() then print("{clauseHolds(text, at: 1)}\n")
+	print("{copyHolds(text, at: 2)} {guardHolds(n + 7)} {signedGuardHolds(-7)} {maskHolds(n)}\n")
+	return 0
+end 'main'

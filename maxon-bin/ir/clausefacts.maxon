@@ -16,14 +16,20 @@ export union ClauseStep
 	loaded(offset Count)
 end 'ClauseStep'
 
-// ClauseSide is what a fact compares, each as the function's code reads it: a word of its own, the parameter word word (LoadParam), the
-// count of the collection that one holds (Length), or a number in the record that one holds or is the address of (LoadField).
-export union ClauseSide
-	constant(value Word)
+// ClausePlace is where the function's code finds a value: the parameter word word (LoadParam), a field of the record that one holds or is
+// the address of (LoadField), or a field of a field of it.
+export union ClausePlace
 	parameter(word Count)
-	length(word Count, of Collection)
 	field(word Count, offset Count)
 	nested(word Count, outer ClauseStep, offset Count)
+end 'ClausePlace'
+
+// ClauseSide is what a fact compares, each as the function's code reads it: a word of its own, the number at a place, of which a read
+// moves the bits bits (movedBits, or wholeSlot of a parameter's), or the count of the collection that a place holds (Length).
+export union ClauseSide
+	constant(value Word)
+	number(at ClausePlace, bits AccessCode)
+	length(at ClausePlace, of Collection)
 end 'ClauseSide'
 
 // ClauseFact is `left + above <= right`, or `==`, of the numbers that the two words are, both read as unsigned where readsUnsigned says
@@ -36,7 +42,7 @@ export type ClauseFact
 	export var right as ClauseSide
 	export var readsUnsigned as bool
 
-	static function of(left ClauseSide, above Count, compares ClauseCompare, right ClauseSide, readsUnsigned bool) returns Self
+	export static function of(left ClauseSide, above Count, compares ClauseCompare, right ClauseSide, readsUnsigned bool) returns Self
 		return Self{left: left.clone(), above: above, compares: compares, right: right.clone(), readsUnsigned: readsUnsigned}
 	end 'of'
 
@@ -77,10 +83,8 @@ export typealias ClauseFactList = Array with ClauseFact
 function constantOf(side ClauseSide) returns Word throws Miss
 	return match side 'side'
 		constant(value) gives value
-		parameter or
-		length or
-		field or
-		nested throws Miss.notFound
+		number or
+		length throws Miss.notFound
 	end 'side'
 end 'constantOf'
 
@@ -98,12 +102,18 @@ end 'clauseWord'
 function sideText(side ClauseSide, unsigned bool) returns String
 	return match side 'side'
 		constant(value) gives clauseNumber(value, unsigned: unsigned).toString()
-		parameter(word) gives "p{word}"
-		length(word, of) gives "p{word}.length({collectionText(of)})"
-		field(word, offset) gives "p{word}@{offset}"
-		nested(word, outer, offset) gives "p{word}{stepText(outer)}@{offset}"
+		number(at, bits) gives "{clausePlaceText(at)} as {extensionText(bits)}" if movesUnderWord(bits) else clausePlaceText(at)
+		length(at, of) gives "{clausePlaceText(at)}.length({collectionText(of)})"
 	end 'side'
 end 'sideText'
+
+function clausePlaceText(at ClausePlace) returns String
+	return match at 'at'
+		parameter(word) gives "p{word}"
+		field(word, offset) gives "p{word}@{offset}"
+		nested(word, outer, offset) gives "p{word}{stepText(outer)}@{offset}"
+	end 'at'
+end 'clausePlaceText'
 
 function stepText(step ClauseStep) returns String
 	return match step 'step'
@@ -126,8 +136,6 @@ enum NoClauseFact implements Error
 	frozenRoot
 	// unmeasured is the count of a collection that no one read gives: a Table's, a SideTable's, an ArrayView's or a FixedArray's.
 	unmeasured
-	// countOfField is the count of a collection in a field.
-	countOfField
 	// mixedSigns is one of two sides of which one is read as a signed word and the other as an unsigned one.
 	mixedSigns
 	// pastWord is one with a constant that no word of the other side's reading is: every word meets it, or no word does.
@@ -236,16 +244,30 @@ function placedSide(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, si
 		convConsumes or
 		convDestructs then throw NoClauseFact.changedRoot
 	end 'conv'
-	if ast.typeKind(ms.types, reads: p.types, t: root) == ast.TypeKind.builtinFrozen then throw NoClauseFact.frozenRoot
-	if side.counted 'counted'
-		if side.depth != 0 then throw NoClauseFact.countOfField
-		return PlacedSide.of(ClauseSide.length(word, of: try countedAs(p, ms: ms, t: root)), reading: ClauseReading.eitherWay)
-	end 'counted'
-	if side.depth == 0 then return PlacedSide.of(ClauseSide.parameter(word), reading: readingOf(p, ms: ms, t: root))
+	let named = try clausePlaceOf(p, ms: ms, word: word, root: root, side: side)
+	if side.counted then return PlacedSide.of(ClauseSide.length(named.at, of: try countedAs(p, ms: ms, t: named.ty)), reading: ClauseReading.eitherWay)
+	return PlacedSide.of(ClauseSide.number(named.at, bits: named.bits), reading: readingOf(p, ms: ms, t: named.ty))
+end 'placedSide'
+
+// NamedPlace is a place that a side names: the type of what it holds, and the bits that a read of it moves.
+type NamedPlace
+	var at as ClausePlace
+	var ty as ast.TypeID
+	var bits as AccessCode
+
+	static function of(consumes at ClausePlace, ty ast.TypeID, bits AccessCode) returns Self
+		return Self{at: at, ty: ty, bits: bits}
+	end 'of'
+end 'NamedPlace'
+
+// clausePlaceOf is the place that side names from the parameter word word, which holds a value of the type root.
+function clausePlaceOf(p ast.Project, mutates ms ast.ModuleState, word Count, root ast.TypeID, side ast.RequireSide) returns NamedPlace throws NoClauseFact
+	try requireThawed(p, ms: ms, t: root)
+	if side.depth == 0 then return NamedPlace.of(ClausePlace.parameter(word), ty: root, bits: wholeSlot)
 	let first = ast.fieldType(ms.types, reads: p.types, owner: root, index: side.first)
 	let offset = recordFieldOffset(p, tt: ms.types, owner: root, index: side.first)
-	if side.depth == 1 then return PlacedSide.of(ClauseSide.field(word, offset: offset), reading: readingOf(p, ms: ms, t: first))
-	if ast.typeKind(ms.types, reads: p.types, t: first) == ast.TypeKind.builtinFrozen then throw NoClauseFact.frozenRoot
+	if side.depth == 1 then return NamedPlace.of(ClausePlace.field(word, offset: offset), ty: first, bits: partBits(p, ms: ms, owner: root, index: side.first))
+	try requireThawed(p, ms: ms, t: first)
 	let step = match partHolding(p, ms: ms, owner: root, index: side.first) 'holding'
 		inPlace gives ClauseStep.addressed(offset)
 		box gives ClauseStep.loaded(offset)
@@ -255,9 +277,13 @@ function placedSide(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, si
 		address or
 		packed gives panic("ir: a clause names a field of a field that holds no record")
 	end 'holding'
-	let second = ast.fieldType(ms.types, reads: p.types, owner: first, index: side.second)
-	return PlacedSide.of(ClauseSide.nested(word, outer: step, offset: recordFieldOffset(p, tt: ms.types, owner: first, index: side.second)), reading: readingOf(p, ms: ms, t: second))
-end 'placedSide'
+	let place = ClausePlace.nested(word, outer: step, offset: recordFieldOffset(p, tt: ms.types, owner: first, index: side.second))
+	return NamedPlace.of(place, ty: ast.fieldType(ms.types, reads: p.types, owner: first, index: side.second), bits: partBits(p, ms: ms, owner: first, index: side.second))
+end 'clausePlaceOf'
+
+function requireThawed(p ast.Project, ms ast.ModuleState, t ast.TypeID) throws NoClauseFact
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinFrozen then throw NoClauseFact.frozenRoot
+end 'requireThawed'
 
 // wordOfRoot is the parameter word of entry that holds what side starts from.
 function wordOfRoot(entry ast.FuncEntry, side ast.RequireSide) returns Count
@@ -271,10 +297,10 @@ end 'wordOfRoot'
 
 // countedAs is the collection that a value of the type t is for the read of its count (Length).
 function countedAs(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Collection throws NoClauseFact
+	try requireThawed(p, ms: ms, t: t)
 	if not ast.isMeasuredType(p, ms: ms, t: t) then panic("ir: a clause counts a {ast.typeName(ms.types, reads: p.types, t: t)}, which has no count")
-	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if content == p.builtins.stringTy then return Collection.collectionString
-	if ast.originOf(ms.types, reads: p.types, t: content) == p.builtins.arrayOrigin then return Collection.collectionArray
+	if t == p.builtins.stringTy then return Collection.collectionString
+	if ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.arrayOrigin then return Collection.collectionArray
 	throw NoClauseFact.unmeasured
 end 'countedAs'
 

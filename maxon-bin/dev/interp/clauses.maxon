@@ -8,8 +8,8 @@ function requireClauses(mutates vm Vm, fn Count) throws Halt
 		let left = try clauseSide(vm, side: fact.left)
 		let right = try clauseSide(vm, side: fact.right)
 		if fact.holds(left, ofRight: right) then continue 'facts'
-		let words = "{dividedText(left, unsigned: fact.readsUnsigned)} and {dividedText(right, unsigned: fact.readsUnsigned)}"
-		throw violation(vm, kind: provenClause, message: "{fact.text()}, of {words}{ir.provenClauseViolationTail}")
+		let words = "{dividedText(left, unsigned: fact.readsUnsigned)}{ir.reportOtherText}{dividedText(right, unsigned: fact.readsUnsigned)}"
+		throw violation(vm, kind: provenClause, message: "{fact.text()}{ir.reportWordsText}{words}{ir.provenClauseViolationTail}")
 	end 'facts'
 end 'requireClauses'
 
@@ -18,40 +18,68 @@ end 'requireClauses'
 function clauseSide(mutates vm Vm, side ir.ClauseSide) returns ir.Word throws Halt
 	return match side 'side'
 		constant(value) gives value
-		parameter(word) gives vm.regNAt(vm.paramAt(word))
-		length(word, _) gives try clauseCount(vm, word: word)
-		field(word, offset) gives try clauseField(vm, word: word, offset: offset)
-		nested(word, outer, offset) gives try clauseNested(vm, word: word, outer: outer, offset: offset)
+		number(at, _) gives try clauseNumber(vm, at: at)
+		length(at, _) gives try clauseCount(vm, at: at)
 	end 'side'
 end 'clauseSide'
 
 let clauseRead = "a clause of the function"
 
-function clauseCount(mutates vm Vm, word Count) returns ir.Word throws Halt
-	let held = vm.paramRef(word)
-	let o = try live(vm, o: held, what: clauseRead)
-	return ir.wordOfBits(collectionCount(vm, o: o))
+function clauseNumber(mutates vm Vm, at ir.ClausePlace) returns ir.Word throws Halt
+	if let word = try ownWord(at) 'parameter'
+		return vm.regNAt(vm.paramAt(word))
+	end 'parameter'
+	let cell = try clauseCell(vm, at: at)
+	return vm.h.cellWords.nAt(cell)
+end 'clauseNumber'
+
+function clauseCount(mutates vm Vm, at ir.ClausePlace) returns ir.Word throws Halt
+	if let word = try ownWord(at) 'parameter'
+		return try countHeld(vm, held: vm.paramRef(word))
+	end 'parameter'
+	let cell = try clauseCell(vm, at: at)
+	return try countHeld(vm, held: objectOf(vm.h.cellWords.rAt(cell)))
 end 'clauseCount'
 
-function clauseField(mutates vm Vm, word Count, offset Count) returns ir.Word throws Halt
+function countHeld(mutates vm Vm, held Count) returns ir.Word throws Halt
+	let o = try live(vm, o: held, what: clauseRead)
+	return ir.wordOfBits(collectionCount(vm, o: o))
+end 'countHeld'
+
+// ownWord is the parameter word that the place at is, and misses where it lies in a record.
+function ownWord(at ir.ClausePlace) returns Count throws table.Miss
+	return match at 'at'
+		parameter(word) gives word
+		field or
+		nested throws table.Miss.notFound
+	end 'at'
+end 'ownWord'
+
+// clauseCell is the cell of the place at, a field.
+function clauseCell(mutates vm Vm, at ir.ClausePlace) returns Count throws Halt
+	return match at 'at'
+		parameter gives panic("interp: a parameter word has no cell of a record")
+		field(word, offset) gives try clauseField(vm, word: word, offset: offset)
+		nested(word, outer, offset) gives try clauseNested(vm, word: word, outer: outer, offset: offset)
+	end 'at'
+end 'clauseCell'
+
+function clauseField(mutates vm Vm, word Count, offset Count) returns Count throws Halt
 	let at = vm.paramAt(word)
-	let c = try fieldOf(vm, at: at, offset: offset, what: clauseRead)
-	return vm.h.cellWords.nAt(c)
+	return try fieldOf(vm, at: at, offset: offset, what: clauseRead)
 end 'clauseField'
 
-function clauseNested(mutates vm Vm, word Count, outer ir.ClauseStep, offset Count) returns ir.Word throws Halt
+function clauseNested(mutates vm Vm, word Count, outer ir.ClauseStep, offset Count) returns Count throws Halt
 	return match outer 'outer'
 		addressed(start) gives try clauseField(vm, word: word, offset: byteAfter(start, bytes: offset))
 		loaded(start) gives try clauseBoxed(vm, word: word, start: start, offset: offset)
 	end 'outer'
 end 'clauseNested'
 
-// clauseBoxed is the number at the byte offset of the record whose box the field at the byte start holds.
-function clauseBoxed(mutates vm Vm, word Count, start Count, offset Count) returns ir.Word throws Halt
-	let at = vm.paramAt(word)
-	let holder = try fieldOf(vm, at: at, offset: start, what: clauseRead)
+// clauseBoxed is the cell at the byte offset of the record whose box the field at the byte start holds.
+function clauseBoxed(mutates vm Vm, word Count, start Count, offset Count) returns Count throws Halt
+	let holder = try clauseField(vm, word: word, offset: start)
 	let held = objectOf(vm.h.cellWords.rAt(holder))
 	let o = try live(vm, o: held, what: clauseRead)
-	let c = try cellAtByte(vm, o: o, offset: offset, what: clauseRead)
-	return vm.h.cellWords.nAt(c)
+	return try cellAtByte(vm, o: o, offset: offset, what: clauseRead)
 end 'clauseBoxed'
