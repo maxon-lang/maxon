@@ -73,7 +73,8 @@ function makesAddress(fn MirFunction) returns bool
 		let x = fn.instrAt(k)
 		if not stack.namedBy(x) then continue 'instrs'
 		let makes = match x.kind 'kind'
-			target gives stack.areReadBy(x) or stack.loadsRecord(x)
+			target or
+			reread gives stack.areReadBy(x) or stack.loadsRecord(x)
 			copy or
 			spill gives stack.hold(x.a if x.kind == MKind.spill else x.b, named: fn.arch == ast.TargetArch.x64)
 			frameSetup or
@@ -246,7 +247,7 @@ type AddressWalk
 			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
 				let x = fn.instrAt(k)
 				if x.ref == MRef.edge then ways.push(fn.edgeAt(refIndex(x)).target as Count)
-				if places.facts.stack.namedBy(x) or (x.kind != MKind.target and x.kind != MKind.copy and self.isStarted(fn, x: x)) 'made'
+				if places.facts.stack.namedBy(x) or (not holdsForm(x) and x.kind != MKind.copy and self.isStarted(fn, x: x)) 'made'
 					table.setItemAt(makes, at: b, value: true)
 				end 'made'
 			end 'instrs'
@@ -263,6 +264,7 @@ type AddressWalk
 			reload or
 			restore gives places.facts.objects.count() > 0 and self.slotInArea(fn, x: x)
 			target or
+			reread or
 			copy or
 			areaBase or
 			parallelCopy or
@@ -426,7 +428,8 @@ type AddressWalk
 	function step(mutates self, fn MirFunction, convs Conventions, k Count)
 		let x = fn.instrAt(k)
 		match x.kind 'kind'
-			target then self.stepTarget(fn, convs: convs, x: x, k: k)
+			target or
+			reread then self.stepTarget(fn, convs: convs, x: x, k: k)
 			copy then places.facts.give(x.a, address: try AddressValue.stack(places.facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
 			spill then self.stepSpill(fn, x: x, k: k)
 			reload or
@@ -674,7 +677,7 @@ end 'isGeneralExclusive'
 
 // touchesAny is whether an instruction moves a spill slot, or may read or write a register of a mask.
 function touchesAny(x MInstr, fn MirFunction, convs Conventions, registers RegMask) returns bool
-	if x.kind != MKind.target and x.kind != MKind.copy then return true
+	if not holdsForm(x) and x.kind != MKind.copy then return true
 	for i in 0 upto operandCount(x) 'operands'
 		if isPhysical(operandAt(x, index: i)) and maskHas(registers, number: physicalNumber(operandAt(x, index: i))) then return true
 	end 'operands'

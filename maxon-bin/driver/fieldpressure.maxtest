@@ -1,0 +1,115 @@
+// The code of loops that read many fields of a record, store another and read them again, which elimination merges, so that more values
+// are live over the store than there are registers: what finds none is read again from the record, never by way of the frame. A call at the
+// end of each turn may write the record, so that its reads stay in the loop.
+
+// FieldLoop is one such loop: how many fields it reads twice, and how many values of its own it holds over the store.
+type FieldLoop
+	var fields as Count
+	var held as Count
+
+	static function make(fields Count, held Count) returns FieldLoop
+		return FieldLoop{fields: fields, held: held}
+	end 'make'
+
+	function name() returns String
+		return "run{fields}held{held}"
+	end 'name'
+
+	// source is the record, a function that may write a field of it, and the function of the loop, which calls that one at the end of each
+	// turn, so that no read of the record leaves the loop. Both call themselves, so that no caller takes them in.
+	function source() returns String
+		var made = StringArray.create(0)
+		var declared = ""
+		var taken = ""
+		var stored = StringArray.create(0)
+		var again = ["w"]
+		for i in 0 to fields 'fields'
+			declared = "{declared}\texport var f{i} as Word\n"
+			made.push("f{i}: {i}")
+		end 'fields'
+		for i in 0 upto fields 'reads'
+			let own = i < held
+			if own then taken = "{taken}\t\tlet a{i} = r.f{i} xor v\n"
+			stored.push("(a{i} + {i})" if own else "(r.f{i} + {i})")
+			again.push("(r.f{i} + a{i})" if own else "(r.f{i} + w)")
+		end 'reads'
+		let record = "Fields{self.name()}"
+		var text = "type {record}\n{declared}\n\tstatic function make() returns {record}\n\t\treturn {record}\{{made.joined(separator: ", ")}\}\n\tend 'make'\nend '{record}'\n\n"
+		text = "{text}function touch{self.name()}(mutates r {record}, v Word, depth Turns)\n\tif depth > 0 then touch{self.name()}(r, v: v, depth: depth - 1)\n\tif (v and 255) == 7 then r.f1 = v\nend 'touch{self.name()}'\n\n"
+		text = "{text}function {self.name()}(mutates r {record}, n Turns, k Word) returns Word\n\tif n == 0 then return {self.name()}(r, n: 1, k: k)\n\tvar v = k\n\tfor i in 0 upto n 'each'\n\t\tlet w = i as Word\n{taken}"
+		return "{text}\t\tr.f{fields} = {stored.joined(separator: " xor ")}\n\t\tv = {again.joined(separator: " xor ")}\n\t\ttouch{self.name()}(r, v: v, depth: n and 1)\n\tend 'each'\n\treturn v\nend '{self.name()}'\n\n"
+	end 'source'
+end 'FieldLoop'
+
+typealias FieldLoops = Array with FieldLoop
+
+// fieldLoopsSource is a program of all of them.
+function fieldLoopsSource(loops FieldLoops) returns String
+	var text = "typealias Word = bits(64)\n\ntypealias Turns = int(0 to u32.max)\n\n"
+	var calls = ""
+	for shape in loops 'loops'
+		text = "{text}{shape.source()}"
+		calls = "{calls}\tvar r{shape.name()} = Fields{shape.name()}.make()\n\tprint(\"\{{shape.name()}(r{shape.name()}, n: 9, k: 3)\}\\n\")\n"
+	end 'loops'
+	return "{text}function main() returns ExitCode\n{calls}\treturn 0\nend 'main'\n"
+end 'fieldLoopsSource'
+
+// x64FrameMoves is how many of a function's instructions move a word between a general register and an address from the frame pointer: the
+// prefix of a word, the opcode of a move to or from memory, and the operand byte of rbp with a displacement.
+function x64FrameMoves(code ByteArray) returns Count
+	var moves = 0 as Count
+	for i in 2 upto code.count() 'bytes'
+		let three = target.readLittle(code, at: i - 2, width: 3)
+		let operands = (three shr 16) and 0xC7
+		if (three and 0xFDFB) == 0x8948 and (operands == 0x45 or operands == 0x85) then moves = table.successor(moves)
+	end 'bytes'
+	return moves
+end 'x64FrameMoves'
+
+let arm64InstructionBytes = 4 as Count
+
+function arm64Instruction(code ByteArray, index Count) returns Count
+	return target.readLittle(code, at: try index * arm64InstructionBytes otherwise panic("an instruction past memory"), width: arm64InstructionBytes)
+end 'arm64Instruction'
+
+// arm64FrameMoves is how many of a function's instructions load or store at an address from the frame or the stack pointer.
+function arm64FrameMoves(code ByteArray) returns Count
+	var moves = 0 as Count
+	for i in 0 upto code.count() / arm64InstructionBytes 'instructions'
+		let x = arm64Instruction(code, index: i)
+		let base = (x shr 5) and 31
+		let moved = (x and 0x3A000000) == 0x38000000 or (x and 0x3A000000) == 0x28000000
+		if moved and (base == 29 or base == 31) then moves = table.successor(moves)
+	end 'instructions'
+	return moves
+end 'arm64FrameMoves'
+
+// expectFrameMoves holds each loop, as the compiler writes it for a machine, to most moves between registers and the frame: those of the
+// registers that the function saves and of the values that its call is given or outlives, whatever the number of fields.
+function expectFrameMoves(machine ast.Target, loops FieldLoops, most Count, label String)
+	let linked = linkedImageOf(fieldLoopsSource(loops), machine: machine, label: label)
+	let segments = linked.segments()
+	for shape in loops 'loops'
+		let section = try linked.sectionAt(resolved(linked, symbol: "export::{shape.name()}")) otherwise panic("no part of the image holds {shape.name()}")
+		let code = loadedBytes(segments, address: section.start, count: past(section.start, address: section.finish))
+		let moves = match machine.arch 'arch'
+			x64 gives x64FrameMoves(code)
+			arm64 gives arm64FrameMoves(code)
+			wasm32 gives panic("wasm32 has no frame pointer")
+		end 'arch'
+		if moves > most then panic("{machine.name()}: {shape.name()} moves {moves} values between its registers and the frame, over {most}")
+	end 'loops'
+end 'expectFrameMoves'
+
+test 'a loop of more fields than registers reads them again from their record, and moves no more by way of the frame for more fields'
+	var shapes = FieldLoops.create(0)
+	for fields in [8, 12, 16, 18, 24] 'shared'
+		shapes.push(FieldLoop.make(fields, held: 8))
+	end 'shared'
+	expectFrameMoves(ast.Target.linuxX64(), loops: shapes, most: 2, label: "fields-x64")
+	// x64 has too few registers for a loop that holds as many values of its own, and refuses it.
+	for fields in [12, 16, 18] 'arm64'
+		shapes.push(FieldLoop.make(fields, held: fields))
+	end 'arm64'
+	expectFrameMoves(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), loops: shapes, most: 20, label: "fields-arm64")
+end 'a loop of more fields than registers reads them again from their record, and moves no more by way of the frame for more fields'

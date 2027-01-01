@@ -121,6 +121,9 @@ enum MKind
 	// end of a bracket that a spill of a opened. It is not a definition of a, which keeps its one definition and its
 	// register; only the bracketed instruction may leave that register holding something else.
 	restore
+	// reread is the form `form` with the registers a, b and c, as target is, of a load that defines a value which found no register
+	// (MirFunction.rereads): it stands where a reload would, and makes the value from its own place.
+	reread
 	// areaBase sets a to the address aux bytes from the start of the function's area (MirFunction.areaBytes), whose own address the
 	// prologue keeps in a word of the frame: it can be made again before any use, so no register need keep it.
 	areaBase
@@ -257,6 +260,16 @@ end 'spillSlotOf'
 function refIndex(x MInstr) returns Count
 	return try x.aux as Count otherwise panic("backend: a reference to an index below 0")
 end 'refIndex'
+
+// withdrawReread takes the mark of the value v from rereads (MirFunction.rereads).
+function withdrawReread(mutates rereads Array with bool, v Count)
+	if v < rereads.count() then rereads.set(v, value: false)
+end 'withdrawReread'
+
+// holdsForm is whether an instruction is one of the target's, of the form it names.
+function holdsForm(x MInstr) returns bool
+	return x.kind == MKind.target or x.kind == MKind.reread
+end 'holdsForm'
 
 // operandAt and setOperand are register operand i of an instruction, in the order of its fields a, b and c.
 function operandAt(x MInstr, index Count) returns MReg
@@ -468,6 +481,11 @@ type MirFunction
 	// hold it (ir.IrFunction.lengthened), which spilling may reload in a loop with no room for it before it refuses the
 	// loop. A register past its end, which selection made, was not.
 	var lengthened as Array with bool
+	// rereads is, by virtual register, whether the place that the value was read from holds it still at every use of the value, and at
+	// every use of a value that such a read made through it (ir.IrFunction.rereads), so that spilling may read the place again there
+	// (reread.maxon). It says so of the uses of the IR alone: what gives the value a use elsewhere takes the mark away
+	// (withdrawReread), or the read there gives whatever was written since. A register past its end has none.
+	var rereads as Array with bool
 	// wide is, by virtual register, whether it holds a 256-bit vector (ir.IrKind.kindVector256) in an xmm register: the one class
 	// stays, and the width changes only the room a spill takes, the instructions that move the register to and from the frame and
 	// between registers, and the exchange of two. holdsWide is whether any register is wide, which the function's copies and exchanges
@@ -480,7 +498,7 @@ type MirFunction
 	var areaBases as MRegList
 
 	static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaAt: Array.create(0), areaBases: MRegList.create(0)}
+		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), rereads: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaAt: Array.create(0), areaBases: MRegList.create(0)}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -525,6 +543,21 @@ type MirFunction
 		if at == outsideArea then throw Miss.notFound
 		return at
 	end 'areaPlaceIn'
+
+	function isReread(v Count) returns bool
+		return ir.hasFlag(rereads, r: v)
+	end 'isReread'
+
+	// mayReadMarked is whether x may read a value with a mark: one of its operands has one and is no definition, or it reads more registers
+	// than its operands.
+	function mayReadMarked(x MInstr) returns bool
+		if x.ref == MRef.edge or x.kind == MKind.parallelCopy then return true
+		return self.isMarked(x.b) or self.isMarked(x.c) or (self.isMarked(x.a) and not defines(x))
+	end 'mayReadMarked'
+
+	function isMarked(r MReg) returns bool
+		return isVirtual(r) and self.isReread(vregIndex(r))
+	end 'isMarked'
 
 	// newVRegLike is a new virtual register of the class and the width of r, which a piece of r's live range is given.
 	function newVRegLike(mutates self, r MReg) returns MReg

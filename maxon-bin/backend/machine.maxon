@@ -361,7 +361,8 @@ end 'isUnconditionalJump'
 // operandCount is how many register operands an instruction has.
 function operandCount(x MInstr) returns Count
 	return match x.kind 'kind'
-		target gives machineOperandCount(x.form)
+		target or
+		reread gives machineOperandCount(x.form)
 		copy gives 2
 		spill or
 		reload or
@@ -376,10 +377,17 @@ function operandCount(x MInstr) returns Count
 	end 'kind'
 end 'operandCount'
 
-// defines is whether operand a is a definition, and the others uses.
+// defines is whether operand a is a definition, and the others uses. Most instructions are of a form of the program's, so the other kinds
+// are apart, where they do not keep this from being inlined.
 function defines(x MInstr) returns bool
+	if x.kind == MKind.target then return definesOperand(x.form)
+	return kindDefines(x)
+end 'defines'
+
+function kindDefines(x MInstr) returns bool
 	return match x.kind 'kind'
-		target gives definesOperand(x.form)
+		target or
+		reread gives definesOperand(x.form)
 		copy or
 		areaBase or
 		reload gives true
@@ -392,7 +400,7 @@ function defines(x MInstr) returns bool
 		areaGive or
 		counter gives false
 	end 'kind'
-end 'defines'
+end 'kindDefines'
 
 // requireEncodable refuses a target instruction that allocation or selection left in a shape no encoder writes.
 function requireEncodable(x MInstr)
@@ -409,6 +417,7 @@ function reuses(x MInstr) returns bool
 	return match x.kind 'kind'
 		target gives reusesOperand(x.form)
 		copy or
+		reread or
 		reload or
 		spill or
 		restore or
@@ -427,6 +436,7 @@ function commutes(x MInstr) returns bool
 	return match x.kind 'kind'
 		target gives commutesOperands(x.form)
 		copy or
+		reread or
 		reload or
 		spill or
 		restore or
@@ -464,6 +474,7 @@ function implicitUses(x MInstr, fn MirFunction) returns RegMask
 	return match x.kind 'kind'
 		target gives fixedUses(x.form) or returnUses(x, fn: fn) or callUses(x)
 		copy or
+		reread or
 		reload or
 		spill or
 		restore or
@@ -518,6 +529,7 @@ function implicitDefs(x MInstr, convs Conventions) returns RegMask
 		areaTake gives areaTakeWrites(convs.arch)
 		areaGive gives areaGiveWrites(convs.arch)
 		copy or
+		reread or
 		reload or
 		spill or
 		restore or
@@ -536,6 +548,7 @@ function readsRegister(x MInstr, fn MirFunction, number target.RegNum) returns b
 	return match x.kind 'kind'
 		target gives not isZeroIdiom(x) and usesOperand(x, number: number)
 		copy or
+		reread or
 		spill gives usesOperand(x, number: number)
 		parallelCopy gives copiesName(x, fn: fn, number: number, written: false)
 		reload or
@@ -557,6 +570,7 @@ function writesRegister(x MInstr, fn MirFunction, convs Conventions, number targ
 		target gives (defines(x) and isRegisterNumber(x.a, number: number)) or (isExchange(x) and isRegisterNumber(x.c, number: number))
 		copy or
 		areaBase or
+		reread or
 		reload gives defines(x) and isRegisterNumber(x.a, number: number)
 		restore gives isRegisterNumber(x.a, number: number)
 		parallelCopy gives copiesName(x, fn: fn, number: number, written: true)
@@ -623,6 +637,7 @@ function isRematerializable(x MInstr) returns bool
 		target gives rematerializable(x.form) and x.ref == MRef.none
 		areaBase gives true
 		copy or
+		reread or
 		reload or
 		spill or
 		restore or
@@ -634,6 +649,17 @@ function isRematerializable(x MInstr) returns bool
 		counter gives false
 	end 'kind'
 end 'isRematerializable'
+
+// isRereadable is whether an instruction only loads its result from the memory that its operands address, so that a copy of it reads the
+// same place wherever the same values are in registers. Of the physical registers only the frame pointer holds one value through the
+// body: a push moves x64's stack pointer.
+function isRereadable(x MInstr, arch ast.TargetArch) returns bool
+	if not holdsForm(x) or not rereadable(x.form) then return false
+	for i in 1 upto operandCount(x) 'operands'
+		if not isVirtual(operandAt(x, index: i)) and operandAt(x, index: i) != StackRegisters.of(arch).fp then return false
+	end 'operands'
+	return true
+end 'isRereadable'
 
 function stackedArgumentOf(fn MirFunction, k Count) returns MReg throws Miss
 	return match fn.arch 'arch'

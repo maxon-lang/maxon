@@ -28,7 +28,9 @@
 //    variable shift fixes rax, rdx or rcx, and code outside hot loops may simply hold too many values), values are
 //    spilled by farthest next use, constants first; in a cold block, a value live across a call, or one its loop's hot
 //    path reads, is bracketed instead: stored before the point and restored into its own register after it, so the hot
-//    path around the cold block keeps it in its register.
+//    path around the cold block keeps it in its register;
+// 9. a value that a load of the program made, whose place holds it still where it is read (MirFunction.rereads), is read again from
+//    there in place of its reloads, and its store goes (reread.maxon).
 //
 // A split is one placement with no search. The value is stored once, after its one definition; each use the cut reaches
 // gets a reload (or a constant made again), one per block and stretch of uses, placed before the first of them and
@@ -105,6 +107,8 @@ type SpillResult
 	var stores as Count
 	var reloads as Count
 	var remats as Count
+	// rereads counts the values read again from their places (rereadPlaces), whose stores and reloads the counts above leave out.
+	var rereads as Count
 	var brackets as Count
 	var rounds as Count
 	// walkSteps counts the uses that splits have read and the parts of sets they passed to find them, so that a test can
@@ -126,9 +130,11 @@ type SpillResult
 	// roundSteps counts the values Relief.round asks about and the uses, edges and nodes that its walks read, so that a test
 	// can hold them to near linear.
 	var roundSteps as Count
+	// rereadSteps counts the instructions and the live registers that rereadPlaces reads, so that a test can hold them to linear.
+	var rereadSteps as Count
 
 	static function new() returns SpillResult
-		return SpillResult{refusals: PressureRefusalList.create(0), over: OverOrigins.new(), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0, liveSteps: 0, enterSteps: 0, callSteps: 0, analysisSteps: 0, victimSteps: 0, roundSteps: 0}
+		return SpillResult{refusals: PressureRefusalList.create(0), over: OverOrigins.new(), stores: 0, reloads: 0, remats: 0, rereads: 0, brackets: 0, rounds: 0, walkSteps: 0, liveSteps: 0, enterSteps: 0, callSteps: 0, analysisSteps: 0, victimSteps: 0, roundSteps: 0, rereadSteps: 0}
 	end 'new'
 end 'SpillResult'
 
@@ -315,6 +321,7 @@ type Spiller
 	var takeableRound as Count
 	// What the walks of Relief.round have asked in the round, and the values they could take.
 	var walks as RoundWalks
+	var rereads as Rereads
 	// What findStacked finds of each value a stacked store names, its stacked stores and its other uses on a hot path; and
 	// for the block the sweep of stacked arguments is in, the blocks that a path from its end reaches with no edge back.
 	var stackedUses as ValueUses
@@ -377,7 +384,7 @@ type Spiller
 
 	// under is a spiller for functions whose calls follow convs.
 	static function under(consumes convs Conventions) returns Spiller
-		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), unread: MRegList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), blockSets: SharedSets.new(), onwardBits: project.CountList.create(0), onwardRest: project.CountList.create(0), pastBits: 0, pastRest: emptySet, onwardFound: false, readers: project.CountList.create(0), passed: project.CountList.create(0), anyPassed: false, hoistedPast: project.CountList.create(0), usesLeft: project.CountList.create(0), movedTo: IndexList.create(0), usesMet: project.CountList.create(0), standing: project.CountList.create(0), left: project.CountList.create(0), leftKnown: BoolList.create(0), leftFrom: project.CountList.create(0), leftTo: project.CountList.create(0), climb: project.CountList.create(0), listed: project.CountList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deletedTurn: project.CountList.create(0), turn: 0, insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), fwdOut: BoolList.create(0), storedNow: BoolList.create(0), bracketValues: MRegList.create(0), bracketSpills: project.CountList.create(0), bracketLast: project.CountList.create(0), bracketBefore: project.CountList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: KeyHeap.new(), sweeping: Relief.all, takeable: emptySet, takeableFor: Relief.all, takeableRound: 0, stackedUses: ValueUses.new(), otherUses: ValueUses.new(), reachedPast: emptySet, walks: RoundWalks.new(), movable: MRegList.create(0), movableAt: IndexList.create(0), movableCount: project.CountList.create(0), victimHeap: KeyHeap.new(), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopsAtDepth: table.Csr.new(), depths: project.CountList.create(0), editedLoops: BoolList.create(0), victims: MRegList.create(0), bracketed: MRegList.create(0), bracketCloses: project.CountList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, entries: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off(), notesFlags: false, selectedFlags: FlagEvents.none()}
+		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), unread: MRegList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), blockSets: SharedSets.new(), onwardBits: project.CountList.create(0), onwardRest: project.CountList.create(0), pastBits: 0, pastRest: emptySet, onwardFound: false, readers: project.CountList.create(0), passed: project.CountList.create(0), anyPassed: false, hoistedPast: project.CountList.create(0), usesLeft: project.CountList.create(0), movedTo: IndexList.create(0), usesMet: project.CountList.create(0), standing: project.CountList.create(0), left: project.CountList.create(0), leftKnown: BoolList.create(0), leftFrom: project.CountList.create(0), leftTo: project.CountList.create(0), climb: project.CountList.create(0), listed: project.CountList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deletedTurn: project.CountList.create(0), turn: 0, insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), fwdOut: BoolList.create(0), storedNow: BoolList.create(0), bracketValues: MRegList.create(0), bracketSpills: project.CountList.create(0), bracketLast: project.CountList.create(0), bracketBefore: project.CountList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: KeyHeap.new(), sweeping: Relief.all, takeable: emptySet, takeableFor: Relief.all, takeableRound: 0, stackedUses: ValueUses.new(), otherUses: ValueUses.new(), reachedPast: emptySet, walks: RoundWalks.new(), rereads: Rereads.new(), movable: MRegList.create(0), movableAt: IndexList.create(0), movableCount: project.CountList.create(0), victimHeap: KeyHeap.new(), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopsAtDepth: table.Csr.new(), depths: project.CountList.create(0), editedLoops: BoolList.create(0), victims: MRegList.create(0), bracketed: MRegList.create(0), bracketCloses: project.CountList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, entries: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off(), notesFlags: false, selectedFlags: FlagEvents.none()}
 	end 'under'
 
 	// adopt takes up fn, which a spiller has spilled already, so that colouring can follow without spilling it again.
@@ -1695,7 +1702,10 @@ function spillFunction(mutates fn MirFunction, mutates s Spiller, rule HotLoops)
 		end 'over'
 		s.result.refusals = refuseHotLoops(fn, g: s.graph, lv: s.lv, scan: s.scan, over: over, rule: rule, found: s.result.over)
 	end 'test'
-	if s.result.refusals.count() == 0 and not rule.asksOnly() then sweepRounds(fn, s: s, relief: Relief.all)
+	if s.result.refusals.count() == 0 and not rule.asksOnly() 'all'
+		sweepRounds(fn, s: s, relief: Relief.all)
+		rereadPlaces(fn, s: s)
+	end 'all'
 	fn.spillSlots = s.slots
 	s.clock.lap(EmitPhase.spilling)
 	return exchange(s.result, value: SpillResult.new())
@@ -2381,8 +2391,7 @@ end 'fillCounts'
 // isLengthened is whether the value that r is a piece of is one the optimizer made live where the program as written did
 // not hold it.
 function isLengthened(fn MirFunction, s Spiller, r MReg) returns bool
-	let v = vregIndex(s.rootAt(vregIndex(r)))
-	return v < fn.lengthened.count() and fn.lengthened.get(v)
+	return ir.hasFlag(fn.lengthened, r: vregIndex(s.rootAt(vregIndex(r))))
 end 'isLengthened'
 
 // madeAgain is the instruction that makes r, which the one at at defines, from nothing: that instruction itself where it does, and for an

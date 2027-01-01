@@ -1,10 +1,13 @@
-// The runs of the oracles of the marks over many programs of the family of reads made again.
+// The runs of the oracles of the marks over many programs of the family of reads made again, and the run that holds the
+// executable to a planted mark, which register allocation that makes reads again must fail to give the program's output.
 //
 //	MAXON_REREADS_FIRST=<seed> MAXON_REREADS_COUNT=<n> MAXON_REREADS_REPORT=<file> maxon-dev test maxon-bin/dev/rereadsoracle.manual.maxtest --program=dev
 //
-// --filter= names one of the runs. Each run writes its counts to the file of MAXON_REREADS_REPORT, where that is given.
+// --filter= names one of the three runs. Each run writes its counts to the file of MAXON_REREADS_REPORT, where that is given.
 
 let defaultManySeeds = 2000 as Count
+
+let defaultPlantedSeeds = 200 as Count
 
 // mostFaults is how many programs that fail a run of many names before it ends.
 let mostFaults = 10 as Count
@@ -35,6 +38,37 @@ test 'many programs of the family of reads made again print what their generator
 	if failed > 0 then panic("rereads: {faults}")
 	made.ended()
 end 'many programs of the family of reads made again print what their generator says, natively and under the interpreter, which holds every mark of their code'
+
+// Register allocation that reads a value again from its place has each planted rule of what a write ends give a wrong output. The
+// third, addressNotUsed, is the interpreter's alone: its executable would read an address again that was written after its own last
+// use. An owned place is dropped or moved from when it is written, which ends the read through it. An array's buffer is read again
+// after any write but one of an element, which ends the elements, so no register holds it where an element would be read again. An
+// index in a variable that lies in memory is reached through its frame area's base, which register allocation makes again before each
+// use rather than hold, so the index is not read again. No program is known that gets past these.
+test 'the planted rules of what a write ends give an executable of some program of the family another output'
+	var made = driver.TestDirectory.make("rereads", of: "planted")
+	let shared = rereadsRuntime(made, target: driver.hostTarget())
+	let past = numberGiven(countVariable, otherwise: defaultPlantedSeeds)
+	var unseen = ""
+	var counts = ""
+	for plant in opt.RereadPlant.allCases 'plants'
+		if plant == opt.RereadPlant.unplanted then continue 'plants'
+		var wrong = 0 as Count
+		var found = 0 as Count
+		for seed in 0 upto past 'seeds'
+			let build = rereadsBuild(shared, made: made, seed: seed, plant: plant)
+			let (interpreted, _) = build.interpreted()
+			if faultText(interpreted, oracle: "interpreter") != "" then found = table.successor(found)
+			if faultText(build.native(made), oracle: "executable") != "" then wrong = table.successor(wrong)
+			removeBuilt(made, build: build)
+		end 'seeds'
+		counts = "{counts}rereads: {plant.name}: of {past} programs the interpreter's oracle fails {found} and the executable {wrong}\n"
+		if wrong == 0 and plant != opt.RereadPlant.addressNotUsed then unseen = "{unseen} {plant.name}"
+	end 'plants'
+	report(counts)
+	if unseen != "" then panic("rereads: no executable gives another output under the plants{unseen}")
+	made.ended()
+end 'the planted rules of what a write ends give an executable of some program of the family another output'
 
 // The loop as written fits the registers of each target or the compile refuses it, which this run's builds would show.
 test 'many programs of the family of reads made again compile for arm64, none refused for the registers'

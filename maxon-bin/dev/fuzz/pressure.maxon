@@ -1825,6 +1825,15 @@ let rereadBackEdgeChance = 30 as Count
 // How often a value read ahead of the hazard is used past it, of the field that the hazard writes where it writes one.
 let rereadEarlyChance = 50 as Count
 
+// How often, in a hundred, a stanza writes a spare field of the record it reads among its reads, where it may write it. The record's
+// pointer is then in a register where a value read of it is wanted again, so that the value can be read again from there.
+let rereadPointerHeldChance = 70 as Count
+
+// The fewest reads of a stanza between two such writes, and what may be added to it.
+let rereadHeldWriteLeast = 2 as Count
+
+let rereadHeldWriteExtra = 3 as Count
+
 // The most fields that the loop on a back edge reads in a turn.
 let rereadTurnFields = 8 as Count
 
@@ -2065,26 +2074,36 @@ type RereadsShape
 			base = RereadBase.viewed("look{n}")
 			ops.push(RereadOp.views("look{n}"))
 		end 'view'
+		var every = 0 as Count
+		match base 'writable'
+			lent or
+			held then every = self.writesEvery()
+			viewed(_) then break
+		end 'writable'
 		let kept = self.rng.atLeast(rereadHeldLeast, extra: rereadHeldExtra)
 		for i in 0 upto kept 'held'
 			ops.push(RereadOp.holds("a{n}x{i}", base: base.clone(), field: i))
 		end 'held'
 		for i in kept upto read 'first'
 			ops.push(RereadOp.folds(base.clone(), field: i))
+			self.holdPointer(base, every: every, place: i)
 		end 'first'
 		let touched = self.anyField()
-		let keepsEarly = self.rng.chance(rereadEarlyChance)
+		let keepsEarly = every > 0 or self.rng.chance(rereadEarlyChance)
 		if keepsEarly then ops.push(RereadOp.keeps("early{n}", base: base.clone(), field: touched))
 		self.hazard(base, n: n, field: touched)
 		let backwards = self.rng.chance(evenChance)
 		for i in 0 upto read 'second'
 			let field = try table.predecessor(read) - i otherwise panic("fuzz: a field below 0") if backwards else i
 			ops.push(RereadOp.folds(base.clone(), field: field))
+			self.holdPointer(base, every: every, place: i)
 		end 'second'
 		for i in 0 upto kept 'kept'
 			ops.push(RereadOp.foldsName("a{n}x{i}"))
 		end 'kept'
 		if keepsEarly then ops.push(RereadOp.foldsName("early{n}"))
+		// A write past the last use of a value read ahead of the hazard holds the pointer up to that use.
+		self.holdPointer(base, every: every, place: 0)
 		if self.rng.chance(rereadBackEdgeChance) then self.backEdge(base, n: n)
 	end 'stanza'
 
@@ -2103,7 +2122,7 @@ type RereadsShape
 		match hazard 'added'
 			nothing then return
 			storesRead then made.push(RereadOp.stores(base.clone(), field: field))
-			storesSpare then made.push(RereadOp.stores(base.clone(), field: try read + self.rng.pick(rereadSpareFields) otherwise panic("fuzz: a field past memory")))
+			storesSpare then made.push(RereadOp.stores(base.clone(), field: self.spareField()))
 			storesElsewhere then made.push(RereadOp.stores(elsewhere(base), field: field))
 			callWrites then made.push(RereadOp.calls(base.clone(), field: self.writerField(field)))
 			callReads then made.push(RereadOp.peeks(base.clone()))
@@ -2113,6 +2132,24 @@ type RereadsShape
 		if self.rng.chance(rereadOnPathChance) then ops.push(RereadOp.onPath("path{n}", span: made.count()))
 		ops.append(made)
 	end 'hazard'
+
+	// writesEvery is how many reads of a stanza stand between two writes of a spare field, or 0 where none is written.
+	function writesEvery(mutates self) returns Count
+		if not self.rng.chance(rereadPointerHeldChance) then return 0
+		return self.rng.atLeast(rereadHeldWriteLeast, extra: rereadHeldWriteExtra)
+	end 'writesEvery'
+
+	// spareField is one of the fields past those that a stanza reads one by one.
+	function spareField(mutates self) returns Count
+		return try read + self.rng.pick(rereadSpareFields) otherwise panic("fuzz: a field past memory")
+	end 'spareField'
+
+	// holdPointer writes a spare field of base at each place that every divides, and nowhere where every is 0.
+	function holdPointer(mutates self, base RereadBase, every Count, place Count)
+		if (try place mod every otherwise return) != 0 then return
+		let field = self.spareField()
+		ops.push(RereadOp.stores(base.clone(), field: field))
+	end 'holdPointer'
 
 	// writerField is the field, which a call is to write, whose function is then written.
 	function writerField(mutates self, field Count) returns Count

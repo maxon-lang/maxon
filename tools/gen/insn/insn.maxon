@@ -451,6 +451,15 @@ export type Form
 		return hasDef() and defRegister().access.holds(Access.write) and uses().count() == 0 and effects.isNone() and fixedUses.count() == 0 and fixedDefs.count() == 0 and clobbers.count() == 0 and not call and not ret and not patchField
 	end 'rematerializable'
 
+	// rereadable is whether the form loads its result from the memory that its operands address and does nothing else, so that a copy
+	// of it, where those hold what they held, reads the same place. One whose field refers to something reads no place of an operand's.
+	function rereadable(patchField bool) returns bool
+		if not hasDef() or not defRegister().access.holds(Access.write) or addressMask() == 0 then return false
+		if not effects.readsMemory or effects.writesMemory or effects.setsFlags or effects.readsFlags then return false
+		if registers.containsWhere(function(r Register) gives r.access.holds(Access.read) and not isAddressRegister(r)) then return false
+		return fixedUses.count() == 0 and fixedDefs.count() == 0 and clobbers.count() == 0 and not call and not ret and not patchField
+	end 'rereadable'
+
 	// checkAlloc refuses a form of the machine IR whose allocation columns contradict its operands or one another; remedy
 	// is what the refusal of a form no machine instruction holds says to do, where the table has a way.
 	export function checkAlloc(arch Arch, file target.RegisterFile, remedy Remedy) throws Problem
@@ -507,6 +516,7 @@ export type Form
 		m.ret = ret
 		m.patchField = patchField
 		m.rematerializable = rematerializable(patchField)
+		m.rereadable = rereadable(patchField)
 		m.setsFlags = effects.setsFlags
 		m.readsFlags = effects.readsFlags
 		m.readsMemory = effects.readsMemory

@@ -35,6 +35,13 @@ function mirForm(arch ast.TargetArch, x64 X64Form, arm64 Arm64Form) returns Form
 	end 'arch'
 end 'mirForm'
 
+// mirFormDef is a new register that the form of fn's own target defines from the uses b and c.
+function mirFormDef(mutates fn MirFunction, x64 X64Form, arm64 Arm64Form, b MReg, c MReg, aux Imm32, imm FullRangeInt) returns MReg
+	let d = mirGpr(fn)
+	fn.emit(newMachine(mirForm(fn.arch, x64: x64, arm64: arm64), a: d, b: b, c: c, aux: aux, imm: imm))
+	return d
+end 'mirFormDef'
+
 // From mirConst to mirSplit the emitters write the forms of fn's own target, so a shape is built once for both.
 function mirConst(mutates fn MirFunction, value FullRangeInt) returns MReg
 	return match fn.arch 'arch'
@@ -385,8 +392,13 @@ function linkX64Functions(mutates p ast.Project, fns MirFunctionList, entry ast.
 	u.asm.endLabels()
 	var units = UnitList.create(0)
 	units.push(u)
-	return accepted(linkProgram(p, modules: units, ready: testReady(testTarget(p), count: false), entry: ast.funcLinkName(p, fid: entry), options: RuntimeOptions.make(false), mapsSymbols: false, describes: false, foreignParts: ForeignParts.create(0)))
+	return linkUnits(p, units: units, entry: entry)
 end 'linkX64Functions'
+
+// linkUnits links encoded units with the entry stub and the test runtime.
+function linkUnits(mutates p ast.Project, consumes units UnitList, entry ast.FuncID) returns Linked
+	return accepted(linkProgram(p, modules: units, ready: testReady(testTarget(p), count: false), entry: ast.funcLinkName(p, fid: entry), options: RuntimeOptions.make(false), mapsSymbols: false, describes: false, foreignParts: ForeignParts.create(0)))
+end 'linkUnits'
 
 // linkAndRun links allocated functions (linkX64Functions) and runs the executable. The functions are x64's code, which only an
 // x64 host runs: on another host they are linked into an executable of x64 Linux, which holds them to the link, and not run.

@@ -356,6 +356,32 @@ export type Selector
 		mir.emit(x)
 	end 'emit'
 
+	// withdrawMoved takes the mark (MirFunction.rereads) from each value that the code written from `from` on reads, for the instruction
+	// at at of block b or its terminator, where that one does not read the value itself. Such a read was moved there, as into the reader of
+	// what was fused or into a slow arm, past instructions that the mark does not answer for. It looks at the code and not at the helpers
+	// that move reads, so that none can be left out. Most instructions read no marked value, and cost a look at their registers.
+	function withdrawMoved(mutates self, f ir.IrFunction, b Count, at Count, from Count)
+		if mir.rereads.count() == 0 then return
+		var listed = false
+		for k in from upto mir.instrs.count() 'written'
+			if not mir.mayReadMarked(mir.instrAt(k)) then continue 'written'
+			if not listed 'reads'
+				listed = true
+				reads.clear()
+				if at == f.blockAt(b).endAt 'term'
+					ir.termReads(f, t: f.blockAt(b).term, out: reads)
+				end 'term' else 'instr'
+					ir.instrReads(f, x: f.instrAt(at), out: reads)
+				end 'instr'
+			end 'reads'
+			allocator.spiller.ops.gather(mir, x: mir.instrAt(k), convs: allocator.spiller.convs)
+			for i in 0 upto allocator.spiller.ops.readLen 'reads'
+				let v = vregIndex(allocator.spiller.ops.readAt(i))
+				if mir.isReread(v) and not reads.contains(ir.regOf(v)) then withdrawReread(mir.rereads, v: v)
+			end 'reads'
+		end 'written'
+	end 'withdrawMoved'
+
 	function newTemp(mutates self) returns MReg
 		return mir.newVReg(RegClass.gpr)
 	end 'newTemp'
@@ -2551,6 +2577,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.mir.keepsSpans = f.keepsSpans or rule.traces()
 	sel.classes.choose(f, fn: sel.mir)
 	sel.mir.lengthened = f.lengthened.clone()
+	sel.mir.rereads = f.rereads.clone()
 	sel.pairStrings(f)
 	match sel.arch 'arch'
 		x64 then sel.sharedWords.clear()
@@ -2590,16 +2617,20 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 			sel.takeNotes.boundary(sel.mir, block: i, at: k)
 			if anchored and k > first then sel.anchors.note(sel.mir, at: k)
 			sel.mir.pos = originSpan(f.instrAt(k).origin()) if rule.traces() else ir.spanAt(f, k: k)
+			let written = sel.mir.instrs.count()
 			sel.makeDueWords(i, at: k)
 			if not table.itemAt(sel.latePlaces, at: k) then selectInstruction(sel, fn: f, ins: f.instrAt(k))
+			sel.withdrawMoved(f, b: i, at: k, from: written)
 		end 'instrs'
 		sel.irAt = f.blocks.get(i).endAt
 		sel.takeNotes.boundary(sel.mir, block: i, at: sel.irAt)
 		if anchored then sel.anchors.noteEnd(sel.mir, block: i)
 		sel.mir.pos = originSpan(f.blockAt(i).origin) if rule.traces() else ir.termSpanAt(f, b: i)
+		let ended = sel.mir.instrs.count()
 		sel.makeDueWords(i, at: f.blocks.get(i).endAt)
 		if anchored then sel.anchors.openTerm(f, b: i)
 		selectTerminator(sel, fn: f, ins: f.blocks.get(i).term)
+		sel.withdrawMoved(f, b: i, at: f.blocks.get(i).endAt, from: ended)
 		if anchored 'placed'
 			sel.anchors.closeTerm()
 			sel.anchors.noteTerm(sel.mir, block: i)

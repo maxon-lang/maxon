@@ -16,7 +16,7 @@ relieves the pressure — but only where doing so is FREE, i.e. COLD. Where a
 loop genuinely needs more registers than exist, that is a hot spill, and the compiler
 refuses it (the `E5001` diagnostic); it does not silently emit slow code.
 
-Three mechanisms, in order of preference:
+Its mechanisms, in order of preference:
 
 ### Rematerialization (constants are free)
 
@@ -24,6 +24,13 @@ An integer constant (`movRegImm` / `movRegImm32`) that would otherwise occupy a
 register across a high-pressure region is **rematerialized** — re-emitted at each use
 with a fresh value, never held in a register across the gap and never stored to
 memory. It is always preferred over spilling a real value, because it costs nothing.
+
+### Reading a value again from its place
+
+A value that the program read from a field, a slot or an element, and whose place nothing on the way to its uses writes or ends, needs
+no store either: where it finds no register it is **read again from its place** before each use, as long as what addresses the place
+is in a register there, or can itself be read again. It is decided after everything else, so it changes neither what leaves its
+register before the `E5001` test nor which loops are refused.
 
 ### Cold spilling around a loop (the signature case)
 

@@ -71,7 +71,7 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   decided for each loop and register class: a hot loop is refused only where its own code is over the target's
   full pool of the class in the optimized form and in the source form (the rule, and the origins that tell one
   loop's code in the two forms, are in `docs/COMPILER.md`, "E5001 and the optimizations"). A point counts only where
-  the program does work (`isProgramWork`): spilling's stores, reloads and restores, copies, constants, unconditional
+  the program does work (`isProgramWork`): spilling's stores, reloads, restores and values read again from their places, copies, constants, unconditional
   jumps and coverage counters only keep or pass on values, which count where an instruction of the program needs them.
   `refuseHotLoops` (`maxon-bin/backend/pressure.maxon`) makes one `PressureRefusal` per loop nest and class, reported at
   the function's declaration: the message asks for at least as many values to be removed as there are registers over at
@@ -113,6 +113,13 @@ skipping and a safety cap `roundLimit(fn) = fn.blocks.count() + 64`. Victims are
 Constants matching the generated `rematerializable(form)` table (`isRematerializable` in `machine.maxon`,
 e.g. `MovRegImm32`, `MovRegImm32Signed`, `MovRegImm64` on x64 and arm64 immediate forms) are rematerialized
 instead of spilled, and cold blocks are bracketed with `spill`/`restore` during spilling.
+
+After the last split `rereadPlaces` (`maxon-bin/backend/reread.maxon`) turns the reloads of a value into copies of the load that made it
+(`MKind.reread`) and deletes its store. The value has a mark in `MirFunction.rereads`, which says that its place holds it still at every
+use, its load is of a form of the generated `rereadable(form)` table, and at every reload the registers that the load reads are in
+registers, or the one that is not can be read again first, which one reload of a value may need. The innermost loop of each reload holds
+the store too, so that the store that goes ran at least as often. It is all of a value's reloads or none, and no mark changes which
+value leaves its register. See "Liveness, spilling and E5001" in `docs/COMPILER.md`.
 
 Spill slot sizes (`maxon-bin/backend/mir.maxon`): 1 word (8 bytes) for GPRs, 2 words (16 bytes, even-aligned)
 for 128-bit `xmm`, and 4 words (32 bytes, even-aligned) for 256-bit wide `ymm`.

@@ -4069,3 +4069,52 @@ Where the sides of a branch only choose a value, or update one, the code has no 
 **The compiler's own build.** The pass first cost it 2.4% more instructions: a whole fold after each of its turns, and lists and loop facts made for functions that hold no branch to convert. It judges a branch from the terminators first now and folds once, and every fold tries only the rules of its own operator. Counted with callgrind, one thread, both compilers built by one seed, a build of `maxon-bin` takes 252.1 thousand million instructions against 254.0 without the pass. Against a compiler with the cheaper folds and no pass, the pass costs 1.03% on a build of `tools/convert`.
 
 The benchmark `tests/bench/conditional-choices.maxon` holds these loops.
+
+### Result — 2027-01-01, a value read from a place that finds no register is read again from the place (#1253)
+
+What the store forwarding of #947 left: a merged read that finds no register was stored to the frame and loaded from there. Where nothing on the way to its
+uses writes or ends its place, register allocation now repeats the load instead, with no store, and where the address of the record has left its
+register too, it reads that again first, once for each stretch of reads.
+
+The instructions of the loop of the programs of its entry, which read L fields, store another and read the L again, a turn, read in the code
+as compiled for each target, without the loop step of #947, which takes these reads out of the loop and leaves this change nothing to do in them; "held" is how many values of its own the loop holds over the store:
+
+| Loop | Target | frame stores before | frame loads before | frame stores and loads after | loads of the record and of its address after |
+|---|---|---|---|---|---|
+| L = 8, 8 held | x64 | 8 | 8 | 0 | 18 |
+| L = 12, 8 held | x64 | 12 | 15 | 0 | 29 |
+| L = 16, 8 held | x64 | 16 | 23 | 0 | 41 |
+| L = 18, 8 held | x64 | 18 | 27 | 0 | 47 |
+| L = 24, 8 held | x64 | 24 | 39 | 0 | 65 |
+| L = 12, 12 held | arm64 | 6 | 6 | 0 | 20 |
+| L = 16, 16 held | arm64 | 14 | 14 | 0 | 32 |
+| L = 18, 18 held | arm64 | 18 | 18 | 0 | 38 |
+| L = 24, 8 held | arm64 | 14 | 14 | 0 | 40 |
+
+On x64 the loads are more than the 2L + 1 that the program asks for: the address of the record is the one value that may leave its register
+while the first fields are read, so it is read again at L - 8 of them, and once more before the second reads.
+
+Where it pays is one kind of loop. 28 more programs were measured, in which the reads may not simply leave the loop, compiled with the loop
+step of #947 (a read leaves a loop whose stores do not touch what it reads), with this change and without it, on x64 Linux, on one core of a
+busy machine, picoseconds a turn, the smallest of five runs taken in turn. The loops hold 8 values of their own:
+
+| Loop | L | Without | With | |
+|---|---|---|---|---|
+| a call that may write the record follows the second reads | 8 | 5694 | 5410 | 5% faster |
+| the same | 12 | 8219 | 7083 | 14% faster |
+| the same | 16 | 10188 | 9047 | 11% faster |
+| the same | 24 | 15413 | 14710 | 5% faster |
+
+The other 24 programs are the same to the byte: the record is another one each turn (the next of an array, in place or boxed, or the one
+that a record names), a field that was read is written later in the turn or on a rare path, and a step of particles, a lexer, a product of
+matrices and a double round of ChaCha. In the array of boxed records the address of the record and that of the array are both in no register, so
+the fields go by way of the frame as before. In the compiler itself the change takes 39 of 89025 stores to the frame and 49 of 245712 loads from
+it.
+
+On x64 Windows (Ryzen 7 5800X), compiled without that loop step on either side, the four loops with a call take 9%, 13%, 4% and 17% less time at L of
+8, 12, 16 and 24, the third within a wide spread. On arm64 (Apple M3, with the loop step, on a busy machine) they change by 1.5% at most, which is
+noise there: the gain is x64's. A build of the compiler takes 0.46% more instructions.
+
+Two rules keep it from costing anything. A value goes over only where its store runs at least as often as its reloads: reads that had left
+the loop, and were read again in it, made the loops that write a field late 7 to 8% slower at L of 12 and 16. And no mark chooses what leaves a register:
+taking marked values first spared the product of matrices 3 stores and 3 loads and cost it 22 loads, and made no loop measured here faster.
