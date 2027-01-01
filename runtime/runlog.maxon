@@ -1,7 +1,7 @@
 // The run log: each run of a green thread on a processor as a run segment (the runSegment rows), from the switch
-// onto it to the switch back, Go's traceGoStart to traceGoStop, or to the monitor's take of the processor from a blocking call,
+// onto it to the switch back, Go's traceLocker.GoStart to traceLocker.GoStop, or to the monitor's take of the processor from a blocking call,
 // Go's ProcSteal, each task's span as a task record, Go's runtime/trace task events, and each share of a parallel loop that a
-// helper ran as a share record, Go's traceGoCreate, which names the goroutine that made one. `--trace` lays its lanes by them: a
+// helper ran as a share record, Go's traceLocker.GoCreate, which names the goroutine that made one. `--trace` lays its lanes by them: a
 // lane is a processor. A processor's buffer (Go's traceBuf) is written only by what holds the processor (execute, exitBlocking's
 // take of an idle one or of its own back from another's call, a task's green thread, the monitor's retake), each write inside the
 // processor's write flag (Go's m.trace.writing), so it takes no lock; a full one goes on the scheduler's list under its lock, as
@@ -98,7 +98,7 @@ function runLogShareStart() returns Count
 end 'runLogShareStart'
 
 // runLogShare records the share that the running green thread ran from start of a loop of the green thread caller, whose id
-// names it as Go's traceGoCreate names the goroutine that made one, by which a trace gives a child the task of its creator.
+// names it as Go's traceLocker.GoCreate names the goroutine that made one, by which a trace gives a child the task of its creator.
 // The helper records it, not the caller, since a helper has no green thread until a processor takes its part.
 function runLogShare(caller __Address, start Count)
 	runLogSpan(runKindShare, subject: __Raw.loadWordAt(caller, offset: greenIdOffset), start: start, finish: monotonicNanos())
@@ -118,7 +118,7 @@ function runLogSpan(kind Count, subject Count, start Count, finish Count)
 	runWriteGive(proc)
 end 'runLogSpan'
 
-// runLogOpen opens the segment of g's run on the processor from now, Go's traceGoStart.
+// runLogOpen opens the segment of g's run on the processor from now, Go's traceLocker.GoStart.
 function runLogOpen(scheduler __Address, proc __Address, g __Address)
 	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
 	let segment = runRecordNew(scheduler, proc: proc, g: g, kind: runKindRun, start: monotonicNanos())
@@ -126,7 +126,7 @@ function runLogOpen(scheduler __Address, proc __Address, g __Address)
 	runWriteGive(proc)
 end 'runLogOpen'
 
-// runLogClose ends the processor's open segment now, Go's traceGoStop, or ProcSteal where the monitor takes the processor from
+// runLogClose ends the processor's open segment now, Go's traceLocker.GoStop, or ProcSteal where the monitor takes the processor from
 // a blocking call: the green thread runs on there with no processor, and opens a segment again on the one it takes back.
 function runLogClose(scheduler __Address, proc __Address)
 	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
