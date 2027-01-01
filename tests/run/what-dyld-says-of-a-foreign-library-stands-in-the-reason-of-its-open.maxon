@@ -1,0 +1,135 @@
+// What dyld says of a file that it refuses stands in the reason of an open, where only dyld knows which file that is: one in the directories of
+// its variables, each of them, and one by a path that starts at the executable. A directory beside the program that has the library's name
+// ends the search there, which is said of that directory and not of a good library in DYLD_LIBRARY_PATH. The program under test is a copy of
+// this one in a directory of its own, started in another one.
+// with: foreigners
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: library_search
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: executable
+//> a directory beside the program, a good library in DYLD_LIBRARY_PATH: <top>/home/mx-told.dylib is not a file
+//> a path from the executable: the refused file named: true, its cause: true, a file denied that is there: false
+//> a framework in DYLD_FRAMEWORK_PATH: the refused file named: true, its cause: true, a file denied that is there: false
+//> two that are refused in DYLD_LIBRARY_PATH: the refused file named: true, its cause: true, a file denied that is there: false
+//> the second of them named: true
+//> left behind: 0
+
+foreign type Bare has library "mx-told.dylib"
+	foreign function which_copy() returns CInt
+end 'Bare'
+
+foreign type FromExecutable has library "@executable_path/../Frameworks/mx-told.dylib"
+	foreign function which_copy() returns CInt
+end 'FromExecutable'
+
+foreign type Framework has library "MxTold.framework/MxTold"
+	foreign function which_copy() returns CInt
+end 'Framework'
+
+let childDeadlineMs = 8000 as WaitDeadlineMs
+
+let programName = "program"
+
+let libraryName = "mx-told.dylib"
+
+let barePart = "bare"
+
+let executablePart = "executable"
+
+let frameworkPart = "framework"
+
+function why(e ForeignOpenError) returns String
+	return match e 'error'
+		libraryNotFound(_, reason) gives reason.clone()
+		symbolNotFound or
+		workerNotStarted gives openText(e)
+	end 'error'
+end 'why'
+
+// asPart is what the program under test does: the open that its first argument names, with the variable of the second set to the third.
+function asPart(part String, variable String, value String) returns String
+	try Process.setEnvironmentVariable(variable, value: value) otherwise panic("{variable} was not set")
+	if part == executablePart 'executable'
+		var c = try FromExecutable.open() otherwise (e) 'failed'
+			return why(e)
+		end 'failed'
+		c.close()
+		return "opened"
+	end 'executable'
+	if part == frameworkPart 'framework'
+		var c = try Framework.open() otherwise (e) 'failed'
+			return why(e)
+		end 'failed'
+		c.close()
+		return "opened"
+	end 'framework'
+	var c = try Bare.open() otherwise (e) 'failed'
+		return why(e)
+	end 'failed'
+	c.close()
+	return "opened"
+end 'asPart'
+
+// told is what the program under test says, with the directory of the test as `<top>`, which macOS has a link to.
+function told(top FilePath, part String, variable String, value String) returns String
+	let program = top.join("home").join(programName)
+	let out = try MxSubprocess.run(Executable.path(program), arguments: [part.clone(), variable.clone(), value.clone()], deadline: childDeadlineMs, workingDirectory: WorkingDirectory.at(top.join("here"))) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "{out.stdout}{out.stderr}".replace("/private{top.path}", with: "<top>").replace(top.path, with: "<top>")
+end 'told'
+
+// named is whether a reason has dyld's entry of a file, by the end of its path.
+function named(reason String, file String) returns bool
+	return reason.contains("{file}' (")
+end 'named'
+
+function refused(reason String, file String, cause String) returns String
+	return "the refused file named: {named(reason, file: file)}, its cause: {reason.contains(cause)}, a file denied that is there: {reason.contains("no such file at ")}"
+end 'refused'
+
+// ofAnother is a library for a processor which no program under test has: the magic number and the processor x86_64, its kind, a library, and no load commands.
+function ofAnother() returns ByteArray
+	var image = ByteArray.create(0)
+	image.appendWord64(0x01000007FEEDFACF)
+	image.appendWord64(0x0000000600000003)
+	for _ in 0 upto 510 'words'
+		image.appendWord64(0)
+	end 'words'
+	return image
+end 'ofAnother'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 'part'
+		print("{asPart(args.get(1), variable: args.get(2), value: args.get(3))}")
+		return 0
+	end 'part'
+	let top = try Directory.createTemporary("mx-dyld-told-*") otherwise panic("no directory to work in")
+	let home = top.join("home")
+	programCopied(home, name: programName)
+	try Directory.createAll(top.join("here")) otherwise panic("no directory to start in")
+	let good = top.join("good")
+	writtenLibrary(good, name: libraryName, image: dylibOf(3))
+	try Directory.createAll(home.join(libraryName)) otherwise panic("no directory of the library's name")
+	print("a directory beside the program, a good library in DYLD_LIBRARY_PATH: {told(top, part: barePart, variable: searchVariable, value: good.path)}\n")
+	if Directory.removeTree(home.join(libraryName)).count() != 0 then panic("the directory was not removed")
+	let another = "incompatible architecture"
+	writtenLibrary(top.join("Frameworks"), name: libraryName, image: ofAnother())
+	print("a path from the executable: {refused(told(top, part: executablePart, variable: searchVariable, value: ""), file: "/Frameworks/{libraryName}", cause: another)}\n")
+	let frameworks = top.join("frameworks-of-the-variable")
+	writtenLibrary(frameworks.join("MxTold.framework"), name: "MxTold", image: ofAnother())
+	print("a framework in DYLD_FRAMEWORK_PATH: {refused(told(top, part: frameworkPart, variable: "DYLD_FRAMEWORK_PATH", value: frameworks.path), file: "<top>/frameworks-of-the-variable/MxTold.framework/MxTold", cause: another)}\n")
+	let first = top.join("first")
+	let second = top.join("second")
+	writtenLibrary(first, name: libraryName, image: ofAnother())
+	writtenLibrary(second, name: libraryName, image: ofAnother())
+	let both = told(top, part: barePart, variable: searchVariable, value: "{first.path}:{second.path}")
+	print("two that are refused in DYLD_LIBRARY_PATH: {refused(both, file: "<top>/first/{libraryName}", cause: another)}\n")
+	print("the second of them named: {named(both, file: "<top>/second/{libraryName}")}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

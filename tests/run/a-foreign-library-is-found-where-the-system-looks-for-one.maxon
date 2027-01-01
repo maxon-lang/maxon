@@ -65,13 +65,13 @@
 
 	let currentOnlyDue = "1"
 
-	let nowhereDue = "libraryNotFound(mx-which.dll, os error 126)"
+	let nowhereDue = "libraryNotFound(mx-which.dll, mx-which.dll is missing)"
 
 	let systemNameDue = "symbolNotFound(which_copy)"
 
-	let refusesDue = "libraryNotFound(mx-refuses.dll, os error 1114)"
+	let refusesDue = "libraryNotFound(mx-refuses.dll, mx-refuses.dll is refused)"
 
-	let faultsDue = "libraryNotFound(mx-faults.dll, os error 1114)"
+	let faultsDue = "libraryNotFound(mx-faults.dll, mx-faults.dll is refused)"
 
 	let failsDue = "workerNotStarted(the worker process crashed with code 3221226505 while it loaded the library 'mx-fails.dll')"
 
@@ -80,6 +80,9 @@
 	let lookupDue = "workerNotStarted(the worker process crashed with code 3221226505 while it looked up a function)"
 
 	let faultsNamed = faultsName
+
+	// What is said of a library in the current directory that ends its load by ERROR_DLL_INIT_FAILED.
+	let refusal = "the system finds one that refused to start (os error 1114)"
 #else
 	let whichName = "mx-which.so"
 
@@ -112,6 +115,8 @@
 
 	// What the loader is missing for the library that it cannot complete, which needs it.
 	let faultsNamed = "libmx-nowhere.so"
+
+	let refusal = "invalid ELF header"
 
 	let currentOnlyDue = "libraryNotFound(mx-which.so, mx-which.so is missing)"
 
@@ -194,27 +199,22 @@ let failed = -1
 
 #if os(Windows)
 	let lowerA = 97
-
-	// openSays is what an open that failed says.
-	function openSays(e ForeignOpenError, named String) returns String
-		return openText(e)
-	end 'openSays'
-#else
-	// openSays is what an open that failed says, with the loader's text, which differs between C libraries, as what it says of one
-	// library: whether that one is missing, or else refused.
-	function openSays(e ForeignOpenError, named String) returns String
-		return match e 'error'
-			libraryNotFound(name, reason) gives "libraryNotFound({name}, {saidOf(reason, named: named)})"
-			symbolNotFound(_) gives openText(e)
-			workerNotStarted(_) gives openText(e)
-		end 'error'
-	end 'openSays'
-
-	function saidOf(reason String, named String) returns String
-		if not reason.contains("{named}: ") then return reason.clone()
-		return "{named} is {"missing" if reason.contains("No such file or directory") else "refused"}"
-	end 'saidOf'
 #endif
+
+// openSays is what an open that failed says, with a reason, which has the directories of the run, as what it says of one library: whether that
+// one is missing, or else refused.
+function openSays(e ForeignOpenError, named String) returns String
+	return match e 'error'
+		libraryNotFound(name, reason) gives "libraryNotFound({name}, {saidOf(reason, named: named)})"
+		symbolNotFound(_) gives openText(e)
+		workerNotStarted(_) gives openText(e)
+	end 'error'
+end 'openSays'
+
+function saidOf(reason String, named String) returns String
+	if reason.contains("; the system finds none") or reason.startsWith("{named}: ") and reason.endsWith("No such file or directory") then return "{named} is missing"
+	return "{named} is refused" if reason.endsWith(refusal) else reason.clone()
+end 'saidOf'
 
 function bare() returns String
 	var c = try Bare.open() otherwise (e) 'failed'

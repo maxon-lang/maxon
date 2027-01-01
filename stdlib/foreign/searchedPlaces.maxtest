@@ -1,0 +1,123 @@
+// The systems that have a worker (runtime/foreign.maxon). Each test asks for the words of every system, on any of them.
+#if os(Windows) or os(Linux) or os(macOS)
+	let glibcAbsent = "libtwo.so: cannot open shared object file: No such file or directory"
+
+	test 'a library that is nowhere is told by the places that the program knows, and the system has the rest'
+		expectRefusal(Loader.windows, name: "two", look: nothingThere, text: "", code: 126, reason: "no such file in the program's directory (C:\\app) or in the current directory (C:\\work); the system finds none, or not all that it needs (os error 126)")
+		expectRefusal(Loader.linux, name: "libtwo.so", look: nothingThere, text: glibcAbsent, code: 0, reason: "no such file in the program's directory (/app); the system finds none")
+		expectRefusal(Loader.linux, name: "libtwo.so", look: nothingThere, text: "Error loading shared library libtwo.so: No such file or directory", code: 0, reason: "no such file in the program's directory (/app); the system finds none")
+		expectRefusal(Loader.macos, name: "libtwo.dylib", look: nothingThere, text: "dlopen(libtwo.dylib, 0x0006): tried: '/first/libtwo.dylib' (no such file), 'libtwo.dylib' (no such file), '/usr/lib/libtwo.dylib' (no such file, not in dyld cache)", code: 0, reason: "no such file in the program's directory (/app) or in the current directory (/work); the system finds none")
+		expectRefusal(Loader.macos, name: "libtwo.dylib", look: nothingThere, text: "dlopen(libtwo.dylib, 0x0006): tried: '/usr/lib/libtwo.dylib' (no such file, not in dyld cache)", code: 0, reason: "no such file in the program's directory (/app); the system finds none")
+	end 'a library that is nowhere is told by the places that the program knows, and the system has the rest'
+
+	test 'a name that is a path is told by the file that it names'
+		expectRefusal(Loader.windows, name: "D:/two", look: nothingThere, text: "", code: 126, reason: "no such file at D:/two.dll")
+		expectRefusal(Loader.windows, name: "lib\\two", look: nothingThere, text: "", code: 126, reason: "no such file in the program's directory (C:\\app) or in the current directory (C:\\work); the system finds none, or not all that it needs (os error 126)")
+		expectRefusal(Loader.linux, name: "./libtwo.so", look: nothingThere, text: "./libtwo.so: cannot open shared object file: No such file or directory", code: 0, reason: "no such file at /work/libtwo.so")
+		expectRefusal(Loader.macos, name: "/lib/libtwo.dylib", look: nothingThere, text: "dlopen(/lib/libtwo.dylib, 0x0006): tried: '/lib/libtwo.dylib' (no such file)", code: 0, reason: "no such file at /lib/libtwo.dylib")
+	end 'a name that is a path is told by the file that it names'
+
+	test 'a path that the loader alone resolves is told in its words'
+		expectWords(Loader.macos, name: "@executable_path/libtwo.dylib", text: "dlopen(@executable_path/libtwo.dylib, 0x0006): tried: '/app/libtwo.dylib' (no such file)")
+		expectWords(Loader.linux, name: "$ORIGIN/libtwo.so", text: "$ORIGIN/libtwo.so: cannot open shared object file: No such file or directory")
+		expectWords(Loader.linux, name: "$ORIGIN/libtwo.so", text: "/app/libtwo.so: invalid ELF header")
+	end 'a path that the loader alone resolves is told in its words'
+
+	test 'a file that Windows refuses beside the program is told with the code, and one elsewhere as the system has it'
+		expectRefusal(Loader.windows, name: "two.dll", look: fileBeside, text: "", code: 126, reason: "C:\\app\\two.dll needs a library that is not found (os error 126)")
+		expectRefusal(Loader.windows, name: "two.dll", look: fileBeside, text: "", code: 193, reason: "C:\\app\\two.dll is no library that this program can load (os error 193)")
+		expectRefusal(Loader.windows, name: "two.dll", look: fileBeside, text: "", code: 1114, reason: "C:\\app\\two.dll refused to start (os error 1114)")
+		expectRefusal(Loader.windows, name: "two.dll", look: otherBeside, text: "", code: 193, reason: "C:\\app\\two.dll is built for x86, and the program for {hostProcessor()}")
+		expectRefusal(Loader.windows, name: "two.dll", look: folderBeside, text: "", code: 126, reason: "C:\\app\\two.dll is not a file; the system finds none, or not all that it needs (os error 126)")
+		expectRefusal(Loader.windows, name: "two.dll", look: nothingThere, text: "", code: 1114, reason: "no such file in the program's directory (C:\\app); the system finds one that refused to start (os error 1114)")
+		expectRefusal(Loader.windows, name: "two.dll", look: nothingThere, text: "", code: 5, reason: "no such file in the program's directory (C:\\app); the system did not load it (os error 5)")
+		expectRefusal(Loader.windows, name: "two.dll", look: fileInCurrent, text: "", code: 126, reason: "no such file in the program's directory (C:\\app); the system finds none, or not all that it needs (os error 126)")
+	end 'a file that Windows refuses beside the program is told with the code, and one elsewhere as the system has it'
+
+	test 'the loader of Linux is not contradicted where it names a file, and says nothing of one of another processor'
+		expectRefusal(Loader.linux, name: "libtwo.so", look: otherBeside, text: glibcAbsent, code: 0, reason: "/app/libtwo.so is built for x86, and the program for {hostProcessor()}; the system finds none")
+		expectRefusal(Loader.linux, name: "libtwo.so", look: fileBeside, text: glibcAbsent, code: 0, reason: glibcAbsent)
+		expectWords(Loader.linux, name: "libtwo.so", text: "./libtwo.so: invalid ELF header")
+		expectWords(Loader.linux, name: "libtwo.so", text: "libone.so: cannot open shared object file: No such file or directory")
+		expectWords(Loader.linux, name: "libtwo.so", text: "Error loading shared library libone.so: No such file or directory (needed by /app/libtwo.so)")
+	end 'the loader of Linux is not contradicted where it names a file, and says nothing of one of another processor'
+
+	test 'what dyld says of a file is told whole'
+		let twoBad = "dlopen(libtwo.dylib, 0x0006): tried: '/first/libtwo.dylib' (not a mach-o file), '/second/libtwo.dylib' (not a mach-o file), 'libtwo.dylib' (no such file)"
+		expectRefusal(Loader.macos, name: "libtwo.dylib", look: nothingThere, text: twoBad, code: 0, reason: "no such file in the program's directory (/app); {twoBad}")
+		expectWords(Loader.macos, name: "libtwo.dylib", text: "dlopen(/app/libtwo.dylib, 0x0006): tried: '/app/libtwo.dylib' (no such file)")
+		expectWords(Loader.macos, name: "libtwo.dylib", text: "/app/libtwo.dylib is not a file")
+		let needing = "dlopen(/lib/libtwo.dylib, 0x0006): Library not loaded: @rpath/libone.dylib\n  Referenced from: <4C4C44F5> /lib/libtwo.dylib\n  Reason: tried: '/lib/libone.dylib' (no such file)"
+		expectWords(Loader.macos, name: "/lib/libtwo.dylib", text: needing)
+		expectWords(Loader.macos, name: "/lib/libtwo.dylib", text: "dlopen(/lib/libtwo.dylib, 0x0006): tried: '/first/libtwo.dylib' (no such file), '/second/libt")
+	end 'what dyld says of a file is told whole'
+
+	test 'a library that a static library needs is told by the code of Windows'
+		expectText(partLibraryRefused(126), expected: "the system finds none, or not all that it needs (os error 126)")
+		expectText(partLibraryRefused(5), expected: "the system did not load it (os error 5)")
+	end 'a library that a static library needs is told by the code of Windows'
+
+	test 'the processor of a file is read from the header of an ELF file and of a PE file, and no other file has one'
+		var elf = ByteArray.create(0)
+		elf.appendWord64(0x010102464C457F)
+		elf.appendWord64(0)
+		elf.appendWord64(0xB70003)
+		expectText(try processorOf(elf) otherwise "none", expected: "arm64")
+		var pe = ByteArray.create(0)
+		pe.appendWord64(0x5A4D)
+		for _ in 1 to 7 'words'
+			pe.appendWord64(0)
+		end 'words'
+		pe.appendWord64(0x866400004550)
+		// The word at the offset 0x3C says where the header of the PE file starts.
+		try pe.set(0x3C, value: 64) otherwise panic("the header is short")
+		expectText(try processorOf(pe) otherwise "none", expected: "x64")
+		expectText(try processorOf("MZ".toByteArray()) otherwise "none", expected: "none")
+		expectText(try processorOf("this is no library".toByteArray()) otherwise "none", expected: "none")
+	end 'the processor of a file is read from the header of an ELF file and of a PE file, and no other file has one'
+
+	function nothingThere(_ String) returns PlaceHolds
+		return PlaceHolds.nothing
+	end 'nothingThere'
+
+	function fileBeside(file String) returns PlaceHolds
+		return PlaceHolds.file if isBeside(file) else PlaceHolds.nothing
+	end 'fileBeside'
+
+	function otherBeside(file String) returns PlaceHolds
+		return PlaceHolds.ofProcessor("x86") if isBeside(file) else PlaceHolds.nothing
+	end 'otherBeside'
+
+	function folderBeside(file String) returns PlaceHolds
+		return PlaceHolds.noFile if isBeside(file) else PlaceHolds.nothing
+	end 'folderBeside'
+
+	function fileInCurrent(file String) returns PlaceHolds
+		return PlaceHolds.nothing if isBeside(file) else PlaceHolds.file
+	end 'fileInCurrent'
+
+	function isBeside(file String) returns bool
+		return file.startsWith("/app/") or file.startsWith("C:\\app\\")
+	end 'isBeside'
+
+	function surroundingsOf(loader Loader) returns Surroundings
+		return match loader 'loader'
+			windows gives Surroundings.of("C:\\app", current: "C:\\work")
+			linux or
+			macos gives Surroundings.of("/app", current: "/work")
+		end 'loader'
+	end 'surroundingsOf'
+
+	// expectWords asks for the loader's text as it is.
+	function expectWords(loader Loader, name String, text String)
+		expectRefusal(loader, name: name, look: nothingThere, text: text, code: 0, reason: text)
+	end 'expectWords'
+
+	function expectRefusal(loader Loader, name String, look LookAt, text String, code Count, reason String)
+		expectText(refusalText(loader, name: name, around: surroundingsOf(loader), look: look, text: text, code: code), expected: reason)
+	end 'expectRefusal'
+
+	function expectText(found String, expected String)
+		if found != expected then panic("the text is \"{found}\" for \"{expected}\"")
+	end 'expectText'
+#endif

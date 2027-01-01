@@ -1,0 +1,90 @@
+// What the loader of Linux says of a file that it refuses stands in the reason of an open, where only the loader knows which file that is: one
+// by an entry of LD_LIBRARY_PATH that is empty, which is the current directory, by one after a `;`, by one with $ORIGIN, and one by a path that
+// starts with it. The program under test is a copy of this one in a directory of its own, started in another one.
+// with: foreigners
+// with: sharedobjects
+// with: recorded_c
+// with: library_search
+// with: library_code
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: executable
+//> an empty entry of LD_LIBRARY_PATH: mx-told.so: invalid ELF header
+//> an entry after a ';': <top>/listed/mx-told.so: invalid ELF header
+//> an entry with $ORIGIN: <top>/home/listed/mx-told.so: invalid ELF header
+//> a path with $ORIGIN: <top>/home/lib/mx-told.so: invalid ELF header
+//> left behind: 0
+
+foreign type Bare has library "mx-told.so"
+	foreign function which_copy() returns CInt
+end 'Bare'
+
+foreign type FromOrigin has library "$ORIGIN/lib/mx-told.so"
+	foreign function which_copy() returns CInt
+end 'FromOrigin'
+
+let childDeadlineMs = 8000 as WaitDeadlineMs
+
+let programName = "program"
+
+let libraryName = "mx-told.so"
+
+let barePart = "bare"
+
+let originPart = "origin"
+
+function why(e ForeignOpenError) returns String
+	return match e 'error'
+		libraryNotFound(_, reason) gives reason.clone()
+		symbolNotFound or
+		workerNotStarted gives openText(e)
+	end 'error'
+end 'why'
+
+// asPart is what the program under test does: the open that its first argument names, with the search of the loader set to the second.
+function asPart(part String, search String) returns String
+	try Process.setEnvironmentVariable(searchVariable, value: search) otherwise panic("{searchVariable} was not set")
+	if part == originPart 'origin'
+		var c = try FromOrigin.open() otherwise (e) 'failed'
+			return why(e)
+		end 'failed'
+		c.close()
+		return "opened"
+	end 'origin'
+	var c = try Bare.open() otherwise (e) 'failed'
+		return why(e)
+	end 'failed'
+	c.close()
+	return "opened"
+end 'asPart'
+
+// told is what the program under test says, with the directory of the test as `<top>`.
+function told(top FilePath, inside String, part String, search String) returns String
+	let program = top.join("home").join(programName)
+	let out = try MxSubprocess.run(Executable.path(program), arguments: [part.clone(), search.clone()], deadline: childDeadlineMs, workingDirectory: WorkingDirectory.at(top.join(inside))) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "{out.stdout}{out.stderr}".replace(top.path, with: "<top>")
+end 'told'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 'part'
+		print("{asPart(args.get(1), search: args.get(2))}")
+		return 0
+	end 'part'
+	let top = try Directory.createTemporary("mx-loader-told-*") otherwise panic("no directory to work in")
+	let home = top.join("home")
+	let listed = top.join("listed")
+	let nowhere = top.join("nowhere").path.clone()
+	programCopied(home, name: programName)
+	try Directory.createAll(top.join("here")) otherwise panic("no directory to start in")
+	writtenLibrary(listed, name: libraryName, image: noLibrary())
+	writtenLibrary(home.join("listed"), name: libraryName, image: noLibrary())
+	writtenLibrary(home.join("lib"), name: libraryName, image: noLibrary())
+	print("an empty entry of LD_LIBRARY_PATH: {told(top, inside: "listed", part: barePart, search: "{nowhere}:")}\n")
+	print("an entry after a ';': {told(top, inside: "here", part: barePart, search: "{nowhere};{listed.path}")}\n")
+	print("an entry with $ORIGIN: {told(top, inside: "here", part: barePart, search: "$ORIGIN/listed")}\n")
+	print("a path with $ORIGIN: {told(top, inside: "here", part: originPart, search: "")}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -1,0 +1,166 @@
+// What an open says of a library that did not open, by what the program knows itself: that the library is not in its own directory, in the
+// current one or at a path, and that a file there is built for another processor or is no file. What a loader says of a file that it refuses
+// stands as it is, which the cases of the loaders' words hold. The program under test is a copy of this one in a directory of its own, started
+// in another one, and the variable of the loader's search is empty.
+// with: foreigners
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: executable
+//> nowhere: as due
+//> a path where nothing is: as due
+//> built for another processor: as due
+//> a directory of its name: as due
+//> left behind: 0
+
+#if os(Windows)
+	let toldName = "mx-told.dll"
+
+	let pathName = "lib\\mx-told.dll"
+
+	let nowhereDue = "no such file in the program's directory (<top>\\home) or in the current directory (<top>\\here); the system finds none, or not all that it needs (os error 126)"
+
+	// Windows looks for a relative path in the places that it looks in for a name.
+	let pathDue = "no such file in the program's directory (<top>\\home) or in the current directory (<top>\\here); the system finds none, or not all that it needs (os error 126)"
+
+	let anotherDue = "<top>\\home\\mx-told.dll is built for x86, and the program for x64"
+
+	let directoryDue = "<top>\\home\\mx-told.dll is not a file; the system did not load it (os error 5)"
+#elseif os(macOS)
+	let toldName = "mx-told.dylib"
+
+	let pathName = "lib/mx-told.dylib"
+
+	let nowhereDue = "no such file in the program's directory (<top>/home) or in the current directory (<top>/here); the system finds none"
+
+	let pathDue = "no such file at <top>/here/lib/mx-told.dylib"
+
+	let anotherDue = "<top>/home/mx-told.dylib is refused by dyld as of another processor"
+
+	let directoryDue = "<top>/home/mx-told.dylib is not a file"
+#else
+	let toldName = "mx-told.so"
+
+	let pathName = "lib/mx-told.so"
+
+	let nowhereDue = "no such file in the program's directory (<top>/home); the system finds none"
+
+	let pathDue = "no such file at <top>/here/lib/mx-told.so"
+
+	#if arch(x64)
+		let anotherDue = "<top>/home/mx-told.so is built for x86, and the program for x64; the system finds none"
+	#else
+		let anotherDue = "<top>/home/mx-told.so is built for x86, and the program for arm64; the system finds none"
+	#endif
+
+	let directoryDue = "<top>/home/mx-told.so: cannot read file data: Is a directory"
+#endif
+
+foreign type Bare has library toldName
+	foreign function which_copy() returns CInt
+end 'Bare'
+
+foreign type Path has library pathName
+	foreign function which_copy() returns CInt
+end 'Path'
+
+let childDeadlineMs = 60000 as WaitDeadlineMs
+
+let programName = "program.exe"
+
+let pathPart = "path"
+
+let barePart = "bare"
+
+function why(e ForeignOpenError) returns String
+	return match e 'error'
+		libraryNotFound(_, reason) gives reason.clone()
+		symbolNotFound or
+		workerNotStarted gives openText(e)
+	end 'error'
+end 'why'
+
+function opened(part String) returns String
+	try Process.setEnvironmentVariable(searchVariable, value: "") otherwise panic("{searchVariable} was not set")
+	if part == pathPart 'path'
+		var c = try Path.open() otherwise (e) 'failed'
+			return why(e)
+		end 'failed'
+		c.close()
+		return "opened"
+	end 'path'
+	var c = try Bare.open() otherwise (e) 'failed'
+		return why(e)
+	end 'failed'
+	c.close()
+	return "opened"
+end 'opened'
+
+// anotherImage is the header of a library that is built for a processor which no program under test has.
+function anotherImage() returns ByteArray
+	var image = ByteArray.create(0)
+	#if os(macOS)
+		// The magic number and the processor x86_64, its kind, a library, and no load commands.
+		image.appendWord64(0x01000007FEEDFACF)
+		image.appendWord64(0x0000000600000003)
+		padded(image, words: 510)
+	#elseif os(Windows)
+		image.appendWord64(0x5A4D)
+		padded(image, words: 6)
+		// The header of the PE file follows this one, which says so in its last 4 bytes.
+		image.appendWord64(0x0000004000000000)
+		image.appendWord64(0x014C00004550)
+		padded(image, words: 56)
+	#else
+		image.appendWord64(0x010102464C457F)
+		image.appendWord64(0)
+		// The kind, a library, the processor and the version.
+		image.appendWord64(0x0000000100030003)
+		padded(image, words: 61)
+	#endif
+	return image
+end 'anotherImage'
+
+function padded(mutates image ByteArray, words Count)
+	for _ in 0 upto words 'words'
+		image.appendWord64(0)
+	end 'words'
+end 'padded'
+
+// ofAnotherSaid is what is said of a library for another processor, with the text of dyld, which words the processors as its version does, as
+// what it says of the library beside the program.
+function ofAnotherSaid(reason String) returns String
+	#if os(macOS)
+		if reason.contains("'<top>/home/mx-told.dylib' (") and reason.contains("incompatible architecture") then return anotherDue.clone()
+	#endif
+	return reason.clone()
+end 'ofAnotherSaid'
+
+// told is what the program under test says of a library, with the directory of the test as `<top>`, which macOS has a link to.
+function told(top FilePath, part String) returns String
+	let program = top.join("home").join(programName)
+	let out = try MxSubprocess.run(Executable.path(program), arguments: [part.clone()], deadline: childDeadlineMs, workingDirectory: WorkingDirectory.at(top.join("here"))) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "{out.stdout}{out.stderr}".replace("/private{top.path}", with: "<top>").replace(top.path, with: "<top>")
+end 'told'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'part'
+		print("{opened(args.get(1))}")
+		return 0
+	end 'part'
+	let top = try Directory.createTemporary("mx-told-*") otherwise panic("no directory to work in")
+	let home = top.join("home")
+	programCopied(home, name: programName)
+	try Directory.createAll(top.join("here")) otherwise panic("no directory to start in")
+	print("nowhere: {asDue(told(top, part: barePart), due: nowhereDue)}\n")
+	print("a path where nothing is: {asDue(told(top, part: pathPart), due: pathDue)}\n")
+	writtenLibrary(home, name: toldName, image: anotherImage())
+	print("built for another processor: {asDue(ofAnotherSaid(told(top, part: barePart)), due: anotherDue)}\n")
+	try File.delete(home.join(toldName)) otherwise panic("the library was not removed")
+	try Directory.createAll(home.join(toldName)) otherwise panic("no directory of the library's name")
+	print("a directory of its name: {asDue(told(top, part: barePart), due: directoryDue)}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -1,0 +1,260 @@
+// Why a library of a foreign type was not loaded. What the system's loader says is given as it is wherever it names a file or a cause: where it
+// looks, which its variables, its caches and a library's own names decide, is known to it alone. The program says by itself only what is so
+// whatever the loader does: that a file is not in the program's directory, in the current one or at a path, and what a file there is.
+
+// The systems that have a worker (runtime/foreign.maxon); a foreign type is refused on the others.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The module sees the extensions of a module that it names.
+	function stringAnchor(anchored string.GraphemeIndex)
+	end 'stringAnchor'
+
+	enum Loader
+		windows
+		linux
+		macos
+	end 'Loader'
+
+	// The program's directory and the current one, each empty where the system does not tell it.
+	type Surroundings
+		let program as String
+		let current as String
+
+		static function of(program String, current String) returns Self
+			return Self{program: program.clone(), current: current.clone()}
+		end 'of'
+	end 'Surroundings'
+
+	// What is at a path, or where a link there leads.
+	union PlaceHolds
+		nothing
+		noFile
+		ofProcessor(processor String)
+		file
+	end 'PlaceHolds'
+
+	typealias LookAt = function(String) returns PlaceHolds
+
+	enum NotSaid implements Error
+		notSaid
+	end 'NotSaid'
+
+	// The errors of Windows that say what is wrong with a library: ERROR_MOD_NOT_FOUND, of it or of one that it needs, ERROR_BAD_EXE_FORMAT
+	// and ERROR_DLL_INIT_FAILED.
+	let windowsNotFound = 126
+
+	let windowsBadFormat = 193
+
+	let windowsStartFailed = 1114
+
+	// How much of a file is read for the processor that it is built for.
+	let headerBytes = 4096 as Count
+
+	function hostLoader() returns Loader
+		#if os(Windows)
+			return Loader.windows
+		#elseif os(macOS)
+			return Loader.macos
+		#else
+			return Loader.linux
+		#endif
+	end 'hostLoader'
+
+	function hostProcessor() returns String
+		#if arch(x64)
+			return "x64"
+		#else
+			return "arm64"
+		#endif
+	end 'hostProcessor'
+
+	function directoryOfProgram() returns String
+		let file = try Process.executablePath() otherwise return ""
+		let directory = try file.parent() otherwise return ""
+		return directory.path.clone()
+	end 'directoryOfProgram'
+
+	function currentDirectory() returns String
+		let directory = try Directory.currentPath() otherwise return ""
+		return directory.path.clone()
+	end 'currentDirectory'
+
+	// libraryRefused is the reason for a library that the worker's loader did not load, by what it said of it: a text, or a code on Windows.
+	function libraryRefused(name String, text String, code Count) returns String
+		return refusalText(hostLoader(), name: name, around: Surroundings.of(directoryOfProgram(), current: currentDirectory()), look: heldAt, text: text, code: code)
+	end 'libraryRefused'
+
+	// partLibraryRefused is the reason for a library of a static library, which Windows alone is asked for as the program runs, in its own directories alone.
+	function partLibraryRefused(code Count) returns String
+		return "the system {windowsFound(code)}"
+	end 'partLibraryRefused'
+
+	function refusalText(loader Loader, name String, around Surroundings, look LookAt, text String, code Count) returns String
+		return match loader 'loader'
+			windows gives refusedByWindows(name, around: around, look: look, code: code)
+			linux gives refusedOnLinux(name, around: around, look: look, text: text)
+			macos gives refusedOnMacos(name, around: around, text: text)
+		end 'loader'
+	end 'refusalText'
+
+	let foundNone = "the system finds none"
+
+	// refusedOnMacos takes from dyld's text what the worker asked: a bare name only where nothing of it is beside the program (foreignLibraryIn).
+	function refusedOnMacos(name String, around Surroundings, text String) returns String
+		let isAbsent = findsNoFile(name, text: text)
+		if name.contains("/") then return "no such file at {wholePath(name, around: around)}" if isAbsent and not name.startsWith("@") else text.clone()
+		if not text.startsWith("dlopen({name}, ") then return text.clone()
+		let beside = "no such file {programPlace(around)}"
+		if not isAbsent then return "{beside}; {text}"
+		let here = " or {currentPlace(around)}" if text.contains("'{name}' ({dyldNotFound}") else ""
+		return "{beside}{here}; {foundNone}"
+	end 'refusedOnMacos'
+
+	let dyldNotFound = "no such file"
+
+	// findsNoFile is whether dyld's text for a name, `dlopen(<name>, 0x<flags>): tried: '<path>' (<reason>), '<path>' (<reason>)`, has a file that
+	// is not there in every entry. The list of a library that it needs follows other words, and a text that was cut ends within an entry.
+	function findsNoFile(name String, text String) returns bool
+		let flags = try text.cutPrefix("dlopen({name}, 0x") otherwise return false
+		let parts = flags.split("): ")
+		return parts.count() > 1 and parts.get(1).startsWith("tried: '") and flags.endsWith(")") and flags.countOccurrences("' (") == flags.countOccurrences("' ({dyldNotFound}")
+	end 'findsNoFile'
+
+	// refusedOnLinux says more than the loader only where that found no file. It passes over one that is built for another processor.
+	function refusedOnLinux(name String, around Surroundings, look LookAt, text String) returns String
+		let isAbsent = text == "{name}: cannot open shared object file: No such file or directory" or text == "Error loading shared library {name}: No such file or directory"
+		if not isAbsent or name.contains("$") then return text.clone()
+		let isPath = name.contains("/")
+		let path = wholePath(name, around: around) if isPath else joinedTo(around.program, name: name, separator: "/")
+		let rest = "" if isPath else "; {foundNone}"
+		return match look(path) 'there'
+			nothing gives "no such file at {path}" if isPath else "no such file {programPlace(around)}{rest}"
+			ofProcessor(processor) gives "{path} {ofAnotherProcessor(processor)}{rest}"
+			noFile or
+			file gives text.clone()
+		end 'there'
+	end 'refusedOnLinux'
+
+	// refusedByWindows has an error code alone to go by. Windows looks in the program's directory first, and takes a file that is there.
+	function refusedByWindows(name String, around Surroundings, look LookAt, code Count) returns String
+		let inSlashes = name.replace("\\", with: "/")
+		let file = name.clone() if lastName(inSlashes).contains(".") else "{name}.dll"
+		let isWhole = inSlashes.startsWith("/") or name.contains(":")
+		let first = file.clone() if isWhole else joinedTo(around.program, name: file, separator: "\\")
+		let generic = "the system {windowsFound(code)}"
+		return match look(first) 'there'
+			file gives "{first} {windowsRefused(code)}"
+			ofProcessor(processor) gives "{first} {ofAnotherProcessor(processor) if code == windowsBadFormat else windowsRefused(code)}"
+			noFile gives "{first} is not a file" if isWhole else "{first} is not a file; {generic}"
+			nothing gives "no such file at {first}" if isWhole else "no such file {programPlace(around)}{currentOnWindows(file, around: around, look: look, code: code)}; {generic}"
+		end 'there'
+	end 'refusedByWindows'
+
+	function currentOnWindows(file String, around Surroundings, look LookAt, code Count) returns String
+		if code != windowsNotFound then return ""
+		return match look(joinedTo(around.current, name: file, separator: "\\")) 'there'
+			nothing gives " or {currentPlace(around)}"
+			noFile or
+			ofProcessor or
+			file gives ""
+		end 'there'
+	end 'currentOnWindows'
+
+	// windowsRefused is what an error code says of a file, and windowsFound what it says where the file is not known.
+	function windowsRefused(code Count) returns String
+		var words = "was not loaded"
+		if code == windowsNotFound then words = "needs a library that is not found"
+		if code == windowsBadFormat then words = "is no library that this program can load"
+		if code == windowsStartFailed then words = "refused to start"
+		return "{words} (os error {code})"
+	end 'windowsRefused'
+
+	function windowsFound(code Count) returns String
+		if code == windowsNotFound then return "finds none, or not all that it needs (os error {code})"
+		return "finds one that {windowsRefused(code)}" if code == windowsBadFormat or code == windowsStartFailed else "did not load it (os error {code})"
+	end 'windowsFound'
+
+	function ofAnotherProcessor(processor String) returns String
+		return "is built for {processor}, and the program for {hostProcessor()}"
+	end 'ofAnotherProcessor'
+
+	function programPlace(around Surroundings) returns String
+		return placeNamed("in the program's directory", directory: around.program)
+	end 'programPlace'
+
+	function currentPlace(around Surroundings) returns String
+		return placeNamed("in the current directory", directory: around.current)
+	end 'currentPlace'
+
+	function placeNamed(words String, directory String) returns String
+		return words.clone() if directory.isEmpty() else "{words} ({directory})"
+	end 'placeNamed'
+
+	// wholePath is a path with slashes from the current directory where it is not whole.
+	function wholePath(path String, around Surroundings) returns String
+		if path.startsWith("/") or around.current.isEmpty() then return path.clone()
+		return joinedTo(around.current, name: try path.cutPrefix("./") otherwise path, separator: "/")
+	end 'wholePath'
+
+	function lastName(name String) returns String
+		let parts = name.split("/")
+		return (try parts.get(parts.count() - 1) otherwise panic("a split gives one part at least")).clone()
+	end 'lastName'
+
+	function joinedTo(directory String, name String, separator String) returns String
+		return "{directory}{name}" if directory.endsWith(separator) else "{directory}{separator}{name}"
+	end 'joinedTo'
+
+	function heldAt(file String) returns PlaceHolds
+		let path = try filepath.FilePath.from(file) otherwise return PlaceHolds.nothing
+		let mode = try File.mode(path) otherwise (e) 'unread'
+			return PlaceHolds.nothing if e == FileAccessError.notFound else PlaceHolds.file
+		end 'unread'
+		// An open of a pipe would wait for its writer.
+		if mode.kind != file.FileKind.regular then return PlaceHolds.noFile
+		let header = try File.readRange(path, offset: 0, length: headerBytes) otherwise return PlaceHolds.file
+		let processor = try processorOf(header) otherwise return PlaceHolds.file
+		return PlaceHolds.file if processor == hostProcessor() else PlaceHolds.ofProcessor(processor)
+	end 'heldAt'
+
+	// processorOf is the processor that the header of an ELF or a PE file names.
+	function processorOf(header ByteArray) returns String throws NotSaid
+		let machineAt = try machineOffset(header) otherwise throw NotSaid.notSaid
+		let machine = try header.readWord16(machineAt) otherwise throw NotSaid.notSaid
+		if machine == elfX64 or machine == peX64 then return "x64"
+		if machine == elfArm64 or machine == peArm64 then return "arm64"
+		if machine == elfX86 or machine == peX86 then return "x86"
+		throw NotSaid.notSaid
+	end 'processorOf'
+
+	let elfX86 = 3
+
+	let elfX64 = 62
+
+	let elfArm64 = 183
+
+	let peX86 = 0x14C
+
+	let peX64 = 0x8664
+
+	let peArm64 = 0xAA64
+
+	let elfMagic = 0x464C457F
+
+	let elfMachineOffset = 18 as Count
+
+	let dosMagic = 0x5A4D
+
+	let dosPeOffset = 0x3C as Count
+
+	let peMagic = 0x4550
+
+	let peMachineOffset = 4 as Count
+
+	function machineOffset(header ByteArray) returns Count throws ArrayError
+		if (try header.readWord32(0)) == elfMagic then return elfMachineOffset
+		if (try header.readWord16(0)) != dosMagic then throw ArrayError.indexOutOfBounds
+		let pe = (try header.readWord32(dosPeOffset)) as Count
+		if (try header.readWord32(pe)) != peMagic then throw ArrayError.indexOutOfBounds
+		return pe + peMachineOffset
+	end 'machineOffset'
+#endif

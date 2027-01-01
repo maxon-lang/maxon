@@ -11711,7 +11711,7 @@ never started again: the value still has to be closed, and `open` makes another.
 
 | `ForeignOpenError` | When |
 |--------------------|------|
-| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` is the loader's own text on Linux and macOS and the system's error code on Windows |
+| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` names each place where the system looked and why the library did not open there |
 | `symbolNotFound(name)` | no library of the type has a function of this name, or, where a static library of the type uses the name, neither one of the type's dynamic libraries nor the system has it |
 | `workerNotStarted(reason)` | the worker could not be started, it died while it loaded a library, looked up a function or started the static libraries of the type, or the system refused what they need; on Linux also where a library of the system's that they use cannot be loaded, and the reason is then the loader's text |
 
@@ -12050,6 +12050,24 @@ its worker takes no `DYLD_` variable and no relative path, so it searches no cur
 	end 'Sqlite'
 #endif
 ```
+
+**The reason of `libraryNotFound`** says first what the program knows itself: that the library is not in its own directory, in
+the current one or at the path that names it, or what is wrong with the file there. What the system's loader says of a file is
+given in the loader's own words, for the loader alone knows where its variables, a path such as `$ORIGIN/lib/two.so` or
+`@rpath/two.dylib` and the system's directories lead.
+
+| Reason | The library |
+|--------|-------------|
+| `no such file in the program's directory (/app) or in the current directory (/work); the system finds none` | is in none of them, and the loader found no file in any place where it looks; Linux does not look in the current directory |
+| `no such file in the program's directory (C:\app) or in the current directory (C:\work); the system finds none, or not all that it needs (os error 126)` | is in neither of them; Windows has one code for a library that is missing and for one that needs a missing one |
+| `no such file at /work/lib/two.dylib` | is named by a path, and no file is there |
+| `/app/two.so is built for x86, and the program for x64`, `C:\app\two.dll refused to start (os error 1114)` | is beside the program, and is refused there |
+| `/app/two.dylib is not a file` | is a directory, a pipe or a socket |
+| `no such file in the program's directory (/app); dlopen(two.dylib, 0x0006): tried: '/first/two.dylib' (...), ...` | was found and refused, which dyld says of each file |
+| `libone.so: cannot open shared object file: No such file or directory` | needs `libone.so`, which the loader does not find |
+
+The program looks at its directory and the current one again after the system refused, so a file that came or went meanwhile is told
+as it is then.
 
 ### Static Libraries
 

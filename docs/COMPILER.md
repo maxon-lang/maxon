@@ -9059,6 +9059,12 @@ Before it loads a library the role sets the limit of a core file to 0 and ignore
 the directory of the program's file, asking the status of the file there and opening nothing, and hands the name to `dlopen` alone
 only where nothing is there (`ENOENT`). C's `exit` it finds by `dlsym`.
 
+What the worker sends of a library that did not load is what its loader said, a text or the error code of Windows. The program makes the
+reason of `libraryNotFound` from it (`stdlib/foreign/searchedPlaces.maxon`). It follows no loader: a text that names a file or a cause is
+given as it is, and the program adds only what holds whatever the loader does, of its own directory, the current one and a path. That the
+worker asked `dlopen` of macOS for the bare name says that nothing is beside the program. `refusalText` asks the system by a function that
+its tests replace, so they run for all three systems on any.
+
 The entry of an image for macOS that holds static libraries keeps their pages mapped and takes every access to them, by one
 `mach_vm_protect` from `g.foreignPartsStart` to `g.foreignPartsEnd` that lowers the most that they may allow to nothing
 (`emitArm64MacosPartsClosed`), right after the call of the worker's role has come back. No later call gives an access back. macOS says yes to
