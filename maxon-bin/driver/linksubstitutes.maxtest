@@ -1,17 +1,23 @@
 // The substitutes that the link puts in place of the runtime's own code until a program needs it, held, with the runtime as each target
 // compiles it, to what the link's choice stands on (backend.markChosen): none reaches a witness that the code it stands for does not.
 
+// soundSubstitutes judges the substitutes of a link for machine of a build with switches, and panics with what one of them reaches alone.
+function soundSubstitutes(machine ast.Target, label String, switches ast.RuntimeSwitches = ast.RuntimeSwitches.none(), countsBoundsTests bool = false) returns backend.JudgedSubstitutes
+	let process = TestProcess.start()
+	var errs = diag.ErrorList.create(0)
+	var start = compileStartFor(machine, process: process, compilesRuntime: false, errs: errs, switches: switches, countsBoundsTests: countsBoundsTests)
+	if errs.count() > 0 then panic("{label}: {joinErrors(errs)}")
+	let judged = backend.judgedSubstitutes(start.p, ready: start.ready.units)
+	process.ended()
+	if judged.alone.count() > 0 then panic("{label}: {judged.alone.joined(separator: "\n")}")
+	return judged
+end 'soundSubstitutes'
+
 test 'no substitute of the link reaches a witness that the code it stands for does not'
 	let machines = [ast.Target.linuxX64(), ast.Target.windowsX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as Array with ast.Target
 	var nowhere = ast.StringList.create(0)
 	for (i, machine) in machines.enumerated() 'targets'
-		let process = TestProcess.start()
-		var errs = diag.ErrorList.create(0)
-		var start = compileStartFor(machine, process: process, compilesRuntime: false, errs: errs)
-		if errs.count() > 0 then panic("{machine.name()}: {joinErrors(errs)}")
-		let judged = backend.judgedSubstitutes(start.p, ready: start.ready.units)
-		process.ended()
-		if judged.alone.count() > 0 then panic("{judged.alone.joined(separator: "\n")}")
+		let judged = soundSubstitutes(machine, label: machine.name())
 		var missing = ast.StringList.create(0)
 		for symbol in judged.undefined 'undefined'
 			if i == 0 or nowhere.contains(symbol) then missing.push(symbol.clone())
@@ -20,3 +26,20 @@ test 'no substitute of the link reaches a witness that the code it stands for do
 	end 'targets'
 	if nowhere.count() > 0 then panic("no target's runtime defines {nowhere.joined(separator: ", ")}, so nothing here judges the substitutes that they have or call for")
 end 'no substitute of the link reaches a witness that the code it stands for does not'
+
+// Each changes what the runtime is compiled to, and a fault with the one could be hidden by what the other reaches.
+test 'no substitute of the link of a build with a switch of the runtime reaches a witness that the code it stands for does not'
+	let machine = ast.Target.linuxX64()
+	var sanitizing = ast.RuntimeSwitches.none()
+	sanitizing.sanitizes = true
+	_ = soundSubstitutes(machine, label: "--sanitize", switches: sanitizing)
+	var tracing = ast.RuntimeSwitches.none()
+	tracing.tracesAsync = true
+	_ = soundSubstitutes(machine, label: "--async-trace", switches: tracing)
+	var profiling = ast.RuntimeSwitches.none()
+	profiling.profilesHeap = true
+	_ = soundSubstitutes(machine, label: "--heap-profile", switches: profiling)
+	var testing = ast.RuntimeSwitches.none()
+	testing.recordsTestEnd = true
+	_ = soundSubstitutes(machine, label: "an executable of tests that counts its bounds tests", switches: testing, countsBoundsTests: true)
+end 'no substitute of the link of a build with a switch of the runtime reaches a witness that the code it stands for does not'

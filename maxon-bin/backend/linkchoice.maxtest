@@ -20,6 +20,20 @@ let choiceOtherAlone = "test.otherAlone"
 
 let choiceOtherHelper = "test.otherHelper"
 
+// The third option's function, whose form without the option calls nothing and takes the address of a word of data.
+let choiceStored = "test.stored"
+
+let choiceStoredAlone = "test.storedAlone"
+
+let choiceStoredWord = "test.storedWord"
+
+// The fourth option's function, which calls a symbol that no unit defines, as its form without the option does not.
+let choiceLacking = "test.lacking"
+
+let choiceLackingAlone = "test.lackingAlone"
+
+let choiceNowhereOwn = "test.nowhereOwn"
+
 // A function whose call of the option's witness goes through another.
 let choiceCaller = "test.caller"
 
@@ -42,6 +56,10 @@ let optionWitness = ir.Rt.rtHashState
 
 let otherWitness = ir.Rt.rtWaiterAdd
 
+let storedWitness = ir.Rt.rtGreenWalk
+
+let lackingWitness = ir.Rt.rtForeignOpen
+
 let noCallees = StringArray.create(0)
 
 // ChoiceProgram is a program whose entry runs its work, by a routine with a form for one thread, and a part of a runtime that is there
@@ -61,15 +79,18 @@ type ChoiceProgram
 		code.plain(choiceEntry, kind: SectionKind.compiled, stack: 16, calls: entry)
 		code.plain(choiceRun, kind: SectionKind.compiled, stack: 16, calls: [choiceWork, ir.rtSymbol(schedulerWitness)])
 		code.plain(choiceRunAlone, kind: SectionKind.compiled, stack: 16, calls: alone)
-		code.plain(choiceOther, kind: SectionKind.compiled, stack: 16, calls: noCallees)
 		code.plain(choiceOtherAlone, kind: SectionKind.compiled, stack: 16, calls: [choiceOtherHelper])
-		code.plain(choiceOtherHelper, kind: SectionKind.compiled, stack: 16, calls: noCallees)
-		code.plain(ir.rtSymbol(otherWitness), kind: SectionKind.compiled, stack: 16, calls: noCallees)
-		code.plain(choicePart, kind: SectionKind.compiled, stack: 16, calls: noCallees)
-		code.plain(choicePartAlone, kind: SectionKind.compiled, stack: 16, calls: noCallees)
-		code.plain(choiceRoot, kind: SectionKind.compiled, stack: 16, calls: noCallees)
-		code.plain(ir.rtSymbol(schedulerWitness), kind: SectionKind.compiled, stack: 16, calls: noCallees)
-		code.plain(ir.rtSymbol(optionWitness), kind: SectionKind.compiled, stack: 16, calls: noCallees)
+		let word = code.u.data.reserve(wordBytes, constant: false)
+		code.u.dataSymbols.push(SymbolDef.make(choiceStoredWord.clone(), offset: word, instance: false))
+		code.u.beginSection(SectionKind.compiled)
+		code.u.defineCode(choiceStoredAlone)
+		code.u.asm.leaData(rax, dataOffset: word)
+		code.finish()
+		code.u.setSectionStack(16)
+		code.plain(choiceLacking, kind: SectionKind.compiled, stack: 16, calls: [choiceNowhereOwn])
+		for name in [choiceOther.clone(), choiceOtherHelper.clone(), ir.rtSymbol(otherWitness), choiceStored.clone(), ir.rtSymbol(storedWitness), choiceLackingAlone.clone(), ir.rtSymbol(lackingWitness), choicePart.clone(), choicePartAlone.clone(), choiceRoot.clone(), ir.rtSymbol(schedulerWitness), ir.rtSymbol(optionWitness)] as StringArray 'leaves'
+			code.plain(name, kind: SectionKind.compiled, stack: 16, calls: noCallees)
+		end 'leaves'
 		var first = calls.clone()
 		first.push(tailName(0))
 		code.plain(choiceWork, kind: SectionKind.compiled, stack: 16, calls: first)
@@ -93,8 +114,8 @@ function tailName(i Count) returns String
 	return "test.tail{i}"
 end 'tailName'
 
-// MadeChoice is what a link's marks chose: whether the program has the scheduler, how many of its two options, its live functions, the
-// sections that the marks read, and what they refuse.
+// MadeChoice is what a link's marks chose: whether the program has the scheduler, how many of its options, its live functions and
+// words of data, the sections that the marks read, and what they refuse.
 type MadeChoice
 	var scheduled as bool
 	var options as Count
@@ -106,7 +127,7 @@ type MadeChoice
 	static function of(program ChoiceProgram, whole bool) returns MadeChoice
 		var placed = DepthLink.of(program.code.u)
 		let saved = substitute(placed.defined, symbols: placed.symbols, substitutes: [Substitute.make(choiceRun.clone(), alone: choiceRunAlone.clone())] as SubstituteList)
-		let options = [optionOf(optionWitness, symbol: choicePart, alone: choicePartAlone), optionOf(otherWitness, symbol: choiceOther, alone: choiceOtherAlone)] as LinkOptionList
+		let options = [optionOf(optionWitness, symbol: choicePart, alone: choicePartAlone), optionOf(otherWitness, symbol: choiceOther, alone: choiceOtherAlone), optionOf(storedWitness, symbol: choiceStored, alone: choiceStoredAlone), optionOf(lackingWitness, symbol: choiceLacking, alone: choiceLackingAlone)] as LinkOptionList
 		let witnesses = [ir.rtSymbol(schedulerWitness)] as ast.StringList
 		var pending = pendingOptions(options, symbols: placed.symbols, defined: placed.defined)
 		var found = MarkFindings.of(ast.TargetSystem.linux, ids: placed.defined.count())
@@ -122,6 +143,10 @@ type MadeChoice
 		for (i, def) in placed.units.at(0).codeSymbols.enumerated() 'symbols'
 			if linkAt(placed.links, i: 0).liveCodeAt(i as Count) then live.push(def.symbol.clone())
 		end 'symbols'
+		for def in placed.units.at(0).dataSymbols 'words'
+			let l = linkAt(placed.links, i: 0)
+			if l.liveDataAt(containing(l.layout.pieces, offset: def.offset)) then live.push(def.symbol.clone())
+		end 'words'
 		return MadeChoice{scheduled: scheduled, options: try options.count() - pending.count() otherwise panic("more options are left than there were"), live: live, sections: found.sections, refused: found.texts.clone()}
 	end 'of'
 
@@ -199,6 +224,12 @@ test 'the first mark of a program that needs the scheduler ends at its witness a
 	_ = requireChoice(ChoiceProgram.of([optionNeed()], last: [schedulerNeed()]), scheduled: true, with: part, without: partAlone, label: "the option, and the scheduler at the end")
 end 'the first mark of a program that needs the scheduler ends at its witness and chooses what a whole one would'
 
+// requireSwappedAtEnd is requireChoice of a program whose entry calls symbol, an option's function, and whose tail ends at the witness.
+function requireSwappedAtEnd(symbol String, witness ir.Rt, without StringArray, label String)
+	let program = ChoiceProgram.entered([choiceRun, symbol.clone()], alone: [choiceWork], calls: [schedulerNeed()], last: [ir.rtSymbol(witness)])
+	_ = requireChoice(program, scheduled: true, with: [symbol.clone()], without: without, label: label)
+end 'requireSwappedAtEnd'
+
 test 'the mark of a program with the scheduler goes on past an option unless its substitute may have led on'
 	let part = [choicePart.clone()] as StringArray
 	let partAlone = [choicePartAlone.clone()] as StringArray
@@ -209,9 +240,10 @@ test 'the mark of a program with the scheduler goes on past an option unless its
 	// The part is read past the option's witness, whose own definition it has by then.
 	requireSections(ChoiceProgram.entered([choiceRun], alone: [choiceWork], calls: [schedulerNeed(), optionNeed()], last: [choicePart]), sections: firstMark + liveWithScheduler + 1, with: part, without: partAlone, label: "a part that is read after its option is taken")
 	// The substitute of the other option led on to its helper, so that the mark is made again.
-	let other = ChoiceProgram.entered([choiceRun, choiceOther], alone: [choiceWork], calls: [schedulerNeed()], last: [ir.rtSymbol(otherWitness)])
-	_ = requireChoice(other, scheduled: true, with: [choiceOther], without: [choiceOtherAlone, choiceOtherHelper], label: "an option whose substitute calls another function")
+	requireSwappedAtEnd(choiceOther, witness: otherWitness, without: [choiceOtherAlone, choiceOtherHelper], label: "an option whose substitute calls another function")
 	_ = requireChoice(ChoiceProgram.entered([choiceRun, choicePart, choiceOther], alone: [choiceWork], calls: [schedulerNeed()], last: [optionNeed(), ir.rtSymbol(otherWitness)]), scheduled: true, with: [choicePart, choiceOther], without: [choicePartAlone, choiceOtherAlone, choiceOtherHelper], label: "two options at once")
+	// The word of data that the substitute took the address of goes with it.
+	requireSwappedAtEnd(choiceStored, witness: storedWitness, without: [choiceStoredAlone, choiceStoredWord], label: "an option whose substitute refers to data alone")
 end 'the mark of a program with the scheduler goes on past an option unless its substitute may have led on'
 
 test 'a function that a word of data names is the option\'s own once the option is taken'
@@ -224,6 +256,15 @@ test 'a mark that is made again forgets what the one before it refused'
 	let program = ChoiceProgram.entered([choiceRun], alone: [choiceNowhere, choiceWork], calls: [schedulerNeed()], last: noCallees)
 	_ = requireChoice(program, scheduled: true, with: [choiceRun], without: [choiceRunAlone], label: "an undefined symbol in the run for one thread")
 end 'a mark that is made again forgets what the one before it refused'
+
+test 'the refusals of a mark that went on past an option are in the order of a whole mark'
+	// A whole mark reads the option's own function, which the entry calls, before the end of the tail, where the witness is met.
+	let program = ChoiceProgram.entered([choiceRun, choiceLacking], alone: [choiceWork], calls: [schedulerNeed()], last: [ir.rtSymbol(lackingWitness), choiceNowhere])
+	let whole = MadeChoice.of(program, whole: true)
+	let chosen = MadeChoice.of(program, whole: false)
+	table.assertEqStr(chosen.text(), expected: whole.text(), label: "two undefined symbols")
+	if chosen.refused.count() != 2 or not chosen.refused.get(0).contains(choiceNowhereOwn) or chosen.live.contains(choiceLackingAlone) then panic("two undefined symbols: {chosen.text()}")
+end 'the refusals of a mark that went on past an option are in the order of a whole mark'
 
 test 'a program without the scheduler is marked by whole marks, with its option or without'
 	let (plainWhole, plain) = requireChoice(ChoiceProgram.of(noCallees, last: noCallees), scheduled: false, with: [choicePartAlone], without: [choicePart], label: "nothing")
