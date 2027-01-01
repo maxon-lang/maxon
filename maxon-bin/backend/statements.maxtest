@@ -61,3 +61,39 @@ end 'the places over the definitions of many locals take a few steps each'
 test 'the places over many locals and one that each statement stores take a few steps each'
 	heldToFewSteps(DeadLocals.both)
 end 'the places over many locals and one that each statement stores take a few steps each'
+
+// copiedSteps is what the walks of a function read whose count blocks, each of which jumps to the next, are each anchored in
+// by a statement of one line, as a pass that copies a statement leaves it.
+function copiedSteps(count Count) returns Count
+	var p = ir.irProject()
+	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
+	(var b, _, let span) = blocksBuilder(p, name: "copied", params: 1)
+	var blocks = ir.BlockIDList.create(0)
+	for _ in 0 upto count 'blocks'
+		blocks.push(b.newBlock())
+	end 'blocks'
+	let head = table.itemAt(blocks, at: 0)
+	let param = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(head, i: ir.newLoadParam(param, param: 0))
+	var total = param
+	let line = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 1)
+	for i in 0 upto count 'chain'
+		let block = table.itemAt(blocks, at: i)
+		let sum = b.f.newReg(ir.IrKind.kindScalar)
+		b.emit(block, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: total, right: param, unsigned: false, fail: ir.noBlock))
+		total = sum
+		b.f.debug.push(ir.DebugEntry.statement(line, block: i, offset: 0))
+		if table.successor(i) < count then b.terminate(block, t: ir.newJump(table.itemAt(blocks, at: table.successor(i))))
+	end 'chain'
+	b.terminate(table.itemAt(blocks, at: table.predecessor(count)), t: ir.newRet(total))
+	var f = b.finish()
+	ir.spanEach(f, span: span)
+	let sel = harvested(p, f: f, symbol: "copied")
+	return sel.allocator.spiller.clock.placeSteps
+end 'copiedSteps'
+
+test 'the places of a statement copied to many blocks take near-linear work'
+	let small = copiedSteps(300)
+	let large = copiedSteps(1200)
+	if large / 8 >= small then panic("four times the copies took {large} steps against {small}: more than near-linear growth")
+end 'the places of a statement copied to many blocks take near-linear work'

@@ -23,10 +23,10 @@ end 'DroppedTry'
 // droppedTry is how what the try expression site covers stands without it, and stands for a site that is a statement. A
 // statement of its own is a call, a panic, an await, a spawn or another try, and '_ =' takes a value that is made by doing
 // something (E3067).
-function droppedTry(ms ast.ModuleState, p ast.Project, typing ast.Typing, site ast.NodeID) returns DroppedTry
+function droppedTry(ms ast.ModuleState, p ast.Project, typing ast.Typing, mutates parents ast.ParentIndex, site ast.NodeID) returns DroppedTry
 	let t = ms.tree()
 	if t.kindOf(site) != ast.NodeKind.tryExpr then return DroppedTry.stands
-	let statement = ast.statementDropping(t, e: site)
+	let statement = parents.statementDropping(t, e: site)
 	if statement == 0 then return DroppedTry.stands
 	let covered = ast.tryExprE(t, id: site)
 	let bare = t.kindOf(statement) == ast.NodeKind.exprStmt
@@ -55,7 +55,7 @@ end 'ScopeHeld'
 // scopeHeld is what the statement site, or nothing where it is no try block or 'if try', asks of its block's scope. The scope
 // ends where it did when nothing runs between the end of the block and the end of the block around it: the statement is the
 // last there, or the block it moves always leaves. An 'else if try' keeps its block, so only a name it never reads holds it.
-function scopeHeld(ms ast.ModuleState, p ast.Project, typing ast.Typing, within ast.WithinFunction, site ast.NodeID) returns ScopeHeld
+function scopeHeld(ms ast.ModuleState, p ast.Project, typing ast.Typing, mutates parents ast.ParentIndex, within ast.WithinFunction, site ast.NodeID) returns ScopeHeld
 	let t = ms.tree()
 	let kind = t.kindOf(site)
 	var body = 0 as diag.U32
@@ -68,9 +68,9 @@ function scopeHeld(ms ast.ModuleState, p ast.Project, typing ast.Typing, within 
 			// Only a function's body holds a statement.
 			let fn = try within.enclosing() otherwise return ScopeHeld.free
 			if not namedWithin(ms, p: p, fn: fn, name: name, from: bodyBegin, until: tailBegin) then return ScopeHeld.unread(name.clone())
-			if not isElseIf(t, s: site) and not scopeEndStays(t, site: site, body: body) then return ScopeHeld.tied(name.clone())
+			if not isElseIf(t, parents: parents, s: site) and not scopeEndStays(t, site: site, body: body) then return ScopeHeld.tied(name.clone())
 		end 'owned'
-		if isElseIf(t, s: site) then return ScopeHeld.free
+		if isElseIf(t, parents: parents, s: site) then return ScopeHeld.free
 	end 'conditional' else if kind == ast.NodeKind.tryStmt 'block'
 		body = ast.tryStmtBodyRef(t, id: site)
 	end 'block' else 'expression'
@@ -124,14 +124,14 @@ end 'scopeEndStays'
 // untryFix removes a try that covers nothing that can fail, with the handler or the 'else' that never runs, leaving the
 // code the try covers as dropped says (droppedTry) and the scope as held does (scopeHeld). within is the declared function
 // that holds site, outside every one for a value, and typing is the module's.
-function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, within ast.WithinFunction, site ast.NodeID, dropped DroppedTry, held ScopeHeld) returns diag.Fix
+function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, mutates parents ast.ParentIndex, within ast.WithinFunction, site ast.NodeID, dropped DroppedTry, held ScopeHeld) returns diag.Fix
 	let t = ms.tree()
 	let kind = t.kindOf(site)
 	if kind == ast.NodeKind.tryExpr 'expression'
 		return match dropped 'dropped'
-			stands gives untryExprFix(t, site: site, lead: "")
-			discarded gives untryExprFix(t, site: site, lead: discardPrefix)
-			idle gives removalFix(ms, p: p, typing: typing, s: ast.statementDropping(t, e: site), kind: diag.FixKind.untry)
+			stands gives untryExprFix(t, parents: parents, site: site, lead: "")
+			discarded gives untryExprFix(t, parents: parents, site: site, lead: discardPrefix)
+			idle gives removalOfDropping(ms, p: p, typing: typing, parents: parents, site: site)
 		end 'dropped'
 	end 'expression'
 	// A try written as a statement stands in a function's body.
@@ -143,17 +143,23 @@ function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, within a
 		free then break
 	end 'scope'
 	if kind == ast.NodeKind.tryStmt then return untryBlockFix(ms, p: p, fn: fn, site: site, tied: tied)
-	if kind == ast.NodeKind.ifTryStmt then return untryIfFix(ms, p: p, typing: typing, fn: fn, site: site, tied: tied)
+	if kind == ast.NodeKind.ifTryStmt then return untryIfFix(ms, p: p, typing: typing, parents: parents, fn: fn, site: site, tied: tied)
 	panic("untry: a try fix for a node that is no try")
 end 'untryFix'
+
+// removalOfDropping is removalFix of the statement that drops the value of the try expression site, which is idle.
+function removalOfDropping(ms ast.ModuleState, p ast.Project, typing ast.Typing, mutates parents ast.ParentIndex, site ast.NodeID) returns diag.Fix
+	let statement = parents.statementDropping(ms.tree(), e: site)
+	return removalFix(ms, p: p, typing: typing, parents: parents, s: statement, kind: diag.FixKind.untry)
+end 'removalOfDropping'
 
 // untryExprFix writes what a try expression covers, behind lead, in place of the try, whichever of the forms of handler it
 // has, and of the parentheses the try is written in. What it covers keeps its own, and is given them where it is compound
 // and the try stood as an operand. What it covers may end where no text says (a match whose `end` has no label): the try
 // alone is then removed, where nothing needs its end, which a handler to remove, a parenthesis to close or one to add do.
-function untryExprFix(t ast.Tree, site ast.NodeID, lead String) returns diag.Fix
+function untryExprFix(t ast.Tree, mutates parents ast.ParentIndex, site ast.NodeID, lead String) returns diag.Fix
 	let covered = ast.tryExprE(t, id: site)
-	let needsGrouping = t.groupingOf(covered) == 0 and isCompound(t, e: covered) and ast.isOperand(t, e: site)
+	let needsGrouping = t.groupingOf(covered) == 0 and isCompound(t, e: covered) and parents.isOperand(t, e: site)
 	let kept = try ast.exprExtent(t, e: covered) otherwise 'unended'
 		if ast.tryFailure(t, e: site).handles() or t.groupingOf(site) != 0 or needsGrouping then return diag.Fix.none()
 		return replaceFix(t, kind: diag.FixKind.untry, begin: ast.textOffset(ast.exprStart(t, e: site)), until: ast.textOffset(ast.exprStart(t, e: covered)), text: lead.clone())
@@ -224,7 +230,7 @@ end 'untryBlockFix'
 // does something. The block and the call move into the block around the 'if', where a name they bind is respelled if the
 // function spells it elsewhere. A block that keeps its scope (tied), or whose names cannot be respelled, stays where it is
 // (scopedFix). An 'else if try' keeps its block, as the block of the 'else'.
-function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID, tied bool) returns diag.Fix
+function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, mutates parents ast.ParentIndex, fn ast.FuncID, site ast.NodeID, tied bool) returns diag.Fix
 	let t = ms.tree()
 	let call = ast.ifTryStmtCall(t, id: site)
 	let covered = try ast.exprExtent(t, e: call) otherwise return diag.Fix.none()
@@ -232,7 +238,7 @@ function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast
 	let tailAt = t.startOf(closer) as Count
 	let tailBegin = t.lineTable.startOf(tailAt)
 	if not ast.isIndent(t.text, begin: tailBegin, until: tailAt) then return diag.Fix.none()
-	let nested = isElseIf(t, s: site)
+	let nested = isElseIf(t, parents: parents, s: site)
 	let ifAt = t.startOf(site) as Count
 	let headerBegin = t.lineTable.startOf(ifAt)
 	if not nested and not ast.isIndent(t.text, begin: headerBegin, until: ifAt) then return diag.Fix.none()
@@ -524,10 +530,9 @@ type HeldStatement
 end 'HeldStatement'
 
 // holdingOf is where the statement s stands. A list that no node holds is a function's body.
-function holdingOf(t ast.Tree, s ast.NodeID) returns HeldStatement
-	for at in 1 upto t.records.count() 'records'
-		let node = ast.nodeOf(at)
-		if not t.holds(node) then continue 'records'
+function holdingOf(t ast.Tree, mutates parents ast.ParentIndex, s ast.NodeID) returns HeldStatement
+	for node in parents.notedHolders(t, e: s) 'holders'
+		if not t.holds(node) then continue 'holders'
 		let kind = t.kindOf(node)
 		if kind == ast.NodeKind.ifStmt 'if'
 			if listHolds(t, ref: ast.ifStmtThenRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.thenBlock(node), sole: t.listLen(ast.ifStmtThenRef(t, id: node)) == 1)
@@ -547,7 +552,7 @@ function holdingOf(t ast.Tree, s ast.NodeID) returns HeldStatement
 		end 'handler' else if kind == ast.NodeKind.matchArm and ast.matchArmAction(t, id: node) == s 'arm'
 			return HeldStatement.make(StatementHolder.matchArm, sole: true)
 		end 'arm'
-	end 'records'
+	end 'holders'
 	return HeldStatement.make(StatementHolder.body, sole: false)
 end 'holdingOf'
 
@@ -562,16 +567,16 @@ end 'listHolds'
 // empty, so where s is all of one: the action of a match arm becomes the 'break' that leaves the match; the body of a loop,
 // a 'continue'; an 'else' goes; an 'if' goes where its condition does nothing, and otherwise its condition stays; a handler
 // block becomes 'ignore'. A try block of nothing but s covers nothing that can fail, and its own fix comes first.
-function removalFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, s ast.NodeID, kind diag.FixKind) returns diag.Fix
+function removalFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, mutates parents ast.ParentIndex, s ast.NodeID, kind diag.FixKind) returns diag.Fix
 	let t = ms.tree()
-	let held = holdingOf(t, s: s)
+	let held = holdingOf(t, parents: parents, s: s)
 	return match held.holder 'holder'
 		body gives deletionFix(t, s: s, kind: kind)
 		matchArm gives statementFix(t, s: s, kind: kind, text: "break")
 		loop gives statementFix(t, s: s, kind: kind, text: "continue") if held.sole else deletionFix(t, s: s, kind: kind)
-		thenBlock(branch) gives emptiedBranchFix(ms, p: p, typing: typing, branch: branch, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
+		thenBlock(branch) gives emptiedBranchFix(ms, p: p, typing: typing, parents: parents, branch: branch, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
 		elseBlock(branch) gives droppedElseFix(t, branch: branch, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
-		handler(block) gives ignoredHandlerFix(t, block: block, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
+		handler(block) gives ignoredHandlerFix(t, parents: parents, block: block, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
 		tryBlock gives diag.Fix.none() if held.sole else deletionFix(t, s: s, kind: kind)
 	end 'holder'
 end 'removalFix'
@@ -606,8 +611,8 @@ function deletionFix(t ast.Tree, s ast.NodeID, kind diag.FixKind) returns diag.F
 end 'deletionFix'
 
 // isElseIf is whether the 'if' or 'if try' s is written after the 'else' of another, with no block of its own around it.
-function isElseIf(t ast.Tree, s ast.NodeID) returns bool
-	let held = holdingOf(t, s: s)
+function isElseIf(t ast.Tree, mutates parents ast.ParentIndex, s ast.NodeID) returns bool
+	let held = holdingOf(t, parents: parents, s: s)
 	return match held.holder 'holder'
 		elseBlock(branch) gives (ast.ifStmtElseLabelRef(t, id: branch) if t.kindOf(branch) == ast.NodeKind.ifStmt else ast.ifTryStmtElseLabelRef(t, id: branch)) == 0
 		body or
@@ -638,23 +643,23 @@ end 'droppedElseFix'
 
 // emptiedBranchFix is removalFix of the one statement of the block of branch, which runs when its condition or its call
 // succeeds.
-function emptiedBranchFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
+function emptiedBranchFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, mutates parents ast.ParentIndex, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
 	let t = ms.tree()
-	if t.kindOf(branch) == ast.NodeKind.ifTryStmt then return triedBranchFix(t, branch: branch, kind: kind)
+	if t.kindOf(branch) == ast.NodeKind.ifTryStmt then return triedBranchFix(t, parents: parents, branch: branch, kind: kind)
 	if ast.ifStmtHasElse(t, id: branch) then return negatedBranchFix(t, branch: branch, kind: kind)
 	let cond = ast.ifStmtCond(t, id: branch)
 	// An operation of the condition may fail into a try around the 'if', which the check of a discard has not judged.
-	if not deedsOf(p, ms: ms, tree: t, typing: typing, root: cond, catchesAround: true).acts() then return removalFix(ms, p: p, typing: typing, s: branch, kind: kind)
+	if not deedsOf(p, ms: ms, tree: t, typing: typing, root: cond, catchesAround: true).acts() then return removalFix(ms, p: p, typing: typing, parents: parents, s: branch, kind: kind)
 	let extent = try ast.exprExtent(t, e: cond) otherwise return diag.Fix.none()
-	return inPlaceFix(t, branch: branch, labelRef: ast.ifStmtLabelRef(t, id: branch), statement: "{discardPrefix}{t.text.sliceBytes(extent.begin as Count, endPos: extent.until as Count)}", kind: kind)
+	return inPlaceFix(t, parents: parents, branch: branch, labelRef: ast.ifStmtLabelRef(t, id: branch), statement: "{discardPrefix}{t.text.sliceBytes(extent.begin as Count, endPos: extent.until as Count)}", kind: kind)
 end 'emptiedBranchFix'
 
 // inPlaceFix writes statement in place of the whole of branch: where branch is an 'else if', as the block of the 'else',
 // under the label of labelRef.
-function inPlaceFix(t ast.Tree, branch ast.NodeID, labelRef diag.U32, statement String, kind diag.FixKind) returns diag.Fix
+function inPlaceFix(t ast.Tree, mutates parents ast.ParentIndex, branch ast.NodeID, labelRef diag.U32, statement String, kind diag.FixKind) returns diag.Fix
 	let begin = t.startOf(branch) as Count
 	var text = statement.clone()
-	if isElseIf(t, s: branch) 'elsePart'
+	if isElseIf(t, parents: parents, s: branch) 'elsePart'
 		let indent = ast.indentOf(t, at: begin)
 		let label = labelText(t, labelRef: labelRef)
 		text = "{label}\n{indent}\t{statement}\n{indent}end {label}"
@@ -689,12 +694,12 @@ end 'negatedBranchFix'
 
 // triedBranchFix writes an 'if try' whose block does nothing as the 'try' statement of its call: the 'else' is its handler,
 // and with none the failure is ignored. An 'else if try' with an 'else' has no fix.
-function triedBranchFix(t ast.Tree, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
+function triedBranchFix(t ast.Tree, mutates parents ast.ParentIndex, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
 	let covered = try ast.exprExtent(t, e: ast.ifTryStmtCall(t, id: branch)) otherwise return diag.Fix.none()
 	let written = t.text.sliceBytes(covered.begin as Count, endPos: covered.until as Count)
 	let labelRef = ast.ifTryStmtLabelRef(t, id: branch)
-	if not ast.ifTryStmtHasElse(t, id: branch) then return inPlaceFix(t, branch: branch, labelRef: labelRef, statement: "{tryPrefix}{written} {otherwiseKeyword} ignore", kind: kind)
-	if isElseIf(t, s: branch) then return diag.Fix.none()
+	if not ast.ifTryStmtHasElse(t, id: branch) then return inPlaceFix(t, parents: parents, branch: branch, labelRef: labelRef, statement: "{tryPrefix}{written} {otherwiseKeyword} ignore", kind: kind)
+	if isElseIf(t, parents: parents, s: branch) then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: t.startOf(branch), until: covered.begin, text: tryPrefix))
 	if ast.ifTryStmtElseLabelRef(t, id: branch) != 0 'block'
@@ -724,8 +729,8 @@ function wrapChain(t ast.Tree, branch ast.NodeID, chain ast.NodeID, from Count, 
 end 'wrapChain'
 
 // ignoredHandlerFix writes 'ignore' in place of the handler block block, whose one statement does nothing.
-function ignoredHandlerFix(t ast.Tree, block ast.NodeID, kind diag.FixKind) returns diag.Fix
-	let site = try triedWith(t, block: block) otherwise return diag.Fix.none()
+function ignoredHandlerFix(t ast.Tree, mutates parents ast.ParentIndex, block ast.NodeID, kind diag.FixKind) returns diag.Fix
+	let site = try triedWith(t, parents: parents, block: block) otherwise return diag.Fix.none()
 	let covered = try ast.exprExtent(t, e: ast.tryExprE(t, id: site)) otherwise return diag.Fix.none()
 	let afterOtherwise = ast.wordEnd(t.text, at: ast.skipSpace(t, at: covered.until as Count))
 	let finish = ast.blockStop(t, closer: ast.handlerBlockCloser(t, id: block), endLabel: ast.handlerBlockEnd(t, id: block))
@@ -733,10 +738,9 @@ function ignoredHandlerFix(t ast.Tree, block ast.NodeID, kind diag.FixKind) retu
 end 'ignoredHandlerFix'
 
 // triedWith is the try expression whose handler is the block block.
-function triedWith(t ast.Tree, block ast.NodeID) returns ast.NodeID throws ast.Miss
-	for at in 1 upto t.records.count() 'records'
-		let node = ast.nodeOf(at)
-		if not t.holds(node) or t.kindOf(node) != ast.NodeKind.tryExpr then continue 'records'
+function triedWith(t ast.Tree, mutates parents ast.ParentIndex, block ast.NodeID) returns ast.NodeID throws ast.Miss
+	for node in parents.notedHolders(t, e: block) 'holders'
+		if not t.holds(node) or t.kindOf(node) != ast.NodeKind.tryExpr then continue 'holders'
 		let held = match ast.tryFailure(t, e: node) 'failure'
 			handler(written) gives written == block
 			passes or
@@ -749,6 +753,6 @@ function triedWith(t ast.Tree, block ast.NodeID) returns ast.NodeID throws ast.M
 			throws gives false
 		end 'failure'
 		if held then return node
-	end 'records'
+	end 'holders'
 	throw ast.Miss.notFound
 end 'triedWith'

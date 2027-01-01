@@ -1,0 +1,254 @@
+// Which node holds a node: as an operand, as the statement that drops its value, as a statement of a list or as a try's
+// handler. The check asks it for the text of a fix, one question for each error, so the answers come from an index of the
+// whole tree (ParentIndex) and no question walks it.
+
+// ParentSearch is which node parentOf looks for: the spawn that e is the call of, that spawn or the arithmetic operation or
+// cast that takes e as an operand, any node that e is an operand of, or the statement that drops the value of e.
+enum ParentSearch
+	spawnCall
+	arithmeticOperand
+	anyOperand
+	droppingStatement
+end 'ParentSearch'
+
+// TakenNodes are the nodes that one node takes, 0 past the last.
+type TakenNodes
+	export var first as NodeID
+	export var second as NodeID
+	export var third as NodeID
+
+	static function none() returns Self
+		return Self{first: 0 as NodeID, second: 0 as NodeID, third: 0 as NodeID}
+	end 'none'
+
+	static function one(first NodeID) returns Self
+		return Self{first: first, second: 0 as NodeID, third: 0 as NodeID}
+	end 'one'
+
+	static function three(first NodeID, second NodeID, third NodeID) returns Self
+		return Self{first: first, second: second, third: third}
+	end 'three'
+
+	static function two(first NodeID, second NodeID) returns Self
+		return Self{first: first, second: second, third: 0 as NodeID}
+	end 'two'
+
+	function has(e NodeID) returns bool
+		return e != 0 and (first == e or second == e or third == e)
+	end 'has'
+end 'TakenNodes'
+
+// ParentIndex notes, by node, the nodes that hold it. It is filled from the whole tree at the first question and then from
+// what is made or written over since, so whoever writes a node that the tree already had says so (rewrote, dropped). A
+// noted node may hold it no longer, which each question tests.
+export type ParentIndex
+	// The module of the tree that was noted: a question of another module's tree starts over.
+	var module as diag.ModuleID
+	// By node the holder noted last, as its entry plus 1, or 0; by entry the holder and the entry plus 1 noted before it.
+	var newest as Array with Count
+	var holders as NodeList
+	var earlier as Array with Count
+	// The nodes below noted are in, and rewritten are those of them to note again.
+	var noted as Count
+	var rewritten as NodeList
+	// steps counts the nodes noted and the holders looked at, which a test holds to linear.
+	export var steps as Count
+
+	export static function new() returns Self
+		return Self{module: diag.stdlibID, newest: Array.create(0), holders: NodeList.create(0), earlier: Array.create(0), noted: 0, rewritten: NodeList.create(0), steps: 0}
+	end 'new'
+
+	// rewrote says that node was written over in place.
+	export function rewrote(mutates self, node NodeID)
+		if (node as Count) < noted then rewritten.push(node)
+	end 'rewrote'
+
+	// dropped says that t no longer has its last nodes, whose places others take.
+	export function dropped(mutates self, t Tree)
+		if t.records.count() < noted then noted = t.records.count()
+	end 'dropped'
+
+	// isOperand is whether the expression e stands as an operand: of an operator, a negation or a conditional, as the value
+	// of a cast, or as what a member or a call is taken from. An expression that is wrapped there needs parentheses around
+	// the whole, since the wrapping would take the other operand into it. It is the tree that says so, where a break, a
+	// comment or an operator of the line before or after may stand between the expression and its neighbour.
+	export function isOperand(mutates self, t Tree, e NodeID) returns bool
+		return self.parentOf(t, e: e, search: ParentSearch.anyOperand) != 0
+	end 'isOperand'
+
+	// statementDropping is the statement that drops the value of e, one that e is or a discard of it, or 0 where none does.
+	export function statementDropping(mutates self, t Tree, e NodeID) returns NodeID
+		return self.parentOf(t, e: e, search: ParentSearch.droppingStatement)
+	end 'statementDropping'
+
+	// coveredByTry is what a try that covers a failure of e goes around: with arithmetic, the whole arithmetic expression that
+	// e is part of, and the spawn around that if it is a spawn's call.
+	export function coveredByTry(mutates self, t Tree, e NodeID, arithmetic bool) returns NodeID
+		let search = ParentSearch.arithmeticOperand if arithmetic else ParentSearch.spawnCall
+		var at = e
+		var parent = e
+		while parent != 0 'climb'
+			at = parent
+			parent = self.parentOf(t, e: at, search: search)
+		end 'climb'
+		return at
+	end 'coveredByTry'
+
+	// notedHolders are the nodes that held e when they were noted, in the order of the nodes.
+	export function notedHolders(mutates self, t Tree, e NodeID) returns NodeList
+		self.catchUp(t)
+		var found = NodeList.create(0)
+		var entry = self.newestOf(e)
+		while entry != 0 'holders'
+			self.steps = table.successor(steps)
+			let at = table.predecessor(entry)
+			found.push(table.itemAt(holders, at: at))
+			entry = table.itemAt(earlier, at: at)
+		end 'holders'
+		found.sort()
+		return found
+	end 'notedHolders'
+
+	// parentOf is the node that search names and that takes e, or 0 when none does: of two, the one nearer e in the order of
+	// the nodes, and of two as near the one before it.
+	function parentOf(mutates self, t Tree, e NodeID, search ParentSearch) returns NodeID
+		self.catchUp(t)
+		var best = 0 as NodeID
+		var entry = self.newestOf(e)
+		while entry != 0 'holders'
+			self.steps = table.successor(steps)
+			let at = table.predecessor(entry)
+			let node = table.itemAt(holders, at: at)
+			entry = table.itemAt(earlier, at: at)
+			if not t.holds(node) or not takenAt(t, node: node, search: search).has(e) then continue 'holders'
+			if best == 0 or stepsTo(node, from: e) < stepsTo(best, from: e) then best = node
+		end 'holders'
+		return best
+	end 'parentOf'
+
+	function newestOf(e NodeID) returns Count
+		return try newest.get(e as Count) otherwise panic("an AST node past the tree's records")
+	end 'newestOf'
+
+	function catchUp(mutates self, t Tree)
+		if t.module != module 'another'
+			module = t.module
+			newest.clear()
+			holders.clear()
+			earlier.clear()
+			rewritten.clear()
+			noted = 0
+		end 'another'
+		let count = t.records.count()
+		while newest.count() < count 'room'
+			newest.push(0)
+		end 'room'
+		while noted < count 'made'
+			self.note(t, node: nodeOf(noted))
+			noted = table.successor(noted)
+		end 'made'
+		for i in 0 upto rewritten.count() 'written'
+			let node = table.itemAt(rewritten, at: i)
+			if (node as Count) < count then self.note(t, node: node)
+		end 'written'
+		rewritten.clear()
+	end 'catchUp'
+
+	// note adds node as a holder of each node that it holds in one of the ways that are asked about.
+	function note(mutates self, t Tree, node NodeID)
+		self.steps = table.successor(steps)
+		if node == 0 or not t.holds(node) then return
+		for taken in [anyOperands(t, node: node), spawnedCall(t, node: node), droppedValue(t, node: node)] 'taken'
+			self.hold(taken.first, holder: node)
+			self.hold(taken.second, holder: node)
+			self.hold(taken.third, holder: node)
+		end 'taken'
+		let kind = t.kindOf(node)
+		if kind == NodeKind.ifStmt 'if'
+			self.holdListed(t, ref: ifStmtThenRef(t, id: node), holder: node)
+			self.holdListed(t, ref: ifStmtElseRef(t, id: node), holder: node)
+		end 'if' else if kind == NodeKind.ifTryStmt 'ifTry'
+			self.holdListed(t, ref: ifTryStmtThenRef(t, id: node), holder: node)
+			self.holdListed(t, ref: ifTryStmtElseRef(t, id: node), holder: node)
+		end 'ifTry' else if kind == NodeKind.whileStmt 'while'
+			self.holdListed(t, ref: whileStmtBodyRef(t, id: node), holder: node)
+		end 'while' else if kind == NodeKind.forStmt 'for'
+			self.holdListed(t, ref: forStmtBodyRef(t, id: node), holder: node)
+		end 'for' else if kind == NodeKind.tryStmt 'try'
+			self.holdListed(t, ref: tryStmtBodyRef(t, id: node), holder: node)
+			self.holdListed(t, ref: tryStmtHandlerRef(t, id: node), holder: node)
+		end 'try' else if kind == NodeKind.handlerBlock 'handler'
+			self.holdListed(t, ref: handlerBlockBodyRef(t, id: node), holder: node)
+		end 'handler' else if kind == NodeKind.matchArm 'arm'
+			self.hold(matchArmAction(t, id: node), holder: node)
+		end 'arm' else if kind == NodeKind.tryExpr 'tried'
+			self.hold(tryExprHandler(t, id: node), holder: node)
+		end 'tried'
+	end 'note'
+
+	function holdListed(mutates self, t Tree, ref diag.U32, holder NodeID)
+		for i in 0 upto t.listLen(ref) 'listed'
+			self.hold(t.listAt(ref, index: i) as NodeID, holder: holder)
+		end 'listed'
+	end 'holdListed'
+
+	function hold(mutates self, node NodeID, holder NodeID)
+		if node == 0 then return
+		let at = node as Count
+		let before = try newest.get(at) otherwise panic("an AST node past the tree's records")
+		holders.push(holder)
+		earlier.push(before)
+		table.setItemAt(newest, at: at, value: holders.count())
+	end 'hold'
+end 'ParentIndex'
+
+// takenAt are the nodes that node takes as the kind of parent that search names.
+function takenAt(t Tree, node NodeID, search ParentSearch) returns TakenNodes
+	return match search 'search'
+		spawnCall gives spawnedCall(t, node: node)
+		arithmeticOperand gives spawnedCall(t, node: node) if t.kindOf(node) == NodeKind.spawnExpr else arithmeticOperands(t, node: node)
+		anyOperand gives anyOperands(t, node: node)
+		droppingStatement gives droppedValue(t, node: node)
+	end 'search'
+end 'takenAt'
+
+// stepsTo is how near node is to from in the order of the nodes, less for the one of two as near that comes before.
+function stepsTo(node NodeID, from NodeID) returns Count
+	let after = try (node as Count) - (from as Count) otherwise return try ((from as Count) - (node as Count)) * 2 otherwise panic("ast: more nodes than a tree holds")
+	return after * 2 + 1
+end 'stepsTo'
+
+// droppedValue is the value that node drops: that of an expression statement, or of the discard '_ = e'.
+function droppedValue(t Tree, node NodeID) returns TakenNodes
+	let k = t.kindOf(node)
+	if k == NodeKind.exprStmt then return TakenNodes.one(exprStmtE(t, id: node))
+	if k == NodeKind.discardStmt then return TakenNodes.one(discardStmtValue(t, id: node))
+	return TakenNodes.none()
+end 'droppedValue'
+
+function spawnedCall(t Tree, node NodeID) returns TakenNodes
+	if t.kindOf(node) != NodeKind.spawnExpr then return TakenNodes.none()
+	return TakenNodes.one(spawnExprCall(t, id: node))
+end 'spawnedCall'
+
+// arithmeticOperands are the operands of an arithmetic operation, a negation or a cast.
+function arithmeticOperands(t Tree, node NodeID) returns TakenNodes
+	let k = t.kindOf(node)
+	if k == NodeKind.binaryExpr and isArithmetic(binaryExprOp(t, id: node)) then return TakenNodes.two(binaryExprL(t, id: node), second: binaryExprR(t, id: node))
+	if k == NodeKind.unaryExpr and unaryExprOp(t, id: node) == "-" then return TakenNodes.one(unaryExprE(t, id: node))
+	if k == NodeKind.castExpr then return TakenNodes.one(castExprE(t, id: node))
+	return TakenNodes.none()
+end 'arithmeticOperands'
+
+// anyOperands are the operands of any expression. A member whose text writes its value after it (a method named by its type) takes
+// that value as an argument, not as an operand.
+function anyOperands(t Tree, node NodeID) returns TakenNodes
+	let k = t.kindOf(node)
+	if k == NodeKind.binaryExpr then return TakenNodes.two(binaryExprL(t, id: node), second: binaryExprR(t, id: node))
+	if k == NodeKind.unaryExpr then return TakenNodes.one(unaryExprE(t, id: node))
+	if k == NodeKind.castExpr then return TakenNodes.one(castExprE(t, id: node))
+	if k == NodeKind.condExpr then return TakenNodes.three(condExprThen(t, id: node), second: condExprCond(t, id: node), third: condExprElse(t, id: node))
+	if k == NodeKind.callExpr then return TakenNodes.one(callExprCallee(t, id: node))
+	if k == NodeKind.memberExpr and memberExprObj(t, id: node) != 0 and t.startOf(node) > t.startOf(memberExprObj(t, id: node)) then return TakenNodes.one(memberExprObj(t, id: node))
+	return TakenNodes.none()
+end 'anyOperands'

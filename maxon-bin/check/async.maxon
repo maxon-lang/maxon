@@ -209,7 +209,7 @@ end 'Spread'
 // what they meet where a program writes that: what a branch lends, drops and moves ends where it would there. A value that
 // is a conditional or a match in turn is distributed when its own await or cancel is typed. Nothing of e is typed yet. It
 // is false, and leaves e alone, where over is no conditional or match that gives a value.
-function distributes(mutates ms ast.ModuleState, e ast.NodeID, over ast.NodeID, spread Spread) returns bool
+function distributes(mutates ms ast.ModuleState, e ast.NodeID, over ast.NodeID, spread Spread, mutates parents ast.ParentIndex) returns bool
 	let kind = ms.tree().kindOf(over)
 	if kind != ast.NodeKind.condExpr and kind != ast.NodeKind.matchExpr then return false
 	if not ast.comes(ms.tree(), e: over) then return false
@@ -244,6 +244,8 @@ function distributes(mutates ms ast.ModuleState, e ast.NodeID, over ast.NodeID, 
 		ast.setMatchExprMatch(ms.ownTree, id: made, value: core)
 	end 'matched'
 	ms.ownTree.becomeLast(e)
+	parents.rewrote(e)
+	parents.dropped(ms.tree())
 	ms.ownTree.standFor(e, written: written)
 	return true
 end 'distributes'
@@ -281,19 +283,19 @@ end 'cancelAt'
 
 // distributesWritten writes e, where it is a written await or cancel of a conditional or a match, as that conditional or
 // match of awaits or cancels (distributes).
-function distributesWritten(mutates ms ast.ModuleState, e ast.NodeID)
+function distributesWritten(mutates ms ast.ModuleState, e ast.NodeID, mutates parents ast.ParentIndex)
 	let kind = ms.tree().kindOf(e)
-	if kind == ast.NodeKind.awaitExpr then _ = distributes(ms, e: e, over: ast.awaitExprE(ms.tree(), id: e), spread: Spread.awaits)
-	if kind == ast.NodeKind.callExpr then _ = distributesCancel(ms, e: e)
+	if kind == ast.NodeKind.awaitExpr then _ = distributes(ms, e: e, over: ast.awaitExprE(ms.tree(), id: e), spread: Spread.awaits, parents: parents)
+	if kind == ast.NodeKind.callExpr then _ = distributesCancel(ms, e: e, parents: parents)
 end 'distributesWritten'
 
 // distributesCancel is distributes of the call e where it is a written cancel of a conditional or a match each of whose
 // values is written 'async ...', which alone says before the typing that the cancel is a promise's.
-function distributesCancel(mutates ms ast.ModuleState, e ast.NodeID) returns bool
+function distributesCancel(mutates ms ast.ModuleState, e ast.NodeID, mutates parents ast.ParentIndex) returns bool
 	let callee = try ast.memberCallee(ms.tree(), call: e) otherwise return false
 	if ast.memberExprName(ms.tree(), id: callee) != cancelDoor or ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: e)) != 0 then return false
 	let over = ast.memberExprObj(ms.tree(), id: callee)
-	return startsOnly(ms.tree(), e: over) and distributes(ms, e: e, over: over, spread: Spread.cancels(callee))
+	return startsOnly(ms.tree(), e: over) and distributes(ms, e: e, over: over, spread: Spread.cancels(callee), parents: parents)
 end 'distributesCancel'
 
 // startsOnly is whether every value that e gives is written 'async ...'.
@@ -325,7 +327,7 @@ end 'leadingWritten'
 // conditional or a match is that conditional or match of the awaits (distributes).
 function checkAwait(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let operand = ast.awaitExprE(ms.tree(), id: e)
-	if distributes(ms, e: e, over: operand, spread: Spread.awaits) then return visitExpr(c, p: p, ms: ms, e: e, errs: errs)
+	if distributes(ms, e: e, over: operand, spread: Spread.awaits, parents: c.parents) then return visitExpr(c, p: p, ms: ms, e: e, errs: errs)
 	var t as ast.TypeID
 	if ms.tree().kindOf(operand) == ast.NodeKind.asyncExpr 'atOnce'
 		c.awaiting = operand

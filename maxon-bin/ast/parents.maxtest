@@ -1,0 +1,67 @@
+// emptyTree is a tree of no module's text, whose nodes the tests make.
+function emptyTree() returns Tree
+	return Tree.new(0 as diag.ModuleID, text: "", lineTable: LineTable.empty())
+end 'emptyTree'
+
+// heldWork makes count expression statements, each of a sum of two names, asks of each what a fix asks and gives the work.
+function heldWork(count Count) returns Count
+	var t = emptyTree()
+	var sums = NodeList.create(0)
+	var lefts = NodeList.create(0)
+	var statements = NodeList.create(0)
+	for _ in 0 upto count 'statements'
+		let statement = newExprStmt(t, start: 0 as diag.U32)
+		let left = newNameExpr(t, start: 0 as diag.U32)
+		let right = newNameExpr(t, start: 0 as diag.U32)
+		let both = newBinaryExpr(t, start: 0 as diag.U32)
+		setBinaryExprL(t, id: both, value: left)
+		setBinaryExprR(t, id: both, value: right)
+		setExprStmtE(t, id: statement, value: both)
+		sums.push(both)
+		lefts.push(left)
+		statements.push(statement)
+	end 'statements'
+	var parents = ParentIndex.new()
+	for i in 0 upto count 'asked'
+		let sum = table.itemAt(sums, at: i)
+		if not parents.isOperand(t, e: table.itemAt(lefts, at: i)) or parents.isOperand(t, e: sum) then panic("statement {i}: which of the sum and its operand is an operand")
+		if parents.statementDropping(t, e: sum) != table.itemAt(statements, at: i) then panic("statement {i}: what drops its sum")
+	end 'asked'
+	return parents.steps
+end 'heldWork'
+
+test 'asking what holds each node of a tree takes near-linear work'
+	let small = heldWork(500)
+	let large = heldWork(2000)
+	if large / 8 >= small then panic("four times the statements took {large} steps against {small}: more than near-linear growth")
+end 'asking what holds each node of a tree takes near-linear work'
+
+// The check writes a call's callee over, drops the node it made last into another's place and makes new nodes, each after
+// questions have been asked of the tree.
+test 'what holds a node is what the tree says after it is written over'
+	var t = emptyTree()
+	let call = newCallExpr(t, start: 2 as diag.U32)
+	let name = newNameExpr(t, start: 1 as diag.U32)
+	setCallExprCallee(t, id: call, value: name)
+	var parents = ParentIndex.new()
+	if not parents.isOperand(t, e: name) then panic("the callee is no operand")
+	let receiver = newSelfExpr(t, start: 0 as diag.U32)
+	let member = newMemberExpr(t, start: 1 as diag.U32)
+	setMemberExprObj(t, id: member, value: receiver)
+	setCallExprCallee(t, id: call, value: member)
+	parents.rewrote(call)
+	if parents.isOperand(t, e: name) then panic("the name that the call no longer calls is an operand")
+	if not parents.isOperand(t, e: member) or not parents.isOperand(t, e: receiver) then panic("the member and its receiver are no operands")
+	let dropped = newNameExpr(t, start: 0 as diag.U32)
+	if parents.isOperand(t, e: dropped) then panic("a name that nothing holds is an operand")
+	let over = newUnaryExpr(t, start: 0 as diag.U32)
+	setUnaryExprE(t, id: over, value: dropped)
+	t.becomeLast(name)
+	parents.rewrote(name)
+	parents.dropped(t)
+	if not parents.isOperand(t, e: dropped) then panic("the operand of the node that took another's place is none")
+	let negated = newNameExpr(t, start: 0 as diag.U32)
+	let again = newUnaryExpr(t, start: 0 as diag.U32)
+	setUnaryExprE(t, id: again, value: negated)
+	if not parents.isOperand(t, e: negated) then panic("the operand of a node in a dropped node's place is none")
+end 'what holds a node is what the tree says after it is written over'

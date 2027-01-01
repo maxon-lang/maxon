@@ -481,6 +481,11 @@ export type CompileError
 		end 'sited'
 		return CompileError.unplaced(code, message: rest)
 	end 'parsed'
+
+	// isAt is whether this is the error of errorCode that says says at the site.
+	function isAt(errorCode String, says String, module ModuleID, offset U32) returns bool
+		return site.offset == offset and site.module == module and code == errorCode and message == says
+	end 'isAt'
 end 'CompileError'
 
 export typealias ErrorList = Array with CompileError
@@ -632,10 +637,44 @@ end 'pushSiteError'
 
 export function holdsSiteError(errs ErrorList, code String, message String, module ModuleID, offset U32) returns bool
 	for e in errs 'errors'
-		if e.site.offset == offset and e.site.module == module and e.code == code and e.message == message then return true
+		if e.isAt(code, says: message, module: module, offset: offset) then return true
 	end 'errors'
 	return false
 end 'holdsSiteError'
+
+// ErrorSites is holdsSiteError for a caller that asks it for each error it adds to one list, which grows only at its end:
+// the errors by their sites, so that no question goes over the list.
+export type ErrorSites
+	var bySite as table.IntMap with table.Places
+	// The errors of the list below noted are in.
+	var noted as Count
+	// steps counts the errors noted and looked at, which a test holds to linear.
+	export var steps as Count
+
+	export static function new() returns Self
+		return Self{bySite: table.IntMap.new(), noted: 0, steps: 0}
+	end 'new'
+
+	export function holds(mutates self, errs ErrorList, code String, message String, module ModuleID, offset U32) returns bool
+		while noted < errs.count() 'added'
+			let e = table.itemAt(errs, at: noted)
+			self.steps = table.successor(steps)
+			table.pushPlace(bySite, key: siteKey(e.site.module, offset: e.site.offset), place: noted)
+			noted = table.successor(noted)
+		end 'added'
+		let slot = try bySite.find(siteKey(module, offset: offset)) otherwise return false
+		for at in bySite.valueAt(slot) 'there'
+			self.steps = table.successor(steps)
+			if table.itemAt(errs, at: at).isAt(code, says: message, module: module, offset: offset) then return true
+		end 'there'
+		return false
+	end 'holds'
+end 'ErrorSites'
+
+function siteKey(module ModuleID, offset U32) returns Count
+	let past = (module - stdlibID) as Count
+	return table.pairKey(past, value: offset as Count)
+end 'siteKey'
 
 // unqualifiedError reports a name that was not found, which another module may declare, written at at, which may be
 // another place than the error's.

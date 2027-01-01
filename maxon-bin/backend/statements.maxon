@@ -28,6 +28,11 @@ union StatementBoundary
 	anchor(index Count)
 end 'StatementBoundary'
 
+// maxScannedAnchors is the most anchors of one line that a question at a point of a block goes over: more are put in the
+// order of their points once (StatementPlaces.ordered) and searched. A line has one anchor but where a pass copied its
+// statement.
+let maxScannedAnchors = 8 as Count
+
 // DebugPlace is a place of the statement of span, at an offset of its unit's code: when a stop there is at the statement, the
 // locals that are unsettled there, by name and by the body that declares each, and whether held array elements are.
 export type DebugPlace
@@ -110,12 +115,16 @@ type StatementLine
 	// bypassed whether an anchor of it is on a way past a block that ran it (ir.DebugEntry), and placed whether one has a place.
 	var lastStop as Count
 	var lastAnchor as Count
+	// anchors is how many the line has, and orderedAt where they start in StatementPlaces.ordered once they are put there,
+	// or noItem.
+	var anchors as Count
+	var orderedAt as Count
 	var loops as bool
 	var bypassed as bool
 	var placed as bool
 
 	static function new(head ir.Word, offset Count, consumes source SourcePlace, call Count, resumable bool) returns StatementLine
-		return StatementLine{head: head, offset: offset, source: source, call: call, resumable: resumable, lastStop: noItem, lastAnchor: noItem, loops: false, bypassed: false, placed: false}
+		return StatementLine{head: head, offset: offset, source: source, call: call, resumable: resumable, lastStop: noItem, lastAnchor: noItem, anchors: 0, orderedAt: noItem, loops: false, bypassed: false, placed: false}
 	end 'new'
 end 'StatementLine'
 
@@ -149,6 +158,8 @@ type StatementPlaces
 	var anchorPlaced as BoolList
 	var anchorJudged as BoolList
 	var anchorBegan as BoolList
+	// ordered holds the anchors of each line that has many, together, by block, offset and the order they take effect in.
+	var ordered as project.CountList
 	// saying is, by a point of a block that a walk back has started at, one more than the last instruction before it whose
 	// row is a line's, or 0 where none is. The walks from the arms of a match all go back through one dispatch, whose entries
 	// are no line's, so each would otherwise read all that is ahead of it.
@@ -209,7 +220,7 @@ type StatementPlaces
 	var steps as Count
 
 	static function new() returns StatementPlaces
-		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), anchorJudged: BoolList.create(0), anchorBegan: BoolList.create(0), saying: table.IntMap.new(), passing: project.CountList.create(0), walked: table.IntMap.new(), placing: noItem, blocksApart: 0, placedBy: project.CountList.create(0), placedApart: project.CountList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, foundStops: false, flow: ir.Graph.new(), betweenFrom: project.CountList.create(0), betweenTo: project.CountList.create(0), unsettled: UnsettledEvents.new(), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), marks: table.IntMap.new(), knownWays: table.IntMap.new(), stretch: project.CountList.create(0), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0), steps: 0}
+		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), anchorJudged: BoolList.create(0), anchorBegan: BoolList.create(0), ordered: project.CountList.create(0), saying: table.IntMap.new(), passing: project.CountList.create(0), walked: table.IntMap.new(), placing: noItem, blocksApart: 0, placedBy: project.CountList.create(0), placedApart: project.CountList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, foundStops: false, flow: ir.Graph.new(), betweenFrom: project.CountList.create(0), betweenTo: project.CountList.create(0), unsettled: UnsettledEvents.new(), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), marks: table.IntMap.new(), knownWays: table.IntMap.new(), stretch: project.CountList.create(0), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0), steps: 0}
 	end 'new'
 
 	// takeSteps is the steps of the walks since the last call.
@@ -259,12 +270,12 @@ type StatementPlaces
 			order.push(n)
 		end 'places'
 		order.sortBy(function(a Count, b Count) gives self.placeOrder(u.debugPlaces, first: first, fn: fn, a: a, b: b))
-		var ordered = DebugPlaceList.create(0)
-		for n in order 'ordered'
-			ordered.push(table.itemAt(u.debugPlaces, at: addCounts(first, b: n)).clone())
-		end 'ordered'
+		var placed = DebugPlaceList.create(0)
+		for n in order 'placed'
+			placed.push(table.itemAt(u.debugPlaces, at: addCounts(first, b: n)).clone())
+		end 'placed'
 		u.debugPlaces.truncate(first)
-		u.debugPlaces.append(ordered)
+		u.debugPlaces.append(placed)
 	end 'orderPlaces'
 
 	// placeOrder is the order of the places a and b of those that the function's anchors got, which are places from first on.
@@ -312,6 +323,7 @@ type StatementPlaces
 		anchorPlaced.clear()
 		anchorJudged.clear()
 		anchorBegan.clear()
+		ordered.clear()
 		for i in 0 upto f.debug.count() 'statements'
 			if f.debugAt(i).kind != ir.DebugKind.debugStatement or table.itemAt(fn.anchorBlock, at: i) == ir.noAnchor then continue 'statements'
 			let span = ir.movedSpan(f.debugAt(i).call, base: u.originBase)
@@ -325,6 +337,7 @@ type StatementPlaces
 			if f.debugAt(i).bypassed then self.line(at).bypassed = true
 			priorAnchor.push(self.line(at).lastAnchor)
 			self.line(at).lastAnchor = anchorAt.count()
+			self.line(at).anchors = table.successor(self.line(at).anchors)
 			anchorAt.push(i)
 			anchorLines.push(at)
 			anchorPlaced.push(false)
@@ -432,7 +445,15 @@ type StatementPlaces
 	// anchorStands is whether an anchor of the line of the anchor n is at a point of block b: any, n itself among them, where
 	// control comes to it again, and otherwise one that happens before n, which is there too.
 	function anchorStands(mutates self, fn MirFunction, b Count, point Count, n Count, again bool) returns bool
-		var a = self.line(table.itemAt(anchorLines, at: n)).lastAnchor
+		let on = table.itemAt(anchorLines, at: n)
+		if self.line(on).anchors > maxScannedAnchors 'many'
+			let at = self.firstAnchorFrom(fn, on: on, b: b, point: point)
+			if at >= addCounts(self.line(on).orderedAt, b: self.line(on).anchors) or not self.isAnchorAt(fn, at: at, b: b, from: point, to: table.successor(point)) then return false
+			// The first at the point takes effect before every other there.
+			let first = table.itemAt(ordered, at: at)
+			return again or (first != n and happensBefore(fn, i: table.itemAt(anchorAt, at: first), other: table.itemAt(anchorAt, at: n)))
+		end 'many'
+		var a = self.line(on).lastAnchor
 		while a != noItem 'anchors'
 			steps = table.successor(steps)
 			let i = table.itemAt(anchorAt, at: a)
@@ -512,7 +533,12 @@ type StatementPlaces
 
 	// anchorWithin is whether an anchor of the line of the anchor n is at a point of block b from from up to to.
 	function anchorWithin(mutates self, fn MirFunction, b Count, from Count, to Count, n Count) returns bool
-		var a = self.line(table.itemAt(anchorLines, at: n)).lastAnchor
+		let on = table.itemAt(anchorLines, at: n)
+		if self.line(on).anchors > maxScannedAnchors 'many'
+			let at = self.firstAnchorFrom(fn, on: on, b: b, point: from)
+			return at < addCounts(self.line(on).orderedAt, b: self.line(on).anchors) and self.isAnchorAt(fn, at: at, b: b, from: from, to: to)
+		end 'many'
+		var a = self.line(on).lastAnchor
 		while a != noItem 'anchors'
 			steps = table.successor(steps)
 			let i = table.itemAt(anchorAt, at: a)
@@ -522,6 +548,57 @@ type StatementPlaces
 		end 'anchors'
 		return false
 	end 'anchorWithin'
+
+	// isAnchorAt is whether the anchor at at of ordered is at a point of block b from from up to to.
+	function isAnchorAt(fn MirFunction, at Count, b Count, from Count, to Count) returns bool
+		let i = table.itemAt(anchorAt, at: table.itemAt(ordered, at: at))
+		let point = table.itemAt(fn.anchorOffset, at: i)
+		return table.itemAt(fn.anchorBlock, at: i) == b and point >= from and point < to
+	end 'isAnchorAt'
+
+	// firstAnchorFrom is the place in ordered of the first anchor of the line on that is not before the point of block b, which
+	// is past the line's where every one is.
+	function firstAnchorFrom(mutates self, fn MirFunction, on Count, b Count, point Count) returns Count
+		self.orderAnchors(fn, on: on)
+		var lo = self.line(on).orderedAt
+		var hi = addCounts(lo, b: self.line(on).anchors)
+		while lo < hi 'search'
+			steps = table.successor(steps)
+			let mid = lo + (hi - lo) / 2
+			let i = table.itemAt(anchorAt, at: table.itemAt(ordered, at: mid))
+			let block = table.itemAt(fn.anchorBlock, at: i)
+			if block < b or (block == b and table.itemAt(fn.anchorOffset, at: i) < point) 'before'
+				lo = table.successor(mid)
+			end 'before' else 'at'
+				hi = mid
+			end 'at'
+		end 'search'
+		return lo
+	end 'firstAnchorFrom'
+
+	function orderAnchors(mutates self, fn MirFunction, on Count)
+		if self.line(on).orderedAt != noItem then return
+		var mine = project.CountList.create(0)
+		var a = self.line(on).lastAnchor
+		while a != noItem 'anchors'
+			steps = table.successor(steps)
+			mine.push(a)
+			a = table.itemAt(priorAnchor, at: a)
+		end 'anchors'
+		mine.sortBy(function(x Count, y Count) gives self.pointOrder(fn, x: x, y: y))
+		self.line(on).orderedAt = ordered.count()
+		ordered.append(mine)
+	end 'orderAnchors'
+
+	// pointOrder is the order of the anchors x and y by block, and in one block by the order they take effect in.
+	function pointOrder(fn MirFunction, x Count, y Count) returns Ordering
+		let i = table.itemAt(anchorAt, at: x)
+		let other = table.itemAt(anchorAt, at: y)
+		let blocks = table.countOrder(table.itemAt(fn.anchorBlock, at: i), b: table.itemAt(fn.anchorBlock, at: other))
+		if blocks != Ordering.equalTo then return blocks
+		if x == y then return Ordering.equalTo
+		return Ordering.lessThan if happensBefore(fn, i: i, other: other) else Ordering.greaterThan
+	end 'pointOrder'
 
 	// rowClass is whose code the instruction k of block b is to the line on by the row that holds it, which for two written as
 	// one is the second's. What allocation wrote says nothing: its row is that of the code before it, whichever run it is for.

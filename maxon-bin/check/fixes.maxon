@@ -154,8 +154,8 @@ function withCopyChoice(consumes msg String, fix diag.Fix) returns String
 end 'withCopyChoice'
 
 // wrapFix writes before and after around the expression, with parentheses around the whole of it when it is an operand.
-function wrapFix(t ast.Tree, kind diag.FixKind, e ast.NodeID, before String, after String) returns diag.Fix
-	return diag.Fix.make(kind, edits: wrapEdits(t, e: e, before: before, after: after, isOperand: ast.isOperand(t, e: e)))
+function wrapFix(t ast.Tree, mutates parents ast.ParentIndex, kind diag.FixKind, e ast.NodeID, before String, after String) returns diag.Fix
+	return diag.Fix.make(kind, edits: wrapEdits(t, e: e, before: before, after: after, isOperand: parents.isOperand(t, e: e)))
 end 'wrapFix'
 
 function wrapEdits(t ast.Tree, e ast.NodeID, before String, after String, isOperand bool) returns diag.FixEdits
@@ -188,11 +188,11 @@ end 'isCompound'
 // handling of its own. The try passes the failure to the caller where the function throws its error itself (passes), and
 // panics otherwise. An arithmetic failure goes under a try around the whole arithmetic expression e is part of, every
 // failure of which is an ArithmeticError too; any other failure has an error of its own, and its try goes around e alone.
-function tryFix(typing ast.Typing, ms ast.ModuleState, p ast.Project, within ast.WithinFunction, e ast.NodeID, arithmetic bool, passes bool, sites FixSites, proven JudgedAccessList) returns diag.Fix
+function tryFix(typing ast.Typing, ms ast.ModuleState, p ast.Project, within ast.WithinFunction, e ast.NodeID, arithmetic bool, passes bool, sites FixSites, mutates parents ast.ParentIndex, proven JudgedAccessList) returns diag.Fix
 	let after = "" if passes else panicClause()
 	// A try is written around the whole of a written await, one branch of which e may be the await of.
-	let covered = sites.parents.coveredByTry(ms.tree().writtenRootOf(e), arithmetic: arithmetic)
-	return coverFix(ms, p: p, within: within, kind: diag.FixKind.tryFailure, e: covered, before: "try ", after: after, castsAfter: false, typing: typing, sites: sites, caught: e, proven: proven)
+	let covered = parents.coveredByTry(ms.tree(), e: ms.tree().writtenRootOf(e), arithmetic: arithmetic)
+	return coverFix(ms, p: p, within: within, kind: diag.FixKind.tryFailure, e: covered, before: "try ", after: after, castsAfter: false, typing: typing, sites: sites, parents: parents, caught: e, proven: proven)
 end 'tryFix'
 
 // caughtWith is whether the try that a fix writes for the failure of e is to catch that of call too: call is e, or each is
@@ -218,11 +218,11 @@ end 'caughtWith'
 // 'and' or 'or', in a branch of a conditional, in a fallback) have no fix, and the diagnostic stays. Where after starts
 // with a cast (castsAfter), a compound e is written in parentheses before it. within is the declared function that holds e;
 // a value outside every one takes no binding before it.
-function coverFix(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, kind diag.FixKind, e ast.NodeID, before String, after String, castsAfter bool, typing ast.Typing, sites FixSites, caught ast.NodeID, proven JudgedAccessList) returns diag.Fix
+function coverFix(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, kind diag.FixKind, e ast.NodeID, before String, after String, castsAfter bool, typing ast.Typing, sites FixSites, mutates parents ast.ParentIndex, caught ast.NodeID, proven JudgedAccessList) returns diag.Fix
 	let t = ms.tree()
 	let extent = try ast.exprExtent(t, e: e) otherwise return diag.Fix.none()
 	if sites.coversThrowingCall(typing, p: p, ms: ms, extent: extent, caught: caught, proven: proven) then return diag.Fix.none()
-	let isOperand = sites.parents.isOperand(e)
+	let isOperand = parents.isOperand(t, e: e)
 	let passing = passingTriesIn(t, tries: sites.triesIn(extent))
 	let compound = castsAfter and isCompound(t, e: e)
 	if passing.count() == 0 'covered'
@@ -280,9 +280,9 @@ end 'FixSite'
 
 typealias FixSiteList = Array with FixSite
 
-// FixSites are what the fixes that write a try around an expression ask of a module, found once however many errors have one.
+// FixSites are what the fixes that write a try around an expression ask of the text it is in: of a whole module, found once
+// however many errors have one, or of one expression (within), for a check whose typing of the module is not yet whole.
 type FixSites
-	export var parents as ast.OperandParents
 	// throwing are the calls and awaits of the module that fail with an error of their own, as typing records them: a function's throws,
 	// an await's, but not the call that an 'async' starts, whose failure is its await's. tries are its tries. Each is in the order of the
 	// text.
@@ -290,26 +290,40 @@ type FixSites
 	var tries as FixSiteList
 
 	static function of(typing ast.Typing, p ast.Project, ms ast.ModuleState) returns Self
+		var nodes = ast.NodeIDList.create(0)
+		for i in 1 upto ms.tree().records.count() 'nodes'
+			nodes.push(ast.nodeOf(i))
+		end 'nodes'
+		return Self.among(typing, p: p, ms: ms, nodes: nodes)
+	end 'of'
+
+	// within are the sites of the expression root and of what it holds, which are those that a fix around root asks for.
+	static function within(typing ast.Typing, p ast.Project, ms ast.ModuleState, root ast.NodeID) returns Self
+		var nodes = ast.NodeIDList.create(0)
+		ast.subtreeNodes(ms.tree(), root: root, out: nodes)
+		nodes.sort()
+		return Self.among(typing, p: p, ms: ms, nodes: nodes)
+	end 'within'
+
+	static function among(typing ast.Typing, p ast.Project, ms ast.ModuleState, nodes ast.NodeIDList) returns Self
 		let t = ms.tree()
 		var started = ast.NodeBoolMap.new()
-		for i in 1 upto t.records.count() 'starts'
-			let node = ast.nodeOf(i)
+		for node in nodes 'starts'
 			if t.kindOf(node) == ast.NodeKind.asyncExpr then started.insert(ast.asyncExprCall(t, id: node) as Count, value: true)
 		end 'starts'
-		var out = Self{parents: ast.OperandParents.of(t), throwing: FixSiteList.create(0), tries: FixSiteList.create(0)}
-		for i in 1 upto t.records.count() 'nodes'
-			let node = ast.nodeOf(i)
+		var out = Self{throwing: FixSiteList.create(0), tries: FixSiteList.create(0)}
+		for node in nodes 'sites'
 			let isTry = t.kindOf(node) == ast.NodeKind.tryExpr
 			let throwsOwn = not started.has(node as Count) and failsOfItsOwn(typing, p: p, ms: ms, node: node)
-			if not isTry and not throwsOwn then continue 'nodes'
-			let extent = try ast.exprExtent(t, e: node) otherwise continue 'nodes'
+			if not isTry and not throwsOwn then continue 'sites'
+			let extent = try ast.exprExtent(t, e: node) otherwise continue 'sites'
 			if throwsOwn then out.throwing.push(FixSite.make(node, extent: extent.clone()))
 			if isTry then out.tries.push(FixSite.make(node, extent: extent))
-		end 'nodes'
+		end 'sites'
 		out.throwing.sortBy(function(a FixSite, b FixSite) gives a.sortKey().compare(b.sortKey()))
 		out.tries.sortBy(function(a FixSite, b FixSite) gives a.sortKey().compare(b.sortKey()))
 		return out
-	end 'of'
+	end 'among'
 
 	function triesIn(extent ast.Extent) returns ast.NodeList
 		return nodesIn(tries, extent: extent)
@@ -555,22 +569,22 @@ function unrequireFix(t ast.Tree, s ast.NodeID) returns diag.Fix
 end 'unrequireFix'
 
 // returnFix writes the conversion that a return makes to the integer type named target as a cast that a try covers.
-function returnFix(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, e ast.NodeID, target String, typing ast.Typing, sites FixSites, proven JudgedAccessList) returns diag.Fix
-	return coverFix(ms, p: p, within: within, kind: diag.FixKind.tryFailure, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, typing: typing, sites: sites, caught: 0 as ast.NodeID, proven: proven)
+function returnFix(ms ast.ModuleState, p ast.Project, within ast.WithinFunction, e ast.NodeID, target String, typing ast.Typing, sites FixSites, mutates parents ast.ParentIndex, proven JudgedAccessList) returns diag.Fix
+	return coverFix(ms, p: p, within: within, kind: diag.FixKind.tryFailure, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, typing: typing, sites: sites, parents: parents, caught: 0 as ast.NodeID, proven: proven)
 end 'returnFix'
 
 // castFix converts the value of e to the type named target, as a cast to it is written, the only change where keepsValue
 // (check.castKeepsValue) holds. A cast already there is written to target in place, since a cast does not take another as
 // its operand (E2079).
-function castFix(t ast.Tree, e ast.NodeID, target String, keepsValue bool) returns diag.Fix
+function castFix(t ast.Tree, mutates parents ast.ParentIndex, e ast.NodeID, target String, keepsValue bool) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	if t.kindOf(e) == ast.NodeKind.castExpr 'recast'
 		let found = try ast.innerEnd(t, e: e) otherwise return diag.Fix.none()
 		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(ast.castExprTarget(t, id: e)), until: ast.textOffset(found), text: target.clone()))
 	end 'recast' else if isCompound(t, e: e) 'compound'
-		edits = wrapEdits(t, e: e, before: "(", after: ") as {target}", isOperand: ast.isOperand(t, e: e))
+		edits = wrapEdits(t, e: e, before: "(", after: ") as {target}", isOperand: parents.isOperand(t, e: e))
 	end 'compound' else 'plain'
-		edits = wrapEdits(t, e: e, before: "", after: " as {target}", isOperand: ast.isOperand(t, e: e))
+		edits = wrapEdits(t, e: e, before: "", after: " as {target}", isOperand: parents.isOperand(t, e: e))
 	end 'plain'
 	return diag.Fix.judged(diag.FixKind.cast, edits: edits, rule: diag.FixRule.keepsValue, holds: keepsValue)
 end 'castFix'
@@ -683,14 +697,9 @@ function toArrayEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
 end 'toArrayEdits'
 
 // thawFix passes an owned copy of the contents of the frozen value e instead of the frozen value.
-function thawFix(t ast.Tree, e ast.NodeID) returns diag.Fix
-	return wrapFix(t, kind: diag.FixKind.copyThaw, e: e, before: "thaw(", after: ")")
+function thawFix(t ast.Tree, mutates parents ast.ParentIndex, e ast.NodeID) returns diag.Fix
+	return wrapFix(t, parents: parents, kind: diag.FixKind.copyThaw, e: e, before: "thaw(", after: ")")
 end 'thawFix'
-
-// freezeFix gives up the value of e to a frozen value of it, where a frozen value of its type is wanted.
-function freezeFix(t ast.Tree, e ast.NodeID) returns diag.Fix
-	return wrapFix(t, kind: diag.FixKind.freezeValue, e: e, before: "freeze(", after: ")")
-end 'freezeFix'
 
 // consumesFix declares a parameter that has no convention consumes.
 function consumesFix(t ast.Tree, param ast.NodeID) returns diag.Fix

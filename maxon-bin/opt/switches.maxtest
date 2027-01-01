@@ -95,3 +95,70 @@ test 'what a switch is tested by is code of the statement that switches'
 	expectAddedUnder(branch, f: f, b: 0, from: own, op: ir.Opcode.opBin, label: "the subtraction of a range's start")
 	expectAddedUnder(branch, f: f, b: 0, from: own, op: ir.Opcode.opCmp, label: "the comparison with a range's length")
 end 'what a switch is tested by is code of the statement that switches'
+
+// WorkArms is what the arms of a test's chain do: give a sum each, or a constant.
+enum WorkArms
+	sums
+	constants
+end 'WorkArms'
+
+// WorkAnchors is where a test's chain has statements anchored: on each test block's every path, or on its true edge alone.
+enum WorkAnchors
+	blocks
+	trueEdges
+end 'WorkAnchors'
+
+// chainWork lowers an else-if chain of count tests of one value, its cases stride apart, with a statement anchored in the
+// block of each test, and where that is on every path a local of the test's constant too, and gives the work of the
+// lowering.
+function chainWork(count ShapeSize, stride ir.Word, arms WorkArms, entries WorkAnchors) returns Count
+	var p = ir.irProject()
+	var b = ir.BpFn.ofTwoWords(p)
+	var test = b.block()
+	let input = b.loadedParam(test, param: 0)
+	let other = b.loadedParam(test, param: 1)
+	var value = 0 as ir.Word
+	for i in 0 upto count 'tests'
+		let arm = b.block()
+		let next = b.block()
+		let key = b.konst(test, value: value)
+		// The head loads the two parameters before its constant.
+		let offset = (3 if i == 0 else 1) as Count
+		var statement = ir.DebugEntry.statement(ir.noSpan, block: ir.blockIndex(test), offset: offset)
+		if entries == WorkAnchors.trueEdges then statement.edge = ir.trueSlot
+		ir.pushDebug(b.b.f, entry: statement)
+		if entries == WorkAnchors.blocks then _ = b.holdsNamed("k{i}", r: key, block: test, offset: offset)
+		b.branchOn(test, op: ir.CmpOp.cmpEq, left: input, right: key, ifTrue: arm, ifFalse: next)
+		if arms == WorkArms.constants 'constant'
+			b.returnsConstant(arm, value: value)
+		end 'constant' else 'sum'
+			let own = b.konst(arm, value: value)
+			let sum = b.bin(arm, op: ir.BinOp.binAdd, left: other, right: own, fail: ir.noBlock)
+			b.b.terminate(arm, t: ir.newRet(sum))
+		end 'sum'
+		test = next
+		value = try value + stride otherwise panic("a case past the word")
+	end 'tests'
+	b.returnsConstant(test, value: 1)
+	var f = b.b.finish()
+	f.keepsSpans = true
+	ir.spanEach(f, span: ir.noSpan)
+	var switches = Switches.new()
+	switches.lower(f)
+	return switches.work
+end 'chainWork'
+
+function expectNearLinear(label String, small Count, large Count)
+	if large / 8 >= small then panic("{label}: four times the cases took {large} steps against {small}: more than near-linear growth")
+end 'expectNearLinear'
+
+test 'lowering a long chain with statements in its blocks takes near-linear work'
+	expectNearLinear("a table", small: chainWork(500, stride: 3, arms: WorkArms.sums, entries: WorkAnchors.blocks), large: chainWork(2000, stride: 3, arms: WorkArms.sums, entries: WorkAnchors.blocks))
+	expectNearLinear("computed constants", small: chainWork(500, stride: 3, arms: WorkArms.constants, entries: WorkAnchors.blocks), large: chainWork(2000, stride: 3, arms: WorkArms.constants, entries: WorkAnchors.blocks))
+end 'lowering a long chain with statements in its blocks takes near-linear work'
+
+// A tree of comparisons decides a case in a place of its own, so what is on one edge of a test goes to its case's places
+// alone.
+test 'lowering a sparse chain with statements on its edges takes near-linear work'
+	expectNearLinear("a tree", small: chainWork(500, stride: 1000, arms: WorkArms.sums, entries: WorkAnchors.trueEdges), large: chainWork(2000, stride: 1000, arms: WorkArms.sums, entries: WorkAnchors.trueEdges))
+end 'lowering a sparse chain with statements on its edges takes near-linear work'

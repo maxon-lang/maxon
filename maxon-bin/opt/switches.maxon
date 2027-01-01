@@ -64,6 +64,15 @@ let minValueRuns = 3 as Count
 // tableEntryShift is the size of a value table's entry, a word, as a shift.
 let tableEntryShift = 3 as Count
 
+// maxScanned is the most cases, and the most arms, that a lookup scans: a chain of more keeps them in a map. Most chains are
+// of a few, where the map's tables cost more than the scan.
+let maxScanned = 16 as Count
+
+// edgeHashStride and edgeHashMask mix an edge's target and arguments into one key, each step within a word.
+let edgeHashStride = 1000003 as Count
+
+let edgeHashMask = 4294967295 as Count
+
 // SwitchRun is consecutive values, lo to hi, that the arm `arm` takes, as its number plus 1.
 type SwitchRun
 	export var lo as ir.Word
@@ -77,14 +86,17 @@ end 'SwitchRun'
 
 typealias SwitchRuns = Array with SwitchRun
 
-// SwitchEdge is where an edge goes and what it passes: the registers of the pass's pool from start on, count of them.
+// SwitchEdge is where an edge goes and what it passes: the registers of the pass's pool from start on, count of them. arm is
+// the number plus 1 of the arm that the edge is, and 0 for an edge that is none: the fallback's, one into a block the lowering
+// added, and one not yet looked for.
 type SwitchEdge
 	export var target as ir.BlockID
 	export var start as Count
 	export var count as Count
+	export var arm as Count
 
 	export static function make(target ir.BlockID, start Count, count Count) returns SwitchEdge
-		return SwitchEdge{target: target, start: start, count: count}
+		return SwitchEdge{target: target, start: start, count: count, arm: 0}
 	end 'make'
 end 'SwitchEdge'
 
@@ -202,12 +214,27 @@ export type Switches
 	var outs as Array with SwitchOut
 	var yieldBody as ir.BlockID
 	var outcomeArm as Array with Count
-	var armOutcomes as Array with Count
-	var armRan as Array with Count
 	var listed as Array with Count
+	// The outcomes of each arm, and the fallback's (0), in their order; and the outs of each, those that more than one arm's
+	// outcomes take in a row of their own (wideOuts).
+	var outcomesByArm as table.Csr
+	var outGroup as Array with Count
+	var outsByArm as table.Csr
+	// By instruction the head plus 1 whose chain last went through its block past the head.
+	var chainOf as Array with Count
+	// The cases and the arms that a map holds, past maxScanned: the first casesMapped cases, and the last arm of each edgeHash
+	// among the first armsMapped, with the one before it of the same hash by arm, both as numbers plus 1.
+	var casePlaces as table.IntMap with bool
+	var casesMapped as Count
+	var armByHash as table.IntMap with Count
+	var armSameHash as Array with Count
+	var armsMapped as Count
+	var listedArm as Array with bool
+	// work counts the cases, arms, outcomes and outs that the pass looked at, which a test holds to linear.
+	export var work as Count
 
 	export static function new() returns Switches
-		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), armOutcomes: Array.create(0), armRan: Array.create(0), listed: Array.create(0)}
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), listed: Array.create(0), outcomesByArm: table.Csr.new(), outGroup: Array.create(0), outsByArm: table.Csr.new(), chainOf: Array.create(0), casePlaces: table.IntMap.new(), casesMapped: 0, armByHash: table.IntMap.new(), armSameHash: Array.create(0), armsMapped: 0, listedArm: Array.create(0), work: 0}
 	end 'new'
 
 	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
@@ -270,6 +297,7 @@ export type Switches
 		let nBlocks = f.blocks.count()
 		table.resetCounts(reads, n: nRegs)
 		table.resetCounts(definedAt, n: nRegs)
+		table.resetCounts(chainOf, n: f.instrs.count())
 		ir.resetFlags(isConst, n: nRegs)
 		table.resetCounts(entries, n: nBlocks)
 		ir.resetFlags(pure, n: nBlocks)
@@ -410,7 +438,8 @@ export type Switches
 	function collect(mutates self, f ir.IrFunction, head Count) returns bool
 		caseValue.clear()
 		caseArm.clear()
-		arms.clear()
+		self.clearArms()
+		casesMapped = 0
 		pool.clear()
 		counters.clear()
 		caseCounted.clear()
@@ -474,6 +503,8 @@ export type Switches
 	// cases end the values the arms they no longer run defined.
 	function carryChain(mutates self, mutates f ir.IrFunction, head Count)
 		self.countOutcomes()
+		self.groupOuts()
+		self.markPassed(f, head: head)
 		let endOffset = try f.blockAt(head).endAt - f.blockAt(head).first otherwise panic("opt: a block that ends before it starts")
 		for h in 0 upto heldEntry.count() 'held'
 			let i = table.itemAt(heldEntry, at: h)
@@ -499,6 +530,16 @@ export type Switches
 		end 'arms'
 	end 'carryChain'
 
+	// markPassed marks the instructions of the blocks of head's chain past head, which lost asks of.
+	function markPassed(mutates self, f ir.IrFunction, head Count)
+		for c in 1 upto chain.count() 'chain'
+			let block = f.blockAt(table.itemAt(chain, at: c))
+			for k in block.first upto block.endAt 'instrs'
+				table.setItemAt(chainOf, at: k, value: table.successor(head))
+			end 'instrs'
+		end 'chain'
+	end 'markPassed'
+
 	// carryFromChain carries entry i, anchored in the chain's block k on the edge in slot of its branch (the true one is case
 	// k's) or on every path through it, to the outs.
 	function carryFromChain(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, k Count, slot Count)
@@ -512,61 +553,118 @@ export type Switches
 		end 'no'
 	end 'carryFromChain'
 
-	// countOutcomes finds the arm each outcome takes and how many outcomes take each arm: a case whose arm goes where the
-	// fallback does is the fallback's.
+	// countOutcomes finds the arm each outcome takes, and the outcomes of each arm: a case whose arm goes where the fallback
+	// does is the fallback's.
 	function countOutcomes(mutates self)
 		outcomeArm.clear()
-		table.resetCounts(armOutcomes, n: table.successor(arms.count()))
 		for o in 0 upto caseValue.count() 'cases'
 			let arm = table.itemAt(caseArm, at: o)
+			self.work = table.successor(work)
 			outcomeArm.push(0 if self.sameEdge(table.itemAt(arms, at: table.predecessor(arm)), other: fallback) else arm)
 		end 'cases'
 		outcomeArm.push(0)
-		for arm in outcomeArm 'outcomes'
-			table.setItemAt(armOutcomes, at: arm, value: table.successor(table.itemAt(armOutcomes, at: arm)))
-		end 'outcomes'
+		outcomesByArm.buildIndexes(outcomeArm, nodes: table.successor(arms.count()))
 	end 'countOutcomes'
 
-	// carryOut carries entry i, which the outcomes from lo to hi ran (the cases by their place, the fallback after them), to
-	// each of the outs some of them take: at the end of head, or the start of a block the lowering added.
-	function carryOut(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, lo Count, hi Count)
-		table.resetCounts(armRan, n: armOutcomes.count())
-		for o in lo upto table.successor(hi) 'ran'
-			let arm = table.itemAt(outcomeArm, at: o)
-			table.setItemAt(armRan, at: arm, value: table.successor(table.itemAt(armRan, at: arm)))
-		end 'ran'
-		let lost = self.lost(f, r: f.debugAt(i).reg)
+	// wideOuts is the row of the outs that more than one arm's outcomes take.
+	function wideOuts() returns Count
+		return table.successor(arms.count())
+	end 'wideOuts'
+
+	// groupOuts rows the outs by their arm. The wide ones come after all others (emitTable notes one alone, emitYielding its
+	// own last), which carryOut's walk of one arm's row and then the wide one relies on for the order of what it carries.
+	function groupOuts(mutates self)
+		outGroup.clear()
+		var wide = false
 		for out in outs 'outs'
-			let ran = self.takers(armRan, out: out)
-			if ran == 0 then continue 'outs'
-			let exact = ran == self.takers(armOutcomes, out: out) and not lost
-			anchors.carry(f, i: i, block: out.block, offset: endOffset if out.block == head else 0, edge: out.slot, exact: exact, reg: f.debugAt(i).reg, joined: false)
+			let group = match out.kind 'kind'
+				armOut or
+				fallbackOut gives out.arm
+				everyOut or
+				casesOut gives self.wideOuts()
+			end 'kind'
+			if wide and group != self.wideOuts() then panic("opt: an arm's out past a wide one")
+			wide = group == self.wideOuts()
+			outGroup.push(group)
 		end 'outs'
+		outsByArm.buildIndexes(outGroup, nodes: table.successor(self.wideOuts()))
+	end 'groupOuts'
+
+	// carryOut carries entry i, which the outcomes from lo to hi ran (the cases by their place, the fallback after them), to
+	// each of the outs some of them take: at the end of head, or the start of a block the lowering added. One outcome is of one
+	// arm, whose outs and the wide ones are all that may take it.
+	function carryOut(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, lo Count, hi Count)
+		let upTo = table.successor(hi)
+		let lost = self.lost(f, r: f.debugAt(i).reg, head: head)
+		if lo != hi 'range'
+			for o in 0 upto outs.count() 'outs'
+				self.carryTo(f, i: i, o: o, head: head, endOffset: endOffset, lo: lo, upTo: upTo, lost: lost)
+			end 'outs'
+			return
+		end 'range'
+		self.carryToRow(f, i: i, row: table.itemAt(outcomeArm, at: lo), head: head, endOffset: endOffset, lo: lo, upTo: upTo, lost: lost)
+		self.carryToRow(f, i: i, row: self.wideOuts(), head: head, endOffset: endOffset, lo: lo, upTo: upTo, lost: lost)
 	end 'carryOut'
 
-	// takers is how many outcomes that byArm counts by arm take out.
-	function takers(byArm Array with Count, out SwitchOut) returns Count
-		return match out.kind 'kind'
-			armOut gives table.itemAt(byArm, at: out.arm)
-			fallbackOut gives table.itemAt(byArm, at: 0)
-			everyOut gives totalFrom(byArm, first: 0)
-			casesOut gives totalFrom(byArm, first: 1)
+	function carryToRow(mutates self, mutates f ir.IrFunction, i Count, row Count, head Count, endOffset Count, lo Count, upTo Count, lost bool)
+		for at in outsByArm.rowStart(row) upto outsByArm.rowEnd(row) 'outs'
+			self.carryTo(f, i: i, o: outsByArm.entryAt(at), head: head, endOffset: endOffset, lo: lo, upTo: upTo, lost: lost)
+		end 'outs'
+	end 'carryToRow'
+
+	// carryTo carries entry i, which the outcomes from lo up to upTo ran, to the out numbered o where some of them take it.
+	function carryTo(mutates self, mutates f ir.IrFunction, i Count, o Count, head Count, endOffset Count, lo Count, upTo Count, lost bool)
+		let block = table.itemAt(outs, at: o).block
+		let slot = table.itemAt(outs, at: o).slot
+		let kind = table.itemAt(outs, at: o).kind
+		let arm = table.itemAt(outs, at: o).arm
+		self.work = table.successor(work)
+		let ran = self.takers(kind, arm: arm, lo: lo, upTo: upTo)
+		if ran == 0 then return
+		let exact = ran == self.takers(kind, arm: arm, lo: 0, upTo: outcomeArm.count()) and not lost
+		anchors.carry(f, i: i, block: block, offset: endOffset if block == head else 0, edge: slot, exact: exact, reg: f.debugAt(i).reg, joined: false)
+	end 'carryTo'
+
+	// takers is how many of the outcomes from lo up to upTo take an out of kind and arm.
+	function takers(mutates self, kind SwitchOutKind, arm Count, lo Count, upTo Count) returns Count
+		let all = try upTo - lo otherwise panic("opt: outcomes out of order")
+		return match kind 'kind'
+			armOut or
+			fallbackOut gives self.takersOf(arm, lo: lo, upTo: upTo)
+			everyOut gives all
+			casesOut gives try all - self.takersOf(0, lo: lo, upTo: upTo) otherwise panic("opt: more outcomes of the fallback than there are")
 		end 'kind'
 	end 'takers'
 
-	// lost is whether the instruction that defines r is one the lowered code no longer has: in a block of the chain past its
-	// first, or the test the lowering removed.
-	function lost(f ir.IrFunction, r ir.Reg) returns bool
+	// takersOf is how many of the outcomes from lo up to upTo are of the arm of row arm.
+	function takersOf(mutates self, arm Count, lo Count, upTo Count) returns Count
+		return try self.placeOfOutcome(arm, outcome: upTo) - self.placeOfOutcome(arm, outcome: lo) otherwise panic("opt: an arm's outcomes out of order")
+	end 'takersOf'
+
+	// placeOfOutcome is the place in outcomesByArm of the first outcome of row arm that is not below outcome.
+	function placeOfOutcome(mutates self, arm Count, outcome Count) returns Count
+		var lo = outcomesByArm.rowStart(arm)
+		var hi = outcomesByArm.rowEnd(arm)
+		while lo < hi 'search'
+			self.work = table.successor(work)
+			let mid = sum(lo, b: (hi - lo) / 2)
+			if outcomesByArm.entryAt(mid) < outcome 'below'
+				lo = table.successor(mid)
+			end 'below' else 'above'
+				hi = mid
+			end 'above'
+		end 'search'
+		return lo
+	end 'placeOfOutcome'
+
+	// lost is whether the instruction that defines r is one the lowered code no longer has: in a block of head's chain past
+	// head, or the test the lowering removed.
+	function lost(f ir.IrFunction, r ir.Reg, head Count) returns bool
 		if r == ir.noReg then return false
 		let defined = table.itemAt(definedAt, at: ir.regIndex(r))
 		if defined == 0 then return false
 		let k = table.predecessor(defined)
-		if editor.isRemoved(k) then return true
-		for c in 1 upto chain.count() 'chain'
-			let block = f.blockAt(table.itemAt(chain, at: c))
-			if k >= block.first and k < block.endAt then return true
-		end 'chain'
-		return false
+		return editor.isRemoved(k) or table.itemAt(chainOf, at: k) == table.successor(head)
 	end 'lost'
 
 	// noteOut notes the place where the lowered code decides the outcomes that take edge e: the end of block, on the edge in
@@ -576,19 +674,26 @@ export type Switches
 			outs.push(SwitchOut.make(block, slot: slot, kind: SwitchOutKind.fallbackOut, arm: 0))
 			return
 		end 'fallback'
-		for a in 0 upto arms.count() 'arms'
-			if self.sameEdge(arms.get(a), other: e) 'arm'
-				outs.push(SwitchOut.make(block, slot: slot, kind: SwitchOutKind.armOut, arm: table.successor(a)))
-				return
-			end 'arm'
-		end 'arms'
+		if e.arm != 0 then outs.push(SwitchOut.make(block, slot: slot, kind: SwitchOutKind.armOut, arm: e.arm))
 	end 'noteOut'
 
-	function hasCase(v ir.Word) returns bool
-		for c in caseValue 'cases'
-			if c == v then return true
-		end 'cases'
-		return false
+	// hasCase is whether the chain has read a case of v.
+	function hasCase(mutates self, v ir.Word) returns bool
+		if caseValue.count() <= maxScanned 'few'
+			for c in caseValue 'cases'
+				self.work = table.successor(work)
+				if c == v then return true
+			end 'cases'
+			return false
+		end 'few'
+		if casesMapped == 0 then casePlaces = table.IntMap.new()
+		while casesMapped < caseValue.count() 'map'
+			self.work = table.successor(work)
+			casePlaces.insert(ir.bitsOfWord(table.itemAt(caseValue, at: casesMapped)), value: true)
+			casesMapped = table.successor(casesMapped)
+		end 'map'
+		self.work = table.successor(work)
+		return casePlaces.has(ir.bitsOfWord(v))
 	end 'hasCase'
 
 	// collectSwitch reads the Switch that ends block head into the cases, the arms and the fallback.
@@ -620,16 +725,62 @@ export type Switches
 	// armOf is the arm that goes where an edge of f goes, passing what it passes, as its number plus 1: the arm of an earlier case, or a
 	// new one.
 	function armOf(mutates self, f ir.IrFunction, e SwitchEdge) returns Count
-		let kept = self.intern(f, e: e)
-		for a in 0 upto arms.count() 'arms'
-			if self.sameEdge(arms.get(a), other: kept) 'same'
-				pool.truncate(kept.start)
-				return table.successor(a)
-			end 'same'
-		end 'arms'
+		var kept = self.intern(f, e: e)
+		if let arm = try self.armLike(kept) 'same'
+			pool.truncate(kept.start)
+			return arm
+		end 'same'
+		kept.arm = table.successor(arms.count())
 		arms.push(kept)
 		return arms.count()
 	end 'armOf'
+
+	// armLike is the arm that goes where the edge e of the pool does, passing what it passes, as its number plus 1.
+	function armLike(mutates self, e SwitchEdge) returns Count throws Miss
+		if arms.count() <= maxScanned 'few'
+			for a in 0 upto arms.count() 'arms'
+				self.work = table.successor(work)
+				if self.sameEdge(arms.get(a), other: e) then return table.successor(a)
+			end 'arms'
+			throw Miss.notFound
+		end 'few'
+		self.mapArms()
+		var a = armByHash.getOr(self.edgeHash(e), fallback: 0)
+		while a != 0 'alike'
+			self.work = table.successor(work)
+			if self.sameEdge(table.itemAt(arms, at: table.predecessor(a)), other: e) then return a
+			a = table.itemAt(armSameHash, at: table.predecessor(a))
+		end 'alike'
+		throw Miss.notFound
+	end 'armLike'
+
+	function mapArms(mutates self)
+		while armsMapped < arms.count() 'map'
+			self.work = table.successor(work)
+			let hash = self.edgeHash(arms.get(armsMapped))
+			armSameHash.push(armByHash.getOr(hash, fallback: 0))
+			armsMapped = table.successor(armsMapped)
+			armByHash.insert(hash, value: armsMapped)
+		end 'map'
+	end 'mapArms'
+
+	function edgeHash(e SwitchEdge) returns Count
+		var hash = ir.blockIndex(e.target)
+		for i in 0 upto e.count 'args'
+			let mixed = try (hash and edgeHashMask) * edgeHashStride + ir.regIndex(table.itemAt(pool, at: sum(e.start, b: i))) otherwise panic("opt: an edge's hash past a word")
+			hash = mixed
+		end 'args'
+		return hash
+	end 'edgeHash'
+
+	// clearArms forgets the arms, and the map of them.
+	function clearArms(mutates self)
+		arms.clear()
+		if armsMapped == 0 then return
+		armByHash = table.IntMap.new()
+		armSameHash.clear()
+		armsMapped = 0
+	end 'clearArms'
 
 	// sameEdge is whether two edges of the pool go to one block and pass the same registers.
 	function sameEdge(a SwitchEdge, other SwitchEdge) returns bool
@@ -699,7 +850,7 @@ export type Switches
 		let tested = value
 		self.origin = ir.originCount
 		f.blockAt(head).origin = origin
-		arms.clear()
+		self.clearArms()
 		pool.clear()
 		for counted in 0 upto rungs.count() 'rungs'
 			arms.push(plainEdge(self.rungOf(counted)))
@@ -758,22 +909,20 @@ export type Switches
 	end 'emitYielding'
 
 	// armsOfRuns is the arms that the runs go to, in the order of the first run of each, as numbers plus 1.
-	function armsOfRuns() returns Array with Count
+	function armsOfRuns(mutates self) returns Array with Count
 		var found as Array with Count
 		found = Array.create(0)
+		ir.resetFlags(listedArm, n: table.successor(arms.count()))
 		for run in runs 'runs'
-			var known = false
-			for a in found 'found'
-				if a == run.arm then known = true
-			end 'found'
-			if not known then found.push(run.arm)
+			self.work = table.successor(work)
+			table.pushOnce(found, marked: listedArm, at: run.arm)
 		end 'runs'
 		return found
 	end 'armsOfRuns'
 
 	// masksFit is whether the runs are tested by one bit of a mask for each arm: they lie in the bits of a word, and few arms
 	// take them.
-	function masksFit() returns bool
+	function masksFit(mutates self) returns bool
 		if self.armsOfRuns().count() > maxBitTestArms then return false
 		let width = bitTestSpan as FullRangeInt
 		let gap = try (table.itemAt(runs, at: table.predecessor(runs.count())).hi as FullRangeInt) - (table.itemAt(runs, at: 0).lo as FullRangeInt) otherwise width
@@ -1116,12 +1265,3 @@ end 'minOf'
 function kindOf(f ir.IrFunction, r ir.Reg) returns ir.IrKind
 	return f.kindAt(r)
 end 'kindOf'
-
-// totalFrom is the sum of the counts from first on.
-function totalFrom(counts Array with Count, first Count) returns Count
-	var n = 0 as Count
-	for i in first upto counts.count() 'counts'
-		n = sum(n, b: table.itemAt(counts, at: i))
-	end 'counts'
-	return n
-end 'totalFrom'
