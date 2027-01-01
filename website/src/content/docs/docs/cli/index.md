@@ -819,7 +819,10 @@ is `found`.
 
 **The report** has a line for each function that is not in a declared library's own file, then one for each library, with
 the path of the file read, and then, where a function was not found or a library was not read, a declared one or one behind
-it, a last line that counts them:
+it, a last line that counts them. A library's line counts the functions found in it. In a type with several libraries a
+function is counted once, on the line of the library that has it, so that 25 functions of which `gdi32.dll` has 8 are
+`17 of 17` and `8 of 8`; one that is found in none of them is on no library's line, but is named above and counted in the
+last line. A library of such a type that has none of them says `no function was found in it`:
 
 ```text
 window.maxon:4:2: total.dll has no 'totals'; it has 'total'

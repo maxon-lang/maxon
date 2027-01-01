@@ -1122,15 +1122,18 @@ union HadInstead
 	end 'text'
 end 'HadInstead'
 
-// LibraryReport is what a report says of a declared library: what answers for it, the functions looked up in it and those found.
+// LibraryReport is what a report says of a declared library: what answers for it, whether a function was looked up in it, the
+// functions counted against it and those found. A function of a type with several libraries is counted once, against the one
+// that has it, and against none where none does.
 type LibraryReport
 	var declared as String
 	var answer as LibraryAnswer
+	var lookedIn as bool
 	var asked as Count
 	var found as Count
 
 	static function make(consumes declared String, consumes answer LibraryAnswer) returns Self
-		return Self{declared: declared, answer: answer, asked: 0, found: 0}
+		return Self{declared: declared, answer: answer, lookedIn: false, asked: 0, found: 0}
 	end 'make'
 
 	function lackingSlices(name String) returns String throws Miss
@@ -1149,8 +1152,9 @@ function reportAt(reports LibraryReports, place Count) returns borrowed LibraryR
 	return try reports.get(place) otherwise panic("driver: a place past the reports of the libraries")
 end 'reportAt'
 
-function countAnswer(mutates report LibraryReport, has bool)
-	report.asked = table.successor(report.asked)
+function countAnswer(mutates report LibraryReport, has bool, isCounted bool)
+	report.lookedIn = true
+	if isCounted then report.asked = table.successor(report.asked)
 	if has then report.found = table.successor(report.found)
 end 'countAnswer'
 
@@ -2006,7 +2010,7 @@ type Lookup
 			match reportAt(reports, place: place).answer.holdingOf(name, declared: declared, asker: search.asker) 'holding'
 				itself then return self.foundAs(place, verdict: LibraryVerdict.found(declared))
 				needed(file) then return self.foundAs(place, verdict: LibraryVerdict.foundNeeded(declared, file: file.clone()))
-				nowhere then self.lookedThrough(place, asked: asked, unread: unread, placed: placed)
+				nowhere then self.lookedThrough(place, isOnly: libraries.count() == 1, asked: asked, unread: unread, placed: placed)
 				unlooked(why) then return LibraryVerdict.notChecked(declared, why: unlookedText(asked, why: why))
 			end 'holding'
 		end 'libraries'
@@ -2028,17 +2032,17 @@ type Lookup
 		return HadInstead.nearest(objects.nearestNames(name, known: known.listed))
 	end 'hadInstead'
 
-	function countLookUp(mutates self, place Count, has bool)
-		countAnswer(try reports.get(place) otherwise panic("driver: a place past the reports of the libraries"), has: has)
+	function countLookUp(mutates self, place Count, has bool, isCounted bool)
+		countAnswer(try reports.get(place) otherwise panic("driver: a place past the reports of the libraries"), has: has, isCounted: isCounted)
 	end 'countLookUp'
 
 	function foundAs(mutates self, place Count, consumes verdict LibraryVerdict) returns LibraryVerdict
-		self.countLookUp(place, has: true)
+		self.countLookUp(place, has: true, isCounted: true)
 		return verdict
 	end 'foundAs'
 
-	function lookedThrough(mutates self, place Count, mutates asked StringArray, mutates unread StringArray, mutates placed StringArray)
-		self.countLookUp(place, has: false)
+	function lookedThrough(mutates self, place Count, isOnly bool, mutates asked StringArray, mutates unread StringArray, mutates placed StringArray)
+		self.countLookUp(place, has: false, isCounted: isOnly)
 		asked.push(reportAt(reports, place: place).declared.clone())
 		reportAt(reports, place: place).answer.addMayComeFrom(unread, placed: placed)
 	end 'lookedThrough'
@@ -2312,6 +2316,7 @@ end 'libraryReportText'
 
 function readReportText(entry LibraryReport, file String, dependencies Dependencies) returns String
 	var looked = "no function was looked up in it"
+	if entry.lookedIn then looked = "no function was found in it"
 	if entry.asked > 0 then looked = "{entry.found} of {counted(entry.asked, one: "function", many: "functions")} found"
 	var lines = "{entry.declared} ({file}): {looked}\n"
 	for dependency in dependencies 'dependencies'

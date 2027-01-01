@@ -1,16 +1,31 @@
 let ListedCaseDirName = "cli-safeffi-check-looks-a-function-up-in-each-library-of-a-type"
 
-function rowsOver(libraries String) returns String
-	return safeffiProgram(foreignTypeLines("Rows", libraries: libraries, functions: ["total", "total_of_every_row"]))
+function rowsOver(libraries String, functions StringArray = ["total", "total_of_every_row"]) returns String
+	return safeffiProgram(foreignTypeLines("Rows", libraries: libraries, functions: functions))
 end 'rowsOver'
+
+// partialLibrary is total.dll under the name partial.dll, without the exports of `lacking`.
+function partialLibrary(lacking StringArray) returns ByteArray
+	var partial = withExportRenamed(checkedLibraryBytes("total.dll"), name: "total.dll")
+	for name in lacking 'names'
+		partial = withExportRenamed(partial, name: name)
+	end 'names'
+	return partial
+end 'partialLibrary'
 
 test 'safeffi check finds in the second library of a type what the first does not have'
 	let checking = SafeffiCase.staged("{ListedCaseDirName}-second", program: rowsOver("[\"partial.dll\", \"total.dll\"]"), libraries: ["total.dll"])
-	let partial = withExportRenamed(withExportRenamed(checkedLibraryBytes("total.dll"), name: "total"), name: "total.dll")
-	checking.stageBeside("partial.dll", content: partial)
-	checking.expect(checking.run([librarySpelledBeside("total.dll"), librarySpelledBeside("partial.dll")]), exitCode: 0, stdout: "partial.dll (../partial.dll): 1 of 2 functions found\ntotal.dll (../total.dll): 1 of 1 function found\n{noLayouts(["partial.dll", "total.dll"])}", stderr: "", what: "`maxon safeffi check` of a function that the second library has")
+	checking.stageBeside("partial.dll", content: partialLibrary(["total"]))
+	checking.expect(checking.run([librarySpelledBeside("total.dll"), librarySpelledBeside("partial.dll")]), exitCode: 0, stdout: "partial.dll (../partial.dll): 1 of 1 function found\ntotal.dll (../total.dll): 1 of 1 function found\n{noLayouts(["partial.dll", "total.dll"])}", stderr: "", what: "`maxon safeffi check` of a function that the second library has")
 	checking.discard()
 end 'safeffi check finds in the second library of a type what the first does not have'
+
+test 'safeffi check counts a function of a type once, and names only one that no library has'
+	let checking = SafeffiCase.staged("{ListedCaseDirName}-neither", program: rowsOver("[\"partial.dll\", \"total.dll\"]", functions: ["total", "total_of_every_row", "nothing"]), libraries: ["total.dll"])
+	checking.stageBeside("partial.dll", content: partialLibrary(["total", "total_of_every_row"]))
+	checking.expect(checking.run([librarySpelledBeside("total.dll"), librarySpelledBeside("partial.dll")]), exitCode: 1, stdout: "window.maxon:4:2: partial.dll and total.dll have no 'nothing'\npartial.dll (../partial.dll): no function was found in it\ntotal.dll (../total.dll): 2 of 2 functions found\n1 missing\n{noLayouts(["partial.dll", "total.dll"])}", stderr: "", what: "`maxon safeffi check` of functions that the second library alone has and one that neither has")
+	checking.discard()
+end 'safeffi check counts a function of a type once, and names only one that no library has'
 
 test 'safeffi check does not check a function whose earlier library is not at hand'
 	let checking = SafeffiCase.staged("{ListedCaseDirName}-absent", program: rowsOver("[\"missing.dll\", \"total.dll\"]"), libraries: ["total.dll"])
