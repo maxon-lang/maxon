@@ -104,6 +104,10 @@ release's version as its heading when the release is cut.
   as before, and what a program reads and writes with the library's calls has the same bytes: neither needs a change.
   A program that counts on a `sizeof` of 8 for a union of 16 bytes, or on the size of a record or an array that holds
   one, takes the size from `sizeof`.
+- An entry of a map literal passed where an interface is wanted has the typealias that the interface is given there, also where
+  the interface takes the arguments of the map in another order, as `Valued with (Value, Key)`: another typealias is `E3005`.
+  0.8.0 accepted it.
+  Fix: make the entry of the typealias that the place wants, or re-brand it with `as`.
 
 #### Closures
 
