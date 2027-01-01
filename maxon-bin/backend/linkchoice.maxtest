@@ -1,0 +1,167 @@
+// How the marks of a link choose what the program has (markChosen), on units of functions made here by hand: each choice, and the code
+// that it leaves live, is that of whole marks alone, and the first mark of a program that needs the scheduler stops at its witness.
+
+let choiceEntry = "test.entry"
+
+let choiceWork = "test.work"
+
+let choiceRun = "test.run"
+
+let choiceRunAlone = "test.runAlone"
+
+let choicePart = "test.part"
+
+let choicePartAlone = "test.partAlone"
+
+let choiceRoot = "test.root"
+
+// choiceTail is how many functions the program calls one after another past what it needs first, which a mark that stops never reads.
+let choiceTail = 40 as Count
+
+// schedulerWitness and optionWitness are the entries whose live code gives the program the scheduler and its one option.
+let schedulerWitness = ir.Rt.rtStackSwitch
+
+let optionWitness = ir.Rt.rtHashState
+
+let noCallees = StringArray.create(0)
+
+// ChoiceProgram is a program whose entry runs its work, by a routine with a form for one thread, and a part of a runtime that is there
+// where the option is taken and has a form for where it is not.
+type ChoiceProgram
+	var code as CheckedCode
+
+	// of is the program whose work calls each of calls, and then a chain of functions that ends in a call of each of last.
+	static function of(calls StringArray, last StringArray) returns ChoiceProgram
+		var code = CheckedCode.new(ast.TargetArch.x64)
+		code.plain(choiceEntry, kind: SectionKind.compiled, stack: 16, calls: [choiceRun, choicePart])
+		code.plain(choiceRun, kind: SectionKind.compiled, stack: 16, calls: [choiceWork, ir.rtSymbol(schedulerWitness)])
+		code.plain(choiceRunAlone, kind: SectionKind.compiled, stack: 16, calls: [choiceWork])
+		code.plain(choicePart, kind: SectionKind.compiled, stack: 16, calls: noCallees)
+		code.plain(choicePartAlone, kind: SectionKind.compiled, stack: 16, calls: noCallees)
+		code.plain(choiceRoot, kind: SectionKind.compiled, stack: 16, calls: noCallees)
+		code.plain(ir.rtSymbol(schedulerWitness), kind: SectionKind.compiled, stack: 16, calls: noCallees)
+		code.plain(ir.rtSymbol(optionWitness), kind: SectionKind.compiled, stack: 16, calls: noCallees)
+		var first = calls.clone()
+		first.push(tailName(0))
+		code.plain(choiceWork, kind: SectionKind.compiled, stack: 16, calls: first)
+		for i in 0 upto choiceTail 'tail'
+			code.plain(tailName(i), kind: SectionKind.compiled, stack: 16, calls: [tailName(table.successor(i))])
+		end 'tail'
+		code.plain(tailName(choiceTail), kind: SectionKind.compiled, stack: 16, calls: last)
+		return ChoiceProgram{code: code}
+	end 'of'
+end 'ChoiceProgram'
+
+function schedulerNeed() returns String
+	return ir.rtSymbol(schedulerWitness)
+end 'schedulerNeed'
+
+function optionNeed() returns String
+	return ir.rtSymbol(optionWitness)
+end 'optionNeed'
+
+function tailName(i Count) returns String
+	return "test.tail{i}"
+end 'tailName'
+
+// MadeChoice is what a link's marks chose: whether the program has the scheduler and its option, its live functions, and the sections
+// that the marks read.
+type MadeChoice
+	var scheduled as bool
+	var takesOption as bool
+	var live as StringArray
+	var sections as Count
+
+	// of are the choices of markChosen, or where whole those of marks that each run to their end and begin again where one finds a witness.
+	static function of(program ChoiceProgram, whole bool) returns MadeChoice
+		var placed = DepthLink.of(program.code.u)
+		let saved = substitute(placed.defined, symbols: placed.symbols, substitutes: [Substitute.make(choiceRun.clone(), alone: choiceRunAlone.clone())] as SubstituteList)
+		let option = LinkOption.make(ir.LinkWitness.entry(optionWitness), substitutes: [Substitute.make(choicePart.clone(), alone: choicePartAlone.clone())] as SubstituteList)
+		let witnesses = [ir.rtSymbol(schedulerWitness)] as ast.StringList
+		var pending = PendingOptionList.create(0)
+		pending.push(PendingOption.make(option.witness.clone(), saved: substitute(placed.defined, symbols: placed.symbols, substitutes: option.substitutes)))
+		var found = MarkFindings.of(ast.TargetSystem.linux, ids: placed.defined.count())
+		let start = codeTarget(placed.symbols, defined: placed.defined, symbol: choiceEntry)
+		var scheduled = false
+		if whole 'whole'
+			scheduled = wholeChoice(placed, start: start, witnesses: witnesses, saved: saved, pending: pending, found: found)
+		end 'whole' else 'chosen'
+			found.seek(placed.symbols, witnesses: witnesses, options: [option] as LinkOptionList)
+			scheduled = markChosen(placed.links, units: placed.units, symbols: placed.symbols, defined: placed.defined, start: start, witnesses: witnesses, saved: saved, pending: pending, refusals: found)
+		end 'chosen'
+		var live = StringArray.create(0)
+		for (i, def) in placed.units.at(0).codeSymbols.enumerated() 'symbols'
+			if linkAt(placed.links, i: 0).liveCodeAt(i as Count) then live.push(def.symbol.clone())
+		end 'symbols'
+		return MadeChoice{scheduled: scheduled, takesOption: pending.count() == 0, live: live, sections: found.sections}
+	end 'of'
+
+	function text() returns String
+		return "scheduler {scheduled}, option {takesOption}: {live.joined(separator: " ")}"
+	end 'text'
+end 'MadeChoice'
+
+function wholeChoice(mutates placed DepthLink, start LinkTarget, witnesses ast.StringList, saved SavedTargetList, mutates pending PendingOptionList, mutates found MarkFindings) returns bool
+	var scheduled = false
+	var marking = true
+	while marking 'marks'
+		marking = false
+		forgetLive(placed.links)
+		found.begin()
+		markLive(placed.links, units: placed.units, symbols: placed.symbols, defined: placed.defined, start: start, refusals: found)
+		if not scheduled and reachesAny(placed.links, symbols: placed.symbols, defined: placed.defined, witnesses: witnesses) 'scheduler'
+			scheduled = true
+			marking = true
+			restore(placed.defined, saved: saved)
+		end 'scheduler'
+		let waited = pending.count()
+		_ = takeReached(placed.links, symbols: placed.symbols, defined: placed.defined, pending: pending, refusals: found)
+		if pending.count() < waited then marking = true
+	end 'marks'
+	return scheduled
+end 'wholeChoice'
+
+// requireChoice holds the marks of program to the choice of whole marks, and to scheduled and takesOption, and gives how many sections
+// whole marks read and how many its own.
+function requireChoice(program ChoiceProgram, scheduled bool, takesOption bool, label String) returns (Count, Count)
+	let whole = MadeChoice.of(program, whole: true)
+	let chosen = MadeChoice.of(program, whole: false)
+	table.assertEqStr(chosen.text(), expected: whole.text(), label: label)
+	if chosen.scheduled != scheduled or chosen.takesOption != takesOption then panic("{label}: {chosen.text()}")
+	return (whole.sections, chosen.sections)
+end 'requireChoice'
+
+// requireEarlyEnd is requireChoice of a program whose work needs calls first, the scheduler among them, and holds the first mark to
+// have ended before the functions that the program calls after that.
+function requireEarlyEnd(calls StringArray, takesOption bool, label String)
+	let (whole, chosen) = requireChoice(ChoiceProgram.of(calls, last: noCallees), scheduled: true, takesOption: takesOption, label: label)
+	if chosen > whole or whole - chosen < choiceTail then panic("{label}: the first mark read on past the witness: {chosen} sections read, {whole} by whole marks")
+end 'requireEarlyEnd'
+
+test 'the first mark of a program that needs the scheduler ends at its witness and chooses what a whole one would'
+	requireEarlyEnd([schedulerNeed()], takesOption: false, label: "the scheduler")
+	requireEarlyEnd([optionNeed(), schedulerNeed()], takesOption: true, label: "the option and the scheduler")
+	_ = requireChoice(ChoiceProgram.of([schedulerNeed()], last: [optionNeed()]), scheduled: true, takesOption: true, label: "the scheduler, and the option at the end")
+	_ = requireChoice(ChoiceProgram.of([optionNeed()], last: [schedulerNeed()]), scheduled: true, takesOption: true, label: "the option, and the scheduler at the end")
+end 'the first mark of a program that needs the scheduler ends at its witness and chooses what a whole one would'
+
+test 'a program without the scheduler is marked by whole marks, with its option or without'
+	let (plainWhole, plain) = requireChoice(ChoiceProgram.of(noCallees, last: noCallees), scheduled: false, takesOption: false, label: "nothing")
+	let (optionWhole, option) = requireChoice(ChoiceProgram.of([optionNeed()], last: noCallees), scheduled: false, takesOption: true, label: "the option alone")
+	if plain != plainWhole or option != optionWhole then panic("the marks of a program without the scheduler read {plain} and {option} sections, whole ones {plainWhole} and {optionWhole}")
+end 'a program without the scheduler is marked by whole marks, with its option or without'
+
+// rootedMap is the map of the code of program linked with a root that only a program with the scheduler keeps.
+function rootedMap(program ChoiceProgram) returns String
+	let choice = SchedulerChoice.make([schedulerNeed()] as ast.StringList, substitutes: [Substitute.make(choiceRun.clone(), alone: choiceRunAlone.clone())] as SubstituteList, options: LinkOptionList.create(0), settled: SubstituteList.create(0), roots: [choiceRoot.clone()] as ast.StringList, areasFit: SubstituteList.create(0), keepsEntryChecks: false)
+	var shares = table.Shares.make(table.ForcedSharing.asWorthwhile)
+	let linked = accepted(link(LinkUnits.make(freeze(UnitList.create(0)), own: [program.code.u.clone()] as UnitList), entry: choiceEntry, choice: choice, platform: ast.Target.linuxX64(), stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: true, describesLines: false, describes: false, countsCopies: false))
+	return linked.symbolMap.clone()
+end 'rootedMap'
+
+test 'a program whose first mark ended at the witness of the scheduler keeps the roots of one that has it'
+	let scheduled = rootedMap(ChoiceProgram.of([schedulerNeed()], last: noCallees))
+	if not scheduled.contains(choiceRoot) or not scheduled.contains(tailName(choiceTail)) then panic("the program with the scheduler misses its root or its own code:\n{scheduled}")
+	let alone = rootedMap(ChoiceProgram.of(noCallees, last: noCallees))
+	if alone.contains(choiceRoot) or not alone.contains(choiceRunAlone) then panic("the program without the scheduler has the root of one with it:\n{alone}")
+end 'a program whose first mark ended at the witness of the scheduler keeps the roots of one that has it'
