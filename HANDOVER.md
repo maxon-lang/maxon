@@ -188,3 +188,25 @@ Each source is beside its `.diff` in `p2/m1/`. Both compilers panic alike.
 - Not read: the commits of changes, loops, extensions, closures self field, rawvalues, literals (in part), aliases and brands.
 - Question 4 (misnamed failedType, unions of more than two cases): only for what is listed as read; nothing found there.
 - A float arm of a returned match: my program for it was refused for another reason.
+
+## After the review
+
+- The suspicion of the second half about joins of failed parts is mended: two guards in check/joins (`joinShapes`, `joinPosition`), local commit ac233b41e7, being landed with `--completes=` over every commit of the table. 720 programs with a failed part: the same output as base.
+- The three older crashes are maxon#1270, not of this task.
+- Left: that landing, if main does not have "Types with a part whose check failed join at nothing"; the files that the second half did not read; then slices A to D.
+
+```diff
+diff --git a/maxon-bin/check/joins.maxon b/maxon-bin/check/joins.maxon
+index e6ff1b5fa8..7a136b36fd 100644
+--- a/maxon-bin/check/joins.maxon
++++ b/maxon-bin/check/joins.maxon
+@@ -84,2 +84,4 @@ function joinShapes(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDL
+ 	let first = table.itemAt(given, at: 0)
++	// A failed part was reported where it failed, and joins with none, itself included.
++	if first == ast.failedType then throw ast.Miss.notFound
+ 	if given.count() == 1 then return first
+@@ -160,2 +162,3 @@ function joinPosition(p ast.Project, mutates ms ast.ModuleState, types ast.TypeI
+ 	end 'same'
++	if isSame and first == ast.failedType then throw ast.Miss.notFound
+ 	if isSame then return first
+```
