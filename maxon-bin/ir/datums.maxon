@@ -214,9 +214,10 @@ end 'addDatum'
 // DatumValue is the value of a constant expression, before it has a place in a box.
 union DatumValue
 	whole(w DatumWord)
-	// noPayload is a case without a payload of a union held as its payload's number (ast.UnionForm.unionNiche), the
-	// ordinal-th of them in declaration order (ast.emptyOrdinal), whose bytes are those that the layout of its place gives it.
-	noPayload(ordinal Count)
+	// noPayload is the case caseIndex, which carries nothing, of a union held as a number (ast.UnionForm.unionNiche), and
+	// numbered one that carries the number number, whose bytes are those that the layout of their place gives them.
+	noPayload(caseIndex Count)
+	numbered(caseIndex Count, number Word)
 end 'DatumValue'
 
 typealias DatumValueList = Array with DatumValue
@@ -506,7 +507,8 @@ end 'scalarValue'
 function wholeWord(v DatumValue) returns DatumWord
 	return match v 'value'
 		whole(w) gives w.clone()
-		noPayload(_) gives panic("ir: the empty case of a union held as a number, where no number is")
+		noPayload(_) gives panic("ir: a case without a payload of a union held as a number, where no number is")
+		numbered(_, _) gives panic("ir: a case of a union held as a number, where no number is")
 	end 'value'
 end 'wholeWord'
 
@@ -675,7 +677,7 @@ function placeScalar(p ast.Project, ms ast.ModuleState, mutates parts BoxParts, 
 		ordinal or
 		real or
 		real32 or
-		handle then parts.push(numberIn(layout, v: v))
+		handle then parts.push(numberIn(p, ms: ms, t: t, layout: layout, v: v))
 		cases then parts.push(imageIn(p, ms: ms, t: t, layout: layout, v: v))
 		vector or
 		reference or
@@ -686,15 +688,21 @@ function placeScalar(p ast.Project, ms ast.ModuleState, mutates parts BoxParts, 
 	end 'kind'
 end 'placeScalar'
 
-// numberIn is the number that v is where layout lays out its place: its own, or the spare pattern that stands for its case
-// without a payload.
-function numberIn(layout ast.StorageLayout, v DatumValue) returns DatumWord
+// numberIn is the number that v, a value of the type t, is where layout lays out its place as a number: its own, the payload
+// of a union held as that one, or the spare pattern that stands for its case without a payload.
+function numberIn(p ast.Project, ms ast.ModuleState, t ast.TypeID, layout ast.StorageLayout, v DatumValue) returns DatumWord
 	let value = match v 'value'
 		whole(w) gives numberOf(w)
-		noPayload(ordinal) gives layout.spares(table.successor(ordinal)).word(ordinal) as Word
+		numbered(_, number) gives number
+		noPayload(caseIndex) gives spareIn(layout, ordinal: ast.emptyOrdinal(ms.types, reads: p.types, t: t, caseIndex: caseIndex))
 	end 'value'
 	return DatumWord.number(value, bytes: layout.bytes, signed: layout.signed)
 end 'numberIn'
+
+// spareIn is the ordinal-th spare pattern of the number that layout lays out.
+function spareIn(layout ast.StorageLayout, ordinal Count) returns Word
+	return layout.spares(table.successor(ordinal)).word(ordinal) as Word
+end 'spareIn'
 
 function numberOf(w DatumWord) returns Word
 	if w.part != DatumPart.scalar then panic("ir: a value of a constant that is no number, in a place of a number")
@@ -703,13 +711,19 @@ end 'numberOf'
 
 // imageIn is the number that v, a value of the union t, is where layout lays out its place as a case index and a payload.
 function imageIn(p ast.Project, ms ast.ModuleState, t ast.TypeID, layout ast.StorageLayout, v DatumValue) returns DatumWord
-	let image = try ast.caseImage(ms.types, reads: p.types, t: t, layout: layout, target: p.layoutTarget()) otherwise panic("ir: a constant in a place of a union held in a box")
 	let value = match v 'value'
-		whole(w) gives image.carried(numberOf(w) as FullRangeInt) as Word
-		noPayload(_) gives wordAt(ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0))
+		numbered(caseIndex, number) gives imageOf(p, ms: ms, t: t, layout: layout, caseIndex: caseIndex, number: number)
+		noPayload(caseIndex) gives imageOf(p, ms: ms, t: t, layout: layout, caseIndex: caseIndex, number: 0)
+		whole(_) gives panic("ir: a number of a constant in a place of a union, of no case")
 	end 'value'
 	return DatumWord.number(value, bytes: layout.bytes, signed: false)
 end 'imageIn'
+
+// imageOf is the image of the case caseIndex of the union t, of the payload number, where layout lays out its place.
+function imageOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, layout ast.StorageLayout, caseIndex Count, number Word) returns Word
+	let image = try ast.caseImage(ms.types, reads: p.types, t: t, layout: layout, target: p.layoutTarget(), caseIndex: caseIndex) otherwise panic("ir: a constant in a place of a union held in a box")
+	return image.carried(number as FullRangeInt) as Word
+end 'imageOf'
 
 // datumUnionValue is the value of the case caseIndex of the union t held in no box (ast.UnionForm): its case index, the
 // payload of the case that carries one, or a case without one, which the empty word of the String or the null form stands
@@ -729,16 +743,19 @@ function datumUnionValue(mutates b DatumBuild, p ast.Project, mutates ms ast.Mod
 	end 'form'
 end 'datumUnionValue'
 
-// datumNicheValue is the value of a case of the union t held as its payload (ast.heldAsPayload): the payload, or a case
-// without one.
+// datumNicheValue is the value of a case of the union t held as its payload (ast.heldAsPayload): the payload, with its case
+// where that is a number, or a case without one.
 function datumNicheValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns DatumValue
-	if caseIndex == ast.carrierCase(ms.types, reads: p.types, t: t) 'payload'
-		let payload = try values.get(0) otherwise panic("ir: a payload case without its payload")
-		return datumValue(b, p: p, ms: ms, module: payload.module, e: payload.node)
-	end 'payload'
-	if values.count() > 0 then panic("ir: a case of a union held in no box that carries a payload and is not its payload case")
-	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionNiche then return DatumValue.noPayload(ast.emptyOrdinal(ms.types, reads: p.types, t: t, caseIndex: caseIndex))
-	return DatumValue.whole(emptyCaseWord(p, tt: ms.types, t: t, caseIndex: caseIndex))
+	let isNumber = ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionNiche
+	if payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) == 0 'bare'
+		if values.count() > 0 then panic("ir: a case of a union held in no box that carries nothing, with a payload")
+		if isNumber then return DatumValue.noPayload(caseIndex)
+		return DatumValue.whole(emptyCaseWord(p, tt: ms.types, t: t, caseIndex: caseIndex))
+	end 'bare'
+	let payload = try values.get(0) otherwise panic("ir: a payload case without its payload")
+	let value = datumValue(b, p: p, ms: ms, module: payload.module, e: payload.node)
+	if isNumber then return DatumValue.numbered(caseIndex, number: numberOf(wholeWord(value)))
+	return value
 end 'datumNicheValue'
 
 function datumPairValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns DatumValue

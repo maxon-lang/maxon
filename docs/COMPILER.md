@@ -5386,8 +5386,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   word from before the call until the copy is stored back (`ir.holdCopied`): what the function called has where the slot's word comes back in a register or a stub has
   it, and otherwise optimized out, as the number of its `lent` record says (`mxdbgGivenCopy`, `mxdbgCopiedWord`). Where the slot has the payload
   of a union whose word holds it beside its case (`ast.CaseImage`), the held word is the payload's own bytes inside the union, and the case is
-  read from memory; for a variable, which may be in no memory, the entries of the call say that the word is its payload
-  (`DebugEntry.isPayload`), and within a copy of the callee nothing does. A variable has no value of its own from before the call until the
+  read from memory; for a variable, which may be in no memory, the entries of the call say that the word is its payload, and of which case
+  (`DebugEntry.isPayload`, `payloadCase`, which the record's flags carry: `mxdbg.mxdbgPayloadFlags`), and within a copy of the callee nothing does. A variable has no value of its own from before the call until the
   copy is stored back, where a definition says that its slot has it. `--verify-ir` holds the bytes of a held word, and whether a variable's
   word is its payload, to what the store writes (`ir.heldFaults`). The address of an element
   of a packed array is formed only as it is stored back, so the element is held by its index: an entry of the piece `ir.indexPiece` names
@@ -7496,10 +7496,8 @@ holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides), a target a
 an address the target's bytes (`ast.emittedAddressBytes`), 4 on `wasm32` and 8 on the others. `proposedLanguage`, which `sizeof`
 gives, is its measure, the same on every target: a union held as a value measures that
 value's bytes, an integer by its bounds over every system, and an address a word. The two share one descriptor: a purpose
-changes the room of an address and the bounds of an integer, and nothing else. A union of a scalar and one case of nothing whose scalar's layout has no spare
-pattern, as that of a full byte has none, nor that of any float32, ranged or not, is the index of its case in one byte and then the scalar at its own alignment. One access moves
-both, at whatever byte they lie, and a register holds the little-endian word of their bytes (`ast.CaseImage`): lowering puts a payload into
-it and takes it out (`ir.carriedWord`, `carriedPayload`), and the empty case is the word of its index. `current` is the layout of whole words, a word to each scalar and
+changes the room of an address and the bounds of an integer, and nothing else. A union of numbers that keeps its case's index beside the payload (shape I, below) is laid out as `StorageKind.cases`.
+`current` is the layout of whole words, a word to each scalar and
 each address, and `language` its measure. Lowering and
 the back end ask for the emitted code by the project, which gives the target compiled for and the purpose (`Project.layoutPurpose`):
 the constant `ast.emittedPurpose`, which the ABI table's `emitted` row gives (`maxon-bin/ast/layout_gen.maxon`) and which decides what `sizeof` measures too (`ast.valueSize`), or what a test sets in
@@ -7568,30 +7566,47 @@ the member is held then, and holds the layout to it: a member that lies anywhere
 it, or a type that ends elsewhere than its last member, is a fault of the map, so where a map has none no two of its places meet. The instances that this makes go in a type slot of the caller's own (`ast.TypeSlot.scratch`). The
 interpreter checks the boxes of a run against it (see "The interpreter").
 
-A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, in the bytes of an enum of as many cases;
-where its cases each carry at most one number and one of those is wider than 4 bytes, as a pair of words, below, unless
-one case alone carries, with no case without a payload or a number whose bytes have a spare pattern for each of them
-(`ast.holding`, `heldAsNumberPair`);
-where one case alone carries one number and every other case carries nothing, as that number, whatever the count of cases,
-with no other case where there is none (the union is the bare number) and otherwise a spare pattern of the number's bytes
-standing for each, where they have as many: the spare patterns of a scalar are the words that no value of it is from its
-niche on, away from its values (`ast.SparePatterns`: a `Count`'s -1 and no other, an `int(0 to 1000)`'s 65535 down to
-1001, an `int(-5 to 5)`'s -6 down to -128, an enum's words from its case count, a bool's from 2, and of an integer of 8
-bytes the words below its least value down to -2147483648, which run on below 0), and the j-th case without a payload, in
-the order of declaration, is the j-th of them (`ast.emptyPatterns`). For two or more of them the patterns are those of the
-number's bytes by its bounds over every system, so that the form and the words are the same on every target; `ExitCode`,
-whose bytes differ, has none;
-where one case carries one number, enum or bool that has a niche and the only other case carries nothing,
-as that payload, with the niche standing for the other case (a `Count`'s
--1, an enum's case count, a bool's 2, a float32's word of all ones; where the payload's own layout has no spare pattern the
-union takes twice as many). Which scalars have a niche is one predicate's answer, `ast.scalarNiche`, which reads an integer's
-bounds over every system and never the target's, so that the form is the same on every target: a bool, an enum, a float32,
-every integer that fits 4 bytes, and an integer of 8 bytes whose least value is from -2147483647 to 2147483647 and whose
-greatest is at most `i64.max`. Those bounds are for two things. A failure hands on the union's word plus `ir.errorBias`, which
-wraps one to 0, "no failure", only for a range that spans nearly a whole word: the greatest keeps clear of that. The debug info
-says the empty case's word, one below the least value, in an offset of 32 bits (`markerOffset`): that bounds the least. A
-number of 4 bytes or fewer is therefore never boxed beside one case. A float of 8 bytes and any other integer of 8 bytes,
-`bits(64)` among them, have no word to spare, so a union that carries one beside another case is a pair, below. Where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
+A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, in the bytes of an
+enum of as many cases. A union whose every case carries at most one payload, one of them at least, each a number (an
+integer, `bits`, a `bool`, an enum or a float, as the union's type arguments bind it), is held in no box, whatever its count
+of cases, in the first of three shapes that fits it:
+
+| Shape | The union | Held as | Bytes |
+|---|---|---|---|
+| N | one case carries, and the number's bytes have a spare pattern for each case without a payload | the number, or the j-th spare pattern for the j-th such case | the number's |
+| I | any other whose numbers each take at most 4 bytes | the index of its case and then that case's number, at one offset for every case | twice the widest of the index and the numbers |
+| P | any other | two words: the number, then the word of its case | 16 |
+
+Whether a union is P is the form's question (`ast.UnionForm.unionPair`, `ast.holding`'s `heldAsNumberPair`). N and I are both
+`ast.UnionForm.unionNiche`, and which of them it is the layout's (`proposedWord` in `ast/storage.maxon`). Both read the numbers'
+bounds over every system, so that a union has one shape on every target, except N or I of one number and one empty case,
+which reads the bytes of the target. The walk of a union's cases that answers them is kept with its form
+(`ast.rememberUnion`), so that a question about one case of a union of many costs no walk of the others.
+
+**N.** With no other case the union is the bare number. Otherwise each case without a payload is a spare pattern of the
+number's bytes: the words that no value of it is, from its niche on, away from its values (`ast.SparePatterns`: a `Count`'s
+-1 and no other, an `int(0 to 1000)`'s 65535 down to 1001, an `int(-5 to 5)`'s -6 down to -128, an enum's words from its
+case count, a bool's from 2, and of an integer of 8 bytes the words below its least value down to -2147483648, which run on
+below 0). The j-th case without a payload, in the order of declaration, is the j-th of them (`ast.emptyPatterns`). An integer
+of 8 bytes has such words only where its least value is from -2147483647 to 2147483647 and its greatest at most `i64.max`
+(`wordsBelow` in `ast/holding.maxon`): a failure hands on the union's word plus `ir.errorBias`, which wraps one to 0, "no
+failure", only for a range that spans nearly a whole word, and the debug info says an empty case's word in an offset of 32
+bits (`markerOffset`). A float32 and a float have no spare pattern. For two or more cases without a payload the patterns are
+those of the number's bytes by its bounds over every system, so that the words are the same on every target; `ExitCode`,
+whose bytes differ, has none.
+
+**I.** The index takes the bytes of an enum of as many cases, 1 for up to 256 of them, 2 for up to 65536 and 4 above, and
+every case's payload lies at one offset, the width of the widest of the index and the payloads, which is also the union's
+alignment; the union takes twice that. Two `Byte` cases take 2 bytes, a `u16` beside an `i8` 4, a `float32` beside an
+`int(0 to u32.max)` 8. One
+access moves the whole union, and a register holds the little-endian word of its bytes (`ast.CaseImage`): the index in the
+bytes below the payload's offset, the payload of the case from there, and zeros everywhere else, which a payload changed in
+place leaves so. A case without a payload is the word of its index. Lowering puts a payload into the word and takes it out
+(`ir.carriedWord`, `carriedPayload`), each case by the width and sign of its own number. In the layout of whole words such a
+union is one word with the payload in its upper half.
+
+Any other union of two cases, one of which carries a value and the other nothing, is held as that value where its form has
+a spare pattern for the other case. Where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
 record, an array, an interface value, a closure, a frozen value, a cursor, a map's groups, a promise or a deferred reply,
 whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
 an unbound type parameter), as in `union Slot` of `held(thing Thing)` and
@@ -7614,11 +7629,8 @@ and 0, which is no value of it. The IR makes the niche with `strniche` and tests
 second word, as the interpreter, whose String is an object and no pair of words, cannot see it through a String's words: it
 holds the niche as the object of `kindNone`, and a constant of the data holds it as the datum part `stringNiche`. A branch
 on `isstrniche`, or on its comparison with 0, is selected as that one compare and a conditional jump on its flags.
-A union whose every case carries at most one payload, each a number (an integer, `bits`, a `bool`, an enum or a float, as
-the union's type arguments bind it), one of which at least is wider than 4 bytes on some system, is a pair of words
-(`ast.UnionForm.unionPair`), but where one case alone carries such a number and it is an integer whose spare words below its
-least value hold every empty case (`ast.hasWordsBelow`: each at least -2147483648). The first word is the payload as a
-register holds it, 0 for a case without one, and the second a word that says the case,
+**P.** A union of numbers one of which at least is wider than 4 bytes on some system is a pair of words
+(`ast.UnionForm.unionPair`), but where it is N. The first word is the payload as a register holds it, 0 for a case without one, and the second a word that says the case,
 its index and 1 shifted left by `stringLengthShift` (`ir.pairCaseWord`). That word is never 0, so no value is 0 and 0, and
 its owned, ASCII, view and inline bits are clear, so it owns nothing. The pair is held and passed as a String's two words
 are (`ast.valueForm` gives it `formString`): in a `kindString` register that `strmake` makes and `strptr` and `strword`
@@ -7657,18 +7669,22 @@ An instance of a generic union is judged by its type arguments, and a union of o
 word, so `AesBacking` has no box of its own. The union's one routine (`backend.RoutineShape.taggedUnion`) reads the key
 and drops or copies the payload at the word less the key. It is a managed value, so it is moved, stored and passed as one
 word and thrown as that word, with no bias; the handler that names it owns it. Otherwise a union is held as a box: a
-message union, one with a payload case among more than seven, one with a case of two payloads, and one with a payload that
-no form above takes (a union or an unbound type parameter has no niche, so a union carrying another union is boxed).
-A union held as its case index or as its number holds nothing to drop, so it is a
-scalar of the IR. No case needs an allocation. An array keeps each in the bytes that the layout gives it. Of a union held
-as its number, a match tests a case by one compare of the word: a case without a payload by its pattern, and the case that
-carries by which side of the patterns the word lies on, which one test serves an arm that names every case without a
-payload. The tag, which the ordinal, the name and a raw value read, is how far the word lies past the first pattern, the
-index of that empty case where that is below their count and the carrier's otherwise, by one compare and one select
-(`ir.numberTag`). A thrown error of such a union is its word plus a bias that makes it nonzero, as an
-enum's case plus 1 is (`ir.errorBias`), but where the number fills 8 bytes with no spare pattern (`ast.leavesNoWord`),
-whose union, of one case, is thrown in a box as a pair is. The debug info gives it the kind `unionWord`, each case without
-a payload at the word that stands for it.
+message union, one with a payload that is no number among more than seven cases, one with a case of two payloads, and one
+with a payload that no form above takes (a union or an unbound type parameter has no niche, so a union carrying another
+union is boxed).
+
+A union held as its case index or as `unionNiche` holds nothing to drop, so it is a scalar of the IR. No case needs an
+allocation. An array keeps each in the bytes that the layout gives it. Of shape N, a match tests a case by one compare of
+the word: a case without a payload by its pattern, and the case that carries by which side of the patterns the word lies on,
+which one test serves an arm that names every case without a payload. The tag, which the ordinal, the name and a raw value
+read, is how far the word lies past the first pattern, the index of that empty case where that is below their count and the
+carrier's otherwise, by one compare and one select (`ir.numberTag`). Of shape I, the tag is the index in the word, a case
+without a payload is told by the whole word and a case with one by its index. A thrown error of either shape is its word
+plus a bias that makes it nonzero, as an enum's case plus 1 is (`ir.errorBias`): 1 for I, whose word is never all ones. A
+union of one case whose number fills 8 bytes with no spare pattern (`ast.leavesNoWord`) is thrown in a box as a pair is.
+The debug info gives both shapes the kind `unionWord`. Of N, each case without a payload is at the word that stands for it;
+of I (`MxdbgTypeFlagIndexed`), each case is at its index, the type's alignment is the offset of the payload, and a debugger
+reads the index below it before it reads the payload, by the type of that case.
 
 Code that depends on a union's form matches on every member of `ast.UnionForm`, with no default arm, or asks the one
 predicate of its question: `ast.heldAsBox` (a box of its case index and payload), `ast.heldAsPayload` (its payload's own

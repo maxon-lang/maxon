@@ -114,8 +114,7 @@ export type StorageLayout
 	// values lie (SparePatterns).
 	export let spareCount as Count
 	let valuesAbove as bool
-	// indexBytes is the bytes of the case index, the first of a union that keeps one beside its payload, and 0 otherwise. Such a union's
-	// nicheWord is the word of its empty case (CaseImage).
+	// indexBytes is the bytes of the case index, the first of a union that keeps one beside its payload, and 0 otherwise.
 	export let indexBytes as Count
 	// view and first are where the places of the parts lie (LayoutView), and parts says which type's contents they are parts of.
 	let view as Count
@@ -127,8 +126,8 @@ export type StorageLayout
 	end 'scalar'
 
 	// held is the layout of a value that is no scalar, and of its parts where parts names their type.
-	static function held(kind StorageKind, room Room, niche Niche = Niche.nicheNone, indexBytes Count = 0, emptyWord FullRangeInt = 0, consumes parts LayoutParts = LayoutParts.ofNone, view Count = 0, first Count = 0) returns StorageLayout
-		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, wholeWords: room.wholeWords, niche: niche, nicheWord: emptyWord, spareCount: 0, valuesAbove: false, indexBytes: indexBytes, view: view, first: first, parts: parts}
+	static function held(kind StorageKind, room Room, niche Niche = Niche.nicheNone, indexBytes Count = 0, consumes parts LayoutParts = LayoutParts.ofNone, view Count = 0, first Count = 0) returns StorageLayout
+		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, wholeWords: room.wholeWords, niche: niche, nicheWord: 0, spareCount: 0, valuesAbove: false, indexBytes: indexBytes, view: view, first: first, parts: parts}
 	end 'held'
 
 	// spareWord is the word that a read of the spare pattern gives, extended as any value of the type is.
@@ -142,6 +141,11 @@ export type StorageLayout
 		return SparePatterns.make(nicheWord, upward: niche == Niche.nicheEnum or niche == Niche.nicheBool, count: count, valuesAbove: valuesAbove)
 	end 'spares'
 
+	// indexMask is the bits of the word of a union that keeps its case index that the index takes.
+	export function indexMask() returns Count
+		return lowBits(bitsIn(indexBytes))
+	end 'indexMask'
+
 	// payloadStart is where the payload of a union that keeps its case index lies, after the index.
 	export function payloadStart() returns Count
 		return table.alignUp(indexBytes, alignment: alignment)
@@ -152,28 +156,36 @@ export type StorageLayout
 	end 'room'
 end 'StorageLayout'
 
-// CaseImage is how a register holds a union that memory keeps as the index of its case and then its payload (StorageKind.cases): the
-// little-endian word of the bytes stored, the index in its low byte, the payload as many bits up as it lies past the index, and zeros
-// anywhere else, so that one access of the union's bytes moves it. The empty case is the word of its index alone.
+// CaseImage is how a register holds the case of the index caseIndex of a union that memory keeps as the index of its case and
+// then its payload (StorageKind.cases): the little-endian word of the bytes stored, the index in the bytes below the
+// payload's offset, which every case has alike, the payload as many bits up as it lies past the index, and zeros anywhere
+// else, so that one access of the union's bytes moves it. A case without a payload takes no bits of one, and is the word of
+// its index alone.
 export type CaseImage
-	// carrier is the index of the case with the payload.
-	export let carrier as Count
-	// shift is how many bits up the payload lies, and bits how many it takes.
+	export let caseIndex as Count
+	// indexBits is how many bits the index takes.
+	export let indexBits as Count
+	// shift is how many bits up the payload lies, and bits how many the case's takes.
 	export let shift as Count
 	export let bits as Count
-	// signed is whether the payload may be below 0.
+	// signed is whether the case's payload may be below 0.
 	export let signed as bool
 
-	static function make(carrier Count, shift Count, bits Count, signed bool) returns CaseImage
-		return CaseImage{carrier: carrier, shift: shift, bits: bits, signed: signed}
+	static function make(caseIndex Count, indexBits Count, shift Count, bits Count, signed bool) returns CaseImage
+		return CaseImage{caseIndex: caseIndex, indexBits: indexBits, shift: shift, bits: bits, signed: signed}
 	end 'make'
 
 	// mask is the bits of a payload that the image keeps.
 	export function mask() returns Count
-		return try ((1 as Count) shl bits) - 1 otherwise panic("ast: a payload of a word beside a case index")
+		return lowBits(bits)
 	end 'mask'
 
-	// payloadOffset is how many bytes past the union's the payload lies, and payloadBytes how many it takes.
+	// indexMask is the bits of the word that the case index takes.
+	export function indexMask() returns Count
+		return lowBits(indexBits)
+	end 'indexMask'
+
+	// payloadOffset is how many bytes past the union's the payload lies, and payloadBytes how many the case's takes.
 	export function payloadOffset() returns Count
 		return shift / bitsPerByte
 	end 'payloadOffset'
@@ -182,11 +194,11 @@ export type CaseImage
 		return bits / bitsPerByte
 	end 'payloadBytes'
 
-	// carried is the image of the payload payload.
+	// carried is the image of the payload payload, 0 for a case that has none.
 	export function carried(payload FullRangeInt) returns FullRangeInt
 		let kept = signedToU64Bits(payload) and self.mask()
 		let placed = try kept shl shift otherwise panic("ast: the image of a case index and a payload past a word")
-		return u64BitsToSigned(placed or carrier)
+		return u64BitsToSigned(placed or caseIndex)
 	end 'carried'
 
 	// payloadOf is the payload that the image word carries. It throws where word is the image of none.
@@ -199,9 +211,14 @@ export type CaseImage
 	end 'payloadOf'
 
 	export function same(other CaseImage) returns bool
-		return carrier == other.carrier and shift == other.shift and bits == other.bits and signed == other.signed
+		return caseIndex == other.caseIndex and indexBits == other.indexBits and shift == other.shift and bits == other.bits and signed == other.signed
 	end 'same'
 end 'CaseImage'
+
+// lowBits is the word of the count lowest bits, fewer than a word's.
+function lowBits(count Count) returns Count
+	return try ((1 as Count) shl count) - 1 otherwise panic("ast: a part of a word as wide as one")
+end 'lowBits'
 
 // SparePatterns are count words in a row that no value of a type is and that its bytes hold: word(0), which a read of the
 // spare pattern gives, and the ones that run on from it away from the values. Read as signed words, the values lie all above
@@ -606,7 +623,8 @@ end 'textStride'
 
 // emittedSpareWord is the word that a register holds, in the code that p is compiled to, where a place of the type t has the pattern that
 // no value of t is: spareWord of its layout, so that the word goes to the place and comes back as it is. A type whose bytes have no such
-// pattern has the one of a whole word. A union held as its payload has its empty case there.
+// pattern has the one of a whole word. A union held as its one payload has an empty case there. It throws for a union that keeps its
+// case's index beside the payload, whose empty cases are indexes (emittedCaseImage).
 export function emittedSpareWord(p Project, tt TypeSlot, t TypeID) returns FullRangeInt throws Miss
 	return match formKind(tt, reads: p.types, t: t) 'kind'
 		word gives try scalarSpareWord(p, tt: tt, t: t)
@@ -619,35 +637,53 @@ export function emittedSpareWord(p Project, tt TypeSlot, t TypeID) returns FullR
 	end 'kind'
 end 'emittedSpareWord'
 
-function scalarSpareWord(p Project, tt TypeSlot, t TypeID) returns FullRangeInt throws Miss
+// patternedWord is the layout of a word of the type t in the code that p is compiled to, whose spare patterns stand for what no
+// value of t says. It throws for a union that keeps its case's index beside the payload, which has none.
+function patternedWord(p Project, tt TypeSlot, t TypeID) returns StorageLayout throws Miss
 	let layout = wordLayout(tt, reads: p.types, t: t, holding: HoldingKind.word, target: p.layoutTarget(), purpose: p.layoutPurpose())
-	if layout.kind == StorageKind.cases then return layout.nicheWord
+	if layout.kind == StorageKind.cases then throw Miss.notFound
+	return layout
+end 'patternedWord'
+
+function scalarSpareWord(p Project, tt TypeSlot, t TypeID) returns FullRangeInt throws Miss
+	let layout = try patternedWord(p, tt: tt, t: t)
 	return try layout.spareWord() otherwise try wholeSpare(tt, reads: p.types, t: carriedOr(tt, reads: p.types, t: t)).read()
 end 'scalarSpareWord'
 
-// emptyPatterns are the spare patterns that stand for the cases without a payload of the union t held as its payload's word
-// (UnionForm.unionNiche) in the code that p is compiled to: that of the j-th of those cases, in declaration order, is
-// word(j). It throws for a union whose payload's bytes have none, which keeps its case's index beside the payload
-// (emittedCaseImage).
+// emptyPatterns are the spare patterns that stand for the cases without a payload of the union t held as its one payload's
+// word (UnionForm.unionNiche) in the code that p is compiled to: that of the j-th of those cases, in declaration order, is
+// word(j). It throws for a union that keeps its case's index beside the payload (emittedCaseImage).
 export function emptyPatterns(p Project, tt TypeSlot, t TypeID) returns SparePatterns throws Miss
-	let layout = wordLayout(tt, reads: p.types, t: t, holding: HoldingKind.word, target: p.layoutTarget(), purpose: p.layoutPurpose())
-	if layout.kind == StorageKind.cases then throw Miss.notFound
+	let layout = try patternedWord(p, tt: tt, t: t)
 	return layout.spares(emptyCaseCount(tt, reads: p.types, t: t))
 end 'emptyPatterns'
 
-// emittedCaseImage is the image that a register holds of the union t in the code that p is compiled to, and caseImage that of its layout
-// layout. They throw where no case index lies beside the payload.
-export function emittedCaseImage(p Project, tt TypeSlot, t TypeID) returns CaseImage throws Miss
-	if p.layoutPurpose() == LayoutPurpose.current or carriedOr(tt, reads: p.types, t: t) == t then throw Miss.notFound
+// indexedWord is the layout of a word of the union t that keeps its case's index beside the payload, in the code that p is
+// compiled to. It throws for every other type.
+export function indexedWord(p Project, tt TypeSlot, t TypeID) returns StorageLayout throws Miss
+	if typeKind(tt, reads: p.types, t: t) != TypeKind.unionTy or unionForm(tt, reads: p.types, t: t) != UnionForm.unionNiche then throw Miss.notFound
 	let layout = wordLayout(tt, reads: p.types, t: t, holding: HoldingKind.word, target: p.layoutTarget(), purpose: p.layoutPurpose())
-	return try caseImage(tt, reads: p.types, t: t, layout: layout, target: p.layoutTarget())
+	if layout.kind != StorageKind.cases then throw Miss.notFound
+	return layout
+end 'indexedWord'
+
+// emittedCaseImage is the image that a register holds of the case caseIndex of the union t in the code that p is compiled to,
+// and caseImage that of its layout layout. They throw where no case index lies beside the payload.
+export function emittedCaseImage(p Project, tt TypeSlot, t TypeID, caseIndex Count) returns CaseImage throws Miss
+	let layout = try indexedWord(p, tt: tt, t: t)
+	return try caseImage(tt, reads: p.types, t: t, layout: layout, target: p.layoutTarget(), caseIndex: caseIndex)
 end 'emittedCaseImage'
 
-export function caseImage(tt TypeSlot, reads TypeTable, t TypeID, layout StorageLayout, target Target) returns CaseImage throws Miss
+export function caseImage(tt TypeSlot, reads TypeTable, t TypeID, layout StorageLayout, target Target, caseIndex Count) returns CaseImage throws Miss
 	if layout.kind != StorageKind.cases or layout.indexBytes == 0 then throw Miss.notFound
-	let payload = narrowScalar(tt, reads: reads, t: carriedOr(tt, reads: reads, t: t), target: target, purpose: LayoutPurpose.proposed)
-	let carrier = carrierCase(tt, reads: reads, t: t)
-	return CaseImage.make(carrier, shift: bitsIn(layout.payloadStart()), bits: bitsIn(payload.bytes), signed: payload.signed)
+	var bits = 0 as Count
+	var signed = false
+	if typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).caseAt(caseIndex).payload.count() > 0 'carries'
+		let payload = narrowScalar(tt, reads: reads, t: payloadTypeIn(tt, reads: reads, owner: t, caseIndex: caseIndex, index: 0), target: target, purpose: LayoutPurpose.proposed)
+		bits = bitsIn(payload.bytes)
+		signed = payload.signed
+	end 'carries'
+	return CaseImage.make(caseIndex, indexBits: bitsIn(layout.indexBytes), shift: bitsIn(layout.payloadStart()), bits: bits, signed: signed)
 end 'caseImage'
 
 function bitsIn(bytes Count) returns Count
@@ -850,7 +886,13 @@ end 'addressBytesIn'
 
 // currentScalar is a scalar in bytes of the layout of whole words, a word or an element's byte. The byte's patterns stand for nothing.
 function currentScalar(tt TypeSlot, reads TypeTable, t TypeID, bytes Count, target Target, within TypeID) returns StorageLayout
-	let ty = carriedOr(tt, reads: reads, t: t, within: within)
+	var ty = t
+	if isNicheUnion(tt, reads: reads, t: t, within: within) 'union'
+		let carried = carriedPayload(tt, reads: reads, t: t, within: within)
+		// A whole word has spare patterns past the values of any payload but a float32, which has one.
+		if carried == noType or wholeSpare(tt, reads: reads, t: carried).count < emptyCaseCount(tt, reads: reads, t: t) then return currentCased(tt, reads: reads, t: t)
+		ty = carried
+	end 'union'
 	let spare = wholeSpare(tt, reads: reads, t: ty) if bytes == wordBytes else Spare.none()
 	return scalarIn(bytes, tt: tt, reads: reads, t: ty, target: target, spare: spare)
 end 'currentScalar'
@@ -862,8 +904,16 @@ function scalarIn(bytes Count, tt TypeSlot, reads TypeTable, t TypeID, target Ta
 	return StorageLayout.scalar(kind, signed: signed, bytes: bytes, spare: spare)
 end 'scalarIn'
 
-// wordSpares is more spare patterns than a union has empty cases, which a whole word has past the values of any type that a
-// union holds with them (unionForm asks the bytes of the narrow layout).
+// currentCased is a union that keeps its case's index beside the payload in the layout of whole words: one word, the payload
+// in its upper half.
+function currentCased(tt TypeSlot, reads TypeTable, t TypeID) returns StorageLayout
+	let index = ordinalStorage(typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).cases.count())
+	return StorageLayout.held(StorageKind.cases, room: Room.make(wordBytes, alignment: wordBytes / 2, pointers: HeldPointers.none), indexBytes: index.bytes)
+end 'currentCased'
+
+// wordSpares is more spare patterns than a union has empty cases, as a whole word has past the values of a bool, of an enum
+// and of every number of four bytes at most but a float32. A union of a wider number is held as it only where the number's
+// own bytes have a pattern for each empty case (unionForm).
 let wordSpares = 2147483647 as Count
 
 // wholeSpare is the spare pattern of a scalar held in a word (scalarNiche).
@@ -891,31 +941,39 @@ let boolSpareWord = 2 as FullRangeInt
 // highSpareWord is the word of all ones, which no float32 is: a register holds zeros above its 32 bits.
 let highSpareWord = -1 as FullRangeInt
 
-// carriedOr is the type of the payload that the union t is held as, a scalar with a niche (UnionForm.unionNiche), and t for any
-// other type.
-function carriedOr(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns TypeID
-	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy or unionForm(tt, reads: reads, t: t, within: within) != UnionForm.unionNiche then return t
-	return carriedPayload(tt, reads: reads, t: t, within: within)
+// carriedOr is the type of the one payload of the union t held as a word (UnionForm.unionNiche), and t for any other type and
+// for a union of several payload cases.
+function carriedOr(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+	if not isNicheUnion(tt, reads: reads, t: t) then return t
+	let carried = carriedPayload(tt, reads: reads, t: t)
+	return t if carried == noType else carried
 end 'carriedOr'
 
-// proposedWord is a value held as a word of nothing to drop in the narrow layout or its measure. A union held as its payload
-// is the payload: one with no case without a payload, and one whose payload's layout has a spare pattern for each. A union
-// of one case that carries and one that does not whose payload's layout has none is the index of its case and then the
-// payload, aligned as the payload is, whose bytes one access moves all the same (CaseImage).
+function isNicheUnion(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns bool
+	return typeKind(tt, reads: reads, t: t) == TypeKind.unionTy and unionForm(tt, reads: reads, t: t, within: within) == UnionForm.unionNiche
+end 'isNicheUnion'
+
+// proposedWord is a value held as a word of nothing to drop in the narrow layout or its measure. A union held as a word
+// (UnionForm.unionNiche) is its one payload where that payload's layout has a spare pattern for each case without one, if
+// it has any; and otherwise the index of its case and then the payload of that case, at one offset for every case, which is
+// the width of the widest of the index and the payloads, and twice that in all, which one access moves (CaseImage).
 function proposedWord(tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose, within TypeID = noType) returns StorageLayout
-	let ty = carriedOr(tt, reads: reads, t: t, within: within)
-	if ty == t then return narrowScalar(tt, reads: reads, t: t, target: target, purpose: purpose)
-	let empties = emptyCaseCount(tt, reads: reads, t: t)
-	// Two patterns or more are those of the payload's bytes by its bounds over every system, which unionForm asked
-	// (spareCount), so that they are the same words on every target.
-	let bounded = LayoutPurpose.proposedLanguage if empties > 1 else purpose
-	let narrow = narrowScalar(tt, reads: reads, t: ty, target: target, purpose: bounded)
-	if empties != 1 or narrow.niche != Niche.nicheNone then return narrow
-	let index = ordinalStorage(nicheCases)
-	var reach = PartReach.from(index.bytes)
-	_ = reach.place(narrow.room())
-	let empty = u64BitsToSigned(emptyCaseAt(tt, reads: reads, t: t, ordinal: 0))
-	return StorageLayout.held(StorageKind.cases, room: reach.room(), indexBytes: index.bytes, emptyWord: empty)
+	if not isNicheUnion(tt, reads: reads, t: t, within: within) then return narrowScalar(tt, reads: reads, t: t, target: target, purpose: purpose)
+	let carried = carriedPayload(tt, reads: reads, t: t, within: within)
+	var payload = widestPayloadBytes(tt, reads: reads, t: t, within: within)
+	if carried != noType 'sole'
+		let empties = emptyCaseCount(tt, reads: reads, t: t)
+		// Two patterns or more are those of the payload's bytes by its bounds over every system, so that they are the same
+		// words on every target.
+		let bounded = LayoutPurpose.proposedLanguage if empties > 1 else purpose
+		let narrow = narrowScalar(tt, reads: reads, t: carried, target: target, purpose: bounded)
+		if narrow.spareCount >= empties then return narrow
+		payload = narrow.bytes
+	end 'sole'
+	let index = ordinalStorage(typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).cases.count())
+	let unit = index.bytes if index.bytes > payload else payload
+	let room = try unit * 2 otherwise panic("ast: a union past memory")
+	return StorageLayout.held(StorageKind.cases, room: Room.make(room, alignment: unit, pointers: HeldPointers.none), indexBytes: index.bytes)
 end 'proposedWord'
 
 // real32Bytes is the bytes of a binary32. Its layout has no spare pattern: only the whole range fills them, and the patterns

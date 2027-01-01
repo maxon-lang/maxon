@@ -335,9 +335,9 @@ it is below 0:
 
 A record's fields lie in the order of their declaration, each at the next multiple of its alignment, and the record
 ends at a multiple of its own. A number's alignment is its bytes, and a record's or a tuple's is the greatest among its
-parts. A union that takes twice the bytes of its payload, to say which case it is (see [Representation](/docs/language/enums-unions/#representation)),
-has the payload's alignment: one of `int(0 to u32.max)` takes 8 bytes at a multiple of 4. One held in two words, as one of
-`float` or of `int(0 to u64.max)` is, takes 16 bytes at a multiple of 8. The elements of a tuple and
+parts. A union that holds the number of its case beside a number (see [Representation](/docs/language/enums-unions/#representation)) takes twice the
+bytes of the widest of the two and lies at a multiple of that width: one over `int(0 to u32.max)` takes 8 bytes at a
+multiple of 4. One held in two words, as one of `float` or of `int(0 to u64.max)` is, takes 16 bytes at a multiple of 8. The elements of a tuple and
 the payloads of a union's case lie the same way. The bytes left between are padding, which no program reads. An array's
 elements lie one after another, each taking its value's bytes, padding included.
 

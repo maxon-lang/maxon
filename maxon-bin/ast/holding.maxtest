@@ -132,8 +132,9 @@ test 'a union of numbers with one wider than four bytes that no spare word holds
 	expectForm(p, name: "Wanted", payloads: TypeIDList from [full, none, none], form: UnionForm.unionPair)
 	expectForm(p, name: "Flags", payloads: TypeIDList from [p.builtins.boolTy, p.builtins.fullRangeFloat32Ty, byte, full], form: UnionForm.unionPair)
 	expectForm(p, name: "Nine", payloads: TypeIDList from [none, none, none, none, none, none, none, none, full], form: UnionForm.unionPair)
-	// Numbers of at most four bytes beside one another, and payloads that are no numbers, keep the form they have.
-	expectForm(p, name: "Narrow", payloads: TypeIDList from [byte, level, none], form: UnionForm.unionBoxed)
+	// Numbers of at most four bytes beside one another are one word, and payloads that are no numbers keep the form they
+	// have.
+	expectForm(p, name: "Narrow", payloads: TypeIDList from [byte, level, none], form: UnionForm.unionNiche)
 	expectForm(p, name: "Owner", payloads: TypeIDList from [full, record], form: UnionForm.unionBoxed)
 	expectForm(p, name: "Nested", payloads: TypeIDList from [full, inner, none], form: UnionForm.unionBoxed)
 	expectForm(p, name: nestedAliasName("Mailbox", name: "Message"), payloads: TypeIDList from [full, double], form: UnionForm.unionBoxed)
@@ -165,7 +166,7 @@ function expectForms(mutates p Project, name String, unions PayloadLists, form U
 	end 'unions'
 end 'expectForms'
 
-test 'a union of one number whose bytes have a spare pattern for each other case is that number'
+test 'a union of numbers none of which is too wide for a word beside its case is held as a word'
 	var p = moduleProject("holding")
 	let none = noType
 	let level = rangeFrom(p, low: 0, high: 1000)
@@ -178,13 +179,12 @@ test 'a union of one number whose bytes have a spare pattern for each other case
 	let whole = rangeFrom(p, low: 0, high: 9223372036854775807)
 	let float32 = p.builtins.fullRangeFloat32Ty
 	let exit = p.builtins.exitCodeTy
-	let spared = PayloadLists from [TypeIDList from [level, none, none], [none, signed, none, none], [none, none, p.builtins.boolTy], [none, whole, none, none], [none, none, none, none, none, none, none, none, level], [two, none, none], [below, none, none]]
-	expectForms(p, name: "Spared", unions: spared, form: UnionForm.unionNiche)
-	// One pattern too few, or none: a byte to 254, one from 1, a full word of four bytes, a float32, and a range that a
-	// target fills.
-	let boxed = PayloadLists from [TypeIDList from [one, none, none], [digit, none, none], [word, none, none], [float32, none, none], [exit, none, none]]
-	expectForms(p, name: "Boxed", unions: boxed, form: UnionForm.unionBoxed)
-	// A union of one case is its number, whatever the number.
-	let alone = PayloadLists from [TypeIDList from [level], [exit], [float32], [p.builtins.fullRangeIntTy], [p.builtins.fullRangeFloatTy]]
-	expectForms(p, name: "Alone", unions: alone, form: UnionForm.unionNiche)
-end 'a union of one number whose bytes have a spare pattern for each other case is that number'
+	// Lists of one number with a spare pattern for each case without one; with one pattern too few or none, as a byte to 254,
+	// one from 1, a full word of four bytes, a float32 and a range that a target fills; of one case alone, whatever the
+	// number; and of several cases that carry a number of four bytes at most.
+	let words = PayloadLists from [TypeIDList from [level, none, none], [none, signed, none, none], [none, none, p.builtins.boolTy], [none, whole, none, none], [none, none, none, none, none, none, none, none, level], [two, none, none], [below, none, none], [one, none, none], [digit, none, none], [word, none, none], [float32, none, none], [exit, none, none], [level], [exit], [float32], [p.builtins.fullRangeIntTy], [p.builtins.fullRangeFloatTy], [word, word], [signed, float32, none], [p.builtins.boolTy, signed], [level, two, one, digit, below, signed, level, two, none]]
+	expectForms(p, name: "Words", unions: words, form: UnionForm.unionNiche)
+	let record = recordOf(p, name: "Point")
+	let owned = PayloadLists from [TypeIDList from [word, record], [level, p.builtins.stringTy, none]]
+	expectForms(p, name: "Owned", unions: owned, form: UnionForm.unionBoxed)
+end 'a union of numbers none of which is too wide for a word beside its case is held as a word'

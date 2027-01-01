@@ -724,13 +724,15 @@ function splitPlace(host M, reader mxdbg.MxdbgReader, reading Reading, typeId Co
 	return LocalPlace.placed(typeId, place: Place.box(Source.split(box, offset: 0)))
 end 'splitPlace'
 
-// recordWord is the word of a local by its record: what the record says where to find, or the word of the union that has that as its payload.
+// recordWord is the word of a local by its record: what the record says where to find, or the word of the union that has that as the payload
+// of the case the record's flags say.
 function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Reading) uses M returns ProgramWord where M implements ProgramMemory
 	let found = placedWord(host, record: record, reader: reader, reading: reading)
-	if (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagPayload) == 0 then return found
+	let flags = reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) as mxdbg.MxdbgIndex
+	if (flags and mxdbg.MxdbgLocalFlagPayload) == 0 then return found
 	let typeId = reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalTypeId) as Count
 	return match consumes found 'found'
-		known(payload) gives ProgramWord.known(try carryingWord(reader, typeId: typeId, payload: payload) otherwise return ProgramWord.unread(readFailedReason.clone()))
+		known(payload) gives ProgramWord.known(try carryingWord(reader, typeId: typeId, caseIndex: mxdbg.mxdbgPayloadCaseOf(flags), payload: payload) otherwise return ProgramWord.unread(readFailedReason.clone()))
 		unread(reason) gives ProgramWord.unread(reason)
 	end 'found'
 end 'recordWord'
@@ -1241,21 +1243,38 @@ end 'payloadOfWord'
 // carriedSource is the payload that the word raw of the union typeId holds for the case at field: the word itself, or the bytes of it past
 // the case index (MxdbgTypeFlagIndexed), read as the payload's type is.
 function carriedSource(reader mxdbg.MxdbgReader, typeId Count, field Count, raw Count) returns Source
-	let isIndexed = (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagIndexed) != 0
-	if not isIndexed then return Source.words(raw, second: 0)
-	let payload = fieldType(reader, field: field)
-	let bytes = reader.word(reader.types, i: payload, field: mxdbg.MxdbgTypeSize) as Count
-	return Source.words(typedWord(reader, typeId: payload, raw: raw shr bitsOf(bytes)), second: 0)
+	if not isIndexedType(reader, typeId: typeId) then return Source.words(raw, second: 0)
+	return Source.words(typedWord(reader, typeId: fieldType(reader, field: field), raw: raw shr payloadShift(reader, typeId: typeId)), second: 0)
 end 'carriedSource'
 
-// carryingWord is the word of the union typeId that holds the payload past the index of the case that carries one (MxdbgTypeFlagIndexed),
+// isIndexedType is whether a union held as a word keeps the index of its case below its payload.
+function isIndexedType(reader mxdbg.MxdbgReader, typeId Count) returns bool
+	return (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagIndexed) != 0
+end 'isIndexedType'
+
+// payloadShift is how many bits up the payload lies in the word of a union that keeps its case's index below it: the type's alignment.
+function payloadShift(reader mxdbg.MxdbgReader, typeId Count) returns Count
+	return bitsOf(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeAlign) as Count)
+end 'payloadShift'
+
+// carryingWord is the word of the union typeId whose case of the index caseIndex has the payload payload past it (MxdbgTypeFlagIndexed),
 // which carriedSource takes apart.
-function carryingWord(reader mxdbg.MxdbgReader, typeId Count, payload Count) returns Count throws Miss
-	let carrier = try wordCarrier(reader, typeId: typeId)
-	let bytes = reader.word(reader.types, i: fieldType(reader, field: carrier), field: mxdbg.MxdbgTypeSize) as Count
-	let placed = try narrowed(payload, bytes: bytes, signed: false) shl bitsOf(bytes) otherwise throw Miss.notFound
-	return placed or caseWord(reader, typeId: typeId, field: carrier)
+function carryingWord(reader mxdbg.MxdbgReader, typeId Count, caseIndex Count, payload Count) returns Count throws Miss
+	let field = try fieldAtOffset(reader, typeId: typeId, offset: caseIndex)
+	let bytes = reader.word(reader.types, i: fieldType(reader, field: field), field: mxdbg.MxdbgTypeSize) as Count
+	let placed = try narrowed(payload, bytes: bytes, signed: false) shl payloadShift(reader, typeId: typeId) otherwise throw Miss.notFound
+	return placed or caseIndex
 end 'carryingWord'
+
+// fieldAtOffset is the field of the union typeId whose offset is offset: the case that a word or a key of that value says, and
+// in a union that keeps its case's index below its payload the case of that index.
+function fieldAtOffset(reader mxdbg.MxdbgReader, typeId Count, offset Count) returns Count throws Miss
+	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
+	for k in cases.first upto cases.stop 'cases'
+		if reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count == offset then return k
+	end 'cases'
+	throw Miss.notFound
+end 'fieldAtOffset'
 
 // WordCase is the case a union held as a word holds: a case with no payload, the case whose payload the word is, or none the
 // debug info names, each by its field.
@@ -1265,9 +1284,12 @@ union WordCase
 	unnamed
 end 'WordCase'
 
-// wordCase is the case of the union typeId held as the word raw: a case with no payload where the word is the one its field's
-// offset gives, and else the case that carries a payload (wordCarrier).
+// wordCase is the case of the union typeId held as the word raw. Where the union keeps its case's index below its payload
+// (MxdbgTypeFlagIndexed), the case of that index, and of a case without a payload only where the word is the index alone.
+// Otherwise a case with no payload where the word is the one its field's offset gives, and else the case that carries one
+// (wordCarrier).
 function wordCase(reader mxdbg.MxdbgReader, typeId Count, raw Count) returns WordCase
+	if isIndexedType(reader, typeId: typeId) then return indexedCase(reader, typeId: typeId, raw: raw)
 	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	for k in cases.first upto cases.stop 'cases'
 		if isVoidCase(reader, field: k) and caseWord(reader, typeId: typeId, field: k) == raw then return WordCase.bare(k)
@@ -1279,7 +1301,16 @@ function wordCase(reader mxdbg.MxdbgReader, typeId Count, raw Count) returns Wor
 	end 'none'
 end 'wordCase'
 
-// wordCarrier is the case of a union held as a word that carries a payload, the last such where the debug info lists more.
+// indexedCase is wordCase of a union that keeps its case's index below its payload.
+function indexedCase(reader mxdbg.MxdbgReader, typeId Count, raw Count) returns WordCase
+	let shift = payloadShift(reader, typeId: typeId)
+	let index = narrowed(raw, bytes: reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeAlign) as Count, signed: false)
+	let field = try fieldAtOffset(reader, typeId: typeId, offset: index) otherwise return WordCase.unnamed
+	if not isVoidCase(reader, field: field) then return WordCase.carried(field)
+	return WordCase.bare(field) if raw shr shift == 0 else WordCase.unnamed
+end 'indexedCase'
+
+// wordCarrier is the case of a union held as its payload's word that carries it, the last such where the debug info lists more.
 function wordCarrier(reader mxdbg.MxdbgReader, typeId Count) returns Count throws Miss
 	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	var k = cases.stop
@@ -1388,11 +1419,8 @@ function elementName(index Count) returns String
 end 'elementName'
 
 function caseName(reader mxdbg.MxdbgReader, typeId Count, tag Count) returns String
-	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
-	for k in cases.first upto cases.stop 'cases'
-		if reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count == tag then return reader.nameOf(reader.fields, i: k)
-	end 'cases'
-	return "<tag {tag}>"
+	let k = try fieldAtOffset(reader, typeId: typeId, offset: tag) otherwise return "<tag {tag}>"
+	return reader.nameOf(reader.fields, i: k)
 end 'caseName'
 
 let signBit = 0x8000000000000000 as Count
@@ -1490,8 +1518,7 @@ end 'resolvePath'
 function stepOf(reader mxdbg.MxdbgReader, typeId Count, part String) returns PathStep throws Miss
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	if kind == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kind) then return try namedStep(reader, typeId: typeId, part: part, kind: StepKind.field)
-	if kind == mxdbg.MxdbgTypeKindUnion or kind == mxdbg.MxdbgTypeKindUnionString or kind == mxdbg.MxdbgTypeKindUnionPair or kind == mxdbg.MxdbgTypeKindUnionTagged then return try namedStep(reader, typeId: typeId, part: part, kind: StepKind.unionCase)
-	if kind == mxdbg.MxdbgTypeKindUnionWord then return try carrierStep(reader, typeId: typeId, part: part)
+	if kind == mxdbg.MxdbgTypeKindUnion or kind == mxdbg.MxdbgTypeKindUnionWord or kind == mxdbg.MxdbgTypeKindUnionString or kind == mxdbg.MxdbgTypeKindUnionPair or kind == mxdbg.MxdbgTypeKindUnionTagged then return try namedStep(reader, typeId: typeId, part: part, kind: StepKind.unionCase)
 	if kind == mxdbg.MxdbgTypeKindArray then return try elementStep(reader, typeId: typeId, part: part)
 	throw Miss.notFound
 end 'stepOf'
@@ -1506,13 +1533,6 @@ function namedStep(reader mxdbg.MxdbgReader, typeId Count, part String, kind Ste
 	end 'fields'
 	throw Miss.notFound
 end 'namedStep'
-
-// carrierStep is the step to the payload of a union held as a word, which its carrying case's name names.
-function carrierStep(reader mxdbg.MxdbgReader, typeId Count, part String) returns PathStep throws Miss
-	let k = try wordCarrier(reader, typeId: typeId)
-	if reader.nameOf(reader.fields, i: k) != part then throw Miss.notFound
-	return PathStep.make(StepKind.unionCase, index: k, typeId: fieldType(reader, field: k))
-end 'carrierStep'
 
 let openBracketBytes = 1 as Count
 

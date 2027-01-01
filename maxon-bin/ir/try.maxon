@@ -237,10 +237,14 @@ function markerTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.T
 	return compareWith(l, op: test, a: word, value: marker, unsigned: false)
 end 'markerTag'
 
-// numberTag is the tag of v, a union held as its payload's number: its one case's index where it has no other; of one case
-// without a payload, whether the word is the one that stands for it; and of more, how far the word lies past the first
-// spare pattern, which is which of those cases it is where that is below their count, and the carrier otherwise.
+// numberTag is the tag of v, a union held as a number: the index beside its payload where it keeps one; otherwise its one
+// case's index where it has no other; of one case without a payload, whether the word is the one that stands for it; and of
+// more, how far the word lies past the first spare pattern, which is which of those cases it is where that is below their
+// count, and the carrier otherwise.
 function numberTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	if let layout = try ast.indexedWord(p, tt: ms.types, t: t) 'indexed'
+		return indexIn(l, word: v, mask: layout.indexMask())
+	end 'indexed'
 	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
 	if empties == 0 then return konst(l, value: 0 as Word)
 	if empties == 1 then return markerTag(l, p: p, ms: ms, t: t, word: v, marker: emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0)))
@@ -261,6 +265,11 @@ end 'numberTag'
 function severalPatterns(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns ast.SparePatterns
 	return try ast.emptyPatterns(p, tt: tt, t: t) otherwise panic("ir: a union of two empty cases whose payload has no spare pattern")
 end 'severalPatterns'
+
+// indexIn is the case index of word, which keeps it below its payload in the bits mask.
+function indexIn(mutates l Lowerer, word Reg, mask Count) returns Reg
+	return binConst(l, op: BinOp.binAnd, a: word, value: wordAt(mask), unsigned: true)
+end 'indexIn'
 
 // emptyCaseIndex is the index of the case without a payload that ordinal says which of them it is (ast.emptyCaseAt), of a union
 // of empties such cases whose carrier is the case carrier: the ordinal, and one more from the carrier's index on, which is
@@ -285,11 +294,11 @@ function caseTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		return compareWith(l, op: CmpOp.cmpEq, a: tag, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
 	end 'tag'
 	if payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) == 0 then return compareWith(l, op: CmpOp.cmpEq, a: v, value: emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex), unsigned: false)
-	return carrierTest(l, p: p, ms: ms, t: t, v: v)
+	return carrierTest(l, p: p, ms: ms, t: t, v: v, caseIndex: caseIndex)
 end 'caseTest'
 
-// comparesWord is whether a case of the union t is told by one compare of its word: one held as its payload's number or
-// managed word.
+// comparesWord is whether a case of the union t is told by its word alone: one held as a number or as its payload's managed
+// word.
 function comparesWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	return match ast.unionForm(tt, reads: reads, t: t) 'form'
 		unionNiche or
@@ -302,12 +311,19 @@ function comparesWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) return
 	end 'form'
 end 'comparesWord'
 
-// carrierTest is 1 where v, a value of the union t held as its payload's number or managed word, is its case that carries the
-// payload, and 0 where it is not: of more cases without one, the values lie all on one side of their spare patterns.
-function carrierTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+// carrierTest is 1 where v, a value of the union t held as a number or as its payload's managed word, is its case caseIndex,
+// which carries a payload, and 0 where it is not. Where the union has one such case: it always is with no other case, the word
+// is not the one of the only other case, and of more, which have no index beside the payload, the values lie all on one side
+// of their spare patterns.
+function carrierTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count) returns Reg
+	let isSole = ast.carriedPayload(ms.types, reads: p.types, t: t) != ast.noType
 	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
-	if empties == 0 then return konst(l, value: 1 as Word)
-	if empties == 1 then return compareWith(l, op: CmpOp.cmpNe, a: v, value: emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0)), unsigned: false)
+	if isSole and empties == 0 then return konst(l, value: 1 as Word)
+	if isSole and empties == 1 then return compareWith(l, op: CmpOp.cmpNe, a: v, value: emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0)), unsigned: false)
+	if let image = try ast.emittedCaseImage(p, tt: ms.types, t: t, caseIndex: caseIndex) 'indexed'
+		let index = indexIn(l, word: v, mask: image.indexMask())
+		return compareWith(l, op: CmpOp.cmpEq, a: index, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
+	end 'indexed'
 	let patterns = severalPatterns(p, tt: ms.types, t: t)
 	if patterns.valuesAbove then return compareWith(l, op: CmpOp.cmpGt, a: v, value: patterns.greatest() as Word, unsigned: false)
 	return compareWith(l, op: CmpOp.cmpLt, a: v, value: patterns.least() as Word, unsigned: false)

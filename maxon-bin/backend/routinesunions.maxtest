@@ -1,0 +1,29 @@
+// A function that drops and copies one union at many places asks the form of the union at each: the pass that names the
+// routines of what the function handles has the union's summary kept, so that no later question of it walks its cases.
+test 'the selector keeps the summary of each union that a function drops or copies'
+	var p = ir.irProject()
+	var cases = ast.CaseInfoList.create(0)
+	cases.push(ir.caseOf("text", payload: ast.TypeIDList from [p.builtins.stringTy]))
+	cases.push(ir.caseOf("none", payload: ast.TypeIDList.create(0)))
+	let dropped = ir.unionOf(p, name: "Dropped", cases: cases.clone(), noncopyable: false)
+	let copied = ir.unionOf(p, name: "Copied", cases: cases, noncopyable: false)
+	var b = ir.FnBuilder.new(addFunction(p, name: "handles", errTy: ast.noType), name: "handles", paramCount: 0)
+	let held = b.reg()
+	b.emit(ir.newConst(held, value: 0 as ir.Word))
+	let droppedIndex = b.typeIndex(dropped)
+	for _ in 0 upto 100 'places'
+		b.emit(ir.newDrop(held, ty: droppedIndex, shell: false))
+	end 'places'
+	let copy = b.reg()
+	let copiedIndex = b.typeIndex(copied)
+	b.emit(ir.newCopy(copy, src: held, ty: copiedIndex))
+	b.finish(ir.newRet(copy))
+	var ms = ast.lendProject(p)
+	var sel = Selector.new(true, target: testTarget(p))
+	sel.prepare(p, ms: ms, f: b.f)
+	let keptDropped = ms.types.remembersUnion(dropped)
+	let keptCopied = ms.types.remembersUnion(copied)
+	ast.giveBack(p, ms: ms)
+	if not keptDropped then panic("the union that the function drops is asked about with no summary of it")
+	if not keptCopied then panic("the union that the function copies is asked about with no summary of it")
+end 'the selector keeps the summary of each union that a function drops or copies'

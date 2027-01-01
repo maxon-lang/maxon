@@ -114,19 +114,14 @@ function nichePayload(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, ca
 	return ast.boundType(tt, reads: reads, owner: owner, declared: declared)
 end 'nichePayload'
 
-// carriedType is the type of the payload of a union held as its payload, as ast.boundType gives it.
-export function carriedType(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.TypeID
-	return nichePayload(tt, reads: reads, owner: t, caseIndex: ast.carrierCase(tt, reads: reads, t: t))
-end 'carriedType'
-
 // spareWord is the word that no value of the type t is, held as one word that has such a pattern.
 function spareWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
 	return (try ast.emittedSpareWord(p, tt: tt, t: t) otherwise panic("ir: a niche of a type that has none")) as Word
 end 'spareWord'
 
 // emptyWord is the word that stands for the case caseIndex, which carries nothing, of a union held as its payload
-// (ast.heldAsPayload): that case's spare pattern of the payload's number, the case's index where the number's bytes have
-// none (ast.CaseImage), or 0 in the null form. A union held as its payload's String words has none: its empty case is two
+// (ast.heldAsPayload): that case's spare pattern of the payload's number, the case's index in a union that keeps it beside
+// its payloads (ast.CaseImage), or 0 in the null form. A union held as its payload's String words has none: its empty case is two
 // words, which IsStrNiche tests.
 export function emptyWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID, caseIndex Count) returns Word
 	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
@@ -141,7 +136,10 @@ export function emptyWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID, caseInde
 end 'emptyWord'
 
 function numberEmptyWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID, caseIndex Count) returns Word
-	let patterns = try ast.emptyPatterns(p, tt: tt, t: t) otherwise return spareWord(p, tt: tt, t: t)
+	if let image = try ast.emittedCaseImage(p, tt: tt, t: t, caseIndex: caseIndex) 'indexed'
+		return image.carried(0 as FullRangeInt) as Word
+	end 'indexed'
+	let patterns = try ast.emptyPatterns(p, tt: tt, t: t) otherwise panic("ir: a union held as its payload with no word for a case without one")
 	return patterns.word(ast.emptyOrdinal(tt, reads: p.types, t: t, caseIndex: caseIndex)) as Word
 end 'numberEmptyWord'
 
@@ -164,12 +162,19 @@ function errorWrapped(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) return
 		unionNull or
 		unionString or
 		unionPair gives true
-		unionNiche gives ast.leavesNoWord(tt, reads: reads, t: carriedType(tt, reads: reads, t: t))
+		unionNiche gives payloadLeavesNoWord(tt, reads: reads, t: t)
 		unionBoxed or
 		unionCases or
 		unionTagged gives false
 	end 'form'
 end 'errorWrapped'
+
+// payloadLeavesNoWord is whether the union t, held as a word, is its one payload and that number leaves no word to say no
+// failure with. A payload kept beside its case's index leaves one, as its word is an image of both.
+function payloadLeavesNoWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	let carried = ast.carriedPayload(tt, reads: reads, t: t)
+	return carried != ast.noType and ast.leavesNoWord(tt, reads: reads, t: carried)
+end 'payloadLeavesNoWord'
 
 // staticErrorBox is whether a box of the type box may be a box of the data that a thrown error is in a case without a
 // payload (emptyErrorDatum), a constant, so that its throw allocates nothing: the one-element tuple that errorBoxType makes of
@@ -202,7 +207,7 @@ end 'errorBias'
 // without a payload, or 1 where its word is an image of its case index and its payload, which is no word below 0.
 function nicheBias(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
 	let patterns = try ast.emptyPatterns(p, tt: tt, t: t) otherwise return 1
-	let payload = carriedType(tt, reads: p.types, t: t)
+	let payload = ast.carriedPayload(tt, reads: p.types, t: t)
 	var least = 0 as Word
 	if ast.typeKind(tt, reads: p.types, t: payload) == ast.TypeKind.intRange then least = ast.typeEntry(tt, reads: p.types, t: payload).minVal.toSigned() as Word
 	if patterns.count > 0 'spared'

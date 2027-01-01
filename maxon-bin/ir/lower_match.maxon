@@ -62,7 +62,7 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		end 'default' else if namesEveryEmptyCase(l, p: p, ms: ms, st: st, patterns: patternsRef) 'empties'
 			// The arm's cases are all those that the payload's word is not, which one test of the carrier tells.
 			let applied = applyType(l, p: p, ms: ms, t: st)
-			let carries = carrierTest(l, p: p, ms: ms, t: applied, v: subject)
+			let carries = carrierTest(l, p: p, ms: ms, t: applied, v: subject, caseIndex: ast.carrierCase(ms.types, reads: p.types, t: applied))
 			l.b.terminate(l.cur, t: newBranch(carries, ifTrue: next, ifFalse: dispatch))
 		end 'empties' else 'patterns'
 			for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'each'
@@ -134,12 +134,14 @@ function casePatternTest(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return compareWith(l, op: CmpOp.cmpEq, a: v, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
 end 'casePatternTest'
 
-// namesEveryEmptyCase is whether the patterns are the two or more cases without a payload of a union held as its payload's
-// number, all of them and nothing else.
+// namesEveryEmptyCase is whether the patterns are the two or more cases without a payload of a union held as a number with
+// one case that carries one, all of them and nothing else.
 function namesEveryEmptyCase(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, st ast.TypeID, patterns diag.U32) returns bool
 	let applied = applyType(l, p: p, ms: ms, t: st)
 	if ast.typeKind(ms.types, reads: p.types, t: applied) != ast.TypeKind.unionTy then return false
 	if ast.unionForm(ms.types, reads: p.types, t: applied) != ast.UnionForm.unionNiche then return false
+	// Of a union of several cases that carry, the cases without one are not all that the one carrier is not.
+	if ast.carriedPayload(ms.types, reads: p.types, t: applied) == ast.noType then return false
 	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: applied)
 	if empties < 2 or p.moduleAt(l.mi).tree.listLen(patterns) != empties then return false
 	for i in 0 upto empties 'patterns'

@@ -39,32 +39,44 @@ export enum PlaceKind
 	end 'text'
 end 'PlaceKind'
 
-// PlaceImage is whether a place holds a value itself, or a union as its case index and its payload in one word (ast.CaseImage).
-export union PlaceImage
-	none
-	of(image ast.CaseImage)
+// ImageCase is the image of one case of a union that keeps its case index beside its payload (ast.CaseImage), and the bounds
+// of the payloads it may carry, low to high, read as unsigned words where unsigned says so: 0 alone for a case that has none.
+export type ImageCase
+	export let image as ast.CaseImage
+	export let low as Word
+	export let high as Word
+	export let unsigned as bool
 
-	function same(other PlaceImage) returns bool
-		return match self 'image'
-			none gives other.isNone()
-			of(image) gives other.isOf(image)
-		end 'image'
+	static function make(image ast.CaseImage, low Word, high Word, unsigned bool) returns ImageCase
+		return ImageCase{image: image.clone(), low: low, high: high, unsigned: unsigned}
+	end 'make'
+
+	// admits is whether the word n is the image of the case with a payload within its bounds.
+	function admits(n Word) returns bool
+		let payload = (try image.payloadOf(n as FullRangeInt) otherwise return false) as Word
+		return boundsHold(payload, low: low, high: high, unsigned: unsigned)
+	end 'admits'
+
+	function same(other ImageCase) returns bool
+		return image.same(other.image) and low == other.low and high == other.high and unsigned == other.unsigned
 	end 'same'
 
-	function isNone() returns bool
-		return match self 'image'
-			none gives true
-			of(_) gives false
-		end 'image'
-	end 'isNone'
+	// liesWithin is whether other is the same image, whose bounds hold every payload that these do.
+	function liesWithin(other ImageCase) returns bool
+		if not image.same(other.image) then return false
+		// Of an unsigned range and a signed one, only the unsigned reaches past a signed word.
+		if unsigned != other.unsigned and not (other.unsigned and low >= 0) then return false
+		return boundsHold(low, low: other.low, high: other.high, unsigned: other.unsigned) and boundsHold(high, low: other.low, high: other.high, unsigned: other.unsigned)
+	end 'liesWithin'
+end 'ImageCase'
 
-	function isOf(wanted ast.CaseImage) returns bool
-		return match self 'image'
-			none gives false
-			of(image) gives image.same(wanted)
-		end 'image'
-	end 'isOf'
-end 'PlaceImage'
+export typealias ImageCaseList = Array with ImageCase
+
+// boundsHold is whether the value n lies between low and high.
+function boundsHold(n Word, low Word, high Word, unsigned bool) returns bool
+	if unsigned then return bitsOfWord(n) >= bitsOfWord(low) and bitsOfWord(n) <= bitsOfWord(high)
+	return n >= low and n <= high
+end 'boundsHold'
 
 // Place is the bytes from at on that hold one value of the type ty, which is ast.noType for a part that is the layout's own (a
 // union's case index).
@@ -82,8 +94,9 @@ export type Place
 	export var spare as Word
 	export var spareMost as Word
 	export var unsigned as bool
-	// images are the image that the place holds of a union's case index and its payload, which the bounds are of, and none for any other.
-	export var images as PlaceImage
+	// images are the images of the cases of a union that the place holds as its case index and its payload, by case index, and
+	// none for any other.
+	export var images as ImageCaseList
 	// inByte is whether a call that is lent the place reads and writes it one byte at a time (lentInByte).
 	export var inByte as bool
 	export var ty as ast.TypeID
@@ -98,7 +111,7 @@ export type Place
 	end 'make'
 
 	static function movedIn(moved AccessCode, kind PlaceKind, at Count, bytes Count, ty ast.TypeID) returns Place
-		return Place{at: at, bytes: bytes, moved: moved, kind: kind, low: 0 as Word, high: 0 as Word, spare: 0 as Word, spareMost: 0 as Word, unsigned: false, images: PlaceImage.none, inByte: false, ty: ty}
+		return Place{at: at, bytes: bytes, moved: moved, kind: kind, low: 0 as Word, high: 0 as Word, spare: 0 as Word, spareMost: 0 as Word, unsigned: false, images: ImageCaseList.create(0), inByte: false, ty: ty}
 	end 'movedIn'
 
 	// record is the words of a value held in place, which no access moves whole.
@@ -154,17 +167,35 @@ export type Place
 	end 'admits'
 
 	function inBounds(n Word) returns bool
-		return match images 'image'
-			none gives self.bounds(n)
-			of(image) gives (try self.bounds(image.payloadOf(n as FullRangeInt) as Word) otherwise false)
-		end 'image'
+		if images.isEmpty() then return self.bounds(n)
+		let first = images.get(0)
+		let index = ast.signedToU64Bits(n as FullRangeInt) and first.image.indexMask()
+		let held = try images.get(index) otherwise return false
+		return held.admits(n)
 	end 'inBounds'
 
 	// bounds is whether the value n lies between low and high.
 	function bounds(n Word) returns bool
-		if unsigned then return bitsOfWord(n) >= bitsOfWord(low) and bitsOfWord(n) <= bitsOfWord(high)
-		return n >= low and n <= high
+		return boundsHold(n, low: low, high: high, unsigned: unsigned)
 	end 'bounds'
+
+	// imagesAlike is whether other holds the images of the same cases as the place does, and imagesWithin whether each is one
+	// that other may hold.
+	function imagesAlike(other Place) returns bool
+		if images.count() != other.images.count() then return false
+		for (i, held) in images.enumerated() 'cases'
+			if not held.same(try other.images.get(i as Count) otherwise panic("ir: a list shorter than its count")) then return false
+		end 'cases'
+		return true
+	end 'imagesAlike'
+
+	function imagesWithin(other Place) returns bool
+		if images.count() != other.images.count() then return false
+		for (i, held) in images.enumerated() 'cases'
+			if not held.liesWithin(try other.images.get(i as Count) otherwise panic("ir: a list shorter than its count")) then return false
+		end 'cases'
+		return true
+	end 'imagesWithin'
 
 	function isBounded() returns bool
 		return kind == PlaceKind.placeNumber or kind == PlaceKind.placeBool or kind == PlaceKind.placeCase
@@ -178,13 +209,14 @@ export type Place
 
 	// holdsAlike is whether other holds what the place does in as many bytes, whatever the names of their types.
 	export function holdsAlike(other Place) returns bool
-		return kind == other.kind and self.movesAlike(other) and images.same(other.images) and low == other.low and high == other.high and spare == other.spare and spareMost == other.spareMost and unsigned == other.unsigned and inByte == other.inByte
+		return kind == other.kind and self.movesAlike(other) and self.imagesAlike(other) and low == other.low and high == other.high and spare == other.spare and spareMost == other.spareMost and unsigned == other.unsigned and inByte == other.inByte
 	end 'holdsAlike'
 
 	// liesWithin is whether every value that the place may hold is one that other may, held in one way: what a reader of other's type may
 	// be lent.
 	export function liesWithin(other Place) returns bool
-		if kind != other.kind or not self.movesAlike(other) or not images.same(other.images) then return false
+		if kind != other.kind or not self.movesAlike(other) then return false
+		if not images.isEmpty() or not other.images.isEmpty() then return self.imagesWithin(other)
 		if not self.isBounded() then return true
 		if not other.admitsRun(spare, most: spareMost) then return false
 		if unsigned == other.unsigned then return other.bounds(low) and other.bounds(high)
@@ -203,11 +235,22 @@ export type Place
 	// valueText is what the place holds, for a report.
 	export function valueText() returns String
 		if not self.isBounded() then return kind.text()
-		return match images 'image'
-			none gives self.boundsText()
-			of(image) gives "{kind.text()} from {low} to {high} past the case index {image.carrier}, or {self.sparesText()}"
-		end 'image'
+		if images.isEmpty() then return self.boundsText()
+		return self.imagesText()
 	end 'valueText'
+
+	// imagesText is valueText of a place of images: where one case alone carries and one alone does not, the bounds of the one
+	// and the index of the other, and otherwise that it is a case index and a payload.
+	function imagesText() returns String
+		if images.count() == 2 'two'
+			let first = images.get(0)
+			let second = images.get(1)
+			let carrier = first.clone() if first.image.bits > 0 else second.clone()
+			let empty = second.clone() if first.image.bits > 0 else first.clone()
+			if carrier.image.bits > 0 and empty.image.bits == 0 then return "{kind.text()} from {carrier.low} to {carrier.high} past the case index {carrier.image.caseIndex}, or {empty.image.caseIndex}"
+		end 'two'
+		return "a case index of {images.count()} and the payload of its case"
+	end 'imagesText'
 
 	function boundsText() returns String
 		if unsigned then return "{kind.text()} from {bitsOfWord(low)} to {bitsOfWord(high)}"
@@ -281,10 +324,8 @@ export type ByteMap
 		end 'opaque'
 		let layout = layoutOf(p, tt: tt, t: t, held: held, purpose: purpose)
 		place.laid(layout)
-		if let image = try ast.caseImage(tt, reads: p.types, t: t, layout: layout, target: p.layoutTarget()) 'indexed'
-			place.images = PlaceImage.of(image)
-			place.spare = wordAt(ast.emptyCaseAt(tt, reads: p.types, t: t, ordinal: 0))
-			place.spareMost = place.spare
+		if layout.kind == ast.StorageKind.cases 'indexed'
+			place.images = imageCases(p, tt: tt, t: t, layout: layout, at: at)
 			self.places.push(place)
 			return
 		end 'indexed'
@@ -493,6 +534,8 @@ end 'captureMap'
 export function managedContent(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.TypeID
 	if not ast.heldAsPayload(tt, reads: reads, t: t) then return t
 	let origin = ast.originOf(tt, reads: reads, t: t)
+	// Only a managed word is asked for, which is the one payload of its union.
+	if ast.carriedPayload(tt, reads: reads, t: t) == ast.noType then return t
 	let declared = ast.typeEntry(tt, reads: reads, t: origin).caseAt(ast.carrierCase(tt, reads: reads, t: t)).payloadAt(0).ty
 	return ast.atInstance(tt, reads: reads, instance: t, t: declared)
 end 'managedContent'
@@ -519,6 +562,27 @@ export function hasLayout(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, 
 	if args == 0 then return ast.typeEntry(tt, reads: reads, t: t).typeParams.count() == 0
 	return not ast.mentionsTypeParam(tt, reads: reads, t: t) and not ast.mentionsErased(tt, reads: reads, b: b, t: t)
 end 'hasLayout'
+
+// imageCases are the images of the cases of the union t, which layout keeps as its case index and its payload, each with the
+// bounds of its case's payload.
+function imageCases(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, layout ast.StorageLayout, at Count) returns ImageCaseList
+	var cases = ImageCaseList.create(0)
+	for c in 0 upto casesOf(tt, reads: p.types, owner: t) 'cases'
+		let image = try ast.caseImage(tt, reads: p.types, t: t, layout: layout, target: p.layoutTarget(), caseIndex: c) otherwise panic("ir: a union laid out as its cases with no image of one")
+		if image.bits == 0 'bare'
+			cases.push(ImageCase.make(image, low: 0 as Word, high: 0 as Word, unsigned: false))
+			continue 'cases'
+		end 'bare'
+		let payload = scalarPlace(p, tt: tt, t: ast.payloadTypeIn(tt, reads: p.types, owner: t, caseIndex: c, index: 0), at: at)
+		// A float's place has no bounds of its own: every pattern of its bytes is one.
+		if payload.kind == PlaceKind.placeFloat 'float'
+			cases.push(ImageCase.make(image, low: 0 as Word, high: wordAt(image.mask()), unsigned: true))
+			continue 'cases'
+		end 'float'
+		cases.push(ImageCase.make(image, low: payload.low, high: payload.high, unsigned: payload.unsigned))
+	end 'cases'
+	return cases
+end 'imageCases'
 
 function layoutOf(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, held ast.HoldingKind, purpose ast.LayoutPurpose) returns ast.StorageLayout
 	return ast.storageLayout(tt, reads: p.types, t: t, holding: held, target: p.layoutTarget(), purpose: purpose)
@@ -591,7 +655,8 @@ end 'casePlace'
 function boxesWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	if ast.heldInPlace(tt, reads: reads, t: t) then return true
 	if not ast.heldAsPayload(tt, reads: reads, t: t) then return false
-	return ast.heldInPlace(tt, reads: reads, t: carriedType(tt, reads: reads, t: t))
+	let carried = ast.carriedPayload(tt, reads: reads, t: t)
+	return carried != ast.noType and ast.heldInPlace(tt, reads: reads, t: carried)
 end 'boxesWords'
 
 // unionPlace is the place of a union held as its case index, or as its one payload, which holds a spare pattern for each of its
@@ -609,7 +674,9 @@ function unionPlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) retu
 end 'unionPlace'
 
 function carriedPlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
-	let payload = carriedType(tt, reads: p.types, t: t)
+	let payload = ast.carriedPayload(tt, reads: p.types, t: t)
+	// Several cases carry a payload: the bounds are those of the images (holdScalar).
+	if payload == ast.noType then return Place.make(PlaceKind.placeNumber, at: at, bytes: wordBytes, ty: t)
 	var place = scalarPlace(p, tt: tt, t: payload, at: at)
 	place.inByte = false
 	place.ty = t

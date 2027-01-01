@@ -156,13 +156,59 @@ function precisionAdvice(mutates c Checker, p ast.Project, ms ast.ModuleState, n
 	if let named = try mixedAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: a, b: b, place: place) 'named'
 		return named
 	end 'named'
-	for (i, first) in types.enumerated() 'first'
-		for j in 0 upto i 'second'
-			return try mixedAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: first, b: table.itemAt(types, at: j as Count), place: place) otherwise continue 'second'
-		end 'second'
-	end 'first'
-	return ""
+	var walk = PrecisionWalk.new()
+	let (first, second) = try walk.firstMixedPair(p, ms: ms, types: types) otherwise return ""
+	return try mixedAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: first, b: second, place: place) otherwise panic("check: two types that mix precisions have no advice of it")
 end 'precisionAdvice'
+
+// PrecisionWalk finds two types that mix precisions among many by one walk of each: two mix where they hold, at one place
+// of one shape, floats of two precisions. held is, by a place within a type and the precision of a float there, the first of
+// the types walked that holds such a float at that place, and steps how many types and parts of types have been walked, so
+// that a test can hold them to linear.
+type PrecisionWalk
+	var held as table.StringMap with Count
+	var steps as Count
+
+	static function new() returns PrecisionWalk
+		return PrecisionWalk{held: table.StringMap.new() as table.StringMap with Count, steps: 0}
+	end 'new'
+
+	// firstMixedPair is the first of types that mixes precisions with one before it, and the first of those that it mixes
+	// them with: the two mixedAdvice has advice of. It misses where no two do.
+	function firstMixedPair(mutates self, p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns (ast.TypeID, ast.TypeID) throws ast.Miss
+		for (i, later) in types.enumerated() 'each'
+			var earlier = types.count()
+			self.note(p, ms: ms, t: later, place: "", at: i as Count, earlier: earlier)
+			if earlier < i as Count then return (later, table.itemAt(types, at: earlier))
+		end 'each'
+		throw ast.Miss.notFound
+	end 'firstMixedPair'
+
+	// note keeps the floats that t, the type at at, holds at the place place and within it, and lowers earlier to the first
+	// type kept that holds a float of the other precision at one of those places.
+	function note(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID, place String, at Count, mutates earlier Count)
+		steps = table.successor(steps)
+		if t == ast.failedType then return
+		let precision = numberPrecision(p, ms: ms, t: t)
+		if precision != NumberPrecision.ungiven 'float'
+			let other = NumberPrecision.double if precision == NumberPrecision.single else NumberPrecision.single
+			if let found = try held.get("{place} {other.ordinal}") 'mixed'
+				if found < earlier then earlier = found
+			end 'mixed'
+			let key = "{place} {precision.ordinal}"
+			if not held.has(key) then held.insert(key, value: at)
+			return
+		end 'float'
+		// What a function takes and gives is at no place that a cast reaches.
+		if isFunction(p, ms: ms, t: t) then return
+		let args = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
+		if args == 0 then return
+		let shape = "{place}/{ast.originOf(ms.types, reads: p.types, t: t)}:{args}"
+		for i in 0 upto args 'args'
+			self.note(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i), place: "{shape}:{i}", at: at, earlier: earlier)
+		end 'args'
+	end 'note'
+end 'PrecisionWalk'
 
 // mixedAdvice is precisionAdvice of the types a and b. It misses where neither they nor what they hold mix two precisions.
 function mixedAdvice(mutates c Checker, p ast.Project, ms ast.ModuleState, nodes ast.NodeIDList, types ast.TypeIDList, a ast.TypeID, b ast.TypeID, place Want) returns String throws ast.Miss

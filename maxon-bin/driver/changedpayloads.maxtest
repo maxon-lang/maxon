@@ -1,0 +1,68 @@
+// A match that changes payloads asks of its union at each case it reaches, so the build of one takes time that grows with
+// the count of the union's cases and not with its square.
+
+// fewChangedCases and manyChangedCases are how many cases the two unions have.
+let fewChangedCases = 500 as Count
+
+let manyChangedCases = 8 * fewChangedCases
+
+// changedPayloadTimeBound is the most times as long the build of the union of manyChangedCases cases may take as that of
+// fewChangedCases. Most of the smaller build is the library's, so a build linear in the cases takes little longer for the
+// larger union, and one that walks the cases for each case over five times as long. Allocations would not say: a walk of the
+// cases makes next to none.
+let changedPayloadTimeBound = 3 as Count
+
+test 'a match that changes the payload of each case is built in time linear in the count of cases'
+	var work = TestDirectory.make("maxon-changedpayloads", of: "ladder")
+	let few = leastChangedPayloadMillis(work, cases: fewChangedCases)
+	let many = leastChangedPayloadMillis(work, cases: manyChangedCases)
+	work.ended()
+	if many > few * changedPayloadTimeBound then panic("changedpayloads: {manyChangedCases} cases took {many} ms to build and {fewChangedCases} took {few} ms, more than {changedPayloadTimeBound} times as long: a case costs a walk of the union's cases")
+end 'a match that changes the payload of each case is built in time linear in the count of cases'
+
+// changedPayloadBuilds is how many times each program is built, the quickest of which is judged, so that a build which the
+// machine held up fails nothing.
+let changedPayloadBuilds = 2 as Count
+
+// leastChangedPayloadMillis is the least that changedPayloadMillis gives of changedPayloadBuilds builds.
+function leastChangedPayloadMillis(work TestDirectory, cases Count) returns Count
+	var least = changedPayloadMillis(work, cases: cases)
+	for _ in 1 upto changedPayloadBuilds 'builds'
+		let took = changedPayloadMillis(work, cases: cases)
+		if took < least then least = took
+	end 'builds'
+	return least
+end 'leastChangedPayloadMillis'
+
+// changedPayloadMillis is how many milliseconds the build of the program of a union of cases cases, written in work, took.
+function changedPayloadMillis(work TestDirectory, cases Count) returns Count
+	let dir = FilePath.joinedSpelling(work.path, name: "cases{cases}")
+	makeTestDirectory(dir)
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: changedPayloadProgram(cases))
+	var errs = diag.ErrorList.create(0)
+	let began = Clock.nowMs()
+	compileProject(dir, output: stagedExecutable(work.path, name: "out{cases}", target: hostTarget()), options: work.process.options(checkoutHome(), cache: TestCache.cold), errs: errs)
+	let took = Clock.elapsedMs(began) as Count
+	requireCompiled(dir, errs: errs)
+	return took
+end 'changedPayloadMillis'
+
+// changedPayloadProgram is a program whose union of numbers has cases cases, every fifth of them empty, and one match that
+// writes the payload of each case that has one.
+function changedPayloadProgram(cases Count) returns String
+	let payloads = ["Byte", "Signed", "Word", "Long"]
+	var declared = ""
+	var arms = ""
+	for i in 0 upto cases 'cases'
+		if i mod 5 == 4 'empty'
+			declared = "{declared}\tc{i}\n"
+			arms = "{arms}\t\tc{i} then return\n"
+			continue 'cases'
+		end 'empty'
+		let payload = try payloads.get(i mod 5) otherwise panic("changedpayloads: no payload type")
+		declared = "{declared}\tc{i}(v {payload})\n"
+		arms = "{arms}\t\tc{i}(mutates v) then v = {i mod 99}\n"
+	end 'cases'
+	let types = "typealias Byte = int(0 to 255)\n\ntypealias Signed = int(-128 to 127)\n\ntypealias Word = int(0 to 65535)\n\ntypealias Long = int(0 to u32.max)\n"
+	return "{types}\nunion U\n{declared}end 'U'\n\nfunction change(mutates u U)\n\tmatch u 'k'\n{arms}\tend 'k'\nend 'change'\n\nfunction main() returns ExitCode\n\tvar u = U.c0(1)\n\tchange(u)\n\tprint(\"\{u.ordinal\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'changedPayloadProgram'

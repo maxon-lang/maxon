@@ -75,30 +75,28 @@ release's version as its heading when the release is cut.
   (`wants(ids as Nums)`).
 - `sizeof` reports the selected integer and bit-pattern widths and the aligned declared layout of records and tuples. An
   integer or `bits` alias takes 1, 2, 4 or 8 bytes by its range or width, an enum 1 or 2 by its count of cases, a union
-  what the value it is held as takes, and `ExitCode` 4 on every target. A union of a case with no payload
-  and a number of 4 bytes or fewer takes the number's bytes, or twice as many where the number's range fills them or it
-  is a `float32`: one over `int(i32.min to 0)` is 4, and one over `int(i32.min to i32.max)`, `ExitCode` or a `float32`
-  is 8. A union of one case that carries a number and of no other, or of cases that carry nothing for each of which the
-  number's bytes have a pattern that no value of it has, takes the number's bytes: `value(n int(0 to 1000))`, and
-  `value(n int(0 to 1000)) / missing / unknown`, are 2, and a union over a `bool`, an enum, `int(-5 to 5)` or
-  `int(0 to i64.max)` with two or more empty cases is as wide as its number; 0.8.0 put each in a box for every value with
-  a number. One beside cases with no payload over a `float`, a `bits(64)`, or an integer of 8 bytes whose lower bound is
-  outside -2147483647 to 2147483647 or whose upper bound is past `i64.max`, as `int(0 to u64.max)`, is 16: it is held as
-  the number and the index of its case. So is a union of any count of cases that each carry no payload or one number, one of
-  them wider than 4 bytes, where two or more cases carry or the one number has no spare values below its least for the
-  empty cases, as `value(n int(0 to 1000)) / sum(n int(0 to u64.max))` or
-  `some(n int(0 to u64.max)) / missing / unknown`. None of these is in a box where it is held, so making one allocates
-  nothing; 0.8.0 put each in one. A record of a union of 16 bytes and a `bool` is 24, where it was 16. A thrown
-  one of 16 bytes is in a box while it is thrown, as is one of a single case whose number fills 8 bytes, such as a
-  `float` or an `int(0 to u64.max)`. A record or a tuple takes its parts at their
-  natural alignment, in the order of their declaration, padding counted. 0.8.0 gave 8 for every integer alias, enum and
-  union, and 8 for each field of a record and each element of a tuple. Values take those bytes in memory too: an array
-  of 50,000 numbers of 16 bits takes 100,024 bytes where it took 400,024, one of 50,000 records of a byte, a 32-bit
-  number, a `bool` and a 16-bit number 600,024 where it took 1,600,024, and a map of 50,000 pairs of 16-bit numbers
-  333,400 where it took 1,119,832. The compiler builds its own source in 2.58 GB at most, where it took 3.36. Programs
-  that rely on eight bytes to a field can compute different constants and sizes: a record of two `int(0 to u32.max)`
-  fields is 8, where it was 16. One that takes such a constant for a bound of a range, for the raw value of an enum's
-  case or for what it divides by can stop compiling, as where two raw values are now one.
+  what the value it is held as takes, and `ExitCode` 4 on every target. A union whose cases each carry no payload or one
+  number (an integer, `bits`, a `bool`, an enum or a float), one of them with a number, takes the number's bytes where
+  one case carries and the number's bytes have a pattern that no value of it has for each case without a payload:
+  `value(n int(0 to 1000))`, and `value(n int(0 to 1000)) / missing / unknown`, are 2, one over `int(i32.min to 0)` is
+  4, and a union over a `bool`, an enum, `int(-5 to 5)` or `int(0 to i64.max)` is as wide as its number. Otherwise,
+  where no number is wider than 4 bytes, it takes the number of its case and then the number, twice the bytes of the
+  widest of the two: one over `int(i32.min to i32.max)`, `ExitCode` or a `float32` beside one case with no payload is 8,
+  two cases that each carry a byte are 2, and a `u16` beside an `i8` is 4. Otherwise it takes 16, the number and the
+  index of its case, as one over a `float`, a `bits(64)` or an `int(0 to u64.max)` beside a case with no payload does,
+  or `value(n int(0 to 1000)) / sum(n int(0 to u64.max))`. None of these is in a box where it is held, so making one
+  allocates nothing; 0.8.0 put each in a box for every value with a number, but a union of one case that carries a
+  number and at most one that carries nothing. A record of a union of 16 bytes and a `bool` is 24, where it was 16. A
+  thrown one of 16 bytes is in a box while it is thrown, as is one of a single case whose number fills 8 bytes, such as
+  a `float` or an `int(0 to u64.max)`. A record or a tuple takes its parts at their natural alignment, in the order of
+  their declaration, padding counted. 0.8.0 gave 8 for every integer alias, enum and union, and 8 for each field of a
+  record and each element of a tuple. Values take those bytes in memory too: an array of 50,000 numbers of 16 bits takes
+  100,024 bytes where it took 400,024, one of 50,000 records of a byte, a 32-bit number, a `bool` and a 16-bit number
+  600,024 where it took 1,600,024, and a map of 50,000 pairs of 16-bit numbers 333,400 where it took 1,119,832. The
+  compiler builds its own source in 2.58 GB at most, where it took 3.36. Programs that rely on eight bytes to a field
+  can compute different constants and sizes: a record of two `int(0 to u32.max)` fields is 8, where it was 16. One that
+  takes such a constant for a bound of a range, for the raw value of an enum's case or for what it divides by can stop
+  compiling, as where two raw values are now one.
   Fix: use the sizes that the protocol states for encoded data. For a count of eight-byte fields, use the count of fields
   times 8. Use `sizeof` where the language's layout is the measure wanted. A record that crosses to C has C's layout there,
   as before, and what a program reads and writes with the library's calls has the same bytes: neither needs a change.

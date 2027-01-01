@@ -304,9 +304,11 @@ export type FormWalk
 	var used as UsedArguments
 	var lost as bool
 	var lostTypes as PartSearch
+	// unboxed keeps inNoBox's answers by type: an array asks it for each of its elements, and it walks the cases of a union.
+	var unboxed as table.IntMap with bool
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, bound: Arguments.of(LocalIDList.create(0)), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none(), bindings: Bindings.create(0), named: BindingsByName.new(), binding: unbound, types: OwnTypes.create(0), used: UsedArguments.create(0), lost: false, lostTypes: PartSearch.new()}
+		return FormWalk{whole: whole, bound: Arguments.of(LocalIDList.create(0)), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none(), bindings: Bindings.create(0), named: BindingsByName.new(), binding: unbound, types: OwnTypes.create(0), used: UsedArguments.create(0), lost: false, lostTypes: PartSearch.new(), unboxed: table.IntMap.new()}
 	end 'make'
 
 	// enter goes on in code whose type parameters params stand for args, written in the code that the walk is in, and gives the
@@ -815,20 +817,25 @@ end 'nameForm'
 
 // memberForm is what a member read in a value is: a case of an enum is a word, and a case of a union with no payload is
 // what unionForm says. A field, a raw value or a name read off another value is read where the constant is.
-function memberForm(w FormWalk, p Project, ms ModuleState, typing Typing, e NodeID, ty TypeID) returns Walked
+function memberForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, e NodeID, ty TypeID) returns Walked
 	if not typing.members.has(e as Count) then return Walked.built()
 	let kind = typing.members.expect(e as Count, what: "member").kind
 	if kind == MemberKind.memberEnumCase then return Walked.word()
 	if kind != MemberKind.memberUnionCase then return Walked.built()
-	if inNoBox(p, tt: typesOf(w, ms: ms), t: ty) then return Walked.word()
+	if inNoBox(w, p: p, ms: ms, t: ty) then return Walked.word()
 	let caseIndex = typing.members.expect(e as Count, what: "member").enumCase
 	return Walked.make(ConstForm.box, size: DataSize.counted(caseRoom(p, tt: typesOf(w, ms: ms), t: ty, caseIndex: caseIndex)), reported: false)
 end 'memberForm'
 
 // inNoBox is whether a case of the type t is held in no box (unionForm): its word is its payload, for the case that carries
 // one, or the word that stands for the case, a niche or the null form's 0 among them.
-function inNoBox(p Project, tt TypeSlot, t TypeID) returns bool
-	return typeKind(tt, reads: p.types, t: t) == TypeKind.unionTy and not heldAsBox(tt, reads: p.types, t: t)
+function inNoBox(mutates w FormWalk, p Project, ms ModuleState, t TypeID) returns bool
+	if let slot = try w.unboxed.find(t as Count) 'held'
+		return w.unboxed.valueAt(slot)
+	end 'held'
+	let answer = typeKind(typesOf(w, ms: ms), reads: p.types, t: t) == TypeKind.unionTy and not heldAsBox(typesOf(w, ms: ms), reads: p.types, t: t)
+	w.unboxed.insert(t as Count, value: answer)
+	return answer
 end 'inNoBox'
 
 // walkedEach is what the walk finds of each of values, up to the first that is built.
@@ -866,7 +873,7 @@ function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, 
 	let info = typing.calls.expect(e as Count, what: "call")
 	if info.kind == CallKind.callCopy then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: callReceiver(tree, e: e, kind: info.kind))
 	if info.kind == CallKind.callUnionCtor 'ctor'
-		if inNoBox(p, tt: typesOf(w, ms: ms), t: ty) 'payload'
+		if inNoBox(w, p: p, ms: ms, t: ty) 'payload'
 			// The value is its one payload's, whose key a tagged word adds, or the word of a case without one.
 			if info.ordered.count() == 0 then return Walked.word()
 			return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: info.ordered.get(0))

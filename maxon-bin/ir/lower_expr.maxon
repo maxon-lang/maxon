@@ -2035,7 +2035,7 @@ function caseValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let carries = payloads.count() > 0
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionCases gives konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
-		unionNiche gives carriedWord(l, p: p, ms: ms, t: t, payload: onlyPayload(payloads)) if carries else konst(l, value: emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex))
+		unionNiche gives carriedWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, payload: onlyPayload(payloads)) if carries else konst(l, value: emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex))
 		unionNull or
 		unionString gives onlyPayload(payloads) if carries else emptyCaseValue(l, p: p, ms: ms, t: t)
 		unionPair gives pairCaseValue(l, caseIndex: caseIndex, payloads: payloads)
@@ -2149,19 +2149,19 @@ function emptyCaseValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t 
 	return d
 end 'emptyCaseValue'
 
-// carriedWord is the union t of the payload payload, held as its payload's number: the payload itself, or the image that a register holds of
-// it with its case index (ast.CaseImage), of which carriedPayload is the payload again.
-function carriedWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, payload Reg) returns Reg
-	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) otherwise return payload
+// carriedWord is the case caseIndex of the union t held as a number, of the payload payload: the payload itself, or the image
+// that a register holds of it with its case index (ast.CaseImage), of which carriedPayload is the payload again.
+function carriedWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, caseIndex Count, payload Reg) returns Reg
+	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t, caseIndex: caseIndex) otherwise return payload
 	var kept = payload
 	if image.signed then kept = binConst(l, op: BinOp.binAnd, a: payload, value: wordAt(image.mask()), unsigned: true)
 	let placed = binConst(l, op: BinOp.binShl, a: kept, value: payloadBits(image.shift), unsigned: true)
-	if image.carrier == 0 then return placed
-	return binConst(l, op: BinOp.binOr, a: placed, value: wordAt(image.carrier), unsigned: true)
+	if caseIndex == 0 then return placed
+	return binConst(l, op: BinOp.binOr, a: placed, value: wordAt(caseIndex), unsigned: true)
 end 'carriedWord'
 
-function carriedPayload(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, word Reg) returns Reg
-	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) otherwise return word
+function carriedPayload(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, caseIndex Count, word Reg) returns Reg
+	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t, caseIndex: caseIndex) otherwise return word
 	if not image.signed then return binConst(l, op: BinOp.binShr, a: word, value: payloadBits(image.shift), unsigned: true)
 	return signedField(l, v: word, low: image.shift, bits: image.bits)
 end 'carriedPayload'
@@ -2210,7 +2210,7 @@ function unionPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	match ast.unionForm(ms.types, reads: p.types, t: applied) 'form'
 		unionNiche or
 		unionNull or
-		unionString then return carriedPayload(l, p: p, ms: ms, t: applied, word: v)
+		unionString then return carriedPayload(l, p: p, ms: ms, t: applied, caseIndex: caseIndex, word: v)
 		unionPair then return pairPayload(l, p: p, ms: ms, t: applied, v: v, caseIndex: caseIndex, kind: kind)
 		unionTagged then return untaggedPayload(l, word: v, caseIndex: caseIndex)
 		unionBoxed then break

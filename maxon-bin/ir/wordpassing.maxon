@@ -317,28 +317,31 @@ end 'wordType'
 
 // HeldWord says who holds a word of a call while the call has it: the word, by its place among those that come back, and the entry of the
 // debug info of a variable, of the held word of another place, or of a stub's own name for it. isPayload is whether that is the variable of a
-// union whose payload the call has (CopyWay.payload).
+// union whose payload the call has (CopyWay.payload), and payloadCase, where it is, the case whose payload that is.
 type HeldWord
 	var word as Count
 	var binding as Count
 	var isPayload as bool
+	var payloadCase as Count
 
-	static function make(word Count, binding Count, isPayload bool = false) returns HeldWord
-		return HeldWord{word: word, binding: binding, isPayload: isPayload}
+	static function make(word Count, binding Count, isPayload bool = false, payloadCase Count = 0) returns HeldWord
+		return HeldWord{word: word, binding: binding, isPayload: isPayload, payloadCase: payloadCase}
 	end 'make'
 end 'HeldWord'
 
 typealias HeldWords = Array with HeldWord
 
 // HeldCopy is a slot that a call changes in place of a word elsewhere (WriteBack), and the entry of the word that it stands for
-// (holdPlace). way is what the slot's word is of what that entry has.
+// (holdPlace). way is what the slot's word is of what that entry has, and payloadCase, where that is a payload, the case whose
+// it is.
 type HeldCopy
 	var slot as Count
 	var word as Count
 	var way as CopyWay
+	var payloadCase as Count
 
-	static function make(slot Count, word Count, way CopyWay) returns HeldCopy
-		return HeldCopy{slot: slot, word: word, way: way}
+	static function make(slot Count, word Count, way CopyWay, payloadCase Count) returns HeldCopy
+		return HeldCopy{slot: slot, word: word, way: way, payloadCase: payloadCase}
 	end 'make'
 end 'HeldCopy'
 
@@ -374,7 +377,7 @@ function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee a
 		if slot != noSlotLent 'variable'
 			if slotBinding(l, slot: slot) != noBinding then held.push(HeldWord.make(i, binding: slotBinding(l, slot: slot)))
 			for copy in l.heldCopies 'copies'
-				if copy.slot == slot and copy.way != CopyWay.shared then held.push(HeldWord.make(i, binding: copy.word, isPayload: copy.way == CopyWay.payload))
+				if copy.slot == slot and copy.way != CopyWay.shared then held.push(HeldWord.make(i, binding: copy.word, isPayload: copy.way == CopyWay.payload, payloadCase: copy.payloadCase))
 			end 'copies'
 		end 'variable' else 'place'
 			let t = wordType(p, ms: ms, f: callee, word: l.callWords.placeAt(i))
@@ -387,7 +390,7 @@ function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee a
 				relend(place, given) then holdLentVariable(l, held: held, word: i, place: place, isLent: given == addr)
 				element(_, _, _, _, _) then continue 'lent'
 				byteAt(_, _, _) then continue 'lent'
-				word(_, _, _, _) then continue 'lent'
+				word(_, _, _, _, _) then continue 'lent'
 				retag(_, _, _, _, _) then continue 'lent'
 			end 'owed'
 		end 'lent'
@@ -433,7 +436,7 @@ function markAddressed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let made = l.b.f.instrAt(madeAt(l, r: argAt(l.args, index: first + i)))
 		let slot = slotAddrSlot(made) if made.op == Opcode.opSlotAddr else noSlotLent
 		let binding = slotBinding(l, slot: slot) if slot != noSlotLent else noBinding
-		if binding != noBinding then markLent(l, binding: binding, word: word, isPayload: false)
+		if binding != noBinding then markLent(l, binding: binding, word: word, isPayload: false, payloadCase: 0)
 		if slot != noSlotLent then markCopyLent(l, slot: slot, word: word)
 		word = word + 1
 	end 'arguments'
@@ -444,7 +447,7 @@ end 'markAddressed'
 function markCopyLent(mutates l Lowerer, slot Count, word Count)
 	for n in 0 upto l.heldCopies.count() 'copies'
 		let copy = table.itemAt(l.heldCopies, at: n).clone()
-		if copy.slot == slot and copy.way != CopyWay.shared then markLent(l, binding: copy.word, word: mxdbg.mxdbgGivenCopy(word), isPayload: copy.way == CopyWay.payload)
+		if copy.slot == slot and copy.way != CopyWay.shared then markLent(l, binding: copy.word, word: mxdbg.mxdbgGivenCopy(word), isPayload: copy.way == CopyWay.payload, payloadCase: copy.payloadCase)
 	end 'copies'
 end 'markCopyLent'
 
@@ -452,14 +455,15 @@ end 'markCopyLent'
 // emitted runs.
 function markCopies(mutates l Lowerer)
 	for n in 0 upto l.heldCopies.count() 'copies'
-		markLent(l, binding: table.itemAt(l.heldCopies, at: n).word, word: mxdbg.mxdbgCopiedWord(n), isPayload: false)
+		markLent(l, binding: table.itemAt(l.heldCopies, at: n).word, word: mxdbg.mxdbgCopiedWord(n), isPayload: false, payloadCase: 0)
 	end 'copies'
 end 'markCopies'
 
-function markLent(mutates l Lowerer, binding Count, word Count, isPayload bool)
+function markLent(mutates l Lowerer, binding Count, word Count, isPayload bool, payloadCase Count)
 	var lent = DebugEntry.lent(binding, word: word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
 	lent.byRef = true
 	lent.isPayload = isPayload
+	lent.payloadCase = payloadCase
 	l.b.f.debug.push(lent)
 end 'markLent'
 
@@ -482,6 +486,7 @@ function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cal
 	for lent in held 'held'
 		var entry = DebugEntry.lent(lent.binding, word: lent.word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
 		entry.isPayload = lent.isPayload
+		entry.payloadCase = lent.payloadCase
 		l.b.f.debug.push(entry)
 		if isHeldWord(l, binding: lent.binding) then nowHolds(l, binding: lent.binding, r: argAt(taken, index: lent.word))
 	end 'held'
@@ -509,6 +514,7 @@ function markBack(mutates l Lowerer, held HeldWords, word Count)
 		if lent.word != word then continue 'held'
 		var entry = DebugEntry.returned(lent.binding, register: register, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
 		entry.isPayload = lent.isPayload
+		entry.payloadCase = lent.payloadCase
 		l.b.f.debug.push(entry)
 	end 'held'
 end 'markBack'
@@ -581,7 +587,7 @@ function holdCopied(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owed W
 	match owed 'owed'
 		element(_, arr, index, slot, place) then holdElementCopy(l, arr: arr, index: index, slot: slot, place: place)
 		byteAt(at, slot, place) then holdPlaceCopy(l, addr: at, place: place, slot: slot, way: CopyWay.whole)
-		word(address, slot, place, t) then holdPayloadCopy(l, p: p, ms: ms, addr: address, place: place, slot: slot, t: t)
+		word(address, slot, place, t, caseIndex) then holdPayloadCopy(l, p: p, ms: ms, addr: address, place: place, slot: slot, t: t, caseIndex: caseIndex)
 		retag(address, slot, _, _, place) then holdPlaceCopy(l, addr: address, place: place, slot: slot, way: CopyWay.shared)
 		relend(place, _) then endLentVariable(l, place: place)
 	end 'owed'
@@ -603,20 +609,29 @@ end 'holdPlaceCopy'
 
 // holdPayloadCopy holds the payload of the union t at addr, where it lies in the union: what lies beside it, the index of its case, stays as
 // it is while a call has the payload. A variable may be in no memory, so that it says of itself that the call has its payload alone.
-function holdPayloadCopy(mutates l Lowerer, p ast.Project, ms ast.ModuleState, addr Reg, place Placed, slot Count, t ast.TypeID)
-	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) otherwise 'whole'
+function holdPayloadCopy(mutates l Lowerer, p ast.Project, ms ast.ModuleState, addr Reg, place Placed, slot Count, t ast.TypeID, caseIndex Count)
+	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t, caseIndex: caseIndex) otherwise 'whole'
 		holdPlaceCopy(l, addr: addr, place: place, slot: slot, way: CopyWay.whole)
 		return
 	end 'whole'
 	let word = holdPlace(l, addr: addr, bits: slotBitsOf(movedAs(image.payloadBytes(), signed: image.signed), wholeBytes: wordBytes), offset: image.payloadOffset())
 	let isVariable = word != noBinding and not isHeldWord(l, binding: word)
-	holdCopy(l, word: word, slot: slot, way: CopyWay.payload if isVariable else CopyWay.whole)
+	// A place of its own in memory says which case's payload it holds, for a variable whose slot it turns out to be.
+	if word != noBinding and not isVariable then noteCase(l, word: word, caseIndex: caseIndex)
+	holdCopy(l, word: word, slot: slot, way: CopyWay.payload if isVariable else CopyWay.whole, payloadCase: caseIndex)
 end 'holdPayloadCopy'
 
-function holdCopy(mutates l Lowerer, word Count, slot Count, way CopyWay)
+// noteCase says in the entry of the held word word that what it holds is the payload of the case caseIndex of a union.
+function noteCase(mutates l Lowerer, word Count, caseIndex Count)
+	var entry = l.b.f.debugAt(word).clone()
+	entry.payloadCase = caseIndex
+	table.setItemAt(l.b.f.debug, at: word, value: entry)
+end 'noteCase'
+
+function holdCopy(mutates l Lowerer, word Count, slot Count, way CopyWay, payloadCase Count = 0)
 	if word == noBinding then return
 	l.b.f.debug.push(DebugEntry.valueEnd(word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
-	l.heldCopies.push(HeldCopy.make(slot, word: word, way: way))
+	l.heldCopies.push(HeldCopy.make(slot, word: word, way: way, payloadCase: payloadCase))
 end 'holdCopy'
 
 // releaseCopy says for the debug info that what a call left in the slot of owed is back in the place that it stands for.
@@ -625,7 +640,7 @@ function releaseCopy(mutates l Lowerer, owed WriteBack)
 	let slot = match owed 'owed'
 		element(_, _, _, slot, _) gives slot
 		byteAt(_, slot, _) gives slot
-		word(_, slot, _, _) gives slot
+		word(_, slot, _, _, _) gives slot
 		retag(_, slot, _, _, _) gives slot
 		relend(_, _) gives noSlotLent
 	end 'owed'

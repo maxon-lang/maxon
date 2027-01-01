@@ -286,12 +286,11 @@ Both take a **type** and produce a compile-time `Count`.
     a tuple counts by its own parts, whatever holds it, but for one that leads back to the record around it, which is
     a reference and counts `8`. A record with no fields is `8`.
   - a union, by the value it is held as (see [Representation](/docs/language/enums-unions/#representation)). With no payload, it takes what an
-    enum of as many cases takes. Held as the value of its one payload, a number, an enum or a `bool`, it takes that
-    value's bytes where they have a pattern to spare, and twice as many where the type fills them or the value is a
-    `float32`: beside a case without a payload, a payload of `int(0 to 254)` makes a union of `1` byte, one of
-    `int(0 to u8.max)` a union of `2`, one of `int(i32.min to 0)` a union of `4`, and one of `int(i32.min to i32.max)`
-    or of a `float32` a union of `8`. A union of numbers held in two words, such as one of a `float`, or of an
-    `int(0 to u64.max)` beside any other number, is `16`. Any other union is `8`.
+    enum of as many cases takes. A union of numbers held in no box takes the number's bytes, twice the bytes of the
+    widest of its case's number and its numbers, or `16`: beside a case without a payload, a payload of `int(0 to 254)`
+    makes a union of `1` byte, one of `int(0 to u8.max)` a union of `2`, one of `int(i32.min to 0)` a union of `4`, and
+    one of `int(i32.min to i32.max)` or of a `float32` a union of `8`; two cases that each carry a byte make `2`; and a
+    union of a `float`, or of an `int(0 to u64.max)` beside any other number, is `16`. Any other union is `8`.
   - anything else, such as a `String`, an array or a function value, is `8`, whatever it takes in memory (an array
     element that is a `String` takes 16).
 - Inside a generic body, `sizeof` of any of its type parameters is the size of that parameter's argument: in

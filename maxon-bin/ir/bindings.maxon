@@ -78,7 +78,8 @@ end 'DebugKind'
 // place though another way has the statement's code; for debugLent, the binding, the anchor and
 // which of the words that the callee gives back is the binding's (param), and byRef where the call passes the address of the binding's
 // slot, so that only a stub (ast.addressStub) has the word apart from it, and isPayload where the word is the payload of the union that the
-// binding holds, beside its case (ast.CaseImage). A debugLocal's given is, from 1, which of the words that the
+// binding holds, beside its case (ast.CaseImage), and payloadCase, where it is, the index of the case, as it is in the
+// debugHeld of a place that holds such a payload. A debugLocal's given is, from 1, which of the words that the
 // function gives back the local is, or 0, and ofParam whether it is a parameter of the function, which it may be with no
 // param to place it by, as a piece of a split aggregate is; no inlined copy's parameter is one. What a closure captured is
 // byRef and no parameter: its place is piece bytes past the closure's environment (captured), and holds the value, or the
@@ -116,12 +117,13 @@ export type DebugEntry
 	export var captured as bool
 	export var byAddress as bool
 	export var isPayload as bool
+	export var payloadCase as Count
 	export var lentForScope as bool
 	export var overwritten as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, bits: wholeSlot, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0, loops: false, ofParam: false, captured: false, byAddress: false, isPayload: false, lentForScope: false, overwritten: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, bits: wholeSlot, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0, loops: false, ofParam: false, captured: false, byAddress: false, isPayload: false, payloadCase: 0, lentForScope: false, overwritten: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -227,12 +229,13 @@ export type DebugEntry
 		return entry
 	end 'capturedLocal'
 
-	export static function held(slot Count, piece Count, binding Count, bits AccessCode = wholeSlot, overwritten bool = false) returns DebugEntry
+	export static function held(slot Count, piece Count, binding Count, bits AccessCode = wholeSlot, overwritten bool = false, payloadCase Count = 0) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugHeld)
 		entry.slot = slot
 		entry.piece = piece
 		entry.bits = bits
 		entry.overwritten = overwritten
+		entry.payloadCase = payloadCase
 		entry.binding = binding
 		return entry
 	end 'held'
@@ -1697,7 +1700,7 @@ function nameHeldSlots(mutates f IrFunction, home Array with Count)
 		end 'gone'
 		let slot = table.itemAt(home, at: place)
 		let isPayload = f.debugAt(word).piece != 0 or bytesHeldIn(f.debugAt(word).bits) != f.slotBytesAt(slot)
-		let said = saidOfVariable(f.debugAt(i), isPayload: isPayload)
+		let said = saidOfVariable(f.debugAt(i), isPayload: isPayload, payloadCase: f.debugAt(word).payloadCase)
 		dropEntry(f, i: i)
 		for variable in variables 'variables'
 			if f.debugAt(variable).slot != slot or not holdsBody(around, body: f.debugAt(variable).body, inner: table.itemAt(bodies, at: place)) then continue 'variables'
@@ -1710,10 +1713,11 @@ end 'nameHeldSlots'
 
 // saidOfVariable is what entry, of a held word whose place is a variable's slot, says of the variable, or of the union in it whose payload
 // the word is: a payload's register holds no union, and a word back in its place is what the slot has.
-function saidOfVariable(entry DebugEntry, isPayload bool) returns DebugEntry
+function saidOfVariable(entry DebugEntry, isPayload bool, payloadCase Count) returns DebugEntry
 	var said = entry.clone()
 	if entry.kind == DebugKind.debugLent 'lent'
 		said.isPayload = isPayload
+		said.payloadCase = payloadCase
 	end 'lent' else if entry.released 'released'
 		said = DebugEntry.value(entry.binding, reg: noReg, block: entry.block, offset: entry.offset)
 		said.edge = entry.edge
@@ -1916,7 +1920,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if callee.debugAt(i).slot != noBinding then slot = try at.slots + callee.debugAt(i).slot otherwise panic("ir: a slot past memory")
 		if callee.debugAt(i).kind == DebugKind.debugHeld 'held'
 			// Its memory is held wherever the code of the copy goes, in no body's scope.
-			var held = DebugEntry.held(slot, piece: callee.debugAt(i).piece, binding: noBinding, bits: callee.debugAt(i).bits, overwritten: callee.debugAt(i).overwritten)
+			var held = DebugEntry.held(slot, piece: callee.debugAt(i).piece, binding: noBinding, bits: callee.debugAt(i).bits, overwritten: callee.debugAt(i).overwritten, payloadCase: callee.debugAt(i).payloadCase)
 			if callee.debugAt(i).binding != noBinding then held.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
 			f.debug.push(held)
 			continue 'locals'

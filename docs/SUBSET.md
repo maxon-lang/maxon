@@ -2563,17 +2563,14 @@ their own, `V` and the table's element, which a call infers from its arguments (
 row).
 
 A union with cases `root` and `node(key K)` takes the bytes of `K` where they have a pattern that no key has, which stands
-for `root`, and `node(k)` is `k` itself (see "The IR", `ast.UnionForm`). The same representation works for every number
-of at most 4 bytes, by its bounds over every target, so that one beside a case without a payload is never in a box; where
-its range fills its bytes, as that of `int(i32.min to i32.max)` does, and for every `float32`, the union is the index of
-its case and then the number, in twice the bytes. An integer of 8 bytes is held as itself where its lower bound is from
--2147483647 to 2147483647 and its upper bound is at most `i64.max`. A union whose cases each carry at most one number,
-one of them wider than 4 bytes, is otherwise held in two words, the number and then the index of its case, as a `String`'s
-two words that own nothing, whatever its count of cases: beside a `float`, a `bits(64)` or an integer of 8 bytes that is
-not held as itself, or with two or more cases that carry. No such union is in a box where it is held, and making one
-allocates nothing. A record of fields held in one
-word and other scalars is held in place; a record or a tuple with a field of two words is a box, as one with a `String`
-is. A `match` tests the case by one compare (the fold turns `(cmp.eq (cmp.eq x y) 0)` into `cmp.ne x y`). Taking it out
+for `root`, and `node(k)` is `k` itself (see "The IR", `ast.UnionForm`). No union whose cases each carry at most one number,
+one of them at least, is in a box where it is held, whatever its count of cases: it is its one number where that number's
+bytes have a pattern for each case without a payload, by its bounds over every target; otherwise, where no number takes
+more than 4 bytes, the index of its case and then the number, at one offset for every case, in twice the bytes of the widest
+of them; and otherwise two words, the number and then the index of its case, as a `String`'s two words that own nothing. So
+making one allocates nothing. A record of fields held in one word and other scalars is held in place; a record or a tuple
+with a field of two words is a box, as one with a `String` is. A `match` tests the case by one compare (the fold turns
+`(cmp.eq (cmp.eq x y) 0)` into `cmp.ne x y`). Taking it out
 of a lent field copies it with `.clone()`, which allocates nothing.
 
 ### Extensions

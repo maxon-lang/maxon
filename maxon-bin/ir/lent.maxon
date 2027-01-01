@@ -55,7 +55,7 @@ function subjectGrown(mutates l Lowerer, subject SubjectPlace, owned Reg, key Co
 			relend(at, _) then giveGrown(l, at: at, owned: owned, key: key)
 			element(_, _, _, _, _) panic("ir: an array grows in a payload of a union that lies in a byte of an array")
 			byteAt(_, _, _) panic("ir: an array grows in a payload of a union that lies in a byte")
-			word(_, _, _, _) panic("ir: an array grows in a payload of a union that is the niche payload of another")
+			word(_, _, _, _, _) panic("ir: an array grows in a payload of a union that is the niche payload of another")
 			retag(_, _, _, _, _) panic("ir: an array grows in a payload of a union that is the tagged payload of another")
 		end 'one'
 	end 'owed'
@@ -184,7 +184,7 @@ function replacePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let outer = load(l, slot: subject.at)
 	match ast.unionForm(ms.types, reads: p.types, t: subject.ty) 'form'
 		unionBoxed then replaceField(l, p: p, ms: ms, box: outer, subject: subject, caseIndex: caseIndex, index: index, v: v, t: t)
-		unionNiche then replaceCarried(l, p: p, ms: ms, subject: subject, place: outer, payload: v)
+		unionNiche then replaceCarried(l, p: p, ms: ms, subject: subject, place: outer, caseIndex: caseIndex, payload: v)
 		unionNull or
 		unionString then replaceWhole(l, p: p, ms: ms, subject: subject, place: outer, v: v, t: t)
 		unionPair then replacePair(l, p: p, ms: ms, subject: subject, place: outer, number: v, caseIndex: caseIndex)
@@ -199,8 +199,8 @@ function replaceField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	storeOwnField(l, p: p, ms: ms, obj: box, offset: offset, t: t, v: v, place: place)
 end 'replaceField'
 
-function replaceCarried(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, place Reg, payload Reg)
-	let word = carriedWord(l, p: p, ms: ms, t: subject.ty, payload: payload)
+function replaceCarried(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, place Reg, caseIndex Count, payload Reg)
+	let word = carriedWord(l, p: p, ms: ms, t: subject.ty, caseIndex: caseIndex, payload: payload)
 	replaceWhole(l, p: p, ms: ms, subject: subject, place: place, v: word, t: subject.ty)
 end 'replaceCarried'
 
@@ -290,10 +290,10 @@ function nicheAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let payload = nichePayload(ms.types, reads: p.types, owner: subject.ty, caseIndex: caseIndex)
 	let slot = l.b.f.newSlot(IrKind.kindScalar, bits: variableBits(p, ms: ms, t: payload, kind: IrKind.kindScalar))
 	let word = lentValueAt(l, p: p, ms: ms, addr: at, t: subject.ty)
-	let value = carriedPayload(l, p: p, ms: ms, t: subject.ty, word: word)
+	let value = carriedPayload(l, p: p, ms: ms, t: subject.ty, caseIndex: caseIndex, word: word)
 	emit(l, i: newStoreSlot(slot, src: value, borrow: false))
 	let place = variablePlace(l, p: p, ms: ms, t: subject.ty)
-	oweAt(l, owed: WriteBack.word(at, slot: slot, place: place, carrying: subject.ty), at: at)
+	oweAt(l, owed: WriteBack.word(at, slot: slot, place: place, carrying: subject.ty, caseIndex: caseIndex), at: at)
 	for w in subject.writeBacks 'owed'
 		l.writeBacks.push(w.clone())
 	end 'owed'
@@ -329,7 +329,7 @@ function fillPlaces(mutates l Lowerer, p ast.Project, ms ast.ModuleState, mark C
 			retag(address, slot, given, caseIndex, place) then untagInto(l, address: address, slot: slot, given: given, caseIndex: caseIndex, place: place)
 			element(_, _, _, _, _) then continue 'each'
 			byteAt(_, _, _) then continue 'each'
-			word(_, _, _, _) then continue 'each'
+			word(_, _, _, _, _) then continue 'each'
 			relend(_, _) then continue 'each'
 		end 'owed'
 	end 'each'
@@ -358,7 +358,7 @@ function settleWriteBack(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	match w 'owed'
 		element(box, arr, index, slot, _) then storeByteElement(l, p: p, ms: ms, box: box, arr: arr, index: index, slot: slot)
 		byteAt(at, slot, place) then storeLentByte(l, at: at, slot: slot, place: place)
-		word(address, slot, place, t) then storeLentWord(l, p: p, ms: ms, address: address, slot: slot, place: place, t: t)
+		word(address, slot, place, t, caseIndex) then storeLentWord(l, p: p, ms: ms, address: address, slot: slot, place: place, t: t, caseIndex: caseIndex)
 		retag(address, slot, _, caseIndex, place) then retagWord(l, address: address, slot: slot, caseIndex: caseIndex, place: place)
 		relend(place, _) then lend(l, p: p, ms: ms, at: place)
 	end 'owed'
@@ -375,9 +375,9 @@ function storeLentByte(mutates l Lowerer, at Reg, slot Count, place Placed)
 	emit(l, i: newStoreByteAt(at, src: v, place: place))
 end 'storeLentByte'
 
-function storeLentWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, address Reg, slot Count, place Placed, t ast.TypeID)
+function storeLentWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, address Reg, slot Count, place Placed, t ast.TypeID, caseIndex Count)
 	let payload = load(l, slot: slot)
-	let v = carriedWord(l, p: p, ms: ms, t: t, payload: payload)
+	let v = carriedWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, payload: payload)
 	emit(l, i: newStoreAt(address, src: v, place: place))
 end 'storeLentWord'
 

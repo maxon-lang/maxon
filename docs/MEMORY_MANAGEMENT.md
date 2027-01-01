@@ -59,7 +59,7 @@ A value of a record, union, `String` or type-parameter type has one owner. Every
 | Primitives (`int`, `bool`, `float`, `Byte`), enums without payloads | In registers, stack slots and fields; never dropped |
 | A record of words that has no destructor | Held in place by a function (no allocation): a literal, a `.clone()`, a local, a parameter, a result, an array element and a field of a record allocate nothing |
 | A union whose cases carry nothing or one heap value | Often one word, with no box of its own ([Representation](LANGUAGE_REFERENCE.md#representation)) |
-| A union of one `bool`, enum or number and empty cases that its bytes have spare patterns for, of an empty case and one of these, or of numbers of which one is wider than 4 bytes | In place, in one word or two, with no box ([Representation](LANGUAGE_REFERENCE.md#representation)) |
+| A union whose cases each carry at most one number, `bool` or enum, one of them at least | In place, in one word or two, with no box ([Representation](LANGUAGE_REFERENCE.md#representation)) |
 | Other records and unions | A box on the heap, freed by its owner's drop |
 | `String` | Two words in place (see [Strings](#strings)) |
 | `Array with T` | A header and a buffer of elements; an array that a function only reads and writes, and lends no further than calls that leave it where it is, lives in the function's frame |

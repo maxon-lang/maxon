@@ -985,7 +985,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-a-record-in-another-counts-its-parts-whatever-they-hold -->
-A record in a record or in a tuple counts by its own parts where it holds a String, an array, a function or a union in a box too, each of which is 8, and at any depth. A record that leads back to itself does so through a union, an array or a function, which is 8.
+A record in a record or in a tuple counts by its own parts where it holds a String, an array or a function too, each of which is 8, or a union of numbers, which has its own bytes, and at any depth. A record that leads back to itself does so through a union, an array or a function, which is 8.
 ```maxon
 typealias Byte8 = int(0 to 255)
 
@@ -1118,8 +1118,8 @@ end 'main'
 0
 ```
 ```stdout
-24 24 24 24
-32 32 24 32 48
+24 24 24 16
+32 32 24 20 48
 16 24 32 40 6
 16 32 16 24 32
 ```
@@ -1190,7 +1190,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-an-enum-and-of-each-form-of-a-union -->
-An enum takes what its count of cases needs, whatever its raw values. A union held as its one payload takes the payload's bytes where they have a pattern to spare and twice as many where they have none or the payload is a float32; a union held as a number and its case's index takes 16; any other union with a payload is 8. One of twice its payload's bytes lies at a multiple of the payload's.
+An enum takes what its count of cases needs, whatever its raw values. A union of numbers takes the payload's bytes where it has one payload whose bytes have a pattern to spare for each empty case; 16 where a number is too wide for one word beside the case's index; and otherwise the index and then the payload, twice the bytes of the widest of them, at a multiple of that width. A union of two byte payloads takes 2. Any other union with a payload is 8.
 ```maxon
 typealias Byte8 = int(0 to 255)
 
@@ -1301,7 +1301,7 @@ end 'main'
 ```stdout
 1 1 1
 1 2 2 4 8
-1 1 8 8 8 12
+1 1 8 2 8 12
 ```
 
 <!-- test: sizeof-of-a-union-of-numbers-of-any-count-of-cases -->
@@ -1730,7 +1730,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-a-union-of-one-number-and-empty-cases-is-the-number-s -->
-A union of any count of cases, one of which carries a number whose bytes have a spare pattern for each of the others, takes the number's bytes: one of an integer to 1000, of a signed byte, of a `bool`, of an enum, of an integer of 8 bytes and of one whose least value leaves as many patterns as there are empty cases. With one pattern too few it is a box, whose address is 8 bytes: `ExitCode` fills its bytes on Windows, so the union is a box on every target. A union of one case takes its number's bytes. The last line is records of such unions.
+A union of any count of cases, one of which carries a number whose bytes have a spare pattern for each of the others, takes the number's bytes: one of an integer to 1000, of a signed byte, of a `bool`, of an enum, of an integer of 8 bytes and of one whose least value leaves as many patterns as there are empty cases. With one pattern too few it keeps the case's index beside the number, which takes twice the number's bytes: `ExitCode` fills its bytes on Windows, so the union takes 8 on every target. A union of one case takes its number's bytes. The last line is records of such unions.
 ```maxon
 typealias Level = int(0 to 1000)
 
@@ -1868,7 +1868,359 @@ end 'main'
 ```
 ```stdout
 2 1 1 1 8 1
-8 8 8 8
+8 2 8 8
 2 4 4 8 8
 4 3 16
+```
+
+<!-- test: sizeof-of-a-union-of-numbers-of-four-bytes-at-most-is-the-index-and-the-payload -->
+A union of numbers of at most four bytes that is not one number with a spare pattern for each empty case is the index of its case and then the payload, at one offset for every case: it takes twice the bytes of the widest of the index and the payloads, and lies at a multiple of that width. A union of more than 256 cases has an index of two bytes. The second line is a record of each and a `bool`.
+```maxon
+typealias Byte8 = int(0 to 255)
+
+typealias Tiny = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Signed32 = int(i32.min to i32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Digit = int(1 to 255)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Channel
+	left(v Byte8)
+	right(v Byte8)
+	mute
+end 'Channel'
+
+union Port
+	off
+	port(n Half)
+	delta(d Tiny)
+end 'Port'
+
+union Number
+	whole(n Word32)
+	share(x Share)
+	none
+end 'Number'
+
+union Flag
+	on(b bool)
+	tint(c Color)
+	plain
+end 'Flag'
+
+union Offset
+	back(n Signed32)
+	ahead(n Word32)
+end 'Offset'
+
+union Digits
+	none
+	digit(n Digit)
+	blank
+end 'Digits'
+
+union Many
+	first(n Byte8)
+	c1
+	c2
+	c3
+	c4
+	c5
+	c6
+	c7
+	c8
+	c9
+	c10
+	c11
+	c12
+	c13
+	c14
+	c15
+	c16
+	c17
+	c18
+	c19
+	c20
+	c21
+	c22
+	c23
+	c24
+	c25
+	c26
+	c27
+	c28
+	c29
+	c30
+	c31
+	c32
+	c33
+	c34
+	c35
+	c36
+	c37
+	c38
+	c39
+	c40
+	c41
+	c42
+	c43
+	c44
+	c45
+	c46
+	c47
+	c48
+	c49
+	c50
+	c51
+	c52
+	c53
+	c54
+	c55
+	c56
+	c57
+	c58
+	c59
+	c60
+	c61
+	c62
+	c63
+	c64
+	c65
+	c66
+	c67
+	c68
+	c69
+	c70
+	c71
+	c72
+	c73
+	c74
+	c75
+	c76
+	c77
+	c78
+	c79
+	c80
+	c81
+	c82
+	c83
+	c84
+	c85
+	c86
+	c87
+	c88
+	c89
+	c90
+	c91
+	c92
+	c93
+	c94
+	c95
+	c96
+	c97
+	c98
+	c99
+	c100
+	c101
+	c102
+	c103
+	c104
+	c105
+	c106
+	c107
+	c108
+	c109
+	c110
+	c111
+	c112
+	c113
+	c114
+	c115
+	c116
+	c117
+	c118
+	c119
+	c120
+	c121
+	c122
+	c123
+	c124
+	c125
+	c126
+	c127
+	c128
+	c129
+	c130
+	c131
+	c132
+	c133
+	c134
+	c135
+	c136
+	c137
+	c138
+	c139
+	c140
+	c141
+	c142
+	c143
+	c144
+	c145
+	c146
+	c147
+	c148
+	c149
+	c150
+	c151
+	c152
+	c153
+	c154
+	c155
+	c156
+	c157
+	c158
+	c159
+	c160
+	c161
+	c162
+	c163
+	c164
+	c165
+	c166
+	c167
+	c168
+	c169
+	c170
+	c171
+	c172
+	c173
+	c174
+	c175
+	c176
+	c177
+	c178
+	c179
+	c180
+	c181
+	c182
+	c183
+	c184
+	c185
+	c186
+	c187
+	c188
+	c189
+	c190
+	c191
+	c192
+	c193
+	c194
+	c195
+	c196
+	c197
+	c198
+	c199
+	c200
+	c201
+	c202
+	c203
+	c204
+	c205
+	c206
+	c207
+	c208
+	c209
+	c210
+	c211
+	c212
+	c213
+	c214
+	c215
+	c216
+	c217
+	c218
+	c219
+	c220
+	c221
+	c222
+	c223
+	c224
+	c225
+	c226
+	c227
+	c228
+	c229
+	c230
+	c231
+	c232
+	c233
+	c234
+	c235
+	c236
+	c237
+	c238
+	c239
+	c240
+	c241
+	c242
+	c243
+	c244
+	c245
+	c246
+	c247
+	c248
+	c249
+	c250
+	c251
+	c252
+	c253
+	c254
+	c255
+	last(n Byte8)
+end 'Many'
+
+type Channeled
+	export var held as Channel
+	export var flag as bool
+end 'Channeled'
+
+type Ported
+	export var held as Port
+	export var flag as bool
+end 'Ported'
+
+type Numbered
+	export var held as Number
+	export var flag as bool
+end 'Numbered'
+
+type Manied
+	export var held as Many
+	export var flag as bool
+end 'Manied'
+
+function main() returns ExitCode
+	print("{sizeof(Channel)} {sizeof(Port)} {sizeof(Number)} {sizeof(Flag)} {sizeof(Offset)} {sizeof(Digits)} {sizeof(Many)}\n")
+	print("{sizeof(Channeled)} {sizeof(Ported)} {sizeof(Numbered)} {sizeof(Manied)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 4 8 2 8 2 4
+3 6 12 6
 ```

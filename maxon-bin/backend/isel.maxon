@@ -3078,9 +3078,13 @@ end 'nameTablesAndDatums'
 // of its types and the names of the types a check or a sanitized allocation records. Any other instruction names none.
 function nameRoutinesOf(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, x ir.Instr)
 	if x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opDropSlot or x.op == ir.Opcode.opDropAt 'drop'
-		_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: droppedTy(f, x: x))
+		let dropped = droppedTy(f, x: x)
+		rememberHandled(p, ms: ms, t: dropped)
+		_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: dropped)
 	end 'drop' else if x.op == ir.Opcode.opCopy 'copy'
-		_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyRoutine, ty: ir.copyTy(f, x: x))
+		let copied = ir.copyTy(f, x: x)
+		rememberHandled(p, ms: ms, t: copied)
+		_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyRoutine, ty: copied)
 	end 'copy' else if x.op == ir.Opcode.opIsType 'isType'
 		_ = u.typeNameOf(p, ms: ms, t: ir.isTypeTy(f, x: x))
 	end 'isType' else if x.op == ir.Opcode.opAlloc and p.switches.sanitizes 'alloc'
@@ -3107,6 +3111,13 @@ type FunctionLinkage
 		return FunctionLinkage{symbol: ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid), instance: ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))}
 	end 'of'
 end 'FunctionLinkage'
+
+// rememberHandled keeps what is asked of t, a type whose values the function drops or copies, if it is a union: one
+// function may drop or copy it at each of many places, and the code of each asks its form, which costs a walk of its cases
+// where the slot does not hold it.
+function rememberHandled(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID)
+	if t != ast.noType then ast.rememberUnion(ms.types, reads: p.types, t: t)
+end 'rememberHandled'
 
 // droppedTy is the type of the value that a drop of any of its three kinds drops.
 export function droppedTy(f ir.IrFunction, x ir.Instr) returns ast.TypeID

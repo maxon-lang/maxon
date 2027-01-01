@@ -737,56 +737,56 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 
 ### Representation
 
-A union with no payload is its case's number, held as an enum is. A union of two cases, one that carries a value and
-one that carries nothing, holds the value itself, with no box, where the value is a record, an array, a `String`, an
-enum, a `bool` or a number (an integer, a float or a `bits(n)` pattern), among others, so a number beside one case with no
-payload is never in a box. A range that differs by target, as `ExitCode`'s does, counts by its bounds over every target,
-so the form is the same on every target.
+A union with no payload is its case's number, held as an enum is.
 
-A union of one case that carries a number (an integer, a `bits(n)` pattern, a `bool`, an enum or a float) and of no other
-case is that number. One with two or more cases that carry nothing beside it is that number too, with no box, where the
-number's bytes have a pattern that no value of it has for each of those cases. The patterns run on from the one that stands
-for a single empty case, away from the values, and the cases take them in the order they are declared. So
-`value(n Level) / missing / unknown` over `int(0 to 1000)` takes 2 bytes, `missing` being 65535 and `unknown` 65534; the
-empty cases of a union over a `bool` are 2 and 3, over an enum of three cases 3 and 4, and over `int(-5 to 5)` -6 and -7.
-An `int(1 to 255)` has one pattern, 0, so a union over it beside two empty cases is a box, as is one over an
-`int(0 to u32.max)`, an `ExitCode` or a `float32`, which have none. An integer of 8 bytes has its patterns below its least
-value, which run on below 0, where its upper bound is at most `i64.max`, its lower bound at most 2147483647 and the last
-pattern used at least -2147483648.
+A union whose cases each carry no payload or one number (an integer, a `bits(n)` pattern, a `bool`, an enum or a float),
+and that has a case with a number, is never in a box, whatever its count of cases. It is held in the first of these ways
+that fits it:
 
-A pattern that no value of the type has stands for the empty case, as in `NextTask` above, so a union over
-`int(i32.min to 0)` takes 4 bytes. Where the value's bytes have no such pattern (a range that fills them, such as
-`int(0 to u8.max)` or `int(i32.min to i32.max)`), and for every `float32`, the union is the number of its case and then
-the value, in twice the value's bytes and at the value's alignment: 8 bytes at a multiple of 4 for a value of 4 bytes.
-Only the whole range of `float32` fills its bytes: one of a narrower range has patterns outside it, NaN among them, and
-the union does not use them.
+| The union | Held as | Bytes |
+|---|---|---|
+| One case carries a number, whose bytes have a pattern that no value of it has for each case that carries nothing | The number, each of those cases a pattern of its own | The number's |
+| Any other whose numbers each take at most 4 bytes | The number of the case, then that case's number, at one offset for every case | Twice the bytes of the widest of the case's number and the numbers |
+| Any other | Two words, the number and then the case | 16, at a multiple of 8 |
 
-A number of 8 bytes beside one empty case is held in one word where it is an integer whose lower bound is from
--2147483647 to 2147483647 and whose upper bound is at most `i64.max`. Any other, such as a `float`, a `bits(64)`, an
-`int(0 to u64.max)` or an `int(i64.min to i64.max)`, is held in two words, the number and the index of the union's case,
-in 16 bytes at a multiple of 8.
+A range that differs by target, as `ExitCode`'s does, counts by its bounds over every target, so the way is the same on
+every target.
 
-A union of any count of cases, each carrying no payload or one number (an integer, a `bits(n)` pattern, a `bool`, an enum
-or a float), one of them wider than 4 bytes, is held in those two words too, where two or more of its cases carry a
-number, or where its one number has no spare values below its least for its empty cases: a number of 8 bytes as above, or
-one whose lower bound is less than that many above -2147483648. So `value(n Level) / sum(n int(0 to u64.max))` and
-`some(n int(0 to u64.max)) / missing / unknown` take 16 bytes and no box.
+**The number itself.** A union of one case that carries a number and of no other case is that number. The patterns for
+cases that carry nothing run on from the one next to the values, away from them, and the cases take them in the order they
+are declared. So `value(n Level) / missing / unknown` over `int(0 to 1000)` takes 2 bytes, `missing` being 65535 and
+`unknown` 65534; the empty cases of a union over a `bool` are 2 and 3, over an enum of three cases 3 and 4, and over
+`int(-5 to 5)` -6 and -7, and one over `int(i32.min to 0)` takes 4 bytes. An `int(1 to 255)` has one pattern, 0; an
+`int(0 to u8.max)`, an `int(0 to u32.max)`, an `ExitCode` and a `float32` have none (only the whole range of `float32`
+fills its bytes: one of a narrower range has patterns outside it, NaN among them, and no union uses them). An integer of 8
+bytes has its patterns below its least value, which run on below 0, where its upper bound is at most `i64.max`, its lower
+bound at most 2147483647 and the last pattern used at least -2147483648; a `float` and a `bits(64)` have none.
+
+**The case and its number.** The number of the case takes 1 byte for up to 256 cases, 2 for up to 65536 and 4 above. So two
+cases that each carry a byte take 2 bytes, a `u16` beside an `i8` 4, a `float32` beside an `int(0 to u32.max)` 8, and a
+number that fills its bytes beside one case that carries nothing twice those bytes.
+
+**Two words.** A union with a number wider than 4 bytes that is not held as the number is held as two words:
+`value(n Level) / sum(n int(0 to u64.max))`, `some(n int(0 to u64.max)) / missing / unknown`, and `some(n float) / none`
+take 16 bytes and no box.
+
+A union of two cases, one that carries a value and one that carries nothing, holds the value itself, with no box, where the
+value is a record, an array, a `String`, among others.
 
 This holds wherever the value is: a variable, a parameter, a result, an element, a field, a tuple, a capture, a
 message or a `Map` value. A thrown one of two words is in a box while it is thrown, one shared value of the program's data
-for a case with no payload. A thrown one that is its number is thrown with no allocation, but for a union of one case whose
-number fills 8 bytes (a `float`, a `bits(64)`, an `int(0 to u64.max)`), which is in a box while it is thrown.
+for a case with no payload. Any other thrown union of numbers is thrown with no allocation, but for a union of one case
+whose number fills 8 bytes (a `float`, a `bits(64)`, an `int(0 to u64.max)`), which is in a box while it is thrown.
 
 Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), takes the bytes of one address: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
 and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
-holds the case and its payload: for example one with eight or more cases that is not held in two words, one with a case
-of two payloads, or one whose payload is a number, a `bool`, an enum, a `String` or a `Character` beside two or more other
-cases that the forms above do not take, or one whose payload is another union. A case
-with no payload of such a union is one shared value in the program's data, so making it allocates nothing
-(a service's message union excepted, whose box is the queued message). An
+holds the case and its payload: for example one with eight or more cases of which one carries a value that is no number,
+one with a case of two payloads, one whose payload is a `String` or a `Character` beside two or more other cases, or one
+whose payload is another union. A case with no payload of such a union is one shared value in the program's data, so
+making it allocates nothing (a service's message union excepted, whose box is the queued message). An
 instance of a generic union is judged by its type arguments. The forms behave alike: the same ownership, the
 same `match`, the same diagnostics.
 

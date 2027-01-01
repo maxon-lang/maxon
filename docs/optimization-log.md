@@ -4480,3 +4480,27 @@ slower with 2.7 instructions fewer, and why was not looked into.
 In the IR of `maxon-bin/` the rule finds next to nothing: 43,674 bounds tests before and 43,670 after, 202,000 and 201,992 branches. In 8
 builds by turns on a machine with other load, the phase `ranges` takes 61.8 goal units at best against 59.1, and a build 889 against 893; the
 medians of the whole build spread too far to say more.
+### Result — 2027-01-01, a union whose cases each carry at most one number is held in no box (#656)
+
+A union of numbers was in a box unless it had two cases, one of them empty. Now it is held in place whatever its count of cases: as its one
+number, with a spare pattern for each empty case; as the case's index and the number in one word; or as two words, the number and the case
+([COMPILER.md](COMPILER.md), "The layout owner" and the text on union forms). A value costs no allocation, no drop and no copy routine.
+
+x64-linux, a cloud machine of 4 cores, 1a23d782 against the three changes on 9ddb7c6d. 1,000,000 elements in an `Array`, three quarters
+of them `value(n int(0 to 1000))`; each figure is one pass in milliseconds, the median of 15 runs by turns. The other cases of each row are
+two with no number (`missing`, `unknown`), one `step(d int(-5 to 5))`, and one `sum(n int(0 to u64.max))`:
+
+| Element, and its other cases | Bytes | Fill and drop | Sum | Copy and drop | Reorder |
+|---|---:|---|---|---|---|
+| `missing`, `unknown` | 2 | 25.7 to 2.33 | 1.20 to 1.02 | 28.6 to 0.21 | 0.86 to 0.43 |
+| `step` | 4 | 26.5 to 2.57 | 1.39 to 1.10 | 34.0 to 0.42 | 0.87 to 0.64 |
+| `sum` | 16 | 26.9 to 4.58 | 1.33 to 0.98 | 33.2 to 7.9 | 0.85 to 0.96 |
+
+A pass of fill and drop makes 750,036 and 1,000,036 allocations before and 32 to 37 after; a pass of copy and drop 750,003 and 1,000,004 before and 3
+after. Sum and reorder allocate nothing in either. The base holds an address of 8 bytes for each element, so a reorder of the 16-byte
+union moves twice the bytes and is 13% slower, which the design accepts.
+
+A union of many cases is asked about once for each of them, by a match, a constant array and the debug info. What one walk of the cases
+finds is kept for each union, so that lowering each of the three grows with the count of cases and not with its square; a generic union
+held in a record that binds its type parameters is still walked at each access. A constant array of 4,000 cases with numbers took about
+3 s to compile by 1a23d782 and takes 0.2 s now.

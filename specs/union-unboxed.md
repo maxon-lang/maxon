@@ -7634,161 +7634,6 @@ under by 0 over over
 0
 ```
 
-<!-- test: a-union-with-one-empty-case-more-than-its-number-has-patterns-for-is-a-box -->
-A union with one empty case more than its number's bytes have spare patterns for is a box for each value with a number, as is a union of two cases that carry one. With one empty case fewer it is the number.
-```maxon
-// native-only: heapCounts
-typealias Digit = int(1 to 255)
-
-typealias AboveFive = int(5 to 255)
-
-typealias Nearly = int(0 to 254)
-
-typealias Fits = int(0 to 253)
-
-typealias Step = int(-127 to 127)
-
-typealias Level = int(0 to 1000)
-
-typealias Word32 = int(0 to u32.max)
-
-typealias Share = float32(-8.0 to 8.0)
-
-// Each union here has one empty case more than its number's bytes have spare patterns for, so it is a box for each value.
-union Digits
-	digit(n Digit)
-	none
-	blank
-end 'Digits'
-
-union Fives
-	five(n AboveFive)
-	f0
-	f1
-	f2
-	f3
-	f4
-	f5
-end 'Fives'
-
-union Nearlies
-	near(n Nearly)
-	low
-	high
-end 'Nearlies'
-
-union Signed
-	under
-	step(d Step)
-	over
-end 'Signed'
-
-union Wides
-	word(n Word32)
-	none
-	blank
-end 'Wides'
-
-union Shares
-	share(r Share)
-	none
-	blank
-end 'Shares'
-
-union Twice
-	left(n Level)
-	right(n Level)
-	neither
-end 'Twice'
-
-// And each here has just as many as fit.
-union Fiveful
-	five(n AboveFive)
-	f0
-	f1
-	f2
-	f3
-	f4
-end 'Fiveful'
-
-union Fitting
-	fit(n Fits)
-	low
-	high
-end 'Fitting'
-
-function since(before HeapCount) returns HeapCount
-	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
-end 'since'
-
-function main() returns ExitCode
-	let before = HeapStats.threadAllocations()
-	let digit = Digits.digit(1)
-	let none = Digits.blank
-	let digits = since(before)
-	let five = Fives.five(5)
-	let fives = try since(before) - digits otherwise 0
-	let near = Nearlies.near(254)
-	let nearlies = try since(before) - digits - fives otherwise 0
-	let step = Signed.step(-127)
-	let signed = try since(before) - digits - fives - nearlies otherwise 0
-	let word = Wides.word(u32.max)
-	let share = Shares.share(-0.5)
-	let twice = Twice.right(1000)
-	let rest = try since(before) - digits - fives - nearlies - signed otherwise 0
-	print("{digits} {fives} {nearlies} {signed} {rest}\n")
-	let fivefuls = [Fiveful.five(5), Fiveful.f0, Fiveful.f4, Fiveful.five(255)]
-	let fittings = [Fitting.fit(253), Fitting.low, Fitting.high, Fitting.fit(0)]
-	var held = Fiveful.f1
-	var fitted = Fitting.high
-	let boxesBefore = HeapStats.threadAllocations()
-	held = Fiveful.five(254)
-	fitted = Fitting.fit(1)
-	print("{since(boxesBefore)}\n")
-	for each in fivefuls 'fives'
-		match each 'kind'
-			five(n) then print("five {n}; ")
-			f0 or
-			f1 or
-			f2 or
-			f3 or
-			f4 then print("{each}; ")
-		end 'kind'
-	end 'fives'
-	for each in fittings 'fits'
-		match each 'kind'
-			fit(n) then print("fit {n}; ")
-			low or
-			high then print("{each}; ")
-		end 'kind'
-	end 'fits'
-	match held 'held'
-		five(n) then print("five {n}")
-		f0 or
-		f1 or
-		f2 or
-		f3 or
-		f4 then print("{held}")
-	end 'held'
-	match fitted 'fitted'
-		fit(n) then print(" fit {n}\n")
-		low or
-		high then print(" {fitted}\n")
-	end 'fitted'
-	print("{digit} {none} {five} {near} {step} {word} {share} {twice}\n")
-	return 0
-end 'main'
-```
-```stdout
-1 1 1 1 3
-0
-five 5; f0; f4; five 255; fit 253; low; high; fit 0; five 254 fit 1
-digit blank five near step word share right
-```
-```exitcode
-0
-```
-
 <!-- test: each-of-several-empty-cases-of-a-union-held-as-its-number-is-kept-wherever-it-is-written -->
 A union of one number and several empty cases keeps which case it is in every holder: a constant, a constant array, an array, a record's field, a map, a tuple, a capture and a generic union, over numbers whose spare words lie past their greatest value and below their least.
 ```maxon
@@ -8082,6 +7927,2511 @@ stale true; gone true; 0 false; 248 false; 249 false; 249 1
 gone true; 248 false; 1 false; 249 false; 250 false; 250 2
 stale 3 stale; stale; low
 248 249 2 250 0 high 248
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-with-one-empty-case-more-than-its-number-has-patterns-for-keeps-its-cases-index -->
+A union with one empty case more than its number's bytes have spare patterns for keeps its case's index beside the number, as does a union of two cases that carry one: storing a value allocates nothing. With one empty case fewer it is the number.
+```maxon
+// native-only: heapCounts
+typealias Digit = int(1 to 255)
+
+typealias AboveFive = int(5 to 255)
+
+typealias Nearly = int(0 to 254)
+
+typealias Fits = int(0 to 253)
+
+typealias Step = int(-127 to 127)
+
+typealias Level = int(0 to 1000)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+// Each union here has one empty case more than its number's bytes have spare patterns for, so its case's index lies beside it.
+union Digits
+	digit(n Digit)
+	none
+	blank
+end 'Digits'
+
+union Fives
+	five(n AboveFive)
+	f0
+	f1
+	f2
+	f3
+	f4
+	f5
+end 'Fives'
+
+union Nearlies
+	near(n Nearly)
+	low
+	high
+end 'Nearlies'
+
+union Signed
+	under
+	step(d Step)
+	over
+end 'Signed'
+
+union Wides
+	word(n Word32)
+	none
+	blank
+end 'Wides'
+
+union Shares
+	share(r Share)
+	none
+	blank
+end 'Shares'
+
+union Twice
+	left(n Level)
+	right(n Level)
+	neither
+end 'Twice'
+
+// And each here has just as many as fit.
+union Fiveful
+	five(n AboveFive)
+	f0
+	f1
+	f2
+	f3
+	f4
+end 'Fiveful'
+
+union Fitting
+	fit(n Fits)
+	low
+	high
+end 'Fitting'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function main() returns ExitCode
+	let before = HeapStats.threadAllocations()
+	let digit = Digits.digit(1)
+	let none = Digits.blank
+	let digits = since(before)
+	let five = Fives.five(5)
+	let fives = try since(before) - digits otherwise 0
+	let near = Nearlies.near(254)
+	let nearlies = try since(before) - digits - fives otherwise 0
+	let step = Signed.step(-127)
+	let signed = try since(before) - digits - fives - nearlies otherwise 0
+	let word = Wides.word(u32.max)
+	let share = Shares.share(-0.5)
+	let twice = Twice.right(1000)
+	let rest = try since(before) - digits - fives - nearlies - signed otherwise 0
+	print("{digits} {fives} {nearlies} {signed} {rest}\n")
+	let fivefuls = [Fiveful.five(5), Fiveful.f0, Fiveful.f4, Fiveful.five(255)]
+	let fittings = [Fitting.fit(253), Fitting.low, Fitting.high, Fitting.fit(0)]
+	var held = Fiveful.f1
+	var fitted = Fitting.high
+	let boxesBefore = HeapStats.threadAllocations()
+	held = Fiveful.five(254)
+	fitted = Fitting.fit(1)
+	print("{since(boxesBefore)}\n")
+	for each in fivefuls 'fives'
+		match each 'kind'
+			five(n) then print("five {n}; ")
+			f0 or
+			f1 or
+			f2 or
+			f3 or
+			f4 then print("{each}; ")
+		end 'kind'
+	end 'fives'
+	for each in fittings 'fits'
+		match each 'kind'
+			fit(n) then print("fit {n}; ")
+			low or
+			high then print("{each}; ")
+		end 'kind'
+	end 'fits'
+	match held 'held'
+		five(n) then print("five {n}")
+		f0 or
+		f1 or
+		f2 or
+		f3 or
+		f4 then print("{held}")
+	end 'held'
+	match fitted 'fitted'
+		fit(n) then print(" fit {n}\n")
+		low or
+		high then print(" {fitted}\n")
+	end 'fitted'
+	print("{digit} {none} {five} {near} {step} {word} {share} {twice}\n")
+	return 0
+end 'main'
+```
+```stdout
+0 0 0 0 0
+0
+five 5; f0; f4; five 255; fit 253; low; high; fit 0; five 254 fit 1
+digit blank five near step word share right
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-numbers-of-four-bytes-at-most-is-stored-without-an-allocation -->
+A union whose cases each carry at most one number of four bytes or fewer keeps the index of its case beside the number: a value of any case is made and stored without an allocation, whatever the types of its numbers and wherever its cases that carry one are declared. A union with a payload that owns something is a box.
+```maxon
+// native-only: heapCounts
+typealias Byte8 = int(0 to 255)
+
+typealias Tiny = int(-128 to 127)
+
+typealias Wide16 = int(0 to 65535)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Back = int(i32.min to i32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Digit = int(1 to 255)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Channel
+	left(v Byte8)
+	right(v Byte8)
+	mute
+end 'Channel'
+
+union Port
+	off
+	port(n Wide16)
+	delta(d Tiny)
+end 'Port'
+
+union Number
+	whole(n Word32)
+	share(x Share)
+	none
+end 'Number'
+
+union Flag
+	on(b bool)
+	tint(c Color)
+	plain
+end 'Flag'
+
+union Offset
+	back(n Back)
+	ahead(n Word32)
+end 'Offset'
+
+// One number and one empty case more than its bytes have spare patterns for.
+union Digits
+	none
+	digit(n Digit)
+	blank
+end 'Digits'
+
+function channel(u Channel) returns String
+	return match u 'kind'
+		left(v) gives "left {v}"
+		right(v) gives "right {v}"
+		mute gives "mute"
+	end 'kind'
+end 'channel'
+
+function port(u Port) returns String
+	return match u 'kind'
+		off gives "off"
+		port(n) gives "port {n}"
+		delta(d) gives "delta {d}"
+	end 'kind'
+end 'port'
+
+function number(u Number) returns String
+	return match u 'kind'
+		whole(n) gives "whole {n}"
+		share(x) gives "share {x}"
+		none gives "none"
+	end 'kind'
+end 'number'
+
+function flag(u Flag) returns String
+	return match u 'kind'
+		on(b) gives "on {b}"
+		tint(c) gives "tint {c.name}"
+		plain gives "plain"
+	end 'kind'
+end 'flag'
+
+function offset(u Offset) returns String
+	return match u 'kind'
+		back(n) gives "back {n}"
+		ahead(n) gives "ahead {n}"
+	end 'kind'
+end 'offset'
+
+function digits(u Digits) returns String
+	return match u 'kind'
+		none gives "none"
+		digit(n) gives "digit {n}"
+		blank gives "blank"
+	end 'kind'
+end 'digits'
+
+typealias Channels = Array with Channel
+
+typealias Ports = Array with Port
+
+typealias Numbers = Array with Number
+
+// A union whose number owns heap is a box.
+union Named
+	name(s String)
+	first(n Byte8)
+	none
+end 'Named'
+
+function main() returns ExitCode
+	var channels = Channels.filled(3, value: Channel.mute)
+	var ports = Ports.filled(3, value: Port.off)
+	var numbers = Numbers.filled(3, value: Number.none)
+	let before = HeapStats.threadAllocations()
+	try channels.set(0, value: Channel.left(255)) otherwise panic("set")
+	try channels.set(1, value: Channel.right(0)) otherwise panic("set")
+	try ports.set(0, value: Port.port(65535)) otherwise panic("set")
+	try ports.set(1, value: Port.delta(-128)) otherwise panic("set")
+	try numbers.set(0, value: Number.whole(u32.max)) otherwise panic("set")
+	try numbers.set(1, value: Number.share(-0.5)) otherwise panic("set")
+	let on = Flag.on(true)
+	let tint = Flag.tint(Color.blue)
+	let plain = Flag.plain
+	let back = Offset.back(i32.min)
+	let ahead = Offset.ahead(u32.max)
+	let none = Digits.none
+	let digit = Digits.digit(1)
+	let blank = Digits.blank
+	let numbered = since(before)
+	let named = Named.name("boxed")
+	let boxes = try since(before) - numbered otherwise panic("a counter only rises")
+	print("{numbered} {boxes > 0}\n")
+	for each in channels 'channels'
+		print("{channel(each)}; ")
+	end 'channels'
+	for each in ports 'ports'
+		print("{port(each)}; ")
+	end 'ports'
+	for each in numbers 'numbers'
+		print("{number(each)}; ")
+	end 'numbers'
+	print("\n{flag(on)}; {flag(tint)}; {flag(plain)}; {offset(back)}; {offset(ahead)}; {digits(none)}; {digits(digit)}; {digits(blank)}\n")
+	print("{channels.count()} {on.name} {on.ordinal} {tint.name} {tint.ordinal} {blank.ordinal} {named.name}\n")
+	return 0
+end 'main'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+```
+```stdout
+0 true
+left 255; right 0; mute; port 65535; delta -128; off; whole 4294967295; share -0.5; none; 
+on true; tint blue; plain; back -2147483648; ahead 4294967295; none; digit 1; blank
+3 on 0 tint 1 2 name
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-numbers-of-four-bytes-at-most-is-held-wherever-a-value-is -->
+Such a union is the same value as a constant of the module and in a constant array, as a variable, a parameter, a result, an element, a field, a map's value, a tuple's element, a capture, a generic argument, a message and its reply.
+```maxon
+// native-only: heapCounts
+typealias Byte8 = int(0 to 255)
+
+typealias Tiny = int(-128 to 127)
+
+typealias Wide16 = int(0 to 65535)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Back = int(i32.min to i32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Digit = int(1 to 255)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Channel
+	left(v Byte8)
+	right(v Byte8)
+	mute
+end 'Channel'
+
+union Port
+	off
+	port(n Wide16)
+	delta(d Tiny)
+end 'Port'
+
+union Number
+	whole(n Word32)
+	share(x Share)
+	none
+end 'Number'
+
+union Flag
+	on(b bool)
+	tint(c Color)
+	plain
+end 'Flag'
+
+union Offset
+	back(n Back)
+	ahead(n Word32)
+end 'Offset'
+
+function channel(u Channel) returns String
+	return match u 'kind'
+		left(v) gives "left {v}"
+		right(v) gives "right {v}"
+		mute gives "mute"
+	end 'kind'
+end 'channel'
+
+function port(u Port) returns String
+	return match u 'kind'
+		off gives "off"
+		port(n) gives "port {n}"
+		delta(d) gives "delta {d}"
+	end 'kind'
+end 'port'
+
+function number(u Number) returns String
+	return match u 'kind'
+		whole(n) gives "whole {n}"
+		share(x) gives "share {x}"
+		none gives "none"
+	end 'kind'
+end 'number'
+
+function flag(u Flag) returns String
+	return match u 'kind'
+		on(b) gives "on {b}"
+		tint(c) gives "tint {c.name}"
+		plain gives "plain"
+	end 'kind'
+end 'flag'
+
+function offset(u Offset) returns String
+	return match u 'kind'
+		back(n) gives "back {n}"
+		ahead(n) gives "ahead {n}"
+	end 'kind'
+end 'offset'
+
+typealias Key = int(0 to 100)
+
+union Maybe uses T
+	some(v T)
+	word(w bool)
+	never
+end 'Maybe'
+
+type Slot uses T
+	export var kept as Maybe with T
+
+	static function make(consumes kept Maybe with T) returns Self
+		return Self{kept: kept}
+	end 'make'
+end 'Slot'
+
+typealias MaybeByte = Maybe with Byte8
+
+typealias ByteSlot = Slot with Byte8
+
+typealias Channels = Array with Channel
+
+typealias Ports = Array with Port
+
+typealias ByKey = Map with (Key, Number)
+
+typealias Read = function() returns String
+
+type Holder
+	export var channel as Channel
+	export var port as Port
+	export var number as Number
+	export var flag as Flag
+	export var offset as Offset
+
+	static function make() returns Self
+		return Self{channel: Channel.mute, port: Port.off, number: Number.none, flag: Flag.plain, offset: Offset.back(0)}
+	end 'make'
+end 'Holder'
+
+let loud = Channel.right(255)
+
+let lowest = Port.delta(-128)
+
+let table = [Number.whole(7), Number.share(2.5), Number.none, Number.whole(0)]
+
+let pairs = [(Flag.on(false), Offset.ahead(0)), (Flag.tint(Color.green), Offset.back(-1))]
+
+function maybe(u MaybeByte) returns String
+	return match u 'kind'
+		some(v) gives "some {v}"
+		word(w) gives "word {w}"
+		never gives "never"
+	end 'kind'
+end 'maybe'
+
+function made(which Key) returns Channel
+	return match which 'which'
+		0 gives Channel.left(3)
+		1 gives Channel.right(4)
+		default gives Channel.mute
+	end 'which'
+end 'made'
+
+function constants()
+	print("{channel(loud)}, {port(lowest)}\n")
+	for each in table 'table'
+		print("{number(each)}; ")
+	end 'table'
+	for each in pairs 'pairs'
+		print("{flag(each.0)} {offset(each.1)}; ")
+	end 'pairs'
+	print("\n")
+end 'constants'
+
+function holders()
+	var list = Channels.filled(3, value: Channel.mute)
+	var ports = Ports.filled(2, value: Port.off)
+	var map = ByKey.create()
+	map.upsert(1, value: Number.none)
+	var holder = Holder.make()
+	var slot = ByteSlot.make(MaybeByte.never)
+	let before = HeapStats.threadAllocations()
+	var local = Port.port(9)
+	for i in 0 upto 3 'fill'
+		try list.set(i, value: made(i as Key)) otherwise panic("set")
+	end 'fill'
+	try ports.set(1, value: Port.delta(-4)) otherwise panic("set")
+	map.upsert(1, value: Number.share(1.5))
+	holder.channel = Channel.left(200)
+	holder.port = Port.delta(127)
+	holder.number = Number.whole(u32.max)
+	holder.flag = Flag.on(true)
+	holder.offset = Offset.ahead(u32.max)
+	slot.kept = MaybeByte.some(255)
+	let pair = (Flag.tint(Color.blue), Offset.back(i32.min))
+	let copied = local.clone()
+	local = Port.delta(5)
+	let count = since(before)
+	print("{count} {port(local)} {port(copied)}\n")
+	print("{channel(holder.channel)} {port(holder.port)} {number(holder.number)} {flag(holder.flag)} {offset(holder.offset)}\n")
+	for each in list 'read'
+		print("{channel(each)}; ")
+	end 'read'
+	for each in ports 'ported'
+		print("{port(each)}; ")
+	end 'ported'
+	print("\n")
+	let found = try map.get(1) otherwise Number.none
+	print("{number(found)} {flag(pair.0)} {offset(pair.1)} {maybe(slot.kept)}\n")
+	let read = function() gives "{port(local)}, {port(copied)}"
+	print("{read()}\n")
+end 'holders'
+
+service Keeper has stopPolicy Drain
+	var held as Number
+	var turned as Flag
+
+	static function create() returns Self
+		return Self{held: Number.none, turned: Flag.plain}
+	end 'create'
+
+	export function number(mutates self, consumes r Number) returns Number
+		let was = self.held.clone()
+		self.held = r
+		return was
+	end 'number'
+
+	export function flag(mutates self, consumes r Flag) returns Flag
+		let was = self.turned.clone()
+		self.turned = r
+		return was
+	end 'flag'
+end 'Keeper'
+
+function messages()
+	let keeper = spawn Keeper.create()
+	let a = try await keeper.number(Number.whole(u32.max)) otherwise panic("stopped")
+	let b = try await keeper.number(Number.share(-8.0)) otherwise panic("stopped")
+	let c = try await keeper.number(Number.none) otherwise panic("stopped")
+	print("{number(a)}, {number(b)}, {number(c)}\n")
+	let d = try await keeper.flag(Flag.on(true)) otherwise panic("stopped")
+	let e = try await keeper.flag(Flag.tint(Color.green)) otherwise panic("stopped")
+	let f = try await keeper.flag(Flag.plain) otherwise panic("stopped")
+	print("{flag(d)}, {flag(e)}, {flag(f)}\n")
+	keeper.stop()
+end 'messages'
+
+function main() returns ExitCode
+	constants()
+	holders()
+	messages()
+	return 0
+end 'main'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+```
+```stdout
+right 255, delta -128
+whole 7; share 2.5; none; whole 0; on false ahead 0; tint green back -1; 
+0 delta 5 port 9
+left 200 delta 127 whole 4294967295 on true ahead 4294967295
+left 3; right 4; mute; off; delta -4; 
+share 1.5 tint blue back -2147483648 some 255
+delta 5, port 9
+none, whole 4294967295, share -8.0
+plain, on true, tint green
+```
+```exitcode
+0
+```
+
+<!-- test: a-payload-of-every-width-lent-from-a-union-of-a-case-index-and-a-number-is-changed-there -->
+A payload lent from such a union is changed in place, in a field, an element and a variable, by a function, by a method that changes its `self` and by a coroutine that yields first, and no byte of the union beside it in the record moves.
+```maxon
+// native-only: heapCounts
+typealias Byte8 = int(0 to 255)
+
+typealias Tiny = int(-128 to 127)
+
+typealias Wide16 = int(0 to 65535)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Back = int(i32.min to i32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Digit = int(1 to 255)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Channel
+	left(v Byte8)
+	right(v Byte8)
+	mute
+end 'Channel'
+
+union Port
+	off
+	port(n Wide16)
+	delta(d Tiny)
+end 'Port'
+
+union Number
+	whole(n Word32)
+	share(x Share)
+	none
+end 'Number'
+
+union Flag
+	on(b bool)
+	tint(c Color)
+	plain
+end 'Flag'
+
+union Offset
+	back(n Back)
+	ahead(n Word32)
+end 'Offset'
+
+function channel(u Channel) returns String
+	return match u 'kind'
+		left(v) gives "left {v}"
+		right(v) gives "right {v}"
+		mute gives "mute"
+	end 'kind'
+end 'channel'
+
+function port(u Port) returns String
+	return match u 'kind'
+		off gives "off"
+		port(n) gives "port {n}"
+		delta(d) gives "delta {d}"
+	end 'kind'
+end 'port'
+
+function number(u Number) returns String
+	return match u 'kind'
+		whole(n) gives "whole {n}"
+		share(x) gives "share {x}"
+		none gives "none"
+	end 'kind'
+end 'number'
+
+function flag(u Flag) returns String
+	return match u 'kind'
+		on(b) gives "on {b}"
+		tint(c) gives "tint {c.name}"
+		plain gives "plain"
+	end 'kind'
+end 'flag'
+
+function offset(u Offset) returns String
+	return match u 'kind'
+		back(n) gives "back {n}"
+		ahead(n) gives "ahead {n}"
+	end 'kind'
+end 'offset'
+
+union Mixed
+	small(n Byte8)
+	empty
+	big(n Word32)
+	signed(n Tiny)
+
+	function bumped(mutates self)
+		match self 'own'
+			small(mutates n) then n = try n + 1 as Byte8 otherwise 0
+			big(mutates n) then n = try n - 1 as Word32 otherwise 0
+			signed(mutates n) then n = try n - 1 as Tiny otherwise 127
+			empty then return
+		end 'own'
+	end 'bumped'
+end 'Mixed'
+
+// Each union lies beside the next in the record, so a write of one that moved a byte too many would change its neighbour.
+type Panel
+	export var a as Channel
+	export var b as Port
+	export var c as Number
+	export var d as Flag
+	export var e as Offset
+	export var f as Mixed
+
+	static function make() returns Self
+		return Self{a: Channel.right(1), b: Port.delta(1), c: Number.share(1.0), d: Flag.tint(Color.red), e: Offset.back(1), f: Mixed.signed(1)}
+	end 'make'
+
+	static function other() returns Self
+		return Self{a: Channel.left(1), b: Port.port(1), c: Number.whole(1), d: Flag.on(false), e: Offset.ahead(1), f: Mixed.small(255)}
+	end 'other'
+
+	static function empty() returns Self
+		return Self{a: Channel.mute, b: Port.off, c: Number.none, d: Flag.plain, e: Offset.back(0), f: Mixed.empty}
+	end 'empty'
+end 'Panel'
+
+typealias Panels = Array with Panel
+
+typealias Mixeds = Array with Mixed
+
+function filledByte(mutates n Byte8)
+	n = 255
+end 'filledByte'
+
+function negated(mutates d Tiny)
+	d = -128
+end 'negated'
+
+function widened(mutates n Wide16)
+	n = 65535
+end 'widened'
+
+function toggled(mutates b bool)
+	b = not b
+end 'toggled'
+
+function painted(mutates c Color)
+	c = Color.blue
+end 'painted'
+
+function halved(mutates x Share)
+	x = -8.0
+end 'halved'
+
+function filled(mutates n Word32)
+	n = u32.max
+end 'filled'
+
+function sunk(mutates n Back)
+	n = i32.min
+end 'sunk'
+
+function later(mutates d Tiny)
+	Scheduler.yield()
+	d = -2
+end 'later'
+
+function changed(mutates panel Panel)
+	match panel.a 'a'
+		left(mutates v) then filledByte(v)
+		right(mutates v) then filledByte(v)
+		mute then return
+	end 'a'
+	match panel.b 'b'
+		port(mutates n) then widened(n)
+		delta(mutates d) then negated(d)
+		off then return
+	end 'b'
+	match panel.c 'c'
+		whole(mutates n) then filled(n)
+		share(mutates x) then halved(x)
+		none then return
+	end 'c'
+	match panel.d 'd'
+		on(mutates b) then toggled(b)
+		tint(mutates c) then painted(c)
+		plain then return
+	end 'd'
+	match panel.e 'e'
+		back(mutates n) then sunk(n)
+		ahead(mutates n) then filled(n)
+	end 'e'
+	panel.f.bumped()
+end 'changed'
+
+function mixed(u Mixed) returns String
+	return match u 'kind'
+		small(n) gives "small {n}"
+		empty gives "empty"
+		big(n) gives "big {n}"
+		signed(n) gives "signed {n}"
+	end 'kind'
+end 'mixed'
+
+function shown(panel Panel)
+	print("{channel(panel.a)}, {port(panel.b)}, {number(panel.c)}, {flag(panel.d)}, {offset(panel.e)}, {mixed(panel.f)}\n")
+end 'shown'
+
+function lentToACoroutine()
+	var turned = Mixed.signed(2)
+	match turned 'awaited'
+		signed(mutates d) then await async later(d)
+		small then return
+		big then return
+		empty then return
+	end 'awaited'
+	print("{mixed(turned)}\n")
+end 'lentToACoroutine'
+
+function main() returns ExitCode
+	var first = Panel.make()
+	var panels = Panels.create(0)
+	panels.push(Panel.make())
+	panels.push(Panel.make())
+	var other = Panel.other()
+	var empty = Panel.empty()
+	var wrapped = Mixeds.create(0)
+	wrapped.push(Mixed.big(u32.max))
+	wrapped.push(Mixed.signed(-128))
+	wrapped.push(Mixed.small(3))
+	let before = HeapStats.threadAllocations()
+	changed(first)
+	changed(other)
+	changed(empty)
+	for mutates each in panels 'elements'
+		changed(each)
+		break 'elements'
+	end 'elements'
+	for mutates each in wrapped 'each'
+		each.bumped()
+	end 'each'
+	let count = since(before)
+	print("{count}\n")
+	shown(first)
+	shown(other)
+	shown(empty)
+	for each in panels 'panels'
+		shown(each)
+	end 'panels'
+	for each in wrapped 'wrapped'
+		print("{mixed(each)}; ")
+	end 'wrapped'
+	print("\n")
+	lentToACoroutine()
+	return 0
+end 'main'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+```
+```stdout
+0
+right 255, delta -128, share -8.0, tint blue, back -2147483648, signed 0
+left 255, port 65535, whole 4294967295, on true, ahead 4294967295, small 0
+mute, off, none, plain, back 0, empty
+right 255, delta -128, share -8.0, tint blue, back -2147483648, signed 0
+right 1, delta 1, share 1.0, tint red, back 1, signed 1
+big 4294967294; signed 127; small 4; 
+signed -2
+```
+```exitcode
+0
+```
+
+<!-- test: a-thrown-union-of-a-case-index-and-a-number-allocates-nothing -->
+A thrown union of this kind is its word and one, so throwing it, catching it and throwing it again allocate nothing, whichever case and payload it has.
+```maxon
+// native-only: heapCounts
+typealias Byte8 = int(0 to 255)
+
+typealias Tiny = int(-128 to 127)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+// Every case may be thrown: the first with a payload of 0, and the last of every bit set.
+union Failed implements Error
+	zero(n Byte8)
+	high(n Tiny)
+	all(n Word32)
+	none
+	share(x Share)
+end 'Failed'
+
+function fail(which Byte8) throws Failed
+	if which == 0 then throw Failed.zero(0)
+	if which == 1 then throw Failed.high(-128)
+	if which == 2 then throw Failed.all(u32.max)
+	if which == 3 then throw Failed.none
+	if which == 4 then throw Failed.share(-1.0)
+end 'fail'
+
+function again(which Byte8) throws Failed
+	try fail(which) otherwise (e) 'caught'
+		throw e
+	end 'caught'
+end 'again'
+
+function passed(which Byte8) throws Failed
+	try again(which)
+end 'passed'
+
+function failed(u Failed) returns String
+	return match u 'kind'
+		zero(n) gives "zero {n}"
+		high(n) gives "high {n}"
+		all(n) gives "all {n}"
+		none gives "none"
+		share(x) gives "share {x}"
+	end 'kind'
+end 'failed'
+
+function fetched(which Byte8) returns Byte8 throws Failed
+	try fail(which)
+	return 1
+end 'fetched'
+
+function handled(which Byte8) returns Failed
+	try passed(which) otherwise (e) 'caught'
+		return e
+	end 'caught'
+	return Failed.none
+end 'handled'
+
+function awaited(which Byte8) returns String
+	let pending = async fetched(which)
+	let n = try await pending otherwise (e) 'caught'
+		return "failed {failed(e)}"
+	end 'caught'
+	return "made {n}"
+end 'awaited'
+
+typealias Faileds = Array with Failed
+
+function main() returns ExitCode
+	var seen = Faileds.filled(5, value: Failed.none)
+	let before = HeapStats.threadAllocations()
+	for which in 0 upto 5 'throws'
+		try seen.set(which, value: handled(which as Byte8)) otherwise panic("set")
+	end 'throws'
+	let count = since(before)
+	print("{count}\n")
+	for each in seen 'seen'
+		print("{failed(each)}; ")
+	end 'seen'
+	print("\n")
+	for which in 0 upto 5 'others'
+		print("{awaited(which as Byte8)}; ")
+	end 'others'
+	print("\n")
+	return 0
+end 'main'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+```
+```stdout
+0
+zero 0; high -128; all 4294967295; none; share -1.0; 
+failed zero 0; failed high -128; failed all 4294967295; failed none; failed share -1.0; 
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-more-than-256-cases-of-byte-numbers-is-held-in-place -->
+A union of more than 256 cases has an index of two bytes, and each case past the 256th is told apart, read, changed and thrown.
+```maxon
+// native-only: heapCounts
+typealias Byte8 = int(0 to 255)
+
+typealias Tiny = int(-128 to 127)
+
+// Over 256 cases, so the index takes two bytes and a union of byte payloads is four bytes.
+union Code implements Error
+	first(n Byte8)
+	c1
+	c2
+	c3
+	c4
+	c5
+	c6
+	c7
+	c8
+	c9
+	c10
+	c11
+	c12
+	c13
+	c14
+	c15
+	c16
+	c17
+	c18
+	c19
+	c20
+	c21
+	c22
+	c23
+	c24
+	c25
+	c26
+	c27
+	c28
+	c29
+	c30
+	c31
+	c32
+	c33
+	c34
+	c35
+	c36
+	c37
+	c38
+	c39
+	c40
+	c41
+	c42
+	c43
+	c44
+	c45
+	c46
+	c47
+	c48
+	c49
+	c50
+	c51
+	c52
+	c53
+	c54
+	c55
+	c56
+	c57
+	c58
+	c59
+	c60
+	c61
+	c62
+	c63
+	c64
+	c65
+	c66
+	c67
+	c68
+	c69
+	c70
+	c71
+	c72
+	c73
+	c74
+	c75
+	c76
+	c77
+	c78
+	c79
+	c80
+	c81
+	c82
+	c83
+	c84
+	c85
+	c86
+	c87
+	c88
+	c89
+	c90
+	c91
+	c92
+	c93
+	c94
+	c95
+	c96
+	c97
+	c98
+	c99
+	c100
+	c101
+	c102
+	c103
+	c104
+	c105
+	c106
+	c107
+	c108
+	c109
+	c110
+	c111
+	c112
+	c113
+	c114
+	c115
+	c116
+	c117
+	c118
+	c119
+	c120
+	c121
+	c122
+	c123
+	c124
+	c125
+	c126
+	c127
+	c128
+	c129
+	c130
+	c131
+	c132
+	c133
+	c134
+	c135
+	c136
+	c137
+	c138
+	c139
+	c140
+	c141
+	c142
+	c143
+	c144
+	c145
+	c146
+	c147
+	c148
+	c149
+	c150
+	c151
+	c152
+	c153
+	c154
+	c155
+	c156
+	c157
+	c158
+	c159
+	c160
+	c161
+	c162
+	c163
+	c164
+	c165
+	c166
+	c167
+	c168
+	c169
+	c170
+	c171
+	c172
+	c173
+	c174
+	c175
+	c176
+	c177
+	c178
+	c179
+	c180
+	c181
+	c182
+	c183
+	c184
+	c185
+	c186
+	c187
+	c188
+	c189
+	c190
+	c191
+	c192
+	c193
+	c194
+	c195
+	c196
+	c197
+	c198
+	c199
+	c200
+	c201
+	c202
+	c203
+	c204
+	c205
+	c206
+	c207
+	c208
+	c209
+	c210
+	c211
+	c212
+	c213
+	c214
+	c215
+	c216
+	c217
+	c218
+	c219
+	c220
+	c221
+	c222
+	c223
+	c224
+	c225
+	c226
+	c227
+	c228
+	c229
+	c230
+	c231
+	c232
+	c233
+	c234
+	c235
+	c236
+	c237
+	c238
+	c239
+	c240
+	c241
+	c242
+	c243
+	c244
+	c245
+	c246
+	c247
+	c248
+	c249
+	c250
+	c251
+	c252
+	c253
+	c254
+	c255
+	c256
+	c257
+	c258
+	c259
+	c260
+	c261
+	c262
+	c263
+	c264
+	c265
+	c266
+	c267
+	c268
+	c269
+	c270
+	c271
+	c272
+	c273
+	c274
+	c275
+	c276
+	c277
+	c278
+	c279
+	c280
+	c281
+	c282
+	c283
+	c284
+	c285
+	c286
+	c287
+	c288
+	c289
+	c290
+	c291
+	c292
+	c293
+	c294
+	c295
+	c296
+	c297
+	c298
+	last(n Tiny)
+end 'Code'
+
+typealias Codes = Array with Code
+
+function name(u Code) returns String
+	return match u 'kind'
+		first(n) gives "first {n}"
+		last(n) gives "last {n}"
+		c1 gives "c1"
+		c2 gives "c2"
+		c3 gives "c3"
+		c4 gives "c4"
+		c5 gives "c5"
+		c6 gives "c6"
+		c7 gives "c7"
+		c8 gives "c8"
+		c9 gives "c9"
+		c10 gives "c10"
+		c11 gives "c11"
+		c12 gives "c12"
+		c13 gives "c13"
+		c14 gives "c14"
+		c15 gives "c15"
+		c16 gives "c16"
+		c17 gives "c17"
+		c18 gives "c18"
+		c19 gives "c19"
+		c20 gives "c20"
+		c21 gives "c21"
+		c22 gives "c22"
+		c23 gives "c23"
+		c24 gives "c24"
+		c25 gives "c25"
+		c26 gives "c26"
+		c27 gives "c27"
+		c28 gives "c28"
+		c29 gives "c29"
+		c30 gives "c30"
+		c31 gives "c31"
+		c32 gives "c32"
+		c33 gives "c33"
+		c34 gives "c34"
+		c35 gives "c35"
+		c36 gives "c36"
+		c37 gives "c37"
+		c38 gives "c38"
+		c39 gives "c39"
+		c40 gives "c40"
+		c41 gives "c41"
+		c42 gives "c42"
+		c43 gives "c43"
+		c44 gives "c44"
+		c45 gives "c45"
+		c46 gives "c46"
+		c47 gives "c47"
+		c48 gives "c48"
+		c49 gives "c49"
+		c50 gives "c50"
+		c51 gives "c51"
+		c52 gives "c52"
+		c53 gives "c53"
+		c54 gives "c54"
+		c55 gives "c55"
+		c56 gives "c56"
+		c57 gives "c57"
+		c58 gives "c58"
+		c59 gives "c59"
+		c60 gives "c60"
+		c61 gives "c61"
+		c62 gives "c62"
+		c63 gives "c63"
+		c64 gives "c64"
+		c65 gives "c65"
+		c66 gives "c66"
+		c67 gives "c67"
+		c68 gives "c68"
+		c69 gives "c69"
+		c70 gives "c70"
+		c71 gives "c71"
+		c72 gives "c72"
+		c73 gives "c73"
+		c74 gives "c74"
+		c75 gives "c75"
+		c76 gives "c76"
+		c77 gives "c77"
+		c78 gives "c78"
+		c79 gives "c79"
+		c80 gives "c80"
+		c81 gives "c81"
+		c82 gives "c82"
+		c83 gives "c83"
+		c84 gives "c84"
+		c85 gives "c85"
+		c86 gives "c86"
+		c87 gives "c87"
+		c88 gives "c88"
+		c89 gives "c89"
+		c90 gives "c90"
+		c91 gives "c91"
+		c92 gives "c92"
+		c93 gives "c93"
+		c94 gives "c94"
+		c95 gives "c95"
+		c96 gives "c96"
+		c97 gives "c97"
+		c98 gives "c98"
+		c99 gives "c99"
+		c100 gives "c100"
+		c101 gives "c101"
+		c102 gives "c102"
+		c103 gives "c103"
+		c104 gives "c104"
+		c105 gives "c105"
+		c106 gives "c106"
+		c107 gives "c107"
+		c108 gives "c108"
+		c109 gives "c109"
+		c110 gives "c110"
+		c111 gives "c111"
+		c112 gives "c112"
+		c113 gives "c113"
+		c114 gives "c114"
+		c115 gives "c115"
+		c116 gives "c116"
+		c117 gives "c117"
+		c118 gives "c118"
+		c119 gives "c119"
+		c120 gives "c120"
+		c121 gives "c121"
+		c122 gives "c122"
+		c123 gives "c123"
+		c124 gives "c124"
+		c125 gives "c125"
+		c126 gives "c126"
+		c127 gives "c127"
+		c128 gives "c128"
+		c129 gives "c129"
+		c130 gives "c130"
+		c131 gives "c131"
+		c132 gives "c132"
+		c133 gives "c133"
+		c134 gives "c134"
+		c135 gives "c135"
+		c136 gives "c136"
+		c137 gives "c137"
+		c138 gives "c138"
+		c139 gives "c139"
+		c140 gives "c140"
+		c141 gives "c141"
+		c142 gives "c142"
+		c143 gives "c143"
+		c144 gives "c144"
+		c145 gives "c145"
+		c146 gives "c146"
+		c147 gives "c147"
+		c148 gives "c148"
+		c149 gives "c149"
+		c150 gives "c150"
+		c151 gives "c151"
+		c152 gives "c152"
+		c153 gives "c153"
+		c154 gives "c154"
+		c155 gives "c155"
+		c156 gives "c156"
+		c157 gives "c157"
+		c158 gives "c158"
+		c159 gives "c159"
+		c160 gives "c160"
+		c161 gives "c161"
+		c162 gives "c162"
+		c163 gives "c163"
+		c164 gives "c164"
+		c165 gives "c165"
+		c166 gives "c166"
+		c167 gives "c167"
+		c168 gives "c168"
+		c169 gives "c169"
+		c170 gives "c170"
+		c171 gives "c171"
+		c172 gives "c172"
+		c173 gives "c173"
+		c174 gives "c174"
+		c175 gives "c175"
+		c176 gives "c176"
+		c177 gives "c177"
+		c178 gives "c178"
+		c179 gives "c179"
+		c180 gives "c180"
+		c181 gives "c181"
+		c182 gives "c182"
+		c183 gives "c183"
+		c184 gives "c184"
+		c185 gives "c185"
+		c186 gives "c186"
+		c187 gives "c187"
+		c188 gives "c188"
+		c189 gives "c189"
+		c190 gives "c190"
+		c191 gives "c191"
+		c192 gives "c192"
+		c193 gives "c193"
+		c194 gives "c194"
+		c195 gives "c195"
+		c196 gives "c196"
+		c197 gives "c197"
+		c198 gives "c198"
+		c199 gives "c199"
+		c200 gives "c200"
+		c201 gives "c201"
+		c202 gives "c202"
+		c203 gives "c203"
+		c204 gives "c204"
+		c205 gives "c205"
+		c206 gives "c206"
+		c207 gives "c207"
+		c208 gives "c208"
+		c209 gives "c209"
+		c210 gives "c210"
+		c211 gives "c211"
+		c212 gives "c212"
+		c213 gives "c213"
+		c214 gives "c214"
+		c215 gives "c215"
+		c216 gives "c216"
+		c217 gives "c217"
+		c218 gives "c218"
+		c219 gives "c219"
+		c220 gives "c220"
+		c221 gives "c221"
+		c222 gives "c222"
+		c223 gives "c223"
+		c224 gives "c224"
+		c225 gives "c225"
+		c226 gives "c226"
+		c227 gives "c227"
+		c228 gives "c228"
+		c229 gives "c229"
+		c230 gives "c230"
+		c231 gives "c231"
+		c232 gives "c232"
+		c233 gives "c233"
+		c234 gives "c234"
+		c235 gives "c235"
+		c236 gives "c236"
+		c237 gives "c237"
+		c238 gives "c238"
+		c239 gives "c239"
+		c240 gives "c240"
+		c241 gives "c241"
+		c242 gives "c242"
+		c243 gives "c243"
+		c244 gives "c244"
+		c245 gives "c245"
+		c246 gives "c246"
+		c247 gives "c247"
+		c248 gives "c248"
+		c249 gives "c249"
+		c250 gives "c250"
+		c251 gives "c251"
+		c252 gives "c252"
+		c253 gives "c253"
+		c254 gives "c254"
+		c255 gives "c255"
+		c256 gives "c256"
+		c257 gives "c257"
+		c258 gives "c258"
+		c259 gives "c259"
+		c260 gives "c260"
+		c261 gives "c261"
+		c262 gives "c262"
+		c263 gives "c263"
+		c264 gives "c264"
+		c265 gives "c265"
+		c266 gives "c266"
+		c267 gives "c267"
+		c268 gives "c268"
+		c269 gives "c269"
+		c270 gives "c270"
+		c271 gives "c271"
+		c272 gives "c272"
+		c273 gives "c273"
+		c274 gives "c274"
+		c275 gives "c275"
+		c276 gives "c276"
+		c277 gives "c277"
+		c278 gives "c278"
+		c279 gives "c279"
+		c280 gives "c280"
+		c281 gives "c281"
+		c282 gives "c282"
+		c283 gives "c283"
+		c284 gives "c284"
+		c285 gives "c285"
+		c286 gives "c286"
+		c287 gives "c287"
+		c288 gives "c288"
+		c289 gives "c289"
+		c290 gives "c290"
+		c291 gives "c291"
+		c292 gives "c292"
+		c293 gives "c293"
+		c294 gives "c294"
+		c295 gives "c295"
+		c296 gives "c296"
+		c297 gives "c297"
+		c298 gives "c298"
+	end 'kind'
+end 'name'
+
+function fail(consumes code Code) throws Code
+	throw code
+end 'fail'
+
+function thrown(consumes code Code) returns Code
+	try fail(code) otherwise (e) 'caught'
+		return e
+	end 'caught'
+	return Code.c1
+end 'thrown'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function negate(mutates code Code)
+	match code 'change'
+		last(mutates n) then n = -1
+		first then return
+		c1 then return
+		c2 then return
+		c3 then return
+		c4 then return
+		c5 then return
+		c6 then return
+		c7 then return
+		c8 then return
+		c9 then return
+		c10 then return
+		c11 then return
+		c12 then return
+		c13 then return
+		c14 then return
+		c15 then return
+		c16 then return
+		c17 then return
+		c18 then return
+		c19 then return
+		c20 then return
+		c21 then return
+		c22 then return
+		c23 then return
+		c24 then return
+		c25 then return
+		c26 then return
+		c27 then return
+		c28 then return
+		c29 then return
+		c30 then return
+		c31 then return
+		c32 then return
+		c33 then return
+		c34 then return
+		c35 then return
+		c36 then return
+		c37 then return
+		c38 then return
+		c39 then return
+		c40 then return
+		c41 then return
+		c42 then return
+		c43 then return
+		c44 then return
+		c45 then return
+		c46 then return
+		c47 then return
+		c48 then return
+		c49 then return
+		c50 then return
+		c51 then return
+		c52 then return
+		c53 then return
+		c54 then return
+		c55 then return
+		c56 then return
+		c57 then return
+		c58 then return
+		c59 then return
+		c60 then return
+		c61 then return
+		c62 then return
+		c63 then return
+		c64 then return
+		c65 then return
+		c66 then return
+		c67 then return
+		c68 then return
+		c69 then return
+		c70 then return
+		c71 then return
+		c72 then return
+		c73 then return
+		c74 then return
+		c75 then return
+		c76 then return
+		c77 then return
+		c78 then return
+		c79 then return
+		c80 then return
+		c81 then return
+		c82 then return
+		c83 then return
+		c84 then return
+		c85 then return
+		c86 then return
+		c87 then return
+		c88 then return
+		c89 then return
+		c90 then return
+		c91 then return
+		c92 then return
+		c93 then return
+		c94 then return
+		c95 then return
+		c96 then return
+		c97 then return
+		c98 then return
+		c99 then return
+		c100 then return
+		c101 then return
+		c102 then return
+		c103 then return
+		c104 then return
+		c105 then return
+		c106 then return
+		c107 then return
+		c108 then return
+		c109 then return
+		c110 then return
+		c111 then return
+		c112 then return
+		c113 then return
+		c114 then return
+		c115 then return
+		c116 then return
+		c117 then return
+		c118 then return
+		c119 then return
+		c120 then return
+		c121 then return
+		c122 then return
+		c123 then return
+		c124 then return
+		c125 then return
+		c126 then return
+		c127 then return
+		c128 then return
+		c129 then return
+		c130 then return
+		c131 then return
+		c132 then return
+		c133 then return
+		c134 then return
+		c135 then return
+		c136 then return
+		c137 then return
+		c138 then return
+		c139 then return
+		c140 then return
+		c141 then return
+		c142 then return
+		c143 then return
+		c144 then return
+		c145 then return
+		c146 then return
+		c147 then return
+		c148 then return
+		c149 then return
+		c150 then return
+		c151 then return
+		c152 then return
+		c153 then return
+		c154 then return
+		c155 then return
+		c156 then return
+		c157 then return
+		c158 then return
+		c159 then return
+		c160 then return
+		c161 then return
+		c162 then return
+		c163 then return
+		c164 then return
+		c165 then return
+		c166 then return
+		c167 then return
+		c168 then return
+		c169 then return
+		c170 then return
+		c171 then return
+		c172 then return
+		c173 then return
+		c174 then return
+		c175 then return
+		c176 then return
+		c177 then return
+		c178 then return
+		c179 then return
+		c180 then return
+		c181 then return
+		c182 then return
+		c183 then return
+		c184 then return
+		c185 then return
+		c186 then return
+		c187 then return
+		c188 then return
+		c189 then return
+		c190 then return
+		c191 then return
+		c192 then return
+		c193 then return
+		c194 then return
+		c195 then return
+		c196 then return
+		c197 then return
+		c198 then return
+		c199 then return
+		c200 then return
+		c201 then return
+		c202 then return
+		c203 then return
+		c204 then return
+		c205 then return
+		c206 then return
+		c207 then return
+		c208 then return
+		c209 then return
+		c210 then return
+		c211 then return
+		c212 then return
+		c213 then return
+		c214 then return
+		c215 then return
+		c216 then return
+		c217 then return
+		c218 then return
+		c219 then return
+		c220 then return
+		c221 then return
+		c222 then return
+		c223 then return
+		c224 then return
+		c225 then return
+		c226 then return
+		c227 then return
+		c228 then return
+		c229 then return
+		c230 then return
+		c231 then return
+		c232 then return
+		c233 then return
+		c234 then return
+		c235 then return
+		c236 then return
+		c237 then return
+		c238 then return
+		c239 then return
+		c240 then return
+		c241 then return
+		c242 then return
+		c243 then return
+		c244 then return
+		c245 then return
+		c246 then return
+		c247 then return
+		c248 then return
+		c249 then return
+		c250 then return
+		c251 then return
+		c252 then return
+		c253 then return
+		c254 then return
+		c255 then return
+		c256 then return
+		c257 then return
+		c258 then return
+		c259 then return
+		c260 then return
+		c261 then return
+		c262 then return
+		c263 then return
+		c264 then return
+		c265 then return
+		c266 then return
+		c267 then return
+		c268 then return
+		c269 then return
+		c270 then return
+		c271 then return
+		c272 then return
+		c273 then return
+		c274 then return
+		c275 then return
+		c276 then return
+		c277 then return
+		c278 then return
+		c279 then return
+		c280 then return
+		c281 then return
+		c282 then return
+		c283 then return
+		c284 then return
+		c285 then return
+		c286 then return
+		c287 then return
+		c288 then return
+		c289 then return
+		c290 then return
+		c291 then return
+		c292 then return
+		c293 then return
+		c294 then return
+		c295 then return
+		c296 then return
+		c297 then return
+		c298 then return
+	end 'change'
+end 'negate'
+
+function main() returns ExitCode
+	var codes = Codes.filled(6, value: Code.c1)
+	let before = HeapStats.threadAllocations()
+	try codes.set(0, value: Code.first(255)) otherwise panic("set")
+	try codes.set(1, value: Code.c256) otherwise panic("set")
+	try codes.set(2, value: Code.c257) otherwise panic("set")
+	try codes.set(3, value: Code.last(-128)) otherwise panic("set")
+	try codes.set(4, value: Code.c298) otherwise panic("set")
+	try codes.set(5, value: Code.first(0)) otherwise panic("set")
+	var changed = Code.last(1)
+	negate(changed)
+	let a = thrown(Code.last(127))
+	let b = thrown(Code.c258)
+	let count = since(before)
+	print("{count}\n")
+	for each in codes 'codes'
+		print("{name(each)} {each.ordinal}; ")
+	end 'codes'
+	print("\n{name(changed)}, {name(a)}, {name(b)}\n")
+	return 0
+end 'main'
+```
+```stdout
+0
+first 255 0; c256 256; c257 257; last -128 299; c298 298; first 0 0; 
+last -1, last 127, c258
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-over-a-type-parameter-takes-the-form-its-argument-gives-it -->
+A union over a generic type's parameter is a case index and its number, a number and its case's word, or a box, as the argument makes it, and each is kept, changed, thrown as another union and matched alike in a generic record's field, array, map and tuple.
+```maxon
+typealias Byte = int(0 to 255)
+
+typealias Sb = int(-128 to 127)
+
+typealias Dw = int(0 to u32.max)
+
+typealias Qw = int(0 to u64.max)
+
+typealias Level = int(0 to 1000)
+
+typealias Bytes = Array with Byte
+
+typealias Maker = function(Byte) returns Byte
+
+union G uses T implements Error
+	a(v T)
+	b(v T)
+	e
+end 'G'
+
+union I implements Error
+	x(v Byte)
+	y(v Sb)
+	z
+end 'I'
+
+union Opt
+	some(u I)
+	none
+end 'Opt'
+
+union Deep
+	one(u I)
+	two(o Opt)
+	num(n Dw)
+	nil
+end 'Deep'
+
+union Tree
+	leaf(i I)
+	node(l Forest, k I)
+	nix
+end 'Tree'
+
+typealias Forest = Array with Tree
+
+typealias GB = G with Byte
+
+typealias GS = G with Sb
+
+typealias GQ = G with Qw
+
+typealias GStr = G with String
+
+typealias GArr = G with Bytes
+
+typealias GI = G with I
+
+typealias GF = G with Maker
+
+typealias GL = G with Level
+
+type Hold uses T
+	typealias Gs = Array with G with T
+	typealias Key = int(0 to 9)
+	typealias Gm = Map with (Key, G with T)
+
+	export var k as Byte
+	export var g as G with T
+	export var l as Byte
+	export var gs as Gs
+	export var m as Gm
+	export var p as (Byte, G with T, Byte)
+
+	static function make(v T, w T) returns Self where T implements Copyable
+		var gs = Gs.create(0)
+		gs.push(G.a(v.clone()))
+		gs.push(G.b(w.clone()))
+		gs.push(G.e)
+		var m = Gm.create()
+		m.upsert(1, value: G.b(w.clone()))
+		m.upsert(2, value: G.e)
+		return Self{k: 170, g: G.b(v.clone()), l: 85, gs: gs, m: m, p: (1, G.a(w.clone()), 2)}
+	end 'make'
+
+	function turn(mutates self, v T) where T implements Copyable
+		for mutates x in self.gs 'x'
+			match x 'k'
+				a(mutates y) then y = v.clone()
+				b(_) then x = G.a(v.clone())
+				e then x = G.b(v.clone())
+			end 'k'
+		end 'x'
+		match self.g 'g'
+			a(_) then self.g = G.e
+			b(mutates y) then y = v.clone()
+			e then self.g = G.a(v.clone())
+		end 'g'
+		match self.p.1 'p'
+			a(mutates y) then y = v.clone()
+			b(_) then self.p.1 = G.e
+			e then return
+		end 'p'
+	end 'turn'
+
+	function code() returns String
+		var s = "{self.k}{self.g.name}{self.l} {self.p.0}{self.p.1.name}{self.p.2}"
+		for x in self.gs 'x'
+			s = "{s} {x.name}"
+		end 'x'
+		let one = try self.m.get(1) otherwise return "lost"
+		let two = try self.m.get(2) otherwise return "lost"
+		let three = self.m.contains(3)
+		return "{s} {one.ordinal}{two.ordinal}{three}"
+	end 'code'
+
+	function raised(i Byte) throws G with T where T implements Copyable
+		let x = try self.gs.get(i as ElementIndex) otherwise return
+		throw x.clone()
+	end 'raised'
+end 'Hold'
+
+typealias HB = Hold with Byte
+
+typealias HS = Hold with Sb
+
+typealias HQ = Hold with Qw
+
+typealias HStr = Hold with String
+
+typealias HArr = Hold with Bytes
+
+typealias HI = Hold with I
+
+typealias HL = Hold with Level
+
+function iText(i I) returns String
+	return match i 'k'
+		x(v) gives "x{v}"
+		y(v) gives "y{v}"
+		z gives "z"
+	end 'k'
+end 'iText'
+
+function treeText(t Tree) returns String
+	return match t 'k'
+		leaf(i) gives iText(i)
+		node(l, k) gives forestText(l, k: k)
+		nix gives "nix"
+	end 'k'
+end 'treeText'
+
+function forestText(l Forest, k I) returns String
+	var s = "{iText(k)}["
+	for x in l 'x'
+		s = "{s}{treeText(x)} "
+	end 'x'
+	return "{s}]"
+end 'forestText'
+
+function deepText(d Deep) returns String
+	return match d 'k'
+		one(u) gives "one {iText(u)}"
+		two(o) gives optText(o)
+		num(n) gives "num {n}"
+		nil gives "nil"
+	end 'k'
+end 'deepText'
+
+function optText(o Opt) returns String
+	return match o 'k'
+		some(u) gives "some {iText(u)}"
+		none gives "none"
+	end 'k'
+end 'optText'
+
+function bumpI(mutates i I)
+	match i 'k'
+		x(mutates v) then v = 255
+		y(mutates v) then v = -128
+		z then i = I.y(-1)
+	end 'k'
+end 'bumpI'
+
+function bumpO(mutates o Opt)
+	match o 'o'
+		some(mutates u) then bumpI(u)
+		none then o = Opt.some(I.z)
+	end 'o'
+end 'bumpO'
+
+// toI and toStr throw each of a union's cases on as another union's, whose form is another.
+function toI(i Byte) throws I
+	var h = HB.make(0, w: 255)
+	try h.raised(i) otherwise (e) 'e'
+		throw match e 'k'
+			a(v) gives I.x(v)
+			b(v) gives I.y(try v as Sb otherwise -7)
+			e gives I.z
+		end 'k'
+	end 'e'
+end 'toI'
+
+function toStr(i Byte) throws GStr
+	try toI(i) otherwise (e) 'e'
+		throw match e 'k'
+			x(v) gives GStr.a("x{v}")
+			y(v) gives GStr.b("y{v}")
+			z gives GStr.e
+		end 'k'
+	end 'e'
+end 'toStr'
+
+function main() returns ExitCode
+	var b = HB.make(0, w: 255)
+	var s = HS.make(-128, w: 127)
+	var q = HQ.make(0, w: u64.max)
+	var t = HStr.make("", w: "a string long enough to take its own memory")
+	var r = HArr.make(Bytes from [1, 2], w: Bytes.create(0))
+	var i = HI.make(I.x(7), w: I.y(-7))
+	var l = HL.make(0, w: 1000)
+	for n in 0 upto 3 'n'
+		print("{b.code()}|{s.code()}|{q.code()}|{t.code()}|{r.code()}|{i.code()}|{l.code()}\n")
+		b.turn(n as Byte)
+		s.turn(-1)
+		q.turn(u64.max)
+		t.turn("t{n}")
+		r.turn(Bytes from [9])
+		i.turn(I.z)
+		l.turn(999)
+	end 'n'
+	for x in b.gs 'x'
+		match x 'k'
+			a(v) then print("a{v} ")
+			b(v) then print("b{v} ")
+			e then print("e ")
+		end 'k'
+	end 'x'
+	for x in s.gs 'xs'
+		match x 'k'
+			a(v) then print("a{v} ")
+			b(v) then print("b{v} ")
+			e then print("e ")
+		end 'k'
+	end 'xs'
+	for x in i.gs 'xi'
+		match x 'k'
+			a(v) then print("a{iText(v)} ")
+			b(v) then print("b{iText(v)} ")
+			e then print("e ")
+		end 'k'
+	end 'xi'
+	print("\n")
+	for n in 0 upto 4 'c'
+		try toStr(n as Byte) otherwise (e) 'e'
+			match e 'k'
+				a(v) then print("a{v} ")
+				b(v) then print("b{v} ")
+				e then print("e ")
+			end 'k'
+		end 'e'
+	end 'c'
+	print("\n")
+	var ds = [Deep.one(I.x(200)), Deep.two(Opt.some(I.y(-3))), Deep.two(Opt.none), Deep.num(u32.max), Deep.nil, Deep.one(I.z)]
+	for mutates d in ds 'd'
+		print("{deepText(d)} ")
+		match d 'k'
+			one(mutates u) then bumpI(u)
+			two(mutates o) then bumpO(o)
+			num(mutates n) then n = 0
+			nil then d = Deep.one(I.z)
+		end 'k'
+		print("{deepText(d)}, ")
+	end 'd'
+	var f = Forest.create(0)
+	f.push(Tree.leaf(I.y(-128)))
+	f.push(Tree.nix)
+	var g = Forest.create(0)
+	g.push(Tree.node(f, k: I.x(255)))
+	g.push(Tree.leaf(I.z))
+	print("\n{treeText(Tree.node(g, k: I.y(5)))}\n")
+	print("{sizeof(GB)} {sizeof(GS)} {sizeof(GQ)} {sizeof(GStr)} {sizeof(GArr)} {sizeof(GI)} {sizeof(GF)} {sizeof(GL)} {sizeof(Opt)} {sizeof(Deep)} {sizeof(HB)} {sizeof(HQ)}\n")
+	return 0
+end 'main'
+```
+```stdout
+170b85 1a2 a b e 12false|170b85 1a2 a b e 12false|170b85 1a2 a b e 12false|170b85 1a2 a b e 12false|170b85 1a2 a b e 12false|170b85 1a2 a b e 12false|170b85 1a2 a b e 12false
+170b85 1a2 a a b 12false|170b85 1a2 a a b 12false|170b85 1a2 a a b 12false|170b85 1a2 a a b 12false|170b85 1a2 a a b 12false|170b85 1a2 a a b 12false|170b85 1a2 a a b 12false
+170b85 1a2 a a a 12false|170b85 1a2 a a a 12false|170b85 1a2 a a a 12false|170b85 1a2 a a a 12false|170b85 1a2 a a a 12false|170b85 1a2 a a a 12false|170b85 1a2 a a a 12false
+a2 a2 a2 a-1 a-1 a-1 az az az 
+ax0 by-7 e 
+one x200 one x255, some y-3 some y-128, none some z, num 4294967295 num 0, nil one z, one z one y-1, 
+y5[x255[y-128 nix ] z ]
+2 2 16 8 8 8 8 4 8 8 72 120
+```
+```exitcode
+0
+```
+
+<!-- test: a-payload-lent-to-a-call-from-a-union-of-a-case-index-and-a-number-reaches-the-union -->
+A payload of every width lent to a call from a local, a record's field and an element of an array is changed in the union that holds it, and the case stays.
+```maxon
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+typealias Which = int(0 to 100)
+
+typealias Byte = int(0 to 255)
+
+typealias Sb = int(-128 to 127)
+
+typealias W = int(0 to 65535)
+
+typealias Ws = int(-32768 to 32767)
+
+typealias D = int(0 to u32.max)
+
+typealias Ds = int(i32.min to i32.max)
+
+typealias F = float32(-8.0 to 8.0)
+
+typealias B1 = bits(1)
+
+typealias B32 = bits(32)
+
+union Ua implements Error
+	p0(v Byte)
+	p1(v Sb)
+	p2(v bool)
+	p3(v Color)
+	p4(v B1)
+	e5
+end 'Ua'
+
+typealias AUa = Array with Ua
+
+function chUa(mutates u Ua)
+	match u 'k'
+		p0(mutates v) then bumpByte(v)
+		p1(mutates v) then bumpSb(v)
+		p2(mutates v) then bumpbool(v)
+		p3(mutates v) then bumpColor(v)
+		p4(mutates v) then bumpB1(v)
+		e5 then print("none ")
+	end 'k'
+end 'chUa'
+
+union Uc implements Error
+	p0(v Byte)
+	p1(v Sb)
+	p2(v W)
+	p3(v Ws)
+	p4(v D)
+	p5(v Ds)
+	p6(v F)
+	p7(v B1)
+	p8(v B32)
+	p9(v bool)
+	p10(v Color)
+	e11
+end 'Uc'
+
+typealias AUc = Array with Uc
+
+function chUc(mutates u Uc)
+	match u 'k'
+		p0(mutates v) then bumpByte(v)
+		p1(mutates v) then bumpSb(v)
+		p2(mutates v) then bumpW(v)
+		p3(mutates v) then bumpWs(v)
+		p4(mutates v) then bumpD(v)
+		p5(mutates v) then bumpDs(v)
+		p6(mutates v) then bumpF(v)
+		p7(mutates v) then bumpB1(v)
+		p8(mutates v) then bumpB32(v)
+		p9(mutates v) then bumpbool(v)
+		p10(mutates v) then bumpColor(v)
+		e11 then print("none ")
+	end 'k'
+end 'chUc'
+
+function bumpByte(mutates v Byte)
+	print("")
+	v = 255
+	print("b{v} ")
+end 'bumpByte'
+
+function bumpSb(mutates v Sb)
+	print("")
+	v = -1
+	print("b{v} ")
+end 'bumpSb'
+
+function bumpW(mutates v W)
+	print("")
+	v = 256
+	print("b{v} ")
+end 'bumpW'
+
+function bumpWs(mutates v Ws)
+	print("")
+	v = 32767
+	print("b{v} ")
+end 'bumpWs'
+
+function bumpD(mutates v D)
+	print("")
+	v = 2147483648
+	print("b{v} ")
+end 'bumpD'
+
+function bumpDs(mutates v Ds)
+	print("")
+	v = -1
+	print("b{v} ")
+end 'bumpDs'
+
+function bumpF(mutates v F)
+	print("")
+	v = 8.0
+	print("b{v} ")
+end 'bumpF'
+
+function bumpB1(mutates v B1)
+	print("")
+	v = 0
+	print("b{v} ")
+end 'bumpB1'
+
+function bumpB32(mutates v B32)
+	print("")
+	v = 1
+	print("b{v} ")
+end 'bumpB32'
+
+function bumpbool(mutates v bool)
+	print("")
+	v = false
+	print("b{v} ")
+end 'bumpbool'
+
+function bumpColor(mutates v Color)
+	print("")
+	v = Color.blue
+	print("b{v.name} ")
+end 'bumpColor'
+
+type Rec
+	export var k as bool
+	export var ua as Ua
+	export var uc as Uc
+	export var l as bool
+
+	static function make(consumes ua Ua, consumes uc Uc) returns Self
+		return Self{k: true, ua: ua, uc: uc, l: true}
+	end 'make'
+end 'Rec'
+
+function mkUa(i Which) returns Ua
+	return match i 'i'
+		0 gives Ua.p0(0)
+		1 gives Ua.p1(-128)
+		2 gives Ua.p2(true)
+		3 gives Ua.p3(Color.green)
+		4 gives Ua.p4(1)
+		5 gives Ua.e5
+		default gives Ua.e5
+	end 'i'
+end 'mkUa'
+
+function mkUc(i Which) returns Uc
+	return match i 'i'
+		0 gives Uc.p0(0)
+		1 gives Uc.p1(-128)
+		2 gives Uc.p2(65535)
+		3 gives Uc.p3(-32768)
+		4 gives Uc.p4(4294967295)
+		5 gives Uc.p5(-2147483648)
+		6 gives Uc.p6(-0.5)
+		7 gives Uc.p7(1)
+		8 gives Uc.p8(4294967295)
+		9 gives Uc.p9(true)
+		10 gives Uc.p10(Color.green)
+		11 gives Uc.e11
+		default gives Uc.e11
+	end 'i'
+end 'mkUc'
+
+function textUc(u Uc) returns String
+	return match u 'k'
+		p0(v) gives "p0 {v}"
+		p1(v) gives "p1 {v}"
+		p2(v) gives "p2 {v}"
+		p3(v) gives "p3 {v}"
+		p4(v) gives "p4 {v}"
+		p5(v) gives "p5 {v}"
+		p6(v) gives "p6 {v}"
+		p7(v) gives "p7 {v}"
+		p8(v) gives "p8 {v}"
+		p9(v) gives "p9 {v}"
+		p10(v) gives "p10 {v.name}"
+		e11 gives "e11"
+	end 'k'
+end 'textUc'
+
+function main() returns ExitCode
+	for i in 0 upto 12 'l'
+		var xUa = mkUa(i)
+		var lUa = AUa.create(0)
+		lUa.push(mkUa(i))
+		lUa.push(mkUa(i + 1))
+		var xUc = mkUc(i)
+		var lUc = AUc.create(0)
+		lUc.push(mkUc(i))
+		lUc.push(mkUc(i + 1))
+		var r = Rec.make(mkUa(i), uc: mkUc(i))
+		chUa(xUa)
+		chUa(r.ua)
+		for mutates q in lUa 'qUa'
+			chUa(q)
+		end 'qUa'
+		chUc(xUc)
+		chUc(r.uc)
+		for mutates q in lUc 'qUc'
+			chUc(q)
+		end 'qUc'
+		print("| {r.k} {xUa.name} {r.ua.name} {textUc(xUc)} {textUc(r.uc)} {r.l}")
+		for q in lUc 'after'
+			print(" {textUc(q)}")
+		end 'after'
+		print("\n")
+	end 'l'
+	print("{sizeof(Ua)} {sizeof(Uc)} {sizeof(Rec)}\n")
+	return 0
+end 'main'
+```
+```stdout
+b255 b255 b255 b-1 b255 b255 b255 b-1 | true p0 p0 p0 255 p0 255 true p0 255 p1 -1
+b-1 b-1 b-1 bfalse b-1 b-1 b-1 b256 | true p1 p1 p1 -1 p1 -1 true p1 -1 p2 256
+bfalse bfalse bfalse bblue b256 b256 b256 b32767 | true p2 p2 p2 256 p2 256 true p2 256 p3 32767
+bblue bblue bblue b0 b32767 b32767 b32767 b2147483648 | true p3 p3 p3 32767 p3 32767 true p3 32767 p4 2147483648
+b0 b0 b0 none b2147483648 b2147483648 b2147483648 b-1 | true p4 p4 p4 2147483648 p4 2147483648 true p4 2147483648 p5 -1
+none none none none b-1 b-1 b-1 b8.0 | true e5 e5 p5 -1 p5 -1 true p5 -1 p6 8.0
+none none none none b8.0 b8.0 b8.0 b0 | true e5 e5 p6 8.0 p6 8.0 true p6 8.0 p7 0
+none none none none b0 b0 b0 b1 | true e5 e5 p7 0 p7 0 true p7 0 p8 1
+none none none none b1 b1 b1 bfalse | true e5 e5 p8 1 p8 1 true p8 1 p9 false
+none none none none bfalse bfalse bfalse bblue | true e5 e5 p9 false p9 false true p9 false p10 blue
+none none none none bblue bblue bblue none | true e5 e5 p10 blue p10 blue true p10 blue e11
+none none none none none none none none | true e5 e5 e11 e11 true e11 e11
+2 8 16
 ```
 ```exitcode
 0

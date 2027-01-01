@@ -61,11 +61,24 @@ function documentedScalar(ms ast.ModuleState, p ast.Project, t ast.TypeID) retur
 	end 'range'
 	if kind != ast.TypeKind.unionTy then return (documentedWord, documentedWord)
 	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) then return (1, 1)
-	let payload = carriedType(ms.types, reads: p.types, t: t)
-	let (bytes, alignment) = documentedScalar(ms, p: p, t: payload)
-	if ast.emptyCaseCount(ms.types, reads: p.types, t: t) != 1 or documentedSpares(ms, p: p, t: payload) then return (bytes, alignment)
-	return (try 2 * bytes otherwise panic("a scalar past memory"), alignment)
+	if documentedIsPayload(ms, p: p, t: t) then return documentedScalar(ms, p: p, t: ast.carriedPayload(ms.types, reads: p.types, t: t))
+	// The index of the case, a byte of up to 256 cases, and then the payload at the width of the widest of them.
+	var unit = 1 as Count if casesOf(ms.types, reads: p.types, owner: t) <= 256 else 2
+	for c in 0 upto casesOf(ms.types, reads: p.types, owner: t) 'cases'
+		if payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: c) == 0 then continue 'cases'
+		let (bytes, _) = documentedScalar(ms, p: p, t: ast.payloadTypeIn(ms.types, reads: p.types, owner: t, caseIndex: c, index: 0))
+		if bytes > unit then unit = bytes
+	end 'cases'
+	return (try 2 * unit otherwise panic("a scalar past memory"), unit)
 end 'documentedScalar'
+
+// documentedIsPayload is whether the union t, held as a number, is its one payload: one case carries, and the payload's
+// bytes have a spare pattern for each of the others.
+function documentedIsPayload(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns bool
+	if ast.carriedPayload(ms.types, reads: p.types, t: t) == ast.noType then return false
+	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
+	return empties == 0 or documentedSpares(ms, p: p, t: ast.carriedPayload(ms.types, reads: p.types, t: t), count: empties)
+end 'documentedIsPayload'
 
 function documentedRange(low ast.I128, high ast.I128) returns DocumentedRoom
 	for bytes in ast.LayoutOffsets from [1, 2, 4] 'sizes'
@@ -84,15 +97,19 @@ function boundsOf(bytes Count, signed bool) returns (ast.I128, ast.I128)
 	return (ast.I128.zero(), ast.I128.fromInt(patterns - 1))
 end 'boundsOf'
 
-// documentedSpares is whether the bytes of the scalar t have a pattern that is no value of it.
-function documentedSpares(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns bool
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.float32Range then return false
-	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.intRange then return true
+// documentedSpares is whether the bytes of the scalar t have count patterns in a row that are no value of it: below a
+// range's least value, or past its greatest where the least is the least its bytes hold. A float32 has none in its own
+// bytes, and a number of a word and a value that is no number have as many as a union held as one asks for.
+function documentedSpares(ms ast.ModuleState, p ast.Project, t ast.TypeID, count Count) returns bool
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.float32Range then return false
+	if kind != ast.TypeKind.intRange then return true
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
 	let (bytes, _) = documentedScalar(ms, p: p, t: t)
 	if bytes == documentedWord then return true
 	let (least, greatest) = boundsOf(bytes, signed: ast.I128.zero().gt(entry.minVal))
-	return entry.minVal.gt(least) or greatest.gt(entry.maxVal)
+	let patterns = greatest.sub(entry.maxVal) if entry.minVal.eq(least) else entry.minVal.sub(least)
+	return patterns.ge(ast.I128.fromCount(count))
 end 'documentedSpares'
 
 // documentedPlaces is where each field of a record lies, at its own alignment past the one before it, and then where they end.
@@ -183,16 +200,34 @@ function expectHeld(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, nam
 	expectCount(try stride as Count otherwise panic("a stride below 0"), want: bytes, label: "the stride of an array of {name}")
 end 'expectHeld'
 
+// isWholeWordsNiche is whether the union t is its one payload's number in a whole word, which has spare patterns past the
+// values of any number but a float32, which has one.
+function isWholeWordsNiche(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns bool
+	if laysNarrow(p) then return false
+	let carried = ast.carriedPayload(ms.types, reads: p.types, t: t)
+	if carried == ast.noType then return false
+	return ast.typeKind(ms.types, reads: p.types, t: carried) != ast.TypeKind.float32Range or ast.emptyCaseCount(ms.types, reads: p.types, t: t) <= 1
+end 'isWholeWordsNiche'
+
+// bareCases are the cases of the union t that carry nothing, in the order of their indexes.
+function bareCases(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns ast.CaseIndexList
+	var bare = ast.CaseIndexList.create(0)
+	for c in 0 upto casesOf(ms.types, reads: p.types, owner: t) 'cases'
+		if payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: c) == 0 then bare.push(c)
+	end 'cases'
+	return bare
+end 'bareCases'
+
 // documentedMarker is the word that a register holds for the empty case of the union t, held as its payload, which no value of the payload is:
 // the one below a range's least, past a type's last case or past true, all ones for a float32, and 0 for an address. In the narrow layout it
 // is the index of the case where the bytes of the payload have no pattern to spare, and the greatest number they hold where a range's least
 // is the least they hold.
 function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Word
-	let payload = carriedType(ms.types, reads: p.types, t: t)
+	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionNiche and not isWholeWordsNiche(ms, p: p, t: t) and not documentedIsPayload(ms, p: p, t: t) then return wordAt(try bareCases(ms, p: p, t: t).get(0) otherwise panic("a union with no empty case has no marker"))
+	let payload = ast.carriedPayload(ms.types, reads: p.types, t: t)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
 	if kind == ast.TypeKind.primBool then return 2
 	if kind == ast.TypeKind.enumTy then return ast.typeEntry(ms.types, reads: p.types, t: payload).cases.count() as Word
-	if (kind == ast.TypeKind.intRange or kind == ast.TypeKind.float32Range) and laysNarrow(p) and not documentedSpares(ms, p: p, t: payload) then return wordAt(ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0))
 	if kind == ast.TypeKind.float32Range then return -1
 	if kind != ast.TypeKind.intRange then return 0
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: payload)
@@ -218,7 +253,14 @@ function expectSpare(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, na
 		let word = try layout.spareWord() otherwise panic("{name}: a union held as its payload with no spare pattern")
 		if word as Word != want then panic("{name}: the spare pattern of its layout is {word}, not the {want} documented")
 	end 'spared'
-	let payload = carriedType(ms.types, reads: p.types, t: t)
+	if layout.kind == ast.StorageKind.cases 'indexed'
+		for caseIndex in bareCases(ms, p: p, t: t) 'indexes'
+			let marker = emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex)
+			if marker != wordAt(caseIndex) then panic("{name}: the empty word of case {caseIndex} is {marker}, not its index")
+		end 'indexes'
+		return
+	end 'indexed'
+	let payload = ast.carriedPayload(ms.types, reads: p.types, t: t)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
 	let upward = kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy
 	var next = want
@@ -308,7 +350,11 @@ function told(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns S
 	let element = ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: t)
 	var text = "{ast.emittedStride(p, tt: ms.types, t: t, holding: form)}{" dropped" if holderDrops(ms.types, reads: p.types, t: t) else ""}"
 	text = "{text}; element {ast.emittedStride(p, tt: ms.types, t: t, holding: element)}{"" if plainElementBytes(p, tt: ms.types, t: t) > 0 else " copied alone"}"
-	if ast.heldAsPayload(ms.types, reads: p.types, t: t) and not ast.heldAsString(ms.types, reads: p.types, t: t) then text = "{text}; empty {emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0))}"
+	if ast.heldAsPayload(ms.types, reads: p.types, t: t) and not ast.heldAsString(ms.types, reads: p.types, t: t) 'payload'
+		for c in bareCases(ms, p: p, t: t) 'empties'
+			text = "{text}; empty {emptyWord(p, tt: ms.types, t: t, caseIndex: c)}"
+		end 'empties'
+	end 'payload'
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.record 'fields'
 		text = "{text}; fields"
@@ -387,6 +433,13 @@ function representatives(mutates ms ast.ModuleState, p ast.Project) returns ast.
 		types.push(unionHolding(ms, name: "Numbered{i}", payloads: ast.TypeIDList from [payload, none]))
 		types.push(unionHolding(ms, name: "Unnumbered{i}", payloads: ast.TypeIDList from [none, payload]))
 	end 'numbers'
+	// Numbers of 4 bytes at most in several cases, and one whose patterns are too few for its empty cases.
+	types.push(unionHolding(ms, name: "Bytes", payloads: ast.TypeIDList from [byte, byte, none]))
+	types.push(unionHolding(ms, name: "Ported", payloads: ast.TypeIDList from [none, p.builtins.word16Ty, signed]))
+	types.push(unionHolding(ms, name: "Numbers", payloads: ast.TypeIDList from [full, p.builtins.fullRangeFloat32Ty]))
+	types.push(unionHolding(ms, name: "Crowded", payloads: ast.TypeIDList from [none, byte, none]))
+	let short = rangeOf(ms, p: p, low: 0, high: 254)
+	types.push(unionHolding(ms, name: "Short", payloads: ast.TypeIDList from [short, none, none]))
 	return types
 end 'representatives'
 
@@ -429,6 +482,13 @@ function narrowLayouts() returns ast.StringList
 		want.push("{bytes}; element {bytes}; empty {carried}; case 8 12 of 16; case 8 of 8")
 		want.push("{bytes}; element {bytes}; empty {bare}; case 8 of 8; case 8 12 of 16")
 	end 'numbers'
+	// Several cases of numbers keep the index beside the payload, and the word of a case without one is its index; and so
+	// does a number with a pattern fewer than its union has empty cases.
+	want.push("2; element 2; empty 2; case 8 9 of 16; case 8 9 of 16; case 8 of 8")
+	want.push("4; element 4; empty 0; case 8 of 8; case 8 10 of 16; case 8 9 of 16")
+	want.push("8; element 8; case 8 12 of 16; case 8 12 of 16")
+	want.push("2; element 2; empty 0; empty 2; case 8 of 8; case 8 9 of 16; case 8 of 8")
+	want.push("2; element 2; empty 1; empty 2; case 8 9 of 16; case 8 of 8; case 8 of 8")
 	return want
 end 'narrowLayouts'
 
@@ -470,6 +530,11 @@ function wholeLayouts() returns ast.StringList
 		want.push("8; element 8; empty {empty}; case 8 16 of 16; case 8 of 16")
 		want.push("8; element 8; empty {empty}; case 8 of 16; case 8 16 of 16")
 	end 'numbers'
+	want.push("8; element 8; empty 2; case 8 16 of 16; case 8 16 of 16; case 8 of 16")
+	want.push("8; element 8; empty 0; case 8 of 16; case 8 16 of 16; case 8 16 of 16")
+	want.push("8; element 8; case 8 16 of 16; case 8 16 of 16")
+	want.push("8; element 8; empty -1; empty -2; case 8 of 16; case 8 16 of 16; case 8 of 16")
+	want.push("8; element 8; empty -1; empty -2; case 8 16 of 16; case 8 of 16; case 8 of 16")
 	return want
 end 'wholeLayouts'
 

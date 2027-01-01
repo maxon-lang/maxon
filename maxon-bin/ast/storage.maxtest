@@ -382,24 +382,20 @@ test 'an absent byte is its spare pattern where it has one, and otherwise a case
 	if full.kind != StorageKind.cases or full.pointers != HeldPointers.none then panic("a byte or nothing is no case index and its payload")
 end 'an absent byte is its spare pattern where it has one, and otherwise a case index beside the byte'
 
-// saidImage is the union name as a register holds it in the narrow layout of the numbers: its bytes and their alignment, the image of each of the
-// payloads, and the word of the case that has none.
-function saidImage(mutates laid LaidTypes, name String, payloads Array with FullRangeInt) returns String
+// saidImage is the union name as a register holds it in the narrow layout of the numbers: its bytes and their alignment, and the
+// images of the payloads in the case at caseIndex.
+function saidImage(mutates laid LaidTypes, name String, caseIndex Count, payloads Array with FullRangeInt) returns String
 	laid.p.switches.emittedLayout = LayoutPurpose.proposed
 	let t = laid.typeOf(name)
 	let layout = laid.word(name, purpose: LayoutPurpose.proposed)
-	let image = try emittedCaseImage(laid.p, tt: laid.ms.types, t: t) otherwise return "no image"
+	let image = try emittedCaseImage(laid.p, tt: laid.ms.types, t: t, caseIndex: caseIndex) otherwise return "no image"
 	var texts = StringList.create(0)
 	for payload in payloads 'payloads'
 		let word = image.carried(payload)
 		if (try image.payloadOf(word) otherwise panic("storage: the image {word} carries nothing")) != payload then panic("storage: the image {word} of {payload} carries another payload")
 		texts.push("{word}")
 	end 'payloads'
-	let empty = try emittedSpareWord(laid.p, tt: laid.ms.types, t: t) otherwise panic("storage: a union held as its payload has no word for its empty case")
-	if let carried = try image.payloadOf(empty) 'carries'
-		panic("storage: the empty case of {name} carries {carried}")
-	end 'carries'
-	return "{layout.bytes} by {layout.alignment}: {texts.joined(separator: " ")} or {empty}"
+	return "{layout.bytes} by {layout.alignment}: {texts.joined(separator: " ")}"
 end 'saidImage'
 
 test 'a register holds a case index and the payload beside it as the word of their bytes'
@@ -411,14 +407,30 @@ test 'a register holds a case index and the payload beside it as the word of the
 	laid.addUnion("long", cases: "u32,")
 	laid.addEnums([256])
 	laid.addUnion("everyCase", cases: "of256,")
-	table.assertEqStr(saidImage(laid, name: "fullByte", payloads: [0, 1, 255]), expected: "2 by 1: 0 256 65280 or 1", label: "a byte or nothing")
-	table.assertEqStr(saidImage(laid, name: "fullHalf", payloads: [0, 1, 65535]), expected: "4 by 2: 1 65537 4294901761 or 0", label: "nothing or a halfword")
-	table.assertEqStr(saidImage(laid, name: "signed", payloads: [-128, -1, 127]), expected: "2 by 1: 32768 65280 32512 or 1", label: "a signed byte or nothing")
-	table.assertEqStr(saidImage(laid, name: "lastSigned", payloads: [-32768, -1, 0]), expected: "4 by 2: 2147483649 4294901761 1 or 0", label: "nothing or a signed halfword")
-	table.assertEqStr(saidImage(laid, name: "long", payloads: [0, 1, 4294967295]), expected: "8 by 4: 0 4294967296 -4294967296 or 1", label: "four bytes or nothing")
-	table.assertEqStr(saidImage(laid, name: "everyCase", payloads: [0, 255]), expected: "2 by 1: 0 65280 or 1", label: "a case of 256 or nothing")
-	table.assertEqStr(saidImage(laid, name: "sparedByte", payloads: [0]), expected: "no image", label: "a byte with a pattern to spare, or nothing")
+	table.assertEqStr(saidImage(laid, name: "fullByte", caseIndex: 0, payloads: [0, 1, 255]), expected: "2 by 1: 0 256 65280", label: "a byte or nothing")
+	table.assertEqStr(saidImage(laid, name: "fullByte", caseIndex: 1, payloads: [0]), expected: "2 by 1: 1", label: "the nothing beside a byte")
+	table.assertEqStr(saidImage(laid, name: "fullHalf", caseIndex: 1, payloads: [0, 1, 65535]), expected: "4 by 2: 1 65537 4294901761", label: "nothing or a halfword")
+	table.assertEqStr(saidImage(laid, name: "signed", caseIndex: 0, payloads: [-128, -1, 127]), expected: "2 by 1: 32768 65280 32512", label: "a signed byte or nothing")
+	table.assertEqStr(saidImage(laid, name: "lastSigned", caseIndex: 1, payloads: [-32768, -1, 0]), expected: "4 by 2: 2147483649 4294901761 1", label: "nothing or a signed halfword")
+	table.assertEqStr(saidImage(laid, name: "long", caseIndex: 0, payloads: [0, 1, 4294967295]), expected: "8 by 4: 0 4294967296 -4294967296", label: "four bytes or nothing")
+	table.assertEqStr(saidImage(laid, name: "everyCase", caseIndex: 0, payloads: [0, 255]), expected: "2 by 1: 0 65280", label: "a case of 256 or nothing")
+	table.assertEqStr(saidImage(laid, name: "sparedByte", caseIndex: 0, payloads: [0]), expected: "no image", label: "a byte with a pattern to spare, or nothing")
 end 'a register holds a case index and the payload beside it as the word of their bytes'
+
+test 'the cases of a union that are no one number share the offset of the widest payload or index'
+	var laid = LaidTypes.make()
+	laid.addOptionalUnions()
+	laid.addRange("i8", low: I128.fromInt(-128), high: I128.fromInt(127))
+	laid.addUnion("channels", cases: "u8,u8,")
+	laid.addUnion("port", cases: ",u16,i8")
+	laid.addUnion("number", cases: "u32,float32,")
+	table.assertEqStr(saidImage(laid, name: "channels", caseIndex: 0, payloads: [0, 255]), expected: "2 by 1: 0 65280", label: "the first of two bytes")
+	table.assertEqStr(saidImage(laid, name: "channels", caseIndex: 1, payloads: [0, 255]), expected: "2 by 1: 1 65281", label: "the second of two bytes")
+	table.assertEqStr(saidImage(laid, name: "channels", caseIndex: 2, payloads: [0]), expected: "2 by 1: 2", label: "neither byte")
+	table.assertEqStr(saidImage(laid, name: "port", caseIndex: 1, payloads: [65535]), expected: "4 by 2: 4294901761", label: "a halfword beside a signed byte")
+	table.assertEqStr(saidImage(laid, name: "port", caseIndex: 2, payloads: [-128]), expected: "4 by 2: 8388610", label: "a signed byte beside a halfword")
+	table.assertEqStr(saidImage(laid, name: "number", caseIndex: 1, payloads: [1]), expected: "8 by 4: 4294967297", label: "a float32 beside a word")
+end 'the cases of a union that are no one number share the offset of the widest payload or index'
 
 // narrowMeasure is the bytes that a value of a type takes in the measure of the narrow layout, on each known target.
 function narrowMeasure(mutates laid LaidTypes, name String) returns String
@@ -473,7 +485,7 @@ test 'a record in place keeps its layout inside another, and one in a box is a r
 	laid.addRecord("Texts", fields: "u32 text u32")
 	laid.addRecord("Around", fields: "Texts u8")
 	laid.addRecord("Twice", fields: "u8 Around Chosen u8")
-	table.assertEqStr(across(laid, names: "Inner Outer Owning Holder Chosen Texts Around Twice", say: narrowMeasure), expected: "Inner 4, Outer 12, Owning 16, Holder 32, Chosen 24, Texts 24, Around 32, Twice 72", label: "the measures")
+	table.assertEqStr(across(laid, names: "Inner Outer Owning Holder Chosen Texts Around Twice", say: narrowMeasure), expected: "Inner 4, Outer 12, Owning 16, Holder 32, Chosen 8, Texts 24, Around 32, Twice 56", label: "the measures")
 end 'a record in place keeps its layout inside another, and one in a box is a reference that the measure looks through'
 
 test 'a record that leads back to itself is a reference where it does'
@@ -792,7 +804,7 @@ test 'a part over a type parameter keeps the way that the argument is held'
 	table.assertEqStr(laid.heldAs("HolderText", index: 0), expected: "text", label: "a union over a String")
 	table.assertEqStr(laid.heldAs("HolderRecord", index: 0), expected: "box", label: "a union over a record")
 	table.assertEqStr(laid.heldAs("ChooserRecord", index: 0), expected: "tagged", label: "a union of two records over the parameter")
-	table.assertEqStr(laid.heldAs("ChooserByte", index: 0), expected: "box", label: "a union of two bytes over the parameter")
+	table.assertEqStr(laid.heldAs("ChooserByte", index: 0), expected: "word", label: "a union of two bytes over the parameter")
 end 'a part over a type parameter keeps the way that the argument is held'
 
 test 'a type parameter is bound through three levels, through a tuple, a payload and a box of the type itself'

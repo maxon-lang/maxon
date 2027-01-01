@@ -288,3 +288,81 @@ test 'a place lies within another only where the other admits its whole run of s
 	if spared.liesWithin(sparedPlace(0, high: 1000, least: 65534, most: 65535)) then panic("a place lies within one that refuses the first of its spares")
 	if spared.liesWithin(sparedPlace(0, high: 1000, least: 65533, most: 65534)) then panic("a place lies within one that refuses the last of its spares")
 end 'a place lies within another only where the other admits its whole run of spare words'
+
+// numbersUnion is a union of numbers of 4 bytes at most, which an element keeps as its case index and its payload: a case of
+// first, one of a signed byte, one of a signed pair of bytes, one of a float32 and one that carries nothing.
+function numbersUnion(mutates p ast.Project, name String, first ast.TypeID) returns ast.TypeID
+	let little = ranged(p, name: "{name}I8", low: -128, high: 127)
+	let half = ranged(p, name: "{name}I16", low: -300, high: 300)
+	let cases = ast.CaseInfoList from [caseOf("first", payload: ast.TypeIDList from [first]), caseOf("little", payload: ast.TypeIDList from [little]), caseOf("half", payload: ast.TypeIDList from [half]), caseOf("share", payload: ast.TypeIDList from [p.builtins.fullRangeFloat32Ty]), caseOf("none", payload: ast.TypeIDList.create(0))]
+	return unionOf(p, name: name.clone(), cases: cases, noncopyable: false)
+end 'numbersUnion'
+
+// numbersPlace is the place of an element that is a numbersUnion.
+function numbersPlace(mutates p ast.Project, name String, first ast.TypeID) returns Place
+	let t = numbersUnion(p, name: name.clone(), first: first)
+	return elementPlace(p, t: t)
+end 'numbersPlace'
+
+// elementPlace is the one place of an element of the type t in the narrow layout.
+function elementPlace(p ast.Project, t ast.TypeID) returns Place
+	var tt = ast.TypeSlot.scratch()
+	let map = valueMap(p, tt: tt, t: t, holder: ast.Holder.inElement, purpose: ast.LayoutPurpose.proposed)
+	if map.faults.count() > 0 or map.places.count() != 1 then panic("an element of {map.places.count()} places and {map.faults.count()} faults")
+	return map.places.get(0).clone()
+end 'elementPlace'
+
+function imageText(held ImageCase) returns String
+	let signed = " signed" if held.image.signed else ""
+	let unsigned = " unsigned" if held.unsigned else ""
+	return "case {held.image.caseIndex}: {held.image.bits}{signed} bits at {held.image.shift} past {held.image.indexBits}, from {held.low} to {held.high}{unsigned}"
+end 'imageText'
+
+test 'a union held as its case index and its payload has an image for each case'
+	var p = irProject()
+	let byte = ranged(p, name: "U8", low: 0, high: 255)
+	let place = numbersPlace(p, name: "Numbers", first: byte)
+	var got = ""
+	for held in place.images 'cases'
+		got = "{got}{imageText(held)}\n"
+	end 'cases'
+	let want = "case 0: 8 bits at 32 past 8, from 0 to 255\ncase 1: 8 signed bits at 32 past 8, from -128 to 127\ncase 2: 16 signed bits at 32 past 8, from -300 to 300\ncase 3: 32 bits at 32 past 8, from 0 to 4294967295 unsigned\ncase 4: 0 bits at 32 past 8, from 0 to 0\n"
+	if got != want then panic("the images are\n{got}but they should be\n{want}")
+end 'a union held as its case index and its payload has an image for each case'
+
+test 'a place of images admits the image of a case with a payload within its bounds alone'
+	var p = irProject()
+	let byte = ranged(p, name: "U8", low: 0, high: 255)
+	let place = numbersPlace(p, name: "Numbers", first: byte)
+	// The case index lies in the low byte and the payload 32 bits up: case 0 with 0 and with 255, case 1 with -1, -128 and
+	// 127, case 2 with -300 and 300, and case 4, which has none.
+	for n in [0 as Word, 1095216660480, 1095216660481, 549755813889, 545460846593, 280186486521858, 1288490188802, 4] 'admitted'
+		if not place.admits(n) then panic("{n} is refused")
+	end 'admitted'
+	// A bit above the payload's byte, one between the index and the payload, case 2 with 301 and with -301, a payload
+	// beside the case that has none, and an index past the last case.
+	for n in [1099511627776 as Word, 256, 1292785156098, 280182191554562, 4294967300, 5] 'refused'
+		if place.admits(n) then panic("{n} is admitted")
+	end 'refused'
+end 'a place of images admits the image of a case with a payload within its bounds alone'
+
+test 'a place of images lies within another only where each case has the same image and bounds within the other'
+	var p = irProject()
+	let byte = ranged(p, name: "U8", low: 0, high: 255)
+	let little = ranged(p, name: "Small", low: 0, high: 10)
+	let long = ranged(p, name: "U32", low: 0, high: 4294967295)
+	let wide = numbersPlace(p, name: "Wide", first: byte)
+	let narrow = numbersPlace(p, name: "Bounded", first: little)
+	if not narrow.liesWithin(wide) then panic("a union of narrower bounds does not lie within one of wider")
+	if wide.liesWithin(narrow) then panic("a union of wider bounds lies within one of narrower")
+	// A u32 and a float32 have one image, and every word of the one is a pattern of the other.
+	let integer = numbersPlace(p, name: "Long", first: long)
+	let float = numbersPlace(p, name: "Float", first: p.builtins.fullRangeFloat32Ty)
+	if not integer.liesWithin(float) then panic("a u32 case does not lie within a float32 one")
+	if float.liesWithin(integer) then panic("a float32 case lies within a u32 one")
+	// An image of another width, and a union of another count of cases.
+	if integer.liesWithin(wide) or wide.liesWithin(integer) then panic("a case of 4 bytes and one of 1 are one image")
+	let two = unionOf(p, name: "Two", cases: ast.CaseInfoList from [caseOf("first", payload: ast.TypeIDList from [byte]), caseOf("second", payload: ast.TypeIDList from [byte])], noncopyable: false)
+	let other = elementPlace(p, t: two)
+	if other.liesWithin(wide) or wide.liesWithin(other) then panic("unions of unlike counts of cases lie one within the other")
+end 'a place of images lies within another only where each case has the same image and bounds within the other'
