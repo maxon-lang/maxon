@@ -1,0 +1,48 @@
+// --sanitize has a program compiled into other code than a plain build does, so a lane that is judged by its plain executables
+// builds those of some seeds with it too, and holds what they do to the interpreter's outcome as it holds the plain ones:
+// a report of the sanitizer is a fault of its own.
+
+// standardSanitizedSeedsIn and proofsSanitizedSeedsIn are how many seeds of their lane there are for each one whose executables
+// are built so too.
+let standardSanitizedSeedsIn = 12 as DivisorCount
+
+let proofsSanitizedSeedsIn = 16 as DivisorCount
+
+// A run of at least minSeedsForSanitizedShare seeds whose share takes some of them must have built an executable so: at both
+// shares such a run takes seeds enough that some of their programs run.
+let minSeedsForSanitizedShare = 50 as Count
+
+// Sanitizing is how the seeds of a lane's share are built a second time.
+type Sanitizing
+	// runtime is what those executables link with, which a worker readies before its first seed.
+	var runtime as driver.SharedRuntime
+	// plant is a defect that a test has them compiled with.
+	var plant as driver.TestPlant
+
+	static function none(scratches scratch.Registry.handle) returns Sanitizing
+		return Sanitizing{runtime: driver.SharedRuntime.none(scratches), plant: driver.TestPlant.clean}
+	end 'none'
+end 'Sanitizing'
+
+// readySanitizing prepares the runtime of the second builds, where a seed of the run has one.
+function readySanitizing(mutates options FuzzOptions, mutates errs diag.ErrorList)
+	let sanitizesSome = options.sanitizedSeeds().takesAnyOf(options.first, count: options.count)
+	options.sanitizing.runtime = askedRuntime(options, wanted: sanitizesSome, sanitizes: true, covers: false, keepsTyping: false, errs: errs)
+end 'readySanitizing'
+
+// judgeSanitized builds program with the sanitizer's checks, runs it and fails the seed where it does not agree with outcome,
+// in words that told starts.
+function judgeSanitized(options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, outcome GeneratedRun, told String, mutates tally FuzzTally) throws ast.OutputRefusal
+	let check = try compareNative(options.sanitizing.runtime, program: program, lane: options.lane, outcome: outcome, pins: options.pins, twin: DebugTwin.unbuilt, tally: tally, moves: options.movesOf(seed), plant: options.sanitizing.plant)
+	if check.ran then tally.countSanitized()
+	if check.mismatch != "" then fail(tally, options: options, seed: seed, message: "{told}the executable built with {commandline.sanitizeFlag} fails: {check.mismatch}")
+end 'judgeSanitized'
+
+// builtNoneSanitized is whether the run's share takes seeds of it, its programs ran, and none was built with the
+// sanitizer's checks.
+function builtNoneSanitized(tally FuzzTally, options FuzzOptions) returns bool
+	if tally.sanitizedExecutables > 0 or tally.compared == 0 or options.count < minSeedsForSanitizedShare then return false
+	// A seed that another seed's program stands for, or that the run left for its time, was given no chance to build.
+	if options.beside.isAlone() or not tally.left.ranges.isEmpty() then return false
+	return options.sanitizedSeeds().takesAnyOf(options.first, count: options.count)
+end 'builtNoneSanitized'

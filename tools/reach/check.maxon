@@ -143,7 +143,6 @@ end 'isJudged'
 
 function judgeFunctions(functions FunctionFindings, rows LedgerRows, mutates judgement Judgement)
 	for found in functions 'functions'
-		if not isJudged(found) then continue 'functions'
 		if found.standing.needsVerdict() 'verdict'
 			if not hasRow(rows, key: found.key(), kind: RowKind.wholeFunction) then judgement.failures.push("{whyNeedsVerdict(found)} ({found.path}), and the ledger has no row of it")
 			continue 'functions'
@@ -154,13 +153,29 @@ function judgeFunctions(functions FunctionFindings, rows LedgerRows, mutates jud
 	end 'functions'
 end 'judgeFunctions'
 
-// functionNamed is where the function of the key is among those that check judges.
+// functionNamed is where the function of the key is.
 function functionNamed(functions FunctionFindings, key String) returns Count throws Miss
 	for (i, found) in functions.enumerated() 'functions'
-		if isJudged(found) and found.key() == key then return i
+		if found.key() == key then return i
 	end 'functions'
 	throw Miss.notFound
 end 'functionNamed'
+
+// judgedByKey are the functions that check judges, those of one key as one: a judged run reaches it where it reaches either.
+function judgedByKey(functions FunctionFindings) returns FunctionFindings
+	var keyed = FunctionFindings.create(0)
+	for found in functions 'functions'
+		if not isJudged(found) then continue 'functions'
+		let at = try functionNamed(keyed, key: found.key()) otherwise 'first'
+			keyed.push(found.clone())
+			continue 'functions'
+		end 'first'
+		var twin = (try keyed.get(at) otherwise panic("reach: a function past the last")).clone()
+		twin.joins(found)
+		try keyed.set(at, value: twin) otherwise panic("reach: a function past the last")
+	end 'functions'
+	return keyed
+end 'judgedByKey'
 
 function judgeRows(functions FunctionFindings, rows LedgerRows, path String, mutates judgement Judgement)
 	for row in rows 'rows'
@@ -203,8 +218,9 @@ end 'judgeArmsRow'
 
 function judged(functions FunctionFindings, rows LedgerRows, path String) returns Judgement
 	var judgement = Judgement.start()
-	judgeFunctions(functions, rows: rows, judgement: judgement)
-	judgeRows(functions, rows: rows, path: path, judgement: judgement)
+	let keyed = judgedByKey(functions)
+	judgeFunctions(keyed, rows: rows, judgement: judgement)
+	judgeRows(keyed, rows: rows, path: path, judgement: judgement)
 	return judgement
 end 'judged'
 

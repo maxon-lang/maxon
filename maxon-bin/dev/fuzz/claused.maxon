@@ -2,13 +2,11 @@
 // the function's IR, which the optimizer drops checks by, so each function has a twin of the same body and no clause: its
 // caller, which met the clause by a test of the same words, prints what the twin gives as what the function must give
 // (wantedLine). A clause speaks of constants, of numbers (a parameter, a narrow or a whole field) and of counts (an array's, a
-// text's, a field's), and the arguments leave it no room, or a little. The bodies read, add and compare on both sides of
+// text's, a field's), of a field of a field too, and the arguments leave it no room, or a little. The bodies read, add and
+// compare on both sides of what the clause proves, and beside a field of a field the other fields of its records, each past
 // what the clause proves.
 
 let clausedName = "clausedCalls"
-
-// clausedSeedOffset keeps the draws of these functions apart from those of the seed's other parts.
-let clausedSeedOffset = 715827883 as Count
 
 // clausedFormsEach is how many times a program has a function of each form.
 let clausedFormsEach = 2 as Count
@@ -47,6 +45,9 @@ enum ClausedForm
 	apart
 	// floor is a signed field and a constant, and the field and a number.
 	floor
+	// nested is a field of a field: a number through a record held in place or through a box, or the count of an array
+	// through a box, since no record held in place has an array.
+	nested
 end 'ClausedForm'
 
 // ClausedRoot is what the count of a clause is the count of, by how a parameter of it is declared.
@@ -54,12 +55,14 @@ enum ClausedRoot
 	array = "xs Counts"
 	text = "text String"
 	field = "holder Holder"
+	nested = "shelf ClauseShelf"
 
 	function count() returns String
 		return match self 'root'
 			array gives "xs.count()"
 			text gives "text.byteLength()"
 			field gives "holder.items.count()"
+			nested gives "shelf.box.items.count()"
 		end 'root'
 	end 'count'
 
@@ -68,8 +71,18 @@ enum ClausedRoot
 			array gives "clauseRead(xs, at: {at})"
 			text gives "clauseByte(text, at: {at})"
 			field gives "clauseRead(holder.items, at: {at})"
+			nested gives "clauseRead(shelf.box.items, at: {at})"
 		end 'root'
 	end 'read'
+
+	// readsAt are the reads at the index at of what is counted and of the arrays that stand beside it, each of one element.
+	function readsAt(at String) returns StringList
+		var reads = [self.read(at)] as StringList
+		if self == ClausedRoot.nested 'beside'
+			reads.append(["clauseRead(shelf.box.spare, at: {at})", "clauseRead(shelf.other.items, at: {at})", "clauseRead(shelf.loose, at: {at})"] as StringList)
+		end 'beside'
+		return reads
+	end 'readsAt'
 
 	// made is the declaration of a value with count elements.
 	function made(count Count, salt Count) returns String
@@ -77,6 +90,7 @@ enum ClausedRoot
 			array gives "{kwLet} xs = fresh({count}, salt: {salt})"
 			text gives "{kwLet} text = {quoted("abcdefghijklmnop".sliceBytes(0, endPos: count))}"
 			field gives "{kwLet} holder = Holder.make(fresh({count}, salt: {salt}))"
+			nested gives "{kwLet} shelf = ClauseShelf.make({count}, at: {count}, items: fresh({count}, salt: {salt}))"
 		end 'root'
 	end 'made'
 
@@ -92,6 +106,8 @@ enum ClausedPlace
 	small
 	narrow
 	wide
+	nestedInPlace
+	nestedBoxed
 
 	function param() returns String
 		return match self 'place'
@@ -99,6 +115,8 @@ enum ClausedPlace
 			small gives "at Small"
 			narrow or
 			wide gives "cell ClauseCell"
+			nestedInPlace gives "nest ClauseNest"
+			nestedBoxed gives "stand ClauseShelf"
 		end 'place'
 	end 'param'
 
@@ -108,15 +126,20 @@ enum ClausedPlace
 			small gives "at"
 			narrow gives "cell.narrow"
 			wide gives "cell.wide"
+			nestedInPlace gives "nest.cell.at"
+			nestedBoxed gives "stand.box.at"
 		end 'place'
 	end 'written'
 
-	function made(value Count) returns String
+	// made is the declaration of a value whose place holds value, and every field beside it past.
+	function made(value Count, past Count) returns String
 		return match self 'place'
 			whole gives "{kwLet} at = idx({value})"
 			small gives "{kwLet} at = {value} {kwAs} Small"
 			narrow gives "{kwLet} cell = ClauseCell.make(-1, narrow: {value}, wide: {clausedFar})"
 			wide gives "{kwLet} cell = ClauseCell.make(-1, narrow: 200, wide: {value})"
+			nestedInPlace gives "{kwLet} nest = ClauseNest.make({past}, cell: ClauseInner.make({past}, at: {value}, last: {past}), tail: {past})"
+			nestedBoxed gives "{kwLet} stand = ClauseShelf.make({past}, at: {value}, items: fresh(1, salt: 1))"
 		end 'place'
 	end 'made'
 
@@ -126,8 +149,22 @@ enum ClausedPlace
 			small gives "at: at"
 			narrow or
 			wide gives "cell: cell"
+			nestedInPlace gives "nest: nest"
+			nestedBoxed gives "stand: stand"
 		end 'place'
 	end 'argument'
+
+	// besides are the numbers that stand beside the place in its records.
+	function besides() returns StringList
+		return match self 'place'
+			whole or
+			small or
+			narrow or
+			wide gives StringList.create(0)
+			nestedInPlace gives ["nest.cell.first", "nest.cell.last", "nest.lead", "nest.tail"] as StringList
+			nestedBoxed gives ["stand.box.first", "stand.other.at", "stand.mid"] as StringList
+		end 'place'
+	end 'besides'
 end 'ClausedPlace'
 
 type ClausedGen
@@ -138,7 +175,7 @@ type ClausedGen
 	var made as Count
 
 	static function new(seed Count) returns ClausedGen
-		return ClausedGen{rng: Rand.new((seed mod maxWord) + clausedSeedOffset), out: StringList.create(0), calls: StringList.create(0), made: 0}
+		return ClausedGen{rng: Rand.new((seed mod maxWord) + ProofPart.claused.rawValue), out: StringList.create(0), calls: StringList.create(0), made: 0}
 	end 'new'
 
 	function declarations(mutates self)
@@ -156,6 +193,11 @@ type ClausedGen
 		self.out.push("{tabs(1)}{kwEnd} 'make'")
 		self.out.push("{kwEnd} 'ClauseCell'")
 		self.out.push("")
+		// A record of numbers and of such records is held in place, and one with an array is a box.
+		self.record("ClauseInner", fields: ["first Count", "at Count", "last Count"] as StringList, params: ["first Count", "at Count", "last Count"] as StringList, values: "first: first, at: at, last: last")
+		self.record("ClauseNest", fields: ["lead Count", "cell ClauseInner", "tail Count"] as StringList, params: ["lead Count", "consumes cell ClauseInner", "tail Count"] as StringList, values: "lead: lead, cell: cell, tail: tail")
+		self.record("ClauseBox", fields: ["first Count", "at Count", "spare Counts", "items Counts"] as StringList, params: ["first Count", "at Count", "consumes items Counts"] as StringList, values: "first: first, at: at, spare: fresh(1, salt: 3), items: items")
+		self.record("ClauseShelf", fields: ["other ClauseBox", "mid Count", "box ClauseBox", "loose Counts"] as StringList, params: ["past Count", "at Count", "consumes items Counts"] as StringList, values: "other: ClauseBox.make(past, at: past, items: fresh(1, salt: 1)), mid: past, box: ClauseBox.make(past, at: at, items: items), loose: fresh(1, salt: 2)")
 		self.helper("clauseRead(xs Counts, at Count) {kwReturns} Count", gives: "{kwTry} xs.get(at) {kwOtherwise} 7")
 		self.helper("clauseByte(text String, at Count) {kwReturns} Count", gives: "text.byteAt(at) {kwAs} Count {kwIf} at < text.byteLength() {kwElse} 7")
 		self.helper("clauseUp(at Count, by Count) {kwReturns} Count", gives: "{kwTry} at + by {kwOtherwise} {clausedFar}")
@@ -165,6 +207,23 @@ type ClausedGen
 		self.helper("clauseMix(h ClauseWord, v ClauseWord) {kwReturns} ClauseWord", gives: "({kwTry} h * 3 {kwOtherwise} 5) {kwXor} v")
 		self.helper("clauseOrder(a ClauseWord, b ClauseWord) {kwReturns} ClauseWord", gives: "1 {kwIf} a <= b {kwElse} 2")
 	end 'declarations'
+
+	// record declares a type of fields, whose `make` takes params and builds it of values.
+	function record(mutates self, name String, fields StringList, params StringList, values String)
+		self.out.push("{kwType} {name}")
+		for field in fields 'fields'
+			let parts = field.split(" ")
+			let held = try parts.get(0) otherwise panic("fuzz: a field of no name")
+			let ty = try parts.get(1) otherwise panic("fuzz: a field of no type")
+			self.out.push("{tabs(1)}{kwVar} {held} {kwAs} {ty}")
+		end 'fields'
+		self.out.push("")
+		self.out.push("{tabs(1)}{kwStatic} {kwFunction} make({params.joined(separator: ", ")}) {kwReturns} {name}")
+		self.out.push("{tabs(2)}{kwReturn} {name}{braced(values)}")
+		self.out.push("{tabs(1)}{kwEnd} 'make'")
+		self.out.push("{kwEnd} '{name}'")
+		self.out.push("")
+	end 'record'
 
 	function helper(mutates self, head String, gives String)
 		let parts = head.split("(")
@@ -223,14 +282,23 @@ type ClausedGen
 		self.calls.push("{tabs(1)}clausedCall{number}()")
 	end 'twins'
 
+	// stepsBelow are the reads and comparisons of a body at indexes that a clause proves by a number below limit, each written
+	// between head and tail, and then the reads at the last of them.
+	function stepsBelow(mutates self, root ClausedRoot, limit Count, head String, tail String) returns StringList
+		var steps = StringList.create(0)
+		for _ in 0 upto self.stepCount() 'steps'
+			let at = "{head}{self.near(limit)}{tail}"
+			steps.push("clauseLess({at}, b: {root.count()})" if self.rng.chance(30) else root.read(at))
+		end 'steps'
+		let last = try limit - 1 otherwise panic("fuzz: a clause that proves no index")
+		steps.append(root.readsAt("{head}{last}{tail}"))
+		return steps
+	end 'stepsBelow'
+
 	function roomForm(mutates self, root ClausedRoot)
 		let count = self.rng.atLeast(clausedCountLeast, extra: clausedCountExtra)
 		let least = try count - self.rng.pick(clausedRoomExtra) otherwise panic("fuzz: an array of less than its least")
-		var steps = StringList.create(0)
-		for _ in 0 upto self.stepCount() 'steps'
-			let near = self.near(least)
-			steps.push("clauseLess({near}, b: {root.count()})" if self.rng.chance(30) else root.read("{near}"))
-		end 'steps'
+		let steps = self.stepsBelow(root, limit: least, head: "", tail: "")
 		let clause = "{root.count()} >= {least}"
 		self.twins([root.rawValue.clone()], clauses: [clause.clone()], steps: steps, result: "Count", setup: [root.made(count, salt: self.rng.pick(9))], tests: [clause.clone()], arguments: [root.argument()])
 	end 'roomForm'
@@ -242,18 +310,18 @@ type ClausedGen
 		let value = try count - above - self.rng.pick(clausedRoomExtra) otherwise 0
 		let at = place.written()
 		let index = "{at} {kwAs} Count"
-		var steps = StringList.create(0)
-		for _ in 0 upto self.stepCount() 'steps'
-			let up = "clauseUp({index}, by: {self.near(above)})"
-			steps.push("clauseLess({up}, b: {root.count()})" if self.rng.chance(30) else root.read(up))
-		end 'steps'
+		var steps = self.stepsBelow(root, limit: above, head: "clauseUp({index}, by: ", tail: ")")
+		for beside in place.besides() 'beside'
+			steps.push(root.read(beside))
+		end 'beside'
 		let bound = "limit" if through else root.count()
 		var clauses = ["{at} + {above} <= {bound}"] as StringList
 		// A `<` asks that both sides have one type.
-		let isCount = place == ClausedPlace.whole or place == ClausedPlace.wide
+		let isCount = place != ClausedPlace.small and place != ClausedPlace.narrow
 		if above == 1 and isCount and self.rng.chance(50) then clauses = ["{at} < {bound}"] as StringList
 		var params = [root.rawValue.clone(), place.param()] as StringList
-		var setup = [root.made(count, salt: self.rng.pick(9)), place.made(value)] as StringList
+		let past = try count + self.rng.pick(clausedRoomExtra) otherwise panic("fuzz: a count past memory")
+		var setup = [root.made(count, salt: self.rng.pick(9)), place.made(value, past: past)] as StringList
 		var arguments = [root.argument(), place.argument()] as StringList
 		if through 'through'
 			clauses.push("limit <= {root.count()}")
@@ -295,6 +363,15 @@ type ClausedGen
 		self.twins(["cell ClauseCell", "high ClauseLow"], clauses: clauses, steps: steps, result: "ClauseWord", setup: setup, tests: clauses, arguments: ["cell", "high: high"])
 	end 'floorForm'
 
+	function nestedForm(mutates self)
+		if self.rng.chance(34) 'counted'
+			self.roomForm(ClausedRoot.nested)
+			return
+		end 'counted'
+		let place = ClausedPlace.nestedInPlace if self.rng.chance(50) else ClausedPlace.nestedBoxed
+		self.belowForm(chosen(self.rng, from: ClausedRoot.allCases), place: place, through: false)
+	end 'nestedForm'
+
 	function form(mutates self, form ClausedForm)
 		let root = chosen(self.rng, from: ClausedRoot.allCases)
 		let place = chosen(self.rng, from: ClausedPlace.allCases)
@@ -304,6 +381,7 @@ type ClausedGen
 			between then self.belowForm(root, place: place, through: true)
 			apart then self.apartForm()
 			floor then self.floorForm()
+			nested then self.nestedForm()
 		end 'forms'
 	end 'form'
 end 'ClausedGen'

@@ -52,8 +52,11 @@ type WorkerRun
 	// outlived is empty, or says that part of the process tree of a worker that was ended is still there.
 	var outlived as String
 
-	static function ofExit(consumes output String, said String) returns WorkerRun
-		return WorkerRun{output: output, said: said.clone(), death: "internal compiler error: {table.blankTrimmed(said, fromStart: true, fromEnd: true)}", overran: false, seen: NamedSeed.unnamed, outlived: ""}
+	// ofExit is a worker that ended by itself, ended being how, which is all there is to say of one that wrote nothing.
+	static function ofExit(consumes output String, said String, ended String = "ended") returns WorkerRun
+		let wrote = table.blankTrimmed(said, fromStart: true, fromEnd: true)
+		let what = "the worker {ended} and wrote nothing on standard error" if wrote == "" else wrote.clone()
+		return WorkerRun{output: output, said: said.clone(), death: "internal compiler error: {what}", overran: false, seen: NamedSeed.unnamed, outlived: ""}
 	end 'ofExit'
 
 	static function ofLostStatus(consumes output String) returns WorkerRun
@@ -64,6 +67,9 @@ type WorkerRun
 		return WorkerRun{output: output, said: "", death: death, overran: true, seen: seen, outlived: outlived}
 	end 'ofOverrun'
 end 'WorkerRun'
+
+// outputHeldEnd is how a worker ended whose output something else held, so that no status of its was read.
+let outputHeldEnd = "ended while another process held its output"
 
 // WorkerRefusal is a worker that could not be run, which is no seed's fault.
 union WorkerRefusal implements Error
@@ -137,18 +143,21 @@ type RecordWatch
 	end 'stalled'
 end 'RecordWatch'
 
-// WaitedWorker is what the wait for a worker came to: its exit, an end that the wait's deadline made, with what outlived it
-// where something did, or a status that was lost. It is unwaited before the worker has been waited for.
+// WaitedWorker is what the wait for a worker came to: its exit, with no status where something else held its output, an end
+// that the wait's deadline made, with what outlived it where something did, or a status that was lost. It is unwaited before
+// the worker has been waited for.
 union WaitedWorker
 	unwaited
-	exited
+	exited(status TerminationStatus)
+	outputHeld
 	ended(outlived String)
 	lost
 
 	function isUnwaited() returns bool
 		return match self 'worker'
 			unwaited gives true
-			exited gives false
+			exited(_) gives false
+			outputHeld gives false
 			ended(_) gives false
 			lost gives false
 		end 'worker'
@@ -159,12 +168,12 @@ end 'WaitedWorker'
 // deadline, or by a start that failed after the child ran, which is a worker that was not run.
 function waitedFor(mutates worker StreamingSubprocess, withinMs Count) returns WaitedWorker throws WorkerRefusal
 	let bound = try withinMs as WaitDeadlineMs otherwise panic("fuzz: a wait of {withinMs} ms is no deadline")
-	_ = try worker.wait(WaitDeadline.within(bound)) otherwise (e) 'unexited'
+	let status = try worker.wait(WaitDeadline.within(bound)) otherwise (e) 'unexited'
 		match e 'refusal'
 			timeout then return WaitedWorker.ended("")
 			treeNotEnded(cause, _, _, left) then return try unendedWorker(cause, outlived: driver.survivorsNote(toolchild.leftReason(left)), refusal: e.displayReason())
 			statusLost then return WaitedWorker.lost
-			outputHeld then return WaitedWorker.exited
+			outputHeld then return WaitedWorker.outputHeld
 			outputTooLong or
 			executableNotFound or
 			foundRelativeToWorkingDirectory or
@@ -175,7 +184,7 @@ function waitedFor(mutates worker StreamingSubprocess, withinMs Count) returns W
 			inputTooLarge then throw WorkerRefusal.unrunnable(e.displayReason())
 		end 'refusal'
 	end 'unexited'
-	return WaitedWorker.exited
+	return WaitedWorker.exited(status)
 end 'waitedFor'
 
 function unendedWorker(cause TreeEndCause, outlived String, refusal String) returns WaitedWorker throws WorkerRefusal
@@ -275,7 +284,8 @@ function watchedRun(executable Executable, arguments StringArray, record String,
 	worker.release()
 	match consumes waited 'waited'
 		unwaited then panic("fuzz: a worker that was not waited for has no end")
-		exited then return WorkerRun.ofExit(streams.output.clone(), said: streams.said)
+		exited(status) then return WorkerRun.ofExit(streams.output.clone(), said: streams.said, ended: target.endWords(status))
+		outputHeld then return WorkerRun.ofExit(streams.output.clone(), said: streams.said, ended: outputHeldEnd)
 		ended(outlived) then return WorkerRun.ofOverrun(streams.output.clone(), death: "the worker {reason} and was ended{outlived}", seen: seen, outlived: outlived.clone())
 		lost then return WorkerRun.ofLostStatus(streams.output.clone())
 	end 'waited'

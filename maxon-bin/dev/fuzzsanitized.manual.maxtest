@@ -1,0 +1,64 @@
+// Manual: a runtime with the sanitizer's checks is built, and executables on it, which takes seconds.
+//
+// The second build of a lane's share is what sees a fault that the plain executable does not show.
+
+// shareSeedWithin is how many seeds are enough to meet one of each lane's share.
+let shareSeedWithin = 1000 as Count
+
+function firstSharedSeed(options FuzzOptions) returns Count
+	for seed in 1 upto shareSeedWithin 'seeds'
+		if options.sanitizedSeeds().takes(seed) then return seed
+	end 'seeds'
+	panic("fuzz: the {options.lane.name} lane builds the executables of no seed with {commandline.sanitizeFlag}")
+end 'firstSharedSeed'
+
+// SharedJudge judges a program that reads an element of an array as a lane judges the program of one seed, on runtimes and
+// libraries that both lanes take.
+type SharedJudge
+	var options as FuzzOptions
+	var shared as driver.SharedRuntime
+	var libraries as driver.FixLibraries
+
+	static function prepared(mutates process driver.TestProcess, found SharedDifferences.handle) returns SharedJudge
+		var options = checkingOptions(process, lane: FuzzLane.standard, found: found)
+		options.native = true
+		options.count = 1
+		options.first = firstSharedSeed(options)
+		var errs = diag.ErrorList.create(0)
+		let shared = nativeRuntime(options, errs: errs)
+		readySanitizing(options, errs: errs)
+		requireNoRuntimeErrors(errs)
+		let libraries = workerLibraries(options)
+		return SharedJudge{options: options, shared: shared, libraries: libraries}
+	end 'prepared'
+
+	// judged is the tally of the first seed of the lane's share, whose second build is compiled with plant.
+	function judged(mutates self, lane FuzzLane, plant driver.TestPlant) returns FuzzTally
+		options.lane = lane
+		options.first = firstSharedSeed(options)
+		options.sanitizing.plant = plant.clone()
+		var one = FuzzTally.ofSeed(0)
+		let program = dev.fuzz.GeneratedProgram.oneFile(driver.elementReadSource.clone())
+		try judgeGeneratedProgram(options, seed: options.first, program: program, libraries: libraries, shared: shared, tally: one) otherwise panic("fuzz: seed {options.first} cannot be written out")
+		let repeats = fuzzRerunNote(options, first: options.first, count: 1)
+		if not repeats.contains("{fuzzSeedFlag}{options.first} {fuzzCountFlag}1 ") or not repeats.contains(fuzzNativeFlag) then panic("fuzz: the line of a failed seed does not repeat it: {repeats}")
+		return one
+	end 'judged'
+end 'SharedJudge'
+
+test 'a seed of the share fails standard and proofs where only its sanitized executable shows the fault'
+	var process = driver.TestProcess.start()
+	let differences = spawn SharedDifferences.create()
+	let planted = driver.TestPlant.planted(driver.Plant.accessPlant(driver.AccessPlant.elementRead))
+	var judge = SharedJudge.prepared(process, found: differences.handle)
+	for lane in [FuzzLane.standard, FuzzLane.proofs] 'lanes'
+		let clean = judge.judged(lane, plant: driver.TestPlant.clean)
+		if clean.failures != 0 or clean.sanitizedExecutables != 1 then panic("fuzz: with nothing planted the {lane.name} lane fails {clean.failures} seeds and builds {clean.sanitizedExecutables} executables with the sanitizer's checks: {clean.failedWith.joined(separator: driver.newlineText)}")
+		let faulted = judge.judged(lane, plant: planted)
+		let said = faulted.failedWith.joined(separator: driver.newlineText)
+		if faulted.failures != 1 or not said.contains("the executable built with {commandline.sanitizeFlag} fails: ") or not said.contains(driver.sanitizerReportStart) then panic("fuzz: a read past a count, planted in the sanitized executable of the {lane.name} lane, is answered: {said}")
+	end 'lanes'
+	differences.stop()
+	removeKept(judge.options.record)
+	process.ended()
+end 'a seed of the share fails standard and proofs where only its sanitized executable shows the fault'

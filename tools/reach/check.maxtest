@@ -115,12 +115,34 @@ test 'unreached arms that differ from the ledger are listed and fail nothing'
 	try Expect.equal(more.differences.joined(separator: "; "), expected: "opt.tsv:3: the row says 1 arms of opt:half that no judged run reaches, and the measure finds 2")
 end 'unreached arms that differ from the ledger are listed and fail nothing'
 
+// requireNeedsRow requires that the function of opt of the name, which only programs that nothing judges reach, fails
+// without a row of it and passes with one.
+function requireNeedsRow(consumes only FunctionFinding, name String) throws TestFailure
+	let without = judgementOf([only.clone()], rows: noRows())
+	try Expect.equal(without.failures.joined(separator: "; "), expected: "only programs that nothing judges reach opt:{name} (maxon-bin/opt/{name}.maxon), and the ledger has no row of it")
+	try expectNothing(judgementOf([only], rows: ["opt:{name}\tfunction\treason: nothing judges it\t-"]))
+end 'requireNeedsRow'
+
 test 'a function of opt that only programs that nothing judges reach needs a row, as one that no seed reaches does'
-	let quiet = found("quiet", standing: Standing.unjudged, arms: [Standing.unjudged])
-	let judgement = judgementOf([quiet.clone()], rows: noRows())
-	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "only programs that nothing judges reach opt:quiet (maxon-bin/opt/quiet.maxon), and the ledger has no row of it")
-	try expectNothing(judgementOf([quiet], rows: ["opt:quiet\tfunction\treason: nothing judges it\t-"]))
+	try requireNeedsRow(found("quiet", standing: Standing.unjudged, arms: [Standing.unjudged]), name: "quiet")
+	// The library's own compiles reaching it too changes nothing.
+	try requireNeedsRow(found("shared", standing: standingOf(true, present: ByLanes.unjudged, tests: false, counted: false)), name: "shared")
 end 'a function of opt that only programs that nothing judges reach needs a row, as one that no seed reaches does'
+
+test 'two functions of one key are judged as one, which is reached where either is'
+	let half = [found("twin", standing: Standing.nothing), found("twin", standing: Standing.seeds, reachedBy: [blockOf("standard", block: 1, first: 1)])]
+	try expectNothing(judgementOf(half.clone(), rows: noRows()))
+	let rowed = judgementOf(half, rows: ["opt:twin\tfunction\treason: none\t-"])
+	try Expect.equal(rowed.failures.joined(separator: "; "), expected: "opt.tsv:3: judged runs reach opt:twin, so take the row out: standard block 1, seeds 1 to 50")
+	let neither = [found("twin", standing: Standing.nothing), found("twin", standing: Standing.libraryAlone)]
+	try Expect.equal(judgementOf(neither.clone(), rows: noRows()).failures.count(), expected: 1)
+	try expectNothing(judgementOf(neither, rows: ["opt:twin\tfunction\treason: none\t-"]))
+end 'two functions of one key are judged as one, which is reached where either is'
+
+test 'the arms of two functions of one key are counted together'
+	let twins = [found("twin", standing: Standing.seeds, arms: [Standing.nothing]), found("twin", standing: Standing.seeds, arms: [Standing.nothing, Standing.seeds])]
+	try expectNothing(judgementOf(twins, rows: ["opt:twin\tarms\treason: none\t2"]))
+end 'the arms of two functions of one key are counted together'
 
 function ledgerRefusal(text String) returns String
 	let rows = try ledgerRows(text, path: "opt.tsv") otherwise (error) 'refused'

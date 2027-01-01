@@ -20,6 +20,48 @@ function isOneSeedIn(seed Count, of DivisorCount) returns bool
 	return spreadHash((seed mod 0x100000000) as HashValue) mod (try of as HashValue otherwise panic("fuzz: a share of the seeds past a hash")) == 0
 end 'isOneSeedIn'
 
+// ChosenSeeds are the seeds of a run that something is done for which is not done for every seed, a fact of each seed alone.
+union ChosenSeeds
+	none
+	// multiplesOf are the seeds that divisor divides.
+	multiplesOf(divisor DivisorCount)
+	// oneIn is one seed in divisor, as isOneSeedIn draws them.
+	oneIn(divisor DivisorCount)
+
+	function takes(seed Count) returns bool
+		return match self 'seeds'
+			none gives false
+			multiplesOf(divisor) gives seed mod (divisor as Count) == 0
+			oneIn(divisor) gives isOneSeedIn(seed, of: divisor)
+		end 'seeds'
+	end 'takes'
+
+	// takesAnyOf is whether one of the seeds from first, count of them, is taken.
+	function takesAnyOf(first Count, count Count) returns bool
+		for at in 0 upto count 'seeds'
+			let seed = try first + at otherwise panic("fuzz: the seeds pass the largest number")
+			if self.takes(seed) then return true
+		end 'seeds'
+		return false
+	end 'takesAnyOf'
+
+	function divisor() returns DivisorCount throws driver.Miss
+		return match self 'seeds'
+			none throws driver.Miss.notFound
+			multiplesOf(divisor) gives divisor
+			oneIn(divisor) gives divisor
+		end 'seeds'
+	end 'divisor'
+
+	function isAny() returns bool
+		return match self 'seeds'
+			none gives false
+			multiplesOf(_) gives true
+			oneIn(_) gives true
+		end 'seeds'
+	end 'isAny'
+end 'ChosenSeeds'
+
 // ComparedChecks are which checks of the seed in hand are compared: none, every one, or those that can pay a comparison that is
 // owed, which are the ones that find no error in a program that stands beside no seed's main one.
 enum ComparedChecks

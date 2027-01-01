@@ -1,0 +1,125 @@
+// The part of a proof program that makes records with an array, makes them again under an `if` and reads them behind it. With
+// --sanitize the optimizer follows the dropped box into what the `if` passes on, before it makes slots of a box (behinddrops.maxon
+// in opt). The generator writes what each call must give (wantedLine).
+
+let remadeName = "remadeRecords"
+
+let remadeLengthExtra = 4 as Count
+
+let remadeSaltExtra = 50 as Count
+
+let remadeNumbers = 1000 as Count
+
+let remadePairPercent = 50 as Count
+
+// RemadeRead is what is read of a record behind the `if`.
+enum RemadeRead
+	tag
+	count
+	element
+end 'RemadeRead'
+
+typealias RemadeReads = Array with RemadeRead
+
+// RemadeRecord is one variable of the function, by the array that it is made with before the `if` and the one under it.
+type RemadeRecord
+	var name as String
+	var first as FreedArray
+	var second as FreedArray
+	var reads as RemadeReads
+
+	static function new(mutates rng Rand, consumes name String) returns RemadeRecord
+		let first = remadeArray(rng)
+		let second = remadeArray(rng)
+		var reads = RemadeReads.create(0)
+		let order = rng.shuffled(RemadeRead.allCases.count())
+		for i in 0 upto rng.atLeast(1, extra: order.count()) 'reads'
+			let at = try order.get(i) otherwise panic("fuzz: a read past the last")
+			reads.push(try RemadeRead.allCases.get(at) otherwise panic("fuzz: a read past the last"))
+		end 'reads'
+		return RemadeRecord{name: name, first: first, second: second, reads: reads}
+	end 'new'
+
+	function declared() returns String
+		return "{kwVar} {name} = Self{openBrace}tag: n, items: {first.made()}{closeBrace}"
+	end 'declared'
+
+	function assigned() returns String
+		return "{name} = Self{openBrace}tag: {name}.items.count(), items: {second.made()}{closeBrace}"
+	end 'assigned'
+
+	// shown is what the function prints of the record, after the statements that it puts in body.
+	function shown(mutates body StringList) returns StringList
+		var out = StringList.create(0)
+		for read in reads 'reads'
+			if read == RemadeRead.element then body.push("{kwLet} {name}Element = {kwTry} {name}.items.get(0) {kwOtherwise} 0")
+			let text = match read 'read'
+				tag gives "{name}.tag"
+				count gives "{name}.items.count()"
+				element gives "{name}Element"
+			end 'read'
+			out.push(braced(text))
+		end 'reads'
+		return out
+	end 'shown'
+
+	// gives are the numbers that the record shows, made again or not, of a call with n.
+	function gives(again bool, n Count) returns StringList
+		let words = second.words() if again else first.words()
+		var out = StringList.create(0)
+		for read in reads 'reads'
+			match read 'read'
+				tag then out.push("{first.length if again else n}")
+				count then out.push("{words.count()}")
+				element then out.push("{try words.get(0) otherwise panic("fuzz: an array of no element")}")
+			end 'read'
+		end 'reads'
+		return out
+	end 'gives'
+end 'RemadeRecord'
+
+typealias RemadeRecords = Array with RemadeRecord
+
+function remadeArray(mutates rng Rand) returns FreedArray
+	return FreedArray.make(rng.atLeast(1, extra: remadeLengthExtra), salt: rng.pick(remadeSaltExtra))
+end 'remadeArray'
+
+// remadeText declares the record, its function and `remadeRecords`, which calls it once to make the records again and once not.
+function remadeText(seed Count) returns String
+	var rng = Rand.new((seed mod maxWord) + ProofPart.remade.rawValue)
+	var records = RemadeRecords.create(0)
+	records.push(RemadeRecord.new(rng, name: "kept"))
+	if rng.chance(remadePairPercent) then records.push(RemadeRecord.new(rng, name: "other"))
+	// onOne is whether the `if` is taken where the function is given 1, and not where it is given 0.
+	let onOne = rng.chance(50)
+	var body = StringList.create(0)
+	var assigned = StringList.create(0)
+	for record in records 'made'
+		body.push(record.declared())
+		assigned.push(record.assigned())
+	end 'made'
+	body.append(block("{kwIf} up {"==" if onOne else "!="} 1 'again'", label: "again", body: assigned))
+	var shown = StringList.create(0)
+	for record in records 'shown'
+		shown.append(record.shown(body))
+	end 'shown'
+	body.push(printedText(shown.joined(separator: " ")))
+	let fields = ["{kwExport} {kwVar} tag {kwAs} Count", "{kwExport} {kwVar} items {kwAs} Counts"] as StringList
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: typeWithFunctions("RemadeList", fields: fields, functions: block("{kwStatic} {kwFunction} remade(up Count, n Count)", label: "remade", body: body)))
+	let oneFirst = rng.chance(50)
+	// Read out of an array, what a call is given is no constant that a copy of the function could fold.
+	var calls = ["{kwLet} ups = [{"1, 0" if oneFirst else "0, 1"}] {kwAs} Counts"] as StringList
+	for call in 0 upto 2 'calls'
+		let n = rng.pick(remadeNumbers)
+		let again = (oneFirst == (call == 0)) == onOne
+		var wanted = StringList.create(0)
+		for record in records 'gives'
+			wanted.append(record.gives(again, n: n))
+		end 'gives'
+		calls.push("{kwLet} up{call} = {kwTry} ups.get({call}) {kwOtherwise} 0")
+		calls.append(heldToLine(wanted.joined(separator: " "), shown: ["RemadeList.remade(up{call}, n: {n})"]))
+	end 'calls'
+	eitherDeclared(out, lines: block("{kwFunction} {remadeName}()", label: remadeName, body: calls))
+	return out.joined(separator: "\n")
+end 'remadeText'

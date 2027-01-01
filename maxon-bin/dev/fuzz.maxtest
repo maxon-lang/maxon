@@ -1497,6 +1497,18 @@ function dyingRun(record String, count Count) returns WorkerRun throws WorkerRef
 	return try plantedRun(record, count: count, arguments: ["-zzz"], limits: WorkerLimits.of(plantedSetupLimitMs, seedMs: plantedSetupLimitMs))
 end 'dyingRun'
 
+test 'a worker that exits and writes nothing fails its seed with how it ended'
+	let record = recordDirectory("record-silent")
+	let run = try plantedRun(record, count: 1, arguments: sleepingFor(0), limits: WorkerLimits.of(plantedSetupLimitMs, seedMs: plantedSetupLimitMs)) otherwise panic("fuzz: the sleeper cannot be run")
+	Expect.equal(run.death, expected: "internal compiler error: the worker exited with 0 and wrote nothing on standard error")
+	removeKept(record)
+end 'a worker that exits and writes nothing fails its seed with how it ended'
+
+test 'a worker whose output something else held, and that wrote nothing, fails its seed with that'
+	let run = WorkerRun.ofExit("", said: " \n", ended: outputHeldEnd)
+	Expect.equal(run.death, expected: "internal compiler error: the worker ended while another process held its output and wrote nothing on standard error")
+end 'a worker whose output something else held, and that wrote nothing, fails its seed with that'
+
 function hangingRun(record String, count Count) returns WorkerRun throws WorkerRefusal
 	return try plantedRun(record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
 end 'hangingRun'
@@ -1908,6 +1920,19 @@ test 'an executable past its deadline is noted and faulted by no lane, and any o
 	if settledSeed(options, seed: 1, one: one, tally: tally) != "" or tally.failures != 1 then panic("fuzz: a seed that failed is handed to the supervisor as an overrun")
 	process.ended()
 end 'an executable past its deadline is noted and faulted by no lane, and any other failure of its seed is judged at once'
+
+test 'a seed whose sanitized executable is past its deadline is handed over saying that build hung'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("sanitized-overrun")
+	var one = FuzzTally.ofSeed(0)
+	_ = generatedExecution(driver.ExecutableRun.timedOut("timed out"), exe: "program", tally: one, subject: sanitizedReportSubject())
+	var tally = FuzzTally.new()
+	let handed = settledSeed(options, seed: 7, one: one, tally: tally)
+	Expect.contains(handed, needle: "{workerOverran}7 the executable built with {commandline.sanitizeFlag} ran past its deadline of ")
+	removeKept(options.record)
+	process.ended()
+end 'a seed whose sanitized executable is past its deadline is handed over saying that build hung'
 
 test 'the line that fails a second run names what the first run overran'
 	let overrun = OverrunSeed.make(7, what: "the worker was ended")
