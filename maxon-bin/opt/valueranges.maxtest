@@ -609,11 +609,11 @@ test 'an operation with no check, or that a flag says was proved, says nothing o
 	end 'proofs'
 end 'an operation with no check, or that a flag says was proved, says nothing of its operands'
 
-// rest is left less right in the entry block, under a check of the difference where checked says so.
-function rest(mutates s FitStart, left ir.Reg, right ir.Reg, checked bool) returns ir.Reg
+// rest is left less right in the entry block, under a check of the difference, read as unsigned says, where checked says so.
+function rest(mutates s FitStart, left ir.Reg, right ir.Reg, checked bool, unsigned bool = true) returns ir.Reg
 	let failure = sumsFailure(s.b) if checked else ir.noBlock
 	let less = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: left, right: right, unsigned: true, fail: failure))
+	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: left, right: right, unsigned: unsigned, fail: failure))
 	return less
 end 'rest'
 
@@ -1344,19 +1344,25 @@ function lowOf(mutates s FitStart, value ir.Reg) returns ir.Reg
 	return fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: value, right: seven)
 end 'lowOf'
 
-// headed is the header of a loop whose counter starts at start, and that counter.
-function headed(mutates s FitStart, start ir.Reg) returns (ir.BlockID, ir.Reg)
+// headed is the header of a loop whose counter starts at start, which the block from enters, and that counter.
+function headed(mutates s FitStart, from ir.BlockID, start ir.Reg) returns (ir.BlockID, ir.Reg)
 	let head = s.b.newBlock()
 	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
-	passCounter(s.b, from: s.entry, head: head, value: start)
+	passCounter(s.b, from: from, head: head, value: start)
 	return (head, i)
 end 'headed'
+
+// stepRound ends the block from with the way back to head, which passes what op gives of left and right there.
+function stepRound(mutates s FitStart, from ir.BlockID, head ir.BlockID, op ir.BinOp, left ir.Reg, right ir.Reg)
+	let next = fitsBin(s.b, block: from, op: op, left: left, right: right)
+	passCounter(s.b, from: from, head: head, value: next)
+end 'stepRound'
 
 // countedTo counts from 0 by step until the counter is the limit, and reads at the counter below it.
 function countedTo(mutates s FitStart, step ir.Word)
 	let limit = lowOf(s, value: s.length)
 	let zero = fitsKonst(s.b, block: s.entry, value: 0)
-	let (head, i) = headed(s, start: zero)
+	let (head, i) = headed(s, from: s.entry, start: zero)
 	let body = pastTest(s, block: head, op: ir.CmpOp.cmpNe, left: i, right: limit)
 	sumsBounds(s.b, block: body, index: i, length: limit)
 	let by = fitsKonst(s.b, block: body, value: step)
@@ -1368,13 +1374,12 @@ end 'countedTo'
 // and reads at what it is past its start, a difference with no check, below the length.
 function countedFrom(mutates s FitStart, down bool)
 	let start = lowOf(s, value: s.index)
-	let (head, i) = headed(s, start: start)
+	let (head, i) = headed(s, from: s.entry, start: start)
 	let body = pastTest(s, block: head, op: ir.CmpOp.cmpLt, left: i, right: s.length)
 	let past = fitsBin(s.b, block: body, op: ir.BinOp.binSub, left: i, right: start)
 	sumsBounds(s.b, block: body, index: past, length: s.length)
 	let one = fitsKonst(s.b, block: body, value: 1)
-	let next = fitsBin(s.b, block: body, op: ir.BinOp.binSub if down else ir.BinOp.binAdd, left: i, right: one)
-	passCounter(s.b, from: body, head: head, value: next)
+	stepRound(s, from: body, head: head, op: ir.BinOp.binSub if down else ir.BinOp.binAdd, left: i, right: one)
 end 'countedFrom'
 
 // sumsRead reads at the index plus by below the length plus 1, checked as checked says, where the index is below the length.
@@ -1452,3 +1457,179 @@ test 'a comparison that no branch reads is the number that the bounds make it'
 		if comparesLeft(f) != left then panic("joined {joined}: {comparesLeft(f)} comparisons are left, not {left}")
 	end 'arms'
 end 'a comparison that no branch reads is the number that the bounds make it'
+
+// maskedBy is the index masked by mask, in block.
+function maskedBy(mutates s FitStart, block ir.BlockID, mask ir.Reg) returns ir.Reg
+	return fitsBin(s.b, block: block, op: ir.BinOp.binAnd, left: s.index, right: mask)
+end 'maskedBy'
+
+// lengthLess is the length less the number by, which nothing says in the entry block that it is made in to be as much. Its
+// check, where signed says so, is one of signed words, which passes a length below it.
+function lengthLess(mutates s FitStart, by ir.Word, signed bool = false) returns ir.Reg
+	let number = fitsKonst(s.b, block: s.entry, value: by)
+	return rest(s, left: s.length, right: number, checked: signed, unsigned: not signed)
+end 'lengthLess'
+
+// maskedEarly is the length less the number by, and the index masked by it, both made in the entry block.
+function maskedEarly(mutates s FitStart, by ir.Word) returns (ir.Reg, ir.Reg)
+	let mask = lengthLess(s, by: by)
+	let at = maskedBy(s, block: s.entry, mask: mask)
+	return (mask, at)
+end 'maskedEarly'
+
+// readLate reads at the index masked by mask in block, which it ends.
+function readLate(mutates s FitStart, block ir.BlockID, mask ir.Reg)
+	let at = maskedBy(s, block: block, mask: mask)
+	readLast(s, block: block, index: at)
+end 'readLate'
+
+// hasAtLeast is whether the length is at least the number, compared in the entry block.
+function hasAtLeast(mutates s FitStart, number ir.Word) returns ir.Reg
+	let to = fitsKonst(s.b, block: s.entry, value: number)
+	return fitsCmp(s.b, block: s.entry, op: ir.CmpOp.cmpGe, left: s.length, right: to)
+end 'hasAtLeast'
+
+// maskedPastTest reads at the index masked by the length less 4, or by half of that, where a test says that the length, or where
+// other says so another word, is at least the number tested. The mask stands below the test, or where above says so above it.
+function maskedPastTest(mutates s FitStart, tested ir.Word = 4, above bool = false, half bool = false, signed bool = false, other bool = false)
+	var mask = lengthLess(s, by: 4, signed: signed)
+	let one = fitsKonst(s.b, block: s.entry, value: 1)
+	if half then mask = fitsBin(s.b, block: s.entry, op: ir.BinOp.binShr, left: mask, right: one)
+	let early = maskedBy(s, block: s.entry, mask: mask)
+	let limit = fitsKonst(s.b, block: s.entry, value: tested)
+	let word = fitsParam(s.b, block: s.entry, param: 2)
+	let read = pastTest(s, block: s.entry, op: ir.CmpOp.cmpGe, left: word if other else s.length, right: limit)
+	if above 'early'
+		readLast(s, block: read, index: early)
+	end 'early' else 'late'
+		readLate(s, block: read, mask: mask)
+	end 'late'
+end 'maskedPastTest'
+
+// maskedByRegister reads at the index masked by the length less another word, where that is at most the length, and from 1 on
+// where fromOne says so, or where turned says so at least the length.
+function maskedByRegister(mutates s FitStart, fromOne bool, turned bool)
+	let by = fitsParam(s.b, block: s.entry, param: 2)
+	if fromOne then guardNotZero(s, value: by)
+	let mask = rest(s, left: s.length, right: by, checked: false)
+	let read = pastTest(s, block: s.entry, op: ir.CmpOp.cmpGe if turned else ir.CmpOp.cmpLe, left: by, right: s.length)
+	readLate(s, block: read, mask: mask)
+end 'maskedByRegister'
+
+// UntoldPlace is a place that a test of the length does not lead to.
+enum UntoldPlace
+	aboveIt
+	otherArm
+	pastJoin
+end 'UntoldPlace'
+
+// maskedElsewhere reads at the index masked by the length less 4 in the arm where the length is at least 4, and at place.
+function maskedElsewhere(mutates s FitStart, place UntoldPlace)
+	let (mask, early) = maskedEarly(s, by: 4)
+	if place == UntoldPlace.aboveIt then sumsBounds(s.b, block: s.entry, index: early, length: s.length)
+	let arm = s.b.newBlock()
+	let other = s.b.newBlock()
+	let enough = hasAtLeast(s, number: 4)
+	s.b.terminate(s.entry, t: ir.newBranch(enough, ifTrue: arm, ifFalse: other))
+	// Past the check of one read, another of the same index says nothing new.
+	if place != UntoldPlace.aboveIt then sumsBounds(s.b, block: arm, index: early, length: s.length)
+	if place == UntoldPlace.pastJoin 'joins'
+		s.b.terminate(arm, t: ir.newJump(other))
+	end 'joins' else 'parts'
+		returnFrom(s, block: arm)
+	end 'parts'
+	let late = maskedBy(s, block: other, mask: mask)
+	if place != UntoldPlace.aboveIt then sumsBounds(s.b, block: other, index: late, length: s.length)
+	returnFrom(s, block: other)
+end 'maskedElsewhere'
+
+// maskedOnEdge reads at the parameter of a block that the edge of the test of the length passes the index masked above it, and
+// where joined says so the other edge too.
+function maskedOnEdge(mutates s FitStart, joined bool)
+	let (_, at) = maskedEarly(s, by: 4)
+	let read = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let given = s.b.blockParam(read, kind: ir.IrKind.kindScalar)
+	let enough = hasAtLeast(s, number: 4)
+	let none = ir.RegList.create(0)
+	let branch = s.b.branchWith(enough, ifTrue: read, trueArgs: ir.regs1(at), ifFalse: read if joined else exit, falseArgs: ir.regs1(at) if joined else none)
+	s.b.terminate(s.entry, t: branch)
+	readLast(s, block: read, index: given)
+	returnFrom(s, block: exit)
+end 'maskedOnEdge'
+
+// maskedChosen reads at the index masked above where the length is at least 4, and at 0 otherwise, or where turned says so the
+// other way round.
+function maskedChosen(mutates s FitStart, turned bool)
+	guardNotZero(s, value: s.length)
+	let (_, at) = maskedEarly(s, by: 4)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	let enough = hasAtLeast(s, number: 4)
+	let chosen = choose(s, block: s.entry, cond: enough, ifTrue: zero if turned else at, ifFalse: at if turned else zero)
+	readLast(s, block: s.entry, index: chosen)
+end 'maskedChosen'
+
+// maskedRound reads at the parameter of a loop, which starts from the index masked by the length less 1 and goes on with the next
+// place under the same mask, where the length is not 0: the test stands above the loop, or where inside says so in it.
+function maskedRound(mutates s FitStart, inside bool)
+	let (mask, start) = maskedEarly(s, by: 1)
+	let zero = fitsKonst(s.b, block: s.entry, value: 0)
+	var above = s.entry
+	if not inside then above = pastTest(s, block: s.entry, op: ir.CmpOp.cmpNe, left: s.length, right: zero)
+	let (head, at) = headed(s, from: above, start: start)
+	sumsBounds(s.b, block: head, index: at, length: s.length)
+	let body = pastTest(s, block: head, op: ir.CmpOp.cmpNe, left: s.length, right: zero)
+	let step = plus(s, block: body, value: at, by: 1)
+	stepRound(s, from: body, head: head, op: ir.BinOp.binAnd, left: step, right: mask)
+end 'maskedRound'
+
+test 'a mask by a difference made above a test is below its left side only where the test leads'
+	expectProofs("below the test", removed: 1, shape: function(mutates s FitStart) gives maskedPastTest(s))
+	expectProofs("a mask above the test", removed: 1, shape: function(mutates s FitStart) gives maskedPastTest(s, above: true))
+	expectProofs("half of the difference", removed: 1, shape: function(mutates s FitStart) gives maskedPastTest(s, half: true))
+	expectProofs("a check of signed words", removed: 1, shape: function(mutates s FitStart) gives maskedPastTest(s, signed: true))
+	expectProofs("a test for one fewer", removed: 0, shape: function(mutates s FitStart) gives maskedPastTest(s, tested: 3))
+	expectProofs("a test of another word", removed: 0, shape: function(mutates s FitStart) gives maskedPastTest(s, other: true))
+	expectProofs("above the test", removed: 0, shape: function(mutates s FitStart) gives maskedElsewhere(s, place: UntoldPlace.aboveIt))
+	expectProofs("one arm of two", removed: 1, shape: function(mutates s FitStart) gives maskedElsewhere(s, place: UntoldPlace.otherArm))
+	expectProofs("an arm and the join after it", removed: 1, shape: function(mutates s FitStart) gives maskedElsewhere(s, place: UntoldPlace.pastJoin))
+end 'a mask by a difference made above a test is below its left side only where the test leads'
+
+test 'a difference of two registers is exact where the one taken away is at most the other'
+	expectProofs("from 1 on", removed: 1, shape: function(mutates s FitStart) gives maskedByRegister(s, fromOne: true, turned: false))
+	expectProofs("0 as well, which leaves the length itself", removed: 0, shape: function(mutates s FitStart) gives maskedByRegister(s, fromOne: false, turned: false))
+	expectProofs("at least the other", removed: 0, shape: function(mutates s FitStart) gives maskedByRegister(s, fromOne: true, turned: true))
+end 'a difference of two registers is exact where the one taken away is at most the other'
+
+test 'a join takes a difference made above a test as each of its inputs finds it'
+	for wrong in [false, true] 'shapes'
+		let removed = 0 as Count if wrong else 1 as Count
+		expectProofs("an edge, both of them {wrong}", removed: removed, shape: function(mutates s FitStart) gives maskedOnEdge(s, joined: wrong))
+		expectProofs("a select, turned {wrong}", removed: removed, shape: function(mutates s FitStart) gives maskedChosen(s, turned: wrong))
+		expectProofs("a loop, tested inside {wrong}", removed: removed, shape: function(mutates s FitStart) gives maskedRound(s, inside: wrong))
+	end 'shapes'
+end 'a join takes a difference made above a test as each of its inputs finds it'
+
+// liftedReads is n differences of the length made above n tests of it, each of which a read at the index masked by one of them
+// follows.
+function liftedReads(n ReadCount) returns ir.IrFunction
+	var s = FitStart.start("liftedReads")
+	var masks = ir.RegList.create(0)
+	for i in 1 to n 'made'
+		let less = lengthLess(s, by: i as ir.Word)
+		masks.push(less)
+	end 'made'
+	var at = s.entry
+	for (i, mask) in masks.enumerated() 'reads'
+		let limit = fitsKonst(s.b, block: at, value: try table.successor(i as Count) as ir.Word otherwise panic("a count past a word"))
+		at = pastTest(s, block: at, op: ir.CmpOp.cmpGe, left: s.length, right: limit)
+		let index = maskedBy(s, block: at, mask: mask)
+		sumsBounds(s.b, block: at, index: index, length: s.length)
+	end 'reads'
+	returnFrom(s, block: at)
+	return s.b.finish()
+end 'liftedReads'
+
+test 'the steps of the analysis grow as the differences that are judged again do'
+	expectLinear("lifted differences", small: rangesOf(liftedReads(250)), large: rangesOf(liftedReads(1000)), proven: 250)
+end 'the steps of the analysis grow as the differences that are judged again do'

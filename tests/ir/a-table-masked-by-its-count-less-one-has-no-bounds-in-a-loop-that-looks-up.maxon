@@ -1,0 +1,112 @@
+// The mask of a lookup is the count less 1, which a loop of lookups makes once, before the test that there is a place. It is below
+// the count wherever that test has passed, and so is each place that the probe masks by it: of the keys, and of the values, which a
+// clause says are as many. lookUpUntested probes an empty table too, with every bit as its mask.
+// expect-ir: CountTable.find has no bounds
+// expect-ir: CountTable.find has some elemat
+// expect-ir: lookUp has no bounds
+// expect-ir: lookUp has some elemat
+// expect-ir: lookUp does not call CountTable.find
+// expect-ir: lookUpUntested has some bounds
+
+let emptyKey = 0 as Count
+
+typealias Mixed = bits(64)
+
+typealias Place = int(0 to 4294967295) implements Count
+
+let multiplier = 0x9E3779B97F4A7C15 as Mixed
+
+enum TableError implements Error
+	keyNotFound
+end 'TableError'
+
+typealias Counts = Array with Count
+
+type CountTable
+	var keys as Counts
+	var values as Counts
+
+	// of has a power of two of places.
+	static function of(places Count) returns Self
+		var keys = Counts.create(0)
+		var values = Counts.create(0)
+		for _ in 0 upto places 'places'
+			keys.push(emptyKey)
+			values.push(0)
+		end 'places'
+		return Self{keys: keys, values: values}
+	end 'of'
+
+	static function mixed(key Count) returns Mixed
+		let product = (key as Mixed) * multiplier
+		return product xor (product shr 32)
+	end 'mixed'
+
+	static function home(key Count, mask Place) returns Place
+		return (Self.mixed(key) and (mask as Mixed)) as Place
+	end 'home'
+
+	function insert(mutates self, key Count, value Count)
+		let last = try (keys.count() - 1) as Place otherwise panic("a table has a place")
+		var at = Self.home(key, mask: last)
+		while (try keys.get(at) otherwise panic("past the keys")) != emptyKey 'probe'
+			at = (at + 1) and last
+		end 'probe'
+		try keys.set(at, value: key) otherwise panic("past the keys")
+		try values.set(at, value: value) otherwise panic("past the values")
+	end 'insert'
+
+	function find(key Count) returns Count throws TableError requires self.keys.count() == self.values.count()
+		let n = keys.count()
+		if n == 0 then throw TableError.keyNotFound
+		let last = try (n - 1) as Place otherwise panic("a table past its places")
+		var at = Self.home(key, mask: last)
+		while true 'probe'
+			let held = try keys.get(at) otherwise panic("past the keys")
+			if held == key then return try values.get(at) otherwise panic("past the values")
+			if held == emptyKey then throw TableError.keyNotFound
+			at = (at + 1) and last
+		end 'probe'
+	end 'find'
+
+	function findUntested(key Count) returns Count throws TableError
+		let last = (keys.count() as Mixed) - 1
+		var at = Self.mixed(key) and last
+		while true 'probe'
+			let held = try keys.get(at as Count) otherwise throw TableError.keyNotFound
+			if held == key then return try values.get(at as Count) otherwise panic("past the values")
+			if held == emptyKey then throw TableError.keyNotFound
+			at = (at + 1) and last
+		end 'probe'
+	end 'findUntested'
+end 'CountTable'
+
+function lookUp(table CountTable, keys Counts) returns Count requires table.keys.count() == table.values.count()
+	var sum = 0 as Count
+	for key in keys 'eachKey'
+		sum = sum xor (try table.find(key) otherwise 1000)
+	end 'eachKey'
+	return sum
+end 'lookUp'
+
+function lookUpUntested(table CountTable, keys Counts) returns Count
+	var sum = 0 as Count
+	for key in keys 'eachKey'
+		sum = sum xor (try table.findUntested(key) otherwise 1000)
+	end 'eachKey'
+	return sum
+end 'lookUpUntested'
+
+function main() returns ExitCode
+	var table = CountTable.of(8)
+	for key in [3, 11, 19, 40] as Counts 'each'
+		table.insert(key, value: key xor 100)
+	end 'each'
+	let none = CountTable.of(0)
+	for keys in [[3, 19, 40], [3, 5]] as Array with Counts 'keys'
+		if table.keys.count() == table.values.count() and none.keys.count() == none.values.count() 'even'
+			print("{lookUp(table, keys: keys)} {lookUpUntested(table, keys: keys)} {lookUp(none, keys: keys)} {lookUpUntested(none, keys: keys)}\n")
+		end 'even'
+	end 'keys'
+	return 0
+end 'main'

@@ -1,0 +1,147 @@
+// The functions that every proof program runs, in `liftedCounts`, which read an array at masks of its count less a number. The
+// difference stands at the top of a loop's turn, above every test of the count, and the array is as long as the number, a little
+// longer or shorter, down to nothing, where the difference wraps and a mask by it leaves a key as it is. Each read lies on a way
+// that a test of the count leads to, on the other way, past the join of both, or in a loop that an unmasked key goes into, and the
+// tests say enough for a proof, a little less, or the contrary. The interpreter gives what each must read.
+
+let liftedName = "liftedCounts"
+
+// liftedSeedOffset keeps the draws of these functions apart from those of the seed's other parts.
+let liftedSeedOffset = 582706213 as Count
+
+let liftedFunctions = 6 as Count
+
+let liftedUsesLeast = 2 as Count
+
+let liftedUsesExtra = 3 as Count
+
+let liftedByLeast = 1 as Count
+
+let liftedByExtra = 4 as Count
+
+// liftedCountsPast is how many counts a function is called with, from 0 on, past every number that is taken from one.
+let liftedCountsPast = 8 as Count
+
+let liftedProbeTurns = 3 as Count
+
+// liftedParamPercent is how often the number is a parameter, which no copy of the function knows.
+let liftedParamPercent = 40 as Count
+
+// liftedMaskPercent is how often a read is at a key masked by the difference, and not at another word that it makes.
+let liftedMaskPercent = 50 as Count
+
+// liftedNothing is the first of the numbers that a read outside the array gives, past every element.
+let liftedNothing = 1000 as Count
+
+// LiftedUse is how a statement reads at the difference.
+enum LiftedUse
+	underTest
+	onBothWays
+	untested
+	probe
+	chosenPlace
+	pastLeaving
+end 'LiftedUse'
+
+type LiftedGen
+	var rng as Rand
+	var out as StringList
+	// calls is the body of liftedCounts.
+	var calls as StringList
+	// reads is how many reads the function being written has.
+	var reads as Count
+	// by is the number that the function being written takes from the count, and asParam whether a parameter gives it.
+	var by as Count
+	var asParam as bool
+
+	static function new(seed Count) returns LiftedGen
+		return LiftedGen{rng: Rand.new((seed mod maxWord) + liftedSeedOffset), out: StringList.create(0), calls: StringList.create(0), reads: 0, by: 0, asParam: false}
+	end 'new'
+
+	// read is the statement that reads at place, each with a number of its own for what lies outside.
+	function read(mutates self, place String) returns String
+		self.reads = table.successor(self.reads)
+		let outside = try liftedNothing + self.reads otherwise panic("fuzz: a read past memory")
+		return "sum = mix(sum, v: {kwTry} xs.get({place} {kwAs} Count) {kwOtherwise} {outside})"
+	end 'read'
+
+	// place is a word that the difference makes.
+	function place(mutates self) returns String
+		if self.rng.chance(liftedMaskPercent) then return "(key {kwAnd} less)"
+		return chosen(self.rng, from: ["(key {kwAnd} (less {kwShr} 1))", "(less - (key {kwAnd} 1))", "less"] as StringList)
+	end 'place'
+
+	// condition is a test of the count, which says that the difference does not wrap, that the count is not 0, or the contrary.
+	function condition(mutates self) returns String
+		if self.rng.chance(20) then return "xs.count() != 0"
+		if self.asParam then return "by {chosen(self.rng, from: ["<=", "<=", "<", ">="] as StringList)} xs.count()"
+		let limit = self.rng.atLeast(max(1, table.predecessor(self.by)), extra: 3)
+		return "xs.count() {chosen(self.rng, from: [">=", ">=", ">=", "<"] as StringList)} {limit}"
+	end 'condition'
+
+	function statement(mutates self, use LiftedUse, number Count) returns StringList
+		let condition = self.condition()
+		let place = self.place()
+		let first = self.read(place)
+		return match use 'use'
+			underTest gives ["{kwIf} {condition} {kwThen} {first}"] as StringList
+			onBothWays gives ["{kwIf} {condition} 'way{number}'", "{tabs(1)}{first}", "{kwEnd} 'way{number}' {kwElse} 'other{number}'", "{tabs(1)}{self.read(place)}", "{kwEnd} 'other{number}'"] as StringList
+			untested gives [first] as StringList
+			probe gives self.probing(condition, number: number)
+			chosenPlace gives ["{kwLet} at{number} = {place} {kwIf} {condition} {kwElse} key", self.read("at{number}")] as StringList
+			pastLeaving gives ["{kwIf} {condition} {kwThen} {kwContinue} 'each'", first] as StringList
+		end 'use'
+	end 'statement'
+
+	// probing reads at a key that is masked above the loop, and steps it under the test.
+	function probing(mutates self, condition String, number Count) returns StringList
+		let at = "at{number}"
+		let start = chosen(self.rng, from: ["key {kwAnd} less", "key"] as StringList)
+		let step = "{at} = ({at} + 1) {kwAnd} less"
+		let stepped = ["{kwIf} {condition} {kwThen} {step}"] as StringList if self.rng.chance(50) else ["{kwIf} {condition} {kwThen} {kwContinue} 'probe{number}'", step] as StringList
+		let body = joined([self.read(at)] as StringList, after: stepped)
+		return joined(joined(["{kwVar} {at} = {start}", "{kwFor} _ {kwIn} 0 {kwUpto} {liftedProbeTurns} 'probe{number}'"] as StringList, after: indented(body)), after: ["{kwEnd} 'probe{number}'"] as StringList)
+	end 'probing'
+
+	function lifted(mutates self, number Count)
+		self.reads = 0
+		self.by = self.rng.atLeast(liftedByLeast, extra: liftedByExtra)
+		self.asParam = self.rng.chance(liftedParamPercent)
+		let name = "lifted{number}"
+		self.out.push("{kwFunction} {name}(xs Counts, keys LiftedWords, by Count) {kwReturns} Count")
+		self.out.push("{tabs(1)}{kwVar} sum = {"by" if self.asParam else "0"} {kwAs} Count")
+		self.out.push("{tabs(1)}{kwFor} key {kwIn} keys 'each'")
+		self.out.push("{tabs(2)}{kwLet} less = (xs.count() {kwAs} LiftedWord) - {"(by {kwAs} LiftedWord)" if self.asParam else "{self.by}"}")
+		for use in 0 upto self.rng.atLeast(liftedUsesLeast, extra: liftedUsesExtra) 'uses'
+			let kind = chosen(self.rng, from: LiftedUse.allCases)
+			let lines = self.statement(kind, number: use)
+			self.out.append(indented(indented(lines)))
+		end 'uses'
+		self.out.push("{tabs(1)}{kwEnd} 'each'")
+		self.out.push("{tabs(1)}{kwReturn} sum")
+		self.out.push("{kwEnd} '{name}'")
+		self.out.push("")
+		let given = "count / 2" if self.asParam else "{self.by}"
+		self.calls.push("{tabs(2)}{printedText("{name} {braced("{name}(xs, keys: keys, by: {given})")} {braced("{name}(xs, keys: keys, by: {self.by})")}")}")
+	end 'lifted'
+end 'LiftedGen'
+
+// liftedText declares the functions of the seed's program and `liftedCounts`, which calls each.
+function liftedText(seed Count) returns String
+	var g = LiftedGen.new(seed)
+	g.out.push("{kwTypealias} LiftedWord = bits(64)")
+	g.out.push("")
+	g.out.push("{kwTypealias} LiftedWords = Array {kwWith} LiftedWord")
+	g.out.push("")
+	for number in 0 upto liftedFunctions 'functions'
+		g.lifted(number)
+	end 'functions'
+	g.out.push("{kwFunction} {liftedName}()")
+	g.out.push("{tabs(1)}{kwLet} keys = [0, 1, 2, 3, 6, 9, 40, 18446744073709551615] {kwAs} LiftedWords")
+	g.out.push("{tabs(1)}{kwFor} count {kwIn} 0 {kwUpto} {liftedCountsPast} 'counts'")
+	g.out.push("{tabs(2)}{kwLet} xs = fresh(count, salt: 3)")
+	g.out.append(g.calls.clone())
+	g.out.push("{tabs(1)}{kwEnd} 'counts'")
+	g.out.push("{kwEnd} '{liftedName}'")
+	return g.out.joined(separator: "\n")
+end 'liftedText'

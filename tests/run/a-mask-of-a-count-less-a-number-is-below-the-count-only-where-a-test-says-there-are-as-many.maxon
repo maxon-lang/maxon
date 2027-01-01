@@ -1,0 +1,113 @@
+// A count less a number is every bit, or nearly, where there are fewer, and a mask by it leaves an index as it is. Code motion makes
+// the difference before the test of the count, which says something of it only where the test leads: not past the join of its two
+// ways, not of an index that went into a loop before it, not of a read that stands above it, and not where another count took the
+// place of the one that the difference is of.
+//> 0: 376800 43033296 188400 188400 376800 188400 376800 376800
+//> 1: 124963 46523474 132860 182 182 75224 182 124963
+//> 3: 124963 1505652 80436 12 80436 81250 12 124963
+//> 4: 132860 19438636 14984 574 14984 19165 574 182
+//> 5: 93676 47042550 127668 106 127668 8236 106 40
+//> 8: 127668 14300392 7832 506 7832 863 506 106
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+typealias Counts = Array with Count
+
+typealias Signed = int(i64.min to i64.max)
+
+function mixed(sum Count, with Count) returns Count
+	return ((sum and 0xFFFFFF) * 3) xor with
+end 'mixed'
+
+function pastTheJoin(xs Counts, keys Words) returns Count
+	var sum = 0 as Count
+	for key in keys 'each'
+		let mask = (xs.count() as Word) - 4
+		if xs.count() >= 4 then sum = mixed(sum, with: try xs.get((key and mask) as Count) otherwise 1000)
+		sum = mixed(sum, with: try xs.get((key and mask) as Count) otherwise 2000)
+	end 'each'
+	return sum
+end 'pastTheJoin'
+
+function onBothWays(xs Counts, keys Words, by Count) returns Count
+	var sum = 0 as Count
+	for key in keys 'each'
+		let mask = (xs.count() as Word) - (by as Word)
+		if by <= xs.count() 'enough'
+			sum = mixed(sum, with: try xs.get((key and mask) as Count) otherwise 1000)
+		end 'enough' else 'fewer'
+			sum = mixed(sum, with: try xs.get((key and mask) as Count) otherwise 2000)
+		end 'fewer'
+	end 'each'
+	return sum
+end 'onBothWays'
+
+function intoTheLoop(xs Counts, keys Words) returns Count
+	var sum = 0 as Count
+	for key in keys 'each'
+		let last = (xs.count() as Word) - 1
+		var at = key and last
+		for _ in 0 upto 3 'probe'
+			sum = mixed(sum, with: try xs.get(at as Count) otherwise 1000)
+			if xs.count() == 0 then continue 'probe'
+			at = (at + 1) and last
+		end 'probe'
+	end 'each'
+	return sum
+end 'intoTheLoop'
+
+function aboveTheTest(xs Counts, keys Words) returns Count
+	var sum = 0 as Count
+	for key in keys 'each'
+		let at = (key and ((xs.count() as Word) - 1)) as Count
+		sum = mixed(sum, with: try xs.get(at) otherwise 1000)
+		if xs.count() == 0 then continue 'each'
+		sum = mixed(sum, with: try xs.get(at) otherwise 2000)
+	end 'each'
+	return sum
+end 'aboveTheTest'
+
+function ofAnotherCount(xs Counts, ys Counts, keys Words) returns Count
+	var sum = 0 as Count
+	for key in keys 'each'
+		var count = xs.count()
+		let last = (count as Word) - 1
+		count = ys.count()
+		if count == 0 then continue 'each'
+		sum = mixed(sum, with: try xs.get((key and last) as Count) otherwise 1000)
+	end 'each'
+	return sum
+end 'ofAnotherCount'
+
+function signedLast(xs Counts, keys Words) returns Count
+	var sum = 0 as Count
+	for key in keys 'each'
+		let last = (xs.count() as Signed) - 1
+		if xs.count() > 2 then sum = mixed(sum, with: try xs.get((key and (last as Word)) as Count) otherwise 1000)
+		sum = mixed(sum, with: try xs.get((key and (last as Word)) as Count) otherwise 2000)
+	end 'each'
+	return sum
+end 'signedLast'
+
+function filled(count Count) returns Counts
+	var xs = Counts.create(0)
+	for i in 1 to count 'each'
+		xs.push(i)
+	end 'each'
+	return xs
+end 'filled'
+
+function main() returns ExitCode
+	let keys = [0, 3, 4, 5, 1000003, 0xFFFFFFFFFFFFFFFF] as Words
+	let four = filled(4)
+	for count in [0, 1, 3, 4, 5, 8] as Counts 'counts'
+		let xs = filled(count)
+		print("{count}: {pastTheJoin(xs, keys: keys)} {intoTheLoop(xs, keys: keys)} {aboveTheTest(xs, keys: keys)} {ofAnotherCount(xs, ys: four, keys: keys)} {signedLast(xs, keys: keys)}")
+		for by in [0, 1, 4] as Counts 'less'
+			print(" {onBothWays(xs, keys: keys, by: by)}")
+		end 'less'
+		print("\n")
+	end 'counts'
+	return 0
+end 'main'

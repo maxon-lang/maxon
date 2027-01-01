@@ -1,0 +1,41 @@
+// expect-exit: 2
+// A probe that is copied into a loop masks by the count less 1, made before the loop, and only some lookups test the count. The
+// others probe a table of no places at a place that no mask lowered, which the test of the place refuses.
+//> 3 0 3
+//> tested 0
+// expect-stderr: panic at a-lookup-in-a-table-of-no-places-panics-at-its-first-probe-in-a-loop-that-masks-by-the-count-less-one.maxon:18: past the keys
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+typealias Counts = Array with Count
+
+function find(places Words, key Word, tested bool) returns Count
+	if tested and places.count() == 0 then return 0
+	let last = (places.count() as Word) - 1
+	var at = key and last
+	while true 'probe'
+		let held = try places.get(at as Count) otherwise panic("past the keys")
+		if held == key then return at as Count
+		if held == 0 then return 0
+		at = (at + 1) and last
+	end 'probe'
+end 'find'
+
+function lookUp(places Words, keys Words, tested bool) returns Counts
+	var found = Counts.create(0)
+	for key in keys 'each'
+		found.push(find(places, key: key, tested: tested))
+	end 'each'
+	return found
+end 'lookUp'
+
+function main() returns ExitCode
+	let places = [0, 0, 0, 11, 0, 0, 0, 0] as Words
+	let some = lookUp(places, keys: [11, 6, 11] as Words, tested: false)
+	print("{try some.get(0) otherwise 9} {try some.get(1) otherwise 9} {try some.get(2) otherwise 9}\n")
+	print("tested {try lookUp(Words.create(0), keys: [11] as Words, tested: true).get(0) otherwise 9}\n")
+	let none = lookUp(Words.create(0), keys: [11, 6] as Words, tested: false)
+	print("{none.count()}\n")
+	return 0
+end 'main'
