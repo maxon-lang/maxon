@@ -1,0 +1,196 @@
+// The functions that read one byte of each of a few strings, slices or arrays of bytes in a loop short enough that the unroller
+// writes its turns out, inside a loop that changes none of them, and add up what they read. What one turn reads is then read for
+// every turn of the loop around it, and the strings that hold their bytes in their own words (15 bytes or fewer) each need room of the
+// frame to be read through. A compiler that has two of them share it adds up the bytes of one string for another's.
+
+// loopedSeedOffset keeps the draws of the program of short loops apart from those of the seed's other programs.
+let loopedSeedOffset = 1187203391 as Count
+
+// loopedSeedsIn is how many seeds take one such program.
+let loopedSeedsIn = 4 as Count
+
+// A loop reads loopedFewest texts, or up to loopedMore more, each in one turn.
+let loopedFewest = 2 as Count
+
+let loopedMore = 3 as Count
+
+// loopedTurnsMore is how many more turns than one the loop around it may have.
+let loopedTurnsMore = 4 as Count
+
+// A text is loopedShortest bytes long and up to loopedShortMore - 1 more, or loopedLongMore more than that where it has an address.
+let loopedShortest = 3 as Count
+
+let loopedShortMore = 13 as Count
+
+let loopedLongMore = 14 as Count
+
+let loopedLongPercent = 25 as Count
+
+let loopedWayPercent = 50 as Count
+
+let loopedLetters = "abcdefghijklmnopqrstuvwxyz"
+
+// loopedScale parts the bytes that one turn of the loop around reads in their sum.
+let loopedScale = 7 as Count
+
+// LoopedHeld is what the texts of a loop are: strings, copies of slices of one string, or arrays of bytes.
+enum LoopedHeld
+	strings
+	slices
+	arrays
+
+	function typeName() returns String
+		return "LoopedRows" if self == LoopedHeld.arrays else "LoopedTexts"
+	end 'typeName'
+
+	function length() returns String
+		return "count" if self == LoopedHeld.arrays else "byteLength"
+	end 'length'
+
+	function read() returns String
+		return "get" if self == LoopedHeld.arrays else "byteAt"
+	end 'read'
+
+	function element() returns String
+		return "ByteArray" if self == LoopedHeld.arrays else "String"
+	end 'element'
+end 'LoopedHeld'
+
+// LoopedWays is how a function reads its texts: the first one beside each, each by a call of a function of its own, and the loop around
+// written as a while.
+type LoopedWays
+	var againFirst as bool
+	var byCall as bool
+	var counted as bool
+
+	// of draws the ways of a function over held. Nothing proves a place in the first array of an array, so a call reads that one.
+	static function of(mutates rng Rand, held LoopedHeld) returns LoopedWays
+		let againFirst = rng.chance(loopedWayPercent)
+		let byCall = rng.chance(loopedWayPercent) or (againFirst and held == LoopedHeld.arrays)
+		return LoopedWays{againFirst: againFirst, byCall: byCall, counted: rng.chance(loopedWayPercent)}
+	end 'of'
+end 'LoopedWays'
+
+// loopedText draws a text.
+function loopedText(mutates rng Rand) returns String
+	var length = rng.atLeast(loopedShortest, extra: loopedShortMore)
+	if rng.chance(loopedLongPercent) then length = try length + loopedLongMore otherwise panic("fuzz: a text past memory")
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto length 'bytes'
+		bytes.push(loopedLetters.byteAt(rng.pick(loopedLetters.byteLength())))
+	end 'bytes'
+	return String.from(bytes)
+end 'loopedText'
+
+// loopedElements is the texts as the elements of an array literal: of slices, after the statement that gives the string they are of.
+function loopedElements(held LoopedHeld, texts StringList, mutates body StringList) returns String
+	var written = StringList.create(0)
+	var from = 0 as Count
+	for text in texts 'texts'
+		let past = try from + text.byteLength() otherwise panic("fuzz: a text past memory")
+		match held 'held'
+			strings then written.push(quoted(text))
+			slices then written.push("whole.sliceBytes({from}, endPos: {past}).clone()")
+			arrays then written.push(loopedBytes(text))
+		end 'held'
+		from = past
+	end 'texts'
+	if held == LoopedHeld.slices 'whole'
+		body.push("{kwLet} whole = {quoted(texts.joined(separator: ""))}")
+		body.push("{kwIf} whole.byteLength() < {from} {kwThen} panic(\"looped\")")
+	end 'whole'
+	return written.joined(separator: ", ")
+end 'loopedElements'
+
+// loopedBytes is the bytes of text as an array literal.
+function loopedBytes(text String) returns String
+	var bytes = StringList.create(0)
+	for byte in text.toByteArray() 'bytes'
+		bytes.push("{byte}")
+	end 'bytes'
+	return "[{bytes.joined(separator: ", ")}]"
+end 'loopedBytes'
+
+// loopedSum is what the function of the number reads and adds up.
+function loopedSum(texts StringList, place Count, turns Count, ways LoopedWays) returns Count
+	var sum = 0 as Count
+	for text in texts 'texts'
+		if ways.againFirst then sum = scaled(sum, text: try texts.get(0) otherwise panic("fuzz: a loop of no text"), place: place)
+		sum = scaled(sum, text: text, place: place)
+	end 'texts'
+	return try sum * turns otherwise panic("fuzz: a sum past a word")
+end 'loopedSum'
+
+function scaled(sum Count, text String, place Count) returns Count
+	if place >= text.byteLength() then panic("fuzz: a place past a text")
+	let byte = text.byteAt(place) as Count
+	return try sum * loopedScale + byte otherwise panic("fuzz: a sum past a word")
+end 'scaled'
+
+// loopedFunctions draws the functions of the number: the one that reads the texts, and the one named looped and the number, which calls
+// it and prints what it gives beside what it has to.
+function loopedFunctions(mutates rng Rand, held LoopedHeld, number Count) returns StringList
+	var texts = StringList.create(0)
+	for _ in 0 upto rng.atLeast(loopedFewest, extra: loopedMore) 'draws'
+		texts.push(loopedText(rng))
+	end 'draws'
+	let place = rng.pick(loopedShortest)
+	let turns = rng.atLeast(1, extra: loopedTurnsMore)
+	let ways = LoopedWays.of(rng, held: held)
+	let sums = "loopedSums{number}"
+	let one = "loopedOne{number}"
+	var functions = StringList.create(0)
+	if ways.byCall 'call'
+		functions.append(block("{kwFunction} {one}(text {held.element()}) {kwReturns} LoopedSum", label: one, body: ["{kwIf} text.{held.length()}() <= {place} {kwThen} panic(\"looped\")", "{kwReturn} text.{held.read()}({place}) {kwAs} LoopedSum"]))
+		functions.push("")
+	end 'call'
+	var guards = ["texts.get(at).{held.length()}() <= {place}"] as StringList
+	var adds = [loopedAdd("at", held: held, place: place, byCall: ways.byCall, one: one)] as StringList
+	if ways.againFirst 'again'
+		guards.push("texts.get(0).{held.length()}() <= {place}")
+		adds = joined([loopedAdd("0", held: held, place: place, byCall: ways.byCall, one: one)], after: adds)
+	end 'again'
+	let read = joined(["{kwIf} {guards.joined(separator: " {kwOr} ")} {kwThen} panic(\"looped\")"], after: adds)
+	var turn = ["{kwVar} sum = 0 {kwAs} LoopedSum"] as StringList
+	turn.append(block("{kwFor} at {kwIn} 0 {kwUpto} {texts.count()} 'texts'", label: "texts", body: read))
+	turn.push("total = total + sum")
+	var body = ["{kwIf} texts.count() != {texts.count()} {kwThen} {kwReturn} 0", "{kwVar} total = 0 {kwAs} LoopedSum"] as StringList
+	if ways.counted 'for'
+		body.append(block("{kwFor} turn {kwIn} 0 {kwUpto} turns 'turns'", label: "turns", body: turn))
+	end 'for' else 'while'
+		body.push("{kwVar} left = turns")
+		turn.push("left = left - 1")
+		body.append(block("{kwWhile} left > 0 'turns'", label: "turns", body: turn))
+	end 'while'
+	body.push("{kwReturn} total")
+	functions.append(block("{kwFunction} {sums}(texts {held.typeName()}, turns LoopedTurns) {kwReturns} LoopedSum", label: sums, body: body))
+	functions.push("")
+	var calls = StringList.create(0)
+	let elements = loopedElements(held, texts: texts, body: calls)
+	calls.push("{kwLet} texts = [{elements}] {kwAs} {held.typeName()}")
+	calls.append(heldToLine("looped{number}={loopedSum(texts, place: place, turns: turns, ways: ways)}", shown: [printedText("looped{number}={braced("{sums}(texts, turns: {turns})")}")]))
+	functions.append(block("{kwFunction} looped{number}()", label: "looped{number}", body: calls))
+	functions.push("")
+	return functions
+end 'loopedFunctions'
+
+// loopedAdd is the statement that adds the byte of the text at index to the sum of a turn.
+function loopedAdd(index String, held LoopedHeld, place Count, byCall bool, one String) returns String
+	let byte = "{one}(texts.get({index}))" if byCall else "(texts.get({index}).{held.read()}({place}) {kwAs} LoopedSum)"
+	return "sum = sum * {loopedScale} + {byte}"
+end 'loopedAdd'
+
+// generateLooped is the program of short loops of a seed, on the seeds that take one: a function for each kind of text.
+export function generateLooped(seed Count) returns GeneratedProgram throws Miss
+	var rng = Rand.new((seed mod maxWord) + loopedSeedOffset)
+	if rng.pick(loopedSeedsIn) != 0 then throw Miss.notFound
+	var out = ["{kwTypealias} LoopedSum = bits(64)", "{kwTypealias} LoopedTurns = int(0 {kwTo} 100)", "{kwTypealias} LoopedTexts = Array {kwWith} String", "{kwTypealias} LoopedRows = Array {kwWith} ByteArray", ""] as StringList
+	var runs = StringList.create(0)
+	for (number, held) in LoopedHeld.allCases.clone().enumerated() 'kinds'
+		out.append(loopedFunctions(rng, held: held, number: number as Count))
+		runs.push("looped{number}()")
+	end 'kinds'
+	runs.push("{kwReturn} 0")
+	out.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: runs))
+	return GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n")
+end 'generateLooped'

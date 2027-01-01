@@ -1,0 +1,42 @@
+// readLiterals is a function that reads the bytes of a literal of each of texts through one frame box, and then, where areaToo is, names
+// that box for an area.
+function readLiterals(mutates p ast.Project, texts ast.StringList, areaToo bool) returns IrFunction
+	var b = BpFn.new(p)
+	let block = b.block()
+	let box = b.b.f.newFrameBox()
+	for text in texts 'texts'
+		let r = b.b.f.newReg(IrKind.kindString)
+		let literal = b.b.str(r, text: text.clone())
+		b.b.emit(block, i: literal)
+		let data = b.b.f.newAddress()
+		b.b.emit(block, i: newStrBytes(data, src: r, box: box))
+	end 'texts'
+	let last = b.b.f.newFormReg(RegForm.address if areaToo else RegForm.number)
+	b.b.emit(block, i: newFrameArea(last, bytes: 16, box: box) if areaToo else newConst(last, value: 0))
+	let result = b.konst(block, value: 0)
+	b.b.terminate(block, t: newRet(result))
+	return b.b.clone().finish()
+end 'readLiterals'
+
+test 'a frame box that holds the bytes of two strings is refused in optimized IR'
+	var p = irProject()
+	let f = readLiterals(p, texts: ["one", "other"], areaToo: false)
+	bpRefused("two strings", p: p, f: f, fragment: "frame box 0 holds the bytes of %0 and those of %2")
+end 'a frame box that holds the bytes of two strings is refused in optimized IR'
+
+test 'a frame box that holds the bytes of a string and something else is refused in optimized IR'
+	var p = irProject()
+	let f = readLiterals(p, texts: ["one"], areaToo: true)
+	bpRefused("an area", p: p, f: f, fragment: "instruction 2, a FrameArea, names frame box 0, which holds the bytes of %0")
+end 'a frame box that holds the bytes of a string and something else is refused in optimized IR'
+
+test 'one string that code names again is read through one frame box'
+	var p = irProject()
+	var f = readLiterals(p, texts: ["one", "one"], areaToo: false)
+	markOrigins(f)
+	// A copy of a block names the literal of the block.
+	var copied = f.instrAt(0).clone()
+	copied.dst = f.instrAt(2).dst
+	putInstr(f, k: 2, x: copied)
+	expectVerified("one string", p: p, f: f, optimized: true)
+end 'one string that code names again is read through one frame box'

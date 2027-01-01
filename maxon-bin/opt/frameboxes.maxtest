@@ -1,0 +1,84 @@
+// stringBoxes is the frame box that each StrBytes of f names, in the order of the instructions.
+function stringBoxes(f ir.IrFunction) returns ast.StringList
+	var boxes = ast.StringList.create(0)
+	for x in f.instrs 'instrs'
+		if x.op == ir.Opcode.opStrBytes then boxes.push("{ir.strBytesBox(x)}")
+	end 'instrs'
+	return boxes
+end 'stringBoxes'
+
+function expectBoxes(label String, f ir.IrFunction, want String)
+	let got = stringBoxes(f).joined(separator: " ")
+	if got != want then panic("{label}: the strings are in the frame boxes {got}, not {want}")
+end 'expectBoxes'
+
+// expectLaid lays out the frame boxes of f, twice, and holds its strings to be in the boxes want.
+function expectLaid(label String, mutates f ir.IrFunction, want String)
+	var layout = FrameLayout.new()
+	layout.lay(f)
+	expectBoxes(label, f: f, want: want)
+	layout.lay(f)
+	expectBoxes("{label}, again", f: f, want: want)
+end 'expectLaid'
+
+// takesBytes emits in block the read of the address of the bytes of the String of the two words, whose bytes go to a frame box.
+function takesBytes(mutates bp ir.BpFn, block ir.BlockID, first ir.Reg, word ir.Reg)
+	let text = bp.b.f.newReg(ir.IrKind.kindString)
+	bp.b.emit(block, i: ir.newStrMake(text, bytes: first, word: word))
+	_ = bp.stringBytes(block, src: text)
+end 'takesBytes'
+
+// expectSplit holds f, in which a pass copied the one StrBytes of a loop, to name one box for both copies, and to have a box for
+// each String once its boxes are laid out.
+function expectSplit(label String, mutates f ir.IrFunction)
+	expectBoxes("{label}, as copied", f: f, want: "0 0")
+	expectLaid(label, f: f, want: "0 1")
+	if f.frameBoxes != 2 then panic("{label}: {f.frameBoxes} frame boxes, not 2")
+end 'expectSplit'
+
+test 'each copy of an unrolled body reads its string through a frame box of its own'
+	var loop = TwiceLoop.open()
+	let (body, i, x) = (loop.body, loop.i, loop.x)
+	takesBytes(loop.bp, block: body, first: i, word: x)
+	var f = loop.unrolled()
+	expectSplit("unrolled", f: f)
+end 'each copy of an unrolled body reads its string through a frame box of its own'
+
+test 'the copy of a rotated loop s test reads its string through a frame box of its own'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: 4)
+	let (header, one, zero) = (c.block(1), c.one, c.zero)
+	let i = c.loop(0, header: 1, body: 2, exit: 3, start: zero)
+	let next = c.added(2, left: i, right: one)
+	c.jump(2, to: 1, args: ir.regs1(next))
+	takesBytes(c.bp, block: header, first: i, word: one)
+	var f = c.found(3, result: one)
+	rotatedLoops(p, f: f, analysis: c.analysis, facts: c.facts, count: 1)
+	expectSplit("rotated", f: f)
+end 'the copy of a rotated loop s test reads its string through a frame box of its own'
+
+test 'the reads of one parameter share a frame box, those of one literal another, and no two boxes become one'
+	var p = ir.irProject()
+	var bp = ir.BpFn.new(p)
+	let entry = bp.block()
+	let first = bp.b.f.newReg(ir.IrKind.kindString)
+	var named = bp.b.str(first, text: "looped")
+	for _ in 0 upto 2 'twice'
+		let text = bp.loadedParam(entry, param: 1, form: ir.RegForm.string)
+		let literal = bp.b.f.newReg(ir.IrKind.kindString)
+		named.dst = literal
+		bp.b.emit(entry, i: named.clone())
+		for src in [text, literal, literal] as ir.RegList 'reads'
+			_ = bp.stringBytes(entry, src: src)
+		end 'reads'
+	end 'twice'
+	let result = bp.konst(entry, value: 0)
+	bp.b.terminate(entry, t: ir.newRet(result))
+	var f = bp.b.clone().finish()
+	// Each read but the last of each three names the first box.
+	for k in 0 upto f.instrs.count() 'share'
+		if f.instrAt(k).op == ir.Opcode.opStrBytes and ir.strBytesBox(f.instrAt(k)) mod 3 != 2 then ir.setInstrFrameBox(f.instrAt(k), first: 0)
+	end 'share'
+	expectBoxes("as built", f: f, want: "0 0 2 0 0 5")
+	expectLaid("laid out", f: f, want: "0 3 1 0 3 2")
+end 'the reads of one parameter share a frame box, those of one literal another, and no two boxes become one'

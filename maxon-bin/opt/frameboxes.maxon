@@ -2,17 +2,28 @@
 // the frame areas that frameareas.maxon made slots. Where the instructions that named a box are gone, it is still counted,
 // and costs the frame its words. The boxes that the instructions name stay, in their order, and the rest go, so a run of
 // boxes that one instruction names, or that two instructions share, stays one run.
+//
+// The passes merge and move a StrBytes as a value of its String alone (motion.maxon), though it writes a box of the frame, so the
+// bytes of two Strings in one box would be read for each other. Every other operation that names a box is a clobber, which no read is
+// carried over, so the copies of one may share its box. The box of a StrBytes therefore says only which of its String's addresses
+// share one: a copy of a block names it for the String of the copy, and here that String gets a box of its own, whichever pass made
+// the copy.
 
 type FrameLayout
 	var boxes as table.KeptPlaces
+	// By frame box: the first String whose bytes it was given for, as the register that stands for it (ir.sameStrings), or ir.noReg.
+	var stringIn as ir.RegList
+	// The box of every other String that an instruction names it for, by that String's register and the box.
+	var parted as table.IntMap with Count
 
 	static function new() returns FrameLayout
-		return FrameLayout{boxes: table.KeptPlaces.new()}
+		return FrameLayout{boxes: table.KeptPlaces.new(), stringIn: ir.RegList.create(0), parted: table.IntMap.new()}
 	end 'new'
 
-	// lay keeps the frame boxes of f that its instructions name.
+	// lay keeps the frame boxes of f that its instructions name, no two Strings' bytes in one.
 	function lay(mutates self, mutates f ir.IrFunction)
 		if f.frameBoxes == 0 then return
+		self.partStrings(f)
 		boxes.begin(f.frameBoxes)
 		self.place(f)
 		boxes.settle()
@@ -21,10 +32,33 @@ type FrameLayout
 		f.frameBoxes = boxes.count()
 	end 'lay'
 
+	function partStrings(mutates self, mutates f ir.IrFunction)
+		if not holdsOp(f, op: ir.Opcode.opStrBytes) then return
+		let same = ir.sameStrings(f)
+		stringIn = ir.RegList.filled(f.frameBoxes, value: ir.noReg)
+		parted = table.IntMap.new()
+		for k in 0 upto f.instrs.count() 'strings'
+			if f.instrAt(k).op != ir.Opcode.opStrBytes then continue 'strings'
+			let text = try same.get(ir.regIndex(ir.strBytesSrc(f.instrAt(k)))) otherwise panic("opt: a register past the function's")
+			let box = ir.strBytesBox(f.instrAt(k))
+			let first = try stringIn.get(box) otherwise panic("opt: a frame box past the frame's")
+			if first == text then continue 'strings'
+			if first == ir.noReg 'free'
+				try stringIn.set(box, value: text) otherwise panic("opt: a frame box past the frame's")
+				continue 'strings'
+			end 'free'
+			let key = table.pairKey(ir.regIndex(text), value: box)
+			if not parted.has(key) then parted.insert(key, value: f.newFrameBox())
+			ir.setInstrFrameBox(f.instrAt(k), first: parted.expect(key, what: "opt: a String with no frame box"))
+		end 'strings'
+	end 'partStrings'
+
 	// place has the places say where the boxes that each instruction names are.
 	function place(mutates self, mutates f ir.IrFunction)
 		for k in 0 upto f.instrs.count() 'names'
 			let (first, count) = try ir.instrFrameBoxes(f, x: f.instrAt(k)) otherwise continue 'names'
+			let op = f.instrAt(k).op
+			if op != ir.Opcode.opStrBytes and motionOf(f.instrAt(k)) != Motion.clobber then panic("opt: a {ir.opcodeName(op)} names a frame box that its copies share, and is moved as if it wrote none")
 			if (try first + count otherwise panic("opt: a frame box past memory")) > f.frameBoxes then panic("opt: an instruction names {count} frame boxes from box {first}, past a frame of {f.frameBoxes}")
 			ir.setInstrFrameBox(f.instrAt(k), first: boxes.place(first, count: count))
 		end 'names'

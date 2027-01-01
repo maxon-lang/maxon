@@ -1,0 +1,44 @@
+// sameStrings is, by register of f, the first register that holds the same String by what gives it: a literal or a parameter that
+// code names again at each use. Any other register holds a String of its own. Two StrBytes may name one frame box only for one String.
+export function sameStrings(f IrFunction) returns RegList
+	var same = RegList.create(0)
+	for r in 0 upto f.regs.count() 'registers'
+		same.push(regOf(r))
+	end 'registers'
+	var byLiteral = table.IntMap.new() as table.IntMap with Count
+	var byParam = table.IntMap.new() as table.IntMap with Count
+	for x in f.instrs 'givers'
+		if x.op == Opcode.opStr 'literal'
+			let literal = try x.c as Count otherwise panic("ir: a literal before the function's first")
+			try same.set(regIndex(x.dst), value: regOf(table.placeFor(byLiteral, key: literal, fresh: regIndex(x.dst)))) otherwise panic("ir: a register past the function's")
+		end 'literal' else if x.op == Opcode.opLoadParam 'param'
+			try same.set(regIndex(x.dst), value: regOf(table.placeFor(byParam, key: loadParamParam(x), fresh: regIndex(x.dst)))) otherwise panic("ir: a register past the function's")
+		end 'param'
+	end 'givers'
+	return same
+end 'sameStrings'
+
+// stringBoxFaults adds to problems each frame box of f, as the optimizer leaves it, that holds the bytes of two Strings, or of one
+// and something else. The passes read the address of a StrBytes ahead of any other write of the frame, since it is a value of its
+// String alone. Until they end by laying out the boxes, the Strings that copies of one block read may name one box.
+function stringBoxFaults(name String, f IrFunction, mutates problems ast.StringList)
+	var held = RegList.filled(f.frameBoxes, value: noReg)
+	var same = RegList.create(0)
+	for x in f.instrs 'strings'
+		if x.op != Opcode.opStrBytes then continue 'strings'
+		if same.count() == 0 then same = sameStrings(f)
+		let box = strBytesBox(x)
+		let text = try same.get(regIndex(strBytesSrc(x))) otherwise panic("ir: a register past the function's")
+		let other = try held.get(box) otherwise panic("ir: a frame box past the frame's")
+		if other != noReg and other != text then problems.push("{name}: frame box {box} holds the bytes of %{other} and those of %{text}")
+		try held.set(box, value: text) otherwise panic("ir: a frame box past the frame's")
+	end 'strings'
+	for (k, x) in f.instrs.enumerated() 'others'
+		if x.op == Opcode.opStrBytes then continue 'others'
+		let (first, count) = try instrFrameBoxes(f, x: x) otherwise continue 'others'
+		for box in first upto pastBoxes(first, count: count) 'named'
+			let text = try held.get(box) otherwise panic("ir: a frame box past the frame's")
+			if text != noReg then problems.push("{name}: instruction {k}, a {opcodeName(x.op)}, names frame box {box}, which holds the bytes of %{text}")
+		end 'named'
+	end 'others'
+end 'stringBoxFaults'
