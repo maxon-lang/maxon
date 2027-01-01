@@ -1921,22 +1921,21 @@ function inlineInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ow
 		o.checked(f, phase: OptPhase.inlining)
 		threadAndFold(o, f: f, raises: true)
 	end 'bodies'
-	if changed and slotsOfCopies(o, f: f) 'made'
-		construct(o, f: f)
-		threadAndFold(o, f: f, raises: true)
-	end 'made'
+	if changed and slotsOfCopies(o, f: f) then threadAndFold(o, f: f, raises: true)
 	return changed
 end 'inlineInto'
 
 // slotsOfCopies makes slots of what the copies into f, and into the bodies of its closures and behaviours, left to each of them alone:
 // the frame areas that the copies of functions that return a tuple in place filled, and the locals whose address only the reads and
-// writes of the copies of functions that mutate them name. It gives whether it made any, which SSA construction then makes registers.
+// writes of the copies of functions that mutate them name. SSA construction makes them registers, of each function before the next is
+// looked at, since what it keeps of the slots that a promotion made (Ssa.partSlots) is one function's. It gives whether it made any.
 function slotsOfCopies(mutates o Optimizer, mutates f ir.IrFunction) returns bool
 	if f.refusals.count() > 0 then return false
-	var made = false
+	var madeInBodies = false
 	for i in 0 upto f.bodies.count() 'bodies'
-		if slotsOfCopies(o, f: f.bodies.get(i)) then made = true
+		if slotsOfCopies(o, f: f.bodies.get(i)) then madeInBodies = true
 	end 'bodies'
+	var made = false
 	if o.areas.promote(f, split: o.splitDebug, ssa: o.ssa) 'areas'
 		o.checked(f, phase: OptPhase.frameAreas)
 		made = true
@@ -1945,11 +1944,12 @@ function slotsOfCopies(mutates o Optimizer, mutates f ir.IrFunction) returns boo
 		o.checked(f, phase: OptPhase.slotAddresses)
 		made = true
 	end 'addresses'
-	return made
+	if made then construct(o, f: f)
+	return made or madeInBodies
 end 'slotsOfCopies'
 
 // slotsOfBoxes makes slots of the fields of the boxes that f, and each body of its closures and behaviours, makes only to read and
-// drop, and gives whether it made any, which SSA construction then makes registers.
+// drop, which SSA construction makes registers, of each before the next as in slotsOfCopies, and gives whether it made any.
 function slotsOfBoxes(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot) returns bool
 	if f.refusals.count() > 0 then return false
 	var made = false
@@ -1960,6 +1960,7 @@ function slotsOfBoxes(mutates o Optimizer, mutates f ir.IrFunction, p ast.Projec
 	if o.verifies then o.checkedSharing(f)
 	o.boxes.promote(f, split: o.splitDebug, ssa: o.ssa, p: p, tt: tt)
 	o.checked(f, phase: OptPhase.boxes)
+	construct(o, f: f)
 	return true
 end 'slotsOfBoxes'
 
@@ -2252,7 +2253,6 @@ function copyInto(mutates o Optimizer, mutates f ir.IrFunction, place Count, tur
 	end 'receiver'
 	o.lap(OptPhase.receiverPlace)
 	if slotsOfBoxes(o, f: f, p: p, tt: ms.types) 'boxes'
-		construct(o, f: f)
 		threadAndFold(o, f: f, raises: true)
 		changed = true
 	end 'boxes'

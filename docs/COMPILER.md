@@ -6549,7 +6549,9 @@ what a later pass such as reference counting or an optimization changes.
   (`tests/ir/a-local-an-inlined-helper-mutates-stays-in-a-register.maxon`). A slot whose address goes to a call that stays,
   a store, a block's argument, a return or a field address stays in the frame. P-256's field multiply written with `mutates`
   word helpers went from 56 to 38 ns on x64 Windows, and X25519, whose field multiply accumulates through `mutates`
-  helpers, from 6,557 to 7,782 operations a second. A pair returned by a call that stays is written to the caller's frame area, and closures and message handlers are not promoted (#440).
+  helpers, from 6,557 to 7,782 operations a second. The bodies of closures and behaviours get these promotions as functions do: their frame areas, slot
+  addresses, boxes and arrays (`tests/ir/what-a-closure-makes-for-itself-is-in-registers.maxon`). Only leaves are copied into them, so a box that
+  a function which is no leaf makes for them stays on the heap, and a record returned by a call that stays is written to the caller's frame area (#440).
 - **A receiver's place read once** (`maxon-bin/opt/receiverplace.maxon`): after the copies into a function, callees first, a
   `mutates self` method of an array that may grow (one that takes `self` at the address of the caller's place,
   `ir.takesSelfByAddress`; a closure, a loop's chunk, a start body and a behaviour are none) keeps the box its place holds
