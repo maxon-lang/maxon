@@ -399,12 +399,15 @@ type OwnState
 	var dead as bool
 	// facts is the root of their tree, in the arena of the pass (Ownership.factTree).
 	var facts as Count
-	// lends, emptied, refused, holds and renewed are frozen, so a branch's copy of the state is another owner of each. Two
-	// states with one listsAt hold the same in all five, and whatever gives one of them another value restamps (restamp).
+	// emptied, refused, holds and renewed are frozen, so a branch's copy of the state is another owner of each. Two states
+	// with one listsAt hold the same in all four and in their lends, and whatever gives one of them another value restamps
+	// (restamp).
 	var listsAt as Count
-	// lends are the places that the coroutines of async calls borrow until their promises are awaited
-	// (ownership_async.maxon).
-	var lends as frozen with OwnLends
+	// lentTo and lentFrom are the roots of the trees (Ownership.lendArena) of the places that the coroutines of async calls
+	// borrow until their promises are awaited (ownership_async.maxon), and lends is how many those are.
+	var lentTo as Count
+	var lentFrom as Count
+	var lends as Count
 	// emptied are the arrays that a walk of a drain left empty and nothing has used since, each a local or a field of one,
 	// in the order of pathBefore: such an array holds no element to drop, so it is dropped though its elements cannot be. A
 	// use of another field beside it leaves it so, and whatever may give it an element ends it (unemptied).
@@ -422,7 +425,7 @@ type OwnState
 	var changed as OwnChanges
 
 	static function clean() returns OwnState
-		return OwnState{dead: false, facts: noFacts, listsAt: 0 as Count, lends: freeze(OwnLends.create(0)), emptied: freeze(AccessPaths.create(0)), refused: freeze(ast.LocalIDList.create(0)), holds: freeze(OwnHolds.create(0)), renewed: freeze(OwnRenewals.create(0)), changed: OwnChanges.create(0)}
+		return OwnState{dead: false, facts: noFacts, listsAt: 0 as Count, lentTo: noFacts, lentFrom: noFacts, lends: 0 as Count, emptied: freeze(AccessPaths.create(0)), refused: freeze(ast.LocalIDList.create(0)), holds: freeze(OwnHolds.create(0)), renewed: freeze(OwnRenewals.create(0)), changed: OwnChanges.create(0)}
 	end 'clean'
 
 	static function unreachable() returns OwnState
@@ -597,7 +600,7 @@ end 'emptiedMoves'
 // mergeOwn is what two paths say: a local that holds nothing on either path holds nothing where they meet, a place that a
 // coroutine borrows on either path is borrowed where they meet, and an array is empty where they meet only if it is on both.
 // b comes over a loop's back edge where later.
-function mergeOwn(mutates tree OwnFactTree, mutates stamped Count, consumes a OwnState, consumes b OwnState, mutates steps Count, later bool = false) returns OwnState
+function mergeOwn(mutates tree OwnFactTree, mutates lends OwnLendArena, mutates stamped Count, consumes a OwnState, consumes b OwnState, mutates steps Count, later bool = false) returns OwnState
 	if b.dead then return a
 	if a.dead 'onlyB'
 		var only = b
@@ -606,14 +609,14 @@ function mergeOwn(mutates tree OwnFactTree, mutates stamped Count, consumes a Ow
 	end 'onlyB'
 	let changed = unitedChanges(a.changed, b: b.changed)
 	var out = a
-	if out.listsAt != b.listsAt then mergeLists(stamped, into: out, other: b, steps: steps)
+	if out.listsAt != b.listsAt then mergeLists(lends, stamped: stamped, into: out, other: b, steps: steps)
 	out.facts = ownFactsJoined(tree, a: out.facts, b: b.facts, later: later, steps: steps)
 	out.changed = changed
 	return out
 end 'mergeOwn'
 
 // mergeLists joins into's lists with other's. into keeps its listsAt where each of its lists holds what the join says.
-function mergeLists(mutates stamped Count, mutates into OwnState, other OwnState, mutates steps Count)
+function mergeLists(mutates lends OwnLendArena, mutates stamped Count, mutates into OwnState, other OwnState, mutates steps Count)
 	var changes = false
 	var common = AccessPaths.create(0)
 	var j = 0 as Count
@@ -623,7 +626,7 @@ function mergeLists(mutates stamped Count, mutates into OwnState, other OwnState
 		end 'before'
 		if j < other.emptied.count() and samePath(other.emptied.get(j), b: into.emptied.get(i)) then common.push(into.emptied.get(i).clone())
 	end 'each'
-	steps = try steps + into.emptied.count() + j + into.refused.count() + into.holds.count() + other.holds.count() + into.renewed.count() + into.lends.count() + other.lends.count() otherwise panic("ownership: a count of merge steps past memory")
+	steps = try steps + into.emptied.count() + j + into.refused.count() + into.holds.count() + other.holds.count() + into.renewed.count() otherwise panic("ownership: a count of merge steps past memory")
 	if common.count() != into.emptied.count() 'emptied'
 		into.emptied = freeze(common)
 		changes = true
@@ -649,15 +652,15 @@ function mergeLists(mutates stamped Count, mutates into OwnState, other OwnState
 		into.refused = freeze(refused)
 		changes = true
 	end 'refused'
-	if withLendsOf(into, other: other) then changes = true
+	if lends.join(into, other: other) then changes = true
 	if changes then restamp(stamped, s: into)
 end 'mergeLists'
 
 // sameState is whether two states say the same: a loop whose next entry says nothing new needs no further walk.
-function sameState(mutates tree OwnFactTree, a OwnState, b OwnState) returns bool
-	if a.dead != b.dead or (a.listsAt != b.listsAt and not sameLists(a, b: b)) then return false
-	var pairs = OwnFactPairs.create(0)
-	ownFactsApart(tree, a: a.facts, b: b.facts, pairs: pairs)
+function sameState(mutates tree OwnFactTree, mutates lends OwnLendArena, a OwnState, b OwnState) returns bool
+	if a.dead != b.dead or (a.listsAt != b.listsAt and not sameLists(lends, a: a, b: b)) then return false
+	var pairs = PlacePairs.create(0)
+	tree.apart(a.facts, b: b.facts, pairs: pairs)
 	for pair in pairs 'apart'
 		if pair.mine == noFacts or pair.theirs == noFacts then return false
 		if not sameFact(tree.valueOf(pair.mine), b: tree.valueOf(pair.theirs)) then return false
@@ -665,7 +668,7 @@ function sameState(mutates tree OwnFactTree, a OwnState, b OwnState) returns boo
 	return true
 end 'sameState'
 
-function sameLists(a OwnState, b OwnState) returns bool
+function sameLists(mutates lends OwnLendArena, a OwnState, b OwnState) returns bool
 	if a.refused.count() != b.refused.count() or a.emptied.count() != b.emptied.count() then return false
 	var near = 0 as Count
 	for l in a.refused 'refused'
@@ -675,7 +678,7 @@ function sameLists(a OwnState, b OwnState) returns bool
 	for i in 0 upto a.emptied.count() 'emptied'
 		if not samePath(a.emptied.get(i), b: b.emptied.get(i)) then return false
 	end 'emptied'
-	return sameLends(a.lends, b: b.lends) and sameHolds(a.holds, b: b.holds) and sameRenewals(a.renewed, b: b.renewed)
+	return lends.same(a, b: b) and sameHolds(a.holds, b: b.holds) and sameRenewals(a.renewed, b: b.renewed)
 end 'sameLists'
 
 function localNear(locals ast.LocalIDList, local ast.LocalID, near Count) returns Count throws ast.Miss
@@ -1742,11 +1745,12 @@ type Ownership
 	var listsStamped as Count
 	var quietExit as QuietExit
 	var factTree as OwnFactTree
+	var lendArena as OwnLendArena
 	// obligedPlaces is by local where it first is in obliged, and may name a place that no longer holds it (isObligedAt).
 	var obligedPlaces as ObligedPlaces
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, localsRead: table.IntMap.new(), fn: ast.WithinFunction.outside, frames: OwnFrames.create(0), projections: OwnProjections.create(0), deciding: BoolIntMap.new(), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ClosureBody.noClosure, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: GuardedMethod.unguarded, defaultOf: ast.ParameterDefault.notParameter, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.WithinFunction.outside, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: ValueKeeper.statement, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.PlacedSites.new(), keptDefaults: ast.PlacedSites.new(), judged: ast.KeptValues.none(), destructuring: TakenApart.outside, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: RefusedValue.noRefusal, walkSteps: 0 as Count, listsStamped: 0 as Count, quietExit: QuietExit.none, factTree: OwnFactTree.new(), obligedPlaces: ObligedPlaces.new()}
+		return Ownership{c: c, errs: errs, localsRead: table.IntMap.new(), fn: ast.WithinFunction.outside, frames: OwnFrames.create(0), projections: OwnProjections.create(0), deciding: BoolIntMap.new(), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ClosureBody.noClosure, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: GuardedMethod.unguarded, defaultOf: ast.ParameterDefault.notParameter, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.WithinFunction.outside, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: ValueKeeper.statement, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.PlacedSites.new(), keptDefaults: ast.PlacedSites.new(), judged: ast.KeptValues.none(), destructuring: TakenApart.outside, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: RefusedValue.noRefusal, walkSteps: 0 as Count, listsStamped: 0 as Count, quietExit: QuietExit.none, factTree: OwnFactTree.new(), lendArena: OwnLendArena.new(), obligedPlaces: ObligedPlaces.new()}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1779,7 +1783,7 @@ type Ownership
 
 	// spentSteps is this pass's part of ast.Typing.ownershipSteps.
 	function spentSteps() returns Count
-		return try walkSteps + factTree.touched otherwise panic("ownership: more steps than a count holds")
+		return try walkSteps + factTree.touched + lendArena.tree.touched otherwise panic("ownership: more steps than a count holds")
 	end 'spentSteps'
 
 	function obligedAt(at Count) returns borrowed OwnObliged
@@ -1925,6 +1929,7 @@ function resetOwn(mutates o Ownership, within ast.WithinFunction)
 	o.obliged.truncate(0)
 	o.quietExit = QuietExit.none
 	o.factTree.cut(0 as Count, nodeCount: nodeWidth)
+	o.lendArena.cut()
 	o.partials = 0 as Count
 	o.errsMark = o.errs.count()
 	o.catches.truncate(0)
@@ -2116,8 +2121,8 @@ end 'isObligedAt'
 // obligedApart are the places in obliged, in its order, of the locals that the trees of facts at a and b do not share a
 // fact of: no other local is lost on one path only.
 function obligedApart(mutates o Ownership, a Count, b Count) returns PlacesInObliged
-	var pairs = OwnFactPairs.create(0)
-	ownFactsApart(o.factTree, a: a, b: b, pairs: pairs)
+	var pairs = PlacePairs.create(0)
+	o.factTree.apart(a, b: b, pairs: pairs)
 	var places = PlacesInObliged.create(0)
 	for pair in pairs 'apart'
 		let node = pair.mine if pair.mine != noFacts else pair.theirs
@@ -2491,7 +2496,7 @@ function strip(mutates o Ownership, from Count, consumes s OwnState) returns Own
 	for i in from upto o.obliged.count() 'each'
 		let local = o.obligedAt(i).local
 		out = without(o.factTree, stamped: o.listsStamped, s: out, l: local)
-		out = withoutLends(o.listsStamped, s: out, holder: local)
+		o.lendArena.release(o.listsStamped, s: out, holder: LendHolder.variable(local))
 	end 'each'
 	return out
 end 'strip'
@@ -2558,7 +2563,7 @@ function joinPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 			lostOnOnePath(o, p: p, ms: ms, ob: ob, lost: b, other: a)
 		end 'each'
 	end 'obliged'
-	var out = mergeOwn(o.factTree, stamped: o.listsStamped, a: a, b: b, steps: o.walkSteps, later: loopBack)
+	var out = mergeOwn(o.factTree, lends: o.lendArena, stamped: o.listsStamped, a: a, b: b, steps: o.walkSteps, later: loopBack)
 	for l in spentOnSome 'maybes'
 		var fact = out.factOf(o.factTree, l: l)
 		fact.maybe = true

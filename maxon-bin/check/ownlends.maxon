@@ -1,0 +1,330 @@
+// What the coroutines of async calls borrow at a point of a function, the lends of a state (ownership_async.maxon), lies in
+// two trees (PlaceTree) that the states of a function share: one by what holds the promise, one by the local that the
+// borrowed place lies in, so that a question about either visits its lends alone. Each lend has a turn, and the lends of a
+// state are in the order of theirs: a message of one of several names the first.
+
+// LendHolder is what holds the promise of the async call that made a lend: the statement, while it has not bound the promise,
+// or the local that it is bound to.
+union LendHolder
+	statement
+	variable(local ast.LocalID)
+
+	function equals(other LendHolder) returns bool
+		return self.number() == other.number()
+	end 'equals'
+
+	// number tells the holders of one function apart.
+	function number() returns Count
+		return match self 'holder'
+			statement gives 0 as Count
+			variable(held) gives table.successor(held as Count)
+		end 'holder'
+	end 'number'
+
+	// bound is the local that the promise is bound to, and misses while it is bound to none.
+	function bound() returns ast.LocalID throws ast.Miss
+		return match self 'holder'
+			statement throws ast.Miss.notFound
+			variable(held) gives held
+		end 'holder'
+	end 'bound'
+end 'LendHolder'
+
+// OwnLend is a place that the coroutine of an async call borrows: to read it, or to change it when exclusive. holder holds the
+// call's promise; site is the async call. path
+// is no place in the one record that ties a promise whose call lent none, which tie says the reason of. caller is how a message
+// names the function value through which the coroutine reaches the place, and "" where it was given the place itself.
+type OwnLend
+	var holder as LendHolder
+	var path as AccessPath
+	var exclusive as bool
+	var site as diag.U32
+	var tie as OwnTie
+	var caller as String
+	// turn is where the lend comes among those of a state, which the arena gives it. It is no part of what is lent (same).
+	var turn as Count
+
+	// pending is a lend of the statement's async call, whose promise nothing holds yet (OwnLendArena.bind).
+	static function pending(consumes path AccessPath, exclusive bool, site diag.U32, tie OwnTie, consumes caller String) returns OwnLend
+		return OwnLend{holder: LendHolder.statement, path: path, exclusive: exclusive, site: site, tie: tie, caller: caller, turn: 0 as Count}
+	end 'pending'
+
+	static function unlent(tie OwnTie, site diag.U32) returns OwnLend
+		return OwnLend{holder: LendHolder.statement, path: AccessPath.none(), exclusive: false, site: site, tie: tie, caller: "", turn: 0 as Count}
+	end 'unlent'
+
+	function same(other OwnLend) returns bool
+		return holder.equals(other.holder) and samePath(path, b: other.path) and exclusive == other.exclusive and site == other.site and tie == other.tie and caller == other.caller
+	end 'same'
+end 'OwnLend'
+
+typealias OwnLends = Array with OwnLend
+
+// OwnLendTree holds under each key the number of the lend's record in the arena.
+typealias OwnLendTree = PlaceTree with Count
+
+typealias LendTest = function(OwnLend) returns bool
+
+// LendSide is which local of a lend a search matches: the one its promise is bound to, or the one whose place it borrows.
+enum LendSide
+	holder
+	root
+end 'LendSide'
+
+function heldLendKey(holder LendHolder, turn Count) returns Place
+	return Place.ofKey(holder.number(), middle: turn, minor: 0 as Count)
+end 'heldLendKey'
+
+// rootedLendKey is the key of a lend of a place in the local root: those to read come before those to change.
+function rootedLendKey(root ast.LocalID, exclusive bool, turn Count) returns Place
+	return Place.ofKey(root as Count, middle: 1 if exclusive else 0, minor: turn)
+end 'rootedLendKey'
+
+// lendKeyAtLeast is the node of the tree at root whose key (Place.ofKey) is the least that does not come before that of
+// major, middle and minor, and misses where every one does. It makes no Place to look with, as ownFactFind makes none.
+function lendKeyAtLeast(tree OwnLendTree, root Count, major Count, middle Count, minor Count) returns Count throws ast.Miss
+	var node = root
+	var found = noFacts
+	while node != noFacts 'down'
+		var order = table.countOrder(tree.placeOf(node).root, b: major)
+		order = table.countOrderAfter(order, a: tree.placeOf(node).first, b: middle)
+		order = table.countOrderAfter(order, a: tree.placeOf(node).second, b: minor)
+		if order == Ordering.lessThan 'before'
+			node = tree.rightOf(node)
+		end 'before' else 'notBefore'
+			found = node
+			node = tree.leftOf(node)
+		end 'notBefore'
+	end 'down'
+	if found == noFacts then throw ast.Miss.notFound
+	return found
+end 'lendKeyAtLeast'
+
+// OwnLendArena holds the trees of the lends of the states of one function. A state has the roots of its two
+// (OwnState.lentTo, OwnState.lentFrom) and the number of its lends.
+type OwnLendArena
+	// tree is the arena of both. Its touched counts the lends that are looked at too, which the tests hold to what is asked.
+	export var tree as OwnLendTree
+	// records are the lends that the trees hold, each under two keys.
+	var records as OwnLends
+	// turns is the last turn given.
+	var turns as Count
+
+	static function new() returns Self
+		return Self{tree: OwnLendTree.new(), records: OwnLends.create(0), turns: 0 as Count}
+	end 'new'
+
+	// cut drops every lend, where no state holds one.
+	function cut(mutates self)
+		tree.cut(0 as Count, nodeCount: nodeWidth)
+		records.truncate(0)
+		turns = 0 as Count
+	end 'cut'
+
+	function lendAt(node Count) returns borrowed OwnLend
+		return try records.get(tree.valueOf(node)) otherwise panic("ownership: a lend past the arena")
+	end 'lendAt'
+
+	// heldNode is the node of the first lend of holder in s whose turn is from or later.
+	function heldNode(mutates self, s OwnState, holder LendHolder, from Count) returns Count throws ast.Miss
+		let node = try lendKeyAtLeast(tree, root: s.lentTo, major: holder.number(), middle: from, minor: 0 as Count)
+		if tree.placeOf(node).root != holder.number() then throw ast.Miss.notFound
+		tree.touch()
+		return node
+	end 'heldNode'
+
+	// anyHeld is whether test says yes to a lend of holder in s, asked in turn until one does.
+	function anyHeld(mutates self, s OwnState, holder LendHolder, test LendTest) returns bool
+		var from = 0 as Count
+		while true 'each'
+			let node = try self.heldNode(s, holder: holder, from: from) otherwise break 'each'
+			if test(self.lendAt(node)) then return true
+			from = table.successor(self.lendAt(node).turn)
+		end 'each'
+		return false
+	end 'anyHeld'
+
+	function holds(mutates self, s OwnState, holder LendHolder) returns bool
+		_ = try self.heldNode(s, holder: holder, from: 0 as Count) otherwise return false
+		return true
+	end 'holds'
+
+	// rootedNode is the node of the first lend in s to read a place in root, or to change one where exclusive, whose turn is
+	// from or later.
+	function rootedNode(mutates self, s OwnState, root ast.LocalID, exclusive bool, from Count) returns Count throws ast.Miss
+		let middle = 1 as Count if exclusive else 0 as Count
+		let node = try lendKeyAtLeast(tree, root: s.lentFrom, major: root as Count, middle: middle, minor: from)
+		if tree.placeOf(node).root != root as Count or tree.placeOf(node).first != middle then throw ast.Miss.notFound
+		tree.touch()
+		return node
+	end 'rootedNode'
+
+	// overlappingNode is the node of the first lend in s of a place that path overlaps, one to change where changing.
+	function overlappingNode(mutates self, s OwnState, path AccessPath, changing bool) returns Count throws ast.Miss
+		let root = try path.root.local() otherwise throw ast.Miss.notFound
+		var first = noFacts
+		var exclusive = changing
+		while true 'kinds'
+			var from = 0 as Count
+			while true 'each'
+				let node = try self.rootedNode(s, root: root, exclusive: exclusive, from: from) otherwise break 'each'
+				if first != noFacts and self.lendAt(node).turn > self.lendAt(first).turn then break 'each'
+				if path.overlaps(self.lendAt(node).path) 'found'
+					first = node
+					break 'each'
+				end 'found'
+				from = table.successor(self.lendAt(node).turn)
+			end 'each'
+			if exclusive then break 'kinds'
+			exclusive = true
+		end 'kinds'
+		if first == noFacts then throw ast.Miss.notFound
+		return first
+	end 'overlappingNode'
+
+	// anyRootedNode is the node of the first lend in s of a place in root.
+	function anyRootedNode(mutates self, s OwnState, root ast.LocalID) returns Count throws ast.Miss
+		let read = try self.rootedNode(s, root: root, exclusive: false, from: 0 as Count) otherwise noFacts
+		let changed = try self.rootedNode(s, root: root, exclusive: true, from: 0 as Count) otherwise noFacts
+		if read == noFacts and changed == noFacts then throw ast.Miss.notFound
+		if read == noFacts then return changed
+		if changed == noFacts then return read
+		return read if self.lendAt(read).turn < self.lendAt(changed).turn else changed
+	end 'anyRootedNode'
+
+	// nodeWith is the node of the first lend in s with local on that side.
+	function nodeWith(mutates self, s OwnState, local ast.LocalID, side LendSide) returns Count throws ast.Miss
+		return match side 'side'
+			holder gives try self.heldNode(s, holder: LendHolder.variable(local), from: 0 as Count)
+			root gives try self.anyRootedNode(s, root: local)
+		end 'side'
+	end 'nodeWith'
+
+	// firstWith is the first lend with local on that side, which says where its async call is.
+	function firstWith(mutates self, s OwnState, local ast.LocalID, side LendSide) returns OwnLend throws ast.Miss
+		let node = try self.nodeWith(s, local: local, side: side)
+		return self.lendAt(node).clone()
+	end 'firstWith'
+
+	// hasWith is whether a lend has local on that side: a promise that a local holds lends on the holder's, which makes it tied.
+	function hasWith(mutates self, s OwnState, local ast.LocalID, side LendSide) returns bool
+		_ = try self.nodeWith(s, local: local, side: side) otherwise return false
+		return true
+	end 'hasWith'
+
+	// placeLends are the lends of s that borrow a place, in turn.
+	function placeLends(mutates self, s OwnState) returns OwnLends
+		var pairs = PlacePairs.create(0)
+		tree.apart(noFacts, b: s.lentFrom, pairs: pairs)
+		var out = OwnLends.create(0)
+		for pair in pairs 'each'
+			out.push(self.lendAt(pair.theirs).clone())
+		end 'each'
+		out.sortBy(inTurn)
+		return out
+	end 'placeLends'
+
+	// insert puts lend into s, at the turn it has, in place of what s has by the same keys.
+	function insert(mutates self, mutates s OwnState, consumes lend OwnLend)
+		let record = records.count()
+		s.lentTo = tree.set(s.lentTo, p: heldLendKey(lend.holder, turn: lend.turn), value: record)
+		if lend.path.isPlace() then s.lentFrom = tree.set(s.lentFrom, p: rootedLendKey(lend.path.rootLocal(), exclusive: lend.exclusive, turn: lend.turn), value: record)
+		records.push(lend)
+		s.lends = table.successor(s.lends)
+	end 'insert'
+
+	// removeHeld takes the lend at node, which s holds, out of the tree by holder, and out of the count.
+	function removeHeld(mutates self, mutates s OwnState, node Count)
+		let key = heldLendKey(self.lendAt(node).holder, turn: self.lendAt(node).turn)
+		s.lentTo = tree.removed(s.lentTo, p: key)
+		s.lends = table.predecessor(s.lends)
+	end 'removeHeld'
+
+	// remove takes the lend at node, which s holds, out of it.
+	function remove(mutates self, mutates s OwnState, node Count)
+		if self.lendAt(node).path.isPlace() 'placed'
+			let key = rootedLendKey(self.lendAt(node).path.rootLocal(), exclusive: self.lendAt(node).exclusive, turn: self.lendAt(node).turn)
+			s.lentFrom = tree.removed(s.lentFrom, p: key)
+		end 'placed'
+		self.removeHeld(s, node: node)
+	end 'remove'
+
+	// append lends in s what lend says, after what is lent already.
+	function append(mutates self, mutates s OwnState, consumes lend OwnLend)
+		turns = table.successor(turns)
+		var given = lend
+		given.turn = turns
+		self.insert(s, lend: given)
+	end 'append'
+
+	function add(mutates self, mutates stamped Count, mutates s OwnState, consumes lend OwnLend)
+		self.append(s, lend: lend)
+		restamp(stamped, s: s)
+	end 'add'
+
+	// release takes from s every lend that holder holds.
+	function release(mutates self, mutates stamped Count, mutates s OwnState, holder LendHolder)
+		var released = false
+		while true 'each'
+			let node = try self.heldNode(s, holder: holder, from: 0 as Count) otherwise break 'each'
+			self.remove(s, node: node)
+			released = true
+		end 'each'
+		if released then restamp(stamped, s: s)
+	end 'release'
+
+	// bind gives the lends that the statement's async call made in s to the local its promise is bound to. By root a lend
+	// has the key it had, so its entry there is replaced.
+	function bind(mutates self, mutates stamped Count, mutates s OwnState, holder ast.LocalID)
+		var bound = false
+		while true 'each'
+			let node = try self.heldNode(s, holder: LendHolder.statement, from: 0 as Count) otherwise break 'each'
+			var lend = self.lendAt(node).clone()
+			self.removeHeld(s, node: node)
+			lend.holder = LendHolder.variable(holder)
+			self.insert(s, lend: lend)
+			bound = true
+		end 'each'
+		if bound then restamp(stamped, s: s)
+	end 'bind'
+
+	// unmet pushes on out each lend of from that other has none of the same as.
+	function unmet(mutates self, from OwnState, other OwnState, mutates out OwnLends)
+		var pairs = PlacePairs.create(0)
+		tree.apart(from.lentTo, b: other.lentTo, pairs: pairs)
+		for pair in pairs 'apart'
+			if pair.mine == noFacts then continue 'apart'
+			let lend = self.lendAt(pair.mine).clone()
+			if pair.theirs != noFacts and self.lendAt(pair.theirs).same(lend) then continue 'apart'
+			let sought = lend.clone()
+			if not self.anyHeld(other, holder: lend.holder, test: function(held) gives held.same(sought)) then out.push(lend.clone())
+		end 'apart'
+	end 'unmet'
+
+	// join gives into the lends of other that it lacks, after its own and in their order, and is whether there was one: where
+	// two paths meet, what either lent is lent.
+	function join(mutates self, mutates into OwnState, other OwnState) returns bool
+		if into.lentTo == other.lentTo then return false
+		var lacked = OwnLends.create(0)
+		self.unmet(other, other: into, out: lacked)
+		if lacked.isEmpty() then return false
+		lacked.sortBy(inTurn)
+		for lend in lacked 'each'
+			self.append(into, lend: lend.clone())
+		end 'each'
+		return true
+	end 'join'
+
+	// same is whether two states lend the same places.
+	function same(mutates self, a OwnState, b OwnState) returns bool
+		if a.lends != b.lends then return false
+		if a.lentTo == b.lentTo then return true
+		var lacked = OwnLends.create(0)
+		self.unmet(a, other: b, out: lacked)
+		return lacked.isEmpty()
+	end 'same'
+end 'OwnLendArena'
+
+function inTurn(a OwnLend, b OwnLend) returns Ordering
+	return table.countOrder(a.turn, b: b.turn)
+end 'inTurn'

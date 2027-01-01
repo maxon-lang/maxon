@@ -22,7 +22,7 @@
 // (startedLend, bindPromised), and one whose call was given words that lie in the frame that starts the coroutine, a view's (givesFrameWords).
 // Every promise is must-use: it is never copied and never dropped (E3213), so each coroutine is
 // awaited before the frames that lent it anything end, and the borrows it holds are the frame's own. A lend lives in the
-// state of the pass (OwnState.lends), so it ends on the path where its promise is awaited and no other.
+// state of the pass (OwnState.lentTo, ownlends.maxon), so it ends on the path where its promise is awaited and no other.
 
 // OwnTie is what ties a promise to its scope: a local its call was lent, a function value that it may call and only borrows
 // (lentBorrows), the place it gives (startedLend), the value it gives or the error it fails with, which holds a borrow
@@ -35,173 +35,6 @@ enum OwnTie
 	error
 	words
 end 'OwnTie'
-
-// LendHolder is what holds the promise of the async call that made a lend: the statement, while it has not bound the promise,
-// or the local that it is bound to.
-union LendHolder
-	statement
-	variable(local ast.LocalID)
-
-	function isPending() returns bool
-		return match self 'holder'
-			statement gives true
-			variable(_) gives false
-		end 'holder'
-	end 'isPending'
-
-	function holds(local ast.LocalID) returns bool
-		return match self 'holder'
-			statement gives false
-			variable(held) gives held == local
-		end 'holder'
-	end 'holds'
-
-	function equals(other LendHolder) returns bool
-		return match self 'holder'
-			statement gives other.isPending()
-			variable(held) gives other.holds(held)
-		end 'holder'
-	end 'equals'
-
-	// bound is the local that the promise is bound to, and misses while it is bound to none.
-	function bound() returns ast.LocalID throws ast.Miss
-		return match self 'holder'
-			statement throws ast.Miss.notFound
-			variable(held) gives held
-		end 'holder'
-	end 'bound'
-end 'LendHolder'
-
-// OwnLend is a place that the coroutine of an async call borrows: to read it, or to change it when exclusive. holder holds the
-// call's promise; site is the async call. path
-// is no place in the one record that ties a promise whose call lent none, which tie says the reason of. caller is how a message
-// names the function value through which the coroutine reaches the place, and "" where it was given the place itself.
-type OwnLend
-	var holder as LendHolder
-	var path as AccessPath
-	var exclusive as bool
-	var site as diag.U32
-	var tie as OwnTie
-	var caller as String
-
-	// pending is a lend of the statement's async call, whose promise nothing holds yet (bindLends).
-	static function pending(consumes path AccessPath, exclusive bool, site diag.U32, tie OwnTie, consumes caller String) returns OwnLend
-		return OwnLend{holder: LendHolder.statement, path: path, exclusive: exclusive, site: site, tie: tie, caller: caller}
-	end 'pending'
-
-	static function unlent(tie OwnTie, site diag.U32) returns OwnLend
-		return OwnLend{holder: LendHolder.statement, path: AccessPath.none(), exclusive: false, site: site, tie: tie, caller: ""}
-	end 'unlent'
-
-	function same(other OwnLend) returns bool
-		return holder.equals(other.holder) and samePath(path, b: other.path) and exclusive == other.exclusive and site == other.site and tie == other.tie and caller == other.caller
-	end 'same'
-end 'OwnLend'
-
-typealias OwnLends = Array with OwnLend
-
-// withLendsOf gives into the lends of other that it lacks, and is whether there was one: where two paths meet, what
-// either lent is lent.
-function withLendsOf(mutates into OwnState, other OwnState) returns bool
-	var lacked = OwnLends.create(0)
-	var near = 0 as Count
-	for lend in other.lends 'each'
-		let at = try lendNear(into.lends, lend: lend, near: near) otherwise 'absent'
-			lacked.push(lend.clone())
-			continue 'each'
-		end 'absent'
-		near = table.successor(at)
-	end 'each'
-	if lacked.isEmpty() then return false
-	var lends = thaw(into.lends)
-	lends.append(lacked)
-	into.lends = freeze(lends)
-	return true
-end 'withLendsOf'
-
-function lendNear(lends OwnLends, lend OwnLend, near Count) returns Count throws ast.Miss
-	return try indexNear(near, count: lends.count(), matches: function(at) gives (try lends.get(at) otherwise panic("ownership: an entry past a list")).same(lend))
-end 'lendNear'
-
-// addLend lends what lend says, after what is lent already.
-function addLend(mutates stamped Count, mutates s OwnState, consumes lend OwnLend)
-	var lends = thaw(s.lends)
-	lends.push(lend)
-	s.lends = freeze(lends)
-	restamp(stamped, s: s)
-end 'addLend'
-
-// sameLends is whether two states lend the same places.
-function sameLends(a OwnLends, b OwnLends) returns bool
-	if a.count() != b.count() then return false
-	var near = 0 as Count
-	for lend in a 'each'
-		let at = try lendNear(b, lend: lend, near: near) otherwise return false
-		near = table.successor(at)
-	end 'each'
-	return true
-end 'sameLends'
-
-// withoutLends is s with the lends of the promise in the local holder gone: it was awaited, or the local's scope ended.
-function withoutLends(mutates stamped Count, consumes s OwnState, holder ast.LocalID) returns OwnState
-	return withoutHeld(stamped, s: s, holder: LendHolder.variable(holder))
-end 'withoutLends'
-
-// withoutHeld is s with the lends that holder holds gone.
-function withoutHeld(mutates stamped Count, consumes s OwnState, holder LendHolder) returns OwnState
-	var out = s
-	if out.lends.count() == 0 or not out.lends.containsWhere(function(lend) gives lend.holder.equals(holder)) then return out
-	var kept = OwnLends.create(0)
-	for lend in out.lends 'each'
-		if not lend.holder.equals(holder) then kept.push(lend.clone())
-	end 'each'
-	out.lends = freeze(kept)
-	restamp(stamped, s: out)
-	return out
-end 'withoutHeld'
-
-// LendSide is which local of a lend a search matches: the one its promise is bound to, or the one whose place it borrows.
-enum LendSide
-	holder
-	root
-end 'LendSide'
-
-// isLendWith is whether lend has local on that side.
-function isLendWith(lend OwnLend, local ast.LocalID, side LendSide) returns bool
-	return match side 'side'
-		holder gives lend.holder.holds(local)
-		root gives lend.path.rootedAt(local)
-	end 'side'
-end 'isLendWith'
-
-// lendOf is the first lend with local on that side, which says where its async call is.
-function lendOf(s OwnState, local ast.LocalID, side LendSide) returns OwnLend throws ast.Miss
-	for lend in s.lends 'each'
-		if isLendWith(lend, local: local, side: side) then return lend.clone()
-	end 'each'
-	throw ast.Miss.notFound
-end 'lendOf'
-
-// hasLendWith is whether a lend has local on that side: a promise that a local holds lends on the holder's, which makes it tied.
-function hasLendWith(s OwnState, local ast.LocalID, side LendSide) returns bool
-	for lend in s.lends 'each'
-		if isLendWith(lend, local: local, side: side) then return true
-	end 'each'
-	return false
-end 'hasLendWith'
-
-// bindLends gives the lends the statement's async call made to the local its promise is bound to.
-function bindLends(mutates stamped Count, consumes s OwnState, holder ast.LocalID) returns OwnState
-	var out = s
-	if not hasPending(out) then return out
-	var lends = thaw(out.lends)
-	for i in 0 upto lends.count() 'each'
-		if lends.get(i).holder.isPending() then lends.get(i).holder = LendHolder.variable(holder)
-	end 'each'
-	out.lends = freeze(lends)
-	restamp(stamped, s: out)
-	return out
-end 'bindLends'
 
 // asyncExprOwn passes the call an async call starts its arguments, as the call would take them, a value the coroutine owns
 // as a consumes parameter takes it, and then lends the coroutine what it borrows. The call fails nowhere: its await does. Where
@@ -231,7 +64,7 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if lets != table.noArgs then o.c.typing.asyncOwned.insert(e as Count, value: lets)
 	let moves = table.hasArg(lets, place: ast.subjectPlace(info), wide: o.c.typing.asyncWide)
 	var out = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: lets, awaited: false, s: s)
-	let before = out.lends.count()
+	let before = out.lends
 	// The coroutine is lent nothing of what it owns, so what it borrows is judged as if its call took those by consumes.
 	for i in 0 upto info.paramSpecs.count() 'moves'
 		if table.hasArg(lets, place: i, wide: o.c.typing.asyncWide) then info.paramSpecs.get(i).conv = ast.Convention.convConsumes
@@ -250,14 +83,14 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		out = lendFunctionPlaces(o, p: p, ms: ms, arg: info.ordered.get(i), site: site, s: out)
 	end 'args'
 	if ast.takesLazily(info) then out = lendLazyReads(o, p: p, ms: ms, e: e, site: site, awaited: false, s: out)
-	if out.dead or out.lends.count() > before then return out
+	if out.dead or out.lends > before then return out
 	if lent != 0 'place'
-		addLend(o.listsStamped, s: out, lend: OwnLend.unlent(OwnTie.place, site: site))
+		o.lendArena.add(o.listsStamped, s: out, lend: OwnLend.unlent(OwnTie.place, site: site))
 	end 'place' else if holds 'borrow'
 		let tie = OwnTie.borrow if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: call)) else OwnTie.error
-		addLend(o.listsStamped, s: out, lend: OwnLend.unlent(tie, site: site))
+		o.lendArena.add(o.listsStamped, s: out, lend: OwnLend.unlent(tie, site: site))
 	end 'borrow' else if givesFrameWords(o, p: p, ms: ms, e: e, info: info, subject: subject) 'words'
-		addLend(o.listsStamped, s: out, lend: OwnLend.unlent(OwnTie.words, site: site))
+		o.lendArena.add(o.listsStamped, s: out, lend: OwnLend.unlent(OwnTie.words, site: site))
 	end 'words' else 'untied'
 		noteLoose(o, p: p, ms: ms, e: e, info: info, subject: subject)
 	end 'untied'
@@ -754,32 +587,27 @@ function lend(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pa
 			lender(local) gives AccessPath.at(local)
 		end 'whole'
 	end 'variable'
-	addLend(o.listsStamped, s: out, lend: OwnLend.pending(kept, exclusive: exclusive, site: site, tie: tie, caller: caller.clone()))
+	o.lendArena.add(o.listsStamped, s: out, lend: OwnLend.pending(kept, exclusive: exclusive, site: site, tie: tie, caller: caller.clone()))
 	return out
 end 'lend'
 
 // takePending ends the lends of the async call e, whose promise goes to dest: a binding, which bindLends gives them to, an
 // await, after which nothing is borrowed, or anything else, which a tied promise may not go to.
 function takePending(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState) returns OwnState
-	if dest.kind == OwnDestKind.destBinding or not hasPending(s) then return s
+	if dest.kind == OwnDestKind.destBinding or not o.lendArena.holds(s, holder: LendHolder.statement) then return s
 	if dest.kind != OwnDestKind.destAwait 'kept'
-		let lend = try pendingLend(s) otherwise panic("ownership: a statement with a pending lend has none")
+		let node = try o.lendArena.heldNode(s, holder: LendHolder.statement, from: 0 as Count) otherwise panic("ownership: a statement with a pending lend has none")
+		let lend = o.lendArena.lendAt(node).clone()
 		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errTiedPromise, msg: tiedEscapesText(o, lend: lend))
 	end 'kept'
-	return withoutHeld(o.listsStamped, s: s, holder: LendHolder.statement)
+	var out = s
+	o.lendArena.release(o.listsStamped, s: out, holder: LendHolder.statement)
+	return out
 end 'takePending'
-
-// pendingLend is the first lend of the statement's async call whose promise nothing holds yet.
-function pendingLend(s OwnState) returns OwnLend throws ast.Miss
-	for lend in s.lends 'each'
-		if lend.holder.isPending() then return lend.clone()
-	end 'each'
-	throw ast.Miss.notFound
-end 'pendingLend'
 
 // failTied refuses at site a use of the promise in the local holder that takes it out of its scope.
 function failTied(mutates o Ownership, p ast.Project, holder ast.LocalID, site diag.U32, s OwnState)
-	let lend = try lendOf(s, local: holder, side: LendSide.holder) otherwise panic("ownership: a tied promise with no lend, though failTied is asked only of a holder that has one")
+	let lend = try o.lendArena.firstWith(s, local: holder, side: LendSide.holder) otherwise panic("ownership: a tied promise with no lend, though failTied is asked only of a holder that has one")
 	fail(o, p: p, site: site, code: diag.errTiedPromise, msg: tiedEscapesText(o, lend: lend))
 end 'failTied'
 
@@ -841,25 +669,22 @@ function refuseLentReassigned(mutates o Ownership, p ast.Project, mutates ms ast
 	fail(o, p: p, site: site, code: diag.errTiedPromise, msg: "'{name}' is the promise of {gift}, which its await holds to what that call was given, so '{name}' takes no other promise; bind the new one to a variable of its own")
 end 'refuseLentReassigned'
 
-function hasPending(s OwnState) returns bool
-	for i in 0 upto s.lends.count() 'each'
-		if s.lends.get(i).holder.isPending() then return true
-	end 'each'
-	return false
-end 'hasPending'
-
 // endPending ends what a statement's async call lent that no binding took: its promise was dropped, which is refused on
 // its own (E3213).
-function endPending(mutates stamped Count, consumes s OwnState) returns OwnState
-	return withoutHeld(stamped, s: s, holder: LendHolder.statement)
+function endPending(mutates o Ownership, consumes s OwnState) returns OwnState
+	var out = s
+	o.lendArena.release(o.listsStamped, s: out, holder: LendHolder.statement)
+	return out
 end 'endPending'
 
 // releaseHolder ends the lends of the promise in the local root, which moves to dest: an await ends them; anything else
 // gives away a tied promise.
 function releaseHolder(mutates o Ownership, p ast.Project, root ast.LocalID, site diag.U32, dest OwnDest, consumes s OwnState) returns OwnState
-	if not hasLendWith(s, local: root, side: LendSide.holder) then return s
+	if not o.lendArena.hasWith(s, local: root, side: LendSide.holder) then return s
 	if dest.kind != OwnDestKind.destAwait then failTied(o, p: p, holder: root, site: site, s: s)
-	return withoutLends(o.listsStamped, s: s, holder: root)
+	var out = s
+	o.lendArena.release(o.listsStamped, s: out, holder: LendHolder.variable(root))
+	return out
 end 'releaseHolder'
 
 // requireUnlent refuses a change or a move of the place path, which overlaps one that a coroutine borrows, and, where reading, a read
@@ -870,40 +695,30 @@ function requireUnlent(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	lentFail(o, p: p, ms: ms, lend: lend, site: offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place)) if lend.exclusive and place != 0 else site)
 end 'requireUnlent'
 
-// lendBorrows is whether lend borrows a place that path overlaps, one to change where reading.
-function lendBorrows(o Ownership, lend OwnLend, path AccessPath, reading bool) returns bool
-	if not lend.path.isPlace() or (reading and not lend.exclusive) then return false
-	return liesInLent(o, path: path, lent: lend.path)
-end 'lendBorrows'
-
-// lendHolding is the lend by which a coroutine borrows a place that path overlaps, one to change where reading.
-function lendHolding(o Ownership, path AccessPath, s OwnState, reading bool = false) returns OwnLend throws ast.Miss
-	for lend in s.lends 'each'
-		if lendBorrows(o, lend: lend, path: path, reading: reading) then return lend.clone()
-	end 'each'
-	throw ast.Miss.notFound
+// lendHolding is the lend by which a coroutine borrows a place that path overlaps, one to change where reading. path
+// overlaps a lent place itself or as the place it lies in: the variable of a for that lends an element is a part of the
+// collection, which the coroutine may have by its root, or by the variable of any for between the two.
+function lendHolding(mutates o Ownership, path AccessPath, s OwnState, reading bool = false) returns OwnLend throws ast.Miss
+	if s.lends == 0 then throw ast.Miss.notFound
+	var at = path.clone()
+	var first = noFacts
+	for _ in 0 to o.lenders.count() 'lenders'
+		if let node = try o.lendArena.overlappingNode(s, path: at, changing: reading) 'lent'
+			if first == noFacts or o.lendArena.lendAt(node).turn < o.lendArena.lendAt(first).turn then first = node
+		end 'lent'
+		let local = try at.root.local() otherwise break 'lenders'
+		let lender = try lenderOf(o, local: local) otherwise break 'lenders'
+		at = lender.through(at)
+	end 'lenders'
+	if first == noFacts then throw ast.Miss.notFound
+	return o.lendArena.lendAt(first).clone()
 end 'lendHolding'
 
 // isLentOut is whether a coroutine borrows a place that path overlaps.
-function isLentOut(o Ownership, path AccessPath, s OwnState) returns bool
-	for lend in s.lends 'each'
-		if lendBorrows(o, lend: lend, path: path, reading: false) then return true
-	end 'each'
-	return false
+function isLentOut(mutates o Ownership, path AccessPath, s OwnState) returns bool
+	_ = try lendHolding(o, path: path, s: s) otherwise return false
+	return true
 end 'isLentOut'
-
-// liesInLent is whether path overlaps lent, itself or as the place it lies in: the variable of a for that lends an element is a part
-// of the collection, which the coroutine may have by its root, or by the variable of any for between the two.
-function liesInLent(o Ownership, path AccessPath, lent AccessPath) returns bool
-	var at = path.clone()
-	for _ in 0 to o.lenders.count() 'lenders'
-		if at.overlaps(lent) then return true
-		let local = try at.root.local() otherwise return false
-		let lender = try lenderOf(o, local: local) otherwise return false
-		at = lender.through(at)
-	end 'lenders'
-	return false
-end 'liesInLent'
 
 // lentCopyFix is the fix that gives a coroutine a copy. Where held, a variable holds it: a 'mutates' parameter takes nothing else,
 // and a copy that the statement of a lent promise makes ends with it (E3927).
@@ -970,12 +785,9 @@ end 'awaitExprOwn'
 function noteStartEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, promise ast.NodeID, s OwnState)
 	let path = pathOf(o, p: p, ms: ms, e: promise)
 	if not path.isPlace() or path.steps.count() > 0 then return
-	for lend in s.lends 'lends'
-		if not lend.holder.holds(path.rootLocal()) or not lend.exclusive then continue 'lends'
-		let init = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(path.rootLocal() as Count).definedAt)
-		o.c.typing.startsEnded.insert(at as Count, value: ast.throughPlace(ms.tree(), typing: o.c.typing, e: init))
-		return
-	end 'lends'
+	if not o.lendArena.anyHeld(s, holder: LendHolder.variable(path.rootLocal()), test: function(lend) gives lend.exclusive) then return
+	let init = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(path.rootLocal() as Count).definedAt)
+	o.c.typing.startsEnded.insert(at as Count, value: ast.throughPlace(ms.tree(), typing: o.c.typing, e: init))
 end 'noteStartEnded'
 
 // promiseEnds is how a message says to end a promise of the type t, in the local named name or in none where name is empty: by
@@ -991,7 +803,7 @@ end 'promiseEnds'
 // heldPromiseDropped is promiseDropped of the promise in the local holder, named name, which is E3212 instead of E3213 where
 // a lend ties it to this scope.
 function heldPromiseDropped(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, holder ast.LocalID, name String, s OwnState)
-	if let lend = try lendOf(s, local: holder, side: LendSide.holder) 'tied'
+	if let lend = try o.lendArena.firstWith(s, local: holder, side: LendSide.holder) 'tied'
 		let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: lend.site)
 		let ends = promiseEnds(o, p: p, ms: ms, t: t, name: name, joint: " or ", lent: boundLend(o.c, p: p, ms: ms, local: holder) != 0)
 		let exit = diag.tiedPromiseExit(name, line: "{at.line}", column: "{at.col}", ends: ends)

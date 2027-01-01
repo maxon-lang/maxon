@@ -80,7 +80,7 @@ function stmt(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st
 	o.arguing = arguing
 	let out = applyStale(o, p: p, ms: ms, mark: staleMark, args: ast.NodeIDList.create(0), s: visited)
 	land(o, mark: mark)
-	return endPending(o.listsStamped, s: out)
+	return endPending(o, s: out)
 end 'stmt'
 
 function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
@@ -187,8 +187,9 @@ function letStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	bindBorrowHolder(o, p: p, ms: ms, local: sym, e: init)
 	bindPromised(o, p: p, ms: ms, local: sym, init: init)
 	oblige(o, p: p, ms: ms, l: sym, site: site)
-	let transferred = afterTransfer(o, local: sym, e: init, s: out)
-	return bindLends(o.listsStamped, s: transferred, holder: sym)
+	var transferred = afterTransfer(o, local: sym, e: init, s: out)
+	o.lendArena.bind(o.listsStamped, s: transferred, holder: sym)
+	return transferred
 end 'letStmtOwn'
 
 // A refused move still counts as an assignment where paths meet.
@@ -861,7 +862,8 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		bindHolder(o, p: p, ms: ms, local: sym, e: call)
 		oblige(o, p: p, ms: ms, l: sym, site: offsetOfOwn(o, p: p, ms: ms, node: st))
 		let received = without(o.factTree, stamped: o.listsStamped, s: after, l: sym)
-		after = bindLends(o.listsStamped, s: received, holder: sym)
+		after = received
+		o.lendArena.bind(o.listsStamped, s: after, holder: sym)
 	end 'bound'
 	let walked = walk(o, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: st), s: after)
 	let succeeded = endBlockScope(o, p: p, ms: ms, mark: scope, s: walked, body: ast.ifTryStmtThenRef(ms.tree(), id: st))
@@ -1842,7 +1844,7 @@ function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		let back = joinLoop(o, p: p, ms: ms, entry: top.clone(), back: after)
 		var next = joinLoop(o, p: p, ms: ms, entry: back, back: continues)
 		if entered then next = withParallelChanges(o, s: next)
-		if sameState(o.factTree, a: next, b: top) and (walks > 0 or o.constantTakes.count() == takes) then break 'walks'
+		if sameState(o.factTree, lends: o.lendArena, a: next, b: top) and (walks > 0 or o.constantTakes.count() == takes) then break 'walks'
 		walks = table.successor(walks)
 		ending = not sameRenewals(next.renewed, b: top.renewed)
 		top = next
@@ -2172,7 +2174,7 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'reads'
 	pushFrameOwn(o, target: core)
 	let matchMark = o.borrowingMatches.count()
-	if not consuming then o.borrowingMatches.push(OwnBorrowingMatch.make(core, held: o.projections.count(), lending: start.lends.count() > 0))
+	if not consuming then o.borrowingMatches.push(OwnBorrowingMatch.make(core, held: o.projections.count(), lending: start.lends > 0))
 	var subjectPaths = AccessPaths.create(0)
 	var subjectKnown = false
 	var result = OwnState.unreachable()

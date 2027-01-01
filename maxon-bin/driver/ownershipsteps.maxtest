@@ -1,6 +1,7 @@
-// The ownership pass holds, for each point of a function, why each local that holds no value does not. A function of twice the
-// locals with twice the branches has it walk a little over twice as much, where walking every such local at each join walks
-// four times as much.
+// The ownership pass holds, for each point of a function, why each local that holds no value does not, and what each
+// coroutine borrows. A function of twice the locals with twice the branches, or with twice the coroutines, has it walk a
+// little over twice as much, where walking every such local at each join, or every lend at each use of a local, walks four
+// times as much.
 
 // OwnShape is where the ifs of a function stand that each move a local of their own.
 enum OwnShape
@@ -97,13 +98,13 @@ function ownShapeSource(shape OwnShape, moved MovedCount) returns String
 	return "{out}export function moving(flag Small)\n{ifs}{after}end 'moving'\n"
 end 'ownShapeSource'
 
-// movingSteps is what the ownership pass walked of the shape's function, for each rung.
-function movingSteps(shape OwnShape) returns ShapeSteps
+// stepsOf is what the ownership pass walked of each source, a program of its own.
+function stepsOf(sources StringArray) returns ShapeSteps
 	var files = nestHost()
 	var names = StringArray.create(0)
-	for count in movedLocals(shape) 'write'
-		names.push("moved{count}")
-		addNest(files, name: "moved{count}", source: ownShapeSource(shape, moved: count))
+	for (i, source) in sources.enumerated() 'write'
+		names.push("moved{i}")
+		addNest(files, name: "moved{i}", source: source)
 	end 'write'
 	let p = compiledClean(files)
 	var steps = ShapeSteps.create(0)
@@ -111,20 +112,183 @@ function movingSteps(shape OwnShape) returns ShapeSteps
 		steps.push(p.typingAt(modulePlace(p, path: name)).ownershipSteps)
 	end 'read'
 	return steps
-end 'movingSteps'
+end 'stepsOf'
+
+// steepRungs says which rungs took more than near linear steps for what shape names: more than three times those of the
+// rung of half as many. Fewer than one a local is a walk the count does not see.
+function steepRungs(shape String, rungs MovedCounts, steps ShapeSteps) returns String
+	var steep = ""
+	var before = 0 as Count
+	for (i, rung) in rungs.enumerated() 'rungs'
+		let count = rung as Count
+		let now = try steps.get(i) otherwise panic("ownershipsteps: no count {i}")
+		let most = try before * 3 otherwise panic("ownershipsteps: a count past memory")
+		if now < count or (before != 0 and now > most) then steep = "{steep}\n{shape}: {now} steps for {count} locals, after {before} for half as many"
+		before = now
+	end 'rungs'
+	return steep
+end 'steepRungs'
 
 test 'the ownership pass takes the ifs that each move a local of their own in steps near linear in their count'
 	var steep = ""
 	for shape in OwnShape.allCases 'shapes'
-		let steps = movingSteps(shape)
-		var before = 0 as Count
-		for (i, rung) in movedLocals(shape).enumerated() 'rungs'
-			let moved = rung as Count
-			let now = try steps.get(i) otherwise panic("ownershipsteps: no count {i}")
-			// Fewer than one a local is a walk the count does not see.
-			if now < moved or (before != 0 and now > before * 3) then steep = "{steep}\n{shape}: {now} steps for {moved} locals, after {before} for half as many"
-			before = now
-		end 'rungs'
+		var sources = StringArray.create(0)
+		for count in movedLocals(shape) 'write'
+			sources.push(ownShapeSource(shape, moved: count))
+		end 'write'
+		steep = "{steep}{steepRungs("{shape}", rungs: movedLocals(shape), steps: stepsOf(sources))}"
 	end 'shapes'
 	if steep != "" then panic("ownershipsteps: moving a local in each of many ifs takes more than near linear steps:{steep}")
 end 'the ownership pass takes the ifs that each move a local of their own in steps near linear in their count'
+
+// LendShape is where the coroutines of a function stand that each borrow until they are awaited.
+enum LendShape
+	// All are started, then one if, and then each is awaited.
+	awaitedAtEnd
+	// Each lent local is read before the awaits.
+	readWhileLent
+	// All are started and awaited inside one loop.
+	inLoop
+	// All are lent across a loop.
+	acrossLoop
+	// One local is lent to every coroutine, and read after each start.
+	oneLent
+	// One coroutine borrows every local.
+	oneBorrower
+	// Each is awaited in both arms of an if of its own.
+	awaitedInArms
+	// Each local is lent to be changed.
+	changed
+	// Each coroutine borrows a field of a record of its own.
+	field
+end 'LendShape'
+
+// LendLines are the lines of a shape's function: those that start its coroutines, and those that await them.
+type LendLines
+	export var starts as StringArray
+	export var awaits as StringArray
+
+	static function new() returns Self
+		return Self{starts: StringArray.create(0), awaits: StringArray.create(0)}
+	end 'new'
+
+	// addOwn adds the lines of the coroutine i of a shape that has one to a local of its own.
+	function addOwn(mutates self, shape LendShape, i Count)
+		starts.push(match shape 'local'
+			changed gives "var s{i} = Names.create(0)"
+			field gives "var s{i} = Pair.make(\"w \{flag\}\")"
+			awaitedAtEnd or
+			readWhileLent or
+			inLoop or
+			acrossLoop or
+			oneLent or
+			oneBorrower or
+			awaitedInArms gives "let s{i} = \"w \{flag\}\""
+		end 'local')
+		starts.push(match shape 'start'
+			changed gives "let p{i} = async grow(s{i})"
+			field gives "let p{i} = async work(s{i}.left)"
+			awaitedAtEnd or
+			readWhileLent or
+			inLoop or
+			acrossLoop or
+			oneLent or
+			oneBorrower or
+			awaitedInArms gives "let p{i} = async work(s{i})"
+		end 'start')
+	end 'addOwn'
+end 'LendLines'
+
+function awaitLine(i Count) returns String
+	return "print(\"\{await p{i}\}\")"
+end 'awaitLine'
+
+function lendLines(shape LendShape, count Count) returns LendLines
+	var lines = LendLines.new()
+	if shape == LendShape.oneLent then lines.starts.push("let s0 = \"w \{flag\}\"")
+	for i in 0 upto count 'locals'
+		match shape 'shape'
+			oneLent then lines.starts.push("let p{i} = async work(s0)\n\tprint(s0)")
+			oneBorrower then lines.starts.push("let s{i} = \"w \{flag\}\"")
+			awaitedAtEnd or
+			readWhileLent or
+			inLoop or
+			acrossLoop or
+			awaitedInArms or
+			changed or
+			field then lines.addOwn(shape, i: i)
+		end 'shape'
+		if shape == LendShape.readWhileLent then lines.awaits.push("print(s{i})")
+	end 'locals'
+	if shape == LendShape.oneBorrower 'one'
+		var arguments = "s0"
+		for i in 1 upto count 'arguments'
+			arguments = "{arguments}, a{i}: s{i}"
+		end 'arguments'
+		lines.starts.push("let p0 = async many({arguments})")
+		lines.awaits.push(awaitLine(0 as Count))
+		return lines
+	end 'one'
+	for i in 0 upto count 'awaits'
+		if shape == LendShape.awaitedInArms 'arms'
+			lines.awaits.push("if flag > {i mod 7} 'c{i}'\n\t\t{awaitLine(i)}\n\tend 'c{i}' else 'e{i}'\n\t\t{awaitLine(i)}\n\tend 'e{i}'")
+		end 'arms' else 'once'
+			lines.awaits.push(awaitLine(i))
+		end 'once'
+	end 'awaits'
+	return lines
+end 'lendLines'
+
+// manyParameters is the function that a coroutine of oneBorrower runs.
+function manyParameters(count Count) returns String
+	var parameters = "a0 String"
+	for i in 1 upto count 'parameters'
+		parameters = "{parameters}, a{i} String"
+	end 'parameters'
+	return "function many({parameters}) returns Small\n\treturn 1 if a0.isEmpty() else 2\nend 'many'\n\n"
+end 'manyParameters'
+
+function linesAt(lines StringArray, tabs String) returns String
+	var out = ""
+	for line in lines 'lines'
+		out = "{out}{tabs}{line}\n"
+	end 'lines'
+	return out
+end 'linesAt'
+
+function lendShapeSource(shape LendShape, lends MovedCount) returns String
+	let count = lends as Count
+	var out = "export typealias Small = int(0 to 1000000)\n\ntypealias Names = Array with String\n\n"
+	out = "{out}function work(s String) returns Small\n\treturn 1 if s.isEmpty() else 2\nend 'work'\n\n"
+	out = "{out}function grow(mutates list Names) returns Small\n\tlist.push(\"grown\")\n\treturn 1\nend 'grow'\n\n"
+	out = "{out}type Pair\n\texport var left as String\n\n\tstatic function make(consumes left String) returns Pair\n\t\treturn Pair\{left: left\}\n\tend 'make'\nend 'Pair'\n\n"
+	if shape == LendShape.oneBorrower then out = "{out}{manyParameters(count)}"
+	out = "{out}export function moving(flag Small)\n"
+	let lines = lendLines(shape, count: count)
+	let once = "\tif flag > 1 'once'\n\t\tprint(\"x\")\n\tend 'once'\n"
+	let body = match shape 'shape'
+		inLoop gives "\tfor lap in 0 upto flag 'laps'\n\t\tprint(\"\{lap\}\")\n{linesAt(lines.starts, tabs: "\t\t")}{linesAt(lines.awaits, tabs: "\t\t")}\tend 'laps'\n"
+		acrossLoop gives "{linesAt(lines.starts, tabs: "\t")}\tfor lap in 0 upto flag 'laps'\n\t\tprint(\"\{lap\}\")\n\tend 'laps'\n{linesAt(lines.awaits, tabs: "\t")}"
+		awaitedAtEnd or
+		readWhileLent or
+		oneLent or
+		oneBorrower or
+		awaitedInArms or
+		changed or
+		field gives "{linesAt(lines.starts, tabs: "\t")}{once}{linesAt(lines.awaits, tabs: "\t")}"
+	end 'shape'
+	return "{out}{body}end 'moving'\n"
+end 'lendShapeSource'
+
+test 'the ownership pass takes many coroutines that borrow in steps near linear in their count'
+	let rungs = [250, 500, 1000] as MovedCounts
+	var steep = ""
+	for shape in LendShape.allCases 'shapes'
+		var sources = StringArray.create(0)
+		for count in rungs 'write'
+			sources.push(lendShapeSource(shape, lends: count))
+		end 'write'
+		steep = "{steep}{steepRungs("{shape}", rungs: rungs, steps: stepsOf(sources))}"
+	end 'shapes'
+	if steep != "" then panic("ownershipsteps: many coroutines that borrow take more than near linear steps:{steep}")
+end 'the ownership pass takes many coroutines that borrow in steps near linear in their count'

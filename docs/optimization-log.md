@@ -4377,7 +4377,7 @@ The row of comparisons is from before their groups and relations were shared as 
 
 **A relation costs one hop more to read, and some shapes pay for it.** In the ranges step, a chain of 1,000 comparisons followed by 1,000 `if`s takes 154 ms in place of 143, a chain of 3,200 followed by as many reads 915 in place of 833, and 4,000 element reads with loops 91 in place of 84. In a check of `maxon-bin` the step takes 481 ms in place of 466, of 4.9 s. The first form of the change made the chain with `if`s six times slower, as taking one relation out moved each one after it. A review by random programs and by shapes of its own found that, where the tests were green.
 
-**Still by the square:** both chains, as each statement follows every chain of relations from its values; N element reads with N loops that each move the index; and N coroutines that borrow, as each await reads the list of what is lent.
+**Still by the square:** both chains, as each statement follows every chain of relations from its values; and N element reads with N loops that each move the index. N coroutines that borrow were a third, as each await read the list of what is lent, until lends were found by their holder and by their root (#1271): 4,000 take 26 ms in place of 714.
 
 ### Result — 2027-01-01, a join that every edge decides is threaded though code behind it reads its value (#439)
 

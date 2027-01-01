@@ -1441,8 +1441,7 @@ function withFlightEnded(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		let change = o.staleAt(i).clone()
 		if change.mayTake(change.local, s: out) then out = madeStale(o, change: change, s: out)
 	end 'each'
-	for lend in out.lends.clone() 'lends'
-		if not lend.path.isPlace() then continue 'lends'
+	for lend in o.lendArena.placeLends(out) 'lends'
 		var read = OwnBorrows.new()
 		read.add("", path: lend.path.clone(), changes: false)
 		read.inherit(lend.path.rootLocal())
@@ -1457,7 +1456,7 @@ end 'withFlightEnded'
 // holds, for which by says what takes it (heldText), or that a coroutine still reads there, refuses the change.
 function lentEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale, args ast.NodeIDList, by OwnProjectionKind, consumes s OwnState) returns OwnState
 	if not change.reaches(change.local, s: s) or refusedBeside(o, p: p, ms: ms, change: change, args: args, by: by) then return s
-	if lentToCoroutine(s, local: change.local) 'coroutine'
+	if o.lendArena.hasWith(s, local: change.local, side: LendSide.root) 'coroutine'
 		refuseReadByCoroutine(o, p: p, ms: ms, change: change)
 		return s
 	end 'coroutine'
@@ -1554,14 +1553,6 @@ function takeStale(mutates o Ownership, mark Count) returns OwnStales
 	truncate(o.stale, mark: mark)
 	return taken
 end 'takeStale'
-
-// lentToCoroutine is whether the coroutine of an async call reads the let local until its promise is awaited.
-function lentToCoroutine(s OwnState, local ast.LocalID) returns bool
-	for i in 0 upto s.lends.count() 'each'
-		if s.lends.get(i).path.rootedAt(local) then return true
-	end 'each'
-	return false
-end 'lentToCoroutine'
 
 // projectionOverlaps is whether the projection at index holds a place that overlaps path, finding the path of the place it
 // holds first.
@@ -1864,7 +1855,7 @@ end 'eval'
 
 function visitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let k = ms.tree().kindOf(e)
-	let refuses = o.closed > 0 or o.mutableHeld or s.lends.count() > 0 or not o.parallels.isEmpty()
+	let refuses = o.closed > 0 or o.mutableHeld or s.lends > 0 or not o.parallels.isEmpty()
 	if not (refuses or s.emptied.count() > 0) or not writesPlace(o, ms: ms, e: e) then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
 	let used = usedAt(o, p: p, ms: ms, e: e)
 	if not used.isPlace() then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
@@ -2651,7 +2642,7 @@ function mayCaptureToChange(mutates o Ownership, p ast.Project, mutates ms ast.M
 	if not path.isPlace() then return false
 	let may = not refusesGuardedWrite(o, p: p, ms: ms, path: path) and requireMutable(o, p: p, ms: ms, site: site, path: path, call: CalledValue.noCall, change: ChangeKind.inPlace)
 	// What changes a variable in place may take the promise out of it, as an exchange does.
-	if path.steps.count() == 0 and hasLendWith(s, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: site, s: s)
+	if path.steps.count() == 0 and o.lendArena.hasWith(s, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: site, s: s)
 	return may
 end 'mayCaptureToChange'
 
@@ -2701,7 +2692,7 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	if not path.isPlace() then return out
 	requireChangedApart(o, p: p, ms: ms, e: e, path: path, call: CalledValue.noCall, s: out)
 	// What changes a variable in place may take the promise out of it, as an exchange does.
-	if path.steps.count() == 0 and hasLendWith(out, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: out)
+	if path.steps.count() == 0 and o.lendArena.hasWith(out, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: out)
 	return out
 end 'mutatesArgument'
 
