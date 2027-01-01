@@ -108,6 +108,17 @@ type Aside
 		b.branchWith(entry, cond: below, ifTrue: side, trueArgs: ir.RegList.create(0), ifFalse: other, falseArgs: passes)
 	end 'branch'
 
+	// sideWhereFails ends the entry, which goes past the side with y where cond holds.
+	function sideWhereFails(mutates self, cond ir.Reg)
+		b.branchWith(entry, cond: cond, ifTrue: join, trueArgs: ir.regs1(y), ifFalse: side, falseArgs: ir.RegList.create(0))
+	end 'sideWhereFails'
+
+	// oneMore is the sum of r and 1, which the side makes.
+	function oneMore(mutates self, r ir.Reg) returns ir.Reg
+		let one = b.konst(side, value: 1)
+		return b.bin(side, op: ir.BinOp.binAdd, left: r, right: one, fail: ir.noBlock)
+	end 'oneMore'
+
 	// finish ends the side in a jump that passes taken to the join, which returns it.
 	function finish(mutates self, taken ir.Reg) returns ir.IrFunction
 		b.jumpTo(side, target: join, args: ir.regs1(taken))
@@ -155,8 +166,7 @@ function guardedUpdate(mutates p ast.Project, value UpdatedValue) returns ir.IrF
 		parameter then break 'guarded'
 	end 'guarded'
 	a.branch(a.join, passes: ir.regs1(n))
-	let one = a.b.konst(a.side, value: 1)
-	let more = a.b.bin(a.side, op: ir.BinOp.binAdd, left: n, right: one, fail: ir.noBlock)
+	let more = a.oneMore(n)
 	a.b.b.emit(a.side, i: ir.newGuard(more, kind: ir.GuardKind.guardSignedAtMost, bound: guardedMost, fail: outOfRange))
 	a.b.returnsConstant(outOfRange, value: 0)
 	var f = a.finish(more)
@@ -250,11 +260,7 @@ end 'expectLast'
 function choice(mutates p ast.Project, adds bool) returns ir.IrFunction
 	var a = Aside.make(p)
 	a.branch(a.join, passes: ir.regs1(a.y))
-	var taken = a.x
-	if adds 'sum'
-		let one = a.b.konst(a.side, value: 1)
-		taken = a.b.bin(a.side, op: ir.BinOp.binAdd, left: a.x, right: one, fail: ir.noBlock)
-	end 'sum'
+	let taken = a.oneMore(a.x) if adds else a.x
 	return a.finish(taken)
 end 'choice'
 
@@ -271,6 +277,50 @@ test 'a comparison stands right before the choices that read it'
 		ir.expectVerified("adds {adds}", p: p, f: f, optimized: false)
 	end 'sides'
 end 'a comparison stands right before the choices that read it'
+
+// spanned is f with its instructions code of one statement and the ways out of its blocks code of another.
+function spanned(consumes f ir.IrFunction) returns ir.IrFunction
+	var out = f
+	out.keepsSpans = true
+	out.spans = ir.SpanList.filled(out.instrs.count(), value: ir.spanAtOrigin(0, delta: 10))
+	for b in 0 upto out.blocks.count() 'blocks'
+		out.blocks.get(b).term.span = ir.spanAtOrigin(0, delta: 20)
+	end 'blocks'
+	return out
+end 'spanned'
+
+// expectBranchCompares holds the one comparison that the conversion of f adds to block b to being
+// code of the branch's statement.
+function expectBranchCompares(consumes f ir.IrFunction, b Count, label String)
+	var g = spanned(f)
+	let branch = g.blockAt(b).term.span
+	let own = g.blockAt(b).endAt
+	var converter = Converter.new()
+	if not converter.convert(g, floats: Array.create(0)) then panic("{label}: not converted")
+	var made = 0 as Count
+	for k in own upto g.blockAt(b).endAt 'instrs'
+		if g.instrAt(k).op != ir.Opcode.opCmp then continue 'instrs'
+		made = table.successor(made)
+		if ir.spanAt(g, k: k) != branch then panic("{label}: a comparison made for the branch is code of another statement")
+	end 'instrs'
+	if made != 1 then panic("{label}: {made} comparisons made for the branch, not 1")
+end 'expectBranchCompares'
+
+// updatedWhereFails is a function whose entry branches on x < y, or on x itself, past its side, which adds 1 to y.
+function updatedWhereFails(mutates p ast.Project, compares bool) returns ir.IrFunction
+	var a = Aside.make(p)
+	let cond = a.b.cmp(a.entry, op: ir.CmpOp.cmpLt, left: a.x, right: a.y) if compares else a.x
+	a.sideWhereFails(cond)
+	let more = a.oneMore(a.y)
+	return a.finish(more)
+end 'updatedWhereFails'
+
+test 'a comparison made for a converted branch is code of the branch'
+	var p = ir.irProject()
+	expectBranchCompares(choice(p, adds: true), b: 0, label: "written again before a choice")
+	expectBranchCompares(updatedWhereFails(p, compares: true), b: 0, label: "the opposite as an amount")
+	expectBranchCompares(updatedWhereFails(p, compares: false), b: 0, label: "a word's truth as an amount")
+end 'a comparison made for a converted branch is code of the branch'
 
 // A side that counts stays for its counters alone, and so does each of two that both count, while what they computed is
 // made on both ways.

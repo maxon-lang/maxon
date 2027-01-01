@@ -5194,7 +5194,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the line of the one that stays, which dominates it, and a rotated test is the header's line, as maxon's observing emitter
   reports them; `--verify-ir` holds the column to the instructions' count. What loop-invariant code motion moves, its
   copies and guards too, runs where its statement does not, and its span is marked as moved (`ir.aheadSpan`), which no
-  stop is on (see Rows). What if-conversion makes runs on both ways of its branch and takes the branch's span.
+  stop is on (see Rows). What if-conversion makes runs on both ways of its branch and takes the branch's span, and so does every
+  comparison written again for a branch or for the choice in its place (`Editor.appendCompare`), whichever statement made the first.
 - **Inline sites.** Leaf inlining makes the copy of a callee a site of the caller (`ir.inlineInto`): the callee and the
   span of the call, whose origin's site is the site the call is in. The copy's instructions keep the callee's spans, its
   origins appended to the caller's with their sites moved after it, so nested copies keep their chain, maxon's inline-site table: a row in a copy names the callee's line, and the
