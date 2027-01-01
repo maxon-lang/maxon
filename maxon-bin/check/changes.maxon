@@ -36,18 +36,16 @@ enum PartExtent
 end 'PartExtent'
 
 // ChangedPart is a place, of the type ty, that a change reaches, with the count effect it has there; keepsTables is whether it
-// only grows the tables there. Around what changes, nothing that no part of the changed value, of the type changed, could be
-// is changed, whichever part of the place it is: every value has one owner (factsHeld).
+// only grows the tables there.
 type ChangedPart
 	export var at as Place
 	export var ty as ast.TypeID
 	export var extent as PartExtent
 	export var effect as ast.CountEffect
 	export var keepsTables as bool
-	export var changed as ast.TypeID
 
 	static function make(consumes at Place, ty ast.TypeID, extent PartExtent) returns ChangedPart
-		return ChangedPart{at: at, ty: ty, extent: extent, effect: ast.CountEffect.countChange, keepsTables: false, changed: ast.noType}
+		return ChangedPart{at: at, ty: ty, extent: extent, effect: ast.CountEffect.countChange, keepsTables: false}
 	end 'make'
 end 'ChangedPart'
 
@@ -62,12 +60,10 @@ function changedParts(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 	if own.extent == PartExtent.named then own.effect = effect
 	let changed = typeOf(r, e: e)
 	own.keepsTables = keepsTables or (effect != ast.CountEffect.countChange and ast.isGrowOnlyTable(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: changed)))
-	own.changed = changed
 	var root = own.at.root
 	out.push(own)
 	while true 'walked'
-		var source = try lenderPart(r, p: p, ms: ms, local: localAt(r, slot: root)) otherwise return out
-		source.changed = changed
+		let source = try lenderPart(r, p: p, ms: ms, local: localAt(r, slot: root)) otherwise return out
 		root = source.at.root
 		out.push(source)
 	end 'walked'
@@ -190,14 +186,18 @@ function lentToChangeFrom(r Ranges, ms ast.ModuleState, local ast.LocalID) retur
 end 'lentToChangeFrom'
 
 // rangeForget forgets what a change of the expression e may change, by its effect on the count of what e names, keeping what the
-// growth of a table cannot falsify where keepsTables says the change only grows them.
-function rangeForget(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, keepsTables bool)
+// growth of a table cannot falsify where keepsTables says the change only grows them. Where stored says that the change is an
+// assignment to e, the place that e names keeps the value the assignment gave it, and this runs once the store is judged
+// (rangeCheckStore), which reads what was known before it.
+function rangeForget(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, keepsTables bool, stored bool = false)
 	for part in changedParts(r, p: p, ms: ms, e: e, effect: effect, keepsTables: keepsTables) 'parts'
-		rangeForgetPart(r, p: p, ms: ms, part: part)
+		if not stored or part.extent != PartExtent.named then rangeForgetPart(r, p: p, ms: ms, part: part, changed: typeOf(r, e: e))
 	end 'parts'
 end 'rangeForget'
 
-function rangeForgetPart(mutates r Ranges, p ast.Project, ms ast.ModuleState, part ChangedPart)
+// rangeForgetPart forgets what the change of a value of the type changed may change at part. Around what changes, nothing that
+// no part of that value could be is changed, whichever part of the place it is: every value has one owner (factsHeld).
+function rangeForgetPart(mutates r Ranges, p ast.Project, ms ast.ModuleState, part ChangedPart, changed ast.TypeID)
 	if part.effect != ast.CountEffect.countChange 'counted'
 		rangeAffect(r, place: part.at, effect: part.effect)
 		return
@@ -205,16 +205,8 @@ function rangeForgetPart(mutates r Ranges, p ast.Project, ms ast.ModuleState, pa
 	if part.extent == PartExtent.around and not part.keepsTables 'around'
 		rangeTouch(r, place: part.at)
 		let st = r.st
-		r.states.drop(st, gone: Gone.within(part.at.clone(), held: factsHeld(p, ms: ms, t: part.changed)))
+		r.states.drop(st, gone: Gone.within(part.at.clone(), held: factsHeld(p, ms: ms, t: changed)))
 		return
 	end 'around'
 	rangeChangedKeeping(r, p: p, ms: ms, place: part.at, t: part.ty, keepsTables: part.keepsTables)
 end 'rangeForgetPart'
-
-// rangeForgetAssigned forgets what an assignment to target changes besides the place target names, which the assignment gave its
-// value. It runs once the store is judged (rangeCheckStore), which reads what was known before the store.
-function rangeForgetAssigned(mutates r Ranges, p ast.Project, ms ast.ModuleState, target ast.NodeID)
-	for part in changedParts(r, p: p, ms: ms, e: target, effect: ast.CountEffect.countChange, keepsTables: false) 'parts'
-		if part.extent != PartExtent.named then rangeForgetPart(r, p: p, ms: ms, part: part)
-	end 'parts'
-end 'rangeForgetAssigned'
