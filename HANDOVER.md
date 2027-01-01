@@ -5,7 +5,12 @@ Never landed: delete this file before landing. Base: 3eaa15c7. This branch holds
 ## State
 
 - Survey of both parts: done (read from the code, nothing run), whole below.
-- Measurements (time, instructions, what stays in the hot bodies) and the count of record-returning calls that stay: under way, no result yet.
+- Measurements: done on the base, whole at the end; the programs are in `handover-programs/` (never landed either).
+- The count of record-returning calls that stay: under way, no result yet.
+- The question of which part goes first is with the coordinator; not answered yet. Recommended: bodies first, records in registers last.
+- Handlers: no gap measured. Their part can be struck out.
+- The boxed closure (124 against 25 instructions) keeps a call of a factory that is no leaf, so it also needs the non-leaf inlining into bodies (open item 2), not the promotions alone. Read from the IR and `--explain-inline`, not tried.
+- The closure with a record made on two arms (25.5 against 19) keeps a joined frame area: open item 1. Not tried either.
 - Checks passed: none beyond a build of the base. No ruling has been made and no plan approved.
 
 ## What the issue still asks for
@@ -366,3 +371,75 @@ rewrite of callee and callers has no place to run today (inferred).
   Their prose at `:265-275` and `:438-445` describes the old compiler's two-register convention and says a throwing tuple keeps
   the heap: stale against the code.
 - `tests/run/a-call-writes-its-result-in-the-place-it-is-for*.maxon` (behaviour, should stay green).
+
+---
+
+# Issue #440: what is true today (x64 Linux, maxon-bin/.maxon/maxon, 4 CPUs)
+
+Programs, IR (`*.ir`), scripts (`bench.py`, `mk.py`, `mkd.py`, `ext.py`, `dis.sh`, `build.sh`): `temp/1097/measure/` (gitignored).
+No tracked file edited, no compiler rebuild, no test suite or gate. No compiler defect met: every program built and each group prints the same value.
+Time: median wall of 5 runs. Instructions: callgrind at N=100k and 200k, difference per iteration (startup cancels); sort rows: total at n=100k.
+
+## Figures
+| program | shape | N | time s | instructions | output |
+|---|---|---|---|---|---|
+| a_closure | straight-line record in closure | 4e8 | 0.488 | 18.0/it | 15333376 |
+| a_fnviaclosure | same body in a function, called by a closure | 4e8 | 0.500 | 18.0 | same |
+| a_fn / a_locals | direct loop (no indirect call) | 4e8 | 0.309 / 0.309 | 16.0 / 16.0 | same |
+| a2_closure | factory with two arms (area joined), in closure | 4e8 | 0.725 | 25.5 | 16499200 |
+| a2_fnviaclosure | same in a function, via closure | 4e8 | 0.501 | 19.0 | same |
+| a2_fn | direct loop | 4e8 | 0.322 | 17.0 | same |
+| a3_closure | record with String field (boxed), in closure | 1e8 | 0.685 | 124.0 | 11579008 |
+| a3_fnviaclosure | same in a function, via closure | 1e8 | 0.160 | 25.0 | same |
+| a3_locals | `x * 3` in closure | 1e8 | 0.122 | 11.0 | same |
+| b_handler | handler loop over state fields | 1e9 | 0.695 | 12.0 | 6307072 |
+| b_method | same method on a plain type | 1e9 | 0.695 | 11.0 | same |
+| b_fn | function with locals | 1e9 | 0.708 | 11.0 | same |
+| b_copy | handler copying state to locals and back | 1e9 | 0.697 | 7.97 | same |
+| b2_handler | handler loop with two-arm record factory | 4e8 | 0.315 | 13.8 | 16499200 |
+| b2_fn | same loop in a function | 4e8 | 0.319 | 17.0 | same |
+| c_record | sort, closure builds 2 records, comparator stays a call | 3e6 | 0.829 | 185.1M | 8267460 |
+| c_record_viafn | closure calls a function that does that | 3e6 | 0.882 | 197.1M | same |
+| c_tuple / c_tuple_viafn | same with tuples | 3e6 | 0.831 / 0.880 | 185.1M / 197.1M | same |
+| c_plain | comparison without records | 3e6 | 0.728 | 120.5M | same |
+| c_join | closure, two-arm factory, comparator a leaf | 3e6 | 1.140 | 167.7M | 12997218 |
+| c_join_viafn | closure calls a function that does that | 3e6 | 1.173 | 138.9M | same |
+| d_record | call that stays returns record of 2 ints | 4e8 | 0.590 | 32.0 | 15333376 |
+| d_tuple | returns (I64, I64) | 4e8 | 0.396 | 21.0 | same |
+| d_packed | returns one packed int | 4e8 | 0.498 | 26.0 | same |
+| d_error | I64 throws | 4e8 | 0.462 | 24.0 | 14428936 |
+| d_union | union some(I64)/none | 4e8 | 0.583 | 34.0 | same |
+| d_sentinel | I64 with sentinel | 4e8 | 0.425 | 23.0 | same |
+| d_tupleerror | (I64, I64) throws | 4e8 | 0.588 | 31.0 | 9112666 |
+| d_packsent | packed int with sentinel | 4e8 | 0.582 | 31.0 | same |
+
+c_join time does not follow its instruction count (the viafn form has one more call level per comparison); c times are 3e6 elements, mostly sort machinery.
+
+## What remains in the hot bodies (optimized IR; D also disassembled)
+- a_closure: `main$fn0` is pure arithmetic. No area, load, store or allocation. The 16 vs 18 / 0.31 vs 0.49 against a_fn is the indirect call.
+- a2_closure: `main$fn0` keeps `framearea 2`, a `setfield` pair on each arm, 2 `field ... reread` at the join. `body` (ordinary function) has `select`s only. **Gap.**
+- a3_closure: `main$fn0` keeps `call Named.create` (allocation), `field %1+16 reread`, `drop %1 Named`. Ordinary `body` has no allocation (`str "n"` + drop of a constant). `--explain-inline`: `Named.create: calls through Alloc` (not a leaf). **Gap.**
+- b_handler: `main$when1` is the method inlined: per iteration 2 `field` loads and 2 `setfield` stores of self (total, count), `step` hoisted. No allocation. `Summer.run` in b_method has the same loop, so this is not handler-specific: fields of a record parameter are not kept in registers over a loop. b_copy removes them (8 vs 11 instructions, same time).
+- b2_handler: `Summer.run` stays a call from `main$when1`, and is optimized like any function: no area, no load or store in the loop. **No handler gap.**
+- c_record / c_tuple: `once$fn0` has 2 areas, 4 stores, `call byKey(%2, %5)`. The ordinary `viaFn` is identical: `byKey` stays a call, so the records must be in memory. Not a closure gap.
+- c_join: `once$fn0` keeps 2 areas, 4 stores (per arm), 4 reloads. `viaFn` passes the words as block parameters, no memory. **Gap.** No allocations.
+- d_record: `two(x, area)`: the callee stores 2 words to the caller's area, the caller reloads 2 per iteration. The area is taken from a per-thread bump region (`fs:` access in `run`'s prologue and epilogue), not plain stack. **Claim 2 holds for records.**
+- d_tuple: `call two` + `takeelement 1`, registers (r8, rdx), no memory. **Done for tuples.**
+- d_error: value and error in registers (`call check(x) error %7`), then a `select`. **Done.**
+- d_union: `find` returns 2 words in registers (r8:r9, `strmake`), no area, no allocation. The caller still tests the tag and has a conditional drop (`and r9,1; call`).
+- d_tupleerror: the call returns in registers, but `run` then stores the 2 words into a frame area and the `otherwise` tuple into a second one, and reads through the joined pointer (`b5(%39)`; COMPILER.md says an area "that a join of two tuples chooses between" stays). This is in an ordinary function.
+
+## Why (source)
+- `maxon-bin/opt/optimizer.maxon`: `promoteSlots` (357) and `promoteTupleAreas` (348) do recurse into `f.bodies` (before inlining); `refine` (584) does too.
+- `maxon-bin/opt/inline.maxon`: `inlineLeavesInto` (1946) gives a body one round of leaf copies only (`bodies: false`), with no `areas.promote` / `addrs.promote`. `inlineInto` (1925-1941) and `copyInto` (receivers, boxes, array frames, 2207-2231) run those on `f` only, not on `f.bodies`.
+- So the straight-line case is cleaned up by the later passes, and what stays is: joined areas, boxes, and calls that only the "cheap body" inlining or a second round would copy.
+- A message method is an ordinary function and gets everything; only the thunk `main$when1` is a body, and it holds nothing but the call or the copied leaf.
+- `docs/COMPILER.md` line ~6552 still says "closures and message handlers are not promoted (#440)".
+
+## Not measured
+Slot addresses inside a closure body (an expression closure declares no local, so I did not build a case), and array frame areas in a closure body.
+
+## Status of the issue
+1. Closures: partly out of date. Pre-inline slot and tuple-area promotion and straight-line record copies are clean; boxes, joined areas and non-leaf cheap calls are still not handled (a3: 5x instructions, 4x time).
+   Handlers: out of date in practice (the handler's code is the method, a normal function).
+2. Two-word results: done for tuples of words, scalar + error, union with a number. Still true for records (a lent area), and a tuple that joins with an `otherwise` tuple goes back to memory.
