@@ -15,6 +15,9 @@ function leadingBackSource(body StringArray) returns String
 	lines.push("type Node uses T")
 	lines.push("\tvar next as Maybe with (Node with Small)")
 	lines.push("\tvar value as T")
+	lines.push("\tstatic function leaf(consumes value T) returns Self")
+	lines.push("\t\treturn Self\{next: Maybe.none, value: value\}")
+	lines.push("\tend 'leaf'")
 	lines.push("end 'Node'")
 	lines.push("union Step uses T")
 	lines.push("\tstop")
@@ -29,6 +32,9 @@ function leadingBackSource(body StringArray) returns String
 	lines.push("\tvar left as Maybe with (Tree with Small)")
 	lines.push("\tvar right as Maybe with (Tree with Small)")
 	lines.push("\tvar value as T")
+	lines.push("\tstatic function leaf(consumes value T) returns Self")
+	lines.push("\t\treturn Self\{left: Maybe.none, right: Maybe.none, value: value\}")
+	lines.push("\tend 'leaf'")
 	lines.push("end 'Tree'")
 	lines.push("union Ice uses T")
 	lines.push("\tempty")
@@ -38,6 +44,8 @@ function leadingBackSource(body StringArray) returns String
 	lines.push("\tempty")
 	lines.push("\tlink(value T, rest Chain with Small)")
 	lines.push("end 'Holder'")
+	lines.push("typealias SmallNode = Node with Small")
+	lines.push("typealias SmallTree = Tree with Small")
 	lines.push("typealias Chains = Array with (Chain with Small)")
 	lines.push("typealias Nodes = Array with (Node with Small)")
 	lines.push("typealias Steps = Array with (Step with Small)")
@@ -174,10 +182,17 @@ end 'startingWith'
 // nothing, so neither has a routine that copies it into a place.
 test 'a type on a copy cycle has a routine that copies it into a place, which jumps to that of the part that leads back'
 	var body = StringArray.create(0)
-	// The counts are read, so that no clone is removed as a value nothing uses.
-	for name in ["chains", "nodes", "steps", "ices", "holders", "trees"] 'arrays'
+	// How many values there are is known only as the program runs, and each array grows once its clone is made, so the program needs every
+	// clone. Of arrays that are known to be empty, or that no longer change, the optimizer may make none.
+	let values = ["Chain.empty", "SmallNode.leaf(1)", "Step.stop", "Ice.empty", "Holder.empty", "SmallTree.leaf(1)"]
+	for (i, name) in ["chains", "nodes", "steps", "ices", "holders", "trees"].enumerated() 'arrays'
+		let value = table.itemAt(values, at: i as Count)
+		body.push("for _ in CommandLine.args() '{name}Made'")
+		body.push("\t{name}.push({value})")
+		body.push("end '{name}Made'")
 		body.push("let {name}Copy = {name}.clone()")
-		body.push("if {name}Copy.count() > 0 then return 1")
+		body.push("{name}.push({value})")
+		body.push("if {name}Copy.count() + 2 == {name}.count() then return 1")
 	end 'arrays'
 	let program = leadingBackImage(body)
 	var symbols = StringArray.create(0)
