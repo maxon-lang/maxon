@@ -1,0 +1,30 @@
+// What other modules copy of a module is the form that its own functions copy, ahead of the passes after inlining, which make the code that its
+// emit compiles (RefinedCode).
+
+let trippedName = "tripped"
+
+// trippedSource is a module whose function holds a loop that the passes after inlining unroll.
+let trippedSource = "export typealias Num = int(0 to 1000)\n\nexport function tripped(n Num) returns Num\n\tvar s = n\n\tfor i in 0 upto 4 'trips'\n\t\ts = (s * 3 + i) mod 1000\n\tend 'trips'\n\treturn s\nend 'tripped'\n"
+
+let trippingSource = "function main() returns ExitCode\n\tprint(\"\{lib.tripped(7)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// branchesOf is how many blocks of f end in a branch.
+function branchesOf(f ir.IrFunction) returns Count
+	var branches = 0 as Count
+	for block in f.blocks 'blocks'
+		if block.term.kind == ir.TermKind.termBranch then branches = table.successor(branches)
+	end 'blocks'
+	return branches
+end 'branchesOf'
+
+test 'the function that another module copies holds the loop that the code of its own module has unrolled'
+	var made = TestDirectory.make("refined-code", of: "modules")
+	let staged = stagedProgram(compiledRuntime(testBuildOptions(made.process.options(project.findHome()))), made: made, name: "trips", caller: trippingSource, callee: trippedSource)
+	made.ended()
+	let work = workOf(staged, name: trippedName)
+	let copied = functionIn(staged, fns: work.inlineSource, name: trippedName)
+	if not work.leaves.isCopied(copied.decl) then panic("refined code: no module may copy {trippedName}")
+	if branchesOf(copied) == 0 then panic("refined code: what other modules copy of {trippedName} holds no loop:\n{moduleText(staged, fns: work.inlineSource)}")
+	let emitted = functionIn(staged, fns: work.code, name: trippedName)
+	if branchesOf(emitted) != 0 then panic("refined code: the code of {trippedName} holds a loop:\n{moduleText(staged, fns: work.code)}")
+end 'the function that another module copies holds the loop that the code of its own module has unrolled'

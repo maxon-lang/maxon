@@ -283,18 +283,44 @@ type Walk
 			opt.optimizeModule(optimizer, fns: fns, p: p, ms: lowering.ms)
 			self.given(m, turn: lowering)
 			var inlining = self.taken(m, doing: "inlining", lent: ast.Lent.tables, phase: ast.Phase.inline)
-			opt.inlineAlone(optimizer, fns: fns, slot: ast.moduleSlot(inlining.ms.module), p: p, ms: inlining.ms)
-			let sanitized = opt.sanitizedCode(optimizer, p: p, ms: inlining.ms, fns: fns)
+			opt.inlineSourceAlone(optimizer, fns: fns, slot: ast.moduleSlot(inlining.ms.module), p: p, ms: inlining.ms)
 			self.given(m, turn: inlining)
 			var emitting = self.taken(m, doing: "emitting", lent: ast.Lent.tables, phase: ast.Phase.emit)
+			var code = SanitizedCode.of(arch)
 			var forms = AsWritten.new()
 			var clock = EmitClock.off()
-			_ = emitModule(p, ms: emitting.ms, fns: sanitized, forms: forms, verifies: false, shares: shares, clock: clock, errs: errs)
+			_ = emitModule(p, ms: emitting.ms, fns: fns, code: code, forms: forms, verifies: false, shares: shares, clock: clock, errs: errs)
 			self.requireClean("emit")
 			self.given(m, turn: emitting)
 		end 'modules'
 	end 'generated'
 end 'Walk'
+
+// SanitizedCode is the code of a module's inline source made as its emit comes to each function, with the checks of --sanitize.
+type SanitizedCode implements FunctionCode
+	var arch as ast.TargetArch
+	var passes as opt.Optimizer
+
+	static function of(arch ast.TargetArch) returns SanitizedCode
+		return SanitizedCode{arch: arch, passes: opt.Optimizer.new(false, arch: arch)}
+	end 'of'
+
+	function codeAt(mutates self, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns EmittedForm
+		return EmittedForm.made(opt.emittedCode(passes, p: p, ms: ms, f: try fns.get(at) otherwise panic("fns: index out of range"), sanitizes: true))
+	end 'codeAt'
+
+	function beside() returns Self
+		return SanitizedCode.of(arch)
+	end 'beside'
+
+	function takeClock(mutates self) returns table.PhaseClock
+		return table.PhaseClock.off()
+	end 'takeClock'
+
+	function addClock(mutates self, clock table.PhaseClock)
+		return
+	end 'addClock'
+end 'SanitizedCode'
 
 // Turn is what a task of a module's stage writes, held until the stage ends.
 type Turn
@@ -488,11 +514,11 @@ function everySentence() returns StringArray
 	stage(expected, doing: "verifying", module: root, walks: [rootTyped.clone(), rootTyped.clone()])
 	// The lower, then the optimizer's passes.
 	stage(expected, doing: "lowering", module: root, walks: [rootLowered(), rootLowered()])
-	// The expansion, the inline, the passes after it, and the checks of --sanitize.
-	stage(expected, doing: "inlining", module: root, walks: [rootLowered(), rootCalleesFirst(), rootLowered(), rootLowered()])
+	// The expansion and the inline. The passes after it, and the checks of --sanitize, run as the emit comes to each function.
+	stage(expected, doing: "inlining", module: root, walks: [rootLowered(), rootCalleesFirst()])
 	stage(expected, doing: "emitting", module: root, walks: [rootLowered()])
 	stage(expected, doing: "lowering", module: "util", walks: [utilTyped.clone(), utilTyped.clone()])
-	stage(expected, doing: "inlining", module: "util", walks: [utilTyped.clone(), utilTyped.clone(), utilTyped.clone(), utilTyped.clone()])
+	stage(expected, doing: "inlining", module: "util", walks: [utilTyped.clone(), utilTyped.clone()])
 	stage(expected, doing: "emitting", module: "util", walks: [utilTyped.clone()])
 	return expected
 end 'everySentence'

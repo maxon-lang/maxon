@@ -2771,9 +2771,9 @@ end 'CheckedForm'
 export interface SourceForms
 	// sourceOf is the source form of the function at place at of the module's functions fns.
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns SourceForm
-	// uncheckedOf is the function at place at as the optimizer left it, where the code the emit compiles has checks of
-	// --sanitize written into it.
-	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
+	// uncheckedOf is the function at place at of the module's functions as the optimizer leaves it for arch, where the code the emit compiles
+	// has checks of --sanitize written into it.
+	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws Miss
 	// unroll copies in full each loop of form, a function as the optimizer left it, that runs at most as often as a loop it
 	// copies, however long the loop is, and says whether there was one.
 	function unroll(mutates form ir.IrFunction, arch ast.TargetArch) returns bool
@@ -2801,7 +2801,7 @@ type AsWritten implements SourceForms
 		return SourceForm.compiled
 	end 'sourceOf'
 
-	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
+	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws Miss
 		throw Miss.notFound
 	end 'uncheckedOf'
 
@@ -2813,6 +2813,48 @@ type AsWritten implements SourceForms
 		return false
 	end 'stops'
 end 'AsWritten'
+
+// FunctionCode gives the emit of a module the code of each of its functions as it comes to it, so that what is made of a function only to
+// be emitted is held no longer than that.
+export interface FunctionCode
+	// codeAt is the code of the function at place at of fns, the module's functions.
+	function codeAt(mutates self, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns EmittedForm
+	// beside gives the same code to a share of the emit, by a state and a clock of its own (takeClock, addClock).
+	function beside() returns Self
+	function takeClock(mutates self) returns table.PhaseClock
+	function addClock(mutates self, clock table.PhaseClock)
+end 'FunctionCode'
+
+// EmittedForm is the code of a function of a module to its emit.
+export union EmittedForm
+	// listed: the function as the module's list has it.
+	listed
+	// made: code made of it for the emit alone.
+	made(code ir.IrFunction)
+end 'EmittedForm'
+
+// AsListed is the code of a module whose list holds it.
+type AsListed implements FunctionCode
+	static function new() returns AsListed
+		return AsListed{}
+	end 'new'
+
+	function codeAt(mutates self, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns EmittedForm
+		return EmittedForm.listed
+	end 'codeAt'
+
+	function beside() returns Self
+		return AsListed.new()
+	end 'beside'
+
+	function takeClock(mutates self) returns table.PhaseClock
+		return table.PhaseClock.off()
+	end 'takeClock'
+
+	function addClock(mutates self, clock table.PhaseClock)
+		return
+	end 'addClock'
+end 'AsListed'
 
 // Source is what the emit of a function of the module knows of its source form, which is the same for the function and
 // the bodies of its closures and behaviours: whether it asked for it yet, and what it was given.
@@ -2856,7 +2898,7 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	var written = PressureRefusalList.create(0)
 	match source.found 'found'
 		compiled then written = optimized.refusals.clone()
-		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, unchecked: try CheckedForm.unchecked(forms.uncheckedOf(at)) otherwise CheckedForm.unchanged, form: form, path: path, forms: forms, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
+		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, unchecked: try CheckedForm.unchecked(forms.uncheckedOf(p, ms: ms, at: at, arch: sel.arch)) otherwise CheckedForm.unchanged, form: form, path: path, forms: forms, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
 		straight then break
 	end 'found'
 	if written.count() > 0 'refused'
@@ -3139,13 +3181,13 @@ function unitOrigin(p ast.Project, ms ast.ModuleState) returns String
 	return "the module '{ast.moduleLinkPath(p, modID: ms.module)}'"
 end 'unitOrigin'
 
-// emitModule is the unit with the code of a module's functions, and the hot loops E5001 refuses in errs. forms gives the
+// emitModule is the unit with the code of a module's functions, which code gives, and the hot loops E5001 refuses in errs. forms gives the
 // source form of a function where a hot loop of it does not fit. With verifies, register allocation holds each function to
 // its invariants. shares says when the functions are made in shares, each by a worker of its own, which the unit does not show
 // (emitShares). clock is charged the time of each phase.
-export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses F returns CodeUnit where F implements SourceForms
+export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms
 	var unrecorded = ast.TargetReads.none()
-	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns)
+	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns, code: code)
 	let weights = ir.functionWeights(fns)
 	var sel = moduleSelector(p, ms: ms, verifies: verifies)
 	beginClock(sel, clock: clock)
@@ -3154,10 +3196,10 @@ export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrF
 		if run.splitsAt(at, weights: weights, shares: shares) 'split'
 			var join = UnitJoin.empty()
 			if at > 0 then join.append(finishedUnit(sel, clock: clock))
-			emitShares(join, p: p, ms: ms, fns: fns, starts: run.starts, forms: forms, verifies: verifies, shares: shares, clock: clock, errs: errs)
+			emitShares(join, p: p, ms: ms, fns: fns, starts: run.starts, code: code, forms: forms, verifies: verifies, shares: shares, clock: clock, errs: errs)
 			return join.finish()
 		end 'split'
-		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, forms: forms, errs: errs)
+		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, code: code, forms: forms, errs: errs)
 		if forms.stops() then break 'each'
 	end 'each'
 	return finishedUnit(sel, clock: clock)
@@ -3176,11 +3218,13 @@ type EmitShare
 	var made as ast.ShapesMade
 	var errs as diag.ErrorList
 	var clock as EmitClock
+	// codeClock is what the share's code took to make (FunctionCode).
+	var codeClock as table.PhaseClock
 	// asked is whether the worker stopped at a function whose hot loops do not fit, which its source form decides on (NoForms).
 	var asked as bool
 
 	static function make(first Count, past Count, consumes clock EmitClock) returns EmitShare
-		return EmitShare{first: first, past: past, unit: CodeUnit.new(), made: ast.ShapesMade.none(), errs: diag.ErrorList.create(0), clock: clock, asked: false}
+		return EmitShare{first: first, past: past, unit: CodeUnit.new(), made: ast.ShapesMade.none(), errs: diag.ErrorList.create(0), clock: clock, codeClock: table.PhaseClock.off(), asked: false}
 	end 'make'
 end 'EmitShare'
 
@@ -3200,7 +3244,7 @@ type NoForms implements SourceForms
 		return SourceForm.compiled
 	end 'sourceOf'
 
-	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
+	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws Miss
 		throw Miss.notFound
 	end 'uncheckedOf'
 
@@ -3216,7 +3260,7 @@ end 'NoForms'
 // emitShares adds to join the code of the functions, each share of them from one of starts to the next made by a worker of its own. The
 // joined unit does not tell how they were split: a share's functions are selected as in one run of them all, and the join gives what that run
 // gives. The task makes again, in its turn, a share that asked for a source form, with forms and the state that the shares before it left.
-function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses F where F implements SourceForms
+function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms
 	var runs = EmitShares.create(0)
 	for i in 1 upto starts.count() 'shares'
 		runs.push(EmitShare.make(starts.get(i - 1), past: starts.get(i), clock: clock.another()))
@@ -3224,7 +3268,10 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 	parallel share in runs 'shares'
 		var own = ast.stateBeside(ms)
 		var none = NoForms.new()
-		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, forms: none, verifies: verifies, clock: share.clock, errs: share.errs)
+		// Made here and not with the share, so that there are no more of them at once than processors.
+		var ownCode = code.beside()
+		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, code: ownCode, forms: none, verifies: verifies, clock: share.clock, errs: share.errs)
+		share.codeClock = ownCode.takeClock()
 		share.made = ast.shapesBeside(own, ms: ms)
 		share.asked = none.asked
 	end 'shares'
@@ -3233,11 +3280,12 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 	// Each unit is let go of as it is joined, so that the module's code is held twice no more than one share of it is.
 	for mutates share in runs 'join'
 		clock.add(share.clock)
+		code.addClock(share.codeClock)
 		var unit = exchange(share.unit, value: CodeUnit.new())
 		if share.asked 'again'
 			shares.note(table.SharedWork.reEmitting)
 			clock.lap(EmitPhase.encoding)
-			unit = runUnit(p, ms: ms, fns: fns, first: share.first, past: share.past, forms: forms, verifies: verifies, clock: clock, errs: errs)
+			unit = runUnit(p, ms: ms, fns: fns, first: share.first, past: share.past, code: code, forms: forms, verifies: verifies, clock: clock, errs: errs)
 		end 'again' else 'made'
 			ast.giveShapes(ms, made: exchange(share.made, value: ast.ShapesMade.none()))
 			errs.append(exchange(share.errs, value: diag.ErrorList.create(0)))
@@ -3248,11 +3296,11 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 end 'emitShares'
 
 // runUnit is the unit of the functions from first up to past, or of some of them where forms stops the emit.
-function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, first Count, past Count, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList) uses F returns CodeUnit where F implements SourceForms
+function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, first Count, past Count, mutates code C, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms
 	var sel = moduleSelector(p, ms: ms, verifies: verifies)
 	beginClock(sel, clock: clock)
 	for at in first upto past 'each'
-		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, forms: forms, errs: errs)
+		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, code: code, forms: forms, errs: errs)
 		if forms.stops() then break 'each'
 	end 'each'
 	return finishedUnit(sel, clock: clock)
@@ -3283,20 +3331,27 @@ function finishedUnit(mutates sel Selector, mutates clock EmitClock) returns Cod
 end 'finishedUnit'
 
 // selectModuleFunction writes the code of the function at place at of fns, a module's functions, and all that is made with it.
-function selectModuleFunction(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, mutates forms F, mutates errs diag.ErrorList) uses F where F implements SourceForms
-	let f = try fns.get(at) otherwise panic("fns: index out of range")
-	ast.functionBegins(p, ms: ms, f: f.decl)
-	let linkage = FunctionLinkage.of(p, ms: ms, fid: f.decl)
-	sel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: f.decl)
-	nameRuntimeStart(sel.u, p: p, ms: ms, symbol: linkage.symbol, fid: f.decl)
-	sel.placement = placementOf(p, ms: ms, fid: f.decl)
+function selectModuleFunction(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, mutates code C, mutates forms F, mutates errs diag.ErrorList) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms
+	let fid = (try fns.get(at) otherwise panic("fns: index out of range")).decl
+	ast.functionBegins(p, ms: ms, f: fid)
+	let linkage = FunctionLinkage.of(p, ms: ms, fid: fid)
+	sel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: fid)
+	nameRuntimeStart(sel.u, p: p, ms: ms, symbol: linkage.symbol, fid: fid)
+	sel.placement = placementOf(p, ms: ms, fid: fid)
 	var unrecorded = ast.TargetReads.none()
-	if let row = try ir.foreignFunctionRow(p, ms: ms, fn: f.decl, targetReads: unrecorded) 'foreign'
+	if let row = try ir.foreignFunctionRow(p, ms: ms, fn: fid, targetReads: unrecorded) 'foreign'
 		sel.u.foreignFunctions.push(ForeignFunction.make(linkage.symbol.clone(), row: row))
 	end 'foreign'
 	var path = project.CountList.create(0)
 	var source = Source.new()
-	selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f, path: path, source: source, forms: forms, symbol: linkage.symbol, instance: linkage.instance, closure: false, errs: errs)
+	sel.allocator.spiller.clock.lap(EmitPhase.selection)
+	let form = code.codeAt(p, ms: ms, fns: fns, at: at)
+	// What the code took to make is on its own clock.
+	sel.allocator.spiller.clock.restart()
+	match form 'form'
+		listed then selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: try fns.get(at) otherwise panic("fns: index out of range"), path: path, source: source, forms: forms, symbol: linkage.symbol, instance: linkage.instance, closure: false, errs: errs)
+		made(f) then selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f, path: path, source: source, forms: forms, symbol: linkage.symbol, instance: linkage.instance, closure: false, errs: errs)
+	end 'form'
 	ast.functionEnds(p, ms: ms)
 end 'selectModuleFunction'
 

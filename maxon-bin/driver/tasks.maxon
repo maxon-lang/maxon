@@ -213,11 +213,10 @@ type ModuleWork
 	var checkEnded as bool
 	// lowered are the module's functions as lowered, for a compile that makes no code, or as the passes of its lower left them
 	// for its inline, and interpreted those as lowered, before the optimizer changed them, which the interpreter runs, for a compile
-	// that keeps them (keepsInterpreted); inlineSource are the functions as another module copies them (opt.InlineSource), which
-	// the inline of a module that names this one reads and the build cache digests and keeps, and code those the emit compiles,
-	// --emit-ir writes and --verify-ir verifies, as the inline left them: inlineSource's code, but a copy of it with checks in a
-	// module that --sanitize checks (opt.sanitizedCode). leaves are those of them that a call may be replaced by, and verdicts
-	// why each is one or not, where the compile explains its inlining.
+	// that keeps them (keepsInterpreted); inlineSource are the functions as its inline left them, frozen when it ended, which the inline of a
+	// module that names this one reads, the build cache digests and keeps, and its emit makes the code of (RefinedCode). code is that code,
+	// which --emit-ir writes and --verify-ir verifies, in a compile that reads it ahead of the emit (readsCode), and none in any other. leaves
+	// are those of the functions that a call may be replaced by, and verdicts why each is one or not, where the compile explains its inlining.
 	var lowered as ir.IrFunctionList
 	var interpreted as frozen with ir.IrFunctionList
 	// copies are the expanded functions that the module calls, as its lower expanded them, which a function lowered again from
@@ -225,7 +224,7 @@ type ModuleWork
 	var copies as ir.IrFunctionList
 	// refusals are the places that the lower could not make, the first of each function and copy it lowered (reportRefusals).
 	var refusals as frozen with ir.RefusalList
-	var inlineSource as frozen with opt.InlineSource
+	var inlineSource as frozen with ir.IrFunctionList
 	var code as frozen with ir.IrFunctionList
 	var leaves as frozen with opt.Leaves
 	var verdicts as frozen with opt.InlineVerdicts
@@ -324,7 +323,7 @@ type ModuleWork
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
 		let display = home.display()
-		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), refusals: freeze(ir.RefusalList.create(0)), inlineSource: opt.InlineSource.whole(freeze(ir.IrFunctionList.create(0))), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(TakenFacts.untaken), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.miss, left: LeftEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.untaken, checkedName: CacheName.none(), checkedFound: FoundChecked.miss, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.unparsed, inactive: freeze(check.UnbuiltUses.none()), settling: HeldSettling.undecided, remade: false, remadeReason: "", cutsShort: false, recalled: RecalledResolve.none}
+		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), refusals: freeze(ir.RefusalList.create(0)), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(TakenFacts.untaken), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.miss, left: LeftEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.untaken, checkedName: CacheName.none(), checkedFound: FoundChecked.miss, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.unparsed, inactive: freeze(check.UnbuiltUses.none()), settling: HeldSettling.undecided, remade: false, remadeReason: "", cutsShort: false, recalled: RecalledResolve.none}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -508,16 +507,16 @@ end 'foundFunctions'
 export type Product
 	var model as frozen with ast.ModuleProducts
 	// inlineSource and code are ModuleWork's.
-	var inlineSource as frozen with opt.InlineSource
+	var inlineSource as frozen with ir.IrFunctionList
 	export var code as frozen with ir.IrFunctionList
 	// lowered are the module's functions as lowered, which the interpreter runs, of a compile that keeps them (keepsInterpreted), and
 	// none of any other.
 	export var lowered as frozen with ir.IrFunctionList
 	// refusals are ModuleWork's.
 	var refusals as frozen with ir.RefusalList
-	// restored is whether inlineSource and code are what the module's checked state in the cache holds (restoreChecked): the
-	// bodies of its leaves and of no other function, which stands as an empty function in its place. Its emit links the unit
-	// the cache holds.
+	// restored is whether inlineSource is what the module's checked state in the cache holds (restoreChecked): the bodies of its
+	// leaves and of no other function, which stands as an empty function in its place. Such a module has no code, and its emit links
+	// the unit the cache holds.
 	var restored as bool
 	// codeLeft is whether inlineSource and code are left out, as nothing reads them any more (leaveCode).
 	var codeLeft as bool
@@ -550,7 +549,7 @@ export type Product
 	var remade as bool
 	var remadeReason as String
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with opt.InlineSource, consumes code frozen with ir.IrFunctionList, consumes lowered frozen with ir.IrFunctionList, consumes refusals frozen with ir.RefusalList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, consumes runtimeFacts frozen with TakenFacts, consumes start ProgramStart, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.UnbuiltUses, moved bool, remade bool, consumes remadeReason String) returns Product
+	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, consumes lowered frozen with ir.IrFunctionList, consumes refusals frozen with ir.RefusalList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, consumes runtimeFacts frozen with TakenFacts, consumes start ProgramStart, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.UnbuiltUses, moved bool, remade bool, consumes remadeReason String) returns Product
 		return Product{model: model, inlineSource: inlineSource, code: code, lowered: lowered, refusals: refusals, restored: restored, codeLeft: false, leaves: leaves, verdicts: verdicts, effects: effects, references: references, runtimeFacts: runtimeFacts, start: start, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade, remadeReason: remadeReason}
 	end 'make'
 
@@ -575,14 +574,15 @@ export type Product
 	// lowered where they were kept, and with its code where keepsCode, and otherwise as the build cache restores a module. Its model is
 	// in the project that the later compile starts from.
 	function readied(id diag.ModuleID, keepsCode bool) returns Product
+		if keepsCode and code.count() != inlineSource.count() then panic("driver: a compile keeps the code of a module that its emit alone made (readsCode)")
 		var ready = Product.unmade(id)
 		ready.leaves = share(leaves)
 		ready.lowered = share(lowered)
 		ready.verdicts = share(verdicts)
 		ready.runtimeFacts = share(runtimeFacts)
 		ready.restored = not keepsCode
-		ready.inlineSource = share(inlineSource) if keepsCode else opt.InlineSource.whole(freeze(copiedBodies(inlineSource, leaves: leaves)))
-		ready.code = share(code) if keepsCode else share(ready.inlineSource.code)
+		ready.inlineSource = share(inlineSource) if keepsCode else freeze(copiedBodies(inlineSource, leaves: leaves))
+		if keepsCode then ready.code = share(code)
 		return ready
 	end 'readied'
 
@@ -605,13 +605,13 @@ function productOf(c Compile, known Known, m Count) returns borrowed frozen with
 	return c.ready.productAt(m)
 end 'productOf'
 
-// copiedBodies are the functions of source that another module may copy the bodies of (leaves), and for every other an empty
-// function that holds its place, by which the leaves name the functions.
-function copiedBodies(source opt.InlineSource, leaves opt.Leaves) returns ir.IrFunctionList
+// copiedBodies are the functions of code that another module may copy the bodies of (leaves), and for every other an empty function
+// that holds its place, by which the leaves name the functions.
+function copiedBodies(code ir.IrFunctionList, leaves opt.Leaves) returns ir.IrFunctionList
 	var bodies = ir.IrFunctionList.create(0)
-	for i in 0 upto source.code.count() 'functions'
-		let decl = source.at(i).decl
-		bodies.push(source.at(i).clone() if leaves.isCopied(decl) else ir.IrFunction.standIn(decl))
+	for i in 0 upto code.count() 'functions'
+		let decl = code.get(i).decl
+		bodies.push(code.get(i).clone() if leaves.isCopied(decl) else ir.IrFunction.standIn(decl))
 	end 'functions'
 	return bodies
 end 'copiedBodies'
@@ -725,13 +725,12 @@ end 'letsCodeGo'
 function leaveCode(c Compile, mutates known Known, mutates stamps KnownStamps)
 	if not letsCodeGo(c) then return
 	let none = freeze(ir.IrFunctionList.create(0))
-	let noSource = opt.InlineSource.whole(share(none))
 	var products = KnownProducts.create(0)
 	products.reserve(known.count())
 	for slot in 0 upto known.count() 'modules'
 		var product = thaw(known.at(slot))
 		product.code = share(none)
-		product.inlineSource = share(noSource)
+		product.inlineSource = share(none)
 		product.codeLeft = true
 		products.push(freeze(product))
 	end 'modules'
@@ -888,6 +887,8 @@ type TaskTiming
 	var bodiesChecked as Count
 	// shares splits the task's work and counts what it split.
 	var shares as table.Shares
+	// holdsRefine is whether the task holds the passes after inlining at TraceHold.refine (holdRefine).
+	var holdsRefine as bool
 	// marks is whether the task's stage is recorded (table.Mark), and plant where a test has the compiler die.
 	var marks as bool
 	var plant as StagePlant
@@ -898,9 +899,9 @@ type TaskTiming
 		let marks = options.records()
 		let plant = try StagePlant.planted(try plantOf(options)) otherwise StagePlant.clean
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), marks: marks, plant: plant}
+			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), holdsRefine: false, marks: marks, plant: plant}
 		end 'on'
-		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), marks: marks, plant: plant}
+		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), holdsRefine: false, marks: marks, plant: plant}
 	end 'of'
 
 	// names is whether the door of a stage says what the task is of, for its mark or for a planted death: where neither asks,
@@ -1628,8 +1629,7 @@ function restoredTask(c Compile, mutates work ModuleWork, stage Stage) returns f
 		work.checked = exchange(work.restored.checked, value: check.ModuleChecked.none())
 		work.checkEnded = true
 	end 'verify' else if stage == Stage.lower 'lower'
-		work.code = freeze(exchange(work.restored.code, value: ir.IrFunctionList.create(0)))
-		work.inlineSource = opt.InlineSource.whole(share(work.code))
+		work.inlineSource = freeze(exchange(work.restored.code, value: ir.IrFunctionList.create(0)))
 		work.leaves = freeze(exchange(work.restored.leaves, value: opt.Leaves.empty()))
 		work.effects = freeze(exchange(work.restored.effects, value: opt.ModuleEffects.empty(work.home.module)))
 		work.references = freeze(exchange(work.restored.references, value: check.ModuleReferences.empty(work.home.module)))
@@ -2026,20 +2026,25 @@ function keepsInterpreted(c Compile) returns bool
 	return runsLowered(c.goal) or c.options.keepsLowered
 end 'keepsInterpreted'
 
-// timedOptimizer is the passes of a task of c on the module m of p, whose drops of registers end reads where the module is sanitized
-// (opt.DropReach), which charge the task's clock and split their work by its shares until giveTiming
-// gives both back.
+// timedOptimizer is clockedPasses that split their work by the task's shares too, until giveTiming gives both back.
 function timedOptimizer(c Compile, p ast.Project, m diag.ModuleID, mutates timing TaskTiming) returns opt.Optimizer
-	let reach = opt.DropReach.endsFreed if ast.sanitizesModule(p, m: m) else opt.DropReach.endsNone
-	var optimizer = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch, reach: reach)
-	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
+	var optimizer = clockedPasses(c, p: p, m: m, timing: timing)
 	optimizer.shares = exchange(timing.shares, value: table.Shares.make(table.ForcedSharing.asWorthwhile))
-	match c.options.plant 'plant'
-		planted(plant) then plantInPasses(optimizer, plant: plant.clone())
-		clean then break
-	end 'plant'
 	return optimizer
 end 'timedOptimizer'
+
+// clockedPasses is the passes of a task of c on the module m of p, whose drops of registers end reads where the module is sanitized
+// (opt.DropReach), which charge the task's clock until it is given back.
+function clockedPasses(c Compile, p ast.Project, m diag.ModuleID, mutates timing TaskTiming) returns opt.Optimizer
+	let reach = opt.DropReach.endsFreed if ast.sanitizesModule(p, m: m) else opt.DropReach.endsNone
+	var passes = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch, reach: reach)
+	passes.clock = exchange(timing.lower, value: table.PhaseClock.off())
+	match c.options.plant 'plant'
+		planted(plant) then plantInPasses(passes, plant: plant.clone())
+		clean then break
+	end 'plant'
+	return passes
+end 'clockedPasses'
 
 function giveTiming(mutates optimizer opt.Optimizer, mutates timing TaskTiming)
 	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
@@ -2060,31 +2065,25 @@ function dropUsesOnly(p ast.Project, ms ast.ModuleState, mutates functions ast.F
 	functions = lowered
 end 'dropUsesOnly'
 
-// inlineTask runs the passes of the optimizer from leaf inlining on (inlineModule) on the functions the module's lower left,
-// which then make the module's code and its inline source (ModuleWork), so --emit-ir and --verify-ir see what codegen gets, and
-// makes the module's summary for the build cache, which reads the summaries of the modules it names.
+// inlineTask inlines leaves into the functions the module's lower left (inlineModule), which then are the module's inline source, and
+// makes the module's summary for the build cache, which reads the summaries of the modules it names. The passes that follow leave the
+// inline source as it is, and run in the module's emit (RefinedCode), for which no module that names this one waits. A compile that
+// reads the code ahead of the emits has them run here (readsCode), so that --emit-ir and --verify-ir see what codegen gets.
 function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, reader String, mutates timing TaskTiming) returns frozen with Product
 	var (view, ms) = beginLowering(c, work: work, stage: Stage.inline, known: known, reader: reader, timing: timing)
 	var fns = exchange(work.lowered, value: ir.IrFunctionList.create(0))
 	var optimizer = timedOptimizer(c, p: view, m: work.home.module, timing: timing)
 	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
-	if c.cache.enabled() 'sites'
+	if c.cache.enabled() 'summary'
 		opt.nameSites(view, ms: ms, fns: fns, leaves: work.leaves)
-		opt.nameSites(view, ms: ms, fns: optimizer.earlier.forms, leaves: work.leaves)
-	end 'sites'
-	// Last, since the marks say nothing of code that is changed after them: a pass over fns goes before this line. The key holds
-	// no mark (IrFunction.rereads), so it may follow.
-	opt.settleRereads(optimizer, fns: fns)
-	let compiled = freeze(fns)
-	let source = opt.InlineSource.of(share(compiled), earlier: freeze(exchange(optimizer.earlier, value: opt.EarlierForms.none())))
-	if c.cache.enabled() then keyModule(c, work: work, p: view, ms: ms, m: m, known: known, source: source, looks: optimizer.looks())
+		keyModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, looks: optimizer.looks())
+	end 'summary'
 	optimizer.lap(opt.OptPhase.summary)
-	work.inlineSource = share(source)
-	if ast.sanitizesModule(view, m: work.home.module) 'sanitized'
-		work.code = freeze(opt.sanitizedCode(optimizer, p: view, ms: ms, fns: compiled))
-	end 'sanitized' else 'plain'
-		work.code = share(compiled)
-	end 'plain'
+	work.inlineSource = freeze(fns)
+	if readsCode(c) 'code'
+		holdRefine(c.options, timing: timing)
+		work.code = freeze(opt.emittedCodeOfEach(optimizer, p: view, ms: ms, fns: work.inlineSource, sanitizes: ast.sanitizesModule(view, m: work.home.module)))
+	end 'code'
 	if view.moduleAt(m).tier.isRuntimeSource() then work.runtimeFacts = freeze(TakenFacts.taken(runtimeModuleFacts(view, ms: ms, m: m, code: share(work.code), system: c.options.target.system)))
 	giveTiming(optimizer, timing: timing)
 	let product = giveTask(work, ms: ms, stage: Stage.inline)
@@ -2093,12 +2092,12 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 end 'inlineTask'
 
 // keyModule makes what the build cache takes of the module of work, m of p, whose lower ended with the bodies that work holds as
-// entered and whose inline left source and looked at looks: its surface digest, its function table, the name of its unit's entry, and the prediction it leaves the next compile. Where the order found
+// entered and whose inline left fns and looked at looks: its surface digest, its function table, the name of its unit's entry, and the prediction it leaves the next compile. Where the order found
 // its entry, each is held to the entry's, and where it predicted what the module makes, to what the keys of the settled modules
 // took of that: a difference has the compile be done again where it speculates, and is a fault of the keys where it does not.
-function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.ModuleState, m Count, known Known, source opt.InlineSource, looks opt.Looks)
-	let functions = ModuleFunctions.of(p, ms: ms, source: source, leaves: work.leaves, surface: p.moduleAt(m).surface)
-	let looked = ModuleLooks.of(c, p: p, ms: ms, m: m, known: known, entered: work.entered, looks: looks, functions: source.code.count())
+function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.ModuleState, m Count, known Known, fns ir.IrFunctionList, looks opt.Looks)
+	let functions = ModuleFunctions.of(p, ms: ms, fns: fns, leaves: work.leaves, surface: p.moduleAt(m).surface)
+	let looked = ModuleLooks.of(c, p: p, ms: ms, m: m, known: known, entered: work.entered, looks: looks, functions: fns.count())
 	let summary = summaryOf(c, p: p, m: m, own: work.digests, digests: known)
 	var name = CacheName.none()
 	if let first = try unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order) 'first'
@@ -2118,7 +2117,7 @@ function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.Mod
 		if standsOnUnconfirmed(c, p: p, m: m, known: known) then name = CacheName.none()
 		work.entryName = name.clone()
 		if c.cache.writes and not name.isNone() 'kept'
-			writePrediction(c.cache, unit: name, own: work.digests, surface: summary, functions: functions, entered: work.entered, looks: looked, raw: looks, p: p, ms: ms, source: source, leaves: work.leaves)
+			writePrediction(c.cache, unit: name, own: work.digests, surface: summary, functions: functions, entered: work.entered, looks: looked, raw: looks, p: p, ms: ms, fns: fns, leaves: work.leaves)
 			writeLatest(c.cache, key: speculationKeyOf(c, p: p, m: m, own: work.digests, digests: known, order: work.order), unit: name)
 		end 'kept'
 	end 'made'
@@ -2165,13 +2164,13 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 	pending.push(m)
 	ast.closeNamed(p, fence: c, pending: pending, places: places, reached: reached)
 	try places.remove(m) otherwise ignore
-	var sources as opt.InlineSources
-	sources = Array.create(0)
+	var lowered as opt.LoweredLists
+	lowered = Array.create(0)
 	var theirLeaves as opt.LeavesList
 	theirLeaves = Array.create(0)
 	for d in reached 'modules'
 		let product = productOf(c, known: known, m: d)
-		sources.push(share(product.inlineSource))
+		lowered.push(share(product.inlineSource))
 		if p.moduleAt(d).tier.isRuntimeSource() and not p.moduleAt(m).tier.isRuntimeSource() 'preemptible'
 			// No leaf of the runtime's source is copied into a module whose functions the monitor may stop (opt.Preemptible).
 			theirLeaves.push(freeze(opt.Leaves.of(ast.moduleSlot(p.moduleAt(d).id))))
@@ -2179,7 +2178,7 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 			theirLeaves.push(share(product.leaves))
 		end 'kept'
 	end 'modules'
-	let named = opt.NamedModules.make(sources, leaves: theirLeaves, places: places)
+	let named = opt.NamedModules.make(lowered, leaves: theirLeaves, places: places)
 	let before = optimizer.inliner.sites
 	opt.inlineModule(optimizer, fns: fns, own: leaves, preemptible: preemptible, named: named, verdicts: verdicts, p: p, ms: ms)
 	work.leaves = freeze(leaves)
@@ -2220,8 +2219,13 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			return giveTask(work, ms: ms, stage: Stage.emit)
 		end 'hit'
 	end 'probe'
-	var forms = Relowering.new(exchange(work.copies, value: ir.IrFunctionList.create(0)), inRuntime: ast.isRuntimeModule(view, modID: ms.module), unchecked: share(work.inlineSource.code), sanitized: ast.sanitizesModule(view, m: work.home.module), refusal: c.refusal, arch: c.options.target.arch)
-	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, shares: timing.shares, clock: timing.emit, errs: errs)
+	let sanitizes = ast.sanitizesModule(view, m: work.home.module)
+	var forms = Relowering.new(exchange(work.copies, value: ir.IrFunctionList.create(0)), inRuntime: ast.isRuntimeModule(view, modID: ms.module), inlineSource: share(work.inlineSource), sanitized: sanitizes, refusal: c.refusal)
+	var code = RefinedCode.new(readsCode(c), sanitizes: sanitizes, passes: clockedPasses(c, p: view, m: work.home.module, timing: timing))
+	if not code.isMade then holdRefine(c.options, timing: timing)
+	let fns = share(work.code) if code.isMade else share(work.inlineSource)
+	work.unit = backend.emitModule(view, ms: ms, fns: fns, code: code, forms: forms, verifies: c.options.verifyIr, shares: timing.shares, clock: timing.emit, errs: errs)
+	timing.lower = code.takeClock()
 	if c.refusal.isAsked() then return giveTask(work, ms: ms, stage: Stage.emit)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
 	backend.closeUnitTypes(view, ms: ms, u: work.unit)
@@ -2237,7 +2241,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	// As leaveCode, of the module's own.
 	if letsCodeGo(c) 'linked'
 		work.code = freeze(ir.IrFunctionList.create(0))
-		work.inlineSource = opt.InlineSource.whole(share(work.code))
+		work.inlineSource = share(work.code)
 	end 'linked'
 	return giveTask(work, ms: ms, stage: Stage.emit)
 end 'emitModule'
@@ -2298,30 +2302,54 @@ function keepTask(c Compile, mutates work ModuleWork, m Count, known Known, read
 	end 'parts'
 end 'keepTask'
 
+// RefinedCode is the code of a module's functions to its emit: what the passes after inlining make of each of the module's inline source as
+// the emit comes to it (opt.emittedCode), or, where isMade, the list itself, whose functions its inline made so (readsCode).
+type RefinedCode implements backend.FunctionCode
+	var isMade as bool
+	var sanitizes as bool
+	var passes as opt.Optimizer
+
+	static function new(isMade bool, sanitizes bool, consumes passes opt.Optimizer) returns RefinedCode
+		return RefinedCode{isMade: isMade, sanitizes: sanitizes, passes: passes}
+	end 'new'
+
+	function codeAt(mutates self, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns backend.EmittedForm
+		if isMade then return backend.EmittedForm.listed
+		passes.clock.restart()
+		return backend.EmittedForm.made(opt.emittedCode(passes, p: p, ms: ms, f: try fns.get(at) otherwise panic("fns: index out of range"), sanitizes: sanitizes))
+	end 'codeAt'
+
+	function beside() returns Self
+		return RefinedCode.new(isMade, sanitizes: sanitizes, passes: passes.beside())
+	end 'beside'
+
+	function takeClock(mutates self) returns table.PhaseClock
+		return exchange(passes.clock, value: table.PhaseClock.off())
+	end 'takeClock'
+
+	function addClock(mutates self, clock table.PhaseClock)
+		passes.clock.add(clock)
+	end 'addClock'
+end 'RefinedCode'
+
 // Relowering is the source of the source forms of a module's functions that the lower of this compile optimized: each
 // lowered again where its emit asks for it (opt.sourceOf).
 type Relowering implements backend.SourceForms
 	var copies as ir.IrFunctionList
 	// inRuntime is whether the module is the runtime's, which each function is lowered again knowing (ir.lowerFunction).
 	var inRuntime as bool
-	// unchecked are the functions without the checks that opt.sanitizedCode wrote into the code of a sanitized module.
-	var unchecked as frozen with ir.IrFunctionList
+	var inlineSource as frozen with ir.IrFunctionList
 	var sanitized as bool
 	// refusal is the compile's (Compile.refusal).
 	var refusal as StopAsk
-	let codeArch as ast.TargetArch
 
-	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes unchecked frozen with ir.IrFunctionList, sanitized bool, refusal StopAsk, arch ast.TargetArch) returns Relowering
-		return Relowering{copies: copies, inRuntime: inRuntime, unchecked: unchecked, sanitized: sanitized, refusal: refusal.clone(), codeArch: arch}
+	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes inlineSource frozen with ir.IrFunctionList, sanitized bool, refusal StopAsk) returns Relowering
+		return Relowering{copies: copies, inRuntime: inRuntime, inlineSource: inlineSource, sanitized: sanitized, refusal: refusal.clone()}
 	end 'new'
 
-	function uncheckedOf(at Count) returns ir.IrFunction throws backend.Miss
+	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws backend.Miss
 		if not sanitized then throw backend.Miss.notFound
-		var bare = (try unchecked.get(at) otherwise panic("unchecked: index out of range")).clone()
-		opt.removeShiftTests(bare)
-		var rereads = opt.Rereads.new(codeArch)
-		rereads.settle(bare)
-		return bare
+		return opt.uncheckedCode(p, ms: ms, f: try inlineSource.get(at) otherwise panic("fns: index out of range"), arch: arch)
 	end 'uncheckedOf'
 
 	function stops() returns bool
@@ -2765,6 +2793,12 @@ function emitsAfterProgram(c Compile) returns bool
 	return c.options.verifyIr or c.compilesRuntimeTier or freshReports(c.options) or c.options.keepsIrText
 end 'emitsAfterProgram'
 
+// readsCode is whether the compile reads the code of its modules from what they made (Product.code), and so has each module's inline make
+// it whole (inlineTask): where its program reads it, which then runs before the emits, and where it links an image, which holds it.
+function readsCode(c Compile) returns bool
+	return emitsAfterProgram(c) or c.goal == Goal.image
+end 'readsCode'
+
 // programTakesHomes is whether the program of the compile reads the project whole, which then holds every module's home: where the
 // compile ends with it, and where the emits, which hold the homes beside any other, wait for it.
 function programTakesHomes(c Compile) returns bool
@@ -2859,16 +2893,17 @@ function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModul
 	// Before the return of a compile that ends here: the interpreter's, which runs no program with a refusal.
 	reportRefusals(products, errs: errs)
 	if endsAtProgram(c.goal) then return ""
-	let lowered = madeCode(products)
 	var irText = ""
 	if c.goal == Goal.executable and c.options.emitIr then writeIr(c, p: p, known: known, reached: reached, path: "{c.output}{irExtension}", names: c.options.irFunctions, errs: errs)
 	if c.goal == Goal.executable and c.options.explainsInline then explainInlining(c, p: p, known: known, reached: reached)
 	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(c, p: p, known: known, modules: reportedModules(c, p: p, reached: reached, ofRuntime: testsRuntime(p)))
-	if makesCode(c.goal) and c.options.verifyIr 'verifyIr'
+	if not makesCode(c.goal) or not (c.options.verifyIr or c.compilesRuntimeTier) then return irText
+	let lowered = madeCode(products)
+	if c.options.verifyIr 'verifyIr'
 		verifyIr(p, compiled: c.compiled, lowered: lowered)
 		if p.keepsSpans then verifySpans(p, lowered: lowered)
 	end 'verifyIr'
-	if makesCode(c.goal) then holdRuntimeTier(c, p: p, known: known, lowered: lowered, errs: errs)
+	if c.compilesRuntimeTier then holdRuntimeTier(c, p: p, known: known, lowered: lowered, errs: errs)
 	return irText
 end 'holdProgram'
 

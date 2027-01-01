@@ -13,7 +13,8 @@
 // folds again each function that got a copy; after the copies into a function, the one read of the place of a receiver
 // that its method cannot grow (receiverplace.maxon); the boxes a function makes only to read and drop made slots
 // (boxes.maxon), and the arrays it makes only to read and write the elements of, frame areas (arrayframes.maxon);
-// then on each function jump threading where a copy left a join that an edge decides, the split of its element accesses into
+// then, on each function as the module's emit comes to it (emittedCode), jump threading where a copy left a join that an edge
+// decides, the split of its element accesses into
 // the read of the array's buffer and the access at the index (buffers.maxon), loop rotation (rotate.maxon), the unrolling of
 // loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader
 // on the guard that rotation leaves, common subexpression elimination (cse.maxon), which merges what moved out of a loop with
@@ -132,8 +133,6 @@ export type Optimizer
 	var trim as ir.BodyTrim
 	export var threader as Threader
 	export var converter as Converter
-	// earlier keeps the functions that the passes of this Optimizer are about to change the compiled form of alone.
-	export var earlier as EarlierForms
 	export var switches as Switches
 	export var buffers as BufferSplit
 	var lone as ir.LoneJumps
@@ -160,7 +159,7 @@ export type Optimizer
 	// new is the passes of a build for arch, which verifies what they leave where it says so, of a module whose drops of registers end
 	// the reads that reach says.
 	export static function new(verifies bool, arch ast.TargetArch, reach DropReach = DropReach.endsNone) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(reach), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(reach), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(reach), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(reach), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile), earlier: EarlierForms.none(), floats: Array.create(0)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(reach), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(reach), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(reach), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(reach), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile), floats: Array.create(0)}
 	end 'new'
 
 	export function plantCounterFault(mutates self, fault CounterPlant)
@@ -169,6 +168,15 @@ export type Optimizer
 			convertedSide then converter.losesCounters = true
 		end 'fault'
 	end 'plantCounterFault'
+
+	// beside is the passes of a share of the work that these do, which make what these make, with a clock of their own.
+	export function beside() returns Optimizer
+		var passes = Optimizer.new(verifies, arch: cse.arch, reach: facts.reach)
+		passes.threader.losesCounters = threader.losesCounters
+		passes.converter.losesCounters = converter.losesCounters
+		passes.clock = clock.another()
+		return passes
+	end 'beside'
 
 	// looks are what the inline of the module asked of the functions it calls.
 	export function looks() returns borrowed Looks
@@ -232,12 +240,10 @@ let leastPassShareInstrs = 10000 as Count
 type OptimizerShare
 	var fns as ir.IrFunctionList
 	var clock as table.PhaseClock
-	// earlier is what the passes that ran on fns kept.
-	var earlier as EarlierForms
 
-	static function make(consumes clock table.PhaseClock) returns OptimizerShare
-		return OptimizerShare{fns: ir.IrFunctionList.create(0), clock: clock, earlier: EarlierForms.none()}
-	end 'make'
+	static function new() returns OptimizerShare
+		return OptimizerShare{fns: ir.IrFunctionList.create(0), clock: table.PhaseClock.off()}
+	end 'new'
 end 'OptimizerShare'
 
 typealias OptimizerShares = Array with OptimizerShare
@@ -269,7 +275,7 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 	var shares = OptimizerShares.create(0)
 	var place = 0 as Count
 	for f in fns.drain() 'deal'
-		if place == table.itemAt(starts, at: shares.count()) then shares.push(OptimizerShare.make(o.clock.another()))
+		if place == table.itemAt(starts, at: shares.count()) then shares.push(OptimizerShare.new())
 		if shares.count() == 0 'before'
 			done.push(f)
 		end 'before' else 'dealt'
@@ -277,29 +283,18 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 		end 'dealt'
 		place = table.successor(place)
 	end 'deal'
-	let verifies = o.verifies
-	let arch = o.cse.arch
-	let reach = o.facts.reach
-	let threadingLoses = o.threader.losesCounters
-	let conversionLoses = o.converter.losesCounters
 	parallel share in shares 'shares'
 		// Made here and not with the share, so that there are no more of them at once than processors.
-		var own = Optimizer.new(verifies, arch: arch, reach: reach)
-		own.threader.losesCounters = threadingLoses
-		own.converter.losesCounters = conversionLoses
-		own.clock = exchange(share.clock, value: table.PhaseClock.off())
-		own.clock.restart()
+		var own = o.beside()
 		for mutates f in share.fns 'each'
 			passOver(own, f: f, p: p, ms: ms, pass: pass)
 		end 'each'
 		share.clock = exchange(own.clock, value: table.PhaseClock.off())
-		share.earlier = exchange(own.earlier, value: EarlierForms.none())
 	end 'shares'
 	fns.append(done)
 	for mutates share in shares 'take'
 		o.clock.add(share.clock)
 		fns.append(exchange(share.fns, value: ir.IrFunctionList.create(0)))
-		o.earlier.take(exchange(share.earlier, value: EarlierForms.none()))
 	end 'take'
 	// The shares' clocks hold the time since the last lap.
 	o.clock.restart()
@@ -477,14 +472,13 @@ end 'brokenRuleText'
 // pass to keeping every operation that can fail. A branch around a converted one meets the rule only once the fold has
 // merged the jump that the inner conversion left, so the two take turns. The fold threads no edge, so each turn leaves
 // fewer branches than it found, and the threading that forwards the blocks a turn emptied waits for the last one.
-function convertBranches(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, leaves Leaves)
+function convertBranches(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable)
 	var converted = false
 	var found = o.converter.finds(f)
 	while found 'turns'
 		ir.floatRegisters(p, tt: tt, reads: p.types, ft: ft, funcReads: funcReads, f: f, shown: o.floats)
 		if o.verifies then o.keptFailures.learn(f)
 		if not o.converter.plan(f, floats: o.floats) then break 'turns'
-		o.earlier.keep(f, leaves: leaves)
 		o.converter.convertPlanned(f)
 		converted = true
 		o.checked(f, phase: OptPhase.conversion)
@@ -509,11 +503,11 @@ function convertBranches(mutates o Optimizer, mutates f ir.IrFunction, p ast.Pro
 end 'convertBranches'
 
 // refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function
-// with a refusal is never compiled, so it is left as it is. leaves are those of f's module.
-function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, leaves Leaves)
+// with a refusal is never compiled, so it is left as it is.
+function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable)
 	if f.refusals.count() > 0 then return
 	for i in 0 upto f.bodies.count() 'bodies'
-		refine(o, f: f.bodies.get(i), p: p, tt: tt, ft: ft, funcReads: funcReads, leaves: leaves)
+		refine(o, f: f.bodies.get(i), p: p, tt: tt, ft: ft, funcReads: funcReads)
 	end 'bodies'
 	if f.blocks.count() == 0 then return
 	// An inlined `a and b` that a branch tests is a join until its edges are threaded, and what b says or computes dominates nothing
@@ -545,7 +539,8 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt 
 	// After the merge, which writes known conditions on edges, and after the folds before it, which can merge a join that
 	// the threading before them ran too early to see.
 	if o.threader.hasDecidedJoin(f) then threadAndFold(o, f: f, raises: true, keepsPreheaders: true)
-	if o.analysis.flow.graph.retreatFrom.count() > 0 'elements'
+	// The pass keeps the elements of a loop that stores one, through its address.
+	if o.analysis.flow.graph.retreatFrom.count() > 0 and holdsOp(f, op: ir.Opcode.opElemAddrAt) 'elements'
 		reanalyze(o, f: f)
 		if o.elements.promote(f, analysis: o.analysis, facts: o.facts) 'kept'
 			o.checked(f, phase: OptPhase.elements)
@@ -565,7 +560,7 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt 
 	o.checked(f, phase: OptPhase.switches)
 	// After every pass that reads a branch for what it proves, which a choice says nothing of, and after the switches are
 	// lowered, so that no chain of tests loses one of its own.
-	convertBranches(o, f: f, p: p, tt: tt, ft: ft, funcReads: funcReads, leaves: leaves)
+	convertBranches(o, f: f, p: p, tt: tt, ft: ft, funcReads: funcReads)
 	// Conversion, rotation, licm, the branches that cse decides and the lowering of switches can each leave a block that
 	// only a jump enters, which the fold merges into the block it follows. What comes after edits no terminator, so the IR
 	// leaves with no such block. A fold of every function here would be about a third of the build's folding, so only one
@@ -597,7 +592,7 @@ function hoistInvariants(mutates o Optimizer, mutates f ir.IrFunction)
 end 'hoistInvariants'
 
 // backendOrder puts the carry pairs of f in the backend's order and lays out its frame boxes again. It ends refine, and runs
-// again on refine's output once sanitizedCode wrote checks into it, which may stand between the two of a pair: each of its
+// again on refine's output once sanitizeFunction wrote checks into it, which may stand between the two of a pair: each of its
 // passes leaves its own output as it is.
 function backendOrder(mutates o Optimizer, mutates f ir.IrFunction)
 	if o.carries.arrange(f, analysis: o.analysis) then o.checked(f, phase: OptPhase.carries)
@@ -624,19 +619,41 @@ function testShiftsOf(mutates o Optimizer, p ast.Project, ms ast.ModuleState, mu
 	o.sanitizer.testShifts(f, p: p, ms: ms)
 end 'testShiftsOf'
 
-// sanitizedCode is the code that the emit of a module ast.sanitizesModule accepts compiles: a copy of fns, the module's functions
-// as refine left them, with the checks of --sanitize in each function refine refined. fns stays what the inline of every
-// module reads and the build cache keeps, so no optimizer, the module's own or a caller's, sees a check.
-export function sanitizedCode(mutates o Optimizer, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList) returns ir.IrFunctionList
-	var code = fns.clone()
-	for i in 0 upto code.count() 'functions'
-		ast.functionBegins(p, ms: ms, f: code.get(i).decl)
-		sanitizeFunction(o, p: p, ms: ms, f: code.get(i))
-		ast.functionEnds(p, ms: ms)
-	end 'functions'
-	settleRereads(o, fns: code)
+// emittedCode is the code that the emit of a module compiles of f, a function of the module's inline source (inlineModule): a copy of
+// f that refine ran on, with the checks of --sanitize where sanitizes, which is whether ast.sanitizesModule accepts the module. f stays
+// what the inline of every module reads and the build cache keeps, so the modules that name this one wait for none of these passes, and
+// no optimizer, the module's own or a caller's, sees a check.
+export function emittedCode(mutates o Optimizer, p ast.Project, ms ast.ModuleState, f ir.IrFunction, sanitizes bool) returns ir.IrFunction
+	var code = f.clone()
+	finishFunction(o, f: code, p: p, ms: ms, sanitizes: sanitizes)
 	return code
-end 'sanitizedCode'
+end 'emittedCode'
+
+// emittedCodeOfEach is emittedCode of each of fns, a module's inline source, for a compile that reads the code of its modules ahead of
+// their emits.
+export function emittedCodeOfEach(mutates o Optimizer, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, sanitizes bool) returns ir.IrFunctionList
+	var code = fns.clone()
+	onEachFunction(o, fns: code, p: p, ms: ms, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives finishFunction(own, f: f, p: p, ms: ms, sanitizes: sanitizes))
+	return code
+end 'emittedCodeOfEach'
+
+// finishFunction makes f, a function of a module's inline source, what the module's emit compiles (emittedCode).
+function finishFunction(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, sanitizes bool)
+	refine(o, f: f, p: p, tt: ms.types, ft: ms.funcs, funcReads: p.funcs)
+	if sanitizes then sanitizeFunction(o, p: p, ms: ms, f: f)
+	settleRereads(o, f: f)
+end 'finishFunction'
+
+// uncheckedCode is emittedCode of f, of a module that ast.sanitizesModule accepts, for arch, with no check of --sanitize in it, those that
+// testProvenShifts wrote into the inline source among them.
+export function uncheckedCode(p ast.Project, ms ast.ModuleState, f ir.IrFunction, arch ast.TargetArch) returns ir.IrFunction
+	var o = Optimizer.new(false, arch: arch, reach: DropReach.endsFreed)
+	var code = f.clone()
+	refine(o, f: code, p: p, tt: ms.types, ft: ms.funcs, funcReads: p.funcs)
+	removeShiftTests(code)
+	settleRereads(o, f: code)
+	return code
+end 'uncheckedCode'
 
 // sanitizeFunction writes the checks of f and of the bodies of its closures and behaviours, those refine refined.
 function sanitizeFunction(mutates o Optimizer, p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction)
@@ -652,11 +669,9 @@ function sanitizeFunction(mutates o Optimizer, p ast.Project, ms ast.ModuleState
 	backendOrder(o, f: f)
 end 'sanitizeFunction'
 
-// settleRereads marks the reads of fns, the code that an emit gets, that register allocation may make again (rereads.maxon). It runs
+// settleRereads marks the reads of f, the code that an emit gets, that register allocation may make again (rereads.maxon). It runs
 // once everything that changes the code has run: a mark says nothing of code that a later pass left.
-export function settleRereads(mutates o Optimizer, mutates fns ir.IrFunctionList)
-	for mutates f in fns 'functions'
-		o.rereads.settle(f)
-	end 'functions'
+function settleRereads(mutates o Optimizer, mutates f ir.IrFunction)
+	o.rereads.settle(f)
 	o.lap(OptPhase.rereads)
 end 'settleRereads'

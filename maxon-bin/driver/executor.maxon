@@ -163,6 +163,9 @@ service Station has stopPolicy Drain
 		if runs then timing.begins(task, stage: stage, module: work.display, subject: "")
 		meetHeld(ctx, task: task, runs: runs)
 		holdInline(ctx, task: task)
+		timing.holdsRefine = holdsRefine(ctx)
+		// Each emit is held until the process exits, and the inline that the hold waits for needs a turn.
+		if timing.holdsRefine and stage == Stage.emit then ctx.turns.turnBack()
 		if runs 'run'
 			let slot = ctx.compile.compiled.slotOf(m)
 			if let given = try moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), memory: ctx.memory, timing: timing, errs: found) 'product'
@@ -171,11 +174,12 @@ service Station has stopPolicy Drain
 			timing.ends(task)
 			if work.cutsShort or endsAtRefusal(ctx.compile, found: found) then outcome.skipped = true
 			// A module's aliases are the first tasks that the order adds.
-			if stage == Stage.aliases then addedTaskEnded(ctx.compile.options)
+			if stage == Stage.aliases then answerHold(ctx.compile.options, hold: TraceHold.order)
 			state = outcome.ended(found, stage: stage)
 			// The program refuses what the lower could not make (reportRefusals), so no emit need wait to be told.
 			if refusesCode(stage, state: state) or work.refusals.count() > 0 then ctx.compile.refusal.ask()
-			if stage == Stage.emit then emitEnded(ctx.compile.options)
+			if stage == Stage.emit then answerHold(ctx.compile.options, hold: TraceHold.inline)
+			if isLastInline(ctx, task: task) then answerHold(ctx.compile.options, hold: TraceHold.refine)
 		end 'run'
 		reportTask(ctx, task: task, state: state, found: found, timing: timing)
 		for i in 0 upto ctx.dependentCount(task) 'dependents'

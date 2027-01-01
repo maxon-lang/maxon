@@ -154,27 +154,26 @@ function bodyNameOf(surface ast.Surface, at Count, places ast.KeyedPlaces) retur
 	return h.digest()
 end 'bodyNameOf'
 
-// ModuleFunctions are the functions of a module as another module copies them (opt.InlineSource), as the cache reads them: the
-// table, the row of each function that has one, the place of each in the module's list, and those that another module may copy
-// (shared).
+// ModuleFunctions are the functions of a module as its inline left them, as the cache reads them: the table, the row of each
+// function that has one, the place of each in the module's list, and those that another module may copy (shared).
 type ModuleFunctions
 	var made as FunctionTable
 	var rowOf as table.IntMap with Count
 	var placeOf as table.IntMap with Count
 	var shared as ast.FuncIDList
 
-	// of are those of source, the functions of the module of ms, whose surface is surface.
+	// of are those of fns, the functions of the module of ms, whose surface is surface.
 	//
 	// A function that no other module can name, and an instance, which every other module that asks for one makes itself, has a
 	// row only where a body that another module copies names it: the copy calls it, and copies it in its turn.
-	static function of(p ast.Project, ms ast.ModuleState, source opt.InlineSource, leaves opt.Leaves, surface ast.Surface) returns ModuleFunctions
+	static function of(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves, surface ast.Surface) returns ModuleFunctions
 		var named = NamedFunctions.new()
-		for f in source.code 'shown'
+		for f in fns 'shown'
 			if not waitsOnName(p, ms: ms, surface: surface, fid: f.decl) then named.add(f.decl)
 		end 'shown'
 		var placeOf as table.IntMap with Count
 		placeOf = table.IntMap.new()
-		for (i, f) in source.code.enumerated() 'places'
+		for (i, f) in fns.enumerated() 'places'
 			placeOf.insert(f.decl as Count, value: i as Count)
 		end 'places'
 		var shared = ast.FuncIDList.create(0)
@@ -191,13 +190,13 @@ type ModuleFunctions
 			h.addText(table.argsText(leaves.framedArgs(fid), wide: leaves.framedWide))
 			if copied 'copied'
 				let place = placeOf.expect(fid as Count, what: "a leaf of the module's functions")
-				if place >= source.code.count() then panic("driver: a leaf past the module's functions")
-				addCopied(h, p: p, ms: ms, f: source.at(place))
+				if place >= fns.count() then panic("driver: a leaf past the module's functions")
+				addCopied(h, p: p, ms: ms, f: fns.get(place))
 				shared.push(fid)
-				for callee in source.at(place).callees 'callees'
+				for callee in fns.get(place).callees 'callees'
 					meetNamed(h, named: named, p: p, ms: ms, surface: surface, fid: callee)
 				end 'callees'
-				for t in source.at(place).tables 'tables'
+				for t in fns.get(place).tables 'tables'
 					for method in t.methods 'methods'
 						meetNamed(h, named: named, p: p, ms: ms, surface: surface, fid: method)
 					end 'methods'
@@ -696,7 +695,7 @@ end 'requireStub'
 // writePrediction keeps under unit, its unit's name, what the module of ms made (readPrediction): its surface digest, its table,
 // what it looked at, and each leaf or body that another module may copy or that one of those holds a copy of. entered are the
 // bodies that its stages entered, which are the first of what it looked at.
-function writePrediction(setup CacheSetup, unit CacheName, own ModuleDigests, surface table.Digest, functions ModuleFunctions, entered ast.EnteredBodies, looks ModuleLooks, raw opt.Looks, p ast.Project, ms ast.ModuleState, source opt.InlineSource, leaves opt.Leaves)
+function writePrediction(setup CacheSetup, unit CacheName, own ModuleDigests, surface table.Digest, functions ModuleFunctions, entered ast.EnteredBodies, looks ModuleLooks, raw opt.Looks, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves)
 	var items = NamedFunctions.new()
 	for fid in functions.shared 'shared'
 		items.add(fid)
@@ -716,7 +715,7 @@ function writePrediction(setup CacheSetup, unit CacheName, own ModuleDigests, su
 		let row = functions.rowOf.getOr(fid as Count, fallback: functions.made.count())
 		laid.count(table.successor(row) if shared and row < functions.made.count() else 0)
 		let place = functions.placeOf.expect(fid as Count, what: "a leaf of the module's functions")
-		texts.write(laid, p: p, ms: ms, f: source.at(place))
+		texts.write(laid, p: p, ms: ms, f: try fns.get(place) otherwise panic("driver: a leaf past the module's functions"))
 		var foreign = project.CountList.create(0)
 		var own = project.CountList.create(0)
 		if let body = try ast.enteredBody(p, ms: ms, f: fid) 'body'

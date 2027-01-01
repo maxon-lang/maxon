@@ -19,7 +19,7 @@ export type Trace
 	// turns the run log on and holds the trace from then (scratch.Registry.startTrace), so that an order from then on writes it.
 	static function start(options Options) returns Trace
 		if options.trace == "" then return Trace.off()
-		if holdsAt(options, hold: TraceHold.meet) or holdsAt(options, hold: TraceHold.inline) then _ = scratch.OrderHold.cleared(options.trace)
+		if holdsAt(options, hold: TraceHold.meet) or holdsAt(options, hold: TraceHold.inline) or holdsAt(options, hold: TraceHold.refine) then _ = scratch.OrderHold.cleared(options.trace)
 		var heldAt = scratch.HoldPoint.nowhere
 		if let point = try exitHeldAt(options) 'hold'
 			heldAt = scratch.HoldPoint.at(point)
@@ -111,14 +111,16 @@ function exitHeldAt(options Options) returns scratch.ExitPoint throws Miss
 		write or
 		runtime or
 		inline or
+		refine or
 		meet throws Miss.notFound
 	end 'which'
 end 'exitHeldAt'
 
-// addedTaskEnded is the end of a task that the order added to the graph of a compile that traceHoldVariable holds at its order.
-function addedTaskEnded(options Options)
-	if holdsAt(options, hold: TraceHold.order) then scratch.OrderHold.of(options.trace).answer()
-end 'addedTaskEnded'
+// answerHold says to what traceHoldVariable holds at hold, where it does, that what it waits for has come: at `order` the end of a task that
+// the order added, at `inline` the end of an emit, and at `refine` the end of the last module's inline.
+function answerHold(options Options, hold TraceHold)
+	if holdsAt(options, hold: hold) then scratch.OrderHold.of(options.trace).answer()
+end 'answerHold'
 
 // writeTrace is the build's own end of its trace, held by the scratch registry: it claims it, which an order that came first
 // never lets it do, and writes it; an order that comes during the write exits once it is written, and a refused write is
@@ -148,7 +150,9 @@ end 'traceClaimEnded'
 // order task, once it has added its tasks, until an order's exit has begun, and that exit until a task the order added has
 // ended (scratch.OrderHold); `meet` holds two parses of the compile until both are open (meetHeld); `runtime` holds the end of
 // a runtime's compile until the process exits (holdRuntime), and says so once the program's compile waits for it alone; `inline`
-// holds the last module's inline until the process exits, and says so once the emit of another module has ended (holdInline).
+// holds the last module's inline until the process exits, and says so once the emit of another module has ended (holdInline); `refine`
+// holds the passes after inlining, of every module, until the process exits, and says so once the last module's inline has ended
+// (holdRefine).
 let traceHoldVariable = "MAXON_TRACE_HOLD"
 
 // TraceHold is a point of a traced compile that traceHoldVariable may hold it at.
@@ -162,6 +166,7 @@ enum TraceHold
 	meet
 	runtime
 	inline
+	refine
 end 'TraceHold'
 
 // traceHoldAsked is the point that traceHoldVariable names, read once for a traced compile (Options.traceHold).
@@ -213,18 +218,33 @@ function meetHeld(ctx frozen with Context, task Count, runs bool)
 end 'meetHeld'
 
 // holdInline is where TraceHold.inline holds the inline of the graph's last module, that of the program's root, before it runs. The hold is
-// said once an emit has ended (emitEnded). Of a compile that runs one task at a time it holds none, as no emit could end.
+// said once an emit has ended (answerHold). Of a compile that runs one task at a time it holds none, as no emit could end.
 function holdInline(ctx frozen with Context, task Count)
 	if ctx.compile.options.oneTaskAtATime or not holdsAt(ctx.compile.options, hold: TraceHold.inline) then return
-	if ctx.graph.taskAt(task).stage != Stage.inline or ctx.graph.taskAt(table.successor(task)).stage == Stage.inline then return
+	if not isLastInline(ctx, task: task) then return
 	scratch.OrderHold.of(ctx.compile.options.trace).meet(false, waits: true)
 	holdForTest(ctx.compile.options, hold: TraceHold.inline)
 end 'holdInline'
 
-// emitEnded says that a module's emit has ended to the inline that TraceHold.inline holds.
-function emitEnded(options Options)
-	if holdsAt(options, hold: TraceHold.inline) then scratch.OrderHold.of(options.trace).answer()
-end 'emitEnded'
+// isLastInline is whether task is the inline of the graph's last module, that of the program's root, which waits on the inline of each
+// module that the root names.
+function isLastInline(ctx frozen with Context, task Count) returns bool
+	return ctx.graph.taskAt(task).stage == Stage.inline and ctx.graph.taskAt(table.successor(task)).stage != Stage.inline
+end 'isLastInline'
+
+// holdsRefine is whether the tasks of the compile hold at TraceHold.refine. Those of one that runs one task at a time do not, as no inline
+// could end beside them.
+function holdsRefine(ctx frozen with Context) returns bool
+	return not ctx.compile.options.oneTaskAtATime and holdsAt(ctx.compile.options, hold: TraceHold.refine)
+end 'holdsRefine'
+
+// holdRefine is where TraceHold.refine holds the passes after inlining, before a module's run. The hold is said once the last module's
+// inline has ended (answerHold).
+function holdRefine(options Options, timing TaskTiming)
+	if not timing.holdsRefine then return
+	scratch.OrderHold.of(options.trace).meet(false, waits: true)
+	holdForTest(options, hold: TraceHold.refine)
+end 'holdRefine'
 
 // holdForTest holds the compile at hold until the process exits, where traceHoldVariable says so.
 function holdForTest(options Options, hold TraceHold)
