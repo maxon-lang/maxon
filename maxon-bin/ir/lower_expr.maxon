@@ -1858,16 +1858,17 @@ function placedRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'placedRecord'
 
 // placedRecordAt writes a new value of the record t, held in place, to the words at area: values are the expression of each
-// field, every one a word of nothing to drop or a record held in place. Every word is read before any is stored, so that
-// no field reads area after a store to it, and so that no store ends a read the optimizer could share between the fields
-// (motion.maxon), as one of the elements' buffer.
+// field, every one a word of nothing to drop or a record held in place. No field reads area, which nothing names until the value is
+// whole, not even where a later field fails, so each is stored as soon as it is made, two words at a time: however many there are, no
+// more than two wait in registers.
 function placedRecordAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, area Reg, t ast.TypeID, values ExprRefList)
-	var words = FieldWords.empty()
+	var waiting = FieldWords.empty()
 	let layout = ast.emittedContents(p, tt: ms.types, t: t)
 	for i in valueOrder(l, p: p, values: values) 'each'
-		newFieldWords(l, p: p, ms: ms, t: t, layout: layout, index: i, value: table.itemAt(values, at: i), holder: t, words: words)
+		makeNewField(l, p: p, ms: ms, record: area, t: t, layout: layout, index: i, value: table.itemAt(values, at: i), holder: t, waiting: waiting)
+		if waiting.isPair() then waiting.storeTo(l, record: area)
 	end 'each'
-	words.storeTo(l, record: area)
+	waiting.storeTo(l, record: area)
 end 'placedRecordAt'
 
 // placesLiteral is whether e is a struct or tuple literal of a record held in place that no cast converts, one that
@@ -1895,42 +1896,39 @@ function writeLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'writeLiteral'
 
 // storeNewField gives the field at index of the new record of the type t, whose box or words are at record, the value of
-// the expression value (newFieldWords).
+// the expression value (makeNewField).
 function storeNewField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, layout ast.StorageLayout, index Count, value ExprRef, holder ast.TypeID)
-	var words = FieldWords.empty()
-	newFieldWords(l, p: p, ms: ms, t: t, layout: layout, index: index, value: value, holder: holder, words: words)
-	words.storeTo(l, record: record)
+	var waiting = FieldWords.empty()
+	makeNewField(l, p: p, ms: ms, record: record, t: t, layout: layout, index: index, value: value, holder: holder, waiting: waiting)
+	waiting.storeTo(l, record: record)
 end 'storeNewField'
 
-// newFieldWords reads into words what the field at index of a new record of the type t holds of the value of the expression
-// value: each of its words where they are the record's own, and otherwise the value as the record of the type holder holds it.
-function newFieldWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, layout ast.StorageLayout, index Count, value ExprRef, holder ast.TypeID, mutates words FieldWords)
+// makeNewField makes the value of the expression value for the field at index of the new record of the type t, whose box or words are at
+// record: one held in place is copied there, behind the words that wait, and any other waits to be stored as the record of the type holder
+// holds it.
+function makeNewField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, layout ast.StorageLayout, index Count, value ExprRef, holder ast.TypeID, mutates waiting FieldWords)
 	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
 	let named = exprRefType(l, p: p, ms: ms, e: value)
 	let given = applyType(l, p: p, ms: ms, t: named)
 	let holding = partHolding(p, ms: ms, owner: t, index: index)
 	match holding 'holding'
-		inPlace then readNewWords(l, p: p, ms: ms, value: value, at: offset, around: t, t: given, words: words)
+		inPlace then copyNewField(l, p: p, ms: ms, record: record, at: offset, around: t, value: value, t: given, waiting: waiting)
 		word or
 		text or
 		box or
-		tagged then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset, place: partPlace(l, p: p, ms: ms, owner: t, index: index, holding: holding))
+		tagged then waiting.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset, place: partPlace(l, p: p, ms: ms, owner: t, index: index, holding: holding))
 		address or
 		packed panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
-end 'newFieldWords'
+end 'makeNewField'
 
-// readNewWords loads into words the parts of the value of the expression value, which is held in place and of the type t, an
-// instance's, to go to the offsets from at on of a value of the type around.
-function readNewWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ExprRef, at Count, around ast.TypeID, t ast.TypeID, mutates words FieldWords)
+// copyNewField copies the value of the expression value, which is held in place and of the type t, an instance's, to the byte at of the new
+// value of the type around at record.
+function copyNewField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, at Count, around ast.TypeID, value ExprRef, t ast.TypeID, mutates waiting FieldWords)
+	waiting.storeTo(l, record: record)
 	let src = exprIn(l, p: p, ms: ms, e: value)
-	let size = placedSize(l, p: p, ms: ms, t: t)
-	for i in 0 upto size.steps() 'parts'
-		let part = l.placed.step(size, index: i)
-		let v = readPart(l, src: src, part: part)
-		words.push(v, at: placedByte(at, offset: part.offset), place: part.placed(l, around: around))
-	end 'parts'
-end 'readNewWords'
+	placeInline(l, p: p, ms: ms, obj: record, at: at, around: around, v: src, t: t)
+end 'copyNewField'
 
 // FieldWord is a word of a new record that is read and not yet stored: the offset it is stored at, and the place that is.
 type FieldWord
@@ -1956,11 +1954,17 @@ type FieldWords
 		words.push(FieldWord.make(v, offset: at, place: place))
 	end 'push'
 
-	// storeTo stores each word to its offset of the record at record.
-	function storeTo(mutates l Lowerer, record Reg)
+	// isPair is whether as many words wait as arm64 stores at once.
+	function isPair() returns bool
+		return words.count() == 2
+	end 'isPair'
+
+	// storeTo stores each word to its offset of the record at record, and none waits then.
+	function storeTo(mutates self, mutates l Lowerer, record Reg)
 		for word in words 'words'
 			emit(l, i: newStoreField(record, offset: word.offset, src: word.value, borrow: false, place: word.place))
 		end 'words'
+		words.clear()
 	end 'storeTo'
 end 'FieldWords'
 

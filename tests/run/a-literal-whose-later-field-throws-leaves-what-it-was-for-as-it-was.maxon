@@ -1,0 +1,145 @@
+// A literal of a record held in place stores its first fields before it computes a later one, which may throw. What it was for, a local, a
+// field, an element, a lent place or the result of the function that returns it, then holds what it held, also in a loop that makes the
+// literal again each turn.
+//> assigned 1 2, again 3 30, field 1 2
+//> returned 1 2 2, 3 30 30, 3 30 30, 5 50 50
+//> wide 2 3 4 5 6 7 8 9 10 11 12 130, kept 2 3 4 5 6 7 8 9 10 11 12 130
+//> element 1 2, 3 30
+//> left 9 9 9, held 4 9 9 9, none 0 0 0
+typealias Num = bits(64)
+
+enum Fault implements Error
+	even
+end 'Fault'
+
+// odd calls itself, so that it stays a call.
+function odd(n Num, again bool) returns Num throws Fault
+	if again then return try odd(n, again: false)
+	if n mod 2 == 0 then throw Fault.even
+	return n * 10
+end 'odd'
+
+type Pair
+	export var a as Num
+	export var b as Num
+
+	static function of(a Num, b Num) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+
+	static function replace(mutates p Self, n Num) throws Fault
+		p = Self{a: n, b: try odd(n, again: true)}
+	end 'replace'
+
+	static function kept(p Self, n Num) returns Self
+		var q = p.clone()
+		q = Self{a: n, b: try odd(n, again: true) otherwise return q}
+		return q
+	end 'kept'
+
+	static function put(mutates list Pairs, n Num)
+		try list.set(0, value: Self{a: n, b: try odd(n, again: true) otherwise return}) otherwise panic("inside")
+	end 'put'
+
+	function text() returns String
+		return "{a} {b}"
+	end 'text'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+type Trio
+	export var a as Num
+	export var b as Num
+	export var c as Num
+
+	static function of(a Num) returns Self
+		return Self{a: a, b: a, c: a}
+	end 'of'
+
+	static function made(n Num) returns Self throws Fault
+		return Self{a: n, b: try odd(n, again: true), c: try odd(n, again: false)}
+	end 'made'
+
+	// left gives another literal where a field of the first one throws.
+	static function left(n Num) returns Self
+		return Self{a: n, b: try odd(n, again: true) otherwise return Self{a: 9, b: 9, c: 9}, c: n}
+	end 'left'
+
+	static function none(n Num) returns Self
+		return try Self.made(n) otherwise Self{a: 0, b: 0, c: 0}
+	end 'none'
+
+	function text() returns String
+		return "{a} {b} {c}"
+	end 'text'
+end 'Trio'
+
+type Held
+	export var n as Num
+	export var trio as Trio
+
+	static function of(n Num) returns Self
+		return Self{n: n, trio: Trio.left(n)}
+	end 'of'
+end 'Held'
+
+type Dozen
+	export var f0 as Num
+	export var f1 as Num
+	export var f2 as Num
+	export var f3 as Num
+	export var f4 as Num
+	export var f5 as Num
+	export var f6 as Num
+	export var f7 as Num
+	export var f8 as Num
+	export var f9 as Num
+	export var f10 as Num
+	export var f11 as Num
+
+	static function made(n Num) returns Self throws Fault
+		return Self{f0: n + 1, f1: n + 2, f2: n + 3, f3: n + 4, f4: n + 5, f5: n + 6, f6: n + 7, f7: n + 8, f8: n + 9, f9: n + 10, f10: n + 11, f11: try odd(n + 12, again: true)}
+	end 'made'
+
+	function text() returns String
+		return "{f0} {f1} {f2} {f3} {f4} {f5} {f6} {f7} {f8} {f9} {f10} {f11}"
+	end 'text'
+end 'Dozen'
+
+function returned() returns String
+	var kept = Trio.of(2)
+	kept.a = 1
+	var text = ""
+	for n in 2 to 5 'each'
+		if let next = try Trio.made(n) 'made'
+			kept = next
+		end 'made'
+		text = "{text}{", " if n > 2 else ""}{kept.text()}"
+	end 'each'
+	return text
+end 'returned'
+
+function main() returns ExitCode
+	var p = Pair.of(1, b: 2)
+	try Pair.replace(p, n: 2) otherwise ignore
+	let first = p.text()
+	try Pair.replace(p, n: 3) otherwise ignore
+	print("assigned {first}, again {p.text()}, field {Pair.kept(Pair.of(1, b: 2), n: 4).text()}\n")
+	print("returned {returned()}\n")
+	var d = try Dozen.made(1) otherwise panic("odd")
+	let wide = d.text()
+	for n in 2 to 2 'again'
+		d = try Dozen.made(n) otherwise d.clone()
+	end 'again'
+	print("wide {wide}, kept {d.text()}\n")
+	var list = Pairs.create(0)
+	list.push(Pair.of(1, b: 2))
+	Pair.put(list, n: 2)
+	let element = (try list.get(0) otherwise panic("inside")).text()
+	Pair.put(list, n: 3)
+	print("element {element}, {(try list.get(0) otherwise panic("inside")).text()}\n")
+	let held = Held.of(4)
+	print("left {Trio.left(2).text()}, held {held.n} {held.trio.text()}, none {Trio.none(6).text()}\n")
+	return 0
+end 'main'

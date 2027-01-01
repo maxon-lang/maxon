@@ -1,0 +1,616 @@
+// A record held in place of more words than the target has registers is made, pushed, returned, consumed and assigned in hot loops: a
+// copy, and a literal, hold no more than two of its words at once.
+//> 11: 92452 209 52 299 171182
+//> 16: 9972 279 8 368 60198
+//> 32: 729892 1479 8 1216 167542
+//> 64: 11814180 7175 8 3328 410391606
+typealias Word = bits(64)
+
+let never = 999999999999 as Word
+
+let rounds = 9 as Word
+
+type Wide11
+	export var f0 as Word
+	export var f1 as Word
+	export var f2 as Word
+	export var f3 as Word
+	export var f4 as Word
+	export var f5 as Word
+	export var f6 as Word
+	export var f7 as Word
+	export var f8 as Word
+	export var f9 as Word
+	export var f10 as Word
+
+	static function of(n Word) returns Self
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31}
+	end 'of'
+
+	// far calls itself, so that it stays a call.
+	static function far(n Word) returns Self
+		if n == never then return Self.far(n + 1)
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31}
+	end 'far'
+
+	function sum() returns Word
+		var h = 0 as Word
+		h = (h + f0) xor f1
+		h = (h + f2) xor f3
+		h = (h + f4) xor f5
+		h = (h + f6) xor f7
+		h = (h + f8) xor f9
+		h = (h + f10)
+		return h
+	end 'sum'
+
+	static function eaten(consumes r Self, n Word) returns Word
+		if n == never then return n
+		return r.sum() + n
+	end 'eaten'
+end 'Wide11'
+
+type Held11
+	export var wide as Wide11
+	export var n as Word
+
+	static function made(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'making'
+			let near = Self{wide: Wide11.of(i), n: h}
+			let far = Self{wide: Wide11.far(i + h), n: i}
+			h = near.wide.sum() + far.wide.sum() + near.n + far.n
+			i = i + 1
+		end 'making'
+		return h
+	end 'made'
+
+	static function pushed(rounds Word, kept Wide11) returns Word
+		var held = Held11s.create(0)
+		var i = 0 as Word
+		while i != rounds 'pushing'
+			held.push(Self{wide: Wide11.far(i), n: i})
+			held.push(Self{wide: kept.clone(), n: i + 1})
+			held.push(Self{wide: Wide11.of(i + 2), n: i + 2})
+			i = i + 1
+		end 'pushing'
+		var h = 0 as Word
+		for e in held 'each'
+			h = (h xor e.wide.sum()) + e.n
+		end 'each'
+		return h
+	end 'pushed'
+
+	// piled copies in nothing, so what it pushes is a literal in the frame round each call.
+	static function piled(rounds Word) returns Word
+		var held = Held11s.create(0)
+		var i = 0 as Word
+		while i != rounds 'piling'
+			held.push(Self{wide: Wide11.far(i), n: i})
+			i = i + 1
+		end 'piling'
+		let last = try held.last() otherwise panic("some")
+		return last.wide.sum() + last.n
+	end 'piled'
+
+	static function consumed(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'giving'
+			h = h xor Wide11.eaten(Wide11.far(i), n: h)
+			h = h xor Wide11.eaten(Wide11.of(i + 5), n: h)
+			i = i + 1
+		end 'giving'
+		return h
+	end 'consumed'
+
+	static function assigned(rounds Word) returns Word
+		var one = Self{wide: Wide11.of(1), n: 1}
+		var list = Held11s.create(0)
+		list.push(Self{wide: Wide11.of(2), n: 2})
+		list.push(Self{wide: Wide11.of(3), n: 3})
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'assigning'
+			one = Self{wide: Wide11.far(i + one.n), n: one.n + 1}
+			h = h xor one.wide.sum()
+			let was = exchange(one.wide, value: Wide11.of(i + 7))
+			h = h + (was.sum() xor one.wide.sum())
+			one.wide = Wide11.far(h)
+			try list.set(0, value: one.clone()) otherwise panic("two")
+			try list.set(1, value: Self{wide: Wide11.of(h), n: i}) otherwise panic("two")
+			list.swap(0, j: 1)
+			h = h + (try list.get(0) otherwise panic("two")).wide.sum() + (try list.get(1) otherwise panic("two")).n
+			i = i + 1
+		end 'assigning'
+		return h
+	end 'assigned'
+end 'Held11'
+
+typealias Held11s = Array with Held11
+
+type Wide16
+	export var f0 as Word
+	export var f1 as Word
+	export var f2 as Word
+	export var f3 as Word
+	export var f4 as Word
+	export var f5 as Word
+	export var f6 as Word
+	export var f7 as Word
+	export var f8 as Word
+	export var f9 as Word
+	export var f10 as Word
+	export var f11 as Word
+	export var f12 as Word
+	export var f13 as Word
+	export var f14 as Word
+	export var f15 as Word
+
+	static function of(n Word) returns Self
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31, f11: n + 34, f12: n + 37, f13: n + 40, f14: n + 43, f15: n + 46}
+	end 'of'
+
+	// far calls itself, so that it stays a call.
+	static function far(n Word) returns Self
+		if n == never then return Self.far(n + 1)
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31, f11: n + 34, f12: n + 37, f13: n + 40, f14: n + 43, f15: n + 46}
+	end 'far'
+
+	function sum() returns Word
+		var h = 0 as Word
+		h = (h + f0) xor f1
+		h = (h + f2) xor f3
+		h = (h + f4) xor f5
+		h = (h + f6) xor f7
+		h = (h + f8) xor f9
+		h = (h + f10) xor f11
+		h = (h + f12) xor f13
+		h = (h + f14) xor f15
+		return h
+	end 'sum'
+
+	static function eaten(consumes r Self, n Word) returns Word
+		if n == never then return n
+		return r.sum() + n
+	end 'eaten'
+end 'Wide16'
+
+type Held16
+	export var wide as Wide16
+	export var n as Word
+
+	static function made(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'making'
+			let near = Self{wide: Wide16.of(i), n: h}
+			let far = Self{wide: Wide16.far(i + h), n: i}
+			h = near.wide.sum() + far.wide.sum() + near.n + far.n
+			i = i + 1
+		end 'making'
+		return h
+	end 'made'
+
+	static function pushed(rounds Word, kept Wide16) returns Word
+		var held = Held16s.create(0)
+		var i = 0 as Word
+		while i != rounds 'pushing'
+			held.push(Self{wide: Wide16.far(i), n: i})
+			held.push(Self{wide: kept.clone(), n: i + 1})
+			held.push(Self{wide: Wide16.of(i + 2), n: i + 2})
+			i = i + 1
+		end 'pushing'
+		var h = 0 as Word
+		for e in held 'each'
+			h = (h xor e.wide.sum()) + e.n
+		end 'each'
+		return h
+	end 'pushed'
+
+	// piled copies in nothing, so what it pushes is a literal in the frame round each call.
+	static function piled(rounds Word) returns Word
+		var held = Held16s.create(0)
+		var i = 0 as Word
+		while i != rounds 'piling'
+			held.push(Self{wide: Wide16.far(i), n: i})
+			i = i + 1
+		end 'piling'
+		let last = try held.last() otherwise panic("some")
+		return last.wide.sum() + last.n
+	end 'piled'
+
+	static function consumed(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'giving'
+			h = h xor Wide16.eaten(Wide16.far(i), n: h)
+			h = h xor Wide16.eaten(Wide16.of(i + 5), n: h)
+			i = i + 1
+		end 'giving'
+		return h
+	end 'consumed'
+
+	static function assigned(rounds Word) returns Word
+		var one = Self{wide: Wide16.of(1), n: 1}
+		var list = Held16s.create(0)
+		list.push(Self{wide: Wide16.of(2), n: 2})
+		list.push(Self{wide: Wide16.of(3), n: 3})
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'assigning'
+			one = Self{wide: Wide16.far(i + one.n), n: one.n + 1}
+			h = h xor one.wide.sum()
+			let was = exchange(one.wide, value: Wide16.of(i + 7))
+			h = h + (was.sum() xor one.wide.sum())
+			one.wide = Wide16.far(h)
+			try list.set(0, value: one.clone()) otherwise panic("two")
+			try list.set(1, value: Self{wide: Wide16.of(h), n: i}) otherwise panic("two")
+			list.swap(0, j: 1)
+			h = h + (try list.get(0) otherwise panic("two")).wide.sum() + (try list.get(1) otherwise panic("two")).n
+			i = i + 1
+		end 'assigning'
+		return h
+	end 'assigned'
+end 'Held16'
+
+typealias Held16s = Array with Held16
+
+type Wide32
+	export var f0 as Word
+	export var f1 as Word
+	export var f2 as Word
+	export var f3 as Word
+	export var f4 as Word
+	export var f5 as Word
+	export var f6 as Word
+	export var f7 as Word
+	export var f8 as Word
+	export var f9 as Word
+	export var f10 as Word
+	export var f11 as Word
+	export var f12 as Word
+	export var f13 as Word
+	export var f14 as Word
+	export var f15 as Word
+	export var f16 as Word
+	export var f17 as Word
+	export var f18 as Word
+	export var f19 as Word
+	export var f20 as Word
+	export var f21 as Word
+	export var f22 as Word
+	export var f23 as Word
+	export var f24 as Word
+	export var f25 as Word
+	export var f26 as Word
+	export var f27 as Word
+	export var f28 as Word
+	export var f29 as Word
+	export var f30 as Word
+	export var f31 as Word
+
+	static function of(n Word) returns Self
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31, f11: n + 34, f12: n + 37, f13: n + 40, f14: n + 43, f15: n + 46, f16: n + 49, f17: n + 52, f18: n + 55, f19: n + 58, f20: n + 61, f21: n + 64, f22: n + 67, f23: n + 70, f24: n + 73, f25: n + 76, f26: n + 79, f27: n + 82, f28: n + 85, f29: n + 88, f30: n + 91, f31: n + 94}
+	end 'of'
+
+	// far calls itself, so that it stays a call.
+	static function far(n Word) returns Self
+		if n == never then return Self.far(n + 1)
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31, f11: n + 34, f12: n + 37, f13: n + 40, f14: n + 43, f15: n + 46, f16: n + 49, f17: n + 52, f18: n + 55, f19: n + 58, f20: n + 61, f21: n + 64, f22: n + 67, f23: n + 70, f24: n + 73, f25: n + 76, f26: n + 79, f27: n + 82, f28: n + 85, f29: n + 88, f30: n + 91, f31: n + 94}
+	end 'far'
+
+	function sum() returns Word
+		var h = 0 as Word
+		h = (h + f0) xor f1
+		h = (h + f2) xor f3
+		h = (h + f4) xor f5
+		h = (h + f6) xor f7
+		h = (h + f8) xor f9
+		h = (h + f10) xor f11
+		h = (h + f12) xor f13
+		h = (h + f14) xor f15
+		h = (h + f16) xor f17
+		h = (h + f18) xor f19
+		h = (h + f20) xor f21
+		h = (h + f22) xor f23
+		h = (h + f24) xor f25
+		h = (h + f26) xor f27
+		h = (h + f28) xor f29
+		h = (h + f30) xor f31
+		return h
+	end 'sum'
+
+	static function eaten(consumes r Self, n Word) returns Word
+		if n == never then return n
+		return r.sum() + n
+	end 'eaten'
+end 'Wide32'
+
+type Held32
+	export var wide as Wide32
+	export var n as Word
+
+	static function made(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'making'
+			let near = Self{wide: Wide32.of(i), n: h}
+			let far = Self{wide: Wide32.far(i + h), n: i}
+			h = near.wide.sum() + far.wide.sum() + near.n + far.n
+			i = i + 1
+		end 'making'
+		return h
+	end 'made'
+
+	static function pushed(rounds Word, kept Wide32) returns Word
+		var held = Held32s.create(0)
+		var i = 0 as Word
+		while i != rounds 'pushing'
+			held.push(Self{wide: Wide32.far(i), n: i})
+			held.push(Self{wide: kept.clone(), n: i + 1})
+			held.push(Self{wide: Wide32.of(i + 2), n: i + 2})
+			i = i + 1
+		end 'pushing'
+		var h = 0 as Word
+		for e in held 'each'
+			h = (h xor e.wide.sum()) + e.n
+		end 'each'
+		return h
+	end 'pushed'
+
+	// piled copies in nothing, so what it pushes is a literal in the frame round each call.
+	static function piled(rounds Word) returns Word
+		var held = Held32s.create(0)
+		var i = 0 as Word
+		while i != rounds 'piling'
+			held.push(Self{wide: Wide32.far(i), n: i})
+			i = i + 1
+		end 'piling'
+		let last = try held.last() otherwise panic("some")
+		return last.wide.sum() + last.n
+	end 'piled'
+
+	static function consumed(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'giving'
+			h = h xor Wide32.eaten(Wide32.far(i), n: h)
+			h = h xor Wide32.eaten(Wide32.of(i + 5), n: h)
+			i = i + 1
+		end 'giving'
+		return h
+	end 'consumed'
+
+	static function assigned(rounds Word) returns Word
+		var one = Self{wide: Wide32.of(1), n: 1}
+		var list = Held32s.create(0)
+		list.push(Self{wide: Wide32.of(2), n: 2})
+		list.push(Self{wide: Wide32.of(3), n: 3})
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'assigning'
+			one = Self{wide: Wide32.far(i + one.n), n: one.n + 1}
+			h = h xor one.wide.sum()
+			let was = exchange(one.wide, value: Wide32.of(i + 7))
+			h = h + (was.sum() xor one.wide.sum())
+			one.wide = Wide32.far(h)
+			try list.set(0, value: one.clone()) otherwise panic("two")
+			try list.set(1, value: Self{wide: Wide32.of(h), n: i}) otherwise panic("two")
+			list.swap(0, j: 1)
+			h = h + (try list.get(0) otherwise panic("two")).wide.sum() + (try list.get(1) otherwise panic("two")).n
+			i = i + 1
+		end 'assigning'
+		return h
+	end 'assigned'
+end 'Held32'
+
+typealias Held32s = Array with Held32
+
+type Wide64
+	export var f0 as Word
+	export var f1 as Word
+	export var f2 as Word
+	export var f3 as Word
+	export var f4 as Word
+	export var f5 as Word
+	export var f6 as Word
+	export var f7 as Word
+	export var f8 as Word
+	export var f9 as Word
+	export var f10 as Word
+	export var f11 as Word
+	export var f12 as Word
+	export var f13 as Word
+	export var f14 as Word
+	export var f15 as Word
+	export var f16 as Word
+	export var f17 as Word
+	export var f18 as Word
+	export var f19 as Word
+	export var f20 as Word
+	export var f21 as Word
+	export var f22 as Word
+	export var f23 as Word
+	export var f24 as Word
+	export var f25 as Word
+	export var f26 as Word
+	export var f27 as Word
+	export var f28 as Word
+	export var f29 as Word
+	export var f30 as Word
+	export var f31 as Word
+	export var f32 as Word
+	export var f33 as Word
+	export var f34 as Word
+	export var f35 as Word
+	export var f36 as Word
+	export var f37 as Word
+	export var f38 as Word
+	export var f39 as Word
+	export var f40 as Word
+	export var f41 as Word
+	export var f42 as Word
+	export var f43 as Word
+	export var f44 as Word
+	export var f45 as Word
+	export var f46 as Word
+	export var f47 as Word
+	export var f48 as Word
+	export var f49 as Word
+	export var f50 as Word
+	export var f51 as Word
+	export var f52 as Word
+	export var f53 as Word
+	export var f54 as Word
+	export var f55 as Word
+	export var f56 as Word
+	export var f57 as Word
+	export var f58 as Word
+	export var f59 as Word
+	export var f60 as Word
+	export var f61 as Word
+	export var f62 as Word
+	export var f63 as Word
+
+	static function of(n Word) returns Self
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31, f11: n + 34, f12: n + 37, f13: n + 40, f14: n + 43, f15: n + 46, f16: n + 49, f17: n + 52, f18: n + 55, f19: n + 58, f20: n + 61, f21: n + 64, f22: n + 67, f23: n + 70, f24: n + 73, f25: n + 76, f26: n + 79, f27: n + 82, f28: n + 85, f29: n + 88, f30: n + 91, f31: n + 94, f32: n + 97, f33: n + 100, f34: n + 103, f35: n + 106, f36: n + 109, f37: n + 112, f38: n + 115, f39: n + 118, f40: n + 121, f41: n + 124, f42: n + 127, f43: n + 130, f44: n + 133, f45: n + 136, f46: n + 139, f47: n + 142, f48: n + 145, f49: n + 148, f50: n + 151, f51: n + 154, f52: n + 157, f53: n + 160, f54: n + 163, f55: n + 166, f56: n + 169, f57: n + 172, f58: n + 175, f59: n + 178, f60: n + 181, f61: n + 184, f62: n + 187, f63: n + 190}
+	end 'of'
+
+	// far calls itself, so that it stays a call.
+	static function far(n Word) returns Self
+		if n == never then return Self.far(n + 1)
+		return Self{f0: n + 1, f1: n + 4, f2: n + 7, f3: n + 10, f4: n + 13, f5: n + 16, f6: n + 19, f7: n + 22, f8: n + 25, f9: n + 28, f10: n + 31, f11: n + 34, f12: n + 37, f13: n + 40, f14: n + 43, f15: n + 46, f16: n + 49, f17: n + 52, f18: n + 55, f19: n + 58, f20: n + 61, f21: n + 64, f22: n + 67, f23: n + 70, f24: n + 73, f25: n + 76, f26: n + 79, f27: n + 82, f28: n + 85, f29: n + 88, f30: n + 91, f31: n + 94, f32: n + 97, f33: n + 100, f34: n + 103, f35: n + 106, f36: n + 109, f37: n + 112, f38: n + 115, f39: n + 118, f40: n + 121, f41: n + 124, f42: n + 127, f43: n + 130, f44: n + 133, f45: n + 136, f46: n + 139, f47: n + 142, f48: n + 145, f49: n + 148, f50: n + 151, f51: n + 154, f52: n + 157, f53: n + 160, f54: n + 163, f55: n + 166, f56: n + 169, f57: n + 172, f58: n + 175, f59: n + 178, f60: n + 181, f61: n + 184, f62: n + 187, f63: n + 190}
+	end 'far'
+
+	function sum() returns Word
+		var h = 0 as Word
+		h = (h + f0) xor f1
+		h = (h + f2) xor f3
+		h = (h + f4) xor f5
+		h = (h + f6) xor f7
+		h = (h + f8) xor f9
+		h = (h + f10) xor f11
+		h = (h + f12) xor f13
+		h = (h + f14) xor f15
+		h = (h + f16) xor f17
+		h = (h + f18) xor f19
+		h = (h + f20) xor f21
+		h = (h + f22) xor f23
+		h = (h + f24) xor f25
+		h = (h + f26) xor f27
+		h = (h + f28) xor f29
+		h = (h + f30) xor f31
+		h = (h + f32) xor f33
+		h = (h + f34) xor f35
+		h = (h + f36) xor f37
+		h = (h + f38) xor f39
+		h = (h + f40) xor f41
+		h = (h + f42) xor f43
+		h = (h + f44) xor f45
+		h = (h + f46) xor f47
+		h = (h + f48) xor f49
+		h = (h + f50) xor f51
+		h = (h + f52) xor f53
+		h = (h + f54) xor f55
+		h = (h + f56) xor f57
+		h = (h + f58) xor f59
+		h = (h + f60) xor f61
+		h = (h + f62) xor f63
+		return h
+	end 'sum'
+
+	static function eaten(consumes r Self, n Word) returns Word
+		if n == never then return n
+		return r.sum() + n
+	end 'eaten'
+end 'Wide64'
+
+type Held64
+	export var wide as Wide64
+	export var n as Word
+
+	static function made(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'making'
+			let near = Self{wide: Wide64.of(i), n: h}
+			let far = Self{wide: Wide64.far(i + h), n: i}
+			h = near.wide.sum() + far.wide.sum() + near.n + far.n
+			i = i + 1
+		end 'making'
+		return h
+	end 'made'
+
+	static function pushed(rounds Word, kept Wide64) returns Word
+		var held = Held64s.create(0)
+		var i = 0 as Word
+		while i != rounds 'pushing'
+			held.push(Self{wide: Wide64.far(i), n: i})
+			held.push(Self{wide: kept.clone(), n: i + 1})
+			held.push(Self{wide: Wide64.of(i + 2), n: i + 2})
+			i = i + 1
+		end 'pushing'
+		var h = 0 as Word
+		for e in held 'each'
+			h = (h xor e.wide.sum()) + e.n
+		end 'each'
+		return h
+	end 'pushed'
+
+	// piled copies in nothing, so what it pushes is a literal in the frame round each call.
+	static function piled(rounds Word) returns Word
+		var held = Held64s.create(0)
+		var i = 0 as Word
+		while i != rounds 'piling'
+			held.push(Self{wide: Wide64.far(i), n: i})
+			i = i + 1
+		end 'piling'
+		let last = try held.last() otherwise panic("some")
+		return last.wide.sum() + last.n
+	end 'piled'
+
+	static function consumed(rounds Word) returns Word
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'giving'
+			h = h xor Wide64.eaten(Wide64.far(i), n: h)
+			h = h xor Wide64.eaten(Wide64.of(i + 5), n: h)
+			i = i + 1
+		end 'giving'
+		return h
+	end 'consumed'
+
+	static function assigned(rounds Word) returns Word
+		var one = Self{wide: Wide64.of(1), n: 1}
+		var list = Held64s.create(0)
+		list.push(Self{wide: Wide64.of(2), n: 2})
+		list.push(Self{wide: Wide64.of(3), n: 3})
+		var h = 0 as Word
+		var i = 0 as Word
+		while i != rounds 'assigning'
+			one = Self{wide: Wide64.far(i + one.n), n: one.n + 1}
+			h = h xor one.wide.sum()
+			let was = exchange(one.wide, value: Wide64.of(i + 7))
+			h = h + (was.sum() xor one.wide.sum())
+			one.wide = Wide64.far(h)
+			try list.set(0, value: one.clone()) otherwise panic("two")
+			try list.set(1, value: Self{wide: Wide64.of(h), n: i}) otherwise panic("two")
+			list.swap(0, j: 1)
+			h = h + (try list.get(0) otherwise panic("two")).wide.sum() + (try list.get(1) otherwise panic("two")).n
+			i = i + 1
+		end 'assigning'
+		return h
+	end 'assigned'
+end 'Held64'
+
+typealias Held64s = Array with Held64
+
+function main() returns ExitCode
+	print("11: {Held11.made(rounds)} {Held11.pushed(rounds, kept: Wide11.of(100))} {Held11.piled(rounds)} {Held11.consumed(rounds)} {Held11.assigned(rounds)}\n")
+	print("16: {Held16.made(rounds)} {Held16.pushed(rounds, kept: Wide16.of(100))} {Held16.piled(rounds)} {Held16.consumed(rounds)} {Held16.assigned(rounds)}\n")
+	print("32: {Held32.made(rounds)} {Held32.pushed(rounds, kept: Wide32.of(100))} {Held32.piled(rounds)} {Held32.consumed(rounds)} {Held32.assigned(rounds)}\n")
+	print("64: {Held64.made(rounds)} {Held64.pushed(rounds, kept: Wide64.of(100))} {Held64.piled(rounds)} {Held64.consumed(rounds)} {Held64.assigned(rounds)}\n")
+	return 0
+end 'main'

@@ -21,7 +21,7 @@
 // Each instruction that may write memory starts a new one, and the one that a plain store starts remembers the version it changed and
 // the store: memory there is memory at that version but for the bytes of the store, since every point that holds a version is dominated by
 // where it was made. So a read that finds nothing at its version looks back, past the stores that cannot touch what it reads
-// (motion.maxon, mayTouch), but no further than farthestLook of them. Any other write, a join whose ways in disagree and the header
+// (motion.maxon, mayTouch; ownareas.maxon), but no further than farthestLook of them. Any other write, a join whose ways in disagree and the header
 // of a loop that writes start a version that nothing is looked for behind. Two points that share a version have no write between them on
 // any path from the one to the other: the version is new after a write, and is handed on only where every way in agrees,
 // so a path that passed a write carries another version until it reaches the point that made its own. With the earlier
@@ -1124,27 +1124,38 @@ export type Cse
 		var at = v
 		for _ in 0 to farthestLook 'back'
 			let found = self.lookupAt(f, x: x, reading: reading, v: at, analysis: analysis)
-			if found != noEntry or not self.leaves(f, reading: reading, v: at, analysis: analysis) then return found
+			if found != noEntry or not self.leaves(f, x: x, reading: reading, v: at, analysis: analysis) then return found
 			at = table.itemAt(parent, at: at)
 		end 'back'
 		return noEntry
 	end 'lookup'
 
-	// leaves is whether memory at version v holds in the spot of reading what it holds there at the version's parent.
-	function leaves(f ir.IrFunction, reading Reading, v Count, analysis Analysis) returns bool
+	// leaves is whether what x, found by reading, reads of memory at version v is what it reads at the version's parent.
+	function leaves(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis) returns bool
 		if v == noVersion or table.itemAt(parent, at: v) == noVersion then return false
+		let made = table.itemAt(madeBy, at: v)
 		return match reading 'reading'
-			computation gives false
-			memory(spot, _) gives self.madeApart(f, made: table.itemAt(madeBy, at: v), spot: spot, analysis: analysis)
+			computation gives self.leavesBox(f, x: x, made: made, analysis: analysis)
+			memory(spot, _) gives self.madeApart(f, made: made, spot: spot, analysis: analysis)
 		end 'reading'
 	end 'leaves'
+
+	// leavesBox is whether made, the store plus 1 that made a version, or noStore, leaves alone the box of the array that x reads.
+	function leavesBox(f ir.IrFunction, x ir.Instr, made Count, analysis Analysis) returns bool
+		let box = try arrayBoxRead(f, defs: analysis.flow.defs, x: x) otherwise return false
+		return made == noStore or apartInOwnArea(f, defs: analysis.flow.defs, write: self.writtenBy(f, made: made, analysis: analysis), read: box)
+	end 'leavesBox'
 
 	// madeApart is whether made, the store plus 1 that made a version, or noStore, leaves spot alone.
 	function madeApart(f ir.IrFunction, made Count, spot Spot, analysis Analysis) returns bool
 		if made == noStore then return true
-		let written = try spotOf(f, defs: analysis.flow.defs, x: f.instrAt(table.predecessor(made))) otherwise panic("opt: a plain store of no spot")
-		return not mayTouch(f, defs: analysis.flow.defs, own: own, write: written, read: spot)
+		let written = self.writtenBy(f, made: made, analysis: analysis)
+		return not mayTouch(f, defs: analysis.flow.defs, own: own, write: written, read: spot) or apartInOwnArea(f, defs: analysis.flow.defs, write: written, read: spot)
 	end 'madeApart'
+
+	function writtenBy(f ir.IrFunction, made Count, analysis Analysis) returns Spot
+		return try spotOf(f, defs: analysis.flow.defs, x: f.instrAt(table.predecessor(made))) otherwise panic("opt: a plain store of no spot")
+	end 'writtenBy'
 
 	function lookupAt(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis) returns Count
 		var slot = self.hashOf(f, x: x, reading: reading, v: v) and mask

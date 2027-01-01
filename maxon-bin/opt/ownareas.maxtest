@@ -1,0 +1,195 @@
+// Common subexpression elimination's question of a store into an area of the function's own (ownareas.maxon): each test reads
+// something, stores into an area and reads the same again, which is the first read only where the area cannot hold it.
+
+// ResultWord is how the function of a test takes its third parameter.
+enum ResultWord
+	owned
+	lent
+	parameter
+end 'ResultWord'
+
+// resultWord is the third parameter of the function of s, read in its entry.
+function resultWord(mutates s TwoWords, by ResultWord) returns ir.Reg
+	s.b.b.f.paramCount = 3
+	s.b.b.f.takesArea = by != ResultWord.parameter
+	s.b.b.f.lendsResult = by == ResultWord.lent
+	return thirdParam(s)
+end 'resultWord'
+
+function thirdParam(mutates s TwoWords) returns ir.Reg
+	let word = s.b.b.f.newAddress()
+	s.b.b.emit(s.entry, i: ir.newLoadParam(word, param: 2))
+	return word
+end 'thirdParam'
+
+// frameAreaAt is an area of four words, two frame boxes, of the frame of s from box on, named in the entry of s.
+function frameAreaAt(mutates s TwoWords, box Count) returns ir.Reg
+	let area = s.b.b.f.newAddress()
+	s.b.b.emit(s.entry, i: ir.newFrameArea(area, bytes: 4 * ir.wordBytes, box: box))
+	return area
+end 'frameAreaAt'
+
+// expectAround holds the first word at read, read before and after a store of the second word at bytes past stored, to being read once where
+// apart says so.
+function expectAround(label String, consumes s TwoWords, read ir.Reg, stored ir.Reg, apart bool, at Count = 0)
+	var mine = s
+	let first = loadsField(mine, block: mine.entry, obj: read, offset: 0)
+	storesField(mine, block: mine.entry, obj: stored, offset: at, src: mine.y)
+	let again = loadsField(mine, block: mine.entry, obj: read, offset: 0)
+	expectReadAs(label, s: mine, first: first, second: again, wantFirst: first, wantSecond: first if apart else again)
+end 'expectAround'
+
+// ownArea is an area of the function of s: of its frame where inFrame says so, and else that of its result.
+function ownArea(mutates s TwoWords, inFrame bool) returns ir.Reg
+	return frameAreaAt(s, box: 0) if inFrame else resultWord(s, by: ResultWord.owned)
+end 'ownArea'
+
+test 'the word of a lent result, a parameter and the word of the result itself are apart from no parameter'
+	var p = ir.irProject()
+	for by in ResultWord.allCases 'by'
+		var s = TwoWords.start(p)
+		let word = resultWord(s, by: by)
+		let (x, y) = (s.x, s.y)
+		// An owned result's area is not apart from itself, and two other parameters are not because one is there.
+		if by == ResultWord.owned 'itself'
+			var twice = s.clone()
+			let other = thirdParam(twice)
+			// A store over half of the word gives a read of it no register.
+			expectAround("the same word", s: twice, read: word, stored: other, apart: false, at: ir.wordBytes / 2)
+			expectAround("two parameters", s: s, read: x, stored: y, apart: false)
+			continue 'by'
+		end 'itself'
+		expectAround(by.name, s: s, read: x, stored: word, apart: false)
+	end 'by'
+end 'the word of a lent result, a parameter and the word of the result itself are apart from no parameter'
+
+test 'a read of one frame area stands past a store into another, and not past one into an area over its boxes'
+	var p = ir.irProject()
+	for box in [0, 1, 2] 'boxes'
+		var s = TwoWords.start(p)
+		let read = frameAreaAt(s, box: 1)
+		let stored = frameAreaAt(s, box: box)
+		expectAround("an area from box {box}", s: s, read: read, stored: stored, apart: false)
+	end 'boxes'
+	var s = TwoWords.start(p)
+	let read = frameAreaAt(s, box: 0)
+	let stored = frameAreaAt(s, box: 8)
+	expectAround("an area of other boxes", s: s, read: read, stored: stored, apart: true)
+end 'a read of one frame area stands past a store into another, and not past one into an area over its boxes'
+
+// AreaName is where a function has an address from: of a parameter, of a box that it allocates, or of what may be another name of an area of
+// its own.
+enum AreaName
+	parameter
+	allocated
+	given
+	held
+	selected
+	passed
+end 'AreaName'
+
+// areaName is a parameter, a new box, or an address that may be that of area: what a call gives that takes it, as a call gives the area of its result, what a
+// word of memory holds, and what a select or an edge chooses.
+function areaName(mutates s TwoWords, area ir.Reg, by AreaName) returns ir.Reg
+	return match by 'by'
+		parameter gives s.x
+		allocated gives newBox(s)
+		given gives givenBack(s, area: area)
+		held gives loadsField(s, block: s.entry, obj: s.x, offset: ir.wordBytes)
+		selected gives givenAddress(s, given: GivenAddress.selected, own: area)
+		passed gives passedOn(s, word: area)
+	end 'by'
+end 'areaName'
+
+function newBox(mutates s TwoWords) returns ir.Reg
+	let box = s.b.b.f.newReg(ir.IrKind.kindManaged)
+	s.b.b.emit(s.entry, i: ir.newAlloc(box, bytes: 2 * ir.wordBytes, ty: 0, drop: 0))
+	return box
+end 'newBox'
+
+// givenBack is the result of a call that takes area.
+function givenBack(mutates s TwoWords, area ir.Reg) returns ir.Reg
+	let result = s.b.b.f.newAddress()
+	emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(area), result: result)
+	return result
+end 'givenBack'
+
+test 'a parameter and a new box are apart from an area of the function s own, whichever of them is read, and an address that may be another name of the area is not'
+	var p = ir.irProject()
+	for by in AreaName.allCases 'by'
+		for readsArea in [false, true] 'through'
+			for inFrame in [true, false] 'area'
+				var s = TwoWords.start(p)
+				let area = ownArea(s, inFrame: inFrame)
+				let name = areaName(s, area: area, by: by)
+				expectAround("{by.name}, {readsArea}, {inFrame}", s: s, read: area if readsArea else name, stored: name if readsArea else area, apart: by == AreaName.parameter or by == AreaName.allocated)
+			end 'area'
+		end 'through'
+	end 'by'
+end 'a parameter and a new box are apart from an area of the function s own, whichever of them is read, and an address that may be another name of the area is not'
+
+test 'a slot whose address a call took stands past a store into an area'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let slot = lentSlot(s, by: Holder.words)
+	let area = ownArea(s, inFrame: true)
+	let first = loadsSlot(s, slot: slot)
+	storesField(s, block: s.entry, obj: area, offset: 0, src: s.y)
+	let again = loadsSlot(s, slot: slot)
+	expectReadAs("a slot", s: s, first: first, second: again, wantFirst: first, wantSecond: first)
+end 'a slot whose address a call took stands past a store into an area'
+
+// ArrayIn is where the box of an array lies.
+enum ArrayIn
+	parameter
+	frame
+	loaded
+	stored
+end 'ArrayIn'
+
+test 'the length and the buffer of an array stand past a store into an area that its box is outside of'
+	var p = ir.irProject()
+	for place in ArrayIn.allCases 'place'
+		for reads in [true, false] 'length'
+			var s = TwoWords.start(p)
+			let area = frameAreaAt(s, box: 0)
+			let box = match place 'box'
+				parameter gives s.x
+				frame gives frameAreaAt(s, box: 8)
+				loaded gives loadsField(s, block: s.entry, obj: s.x, offset: 0)
+				stored gives area
+			end 'box'
+			let first = arrayWord(s, box: box, length: reads)
+			storesField(s, block: s.entry, obj: area, offset: 0, src: s.y)
+			let again = arrayWord(s, box: box, length: reads)
+			let apart = place == ArrayIn.parameter or place == ArrayIn.frame
+			expectReadAs("{place.name}, {reads}", s: s, first: first, second: again, wantFirst: first, wantSecond: first if apart else again)
+		end 'length'
+	end 'place'
+	var s = TwoWords.start(p)
+	let length = arrayWord(s, box: s.x, length: true)
+	fieldWrite(s, offset: 0, src: s.y)
+	let again = arrayWord(s, box: s.x, length: true)
+	expectStand("a store through the array's own address", s: s, first: length, second: again)
+end 'the length and the buffer of an array stand past a store into an area that its box is outside of'
+
+// arrayWord is the length of the array at box, or the address of its elements, read in the entry of s.
+function arrayWord(mutates s TwoWords, box ir.Reg, length bool) returns ir.Reg
+	let word = s.b.b.f.newReg(ir.IrKind.kindScalar) if length else s.b.b.f.newAddress()
+	s.b.b.emit(s.entry, i: ir.newLength(word, src: box, of: ir.Collection.collectionArray) if length else ir.newBuffer(word, src: box))
+	return word
+end 'arrayWord'
+
+test 'the fields of an area answer a read past no more stores of another than the bound'
+	var p = ir.irProject()
+	for between in [farthestLook, table.successor(farthestLook)] 'between'
+		var s = TwoWords.start(p)
+		let area = frameAreaAt(s, box: 0)
+		let first = fieldRead(s, offset: 0)
+		for i in 0 upto between 'stores'
+			storesField(s, block: s.entry, obj: area, offset: ir.wordOffset(i), src: s.y)
+		end 'stores'
+		let second = fieldRead(s, offset: 0)
+		expectReadAs("{between} stores", s: s, first: first, second: second, wantFirst: first, wantSecond: first if between == farthestLook else second)
+	end 'between'
+end 'the fields of an area answer a read past no more stores of another than the bound'

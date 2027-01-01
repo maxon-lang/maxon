@@ -323,6 +323,9 @@ union AliasedStep
 	stopped(flag Count, reads Count)
 	// replaced gives every field of the record that holds the spot a value at once, by a store of a whole record.
 	replaced(slots project.CountList)
+	// remade replaces the record by a literal that reads it: the spot takes the value, and every other field what the field that
+	// takesFrom gives held.
+	remade(slot Count)
 end 'AliasedStep'
 
 typealias AliasedSteps = Array with AliasedStep
@@ -607,7 +610,7 @@ type AliasedRun
 			called then self.calls(rng)
 			thrown then self.stops(rng)
 			oneArm then self.arms(rng)
-			replaced then self.replaces()
+			replaced then self.replacesOrRemakes()
 		end 'what'
 	end 'between'
 
@@ -662,6 +665,18 @@ type AliasedRun
 		self.steps.push(AliasedStep.armed(at, by: by, slot: value, flag: flag))
 	end 'arms'
 
+	// replacesOrRemakes replaces the record by one of new values or by a literal that reads it. The steps before say which, and no draw, so
+	// that the rest of the program is what its seed makes.
+	function replacesOrRemakes(mutates self)
+		let remakes = self.steps.count() mod 2 == 0
+		self.drawn.push("{self.holder.name} {"remade" if remakes else "replaced"}")
+		if remakes 'reads'
+			self.remakes()
+		end 'reads' else 'values'
+			self.replaces()
+		end 'values'
+	end 'replacesOrRemakes'
+
 	function replaces(mutates self)
 		var values = project.CountList.create(0)
 		for kind in self.fields.clone() 'fields'
@@ -669,6 +684,33 @@ type AliasedRun
 		end 'fields'
 		self.steps.push(AliasedStep.replaced(values))
 	end 'replaces'
+
+	function remakes(mutates self)
+		let kind = self.spot(0).kind
+		let value = self.slot(kind)
+		self.steps.push(AliasedStep.remade(value))
+	end 'remakes'
+
+	// firstField is the cell of the first field of the record that holds the spot.
+	function firstField() returns Count
+		return 1 if self.holder.nested() else 0
+	end 'firstField'
+
+	// takesFrom is the field whose value the field at takes where the record is made again: the next one of its kind, in a ring.
+	function takesFrom(at Count) returns Count
+		let kind = try self.fields.get(at) otherwise panic("fuzz: a field past the last")
+		var from = at
+		for _ in 0 upto self.fields.count() 'ring'
+			from = table.successor(from) mod self.fields.count()
+			if (try self.fields.get(from) otherwise panic("fuzz: a field past the last")) == kind then return from
+		end 'ring'
+		panic("fuzz: a field that is not of its own kind")
+	end 'takesFrom'
+
+	// spotField is the field of its record that the spot is.
+	function spotField() returns Count
+		return try self.spot(0).cell - self.firstField() otherwise panic("fuzz: a spot ahead of its record")
+	end 'spotField'
 
 	function looped() returns bool
 		return self.loop != AliasedLoop.once
@@ -688,7 +730,8 @@ type AliasedRun
 				read or
 				poked or
 				armed or
-				replaced then continue 'steps'
+				replaced or
+				remade then continue 'steps'
 			end 'step'
 		end 'steps'
 		return false
@@ -701,13 +744,23 @@ type AliasedRun
 	end 'wrote'
 
 	function wroteRecord(mutates self, values project.CountList, turn Count)
-		let first = 1 as Count if self.holder.nested() else 0 as Count
+		let first = self.firstField()
 		for (field, slot) in values.enumerated() 'fields'
 			let value = (try self.slots.get(slot) otherwise panic("fuzz: a value past the last")).at(turn)
 			let cell = try first + (field as Count) otherwise panic("fuzz: a cell past the last")
 			try self.cells.set(cell, value: value) otherwise panic("fuzz: a cell past the last")
 		end 'fields'
 	end 'wroteRecord'
+
+	function remadeRecord(mutates self, slot Count, turn Count)
+		let held = self.cells.clone()
+		for field in 0 upto self.fields.count() 'fields'
+			let from = try self.firstField() + self.takesFrom(field) otherwise panic("fuzz: a cell past the last")
+			let into = try self.firstField() + field otherwise panic("fuzz: a cell past the last")
+			try self.cells.set(into, value: (try held.get(from) otherwise panic("fuzz: a cell past the last")).clone()) otherwise panic("fuzz: a cell past the last")
+		end 'fields'
+		self.wrote(0, slot: slot, turn: turn)
+	end 'remadeRecord'
 
 	function wroteWhere(mutates self, spot Count, slot Count, flag Count, turn Count)
 		if self.holds(flag, turn: turn) then self.wrote(spot, slot: slot, turn: turn)
@@ -730,6 +783,7 @@ type AliasedRun
 					armed(spot, _, slot, flag) then self.wroteWhere(spot, slot: slot, flag: flag, turn: turn)
 					stopped(flag, _) then ended = self.holds(flag, turn: turn)
 					replaced(values) then self.wroteRecord(values, turn: turn)
+					remade(slot) then self.remadeRecord(slot, turn: turn)
 				end 'step'
 				if ended 'thrown'
 					self.stopped = got
@@ -789,6 +843,8 @@ type AliasedRun
 		end 'fields'
 		members.push("")
 		members.append(block("{kwStatic} {kwFunction} make({parameters.joined(separator: ", ")}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}{stored.joined(separator: ", ")}{closeBrace}"]))
+		members.push("")
+		members.append(self.remaking())
 		if self.second == AliasedName.method 'methods'
 			for (field, kind) in self.fields.enumerated() 'each'
 				members.push("")
@@ -822,6 +878,16 @@ type AliasedRun
 		around.append(block("{kwStatic} {kwFunction} make({given.joined(separator: ", ")}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}{held.joined(separator: ", ")}{closeBrace}"]))
 		eitherDeclared(text.declarations, lines: block("{kwType} {outer}", label: outer, body: around))
 	end 'types'
+
+	// remaking is the function that gives the record it is lent a literal that reads it.
+	function remaking() returns StringList
+		var made = StringList.create(0)
+		if self.holder.boxed() then made.push("name: r.name.clone()")
+		for field in 0 upto self.fields.count() 'fields'
+			made.push("f{field}: {"v" if field == self.spotField() else "r.f{self.takesFrom(field)}"}")
+		end 'fields'
+		return block("{kwStatic} {kwFunction} remake({kwMutates} r Self, v {self.spot(0).kind.typeName()})", label: "remake", body: ["r = Self{openBrace}{made.joined(separator: ", ")}{closeBrace}"])
+	end 'remaking'
 
 	function pokeName() returns String
 		return "aliasedPoke{self.number}"
@@ -907,6 +973,7 @@ type AliasedRun
 				armed(spot, by, slot, flag) then lines.append(labelled("{kwIf} {self.condition(flag)}", label: "arm{lines.count()}", body: [self.spot(spot).storedBy(by, value: self.value(slot))]))
 				stopped(flag, reads) then lines.append(self.throwLines(flag, reads: reads))
 				replaced(values) then lines.push(self.replacement(values))
+				remade(slot) then lines.push("{self.recordName()}.remake({self.base()}, v: {self.value(slot)})")
 			end 'step'
 		end 'steps'
 		return lines

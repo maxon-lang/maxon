@@ -1,0 +1,235 @@
+// The family `copiedRecords` of register pressure (pressure.maxon): hot loops that make, give, push, consume and assign records held in
+// place, of a few words and of more than any target has registers, and literals that read the record they replace. A copy moves two words at
+// a time and a literal stores each as it is made, so a loop holds no more of a wide record than of a narrow one. The loops are functions of the
+// types whose literals they write: a literal in a function that the loop calls is no code of the loop as written.
+
+// recordWidths are the numbers of fields of the records: of those that the optimizer keeps in registers, and past x64's and arm64's.
+let recordWidths = [2 as Count, 4 as Count, 8 as Count, 11 as Count, 16 as Count, 32 as Count, 64 as Count]
+
+let recordLoopsLeast = 1 as Count
+
+let recordLoopsExtra = 2 as Count
+
+// A loop carries a few numbers beside the record, which leaves registers for two words of a copy and its two addresses.
+let besideRecordLeast = 1 as Count
+
+let besideRecordExtra = 3 as Count
+
+let recordCopiesLeast = 3 as Count
+
+let recordCopiesExtra = 6 as Count
+
+// RecordCopy is one way that a round makes or moves a record of numbers.
+enum RecordCopy
+	made
+	called
+	replaced
+	turnedInPlace
+	pushed
+	pushedKept
+	consumed
+	element
+end 'RecordCopy'
+
+// HolderCopy is one way that a round makes or moves a record that holds one of numbers in place.
+enum HolderCopy
+	made
+	pushed
+	pushedKept
+	replaced
+	assigned
+	givenBack
+	exchanged
+end 'HolderCopy'
+
+// RoundCopies is what the statements of a round make and move: records of numbers, or records that hold one of the type record.
+union RoundCopies
+	ofNumbers
+	ofHolders(record String)
+end 'RoundCopies'
+
+extension Pressure
+	// copiedRecordLoops writes the records and the loops that copy them, and gives the names of the functions of the loops.
+	function copiedRecordLoops(mutates self) returns StringList
+		var names = StringList.create(0)
+		indent = 0
+		for _ in 0 upto self.rng.atLeast(recordLoopsLeast, extra: recordLoopsExtra) 'each'
+			let isFloat = self.rng.chance(evenChance)
+			let width = chosen(self.rng, from: recordWidths)
+			let record = "CrowdWide{self.number()}"
+			self.wideRecord(record, width: width, isFloat: isFloat)
+			self.recordHolder("{record}Held", record: record, width: width, isFloat: isFloat)
+			names.push("{record}.copies")
+			names.push("{record}Held.copies")
+		end 'each'
+		indent = 1
+		return names
+	end 'copiedRecordLoops'
+
+	// classTypeName is the type of the numbers of a class.
+	function classTypeName(isFloat bool) returns String
+		return "FullRangeFloat" if isFloat else "Count"
+	end 'classTypeName'
+
+	// functionStarts begins a function of the type being written, which close ends.
+	function functionStarts(mutates self, name String, header String)
+		out.push("")
+		self.line("{kwStatic} {kwFunction} {name}{header}")
+		indent = table.successor(indent)
+	end 'functionStarts'
+
+	function functionOf(mutates self, name String, header String, lines StringList)
+		self.functionStarts(name, header: header)
+		for each in lines 'lines'
+			self.line(each)
+		end 'lines'
+		self.close(name)
+	end 'functionOf'
+
+	// stays is the line that makes a function of k call itself, and so stay a call, by call, whose `@` stands for the next k. The calls end: a
+	// float is never below 0, and a halved integer comes below the mask.
+	function stays(isFloat bool, call String) returns String
+		let never = "k < 0.0" if isFloat else "k > {foldMask}"
+		let next = "k + 1.0" if isFloat else "k / 2"
+		return "{kwIf} {never} {kwThen} {kwReturn} {call.replace("@", with: next)}"
+	end 'stays'
+
+	// literalOf is a literal of the record of width fields, each the number of and another one.
+	function literalOf(mutates self, width Count, isFloat bool, of String) returns String
+		var made = StringList.create(0)
+		for i in 0 upto width 'fields'
+			let number = self.rng.pick(initialBound)
+			made.push("f{i}: {of} + {number}.0" if isFloat else "f{i}: {of} {kwXor} {number}")
+		end 'fields'
+		return "Self{braced(made.joined(separator: ", "))}"
+	end 'literalOf'
+
+	// turnedLiteral is a literal of the fields of the record named of in another order.
+	function turnedLiteral(mutates self, width Count, of String) returns String
+		var made = StringList.create(0)
+		for other in self.rng.perm(width) 'fields'
+			made.push("f{made.count()}: {of}.f{other}")
+		end 'fields'
+		return "Self{braced(made.joined(separator: ", "))}"
+	end 'turnedLiteral'
+
+	function wideRecord(mutates self, name String, width Count, isFloat bool)
+		let number = self.classTypeName(isFloat)
+		self.line("{kwType} {name}")
+		indent = table.successor(indent)
+		for i in 0 upto width 'fields'
+			self.line("{kwVar} f{i} as {number}")
+		end 'fields'
+		self.functionOf("far", header: "(k {number}) {kwReturns} Self", lines: [self.stays(isFloat, call: "Self.far(@)"), "{kwReturn} {self.literalOf(width, isFloat: isFloat, of: "k")}"])
+		self.functionOf("turn", header: "({kwMutates} r Self)", lines: ["r = {self.turnedLiteral(width, of: "r")}"])
+		let first = self.rng.pick(width)
+		let second = self.rng.pick(width)
+		self.functionOf("taken", header: "({kwConsumes} r Self, k {number}) {kwReturns} {number}", lines: [self.stays(isFloat, call: "Self.taken(r, k: @)"), "{kwReturn} {foldStep(foldStep("k", value: "r.f{first}", place: 0, isFloat: isFloat), value: "r.f{second}", place: 1, isFloat: isFloat)}"])
+		let starts = ["{kwVar} kept = {self.literalOf(width, isFloat: isFloat, of: "v0")}", "{kwVar} list = {name}s.create(0)", "list.push(kept.clone())"]
+		self.copyingLoop(starts, read: "kept", others: ["last"], of: width, isFloat: isFloat, said: "list.count()", copies: RoundCopies.ofNumbers)
+		self.endedWithList(name)
+	end 'wideRecord'
+
+	// endedWithList ends the type name with the function that gives the last of a list of its records, and writes the type of the lists. The
+	// range analysis proves of a parameter's list nothing that would make its try one that cannot fail.
+	function endedWithList(mutates self, name String)
+		self.functionOf("lastOf", header: "(list {name}s) {kwReturns} Self", lines: ["{kwReturn} ({kwTry} list.last() {kwOtherwise} panic(\"no record\")).clone()"])
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+		self.line("{kwTypealias} {name}s = Array {kwWith} {name}")
+		out.push("")
+	end 'endedWithList'
+
+	// recordHolder writes the type name of a record that holds one of the type record in place.
+	function recordHolder(mutates self, name String, record String, width Count, isFloat bool)
+		self.line("{kwType} {name}")
+		indent = table.successor(indent)
+		self.line("{kwVar} wide as {record}")
+		self.line("{kwVar} n as Count")
+		let starts = ["{kwVar} kept = {record}.far(v0)", "{kwVar} held = Self{braced("wide: kept.clone(), n: s")}", "{kwVar} list = {name}s.create(0)", "list.push(held.clone())"]
+		self.copyingLoop(starts, read: "held.wide", others: ["kept", "last.wide"], of: width, isFloat: isFloat, said: "held.n {kwXor} last.n", copies: RoundCopies.ofHolders(record.clone()))
+		self.endedWithList(name)
+	end 'recordHolder'
+
+	// copyingLoop writes the function `copies` of the type being written: starts ahead of a loop whose statements are of copies, given the
+	// numbers that the loop carries, then the fold of the records read, which the loop reads a field of, and others, of `of` fields, and last what said is.
+	function copyingLoop(mutates self, starts StringList, read String, others StringList, of Count, isFloat bool, said String, copies RoundCopies)
+		self.functionStarts("copies", header: "(s Count)")
+		let values = self.declared(kwVar, prefix: "v", count: self.rng.atLeast(besideRecordLeast, extra: besideRecordExtra), typeName: self.classTypeName(isFloat))
+		for each in starts 'starts'
+			self.line(each)
+		end 'starts'
+		let label = self.open("{kwFor} i {kwIn} 0 {kwUpto} s", letter: "l")
+		for _ in 0 upto self.rng.atLeast(recordCopiesLeast, extra: recordCopiesExtra) 'copies'
+			match copies 'kind'
+				ofNumbers then self.recordCopy(of, values: values, isFloat: isFloat)
+				ofHolders(record) then self.holderCopy(record, width: of, values: values, isFloat: isFloat)
+			end 'kind'
+		end 'copies'
+		self.foldField(self.any(values), of: read, width: of, isFloat: isFloat)
+		self.close(label)
+		self.line("{kwLet} last = Self.lastOf(list)")
+		var records = [read.clone()]
+		records.append(others.clone())
+		self.printedRecords(records, width: of, values: values, isFloat: isFloat)
+		self.line(printed(said))
+		self.close("copies")
+	end 'copyingLoop'
+
+	// printedRecords prints a fold of the numbers and of every field of the records.
+	function printedRecords(mutates self, records StringList, width Count, values StringList, isFloat bool)
+		var steps = StringList.create(0)
+		for value in values 'values'
+			steps.push(foldStep("t", value: value, place: steps.count(), isFloat: isFloat))
+		end 'values'
+		for i in 0 upto width 'fields'
+			for record in records 'records'
+				steps.push(foldStep("t", value: "{record}.f{i}", place: steps.count(), isFloat: isFloat))
+			end 'records'
+		end 'fields'
+		printedFold(out, depth: indent, total: "t", zero: "0.0 {kwAs} FullRangeFloat" if isFloat else "0 {kwAs} Count", steps: steps)
+	end 'printedRecords'
+
+	// foldField folds a field of the record named of into the number into.
+	function foldField(mutates self, into String, of String, width Count, isFloat bool)
+		self.line("{into} = {foldStep(into, value: "{of}.f{self.rng.pick(width)}", place: 0, isFloat: isFloat)}")
+	end 'foldField'
+
+	function recordCopy(mutates self, width Count, values StringList, isFloat bool)
+		let from = self.any(values)
+		let into = self.any(values)
+		match chosen(self.rng, from: RecordCopy.allCases) 'copy'
+			made then self.foldedRecord(self.literalOf(width, isFloat: isFloat, of: from), part: "", into: into, width: width, isFloat: isFloat)
+			called then self.line("kept = Self.far({from})")
+			replaced then self.line("kept = {self.turnedLiteral(width, of: "kept")}")
+			turnedInPlace then self.line("Self.turn(kept)")
+			pushed then self.line("list.push({self.literalOf(width, isFloat: isFloat, of: from)})")
+			pushedKept then self.line("list.push(kept.clone())")
+			consumed then self.line("{into} = Self.taken(kept.clone(), k: {from})")
+			element then self.line("kept = Self.lastOf(list)")
+		end 'copy'
+	end 'recordCopy'
+
+	function holderCopy(mutates self, record String, width Count, values StringList, isFloat bool)
+		let from = self.any(values)
+		let into = self.any(values)
+		let called = "Self{braced("wide: {record}.far({from}), n: i")}"
+		match chosen(self.rng, from: HolderCopy.allCases) 'copy'
+			made then self.foldedRecord(called, part: ".wide", into: into, width: width, isFloat: isFloat)
+			pushed then self.line("list.push({called})")
+			pushedKept then self.line("list.push(Self{braced("wide: kept.clone(), n: i")})")
+			replaced then self.line("held = Self{braced("wide: held.wide.clone(), n: held.n {kwXor} i")}")
+			assigned then self.line("held.wide = kept.clone()")
+			givenBack then self.line("kept = held.wide.clone()")
+			exchanged then self.foldedRecord("exchange(held.wide, value: {record}.far({from}))", part: "", into: into, width: width, isFloat: isFloat)
+		end 'copy'
+	end 'holderCopy'
+
+	// foldedRecord binds a record that the round makes or takes, and folds a field of its part part into the number into.
+	function foldedRecord(mutates self, value String, part String, into String, width Count, isFloat bool)
+		let name = "m{self.number()}"
+		self.line("{kwLet} {name} = {value}")
+		self.foldField(into, of: "{name}{part}", width: width, isFloat: isFloat)
+	end 'foldedRecord'
+end 'Pressure'

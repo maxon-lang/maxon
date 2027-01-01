@@ -1,0 +1,59 @@
+// Which reads a store into an area of the function's own leaves as they were, by what the two addresses were made from. A
+// literal is stored field by field as its values are read (ir.placedRecordAt), so the reads that its fields share lie on
+// both sides of those stores, and common subexpression elimination (cse.maxon), which alone asks this, looks back past them.
+// It is no clause of mayTouch: that says what two spots may be to each other whenever each is reached, and the verifier of
+// the takes asks it of places that were lent in between.
+//
+// An area of the function's own is a frame area that it makes (FrameArea), or the one its caller made for its owned result and
+// passes as its last word. Three things are never in it, in whatever turn of a loop the area was filled and whoever else has its
+// address by now, since they are other objects:
+// - what the function was given another word for: the address of a parameter was there before the frame was, and no caller
+//   names the area for a result in a second argument;
+// - another frame area, which shares no frame box with it;
+// - a box that the function allocates.
+// The address of anything else may be the area's: what a call gave (the area itself, where a call was given it for its result),
+// what a slot or another word of memory held, and what a select or an edge chose.
+
+// inOwnArea is whether spot lies in an area of f's own.
+function inOwnArea(f ir.IrFunction, defs ir.Defs, spot Spot) returns bool
+	if spot.inSlot then return false
+	return definedBy(f, defs: defs, r: spot.root, op: ir.Opcode.opFrameArea) or inResultArea(f, defs: defs, spot: spot)
+end 'inOwnArea'
+
+// inResultArea is whether spot lies in the area that the caller of f passes for its result, which a function that lends its
+// result may have been given before.
+function inResultArea(f ir.IrFunction, defs ir.Defs, spot Spot) returns bool
+	if f.lendsResult or not definedBy(f, defs: defs, r: spot.root, op: ir.Opcode.opLoadParam) then return false
+	let word = try f.resultArea() otherwise return false
+	return ir.loadParamParam(f.instrAt(defOf(defs, r: spot.root))) == word
+end 'inResultArea'
+
+// outsideArea is whether other, a spot or what lies at the address that it says, is outside the area of f's own that area lies in.
+function outsideArea(f ir.IrFunction, defs ir.Defs, area Spot, other Spot) returns bool
+	if other.inSlot then return true
+	if area.onRootOf(f, defs: defs, other: other) then return false
+	let op = definingOp(f, defs: defs, r: other.root)
+	if op == ir.Opcode.opLoadParam or op == ir.Opcode.opAlloc then return true
+	if op != ir.Opcode.opFrameArea then return false
+	return not definedBy(f, defs: defs, r: area.root, op: op) or not shareFrameBox(f.instrAt(defOf(defs, r: area.root)), b: f.instrAt(defOf(defs, r: other.root)))
+end 'outsideArea'
+
+// shareFrameBox is whether a and b, two FrameAreas, lie over one frame box, as those of one variable do.
+function shareFrameBox(a ir.Instr, b ir.Instr) returns bool
+	let (aBox, bBox) = (ir.frameAreaBox(a), ir.frameAreaBox(b))
+	return shareByte(bytesIn(aBox), aBytes: ir.frameBoxesOf(ir.frameAreaBytes(a)), b: bytesIn(bBox), bBytes: ir.frameBoxesOf(ir.frameAreaBytes(b)))
+end 'shareFrameBox'
+
+// apartInOwnArea is whether write, a store of f, and read are apart because one of them lies in an area of f's own and the other outside
+// it.
+function apartInOwnArea(f ir.IrFunction, defs ir.Defs, write Spot, read Spot) returns bool
+	if inOwnArea(f, defs: defs, spot: write) then return outsideArea(f, defs: defs, area: write, other: read)
+	return inOwnArea(f, defs: defs, spot: read) and outsideArea(f, defs: defs, area: read, other: write)
+end 'apartInOwnArea'
+
+// arrayBoxRead is the words of the box that x reads of an array: its length or where its buffer is.
+function arrayBoxRead(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Spot throws Miss
+	if x.op == ir.Opcode.opLength and ir.lengthOf(x) == ir.Collection.collectionArray then return Spot.of(f, defs: defs, address: ir.lengthSrc(x), offset: 0, bytes: ast.arrayHeaderBytes)
+	if x.op == ir.Opcode.opBuffer then return Spot.of(f, defs: defs, address: ir.bufferSrc(x), offset: 0, bytes: ast.arrayHeaderBytes)
+	throw Miss.notFound
+end 'arrayBoxRead'

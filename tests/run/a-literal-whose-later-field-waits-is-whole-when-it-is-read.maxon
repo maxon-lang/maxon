@@ -1,0 +1,92 @@
+// A literal of a record held in place stores its first fields before it waits for a later one. The coroutine that waits goes on with them, in its
+// own frame or in the box its promise owns, while others make the same literal and the place it is for holds what it held.
+//> made 1 10 1, 2 20 2, 3 30 3
+//> while it waits 5 6 7, after 1 40 1
+//> wide 1 2 3 4 5 6 7 8 9 10 11 50
+//> cancelled 5 6 7
+typealias Num = bits(64)
+
+// step calls itself, so that it stays a call.
+function step(n Num) returns Num
+	if n == 9999 then return step(n + 1)
+	return n
+end 'step'
+
+// later waits for a coroutine of its own, so the one that calls it parks.
+function later(n Num) returns Num
+	let stepped = async step(n)
+	return (await stepped) * 10
+end 'later'
+
+type Trio
+	export var a as Num
+	export var b as Num
+	export var c as Num
+
+	static function of(a Num, b Num, c Num) returns Self
+		return Self{a: a, b: b, c: c}
+	end 'of'
+
+	static function made(n Num) returns Self
+		return Self{a: n, b: later(n), c: n}
+	end 'made'
+
+	static function awaited(n Num) returns Self
+		let promised = async later(n + 3)
+		return Self{a: n, b: await promised, c: n}
+	end 'awaited'
+
+	function text() returns String
+		return "{a} {b} {c}"
+	end 'text'
+end 'Trio'
+
+type Dozen
+	export var f0 as Num
+	export var f1 as Num
+	export var f2 as Num
+	export var f3 as Num
+	export var f4 as Num
+	export var f5 as Num
+	export var f6 as Num
+	export var f7 as Num
+	export var f8 as Num
+	export var f9 as Num
+	export var f10 as Num
+	export var f11 as Num
+
+	static function made(n Num) returns Self
+		return Self{f0: n, f1: n + 1, f2: n + 2, f3: n + 3, f4: n + 4, f5: n + 5, f6: n + 6, f7: n + 7, f8: n + 8, f9: n + 9, f10: n + 10, f11: later(n + 4)}
+	end 'made'
+
+	function text() returns String
+		return "{f0} {f1} {f2} {f3} {f4} {f5} {f6} {f7} {f8} {f9} {f10} {f11}"
+	end 'text'
+end 'Dozen'
+
+function main() returns ExitCode
+	let one = async Trio.made(1)
+	let two = async Trio.made(2)
+	let three = async Trio.made(3)
+	print("made {(await one).text()}, {(await two).text()}, {(await three).text()}\n")
+	var kept = Trio.of(5, b: 6, c: 7)
+	let next = async Trio.awaited(1)
+	let before = kept.text()
+	kept = await next
+	print("while it waits {before}, after {kept.text()}\n")
+	let wide = async Dozen.made(1)
+	print("wide {(await wide).text()}\n")
+	kept = Trio.of(5, b: 6, c: 7)
+	abandoned()
+	print("cancelled {kept.text()}\n")
+	return 0
+end 'main'
+
+// abandoned cancels the coroutine that makes a literal.
+function abandoned()
+	let promised = async Trio.made(8)
+	_ = later(1)
+	promised.cancel()
+end 'abandoned'
+
+// unsupported-targets: wasm32-wasi
