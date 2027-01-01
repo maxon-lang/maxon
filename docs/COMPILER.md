@@ -6656,10 +6656,13 @@ what a later pass such as reference counting or an optimization changes.
     `maxUnrolledTrips` (16), once for each time before the loop. The copies keep no test of the loop's: each copy's latch
     jumps to the next copy and the last one's leaves the loop, so nothing reaches the loop: `for i in 0 upto 4` that pushes
     the bytes of a word keeps no counter and shifts by constants, and `for pos in at upto at + 3` reads at `at`, `at + 1`
-    and `at + 2` with no test between. A function that other modules copy and that says
-    itself how few times one of its loops runs is unrolled once, at the end of its module's inline (`unrollShared`: rotation, the rounds below,
-    then one run of code motion, elimination and the fold), so that the callers in those modules copy straight code and do not each unroll the loop; a
-    loop whose count only the call says, or that a copy brought into the function of a caller, is unrolled in that function's emit. The count is found by running the test of the one block that goes back on the values
+    and `at + 2` with no test between. A body that other modules copy, that calls nothing
+    outside its cold blocks (so that a loop takes it whole) and that says itself how few times one of its loops runs is unrolled once, at the end of its module's inline (`unrollShared`: rotation, the rounds below,
+    then one run of code motion, elimination and the fold), so that the callers in those modules copy straight code and do not each unroll
+    the loop. It is kept as written where it would then be over a bound that it is within as written, and that a caller lets a body in by
+    (`fitsAs`: `siteOps`, `maxDispatchOps` and a body's own size), and a leaf is always kept so, since no caller counts what its copies
+    add. A loop of such a function, one whose count only the call says, and one that a copy brought into the function of a
+    caller are unrolled in that function's emit, within the room that it has. The count is found by running the test of the one block that goes back on the values
     the header's parameters enter with (`TripCounter`), and the copies rest on it being exact. A value there is a constant or
     a register from outside the loop plus a constant (the reads of one of the function's parameters are one register): a
     sum or a difference with a constant moves the constant, by the word's arithmetic, and anything else is unknown. Two
@@ -6677,7 +6680,7 @@ what a later pass such as reference counting or an optimization changes.
     every innermost loop against one analysis of the function, in the order of the loops, and copies those it takes in one edit of
     the function, after which SSA construction, the fold and the analyses run once; a loop whose rewrite would read or edit what the
     rewrite of a loop the round already copies edits waits for the next round, and the rounds stop at one that copies nothing, so
-    their number goes with how deeply the loops nest. A loop that runs few enough times but is too large to copy, in a function where a round
+    their number goes with how deeply the loops nest. A loop that runs few enough times but is too large to copy, or for what is left of the function's room, in a function where a round
     unrolled in full a loop that stands in another, waits until no other loop is left to copy; then loop-invariant code motion, common
     subexpression elimination and the fold run on the function and the rounds go on, so the loop is measured without what the copies in it share,
     what does not change in it and the constants that either left. The loops of a function that are unrolled in full add at most

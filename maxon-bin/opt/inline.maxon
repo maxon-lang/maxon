@@ -1634,8 +1634,11 @@ end 'treeCost'
 // knownBase on, and that runs at most maxUnrolledTrips, adds none: the unroller copies it in full, so a call in it is
 // straight code. The loop forest is built only where loopsInside finds a cycle.
 function pushBlockDepths(mutates plan InlinePlan, g ir.IrFunction, knownBase Count) returns Count
-	let looped = findLoops(plan, g: g)
-	if looped then findLoopLevels(plan, g: g, knownBase: knownBase)
+	let looped = loopsInside(plan, f: g)
+	if looped 'forest'
+		findLoops(plan, g: g)
+		findLoopLevels(plan, g: g, knownBase: knownBase)
+	end 'forest'
 	var most = 0 as Count
 	for b in 0 upto g.blocks.count() 'blocks'
 		var blockDepth = 0 as Count
@@ -1649,18 +1652,29 @@ function pushBlockDepths(mutates plan InlinePlan, g ir.IrFunction, knownBase Cou
 	return most
 end 'pushBlockDepths'
 
-// findLoops makes plan.blockLoops the loops of g, and is whether there is one.
-function findLoops(mutates plan InlinePlan, g ir.IrFunction) returns bool
-	if not loopsInside(plan, f: g) then return false
+// findLoops makes plan.blockLoops the loops of g.
+function findLoops(mutates plan InlinePlan, g ir.IrFunction)
 	ir.addBlockEdges(plan.blockGraph, f: g, edges: plan.successors)
 	plan.blockGraph.build(g.blocks.count())
 	plan.blockLoops.find(plan.blockGraph)
-	return true
 end 'findLoops'
+
+// callsNothing is whether f calls no code, of the program or the runtime, outside its cold blocks, so that a loop that f is copied into
+// may be flattened (findPlanFacts).
+function callsNothing(f ir.IrFunction) returns bool
+	for b in 0 upto f.blocks.count() 'blocks'
+		if isColdBlock(f, b: b) then continue 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if callsOut(f.instrAt(k)) or callsRuntime(f.instrAt(k)) then return false
+		end 'instrs'
+	end 'blocks'
+	return true
+end 'callsNothing'
 
 // hasShortLoop is whether f itself says that a loop of it runs at most maxUnrolledTrips times.
 function hasShortLoop(mutates plan InlinePlan, f ir.IrFunction) returns bool
-	if not findLoops(plan, g: f) then return false
+	if not mayLoop(f) then return false
+	findLoops(plan, g: f)
 	findDefs(f, defOf: plan.defOf)
 	plan.args.truncate(0)
 	let knownBase = plan.treeKnown.open(f.regs.count())
@@ -2002,9 +2016,30 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	end 'one'
 	// Once the module's own functions have copied them, and before those of another module do.
 	for i in 0 upto fns.count() 'shared'
-		if own.isCopied(fns.get(i).decl) and fns.get(i).refusals.count() == 0 and hasShortLoop(o.plan, f: fns.get(i)) then unrollShared(o, f: fns.get(i))
+		if own.sharesBody(fns.get(i).decl) and callsNothing(fns.get(i)) and hasShortLoop(o.plan, f: fns.get(i)) then unrollShared(o, f: fns.get(i))
 	end 'shared'
 end 'inlineModule'
+
+// unrollShared copies in full the short loops of f, a body that other modules copy, and takes out what the copies share
+// (unrolledForm): once here, for every function of another module that f is copied into. f stays as written where it would outgrow what
+// callers let it in by. A leaf stays as written: no plan charges its copies, so nothing but its size bounds them.
+function unrollShared(mutates o Optimizer, mutates f ir.IrFunction)
+	let written = measure(f)
+	var code = f.clone()
+	unrolledForm(o, f: code)
+	if fitsAs(measure(code), written: written) then f = code
+end 'unrollShared'
+
+// fitsAs is whether a function of the size unrolled (measure) is within every bound of a caller that one of the size written is within.
+function fitsAs(unrolled (Count, Count, bool, bool), written (Count, Count, bool, bool)) returns bool
+	let (hot, _, _, fits) = unrolled
+	let (hotWritten, _, _, _) = written
+	if not fits then return false
+	for bound in [siteOps, maxDispatchOps] 'bounds'
+		if hotWritten <= bound and hot > bound then return false
+	end 'bounds'
+	return true
+end 'fitsAs'
 
 // levelsOf are the levels to copy into fns by, where they may be split; it fails where one run of order is what there is to do.
 function levelsOf(o Optimizer, fns ir.IrFunctionList, order Array with Count, turnOf Array with Count, weights Array with Count, own Leaves) returns CopyLevels throws Miss
