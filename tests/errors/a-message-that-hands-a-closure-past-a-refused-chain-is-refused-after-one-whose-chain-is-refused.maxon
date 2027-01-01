@@ -1,0 +1,132 @@
+// A message that hands a closure on through a chain that is allowed is refused (E3221) though the same call in another function,
+// asked about first, starts a chain that is refused (E3930) and so runs nothing.
+typealias Tag = int(0 to 1000)
+
+typealias Step = function(Tag) returns Tag
+
+interface Runner
+	function run(h Step) returns Tag
+end 'Runner'
+
+interface Fork uses One, Other where One implements Runner and Droppable, Other implements Runner and Droppable
+	function first() returns One
+	function second() returns Other
+end 'Fork'
+
+extension Fork
+	function run(h Step) returns Tag
+		if h(1) == 2 then return 1
+		let c = self.first()
+		if c.run(h) == 2 then return 1
+		let d = self.second()
+		return d.run(h)
+	end 'run'
+end 'Fork'
+
+interface Holder uses Element where Element implements Runner and Droppable
+	function current() returns Element
+end 'Holder'
+
+extension Holder
+	function run(h Step) returns Tag
+		let c = self.current()
+		return c.run(h)
+	end 'run'
+end 'Holder'
+
+type L implements Runner
+	var n as Tag
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	function run(h Step) returns Tag
+		return 1
+	end 'run'
+end 'L'
+
+type W uses T where T implements Runner, T implements Droppable
+	var q as bool
+end 'W'
+
+extension W implements Holder with (Rep with (W with T)) where T implements Runner, T implements Droppable
+	function current() returns Rep with (W with T)
+		panic("none is held")
+	end 'current'
+end 'W'
+
+extension W implements Runner where T implements Runner, T implements Droppable
+end 'W'
+
+type Rep uses T where T implements Runner, T implements Droppable
+	var q as bool
+
+	static function make() returns Self
+		return Self{q: true}
+	end 'make'
+end 'Rep'
+
+extension Rep implements Fork with (T, Box with (W with T)) where T implements Runner, T implements Droppable
+	function first() returns T
+		panic("none is held")
+	end 'first'
+
+	function second() returns Box with (W with T)
+		panic("none is held")
+	end 'second'
+end 'Rep'
+
+extension Rep implements Runner where T implements Runner, T implements Droppable
+end 'Rep'
+
+function go(x X, h Step) uses X returns Tag where X implements Runner, X implements Droppable
+	return x.run(h)
+end 'go'
+
+type Box uses T implements Runner where T implements Runner, T implements Droppable
+	var q as bool
+
+	static function make() returns Self
+		return Self{q: true}
+	end 'make'
+
+	function run(h Step) returns Tag
+		return go(Rep.make() as Rep with T, h: h)
+	end 'run'
+
+	function other(h Step) returns Tag
+		return go(Rep.make() as Rep with T, h: h)
+	end 'other'
+end 'Box'
+
+function same(n Tag) returns Tag
+	return n
+end 'same'
+
+service S has stopPolicy Drain
+	var n as Tag
+	var step as Step
+
+	static function create() returns Self
+		return Self{n: 1, step: same}
+	end 'create'
+
+	export function byRun(mutates self)
+		let b = Box.make() as Box with L
+		self.n = b.run(self.step)
+	end 'byRun'
+
+	export function byOther(mutates self)
+		let b = Box.make() as Box with L
+		self.n = b.other(self.step)
+	end 'byOther'
+end 'S'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3930 at 95:10 containing this call in 'Box.run' starts a chain of more than 512 types
+// expect-error: E3221 at 120:2 containing the message 'byOther' may wait on another party while holding its own service
