@@ -32,27 +32,28 @@ enum Passing
 	lentIntoAFrameArea
 	lentIntoItsOwnArea
 	noCodeShown
+	errorOfACallInTheArea
 end 'Passing'
 
 // taker is a function named name that takes count values of the type t, after a receiver where hasReceiver says so, and
-// gives one of t in the area its caller passes, which it lends where result says so.
-function taker(mutates p ast.Project, name String, count Count, t ast.TypeID, hasReceiver bool = false, result ast.ResultConv = ast.ResultConv.resultOwned) returns ast.FuncID
+// gives a value of the type gives in the area its caller passes, which it lends where result says so.
+function taker(mutates p ast.Project, name String, count Count, t ast.TypeID, gives ast.TypeID, hasReceiver bool = false, result ast.ResultConv = ast.ResultConv.resultOwned) returns ast.FuncID
 	var entry = interpEntry(p, name: name, convs: convs0())
 	for i in 0 upto count 'params'
 		entry.addParam(ast.ParamSpec.make("p{i}", ty: t, conv: ast.Convention.convLet))
 		entry.paramTypes.push(t)
 	end 'params'
-	entry.retTy = t
+	entry.retTy = gives
 	entry.result = result
 	entry.hasReceiver = hasReceiver
 	if hasReceiver then entry.ownerTy = p.builtins.countTy
 	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 end 'taker'
 
-// givenArea calls callee in block with args and the result area area, and is what it gives.
-function givenArea(mutates b BpFn, block BlockID, callee ast.FuncID, args RegList, area Reg) returns Reg
+// givenArea calls callee in block with args and the result area area, which throws into err unless that is noReg, and is what it gives.
+function givenArea(mutates b BpFn, block BlockID, callee ast.FuncID, args RegList, area Reg, err Reg = noReg) returns Reg
 	let dst = b.b.f.newAddress()
-	let call = b.b.call(dst, target: callee, args: args, area: area, err: noReg, sig: FloatSignature.words())
+	let call = b.b.call(dst, target: callee, args: args, area: area, err: err, sig: FloatSignature.words())
 	b.b.emit(block, i: call)
 	return dst
 end 'givenArea'
@@ -74,6 +75,8 @@ type Passer
 	var both as ast.FuncID
 	var method as ast.FuncID
 	var lender as ast.FuncID
+	// numbered takes a Count and gives a pair.
+	var numbered as ast.FuncID
 	var start as BlockID
 	// home is the frame box of area.
 	var home as Count
@@ -85,12 +88,13 @@ type Passer
 		let pair = plainRecord(p, name: "Pair", fields: ast.TypeIDList from [p.builtins.countTy, p.builtins.countTy])
 		let fields = ast.TypeIDList.filled(own, value: p.builtins.countTy)
 		let given = plainRecord(p, name: "Given", fields: fields)
-		let step = taker(p, name: "step", count: 1, t: pair)
-		let both = taker(p, name: "both", count: 2, t: pair)
-		let method = taker(p, name: "method", count: 1, t: pair, hasReceiver: true)
+		let step = taker(p, name: "step", count: 1, t: pair, gives: pair)
+		let both = taker(p, name: "both", count: 2, t: pair, gives: pair)
+		let method = taker(p, name: "method", count: 1, t: pair, gives: pair, hasReceiver: true)
+		let numbered = taker(p, name: "numbered", count: 1, t: p.builtins.countTy, gives: pair)
 		let tuple = pairOfCounts(p)
-		let lender = taker(p, name: "lender", count: 1, t: tuple, result: ast.ResultConv.resultBorrowed)
-		let decl = taker(p, name: "gives", count: 0, t: given)
+		let lender = taker(p, name: "lender", count: 1, t: tuple, gives: tuple, result: ast.ResultConv.resultBorrowed)
+		let decl = taker(p, name: "gives", count: 0, t: given, gives: given)
 		var b = bodyOf(decl, encloses: false)
 		b.b.f.takesArea = true
 		let start = block(0)
@@ -98,7 +102,7 @@ type Passer
 		let area = areaIn(b, block: start, bytes: 16, box: home)
 		let apart = b.b.f.newFrameBoxes(frameBoxesOf(16))
 		let other = areaIn(b, block: start, bytes: 16, box: apart)
-		return Self{b: b, step: step, both: both, method: method, lender: lender, start: start, home: home, area: area, other: other}
+		return Self{b: b, step: step, both: both, method: method, lender: lender, numbered: numbered, start: start, home: home, area: area, other: other}
 	end 'new'
 
 	// give calls step in the entry with the argument arg and the result area into, and is what it gives.
@@ -255,6 +259,14 @@ type Passer
 		_ = self.give(made, into: third)
 	end 'resultIntoAnother'
 
+	// errorAsArgument gives a call the number of the error of one that was given the same area, as the handler of the first does.
+	function errorAsArgument(mutates self)
+		let into = self.ownResultArea()
+		let error = b.b.f.newReg(IrKind.kindScalar)
+		_ = givenArea(b, block: start, callee: step, args: regs1(other), area: into, err: error)
+		_ = givenArea(b, block: start, callee: numbered, args: regs1(error), area: into)
+	end 'errorAsArgument'
+
 	// ofAnUnseenValue calls a value that the function does not show, with an argument in the box that is its area and too small.
 	function ofAnUnseenValue(mutates self)
 		let value = b.nothing(start, form: RegForm.managed)
@@ -300,6 +312,7 @@ function passing(mutates p ast.Project, how Passing) returns IrFunction
 		lentIntoAFrameArea then f.lends(f.area)
 		lentIntoItsOwnArea then f.lendsIntoItsOwn()
 		noCodeShown then f.ofAnUnseenValue()
+		errorOfACallInTheArea then f.errorAsArgument()
 	end 'how'
 	f.b.returnsConstant(last, value: 0)
 	return f.b.b.clone().finish()
@@ -342,7 +355,7 @@ test 'a lent result is given a frame area or the whole of the function s own'
 end 'a lent result is given a frame area or the whole of the function s own'
 
 test 'a call whose result fits and whose arguments lie in other objects than its area is accepted'
-	for how in [Passing.endingWhereTheBoxDoes, Passing.theWholeOfItsOwnArea, Passing.twoAreas, Passing.twoBoxes, Passing.ownAreaAndAFrameArea, Passing.wordReadFromTheArea, Passing.resultInAnotherArea, Passing.lentIntoAFrameArea, Passing.lentIntoItsOwnArea, Passing.noCodeShown] 'kept'
+	for how in [Passing.endingWhereTheBoxDoes, Passing.theWholeOfItsOwnArea, Passing.twoAreas, Passing.twoBoxes, Passing.ownAreaAndAFrameArea, Passing.wordReadFromTheArea, Passing.resultInAnotherArea, Passing.lentIntoAFrameArea, Passing.lentIntoItsOwnArea, Passing.noCodeShown, Passing.errorOfACallInTheArea] 'kept'
 		var p = irProject()
 		var f = passing(p, how: how)
 		markOrigins(f)

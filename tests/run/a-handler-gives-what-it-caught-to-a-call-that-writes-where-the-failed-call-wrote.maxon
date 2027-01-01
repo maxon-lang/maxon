@@ -1,0 +1,153 @@
+// A handler of a call that fails gives what it caught, or what a match bound of it, to a second call, and both calls write the
+// result of the function itself. The second reads its arguments whole, also where the first had written part of its result before it
+// failed, and a call that fills a later field reads what an earlier one gave.
+//> by the error: 0 1 2 3 4 5 / 27 101 102 103 104 105 / 48 101 102 103 104 105
+//> by what it holds: 10 1 2 3 4 5 / 511 501 502 503 504 505 / 12 9 9 9 9 9
+//> by its words: 20 1 2 3 4 5 / 1021 1 2 3 4 1027
+//> after a part: 30 1 2 3 4 5 / 931 101 102 103 104 105
+//> by a value: 40 1 2 3 4 5 / 52 101 102 103 104 105
+//> by an earlier field: 50 51 52 53 54 55 / 255 256 257 258 259 260
+typealias Word = bits(64)
+
+enum Fault implements Error
+	low
+	high
+
+	function weight() returns Word
+		return match self 'fault'
+			low gives 7
+			high gives 18
+		end 'fault'
+	end 'weight'
+end 'Fault'
+
+type Six
+	export let a as Word
+	export let b as Word
+	export let c as Word
+	export let d as Word
+	export let e as Word
+	export let f as Word
+
+	static function of(a Word, b Word) returns Self
+		return Self{a: a, b: b, c: b + 1, d: b + 2, e: b + 3, f: b + 4}
+	end 'of'
+
+	static function ended(a Word, f Word) returns Self
+		return Self{a: a, b: 1, c: 2, d: 3, e: 4, f: f}
+	end 'ended'
+
+	// partly has its first fields written before the last one fails.
+	static function partly(n Word) returns Six throws Fault
+		if n == 999 then return try Self.partly(n - 1)
+		return Self{a: n, b: 1, c: 2, d: 3, e: 4, f: try counted(n)}
+	end 'partly'
+
+	static function shifted(six Six, by Word) returns Six
+		if by == 999 then return Self.shifted(six, by: by - 1)
+		return Self{a: six.f + by, b: six.a + by + 6, c: six.b + by + 6, d: six.c + by + 6, e: six.d + by + 6, f: six.e + by + 6}
+	end 'shifted'
+
+	static function nines(a Word) returns Self
+		return Self{a: a, b: 9, c: 9, d: 9, e: 9, f: 9}
+	end 'nines'
+
+	function text() returns String
+		return "{a} {b} {c} {d} {e} {f}"
+	end 'text'
+end 'Six'
+
+union Refusal implements Error
+	numbered(at Word)
+	worded(six Six)
+	bare
+
+	function message() returns String
+		return "refused"
+	end 'message'
+end 'Refusal'
+
+// Each of these calls itself or one that does, so that none is copied into its caller.
+function tried(n Word) returns Six throws Fault
+	if n == 999 then return try tried(n - 1)
+	if n == 1 then throw Fault.low
+	if n == 2 then throw Fault.high
+	return Six.of(n * 10, b: 1)
+end 'tried'
+
+function refused(n Word) returns Six throws Refusal
+	if n == 999 then return try refused(n - 1)
+	if n == 11 then throw Refusal.numbered(n * 50 - 49)
+	if n == 12 then throw Refusal.bare
+	if n == 21 then throw Refusal.worded(Six.of(n * 50 - 50, b: n + 6))
+	return Six.of(n, b: 1)
+end 'refused'
+
+function counted(n Word) returns Word throws Fault
+	if n == 999 then return try counted(n - 1)
+	if n == 31 then throw Fault.high
+	return n + 5 - 30
+end 'counted'
+
+function ofFault(fault Fault, n Word) returns Six
+	if n == 999 then return ofFault(fault, n: n - 1)
+	return Six.of(fault.weight() + n * 10 + 10, b: 101)
+end 'ofFault'
+
+function ofNumber(at Word, n Word) returns Six
+	if n == 999 then return ofNumber(at, n: n - 1)
+	return Six.of(at + n - 1, b: at)
+end 'ofNumber'
+
+// ofSix reads the last words of what it is given after it has given the first of its own.
+function ofSix(six Six, n Word) returns Six
+	if n == 999 then return ofSix(six, n: n - 1)
+	return Six.ended(six.a + n, f: six.a + six.b)
+end 'ofSix'
+
+function byError(n Word) returns Six
+	return try tried(n) otherwise (fault) 'failed'
+		return ofFault(fault, n: n)
+	end 'failed'
+end 'byError'
+
+function byHeld(n Word) returns Six
+	return try refused(n) otherwise (refusal) 'failed'
+		match refusal 'kind'
+			numbered(at) then return ofNumber(at, n: n)
+			worded(six) then return ofSix(six, n: n)
+			bare then return Six.nines(n)
+		end 'kind'
+	end 'failed'
+end 'byHeld'
+
+function afterAPart(n Word) returns Six
+	return try Six.partly(n) otherwise (fault) 'failed'
+		return Six.of(ofFault(fault, n: n).a + 593, b: 101)
+	end 'failed'
+end 'afterAPart'
+
+function byValue(n Word) returns Six
+	let first = try tried(n - 39) otherwise return Six.of(n, b: 1)
+	return Six.of(first.a + n - 20, b: 101)
+end 'byValue'
+
+type Pair
+	export let one as Six
+	export let two as Six
+
+	static function of(n Word) returns Self
+		return Self{one: Six.of(n, b: n + 1), two: Six.shifted(Six.of(n, b: n + 1), by: 200)}
+	end 'of'
+end 'Pair'
+
+function main() returns ExitCode
+	print("by the error: {byError(0).text()} / {byError(1).text()} / {byError(2).text()}\n")
+	print("by what it holds: {byHeld(10).text()} / {byHeld(11).text()} / {byHeld(12).text()}\n")
+	print("by its words: {byHeld(20).text()} / {byHeld(21).text()}\n")
+	print("after a part: {afterAPart(30).text()} / {afterAPart(31).text()}\n")
+	print("by a value: {byValue(40).text()} / {byValue(42).text()}\n")
+	let pair = Pair.of(50)
+	print("by an earlier field: {pair.one.text()} / {pair.two.text()}\n")
+	return 0
+end 'main'
