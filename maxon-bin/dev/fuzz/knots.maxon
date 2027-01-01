@@ -64,6 +64,10 @@ let knotMainSteps = 8 as Count
 
 let knotExtraSteps = 8 as Count
 
+// knotChurnDepth is how many values deep, one inside another, a churn takes a value over. A churn grows a value where it ends,
+// so without it a value churned again and again grows exponentially, past the interpreter's step limit.
+let knotChurnDepth = 4 as Count
+
 // KnotPlace is one place of a part of a type: the type, the case and the place in it.
 type KnotPlace
 	var part as KnotPart
@@ -446,12 +450,12 @@ type Knots
 		return match part.kind 'kind'
 			partCount gives "kmix({e}, b: s)"
 			partText gives "\"{braced(e)}!\""
-			partDirect gives "kchurn{j}({e}, s: s)"
-			partOption gives "kchurnOpt{j}({e}, s: s)"
-			partTuple gives "kchurnPair{j}({e}, s: s)" if inUnion else "kchurnMaybe{j}({e}, s: s)"
-			partArray gives "kchurnArr{j}({e}, s: s)"
-			partList gives "kchurnList{j}({e}, s: s)"
-			partCell gives "kchurnCell{j}({e}, s: s)"
+			partDirect gives "kchurn{j}({e}, d: d, s: s)"
+			partOption gives "kchurnOpt{j}({e}, d: d, s: s)"
+			partTuple gives "kchurnPair{j}({e}, d: d, s: s)" if inUnion else "kchurnMaybe{j}({e}, d: d, s: s)"
+			partArray gives "kchurnArr{j}({e}, d: d, s: s)"
+			partList gives "kchurnList{j}({e}, d: d, s: s)"
+			partCell gives "kchurnCell{j}({e}, d: d, s: s)"
 		end 'kind'
 	end 'churned'
 
@@ -460,9 +464,10 @@ type Knots
 	function writeChurn(mutates self, i Count)
 		if not self.typeAt(i).isUnion() 'record'
 			self.writePoke(i)
-			self.beginFunction("kchurn{i}", params: "{kwConsumes} x K{i}, s KHash", result: "K{i}")
+			self.beginFunction("kchurn{i}", params: "{kwConsumes} x K{i}, d KDepth, s KHash", result: "K{i}")
+			self.endDeepChurn()
 			self.line("{kwVar} r = x")
-			self.line("kpoke{i}(r, s: s)")
+			self.line("kpoke{i}(r, d: d - 1, s: s)")
 			self.line("{kwIf} s mod 7 == 3 {kwThen} {kwReturn} kmake{i}(1, s: s)")
 			self.line("{kwReturn} r")
 			self.shut("kchurn{i}")
@@ -476,9 +481,9 @@ type Knots
 			for (p, name) in names.enumerated() 'parts'
 				args.push(name.clone() if p == 0 else "{name}: {name}")
 			end 'parts'
-			arms.push("c{c}({names.joined(separator: ", ")}) {kwThen} {kwReturn} karm{i}x{c}({args.joined(separator: ", ")}, s: s)")
+			arms.push("c{c}({names.joined(separator: ", ")}) {kwThen} {kwReturn} karm{i}x{c}({args.joined(separator: ", ")}, d: d - 1, s: s)")
 		end 'cases'
-		self.writeTaker("kchurn{i}", taken: "K{i}", arms: arms)
+		self.writeTaker("kchurn{i}", taken: "K{i}", counted: true, arms: arms)
 		for c in 0 upto self.typeAt(i).cases.count() 'arms'
 			self.writeArm(i, c: c)
 		end 'arms'
@@ -492,6 +497,7 @@ type Knots
 		for p in 0 upto parts.count() 'parts'
 			params.push(self.ownedParam("p{p}", part: parts.get(p), inUnion: true))
 		end 'parts'
+		params.push("d KDepth")
 		params.push("s KHash")
 		self.beginFunction("karm{i}x{c}", params: params.joined(separator: ", "), result: "K{i}")
 		var order = table.placesUpTo(parts.count())
@@ -518,7 +524,7 @@ type Knots
 	// writePoke writes `kpoke{i}`, which changes each field of a record where it lies: drops it for a new value, takes it out
 	// and puts back what it becomes, or changes a copy.
 	function writePoke(mutates self, i Count)
-		self.beginFunction("kpoke{i}", params: "{kwMutates} x K{i}, s KHash", result: "")
+		self.beginFunction("kpoke{i}", params: "{kwMutates} x K{i}, d KDepth, s KHash", result: "")
 		let fields = self.partsOf(i, c: 0)
 		for f in 0 upto fields.count() 'fields'
 			let part = fields.get(f).clone()
@@ -543,11 +549,11 @@ type Knots
 	// standing in its place meanwhile, or of a copy, so that the old value is dropped by the assignment.
 	function writeRefill(mutates self, place String, f Count, takes bool, placeholder String, churned String, copied String)
 		if not takes 'copy'
-			self.line("{place} = {churned}({copied}, s: s)")
+			self.line("{place} = {churned}({copied}, d: d, s: s)")
 			return
 		end 'copy'
 		self.line("{kwLet} was{f} = exchange({place}, value: {placeholder})")
-		self.line("{place} = {churned}(was{f}, s: s)")
+		self.line("{place} = {churned}(was{f}, d: d, s: s)")
 	end 'writeRefill'
 
 	// writeHelpers writes the functions that make, read and take over the parts of the kind of the type t.
@@ -571,9 +577,16 @@ type Knots
 		self.shut(name)
 	end 'writeReader'
 
-	// writeTaker writes a function that takes a value of the type taken over by the arms of a match of it.
-	function writeTaker(mutates self, name String, taken String, arms StringList)
-		self.beginFunction(name, params: "{kwConsumes} x {taken}, s KHash", result: taken)
+	// endDeepChurn writes what gives a value back as it is once a churn is as deep in it as it goes.
+	function endDeepChurn(mutates self)
+		self.line("{kwIf} d == 0 {kwThen} {kwReturn} x")
+	end 'endDeepChurn'
+
+	// writeTaker writes a function that takes a value of the type taken over by the arms of a match of it. A counted one is a
+	// churn's step into a value, which its arms count in the depth they pass on.
+	function writeTaker(mutates self, name String, taken String, counted bool, arms StringList)
+		self.beginFunction(name, params: "{kwConsumes} x {taken}, d KDepth, s KHash", result: taken)
+		if counted then self.endDeepChurn()
 		self.writeMatch("{kwMatch} {kwConsumes} x", arms: arms)
 		self.shut(name)
 	end 'writeTaker'
@@ -593,7 +606,7 @@ type Knots
 		self.line("{kwReturn} Option.some(kmake{t}(d, s: s))")
 		self.shut("kmakeOpt{t}")
 		self.writeReader("kdigOpt{t}", read: "KOpt{t}", arms: ["some(v) {kwGives} kdig{t}(v)", "none {kwGives} 2 {kwAs} KHash"])
-		self.writeTaker("kchurnOpt{t}", taken: "KOpt{t}", arms: ["some(v) {kwThen} {kwReturn} Option.some(kchurn{t}(v, s: s))", "none {kwThen} {kwReturn} kmakeOpt{t}(1, s: s)"])
+		self.writeTaker("kchurnOpt{t}", taken: "KOpt{t}", counted: false, arms: ["some(v) {kwThen} {kwReturn} Option.some(kchurn{t}(v, d: d, s: s))", "none {kwThen} {kwReturn} kmakeOpt{t}(1, s: s)"])
 	end 'writeOptionHelpers'
 
 	function writePairHelpers(mutates self, t Count, inUnion bool)
@@ -605,9 +618,9 @@ type Knots
 			type_ = "KPair{t}"
 			second = "kchurn{t}"
 		end 'payload'
-		self.beginFunction(name, params: "{kwConsumes} x {type_}, s KHash", result: type_)
+		self.beginFunction(name, params: "{kwConsumes} x {type_}, d KDepth, s KHash", result: type_)
 		self.line("{kwLet} (n, v) = x")
-		self.line("{kwReturn} (kmix(n, b: s), {second}(v, s: s))")
+		self.line("{kwReturn} (kmix(n, b: s), {second}(v, d: d, s: s))")
 		self.shut(name)
 	end 'writePairHelpers'
 
@@ -627,7 +640,7 @@ type Knots
 		self.shut(walk)
 		self.line("{kwReturn} n")
 		self.shut("kdigArr{t}")
-		self.beginFunction("kchurnArr{t}", params: "{kwConsumes} x KArr{t}, s KHash", result: "KArr{t}")
+		self.beginFunction("kchurnArr{t}", params: "{kwConsumes} x KArr{t}, d KDepth, s KHash", result: "KArr{t}")
 		self.line("{kwVar} r = x")
 		let empty = self.label()
 		self.open("{kwIf} r.count() == 0 '{empty}'")
@@ -635,7 +648,7 @@ type Knots
 		self.line("{kwReturn} r")
 		self.shut(empty)
 		self.line("{kwLet} last = r.pop()")
-		self.line("{kwLet} done = kchurn{t}(last, s: s)")
+		self.line("{kwLet} done = kchurn{t}(last, d: d, s: s)")
 		let front = self.label()
 		self.open("{kwIf} s mod 2 == 0 '{front}'")
 		self.line("{kwVar} q = KArr{t}.create(0)")
@@ -654,7 +667,7 @@ type Knots
 		self.line("{kwReturn} KList{t}.more(kmake{t}(d - 1, s: s), tail: kmakeList{t}(d - 1, s: kmix(s, b: 8)))")
 		self.shut("kmakeList{t}")
 		self.writeReader("kdigList{t}", read: "KList{t}", arms: ["done {kwGives} 4 {kwAs} KHash", "more(head, tail) {kwGives} kmix(kdig{t}(head), b: kdigList{t}(tail))"])
-		self.writeTaker("kchurnList{t}", taken: "KList{t}", arms: ["done {kwThen} {kwReturn} kmakeList{t}(2, s: s)", "more(head, tail) {kwThen} {kwReturn} KList{t}.more(kchurn{t}(head, s: s), tail: tail)"])
+		self.writeTaker("kchurnList{t}", taken: "KList{t}", counted: false, arms: ["done {kwThen} {kwReturn} kmakeList{t}(2, s: s)", "more(head, tail) {kwThen} {kwReturn} KList{t}.more(kchurn{t}(head, d: d, s: s), tail: tail)"])
 	end 'writeListHelpers'
 
 	function writeCellHelpers(mutates self, t Count)
@@ -670,12 +683,12 @@ type Knots
 		self.beginFunction("kdigCell{t}", params: "x KCell{t}", result: "KHash")
 		self.line("{kwReturn} kmix(kdig{t}(x.item), b: kdigNext{t}(x.next))")
 		self.shut("kdigCell{t}")
-		self.beginFunction("kchurnCell{t}", params: "{kwConsumes} x KCell{t}, s KHash", result: "KCell{t}")
+		self.beginFunction("kchurnCell{t}", params: "{kwConsumes} x KCell{t}, d KDepth, s KHash", result: "KCell{t}")
 		self.line("{kwVar} r = x")
 		self.line("{kwLet} was = exchange(r.next, value: Option.none {kwAs} KNext{t})")
 		self.line("{kwIf} s mod 2 == 0 {kwThen} {kwReturn} KCell{t}.of(kmake{t}(1, s: s), next: was)")
 		self.line("r.next = was")
-		self.line("r.item = kchurn{t}(r.item.clone(), s: s)")
+		self.line("r.item = kchurn{t}(r.item.clone(), d: d, s: s)")
 		self.line("{kwReturn} r")
 		self.shut("kchurnCell{t}")
 	end 'writeCellHelpers'
@@ -707,11 +720,11 @@ type Knots
 		let s = self.rng.pick(1000)
 		let a = "a{i}"
 		let step = self.rng.pick(9)
-		if step == 0 then self.line("{a} = kchurn{i}({a}, s: {s})")
+		if step == 0 then self.line("{a} = kchurn{i}({a}, d: {knotChurnDepth}, s: {s})")
 		if step == 1 'copy'
 			let copy = self.label()
 			self.line("{kwLet} {copy} = {a}.clone()")
-			self.line("{a} = kchurn{i}({a}, s: {s})")
+			self.line("{a} = kchurn{i}({a}, d: {knotChurnDepth}, s: {s})")
 			self.line(printed("kdig{i}({copy})"))
 		end 'copy'
 		if step == 2 'take'
@@ -726,7 +739,7 @@ type Knots
 			self.line("{a} = kept{i}.pop()")
 			self.shut(found)
 		end 'back'
-		if step == 5 then self.line("{a} = kchurn{i}(b{i}.clone(), s: {s})")
+		if step == 5 then self.line("{a} = kchurn{i}(b{i}.clone(), d: {knotChurnDepth}, s: {s})")
 		if step == 6 'frozen'
 			let shared = self.label()
 			self.line("{kwLet} {shared} = freeze({a}.clone())")
@@ -738,7 +751,7 @@ type Knots
 			self.line("{a} = b{i}")
 			self.line("b{i} = {spare}")
 		end 'swap'
-		if step == 8 then self.line("{a} = kchurn{i}({a}.clone(), s: {s})" if self.typeAt(i).isUnion() else "kpoke{i}({a}, s: {s})")
+		if step == 8 then self.line("{a} = kchurn{i}({a}.clone(), d: {knotChurnDepth}, s: {s})" if self.typeAt(i).isUnion() else "kpoke{i}({a}, d: {knotChurnDepth}, s: {s})")
 		self.line(printed("kdig{i}({a})"))
 	end 'writeStep'
 end 'Knots'

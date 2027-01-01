@@ -133,15 +133,28 @@ end 'RealWhole'
 
 typealias RealWholes = Array with RealWhole
 
-// RealRange is a range as it is declared: its ends as they are written, and the numbers that they are.
+// RealRange is a range as it is declared: its ends as they are written, and the outermost floats that they hold. One that
+// holds from the format's least float to its greatest is of every float, however its ends are written, so a conversion into
+// it cannot fail.
 type RealRange
 	var lowest as RealGiven
 	var highest as RealGiven
+	var bottom as Count
+	var top as Count
 	var full as bool
 
-	static function make(consumes lowest RealGiven, consumes highest RealGiven, full bool) returns Self
-		return Self{lowest: lowest, highest: highest, full: full}
-	end 'make'
+	static function between(format RealFormat, consumes lowest RealGiven, consumes highest RealGiven) returns Self
+		let bottom = format.firstAtLeast(writtenEnd(format, limit: lowest))
+		let top = format.lastAtMost(writtenEnd(format, limit: highest))
+		let full = bottom == format.opposite(format.greatest()) and top == format.greatest()
+		return Self{lowest: lowest, highest: highest, bottom: bottom, top: top, full: full}
+	end 'between'
+
+	// every is the range whose ends are written as the limits of a float type.
+	static function every(format RealFormat, limit String) returns Self
+		let bottom = format.opposite(format.greatest())
+		return Self{lowest: RealGiven.make("{limit}.min", pattern: bottom), highest: RealGiven.make("{limit}.max", pattern: format.greatest()), bottom: bottom, top: format.greatest(), full: true}
+	end 'every'
 end 'RealRange'
 
 // RealTaken is what a function of places prints for one float: its line where the range holds the float.
@@ -515,7 +528,7 @@ type RealProgram
 		if self.rng.chance(realFullPercent) 'full'
 			let limit = "f64" if self.format == RealFormat.binary64 or self.rng.chance(halfTheTime) else "f32"
 			self.took("a range of every float")
-			return RealRange.make(RealGiven.make("{limit}.min", pattern: self.format.opposite(self.format.greatest())), highest: RealGiven.make("{limit}.max", pattern: self.format.greatest()), full: true)
+			return RealRange.every(self.format, limit: limit)
 		end 'full'
 		self.took("a range of some floats")
 		var lowest = self.literal()
@@ -526,16 +539,15 @@ type RealProgram
 			lowest = highest.clone()
 			highest = first
 		end 'turned'
-		let first = self.format.firstAtLeast(writtenEnd(self.format, limit: lowest))
-		let last = self.format.lastAtMost(writtenEnd(self.format, limit: highest))
-		if self.format.compared(SideComparison.less, a: first, b: last) then return RealRange.make(lowest, highest: highest, full: false)
-		return RealRange.make(RealGiven.make("0.0", pattern: 0), highest: RealGiven.make("0.1", pattern: self.format.ofLiteral("0.1")), full: false)
+		let some = RealRange.between(self.format, lowest: lowest, highest: highest)
+		if self.format.compared(SideComparison.less, a: some.bottom, b: some.top) then return some
+		return RealRange.between(self.format, lowest: RealGiven.make("0.0", pattern: 0), highest: RealGiven.make("0.1", pattern: self.format.ofLiteral("0.1")))
 	end 'range'
 
 	// takenBeside is a float at an end of a range or the one on either side of it, or any.
 	function takenBeside(mutates self, range RealRange) returns RealGiven
 		if not self.rng.chance(realOutward) or range.full then return self.argument()
-		let last = self.format.firstAtLeast(writtenEnd(self.format, limit: range.lowest)) if self.rng.chance(halfTheTime) else self.format.lastAtMost(writtenEnd(self.format, limit: range.highest))
+		let last = range.bottom if self.rng.chance(halfTheTime) else range.top
 		let pattern = nudged(self.rng, value: last)
 		return spelledFloat(self.format, pattern: pattern if self.format.isFinite(pattern) else last, spelling: RealSpelling.shortest)
 	end 'takenBeside'

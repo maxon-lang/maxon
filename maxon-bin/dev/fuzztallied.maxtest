@@ -1,5 +1,5 @@
-// The tallied form of a program counts each coverage point by running it under the interpreter. That its counts are those of a
-// coverage build of the program as written is fuzztallied.manual.maxtest's.
+// The tallied form of a program counts each coverage point by running it under the interpreter. That its points are those of a
+// coverage build for its target is held here, and that its counts are those of one is fuzztallied.manual.maxtest's.
 
 // TalliedRun is a program that was tallied, and what the run of its tallied form came to.
 type TalliedRun
@@ -37,7 +37,7 @@ end 'coveringRuntime'
 
 // talliedRun runs source and its tallied form, which must print and end alike.
 function talliedRun(options FuzzOptions, source String) returns TalliedRun
-	let program = dev.fuzz.talliedProgram(source)
+	let program = dev.fuzz.talliedProgram(source, target: options.base.target)
 	let written = userRun(options, source: source, form: "written")
 	let outcome = userRun(options, source: program.source, form: "tallied")
 	let run = program.read(outcome.stderr)
@@ -115,7 +115,7 @@ test 'a trap part way leaves the tallies of what ran before it, and the program 
 end 'a trap part way leaves the tallies of what ran before it, and the program says on standard error what it said'
 
 test 'a difference is told by its line, its kind and both counts'
-	let program = dev.fuzz.talliedProgram(branchesProgram)
+	let program = dev.fuzz.talliedProgram(branchesProgram, target: ast.Target.host())
 	let run = program.read("~tally:0~its own")
 	table.assertEqStr(run.stderr, expected: "its own", label: "the program's standard error")
 	var image = mxdbg.mxcovHeader(program.points.count())
@@ -127,3 +127,42 @@ test 'a difference is told by its line, its kind and both counts'
 	let data = try mxdbg.MxcovData.parse(image) otherwise panic("fuzz: a count file of zeros does not read")
 	table.assertEqStr(tallyDifferences(program, run: run, data: data).joined(separator: "\n"), expected: "line 2, statement: tallied 1, counted 0", label: "the differences")
 end 'a difference is told by its line, its kind and both counts'
+
+// targetedProgram has one coverage point more on arm64 than elsewhere and one more on Linux than elsewhere.
+let targetedProgram = "function main() returns ExitCode\n\t#if arch(arm64)\n\t\tprint(\"arm64\\n\")\n\t\tprint(\"arm64\\n\")\n\t#endif\n\t#if os(linux)\n\t\tprint(\"linux\\n\")\n\t#endif\n\treturn 0\nend 'main'\n"
+
+// countersBuiltFor is how many counters a coverage build of source for target has, as its sidecar says. Nothing runs it, so
+// the target may be another than the host's.
+function countersBuiltFor(options FuzzOptions, source String, target ast.Target) returns Count
+	var build = driver.testOptions(options.base)
+	build.target = target.clone()
+	build.coverage = true
+	build.debugInfo = true
+	var built = try builtTemporarily(driver.SharedRuntime.none(build.scratches), program: dev.fuzz.GeneratedProgram.oneFile(source.clone()), options: build) otherwise panic("fuzz: no place for an executable")
+	if let errors = try built.build.errors() 'unbuilt'
+		panic("fuzz: the coverage build refuses the program: {errors}")
+	end 'unbuilt'
+	let counters = match consumes driver.loadSidecar(built.exe) 'sidecar'
+		loaded(reader, _) gives reader.coveragePointCount()
+		refused(reason) panic("fuzz: the sidecar of the coverage build is refused: {reason}")
+	end 'sidecar'
+	built.remove()
+	return counters
+end 'countersBuiltFor'
+
+// requireTalliedFor requires that the program is tallied for target with the points of its executable for it. One test holds one
+// target: a process builds one temporary executable at a time.
+function requireTalliedFor(target ast.Target)
+	var process = driver.TestProcess.start()
+	let points = dev.fuzz.talliedProgram(targetedProgram, target: target).points.count()
+	table.assertEqStr("{points}", expected: "{countersBuiltFor(talliedOptions(process), source: targetedProgram, target: target)}", label: "the points of the program for {target.name()}")
+	process.ended()
+end 'requireTalliedFor'
+
+test 'a program is tallied for arm64-linux with the points of its executable for it'
+	requireTalliedFor(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
+end 'a program is tallied for arm64-linux with the points of its executable for it'
+
+test 'a program is tallied for x64-linux with the points of its executable for it'
+	requireTalliedFor(ast.Target.linuxX64())
+end 'a program is tallied for x64-linux with the points of its executable for it'

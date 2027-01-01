@@ -816,7 +816,7 @@ end 'every read, result and collection of a fallback, and everything an interfac
 test 'a program awaited at once is the direct program with its calls written awaited'
 	for seed in 1 to 50 'seeds'
 		let direct = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0))
-		let awaited = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.awaited)
+		let awaited = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.awaited(ast.Target.host()))
 		if awaited.source == direct.source then panic("fuzz: seed {seed} writes no call awaited")
 		if awaited.source.split("\n").count() != direct.source.split("\n").count() then panic("fuzz: seed {seed} moves its lines when its calls are awaited")
 		if awaited.source.split("{kwAwait} {kwAsync} ").count() <= direct.source.split("{kwAwait} {kwAsync} ").count() then panic("fuzz: seed {seed} writes no call awaited")
@@ -831,7 +831,7 @@ function awaitedInCase(program OwnershipProgram, unit OwnershipCase, written Str
 	for _ in 1 upto unit.firstLine() 'before'
 		source = "{source}\n"
 	end 'before'
-	let formed = awaitedProgram("{source}{written}", cases: program.cases)
+	let formed = awaitedProgram("{source}{written}", cases: program.cases, target: ast.Target.host())
 	let awaits = "{kwAwait} {kwAsync} "
 	for call in direct 'direct'
 		if formed.source.split("{awaits}{call}").count() != 1 then panic("fuzz: {call} is written awaited:\n{formed.source}")
@@ -1320,8 +1320,8 @@ test 'the branched forms choose between each call and its calmed twin, in either
 	var awaited = StringList.create(0)
 	for seed in 1 to 100 'seeds'
 		let direct = ownershipProgramOf(seed)
-		let branched = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched)
-		let started = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branchedAwaited)
+		let branched = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched(ast.Target.host()))
+		let started = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branchedAwaited(ast.Target.host()))
 		if branched.source == direct.source then panic("fuzz: seed {seed} writes no call branched")
 		for program in [branched.clone(), started.clone()] 'forms'
 			if program.cases.count() != direct.cases.count() then panic("fuzz: seed {seed} draws two counts of cases")
@@ -1347,18 +1347,18 @@ end 'the branched forms choose between each call and its calmed twin, in either 
 test 'a call that the branched forms leave unformed is written as the direct program writes it'
 	for seed in 1 to 20 'seeds'
 		let direct = ownershipProgramOf(seed)
-		let branched = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched)
+		let branched = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched(ast.Target.host()))
 		var every = project.CountList.create(0)
 		for call in branched.chosen 'calls'
 			every.push(call.id)
 		end 'calls'
 		// A call inside one left as written may be written branched in its turn.
-		var left = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched, unformed: every)
+		var left = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched(ast.Target.host()), unformed: every)
 		while left.chosen.count() > 0 'inner'
 			for call in left.chosen 'calls'
 				every.push(call.id)
 			end 'calls'
-			left = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched, unformed: every)
+			left = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: OwnershipForm.branched(ast.Target.host()), unformed: every)
 		end 'inner'
 		if left.source != direct.source then panic("fuzz: seed {seed} writes an unformed call branched")
 	end 'seeds'
@@ -1376,11 +1376,11 @@ test 'the branched forms of a program parse where a call of one goes on over lin
 		seeds.push(seed)
 	end 'first'
 	for seed in seeds 'seeds'
-		for form in [OwnershipForm.branched, OwnershipForm.branchedAwaited] 'forms'
+		for form in [OwnershipForm.branched(ast.Target.host()), OwnershipForm.branchedAwaited(ast.Target.host())] 'forms'
 			let source = generateOwnership(seed, library: ownershipTestLibrary(), calmed: project.CountList.create(0), form: form).source.clone()
-			match consumes syntax.parseFile(0 as diag.ModuleID, path: "formed.maxon", text: source, everyBranch: false) 'parsed'
+			match consumes syntax.parseFile(0 as diag.ModuleID, path: "formed.maxon", text: source.clone(), reading: syntax.FileReading.targetBranches(ast.Target.host())) 'parsed'
 				ok(_) then continue 'forms'
-				err(_, _) then panic("fuzz: seed {seed} writes a program of the form {form.name} that does not parse")
+				err(_, _) then panic("fuzz: seed {seed} writes a branched program that does not parse:\n{source}")
 				recovered(_, _) then panic("fuzz: a parse that does not recover recovered")
 			end 'parsed'
 		end 'forms'

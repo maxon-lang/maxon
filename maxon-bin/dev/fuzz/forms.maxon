@@ -5,12 +5,13 @@
 // match of starts, which takes and refuses what the branched form does and gives the same. The compiler's parser finds the
 // calls.
 
-// OwnershipForm is how a program of the ownership generator writes the calls of its cases.
-export enum OwnershipForm
+// OwnershipForm is how a program of the ownership generator writes the calls of its cases. A form that writes them over
+// reads the program for target, the one it is built and run for.
+export union OwnershipForm
 	direct
-	awaited
-	branched
-	branchedAwaited
+	awaited(target ast.Target)
+	branched(target ast.Target)
+	branchedAwaited(target ast.Target)
 end 'OwnershipForm'
 
 // FormDifference is a documented difference of 'await async f(x)' from 'f(x)', with its reason: the table of what the awaited
@@ -130,8 +131,8 @@ let tab = 9 as Byte
 
 // awaitedProgram writes source with the calls of its cases awaited. A source that does not parse is left as it is, for the
 // check to refuse.
-function awaitedProgram(source String, cases OwnershipCases) returns AwaitedProgram
-	return match consumes syntax.parseFile(formedModule, path: "formed.maxon", text: source.clone(), everyBranch: false) 'parsed'
+function awaitedProgram(source String, cases OwnershipCases, target ast.Target) returns AwaitedProgram
+	return match consumes syntax.parseFile(formedModule, path: "formed.maxon", text: source.clone(), reading: syntax.FileReading.targetBranches(target.clone())) 'parsed'
 		ok(m) gives formedProgram(source, m: m, cases: cases)
 		recovered(_, _) gives AwaitedProgram.make(source.clone(), meetings: FormMeetings.create(0))
 		err(_, _) gives AwaitedProgram.make(source.clone(), meetings: FormMeetings.create(0))
@@ -767,8 +768,8 @@ end 'BranchedProgram'
 // branchedProgram writes source with the calls of its cases branched, their twins taken from calmedSource, the program with
 // every case calmed, and with awaits in the awaited form. The calls numbered in unformed stay as written. Both forms draw the
 // same choices, from the seed and the case.
-function branchedProgram(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList, awaits bool) returns BranchedProgram
-	let calls = branchedCalls(source, calmedSource: calmedSource, cases: cases, seed: seed, unformed: unformed, awaits: awaits)
+function branchedProgram(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList, awaits bool, target ast.Target) returns BranchedProgram
+	let calls = branchedCalls(source, calmedSource: calmedSource, cases: cases, seed: seed, unformed: unformed, awaits: awaits, target: target)
 	var writer = BranchWriter.make(source.clone(), calls: calls, awaits: awaits)
 	var shifts = LineShifts.create(0)
 	let written = writer.written(0, to: source.byteLength(), first: 0, shifts: shifts)
@@ -813,9 +814,9 @@ end 'movedCases'
 
 // branchedCalls are the calls to write branched, the outer of two that start together first. A call that meets a
 // FormDifference stays as written: the awaited form holds those.
-function branchedCalls(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList, awaits bool) returns BranchedCalls
-	let m = generatedModule(source)
-	let twins = callTwins(calmedSource)
+function branchedCalls(source String, calmedSource String, cases OwnershipCases, seed Count, unformed project.CountList, awaits bool, target ast.Target) returns BranchedCalls
+	let m = generatedModule(source, target: target)
+	let twins = callTwins(calmedSource, target: target)
 	let callees = formCallees(source, m: m)
 	var out = BranchedCalls.create(0)
 	var rng = Rand.new(seed)
@@ -890,16 +891,17 @@ function drawLevels(mutates rng Rand, lined bool) returns ChoiceLevels
 	return levels
 end 'drawLevels'
 
-function generatedModule(source String) returns ast.ParsedModule
-	return match consumes syntax.parseFile(formedModule, path: "formed.maxon", text: source.clone(), everyBranch: false) 'parsed'
+// generatedModule is a generated program as a build of it for target reads it.
+function generatedModule(source String, target ast.Target) returns ast.ParsedModule
+	return match consumes syntax.parseFile(formedModule, path: "formed.maxon", text: source.clone(), reading: syntax.FileReading.targetBranches(target.clone())) 'parsed'
 		ok(m) gives m
 		recovered(_, _) gives panic("fuzz: a generated program does not parse")
 		err(_, _) gives panic("fuzz: a generated program does not parse")
 	end 'parsed'
 end 'generatedModule'
 
-function callTwins(calmedSource String) returns CallTwins
-	let m = generatedModule(calmedSource)
+function callTwins(calmedSource String, target ast.Target) returns CallTwins
+	let m = generatedModule(calmedSource, target: target)
 	var out = CallTwins.create(0)
 	for f in declaredFunctions(m) 'functions'
 		for node in functionNodes(m.tree, f: f) 'nodes'
