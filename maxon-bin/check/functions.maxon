@@ -311,13 +311,20 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	end 'badParams'
 	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
 	if not failedSince(errs, mark: mark) then queueSignature(c, p: p, ms: ms, params: f.params, specs: specs, returnsRef: f.returnsRef, ret: ret, places: SignaturePlaces.of(p, ms: ms, f: f, nt: nt, specs: specs, ret: ret))
-	var err = ast.failedType if failedSince(errs, mark: mark) else errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, requirement: false, selfTy: selfTy, errs: errs)
+	var thrown = Thrown.nothing
+	if f.throwsRef != 0 and not failedSince(errs, mark: mark) 'clause'
+		thrown = Thrown.raises(try errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, requirement: false, selfTy: selfTy, errs: errs) otherwise panic("check: a clause that is no requirement's names an error or is refused"))
+	end 'clause'
 	ms.funcs.openEntry(fid).setParams(specs)
 	if failedSince(errs, mark: mark) then return
 	if f.testName != "" and f.throwsRef == 0 and p.library.isLoaded() 'testFailure'
-		err = try requiredLibraryType(c, p: p, ms: ms, off: off, row: ast.LibraryDecl.testFailure, errs: errs) otherwise return
+		let failure = try requiredLibraryType(c, p: p, ms: ms, off: off, row: ast.LibraryDecl.testFailure, errs: errs) otherwise return
+		thrown = Thrown.raises(failure)
 	end 'testFailure'
-	if isForeign then err = try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.foreignError) otherwise return
+	if isForeign 'foreign'
+		let failure = try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.foreignError) otherwise return
+		thrown = Thrown.raises(failure)
+	end 'foreign'
 	let result = ast.parseResultConv(f.resultMode)
 	ms.funcs.openEntry(fid).result = result
 	// Of the result the header declares, which a deferring message answers through its Reply.
@@ -326,14 +333,17 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	if defersReply(c, p: p, ms: ms, f: f, fid: fid, nt: nt, ret: ret) 'deferred'
 		// Its senders await what the header declares; the function itself answers through its Reply.
 		ms.funcs.openEntry(fid).facts.deferral = ast.Deferral.deferred(ret)
-		if err != ast.noType then ms.funcs.openEntry(fid).facts.deferredError = ast.DeferredError.declared(err)
+		if let error = try thrown.error() 'declared'
+			ms.funcs.openEntry(fid).facts.deferredError = ast.DeferredError.declared(error)
+		end 'declared'
 		ms.funcs.openEntry(fid).retTy = p.builtins.voidTy
-		ms.funcs.openEntry(fid).errTy = ast.noType
 	end 'deferred' else 'plain'
 		ms.funcs.openEntry(fid).retTy = ret
-		ms.funcs.openEntry(fid).errTy = err
-		let errBrand = brandOfTypeRef(p, ms: ms, tr: f.throwsRef, t: err)
-		ms.funcs.openEntry(fid).errBrand = errBrand
+		if let error = try thrown.error() 'throws'
+			ms.funcs.openEntry(fid).errTy = error
+			let errBrand = brandOfTypeRef(p, ms: ms, tr: f.throwsRef, t: error)
+			ms.funcs.openEntry(fid).errBrand = errBrand
+		end 'throws'
 	end 'plain'
 	if f.clauseWord != "" then placePolicy(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
 	declared.push(fid)
