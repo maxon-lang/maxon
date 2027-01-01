@@ -53,12 +53,31 @@ export function isFactoryBody(tree Tree, body FuncBody) returns bool
 	return not writesCode(tree, e: literal)
 end 'isFactoryBody'
 
-// isLiteralFactory is whether a function is a literal factory, by its signature (hasFactorySignature) and its body
-// (isFactoryBody), as a stage that is lent its module's tree asks.
+// FactoryShape is what the signature and the body of a function make of it as a literal factory.
+export union FactoryShape
+	other
+	// unread has a literal factory's signature and a body that the parser refused, whose shape nobody knows.
+	unread
+	// literal is the record literal that a literal factory returns, whose fields run no code.
+	literal(module diag.ModuleID, node NodeID)
+end 'FactoryShape'
+
+// factoryShape is the FactoryShape of fn, as a stage that is lent its module's tree asks.
+export function factoryShape(p Project, ms ModuleState, fn FuncID) returns FactoryShape
+	if not hasFactorySignature(p, ms: ms, fn: fn) then return FactoryShape.other
+	if parserRefusedBody(p, ms: ms, fn: fn) then return FactoryShape.unread
+	let (module, literal) = try shownFactory(p, ms: ms, f: fn) otherwise return FactoryShape.other
+	if writesCode(treeOf(p, ms: ms, module: module), e: literal) then return FactoryShape.other
+	return FactoryShape.literal(module, node: literal)
+end 'factoryShape'
+
+// isLiteralFactory is whether fn is a literal factory whose literal is read (FactoryShape.literal).
 export function isLiteralFactory(p Project, ms ModuleState, fn FuncID) returns bool
-	if not hasFactorySignature(p, ms: ms, fn: fn) then return false
-	let (module, literal) = try shownFactory(p, ms: ms, f: fn) otherwise return false
-	return not writesCode(treeOf(p, ms: ms, module: module), e: literal)
+	return match factoryShape(p, ms: ms, fn: fn) 'shape'
+		literal(_, _) gives true
+		other or
+		unread gives false
+	end 'shape'
 end 'isLiteralFactory'
 
 // parserRefusedBody is whether a syntax error refused the body of the function fn, or of the generic function that it is an
@@ -70,18 +89,18 @@ export function parserRefusedBody(p Project, ms ModuleState, fn FuncID) returns 
 end 'parserRefusedBody'
 
 // refusedBody is whether an error refused the function fn: its signature, its body as the parser read it, or as its module
-// checked it. typing is the reader's own module's. A stage before verify sees no body of another module checked.
+// checked it (Typing.erredBodies). An error of the ownership pass, which runs after the ranges that ask, refuses nothing here.
+// typing is the reader's own module's. A stage before verify sees no body of another module checked.
 export function refusedBody(p Project, ms ModuleState, typing Typing, fn FuncID) returns bool
 	let origin = funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
 	if entry.refused or parserRefusedBody(p, ms: ms, fn: origin) then return true
-	if entry.module == typing.module then return typing.unsoundBodies.has(origin as Count)
-	return entry.module != diag.stdlibID and p.typingAt(modIndex(entry.module)).unsoundBodies.has(origin as Count)
+	if entry.module == typing.module then return typing.erredBodies.has(origin as Count)
+	return entry.module != diag.stdlibID and p.typingAt(modIndex(entry.module)).erredBodies.has(origin as Count)
 end 'refusedBody'
 
-// factoryLiteral is the record literal that fn returns, and its module: the one door to the literal of a literal factory for a
-// reader of its fields. It misses where fn returns none, and where an error refused fn (refusedBody): such a literal may name
-// what its record lacks.
+// factoryLiteral is the record literal that fn returns, and its module, for a reader of its fields. It misses where fn returns
+// none, and where an error refused fn (refusedBody): such a literal may name what its record lacks.
 export function factoryLiteral(p Project, ms ModuleState, typing Typing, fn FuncID) returns (diag.ModuleID, NodeID) throws Miss
 	let (module, literal) = try shownFactory(p, ms: ms, f: fn)
 	if refusedBody(p, ms: ms, typing: typing, fn: fn) then throw Miss.notFound

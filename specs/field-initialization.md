@@ -795,3 +795,37 @@ end 'main'
 ```maxoncstderr
 error E2010: nodes/<fragment>:9:23: Expected '}' but got '\n'
 ```
+
+<!-- test: error.an-owner-stores-what-a-function-with-a-refused-statement-returns -->
+A function that is no literal factory is judged by its syntax whether an error refused it or not: a store of what it
+returns into an owner of keys stays unproven.
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+type Node
+	export var key as NodeKey
+
+	static function make(key NodeKey) returns Self
+		print("made {nope}")
+		return Self{key: key}
+	end 'make'
+end 'Node'
+
+type Tree
+	export var nodes as Table with (NodeKey, Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(Node.make(5 as NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: <fragment>:8:16: Undefined variable 'nope'
+error E3057: <fragment>:23:18: 't.nodes.push(Node.make(5 as NodeKey))' stores 'Node.make(5 as NodeKey)' in 't', which holds only keys of its table 't.nodes', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try t.nodes.check(k)' that leaves on a failure, and where it is read out of 't'; convert it with 'try t.nodes.check(Node.make(5 as NodeKey))'
+```

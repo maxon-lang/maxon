@@ -480,7 +480,7 @@ function judgeNeverReached(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	var found = UnreachedByStart.new()
 	for i in c.recordedBlocks.inKeyOrder() 'blocks'
 		let fn = c.recordedBlocks.valueAt(i).fn
-		if c.typing.unsoundBodies.has(fn as Count) then continue 'blocks'
+		if c.typing.isUnclean(fn) then continue 'blocks'
 		let body = try c.recordedBlocks.keyAt(i) as diag.U32 otherwise panic("check: a list of statements past what a tree names")
 		let leaving = leavingForGood(c, p: p, ms: ms, body: body, owner: c.recordedBlocks.valueAt(i).owner)
 		if leaving.isEmpty() then continue 'blocks'
@@ -630,14 +630,16 @@ function quotedAfter(label String) returns String
 	return "" if label == "" else " '{label}'"
 end 'quotedAfter'
 
-// noteUncleanBodies completes, in a lint (Checker.lints), ast.Typing.unsoundBodies, none of which a lint past a failure of the
-// check lowers (ir.hasSoundBody): the functions that the verify's errors since mark stand in, and every other one whose body
-// the passes that follow values did not read (owned).
+// noteUncleanBodies fills, in a lint (Checker.lints), ast.Typing.uncleanBodies: the functions that the verify's errors since
+// mark stand in, and every other one whose body the passes that follow values did not read (owned).
 function noteUncleanBodies(mutates state ModuleState, p ast.Project, owned ast.FuncIDList, errs diag.ErrorList, mark Count)
 	if not state.checker.lints then return
 	if failedSince(errs, mark: mark) 'verified'
 		noteErrorSites(state, errs: errs, mark: mark)
+		// noteUnsoundSites files into erredBodies, which what it finds past the ranges must not reach.
+		let erred = state.checker.typing.erredBodies.clone()
 		noteUnsoundSites(state.checker, p: p, ms: state.unit)
+		state.checker.typing.uncleanBodies = exchange(state.checker.typing.erredBodies, value: erred)
 	end 'verified'
 	if owned.count() == state.functions.count() then return
 	var read = BoolIntMap.new()
@@ -645,24 +647,24 @@ function noteUncleanBodies(mutates state ModuleState, p ast.Project, owned ast.F
 		read.insert(f as Count, value: true)
 	end 'owned'
 	for f in state.functions 'functions'
-		if not read.has(f as Count) then state.checker.typing.unsoundBodies.insert(f as Count, value: true)
+		if not read.has(f as Count) then state.checker.typing.uncleanBodies.insert(f as Count, value: true)
 	end 'functions'
 end 'noteUncleanBodies'
 
 // soundBodies is functions, every one where every, and otherwise those the passes that follow values may read: a body that the
 // check, and the range analysis before the ownership pass, found no error in, of its own or a consequence of one elsewhere
-// (ast.Typing.unsoundBodies), of a function whose signature no error refused, and whose locals each have a type that no error
+// (ast.Typing.erredBodies), of a function whose signature no error refused, and whose locals each have a type that no error
 // refused. Such a body reaches nothing an error refused, so the passes judge it as they judge a body of a module with no error.
 function soundBodies(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, every bool) returns ast.FuncIDList
 	if every then return functions.clone()
 	var kept = ast.FuncIDList.create(0)
 	for f in functions 'each'
-		if not c.typing.unsoundBodies.has(f as Count) and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).refused and localsTyped(c, p: p, ms: ms, f: f) then kept.push(f)
+		if not c.typing.erredBodies.has(f as Count) and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).refused and localsTyped(c, p: p, ms: ms, f: f) then kept.push(f)
 	end 'each'
 	return kept
 end 'soundBodies'
 
-// noteUnsoundSites adds to ast.Typing.unsoundBodies each function of the module that an error of a stage of its check stands in
+// noteUnsoundSites adds to ast.Typing.erredBodies each function of the module that an error of a stage of its check stands in
 // (Checker.errorSites), up to the verify's checks before the passes that follow values: its site is in the function whose
 // declaration holds it. An error in the declaration of a type or an extension but in none of its methods (a conformance, a
 // field, a where clause, a requirement it meets) refuses what its methods read of it, so it stands in every one of them.
@@ -736,7 +738,7 @@ end 'noteUnsoundType'
 // noteUnsoundExtension is noteUnsoundIn for an extension, which also notes the type it extends as refused where the error at
 // stands in its declarations, outside the bodies of its methods: such an error refuses what the extension adds to that type, a
 // conformance or a member, which code that sees the extension reads of the type. An error in a body refuses that method's
-// body alone, which no lowering reads (ast.Typing.unsoundBodies).
+// body alone, which no lowering reads (ast.Typing.erredBodies).
 function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, at diag.U32)
 	_ = noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, closer: xd.closer, methods: xd.methods, at: at)
 	if not holdsOffset(ms.tree(), from: xd.id, until: xd.closer, at: at) then return
@@ -782,7 +784,7 @@ function fileRefusedType(mutates c Checker, t ast.TypeID, atHome bool)
 	if atHome or not c.typing.refusedTypes.has(t as Count) then c.typing.refusedTypes.insert(t as Count, value: atHome)
 end 'fileRefusedType'
 
-// noteUnsoundAt adds the function of the declaration f to ast.Typing.unsoundBodies where its text, from its start to its `end`,
+// noteUnsoundAt adds the function of the declaration f to ast.Typing.erredBodies where its text, from its start to its `end`,
 // holds the offset at, and says whether it did.
 function noteUnsoundAt(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, at diag.U32) returns bool
 	if not holdsOffset(ms.tree(), from: f.id, until: f.closer, at: at) then return false
@@ -805,7 +807,7 @@ end 'noteUnsoundAt'
 
 function noteUnsound(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl)
 	if let fid = try ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
-		c.typing.unsoundBodies.insert(fid as Count, value: true)
+		c.typing.erredBodies.insert(fid as Count, value: true)
 	end 'entry'
 end 'noteUnsound'
 

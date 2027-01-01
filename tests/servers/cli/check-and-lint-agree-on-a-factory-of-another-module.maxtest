@@ -1,0 +1,59 @@
+// `check`, `lint` and `lint --fix` refuse one program for the same errors where a literal factory stands in another
+// module: a lint reads fewer bodies than it declares, and what it does not read is not what an error refused.
+
+let LintAgreesCaseDirName = "cli-check-and-lint-agree-on-a-factory-of-another-module"
+
+let LintLentModule = "export type Meta\n\texport let label as String\n\n\texport static function make(consumes label String) returns Self\n\t\treturn Self\{label: label\}\n\tend 'make'\nend 'Meta'\n\nexport function other() returns String\n\treturn (\"a\"\nend 'other'\n"
+
+let LintLentMain = "enum Kind\n\tone = metas.Meta.make(\"one\")\n\ttwo = metas.Meta.make(\"two\")\nend 'Kind'\n\nfunction pick(m metas.Meta = Kind.one.rawValue) returns borrowed String\n\treturn m.label\nend 'pick'\n\nfunction main() returns ExitCode\n\tlet c = pick()\n\tprint(\"\{c\} \{Kind.two.rawValue.label\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintLentReport = "error E2010: app/metas/meta.maxon:10:13: Expected ')' but got '/n'\n"
+
+let LintOwnedModule = "export type Meta\n\texport let label as String\n\n\texport static function make(label String) returns Self\n\t\treturn Self\{label: label\}\n\tend 'make'\nend 'Meta'\n"
+
+let LintOwnedMain = "enum Kind\n\tone = metas.Meta.make(\"one\")\n\ttwo = metas.Meta.make(\"two\")\nend 'Kind'\n\nfunction pick(m metas.Meta = Kind.one.rawValue) returns borrowed String\n\treturn m.label\nend 'pick'\n\nfunction main() returns ExitCode\n\tlet c = pick()\n\tprint(\"\{c\} \{Kind.two.rawValue.label\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintOwnedReport = "error E3900: app/metas/meta.maxon:5:22: 'label' is borrowed, not owned, so it cannot be moved into field 'label'; use 'label.clone()' to give it its own copy\n"
+
+let LintUnprovenModule = "export typealias NodeKey = int(0 to i64.max) implements TableKey\n\nexport type Node\n\texport var key as NodeKey\n\n\texport static function make(key NodeKey) returns Self\n\t\treturn Self\{key: key\}\n\tend 'make'\nend 'Node'\n\nexport function other() returns NodeKey\n\treturn (1\nend 'other'\n"
+
+let LintUnprovenMain = "type Tree\n\texport var nodes as Table with (nodes.NodeKey, nodes.Node)\n\n\tstatic function make() returns Tree\n\t\treturn Tree\{nodes: Table.create()\}\n\tend 'make'\nend 'Tree'\n\nfunction main() returns ExitCode\n\tvar t = Tree.make()\n\t_ = t.nodes.push(nodes.Node.make(5 as nodes.NodeKey))\n\treturn 0\nend 'main'\n"
+
+let LintUnprovenReport = "error E3057: app/main.maxon:11:18: 't.nodes.push(nodes.Node.make(5 as nodes.NodeKey))' stores '5 as nodes.NodeKey' in 't', which holds only keys of its table 't.nodes', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try t.nodes.check(k)' that leaves on a failure, and where it is read out of 't'; convert it with 'try t.nodes.check(5 as nodes.NodeKey)'\nerror E2010: app/nodes/node.maxon:12:11: Expected ')' but got '/n'\n"
+
+let LintBorrowedModule = "export typealias NodeKey = int(0 to i64.max) implements TableKey\n\nexport type Node\n\texport var key as NodeKey\n\texport var label as String\n\n\texport static function make(key NodeKey, label String) returns Self\n\t\treturn Self\{key: key, label: label\}\n\tend 'make'\nend 'Node'\n"
+
+let LintBorrowedMain = "type Tree\n\texport var nodes as Table with (nodes.NodeKey, nodes.Node)\n\n\tstatic function make() returns Tree\n\t\treturn Tree\{nodes: Table.create()\}\n\tend 'make'\nend 'Tree'\n\nfunction main() returns ExitCode\n\tvar t = Tree.make()\n\t_ = t.nodes.push(nodes.Node.make(5 as nodes.NodeKey, label: \"x\"))\n\treturn 0\nend 'main'\n"
+
+let LintBorrowedReport = "error E3057: app/main.maxon:11:18: 't.nodes.push(nodes.Node.make(5 as nodes.NodeKey, label: \"x\"))' stores '5 as nodes.NodeKey' in 't', which holds only keys of its table 't.nodes', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try t.nodes.check(k)' that leaves on a failure, and where it is read out of 't'; convert it with 'try t.nodes.check(5 as nodes.NodeKey)'\nerror E3900: app/nodes/node.maxon:8:32: 'label' is borrowed, not owned, so it cannot be moved into field 'label'; use 'label.clone()' to give it its own copy\n"
+
+// requireAgreed runs each of commands over the program of main and the module at path: each prints report and leaves both
+// files as they were.
+function requireAgreed(name String, path String, module String, main String, report String, commands CommandLines)
+	for (i, args) in commands.enumerated() 'commands'
+		let files = [harness.TreeFile.make(path, content: module), harness.TreeFile.make("app/main.maxon", content: main)]
+		let treeCase = harness.TreeCase.staged("{LintAgreesCaseDirName}-{name}-{i}", files: files)
+		treeCase.expectRun(args, exitCode: 1, stdout: "", stderr: report, left: files, what: "command {i} of {name}")
+		treeCase.discard()
+	end 'commands'
+end 'requireAgreed'
+
+test 'a syntax error elsewhere in its module makes no factory lend what a default leaves out'
+	requireAgreed("lent", path: "app/metas/meta.maxon", module: LintLentModule, main: LintLentMain, report: LintLentReport, commands: [["check", "app"], ["lint", "app"]])
+end 'a syntax error elsewhere in its module makes no factory lend what a default leaves out'
+
+test 'lint --fix rewrites nothing where a syntax error stands in the module of a factory'
+	requireAgreed("fixed", path: "app/metas/meta.maxon", module: LintLentModule, main: LintLentMain, report: LintLentReport, commands: [["lint", "--fix", "app"]])
+end 'lint --fix rewrites nothing where a syntax error stands in the module of a factory'
+
+test 'an error of the ownership check in a factory makes it lend nothing that a default leaves out'
+	requireAgreed("owned", path: "app/metas/meta.maxon", module: LintOwnedModule, main: LintOwnedMain, report: LintOwnedReport, commands: [["check", "app"], ["lint", "app"]])
+end 'an error of the ownership check in a factory makes it lend nothing that a default leaves out'
+
+test 'a syntax error elsewhere in its module hides no unproven store of what a factory returns'
+	requireAgreed("unproven", path: "app/nodes/node.maxon", module: LintUnprovenModule, main: LintUnprovenMain, report: LintUnprovenReport, commands: [["check", "app"], ["lint", "app"], ["lint", "--fix", "app"]])
+end 'a syntax error elsewhere in its module hides no unproven store of what a factory returns'
+
+test 'an error of the ownership check in a factory hides no unproven store of what it returns'
+	requireAgreed("borrowed", path: "app/nodes/node.maxon", module: LintBorrowedModule, main: LintBorrowedMain, report: LintBorrowedReport, commands: [["check", "app"], ["lint", "app"]])
+end 'an error of the ownership check in a factory hides no unproven store of what it returns'

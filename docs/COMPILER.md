@@ -3052,7 +3052,7 @@ the earliest failure while another task found an error that is shown. The verify
 ownership pass, run on every function of a module with no error that reaches no broken one, and on any other (an error in an
 earlier stage, of its own or of a module it waited on, or in the verify's own checks before them, or a broken module that it
 is or reaches) only on each function whose body is sound
-(`check.soundBodies`): no error of any stage of the module's check stands in it (`ast.Typing.unsoundBodies`, from the sites
+(`check.soundBodies`): no error of any stage of the module's check stands in it (`ast.Typing.erredBodies`, from the sites
 of the stages' errors, `Checker.errorSites`: an error in the function's text, consequences included, or in the declaration of
 its type or extension outside every method, a conformance, a field or a where clause, which refuses what the methods read),
 nor did the range analysis before the ownership pass find one, neither its body nor a default of its parameters has an
@@ -3081,9 +3081,11 @@ state to go on from, as maxon abandons a body at a refusal it throws, and ends t
 (or, in a signature, of the declaration); a code that goes on refuses nothing the rest of the body reads, as maxon goes on
 past what it records. A call can still disagree with the signature of a function whose body a syntax error refused.
 Whether that body makes the function a literal factory is unknown, so a constant or an enum's raw value that depends
-on it gets no further error for that call when its arguments fit. Nothing else that would be inferred from that body
-refuses a caller (`check.bodyUnread`): its module publishes that it waits on no other party, it is taken to keep its
-tables and to store no key, and it may never come back, which `inferDiverging` carries to the functions that end in a
+on it gets no further error for that call when its arguments fit, and a store into an owner of keys of what such a call
+returns gets none either, as does a store of what a literal factory returns where an error refused the factory
+(`ast.refusedBody`: an error of the ownership pass, which comes after the ranges that judge the store, refuses nothing).
+Nothing else that would be inferred from that body refuses a caller (`check.bodyUnread`): its module
+publishes that it waits on no other party, it is taken to keep its tables and to store no key, and it may never come back, which `inferDiverging` carries to the functions that end in a
 call of it. In a body with any other error, a call that nothing names and that the check did not type breaks none of
 those two flags either: the verify infers them again, once the bodies are typed (`check.spareFlags`,
 `ast.CallFacts.sparedTables`).
@@ -3589,7 +3591,7 @@ effects is deleted though a loop in it, or a recursion, may never return, a recu
 
 E3229, code that can never run after a call or a block that always leaves, reads the bodies and the facts of the functions, not the
 effects. `checkStmts` records each block that it reads as live, keyed by its body, since a trial check may read a block twice, and
-`moduleVerify` judges the records of the functions that no error left unsound (`ast.Typing.unsoundBodies`). The finding is not
+`moduleVerify` judges the records of the functions that the check found clean (`ast.Typing.isUnclean`). The finding is not
 pushed while the body is checked, where it would mark the body as failed and hide the errors of the later stages. A block gives at
 most one finding, at the statement after the first one that leaves (`ast.leaves`, or a loop that no `break` leaves) and after which
 the stretch is not needed as the end of the path; where a keyword at the start of a statement already ends the block, that is E3071
@@ -3612,8 +3614,10 @@ groups of its own. `lint --fix` deletes the stretch
 with the repair of E3071 (`check/fixes.maxon`, `unreachableFix`), which gives none where a directive stands among the lines.
 
 After a check fails, only a compile that judges discarded results can lower functions for their effects.
-Verification records errors in function bodies in `ast.Typing.unsoundBodies`. The check before lowering
-(`ir.hasSoundBody`) follows the types, calls and stored defaults a body needs. A plain call needs the callee's
+The check records the function bodies that an error stands in, as far as the range analysis, in
+`ast.Typing.erredBodies`, and at the end of the verify a lint records in `ast.Typing.uncleanBodies` those that the
+ownership pass found an error in and those that the passes that follow values did not read. The check before lowering
+(`ir.hasSoundBody`) reads both (`ast.Typing.isUnclean`) and follows the types, calls and stored defaults a body needs. A plain call needs the callee's
 signature. An expansion or generic instance also needs the body. A send or a post to a service also needs the hooks of the
 service's policies, its unrun bodies and its finish (`ir.serviceRunReachesRefused`). A refusal in any of these inputs excludes
 the caller from lowering. The effect of a function whose body did not pass the check remains unknown.
@@ -4360,8 +4364,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   - the body of each function, method or test. Its header shows, with its `requires` clauses and the defaults of its parameters.
     The surface keeps the body where the function has a lazy parameter, which each call copies, or where its one statement
     returns a record literal that another module's constant may fold (`showsBody`, `ast.readsBodyAcross`), a generic function too: a
-    constant that leaves out a field whose default calls one is laid out from its body. A stage reads such a body by a door that
-    records nothing and stops the compile where the public text leaves the body out (`ast.enterShown`).
+    constant that leaves out a field whose default calls one is laid out from its body. A stage reads such a body through
+    `ast.factoryShape` or `ast.factoryLiteral`, which record nothing and stop the compile where the public text leaves the
+    body out.
     A function that has `uses`, or whose type or union does, is generic, as is a method of an extension
     of an interface, of a generic type or of a target with no bound declaration, a primitive family among them. When the resolve
     binds an extension to a record, enum or union without type parameters, its methods follow the same rule as methods declared
@@ -4448,7 +4453,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   instances that its own code asks for and those that their bodies ask for in turn, so the list holds bodies of modules that it does
   not name. It also holds those that the search for endless constants reads at a conformance of the module
   (`ir.refuseEndlessConstants`), which no instance may be made of. A module whose leaf holds an instance entered its body itself.
-  A read that no key needs a record of goes through `ast.enterShown`, of a literal factory, or `ast.enterUnrecorded`, by a lint
+  A read that no key needs a record of goes through `ast.factoryShape` or `ast.factoryLiteral`, of a literal factory, or
+  `ast.enterUnrecorded`, by a lint
   past a failure; the body of a closure, which lies inside what its reader lowers, through `ast.enterNested`, which holds its
   reader to have entered the generic body around it. A
   stage after the lower that enters a body which no stage up to the lower did stops the compile with an internal error (`giveTask`).
@@ -4732,8 +4738,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   keyed by its nodes are stored as runs of the places kept, and load as empty values at every other place, so every node keeps
   its place, which is its handle. What lies outside every body (a constant's value, a parameter's or a field's default, a
   case's raw value) is always kept. A stage reads a function's body only through a door of `ast/exports.maxon`, which gives it
-  the body it admitted (`ast.FuncBody`): `enterBody`, `enterShown`, `enterUnrecorded` and `enterNested`, and `ownBody` for a
-  function of the reader's own module, which stops the compile on another's. No other module can take or make a body, and a test
+  the body it admitted (`ast.FuncBody`): `enterBody`, `enterUnrecorded` and `enterNested`, `ownBody` for a function of the
+  reader's own module, which stops the compile on another's, and for a literal factory's literal `factoryShape` and
+  `factoryLiteral`. No other module can take or make a body, and a test
   holds the other files of `ast` to the doors (`ast/doors.maxtest`); whether a function has one is asked without a door. A stage
   reads another module's expression through `ast.enterExpr`. A door stops the compile with an internal error where the body is one
   the predicate leaves out, whether that module was compiled anew or restored, so a reader the predicate misses fails every build
