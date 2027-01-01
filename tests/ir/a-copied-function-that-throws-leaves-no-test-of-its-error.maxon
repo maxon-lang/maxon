@@ -1,0 +1,90 @@
+// The returns and the throws of a copied function meet in a join that the caller tests the error of. Each edge into it passes the
+// error as a constant, so each goes to its side and the join goes with its test, though code behind it reads the value.
+// `hits` reads an element at the value, in a function that throws and is copied in its turn, `misses` takes the error
+// that was thrown, and `either` has code for both. In `unsure` nothing decides the word that one edge passes, so the join
+// keeps its test.
+// expect-ir: hits does not call find
+// expect-ir: hits has 7 branch
+// expect-ir: hits has no select
+// expect-ir: misses does not call find
+// expect-ir: misses has 6 branch
+// expect-ir: either does not call find
+// expect-ir: either has 6 branch
+// expect-ir: either has no select
+// expect-ir: unsure has 2 branch
+typealias Words = Array with Count
+
+enum Lookup
+	absent
+	ended
+end 'Lookup'
+
+function find(slots Words, wanted Count) returns Count throws Lookup
+	var at = wanted and 7
+	while at < slots.count() 'probe'
+		let held = slots.get(at)
+		if held == wanted then return at
+		if held == 0 then throw Lookup.absent
+		at = at + 1
+	end 'probe'
+	throw Lookup.ended
+end 'find'
+
+function valueOf(slots Words, values Words, wanted Count) returns Count throws Lookup
+	let at = try find(slots, wanted: wanted)
+	return try values.get(at) otherwise 0
+end 'valueOf'
+
+function hits(slots Words, values Words, wanted Words) returns Count
+	var sum = 0 as Count
+	for w in wanted 'each'
+		sum = sum xor (try valueOf(slots, values: values, wanted: w) otherwise 1)
+	end 'each'
+	return sum
+end 'hits'
+
+function misses(slots Words, wanted Words) returns Count
+	var told = 0 as Count
+	for w in wanted 'each'
+		let at = try find(slots, wanted: w) otherwise (e) 'missed'
+			told = told xor (w if e == Lookup.ended else 1)
+			continue 'each'
+		end 'missed'
+		told = told xor (try slots.get(at) otherwise 0)
+	end 'each'
+	return told
+end 'misses'
+
+function either(slots Words, wanted Words)
+	for w in wanted 'each'
+		let at = try find(slots, wanted: w) otherwise 'missed'
+			print("no {w}\n")
+			continue 'each'
+		end 'missed'
+		print("{w} at {at}\n")
+	end 'each'
+end 'either'
+
+function unsure(a Count, b Count) returns Count
+	var failed = b
+	var value = b
+	if a == 0 'fresh'
+		print("fresh\n")
+		failed = 0
+		value = 7
+	end 'fresh'
+	if failed != 0 'told'
+		print("failed\n")
+		return value
+	end 'told'
+	return value xor 1
+end 'unsure'
+
+function main() returns ExitCode
+	let slots = [8, 9, 1, 3, 0] as Words
+	let values = [80, 90, 10, 30, 0] as Words
+	let wanted = [9, 3, 4, 8, 7] as Words
+	print("{hits(slots, values: values, wanted: wanted)} {misses(slots, wanted: wanted)} {unsure(0, b: 3)} {unsure(1, b: 3)}\n")
+	either(slots, wanted: wanted)
+	return 0
+end 'main'

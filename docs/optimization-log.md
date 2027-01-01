@@ -4378,3 +4378,43 @@ The row of comparisons is from before their groups and relations were shared as 
 **A relation costs one hop more to read, and some shapes pay for it.** In the ranges step, a chain of 1,000 comparisons followed by 1,000 `if`s takes 154 ms in place of 143, a chain of 3,200 followed by as many reads 915 in place of 833, and 4,000 element reads with loops 91 in place of 84. In a check of `maxon-bin` the step takes 481 ms in place of 466, of 4.9 s. The first form of the change made the chain with `if`s six times slower, as taking one relation out moved each one after it. A review by random programs and by shapes of its own found that, where the tests were green.
 
 **Still by the square:** both chains, as each statement follows every chain of relations from its values; N element reads with N loops that each move the index; and N coroutines that borrow, as each await reads the list of what is lent.
+
+### Result — 2027-01-01, a join that every edge decides is threaded though code behind it reads its value (#439)
+
+A copied function that throws ends in a join of a value and an error word, and each edge into it passes the error as a constant. Jump
+threading refused the join where a block behind it read the value: both sides of its branch went on to one block with different arguments,
+so one side stayed a block of its own, which read the parameter, and `Threader.forwarder` let only a join that repeats a test have its
+parameters read elsewhere. Every lookup of a `Map` copied into a loop ran the test of its error twice. Now a join whose branch every edge
+decides has its parameters in slots too (`decidedByEach`).
+
+x64-linux, a cloud machine of 4 cores, 11c54199 against the change on it. 1,000,000 lookups of each row, the medians of 7 runs by turns under one hash
+seed, time against the base:
+
+| Row | 1,000 entries | 62,500 |
+|---|---:|---:|
+| `Map` with `String`, hit | 0.964 | 0.921 |
+| `Map` with `String`, miss | 0.986 | 0.927 |
+| `Map` with number keys, hit | 0.901 | 0.912 |
+| `Map` with number keys, miss | 0.868 | 0.876 |
+| `Set`, the four rows | 0.985 to 1.023 | 0.969 to 1.003 |
+| two word mixers beside a compare of strings | 1.006 | 0.989 |
+
+The whole program executes 5.2% fewer instructions (12.61 to 11.96 thousand million, callgrind). A program of loops that call functions that throw, the
+medians of 15 runs by turns; the whole of it executes 15.7% fewer instructions (6.60 to 5.56 thousand million):
+
+| Row | Time |
+|---|---:|
+| a probe and a read at its index, hit | 0.544 |
+| the same, miss | 0.525 |
+| a probe whose error is told apart, hit | 0.496 |
+| the same, miss | 0.958 |
+| `Map` with `String`, hit | 0.930 |
+| the same, miss | 0.916 |
+| `Map` with number keys, hit | 0.901 |
+| the same, miss | 0.846 |
+
+The same sources of `maxon-bin` come to 25,449,340 bytes by the base and 25,375,581 by the change (0.29% smaller).
+
+**The limit.** With debug info each parameter given a slot walks the function for where its value is still read. One loop of 2,000 pairs of tests of a
+flag took 10.0 s of processor time to build where the base takes 3.7, and 4,000 over 25, so a function of more than 1,000 blocks is threaded as
+before, in the base's time. A limit to the work of each round was worse, 79 s at 1,000 pairs: the pass took more rounds, each a few joins.

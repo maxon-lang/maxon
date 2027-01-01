@@ -8,8 +8,10 @@
 // The edge passes the arguments that side passed, with each of the block's parameters replaced by what the edge passed
 // for it, so what the block computes may be read only inside the block: what reads it elsewhere would not see the value
 // on the threaded edge. A parameter of a join whose branch tests one of its own parameters may be read only inside it
-// too. A join whose branch tests none repeats a test: what reads its parameters elsewhere takes them from slots that each
-// moved edge stores, which SSA construction makes registers again (ParamSlots). A parameter that every edge passes one
+// too, unless every edge into the join decides the branch, as the edges into the join of the returns of an inlined
+// function that throws do, each of which passes its error as a constant. What reads the parameters of such a join, or of
+// one that repeats a test since its branch tests none, elsewhere takes them from slots that each moved edge stores, which
+// SSA construction makes registers again (ParamSlots). A parameter that every edge passes one
 // register, or a constant that the edge's chain says the register equals, as the empty side of an inlined pop that
 // returns none does, is that register, so that what reads it elsewhere does not keep its block from being threaded
 // through. An edge into a block that holds nothing but constants nothing reads and jumps on goes where it jumps, so that
@@ -34,6 +36,11 @@ let maxForwarded = 8 as Count
 // it: each test it goes past leaves a place of its statement on the edge, so that without a bound a row of tests of one
 // condition would leave as many places as it has pairs of tests.
 let mostPassed = 32 as Count
+
+// maxSlotBlocks is the most blocks of a function whose joins that test their own parameter are given slots: for each such parameter the
+// debug info walks the function for where its value is still read (ParamSlots.boundAgain), which is quadratic. A build without
+// debug info is held to it too, so that it makes the same code.
+let maxSlotBlocks = 1000 as Count
 
 // noDefinition is the instruction plus 1, and the block plus 1, of a register that no instruction defines.
 let noDefinition = 0 as Count
@@ -332,9 +339,13 @@ export type Threader
 	var inEdge as Array with Count
 	var walkable as Array with bool
 	// By block: whether it is a join shaped to be threaded through (forwarderShaped), and whether it is one whose branch tests
-	// no parameter of its own; by register, whether it is a parameter of the second kind that code outside its block reads.
+	// no parameter of its own; whether an edge into it leaves its branch undecided, which holds for no block until
+	// undecidedKnown says that the round found them; by register, whether it is a parameter held in a slot (ParamSlots) since
+	// code outside its block reads it.
 	var shaped as Array with bool
 	var repeats as Array with bool
+	var undecided as Array with bool
+	var undecidedKnown as bool
 	var readOutside as Array with bool
 	var slots as ParamSlots
 	// By parameter: the register mergeParams found one edge into its block passing other than a constant, and whether
@@ -378,7 +389,7 @@ export type Threader
 	var owesConstants as bool
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, losesCounters: false, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), repeats: Array.create(0), readOutside: Array.create(0), slots: ParamSlots.new(), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), anyMerged: false, cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), edited: false, anchors: ir.PastAnchors.new(), passedCopied: Array.create(0), sideCopied: Array.create(0), bypassed: Array.create(0), passed: PassedValues.new(), constantPassed: ir.RegList.create(0), owesDebug: false, owesConstants: false}
+		return Threader{threaded: 0, losesCounters: false, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), repeats: Array.create(0), undecided: Array.create(0), undecidedKnown: false, readOutside: Array.create(0), slots: ParamSlots.new(), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), anyMerged: false, cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), edited: false, anchors: ir.PastAnchors.new(), passedCopied: Array.create(0), sideCopied: Array.create(0), bypassed: Array.create(0), passed: PassedValues.new(), constantPassed: ir.RegList.create(0), owesDebug: false, owesConstants: false}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that decide the branch of the join they
@@ -457,6 +468,7 @@ export type Threader
 		if not endsSomeBlockInBranch(f) then return false
 		anyMerged = false
 		headersKnown = false
+		undecidedKnown = false
 		self.countEdges(f)
 		let (joins, repeating) = self.markJoins(f, repeatEdges: joinEdges)
 		if not (joins or repeating) then return false
@@ -476,6 +488,8 @@ export type Threader
 					counted = true
 				end 'count'
 				if self.forwarder(f, b: t) then return true
+				// forwarder may have visited every block (decidedByEach).
+				ir.visitBlock(editor.edges, f: f, b: p)
 			end 'edges'
 		end 'blocks'
 		return false
@@ -567,6 +581,7 @@ export type Threader
 	function facts(mutates self, mutates f ir.IrFunction, keepsPreheaders bool, repeatEdges Count) returns bool
 		let nBlocks = f.blocks.count()
 		headersKnown = false
+		undecidedKnown = false
 		self.countEdges(f)
 		ir.resetFlags(forwards, n: nBlocks)
 		ir.resetFlags(passes, n: nBlocks)
@@ -898,7 +913,8 @@ export type Threader
 	end 'passesOn'
 
 	// forwarder is whether block b is one that markJoins flagged, and only the block reads what its instructions give, and its
-	// parameters where it repeats no test. It flags those of a repeated test that code outside reads (readOutside).
+	// parameters unless it repeats a test or every edge into it decides its branch. It flags those of such a block that code
+	// outside reads (readOutside).
 	function forwarder(mutates self, f ir.IrFunction, b Count) returns bool
 		let repeat = table.itemAt(repeats, at: b)
 		if not repeat and not table.itemAt(shaped, at: b) then return false
@@ -910,11 +926,31 @@ export type Threader
 		for i in 0 upto f.blockAt(b).paramCount 'params'
 			let param = f.blockParam(b, i: i)
 			if self.readHereOnly(param) then continue 'params'
-			if not repeat then return false
+			if not repeat and (f.blocks.count() > maxSlotBlocks or not self.decidedByEach(f, b: b)) then return false
 			table.setItemAt(readOutside, at: ir.regIndex(param), value: true)
 		end 'params'
 		return true
 	end 'forwarder'
+
+	// decidedByEach is whether every edge into block b, a join that markJoins flagged, decides its branch, so that moving
+	// them leaves no edge that runs the test, unless threadEdges refuses one: slots for what code behind b reads would otherwise
+	// buy a test on some ways alone. The first ask of a round judges the edges of every join, before an edge moves, and overwrites
+	// the editor's edges.
+	function decidedByEach(mutates self, f ir.IrFunction, b Count) returns bool
+		if not undecidedKnown 'find'
+			ir.resetFlags(undecided, n: f.blocks.count())
+			for p in 0 upto f.blocks.count() 'blocks'
+				ir.visitBlock(editor.edges, f: f, b: p)
+				for e in 0 upto editor.edges.out.count() 'edges'
+					let t = ir.blockIndex(editor.edges.outAt(e))
+					if not table.itemAt(shaped, at: t) or table.itemAt(undecided, at: t) then continue 'edges'
+					if not self.edgeCondition(f, t: t, e: e) or self.decideOnEdge(f, p: p, e: e, reloaded: ir.noReg) == Decided.unknown then table.setItemAt(undecided, at: t, value: true)
+				end 'edges'
+			end 'blocks'
+			undecidedKnown = true
+		end 'find'
+		return not table.itemAt(undecided, at: b)
+	end 'decidedByEach'
 
 	// readOnlyInForwarder is whether block b is shaped as one an edge may be threaded through and is all that reads r.
 	function readOnlyInForwarder(mutates self, f ir.IrFunction, b Count, r ir.Reg) returns bool
