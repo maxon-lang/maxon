@@ -1,0 +1,47 @@
+// What the places of statements that wrote no code take to name their unsettled locals (statements.maxon).
+
+// deadStatements is a selector that has harvested a function of count statements with no code, each of which gives a local
+// the parameter: one local for all, or one of its own each.
+function deadStatements(mutates p ast.Project, count Count, ownLocals bool) returns Selector
+	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
+	(var b, let span, let v) = paramFunction(p, name: "dead")
+	var binding = ir.declaredLocal(b.f, name: "dead", slot: ir.noBinding)
+	for i in 0 upto count 'statements'
+		if ownLocals then binding = ir.declaredLocal(b.f, name: "dead{i}", slot: ir.noBinding)
+		let delta = try (i + 1) as diag.U32 otherwise panic("a statement past a span")
+		b.f.debug.push(ir.DebugEntry.statement(ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta), block: 0, offset: 1))
+		ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
+	end 'statements'
+	spannedReturn(b, r: v, span: span)
+	return harvested(p, f: b.f, symbol: "dead")
+end 'deadStatements'
+
+// placeSteps is what the walks of deadStatements read, and is held to have a place for every statement but the one that the
+// return's code stands for.
+function placeSteps(count Count, ownLocals bool) returns Count
+	var p = ir.irProject()
+	let sel = deadStatements(p, count: count, ownLocals: ownLocals)
+	let places = sel.u.debugPlaces.count()
+	if places + 1 < count then panic("{count} statements with no code have {places} places")
+	return sel.allocator.spiller.clock.placeSteps
+end 'placeSteps'
+
+// deadSize is how many statements the tests make, and deadSteps bounds what one reads beside the names it gets.
+let deadSize = 300
+
+let deadSteps = 10
+
+test 'the places over the definitions of one local take a few steps each'
+	for count in [deadSize, deadSize * 2] 'sizes'
+		let steps = placeSteps(count, ownLocals: false)
+		if steps > count * deadSteps then panic("{count} statements with no code took {steps} steps: more than {deadSteps} each")
+	end 'sizes'
+end 'the places over the definitions of one local take a few steps each'
+
+// With a local each, the places name half of the square of the statements, and read little but what they name.
+test 'the places over the definitions of many locals read little but what they name'
+	for count in [deadSize, deadSize * 2] 'sizes'
+		let steps = placeSteps(count, ownLocals: true)
+		if steps > count * deadSteps then panic("{count} statements with no code took {steps} steps beside their names: more than {deadSteps} each")
+	end 'sizes'
+end 'the places over the definitions of many locals read little but what they name'

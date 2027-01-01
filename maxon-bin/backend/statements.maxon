@@ -51,11 +51,8 @@ export type DebugPlace
 		end 'bodies'
 	end 'renumber'
 
-	// unsettle adds the local of name that body declares, once.
+	// unsettle adds the local of name that body declares, which the place does not have.
 	function unsettle(mutates self, name String, body Count)
-		for i in 0 upto names.count() 'names'
-			if table.itemAt(bodies, at: i) == body and names.get(i) == name then return
-		end 'names'
 		names.push(name.clone())
 		bodies.push(body)
 	end 'unsettle'
@@ -161,6 +158,11 @@ type StatementPlaces
 	var anchorPlaced as BoolList
 	var anchorJudged as BoolList
 	var anchorBegan as BoolList
+	// saying is, by a point of a block that a walk back has started at, one more than the last instruction before it whose
+	// row is a line's, or 0 where none is. The walks from the arms of a match all go back through one dispatch, whose entries
+	// are no line's, so each would otherwise read all that is ahead of it.
+	var saying as table.IntMap with Count
+	var passing as project.CountList
 	var walked as table.IntMap with bool
 	// placing is the entry of the anchor that is given places, and blocksApart how many blocks lie between it and the place that is
 	// tried. placedBy and placedApart say both of each place that the anchors got, in their order.
@@ -183,15 +185,21 @@ type StatementPlaces
 	var foundStops as bool
 	// flow is the graph of those entries, whose walk finds the ones that go back.
 	var flow as ir.Graph
-	// between are the entries of the debug list between the place being tried and the statement, and passed the blocks the walk
-	// back from the statement has been through, which passedBlocks lists.
-	var between as project.CountList
+	// betweenFrom and betweenTo are the runs of events that lie between the place being tried and the statement, named through
+	// unsettled, and passed the blocks the walk back from the statement has been through, which passedBlocks lists.
+	var betweenFrom as project.CountList
+	var betweenTo as project.CountList
+	var unsettled as UnsettledEvents
 	var passed as BoolList
 	var passedBlocks as project.CountList
-	// askedStops are the stops of the line being resumed, and marks the points that a stop or an anchor of it is at. pending are
+	// askedStops are the stops of the line being resumed, marks the points that a stop or an anchor of it is at, and knownWays
+	// what the ways to each point that a walk back has been through have done: the entries of a dispatch leave one block at a
+	// point each, and each would otherwise walk all that is ahead of it. pending are
 	// the blocks that a walk has still to look at, and seen those that one from an anchor has been through, which seenBlocks lists.
 	var askedStops as project.CountList
 	var marks as table.IntMap with Count
+	var knownWays as table.IntMap with Count
+	var stretch as project.CountList
 	var pending as project.CountList
 	var seen as BoolList
 	var seenBlocks as project.CountList
@@ -205,10 +213,21 @@ type StatementPlaces
 	// openedAt and openedSpans are the rows that the function's code gets to resume a statement at.
 	var openedAt as project.CountList
 	var openedSpans as ir.SpanList
+	// steps counts what the walks from the statements and the stops have read, which gate scale and a test hold to linear.
+	// What is read for a name that a place gets is not counted (UnsettledEvents.name): the names are as many as they are, and
+	// grow with the square of a function whose statements with no code lie ahead of as many locals.
+	var steps as Count
 
 	static function new() returns StatementPlaces
-		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), anchorJudged: BoolList.create(0), anchorBegan: BoolList.create(0), walked: table.IntMap.new(), placing: noItem, blocksApart: 0, placedBy: project.CountList.create(0), placedApart: project.CountList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, foundStops: false, flow: ir.Graph.new(), between: project.CountList.create(0), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), marks: table.IntMap.new(), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0)}
+		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), anchorJudged: BoolList.create(0), anchorBegan: BoolList.create(0), saying: table.IntMap.new(), passing: project.CountList.create(0), walked: table.IntMap.new(), placing: noItem, blocksApart: 0, placedBy: project.CountList.create(0), placedApart: project.CountList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, foundStops: false, flow: ir.Graph.new(), betweenFrom: project.CountList.create(0), betweenTo: project.CountList.create(0), unsettled: UnsettledEvents.new(), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), marks: table.IntMap.new(), knownWays: table.IntMap.new(), stretch: project.CountList.create(0), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0), steps: 0}
 	end 'new'
+
+	// takeSteps is the steps of the walks since the last call.
+	function takeSteps(mutates self) returns Count
+		let taken = steps
+		steps = 0
+		return taken
+	end 'takeSteps'
 
 	// describe gives u the places of the statements of f, which was selected into fn, that the rows of the code the encoder has
 	// just written as lay says do not stop on, and marks the rows that only resume a line. reach has the definitions and
@@ -217,10 +236,12 @@ type StatementPlaces
 		found = false
 		foundBack = false
 		foundStops = false
+		unsettled.forget()
 		lines.clear()
 		lineOf = table.IntMap.new()
 		lineAt = table.IntMap.new()
 		bodies = table.IntMap.new()
+		saying = table.IntMap.new()
 		self.noteAnchors(u, p: p, f: f, fn: fn)
 		if anchorAt.isEmpty() then return
 		self.openHeadingAnchors(u, p: p, f: f, fn: fn, lay: lay)
@@ -420,9 +441,10 @@ type StatementPlaces
 
 	// anchorStands is whether an anchor of the line of the anchor n is at a point of block b: any, n itself among them, where
 	// control comes to it again, and otherwise one that happens before n, which is there too.
-	function anchorStands(fn MirFunction, b Count, point Count, n Count, again bool) returns bool
+	function anchorStands(mutates self, fn MirFunction, b Count, point Count, n Count, again bool) returns bool
 		var a = self.line(table.itemAt(anchorLines, at: n)).lastAnchor
 		while a != noItem 'anchors'
+			steps = table.successor(steps)
 			let i = table.itemAt(anchorAt, at: a)
 			let here = table.itemAt(fn.anchorBlock, at: i) == b and table.itemAt(fn.anchorOffset, at: i) == point
 			if here and (again or (a != n and happensBefore(fn, i: i, other: table.itemAt(anchorAt, at: n)))) then return true
@@ -437,7 +459,11 @@ type StatementPlaces
 		var comes = met
 		var at = point
 		while at > 0 'back'
-			at = table.predecessor(at)
+			let said = self.saidBefore(u, p: p, fn: fn, lay: lay, b: b, point: at)
+			// Only an anchor says anything of the points that are no line's.
+			if self.anchorWithin(fn, b: b, from: said, to: at, n: n) then return false
+			if said == 0 then break 'back'
+			at = table.predecessor(said)
 			let whose = self.rowClass(u, p: p, fn: fn, lay: lay, b: b, k: addCounts(fn.blockFirst(b), b: at), on: table.itemAt(anchorLines, at: n))
 			if whose == CodeClass.other or whose == CodeClass.around then return comes
 			if whose != CodeClass.neutral then comes = true
@@ -463,15 +489,55 @@ type StatementPlaces
 		return true
 	end 'codeComesFirst'
 
+	// saidBefore is one more than the last instruction of block b before a point whose row is a line's, or 0.
+	function saidBefore(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, b Count, point Count) returns Count
+		passing.clear()
+		var at = point
+		var said = 0 as Count
+		while at > 0 'back'
+			let key = table.pairKey(b, value: at)
+			if saying.has(key) 'known'
+				said = saying.getOr(key, fallback: 0)
+				break 'back'
+			end 'known'
+			passing.push(key)
+			steps = table.successor(steps)
+			if self.saysLine(u, p: p, fn: fn, lay: lay, b: b, k: addCounts(fn.blockFirst(b), b: table.predecessor(at))) 'says'
+				said = at
+				break 'back'
+			end 'says'
+			at = table.predecessor(at)
+		end 'back'
+		for key in passing 'passed'
+			saying.insert(key, value: said)
+		end 'passed'
+		return said
+	end 'saidBefore'
+
+	// saysLine is whether the row that holds the instruction k of block b is a line's.
+	function saysLine(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, b Count, k Count) returns bool
+		if not hasCode(fn, lay: lay, b: b, k: k) or not startsStatement(fn.spanAt(k)) then return false
+		return self.rowLine(u, p: p, r: rowHolding(u, at: lay.codeAtAt(k))) != noItem
+	end 'saysLine'
+
+	// anchorWithin is whether an anchor of the line of the anchor n is at a point of block b from from up to to.
+	function anchorWithin(mutates self, fn MirFunction, b Count, from Count, to Count, n Count) returns bool
+		var a = self.line(table.itemAt(anchorLines, at: n)).lastAnchor
+		while a != noItem 'anchors'
+			steps = table.successor(steps)
+			let i = table.itemAt(anchorAt, at: a)
+			let point = table.itemAt(fn.anchorOffset, at: i)
+			if table.itemAt(fn.anchorBlock, at: i) == b and point >= from and point < to then return true
+			a = table.itemAt(priorAnchor, at: a)
+		end 'anchors'
+		return false
+	end 'anchorWithin'
+
 	// rowClass is whose code the instruction k of block b is to the line on by the row that holds it, which for two written as
 	// one is the second's. What allocation wrote says nothing: its row is that of the code before it, whichever run it is for.
 	function rowClass(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, b Count, k Count, on Count) returns CodeClass
-		if not hasCode(fn, lay: lay, b: b, k: k) or not startsStatement(fn.spanAt(k)) then return CodeClass.neutral
-		let at = lay.codeAtAt(k)
-		let next = table.firstPlace(u.lineOffsets, key: at)
-		let r = next if next < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: next) == at else table.predecessor(next)
-		if self.rowLine(u, p: p, r: r) == noItem then return CodeClass.neutral
-		return self.spanClass(u, at: u.lineSpanAt(r), on: on)
+		if not self.saysLine(u, p: p, fn: fn, lay: lay, b: b, k: k) then return CodeClass.neutral
+		return self.spanClass(u, at: u.lineSpanAt(rowHolding(u, at: lay.codeAtAt(k))), on: on)
 	end 'rowClass'
 
 	// placeAnchor gives each heading statement anchor a place unless its forward walk lands on a stop of its line or its run has
@@ -496,7 +562,7 @@ type StatementPlaces
 
 	// landsOnStop is whether the code that the way of the anchor of the statement i runs next is a stop of the line on,
 	// walking past neutral code and continuation lines of the same multi-line statement (lines with no statement anchor of their own).
-	function landsOnStop(u CodeUnit, fn MirFunction, lay BlockLayout, i Count, on Count) returns bool
+	function landsOnStop(mutates self, u CodeUnit, fn MirFunction, lay BlockLayout, i Count, on Count) returns bool
 		let b = table.itemAt(fn.anchorBlock, at: i)
 		if lay.codeEndAt(b) == notPlaced 'jumped'
 			let lands = try landingOf(lay, b: b) as Count otherwise panic("backend: a block that lands in none")
@@ -508,6 +574,7 @@ type StatementPlaces
 			return self.hasStopAt(on, at: lay.codeEndAt(b))
 		end 'left'
 		for k in start upto fn.blockEnd(b) 'walk'
+			steps = table.successor(steps)
 			let at = lay.codeAtAt(k)
 			if self.hasStopAt(on, at: at) then return true
 			if at >= codeFrom(fn, lay: lay, b: b, k: table.successor(k)) then continue 'walk'
@@ -519,9 +586,10 @@ type StatementPlaces
 		return false
 	end 'landsOnStop'
 
-	function hasStopAt(on Count, at Count) returns bool
+	function hasStopAt(mutates self, on Count, at Count) returns bool
 		var n = self.line(on).lastStop
 		while n != noItem 'stops'
+			steps = table.successor(steps)
 			if table.itemAt(stopAt, at: n) == at then return true
 			n = table.itemAt(priorStop, at: n)
 		end 'stops'
@@ -557,20 +625,21 @@ type StatementPlaces
 	// place gives the line that span heads its places for the statement i, and is whether each way from i stops at one.
 	function place(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, i Count, span ir.Word) returns bool
 		let b = table.itemAt(fn.anchorBlock, at: i)
-		between.clear()
+		self.cutBetween(0)
 		if lay.codeEndAt(b) != notPlaced 'laid'
 			let k = anchorPlace(fn, i: i)
 			let at = codeFrom(fn, lay: lay, b: b, k: k)
 			if at < lay.codeEndAt(b) 'code'
 				self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: StatementBoundary.anchor(i), at: at)
-				self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+				self.add(u, f: f, reach: reach, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
 				return true
 			end 'code'
 			if self.placeOnward(u, f: f, fn: fn, lay: lay, reach: reach, i: i, span: span) then return true
-			between.clear()
+			self.cutBetween(0)
 			if let last = try lastWritten(fn, lay: lay, b: b, k: fn.blockEnd(b)) 'behind'
+				steps = addCounts(steps, b: try fn.blockEnd(b) - last otherwise panic("backend: an instruction past its block"))
 				self.passBack(f, fn: fn, reach: reach, b: b, from: table.successor(last), upTo: StatementBoundary.anchor(i))
-				return self.placeBehind(u, f: f, fn: fn, lay: lay, x: last, b: b, lands: lay.nextOf(positionIn(lay, b: b)), fell: true, span: span)
+				return self.placeBehind(u, f: f, fn: fn, lay: lay, reach: reach, x: last, b: b, lands: lay.nextOf(positionIn(lay, b: b)), fell: true, span: span)
 			end 'behind'
 		end 'laid'
 		self.findEntries(fn, lay: lay)
@@ -587,12 +656,13 @@ type StatementPlaces
 		self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: StatementBoundary.anchor(i), at: lay.codeEndAt(b))
 		var next = lay.nextOf(positionIn(lay, b: b))
 		while lay.runsOnlyAfter(fn, b: b, next: next) 'onward'
+			steps = table.successor(steps)
 			blocksApart = table.successor(blocksApart)
 			b = try next as Count otherwise panic("backend: a block that runs on into none")
 			let at = codeFrom(fn, lay: lay, b: b, k: fn.blockFirst(b))
 			self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: StatementBoundary.blockEdge, at: at)
 			if at < lay.codeEndAt(b) 'code'
-				self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+				self.add(u, f: f, reach: reach, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
 				return true
 			end 'code'
 			next = lay.nextOf(positionIn(lay, b: b))
@@ -606,13 +676,14 @@ type StatementPlaces
 	function placeInto(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, b Count, lands ir.Index, span ir.Word) returns bool
 		if not table.markOnce(passed, listed: passedBlocks, at: b) then return true
 		blocksApart = table.successor(blocksApart)
-		let sofar = between.count()
+		let sofar = betweenFrom.count()
 		var all = b != fn.orderAt(0) as Count
 		for e in entries.rowStart(b) upto entries.rowEnd(b) 'entries'
-			cutBack(between, count: sofar)
+			steps = table.successor(steps)
+			self.cutBetween(sofar)
 			all = self.placeOnEntry(u, f: f, fn: fn, lay: lay, reach: reach, e: entries.entryAt(e), lands: lands, span: span) and all
 		end 'entries'
-		cutBack(between, count: sofar)
+		self.cutBetween(sofar)
 		blocksApart = table.predecessor(blocksApart)
 		return all
 	end 'placeInto'
@@ -629,23 +700,23 @@ type StatementPlaces
 		if k < fn.blockEnd(from) and isTableEntryAt(fn, k: k) then return false
 		if x < k then self.passIn(f, fn: fn, reach: reach, b: from, from: table.successor(x), upTo: k)
 		let fell = lands == lay.nextOf(positionIn(lay, b: from)) and codeFrom(fn, lay: lay, b: from, k: table.successor(x)) == lay.codeEndAt(from)
-		return self.placeBehind(u, f: f, fn: fn, lay: lay, x: x, b: from, lands: lands, fell: fell, span: span)
+		return self.placeBehind(u, f: f, fn: fn, lay: lay, reach: reach, x: x, b: from, lands: lands, fell: fell, span: span)
 	end 'placeOnEntry'
 
 	// placeBehind gives the statement a place at the instruction x of block b, after which control goes to it on its way to the
 	// block lands: by falling out of b where fell, or by the branch x takes. A branch stands for the statement one way alone,
 	// and one whose two ways both go to lands does not tell them apart. An instruction that stores or calls does not stand
 	// for what follows it, since a stop ahead of it would show the program before its effect. It is whether there is a place.
-	function placeBehind(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, x Count, b Count, lands ir.Index, fell bool, span ir.Word) returns bool
+	function placeBehind(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, x Count, b Count, lands ir.Index, fell bool, span ir.Word) returns bool
 		let at = lay.codeAtAt(x)
 		if not isEdgeTransfer(fn, k: x) 'plain'
 			if fn.kindAt(x) == MKind.target and (writesMemory(fn.formAt(x)) or isCall(fn.formAt(x)) or isTableJump(fn.formAt(x))) then return false
 			if fn.kindAt(x) == MKind.frameSetup or fn.kindAt(x) == MKind.frameTeardown or fn.kindAt(x) == MKind.areaGive or fn.kindAt(x) == MKind.counter then return false
-			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.behind)
+			self.add(u, f: f, reach: reach, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.behind)
 			return true
 		end 'plain'
 		if isJumpAt(fn, k: x) 'jump'
-			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.behind)
+			self.add(u, f: f, reach: reach, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.behind)
 			return true
 		end 'jump'
 		var ways = 0 as Count
@@ -654,52 +725,69 @@ type StatementPlaces
 		end 'ways'
 		let written = try codeFrom(fn, lay: lay, b: b, k: table.successor(x)) - at otherwise panic("backend: an instruction that ends before it starts")
 		if ways > 1 or (fn.arch == ast.TargetArch.arm64 and written > arm64WordBytes) then return false
-		self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.fallen if fell else mxdbg.MxdbgPlaceWhen.taken)
+		self.add(u, f: f, reach: reach, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.fallen if fell else mxdbg.MxdbgPlaceWhen.taken)
 		return true
 	end 'placeBehind'
 
-	// pass adds the entry e to between, but for one that only names what its binding holds there already.
-	function pass(mutates self, f ir.IrFunction, e Count)
-		if not f.debugAt(e).joined then between.push(e)
-	end 'pass'
+	// passRun adds to what lies between the events from from up to to, which are of one block.
+	function passRun(mutates self, from Count, to Count)
+		if from >= to then return
+		betweenFrom.push(from)
+		betweenTo.push(to)
+	end 'passRun'
 
-	// passUpTo adds to between what block b's definitions and ends past the entry after of the list, or from its start, say up
-	// to the code at at, that place's own among them.
+	function cutBetween(mutates self, count Count)
+		cutBack(betweenFrom, count: count)
+		cutBack(betweenTo, count: count)
+	end 'cutBetween'
+
+	// passUpTo adds to what lies between what block b's definitions and ends past the entry after of the list, or from its
+	// start, say up to the code at at, that place's own among them.
 	function passUpTo(mutates self, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, b Count, after StatementBoundary, at Count)
-		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
-			let e = reach.eventsOf.entryAt(x)
-			if codeFrom(fn, lay: lay, b: b, k: anchorPlace(fn, i: e)) > at then return
-			let follows = match after 'after'
-				anchor(i) gives happensBefore(fn, i: i, other: e)
-				blockEdge gives true
-			end 'after'
-			if follows then self.pass(f, e: e)
-		end 'events'
+		unsettled.ready(f, flow: reach)
+		let start = reach.eventsOf.rowStart(b)
+		let from = match after 'after'
+			anchor(i) gives firstAfter(fn, reach: reach, from: start, to: reach.eventsOf.rowEnd(b), i: i)
+			blockEdge gives start
+		end 'after'
+		var lo = from
+		var hi = reach.eventsOf.rowEnd(b)
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			if codeFrom(fn, lay: lay, b: b, k: anchorPlace(fn, i: reach.eventsOf.entryAt(mid))) > at 'past'
+				hi = mid
+			end 'past' else 'within'
+				lo = table.successor(mid)
+			end 'within'
+		end 'search'
+		self.passRun(from, to: lo)
 	end 'passUpTo'
 
-	// passBack adds to between what block b's definitions and ends say from the instruction from on, up to the entry upTo of the
-	// list where there is one.
+	// runFrom is the first event of block b that is before the instruction from or a later one, and where the block's events end.
+	function runFrom(mutates self, f ir.IrFunction, fn MirFunction, reach ReachFlow, b Count, from Count) returns (Count, Count)
+		unsettled.ready(f, flow: reach)
+		let rowPast = reach.eventsOf.rowEnd(b)
+		return (firstPlaced(fn, reach: reach, from: reach.eventsOf.rowStart(b), to: rowPast, at: from), rowPast)
+	end 'runFrom'
+
+	// passBack adds to what lies between what block b's definitions and ends say from the instruction from on, up to the entry
+	// upTo of the list where there is one.
 	function passBack(mutates self, f ir.IrFunction, fn MirFunction, reach ReachFlow, b Count, from Count, upTo StatementBoundary)
-		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
-			let e = reach.eventsOf.entryAt(x)
-			let precedes = match upTo 'upTo'
-				anchor(i) gives happensBefore(fn, i: e, other: i)
-				blockEdge gives true
-			end 'upTo'
-			if precedes and anchorPlace(fn, i: e) >= from then self.pass(f, e: e)
-		end 'events'
+		let (first, rowPast) = self.runFrom(f, fn: fn, reach: reach, b: b, from: from)
+		let stop = match upTo 'upTo'
+			anchor(i) gives firstAfter(fn, reach: reach, from: first, to: rowPast, i: i)
+			blockEdge gives rowPast
+		end 'upTo'
+		self.passRun(first, to: stop)
 	end 'passBack'
 
-	// passIn adds to between what block b's definitions and ends say before the instructions from from up to upTo and before upTo.
+	// passIn adds to what lies between what block b's definitions and ends say before the instructions from from up to upTo and
+	// before upTo.
 	function passIn(mutates self, f ir.IrFunction, fn MirFunction, reach ReachFlow, b Count, from Count, upTo Count)
-		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
-			let e = reach.eventsOf.entryAt(x)
-			let k = anchorPlace(fn, i: e)
-			if k >= from and k <= upTo then self.pass(f, e: e)
-		end 'events'
+		let (first, rowPast) = self.runFrom(f, fn: fn, reach: reach, b: b, from: from)
+		self.passRun(first, to: firstPlaced(fn, reach: reach, from: first, to: rowPast, at: table.successor(upTo)))
 	end 'passIn'
 
-	// findEntries finds, once for the function, what enters each block of fn.
 	function findEntries(mutates self, fn MirFunction, lay BlockLayout)
 		if found then return
 		found = true
@@ -756,6 +844,7 @@ type StatementPlaces
 	// anchor of its first statement.
 	function markPoints(mutates self, u CodeUnit, p ast.Project, f ir.IrFunction, fn MirFunction, lay BlockLayout, on Count)
 		marks = table.IntMap.new()
+		knownWays = table.IntMap.new()
 		askedStops.clear()
 		var n = self.line(on).lastStop
 		while n != noItem 'stops'
@@ -802,6 +891,7 @@ type StatementPlaces
 	// that the way is from an anchor at k.
 	function openRowFrom(mutates self, u CodeUnit, fn MirFunction, lay BlockLayout, b Count, k Count, ofAnchor bool, on Count)
 		for at in k upto fn.blockEnd(b) 'points'
+			steps = table.successor(steps)
 			let marked = marks.getOr(table.pairKey(b, value: try at - fn.blockFirst(b) otherwise panic("backend: an instruction before its block")), fallback: 0)
 			if (marked and atStop) != 0 or (marked != 0 and not (ofAnchor and at == k)) then return
 			let whose = self.codeClass(u, fn: fn, lay: lay, b: b, k: at, on: on)
@@ -854,7 +944,7 @@ type StatementPlaces
 			end 'tried'
 		end 'joins'
 		self.passWaysOn()
-		for n in askedStops 'stops'
+		for n in askedStops.clone() 'stops'
 			var done = self.waysBefore(u, fn: fn, lay: lay, n: n, on: on)
 			if done == noWay then done = table.itemAt(waysTo, at: table.itemAt(stopBlock, at: n))
 			if done != stoppedWay and done != bothWays then continue 'stops'
@@ -900,7 +990,7 @@ type StatementPlaces
 			let e = entries.entryAt(at)
 			let says = table.itemAt(entryWays, at: e)
 			if says != freshWay and (says != noWay or table.itemAt(waysTo, at: table.itemAt(entryBlock, at: e)) != freshWay) then continue 'entries'
-			between.clear()
+			self.cutBetween(0)
 			all = self.placeOnEntry(u, f: f, fn: fn, lay: lay, reach: reach, e: e, lands: landingOf(lay, b: b), span: head) and all
 			clearFlags(passed, set: passedBlocks)
 		end 'entries'
@@ -909,12 +999,12 @@ type StatementPlaces
 
 	// waysBefore is what the block of the stop n says of the ways to it, or noWay where it says nothing. Another stop at the
 	// same point is the same arrival.
-	function waysBefore(u CodeUnit, fn MirFunction, lay BlockLayout, n Count, on Count) returns Count
+	function waysBefore(mutates self, u CodeUnit, fn MirFunction, lay BlockLayout, n Count, on Count) returns Count
 		return self.waysFrom(u, fn: fn, lay: lay, b: table.itemAt(stopBlock, at: n), point: table.itemAt(stopOffset, at: n), marked: atPlaced or atAnchor, on: on)
 	end 'waysBefore'
 
 	// waysAlong is what the block that the entry e leaves says of the ways along it, or noWay where it says nothing.
-	function waysAlong(u CodeUnit, fn MirFunction, lay BlockLayout, e Count, on Count) returns Count
+	function waysAlong(mutates self, u CodeUnit, fn MirFunction, lay BlockLayout, e Count, on Count) returns Count
 		let b = table.itemAt(entryBlock, at: e)
 		let (point, atEnd) = self.pointPast(fn, e: e)
 		return self.waysFrom(u, fn: fn, lay: lay, b: b, point: point, marked: atStop or atPlaced or atAnchor if atEnd else 0, on: on)
@@ -931,18 +1021,36 @@ type StatementPlaces
 
 	// waysFrom walks block b back from a point, of whose own marks it reads those of marked, to the first thing that says what
 	// the ways there have done.
-	function waysFrom(u CodeUnit, fn MirFunction, lay BlockLayout, b Count, point Count, marked Count, on Count) returns Count
+	function waysFrom(mutates self, u CodeUnit, fn MirFunction, lay BlockLayout, b Count, point Count, marked Count, on Count) returns Count
+		let own = marks.getOr(table.pairKey(b, value: point), fallback: 0) and marked
+		if (own and (atStop or atPlaced)) != 0 then return stoppedWay
+		if own != 0 then return freshWay
+		stretch.clear()
 		var p = point
-		var reads = marked
-		while true 'back'
-			let at = marks.getOr(table.pairKey(b, value: p), fallback: 0) and reads
-			if (at and (atStop or atPlaced)) != 0 then return stoppedWay
-			if at != 0 then return freshWay
-			if p == 0 then return noWay
+		var says = noWay
+		while p > 0 'back'
 			p = table.predecessor(p)
-			reads = atStop or atPlaced or atAnchor
-			if self.codeClass(u, fn: fn, lay: lay, b: b, k: addCounts(fn.blockFirst(b), b: p), on: on) == CodeClass.other then return freshWay
+			if self.codeClass(u, fn: fn, lay: lay, b: b, k: addCounts(fn.blockFirst(b), b: p), on: on) == CodeClass.other 'other'
+				says = freshWay
+				break 'back'
+			end 'other'
+			let key = table.pairKey(b, value: p)
+			if knownWays.has(key) 'known'
+				says = knownWays.getOr(key, fallback: noWay)
+				break 'back'
+			end 'known'
+			stretch.push(key)
+			steps = table.successor(steps)
+			let at = marks.getOr(key, fallback: 0)
+			if at != 0 'marked'
+				says = stoppedWay if (at and (atStop or atPlaced)) != 0 else freshWay
+				break 'back'
+			end 'marked'
 		end 'back'
+		for key in stretch 'walked'
+			knownWays.insert(key, value: says)
+		end 'walked'
+		return says
 	end 'waysFrom'
 
 	// codeClass is whose code the instruction k of block b is to the line on.
@@ -1027,23 +1135,13 @@ type StatementPlaces
 		end 'entries'
 	end 'findBackEntries'
 
-	// add gives u a place of the statement of span at at, with what between says as unsettled there.
-	function add(mutates self, mutates u CodeUnit, f ir.IrFunction, span ir.Word, at Count, when mxdbg.MxdbgPlaceWhen)
+	// add gives u a place of the statement of span at at, with what lies between as unsettled there.
+	function add(mutates self, mutates u CodeUnit, f ir.IrFunction, reach ReachFlow, span ir.Word, at Count, when mxdbg.MxdbgPlaceWhen)
 		var place = DebugPlace.make(at, span: span, when: when)
-		for e in between 'between'
-			if f.debugAt(e).endsScopes() 'scopes'
-				for i in 0 upto f.debug.count() 'locals'
-					if f.debugAt(i).kind == ir.DebugKind.debugLocal and f.debugAt(e).endsScopeOf(f.debugAt(i)) then place.unsettle(f.debugAt(i).name, body: u.unitBody(f.debugAt(i).body))
-				end 'locals'
-				continue 'between'
-			end 'scopes'
-			let binding = f.debugAt(e).binding
-			if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'held'
-				place.elements = true
-			end 'held' else 'local'
-				place.unsettle(f.debugAt(binding).name, body: u.unitBody(f.debugAt(binding).body))
-			end 'local'
-		end 'between'
+		unsettled.begin()
+		for n in 0 upto betweenFrom.count() 'runs'
+			steps = addCounts(steps, b: unsettled.name(place, u: u, f: f, flow: reach, from: table.itemAt(betweenFrom, at: n), to: table.itemAt(betweenTo, at: n)))
+		end 'runs'
 		u.debugPlaces.push(place)
 		placedBy.push(placing)
 		placedApart.push(blocksApart)
@@ -1139,6 +1237,44 @@ function cutBack(mutates list project.CountList, count Count)
 		_ = list.pop()
 	end 'past'
 end 'cutBack'
+
+// firstPlaced is the first event from from up to to, which are of one block, that is before the instruction at or a later one,
+// or to.
+function firstPlaced(fn MirFunction, reach ReachFlow, from Count, to Count, at Count) returns Count
+	var lo = from
+	var hi = to
+	while lo < hi 'search'
+		let mid = lo + (hi - lo) / 2
+		if anchorPlace(fn, i: reach.eventsOf.entryAt(mid)) >= at 'at'
+			hi = mid
+		end 'at' else 'before'
+			lo = table.successor(mid)
+		end 'before'
+	end 'search'
+	return lo
+end 'firstPlaced'
+
+// firstAfter is the first event from from up to to, which are of the block of the entry i, that does not take effect before i,
+// or to: a block's events are listed in the order that happensBefore says (ReachFlow.orderEvents).
+function firstAfter(fn MirFunction, reach ReachFlow, from Count, to Count, i Count) returns Count
+	var lo = from
+	var hi = to
+	while lo < hi 'search'
+		let mid = lo + (hi - lo) / 2
+		if happensBefore(fn, i: i, other: reach.eventsOf.entryAt(mid)) 'after'
+			hi = mid
+		end 'after' else 'before'
+			lo = table.successor(mid)
+		end 'before'
+	end 'search'
+	return lo
+end 'firstAfter'
+
+// rowHolding is the row of u whose code holds at.
+function rowHolding(u CodeUnit, at Count) returns Count
+	let next = table.firstPlace(u.lineOffsets, key: at)
+	return next if next < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: next) == at else table.predecessor(next)
+end 'rowHolding'
 
 // anchorPlace is the instruction of fn that the anchor of entry i of its IR function's debug list is before.
 function anchorPlace(fn MirFunction, i Count) returns Count

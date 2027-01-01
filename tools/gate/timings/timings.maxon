@@ -31,6 +31,10 @@ let allocationColumns = 2
 
 let allocationCountAt = 1
 
+// stepsPrefix starts the line of the steps that the walks of the statement places took in a compile,
+// `statement place steps: <n>`, which every report of a build and of a lint has.
+let stepsPrefix = "statement place steps:"
+
 // linesPrefix starts the line of the lines a compile compiled, `lines compiled: <n>`, which a build prints once for each of its
 // compiles: the runtime's, when it is not cached, and the program's.
 let linesPrefix = "lines compiled:"
@@ -139,6 +143,12 @@ export union LineCount
 	counted(lines Count)
 end 'LineCount'
 
+// StepCount is the line of the steps of the statement places, or that the report has none.
+export union StepCount
+	uncounted
+	counted(steps Count)
+end 'StepCount'
+
 // Report is a report's table of stages and its total in milliseconds, and the line of the heap, which a compiler built before the
 // line existed does not print. heaps are the heap lines of every report of the text, in order: each is the process's total at its
 // report, so the first is the first compile alone and the last is all of them. lines is the sum of every report's line of the lines
@@ -150,9 +160,10 @@ export type Report
 	export var heaps as Heaps
 	export var sites as Sites
 	export var lines as LineCount
+	export var placeSteps as StepCount
 
 	static function empty() returns Report
-		return Report{stages: Stages.create(0), total: 0.0, heap: HeapLine.unreported, heaps: Heaps.create(0), sites: Sites.create(), lines: LineCount.uncounted}
+		return Report{stages: Stages.create(0), total: 0.0, heap: HeapLine.unreported, heaps: Heaps.create(0), sites: Sites.create(), lines: LineCount.uncounted, placeSteps: StepCount.uncounted}
 	end 'empty'
 
 	// millisOf is the milliseconds of the stage.
@@ -176,6 +187,14 @@ export type Report
 		let first = try heaps.get(0) otherwise throw sys.fail("--timings: the report has no line \"{heapPrefix} ...\" of what the compiler allocated")
 		return Allocated.make(try self.heapUse(), first: first.clone(), reports: heaps.count(), sites: sites.clone())
 	end 'allocated'
+
+	// placeStepsTaken are the steps of the statement places in the report's compile.
+	export function placeStepsTaken() returns Count throws sys.Failure
+		match placeSteps 'steps'
+			counted(n) then return n
+			uncounted then throw sys.fail("--timings: the report has no line \"{stepsPrefix} <n>\"")
+		end 'steps'
+	end 'placeStepsTaken'
 
 	// linesCompiled are the lines that are not blank of every module that the build's compiles compiled, the runtime's among them
 	// when the build compiled it.
@@ -210,6 +229,10 @@ export function read(text String) returns Report throws sys.Failure
 			linesRead = true
 			continue 'lines'
 		end 'compiled'
+		if line.startsWith(stepsPrefix) 'stepped'
+			report.placeSteps = StepCount.counted(try countOf((try line.cutPrefix(stepsPrefix) otherwise panic("timings: the line starts with stepsPrefix")).trim(), line: line))
+			continue 'lines'
+		end 'stepped'
 		let fields = line.splitOn()
 		if ended and fields.count() == heapColumns and fields.get(0) == heapPrefix 'heap'
 			let heap = Heap.make(try countIn(fields, at: heapAllocationsAt, line: line), bytes: try countIn(fields, at: heapBytesAt, line: line))

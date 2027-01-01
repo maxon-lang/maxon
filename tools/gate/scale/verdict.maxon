@@ -13,17 +13,18 @@ let linearBound = 2.05 as FullRangeFloat
 let lintBound = 1.00 as FullRangeFloat
 
 // RungReading is what the two builds and the two lints of a rung gave: the allocations and bytes of a build and what a lint allocated
-// (lint), which each pair gave alike, the processor time and peak memory of the faster build, and its report's stages.
+// (lint), which each pair gave alike, the steps of the build's statement places, the processor time and peak memory of the faster build, and its report's stages.
 export type RungReading
 	export var allocations as Count
 	export var bytes as Count
 	export var lint as timings.Allocated
+	export var placeSteps as Count
 	export var cpu as sys.Nanos
 	export var peakBytes as Count
 	export var stages as timings.Stages
 
-	export static function make(allocations Count, bytes Count, consumes lint timings.Allocated, cpu sys.Nanos, peakBytes Count, consumes stages timings.Stages) returns RungReading
-		return RungReading{allocations: allocations, bytes: bytes, lint: lint, cpu: cpu, peakBytes: peakBytes, stages: stages}
+	export static function make(allocations Count, bytes Count, consumes lint timings.Allocated, placeSteps Count, cpu sys.Nanos, peakBytes Count, consumes stages timings.Stages) returns RungReading
+		return RungReading{allocations: allocations, bytes: bytes, lint: lint, placeSteps: placeSteps, cpu: cpu, peakBytes: peakBytes, stages: stages}
 	end 'make'
 end 'RungReading'
 
@@ -228,6 +229,31 @@ type LintWeight
 	end 'words'
 end 'LintWeight'
 
+// StepGrowth is what the steps of the statement places beside their names come to at the top rungs. A walk allocates nothing, so one that grows
+// with the square of the program shows in no series of allocations. A ladder whose knobs give no statement a place takes the
+// same steps at every rung, so the increments are compared and no ratio is taken.
+type StepGrowth
+	var older as Count
+	var middle as Count
+	var newer as Count
+
+	static function of(readings RungReadings) returns StepGrowth throws sys.Failure
+		if readings.count() < (fewestRungs as Count) then throw sys.fail("scale: {readings.count()} rungs have no growth of steps; it takes {fewestRungs}")
+		let first = try readings.count() - (fewestRungs as Count) otherwise panic("scale: fewer rungs than the steps are judged over")
+		return StepGrowth{older: readings.get(first).placeSteps, middle: readings.get(first + 1).placeSteps, newer: readings.get(first + 2).placeSteps}
+	end 'of'
+
+	function passes() returns bool
+		return (newer as FullRangeFloat) - (middle as FullRangeFloat) <= linearBound * ((middle as FullRangeFloat) - (older as FullRangeFloat))
+	end 'passes'
+
+	function words() returns String
+		let figures = "{older}, {middle} and {newer} statement place steps at the top rungs"
+		if self.passes() then return "steps linear: {figures}"
+		return "steps BENT: {figures}, an increase more than {linearBound:.2} times the one below it: a walk grows faster than the program"
+	end 'words'
+end 'StepGrowth'
+
 // wordsSeparator divides the words of the series of a verdict.
 let wordsSeparator = "; "
 
@@ -236,9 +262,10 @@ export type Verdict
 	var build as SeriesVerdict
 	var lint as SeriesVerdict
 	var weight as LintWeight
+	var steps as StepGrowth
 
-	static function make(consumes build SeriesVerdict, consumes lint SeriesVerdict, consumes weight LintWeight) returns Verdict
-		return Verdict{build: build, lint: lint, weight: weight}
+	static function make(consumes build SeriesVerdict, consumes lint SeriesVerdict, consumes weight LintWeight, consumes steps StepGrowth) returns Verdict
+		return Verdict{build: build, lint: lint, weight: weight, steps: steps}
 	end 'make'
 
 	function of(series Series) returns SeriesVerdict
@@ -252,7 +279,7 @@ export type Verdict
 		for series in Series.allCases 'series'
 			if not self.of(series).passes() then return false
 		end 'series'
-		return weight.passes()
+		return weight.passes() and steps.passes()
 	end 'passes'
 
 	// each is what every series' verdict says, in the order of the series, and then what the lint's weight says.
@@ -262,6 +289,7 @@ export type Verdict
 			said.push(self.of(series).words(series))
 		end 'series'
 		said.push(weight.words())
+		said.push(steps.words())
 		return said
 	end 'each'
 
@@ -277,6 +305,7 @@ export type Verdict
 			if not verdict.passes() then said.push(verdict.words(series))
 		end 'series'
 		if not weight.passes() then said.push(weight.words())
+		if not steps.passes() then said.push(steps.words())
 		return said
 	end 'failures'
 end 'Verdict'
@@ -286,7 +315,7 @@ end 'Verdict'
 export function verdictOf(readings RungReadings, repeats Repeats) returns Verdict throws sys.Failure
 	if readings.isEmpty() then throw sys.fail("scale: a verdict of no rungs")
 	let top = readings.get(readings.count() - 1)
-	return Verdict.make(try judgedSeries(readings, repeats: repeats, series: Series.build), lint: try judgedSeries(readings, repeats: repeats, series: Series.lint), weight: try LintWeight.of(top))
+	return Verdict.make(try judgedSeries(readings, repeats: repeats, series: Series.build), lint: try judgedSeries(readings, repeats: repeats, series: Series.lint), weight: try LintWeight.of(top), steps: try StepGrowth.of(readings))
 end 'verdictOf'
 
 function judgedSeries(readings RungReadings, repeats Repeats, series Series) returns SeriesVerdict throws sys.Failure

@@ -1,0 +1,267 @@
+// Which locals the definitions and ends that lie between a statement and a place of it give or take a value
+// (statements.maxon). Each place names each local once, in the order that the events say them, and many places lie over
+// long runs of the same events: N statements that wrote no code, over their N definitions. So a run of events is not
+// read: an event is taken only where no earlier one of the run says as much (Reach), which is found in time that grows
+// with the events taken.
+
+// noEvent is no event, and the bound of an event that no run takes.
+let noEvent = 4294967295 as Count
+
+// heldKey is the key of the held elements, which a place names as one and not by name.
+let heldKey = 0 as Count
+
+// RunLows finds in a list the items from a place on that are at most a bound, through a tree of the least of each half.
+type RunLows
+	var least as project.CountList
+	var leaves as Count
+
+	static function new() returns RunLows
+		return RunLows{least: project.CountList.create(0), leaves: 1}
+	end 'new'
+
+	function build(mutates self, items project.CountList)
+		leaves = 1
+		while leaves < items.count() 'grow'
+			leaves = addCounts(leaves, b: leaves)
+		end 'grow'
+		table.resetCounts(least, n: addCounts(leaves, b: leaves))
+		for i in 0 upto leaves 'leaves'
+			table.setItemAt(least, at: addCounts(leaves, b: i), value: table.itemAt(items, at: i) if i < items.count() else noEvent)
+		end 'leaves'
+		var node = leaves
+		while node > 1 'nodes'
+			node = table.predecessor(node)
+			let left = table.itemAt(least, at: addCounts(node, b: node))
+			let right = table.itemAt(least, at: table.successor(addCounts(node, b: node)))
+			table.setItemAt(least, at: node, value: min(left, right))
+		end 'nodes'
+	end 'build'
+
+	// next is the first item from from on, before to, that is at most bound, or to.
+	function next(from Count, to Count, bound Count) returns Count
+		if from >= to then return to
+		var node = addCounts(leaves, b: from)
+		while table.itemAt(least, at: node) > bound 'right'
+			while node > 1 and node mod 2 == 1 'up'
+				node = node / 2
+			end 'up'
+			if node == 1 then return to
+			node = table.successor(node)
+		end 'right'
+		while node < leaves 'down'
+			node = addCounts(node, b: node)
+			if table.itemAt(least, at: node) > bound then node = table.successor(node)
+		end 'down'
+		return min(node - leaves, to)
+	end 'next'
+end 'RunLows'
+
+// UnsettledEvents is a function's events (ReachFlow.eventsOf), made ready once for the runs of them that its places name.
+// A definition or an end of a binding says as much as an earlier one of the same local, and an end of scopes as much as an
+// earlier one of its body that ends from no deeper.
+type UnsettledEvents
+	var built as bool
+	// reach is, by event, one more than the last earlier event that says as much, or 0 where none does: a run from lo takes
+	// the events whose reach is at most lo. A joined entry says nothing, and no run takes it.
+	var reach as project.CountList
+	var lows as RunLows
+	// A key stands for a local's name and body: names numbers the names, keys the pairs of one and a body, and keyLocal is
+	// the entry of the debug list of the first local of each key. keyOf is, by event that is no end of scopes, its key.
+	var names as table.StringMap with Count
+	var keys as table.IntMap with Count
+	var keyLocal as project.CountList
+	var keyOf as project.CountList
+	// The locals that an end of scopes can end, by body and depth and then as the list has them: the pair of the two, the
+	// entry and the key of each. One that no end names, an earlier one of its key being declared no less deep, is left out.
+	var scopedAt as project.CountList
+	var scopedLocal as project.CountList
+	var scopedLocalKey as project.CountList
+	// What the place being named has had: by key, and by body the depth from which its locals are all named.
+	var place as Count
+	var keyPlace as project.CountList
+	var bodies as table.IntMap with Count
+	var bodyPlace as project.CountList
+	var bodyFrom as project.CountList
+	var ended as project.CountList
+
+	static function new() returns UnsettledEvents
+		return UnsettledEvents{built: false, reach: project.CountList.create(0), lows: RunLows.new(), names: table.StringMap.new(), keys: table.IntMap.new(), keyLocal: project.CountList.create(0), keyOf: project.CountList.create(0), scopedAt: project.CountList.create(0), scopedLocal: project.CountList.create(0), scopedLocalKey: project.CountList.create(0), place: 0, keyPlace: project.CountList.create(0), bodies: table.IntMap.new(), bodyPlace: project.CountList.create(0), bodyFrom: project.CountList.create(0), ended: project.CountList.create(0)}
+	end 'new'
+
+	function forget(mutates self)
+		built = false
+	end 'forget'
+
+	// ready makes the events of f, which flow lists, once until forget.
+	function ready(mutates self, f ir.IrFunction, flow ReachFlow)
+		if built then return
+		built = true
+		names = table.StringMap.new()
+		keys = table.IntMap.new()
+		bodies = table.IntMap.new()
+		keyLocal.clear()
+		keyLocal.push(ir.noBinding)
+		bodyPlace.clear()
+		bodyFrom.clear()
+		self.keyLocals(f)
+		self.reachEvents(f, flow: flow)
+		keyPlace.clear()
+		table.resetCounts(keyPlace, n: keyLocal.count())
+		place = 0
+		lows.build(reach)
+	end 'ready'
+
+	function keyFor(mutates self, f ir.IrFunction, local Count) returns Count
+		var named = names.getOr(f.debugAt(local).name, fallback: names.count())
+		if named == names.count() then names.insert(f.debugAt(local).name.clone(), value: named)
+		let pair = table.pairKey(named, value: f.debugAt(local).body)
+		let next = keyLocal.count()
+		let key = keys.getOr(pair, fallback: next)
+		if key == next 'new'
+			keys.insert(pair, value: next)
+			keyLocal.push(local)
+		end 'new'
+		return key
+	end 'keyFor'
+
+	function keyLocals(mutates self, f ir.IrFunction)
+		var order = project.CountList.create(0)
+		var sortKeys = project.CountList.create(0)
+		var entries = project.CountList.create(0)
+		var ofKeys = project.CountList.create(0)
+		var deepest = table.IntMap.new() as table.IntMap with Count
+		for i in 0 upto f.debug.count() 'locals'
+			if f.debugAt(i).kind != ir.DebugKind.debugLocal or f.debugAt(i).depth == ir.noBinding then continue 'locals'
+			let key = self.keyFor(f, local: i)
+			// One past the depth, so that 0 is a key that no local has yet.
+			let depth = f.debugAt(i).depth
+			if depth < deepest.getOr(key, fallback: 0) then continue 'locals'
+			deepest.insert(key, value: table.successor(depth))
+			sortKeys.push(table.pairKey(f.debugAt(i).body, value: depth))
+			entries.push(i)
+			ofKeys.push(key)
+		end 'locals'
+		var moved = project.CountList.create(0)
+		var tally = project.CountList.create(0)
+		orderByCount(order, counts: sortKeys, moved: moved, tally: tally)
+		scopedAt.clear()
+		scopedLocal.clear()
+		scopedLocalKey.clear()
+		for n in order 'ordered'
+			scopedAt.push(table.itemAt(sortKeys, at: n))
+			scopedLocal.push(table.itemAt(entries, at: n))
+			scopedLocalKey.push(table.itemAt(ofKeys, at: n))
+		end 'ordered'
+	end 'keyLocals'
+
+	function reachEvents(mutates self, f ir.IrFunction, flow ReachFlow)
+		let rows = flow.eventsOf.rowCount()
+		let total = flow.eventsOf.rowEnd(table.predecessor(rows)) if rows > 0 else 0
+		reach.clear()
+		keyOf.clear()
+		// last is, by key, one more than the last event of it; lastEnd, by body, one more than the end of scopes that the
+		// next is held against, and under, by event, the one of the same body before it that ends from no deeper.
+		var last = table.IntMap.new() as table.IntMap with Count
+		var lastEnd = table.IntMap.new() as table.IntMap with Count
+		var under = project.CountList.create(0)
+		for x in 0 upto total 'events'
+			let e = flow.eventsOf.entryAt(x)
+			under.push(0)
+			if f.debugAt(e).endsScopes() 'scopes'
+				let body = f.debugAt(e).body
+				var before = lastEnd.getOr(body, fallback: 0)
+				while before != 0 and f.debugAt(flow.eventsOf.entryAt(table.predecessor(before))).depth > f.debugAt(e).depth 'deeper'
+					before = table.itemAt(under, at: table.predecessor(before))
+				end 'deeper'
+				table.setItemAt(under, at: x, value: before)
+				lastEnd.insert(body, value: table.successor(x))
+				reach.push(before)
+				keyOf.push(heldKey)
+				continue 'events'
+			end 'scopes'
+			if f.debugAt(e).joined 'joined'
+				reach.push(noEvent)
+				keyOf.push(heldKey)
+				continue 'events'
+			end 'joined'
+			let binding = f.debugAt(e).binding
+			let key = heldKey if f.debugAt(binding).kind == ir.DebugKind.debugHeld else self.keyFor(f, local: binding)
+			reach.push(last.getOr(key, fallback: 0))
+			last.insert(key, value: table.successor(x))
+			keyOf.push(key)
+		end 'events'
+	end 'reachEvents'
+
+	// begin starts the naming of a place, which has had nothing.
+	function begin(mutates self)
+		place = table.successor(place)
+	end 'begin'
+
+	// name adds to into what the events from from up to to, which lie in one block, say that the place has not had, and is
+	// how many of the definitions and ends of a binding that it read for that said nothing new. What is read of the ends of
+	// scopes is left out: it is as much as the names are many, and they grow with the square of some programs.
+	function name(mutates self, mutates into DebugPlace, u CodeUnit, f ir.IrFunction, flow ReachFlow, from Count, to Count) returns Count
+		var idle = 0 as Count
+		var x = lows.next(from, to: to, bound: from)
+		while x < to 'events'
+			let e = flow.eventsOf.entryAt(x)
+			if f.debugAt(e).endsScopes() 'scopes'
+				self.nameScope(into, u: u, f: f, body: f.debugAt(e).body, depth: f.debugAt(e).depth)
+			end 'scopes' else 'binding'
+				let key = table.itemAt(keyOf, at: x)
+				if table.itemAt(keyPlace, at: key) == place then idle = table.successor(idle)
+				self.nameKey(into, u: u, f: f, key: key)
+			end 'binding'
+			x = lows.next(table.successor(x), to: to, bound: from)
+		end 'events'
+		return idle
+	end 'name'
+
+	// nameScope adds the locals of body declared at depth or deeper, as the debug list has them, but for those from the depth
+	// that the place has them from already.
+	function nameScope(mutates self, mutates into DebugPlace, u CodeUnit, f ir.IrFunction, body Count, depth Count)
+		var slot = bodies.getOr(body, fallback: bodyPlace.count())
+		if slot == bodyPlace.count() 'new'
+			bodies.insert(body, value: slot)
+			bodyPlace.push(0)
+			bodyFrom.push(0)
+		end 'new'
+		var past = table.pairKey(table.successor(body), value: 0)
+		if table.itemAt(bodyPlace, at: slot) == place 'had'
+			if depth >= table.itemAt(bodyFrom, at: slot) then return
+			past = table.pairKey(body, value: table.itemAt(bodyFrom, at: slot))
+		end 'had'
+		table.setItemAt(bodyPlace, at: slot, value: place)
+		table.setItemAt(bodyFrom, at: slot, value: depth)
+		let first = firstAtLeast(scopedAt, from: 0, to: scopedAt.count(), value: table.pairKey(body, value: depth))
+		let stop = firstAtLeast(scopedAt, from: first, to: scopedAt.count(), value: past)
+		if first == stop then return
+		// One depth's locals are as the list has them already.
+		if table.itemAt(scopedAt, at: first) == table.itemAt(scopedAt, at: table.predecessor(stop)) 'level'
+			for n in first upto stop 'locals'
+				self.nameKey(into, u: u, f: f, key: table.itemAt(scopedLocalKey, at: n))
+			end 'locals'
+		end 'level' else 'levels'
+			ended.clear()
+			for n in first upto stop 'gather'
+				ended.push(table.pairKey(table.itemAt(scopedLocal, at: n), value: table.itemAt(scopedLocalKey, at: n)))
+			end 'gather'
+			ended.sort()
+			for n in 0 upto ended.count() 'named'
+				let key = table.pairValue(table.itemAt(ended, at: n))
+				self.nameKey(into, u: u, f: f, key: key)
+			end 'named'
+		end 'levels'
+	end 'nameScope'
+
+	function nameKey(mutates self, mutates into DebugPlace, u CodeUnit, f ir.IrFunction, key Count)
+		if table.itemAt(keyPlace, at: key) == place then return
+		table.setItemAt(keyPlace, at: key, value: place)
+		if key == heldKey 'held'
+			into.elements = true
+			return
+		end 'held'
+		let local = table.itemAt(keyLocal, at: key)
+		into.unsettle(f.debugAt(local).name, body: u.unitBody(f.debugAt(local).body))
+	end 'nameKey'
+end 'UnsettledEvents'
