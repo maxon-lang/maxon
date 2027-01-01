@@ -536,3 +536,262 @@ end 'main'
 ```exitcode
 7
 ```
+
+<!-- test: error.an-owner-stores-what-a-factory-with-an-unknown-field-returns -->
+A factory that an error refused says nothing of what its literal holds: a store of what it returns into an owner
+of keys adds no error to its own.
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+type Node
+	export var key as NodeKey
+
+	static function make(key NodeKey) returns Self
+		return Self{nope: key}
+	end 'make'
+end 'Node'
+
+type Tree
+	export var nodes as Table with (NodeKey, Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(Node.make(0 as NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3018: <fragment>:8:15: type 'Node' has no field named 'nope'
+```
+
+<!-- test: error.an-owner-stores-what-another-module-s-factory-with-an-unknown-field-returns -->
+```maxon
+// --- file: nodes/node.maxon
+export typealias NodeKey = int(0 to i64.max) implements TableKey
+
+export type Node
+	export var key as NodeKey
+
+	export static function make(key NodeKey) returns Self
+		return Self{nope: key}
+	end 'make'
+end 'Node'
+
+// --- file: main.maxon
+type Tree
+	export var nodes as Table with (nodes.NodeKey, nodes.Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(nodes.Node.make(0 as nodes.NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3018: nodes/<fragment>:9:15: type 'Node' has no field named 'nope'
+```
+
+<!-- test: error.an-owner-stores-what-a-factory-returns-as-a-literal-of-another-type -->
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+type Other
+	export var what as NodeKey
+end 'Other'
+
+type Node
+	export var key as NodeKey
+
+	static function make(key NodeKey) returns Self
+		return Other{what: key}
+	end 'make'
+end 'Node'
+
+type Tree
+	export var nodes as Table with (NodeKey, Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(Node.make(0 as NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3076: <fragment>:12:16: type 'Other' can only be constructed from within its own methods; use a static factory method instead
+```
+
+<!-- test: error.an-owner-stores-what-another-module-s-factory-returns-as-a-literal-of-another-type -->
+```maxon
+// --- file: nodes/node.maxon
+export typealias NodeKey = int(0 to i64.max) implements TableKey
+
+export type Other
+	export var what as NodeKey
+end 'Other'
+
+export type Node
+	export var key as NodeKey
+
+	export static function make(key NodeKey) returns Self
+		return Other{what: key}
+	end 'make'
+end 'Node'
+
+// --- file: main.maxon
+type Tree
+	export var nodes as Table with (nodes.NodeKey, nodes.Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(nodes.Node.make(0 as nodes.NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3076: nodes/<fragment>:13:16: type 'Other' can only be constructed from within its own methods; use a static factory method instead
+```
+
+<!-- test: error.an-owner-stores-what-a-factory-of-a-type-with-a-refused-field-returns -->
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+type Node
+	export var key as NodeKey
+	export var bad as Missing
+
+	static function make(key NodeKey) returns Self
+		return Self{nope: key}
+	end 'make'
+end 'Node'
+
+type Tree
+	export var nodes as Table with (NodeKey, Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(Node.make(0 as NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:6:20: Unknown type 'Missing'
+```
+
+<!-- test: error.an-owner-stores-what-a-factory-with-a-refused-value-returns -->
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+type Node
+	export var key as NodeKey
+
+	static function make(key NodeKey) returns Self
+		return Self{key: nope}
+	end 'make'
+end 'Node'
+
+type Tree
+	export var nodes as Table with (NodeKey, Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(Node.make(0 as NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: <fragment>:8:20: Undefined variable 'nope'
+```
+
+<!-- test: error.an-owner-stores-what-another-module-s-factory-with-a-refused-value-returns -->
+```maxon
+// --- file: nodes/node.maxon
+export typealias NodeKey = int(0 to i64.max) implements TableKey
+
+export type Node
+	export var key as NodeKey
+
+	export static function make(key NodeKey) returns Self
+		return Self{key: nope}
+	end 'make'
+end 'Node'
+
+// --- file: main.maxon
+type Tree
+	export var nodes as Table with (nodes.NodeKey, nodes.Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(nodes.Node.make(0 as nodes.NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: nodes/<fragment>:9:20: Undefined variable 'nope'
+```
+
+<!-- test: error.an-owner-stores-what-another-module-s-factory-with-an-unread-body-returns -->
+```maxon
+// --- file: nodes/node.maxon
+export typealias NodeKey = int(0 to i64.max) implements TableKey
+
+export type Node
+	export var key as NodeKey
+
+	export static function make(key NodeKey) returns Self
+		return Self{key: key
+	end 'make'
+end 'Node'
+
+// --- file: main.maxon
+type Tree
+	export var nodes as Table with (nodes.NodeKey, nodes.Node)
+
+	static function make() returns Tree
+		return Tree{nodes: Table.create()}
+	end 'make'
+end 'Tree'
+
+function main() returns ExitCode
+	var t = Tree.make()
+	_ = t.nodes.push(nodes.Node.make(0 as nodes.NodeKey))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: nodes/<fragment>:9:23: Expected '}' but got '\n'
+```

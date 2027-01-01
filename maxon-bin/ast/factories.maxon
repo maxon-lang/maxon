@@ -24,7 +24,7 @@ export function writesCode(tree Tree, e NodeID) returns bool
 end 'writesCode'
 
 // A call proves the function's requires clauses. A literal built in its place would not.
-export function returnedLiteral(tree Tree, body FuncBody) returns NodeID throws Miss
+function returnedLiteral(tree Tree, body FuncBody) returns NodeID throws Miss
 	if not returnsLiteral(tree, statements: body.statements, clauses: body.clauses) then throw Miss.notFound
 	return returnStmtValue(tree, id: tree.listAt(body.statements, index: 0) as NodeID)
 end 'returnedLiteral'
@@ -61,6 +61,33 @@ export function isLiteralFactory(p Project, ms ModuleState, fn FuncID) returns b
 	return not writesCode(treeOf(p, ms: ms, module: module), e: literal)
 end 'isLiteralFactory'
 
+// parserRefusedBody is whether a syntax error refused the body of the function fn, or of the generic function that it is an
+// instance of.
+export function parserRefusedBody(p Project, ms ModuleState, fn FuncID) returns bool
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: fn))
+	let node = entry.declNode()
+	return node != 0 and treeOf(p, ms: ms, module: entry.module).refusesBody(node)
+end 'parserRefusedBody'
+
+// refusedBody is whether an error refused the function fn: its signature, its body as the parser read it, or as its module
+// checked it. typing is the reader's own module's. A stage before verify sees no body of another module checked.
+export function refusedBody(p Project, ms ModuleState, typing Typing, fn FuncID) returns bool
+	let origin = funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
+	if entry.refused or parserRefusedBody(p, ms: ms, fn: origin) then return true
+	if entry.module == typing.module then return typing.unsoundBodies.has(origin as Count)
+	return entry.module != diag.stdlibID and p.typingAt(modIndex(entry.module)).unsoundBodies.has(origin as Count)
+end 'refusedBody'
+
+// factoryLiteral is the record literal that fn returns, and its module: the one door to the literal of a literal factory for a
+// reader of its fields. It misses where fn returns none, and where an error refused fn (refusedBody): such a literal may name
+// what its record lacks.
+export function factoryLiteral(p Project, ms ModuleState, typing Typing, fn FuncID) returns (diag.ModuleID, NodeID) throws Miss
+	let (module, literal) = try shownFactory(p, ms: ms, f: fn)
+	if refusedBody(p, ms: ms, typing: typing, fn: fn) then throw Miss.notFound
+	return (module, literal)
+end 'factoryLiteral'
+
 typealias ReadFlags = Array with bool
 
 typealias ReadFlagsByFactory = table.IntMap with ReadFlags
@@ -80,7 +107,7 @@ export type ArgumentReads
 	function reads(mutates self, p Project, ms ModuleState, typing Typing, tree Tree, fn FuncID, index Count) returns bool
 		let key = fn as Count
 		if not byFactory.has(key) 'unread'
-			let (module, literal) = try shownFactory(p, ms: ms, f: fn) otherwise return true
+			let (module, literal) = try factoryLiteral(p, ms: ms, typing: typing, fn: fn) otherwise return true
 			byFactory.insert(key, value: ReadFlags.create(0))
 			let count = funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count()
 			var params = LocalIDList.create(0)
