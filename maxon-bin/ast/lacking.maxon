@@ -2,19 +2,33 @@
 // a body or a declaration drops or copies, and it and the lowering ask it of the state of a generic service at an instance
 // (instanceStateRefusal).
 
+// LackedPart is the type of the part that a step of a lack goes into, none where the step ends it.
+union LackedPart
+	noPart
+	ofType(ty TypeID)
+end 'LackedPart'
+
 export type LackStep
 	export var owner as TypeID
-	export var partTy as TypeID
+	var held as LackedPart
 	export var place as String
 	export var reason as LackReason
 
 	export static function root(owner TypeID, reason LackReason) returns LackStep
-		return LackStep{owner: owner, partTy: noType, place: "", reason: reason}
+		return LackStep{owner: owner, held: LackedPart.noPart, place: "", reason: reason}
 	end 'root'
 
 	export static function part(owner TypeID, partTy TypeID, consumes place String) returns LackStep
-		return LackStep{owner: owner, partTy: partTy, place: place, reason: LackReason.lackNone}
+		return LackStep{owner: owner, held: LackedPart.ofType(partTy), place: place, reason: LackReason.lackNone}
 	end 'part'
+
+	// partTy is the type of the part that a step of lackNone says its owner holds.
+	function partTy() returns TypeID
+		return match held 'held'
+			noPart gives panic("ast: the part of a step of a lack that holds none")
+			ofType(ty) gives ty
+		end 'held'
+	end 'partTy'
 end 'LackStep'
 
 export type LackInfo
@@ -312,7 +326,7 @@ export function lackWhyText(p Project, ms ModuleState, info LackInfo, capName St
 		let step = info.stepAt(i)
 		let oName = unbrandedName(ms.types, reads: p.types, t: step.owner)
 		let why = match step.reason 'reason'
-			lackNone gives "'{oName}' holds '{unbrandedName(ms.types, reads: p.types, t: step.partTy)}' {step.place}"
+			lackNone gives "'{oName}' holds '{unbrandedName(ms.types, reads: p.types, t: step.partTy())}' {step.place}"
 			lackDeclared gives "'{oName}' is declared 'is noncopyable'"
 			lackDestructor gives "'{oName}' has a destructor"
 			lackMutatesCaptures gives "'{oName}' mutates captures, so its closure holds state that only one owner may change"
