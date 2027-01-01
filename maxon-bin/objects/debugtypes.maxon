@@ -4,7 +4,7 @@
 
 export typealias DebugTypeID = int(0 to u64.max)
 
-typealias DebugTypeIDs = Array with DebugTypeID
+export typealias DebugTypeIDs = Array with DebugTypeID
 
 export typealias DebugRecordID = int(0 to u64.max)
 
@@ -17,6 +17,11 @@ export typealias DebugSignatureID = int(0 to u64.max)
 export typealias DebugFunctionID = int(0 to u64.max)
 
 export typealias DebugUnitID = int(0 to u64.max)
+
+export typealias DebugUnitIDs = Array with DebugUnitID
+
+// The unit of a record or an enum that no unit holds, as of the type server that objects name.
+let debugNoUnit = 0xFFFFFFFFFFFFFFFF as DebugUnitID
 
 export typealias DebugNameID = int(0 to u64.max)
 
@@ -113,10 +118,14 @@ export type DebugRecord
 	export var isPacked as bool
 	export var firstField as Count
 	export var fieldCount as Count
+	// unit is the one whose entries hold it.
+	export var unit as DebugUnitID
+	// alsoWritten are the other files that a format which keeps one definition for many units says it was written in.
+	export var alsoWritten as DebugFileIDs
 
 	// make is a record before its fields, which addRecord places.
-	static function make(isUnion bool, name DebugNameID, consumes place DebugPlace, isDefinition bool, isLocal bool, bytes Count, consumes alignment DebugAlignment, isPacked bool) returns DebugRecord
-		return DebugRecord{isUnion: isUnion, name: name, place: place, isDefinition: isDefinition, isLocal: isLocal, bytes: bytes, alignment: alignment, isPacked: isPacked, firstField: 0, fieldCount: 0}
+	static function make(isUnion bool, name DebugNameID, consumes place DebugPlace, isDefinition bool, isLocal bool, bytes Count, consumes alignment DebugAlignment, isPacked bool, unit DebugUnitID = debugNoUnit) returns DebugRecord
+		return DebugRecord{isUnion: isUnion, name: name, place: place, isDefinition: isDefinition, isLocal: isLocal, bytes: bytes, alignment: alignment, isPacked: isPacked, firstField: 0, fieldCount: 0, unit: unit, alsoWritten: DebugFileIDs.create(0)}
 	end 'make'
 end 'DebugRecord'
 
@@ -138,19 +147,65 @@ end 'DebugField'
 
 typealias DebugFields = Array with DebugField
 
+// DebugEnumSign is the sign of an enum, by what it is laid over: one over C's plain `char` takes the target's, and one over
+// `_Bool` is a boolean.
+export enum DebugEnumSign
+	signed
+	unsigned
+	ofPlainChar
+	ofBoolean
+end 'DebugEnumSign'
+
+// enumSignOf is the sign of an enum over a number of an encoding.
+function enumSignOf(encoding DebugEncoding) returns DebugEnumSign
+	return match encoding 'encoding'
+		boolean gives DebugEnumSign.ofBoolean
+		signed gives DebugEnumSign.signed
+		plainChar gives DebugEnumSign.ofPlainChar
+		unsigned or
+		floating or
+		other gives DebugEnumSign.unsigned
+	end 'encoding'
+end 'enumSignOf'
+
+// enumFitsBothSigns is whether each value of an enum of some bytes, of which highest is the greatest, is one of the signed
+// and of the unsigned type of that width.
+function enumFitsBothSigns(bytes Count, hasNegative bool, highest Count) returns bool
+	return not hasNegative and highest <= signedMost(bytes)
+end 'enumFitsBothSigns'
+
+// signedMost is the greatest number of a signed integer of some bytes, held to that of the widest.
+function signedMost(bytes Count) returns Count
+	if bytes == 0 then return 0
+	let held = min(bytes, target.u64FieldBytes as Count)
+	return try ((1 as Count) shl (held * target.bitsPerByte - 1)) - 1 otherwise panic("objects: an enum of no bytes")
+end 'signedMost'
+
 export type DebugEnum
 	export var name as DebugNameID
 	export var place as DebugPlace
 	export var isDefinition as bool
 	export var isLocal as bool
 	export var bytes as Count
-	export var isSigned as bool
+	export var sign as DebugEnumSign
 	// fitsBothSigns is whether each value is one of the signed and of the unsigned type of the enum's width.
 	export var fitsBothSigns as bool
+	export var unit as DebugUnitID
+	export var alsoWritten as DebugFileIDs
 
-	static function make(name DebugNameID, consumes place DebugPlace, isDefinition bool, isLocal bool, bytes Count, isSigned bool, fitsBothSigns bool) returns DebugEnum
-		return DebugEnum{name: name, place: place, isDefinition: isDefinition, isLocal: isLocal, bytes: bytes, isSigned: isSigned, fitsBothSigns: fitsBothSigns}
+	static function make(name DebugNameID, consumes place DebugPlace, isDefinition bool, isLocal bool, bytes Count, sign DebugEnumSign, fitsBothSigns bool, unit DebugUnitID = debugNoUnit) returns DebugEnum
+		return DebugEnum{name: name, place: place, isDefinition: isDefinition, isLocal: isLocal, bytes: bytes, sign: sign, fitsBothSigns: fitsBothSigns, unit: unit, alsoWritten: DebugFileIDs.create(0)}
 	end 'make'
+
+	// isSigned is whether the enum's type is signed on a target whose plain `char` is as said.
+	export function isSigned(charIsSigned bool) returns bool
+		return match sign 'sign'
+			signed gives true
+			ofPlainChar gives charIsSigned
+			unsigned or
+			ofBoolean gives false
+		end 'sign'
+	end 'isSigned'
 end 'DebugEnum'
 
 typealias DebugEnums = Array with DebugEnum
@@ -208,14 +263,21 @@ end 'DebugFunction'
 typealias DebugFunctions = Array with DebugFunction
 
 // DebugUnit is what was compiled together: its source, the files that its code is of, and which of the files read together
-// holds it, as a member of an archive.
+// holds it, as a member of an archive. Which definitions are its own is said by the units that hold them, where the format
+// says of each definition, as DWARF and an object's types do, and by the files that they are written in, where it does not,
+// as a PDB.
 export type DebugUnit
 	export var name as DebugNameID
 	export var member as Count
 	export var sources as DebugFileIDs
+	// imports are the units whose entries this one takes into its own.
+	export var imports as DebugUnitIDs
+	export var isBySources as bool
+	// omitsAlignment is whether its compiler writes no alignment that the source asks for.
+	export var omitsAlignment as bool
 
-	static function make(name DebugNameID, member Count, consumes sources DebugFileIDs) returns DebugUnit
-		return DebugUnit{name: name, member: member, sources: sources}
+	static function make(name DebugNameID, member Count, consumes sources DebugFileIDs, isBySources bool = false) returns DebugUnit
+		return DebugUnit{name: name, member: member, sources: sources, imports: DebugUnitIDs.create(0), isBySources: isBySources, omitsAlignment: false}
 	end 'make'
 end 'DebugUnit'
 
@@ -438,13 +500,13 @@ export type DebugTypes
 		return table.itemAt(enums, at: id as Count)
 	end 'enumAt'
 
-	function setEnumSigned(mutates self, id DebugEnumID, isSigned bool, bytes Count, fitsBothSigns bool)
+	function setEnumNumber(mutates self, id DebugEnumID, sign DebugEnumSign, bytes Count, fitsBothSigns bool)
 		var held = table.itemAt(enums, at: id as Count).clone()
-		held.isSigned = isSigned
+		held.sign = sign
 		held.bytes = bytes
 		held.fitsBothSigns = fitsBothSigns
 		table.setItemAt(enums, at: id as Count, value: held)
-	end 'setEnumSigned'
+	end 'setEnumNumber'
 
 	function addTypedef(mutates self, consumes held DebugTypedef) returns DebugTypedefID
 		return appendedAt(typedefs, item: held) as DebugTypedefID
@@ -490,6 +552,56 @@ export type DebugTypes
 		return table.itemAt(units, at: id as Count)
 	end 'unitAt'
 
+	function noteOmittedAlignment(mutates self, id DebugUnitID)
+		(try units.get(id as Count) otherwise panic("objects: a unit past the last")).omitsAlignment = true
+	end 'noteOmittedAlignment'
+
+	// omitsAlignment is whether the compiler of the unit that holds a record writes no alignment that the source asks for.
+	export function omitsAlignment(id DebugUnitID) returns bool
+		if id == debugNoUnit then return false
+		return self.unitAt(id).omitsAlignment
+	end 'omitsAlignment'
+
+	function addImport(mutates self, id DebugUnitID, imported DebugUnitID)
+		(try units.get(id as Count) otherwise panic("objects: an import of a unit past the last")).imports.push(imported)
+	end 'addImport'
+
+	// ownUnits are a unit and those that it takes the entries of, by itself or through one of them.
+	export function ownUnits(id DebugUnitID) returns table.IntMap with bool
+		var own = table.IntMap.new() as table.IntMap with bool
+		var next = DebugUnitIDs.create(0)
+		next.push(id)
+		while not next.isEmpty() 'units'
+			let at = next.pop()
+			if own.has(at as Count) then continue 'units'
+			own.insert(at as Count, value: true)
+			next.append(self.unitAt(at).imports.clone())
+		end 'units'
+		return own
+	end 'ownUnits'
+
+	// stampUnit says of the records and the enums from a count of each on that a unit holds them.
+	function stampUnit(mutates self, firstRecord Count, firstEnum Count, unit DebugUnitID)
+		for at in firstRecord upto records.count() 'records'
+			records.get(at).unit = unit
+		end 'records'
+		for at in firstEnum upto enums.count() 'enums'
+			enums.get(at).unit = unit
+		end 'enums'
+	end 'stampUnit'
+
+	function enumCount() returns Count
+		return enums.count()
+	end 'enumCount'
+
+	function setRecordName(mutates self, id DebugRecordID, name DebugNameID)
+		(try records.get(id as Count) otherwise panic("objects: a record past the last")).name = name
+	end 'setRecordName'
+
+	function setEnumName(mutates self, id DebugEnumID, name DebugNameID)
+		(try enums.get(id as Count) otherwise panic("objects: an enum past the last")).name = name
+	end 'setEnumName'
+
 	function noteDwarfVersion(mutates self, version Count)
 		var newest = version
 		match self.format 'format'
@@ -502,7 +614,7 @@ export type DebugTypes
 
 	// index builds the lookups by name, of what is in the tables now.
 	function index(mutates self)
-		self.indexFunctions(DebugNameEntries.none())
+		self.indexFunctions(DebugNameEntries.none(), unlisted: table.IntMap.new())
 		self.indexRecords()
 		var entries = DebugNameEntries.none()
 		for (at, held) in enums.enumerated() 'enums'
@@ -511,11 +623,12 @@ export type DebugTypes
 		enumsByName = entries.indexed()
 	end 'index'
 
-	// indexFunctions files each function under its name, and under those of other, which has more names of functions.
-	function indexFunctions(mutates self, consumes other DebugNameEntries)
+	// indexFunctions files each function under its name, unless its place is among the unlisted, and under those of other, which has
+	// more names of functions.
+	function indexFunctions(mutates self, consumes other DebugNameEntries, unlisted table.IntMap with bool)
 		var entries = other
 		for (at, held) in functions.enumerated() 'functions'
-			entries.add(held.name, at: at as Count)
+			if not unlisted.has(at as Count) then entries.add(held.name, at: at as Count)
 		end 'functions'
 		functionsByName = entries.indexed()
 	end 'indexFunctions'

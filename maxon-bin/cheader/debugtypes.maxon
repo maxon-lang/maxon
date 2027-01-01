@@ -14,9 +14,10 @@ end 'CDebugFunction'
 // unknownPlace is that of what the debug information does not place.
 let unknownPlace = startPlace
 
-// RecordFill is how far the fields of a record are converted.
+// RecordFill is how far the fields of a record are converted, which the declarations among them are completed in as the
+// unit does that the record was found in.
 union RecordFill
-	waiting(definition objects.DebugRecordID)
+	waiting(definition objects.DebugRecordID, unit objects.DebugUnitID)
 	filling
 	filled
 end 'RecordFill'
@@ -59,6 +60,56 @@ end 'DebugMember'
 
 typealias DebugMembers = Array with DebugMember
 
+// UnitReach is which definitions are a unit's own: those of the units that it is made of, or those that are written in its
+// files where the format says of no definition which unit it is of.
+type UnitReach
+	var units as table.IntMap with bool
+	var files as table.IntMap with bool
+	var isBySources as bool
+
+	static function of(debug objects.DebugTypes, unit objects.DebugUnitID) returns UnitReach
+		let held = debug.unitAt(unit)
+		let isBySources = held.isBySources
+		var files = table.IntMap.new() as table.IntMap with bool
+		for file in held.sources 'sources'
+			files.insert(file as Count, value: true)
+		end 'sources'
+		return UnitReach{units: debug.ownUnits(unit), files: files, isBySources: isBySources}
+	end 'of'
+
+	// owns is whether a definition that a unit holds, written at a place and in the files alsoWritten, is the unit's own.
+	function owns(home objects.DebugUnitID, place objects.DebugPlace, alsoWritten objects.DebugFileIDs) returns bool
+		if not isBySources then return units.has(home as Count)
+		for file in alsoWritten 'files'
+			if files.has(file as Count) then return true
+		end 'files'
+		return match place 'place'
+			unplaced gives false
+			line(file, _) gives files.has(file as Count)
+		end 'place'
+	end 'owns'
+end 'UnitReach'
+
+typealias UnitReaches = Array with UnitReach
+
+// ConvertedRecord is a record of the debug information that was converted in a unit, and the number after that of the one before
+// it of its name, 0 for none.
+type ConvertedRecord implements Cloneable
+	var definition as objects.DebugRecordID
+	var unit as objects.DebugUnitID
+	var record as CRecordId
+	var previous as Count
+
+	static function make(definition objects.DebugRecordID, unit objects.DebugUnitID, record CRecordId, previous Count) returns ConvertedRecord
+		return ConvertedRecord{definition: definition, unit: unit, record: record, previous: previous}
+	end 'make'
+end 'ConvertedRecord'
+
+typealias ConvertedRecords = Array with ConvertedRecord
+
+// No call on a 64-bit target places a record differently for an alignment below this one, which its stack's slots give.
+let leastPassingAlignment = 16 as Count
+
 // DebugAlignments gathers the alignment that the members of a record give it, which is its own where each stands at a multiple of its
 // own.
 type DebugAlignments
@@ -76,16 +127,31 @@ export type CDebugTypes implements CPlacedTypes
 	var positions as HeaderPositions
 	// fills are those of the records of types, by their numbers.
 	var fills as RecordFills
-	// unit is the one that defines the function that was asked for last, and typeIds holds the types that were converted for it alone.
+	// unit is the one that defines the function that was asked for last, and typeIds and recordIds hold what was converted
+	// for it alone: a declaration is completed as the unit does.
 	var unit as objects.DebugUnitID
 	var typeIds as table.IntMap with CTypeId
 	var recordIds as table.IntMap with CRecordId
+	// reaches are the units' own definitions, each unit's once, by the places that reachPlaces gives.
+	var reaches as UnitReaches
+	var reachPlaces as table.IntMap with Count
+	// converted are the records that were made, the last of each name by lastNamed, so that a record that two units hold
+	// alike is one, and alikePairs the pairs of types that were found alike.
+	var converted as ConvertedRecords
+	var lastNamed as table.IntMap with Count
+	var alikePairs as table.StringMap with bool
 	// layouts gives each record the number of its layout, and layoutKeys the number of each layout.
 	var layouts as table.IntMap with Count
 	var layoutKeys as table.StringMap with Count
+	// textNumbers gives each text that tells types apart its number, and the others the number of the text of a type, of a type
+	// that a function passes and of a function type: each is walked once, however many types name it.
+	var textNumbers as table.StringMap with Count
+	var typeKeys as table.IntMap with Count
+	var passedKeys as table.IntMap with Count
+	var signatureKeys as table.IntMap with Count
 
 	export static function of(consumes debug objects.DebugTypes, cTarget CTarget) returns CDebugTypes
-		return CDebugTypes{debug: debug, types: CTypes.new(cTarget), positions: HeaderPositions.create(0), fills: RecordFills.create(0), unit: 0, typeIds: table.IntMap.new(), recordIds: table.IntMap.new(), layouts: table.IntMap.new(), layoutKeys: table.StringMap.new()}
+		return CDebugTypes{debug: debug, types: CTypes.new(cTarget), positions: HeaderPositions.create(0), fills: RecordFills.create(0), unit: 0, typeIds: table.IntMap.new(), recordIds: table.IntMap.new(), reaches: UnitReaches.create(0), reachPlaces: table.IntMap.new(), converted: ConvertedRecords.create(0), lastNamed: table.IntMap.new(), alikePairs: table.StringMap.new(), layouts: table.IntMap.new(), layoutKeys: table.StringMap.new(), textNumbers: table.StringMap.new(), typeKeys: table.IntMap.new(), passedKeys: table.IntMap.new(), signatureKeys: table.IntMap.new()}
 	end 'of'
 
 	export function ctypes() returns borrowed CTypes
@@ -104,13 +170,15 @@ export type CDebugTypes implements CPlacedTypes
 		self.enter(first.unit)
 		let signature = self.signatureId(first.signature)
 		let place = self.placed(first.place, fallback: unknownPlace)
-		let key = self.signatureKey(first.signature)
-		let places = self.placesOf(listed, placeOf: function(at Count) gives debug.functionAt(at as objects.DebugFunctionID).place.clone())
 		var isOne = true
-		for at in listed 'definitions'
-			isOne = isOne and self.signatureKey(debug.functionAt(at as objects.DebugFunctionID).signature) == key
-		end 'definitions'
+		if listed.count() > 1 'compared'
+			let key = self.signatureKey(first.signature)
+			for at in listed 'definitions'
+				isOne = isOne and self.signatureKey(debug.functionAt(at as objects.DebugFunctionID).signature) == key
+			end 'definitions'
+		end 'compared'
 		if not isOne 'several'
+			let places = self.placesOf(listed, placeOf: function(at Count) gives debug.functionAt(at as objects.DebugFunctionID).place.clone())
 			var held = types.signatureAt(signature).clone()
 			held.undecided = CDecision.undecided(self.note(CUndecidedKind.declaration, subject: "'{name}'", why: "is defined {listed.count()} times{inBrackets(places)}, and what it passes is not the same in each", place: unknownPlace))
 			table.setItemAt(types.signatures, at: signature as Count, value: held)
@@ -119,22 +187,24 @@ export type CDebugTypes implements CPlacedTypes
 		return CDebugFunction.make(signature, place: place)
 	end 'functionNamed'
 
-	// enter goes on to the types of a unit. In CodeView a record holds another by its name, which each unit may complete in a way of its
-	// own (ofUnit), so what was made of the records holds for one unit too.
+	// enter goes on to the types of a unit.
 	function enter(mutates self, entered objects.DebugUnitID)
 		if entered == unit then return
 		unit = entered
 		typeIds = table.IntMap.new()
-		if self.isCodeview() then recordIds = table.IntMap.new()
+		recordIds = table.IntMap.new()
 	end 'enter'
 
-	function isCodeview() returns bool
-		return match debug.format 'format'
-			codeview gives true
-			noUnits or
-			dwarf gives false
-		end 'format'
-	end 'isCodeview'
+	// reachOf is the place in reaches of what a unit owns.
+	function reachOf(mutates self, id objects.DebugUnitID) returns Count
+		if let known = try reachPlaces.copied(id as Count) 'known'
+			return known
+		end 'known'
+		let place = reaches.count()
+		reaches.push(UnitReach.of(debug, unit: id))
+		reachPlaces.insert(id as Count, value: place)
+		return place
+	end 'reachOf'
 
 	function addPlace(mutates places StringArray, place objects.DebugPlace)
 		match place 'place'
@@ -177,11 +247,18 @@ export type CDebugTypes implements CPlacedTypes
 	end 'newRecord'
 end 'CDebugTypes'
 
+function subjectOf(record CRecord) returns String
+	return taggedText("union" if record.isUnion else "struct", tag: record.tag, alias: record.alias)
+end 'subjectOf'
+
 // inBrackets is each of the places once, after a space, or nothing where there is none.
 function inBrackets(places StringArray) returns String
 	var once = StringArray.create(0)
+	var met = table.StringMap.new() as table.StringMap with bool
 	for place in places 'places'
-		if not once.contains(place) then once.push(place.clone())
+		if met.has(place) then continue 'places'
+		met.insert(place.clone(), value: true)
+		once.push(place.clone())
 	end 'places'
 	return "" if once.isEmpty() else " ({once.joined(separator: ", ")})"
 end 'inBrackets'
@@ -251,7 +328,7 @@ extension CDebugTypes
 		return CTypeForm.array(self.typeId(element), length: length)
 	end 'arrayForm'
 
-	function elementsIn(size Count, element objects.DebugTypeID) returns Count throws Miss
+	function elementsIn(mutates self, size Count, element objects.DebugTypeID) returns Count throws Miss
 		if size == 0 then return 0
 		let bytes = try self.bytesOf(element)
 		if bytes == 0 or size mod bytes != 0 then throw Miss.notFound
@@ -259,8 +336,8 @@ extension CDebugTypes
 	end 'elementsIn'
 
 	// bytesOf is the size of a type, whatever of its layout is known.
-	function bytesOf(id objects.DebugTypeID) returns Count throws Miss
-		return match debug.typeAt(id) 'form'
+	function bytesOf(mutates self, id objects.DebugTypeID) returns Count throws Miss
+		return match debug.typeAt(id).clone() 'form'
 			base(_, bytes, _) gives bytes
 			pointer(_, bytes) gives bytes
 			array(element, extent) gives match extent 'extent'
@@ -268,7 +345,7 @@ extension CDebugTypes
 				unstated throws Miss.notFound
 				bytes(size) gives size
 			end 'extent'
-			record(record) gives debug.recordAt(try self.definitionsOf(record).get(0) as objects.DebugRecordID otherwise throw Miss.notFound).bytes
+			record(record) gives try self.completedBytes(record)
 			enumeration(enumeration) gives debug.enumAt(enumeration).bytes
 			typedef(typedef) gives try self.bytesOf(debug.typedefAt(typedef).to)
 			qualified(_, to) gives try self.bytesOf(to)
@@ -277,6 +354,12 @@ extension CDebugTypes
 			other throws Miss.notFound
 		end 'form'
 	end 'bytesOf'
+
+	// completedBytes are the size of a record, that of its completion where it is a declaration.
+	function completedBytes(mutates self, id objects.DebugRecordID) returns Count throws Miss
+		let first = try self.ownRecords(id, asker: unit).get(0) otherwise throw Miss.notFound
+		return debug.recordAt(first as objects.DebugRecordID).bytes
+	end 'completedBytes'
 
 	function qualifiedType(mutates self, qualifier objects.DebugQualifier, to objects.DebugTypeID) returns CTypeId
 		let behind = self.typeId(to)
@@ -335,27 +418,45 @@ function longInteger(isSigned bool) returns CInteger
 	return CInteger.signedLong if isSigned else CInteger.unsignedLong
 end 'longInteger'
 
-// Which record or enum a name is.
+// Which record or enum a name is. A declaration is completed by the definitions of its name that are the unit's own, and
+// by none of another unit's, whose record of the name may be another.
 extension CDebugTypes
 	function recordId(mutates self, id objects.DebugRecordID, alias objects.DebugNameID) returns CRecordId
 		let held = debug.recordAt(id).clone()
 		let name = alias if held.name == objects.debugNoName else held.name
 		var definition = id
 		if not held.isDefinition 'declaration'
-			let listed = self.definitionsOf(id)
-			let first = try listed.get(0) otherwise return self.newRecord(self.namedRecord(held, alias: alias), fill: RecordFill.filled)
+			let listed = self.ownRecords(id, asker: unit)
+			let first = try listed.get(0) otherwise return self.elsewhereRecord(held, alias: alias)
 			if self.layoutsOf(listed) > 1 then return self.severalRecord(held, listed: listed)
 			definition = first as objects.DebugRecordID
-		end 'declaration' else if not held.isLocal and name != objects.debugNoName 'alike'
-			definition = self.firstAlike(id, name: name)
-		end 'alike'
+		end 'declaration'
 		if let known = try recordIds.copied(definition as Count) 'known'
 			return known
 		end 'known'
-		let made = self.newRecord(self.namedRecord(debug.recordAt(definition).clone(), alias: name), fill: RecordFill.waiting(definition))
+		let made = self.convertedRecord(definition, name: name)
 		recordIds.insert(definition as Count, value: made)
 		return made
 	end 'recordId'
+
+	// convertedRecord is the record of a definition in the unit: one that was made for a record alike, or a new one.
+	function convertedRecord(mutates self, definition objects.DebugRecordID, name objects.DebugNameID) returns CRecordId
+		let held = debug.recordAt(definition).clone()
+		let isNamed = name != objects.debugNoName and not held.isLocal
+		let last = try lastNamed.copied(name as Count) otherwise 0
+		var next = last if isNamed else 0
+		while next != 0 'earlier'
+			let entry = table.itemAt(converted, at: table.predecessor(next)).clone()
+			if self.isAlike(definition, asker: unit, other: entry.definition, otherAsker: entry.unit) then return entry.record
+			next = entry.previous
+		end 'earlier'
+		let made = self.newRecord(self.namedRecord(held, alias: name), fill: RecordFill.waiting(definition, unit: unit))
+		if isNamed 'named'
+			converted.push(ConvertedRecord.make(definition, unit: unit, record: made, previous: last))
+			lastNamed.insert(name as Count, value: converted.count())
+		end 'named'
+		return made
+	end 'convertedRecord'
 
 	function namedRecord(mutates self, held objects.DebugRecord, alias objects.DebugNameID) returns CRecord
 		var record = CRecord.named(debug.nameText(held.name), isUnion: held.isUnion, place: self.placed(held.place, fallback: unknownPlace))
@@ -363,15 +464,37 @@ extension CDebugTypes
 		return record
 	end 'namedRecord'
 
-	// severalRecord is a declaration of a record that the library has more than one layout of.
+	// severalRecord is a declaration of a record that the unit has more than one layout of.
 	function severalRecord(mutates self, held objects.DebugRecord, listed Tallies) returns CRecordId
-		var record = self.namedRecord(held, alias: objects.debugNoName)
-		record.isDefined = true
-		let subject = taggedText("union" if held.isUnion else "struct", tag: record.tag, alias: "")
-		let places = self.placesOf(listed, placeOf: function(at Count) gives debug.recordAt(at as objects.DebugRecordID).place.clone())
-		record.undecided = self.severalLayouts(subject, count: self.layoutsOf(listed), places: places)
-		return self.newRecord(record, fill: RecordFill.filled)
+		let record = self.namedRecord(held, alias: objects.debugNoName)
+		let decision = self.severalLayouts(subjectOf(record), count: self.layoutsOf(listed), places: self.recordPlaces(listed))
+		return self.unlaidRecord(record, decision: decision)
 	end 'severalRecord'
+
+	// elsewhereRecord is a declaration of a record that the unit does not define, whatever other units define by its name.
+	function elsewhereRecord(mutates self, held objects.DebugRecord, alias objects.DebugNameID) returns CRecordId
+		let record = self.namedRecord(held, alias: alias)
+		let others = self.recordsAlikeNamed(held)
+		let decision = self.definedElsewhere(subjectOf(record), count: others.count(), places: self.recordPlaces(others))
+		return self.unlaidRecord(record, decision: decision)
+	end 'elsewhereRecord'
+
+	function recordPlaces(listed Tallies) returns StringArray
+		return self.placesOf(listed, placeOf: function(at Count) gives debug.recordAt(at as objects.DebugRecordID).place.clone())
+	end 'recordPlaces'
+
+	// unlaidRecord is a declaration of a record whose layout is not decided.
+	function unlaidRecord(mutates self, consumes record CRecord, decision CDecision) returns CRecordId
+		var declared = record
+		declared.isDefined = true
+		declared.undecided = decision.clone()
+		return self.newRecord(declared, fill: RecordFill.filled)
+	end 'unlaidRecord'
+
+	function definedElsewhere(mutates self, subject String, count Count, places StringArray) returns CDecision
+		let others = "" if count == 0 else "; {subject} of another unit{inBrackets(places)} may be another record"
+		return CDecision.undecided(self.note(CUndecidedKind.elsewhere, subject: subject, why: others, place: unknownPlace))
+	end 'definedElsewhere'
 
 	function placesOf(listed Tallies, placeOf DebugPlaceOf) returns StringArray
 		var places = StringArray.create(0)
@@ -385,45 +508,40 @@ extension CDebugTypes
 		return CDecision.undecided(self.note(CUndecidedKind.layouts, subject: subject, why: "{count} layouts of {subject}{inBrackets(places)}", place: unknownPlace))
 	end 'severalLayouts'
 
-	// firstAlike is the first definition that is the same record: units that include one header each define it. Functions of all of
-	// them then pass one record.
-	function firstAlike(mutates self, id objects.DebugRecordID, name objects.DebugNameID) returns objects.DebugRecordID
-		let layout = self.layoutOf(id)
-		let place = debug.recordAt(id).place.clone()
-		for at in debug.recordsNamed(name) 'definitions'
-			let other = at as objects.DebugRecordID
-			if isSamePlace(debug.recordAt(other).place, b: place) and self.layoutOf(other) == layout then return other
-		end 'definitions'
-		return id
-	end 'firstAlike'
-
-	// definitionsOf are the records that a declaration may be of, or a definition itself.
-	function definitionsOf(id objects.DebugRecordID) returns Tallies
-		let held = debug.recordAt(id)
-		if held.isDefinition then return [id as Count]
+	// recordsAlikeNamed are the definitions of any unit that a declaration could name: of its tag, and a union where it is.
+	function recordsAlikeNamed(held objects.DebugRecord) returns Tallies
 		var listed = Tallies.create(0)
 		if held.name == objects.debugNoName or held.isLocal then return listed
 		for at in debug.recordsNamed(held.name) 'definitions'
-			if debug.recordAt(at as objects.DebugRecordID).isUnion == held.isUnion then listed.push(at)
+			let definition = debug.recordAt(at as objects.DebugRecordID)
+			if definition.isUnion == held.isUnion and definition.name == held.name then listed.push(at)
 		end 'definitions'
-		return self.ofUnit(listed, placeOf: function(at Count) gives debug.recordAt(at as objects.DebugRecordID).place.clone())
-	end 'definitionsOf'
+		return listed
+	end 'recordsAlikeNamed'
 
-	// ofUnit are those of the definitions that a file of the unit holds. A PDB says of no type which of two with one tag it is, but
-	// where each stands; DWARF has a definition in the unit wherever the unit has one.
-	function ofUnit(listed Tallies, placeOf DebugPlaceOf) returns Tallies
-		if not self.isCodeview() or listed.count() < 2 then return listed.clone()
-		var held = Tallies.create(0)
-		let sources = debug.unitAt(unit).sources.clone()
-		for at in listed 'definitions'
-			let isHeld = match placeOf(at) 'place'
-				unplaced gives false
-				line(file, _) gives sources.contains(file)
-			end 'place'
-			if isHeld then held.push(at)
+	// ownRecords are the records that a declaration may be of as a unit completes it, or a definition itself.
+	function ownRecords(mutates self, id objects.DebugRecordID, asker objects.DebugUnitID) returns Tallies
+		let held = debug.recordAt(id).clone()
+		if held.isDefinition then return [id as Count]
+		let reach = self.reachOf(asker)
+		var own = Tallies.create(0)
+		for at in self.recordsAlikeNamed(held) 'definitions'
+			let definition = debug.recordAt(at as objects.DebugRecordID)
+			if table.itemAt(reaches, at: reach).owns(definition.unit, place: definition.place, alsoWritten: definition.alsoWritten) then own.push(at)
 		end 'definitions'
-		return listed.clone() if held.isEmpty() else held
-	end 'ofUnit'
+		return own
+	end 'ownRecords'
+
+	// ownEnums are the definitions of the name of an enum that are a unit's own.
+	function ownEnums(mutates self, name objects.DebugNameID, asker objects.DebugUnitID) returns Tallies
+		let reach = self.reachOf(asker)
+		var own = Tallies.create(0)
+		for at in debug.enumsNamed(name) 'definitions'
+			let definition = debug.enumAt(at as objects.DebugEnumID)
+			if table.itemAt(reaches, at: reach).owns(definition.unit, place: definition.place, alsoWritten: definition.alsoWritten) then own.push(at)
+		end 'definitions'
+		return own
+	end 'ownEnums'
 
 	function layoutsOf(mutates self, listed Tallies) returns Count
 		var numbers = Tallies.create(0)
@@ -438,22 +556,28 @@ extension CDebugTypes
 		var held = debug.enumAt(id).clone()
 		var made = CEnum.named(debug.nameText(held.name), place: self.placed(held.place, fallback: unknownPlace))
 		if held.name == objects.debugNoName then made.alias = debug.nameText(alias)
-		if not held.isDefinition and held.name != objects.debugNoName and not held.isLocal 'declaration'
-			let listed = self.ofUnit(debug.enumsNamed(held.name), placeOf: function(at Count) gives debug.enumAt(at as objects.DebugEnumID).place.clone())
-			var keys = StringArray.create(0)
+		if not held.isDefinition 'declaration'
+			let listed = self.ownEnums(held.name, asker: unit)
+			var distinct = StringArray.create(0)
 			for at in listed 'definitions'
 				held = debug.enumAt(at as objects.DebugEnumID).clone()
-				if not keys.contains(enumKey(held)) then keys.push(enumKey(held))
+				if not distinct.contains(enumKey(held)) then distinct.push(enumKey(held))
 			end 'definitions'
-			if keys.count() > 1 'several'
+			if listed.isEmpty() 'elsewhere'
+				let others = debug.enumsNamed(held.name)
+				let places = self.placesOf(others, placeOf: function(at Count) gives debug.enumAt(at as objects.DebugEnumID).place.clone())
+				made.undecided = self.definedElsewhere(taggedText("enum", tag: made.tag, alias: made.alias), count: others.count(), places: places)
+			end 'elsewhere' else if distinct.count() > 1 'several'
 				let places = self.placesOf(listed, placeOf: function(at Count) gives debug.enumAt(at as objects.DebugEnumID).place.clone())
-				made.undecided = self.severalLayouts("enum {made.tag}", count: keys.count(), places: places)
+				made.undecided = self.severalLayouts("enum {made.tag}", count: distinct.count(), places: places)
 			end 'several'
 		end 'declaration'
 		made.isDefined = held.isDefinition
 		made.fitsBothSigns = held.fitsBothSigns
 		if not made.undecided.isUndecided() and made.isDefined 'integer'
-			if let integer = try self.integerOf(held.bytes, isSigned: held.isSigned, name: "") 'known'
+			if held.sign == objects.DebugEnumSign.ofBoolean and held.bytes == 1 'boolean'
+				made.integer = CInteger.boolean
+			end 'boolean' else if let integer = try self.integerOf(held.bytes, isSigned: held.isSigned(types.cTarget.charIsSigned()), name: "") 'known'
 				made.integer = integer
 			end 'known' else 'none'
 				made.undecided = CDecision.undecided(self.note(CUndecidedKind.contents, subject: taggedText("enum", tag: made.tag, alias: made.alias), why: "has {held.bytes} bytes, as no integer has", place: made.place))
@@ -464,20 +588,122 @@ extension CDebugTypes
 	end 'enumForm'
 end 'CDebugTypes'
 
-function isSamePlace(a objects.DebugPlace, b objects.DebugPlace) returns bool
-	return match a 'a'
-		unplaced gives match b 'b'
-			unplaced gives true
-			line gives false
-		end 'b'
-		line(file, line) gives match b 'b'
-			unplaced gives false
-			line(otherFile, otherLine) gives file == otherFile and line == otherLine
-		end 'b'
-	end 'a'
-end 'isSamePlace'
+// Which records of two units are alike: each leads to what the other leads to, through pointers too, as its own unit
+// completes it. The pairs of types that are to be alike are walked once, in a list and not in calls.
+extension CDebugTypes
+	function isAlike(mutates self, definition objects.DebugRecordID, asker objects.DebugUnitID, other objects.DebugRecordID, otherAsker objects.DebugUnitID) returns bool
+		if definition == other and asker == otherAsker then return true
+		var left = objects.DebugTypeIDs.create(0)
+		var right = objects.DebugTypeIDs.create(0)
+		if self.definitionKey(definition, under: left) != self.definitionKey(other, under: right) then return false
+		var met = StringArray.create(0)
+		var seen = table.StringMap.new() as table.StringMap with bool
+		var at = 0 as Count
+		while at < left.count() 'pairs'
+			let first = table.itemAt(left, at: at)
+			let second = table.itemAt(right, at: at)
+			at = table.successor(at)
+			let pair = "{asker}/{otherAsker}/{first}/{second}"
+			if seen.has(pair) or alikePairs.has(pair) then continue 'pairs'
+			seen.insert(pair.clone(), value: true)
+			met.push(pair)
+			var under = objects.DebugTypeIDs.create(0)
+			var otherUnder = objects.DebugTypeIDs.create(0)
+			if self.shallowKey(first, asker: asker, under: under) != self.shallowKey(second, asker: otherAsker, under: otherUnder) or under.count() != otherUnder.count() then return false
+			left.append(under)
+			right.append(otherUnder)
+		end 'pairs'
+		for pair in met 'alike'
+			alikePairs.insert(pair.clone(), value: true)
+		end 'alike'
+		return true
+	end 'isAlike'
 
-// Which types have one layout. Each layout has a key that names what it is made of, a record in it by the number of its own.
+	// definitionKey says what a definition is apart from the types of its fields, which are appended to under.
+	function definitionKey(id objects.DebugRecordID, mutates under objects.DebugTypeIDs) returns String
+		let held = debug.recordAt(id)
+		var place = StringArray.create(0)
+		self.addPlace(place, place: held.place)
+		var parts = StringArray.create(0)
+		parts.push("{held.name} {held.isUnion} {held.bytes} {alignmentKey(held.alignment)} {held.isPacked} {place.joined(separator: "")}")
+		for at in 0 upto held.fieldCount 'fields'
+			let field = debug.fieldAt(target.sum(held.firstField, b: at))
+			parts.push("{field.name}@{fieldPlaceKey(field.at)}/{alignmentKey(field.alignment)}")
+			under.push(field.typeId)
+		end 'fields'
+		return parts.joined(separator: " ")
+	end 'definitionKey'
+
+	// shallowKey says what a type is apart from the types that it is made of, which are appended to under, completing a
+	// declaration as a unit does.
+	function shallowKey(mutates self, id objects.DebugTypeID, asker objects.DebugUnitID, mutates under objects.DebugTypeIDs) returns String
+		let form = debug.typeAt(id).clone()
+		return match form 'form'
+			void gives "v"
+			base(encoding, bytes, name) gives "b{encoding.ordinal}/{bytes}/{name}"
+			pointer(to, bytes) gives keyUnder("p{bytes}", under: under, first: to)
+			array(element, extent) gives keyUnder("[{extentKey(extent)}]", under: under, first: element)
+			record(record) gives self.completedKey(record, asker: asker, under: under)
+			enumeration(enumeration) gives self.completedEnumKey(enumeration, asker: asker)
+			typedef(typedef) gives self.typedefKey(typedef, under: under)
+			qualified(qualifier, to) gives keyUnder("q{qualifier.ordinal}", under: under, first: to)
+			function(signature) gives self.calledKey(signature, under: under)
+			other(what) gives "o{what}"
+		end 'form'
+	end 'shallowKey'
+
+	function completedKey(mutates self, id objects.DebugRecordID, asker objects.DebugUnitID, mutates under objects.DebugTypeIDs) returns String
+		let listed = self.ownRecords(id, asker: asker)
+		if listed.count() > 0 and self.layoutsOf(listed) == 1 then return self.definitionKey(table.itemAt(listed, at: 0) as objects.DebugRecordID, under: under)
+		let held = debug.recordAt(id)
+		return "d{held.name} {held.isUnion}"
+	end 'completedKey'
+
+	function completedEnumKey(mutates self, id objects.DebugEnumID, asker objects.DebugUnitID) returns String
+		let held = debug.enumAt(id).clone()
+		if held.isDefinition then return "{held.name} {enumKey(held)}"
+		let listed = self.ownEnums(held.name, asker: asker)
+		if listed.isEmpty() then return "d{held.name}"
+		return "{held.name} {enumKey(debug.enumAt(table.itemAt(listed, at: 0) as objects.DebugEnumID))}"
+	end 'completedEnumKey'
+
+	function typedefKey(id objects.DebugTypedefID, mutates under objects.DebugTypeIDs) returns String
+		let held = debug.typedefAt(id)
+		under.push(held.to)
+		return "t{held.name}/{alignmentKey(held.alignment)}"
+	end 'typedefKey'
+
+	function calledKey(id objects.DebugSignatureID, mutates under objects.DebugTypeIDs) returns String
+		let held = debug.signatureAt(id)
+		under.push(held.result)
+		for at in 0 upto held.parameterCount 'parameters'
+			under.push(debug.parameterAt(target.sum(held.firstParameter, b: at)).typeId)
+		end 'parameters'
+		return "f{held.parameterCount}/{held.isVariadic}"
+	end 'calledKey'
+end 'CDebugTypes'
+
+function keyUnder(key String, mutates under objects.DebugTypeIDs, first objects.DebugTypeID) returns String
+	under.push(first)
+	return key.clone()
+end 'keyUnder'
+
+function alignmentKey(alignment objects.DebugAlignment) returns Count
+	return match alignment 'alignment'
+		unstated gives 0
+		stated(bytes) gives bytes
+	end 'alignment'
+end 'alignmentKey'
+
+function fieldPlaceKey(at objects.DebugFieldPlace) returns String
+	return match at 'at'
+		byte(offset) gives "{offset}"
+		bits(first, width) gives "{first}+{width}"
+	end 'at'
+end 'fieldPlaceKey'
+
+// Which types have one layout. Each layout has a key that names what it is made of, a record in it by the number of its own,
+// and each type in it by the number of its key.
 extension CDebugTypes
 	function layoutOf(mutates self, id objects.DebugRecordID) returns Count
 		if let known = try layouts.copied(id as Count) 'known'
@@ -488,11 +714,7 @@ extension CDebugTypes
 		parts.push("{held.isUnion} {held.bytes}")
 		for at in 0 upto held.fieldCount 'fields'
 			let field = debug.fieldAt(target.sum(held.firstField, b: at)).clone()
-			let place = match field.at 'at'
-				byte(offset) gives "{offset}"
-				bits(first, width) gives "{first}+{width}"
-			end 'at'
-			parts.push("{field.name}@{place}:{self.typeKey(field.typeId)}")
+			parts.push("{field.name}@{fieldPlaceKey(field.at)}:{self.typeKey(field.typeId)}")
 		end 'fields'
 		let key = parts.joined(separator: " ")
 		let number = try layoutKeys.copied(key) otherwise layoutKeys.count()
@@ -501,44 +723,66 @@ extension CDebugTypes
 		return number
 	end 'layoutOf'
 
+	function keyNumber(mutates self, consumes text String) returns Count
+		let number = try textNumbers.copied(text) otherwise textNumbers.count()
+		textNumbers.insert(text, value: number)
+		return number
+	end 'keyNumber'
+
 	// typeKey tells the layout of a type from every other. What a pointer points at is none of it.
-	function typeKey(mutates self, id objects.DebugTypeID) returns String
+	function typeKey(mutates self, id objects.DebugTypeID) returns Count
+		if let known = try typeKeys.copied(id as Count) 'known'
+			return known
+		end 'known'
 		let form = debug.typeAt(id).clone()
-		return match form 'form'
-			void gives "v"
-			base(encoding, bytes, _) gives "b{encoding.ordinal}/{bytes}"
-			pointer(_, bytes) gives "p{bytes}"
-			array(element, extent) gives "[{extentKey(extent)}]{self.typeKey(element)}"
+		let number = match form 'form'
+			void gives self.keyNumber("v")
+			base(encoding, bytes, _) gives self.keyNumber("b{encoding.ordinal}/{bytes}")
+			pointer(_, bytes) gives self.keyNumber("p{bytes}")
+			array(element, extent) gives self.keyNumber("[{extentKey(extent)}]{self.typeKey(element)}")
 			record(record) gives self.recordKey(record)
-			enumeration(enumeration) gives enumKey(debug.enumAt(enumeration))
+			enumeration(enumeration) gives self.keyNumber(enumKey(debug.enumAt(enumeration)))
 			typedef(typedef) gives self.typeKey(debug.typedefAt(typedef).to)
 			qualified(_, to) gives self.typeKey(to)
-			function gives "f"
-			other(what) gives "o{what}"
+			function gives self.keyNumber("f")
+			other(what) gives self.keyNumber("o{what}")
 		end 'form'
+		typeKeys.insert(id as Count, value: number)
+		return number
 	end 'typeKey'
 
 	// recordKey names a declaration, of which CodeView has one for each record, by its tag.
-	function recordKey(mutates self, id objects.DebugRecordID) returns String
+	function recordKey(mutates self, id objects.DebugRecordID) returns Count
 		let held = debug.recordAt(id)
-		return "r{self.layoutOf(id)}" if held.isDefinition else "d{held.name}"
+		let isDefinition = held.isDefinition
+		let name = held.name
+		return self.keyNumber("r{self.layoutOf(id)}" if isDefinition else "d{name}")
 	end 'recordKey'
 
-	// signatureKey tells what a function passes from every other, and passedKey a type that it passes, with what its pointers lead to.
-	function signatureKey(mutates self, id objects.DebugSignatureID) returns String
+	// signatureKey tells what a function passes from every other, and passedKey a type that it passes, with what its pointers
+	// lead to.
+	function signatureKey(mutates self, id objects.DebugSignatureID) returns Count
+		if let known = try signatureKeys.copied(id as Count) 'known'
+			return known
+		end 'known'
 		let held = debug.signatureAt(id).clone()
 		var parts = StringArray.create(0)
-		parts.push(self.passedKey(held.result))
+		parts.push("{self.passedKey(held.result)}")
 		for at in 0 upto held.parameterCount 'parameters'
-			parts.push(self.passedKey(debug.parameterAt(target.sum(held.firstParameter, b: at)).typeId))
+			parts.push("{self.passedKey(debug.parameterAt(target.sum(held.firstParameter, b: at)).typeId)}")
 		end 'parameters'
-		return "({parts.joined(separator: ",")}{held.isVariadic})"
+		let number = self.keyNumber("({parts.joined(separator: ",")}{held.isVariadic})")
+		signatureKeys.insert(id as Count, value: number)
+		return number
 	end 'signatureKey'
 
-	function passedKey(mutates self, id objects.DebugTypeID) returns String
+	function passedKey(mutates self, id objects.DebugTypeID) returns Count
+		if let known = try passedKeys.copied(id as Count) 'known'
+			return known
+		end 'known'
 		let form = debug.typeAt(id).clone()
-		return match form 'form'
-			pointer(to, _) gives "*{self.passedKey(to)}"
+		let number = match form 'form'
+			pointer(to, _) gives self.keyNumber("*{self.passedKey(to)}")
 			function(signature) gives self.signatureKey(signature)
 			typedef(typedef) gives self.passedKey(debug.typedefAt(typedef).to)
 			qualified(_, to) gives self.passedKey(to)
@@ -549,6 +793,8 @@ extension CDebugTypes
 			enumeration or
 			other gives self.typeKey(id)
 		end 'form'
+		passedKeys.insert(id as Count, value: number)
+		return number
 	end 'passedKey'
 end 'CDebugTypes'
 
@@ -561,7 +807,7 @@ function extentKey(extent objects.DebugExtent) returns String
 end 'extentKey'
 
 function enumKey(held objects.DebugEnum) returns String
-	return "e{held.bytes}{held.isSigned}{held.fitsBothSigns}"
+	return "e{held.bytes}{held.sign.ordinal}{held.fitsBothSigns}"
 end 'enumKey'
 
 // The layouts of records.
@@ -605,13 +851,16 @@ extension CDebugTypes
 	// fill gives a record its fields, those that it holds before it, and says why where its layout is not known.
 	function fill(mutates self, id CRecordId, depth Count)
 		var definition as objects.DebugRecordID
+		var home as objects.DebugUnitID
 		match table.itemAt(fills, at: id as Count) 'state'
-			waiting(held) then definition = held
+			waiting(held, found) then (definition, home) = (held, found)
 			filling or
 			filled then return
 		end 'state'
 		table.setItemAt(fills, at: id as Count, value: RecordFill.filling)
 		var held = types.recordAt(id).clone()
+		let back = unit
+		self.enter(home)
 		try self.layOut(held, from: debug.recordAt(definition).clone(), depth: depth) otherwise (why) 'unlaidOut'
 			let reason = match why 'why'
 				fault(fault) gives self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why(), place: fault.place())
@@ -619,6 +868,7 @@ extension CDebugTypes
 			end 'why'
 			held.undecided = CDecision.undecided(reason)
 		end 'unlaidOut'
+		self.enter(back)
 		held.isDefined = true
 		table.setItemAt(types.records, at: id as Count, value: held)
 		table.setItemAt(fills, at: id as Count, value: RecordFill.filled)
@@ -654,8 +904,17 @@ extension CDebugTypes
 		let asked = askedAlignment(from.alignment)
 		held.alignment = try asked.bytes() otherwise alignments.most
 		let isPacked = from.isPacked or not alignments.isNatural or table.alignUp(from.bytes, alignment: alignments.most) != from.bytes
-		held.isAlignmentKnown = asked.isAsked() or not (isPacked or isRoomy(members, order: order, size: from.bytes, alignment: alignments.most))
-		if not held.isAlignmentKnown then blame(byValue, why: "{"is packed" if isPacked else "has more room than its fields need"}, and nothing states the alignment that a call passes it by", place: held.place)
+		let isRoom = isRoomy(members, order: order, size: from.bytes, alignment: alignments.most)
+		// A compiler that writes no alignment may have asked one past the fields' that the size is a multiple of.
+		let unsaid = max(target.product(alignments.most, b: 2), leastPassingAlignment)
+		let isUnsaid = debug.omitsAlignment(from.unit) and table.alignUp(from.bytes, alignment: unsaid) == from.bytes
+		held.isAlignmentKnown = asked.isAsked() or not (isPacked or isRoom or isUnsaid)
+		if not held.isAlignmentKnown 'unknown'
+			var how = "may be aligned past its fields"
+			if isRoom then how = "has more room than its fields need"
+			if isPacked then how = "is packed"
+			blame(byValue, why: "{how}, and nothing states the alignment that a call passes it by", place: held.place)
+		end 'unknown'
 		try byValue.check() otherwise (fault) 'passed'
 			held.byValue = CDecision.undecided(self.note(CUndecidedKind.contents, subject: taggedText("union" if held.isUnion else "struct", tag: held.tag, alias: held.alias), why: fault.why(), place: fault.place()))
 		end 'passed'
@@ -668,7 +927,8 @@ extension CDebugTypes
 			try self.fillWithin(inner, member: member, depth: depth)
 		end 'record'
 		let why = try types.undecidedOf(member.typeId) otherwise return member
-		if types.undecidedAt(why).kind == CUndecidedKind.layouts then throw UnlaidOut.known(why)
+		let kind = types.undecidedAt(why).kind
+		if kind == CUndecidedKind.layouts or kind == CUndecidedKind.elsewhere then throw UnlaidOut.known(why)
 		return member
 	end 'memberOf'
 

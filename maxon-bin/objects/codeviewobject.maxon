@@ -1,6 +1,7 @@
 // The CodeView of a COFF object, an archive's member among them: its types in .debug$T, its symbols in .debug$S. An object
 // compiled with /Zi holds no types but the name of a type server, a PDB that holds those of every object compiled into it.
-// The relocations of .debug$S are of addresses, which are not read.
+// Of the relocations of .debug$S, which are of addresses, only the names of their symbols are read: one that C++ decorates
+// tells a function of C++ from a function of C whose symbol of CodeView is the same text.
 
 let cvTypesSection = ".debug$T"
 
@@ -8,6 +9,11 @@ let cvTypesSection = ".debug$T"
 let cvPrecompiledSection = ".debug$P"
 
 let cvSymbolsSection = ".debug$S"
+
+// What a name that C++ decorates starts with.
+let microsoftDecoration = "?"
+
+let itaniumDecoration = "_Z"
 
 // CvTypeServer is a PDB whose types are in the model, which objects name by its GUID and a path. A build of /Brepro gives
 // every PDB one GUID, so the path tells two of them apart.
@@ -65,13 +71,28 @@ union CvObjectTypes
 	server(name CvServerName)
 end 'CvObjectTypes'
 
+// CvPlaces are places of a section.
+typealias CvPlaces = table.IntMap with bool
+
+// CvSymbolSpan is where a section of symbols is, and the places of it whose relocations name a decorated symbol.
+type CvSymbolSpan
+	var span as target.FileSpan
+	var decorated as CvPlaces
+
+	static function make(consumes span target.FileSpan, consumes decorated CvPlaces) returns CvSymbolSpan
+		return CvSymbolSpan{span: span, decorated: decorated}
+	end 'make'
+end 'CvSymbolSpan'
+
+typealias CvSymbolSpans = Array with CvSymbolSpan
+
 // CvObjectSections are the spans of an object's sections of CodeView.
 type CvObjectSections
 	var types as CvSpans
-	var symbols as CvSpans
+	var symbols as CvSymbolSpans
 
 	static function none() returns CvObjectSections
-		return CvObjectSections{types: CvSpans.create(0), symbols: CvSpans.create(0)}
+		return CvObjectSections{types: CvSpans.create(0), symbols: CvSymbolSpans.create(0)}
 	end 'none'
 end 'CvObjectSections'
 
@@ -104,6 +125,7 @@ function walkObjectSections(file ByteArray, image target.FileSpan) returns CvObj
 		notCoff then return found
 	end 'form'
 	var budget = NameBudget.forFile(image.length)
+	var steps = StepBudget.forMember(image.length)
 	let sections = try coffSectionsOf(file, image: image, header: header) otherwise (fault) 'headers'
 		throw CvSectionFault.field(fault.clone())
 	end 'headers'
@@ -120,11 +142,48 @@ function walkObjectSections(file ByteArray, image target.FileSpan) returns CvObj
 		if name == cvTypesSection 'types'
 			found.types.push(span)
 		end 'types' else 'symbols'
-			found.symbols.push(span)
+			let decorated = try cvDecoratedPlacesOf(file, image: image, header: header, section: section, steps: steps) otherwise (fault) 'relocations'
+				throw CvSectionFault.field(fault.clone())
+			end 'relocations'
+			found.symbols.push(CvSymbolSpan.make(span, decorated: decorated))
 		end 'symbols'
 	end 'sections'
 	return found
 end 'walkObjectSections'
+
+// cvDecoratedPlacesOf are the places of a section whose relocations are against a symbol whose name C++ decorates. Sections
+// may name one table of relocations, so the bytes of each table that is read are charged.
+function cvDecoratedPlacesOf(file ByteArray, image target.FileSpan, header CoffHeader, section CoffSection, mutates steps StepBudget) returns CvPlaces throws target.FieldError
+	var places = table.IntMap.new() as CvPlaces
+	let entries = try relocationTableOf(file, image: image, section: section)
+	let count = entries.length / coffRelocationBytes
+	if count == 0 then return places
+	try steps.charge(entries.length, at: section.header.start)
+	let symbols = try target.tableWithin(image, at: header.symbolsAt, count: header.symbolCount, entryBytes: header.symbolBytes, what: "the symbol table")
+	let strings = try stringsAfterSymbols(file, image: image, symbols: symbols)
+	for n in 0 upto count 'relocations'
+		let entry = try target.entryWithin(entries, index: n, entryBytes: coffRelocationBytes, what: "a relocation")
+		let number = coffField32(file, start: entry.start, at: coffRelocationSymbolAt)
+		if number >= header.symbolCount then throw target.FieldError.impossible("the symbol of a relocation", at: entry.start)
+		let symbol = try target.entryWithin(symbols, index: number, entryBytes: header.symbolBytes, what: "a symbol")
+		if not try isCppDecorated(file, symbol: symbol, strings: strings) then continue 'relocations'
+		let at = try coffField32(file, start: entry.start, at: 0) - section.address otherwise throw target.FieldError.impossible("a relocation before its section", at: entry.start)
+		places.insert(at, value: true)
+	end 'relocations'
+	return places
+end 'cvDecoratedPlacesOf'
+
+// isCppDecorated is whether a symbol's name is one of C++: of Microsoft's decoration or of the Itanium one.
+function isCppDecorated(file ByteArray, symbol target.FileSpan, strings target.FileSpan) returns bool throws target.FieldError
+	var span = symbol.clone()
+	var at = 0 as Count
+	if coffField32(file, start: symbol.start, at: 0) == 0 'long'
+		span = strings.clone()
+		at = coffField32(file, start: symbol.start, at: coffSymbolStringAt)
+		try requirePastSize(strings, at: at)
+	end 'long'
+	return startsAt(file, span: span, at: at, prefix: microsoftDecoration) or startsAt(file, span: span, at: at, prefix: itaniumDecoration)
+end 'isCppDecorated'
 
 // cvBytesOf is a copy of a span of a file, whose offsets are the span's own.
 function cvBytesOf(file ByteArray, span target.FileSpan) returns ByteArray
@@ -193,13 +252,14 @@ function codeViewServerOf(file ByteArray, image target.FileSpan) returns CvTypeS
 	end 'types'
 end 'codeViewServerOf'
 
-// CvSymbolSection is one section of symbols: its bytes and its subsections.
+// CvSymbolSection is one section of symbols: its bytes, its subsections, and the places of its decorated relocations.
 type CvSymbolSection
 	var bytes as ByteArray
 	var subsections as CvSubsections
+	var decorated as CvPlaces
 
-	static function make(consumes bytes ByteArray, consumes subsections CvSubsections) returns CvSymbolSection
-		return CvSymbolSection{bytes: bytes, subsections: subsections}
+	static function make(consumes bytes ByteArray, consumes subsections CvSubsections, consumes decorated CvPlaces) returns CvSymbolSection
+		return CvSymbolSection{bytes: bytes, subsections: subsections, decorated: decorated}
 	end 'make'
 end 'CvSymbolSection'
 
@@ -210,13 +270,13 @@ typealias CvSymbolSections = Array with CvSymbolSection
 function addCodeViewObject(mutates reader CodeViewReader, servers CvTypeServers, file ByteArray, image target.FileSpan, member Count) throws DebugFault
 	let sections = try cvObjectSectionsOf(file, image: image)
 	var symbols = CvSymbolSections.create(0)
-	for span in sections.symbols 'sections'
-		let bytes = cvBytesOf(file, span: span)
+	for found in sections.symbols 'sections'
+		let bytes = cvBytesOf(file, span: found.span)
 		let held = try cvPastSignature(bytes)
 		let subsections = try cvSubsectionsOf(bytes, span: held) otherwise (fault) 'damaged'
 			throw DebugFault.damaged(fault, section: cvSymbolsSection)
 		end 'damaged'
-		symbols.push(CvSymbolSection.make(bytes, subsections: subsections))
+		symbols.push(CvSymbolSection.make(bytes, subsections: subsections, decorated: found.decorated.clone()))
 	end 'sections'
 	let types = try cvObjectTypesOf(file, sections: sections)
 	match consumes types 'types'
@@ -226,10 +286,17 @@ function addCodeViewObject(mutates reader CodeViewReader, servers CvTypeServers,
 	end 'types'
 end 'addCodeViewObject'
 
+// CvOwnTypes is which types an object's unit holds: those added since counts of records and of enums, its own section's,
+// or none, where they are a type server's, whose definitions are told by the files that they are written in.
+union CvOwnTypes
+	since(records Count, enums Count)
+	served
+end 'CvOwnTypes'
+
 // addCvServedObject adds an object whose types are those of a type server.
 function addCvServedObject(mutates reader CodeViewReader, servers CvTypeServers, name CvServerName, symbols CvSymbolSections, member Count) throws DebugFault
 	let place = try servers.placeOf(name) otherwise throw DebugFault.unread("its types are in the type server {shownPath(name.path)}, which is not there")
-	try addCvObjectSymbols(reader, context: servers.contextAt(place), symbols: symbols, member: member, sources: CvUdtSources.none())
+	try addCvObjectSymbols(reader, context: servers.contextAt(place), symbols: symbols, member: member, sources: CvUdtSources.none(), own: CvOwnTypes.served)
 end 'addCvServedObject'
 
 function addCvObjectWith(mutates reader CodeViewReader, consumes stream CvStream, symbols CvSymbolSections, member Count) throws DebugFault
@@ -238,19 +305,20 @@ function addCvObjectWith(mutates reader CodeViewReader, consumes stream CvStream
 	let sources = try reader.udtSources(context, names: CvNameTable.untabled) otherwise (fault) 'damaged'
 		throw DebugFault.damaged(fault, section: cvTypesSection)
 	end 'damaged'
+	let own = CvOwnTypes.since(reader.types.recordCount(), enums: reader.types.enumCount())
 	let added = try reader.addContext(context, sources: sources)
-	try addCvObjectSymbols(reader, context: added, symbols: symbols, member: member, sources: sources)
+	try addCvObjectSymbols(reader, context: added, symbols: symbols, member: member, sources: sources, own: own)
 end 'addCvObjectWith'
 
 // addCvObjectSymbols adds an object's unit and functions, whose symbols name types of a context.
-function addCvObjectSymbols(mutates reader CodeViewReader, context CvContext, symbols CvSymbolSections, member Count, sources CvUdtSources) throws DebugFault
+function addCvObjectSymbols(mutates reader CodeViewReader, context CvContext, symbols CvSymbolSections, member Count, sources CvUdtSources, own CvOwnTypes) throws DebugFault
 	if symbols.isEmpty() then return
-	try addObjectUnit(reader, context: context, symbols: symbols, member: member, sources: sources) otherwise (fault) 'damaged'
+	try addObjectUnit(reader, context: context, symbols: symbols, member: member, sources: sources, own: own) otherwise (fault) 'damaged'
 		throw DebugFault.damaged(fault, section: cvSymbolsSection)
 	end 'damaged'
 end 'addCvObjectSymbols'
 
-function addObjectUnit(mutates reader CodeViewReader, context CvContext, symbols CvSymbolSections, member Count, sources CvUdtSources) throws target.FieldError
+function addObjectUnit(mutates reader CodeViewReader, context CvContext, symbols CvSymbolSections, member Count, sources CvUdtSources, own CvOwnTypes) throws target.FieldError
 	var held = 0 as Count
 	for section in symbols 'sections'
 		held = target.sum(held, b: section.bytes.count())
@@ -278,10 +346,19 @@ function addObjectUnit(mutates reader CodeViewReader, context CvContext, symbols
 		end 'subsections'
 	end 'sections'
 	let tails = CvRelativeTails.of(reader, sources: sources)
-	let unit = addCvUnit(reader, module: CvModule.make(name, files: files), tails: tails, member: member)
+	var isServed = false
+	match own 'own'
+		since then break
+		served then isServed = true
+	end 'own'
+	let unit = addCvUnit(reader, module: CvModule.make(name, files: files), tails: tails, member: member, isBySources: isServed)
+	match own 'stamped'
+		since(records, enums) then reader.types.stampUnit(records, firstEnum: enums, unit: unit)
+		served then break
+	end 'stamped'
 	for section in symbols 'sections'
 		for subsection in section.subsections 'subsections'
-			if subsection.kind == cvSymbolsSubsection then try addCvProcedures(reader, context: context, bytes: section.bytes, symbols: try cvSymbolsOf(section.bytes, span: subsection.span), unit: unit, budget: budget)
+			if subsection.kind == cvSymbolsSubsection then try addCvProcedures(reader, context: context, bytes: section.bytes, symbols: try cvSymbolsOf(section.bytes, span: subsection.span), decorated: section.decorated, unit: unit, budget: budget)
 		end 'subsections'
 	end 'sections'
 end 'addObjectUnit'

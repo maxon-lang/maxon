@@ -10,12 +10,13 @@ export type DebugModel
 	var debug as DebugTypes
 	var named as DebugTypesByName
 	var file as DebugFileID
+	var unit as DebugUnitID
 	var line as Count
 
 	export static function of(consumes format DebugFormat) returns DebugModel
 		var debug = DebugTypes.empty()
 		debug.format = format
-		var model = DebugModel{debug: debug, named: DebugTypesByName.new(), file: 0, line: 0}
+		var model = DebugModel{debug: debug, named: DebugTypesByName.new(), file: 0, unit: 0, line: 0}
 		model.enter("shapes.c")
 		for (name, encoding, bytes) in [("char", DebugEncoding.plainChar, 1 as Count), ("signed char", DebugEncoding.signed, 1), ("short", DebugEncoding.signed, 2), ("int", DebugEncoding.signed, 4), ("unsigned int", DebugEncoding.unsigned, 4), ("long int", DebugEncoding.signed, 8), ("long long int", DebugEncoding.signed, 8), ("double", DebugEncoding.floating, 8), ("long double", DebugEncoding.floating, 16), ("_Bool", DebugEncoding.boolean, 1), ("__int128", DebugEncoding.signed, 16)] 'bases'
 			let id = model.debug.nameId(name)
@@ -32,12 +33,29 @@ export type DebugModel
 		return DebugModel.of(DebugFormat.codeview)
 	end 'codeview'
 
-	// enter goes on in another source, which is a unit of its own.
+	// enter goes on in another source, which is a unit of its own. Its records and enums are the unit's own, which in
+	// CodeView, as of a PDB, the files that they are written in say.
 	export function enter(mutates self, source String)
 		file = debug.fileId(source)
 		let name = debug.nameId(source)
-		_ = debug.addUnit(DebugUnit.make(name, member: 0, sources: [file]))
+		var isBySources = false
+		match debug.format 'format'
+			codeview then isBySources = true
+			noUnits or
+			dwarf then break
+		end 'format'
+		unit = debug.addUnit(DebugUnit.make(name, member: 0, sources: [file], isBySources: isBySources))
 	end 'enter'
+
+	// entered is the unit of the source that the model is in.
+	export function entered() returns DebugUnitID
+		return unit
+	end 'entered'
+
+	// importing has the unit take in the entries of another, as dwz has it.
+	export function importing(mutates self, imported DebugUnitID)
+		debug.addImport(unit, imported: imported)
+	end 'importing'
 
 	function add(mutates self, name String, consumes form DebugType)
 		// A pointer to another type of the name is no pointer to this one.
@@ -88,7 +106,7 @@ export type DebugModel
 	// record adds a definition with the tag name, which the type goes by, `_` and what follows it for none.
 	export function record(mutates self, name String, bytes Count, members String, isUnion bool = false, stated Count = 0, isPacked bool = false)
 		let fields = self.fields(members)
-		let held = DebugRecord.make(isUnion, name: self.tagOf(name), place: self.nextPlace(), isDefinition: true, isLocal: false, bytes: bytes, alignment: alignmentOf(stated), isPacked: isPacked)
+		let held = DebugRecord.make(isUnion, name: self.tagOf(name), place: self.nextPlace(), isDefinition: true, isLocal: false, bytes: bytes, alignment: alignmentOf(stated), isPacked: isPacked, unit: self.unit)
 		let id = debug.addRecord(held, members: fields)
 		self.add(name, form: DebugType.record(id))
 	end 'record'
@@ -106,7 +124,7 @@ export type DebugModel
 
 	// declared adds a declaration of a struct with the tag, which the type name is.
 	export function declared(mutates self, name String, tag String, isUnion bool = false)
-		let held = DebugRecord.make(isUnion, name: debug.nameId(tag), place: DebugPlace.unplaced, isDefinition: false, isLocal: false, bytes: 0, alignment: DebugAlignment.unstated, isPacked: false)
+		let held = DebugRecord.make(isUnion, name: debug.nameId(tag), place: DebugPlace.unplaced, isDefinition: false, isLocal: false, bytes: 0, alignment: DebugAlignment.unstated, isPacked: false, unit: self.unit)
 		let id = debug.addRecord(held, members: DebugFields.create(0))
 		self.add(name, form: DebugType.record(id))
 	end 'declared'
@@ -118,8 +136,8 @@ export type DebugModel
 		end 'tags'
 	end 'declare'
 
-	export function enumeration(mutates self, name String, isDefinition bool, bytes Count)
-		let held = DebugEnum.make(self.tagOf(name), place: self.nextPlace(), isDefinition: isDefinition, isLocal: false, bytes: bytes, isSigned: false, fitsBothSigns: true)
+	export function enumeration(mutates self, name String, isDefinition bool, bytes Count, sign DebugEnumSign = DebugEnumSign.unsigned)
+		let held = DebugEnum.make(self.tagOf(name), place: self.nextPlace(), isDefinition: isDefinition, isLocal: false, bytes: bytes, sign: sign, fitsBothSigns: true, unit: self.unit)
 		let id = debug.addEnum(held)
 		self.add(name, form: DebugType.enumeration(id))
 	end 'enumeration'
@@ -129,6 +147,11 @@ export type DebugModel
 		let id = debug.addTypedef(held)
 		self.add(name, form: DebugType.typedef(id))
 	end 'typedef'
+
+	// other adds a type that C's headers have no form for, said as what it is.
+	export function other(mutates self, name String, what String)
+		self.add(name, form: DebugType.other(what.clone()))
+	end 'other'
 
 	export function array(mutates self, name String, of String, consumes extent DebugExtent)
 		let element = self.typeOf(of)
@@ -142,22 +165,24 @@ export type DebugModel
 		end 'types'
 	end 'addUsers'
 
-	// callback adds the type of a function that takes one value of a type and gives an int.
-	export function callback(mutates self, name String, takes String)
-		let signature = self.signature(takes, result: self.typeOf("int"))
+	// callback adds the type of a function that takes a value of a type, as often as said, and gives an int.
+	export function callback(mutates self, name String, takes String, times Count = 1)
+		let signature = self.signature(takes, result: self.typeOf("int"), times: times)
 		self.add(name, form: DebugType.function(signature))
 	end 'callback'
 
-	function signature(mutates self, takes String, result DebugTypeID) returns DebugSignatureID
+	function signature(mutates self, takes String, result DebugTypeID, times Count = 1) returns DebugSignatureID
 		var parameters = DebugParameters.create(0)
-		parameters.push(DebugParameter.make(debug.nameId("r"), typeId: self.typeOf(takes)))
+		for _ in 0 upto times 'parameters'
+			parameters.push(DebugParameter.make(debug.nameId("r"), typeId: self.typeOf(takes)))
+		end 'parameters'
 		return debug.addSignature(result, taken: parameters, isVariadic: false)
 	end 'signature'
 
 	// addFunction adds the definition of a function that takes one value of a type and gives an int.
 	export function addFunction(mutates self, name String, takes String)
 		let signature = self.signature(takes, result: self.typeOf("int"))
-		let held = DebugFunction.make(debug.nameId(name), signature: signature, unit: file as DebugUnitID, place: self.nextPlace())
+		let held = DebugFunction.make(debug.nameId(name), signature: signature, unit: self.unit, place: self.nextPlace())
 		debug.addFunction(held)
 	end 'addFunction'
 

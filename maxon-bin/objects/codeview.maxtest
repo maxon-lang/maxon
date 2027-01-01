@@ -283,7 +283,7 @@ test 'an enum says its width and whether both signs of it hold its values'
 		var types = objectTypes(debugFixture(name))
 		var enums = ast.StringList.create(0)
 		for held in types.enums 'enums'
-			if held.isDefinition then enums.push("{held.bytes} {held.isSigned} {held.fitsBothSigns}")
+			if held.isDefinition then enums.push("{held.bytes} {held.isSigned(true)} {held.fitsBothSigns}")
 		end 'enums'
 		enums.sort()
 		Expect.equal(enums.joined(separator: ", "), expected: "4 true false, 4 true true")
@@ -522,3 +522,59 @@ test 'the members that a C++ class has beside its fields are passed over, and a 
 	target.pushU16(derived, v: 0)
 	Expect.equal(secondRecordText(classStream(derived)), expected: "(a C++ class with a base class or a virtual table)")
 end 'the members that a C++ class has beside its fields are passed over, and a base class leaves it without a form'
+
+test 'an enum that is declared and never defined keeps no record from being read'
+	for name in ["coff/fwd.obj", "coff/kind.obj"] 'objects'
+		let file = debugFixture(name)
+		Expect.equal("{name}: {objectRefusalOf(file)}", expected: "{name}: read")
+		var types = objectTypes(file)
+		Expect.equal("{name}: {functionText(types, name: "use_pt")}", expected: "{name}: (*struct pt) signed4")
+	end 'objects'
+end 'an enum that is declared and never defined keeps no record from being read'
+
+// pushEnum adds an enum over a type, `e`, whose values the first record of the stream lists.
+function pushEnum(mutates bytes ByteArray, under Count)
+	pushLeaf(bytes, length: 16, leaf: CvLeaf.enumeration)
+	target.pushU16(bytes, v: 1)
+	target.pushU16(bytes, v: 0)
+	target.pushU32(bytes, v: under)
+	target.pushU32(bytes, v: cvFirstRecordIndex)
+	pushNamed(bytes, name: "e")
+end 'pushEnum'
+
+// enumStream is a stream of types of a list of one value, of a numeric form and its bytes, and an enum that names it.
+function enumStream(under Count, form Count, bytes Count) returns ByteArray
+	var list = ByteArray.create(0)
+	target.pushU16(list, v: CvLeaf.enumerator.rawValue as Count)
+	target.pushU16(list, v: 3)
+	target.pushU16(list, v: form)
+	target.pushZeros(list, n: bytes)
+	pushNamed(list, name: "v")
+	var stream = ByteArray.create(0)
+	pushLeaf(stream, length: target.sum(cvLeafBytes, b: list.count()), leaf: CvLeaf.fieldList)
+	stream.append(list)
+	pushEnum(stream, under: under)
+	return stream
+end 'enumStream'
+
+test 'a member, a value or an underlying type that the reader does not model leaves one record or enum without a form'
+	var friend = ByteArray.create(0)
+	// LF_FRIENDFCN, a member that the reader does not know the length of.
+	target.pushU16(friend, v: 0x150C)
+	target.pushZeros(friend, n: 6)
+	Expect.equal(secondRecordText(classStream(friend)), expected: "(a CodeView record with a member of the leaf 0x150c)")
+	// A value of LF_UOCTWORD, as an enum of 16 bytes may have, over __int128 and then over int.
+	Expect.equal(secondRecordText(enumStream(0x14, form: 0x8018, bytes: 16)), expected: "enum e:signed16 either")
+	Expect.equal(secondRecordText(enumStream(0x03, form: 0x8000, bytes: 1)), expected: "(an enum over no integer)")
+end 'a member, a value or an underlying type that the reader does not model leaves one record or enum without a form'
+
+test 'an enum over plain char and one over bool are read as the DWARF reader reads them'
+	var types = objectTypes(debugFixture("coff/enums.obj"))
+	Expect.equal(definedFieldTypes(types, name: "pt"), expected: "e enum ec:signed1")
+	Expect.equal(definedFieldTypes(types, name: "pb"), expected: "b enum bt:unsigned1 either")
+end 'an enum over plain char and one over bool are read as the DWARF reader reads them'
+
+test 'a C++ overload of the name of a function of C is no function of C'
+	var types = objectTypes(debugFixture("coff/overload.obj"))
+	Expect.equal(functionText(types, name: "use_pt"), expected: "(*struct pt) signed4")
+end 'a C++ overload of the name of a function of C is no function of C'

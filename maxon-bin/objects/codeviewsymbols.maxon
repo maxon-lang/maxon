@@ -46,14 +46,10 @@ function cvSubsectionsOf(bytes ByteArray, span target.FileSpan) returns CvSubsec
 		let data = try target.spanWithin(span, at: target.sum(at, b: cvSubsectionHeaderBytes), length: length, what: what)
 		let past = try data.finish() - span.start otherwise panic("objects: a subsection before what holds it")
 		subsections.push(CvSubsection.make(kind, span: data))
-		at = cvAligned(past)
+		at = table.alignUp(past, alignment: cvSubsectionAlignment)
 	end 'subsections'
 	return subsections
 end 'cvSubsectionsOf'
-
-function cvAligned(at Count) returns Count
-	return target.alignDown(target.sum(at, b: table.predecessor(cvSubsectionAlignment)), alignment: cvSubsectionAlignment)
-end 'cvAligned'
 
 // CvSymbol is one record of symbols: its kind and a cursor on what follows it.
 type CvSymbol
@@ -93,7 +89,7 @@ function cvFileNamesOf(bytes ByteArray, span target.FileSpan) returns table.Plac
 		names.push(try cursor.u32(bytes, what: what))
 		let size = try cursor.number(bytes, width: target.u8FieldBytes, what: what)
 		try cursor.skip(target.sum(size, b: 1), what: what)
-		at = cvAligned(try cursor.place() - span.start otherwise panic("objects: a checksum before what holds it"))
+		at = table.alignUp(try cursor.place() - span.start otherwise panic("objects: a checksum before what holds it"), alignment: cvSubsectionAlignment)
 	end 'files'
 	return names
 end 'cvFileNamesOf'
@@ -204,8 +200,9 @@ function cvListFile(file DebugFileID, mutates files DebugFileIDs, mutates listed
 	files.push(file)
 end 'cvListFile'
 
-// addCvUnit adds the unit of an object or a module, with the files of its code and those of records that they name.
-function addCvUnit(mutates reader CodeViewReader, module CvModule, tails CvRelativeTails, member Count) returns DebugUnitID
+// addCvUnit adds the unit of an object or a module, with the files of its code and those of records that they name. Where
+// isBySources, its own definitions are those that are written in those files.
+function addCvUnit(mutates reader CodeViewReader, module CvModule, tails CvRelativeTails, member Count, isBySources bool) returns DebugUnitID
 	var sources = DebugFileIDs.create(0)
 	var listed = table.IntMap.new() as table.IntMap with bool
 	for file in module.files 'files'
@@ -213,22 +210,24 @@ function addCvUnit(mutates reader CodeViewReader, module CvModule, tails CvRelat
 		tails.addTo(reader.types.fileText(file), files: sources, listed: listed)
 	end 'files'
 	reader.types.format = DebugFormat.codeview
-	return reader.types.addUnit(DebugUnit.make(module.name, member: member, sources: sources))
+	return reader.types.addUnit(DebugUnit.make(module.name, member: member, sources: sources, isBySources: isBySources))
 end 'addCvUnit'
 
-// addCvProcedures adds the external functions that a span of records of symbols defines.
-function addCvProcedures(mutates reader CodeViewReader, context CvContext, bytes ByteArray, symbols CvSymbols, unit DebugUnitID, mutates budget NameBudget) throws target.FieldError
+// addCvProcedures adds the external functions that a span of records of symbols defines, but those whose addresses are of
+// decorated names, at the places that are decorated.
+function addCvProcedures(mutates reader CodeViewReader, context CvContext, bytes ByteArray, symbols CvSymbols, decorated CvPlaces, unit DebugUnitID, mutates budget NameBudget) throws target.FieldError
 	for symbol in symbols 'symbols'
-		if symbol.kind == cvGlobalProcedure or symbol.kind == cvGlobalProcedureById then try addCvProcedure(reader, context: context, bytes: bytes, symbol: symbol, unit: unit, budget: budget)
+		if symbol.kind == cvGlobalProcedure or symbol.kind == cvGlobalProcedureById then try addCvProcedure(reader, context: context, bytes: bytes, symbol: symbol, decorated: decorated, unit: unit, budget: budget)
 	end 'symbols'
 end 'addCvProcedures'
 
-function addCvProcedure(mutates reader CodeViewReader, context CvContext, bytes ByteArray, symbol CvSymbol, unit DebugUnitID, mutates budget NameBudget) throws target.FieldError
+function addCvProcedure(mutates reader CodeViewReader, context CvContext, bytes ByteArray, symbol CvSymbol, decorated CvPlaces, unit DebugUnitID, mutates budget NameBudget) throws target.FieldError
 	var cursor = symbol.body.clone()
 	let start = cursor.place()
 	let what = "a function's symbol"
 	try cursor.skip(cvProcedureBeforeType, what: what)
 	var index = try cursor.u32(bytes, what: what)
+	if decorated.has(cursor.place()) then return
 	// Where the body is, which nothing reads, and the flags.
 	try cursor.skip(7, what: what)
 	let name = try cursor.text(bytes, what: what, budget: budget)

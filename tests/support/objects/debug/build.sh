@@ -93,6 +93,48 @@ objcopy --only-keep-debug $E/alias.so $E/alias-stripped.so.debug
 objcopy --strip-all $E/alias.so $E/alias-stripped.so
 (cd $E && objcopy --add-gnu-debuglink=alias-stripped.so.debug alias-stripped.so)
 
+# ---- entries of functions that state no types: GCC at -g1, whose flags its producer records or not, and an assembler's
+gcc $C -g1 -fdebug-prefix-map=$PWD=. $SO -Wl,--build-id=sha1 -o $E/gcc-g1.so untyped.c
+$GCC -g1 -O2 -gno-record-gcc-switches $SO -Wl,--build-id=sha1 -o $E/gcc-g1-o2.so untyped.c
+gcc $C -g -fdebug-prefix-map=$PWD=. $SO -Wl,--build-id=sha1 -o $E/gas.so handwritten.S shapes_other.c
+
+# functions of nothing, each alone in its unit, which state their types by saying nothing: GCC's and Clang's, of C with
+# and without a prototype and of C++
+for cc in gcc clang; do
+  if [ $cc = gcc ]; then CC="gcc $C -fdebug-prefix-map=$PWD=."; CXX="g++ -O0 -ffreestanding -fno-exceptions -fdebug-prefix-map=$PWD=."; LD=""
+  else CC="$CLANG"; CXX="clang++ -Qunused-arguments -O0 -ffreestanding -fno-exceptions -ffile-compilation-dir=."; LD="-fuse-ld=lld"; fi
+  $CC -g -fPIC -DNAME=${cc}_proto -c voids.c -o $E/$cc-void-proto.o
+  $CC -g -fPIC -DKNR -DNAME=${cc}_knr -c voids.c -o $E/$cc-void-knr.o
+  $CXX -g -fPIC -DNAME=${cc}_cpp -x c++ -c voids.c -o $E/$cc-void-cpp.o
+  ${CC%% *} $SO $LD -Wl,--build-id=sha1 -o $E/$cc-voids.so $E/$cc-void-proto.o $E/$cc-void-knr.o $E/$cc-void-cpp.o
+  rm $E/$cc-void-proto.o $E/$cc-void-knr.o $E/$cc-void-cpp.o
+done
+
+# ---- forms that no reader models, beside a record that each does
+$GCC -g -fPIC -c vla.c -o $E/gcc-vla.o
+for cc in g++ clang++; do
+  if [ $cc = g++ ]; then CXX="g++ -O0 -ffreestanding -fno-exceptions -gno-record-gcc-switches -fdebug-prefix-map=$PWD=."; n=gcc; LD=""
+  else CXX="clang++ -Qunused-arguments -O0 -ffreestanding -fno-exceptions -ffile-compilation-dir=. -fstandalone-debug"; n=clang; LD="-fuse-ld=lld"; fi
+  $CXX -g $SO $LD -Wl,--build-id=sha1 -o $E/$n-odd.so odd.cpp
+  $CXX -g $SO $LD -Wl,--build-id=sha1 -o $E/$n-enums.so enums.cpp
+done
+
+# ---- declarations that only the function's own unit completes: a record that another unit without debug information
+# defines, records of one name in the scopes of C++, and the units of a link that compiles them at the link
+for cc in gcc clang; do
+  if [ $cc = gcc ]; then CC="$GCC"; CXX="g++ -O0 -ffreestanding -fno-exceptions -gno-record-gcc-switches -fdebug-prefix-map=$PWD=."; LD=""
+  else CC="$CLANG"; CXX="clang++ -Qunused-arguments -O0 -ffreestanding -fno-exceptions -ffile-compilation-dir=."; LD="-fuse-ld=lld"; fi
+  $CC -g -fPIC -c opaque_user.c -o $E/$cc-opaque-user.o
+  $CC -fPIC -c opaque_definer.c -o $E/$cc-opaque-definer.o
+  $CC -g -fPIC -c opaque_other.c -o $E/$cc-opaque-other.o
+  ${CC%% *} $SO $LD -Wl,--build-id=sha1 -o $E/$cc-opaque.so $E/$cc-opaque-user.o $E/$cc-opaque-definer.o $E/$cc-opaque-other.o
+  rm $E/$cc-opaque-user.o $E/$cc-opaque-definer.o $E/$cc-opaque-other.o
+  $CXX -g $SO $LD -Wl,--build-id=sha1 -o $E/$cc-scopes.so scopes.cpp
+  $CC -g $SO $LD -Wl,--version-script=versions.map -Wl,--build-id=sha1 -o $E/$cc-versions.so versions.c
+done
+for v in 4 5; do gcc $C -fdebug-prefix-map=$PWD=. -gdwarf-$v -gstrict-dwarf $SO -Wl,--build-id=sha1 -o $E/gcc-strict$v.so aligned.c; done
+$GCC -g -flto -flto-partition=none $SO -Wl,--build-id=sha1 -o $E/gcc-lto.so shapes.c shapes_other.c
+
 # ---- ELF aarch64 (clang and ld.lld; no aarch64 gcc here)
 AC="$CLANG --target=aarch64-linux-gnu -gdwarf-5"
 $AC -fPIC -c shapes.c -o $A/clang-dw5-shapes.o
@@ -140,6 +182,19 @@ $LINK /OUT:$W/shapes.dll /PDB:$W/shapes.pdb $W/shapes.obj $W/shapes_other.obj
 # the PDB of another build, for a mismatched GUID
 mkdir $W/other-build
 $LINK /OUT:$W/other-build/shapes.dll /PDB:$W/other-build/shapes.pdb $W/shapes.obj
+
+# an enum that is declared alone, without and with a width
+$WC -c fwd.c -o $W/fwd.obj
+clang++ -Qunused-arguments -O0 -ffreestanding -ffile-compilation-dir=. --target=x86_64-pc-windows-msvc -gcodeview -g -mno-incremental-linker-compatible -c kind.cpp -o $W/kind.obj
+clang++ -Qunused-arguments -O0 -ffreestanding -ffile-compilation-dir=. --target=x86_64-pc-windows-msvc -gcodeview -g -mno-incremental-linker-compatible -c enums.cpp -o $W/enums.obj
+clang++ -Qunused-arguments -O0 -ffreestanding -ffile-compilation-dir=. --target=x86_64-pc-windows-msvc -gcodeview -g -mno-incremental-linker-compatible -c overload.cpp -o $W/overload.obj
+
+# a record that only the function's unit declares, in objects and in a PDB
+for f in opaque_user opaque_other; do $WC -c $f.c -o $W/$f.obj; done
+clang -Qunused-arguments $C -ffile-compilation-dir=. --target=x86_64-pc-windows-msvc -c opaque_definer.c -o $W/opaque_definer.obj
+llvm-lib /OUT:$W/opaque.lib $W/opaque_user.obj $W/opaque_definer.obj $W/opaque_other.obj
+$LINK /OUT:$W/opaque.dll /PDB:$W/opaque.pdb $W/opaque_user.obj $W/opaque_definer.obj $W/opaque_other.obj
+rm $W/opaque_user.obj $W/opaque_definer.obj $W/opaque_other.obj
 
 # DWARF in COFF, as GCC and Clang write it for the GNU system on Windows: an object, and a DLL whose symbol table lld leaves out
 WG="$CLANG --target=x86_64-w64-windows-gnu -gdwarf-5 -mno-incremental-linker-compatible"

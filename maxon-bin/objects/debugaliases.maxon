@@ -1,6 +1,7 @@
 // The other names of a library's functions. A program calls glibc's `asctime`, and the debug information has it as `__GI_asctime`, its
 // own name: the symbols of both have one value. The symbols that a library exports say the value of the name that is called, and the
-// table of symbols beside the debug information says which functions stand there.
+// table of symbols beside the debug information says which functions stand there. The same says whether the function that the
+// debug information has by an exported name is another of that name's versions, as .symver makes it.
 
 // ElfFunctionSymbol is a name of a function and its value.
 type ElfFunctionSymbol
@@ -26,9 +27,14 @@ type ElfFunctionSymbols
 	// values are those of the names, and several the names that functions of different values have.
 	var values as table.StringMap with Count
 	var several as table.StringMap with bool
+	// linked are the names that a linker allows one definition of, a version's suffix left off, so that one at two values has
+	// versions. They are chained by name as `all` is by value.
+	var linked as ElfFunctionSymbolList
+	var lastNamed as table.StringMap with Count
+	var namedBefore as Array with Count
 
 	static function none() returns Self
-		return Self{exported: ElfFunctionSymbolList.create(0), all: ElfFunctionSymbolList.create(0), lastOf: table.IntMap.new(), before: Array.create(0), values: table.StringMap.new(), several: table.StringMap.new()}
+		return Self{exported: ElfFunctionSymbolList.create(0), all: ElfFunctionSymbolList.create(0), lastOf: table.IntMap.new(), before: Array.create(0), values: table.StringMap.new(), several: table.StringMap.new(), linked: ElfFunctionSymbolList.create(0), lastNamed: table.StringMap.new(), namedBefore: Array.create(0)}
 	end 'none'
 
 	// of is those that library exports, and those of the file that holds its debug information. A library whose exported symbols are not
@@ -53,7 +59,9 @@ type ElfFunctionSymbols
 			let symbol = try object.symbolAt(file, index: i)
 			// The value of one that a resolver chooses is the resolver's.
 			if symbol.kind != elfSymbolFunction or symbol.section == elfSectionUndefined then continue 'symbols'
-			self.add(try object.symbolName(file, symbol: symbol, budget: budget), value: symbol.value)
+			let name = try object.symbolName(file, symbol: symbol, budget: budget)
+			self.add(name, value: symbol.value)
+			if symbol.binding != elfSymbolLocal then self.addLinked(bareName(name), value: symbol.value)
 		end 'symbols'
 	end 'takeAll'
 
@@ -67,6 +75,43 @@ type ElfFunctionSymbols
 		all.push(ElfFunctionSymbol.make(name, value: value))
 		lastOf.insert(value, value: all.count())
 	end 'add'
+
+	function addLinked(mutates self, name String, value Count)
+		var last = 0 as Count
+		if let slot = try lastNamed.find(name) 'known'
+			last = lastNamed.valueAt(slot)
+		end 'known'
+		namedBefore.push(last)
+		linked.push(ElfFunctionSymbol.make(name, value: value))
+		lastNamed.insert(name.clone(), value: linked.count())
+	end 'addLinked'
+
+	// valuesBesides are those at which a name that the linker sees stands, without one of them.
+	function valuesBesides(name String, value Count) returns Array with Count
+		var found = Array.create(0) as Array with Count
+		var next = 0 as Count
+		if let slot = try lastNamed.find(name) 'known'
+			next = lastNamed.valueAt(slot)
+		end 'known'
+		while next != 0 'chain'
+			let at = table.predecessor(next)
+			let other = table.itemAt(linked, at: at).value
+			if other != value then found.push(other)
+			next = table.itemAt(namedBefore, at: at)
+		end 'chain'
+		return found
+	end 'valuesBesides'
+
+	// spells is whether the table has a symbol of exactly a name at a value.
+	function spells(name String, value Count) returns bool
+		var next = try lastOf.copied(value) otherwise 0
+		while next != 0 'chain'
+			let at = table.predecessor(next)
+			if table.itemAt(all, at: at).name == name then return true
+			next = table.itemAt(before, at: at)
+		end 'chain'
+		return false
+	end 'spells'
 
 	// namesAt are the names of the functions at a value, without those that a function elsewhere has too: which of the two a definition
 	// of the name is, the name does not say.
@@ -83,24 +128,63 @@ type ElfFunctionSymbols
 	end 'namesAt'
 end 'ElfFunctionSymbols'
 
+// bareName is a symbol's name without the version that .symver writes after it.
+function bareName(name String) returns String
+	return (try name.split("@").get(0) otherwise panic("objects: a split with no part")).clone()
+end 'bareName'
+
 extension DebugTypes
-	// followAliases files the definitions of each function that the library exports by a name which none has under that name: those whose
-	// own name stands at its value. Several are there where the linker made functions of the same code one.
+	// followAliases files under each name that the library exports the definitions of its function. One that no definition has has
+	// those whose own names stand at its value: several where the linker made functions of the same code one. One of several
+	// versions may have the definitions of another version: those at the default one's value take their place, and stand beside
+	// them where the name itself is written there too. Where none stand there, the name's own are the default one's only if each
+	// other version is a function of another name.
 	function followAliases(mutates self, symbols ElfFunctionSymbols)
 		var entries = DebugNameEntries.none()
+		var unlisted = table.IntMap.new() as table.IntMap with bool
+		var isUnlisting = false
 		for exported in symbols.exported 'exported'
-			if self.functionsNamed(exported.name).count() > 0 then continue 'exported'
-			var taken = Array.create(0) as Array with Count
-			for name in symbols.namesAt(exported.value) 'names'
-				for at in self.functionsNamed(name) 'definitions'
-					if not taken.contains(at) then taken.push(at)
-				end 'definitions'
-			end 'names'
+			let own = self.functionsNamed(exported.name)
+			let apart = symbols.valuesBesides(exported.name, value: exported.value)
+			if own.count() > 0 and apart.isEmpty() then continue 'exported'
+			var taken = self.definitionsAt(symbols, value: exported.value, besides: exported.name)
+			if own.count() > 0 'versions'
+				if taken.isEmpty() 'unnamed'
+					if self.isEachNamed(symbols, values: apart, besides: exported.name) then continue 'exported'
+				end 'unnamed' else if symbols.spells(exported.name, value: exported.value) 'both'
+					for at in own 'own'
+						taken.push(at)
+					end 'own'
+				end 'both'
+				for at in own 'unlisted'
+					unlisted.insert(at, value: true)
+				end 'unlisted'
+				isUnlisting = true
+			end 'versions'
 			taken.sort()
 			for at in taken 'taken'
 				entries.add(self.nameId(exported.name), at: at)
 			end 'taken'
 		end 'exported'
-		if not entries.listed.isEmpty() then self.indexFunctions(entries)
+		if isUnlisting or not entries.listed.isEmpty() then self.indexFunctions(entries, unlisted: unlisted)
 	end 'followAliases'
+
+	// definitionsAt are those of the functions that go by other names at a value.
+	function definitionsAt(symbols ElfFunctionSymbols, value Count, besides String) returns Array with Count
+		var taken = Array.create(0) as Array with Count
+		for name in symbols.namesAt(value) 'names'
+			if bareName(name) == besides then continue 'names'
+			for at in self.functionsNamed(name) 'definitions'
+				if not taken.contains(at) then taken.push(at)
+			end 'definitions'
+		end 'names'
+		return taken
+	end 'definitionsAt'
+
+	function isEachNamed(symbols ElfFunctionSymbols, values Array with Count, besides String) returns bool
+		for value in values 'values'
+			if self.definitionsAt(symbols, value: value, besides: besides).isEmpty() then return false
+		end 'values'
+		return true
+	end 'isEachNamed'
 end 'DebugTypes'

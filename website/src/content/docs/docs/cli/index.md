@@ -1037,20 +1037,34 @@ through a function that C calls, is not compared, and neither is a record that i
 | agrees | the compiler laid the records out as the declaration has them |
 | differs | it did not; a line names the first difference of each record |
 | is not decided | the debug information does not settle it; a line says why |
-| is in no debug information | no unit with debug information defines the function, as where it was written in assembly or compiled without `-g` |
+| is in no debug information | no unit with debug information defines the function and states its types, as where it was written in assembly, compiled without `-g` or compiled with GCC's `-g1` |
 
 **Which record is meant** is settled by the function: the unit that defines it says which type each parameter has, so a tag that two
-units give two layouts is the defining unit's. A record that this unit only declares is found by its tag, or by its typedef where it
-has none, among the library's definitions: where they have one layout it is that one, and where they have several the function is not
-decided, and the line names the places. In a static library the function is that of the member that a link takes it from. A name of
-Maxon's is never compared with C's. Where an ELF library exports a function by a name that its debug information has not, as glibc
+units give two layouts is the defining unit's. A record that this unit only declares is found by its tag among the definitions that are
+the unit's own: in DWARF those of the unit and of the units that it imports, in a CodeView object those of the object, and in a PDB those
+written in a file of the function's module, its headers among them. No other unit's is taken, whose record of that tag may be another.
+Where the unit has two layouts of it, or none, the function is not decided, and the line names the places:
+
+```text
+window.maxon:9:2: 'use_v' is not decided by the debug information of libq.so: parameter 1 'n' is mutates node here and struct node * there, and the unit of 'use_v' (q1.c:3) does not define struct node; struct node of another unit (q3.c:1) may be another record
+```
+
+In a PDB of MSVC's linker, a record written out in several source files instead of a header is decided only for the functions of one of
+them, since the PDB keeps one of the files. A record of C++ is named through its namespaces and classes, and one in an anonymous
+namespace or a function is matched by no name. In a static library the function is that of the member that a link takes it from. A name
+of Maxon's is never compared with C's. Where an ELF library exports a function by a name that its debug information has not, as glibc
 does `asctime`, the function is the one whose symbol has the same value; where the linker made several of the same code one, and they
-pass different records, it is not decided.
+pass different records, it is not decided. A name of several versions, as `.symver` makes them, is the function at the value of its
+default version, which the source may call otherwise: where none is found there, and the source's function of that name may be an older
+version's, it is in no debug information. Where lld links, which writes no version beside a symbol's name, a default version that the
+source calls otherwise is not decided.
 
 **Alignment** is said by debug information only where the source asks for one. Otherwise it is the greatest of the fields' own, where each
 field stands at a multiple of its own. A record of which that is not so is packed, and one with more room than its fields need has an
 alignment that the source asked for, or bit fields with no name: neither has a known alignment, and neither is decided where a call
-passes it by value. A `#pragma pack`, or an `__declspec(align)` in CodeView, that moves no field cannot be seen.
+passes it by value. GCC before 7, and GCC that `-gstrict-dwarf` holds to DWARF before 5, writes no alignment at all: a record of
+theirs is not decided by value either where its size is a multiple of 16 and of twice its fields' alignment. A `#pragma pack`, or an
+`__declspec(align)` in CodeView, that moves no field cannot be seen.
 
 What is read is the DWARF, 2 to 5, of ELF files, its zlib compression included, and of the objects, static libraries and dSYMs of
 Mach-O, and the CodeView of PDBs and of the objects in a static library of COFF, as `cl /Z7`, `cl /Zi` and Clang write it. A library

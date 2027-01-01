@@ -144,19 +144,28 @@ end 'CvModuleSource'
 typealias CvModuleSources = Array with CvModuleSource
 
 // CvUdtSources are the places where the records and enums of a stream of types were written, by their indexes, and each
-// file once that a place names.
+// file once that a place names. One that several units define alike, which a PDB holds once, has a place for each, and
+// the files of them all.
 type CvUdtSources
 	var places as table.IntMap with DebugPlace
+	var written as table.Csr
+	var indexes as table.Places
+	var writtenFiles as table.Places
+	// first is the index of the first record of the stream that the places are of, and listed records how many it has.
+	var first as Count
+	var recordCount as Count
 	var files as DebugFileIDs
 	var listed as table.IntMap with bool
 	var modules as CvModuleSources
 
 	static function none() returns CvUdtSources
-		return CvUdtSources{places: table.IntMap.new(), files: DebugFileIDs.create(0), listed: table.IntMap.new(), modules: CvModuleSources.create(0)}
+		return CvUdtSources{places: table.IntMap.new(), written: table.Csr.new(), indexes: table.Places.create(0), writtenFiles: table.Places.create(0), first: 0, recordCount: 0, files: DebugFileIDs.create(0), listed: table.IntMap.new(), modules: CvModuleSources.create(0)}
 	end 'none'
 
 	function add(mutates self, index Count, file DebugFileID, line Count)
 		places.insert(index, value: DebugPlace.line(file, line: line))
+		indexes.push(index)
+		writtenFiles.push(file as Count)
 		if not listed.has(file as Count) 'new'
 			listed.insert(file as Count, value: true)
 			files.push(file)
@@ -167,6 +176,32 @@ type CvUdtSources
 		let found = try places.find(index) otherwise return DebugPlace.unplaced
 		return places.valueAt(found).clone()
 	end 'placeOf'
+
+	// listFiles makes the files of each record of a stream, from those that were added.
+	function listFiles(mutates self, firstIndex Count, records Count)
+		first = firstIndex
+		recordCount = records
+		var rows = table.Places.create(0)
+		var targets = table.Places.create(0)
+		for (at, index) in indexes.enumerated() 'places'
+			let place = try index - firstIndex otherwise continue 'places'
+			if place >= records then continue 'places'
+			rows.push(place)
+			targets.push(table.itemAt(writtenFiles, at: at as Count))
+		end 'places'
+		written.build(rows, targets: targets, nodes: records)
+	end 'listFiles'
+
+	// filesOf are the files that the record of an index was written in.
+	function filesOf(index Count) returns DebugFileIDs
+		var held = DebugFileIDs.create(0)
+		let place = try index - first otherwise return held
+		if place >= recordCount then return held
+		for slot in written.rowStart(place) upto written.rowEnd(place) 'files'
+			held.push(written.entryAt(slot) as DebugFileID)
+		end 'files'
+		return held
+	end 'filesOf'
 end 'CvUdtSources'
 
 // CvBudgets are what the reading of one stream may take: the members and arguments that its records list, which many may
@@ -223,14 +258,16 @@ typealias CvMembers = Array with CvMember
 typealias CvNumbers = Array with CvNumber
 
 // CvListed is what a field list and those that it goes on in hold: fields, or an enum's values, and whether they are of a
-// class whose layout C has no words for.
+// class whose layout C has no words for. unread is a member of a leaf that is not known, whose length says nothing of
+// where the next one starts, empty where there is none.
 type CvListed
 	var members as CvMembers
 	var values as CvNumbers
 	var inherits as bool
+	var unread as String
 
 	static function none() returns CvListed
-		return CvListed{members: CvMembers.create(0), values: CvNumbers.create(0), inherits: false}
+		return CvListed{members: CvMembers.create(0), values: CvNumbers.create(0), inherits: false, unread: ""}
 	end 'none'
 end 'CvListed'
 
@@ -289,6 +326,7 @@ type CodeViewReader
 			end 'string'
 			sources.add(index, file: file, line: line)
 		end 'ids'
+		sources.listFiles(context.types().firstIndex, records: context.types().count())
 		return sources
 	end 'udtSources'
 
@@ -559,7 +597,10 @@ type CodeViewReader
 				let start = cursor.place()
 				try budgets.steps.charge(1, at: start)
 				let number = try cursor.u16(stream.bytes, what: "a member of a field list")
-				let leaf = try CvLeaf.fromRawValue(number) otherwise throw target.FieldError.impossible("a member of a field list", at: start)
+				let leaf = try CvLeaf.fromRawValue(number) otherwise 'unknown'
+					found.unread = "a member of the leaf 0x{number:04x}"
+					return found
+				end 'unknown'
 				match leaf 'member'
 					member then found.members.push(try self.fieldMember(stream.bytes, cursor: cursor, budgets: budgets))
 					enumerator then found.values.push(try cvEnumerator(stream.bytes, cursor: cursor, budgets: budgets))
@@ -633,6 +674,7 @@ type CodeViewReader
 		var fields = DebugFields.create(0)
 		if tag.isDefinition() and list != cvNoType 'defined'
 			let found = try self.listed(context, index: list, at: tag.start, budgets: budgets)
+			if self.saysUnread(context, place: place, found: found, what: "a CodeView record") then return
 			if found.inherits 'class'
 				types.setType(context.modelOf(place), form: DebugType.other("a C++ class with a base class or a virtual table"))
 				return
@@ -641,10 +683,18 @@ type CodeViewReader
 				fields.push(try self.fieldOf(context, member: member))
 			end 'members'
 		end 'defined'
-		let record = DebugRecord.make(isUnion, name: name, place: sources.placeOf(tag.index), isDefinition: tag.isDefinition(), isLocal: tag.isLocal(), bytes: bytes, alignment: DebugAlignment.unstated, isPacked: (tag.properties and cvPacked) != 0)
+		var record = DebugRecord.make(isUnion, name: name, place: sources.placeOf(tag.index), isDefinition: tag.isDefinition(), isLocal: tag.isLocal(), bytes: bytes, alignment: DebugAlignment.unstated, isPacked: (tag.properties and cvPacked) != 0)
+		record.alsoWritten = sources.filesOf(tag.index)
 		let added = types.addRecord(record, members: fields)
 		types.setType(context.modelOf(place), form: DebugType.record(added))
 	end 'fillRecord'
+
+	// saysUnread is whether a field list has a member that is not read, which leaves its type one without a form.
+	function saysUnread(mutates self, context CvContext, place Count, found CvListed, what String) returns bool
+		if found.unread.isEmpty() then return false
+		types.setType(context.modelOf(place), form: DebugType.other("{what} with {found.unread}"))
+		return true
+	end 'saysUnread'
 
 	// fieldOf is a field, whose type says where it is a bit field: CodeView states its place by the unit that holds it.
 	function fieldOf(mutates self, context CvContext, member CvMember) returns DebugField throws target.FieldError
@@ -673,16 +723,28 @@ type CodeViewReader
 		let under = try tag.cursor.u32(stream.bytes, what: what)
 		let list = try tag.cursor.u32(stream.bytes, what: what)
 		let name = self.recordName(try tag.cursor.text(stream.bytes, what: what, budget: budgets.names))
-		let number = try cvNumberTypeOf(under) otherwise throw target.FieldError.impossible("the type under an enum", at: tag.start)
-		var fitsBothSigns = true
-		if tag.isDefinition() and list != cvNoType 'defined'
-			let highest = cvHighestOfBothSigns(number.bytes)
-			for value in (try self.listed(context, index: list, at: tag.start, budgets: budgets)).values 'values'
-				if value.isNegative or value.bits > highest then fitsBothSigns = false
+		// A declaration may say no number under it, and then no width. A definition over anything else has no form in C.
+		var number = CvNumberType.make(0, encoding: DebugEncoding.other, bytes: 0, name: "")
+		if let known = try cvNumberTypeOf(under) 'known'
+			number = known
+		end 'known' else 'unnumbered'
+			if tag.isDefinition() 'defined'
+				types.setType(context.modelOf(place), form: DebugType.other("an enum over no integer"))
+				return
+			end 'defined'
+		end 'unnumbered'
+		var hasNegative = false
+		var highest = 0 as Count
+		if tag.isDefinition() and list != cvNoType 'listed'
+			let found = try self.listed(context, index: list, at: tag.start, budgets: budgets)
+			if self.saysUnread(context, place: place, found: found, what: "a CodeView enum") then return
+			for value in found.values 'values'
+				hasNegative = hasNegative or value.isNegative
+				if not value.isNegative then highest = max(highest, value.bits)
 			end 'values'
-		end 'defined'
-		let isSigned = number.encoding == DebugEncoding.signed or number.encoding == DebugEncoding.plainChar
-		let held = DebugEnum.make(name, place: sources.placeOf(tag.index), isDefinition: tag.isDefinition(), isLocal: tag.isLocal(), bytes: number.bytes, isSigned: isSigned, fitsBothSigns: fitsBothSigns)
+		end 'listed'
+		var held = DebugEnum.make(name, place: sources.placeOf(tag.index), isDefinition: tag.isDefinition(), isLocal: tag.isLocal(), bytes: number.bytes, sign: enumSignOf(number.encoding), fitsBothSigns: enumFitsBothSigns(number.bytes, hasNegative: hasNegative, highest: highest))
+		held.alsoWritten = sources.filesOf(tag.index)
 		let added = types.addEnum(held)
 		types.setType(context.modelOf(place), form: DebugType.enumeration(added))
 	end 'fillEnum'
@@ -750,11 +812,3 @@ let cvMethodKindMask = 0x7 as Count
 let cvIntroducingVirtual = 4 as Count
 
 let cvPureIntroducingVirtual = 6 as Count
-
-// cvHighestOfBothSigns is the highest number that both a signed and an unsigned type of a width hold.
-function cvHighestOfBothSigns(bytes Count) returns Count
-	if bytes >= target.u64FieldBytes as Count then return 0x7FFFFFFFFFFFFFFF
-	let shift = table.predecessor(target.product(bytes, b: target.bitsPerByte))
-	let one = 1 as Count
-	return table.predecessor(try one shl shift otherwise panic("objects: a width past a word"))
-end 'cvHighestOfBothSigns'

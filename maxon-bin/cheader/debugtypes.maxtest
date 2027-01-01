@@ -147,21 +147,89 @@ test 'a record with more room than its fields need has no known alignment'
 	expectPassed(types, name: "use_wide", gives: "union wide *: 16/?, @0 union wide(16), ! union wide {why}")
 end 'a record with more room than its fields need has no known alignment'
 
-test 'a declaration is completed by its name where the library has one layout of it'
+test 'a declaration is completed by a definition of its unit, and by none of another unit'
 	var model = objects.DebugModel.dwarf()
 	model.declare(["elsewhere", "opaque", "shared", "twin"])
 	model.declared("twin union", tag: "elsewhere", isUnion: true)
 	model.addUsers(["elsewhere", "opaque", "shared", "twin", "twin union"])
-	model.records(["own twin 8: a int 0, b char 4"])
+	model.records(["shared 8: x int 0, y int 4", "shared 8: x int 0, y int 4", "twin 8: a int 0, b char 4"])
+	model.enumeration("mode", isDefinition: false, bytes: 0)
+	model.records(["moded 4: m mode 0"])
+	model.addUsers(["moded"])
 	model.enter("other.c")
-	model.records(["shared 8: x int 0, y int 4", "shared 8: x int 0, y int 4", "elsewhere 8: m double 0", "twin 8: a int 0, b char 4", "twin 16: a double 0, b char 8"])
+	model.records(["elsewhere 8: m double 0", "twin 16: a double 0, b char 8", "shared 16: x long long int 0, y long long int 8"])
+	model.enumeration("mode ", isDefinition: true, bytes: 4)
 	var types = debugTypesOn(CTarget.x64Linux, model: model)
-	expectPassed(types, name: "use_elsewhere", gives: "struct elsewhere *: 8/8, m@0 double (other.c:9)")
-	expectPassed(types, name: "use_opaque", gives: "struct opaque *: not defined")
-	expectPassed(types, name: "use_shared", gives: "struct shared *: 8/4, x@0 int (other.c:7), y@4 int (other.c:7)")
-	expectPassed(types, name: "use_twin", gives: "struct twin *: ! 2 layouts of struct twin (other.c:10, other.c:11)")
-	expectPassed(types, name: "use_twin union", gives: "union elsewhere *: not defined")
-end 'a declaration is completed by its name where the library has one layout of it'
+	expectPassed(types, name: "use_shared", gives: "struct shared *: 8/4, x@0 int (shapes.c:6), y@4 int (shapes.c:6)")
+	expectPassed(types, name: "use_twin", gives: "struct twin *: 8/4, a@0 int (shapes.c:8), b@4 char (shapes.c:8)")
+	expectPassed(types, name: "use_elsewhere", gives: "struct elsewhere *: ! the function's unit does not define struct elsewhere; struct elsewhere of another unit (other.c:12) may be another record")
+	expectPassed(types, name: "use_opaque", gives: "struct opaque *: ! the function's unit does not define struct opaque")
+	expectPassed(types, name: "use_twin union", gives: "union elsewhere *: ! the function's unit does not define union elsewhere")
+	let moded = passed(types, name: "use_moded")
+	Expect.equal(moded.startsWith("struct moded *: ! the function's unit does not define enum mode; enum mode of another unit (other.c:"), expected: true, message: moded)
+end 'a declaration is completed by a definition of its unit, and by none of another unit'
+
+test 'a declaration is completed by a definition of a unit that its unit imports'
+	var model = objects.DebugModel.dwarf()
+	model.enter("partial.c")
+	let partial = model.entered()
+	model.records(["held 8: x int 0, y int 4"])
+	model.enter("user.c")
+	model.importing(partial)
+	model.declare(["held"])
+	model.addUsers(["held"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_held", gives: "struct held *: 8/4, x@0 int (partial.c:1), y@4 int (partial.c:1)")
+end 'a declaration is completed by a definition of a unit that its unit imports'
+
+// readTypes are the types of the debug information of a fixture, as a comparison takes them.
+function readTypes(file String, platform ast.Target) returns CDebugTypes
+	let debug = try objects.readDebugTypes(table.supportFile("objects/debug/{file}"), platform: platform) otherwise (fault) 'refused'
+		panic("{file} is not read: {fault.describe()}")
+	end 'refused'
+	return CDebugTypes.of(debug, cTarget: cTargetOf(platform))
+end 'readTypes'
+
+// notOwn is what is said of a record that the function's unit does not define and another unit does.
+function notOwn(record String) returns String
+	return "! the function's unit does not define {record}; {record} of another unit ("
+end 'notOwn'
+
+test 'a record that a unit only declares is not decided by the record of another unit of its name'
+	for (library, platform) in [("elf-x64/gcc-opaque.so", ast.Target.linuxX64()), ("elf-x64/clang-opaque.so", ast.Target.linuxX64()), ("coff/opaque.lib", ast.Target.windowsX64()), ("coff/opaque.pdb", ast.Target.windowsX64())] 'libraries'
+		var types = readTypes(library, platform: platform)
+		let said = passed(types, name: "use_node")
+		Expect.equal(said.startsWith("struct node *: {notOwn("struct node")}") and said.contains("opaque_other.c:3) may be another record"), expected: true, message: "{library}: {said}")
+	end 'libraries'
+end 'a record that a unit only declares is not decided by the record of another unit of its name'
+
+test 'a record of C++ is completed by none of another scope'
+	for library in ["elf-x64/gcc-scopes.so", "elf-x64/clang-scopes.so"] 'libraries'
+		var types = readTypes(library, platform: ast.Target.linuxX64())
+		expectPassed(types, name: "use_a", gives: "struct a::pt *: ! the function's unit does not define struct a::pt")
+		expectPassed(types, name: "use_outer", gives: "struct Outer::pt *: ! the function's unit does not define struct Outer::pt")
+		let both = passed(types, name: "use_both")
+		Expect.equal(both.startsWith("struct a::both *: 8/8, wide@0 long long"), expected: true, message: "{library}: {both}")
+	end 'libraries'
+end 'a record of C++ is completed by none of another scope'
+
+test 'the records of a library that a link compiled are as decided as without it'
+	var plain = readTypes("elf-x64/gcc-dw5-64.so", platform: ast.Target.linuxX64())
+	var linked = readTypes("elf-x64/gcc-lto.so", platform: ast.Target.linuxX64())
+	for name in shapeFunctions() 'functions'
+		let text = unplacedText(plain, name: name)
+		table.assertEqStr(unplacedText(linked, name: name), expected: text, label: "gcc-lto.so: {name}")
+	end 'functions'
+end 'the records of a library that a link compiled are as decided as without it'
+
+test 'a field of a type that C has no form for is said by what it is'
+	var model = objects.DebugModel.dwarf()
+	model.other("held", what: "a vector")
+	model.records(["vc 16: v held 0"])
+	model.addUsers(["vc"])
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	expectPassed(types, name: "use_vc", gives: "struct vc *: ! struct vc has a vector, 'v' (shapes.c:1)")
+end 'a field of a type that C has no form for is said by what it is'
 
 test 'a record that holds one of several layouts is not decided for that alone'
 	var model = objects.DebugModel.dwarf()
@@ -196,7 +264,7 @@ test 'a unit of CodeView has the one of several layouts that a file of its own h
 	expectPassed(types, name: "use_other_twin", gives: "struct twin *: 16/8, a@0 double (other.c:5), b@8 char (other.c:5)")
 	expectPassed(types, name: "use_holder", gives: "struct holder *: 16/8, in.a@0 long long (shapes.c:1), in.b@8 char (shapes.c:1)")
 	expectPassed(types, name: "use_other_holder", gives: "struct holder *: 16/8, in.a@0 double (other.c:5), in.b@8 char (other.c:5)")
-	expectPassed(types, name: "use_third_twin", gives: "struct twin *: ! 2 layouts of struct twin (shapes.c:1, other.c:5)")
+	expectPassed(types, name: "use_third_twin", gives: "struct twin *: ! the function's unit does not define struct twin; struct twin of another unit (shapes.c:1, other.c:5) may be another record")
 end 'a unit of CodeView has the one of several layouts that a file of its own holds'
 
 test 'fields of a struct that lie over each other are an unnamed union'
@@ -339,6 +407,12 @@ test 'the containers of one target give each function the same record'
 			for (i, name) in shapeFunctions().enumerated() 'functions'
 				let text = unplacedText(types, name: name).replace("enum with no name", with: "enum mode_type")
 				if first.count() == i as Count then first.push(text.clone())
+				// MSVC's linker keeps one record for two units that write it alike, and says one file that it was written in: the
+				// other unit's function cannot tell it from a record that it only declares.
+				if file == "msvc/x64/z7/shapes.pdb" and name == "use_shared_pair" 'attributed'
+					table.assertEqStr(passed(types, name: name), expected: "struct shared_pair *: ! the function's unit does not define struct shared_pair; struct shared_pair of another unit (C:\\fixtures\\shapes_other.c:13) may be another record", label: "{file}: {name}")
+					continue 'functions'
+				end 'attributed'
 				table.assertEqStr(text, expected: table.itemAt(first, at: i as Count), label: "{file}: {name}")
 			end 'functions'
 		end 'files'
@@ -406,3 +480,52 @@ test 'the types of a damaged COFF library are converted or refused, and end no r
 	let library = table.supportFile("objects/debug/msvc/x64/z7/shapes.lib")
 	expectDamageEnds("shapes.lib", library: library, platform: ast.Target.windowsX64(), start: 0, finish: library.count())
 end 'the types of a damaged COFF library are converted or refused, and end no reading'
+
+test 'an enum over plain char has the sign of the target, and one over bool is a boolean'
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux] 'targets'
+		var model = objects.DebugModel.dwarf()
+		model.enumeration("ec", isDefinition: true, bytes: 1, sign: objects.DebugEnumSign.ofPlainChar)
+		model.enumeration("bt", isDefinition: true, bytes: 1, sign: objects.DebugEnumSign.ofBoolean)
+		model.records(["pt 2: e ec 0, b bt 1"])
+		model.addUsers(["pt"])
+		var types = debugTypesOn(cTarget, model: model)
+		expectPassed(types, name: "use_pt", gives: "struct pt *: 2/1, e@0 enum ec (shapes.c:3), b@1 enum bt (shapes.c:3)")
+		var integers = StringArray.create(0)
+		for held in types.types.enums 'enums'
+			integers.push(held.integer.name)
+		end 'enums'
+		let plain = "signedChar" if cTarget == CTarget.x64Linux else "unsignedChar"
+		table.assertEqStr(integers.joined(separator: " "), expected: "{plain} boolean", label: "the integers of the enums")
+	end 'targets'
+end 'an enum over plain char has the sign of the target, and one over bool is a boolean'
+
+// Each function type names the one before it twice, so that what a function passes has as many paths as 2 to the count of
+// them, and as many types as the count.
+test 'what two definitions of a function pass is compared in the time of its types'
+	var model = objects.DebugModel.dwarf()
+	model.callback("f0", takes: "int")
+	for k in 1 to 200 'types'
+		model.callback("f{k}", takes: "f{k - 1}*", times: 2)
+	end 'types'
+	model.records(["pt 16: x int 0, y long long int 8"])
+	model.addFunction("use_dag", takes: "f200*")
+	model.enter("other.c")
+	model.addFunction("use_dag", takes: "f200*")
+	var types = debugTypesOn(CTarget.x64Linux, model: model)
+	let found = try types.functionNamed("use_dag") otherwise panic("no function is called use_dag")
+	Expect.equal(types.types.signatureAt(found.signature).undecided.isUndecided(), expected: false)
+end 'what two definitions of a function pass is compared in the time of its types'
+
+test 'a record whose compiler writes no alignment is not decided by value where it may be aligned past its fields'
+	var strict = readTypes("elf-x64/gcc-strict4.so", platform: ast.Target.linuxX64())
+	let aligned = passed(strict, name: "use_aligned")
+	Expect.equal(aligned.contains("! struct aligned_pair may be aligned past its fields, and nothing states the alignment that a call passes it by"), expected: true, message: aligned)
+	// Neither three longs nor two ints are a multiple of sixteen bytes, the least alignment that a call passes by.
+	let three = passed(strict, name: "use_three")
+	Expect.equal(three.contains("! "), expected: false, message: three)
+	let two = passed(strict, name: "use_two")
+	Expect.equal(two.contains("! "), expected: false, message: two)
+	var stated = readTypes("elf-x64/gcc-strict5.so", platform: ast.Target.linuxX64())
+	let said = passed(stated, name: "use_aligned")
+	Expect.equal(said.startsWith("struct aligned_pair: 16/16") and not said.contains("! "), expected: true, message: said)
+end 'a record whose compiler writes no alignment is not decided by value where it may be aligned past its fields'

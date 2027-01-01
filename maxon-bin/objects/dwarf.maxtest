@@ -178,8 +178,10 @@ end 'a function is found in the unit that defines it, and in an archive in its m
 
 // The abbreviations: 1 a unit, 2 a struct of a size in a byte, 3 a member at a place in a byte, 4 a typedef, 5 a const
 // type, 6 a variable, 7 a member placed by an expression, 8 a typedef of a supplementary file's type, 9 a const void, 11 an
-// import of a supplementary file's unit and 12 one of a unit of the same file.
-let madeAbbreviations = [1 as Byte, 0x11, 1, 0, 0, 2, 0x13, 1, 0x0B, 0x0B, 0, 0, 3, 0x0D, 0, 0x49, 0x13, 0x38, 0x0B, 0, 0, 4, 0x16, 0, 0x49, 0x13, 0, 0, 5, 0x26, 0, 0x49, 0x13, 0, 0, 6, 0x34, 0, 0, 0, 7, 0x0D, 0, 0x49, 0x13, 0x38, 0x18, 0, 0, 8, 0x16, 0, 0x49, 0xA0, 0x3E, 0, 0, 9, 0x26, 0, 0, 0, 11, 0x3D, 0, 0x18, 0xA0, 0x3E, 0, 0, 12, 0x3D, 0, 0x18, 0x10, 0, 0, 0]
+// import of a supplementary file's unit, 12 one of a unit of the same file, 13 a packed type, which the reader does not
+// model, 14 a member placed by its first bit, 15 a struct of a size that an expression says, 16 an enum over a type, 17 an
+// array and 18 its bounds.
+let madeAbbreviations = [1 as Byte, 0x11, 1, 0, 0, 2, 0x13, 1, 0x0B, 0x0B, 0, 0, 3, 0x0D, 0, 0x49, 0x13, 0x38, 0x0B, 0, 0, 4, 0x16, 0, 0x49, 0x13, 0, 0, 5, 0x26, 0, 0x49, 0x13, 0, 0, 6, 0x34, 0, 0, 0, 7, 0x0D, 0, 0x49, 0x13, 0x38, 0x18, 0, 0, 8, 0x16, 0, 0x49, 0xA0, 0x3E, 0, 0, 9, 0x26, 0, 0, 0, 11, 0x3D, 0, 0x18, 0xA0, 0x3E, 0, 0, 12, 0x3D, 0, 0x18, 0x10, 0, 0, 13, 0x2D, 0, 0x49, 0x13, 0, 0, 14, 0x0D, 0, 0x49, 0x13, 0x6B, 0x0B, 0, 0, 15, 0x13, 1, 0x0B, 0x18, 0, 0, 16, 0x04, 0, 0x49, 0x13, 0x0B, 0x0B, 0, 0, 17, 0x01, 1, 0x49, 0x13, 0, 0, 18, 0x21, 0, 0x22, 0x0D, 0x2F, 0x0D, 0, 0, 0]
 
 let firstMadeEntry = 12 as Count
 
@@ -265,12 +267,6 @@ test 'forms that no reader reads are refused by name'
 	var supplementary = ByteArray.create(0)
 	pushReferring(supplementary, abbreviation: 8, to: 0)
 	try expectMade(supplementary, expected: "it refers to a supplementary file, which is not given")
-	// A member placed by DW_OP_constu, where only DW_OP_plus_uconst says a place.
-	var expression = [2 as Byte, 8]
-	pushReferring(expression, abbreviation: 7, to: 0)
-	expression.append([2 as Byte, 0x10, 0])
-	expression.push(0)
-	try expectMade(expression, expected: "it places a member by a location expression, which Maxon does not read")
 end 'forms that no reader reads are refused by name'
 
 test 'a thread-local variable in a member of an archive keeps neither it nor the others from being read'
@@ -298,3 +294,114 @@ test 'a relocation of debug information that is no offset of a section is refuse
 	end 'refused'
 	try Expect.equal("read, {types.unitCount()} units", expected: "refused")
 end 'a relocation of debug information that is no offset of a section is refused by its type'
+
+// definedCount is how many definitions of a function a fixture's debug information files.
+function definedCount(types DebugTypes, name String) returns Count
+	return types.functionsNamed(name).count()
+end 'definedCount'
+
+test 'a function whose entry states no types is in no debug information, as at -g1 of GCC and from an assembler'
+	for fixture in ["elf-x64/gcc-g1.so", "elf-x64/gcc-g1-o2.so"] 'fixtures'
+		let types = try typesOf(fixture)
+		for name in ["use_pt", "make_pt", "origin", "knr", "pass"] 'functions'
+			try Expect.equal("{fixture} {name}: {definedCount(types, name: name)}", expected: "{fixture} {name}: 0")
+		end 'functions'
+	end 'fixtures'
+	let assembled = try typesOf("elf-x64/gas.so")
+	try Expect.equal(definedCount(assembled, name: "use_asm"), expected: 0)
+	try Expect.equal(definedCount(assembled, name: "use_other_twin"), expected: 1)
+end 'a function whose entry states no types is in no debug information, as at -g1 of GCC and from an assembler'
+
+test 'a function of nothing states its types by a prototype, or else by a unit or a compiler that writes none without'
+	for cc in ["gcc", "clang"] 'compilers'
+		let types = try typesOf("elf-x64/{cc}-voids.so")
+		for kind in ["proto", "knr", "cpp"] 'kinds'
+			let said = try definitionText(types, name: "{cc}_{kind}")
+			try Expect.equal(said.startsWith("() void at voids.c:"), expected: true, message: "{cc}_{kind}: {said}")
+		end 'kinds'
+	end 'compilers'
+end 'a function of nothing states its types by a prototype, or else by a unit or a compiler that writes none without'
+
+// madeOthers are the types that the made entries give of which C has no form, or why they are not read.
+function madeOthers(entries ByteArray) returns String
+	var types = DebugTypes.empty()
+	try readMade(4, entries: entries, supplement: ByteArray.create(0), types: types) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	var said = ast.StringList.create(0)
+	for at in 0 upto types.typeCount() 'types'
+		match types.typeAt(at as DebugTypeID) 'form'
+			other(what) then said.push(what.clone())
+			void or
+			base or
+			pointer or
+			array or
+			record or
+			enumeration or
+			typedef or
+			qualified or
+			function then continue 'types'
+		end 'form'
+	end 'types'
+	return said.joined(separator: "; ")
+end 'madeOthers'
+
+test 'a type that the reader does not model is no damage: it is one type that C has no form for'
+	// A typedef of a packed type of a const void.
+	var packed = ByteArray.create(0)
+	pushReferring(packed, abbreviation: 4, to: 17)
+	pushReferring(packed, abbreviation: 13, to: 22)
+	packed.push(9)
+	try Expect.equal(madeOthers(packed), expected: "a type of the DWARF tag 0x2d")
+	var within = [2 as Byte, 8]
+	pushReferring(within, abbreviation: 14, to: 21)
+	within.append([3 as Byte, 0, 9])
+	try Expect.equal(madeOthers(within), expected: "a record with a member that starts within a byte")
+	try Expect.equal(madeOthers([15 as Byte, 1, 0x50, 0]), expected: "a record whose size is computed as the program runs")
+	// A member placed by DW_OP_constu, where only DW_OP_plus_uconst says a place, of the const void after the struct.
+	var expression = [2 as Byte, 8]
+	pushReferring(expression, abbreviation: 7, to: 23)
+	expression.append([2 as Byte, 0x10, 0, 0, 9])
+	try Expect.equal(madeOthers(expression), expected: "a record with a member whose place is computed as the program runs")
+	var over = ByteArray.create(0)
+	pushReferring(over, abbreviation: 16, to: 18)
+	over.append([4 as Byte, 9])
+	try Expect.equal(madeOthers(over), expected: "an enum over no integer")
+	// An array whose greatest index is below its least by more than one.
+	var bounds = ByteArray.create(0)
+	pushReferring(bounds, abbreviation: 17, to: 21)
+	bounds.append([18 as Byte, 2, 0, 0, 9])
+	try Expect.equal(madeOthers(bounds), expected: "an array whose bounds are no count")
+end 'a type that the reader does not model is no damage: it is one type that C has no form for'
+
+test 'a C++ class with a virtual base, an enum of 16 bytes and a struct of a computed size keep no other record from being read'
+	for fixture in ["elf-x64/gcc-odd.so", "elf-x64/clang-odd.so"] 'fixtures'
+		let types = try typesOf(fixture)
+		let plain = try definitionText(types, name: "use_pt")
+		try Expect.equal(plain.startsWith("(*struct pt) signed4"), expected: true, message: "{fixture}: {plain}")
+		let derived = try definitionText(types, name: "use_derived")
+		try Expect.equal(derived.startsWith("(*(a C++ class with a virtual base)) signed4"), expected: true, message: "{fixture}: {derived}")
+		let wide = try fieldTypes(types, function_: "use_wide")
+		// GCC writes the value as a number and Clang as 16 bytes, so only GCC's says that it is one of both signs.
+		try Expect.equal(wide.startsWith("w enum wide:signed16"), expected: true, message: "{fixture}: {wide}")
+	end 'fixtures'
+	let sized = try typesOf("elf-x64/gcc-vla.o")
+	let plain = try definitionText(sized, name: "use_pt")
+	try Expect.equal(plain.startsWith("(*struct pt) signed4"), expected: true, message: plain)
+end 'a C++ class with a virtual base, an enum of 16 bytes and a struct of a computed size keep no other record from being read'
+
+test 'an enum over plain char has the sign of the target, and one over bool is not signed'
+	for cc in ["gcc", "clang"] 'compilers'
+		let types = try typesOf("elf-x64/{cc}-enums.so")
+		try Expect.equal(fieldTypes(types, function_: "use_v"), expected: "e enum ec:signed1", message: cc)
+		try Expect.equal(fieldTypes(types, function_: "use_b"), expected: "b enum bt:unsigned1 either", message: cc)
+	end 'compilers'
+end 'an enum over plain char has the sign of the target, and one over bool is not signed'
+
+test 'GCC before 7, and one held to DWARF before 5, write no alignment'
+	Expect.equal(producerOmitsAlignment("GNU C11 4.8.5 20150623 (Red Hat 4.8.5-44) -mtune=generic -g", version: 4), expected: true)
+	Expect.equal(producerOmitsAlignment("GNU C11 13.3.0 -mtune=generic -gdwarf-4 -gstrict-dwarf", version: 4), expected: true)
+	Expect.equal(producerOmitsAlignment("GNU C11 13.3.0 -mtune=generic -gdwarf-5 -gstrict-dwarf", version: 5), expected: false)
+	Expect.equal(producerOmitsAlignment("GNU C11 13.3.0", version: 4), expected: false)
+	Expect.equal(producerOmitsAlignment("Ubuntu clang version 18.1.3 (1ubuntu1)", version: 4), expected: false)
+end 'GCC before 7, and one held to DWARF before 5, write no alignment'

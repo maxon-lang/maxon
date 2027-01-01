@@ -164,12 +164,22 @@ type CvCursor
 		let start = at
 		let first = try self.u16(bytes, what: what)
 		if first < cvNumberForm then return CvNumber.make(first, isNegative: false)
+		if first == cvSignedOctword or first == cvUnsignedOctword then return try self.octword(bytes, isSigned: first == cvSignedOctword, what: what)
 		let kind = try CvNumberKind.fromRawValue(first) otherwise throw target.FieldError.impossible(what.clone(), at: start)
 		let value = try self.number(bytes, width: kind.width(), what: what)
 		if not kind.isSigned() then return CvNumber.make(value, isNegative: false)
 		let extended = target.signExtended(value, bits: target.product(kind.width() as Count, b: target.bitsPerByte))
 		return CvNumber.make(extended, isNegative: (extended shr cvSignShift) != 0)
 	end 'numeric'
+
+	// octword is a number of 16 bytes, held to the greatest of 64 bits where it is past them.
+	function octword(mutates self, bytes ByteArray, isSigned bool, what String) returns CvNumber throws target.FieldError
+		let low = try self.number(bytes, width: target.u64FieldBytes, what: what)
+		let high = try self.number(bytes, width: target.u64FieldBytes, what: what)
+		let isNegative = isSigned and (high shr cvSignShift) != 0
+		let isWithin = high == (u64.max if isNegative else 0)
+		return CvNumber.make(low if isWithin else u64.max, isNegative: isNegative)
+	end 'octword'
 
 	// unsigned is a numeric that can only be at least zero.
 	function unsigned(mutates self, bytes ByteArray, what String) returns Count throws target.FieldError
@@ -190,6 +200,11 @@ type CvCursor
 end 'CvCursor'
 
 let cvSignShift = 63 as Count
+
+// LF_OCTWORD and LF_UOCTWORD, the forms of a number of 16 bytes.
+let cvSignedOctword = 0x8017 as Count
+
+let cvUnsignedOctword = 0x8018 as Count
 
 typealias CvSpans = Array with target.FileSpan
 
