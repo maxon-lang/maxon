@@ -61,21 +61,32 @@ function takesSeal(vm Vm, o Count) returns bool
 	return kind == kindBox or kind == kindArray or kind == kindBytes or kind == kindClosure
 end 'takesSeal'
 
-// derivedWord is the number word of a reference given to the register dst (ir.noReg for none), whose words are n and r, by a
+union ReferenceDestination
+	argument
+	register(r ir.Reg)
+end 'ReferenceDestination'
+
+// derivedWord is the number word of a reference given to dst, whose words are n and r, by a
 // read or an address through a reference of the number word through: the seal of through, which names the field nearest the
 // root, else the one of dst, else the one that n has. A borrowed word, one that its place lends or the address of a place that
 // it holds, keeps what it has: the place that holds it does not own what it names.
-function derivedWord(vm Vm, dst ir.Reg, n ir.Word, r ir.Word, borrowed bool, through ir.Word) returns ir.Word
+function derivedWord(vm Vm, dst ReferenceDestination, n ir.Word, r ir.Word, borrowed bool, through ir.Word) returns ir.Word
 	if r == 0 or borrowed then return n
-	let sealed = isSealed(through)
-	if not sealed and dst == ir.noReg then return n
-	let seal = sealOf(through) if sealed else registerSeal(vm, r: dst)
+	var seal as Count
+	if isSealed(through) 'inherited'
+		seal = sealOf(through)
+	end 'inherited' else 'destination'
+		match dst 'target'
+			argument then return n
+			register(target) then seal = registerSeal(vm, r: target)
+		end 'target'
+	end 'destination'
 	if seal == 0 or (r > 0 and not takesSeal(vm, o: r as Count)) then return n
 	return sealedWord(n, seal: seal)
 end 'derivedWord'
 
 // readWord is derivedWord of the words n and r that a place holds, which lends what they name where lent says so.
-function readWord(vm Vm, dst ir.Reg, n ir.Word, r ir.Word, lent bool, through ir.Word) returns ir.Word
+function readWord(vm Vm, dst ReferenceDestination, n ir.Word, r ir.Word, lent bool, through ir.Word) returns ir.Word
 	return derivedWord(vm, dst: dst, n: n, r: r, borrowed: lent or r < 0, through: through)
 end 'readWord'
 
@@ -83,7 +94,7 @@ end 'readWord'
 // tagged word of a payload, or, where key is 0, the payload of a tagged word.
 function retag(mutates vm Vm, dst ir.Reg, at Count, key ir.Word)
 	let r = vm.regRAt(at)
-	let word = derivedWord(vm, dst: dst, n: key, r: r, borrowed: false, through: vm.regNAt(at))
+	let word = derivedWord(vm, dst: ReferenceDestination.register(dst), n: key, r: r, borrowed: false, through: vm.regNAt(at))
 	vm.setWordsAt(vm.regAt(dst), n: word, w: r, lent: vm.regLentAt(at))
 end 'retag'
 

@@ -176,15 +176,27 @@ test 'a frame longer than a chunk has a chunk of its own length, which goes with
 	Expect.equal(chain.heldBytes(), expected: 0)
 end 'a frame longer than a chunk has a chunk of its own length, which goes with it'
 
+test 'a frame encodes a discarded result and an error in register zero independently'
+	let layouts = layoutsOfKnown(1)
+	var chain = framedChain(layouts, frames: 1)
+	chain.setAfter(AfterCall.result(dev.interp.ReturnTarget.discard, float: false, err: dev.interp.ReturnTarget.write(0 as ir.Reg)))
+	Expect.equal(chain.word(afterWord), expected: afterResult)
+	Expect.equal(chain.word(calleeWord) and halfMask, expected: 1)
+	match consumes chain.takeAfter() 'taken'
+		result(dst, float, err) then Expect.isTrue(targetWord(dst) == 0 and not float and targetWord(err) == 1)
+		default panic("a frame lost its error destination")
+	end 'taken'
+end 'a frame encodes a discarded result and an error in register zero independently'
+
 test 'what a call does when it returns is in its frame, or aside, and each frame keeps its own under the calls it makes'
 	let layouts = layoutsOfKnown(1)
 	var chain = framedChain(layouts, frames: 1)
 	chain.setPlace(5, at: 9)
-	chain.setAfter(AfterCall.witness(2 as ir.Reg, float: false, err: ir.noReg, iface: 0x40, frees: true))
+	chain.setAfter(AfterCall.witness(dev.interp.ReturnTarget.write(2 as ir.Reg), float: false, err: dev.interp.ReturnTarget.discard, iface: 0x40, frees: true))
 	let aside = chain.heldBytes()
 	Expect.isTrue(aside > oneChunkBytes, message: "a call kept aside is charged")
 	chain.push(layouts, place: 0)
-	chain.setAfter(AfterCall.result(3 as ir.Reg, float: true, err: ir.noReg))
+	chain.setAfter(AfterCall.result(dev.interp.ReturnTarget.write(3 as ir.Reg), float: true, err: dev.interp.ReturnTarget.discard))
 	Expect.equal(chain.heldBytes(), expected: aside, message: "a result is in the header")
 	chain.push(layouts, place: 0)
 	chain.setAfter(AfterCall.typeTest(4 as ir.Reg, wanted: 0x80))
@@ -195,7 +207,7 @@ test 'what a call does when it returns is in its frame, or aside, and each frame
 	chain.setAfter(AfterCall.stringBoxed(1 as ir.Reg))
 	chain.pop()
 	match consumes chain.takeAfter() 'second'
-		result(dst, float, err) then Expect.isTrue(dst == 3 as ir.Reg and float and err == ir.noReg, message: "the result taken into {dst}")
+		result(dst, float, err) then Expect.isTrue(targetWord(dst) == 4 and float and targetWord(err) == 0, message: "the float goes to register 3 alone")
 		default panic("the second frame takes no result after its call")
 	end 'second'
 	match consumes chain.takeAfter() 'again'
@@ -210,7 +222,7 @@ test 'what a call does when it returns is in its frame, or aside, and each frame
 		default panic("the first frame does not end a method after its call")
 	end 'first'
 	Expect.equal(chain.heldBytes(), expected: oneChunkBytes)
-	chain.setAfter(AfterCall.result(ir.noReg, float: false, err: 5 as ir.Reg))
+	chain.setAfter(AfterCall.result(dev.interp.ReturnTarget.discard, float: false, err: dev.interp.ReturnTarget.write(5 as ir.Reg)))
 	chain.dropAfter()
 	match consumes chain.takeAfter() 'dropped'
 		nothing then Expect.isTrue(true)

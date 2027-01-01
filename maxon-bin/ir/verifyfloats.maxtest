@@ -87,8 +87,7 @@ type FloatTrial
 	var p as ast.Project
 	var fn as BpFn
 	var at as BlockID
-	var last as Reg
-	var before as Reg
+	var results as RegList
 
 	static function new() returns Self
 		var p = irProject()
@@ -100,15 +99,19 @@ type FloatTrial
 	static function over(consumes p ast.Project, consumes fn BpFn) returns Self
 		var made = fn
 		let at = made.block()
-		return Self{p: p, fn: made, at: at, last: noReg, before: noReg}
+		return Self{p: p, fn: made, at: at, results: RegList.create(0)}
 	end 'over'
 
 	// reg is a new register, which the next step reads.
 	function reg(mutates self) returns Reg
-		before = last
-		last = fn.b.f.newReg(IrKind.kindScalar)
-		return last
+		let r = fn.b.f.newReg(IrKind.kindScalar)
+		results.push(r)
+		return r
 	end 'reg'
+
+	function latest() returns Reg
+		return try results.last() otherwise panic("ir: a precision step before its input")
+	end 'latest'
 
 	function emit(mutates self, consumes made Instr)
 		fn.b.emit(at, i: made)
@@ -122,13 +125,13 @@ type FloatTrial
 	end 'float'
 
 	function done(mutates self, op Opcode)
-		let src = last
+		let src = self.latest()
 		let dst = self.reg()
 		self.emit(instructionOf(op, dst: dst, r: src))
 	end 'done'
 
 	function bin(mutates self, op BinOp, value Word)
-		let left = last
+		let left = self.latest()
 		let right = fn.konst(at, value: value)
 		let dst = self.reg()
 		self.emit(newBin(dst, op: op, left: left, right: right, unsigned: true, fail: noBlock, proven: false))
@@ -163,26 +166,26 @@ type FloatTrial
 	function storeDouble(mutates self)
 		let place = self.doublePlace()
 		let address = fn.nothing(at, form: RegForm.address)
-		self.emit(newStoreAt(address, src: last, place: place))
+		self.emit(newStoreAt(address, src: self.latest(), place: place))
 	end 'storeDouble'
 
 	function through(mutates self, bytes Count, signed bool)
 		let slot = fn.b.f.newSlot(IrKind.kindScalar, bits: slotBitsOf(scalarAccess(bytes, signed: signed), wholeBytes: wordBytes))
-		self.emit(newStoreSlot(slot, src: last, borrow: false))
+		self.emit(newStoreSlot(slot, src: self.latest(), borrow: false))
 		let dst = self.reg()
 		self.emit(newLoadSlot(dst, slot: slot))
 	end 'through'
 
 	function compare(mutates self)
 		let zero = fn.konst(at, value: 0)
-		let left = last
+		let left = self.latest()
 		let dst = self.reg()
 		self.emit(newCmp(dst, op: CmpOp.cmpLt, left: left, right: zero, unsigned: false))
 	end 'compare'
 
 	function guard(mutates self)
 		let fail = fn.block()
-		self.emit(newGuard(last, kind: GuardKind.guardUnsignedAtMost, bound: lowWord, fail: fail))
+		self.emit(newGuard(self.latest(), kind: GuardKind.guardUnsignedAtMost, bound: lowWord, fail: fail))
 		fn.returnsConstant(fail, value: 1)
 	end 'guard'
 
@@ -193,10 +196,11 @@ type FloatTrial
 		let past = fn.block()
 		let r = fn.param(past)
 		fn.b.terminate(at, t: newBranch(cond, ifTrue: onLeft, ifFalse: onRight))
-		fn.jumpTo(onLeft, target: past, args: regs1(before))
-		fn.jumpTo(onRight, target: past, args: regs1(last))
+		let right = try results.pop() otherwise panic("ir: a join before its inputs")
+		fn.jumpTo(onLeft, target: past, args: regs1(self.latest()))
+		fn.jumpTo(onRight, target: past, args: regs1(right))
 		at = past
-		last = r
+		results.push(r)
 	end 'join'
 
 	function constant(mutates self, value Word)

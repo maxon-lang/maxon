@@ -220,7 +220,7 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 	if symbol == ir.Rt.rtServiceEnding then return RuntimeShape.serviceEnding
 	if symbol == ir.Rt.rtFrozenFreeze then return RuntimeShape.freeze
 	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(table.successor(start))) then return RuntimeShape.boxReply(boxReplyCall(symbol))
-	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringReg(fn, r: ins.dst) then return RuntimeShape.boxedString(entryCall(symbol))
+	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringResult(fn, ins: ins) then return RuntimeShape.boxedString(entryCall(symbol))
 	let reads = ir.readsElementInPlace(symbol)
 	// An element of an array of records held in place is written in place where its size is a constant, as lowering gives it.
 	let records = symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtRecsOpen or symbol == ir.Rt.rtRecsOpenSized
@@ -243,13 +243,13 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 	// appendWord gives them.
 	let appends = symbol == ir.Rt.rtBytesAppendWord
 	let wordWidth = appendedWidthOf(constants) if appends else 0 as Count
-	if not ir.writtenInPlace(symbol) or (reads and ins.dst == ir.noReg) or ((records or inserts) and not sized) or (appends and wordWidth == 0) 'call'
+	if not ir.writtenInPlace(symbol) or (reads and not ir.hasResult(ins)) or ((records or inserts) and not sized) or (appends and wordWidth == 0) 'call'
 		let failure = ir.callFailure(fn, x: ins)
 		if failure != ir.noFailure then return RuntimeShape.failing(failure)
 		return RuntimeShape.entry
 	end 'call'
-	if not reads and not opens and ins.dst != ir.noReg then panic("backend: {ir.rtSymbol(symbol)} is written in place and gives no result, and this call keeps one")
-	let keeps = (reads or opens) and ins.dst != ir.noReg
+	if not reads and not opens and ir.hasResult(ins) then panic("backend: {ir.rtSymbol(symbol)} is written in place and gives no result, and this call keeps one")
+	let keeps = (reads or opens) and ir.hasResult(ins)
 	let entry = inPlaceEntryOf(symbol)
 	if entry == InPlaceEntry.appendWord then return RuntimeShape.inPlace(entry, keeps: keeps, size: wordWidth)
 	let unit = ir.groupUnitBytes(symbol)

@@ -827,9 +827,8 @@ function keepPosition(mutates vm Vm)
 	try vm.fr.post.set(vm.top, value: vm.post) otherwise panic("Frames.post: an index past the end")
 end 'keepPosition'
 
-// enterFrame makes a call of a function with the arguments in argN and argR; its result goes to the register dst of the caller
-// and its error to the register err, unless they are -1.
-function enterFrame(mutates vm Vm, fn Count, dst ir.Word, err ir.Word) throws Halt
+// enterFrame takes its arguments from argN and argR.
+function enterFrame(mutates vm Vm, fn Count, consumes dst ReturnTarget, consumes err ReturnTarget) throws Halt
 	if vm.frames.count() >= maxCallDepth then throw faultExit(vm, fault: target.Fault.stackOverflow)
 	keepPosition(vm)
 	let params = vm.argN.count()
@@ -944,12 +943,10 @@ end 'loadTop'
 // error union, the box errRef.
 function leaveFrame(mutates vm Vm, n ir.Word, r ir.Word, err ir.Word, errRef ir.Word)
 	let serial = vm.top
-	let dst = vm.fr.retDstAt(serial)
-	let errReg = vm.fr.retErrAt(serial)
 	endFrameBoxes(vm, serial: serial)
 	vm.stackTop = vm.fr.paramBaseAt(serial)
 	giveSlotsBack(vm, serial: serial)
-	vm.fr.returned(serial)
+	let (dst, errReg) = vm.fr.returned(serial)
 	try vm.frames.pop() otherwise ignore
 	vm.switched = true
 	if vm.frames.count() == 0 'base'
@@ -962,13 +959,16 @@ function leaveFrame(mutates vm Vm, n ir.Word, r ir.Word, err ir.Word, errRef ir.
 	end 'base'
 	vm.top = vm.frames.get(vm.frames.count() - 1)
 	loadTop(vm)
-	if dst >= 0 'gives'
-		vm.setWordsAt(try vm.regBase + (dst as Count) otherwise panic("interp: a register past memory"), n: n, w: r, lent: false)
-	end 'gives'
-	if errReg >= 0 'throws'
-		vm.setWordsAt(try vm.regBase + (errReg as Count) otherwise panic("interp: a register past memory"), n: err, w: errRef, lent: false)
-	end 'throws'
+	deliverReturn(vm, target: dst, n: n, w: r)
+	deliverReturn(vm, target: errReg, n: err, w: errRef)
 end 'leaveFrame'
+
+function deliverReturn(mutates vm Vm, target ReturnTarget, n ir.Word, w ir.Word)
+	match target 'target'
+		discard then return
+		write(r) then vm.setWords(r, n: n, w: w)
+	end 'target'
+end 'deliverReturn'
 
 // runEndings calls the destructors of the services that the last instruction freed, in the order they were freed. A destructor that
 // frees more services runs their destructors in its own instructions, so the list is taken before any runs. The frames are made
@@ -983,7 +983,7 @@ function runEndings(mutates vm Vm) throws Halt
 		clearArguments(vm)
 		vm.argN.push(try ns.get(i) otherwise panic("ns: index out of range"))
 		vm.argR.push(try rs.get(i) otherwise panic("rs: index out of range"))
-		try enterFrame(vm, fn: try fns.get(i) otherwise panic("fns: index out of range"), dst: -1, err: -1)
+		try enterFrame(vm, fn: try fns.get(i) otherwise panic("fns: index out of range"), dst: ReturnTarget.discard, err: ReturnTarget.discard)
 	end 'due'
 end 'runEndings'
 

@@ -492,6 +492,28 @@ type Program
 	end 'tableTypeAt'
 end 'Program'
 
+export union ReturnTarget
+	discard
+	write(r ir.Reg)
+
+	export static function result(x ir.Instr) returns ReturnTarget
+		if ir.hasResult(x) then return ReturnTarget.write(x.dst)
+		return ReturnTarget.discard
+	end 'result'
+
+	export static function errorOf(x ir.Instr) returns ReturnTarget
+		if x.op == ir.Opcode.opCallWitness 'witness'
+			let r = try ir.callWitnessErrReg(x) otherwise return ReturnTarget.discard
+			return ReturnTarget.write(r)
+		end 'witness'
+		if x.op != ir.Opcode.opCall then panic("interp: an error register of {x.op.name}")
+		let r = try ir.callErrReg(x) otherwise return ReturnTarget.discard
+		return ReturnTarget.write(r)
+	end 'errorOf'
+end 'ReturnTarget'
+
+typealias ReturnTargets = Array with ReturnTarget
+
 // Frames are the calls that are running, in columns by the serial of the call. Nothing names a frame once it has returned:
 // its windows end with it, its frame boxes are marked freed, and its slots name their function and no frame (Heap.cellFrame), so
 // its serial goes to the next call, and a run keeps a row for each call that is running, not one for every call it has made.
@@ -507,8 +529,8 @@ type Frames
 	var paramBase as project.CountList
 	var regBase as project.CountList
 	var slotBase as project.CountList
-	var retDst as ir.WordList
-	var retErr as ir.WordList
+	var retDst as ReturnTargets
+	var retErr as ReturnTargets
 	// boxes are a frame's frame boxes, each the box's object, or 0 until the frame first makes it. The objects are freed when
 	// the frame ends, so a box that outlived its frame is used after it was freed.
 	var boxes as CountLists
@@ -525,14 +547,14 @@ type Frames
 	var free as project.CountList
 
 	static function new() returns Frames
-		var f = Frames{fn: project.CountList.create(0), thread: project.CountList.create(0), epoch: project.CountList.create(0), block: project.CountList.create(0), pc: ir.WordList.create(0), idx: project.CountList.create(0), paramBase: project.CountList.create(0), regBase: project.CountList.create(0), slotBase: project.CountList.create(0), retDst: ir.WordList.create(0), retErr: ir.WordList.create(0), boxes: CountLists.create(0), post: BoolList.create(0), givenN: WordLists.create(0), givenR: WordLists.create(0), hold: project.CountList.create(0), free: project.CountList.create(0)}
+		var f = Frames{fn: project.CountList.create(0), thread: project.CountList.create(0), epoch: project.CountList.create(0), block: project.CountList.create(0), pc: ir.WordList.create(0), idx: project.CountList.create(0), paramBase: project.CountList.create(0), regBase: project.CountList.create(0), slotBase: project.CountList.create(0), retDst: ReturnTargets.create(0), retErr: ReturnTargets.create(0), boxes: CountLists.create(0), post: BoolList.create(0), givenN: WordLists.create(0), givenR: WordLists.create(0), hold: project.CountList.create(0), free: project.CountList.create(0)}
 		// Serial 0 is no frame.
-		_ = f.push(0, onThread: 0, params: 0, regs: 0, slots: 0, frameBoxes: 0, dst: -1, err: -1, call: 0, holdRow: 0)
+		_ = f.push(0, onThread: 0, params: 0, regs: 0, slots: 0, frameBoxes: 0, dst: ReturnTarget.discard, err: ReturnTarget.discard, call: 0, holdRow: 0)
 		return f
 	end 'new'
 
 	// push makes the frame of a call and gives its serial: a free one, or the next.
-	function push(mutates self, fnIndex Count, onThread Count, params Count, regs Count, slots Count, frameBoxes Count, dst ir.Word, err ir.Word, call Count, holdRow Count) returns Count
+	function push(mutates self, fnIndex Count, onThread Count, params Count, regs Count, slots Count, frameBoxes Count, consumes dst ReturnTarget, consumes err ReturnTarget, call Count, holdRow Count) returns Count
 		if free.count() > 0 'reuse'
 			let reused = free.pop()
 			try hold.set(reused, value: holdRow) otherwise panic("hold: index out of range")
@@ -577,8 +599,11 @@ type Frames
 	end 'push'
 
 	// returned gives the serial of a frame that has returned to the next call.
-	function returned(mutates self, serial Count)
+	function returned(mutates self, serial Count) returns (ReturnTarget, ReturnTarget)
 		free.push(serial)
+		let dst = exchange(try retDst.get(serial) otherwise panic("Frames.retDst: an index past the end"), value: ReturnTarget.discard)
+		let err = exchange(try retErr.get(serial) otherwise panic("Frames.retErr: an index past the end"), value: ReturnTarget.discard)
+		return (dst, err)
 	end 'returned'
 
 	function blockAt(at Count) returns borrowed Count
@@ -628,14 +653,6 @@ type Frames
 	function regBaseAt(at Count) returns borrowed Count
 		return try regBase.get(at) otherwise panic("Frames.regBase: an index past the end")
 	end 'regBaseAt'
-
-	function retDstAt(at Count) returns borrowed ir.Word
-		return try retDst.get(at) otherwise panic("Frames.retDst: an index past the end")
-	end 'retDstAt'
-
-	function retErrAt(at Count) returns borrowed ir.Word
-		return try retErr.get(at) otherwise panic("Frames.retErr: an index past the end")
-	end 'retErrAt'
 
 	function slotBaseAt(at Count) returns borrowed Count
 		return try slotBase.get(at) otherwise panic("Frames.slotBase: an index past the end")

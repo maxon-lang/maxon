@@ -826,7 +826,7 @@ function noteEmitted(mutates record LoweredOps, f IrFunction, x Instr, own Owned
 	if effect == OpEffect.copy then record.copies.push(copyTy(f, x: x))
 	let writesPlace = effect == OpEffect.place or x.op == Opcode.opDropAt
 	if writesPlace and not own.has(writtenPlace(x)) then record.effect = true
-	if effect == OpEffect.operands and not own.hasAll(writtenArgs(f, x: x), except: noReg) then record.effect = true
+	if effect == OpEffect.operands and not own.hasAll(writtenArgs(f, x: x)) then record.effect = true
 	if effect == OpEffect.slot and instrNamesSlot(x) and instrSlot(x) < slots then record.effect = true
 	if effect == OpEffect.callValue or effect == OpEffect.effect then record.effect = true
 end 'noteEmitted'
@@ -852,10 +852,10 @@ type Owned
 		return regs.contains(r)
 	end 'has'
 
-	// hasAll is whether every one of rs but except is the lowering's.
-	function hasAll(rs RegList, except Reg) returns bool
+	// hasAll is whether every one of rs is the lowering's.
+	function hasAll(rs RegList) returns bool
 		for r in rs 'regs'
-			if r != except and not regs.contains(r) then return false
+			if not self.has(r) then return false
 		end 'regs'
 		return true
 	end 'hasAll'
@@ -873,14 +873,14 @@ type Owned
 		var reads = RegList.create(0)
 		instrReads(f, x: x, out: reads)
 		let effect = opEffectOf(x)
-		if effect == OpEffect.place and self.has(writtenPlace(x)) and not self.hasAll(reads, except: writtenPlace(x)) then self.taint(self.rootOf(writtenPlace(x)))
-		if effect == OpEffect.operands and self.hasAll(writtenArgs(f, x: x), except: noReg) and not self.hasAll(reads, except: noReg) 'operands'
+		if effect == OpEffect.place and self.has(writtenPlace(x)) and not self.hasAll(reads) then self.taint(self.rootOf(writtenPlace(x)))
+		if effect == OpEffect.operands and self.hasAll(writtenArgs(f, x: x)) and not self.hasAll(reads) 'operands'
 			for r in writtenArgs(f, x: x) 'written'
 				self.taint(self.rootOf(r))
 			end 'written'
 		end 'operands'
 		if x.op == Opcode.opStoreSlot and storeSlotSlot(x) >= slots and not self.has(storeSlotSrc(x)) then self.taintSlot(storeSlotSlot(x))
-		if x.dst == noReg then return
+		if not hasResult(x) then return
 		let root = try self.rootGiven(x, reads: reads) otherwise return
 		self.add(x, root: root)
 	end 'note'
@@ -895,7 +895,7 @@ type Owned
 				return root
 			end 'owned'
 		end 'derived'
-		if opEffectOf(x) != OpEffect.none or reads.isEmpty() or not self.hasAll(reads, except: noReg) then throw Miss.notFound
+		if opEffectOf(x) != OpEffect.none or reads.isEmpty() or not self.hasAll(reads) then throw Miss.notFound
 		return self.rootOf(reads.get(0))
 	end 'rootGiven'
 

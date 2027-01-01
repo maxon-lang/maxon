@@ -189,7 +189,7 @@ function deriveDefined(f IrFunction, from Derivation, join ParamJoin, mutates fl
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let x = f.instrAt(k)
-				if x.dst == noReg or regFlag(flags, r: x.dst) then continue 'instrs'
+				if not hasResult(x) or regFlag(flags, r: x.dst) then continue 'instrs'
 				if derives(f, x: x, from: from, join: join, flags: flags, calls: calls, reads: reads) 'derived'
 					setRegFlag(flags, r: x.dst)
 					changed = true
@@ -203,8 +203,8 @@ end 'deriveDefined'
 function clearDefined(f IrFunction, mutates flags Array with bool)
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			let dst = f.instrAt(k).dst
-			if dst != noReg then try flags.set(regIndex(dst), value: false) otherwise panic("ir: a register past the function's")
+			let x = f.instrAt(k)
+			if hasResult(x) then try flags.set(regIndex(x.dst), value: false) otherwise panic("ir: a register past the function's")
 		end 'instrs'
 	end 'blocks'
 end 'clearDefined'
@@ -661,7 +661,7 @@ type Verifier
 			if not entry.definesValue() then continue 'definitions'
 			let base = f.debugAt(entry.binding)
 			if base.kind != DebugKind.debugHeld or base.piece != noPiece then continue 'definitions'
-			if entry.reg == noReg 'slot'
+			if not entry.holdsRegister() 'slot'
 				self.problem("debug value {i} defines a held buffer's address in no register")
 				continue 'definitions'
 			end 'slot'
@@ -759,7 +759,7 @@ type Verifier
 			if x.op != Opcode.opWhen then continue 'instrs'
 			let body = f.bodyAt(whenBody(f, x: x))
 			let answers = whenKind(x) != WhenKind.whenQueued
-			if answers != (x.dst != noReg) then self.problem("instruction {k}, a {whenKindText(whenKind(x))} when, {"has no register for what it gives" if answers else "gives nothing, and has a register"}")
+			if answers != hasResult(x) then self.problem("instruction {k}, a {whenKindText(whenKind(x))} when, {"has no register for what it gives" if answers else "gives nothing, and has a register"}")
 			let count = whenCapturesCount(x)
 			for i in 0 upto count 'captures'
 				let r = f.argAt(try whenCapturesStart(x) + i otherwise panic("ir: a capture past the pool"))
@@ -776,7 +776,7 @@ type Verifier
 		for i in 0 upto scratch.count() 'reads'
 			if i >= before then break 'reads'
 			let r = scratch.get(i)
-			if r != noReg and f.kindAt(r) == IrKind.kindTagged then throw TaggedMisread.reads(r)
+			if f.kindAt(r) == IrKind.kindTagged then throw TaggedMisread.reads(r)
 		end 'reads'
 	end 'misreadTagged'
 
@@ -827,14 +827,21 @@ type Verifier
 		end 'blocks'
 	end 'closuresCapture'
 
+	function firstReturn(f IrFunction) returns Count throws Miss
+		for b in 0 upto f.blocks.count() 'blocks'
+			if f.blockAt(b).term.kind == TermKind.termRet then return b
+		end 'blocks'
+		throw Miss.notFound
+	end 'firstReturn'
+
 	// returnsOneKind checks that every return of f gives a register of one kind. A caller reads the result as one kind,
 	// so a return of another is read as what it is not. A throw's word is the error, not the result.
 	function returnsOneKind(mutates self, f IrFunction)
-		var first = noReg
-		for b in 0 upto f.blocks.count() 'blocks'
+		let at = try self.firstReturn(f) otherwise return
+		let first = retValue(f.blockAt(at).term)
+		for b in table.successor(at) upto f.blocks.count() 'blocks'
 			if f.blockAt(b).term.kind != TermKind.termRet then continue 'blocks'
 			let r = retValue(f.blockAt(b).term)
-			if first == noReg then first = r
 			if f.kindAt(r) != f.kindAt(first) then self.problem("b{b} returns the {kindName(f.kindAt(r))} %{r}, and another return the {kindName(f.kindAt(first))} %{first}: every return of a function gives one kind")
 		end 'blocks'
 	end 'returnsOneKind'
@@ -901,7 +908,7 @@ type Verifier
 				instrReads(f, x: f.instrAt(k), out: scratch)
 				for i in 0 upto scratch.count() 'reads'
 					let r = scratch.get(i)
-					if r == noReg or not regFlag(flags, r: r) then continue 'reads'
+					if not regFlag(flags, r: r) then continue 'reads'
 					found.push(FlaggedUse.make(blk as Count, instr: k, reg: r, use: operandUse(f, x: f.instrAt(k), operand: Operand.read(i), calls: calls)))
 				end 'reads'
 			end 'instrs'

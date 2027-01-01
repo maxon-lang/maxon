@@ -66,7 +66,7 @@ let halfShift = 32 as Count
 let halfMask = 0xffffffff as Count
 
 // What the word of what a frame does after its call holds: a kind in its low bits, and, where the kind is a result, whether
-// it is a float and the register it goes into (regPlusOne).
+// it is a float and the register it goes into (targetWord).
 let afterNothing = 0 as Count
 
 let afterResult = 1 as Count
@@ -93,16 +93,16 @@ let loweringHeldBytes = 1024 as Count
 // runtime's slow path took.
 union AfterCall
 	nothing
-	result(dst ir.Reg, float bool, err ir.Reg)
+	result(dst dev.interp.ReturnTarget, float bool, err dev.interp.ReturnTarget)
 	typeTest(dst ir.Reg, wanted Count)
 	boxFill(dst ir.Reg, stores backend.BoxStores, values ir.RegList)
-	behaviour(dst ir.Reg, lowering backend.WhenLowering)
+	behaviour(dst dev.interp.ReturnTarget, lowering backend.WhenLowering)
 	coroutineMade(dst ir.Reg, lowering backend.AsyncLowering)
 	coroutineImaged(dst ir.Reg, lowering backend.AsyncLowering)
 	replyBoxed(ins ir.Instr, call backend.LoweredCall)
 	stringBoxed(dst ir.Reg)
 	frozen(dst ir.Reg, value ir.Reg)
-	witness(dst ir.Reg, float bool, err ir.Reg, iface Count, frees bool)
+	witness(dst dev.interp.ReturnTarget, float bool, err dev.interp.ReturnTarget, iface Count, frees bool)
 	owned(ins ir.Instr)
 	areaTaken
 
@@ -710,11 +710,11 @@ type FrameChain
 		end 'after'
 	end 'setAfter'
 
-	function setResult(mutates self, dst ir.Reg, float bool, err ir.Reg)
+	function setResult(mutates self, dst dev.interp.ReturnTarget, float bool, err dev.interp.ReturnTarget)
 		let kind = afterResult or (afterFloatBit if float else 0)
-		let shifted = try regPlusOne(dst) shl afterDstShift otherwise panic("model: a register past a header's word")
+		let shifted = try targetWord(dst) shl afterDstShift otherwise panic("model: a register past a header's word")
 		self.setWord(afterWord, value: kind or shifted)
-		self.setWord(calleeWord, value: halves(self.layoutPlace(), low: regPlusOne(err)))
+		self.setWord(calleeWord, value: halves(self.layoutPlace(), low: targetWord(err)))
 	end 'setResult'
 
 	// takeAfter is what the running frame does now that its call returned, which it then does no more.
@@ -726,7 +726,7 @@ type FrameChain
 		if kind == afterNothing then return AfterCall.nothing
 		if kind == afterAreaTaken then return AfterCall.areaTaken
 		if kind != afterResult then panic("model: a frame does a thing of no kind after its call")
-		return AfterCall.result(regOfPlusOne(after shr afterDstShift), float: (after and afterFloatBit) != 0, err: regOfPlusOne(self.word(calleeWord) and halfMask))
+		return AfterCall.result(targetOfWord(after shr afterDstShift), float: (after and afterFloatBit) != 0, err: targetOfWord(self.word(calleeWord) and halfMask))
 	end 'takeAfter'
 
 	// dropAfter leaves the running frame nothing to do after a call.
@@ -759,12 +759,16 @@ function halves(high Count, low Count) returns Count
 	return shifted or low
 end 'halves'
 
-// regPlusOne is a register's number plus 1, which is 0 for noReg, as a header's word holds it.
-function regPlusOne(r ir.Reg) returns Count
-	return (r + 1) as Count
-end 'regPlusOne'
+// The header reserves zero for a discarded return and stores register numbers plus one.
+function targetWord(target dev.interp.ReturnTarget) returns Count
+	return match target 'target'
+		discard gives 0 as Count
+		write(r) gives table.successor(ir.regIndex(r))
+	end 'target'
+end 'targetWord'
 
-function regOfPlusOne(word Count) returns ir.Reg
-	if word == 0 then return ir.noReg
-	return try (word - 1) as ir.Reg otherwise panic("model: a header's word names no register")
-end 'regOfPlusOne'
+function targetOfWord(word Count) returns dev.interp.ReturnTarget
+	if word == 0 then return dev.interp.ReturnTarget.discard
+	let r = try (word - 1) as ir.Reg otherwise panic("model: a header's word names no register")
+	return dev.interp.ReturnTarget.write(r)
+end 'targetOfWord'

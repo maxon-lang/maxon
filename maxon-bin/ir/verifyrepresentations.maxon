@@ -94,13 +94,12 @@ type HeldRegisters
 		return self.agree(a, b: what) or (what == Representation.word and (fitsCount(a) or a == Representation.taggedReference))
 	end 'fitsRuntime'
 
-	// takes holds an instruction to reading what in r, and makes to giving it in dst, a register or noReg.
 	function takes(mutates self, f IrFunction, r Reg, what Representation, as String)
 		if not self.agree(f.holdsAt(r), b: what) then faults.push("reads %{r}, {representationText(f.holdsAt(r))}, as {as}, which is {representationText(what)}")
 	end 'takes'
 
 	function makes(mutates self, f IrFunction, dst Reg, what Representation)
-		if dst != noReg and not self.agree(f.holdsAt(dst), b: what) then faults.push("gives {representationText(what)} in %{dst}, which is made as {representationText(f.holdsAt(dst))}")
+		if not self.agree(f.holdsAt(dst), b: what) then faults.push("gives {representationText(what)} in %{dst}, which is made as {representationText(f.holdsAt(dst))}")
 	end 'makes'
 
 	function base(mutates self, f IrFunction, r Reg)
@@ -134,7 +133,7 @@ type HeldRegisters
 	// numbers holds x to an operation of numbers, which reads and gives nothing else.
 	function numbers(mutates self, f IrFunction, x Instr)
 		self.read(f, x: x, from: 0, wants: Wanted.number)
-		self.makes(f, dst: x.dst, what: Representation.word)
+		if hasResult(x) then self.makes(f, dst: x.dst, what: Representation.word)
 	end 'numbers'
 
 	// oneWord holds r to being one word of any kind.
@@ -180,7 +179,7 @@ type HeldRegisters
 
 	function exchanged(mutates self, f IrFunction, x Instr)
 		self.step(f, address: atomicExchangeAddr(x), r: atomicExchangeSrc(x))
-		if x.dst != noReg then self.alike(f, a: x.dst, b: atomicExchangeSrc(x))
+		if hasResult(x) then self.alike(f, a: x.dst, b: atomicExchangeSrc(x))
 	end 'exchanged'
 
 	function compareExchanged(mutates self, f IrFunction, x Instr)
@@ -191,14 +190,13 @@ type HeldRegisters
 		let desired = argAt(scratch, index: 2)
 		self.step(f, address: address, r: expected)
 		self.alike(f, a: expected, b: desired)
-		if x.dst != noReg then self.alike(f, a: x.dst, b: expected)
+		if hasResult(x) then self.alike(f, a: x.dst, b: expected)
 	end 'compareExchanged'
 
-	// compared holds two operands that are compared to holding the same, and dst, a register or noReg, to a number.
-	function compared(mutates self, f IrFunction, a Reg, b Reg, dst Reg)
+	function compared(mutates self, f IrFunction, a Reg, b Reg, x Instr)
 		self.oneWord(f, r: a)
 		self.alike(f, a: a, b: b)
-		self.makes(f, dst: dst, what: Representation.word)
+		if hasResult(x) then self.makes(f, dst: x.dst, what: Representation.word)
 	end 'compared'
 
 	// chosen holds the two words that a select chooses from, and what it gives, to holding the same.
@@ -252,15 +250,15 @@ type HeldRegisters
 		self.takes(f, r: r, what: Representation.word, as: "the {rawWidthText(width)} bits of a raw access")
 	end 'rawMoves'
 
-	// passed holds the count arguments from start on to the signature sig, whose sets are of wide, of the code that of names, and dst
-	// to its result. inRuntime says that the code is a function of the runtime's source.
-	function passed(mutates self, f IrFunction, start Count, count Count, sig Signature, wide table.WideArgs, dst Reg, of String, inRuntime bool = false)
+	// passed holds the count arguments from start on to the signature sig, whose sets are of wide, of the code that of names, and the result of x
+	// to its result unless the call is async. inRuntime says that the code is a function of the runtime's source.
+	function passed(mutates self, f IrFunction, start Count, count Count, sig Signature, wide table.WideArgs, x Instr, of String, inRuntime bool = false)
 		for i in 0 upto count 'args'
 			let r = f.argAt(try start + i otherwise panic("ir: an argument past the pool"))
 			let what = sig.holdsAt(i, wide: wide)
 			if not self.agree(f.holdsAt(r), b: what) and not (inRuntime and self.fitsRuntime(f.holdsAt(r), what: what)) then faults.push("passes {representationText(f.holdsAt(r))}, %{r}, for argument {i}, which {of} takes as {representationText(what)}")
 		end 'args'
-		if dst != noReg and not self.agree(f.holdsAt(dst), b: sig.result) then faults.push("takes the result as {representationText(f.holdsAt(dst))}, which {of} gives as {representationText(sig.result)}")
+		if x.op != Opcode.opAsync and hasResult(x) and not self.agree(f.holdsAt(x.dst), b: sig.result) then faults.push("takes the result as {representationText(f.holdsAt(x.dst))}, which {of} gives as {representationText(sig.result)}")
 	end 'passed'
 
 	// signed holds what a call says of its arguments from from up to count by its signature sig to the code that the function shows it to call,
@@ -281,32 +279,32 @@ type HeldRegisters
 	end 'declared'
 
 	// byDeclaration holds a call by name of callee, of count arguments from start on, to its declaration.
-	function byDeclaration(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, callee ast.FuncID, start Count, count Count, dst Reg)
+	function byDeclaration(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, callee ast.FuncID, start Count, count Count, x Instr)
 		var wide = table.WideArgs.none
 		let sig = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callee, wide: wide)
 		let inRuntime = ast.moduleWithId(p, modID: ast.funcEntry(ft, funcReads: funcReads, f: callee).module).tier.isRuntimeSource()
-		self.passed(f, start: start, count: count, sig: sig, wide: wide, dst: dst, of: "its callee's declaration", inRuntime: inRuntime)
+		self.passed(f, start: start, count: count, sig: sig, wide: wide, x: x, of: "its callee's declaration", inRuntime: inRuntime)
 	end 'byDeclaration'
 
 	// started holds an async call to the declaration of its callee, whose result its promise has.
 	function started(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr)
-		self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: asyncCallee(f, x: x), start: asyncArgsStart(x), count: asyncArgsCount(x), dst: noReg)
+		self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: asyncCallee(f, x: x), start: asyncArgsStart(x), count: asyncArgsCount(x), x: x)
 		self.makes(f, dst: x.dst, what: Representation.dataAddress)
 	end 'started'
 
 	// calledBy holds a call of the code that the first of its count arguments from start on finds, as what that holds and as says, to its
 	// signature sig, which of names, and gives the instruction that makes that argument, noDef where none does.
-	function calledBy(mutates self, f IrFunction, start Count, count Count, sig Signature, what Representation, as String, dst Reg, of String, defs Defs) returns Index
+	function calledBy(mutates self, f IrFunction, start Count, count Count, sig Signature, what Representation, as String, x Instr, of String, defs Defs) returns Index
 		let holder = f.argAt(start)
 		self.takes(f, r: holder, what: what, as: as)
-		self.passed(f, start: start, count: count, sig: sig, wide: f.wideArgs, dst: dst, of: of)
+		self.passed(f, start: start, count: count, sig: sig, wide: f.wideArgs, x: x, of: of)
 		return defs.instrAt(regIndex(holder))
 	end 'calledBy'
 
 	function callValue(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
 		let count = callValueArgsCount(x)
 		let sig = callSignature(f, x: x)
-		let made = self.calledBy(f, start: callValueArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the closure that it calls", dst: x.dst, of: "its function type", defs: defs)
+		let made = self.calledBy(f, start: callValueArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the closure that it calls", x: x, of: "its function type", defs: defs)
 		if made == noDef then return
 		let by = f.instrAt(made as Count).clone()
 		if by.op == Opcode.opClosure or by.op == Opcode.opFrameClosure or by.op == Opcode.opBodyValue 'closure'
@@ -322,7 +320,7 @@ type HeldRegisters
 	function callWitness(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
 		let count = callWitnessArgsCount(x)
 		let sig = callSignature(f, x: x)
-		let made = self.calledBy(f, start: callWitnessArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the interface value whose method it calls", dst: x.dst, of: "the requirement", defs: defs)
+		let made = self.calledBy(f, start: callWitnessArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the interface value whose method it calls", x: x, of: "the requirement", defs: defs)
 		if made == noDef then return
 		let by = f.instrAt(made as Count).clone()
 		if by.op != Opcode.opBox and by.op != Opcode.opFrameBox then return
@@ -335,7 +333,7 @@ type HeldRegisters
 	function callCode(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
 		let count = callCodeArgsCount(x)
 		let sig = callSignature(f, x: x)
-		let made = self.calledBy(f, start: callCodeArgsStart(x), count: count, sig: sig, what: Representation.codeReference, as: "the code that it calls", dst: x.dst, of: "its signature", defs: defs)
+		let made = self.calledBy(f, start: callCodeArgsStart(x), count: count, sig: sig, what: Representation.codeReference, as: "the code that it calls", x: x, of: "its signature", defs: defs)
 		if made == noDef then return
 		let by = f.instrAt(made as Count).clone()
 		if by.op == Opcode.opBodyAddress 'body'
@@ -349,9 +347,9 @@ type HeldRegisters
 	end 'callCode'
 
 	// gathered holds the count registers from start on to the parts of the box that the body at body is given them in, of which the first skip
-	// are none of theirs, and dst to gives: the address of what holds them, but for a message whose sender waits.
-	function gathered(mutates self, f IrFunction, body Count, start Count, count Count, skip Count, dst Reg, gives Representation)
-		self.makes(f, dst: dst, what: gives)
+	// are none of theirs, and the result of x to gives: the address of what holds them, but for a message whose sender waits.
+	function gathered(mutates self, f IrFunction, body Count, start Count, count Count, skip Count, x Instr, gives Representation)
+		if hasResult(x) then self.makes(f, dst: x.dst, what: gives)
 		let box = f.bodyAt(body).received.clone()
 		if box.count() == 0 then return
 		let layout = box.layout()
@@ -505,10 +503,10 @@ type HeldRegisters
 			opCallHost then self.outside(f, x: x, from: 1)
 			opCallCode then self.callCode(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
 			opBin then self.binary(f, x: x)
-			opCmp then self.compared(f, a: cmpLeft(x), b: cmpRight(x), dst: x.dst)
+			opCmp then self.compared(f, a: cmpLeft(x), b: cmpRight(x), x: x)
 			opSelect then self.chosen(f, x: x)
 			opLength then self.turns(f, src: lengthSrc(x), what: collectionHeld(lengthOf(x)), dst: x.dst, into: Representation.word)
-			opBounds then self.compared(f, a: boundsIndex(x), b: boundsLength(x), dst: noReg)
+			opBounds then self.compared(f, a: boundsIndex(x), b: boundsLength(x), x: x)
 			opElemAddr then self.indexed(f, address: elemAddrArr(x), by: elemAddrIndex(x), dst: x.dst, into: Representation.dataAddress)
 			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemLoadShift(x)))
 			opLoadByte then self.collectionRead(f, src: loadByteSrc(x), of: loadByteOf(x), index: loadByteIndex(x), dst: x.dst)
@@ -549,13 +547,13 @@ type HeldRegisters
 			opTagWord then self.turns(f, src: tagWordPayload(x), what: Representation.dataAddress, dst: x.dst, into: Representation.taggedReference)
 			opUntagWord then self.turns(f, src: untagWordWord(x), what: Representation.taggedReference, dst: x.dst, into: Representation.dataAddress)
 			opWordTag then self.turns(f, src: wordTagWord(x), what: Representation.taggedReference, dst: x.dst, into: Representation.word)
-			opCall then self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: callCallee(f, x: x), start: callArgsStart(x), count: callArgsCount(x), dst: x.dst)
+			opCall then self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: callCallee(f, x: x), start: callArgsStart(x), count: callArgsCount(x), x: x)
 			opAsync then self.started(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x)
 			opCallRuntime then self.entry(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
-			opWhen then self.gathered(f, body: whenBody(f, x: x), start: whenCapturesStart(x), count: whenCapturesCount(x), skip: 1, dst: x.dst, gives: whenGives(whenKind(x)))
-			opStart then self.gathered(f, body: startBody(f, x: x), start: startArgsStart(x), count: startArgsCount(x), skip: 0, dst: x.dst, gives: Representation.dataAddress)
-			opClosure then self.gathered(f, body: closureBody(f, x: x), start: closureCapturesStart(x), count: closureCapturesCount(x), skip: 0, dst: x.dst, gives: Representation.dataAddress)
-			opFrameClosure then self.gathered(f, body: frameClosureBody(f, x: x), start: frameClosureCapturesStart(x), count: frameClosureCapturesCount(x), skip: 0, dst: x.dst, gives: Representation.dataAddress)
+			opWhen then self.gathered(f, body: whenBody(f, x: x), start: whenCapturesStart(x), count: whenCapturesCount(x), skip: 1, x: x, gives: whenGives(whenKind(x)))
+			opStart then self.gathered(f, body: startBody(f, x: x), start: startArgsStart(x), count: startArgsCount(x), skip: 0, x: x, gives: Representation.dataAddress)
+			opClosure then self.gathered(f, body: closureBody(f, x: x), start: closureCapturesStart(x), count: closureCapturesCount(x), skip: 0, x: x, gives: Representation.dataAddress)
+			opFrameClosure then self.gathered(f, body: frameClosureBody(f, x: x), start: frameClosureCapturesStart(x), count: frameClosureCapturesCount(x), skip: 0, x: x, gives: Representation.dataAddress)
 			opEndClosure then self.takes(f, r: endClosureSrc(x), what: Representation.dataAddress, as: "a closure")
 			opCallValue then self.callValue(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
 			opCallWitness then self.callWitness(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
@@ -604,7 +602,7 @@ type HeldRegisters
 
 	// added holds an addition in one step to memory that has a number, or an address, which the number moves: what the step finds there.
 	function added(mutates self, f IrFunction, x Instr)
-		let into = Representation.word if x.dst == noReg or f.holdsAt(x.dst) != Representation.dataAddress else Representation.dataAddress
+		let into = Representation.word if not hasResult(x) or f.holdsAt(x.dst) != Representation.dataAddress else Representation.dataAddress
 		self.indexed(f, address: atomicAddAddr(x), by: atomicAddSrc(x), dst: x.dst, into: into)
 	end 'added'
 
@@ -629,13 +627,13 @@ type HeldRegisters
 	function outside(mutates self, f IrFunction, x Instr, from Count)
 		self.read(f, x: x, from: from, wants: Wanted.oneWord)
 		if from > 0 then self.takes(f, r: argAt(scratch, index: 0), what: Representation.codeReference, as: "the code that it calls")
-		if x.dst != noReg then self.oneWord(f, r: x.dst)
+		if hasResult(x) then self.oneWord(f, r: x.dst)
 	end 'outside'
 
 	// entry holds a call of a runtime entry to what the function that defines it takes and gives.
 	function entry(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
 		self.entryPassed(f, x: x)
-		if x.dst == noReg then return
+		if not hasResult(x) then return
 		if awaitsAddressIn(f, x: x) 'lent'
 			let promise = defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0)))
 			if promise == noDef then return

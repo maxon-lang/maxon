@@ -30,11 +30,13 @@ only if it is over there too, so pressure an optimization adds spills instead of
 ## Dense register numbering and IR representation
 
 Each function mints dense virtual registers `ir.Reg` via `IrFunction.newReg` (`maxon-bin/ir/function.maxon`),
-with each register's `IrKind` (`kindScalar`, `kindManaged`, `kindString`, `kindVector`, `kindVector256`) stored
+with each register's `IrKind` (`kindScalar`, `kindManaged`, `kindString`, `kindVector`, `kindVector256`, `kindTagged`) stored
 in `IrFunction.regs`. Block parameters live in `IrFunction.blockParams`.
 
 Instructions (`ir.Instr`) and terminators (`ir.Term`) are flat fixed-field `type` records generated into
 `maxon-bin/ir/ir_gen.maxon` from `maxon-bin/ir/ops.tsv`, discriminated by `Opcode` and `TermKind` enums.
+Check `ir.hasResult` before reading an optional primary destination. Use `ir.instrWrites` to list every register
+an instruction defines, including the error register of a call whose primary result the caller discards.
 
 Per-register and per-block optimizer and backend facts (`Fold`, `Ssa`, `Licm`, `Liveness`, `Spiller`,
 `Colourer`) are stored in dense `Array`s indexed by `Reg` or `BlockID` and compressed sparse graphs (`table.Csr`). `Cse` (`maxon-bin/opt/cse.maxon`)

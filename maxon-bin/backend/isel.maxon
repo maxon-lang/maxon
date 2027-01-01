@@ -423,9 +423,9 @@ export type Selector
 
 	// resultOf is the register an instruction's result is defined in: its register's, or a new one for a result that the
 	// IR does not keep.
-	function resultOf(mutates self, r ir.Reg) returns MReg
-		if r == ir.noReg then return self.newTemp()
-		return vregOf(r)
+	function resultOf(mutates self, ins ir.Instr) returns MReg
+		if not ir.hasResult(ins) then return self.newTemp()
+		return vregOf(ins.dst)
 	end 'resultOf'
 
 	// definedBy is whether an instruction of the opcode op defines the register r.
@@ -564,9 +564,13 @@ export type Selector
 		self.addArgs(f, start: start, count: count, floats: table.noArgs, first: 0)
 	end 'addWords'
 
-	// takeResult puts what a call returned in dst, if the IR keeps it: a float from the convention's float result register.
-	function takeResult(mutates self, dst ir.Reg, float bool)
-		if dst != ir.noReg 'kept'
+	function takeFrom(mutates self, ins ir.Instr, src MReg)
+		if ir.hasResult(ins) then self.copy(vregOf(ins.dst), src: src)
+	end 'takeFrom'
+
+	function takeResult(mutates self, ins ir.Instr, float bool)
+		if ir.hasResult(ins) 'kept'
+			let dst = ins.dst
 			self.copy(vregOf(dst), src: physOfNumber(internalResult(arch, float: float)))
 			let word = try second.get(ir.regIndex(dst)) otherwise panic("second: index out of range")
 			if word != noMReg then self.copy(word, src: physOfNumber(internalSecondResultOf(arch)))
@@ -574,15 +578,13 @@ export type Selector
 	end 'takeResult'
 
 	function takeError(mutates self, err ir.Reg)
-		if err != ir.noReg then self.copy(vregOf(err), src: physOfNumber(internalErrorOf(arch)))
+		self.copy(vregOf(err), src: physOfNumber(internalErrorOf(arch)))
 	end 'takeError'
 
-	// callWords calls a symbol with the words args[start] on, count of them, and takes the word it returns into dst: a
-	// runtime entry, which takes and returns only words (docs/COMPILER.md, "The runtime").
-	function callWords(mutates self, f ir.IrFunction, symbol String, start Count, count Count, dst ir.Reg)
-		self.addWords(f, start: start, count: count)
-		self.callSymbol(symbol)
-		self.takeResult(dst, float: false)
+	function callWords(mutates self, f ir.IrFunction, ins ir.Instr, start Count)
+		self.addWords(f, start: start, count: ir.callRuntimeArgsCount(ins))
+		self.callSymbol(ir.rtSymbol(ir.callRuntimeSymbol(ins)))
+		self.takeResult(ins, float: false)
 	end 'callWords'
 
 	// returned is a new temporary that holds the word the call selected last returned.
@@ -1166,11 +1168,11 @@ export type Selector
 		end 'arch'
 	end 'compareWith'
 
-	// flagInto puts in the register of dst 1 where the flags meet cond and 0 where they do not.
-	function flagInto(mutates self, dst ir.Reg, cond MCond)
+	// flagInto puts in the result register 1 where the flags meet cond and 0 where they do not.
+	function flagInto(mutates self, ins ir.Instr, cond MCond)
 		match arch 'arch'
-			x64 then self.x64FlagInto(dst, cond: cond)
-			arm64 then self.arm64FlagInto(dst, cond: cond)
+			x64 then self.x64FlagInto(ins, cond: cond)
+			arm64 then self.arm64FlagInto(ins, cond: cond)
 			wasm32 then panic("backend: wasm32 has no flagInto")
 		end 'arch'
 	end 'flagInto'
@@ -1326,8 +1328,9 @@ export function definitionsOf(f ir.IrFunction) returns DefAtList
 		defs.push(noDefAt)
 	end 'regs'
 	for k in 0 upto f.instrs.count() 'instrs'
-		let dst = f.instrs.get(k).dst
-		if dst == ir.noReg then continue 'instrs'
+		let ins = f.instrAt(k)
+		if not ir.hasResult(ins) then continue 'instrs'
+		let dst = ins.dst
 		try defs.set(ir.regIndex(dst), value: try k as DefAt otherwise panic("backend: more instructions than a register names")) otherwise panic("defs: index out of range")
 	end 'instrs'
 	return defs
@@ -1382,16 +1385,16 @@ function emitCarry(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if not carryGivesWord(ir.carryOp(ins)) 'out'
 		if not sel.carryPaired(fn) 'alone'
 			_ = carryFlag(sel, fn: fn, ins: ins, chained: false)
-			sel.flagInto(ins.dst, cond: outCond)
+			sel.flagInto(ins, cond: outCond)
 		end 'alone'
 		return
 	end 'out'
 	let chained = sel.carryChained(fn)
 	let word = carryFlag(sel, fn: fn, ins: ins, chained: chained)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.copy(result, src: word)
 	if let partner = try sel.pairs.partnerOf(fn, defs: sel.defs, b: sel.irBlock, at: sel.irAt) 'paired'
-		sel.flagInto(fn.instrAt(partner).dst, cond: outCond)
+		sel.flagInto(fn.instrAt(partner), cond: outCond)
 	end 'paired'
 end 'emitCarry'
 
@@ -1438,7 +1441,7 @@ end 'meetsUnreachedCall'
 // test of the intrinsics each target lowers reads this refusal.
 function callNoForm(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, where String)
 	sel.callSymbol(noFormSymbol(ins.op, where: where))
-	sel.takeResult(ins.dst, float: false)
+	sel.takeResult(ins, float: false)
 end 'callNoForm'
 
 // noFormSymbol is the name of the routine that stands for an operation that where has no form of.
@@ -1473,7 +1476,7 @@ end 'emitTally'
 
 // emitThreadContext reads the running thread's context, as __Raw.threadContext does.
 function emitThreadContext(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.contextInto(result)
 end 'emitThreadContext'
 
@@ -1514,7 +1517,7 @@ function emitKernelCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, nu
 	let reads = wordArgRegs(sel.arch, kind: ConventionKind.syscall, system: sel.system, count: words) or regBit(numberReg)
 	sel.emit(newMachineCall(kernelCallForm(sel.arch), a: noMReg, ref: MRef.none, aux: 0, argRegs: reads))
 	let result = physOfCount(conventionResult(sel.arch, kind: ConventionKind.syscall, system: sel.system) as Count)
-	if ins.dst != ir.noReg then sel.copy(vregOf(ins.dst), src: result)
+	sel.takeFrom(ins, src: result)
 end 'emitKernelCall'
 
 // emitForeignOperation is an operation of another architecture's instructions, which the runtime's source has only in the
@@ -1599,7 +1602,7 @@ end 'shiftedBy'
 
 // emitSlotAddr gives the address of a slot of the frame.
 function emitSlotAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	let disp = slotOffset(sel, slot: ir.slotAddrSlot(ins))
 	sel.frameAddressInto(result, disp: disp)
 end 'emitSlotAddr'
@@ -1678,7 +1681,7 @@ function emitCallCode(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let words = table.predecessor(count)
 	sel.addWords(fn, start: table.successor(start), count: words)
 	sel.callRegister(argAt(fn, start: start, index: 0))
-	sel.takeResult(ins.dst, float: false)
+	sel.takeResult(ins, float: false)
 end 'emitCallCode'
 
 function emitCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -1689,8 +1692,10 @@ function emitCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if let slot = try sel.calleeWords.find(callee) 'words'
 		takeWords(sel, fn: fn, count: sel.calleeWords.valueAt(slot).registers())
 	end 'words'
-	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
-	sel.takeError(try ir.callErrReg(ins) otherwise ir.noReg)
+	sel.takeResult(ins, float: ir.callReturnsFloat(ins))
+	if let err = try ir.callErrReg(ins) 'error'
+		sel.takeError(err)
+	end 'error'
 end 'emitCall'
 
 // takeWords puts the count words that the call being selected gave back in the registers of its takewords.
@@ -1826,7 +1831,7 @@ function emitCallValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let start = ir.callValueArgsStart(ins)
 	let operands = OperandRun.make(start, count: ir.callValueArgsCount(ins), floats: ir.callFloats(fn, x: ins))
 	sel.callLowered(callValueCall(), f: fn, inputs: CallInputs.call(operands, closure: argAt(fn, start: start, index: 0)))
-	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
+	sel.takeResult(ins, float: ir.callReturnsFloat(ins))
 end 'emitCallValue'
 
 // emitCallWitness calls the entry of a method in the table of an interface value, which jumps to the method (witnessCall).
@@ -1839,8 +1844,10 @@ function emitCallWitness(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let iface = argAt(fn, start: start, index: 0)
 	let call = witnessCall(ir.callWitnessSlot(ins), recv: ir.callWitnessRecv(ins))
 	sel.callLowered(call, f: fn, inputs: CallInputs.call(operands, closure: iface))
-	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
-	sel.takeError(try ir.callWitnessErrReg(ins) otherwise ir.noReg)
+	sel.takeResult(ins, float: ir.callReturnsFloat(ins))
+	if let err = try ir.callWitnessErrReg(ins) 'error'
+		sel.takeError(err)
+	end 'error'
 	if call.frees then sel.callLowered(freeBoxCall(), f: fn, inputs: CallInputs.subject(iface))
 end 'emitCallWitness'
 
@@ -1853,7 +1860,7 @@ function emitIsType(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let symbol = name.clone()
 	let wanted = sel.address(symbol)
 	sel.compare(named, b: wanted)
-	sel.flagInto(ins.dst, cond: MCond.equal)
+	sel.flagInto(ins, cond: MCond.equal)
 end 'emitIsType'
 
 function emitAlloc(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -1881,18 +1888,18 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		boxReply(call) then emitBoxReply(sel, fn: fn, ins: ins, call: call)
 		boxedString(call) then emitBoxedString(sel, fn: fn, ins: ins, call: call)
 		failing(failure) then emitFailingCall(sel, fn: fn, ins: ins, failure: failure)
-		entry then sel.callWords(fn, symbol: ir.rtSymbol(ir.callRuntimeSymbol(ins)), start: start, count: ir.callRuntimeArgsCount(ins), dst: ins.dst)
+		entry then sel.callWords(fn, ins: ins, start: start)
 		inPlace(entry, keeps, size) then emitInPlace(sel, fn: fn, ins: ins, entry: entry, keeps: keeps, size: size)
 	end 'shape'
 end 'emitCallRuntime'
 
 function emitRuntimeStringLength(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.stringLengthInto(result, word: sel.secondOf(fn.argAt(ir.callRuntimeArgsStart(ins))))
 end 'emitRuntimeStringLength'
 
 function emitStringBit(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, mask FullRangeInt)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	let word = sel.secondOf(fn.argAt(ir.callRuntimeArgsStart(ins)))
 	sel.maskInto(result, src: word, mask: mask)
 end 'emitStringBit'
@@ -1901,11 +1908,11 @@ end 'emitStringBit'
 function emitBoxWord(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, offset Count)
 	let disp = imm32Of(offset)
 	let start = ir.callRuntimeArgsStart(ins)
-	if isStringReg(fn, r: ins.dst) 'string'
+	if isStringResult(fn, ins: ins) 'string'
 		sel.loadString(ins.dst, base: argAt(fn, start: start, index: 0), disp: disp)
 		return
 	end 'string'
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.loadInto(result, base: argAt(fn, start: start, index: 0), disp: disp)
 end 'emitBoxWord'
 
@@ -1913,7 +1920,7 @@ end 'emitBoxWord'
 function emitFreeze(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let value = fn.argAt(ir.callRuntimeArgsStart(ins))
 	sel.callLowered(freezeCall(), f: fn, inputs: CallInputs.value(PassedValue.reg(value)))
-	sel.takeResult(ins.dst, float: false)
+	sel.takeResult(ins, float: false)
 	sel.storeSecondWord(fn, value: value, holder: ins.dst, offset: frozenSecondWordAt())
 end 'emitFreeze'
 
@@ -1939,7 +1946,7 @@ end 'emitBoxedString'
 function emitFailingCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, failure ir.Index)
 	// The panic never returns, but the code after it is selected as though the call gave its value.
 	emitFailure(sel, fn: fn, at: failure)
-	sel.takeResult(ins.dst, float: false)
+	sel.takeResult(ins, float: false)
 end 'emitFailingCall'
 
 // emitInPlace writes an entry in place, its slow path the panic of the call's failure where it names one, and the entry
@@ -2258,14 +2265,14 @@ end 'emitFailure'
 function emitElemAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let data = sel.load(vregOf(ir.elemAddrArr(ins)), disp: imm32Of(arrayDataOffset))
 	let at = sel.strideAddress(data, index: vregOf(ir.elemAddrIndex(ins)), bytes: ir.elemAddrStride(ins))
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.copy(result, src: at)
 end 'emitElemAddr'
 
 // emitElemAddrAt gives the address of an element of a buffer that a Buffer read gave, of a size an index does not scale by.
 function emitElemAddrAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let at = sel.strideAddress(vregOf(ir.elemAddrAtData(ins)), index: vregOf(ir.elemAddrAtIndex(ins)), bytes: ir.elemAddrAtStride(ins), disp: ir.elemAddrAtDisp(ins))
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.copy(result, src: at)
 end 'emitElemAddrAt'
 
@@ -2372,7 +2379,7 @@ end 'emitStart'
 // startCoroutine makes the coroutine that ins starts as lowering says, and gives its promise.
 function startCoroutine(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, lowering AsyncLowering)
 	sel.callLowered(lowering.create, f: fn, inputs: CallInputs.nothing)
-	sel.takeResult(ins.dst, float: false)
+	sel.takeResult(ins, float: false)
 	let g = vregOf(ins.dst)
 	let record = match lowering.image 'image'
 		imaged(image) gives newCoroutineRecord(sel, fn: fn, g: g, image: image)
@@ -2421,10 +2428,10 @@ function emitCopyValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let src = ir.copySrc(ins)
 	if not isStringReg(fn, r: src) 'word'
 		sel.callRoutine(fn, kind: RoutineKind.copyRoutine, ty: ir.copyTy(fn, x: ins), value: PassedValue.reg(src))
-		sel.takeResult(ins.dst, float: false)
+		sel.takeResult(ins, float: false)
 		return
 	end 'word'
-	if ins.dst == ir.noReg then panic("backend: in {sel.fnSymbol}, the copy of a String that keeps no result")
+	if not ir.hasResult(ins) then panic("backend: in {sel.fnSymbol}, the copy of a String that keeps no result")
 	let same = sel.mir.addBlock()
 	let done = sel.mir.addBlock()
 	sel.skipUnlessStringNeeds(RoutineKind.copyRoutine, word: sel.secondOf(src), block: same)

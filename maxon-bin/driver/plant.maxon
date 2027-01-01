@@ -387,7 +387,8 @@ end 'freedReadSite'
 // isElementAddress is whether the call of the entry that gives an element's address defines r before the instruction at.
 function isElementAddress(f ir.IrFunction, r ir.Reg, before Count) returns bool
 	for k in 0 upto before 'instrs'
-		if f.instrAt(k).dst == r then return calls(f.instrAt(k), symbol: ir.Rt.rtArrayElem)
+		let x = f.instrAt(k)
+		if ir.hasResult(x) and x.dst == r then return calls(x, symbol: ir.Rt.rtArrayElem)
 	end 'instrs'
 	return false
 end 'isElementAddress'
@@ -418,10 +419,11 @@ function callWithItsArguments(f ir.IrFunction, at Count, after Count) returns Ar
 	var k = at
 	while k > table.successor(after) 'back'
 		k = table.predecessor(k)
-		if not needed.contains(f.instrAt(k).dst) then continue 'back'
+		let x = f.instrAt(k)
+		if not ir.hasResult(x) or not needed.contains(x.dst) then continue 'back'
 		moved.push(k)
 		reads.clear()
-		ir.instrReads(f, x: f.instrAt(k), out: reads)
+		ir.instrReads(f, x: x, out: reads)
 		needed.append(reads.clone())
 	end 'back'
 	moved.sort()
@@ -440,12 +442,7 @@ function bufferFreedBefore(mutates f ir.IrFunction, k Count)
 	let x = f.instrAt(k).clone()
 	var edit = opt.Editor.new()
 	edit.begin(f)
-	var array = ir.noReg
-	if x.op == ir.Opcode.opCopy 'copy'
-		array = ir.copySrc(x)
-	end 'copy' else 'drop'
-		array = droppedValue(f, edit: edit, k: k, drop: x)
-	end 'drop'
+	let array = ir.copySrc(x) if x.op == ir.Opcode.opCopy else droppedValue(f, edit: edit, k: k, drop: x)
 	let data = f.newAddress()
 	edit.replace(k, x: ir.newBuffer(data, src: array))
 	let start = ir.regOf(f.args.count())

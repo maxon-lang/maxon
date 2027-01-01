@@ -7371,7 +7371,11 @@ what a later pass such as reference counting or an optimization changes.
   owned result ends inside it, and no other argument of the call is an address in it, the box that a loop's pass before made in
   the same place being another one; the area of a lent result, which the
   callee may leave unwritten, is a frame area or the function's own area whole (`ir.handedFaults`,
-  `maxon-bin/ir/verifyhanded.maxon`). There it also checks that a
+  `maxon-bin/ir/verifyhanded.maxon`). To find the objects an argument may point into, `AddressOrigins` follows
+  the base alone for a field or element address and for tagging or untagging a word (`AddressFlow.keeps`).
+  For addition either operand can supply the address, so it follows both (`AddressFlow.offsets`). A call's error
+  carries no address into its result area, even when the caller discards the primary result.
+  The verifier also checks that a
   register holding a module constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never
   written or changed, and, where it may own something, is not taken, nor returned by a function that does not lend its
   result (`Verifier.datumsStayFrozen`;
@@ -11585,8 +11589,10 @@ same routines and the same image.
   words, a word for each register of its function, the further words of its Strings and vectors, the words of its
   parameters, and, in a function that makes an address of its frame, a bit for each register that says whether it holds an address into
   the stack, and it lies in one chunk, a longer one in a chunk of its own length. What belongs to the function, its frames'
-  length and where each register's and parameter's words are, is made once, at its first entry. What a frame does after its
-  call is in its header where it takes the call's result, and in a list beside the words otherwise. A function that the map of
+  length and where each register's and parameter's words are, is made once, at its first entry. The model and the tracking
+  interpreter give the result and the error independent destinations (`dev.interp.ReturnTarget`). For `AfterCall.result`
+  the model's frame header stores each destination as zero for `discard` or the register number plus one for `write`.
+  An action that needs more room, such as finishing a witness call, goes in a list beside the words. A function that the map of
   the code walks as a leaf keeps no frame record in the model's memory: the model pushes a word for each register its native
   code pushes, so that the runtime's search for a return reads the stack as it does natively.
 - **The stack that a function takes.** A frame of the model takes of the stack what the native frame does, by the figures that the

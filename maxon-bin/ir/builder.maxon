@@ -362,18 +362,20 @@ export type Builder
 		end 'each'
 	end 'pooled'
 
-	// callArguments adds the arguments of a call of a function to the pool, head first unless it is noReg, with which of
-	// them are floats and which the callee takes to the mask pool, and gives where they start. Both are sets of the
-	// function's wideArgs.
-	function callArguments(mutates self, head Reg, args RegList, floats table.ArgSet, owns table.ArgSet) returns Reg
-		let start = regOf(f.args.count())
-		if head != noReg then f.args.push(head)
+	// The masks include any receiver already pooled at start.
+	function callArguments(mutates self, start Count, args RegList, floats table.ArgSet, owns table.ArgSet) returns Reg
 		self.pooled(args)
-		if head != noReg or args.count() > 0 'some'
-			f.keepCallMasks(try start as Count otherwise panic("ir: arguments before the pool"), floats: floats, owns: owns)
-		end 'some'
-		return start
+		if f.args.count() > start then f.keepCallMasks(start, floats: floats, owns: owns)
+		return regOf(start)
 	end 'callArguments'
+
+	function indirectArguments(mutates self, head Reg, args RegList, sig FloatSignature, owns table.ArgSet) returns Reg
+		let start = f.args.count()
+		f.args.push(head)
+		let at = self.callArguments(start, args: args, floats: sig.args, owns: owns)
+		self.signed(at, sig: sig.passes)
+		return at
+	end 'indirectArguments'
 
 	// signed keeps the signature sig of the call whose arguments start at start.
 	function signed(mutates self, start Reg, sig Signature)
@@ -420,7 +422,7 @@ export type Builder
 	// is noReg; dst is noReg for one whose value nothing reads, and err the error of one that throws, else noReg.
 	export function call(mutates self, dst Reg, target ast.FuncID, args RegList, area Reg, err Reg, sig FloatSignature) returns Instr
 		let at = self.callee(target)
-		let start = self.callArguments(noReg, args: args, floats: sig.args, owns: table.noArgs)
+		let start = self.callArguments(f.args.count(), args: args, floats: sig.args, owns: table.noArgs)
 		var count = args.count()
 		if area != noReg 'area'
 			f.args.push(area)
@@ -484,8 +486,7 @@ export type Builder
 	// callValueInstr calls the closure in target with args, by the signature sig and the ownership owns of its
 	// function type, the closure at place 0.
 	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature, owns table.ArgSet) returns Instr
-		let start = self.callArguments(target, args: args, floats: sig.args, owns: owns)
-		self.signed(start, sig: sig.passes)
+		let start = self.indirectArguments(target, args: args, sig: sig, owns: owns)
 		return newCallValue(dst, argsStart: start, argsCount: regOf(table.successor(args.count())), floatResult: sig.result, ownedResult: self.holdsOwned(dst))
 	end 'callValueInstr'
 
@@ -499,7 +500,7 @@ export type Builder
 	// coroutine.
 	export function asyncInstr(mutates self, dst Reg, target ast.FuncID, args RegList, owns table.ArgSet) returns Instr
 		let at = self.callee(target)
-		let start = self.callArguments(noReg, args: args, floats: table.noArgs, owns: owns)
+		let start = self.callArguments(f.args.count(), args: args, floats: table.noArgs, owns: owns)
 		return newAsync(dst, callee: at, argsStart: start, argsCount: regOf(args.count()))
 	end 'asyncInstr'
 
@@ -559,8 +560,7 @@ export type Builder
 	// conv says, and args, by the signature sig and the ownership owns of the requirement, the value at place 0; err
 	// is noReg for a method that does not throw, and lends says the requirement lends its result.
 	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature, owns table.ArgSet, lends bool) returns Instr
-		let start = self.callArguments(recv, args: args, floats: sig.args, owns: owns)
-		self.signed(start, sig: sig.passes)
+		let start = self.indirectArguments(recv, args: args, sig: sig, owns: owns)
 		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result, lends: lends, ownedResult: not lends and self.holdsOwned(dst), fallible: err != noReg)
 	end 'callWitness'
 

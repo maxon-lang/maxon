@@ -17,7 +17,7 @@ function copyToReg(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, through 
 	let r = vm.h.cellWords.rAt(c)
 	let lent = vm.h.cellWords.lentAt(c)
 	var word = number
-	if r != 0 then word = readWord(vm, dst: dst, n: number, r: r, lent: lent, through: through)
+	if r != 0 then word = readWord(vm, dst: ReferenceDestination.register(dst), n: number, r: r, lent: lent, through: through)
 	vm.setWordsAt(vm.regAt(dst), n: word, w: r, lent: lent)
 end 'copyToReg'
 
@@ -667,16 +667,14 @@ end 'argumentObject'
 function execCall(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let callee = try vm.prog.fnByFunc.get(ir.callCallee(f, x: x) as Count) otherwise panic("interp: a callee has no IR")
 	clearArguments(vm)
-	var err = -1 as ir.Word
-	if ir.callHasErrReg(x) then err = x.imm
-	try enterCall(vm, f: f, callee: callee, start: ir.callArgsStart(x), from: 0, count: ir.callArgsCount(x), dst: x.dst as ir.Word, err: err)
+	try enterCall(vm, f: f, callee: callee, start: ir.callArgsStart(x), from: 0, count: ir.callArgsCount(x), dst: ReturnTarget.result(x), err: ReturnTarget.errorOf(x))
 end 'execCall'
 
 // passAddress passes the address of the cell c, a word of a box, as the next argument of the call being made.
 function passAddress(mutates vm Vm, c Count, through ir.Word)
 	let word = addressWord(c)
 	let version = versionWord(addressVersion(vm, c: c, through: through))
-	vm.argN.push(derivedWord(vm, dst: ir.noReg, n: version, r: word, borrowed: false, through: through))
+	vm.argN.push(derivedWord(vm, dst: ReferenceDestination.argument, n: version, r: word, borrowed: false, through: through))
 	vm.argR.push(word)
 end 'passAddress'
 
@@ -699,7 +697,7 @@ end 'passArguments'
 
 // enterCall passes the arguments of the pool from start + from up to start + count after the arguments already passed and
 // enters the callee's frame.
-function enterCall(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count, dst ir.Word, err ir.Word) throws Halt
+function enterCall(mutates vm Vm, f ir.IrFunction, callee Count, start Count, from Count, count Count, consumes dst ReturnTarget, consumes err ReturnTarget) throws Halt
 	try requireSettled(vm, what: "the function makes a call")
 	try passArguments(vm, f: f, callee: callee, start: start, from: from, count: count)
 	let call = vm.curIdx
@@ -722,7 +720,7 @@ function execCallValue(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.prog.fnTakesClosureAt(callee) then first = 0
 	clearArguments(vm)
 	requireCallOwnership(vm, f: f, x: x, callee: callee, start: start, from: first, unpassed: first, count: count)
-	try enterCall(vm, f: f, callee: callee, start: start, from: first, count: count, dst: x.dst as ir.Word, err: -1)
+	try enterCall(vm, f: f, callee: callee, start: start, from: first, count: count, dst: ReturnTarget.result(x), err: ReturnTarget.discard)
 end 'execCallValue'
 
 // execClosure makes a closure of a body of the function that runs: it owns each capture that the body says it owns, which
@@ -873,9 +871,9 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'execFrameBox'
 
 // heldWords are the number and the reference word of the value in the place c, which an interface value holds, as a read through
-// the reference of the number word through gives them to the register dst (ir.noReg for an argument). moves is whether the read
+// the reference of the number word through gives them to dst. moves is whether the read
 // takes the value out of its place.
-function heldWords(mutates vm Vm, dst ir.Reg, c Count, through ir.Word, moves bool, what String) returns (ir.Word, ir.Word) throws Halt
+function heldWords(mutates vm Vm, dst ReferenceDestination, c Count, through ir.Word, moves bool, what String) returns (ir.Word, ir.Word) throws Halt
 	try requirePlaceHeld(vm, c: c, what: what)
 	raceCell(vm, c: c, write: moves)
 	let number = try numberRead(vm, c: c, through: through, what: what)
@@ -892,7 +890,7 @@ function execFrameCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let through = vm.num(src)
 	let table = try tableOf(vm, o: from, through: through, what: what)
 	let held = boxedValue(vm, o: from)
-	let (n, r) = try heldWords(vm, dst: x.dst, c: held, through: through, moves: false, what: what)
+	let (n, r) = try heldWords(vm, dst: ReferenceDestination.register(x.dst), c: held, through: through, moves: false, what: what)
 	// The source may be the box that is filled, so it is read before either word is stamped.
 	let (o, version) = renewFrameBox(vm, box: ir.frameCopyBox(x), index: table, stored: vm.h.refOf(held))
 	let c = boxedValue(vm, o: o)
@@ -958,7 +956,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		try requireAddressed(vm, c: c, what: what)
 		passAddress(vm, c: c, through: through)
 	end 'place' else 'value'
-		let (n, r) = try heldWords(vm, dst: ir.noReg, c: c, through: through, moves: conv == ir.ReceiverConv.receiverMoved, what: what)
+		let (n, r) = try heldWords(vm, dst: ReferenceDestination.argument, c: c, through: through, moves: conv == ir.ReceiverConv.receiverMoved, what: what)
 		vm.argN.push(n)
 		vm.argR.push(r)
 	end 'value'
@@ -970,9 +968,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		vm.h.clearCell(c)
 		try drop(vm, o: o)
 	end 'moved'
-	var err = -1 as ir.Word
-	if ir.callWitnessHasErrReg(x) then err = x.imm
-	try enterCall(vm, f: f, callee: callee, start: start, from: 1, count: count, dst: x.dst as ir.Word, err: err)
+	try enterCall(vm, f: f, callee: callee, start: start, from: 1, count: count, dst: ReturnTarget.result(x), err: ReturnTarget.errorOf(x))
 end 'execCallWitness'
 
 // execIsType tests the type of the value an interface value holds, which its table names.

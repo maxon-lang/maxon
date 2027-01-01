@@ -37,6 +37,7 @@ enum Passing
 	lentIntoItsOwnArea
 	noCodeShown
 	errorOfACallInTheArea
+	errorOfADiscardedCall
 	boxOfTheLastPass
 	boxOfTheLastPassMadeOnOneSide
 	boxOfTheLastPassAtACountedOffset
@@ -57,13 +58,16 @@ function taker(mutates p ast.Project, name String, count Count, t ast.TypeID, gi
 	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 end 'taker'
 
-// givenArea calls callee in block with args and the result area area, which throws into err unless that is noReg, and is what it gives.
-function givenArea(mutates b BpFn, block BlockID, callee ast.FuncID, args RegList, area Reg, err Reg = noReg) returns Reg
+function givenArea(mutates b BpFn, block BlockID, callee ast.FuncID, args RegList, area Reg) returns Reg
 	let dst = b.b.f.newAddress()
-	let call = b.b.call(dst, target: callee, args: args, area: area, err: err, sig: FloatSignature.words())
-	b.b.emit(block, i: call)
+	emitGivenArea(b, block: block, callee: callee, args: args, area: area, dst: dst, err: noReg)
 	return dst
 end 'givenArea'
+
+function emitGivenArea(mutates b BpFn, block BlockID, callee ast.FuncID, args RegList, area Reg, dst Reg, err Reg)
+	let call = b.b.call(dst, target: callee, args: args, area: area, err: err, sig: FloatSignature.words())
+	b.b.emit(block, i: call)
+end 'emitGivenArea'
 
 // fieldIn is the address offset bytes past the address in obj.
 function fieldIn(mutates b BpFn, block BlockID, obj Reg, offset Count) returns Reg
@@ -358,10 +362,11 @@ type Passer
 	end 'resultIntoAnother'
 
 	// errorAsArgument gives a call the number of the error of one that was given the same area, as the handler of the first does.
-	function errorAsArgument(mutates self)
+	function errorAsArgument(mutates self, keep bool)
 		let into = self.ownResultArea()
 		let error = b.b.f.newReg(IrKind.kindScalar)
-		_ = givenArea(b, block: start, callee: step, args: regs1(other), area: into, err: error)
+		let dst = b.b.f.newAddress() if keep else noReg
+		emitGivenArea(b, block: start, callee: step, args: regs1(other), area: into, dst: dst, err: error)
 		_ = givenArea(b, block: start, callee: numbered, args: regs1(error), area: into)
 	end 'errorAsArgument'
 
@@ -414,7 +419,8 @@ function passing(mutates p ast.Project, how Passing) returns IrFunction
 		lentIntoAFrameArea then f.lends(f.area)
 		lentIntoItsOwnArea then f.lendsIntoItsOwn()
 		noCodeShown then f.ofAnUnseenValue()
-		errorOfACallInTheArea then f.errorAsArgument()
+		errorOfACallInTheArea then f.errorAsArgument(true)
+		errorOfADiscardedCall then f.errorAsArgument(false)
 		boxOfTheLastPass then last = f.withTheLastBox(false)
 		boxOfTheLastPassMadeOnOneSide then last = f.withTheLastBox(true)
 		boxOfTheLastPassAtACountedOffset then last = f.atACountedOffset()
@@ -467,7 +473,7 @@ test 'a lent result is given a frame area or the whole of the function s own'
 end 'a lent result is given a frame area or the whole of the function s own'
 
 test 'a call whose result fits and whose arguments lie in other objects than its area is accepted'
-	for how in [Passing.endingWhereTheBoxDoes, Passing.theWholeOfItsOwnArea, Passing.twoAreas, Passing.twoBoxes, Passing.ownAreaAndAFrameArea, Passing.wordReadFromTheArea, Passing.resultInAnotherArea, Passing.lentIntoAFrameArea, Passing.lentIntoItsOwnArea, Passing.noCodeShown, Passing.errorOfACallInTheArea, Passing.boxOfTheLastPass, Passing.boxOfTheLastPassMadeOnOneSide, Passing.boxOfTheLastPassAtACountedOffset] 'kept'
+	for how in [Passing.endingWhereTheBoxDoes, Passing.theWholeOfItsOwnArea, Passing.twoAreas, Passing.twoBoxes, Passing.ownAreaAndAFrameArea, Passing.wordReadFromTheArea, Passing.resultInAnotherArea, Passing.lentIntoAFrameArea, Passing.lentIntoItsOwnArea, Passing.noCodeShown, Passing.errorOfACallInTheArea, Passing.errorOfADiscardedCall, Passing.boxOfTheLastPass, Passing.boxOfTheLastPassMadeOnOneSide, Passing.boxOfTheLastPassAtACountedOffset] 'kept'
 		var p = irProject()
 		var f = passing(p, how: how)
 		markOrigins(f)

@@ -8,6 +8,11 @@ let decimal = 10 as ir.Word
 // testServiceType is the name of the type of every service a test makes, which a report of a deadlock names the stop of.
 let testServiceType = "S"
 
+union SendReply
+	oneWay
+	kept(cell ir.Reg)
+end 'SendReply'
+
 // Fn builds the IR of one function: in one block, with registers and slots made as they are
 // asked for.
 type Fn
@@ -267,14 +272,12 @@ type Fn
 		cur = ifTrue
 	end 'branch'
 
-	// jump ends the block that is being built at next, which it gives passed, unless that is no register, and builds on in resume.
-	function jump(mutates self, next ir.BlockID, passed ir.Reg, resume ir.BlockID)
-		if passed == ir.noReg 'alone'
-			b.terminate(cur, t: ir.newJump(next))
-		end 'alone' else 'passing'
-			let onward = b.jumpWith(next, args: ir.regs1(passed))
-			b.terminate(cur, t: onward)
-		end 'passing'
+	function jump(mutates self, next ir.BlockID, passed SendReply, resume ir.BlockID)
+		let onward = match passed 'reply'
+			oneWay gives ir.newJump(next)
+			kept(cell) gives b.jumpWith(next, args: ir.regs1(cell))
+		end 'reply'
+		b.terminate(cur, t: onward)
 		cur = resume
 	end 'jump'
 
@@ -347,29 +350,34 @@ type Fn
 
 	// sendKeeping sends body as send does, with the cell of its reply, which is its last capture, and gives the cell.
 	function sendKeeping(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList) returns ir.Reg
-		return self.sendAs(body, handle: handle, captures: captures, kept: true, timed: false, refusable: false)
+		return match consumes self.sendAs(body, handle: handle, captures: captures, kept: true, timed: false, refusable: false) 'reply'
+			oneWay gives panic("a send keeping its reply has no cell")
+			kept(cell) gives cell
+		end 'reply'
 	end 'sendKeeping'
+
+	function captureReply(mutates self, record ir.Reg, at Count, mutates captures ir.RegList, kept bool) returns SendReply
+		if not kept then return SendReply.oneWay
+		let cell = self.replyCell(record, at: at)
+		captures.push(cell)
+		return SendReply.kept(cell)
+	end 'captureReply'
 
 	// sendAs is a send as ir lowers one: the message is queued on the record the reserve gave, or, where the reserve told the task to
 	// wait, by the parked `when` on the service it waits on. It gives the cell of the reply where kept says the sender keeps it,
 	// and else no register. refusable has nothing queued where the reserve refused the place.
-	function sendAs(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList, kept bool, timed bool, refusable bool) returns ir.Reg
+	function sendAs(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList, kept bool, timed bool, refusable bool) returns SendReply
 		let at = b.body(body)
 		let status = self.runtime(ir.Rt.rtServiceReserve, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
 		let parked = b.newBlock()
 		let straight = b.newBlock()
 		let next = b.newBlock()
-		var sent = ir.noReg
-		if kept then sent = b.blockParam(next, kind: ir.IrKind.kindManaged)
+		let sent = SendReply.kept(b.blockParam(next, kind: ir.IrKind.kindManaged)) if kept else SendReply.oneWay
 		let waits = self.compare(ir.CmpOp.cmpEq, left: status, right: ir.sendWaits as ir.Word)
 		self.branch(waits, ifTrue: parked, ifFalse: straight)
 		let waitedOn = self.waitedOn()
 		var held = captures.clone()
-		var cell = ir.noReg
-		if kept 'parkedReply'
-			cell = self.replyCell(waitedOn, at: at)
-			held.push(cell)
-		end 'parkedReply'
+		let cell = self.captureReply(waitedOn, at: at, captures: held, kept: kept)
 		_ = self.parkAt(at, record: waitedOn, captures: held, timed: timed)
 		self.jump(next, passed: cell, resume: straight)
 		if refusable 'mayFail'
@@ -380,11 +388,7 @@ type Fn
 		end 'mayFail'
 		let record = self.record(handle)
 		var queued = captures.clone()
-		var reply = ir.noReg
-		if kept 'straightReply'
-			reply = self.replyCell(record, at: at)
-			queued.push(reply)
-		end 'straightReply'
+		let reply = self.captureReply(record, at: at, captures: queued, kept: kept)
 		self.queueAt(at, record: record, captures: queued)
 		self.jump(next, passed: reply, resume: next)
 		return sent

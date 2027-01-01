@@ -218,9 +218,9 @@ extension Selector
 		end 'way'
 	end 'arm64CompareWith'
 
-	// arm64FlagInto sets dst's register by the condition.
-	function arm64FlagInto(mutates self, dst ir.Reg, cond MCond)
-		let result = self.resultOf(dst)
+	// arm64FlagInto sets the result register by the condition.
+	function arm64FlagInto(mutates self, ins ir.Instr, cond MCond)
+		let result = self.resultOf(ins)
 		self.emit(newArm64Conditional(Arm64Form.csetReg, cond: cond, a: result, ref: MRef.none, aux: 0))
 	end 'arm64FlagInto'
 
@@ -265,11 +265,6 @@ extension Selector
 	function arm64CallRegister(mutates self, code MReg)
 		self.arm64CallForm(Arm64Form.blr, code: code, refers: Referent.make(MRef.none, aux: 0))
 	end 'arm64CallRegister'
-
-	// arm64TakeFrom puts what a register holds in dst, if the IR keeps it.
-	function arm64TakeFrom(mutates self, dst ir.Reg, r target.Arm64Register)
-		if dst != ir.noReg then self.copy(vregOf(dst), src: arm64PhysReg(r))
-	end 'arm64TakeFrom'
 
 	// arm64TakeParams loads the parameters the convention passes on the stack from where the prologue left their address,
 	// before anything can write the register it is in, then copies those it passes in registers out of them.
@@ -351,7 +346,7 @@ let arm64WideImmediate = 0x1000000
 // emitArm64Constant sets a general register to a word that no one move does: a copy of the register that holds it where
 // the function makes the word once (WordSharing), and the word's ladder otherwise.
 function emitArm64Constant(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	let held = sel.sharedWords.sharedOf(ins.dst)
 	if held != noMReg 'shared'
 		sel.copy(result, src: held)
@@ -565,9 +560,9 @@ extension Selector
 	function planWords(mutates self, f ir.IrFunction)
 		sharedWords.clear()
 		for k in 0 upto f.instrs.count() 'instrs'
-			let dst = f.instrs.get(k).dst
-			if f.instrs.get(k).op == ir.Opcode.opConst and not isStringReg(f, r: dst) and not self.inXmm(dst) 'constant'
-				let value = ir.constValue(f.instrs.get(k))
+			let ins = f.instrAt(k)
+			if ins.op == ir.Opcode.opConst and not isStringResult(f, ins: ins) and not self.inXmm(ins.dst) 'constant'
+				let value = ir.constValue(ins)
 				if not arm64OneMove(value) and not arm64IsLogicalImmediate(value as FullRangeInt) 'ladder'
 					sharedWords.addSite(k, value: value as FullRangeInt)
 				end 'ladder'
@@ -596,7 +591,7 @@ end 'Selector'
 // The accesses of an offset that the field of the access does not hold, a slot of a large frame among them.
 
 function emitArm64LoadSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	let float = sel.inXmm(ins.dst)
 	sel.arm64Load(result, base: arm64PhysReg(arm64FramePointer), disp: slotOffset(sel, slot: ir.loadSlotSlot(ins)) as FullRangeInt, float: float)
 end 'emitArm64LoadSlot'
@@ -609,13 +604,13 @@ end 'emitArm64StoreSlot'
 function emitArm64MoveSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let fp = arm64PhysReg(arm64FramePointer)
 	let disp = slotOffset(sel, slot: ir.moveSlotSlot(ins))
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.arm64LoadInto(result, base: fp, disp: disp)
 	sel.arm64StoreWord(fp, disp: disp, src: arm64PhysReg(arm64ZeroRegister))
 end 'emitArm64MoveSlot'
 
 function emitArm64LoadField(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	let float = sel.inXmm(ins.dst)
 	sel.arm64Load(result, base: vregOf(ir.loadFieldObj(ins)), disp: arm64Disp(ir.loadFieldOffset(ins)), float: float)
 end 'emitArm64LoadField'
@@ -627,7 +622,7 @@ end 'emitArm64StoreField'
 
 function emitArm64FieldAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let at = sel.arm64AddConst(vregOf(ir.fieldAddrObj(ins)), value: arm64Disp(ir.fieldAddrOffset(ins)))
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	sel.copy(result, src: at)
 end 'emitArm64FieldAddr'
 
@@ -636,11 +631,11 @@ end 'emitArm64FieldAddr'
 // accesses the element at the sum, as the accesses of rules with none do at the index.
 function emitArm64DisplacedElemAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let form = Arm64Form.ldrDIdx if sel.inXmm(ins.dst) else Arm64Form.ldr64Idx
-	emitArm64Displaced(sel, form: form, load: true, value: ins.dst, data: ir.elemAtData(ins), index: ir.elemAtIndex(ins), disp: ir.elemAtDisp(ins))
+	emitArm64Displaced(sel, form: form, ins: ins, data: ir.elemAtData(ins), index: ir.elemAtIndex(ins), disp: ir.elemAtDisp(ins))
 end 'emitArm64DisplacedElemAt'
 
 function emitArm64DisplacedByteAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	emitArm64Displaced(sel, form: Arm64Form.ldrbIdx, load: true, value: ins.dst, data: ir.byteAtData(ins), index: ir.byteAtIndex(ins), disp: ir.byteAtDisp(ins))
+	emitArm64Displaced(sel, form: Arm64Form.ldrbIdx, ins: ins, data: ir.byteAtData(ins), index: ir.byteAtIndex(ins), disp: ir.byteAtDisp(ins))
 end 'emitArm64DisplacedByteAt'
 
 function emitArm64DisplacedWordAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -648,52 +643,62 @@ function emitArm64DisplacedWordAt(mutates sel Selector, fn ir.IrFunction, ins ir
 	let index = ir.wordAtIndex(ins)
 	let disp = ir.wordAtDisp(ins)
 	match ir.wordAtWidth(ins) 'width'
-		width8 then emitArm64Displaced(sel, form: Arm64Form.ldrbIdx, load: true, value: ins.dst, data: data, index: index, disp: disp)
-		width16 then emitArm64DisplacedSum(sel, form: Arm64Form.ldrhOff, value: ins.dst, data: data, index: index, disp: disp)
-		width32 then emitArm64DisplacedSum(sel, form: Arm64Form.ldr32Off, value: ins.dst, data: data, index: index, disp: disp)
-		width64 then emitArm64Displaced(sel, form: Arm64Form.ldr64Idx1, load: true, value: ins.dst, data: data, index: index, disp: disp)
+		width8 then emitArm64Displaced(sel, form: Arm64Form.ldrbIdx, ins: ins, data: data, index: index, disp: disp)
+		width16 then emitArm64DisplacedSum(sel, form: Arm64Form.ldrhOff, ins: ins, data: data, index: index, disp: disp)
+		width32 then emitArm64DisplacedSum(sel, form: Arm64Form.ldr32Off, ins: ins, data: data, index: index, disp: disp)
+		width64 then emitArm64Displaced(sel, form: Arm64Form.ldr64Idx1, ins: ins, data: data, index: index, disp: disp)
 	end 'width'
 end 'emitArm64DisplacedWordAt'
 
-// emitArm64DisplacedSum is the load by form, of an offset, into value's register of the bytes disp past index in data, for a
+// emitArm64DisplacedSum is the load by form, of an offset, into the result register of the bytes disp past index in data, for a
 // width that no register-offset load reads at an index it does not scale: the sum of data and the displaced index first.
-function emitArm64DisplacedSum(mutates sel Selector, form Arm64Form, value ir.Reg, data ir.Reg, index ir.Reg, disp ir.Word)
+function emitArm64DisplacedSum(mutates sel Selector, form Arm64Form, ins ir.Instr, data ir.Reg, index ir.Reg, disp ir.Word)
 	let at = sel.arm64DisplacedIndex(vregOf(index), disp: disp)
 	let sum = sel.arm64Define(Arm64Form.addRegReg, b: vregOf(data), c: at, aux: 0, imm: 0)
-	let r = sel.resultOf(value)
+	let r = sel.resultOf(ins)
 	sel.arm64Instr(form, a: r, b: sum, c: noMReg, aux: 0, imm: 0)
 end 'emitArm64DisplacedSum'
 
 function emitArm64DisplacedLoadAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let form = Arm64Form.ldrDIdx if sel.inXmm(ins.dst) else Arm64Form.ldr64Idx
-	emitArm64DisplacedAt(sel, fn: fn, form: form, load: true, value: ins.dst, addr: ir.loadAtAddr(ins))
+	emitArm64DisplacedAt(sel, fn: fn, form: form, ins: ins, addr: ir.loadAtAddr(ins))
 end 'emitArm64DisplacedLoadAt'
 
 function emitArm64DisplacedStoreAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let value = ir.storeAtSrc(ins)
 	let form = Arm64Form.strDIdx if sel.inXmm(value) else Arm64Form.str64Idx
-	emitArm64DisplacedAt(sel, fn: fn, form: form, load: false, value: value, addr: ir.storeAtAddr(ins))
+	emitArm64DisplacedAt(sel, fn: fn, form: form, ins: ins, addr: ir.storeAtAddr(ins))
 end 'emitArm64DisplacedStoreAt'
 
 function emitArm64DisplacedLoadByteAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	emitArm64DisplacedAt(sel, fn: fn, form: Arm64Form.ldrbIdx, load: true, value: ins.dst, addr: ir.loadByteAtAddr(ins))
+	emitArm64DisplacedAt(sel, fn: fn, form: Arm64Form.ldrbIdx, ins: ins, addr: ir.loadByteAtAddr(ins))
 end 'emitArm64DisplacedLoadByteAt'
 
 function emitArm64DisplacedStoreByteAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	emitArm64DisplacedAt(sel, fn: fn, form: Arm64Form.strbIdx, load: false, value: ir.storeByteAtSrc(ins), addr: ir.storeByteAtAddr(ins))
+	emitArm64DisplacedAt(sel, fn: fn, form: Arm64Form.strbIdx, ins: ins, addr: ir.storeByteAtAddr(ins))
 end 'emitArm64DisplacedStoreByteAt'
 
 // emitArm64DisplacedAt is the access of emitArm64Displaced at the element whose address addr is.
-function emitArm64DisplacedAt(mutates sel Selector, fn ir.IrFunction, form Arm64Form, load bool, value ir.Reg, addr ir.Reg)
+function emitArm64DisplacedAt(mutates sel Selector, fn ir.IrFunction, form Arm64Form, ins ir.Instr, addr ir.Reg)
 	let at = fn.instrAt(sel.defOf(addr))
-	emitArm64Displaced(sel, form: form, load: load, value: value, data: ir.elemAddrAtData(at), index: ir.elemAddrAtIndex(at), disp: ir.elemAddrAtDisp(at))
+	emitArm64Displaced(sel, form: form, ins: ins, data: ir.elemAddrAtData(at), index: ir.elemAddrAtIndex(at), disp: ir.elemAddrAtDisp(at))
 end 'emitArm64DisplacedAt'
 
 // emitArm64Displaced is the register-offset access by form of the element disp elements past index in data: a load into
-// value's register, defined after the index is made, or a store of it.
-function emitArm64Displaced(mutates sel Selector, form Arm64Form, load bool, value ir.Reg, data ir.Reg, index ir.Reg, disp ir.Word)
+// a register defined after the index is made, or a store from a register.
+function emitArm64Displaced(mutates sel Selector, form Arm64Form, ins ir.Instr, data ir.Reg, index ir.Reg, disp ir.Word)
 	let at = sel.arm64DisplacedIndex(vregOf(index), disp: disp)
-	let r = sel.resultOf(value) if load else vregOf(value)
+	var r as MReg
+	match ins.op 'access'
+		opStoreAt then r = vregOf(ir.storeAtSrc(ins))
+		opStoreByteAt then r = vregOf(ir.storeByteAtSrc(ins))
+		opElemAt or
+		opWordAt or
+		opByteAt or
+		opLoadAt or
+		opLoadByteAt then r = sel.resultOf(ins)
+		default panic("backend: no displaced access for {ins.op.name}")
+	end 'access'
 	sel.arm64Instr(form, a: r, b: vregOf(data), c: at, aux: 0, imm: 0)
 end 'emitArm64Displaced'
 
@@ -709,7 +714,7 @@ function emitArm64CheckedDivide(mutates sel Selector, fn ir.IrFunction, ins ir.I
 	let x = vregOf(ir.binLeft(ins))
 	let y = vregOf(ir.binRight(ins))
 	if not ir.binHasFail(ins) 'unchecked'
-		let result = sel.resultOf(ins.dst)
+		let result = sel.resultOf(ins)
 		sel.arm64Instr(Arm64Form.sdivRegReg, a: result, b: x, c: y, aux: 0, imm: 0)
 		return
 	end 'unchecked'
@@ -731,7 +736,7 @@ function emitArm64CompareExchange(mutates sel Selector, fn ir.IrFunction, ins ir
 	let start = ir.compareExchangeArgsStart(ins)
 	sel.copy(arm64PhysReg(target.Arm64Register.x0), src: argAt(fn, start: start, index: 1))
 	sel.arm64Instr(Arm64Form.casalX0, a: argAt(fn, start: start, index: 2), b: argAt(fn, start: start, index: 0), c: noMReg, aux: 0, imm: 0)
-	sel.arm64TakeFrom(ins.dst, r: target.Arm64Register.x0)
+	sel.takeFrom(ins, src: arm64PhysReg(target.Arm64Register.x0))
 end 'emitArm64CompareExchange'
 
 // emitArm64ImportCall calls a function of the system's libraries, whose symbol is slot, which an arm64 executable reaches
@@ -800,7 +805,7 @@ function emitArm64HostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr,
 	let argRegs = wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed) or arm64RegMaskOf(arm64HostCallCode) or arm64RegMaskOf(arm64HostCallStackWords)
 	let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
 	sel.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs))
-	sel.arm64TakeFrom(ins.dst, r: arm64HostResult(sel.system))
+	sel.takeFrom(ins, src: arm64PhysReg(arm64HostResult(sel.system)))
 end 'emitArm64HostCall'
 
 // emitArm64Bounds goes to the failure block of a bounds check where the index is not below the length, unsigned. The
@@ -819,10 +824,10 @@ end 'arm64FrameBoxDisp'
 // emitArm64LoadParam reads a parameter from where the prologue took it.
 function emitArm64LoadParam(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let w = sel.paramWordAtAt(ir.loadParamParam(ins))
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	let first = sel.paramAt(w)
 	sel.copy(result, src: first)
-	if isStringReg(fn, r: ins.dst) 'string'
+	if isStringResult(fn, ins: ins) 'string'
 		let word = sel.paramAt(table.successor(w))
 		let second = sel.secondOf(ins.dst)
 		sel.copy(second, src: word)
@@ -863,7 +868,7 @@ let wordLaneOnes = 0xFFFF as Count
 function emitArm64ShuffleDwords(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let order = ir.vecShuffleDwordsOrder(ins)
 	let x = vregOf(ir.vecShuffleDwordsSrc(ins))
-	let r = sel.resultOf(ins.dst)
+	let r = sel.resultOf(ins)
 	let lane = order and dwordLaneMask
 	if order == lane * broadcastOrder 'broadcast'
 		sel.arm64Instr(Arm64Form.dupVec4SLane, a: r, b: x, c: noMReg, aux: 0, imm: lane as FullRangeInt)
@@ -905,7 +910,7 @@ function emitArm64BlendWords(mutates sel Selector, fn ir.IrFunction, ins ir.Inst
 	let lanes = arm64VectorOfWords(sel, low: low, high: high)
 	let differ = sel.arm64DefineVector(Arm64Form.eorVec16, b: left, c: right)
 	let taken = sel.arm64DefineVector(Arm64Form.andVec16, b: differ, c: lanes)
-	let d = sel.resultOf(ins.dst)
+	let d = sel.resultOf(ins)
 	sel.arm64Instr(Arm64Form.eorVec16, a: d, b: left, c: taken, aux: 0, imm: 0)
 end 'emitArm64BlendWords'
 
@@ -954,7 +959,7 @@ function emitArm64Sha(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, form
 	let start = ir.vecShaArgsStart(ins)
 	if operands == 3 then sel.copy(physOfCount(target.arm64FirstVector), src: argAt(fn, start: start, index: 2))
 	let second = argAt(fn, start: start, index: 1) if operands > 1 else noMReg
-	let d = sel.resultOf(ins.dst)
+	let d = sel.resultOf(ins)
 	sel.arm64Instr(form, a: d, b: argAt(fn, start: start, index: 0), c: second, aux: 0, imm: 0)
 end 'emitArm64Sha'
 

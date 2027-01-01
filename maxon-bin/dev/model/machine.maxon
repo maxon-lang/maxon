@@ -824,8 +824,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.setWord(r, value: ir.bitsOfWord(value))
 	end 'setSigned'
 
-	function setKept(mutates self, r ir.Reg, value Count)
-		if r != ir.noReg then self.setWord(r, value: value)
+	function setKept(mutates self, dst dev.interp.ReturnTarget, value Count)
+		match dst 'target'
+			discard then return
+			write(r) then self.setWord(r, value: value)
+		end 'target'
 	end 'setKept'
 
 	function setFlag(mutates self, r ir.Reg, holds bool)
@@ -1085,13 +1088,21 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// takeResult takes what a call returned into dst, if the IR keeps it: a float from the float result's register, and a
 	// String's second word; and its error into err, if it throws.
-	function takeResult(mutates self, f ir.IrFunction, dst ir.Reg, float bool, err ir.Reg)
-		if dst != ir.noReg 'kept'
-			self.setWord(dst, value: thread.regs.word(resultNumber(float)))
-			if f.kindAt(dst) == ir.IrKind.kindString then self.setLane(dst, lane: 1, value: thread.regs.word(backend.internalSecondResultOf(x64) as Count))
-		end 'kept'
-		if err != ir.noReg then self.setWord(err, value: thread.regs.word(backend.internalErrorOf(x64) as Count))
+	function takeResult(mutates self, f ir.IrFunction, dst dev.interp.ReturnTarget, float bool, err dev.interp.ReturnTarget)
+		match dst 'target'
+			write(r) then self.takeValue(f, dst: r, float: float)
+			discard then break 'target'
+		end 'target'
+		match err 'failure'
+			discard then return
+			write(r) then self.setWord(r, value: thread.regs.word(backend.internalErrorOf(x64) as Count))
+		end 'failure'
 	end 'takeResult'
+
+	function takeValue(mutates self, f ir.IrFunction, dst ir.Reg, float bool)
+		self.setWord(dst, value: thread.regs.word(resultNumber(float)))
+		if f.kindAt(dst) == ir.IrKind.kindString then self.setLane(dst, lane: 1, value: thread.regs.word(backend.internalSecondResultOf(x64) as Count))
+	end 'takeValue'
 
 	function afterCall(mutates self, f ir.IrFunction, consumes after AfterCall)
 		let returned = thread.regs.word(resultNumber(false))
@@ -1120,19 +1131,19 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// behaviourMade fills the record of a message's behaviour, and hands it to the runtime's acquire where the message is not
 	// posted, or to its park, whose answer is the message's result, where the task waits with it, and gives it as the message's
 	// result where it is posted.
-	function behaviourMade(mutates self, f ir.IrFunction, dst ir.Reg, record Count, lowering backend.WhenLowering)
+	function behaviourMade(mutates self, f ir.IrFunction, consumes dst dev.interp.ReturnTarget, record Count, lowering backend.WhenLowering)
 		self.fillBox(f, box: record, stores: lowering.stores, values: lowering.values)
 		match lowering.acquire 'acquire'
 			acquire(call) then self.callLowered(f, call: call, inputs: CallInputs.subject(record), after: AfterCall.nothing)
-			parks(call) then self.callLowered(f, call: call, inputs: CallInputs.subject(record), after: AfterCall.result(dst, float: false, err: ir.noReg))
-			posted then self.setWord(dst, value: record)
+			parks(call) then self.callLowered(f, call: call, inputs: CallInputs.subject(record), after: AfterCall.result(dst, float: false, err: dev.interp.ReturnTarget.discard))
+			posted then self.setKept(dst, value: record)
 		end 'acquire'
 	end 'behaviourMade'
 
 	// coroutineMade takes the green thread the runtime made as the promise, and writes the coroutine's argument words into it, or
 	// into the image that an allocation gives first.
 	function coroutineMade(mutates self, f ir.IrFunction, dst ir.Reg, lowering backend.AsyncLowering)
-		self.takeResult(f, dst: dst, float: false, err: ir.noReg)
+		self.takeValue(f, dst: dst, float: false)
 		match lowering.image 'image'
 			imaged(image) then self.callLowered(f, call: image.alloc.clone(), inputs: CallInputs.box(image.bytes), after: AfterCall.coroutineImaged(dst, lowering: lowering.clone()))
 			direct then self.coroutineStarted(f, promise: self.word(dst), words: self.word(dst), lowering: lowering)
@@ -1170,12 +1181,12 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// frozenTaken takes the frozen value's box, and stores the second word of a String the box holds, which the runtime's
 	// freeze is not passed.
 	function frozenTaken(mutates self, f ir.IrFunction, dst ir.Reg, box Count, value ir.Reg)
-		self.takeResult(f, dst: dst, float: false, err: ir.noReg)
+		self.takeValue(f, dst: dst, float: false)
 		if f.kindAt(value) == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(box, b: backend.frozenSecondWordAt()), value: self.lane(value, lane: 1))
 	end 'frozenTaken'
 
 	// methodReturned takes what a method returned, then frees the box of the interface value it consumed.
-	function methodReturned(mutates self, f ir.IrFunction, dst ir.Reg, float bool, err ir.Reg, iface Count, frees bool)
+	function methodReturned(mutates self, f ir.IrFunction, dst dev.interp.ReturnTarget, float bool, err dev.interp.ReturnTarget, iface Count, frees bool)
 		self.takeResult(f, dst: dst, float: float, err: err)
 		if not frees then return
 		self.callLowered(f, call: backend.freeBoxCall(), inputs: CallInputs.subject(iface), after: AfterCall.nothing)
@@ -1428,7 +1439,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.setWord(x.dst, value: address)
 	end 'visitGlobalAddr'
 
-	function tookAnswer(mutates self, dst ir.Reg) returns bool
+	function tookAnswer(mutates self, dst dev.interp.ReturnTarget) returns bool
 		if thread.resume != Resume.answered then return false
 		if not process.windows.packets.isEmpty() then self.collectedPackets()
 		thread.takesAnswer()
@@ -1437,7 +1448,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'tookAnswer'
 
 	function visitCallImport(mutates self, f ir.IrFunction, x ir.Instr)
-		if self.tookAnswer(x.dst) then return
+		let dst = dev.interp.ReturnTarget.result(x)
+		if self.tookAnswer(dst) then return
 		let name = ir.callImportName(f, x: x)
 		if not linked.windows() 'linux'
 			self.gap(casewords.GapKind.unmodelled, what: "the import {name}, which Linux has none of")
@@ -1452,7 +1464,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			thread.frames.atInstr = table.predecessor(thread.frames.atInstr)
 			return
 		end 'blocked'
-		if not self.halted() then self.setKept(x.dst, value: answer)
+		if not self.halted() then self.setKept(dst, value: answer)
 	end 'visitCallImport'
 
 	// visitSyscall makes the call with its number and words in the registers of the convention, as the native code does, and
@@ -1460,7 +1472,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// delivery decides the call's answer), stays at it, and the thread, run again, takes
 	// the answer that ended the wait (Resume.answered) instead of making the call.
 	function visitSyscall(mutates self, f ir.IrFunction, x ir.Instr)
-		if self.tookAnswer(x.dst) then return
+		let dst = dev.interp.ReturnTarget.result(x)
+		if self.tookAnswer(dst) then return
 		let start = ir.syscallArgsStart(x)
 		var args = Words.create(0)
 		for i in 1 upto ir.syscallArgsCount(x) 'args'
@@ -1473,7 +1486,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			return
 		end 'waits'
 		match answer 'answer'
-			returned(value) then self.syscallAnswered(x.dst, value: value)
+			returned(value) then self.syscallAnswered(dst, value: value)
 			unreturned then return
 		end 'answer'
 	end 'visitSyscall'
@@ -1491,7 +1504,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return self.argWord(f, start: ir.syscallArgsStart(x), at: 0)
 	end 'syscallNumberOf'
 
-	function syscallAnswered(mutates self, dst ir.Reg, value Count)
+	function syscallAnswered(mutates self, dst dev.interp.ReturnTarget, value Count)
 		thread.regs.setWord(syscallResult(), value: value)
 		self.setKept(dst, value: value)
 	end 'syscallAnswered'
@@ -1516,14 +1529,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let address = self.word(ir.atomicAddAddr(x))
 		let old = self.updateFrom(address)
 		self.updateTo(address, value: ir.wrapAdd(old, b: self.word(ir.atomicAddSrc(x))))
-		self.setKept(x.dst, value: old)
+		self.setKept(dev.interp.ReturnTarget.result(x), value: old)
 	end 'visitAtomicAdd'
 
 	function visitAtomicExchange(mutates self, f ir.IrFunction, x ir.Instr)
 		let address = self.word(ir.atomicExchangeAddr(x))
 		let old = self.updateFrom(address)
 		self.updateTo(address, value: self.word(ir.atomicExchangeSrc(x)))
-		self.setKept(x.dst, value: old)
+		self.setKept(dev.interp.ReturnTarget.result(x), value: old)
 	end 'visitAtomicExchange'
 
 	// visitCompareExchange is lock cmpxchg, one step: the word at the address, replaced by the new one where it is the one
@@ -1533,7 +1546,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let address = self.argWord(f, start: start, at: 0)
 		let old = self.updateFrom(address)
 		if old == self.argWord(f, start: start, at: 1) then self.updateTo(address, value: self.argWord(f, start: start, at: 2))
-		self.setKept(x.dst, value: old)
+		self.setKept(dev.interp.ReturnTarget.result(x), value: old)
 	end 'visitCompareExchange'
 
 	// visitTally is one step that orders nothing: arm64's ldaddal to XZR has no acquire, and nothing reads the word. x64's is a locked
@@ -1582,7 +1595,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		for i in 1 upto ir.callCodeArgsCount(x) 'words'
 			args.add(self.argWord(f, start: start, at: i), float: false)
 		end 'words'
-		self.callFrom(self.argWord(f, start: start, at: 0), args: args, after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+		self.callFrom(self.argWord(f, start: start, at: 0), args: args, after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: false, err: dev.interp.ReturnTarget.discard))
 	end 'visitCallCode'
 
 	function visitCallHost(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1594,7 +1607,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let address = self.argWord(f, start: start, at: 0)
 		if linked.windows() 'windows'
 			let answer = self.windowsHostCall(address, args: words)
-			if not self.halted() then self.setKept(x.dst, value: answer)
+			if not self.halted() then self.setKept(dev.interp.ReturnTarget.result(x), value: answer)
 			return
 		end 'windows'
 		if words.count() > backend.conventionArgCount(x64, kind: backend.ConventionKind.host, system: ast.TargetSystem.linux) 'stacked'
@@ -1603,7 +1616,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'stacked'
 		self.passHostWords(address, args: words)
 		let door = self.resolve(ir.rtSymbol(ir.Rt.rtHostCall))
-		if not self.halted() then self.callFrom(door, args: CallWords.new(), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+		if not self.halted() then self.callFrom(door, args: CallWords.new(), after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: false, err: dev.interp.ReturnTarget.discard))
 	end 'visitCallHost'
 
 	function visitCodeAddress(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2007,7 +2020,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'allocate'
 
 	function visitAlloc(mutates self, f ir.IrFunction, x ir.Instr)
-		self.allocate(f, bytes: ir.allocBytes(x), kind: ir.recordBoxKind, ty: ir.allocTy(f, x: x), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+		self.allocate(f, bytes: ir.allocBytes(x), kind: ir.recordBoxKind, ty: ir.allocTy(f, x: x), after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: false, err: dev.interp.ReturnTarget.discard))
 	end 'visitAlloc'
 
 	function visitCall(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2017,14 +2030,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		for i in 0 upto ir.callArgsCount(x) 'args'
 			self.addOperands(args, f: f, start: ir.callArgsStart(x), count: table.successor(i), floats: floats, first: i)
 		end 'args'
-		let err = try ir.callErrReg(x) otherwise ir.noReg
-		self.callFrom(target, args: args, after: AfterCall.result(x.dst, float: ir.callReturnsFloat(x), err: err))
+		let err = dev.interp.ReturnTarget.errorOf(x)
+		self.callFrom(target, args: args, after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: ir.callReturnsFloat(x), err: err))
 	end 'visitCall'
 
 	function visitWhen(mutates self, f ir.IrFunction, x ir.Instr)
 		let lowering = backend.whenLowering(f, ins: x, symbol: program.symbolOf(self.runningLayout().code))
 		let inputs = CallInputs.behaviour(self.word(lowering.serviceRecord), bytes: lowering.bytes)
-		self.callLowered(f, call: lowering.record.clone(), inputs: inputs, after: AfterCall.behaviour(x.dst, lowering: lowering))
+		self.callLowered(f, call: lowering.record.clone(), inputs: inputs, after: AfterCall.behaviour(dev.interp.ReturnTarget.result(x), lowering: lowering))
 	end 'visitWhen'
 
 	function visitAsync(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2085,7 +2098,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function visitCallValue(mutates self, f ir.IrFunction, x ir.Instr)
 		let start = ir.callValueArgsStart(x)
 		let inputs = CallInputs.call(start, count: ir.callValueArgsCount(x), floats: ir.callFloats(f, x: x), held: self.argWord(f, start: start, at: 0))
-		self.callLowered(f, call: backend.callValueCall(), inputs: inputs, after: AfterCall.result(x.dst, float: ir.callReturnsFloat(x), err: ir.noReg))
+		self.callLowered(f, call: backend.callValueCall(), inputs: inputs, after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: ir.callReturnsFloat(x), err: dev.interp.ReturnTarget.discard))
 	end 'visitCallValue'
 
 	function visitBox(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2135,8 +2148,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let call = backend.witnessCall(ir.callWitnessSlot(x), recv: ir.callWitnessRecv(x))
 		let iface = self.argWord(f, start: start, at: 0)
 		let inputs = CallInputs.call(start, count: ir.callWitnessArgsCount(x), floats: ir.callFloats(f, x: x), held: iface)
-		let err = try ir.callWitnessErrReg(x) otherwise ir.noReg
-		self.callLowered(f, call: call, inputs: inputs, after: AfterCall.witness(x.dst, float: ir.callReturnsFloat(x), err: err, iface: iface, frees: call.frees))
+		let err = dev.interp.ReturnTarget.errorOf(x)
+		self.callLowered(f, call: call, inputs: inputs, after: AfterCall.witness(dev.interp.ReturnTarget.result(x), float: ir.callReturnsFloat(x), err: err, iface: iface, frees: call.frees))
 	end 'visitCallWitness'
 
 	function visitIsType(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2222,7 +2235,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// owned keeps the array that the entry of an own gave, in the register and in the slot or the place that the own names.
 	function owned(mutates self, f ir.IrFunction, ins ir.Instr)
-		self.takeResult(f, dst: ins.dst, float: false, err: ir.noReg)
+		self.takeValue(f, dst: ins.dst, float: false)
 		if ins.op == ir.Opcode.opOwnSlot 'slot'
 			let address = self.slotAddress(f, slot: ir.ownSlotSlot(ins))
 			self.storeValue(f, r: ins.dst, address: address)
@@ -2237,7 +2250,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			self.setString(x.dst, bytes: self.word(src), word: self.lane(src, lane: 1))
 			return
 		end 'same'
-		self.callLowered(f, call: backend.typeRoutineCall(self.routineSymbol(backend.RoutineKind.copyRoutine, ty: ir.copyTy(f, x: x))), inputs: CallInputs.value(src), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+		self.callLowered(f, call: backend.typeRoutineCall(self.routineSymbol(backend.RoutineKind.copyRoutine, ty: ir.copyTy(f, x: x))), inputs: CallInputs.value(src), after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: false, err: dev.interp.ReturnTarget.discard))
 	end 'visitCopy'
 
 	// The terminators.
@@ -2313,7 +2326,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			freeze then self.freeze(f, x: x)
 			boxReply(call) then self.boxReply(f, x: x, call: call)
 			boxedString(call) then self.boxedString(f, x: x, call: call)
-			failing(failure) then self.failingCall(f, failure: failure, dst: x.dst)
+			failing(failure) then self.failingCall(f, failure: failure, dst: dev.interp.ReturnTarget.result(x))
 			entry then self.entryCall(f, x: x)
 			inPlace(entry, keeps, size) then self.inPlace(f, x: x, entry: entry, keeps: keeps, size: size)
 		end 'shape'
@@ -2354,7 +2367,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		var args = CallWords.new()
 		args.add(self.argWord(f, start: ir.callRuntimeArgsStart(x), at: 0), float: false)
 		args.add(finish, float: false)
-		self.callFrom(self.resolve(ir.rtSymbol(ir.Rt.rtServiceEnding)), args: args, after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+		self.callFrom(self.resolve(ir.rtSymbol(ir.Rt.rtServiceEnding)), args: args, after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: false, err: dev.interp.ReturnTarget.discard))
 	end 'serviceEnding'
 
 	function freeze(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2365,11 +2378,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function entryCall(mutates self, f ir.IrFunction, x ir.Instr)
 		var args = CallWords.new()
 		self.addOperands(args, f: f, start: ir.callRuntimeArgsStart(x), count: ir.callRuntimeArgsCount(x), floats: table.noArgs, first: 0)
-		self.callFrom(self.resolve(ir.rtSymbol(ir.callRuntimeSymbol(x))), args: args, after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+		self.callFrom(self.resolve(ir.rtSymbol(ir.callRuntimeSymbol(x))), args: args, after: AfterCall.result(dev.interp.ReturnTarget.result(x), float: false, err: dev.interp.ReturnTarget.discard))
 	end 'entryCall'
 
-	function failingCall(mutates self, f ir.IrFunction, failure ir.Index, dst ir.Reg)
-		self.callLowered(f, call: backend.failureCall(), inputs: CallInputs.failure(f.stringAt(failure), message: f.stringAt(ir.failureMessage(failure))), after: AfterCall.result(dst, float: false, err: ir.noReg))
+	function failingCall(mutates self, f ir.IrFunction, failure ir.Index, consumes dst dev.interp.ReturnTarget)
+		self.callLowered(f, call: backend.failureCall(), inputs: CallInputs.failure(f.stringAt(failure), message: f.stringAt(ir.failureMessage(failure))), after: AfterCall.result(dst, float: false, err: dev.interp.ReturnTarget.discard))
 	end 'failingCall'
 
 	// addLiteral adds the two words of a String literal to a call, false where the unit keeps no bytes of it, which ends the run.
@@ -2388,23 +2401,24 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let start = ir.callRuntimeArgsStart(x)
 		let box = self.argWord(f, start: start, at: 0)
 		let index = self.argWord(f, start: start, at: 1)
+		let dst = dev.interp.ReturnTarget.write(x.dst) if keeps else dev.interp.ReturnTarget.discard
 		let done = match entry 'entry'
-			arrayElem gives self.elementIn(box, index: index, bytes: ir.strideOfShift(wordElementShift), keeps: keeps, dst: x.dst)
-			stringsElem gives self.elementIn(box, index: index, bytes: ir.strideOfShift(stringElementShift), keeps: keeps, dst: x.dst)
-			stringsOpen gives self.opened(box, index: index, bytes: ir.strideOfShift(stringElementShift), keeps: keeps, dst: x.dst)
-			recordsElem gives self.elementIn(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
-			recordsOpen gives self.opened(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
-			bytesGet gives self.byteGot(box, index: index, keeps: keeps, dst: x.dst)
+			arrayElem gives self.elementIn(box, index: index, bytes: ir.strideOfShift(wordElementShift), dst: dst)
+			stringsElem gives self.elementIn(box, index: index, bytes: ir.strideOfShift(stringElementShift), dst: dst)
+			stringsOpen gives self.opened(box, index: index, bytes: ir.strideOfShift(stringElementShift), dst: dst)
+			recordsElem gives self.elementIn(box, index: index, bytes: size, dst: dst)
+			recordsOpen gives self.opened(box, index: index, bytes: size, dst: dst)
+			bytesGet gives self.byteGot(box, index: index, dst: dst)
 			arrayInsert gives self.inserted(box, index: index, value: self.argWord(f, start: start, at: 2), width: ir.RawWidth.width64, shift: wordElementShift)
 			arrayInsertSized gives self.inserted(box, index: index, value: self.argWord(f, start: start, at: 2), width: ir.rawWidthOfBytes(size), shift: ir.elementShiftOf(size))
 			bytesInsert gives self.inserted(box, index: index, value: self.argWord(f, start: start, at: 2), width: ir.RawWidth.width8, shift: 0)
 			appendWord gives self.appended(box, word: index, width: size)
-			stringByteAt gives self.stringByteAt(box, word: self.lane(f.argAt(start), lane: 1), index: index, keeps: keeps, dst: x.dst)
+			stringByteAt gives self.stringByteAt(box, word: self.lane(f.argAt(start), lane: 1), index: index, dst: dst)
 		end 'entry'
 		if done or self.halted() then return
 		let failure = ir.callFailure(f, x: x)
 		if failure != ir.noFailure 'failure'
-			self.failingCall(f, failure: failure, dst: x.dst)
+			self.failingCall(f, failure: failure, dst: dev.interp.ReturnTarget.result(x))
 			return
 		end 'failure'
 		self.entryCall(f, x: x)
@@ -2420,10 +2434,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'dataOf'
 
 	// elementIn is whether an index is below the array's length, and if it is, the address of the element, of bytes bytes, there.
-	function elementIn(mutates self, box Count, index Count, bytes Count, keeps bool, dst ir.Reg) returns bool
+	function elementIn(mutates self, box Count, index Count, bytes Count, dst dev.interp.ReturnTarget) returns bool
 		if not self.below(box, index: index) then return false
 		let at = ir.wrapAdd(self.dataOf(box), b: ir.wrapMul(index, b: bytes))
-		if keeps then self.setWord(dst, value: at)
+		self.setKept(dst, value: at)
 		return true
 	end 'elementIn'
 
@@ -2439,21 +2453,21 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// opened opens the room at the end of an array for an element of bytes bytes, which the entry leaves zeroed: an empty String
 	// or a record's words, which a shrink may have left.
-	function opened(mutates self, box Count, index Count, bytes Count, keeps bool, dst ir.Reg) returns bool
+	function opened(mutates self, box Count, index Count, bytes Count, dst dev.interp.ReturnTarget) returns bool
 		let data = try self.pushed(box, index: index) otherwise return false
-		self.openedAt(ir.wrapAdd(data, b: ir.wrapMul(index, b: bytes)), bytes: bytes, keeps: keeps, dst: dst)
+		self.openedAt(ir.wrapAdd(data, b: ir.wrapMul(index, b: bytes)), bytes: bytes, dst: dst)
 		return true
 	end 'opened'
 
-	function openedAt(mutates self, at Count, bytes Count, keeps bool, dst ir.Reg)
+	function openedAt(mutates self, at Count, bytes Count, dst dev.interp.ReturnTarget)
 		self.zeroBytes(at, bytes: bytes)
-		if keeps then self.setWord(dst, value: at)
+		self.setKept(dst, value: at)
 	end 'openedAt'
 
-	function byteGot(mutates self, box Count, index Count, keeps bool, dst ir.Reg) returns bool
+	function byteGot(mutates self, box Count, index Count, dst dev.interp.ReturnTarget) returns bool
 		if not self.below(box, index: index) then return false
 		let byte = self.load(ir.wrapAdd(self.dataOf(box), b: index), width: ir.RawWidth.width8)
-		if keeps then self.setWord(dst, value: byte)
+		self.setKept(dst, value: byte)
 		return true
 	end 'byteGot'
 
@@ -2473,10 +2487,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return true
 	end 'appended'
 
-	function stringByteAt(mutates self, bytes Count, word Count, index Count, keeps bool, dst ir.Reg) returns bool
+	function stringByteAt(mutates self, bytes Count, word Count, index Count, dst dev.interp.ReturnTarget) returns bool
 		if index >= ir.stringLengthOfWord(word) then return false
 		let byte = self.stringByte(bytes, word: word, at: index)
-		if keeps then self.setWord(dst, value: byte)
+		self.setKept(dst, value: byte)
 		return true
 	end 'stringByteAt'
 end 'Machine'

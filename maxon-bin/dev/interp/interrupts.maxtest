@@ -96,14 +96,26 @@ end 'SignalStep'
 
 typealias SignalSteps = Array with SignalStep
 
+union SignalWatchReg
+	unwatched
+	armed(watch ir.Reg)
+
+	function required() returns ir.Reg
+		return match self 'watch'
+			unwatched gives panic("a signal step needs a watch")
+			armed(r) gives r
+		end 'watch'
+	end 'required'
+end 'SignalWatchReg'
+
 // perform does the steps on the process of the handle and the watch, which a step that sends or writes does not read.
-function perform(mutates b Fn, handle ir.Reg, watch ir.Reg, steps SignalSteps)
+function perform(mutates b Fn, handle ir.Reg, watch SignalWatchReg, steps SignalSteps)
 	for step in steps 'steps'
 		match step 'step'
 			send(number) then sendsSelf(b, handle: handle, number: number)
 			say(text) then b.write(text)
-			next(ms) then waitsNext(b, watch: watch, ms: ms)
-			take then takesAll(b, watch: watch)
+			next(ms) then waitsNext(b, watch: watch.required(), ms: ms)
+			take then takesAll(b, watch: watch.required())
 			ignored(number) then asksIgnored(b, number: number)
 			die(number) then _ = ofSignal(b, row: ir.Rt.rtOsDieOfSignal, number: number)
 		end 'step'
@@ -114,7 +126,7 @@ end 'perform'
 function senderMain(mutates p ast.Project, steps SignalSteps) returns ir.IrFunction
 	var b = Fn.main(p)
 	let handle = openSelf(b)
-	perform(b, handle: handle, watch: ir.noReg, steps: steps)
+	perform(b, handle: handle, watch: SignalWatchReg.unwatched, steps: steps)
 	return b.idle()
 end 'senderMain'
 
@@ -125,7 +137,7 @@ function watchedMain(mutates p ast.Project, mask ir.Word, steps SignalSteps) ret
 	let none = b.konst(0)
 	let handle = openSelf(b)
 	let watch = watchOf(b, mask: mask, record: none)
-	perform(b, handle: handle, watch: watch, steps: steps)
+	perform(b, handle: handle, watch: SignalWatchReg.armed(watch), steps: steps)
 	cancelsWatch(b, watch: watch)
 	return b.idle()
 end 'watchedMain'

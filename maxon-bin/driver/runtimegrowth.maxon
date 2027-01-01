@@ -208,7 +208,7 @@ function follow(held HeldCode, mutates found GrowthCheck, rows TableWords, node 
 	for b in 0 upto f.blocks.count() 'blocks'
 		let term = f.blockAt(b).term.clone()
 		if term.kind == ir.TermKind.termBranch then grows = grows or stoppedWord(f, term: term, words: words)
-		if term.kind == ir.TermKind.termRet and ir.retValue(term) != ir.noReg then lends = lends or (wordsOf(words, r: ir.retValue(term)) and sharedWord) != 0
+		if term.kind == ir.TermKind.termRet then lends = lends or (wordsOf(words, r: ir.retValue(term)) and sharedWord) != 0
 	end 'blocks'
 	try found.grows.set(node, value: grows) otherwise panic("driver: a node past the runtime's code")
 	try found.shares.set(node, value: lends) otherwise panic("driver: a node past the runtime's code")
@@ -219,7 +219,7 @@ end 'follow'
 function stoppedWord(f ir.IrFunction, term ir.Term, words GrownWordsList) returns GrownWords
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
-		if x.dst != ir.branchCond(term) then continue 'instrs'
+		if not ir.hasResult(x) or x.dst != ir.branchCond(term) then continue 'instrs'
 		if x.op != ir.Opcode.opCmp then return 0
 		let equal = ir.cmpOp(x) == ir.CmpOp.cmpEq
 		if not equal and ir.cmpOp(x) != ir.CmpOp.cmpNe then return 0
@@ -234,7 +234,8 @@ end 'stoppedWord'
 
 function isSharedAddress(f ir.IrFunction, r ir.Reg) returns bool
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrAt(k).dst == r then return namesShared(f.instrAt(k))
+		let x = f.instrAt(k)
+		if ir.hasResult(x) and x.dst == r then return namesShared(x)
 	end 'instrs'
 	return false
 end 'isSharedAddress'
@@ -255,7 +256,7 @@ function heldWords(held HeldCode, found GrowthCheck, rows TableWords, testing bo
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opStoreSlot then changed = joinWords(slots, at: ir.storeSlotSlot(x), words: wordsOf(words, r: ir.storeSlotSrc(x))) or changed
-			if x.dst == ir.noReg then continue 'instrs'
+			if not ir.hasResult(x) then continue 'instrs'
 			var given = 0 as GrownWords
 			if x.op == ir.Opcode.opLoadParam then given = paramWord(ir.loadParamParam(x))
 			if x.op == ir.Opcode.opLoadSlot then given = table.itemAt(slots, at: ir.loadSlotSlot(x))

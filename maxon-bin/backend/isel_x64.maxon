@@ -125,11 +125,6 @@ extension Selector
 		self.target(chooseAddRegImm(bytes), a: sp, b: sp, c: noMReg, aux: 0, imm: bytes as FullRangeInt)
 	end 'popWords'
 
-	// takeFrom puts what a register holds in dst, if the IR keeps it.
-	function takeFrom(mutates self, dst ir.Reg, r target.X64Register)
-		if dst != ir.noReg then self.copy(vregOf(dst), src: x64PhysReg(r))
-	end 'takeFrom'
-
 	function x64TakeParams(mutates self, f ir.IrFunction)
 		self.placeParams(f)
 		self.takeRegisterParams()
@@ -254,11 +249,11 @@ extension Selector
 		end 'register'
 	end 'x64CompareWith'
 
-	// x64FlagInto sets a byte register by the condition and zero-extends it into dst's.
-	function x64FlagInto(mutates self, dst ir.Reg, cond MCond)
+	// x64FlagInto sets a byte register by the condition and zero-extends it into the result register.
+	function x64FlagInto(mutates self, ins ir.Instr, cond MCond)
 		let flag = self.newTemp()
 		self.emit(newConditional(X64Form.setccReg, cond: cond, a: flag, ref: MRef.none, aux: 0))
-		let result = self.resultOf(dst)
+		let result = self.resultOf(ins)
 		self.target(X64Form.movzxRegReg8, a: result, b: flag, c: noMReg, aux: 0, imm: 0)
 	end 'x64FlagInto'
 
@@ -305,7 +300,7 @@ end 'Selector'
 function emitDivide(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let tests = testsWidth(sel, fn: fn, ins: ins)
 	if not tests and ir.isProvenOverflowFree(ins) 'alone'
-		let given = sel.resultOf(ins.dst)
+		let given = sel.resultOf(ins)
 		sel.divideInto(given, ins: ins, narrow: ir.isProvenNarrowDivision(ins))
 		return
 	end 'alone'
@@ -493,7 +488,7 @@ end 'emitCheckedTruncOfSingle'
 // -2^63 - 1. forms are the conversion and the move of the float's bits, which are lowest for -2^63.
 function truncateChecked(mutates sel Selector, ins ir.Instr, x MReg, forms (X64Form, X64Form), lowest Count)
 	let (convert, moveBits) = forms
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	let done = sel.mir.addBlock()
 	sel.target(convert, a: result, b: x, c: noMReg, aux: 0, imm: 0)
 	let least = sel.constant(ir.wordOfBits(ast.floatSignBit) as FullRangeInt)
@@ -575,7 +570,7 @@ function emitCompareExchange(mutates sel Selector, fn ir.IrFunction, ins ir.Inst
 	sel.copy(x64PhysReg(rax), src: argAt(fn, start: start, index: 1))
 	let aux = try disp as Imm32 otherwise panic("backend: a displacement that fits 32 bits does not")
 	sel.target(X64Form.lockCmpxchgBaseDispReg, a: vregOf(base), b: argAt(fn, start: start, index: 2), c: noMReg, aux: aux, imm: 0)
-	sel.takeFrom(ins.dst, r: rax)
+	sel.takeFrom(ins, src: x64PhysReg(rax))
 end 'emitCompareExchange'
 
 // emitCallHost calls the code at an address, the first of the arguments, by the host convention with the rest, as
@@ -619,7 +614,7 @@ function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, star
 	let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
 	sel.emit(newCall(X64Form.callRel32, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs))
 	sel.popWords(stackWords)
-	sel.takeFrom(ins.dst, r: x64HostResult(sel.system))
+	sel.takeFrom(ins, src: x64PhysReg(x64HostResult(sel.system)))
 end 'emitHostCall'
 
 // emitBounds goes to the failure block of a bounds check where the index is not below the length. The branch ends the
@@ -655,9 +650,9 @@ end 'paramDisp'
 // and one it passes on the stack from the frame.
 function emitLoadParam(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let w = sel.paramWordAtAt(ir.loadParamParam(ins))
-	let result = sel.resultOf(ins.dst)
+	let result = sel.resultOf(ins)
 	loadParamWord(sel, w: w, into: result, float: sel.inXmm(ins.dst))
-	if isStringReg(fn, r: ins.dst) then loadParamWord(sel, w: table.successor(w), into: sel.secondOf(ins.dst), float: false)
+	if isStringResult(fn, ins: ins) then loadParamWord(sel, w: table.successor(w), into: sel.secondOf(ins.dst), float: false)
 end 'emitLoadParam'
 
 // loadParamWord reads the word w of the parameters into a register.
@@ -717,7 +712,7 @@ end 'emitSha256Rounds2'
 // it.
 function emitX64Sha(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, form X64Form)
 	let start = ir.vecShaArgsStart(ins)
-	let d = sel.resultOf(ins.dst)
+	let d = sel.resultOf(ins)
 	sel.target(form, a: d, b: argAt(fn, start: start, index: 0), c: argAt(fn, start: start, index: 1), aux: 0, imm: 0)
 end 'emitX64Sha'
 
@@ -726,14 +721,14 @@ function emitCpuid(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.copy(x64PhysReg(rax), src: vregOf(ir.cpuidLeaf(ins)))
 	sel.copy(x64PhysReg(rcx), src: vregOf(ir.cpuidSubleaf(ins)))
 	sel.target(X64Form.cpuid, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
-	sel.takeFrom(ins.dst, r: cpuidAnswer(ir.cpuidRegister(ins)))
+	sel.takeFrom(ins, src: x64PhysReg(cpuidAnswer(ir.cpuidRegister(ins))))
 end 'emitCpuid'
 
 // emitXgetbv is xgetbv of the register in ecx, whose low word is the answer in eax (edx, the high word, is clobbered).
 function emitXgetbv(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.copy(x64PhysReg(rcx), src: vregOf(ir.xgetbvIndex(ins)))
 	sel.target(X64Form.xgetbv, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
-	sel.takeFrom(ins.dst, r: rax)
+	sel.takeFrom(ins, src: x64PhysReg(rax))
 end 'emitXgetbv'
 
 // cpuidAnswer is the register of cpuid's answer that a number names: eax, ebx, ecx and edx in that order.
