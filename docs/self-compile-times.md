@@ -2565,6 +2565,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 13:01:34 | 87420eff | What one function's bounds say of a type parameter is not told to the next function that asks | 523337 | 8869 | 8375 | 6722 | 22699264 | 1518.7 | 1539.3 | eric-pc x64-windows | Lint +2.1% since 7fbe626b, Instructions +0.85% since 2a3f7832 | 4506 | 128760 | 3.6 | 2.7 | 0.8 | 28622 | — | 249145766252 (index 88.208574, e9dc14e9) |
 | 2027-01-01 13:05:15 | bb19faac | Two landings that each add to the optimization log no longer conflict | 523337 | 8751 | 8081 | 7045 | 22699264 | 1495.2 | 1513.6 | eric-pc x64-windows | Lint +1.3% since 1a23d782, Instructions +0.92% since 2a3f7832 | 4445 | 128760 | 2.5 | 1.4 | 0.2 | 28398 | — | 247869870577 (index 88.265093, e9dc14e9) |
 | 2027-01-01 13:08:03 | e3a88efb | A literal of another shape and a use of a failed type get their diagnostic (#1270) | 523367 | 8858 | 8240 | 6972 | 22700032 | 1497.3 | 1517.1 | eric-pc x64-windows | Lint +0.9% since 1a23d782, Instructions +1.11% since 2a3f7832 | 4441 | 128760 | 0.7 | 1.4 | 0.8 | 28300 | — | 245998722158 (index 88.436794, e9dc14e9) |
+| 2027-01-01 13:23:47 | ec64f84c | A literal at an interface is judged through its conformance, and the fuzzer draws failed types (#1270) | 523431 | 8989 | 8624 | 6591 | 22702528 | 1517.9 | 1538.6 | eric-pc x64-windows | Lint +0.6% since 1a23d782, Instructions +0.92% since 2a3f7832 | 4459 | 128760 | 0.9 | 1.4 | 2.1 | 28209 | — | 248368743050 (index 88.265582, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4331,6 +4332,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 13:01:34 | 87420eff | eric-pc x64-windows | 6 | 46013254 | 10543.3 | 17953 | 1270.9 | 1.996 | 2.29 | 1.85 | — | 30846447 | 1.999 |
 | 2027-01-01 13:05:15 | bb19faac | eric-pc x64-windows | 6 | 46013254 | 10543.3 | 17875 | 1279.8 | 1.996 | 2.32 | 1.85 | — | 30846447 | 1.999 |
 | 2027-01-01 13:08:03 | e3a88efb | eric-pc x64-windows | 6 | 46013254 | 10543.3 | 18203 | 1273.4 | 1.996 | 2.39 | 1.88 | — | 30846447 | 1.999 |
+| 2027-01-01 13:23:47 | ec64f84c | eric-pc x64-windows | 6 | 46013254 | 10543.3 | 17984 | 1272.7 | 1.996 | 2.31 | 1.86 | — | 30846447 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
