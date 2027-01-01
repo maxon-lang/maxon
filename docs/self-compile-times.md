@@ -2507,6 +2507,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 03:06:20 | 924bd7a1 | A built-in that an async call starts takes the words of a record it consumes once | 503941 | 8882 | 7896 | 6687 | 22203072 | 1545.4 | 1579.8 | eric-pc x64-windows | Peak MB +2.8% since 440f6b71, Lint +0.3% since 025a1d15, Instructions +1.78% since 440f6b71 | 4357 | 127895 | 2.2 | 0.8 | 0.1 | 27345 | — | 240834930045 (index 91.112036, 6b006e4d) |
 | 2027-01-01 03:12:55 | 9081b0ef | A side whose values its failure block reads keeps its branch, where the compiler panicked | 504026 | 8607 | 7854 | 6617 | 22203648 | 1545.5 | 1580.3 | eric-pc x64-windows | Peak MB +2.8% since 440f6b71, Lint +0.5% since 025a1d15, Instructions +0.84% since 440f6b71 | 4361 | 127895 | 1.0 | 1.8 | 0.2 | 27396 | — | 238468597966 (index 90.269548, 6b006e4d) |
 | 2027-01-01 03:19:00 | 986a66d4 | The fuzzer and the cases pass a consumed record held in place by every kind of call | 504026 | 8427 | 7822 | 6647 | 22203648 | 1539.1 | 1574.3 | eric-pc x64-windows | Peak MB +2.4% since 440f6b71, Lint +0.1% since 025a1d15, Instructions +0.81% since 440f6b71 | 4369 | 127895 | 9.8 | 0.5 | 0.2 | 27288 | — | 238748175775 (index 90.245915, 6b006e4d) |
+| 2027-01-01 03:27:49 | 385d12a4 | A --sanitize build keeps a read behind the drop of the box it may read | 504203 | 8454 | 7916 | 6652 | 22210240 | 1544.3 | 1576.6 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +0.4% since 025a1d15 | 4359 | 127895 | 1.9 | 0.7 | 0.5 | 27396 | — | 238876573125 (index 89.623670, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4211,6 +4212,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 03:06:20 | 924bd7a1 | eric-pc x64-windows | 6 | 36560894 | 8630.5 | 65015 | 1000.6 | 1.996 | 5.72 | 4.32 | — | 25917538 | 2.001 |
 | 2027-01-01 03:12:55 | 9081b0ef | eric-pc x64-windows | 6 | 36584755 | 8632.2 | 66500 | 999.7 | 1.996 | 5.85 | 4.38 | — | 25933748 | 2.001 |
 | 2027-01-01 03:19:00 | 986a66d4 | eric-pc x64-windows | 6 | 36584755 | 8632.2 | 66203 | 1000.2 | 1.996 | 5.79 | 4.38 | — | 25933748 | 2.001 |
+| 2027-01-01 03:27:49 | 385d12a4 | eric-pc x64-windows | 6 | 36587953 | 8632.4 | 67015 | 1002.8 | 1.996 | 5.77 | 4.33 | — | 25933748 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
