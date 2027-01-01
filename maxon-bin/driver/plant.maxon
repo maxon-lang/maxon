@@ -1,11 +1,15 @@
 // Plant is a defect that a test has a program compiled with (Options.plant). counterPlant and rereadPlant are those that the
-// passes make. Every other is of --sanitize and written into the program's entry function as lowered, before the optimizer and the interpreter's
-// copy of the IR see it, so that a sanitized build and the interpreter meet the same defect.
+// passes make. Every other is of --sanitize and written into the program's entry function as lowered, or for clauseFactPlant into a
+// function of the entry's module, before the optimizer and the interpreter's copy of the IR see it, so that a sanitized build and the
+// interpreter meet the same defect.
 export union Plant
 	accessPlant(kind AccessPlant)
 	heapPlant(kind HeapPlant)
 	freedReadPlant(kind FreedReadPlant)
 	proofPlant(kind ProofPlant)
+	// clauseFactPlant is a wrong fact of the clauses of the first function of the entry's module that has one which can claim 1 more
+	// than it does (ir.ClauseFact.narrowed).
+	clauseFactPlant
 	counterPlant(kind opt.CounterPlant)
 	// A wrong rule of the marks of the reads that register allocation may make again, which the optimizer writes into the code of
 	// every module of the program but the runtime's.
@@ -95,25 +99,34 @@ function rereadPlantOf(options Options, runtime bool) returns opt.RereadPlant
 			heapPlant(_) gives opt.RereadPlant.unplanted
 			freedReadPlant(_) gives opt.RereadPlant.unplanted
 			proofPlant(_) gives opt.RereadPlant.unplanted
+			clauseFactPlant gives opt.RereadPlant.unplanted
 			counterPlant(_) gives opt.RereadPlant.unplanted
 		end 'plant'
 	end 'test'
 end 'rereadPlantOf'
 
-// plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry.
+// plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry, or for
+// clauseFactPlant into a function of that module.
 function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionList, entry String, plant Plant)
-	for i in 0 upto fns.count() 'functions'
-		if ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fns.get(i)) != entry then continue 'functions'
+	var narrowsFact = false
+	for mutates f in fns 'functions'
+		if not isEntry(p, ms: ms, f: f, entry: entry) then continue 'functions'
 		match plant 'plant'
-			accessPlant(kind) then accessPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
-			heapPlant(kind) then heapPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
-			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
-			proofPlant(kind) then proofPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
+			accessPlant(kind) then accessPlantIn(p, ms: ms, f: f, entry: entry, plant: kind)
+			heapPlant(kind) then heapPlantIn(p, ms: ms, f: f, entry: entry, plant: kind)
+			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: f, entry: entry, plant: kind)
+			proofPlant(kind) then proofPlantIn(p, ms: ms, f: f, entry: entry, plant: kind)
+			clauseFactPlant then narrowsFact = true
 			counterPlant(_) then break
 			rereadPlant(_) then break
 		end 'plant'
 	end 'functions'
+	if narrowsFact then clauseFactPlantIn(fns, entry: entry)
 end 'plantIn'
+
+function isEntry(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String) returns bool
+	return ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f) == entry
+end 'isEntry'
 
 function plantInPasses(mutates optimizer opt.Optimizer, plant Plant)
 	match plant 'plant'
@@ -122,6 +135,7 @@ function plantInPasses(mutates optimizer opt.Optimizer, plant Plant)
 		heapPlant or
 		freedReadPlant or
 		proofPlant or
+		clauseFactPlant or
 		// Set beside these (clockedPasses), since the runtime's marks are never planted in (rereadPlantOf).
 		rereadPlant then break
 	end 'plant'
@@ -165,6 +179,18 @@ function proofPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction
 	end 'instrs'
 	panic("driver: {entry} has no operation that the plant {plant.name} marks:\n{irOf(p, ms: ms, f: f)}")
 end 'proofPlantIn'
+
+// clauseFactPlantIn narrows the first fact of fns, the module of entry, that can be.
+function clauseFactPlantIn(mutates fns ir.IrFunctionList, entry String)
+	for i in 0 upto fns.count() 'functions'
+		for k in 0 upto fns.get(i).clauseFacts.count() 'facts'
+			let wrong = try fns.get(i).clauseFacts.get(k).narrowed() otherwise continue 'facts'
+			fns.get(i).clauseFacts.set(k, value: wrong)
+			return
+		end 'facts'
+	end 'functions'
+	panic("driver: the module of {entry} has no function with a fact of a clause that the plant clauseFactPlant narrows")
+end 'clauseFactPlantIn'
 
 // takesProof is whether the Bin x can take the claim of plant: a proof of a division stands only where no check is
 // (ir.verify).

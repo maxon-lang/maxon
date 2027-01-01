@@ -1,0 +1,342 @@
+// What each form of a clause's comparison says of the words that its function is entered with (clauseFactsOf), at which numbers each
+// fact holds, and why a comparison says nothing.
+
+// The declarations of the constants that the clauses of a trial name.
+let fiveConstant = 0 as ast.DeclOrdinal
+
+let wordConstant = 1 as ast.DeclOrdinal
+
+let unmadeConstant = 2 as ast.DeclOrdinal
+
+// The parameters of a trial's function.
+enum TrialParam
+	small
+	other
+	signed
+	natural
+	pattern
+	items
+	text
+	fixed
+	view
+	entries
+	sides
+	still
+	pair
+	holder
+	changed
+	taken
+	ended
+end 'TrialParam'
+
+// ClauseTrial is a function that takes a parameter of each kind a clause names, and no clause yet.
+type ClauseTrial
+	var p as ast.Project
+	var ms as ast.ModuleState
+	var fn as ast.FuncID
+
+	static function make() returns Self
+		var p = irProject()
+		let numbers = NarrowNumbers.of(p)
+		let small = numbers.small
+		let signed = numbers.signed
+		let array = arrayType(p, element: p.builtins.countTy)
+		let pair = plainRecord(p, name: "Pair", fields: [small, signed])
+		let boxed = plainRecord(p, name: "Boxed", fields: [p.builtins.stringTy, small])
+		let holder = plainRecord(p, name: "Holder", fields: [p.builtins.stringTy, pair, boxed, array, small])
+		var entry = interpEntry(p, name: "trial", convs: convs0())
+		for param in TrialParam.allCases 'params'
+			let t = match param 'param'
+				small or
+				other or
+				changed or
+				taken or
+				ended gives small
+				signed gives signed
+				natural or
+				pattern gives p.builtins.countTy
+				items gives array
+				text gives p.builtins.stringTy
+				fixed gives p.builtins.fixedArrayOrigin
+				view gives p.builtins.arrayViewOrigin
+				entries gives p.builtins.tableOrigin
+				sides gives p.builtins.sideTableOrigin
+				still gives p.builtins.frozenOrigin
+				pair gives pair
+				holder gives holder
+			end 'param'
+			let conv = match param 'conv'
+				changed gives ast.Convention.convMutates
+				taken gives ast.Convention.convConsumes
+				ended gives ast.Convention.convDestructs
+				small or
+				other or
+				signed or
+				natural or
+				pattern or
+				items or
+				text or
+				fixed or
+				view or
+				entries or
+				sides or
+				still or
+				pair or
+				holder gives ast.Convention.convLet
+			end 'conv'
+			entry.addParam(ast.ParamSpec.make(param.name, ty: t, conv: conv))
+			entry.paramTypes.push(t)
+		end 'params'
+		let fn = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+		var ms = ast.lendProject(p)
+		return Self{p: p, ms: ms, fn: fn}
+	end 'make'
+
+	// factOf is the fact of `x op y`.
+	function factOf(mutates self, x ast.RequireSide, op String, y ast.RequireSide) returns ClauseFact throws NoClauseFact
+		let term = ast.RequireTerm.make(1, x: x.clone(), op: op.clone(), y: y.clone(), text: "", lineText: "", integers: ast.DeclRefList.create(0), inferred: false)
+		return try clauseFactOf(p, ms: ms, fn: fn, term: term)
+	end 'factOf'
+
+	// said is the fact of `x op y`, or the name of the reason that there is none.
+	function said(mutates self, x ast.RequireSide, op String, y ast.RequireSide) returns String
+		let fact = try self.factOf(x, op: op, y: y) otherwise (reason) 'none'
+			return reason.name.clone()
+		end 'none'
+		return fact.text()
+	end 'said'
+
+	// told is the fact of `x op y`, which must be one.
+	function told(mutates self, x ast.RequireSide, op String, y ast.RequireSide) returns ClauseFact
+		return try self.factOf(x, op: op, y: y) otherwise panic("`x {op} y` gives no fact")
+	end 'told'
+
+	// declare gives the constant ordinal a number from low to high, as the targets have it.
+	function declare(mutates self, ordinal ast.DeclOrdinal, low Count, high Count)
+		var library = thaw(p.stdlib)
+		library.tables = ast.ModuleTables.new()
+		library.tables.setDeclConst(ordinal, value: ast.ConstValue.make(p.builtins.countTy, number: ast.ConstNumber.between(ast.I128.fromCount(low), high: ast.I128.fromCount(high))))
+		p.stdlib = freeze(library)
+	end 'declare'
+
+	function ended(destructs self)
+		var shared = p
+		ast.giveBack(shared, ms: ms)
+	end 'ended'
+end 'ClauseTrial'
+
+// of is the parameter param, moved by by.
+function of(param TrialParam, by FullRangeInt = 0) returns ast.RequireSide
+	var side = ast.RequireSide.placed(ast.RequireRoot.requireParam, param: param.ordinal as Count, ty: ast.noType)
+	side.by = ast.I128.fromInt(by)
+	return side
+end 'of'
+
+function countOf(param TrialParam, by FullRangeInt = 0) returns ast.RequireSide
+	var side = of(param, by: by)
+	side.counted = true
+	return side
+end 'countOf'
+
+function fieldOfParam(param TrialParam, first Count, by FullRangeInt = 0) returns ast.RequireSide
+	var side = of(param, by: by)
+	side.depth = 1
+	side.first = first
+	return side
+end 'fieldOfParam'
+
+function nestedOfParam(param TrialParam, first Count, second Count) returns ast.RequireSide
+	var side = fieldOfParam(param, first: first)
+	side.depth = 2
+	side.second = second
+	return side
+end 'nestedOfParam'
+
+function number(value FullRangeInt) returns ast.RequireSide
+	return ast.RequireSide.literal(ast.I128.fromInt(value))
+end 'number'
+
+function declaredAt(ordinal ast.DeclOrdinal) returns ast.RequireSide
+	return ast.RequireSide.constantNamed(ast.DeclRef.make(diag.stdlibID, ordinal: ordinal))
+end 'declaredAt'
+
+function movedByConstant(consumes side ast.RequireSide, ordinal ast.DeclOrdinal, move ast.RequireMove) returns ast.RequireSide
+	var out = side
+	out.moved = move
+	out.offset = ast.DeclRef.make(diag.stdlibID, ordinal: ordinal)
+	return out
+end 'movedByConstant'
+
+test 'a clause that compares a parameter with a number says the nearest number of its own side'
+	var trial = ClauseTrial.make()
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: number(9)), expected: "p0 <= 9 unsigned", label: "at most")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: number(9)), expected: "p0 <= 8 unsigned", label: "below")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: ">=", y: number(9)), expected: "9 <= p0 unsigned", label: "at least")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: ">", y: number(9)), expected: "10 <= p0 unsigned", label: "above")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "==", y: number(9)), expected: "p0 == 9 unsigned", label: "equal")
+	table.assertEqStr(trial.said(number(9), op: "==", y: of(TrialParam.small)), expected: "9 == p0 unsigned", label: "equal, the number first")
+	table.assertEqStr(trial.said(number(9), op: "<", y: of(TrialParam.small)), expected: "10 <= p0 unsigned", label: "the number below it")
+	table.assertEqStr(trial.said(of(TrialParam.small, by: 3), op: "<=", y: number(9)), expected: "p0 <= 6 unsigned", label: "moved up")
+	table.assertEqStr(trial.said(of(TrialParam.small, by: -3), op: "<", y: number(9)), expected: "p0 <= 11 unsigned", label: "moved down")
+	table.assertEqStr(trial.said(of(TrialParam.signed), op: ">", y: number(-5)), expected: "-4 <= p2 signed", label: "a signed parameter")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: ">", y: number(-1)), expected: "0 <= p0 unsigned", label: "above -1")
+	trial.ended()
+end 'a clause that compares a parameter with a number says the nearest number of its own side'
+
+test 'a clause that compares two places says what is added to the first'
+	var trial = ClauseTrial.make()
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: of(TrialParam.other)), expected: "p0 + 1 <= p1 unsigned", label: "below")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: ">=", y: of(TrialParam.other)), expected: "p1 <= p0 unsigned", label: "at least")
+	table.assertEqStr(trial.said(of(TrialParam.small, by: 3), op: "<=", y: countOf(TrialParam.items)), expected: "p0 + 3 <= p5.length(array) unsigned", label: "room in an array")
+	table.assertEqStr(trial.said(countOf(TrialParam.text), op: ">", y: of(TrialParam.small, by: 2)), expected: "p0 + 3 <= p6.length(string) unsigned", label: "room in a String")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: of(TrialParam.other, by: -4)), expected: "p0 + 4 <= p1 unsigned", label: "a number taken from the second")
+	table.assertEqStr(trial.said(of(TrialParam.small, by: -1), op: "<", y: of(TrialParam.other)), expected: "p0 <= p1 unsigned", label: "1 taken from the first of a strict comparison")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "==", y: of(TrialParam.other, by: 2)), expected: "p1 + 2 == p0 unsigned", label: "equal, the second moved")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: of(TrialParam.signed)), expected: "p0 <= p2 signed", label: "a signed side beside one that is the same either way")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: of(TrialParam.natural)), expected: "p0 <= p3 unsigned", label: "a side past i64.max beside one that is the same either way")
+	trial.ended()
+end 'a clause that compares two places says what is added to the first'
+
+test 'a clause that names a field says where the code reads it'
+	var trial = ClauseTrial.make()
+	table.assertEqStr(trial.said(fieldOfParam(TrialParam.pair, first: 0), op: "<=", y: number(9)), expected: "p12@0 <= 9 unsigned", label: "a field of a record held in place")
+	table.assertEqStr(trial.said(fieldOfParam(TrialParam.pair, first: 1), op: "<=", y: number(9)), expected: "p12@2 <= 9 signed", label: "a signed field")
+	table.assertEqStr(trial.said(fieldOfParam(TrialParam.holder, first: 4, by: 1), op: "<=", y: countOf(TrialParam.items)), expected: "p13@40 + 1 <= p5.length(array) unsigned", label: "a field of a box")
+	table.assertEqStr(trial.said(nestedOfParam(TrialParam.holder, first: 1, second: 1), op: "<", y: number(9)), expected: "p13+16@2 <= 8 signed", label: "a field of a record among its holder's own words")
+	table.assertEqStr(trial.said(nestedOfParam(TrialParam.holder, first: 2, second: 1), op: "<", y: number(9)), expected: "p13@24@16 <= 8 unsigned", label: "a field of a record in a box of its own")
+	trial.ended()
+end 'a clause that names a field says where the code reads it'
+
+test 'a clause that names a constant says its number'
+	var trial = ClauseTrial.make()
+	trial.declare(fiveConstant, low: 5, high: 5)
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: declaredAt(fiveConstant)), expected: "p0 <= 5 unsigned", label: "a constant")
+	table.assertEqStr(trial.said(movedByConstant(of(TrialParam.small), ordinal: fiveConstant, move: ast.RequireMove.moveUp), op: "<=", y: countOf(TrialParam.items)), expected: "p0 + 5 <= p5.length(array) unsigned", label: "a place moved up by a constant")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: movedByConstant(countOf(TrialParam.items), ordinal: fiveConstant, move: ast.RequireMove.moveDown)), expected: "p0 + 5 <= p5.length(array) unsigned", label: "a place moved down by a constant")
+	trial.declare(wordConstant, low: 5, high: 9)
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: declaredAt(wordConstant)), expected: NoClauseFact.manyValued.name, label: "a constant with another number on another target")
+	table.assertEqStr(trial.said(movedByConstant(of(TrialParam.small), ordinal: wordConstant, move: ast.RequireMove.moveUp), op: "<=", y: number(9)), expected: NoClauseFact.manyValued.name, label: "a place moved by such a constant")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: declaredAt(unmadeConstant)), expected: NoClauseFact.untyped.name, label: "a constant that an error left with no value")
+	trial.ended()
+end 'a clause that names a constant says its number'
+
+test 'a comparison whose sides the code may change, reads in two ways or reads by no one instruction says nothing'
+	var trial = ClauseTrial.make()
+	table.assertEqStr(trial.said(number(1), op: "<", y: number(2)), expected: NoClauseFact.constantsAlone.name, label: "two numbers")
+	for param in [TrialParam.changed, TrialParam.taken, TrialParam.ended] 'roots'
+		table.assertEqStr(trial.said(of(param), op: "<", y: number(2)), expected: NoClauseFact.changedRoot.name, label: "a parameter that the function is given as {param.name}")
+	end 'roots'
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: of(TrialParam.changed)), expected: NoClauseFact.changedRoot.name, label: "such a parameter on the other side")
+	table.assertEqStr(trial.said(countOf(TrialParam.still), op: ">", y: number(2)), expected: NoClauseFact.frozenRoot.name, label: "a frozen value")
+	for param in [TrialParam.fixed, TrialParam.view, TrialParam.entries, TrialParam.sides] 'counts'
+		table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: countOf(param)), expected: NoClauseFact.unmeasured.name, label: "the count of {param.name}")
+	end 'counts'
+	var countOfField = fieldOfParam(TrialParam.holder, first: 3)
+	countOfField.counted = true
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<", y: countOfField), expected: NoClauseFact.countOfField.name, label: "the count of a field")
+	table.assertEqStr(trial.said(of(TrialParam.signed), op: "<", y: of(TrialParam.natural)), expected: NoClauseFact.mixedSigns.name, label: "a signed word beside an unsigned one")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: "<=", y: of(TrialParam.other, by: 1)), expected: NoClauseFact.heldBack.name, label: "a number added to the second")
+	table.assertEqStr(trial.said(of(TrialParam.small), op: ">=", y: number(-1)), expected: NoClauseFact.pastWord.name, label: "a negative number beside an unsigned word")
+	trial.ended()
+end 'a comparison whose sides the code may change, reads in two ways or reads by no one instruction says nothing'
+
+test 'a fact holds of exactly the words whose numbers compare so, at 0, at the largest word and where the sum is past it'
+	var trial = ClauseTrial.make()
+	let room = trial.told(of(TrialParam.natural, by: 2), op: "<=", y: of(TrialParam.pattern))
+	let largest = wordOfBits(allBits)
+	if not room.holds(0, ofRight: 2) or room.holds(0, ofRight: 1) then panic("0 + 2 is at most 2 and not at most 1")
+	if not room.holds(wordOfBits(allBits - 2), ofRight: largest) then panic("the largest word less 2 and 2 is at most the largest word")
+	if room.holds(wordOfBits(allBits - 1), ofRight: largest) or room.holds(largest, ofRight: 1) or room.holds(largest, ofRight: largest) then panic("a sum past the largest word wrapped")
+	let equal = trial.told(of(TrialParam.natural, by: 2), op: "==", y: of(TrialParam.pattern))
+	if not equal.holds(3, ofRight: 5) or equal.holds(largest, ofRight: 1) then panic("3 + 2 is 5, and the largest word and 2 is not 1")
+	let signed = trial.told(of(TrialParam.signed, by: 1), op: "<=", y: of(TrialParam.small))
+	if not signed.holds(-1, ofRight: 0) or signed.holds(0, ofRight: 0) or signed.holds(maxWord, ofRight: minWord) then panic("a signed fact reads a word as unsigned, or its sum wraps")
+	let top = trial.told(of(TrialParam.natural), op: "<", y: ast.RequireSide.literal(ast.I128.u64Max()))
+	table.assertEqStr(top.text(), expected: "p3 <= 18446744073709551614 unsigned", label: "below the largest word")
+	if top.holds(largest, ofRight: wordOfBits(allBits - 1)) then panic("the largest word is at most the one before it")
+	table.assertEqStr(trial.said(of(TrialParam.natural), op: ">", y: ast.RequireSide.literal(ast.I128.u64Max())), expected: NoClauseFact.pastWord.name, label: "above the largest word, which no word is")
+	let least = trial.told(of(TrialParam.signed), op: ">=", y: ast.RequireSide.literal(ast.I128.i64Min()))
+	table.assertEqStr(least.text(), expected: "-9223372036854775808 <= p2 signed", label: "the least signed word")
+	table.assertEqStr(trial.said(of(TrialParam.signed), op: "<", y: ast.RequireSide.literal(ast.I128.i64Min())), expected: NoClauseFact.pastWord.name, label: "below the least signed word")
+	trial.ended()
+end 'a fact holds of exactly the words whose numbers compare so, at 0, at the largest word and where the sum is past it'
+
+test 'a narrowed fact claims 1 more than the fact it is made from'
+	var trial = ClauseTrial.make()
+	let most = try trial.told(of(TrialParam.small), op: "<=", y: number(9)).narrowed() otherwise panic("no number is 1 below 9")
+	table.assertEqStr(most.text(), expected: "p0 <= 8 unsigned", label: "a number on the right")
+	let least = try trial.told(of(TrialParam.small), op: ">=", y: number(9)).narrowed() otherwise panic("no number is 1 above 9")
+	table.assertEqStr(least.text(), expected: "10 <= p0 unsigned", label: "a number on the left")
+	let places = try trial.told(of(TrialParam.small), op: "<", y: of(TrialParam.other)).narrowed() otherwise panic("nothing is added to 1")
+	table.assertEqStr(places.text(), expected: "p0 + 2 <= p1 unsigned", label: "two places")
+	let none = trial.told(of(TrialParam.small), op: "<=", y: number(0))
+	if let past = try none.narrowed() 'past'
+		panic("a fact of 0 is narrowed to {past.text()}")
+	end 'past'
+	trial.ended()
+end 'a narrowed fact claims 1 more than the fact it is made from'
+
+test 'the verifier refuses facts that the clauses do not say, facts in a body, and the address of a function with a clause'
+	var p = irProject()
+	var stated = interpEntry(p, name: "stated", convs: [ast.Convention.convLet])
+	stated.preconditions.push(ast.RequireTerm.make(1, x: of(TrialParam.small), op: "<=", y: number(9), text: "", lineText: "", integers: ast.DeclRefList.create(0), inferred: false))
+	let fn = ast.makeFunc(p, module: 0 as diag.ModuleID, f: stated)
+	let plain = interpFunction(p, name: "plain", convs: [ast.Convention.convLet])
+	var ms = ast.lendProject(p)
+	var f = IrFunction.new(fn, name: "stated", paramCount: 1)
+	expectClauseFault(p, ms: ms, f: f, fragment: "where its clauses say\n    p0 <= 9 unsigned", label: "facts left out")
+	f.clauseFacts = clauseFactsOf(p, ms: ms, fn: fn)
+	let faults = clauseFaults(p, ms: ms, f: f)
+	if not faults.isEmpty() then panic("the verifier refuses what the lowering makes: {faults.joined(separator: "\n")}")
+	let made = try f.clauseFacts.get(0) otherwise panic("the clause gives no fact")
+	f.clauseFacts = [try made.narrowed() otherwise panic("no number is 1 below 9")]
+	expectClauseFault(p, ms: ms, f: f, fragment: "holds the facts\n    p0 <= 8 unsigned\nwhere its clauses say\n    p0 <= 9 unsigned", label: "a narrowed fact")
+	var none = IrFunction.new(plain, name: "plain", paramCount: 1)
+	none.clauseFacts = clauseFactsOf(p, ms: ms, fn: fn)
+	expectClauseFault(p, ms: ms, f: none, fragment: "holds the facts\n    p0 <= 9 unsigned", label: "a fact of a function that states no clause")
+	none.clauseFacts.clear()
+	var body = IrFunction.new(plain, name: "plain.body", paramCount: 1)
+	body.clauseFacts = clauseFactsOf(p, ms: ms, fn: fn)
+	none.bodies.push(body)
+	expectClauseFault(p, ms: ms, f: none, fragment: "a body in it holds facts of a clause", label: "a fact in a body")
+	none.bodies.clear()
+	let at = none.newFormReg(RegForm.code)
+	none.callees.push(fn)
+	none.instrs.push(newCodeAddress(at, callee: 0))
+	expectClauseFault(p, ms: ms, f: none, fragment: "instruction 0 takes the address of", label: "the address of the code")
+	none.instrs.clear()
+	let value = none.newReg(IrKind.kindManaged)
+	none.instrs.push(newFuncValue(value, callee: 0))
+	expectClauseFault(p, ms: ms, f: none, fragment: "instruction 0 takes the address of", label: "a function value")
+	ast.giveBack(p, ms: ms)
+end 'the verifier refuses facts that the clauses do not say, facts in a body, and the address of a function with a clause'
+
+function expectClauseFault(p ast.Project, mutates ms ast.ModuleState, f IrFunction, fragment String, label String)
+	let faults = clauseFaults(p, ms: ms, f: f)
+	if faults.count() != 1 then panic("{label}: the verifier finds {faults.count()} faults: {faults.joined(separator: "\n")}")
+	let said = faults.joined(separator: "")
+	if not table.contains(said, fragment: fragment) then panic("{label}: the verifier says\n{said}\nand not '{fragment}'")
+end 'expectClauseFault'
+
+test 'the digest of a function tells each part of a fact apart, and its text writes each fact below its head'
+	var p = irProject()
+	var f = IrFunction.new(interpFunction(p, name: "outer", convs: [ast.Convention.convLet]), name: "outer", paramCount: 1)
+	let word = ClauseSide.parameter(0)
+	let bound = ClauseSide.constant(9)
+	var facts = [ClauseFact.of(word, above: 0, compares: ClauseCompare.atMost, right: bound, readsUnsigned: true), ClauseFact.of(word, above: 0, compares: ClauseCompare.atMost, right: ClauseSide.constant(8), readsUnsigned: true), ClauseFact.of(word, above: 1, compares: ClauseCompare.atMost, right: bound, readsUnsigned: true), ClauseFact.of(word, above: 0, compares: ClauseCompare.equal, right: bound, readsUnsigned: true), ClauseFact.of(word, above: 0, compares: ClauseCompare.atMost, right: bound, readsUnsigned: false)] as ClauseFactList
+	for side in [ClauseSide.parameter(1), ClauseSide.length(1, of: Collection.collectionArray), ClauseSide.length(1, of: Collection.collectionString), ClauseSide.field(1, offset: 8), ClauseSide.nested(1, outer: ClauseStep.addressed(8), offset: 8), ClauseSide.nested(1, outer: ClauseStep.loaded(8), offset: 8), ClauseSide.nested(1, outer: ClauseStep.loaded(16), offset: 8)] 'sides'
+		facts.push(ClauseFact.of(side, above: 0, compares: ClauseCompare.atMost, right: bound, readsUnsigned: true))
+	end 'sides'
+	let ms = ast.ModuleState.ofFinished()
+	var digests = [digestOfIr(p, ms: ms, f: f)] as Array with table.Digest
+	for fact in facts 'facts'
+		f.clauseFacts = [fact.clone()]
+		let digest = digestOfIr(p, ms: ms, f: f)
+		for other in digests 'others'
+			if digest.equals(other) then panic("the digest does not tell {fact.text()} from another fact or from none")
+		end 'others'
+		digests.push(digest)
+	end 'facts'
+	f.clauseFacts = [ClauseFact.of(word, above: 0, compares: ClauseCompare.atMost, right: bound, readsUnsigned: true)]
+	expectIrOf("the text of a function with a fact", p: p, f: f, want: ["function outer params 1", "  clause p0 <= 9 unsigned", ""])
+end 'the digest of a function tells each part of a fact apart, and its text writes each fact below its head'

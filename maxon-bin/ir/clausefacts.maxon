@@ -1,0 +1,334 @@
+// What the `requires` clauses of a function say of the words that it is entered with, as data beside its code. Every call proved the
+// clauses, so each fact holds at the entry; and a parameter that the function is only lent does not change before it returns, so the
+// fact holds of every later read of its sides too. A fact is no instruction: nothing computes it, and a pass that reads none of them
+// sees the function as it is without them.
+
+// ClauseCompare is how the sides of a fact compare: a strict comparison is the `<=` of the next number.
+export enum ClauseCompare
+	atMost
+	equal
+end 'ClauseCompare'
+
+// ClauseStep is the first of the two reads that lead to a field of a field: the address of a record that lies among its holder's own
+// words (FieldAddr), or the word that holds its box (LoadField), each at the byte offset.
+export union ClauseStep
+	addressed(offset Count)
+	loaded(offset Count)
+end 'ClauseStep'
+
+// ClauseSide is what a fact compares, each as the function's code reads it: a word of its own, the parameter word word (LoadParam), the
+// count of the collection that one holds (Length), or a number in the record that one holds or is the address of (LoadField).
+export union ClauseSide
+	constant(value Word)
+	parameter(word Count)
+	length(word Count, of Collection)
+	field(word Count, offset Count)
+	nested(word Count, outer ClauseStep, offset Count)
+end 'ClauseSide'
+
+// ClauseFact is `left + above <= right`, or `==`, of the numbers that the two words are, both read as unsigned where readsUnsigned says
+// so and as signed otherwise. The sum is exact and not a word's: it never wraps, so above is added in more than 64 bits. At most one
+// side is a constant, and above is 0 beside one.
+export type ClauseFact
+	export var left as ClauseSide
+	export var above as Count
+	export var compares as ClauseCompare
+	export var right as ClauseSide
+	export var readsUnsigned as bool
+
+	static function of(left ClauseSide, above Count, compares ClauseCompare, right ClauseSide, readsUnsigned bool) returns Self
+		return Self{left: left.clone(), above: above, compares: compares, right: right.clone(), readsUnsigned: readsUnsigned}
+	end 'of'
+
+	// holds is whether the fact is true of the words left and right.
+	export function holds(ofLeft Word, ofRight Word) returns bool
+		let sum = clauseNumber(ofLeft, unsigned: readsUnsigned).add(ast.I128.fromCount(above))
+		let bound = clauseNumber(ofRight, unsigned: readsUnsigned)
+		return match compares 'compares'
+			atMost gives sum.le(bound)
+			equal gives sum.eq(bound)
+		end 'compares'
+	end 'holds'
+
+	export function text() returns String
+		let moved = "" if above == 0 else " + {above}"
+		let compare = "<=" if compares == ClauseCompare.atMost else "=="
+		let reading = "unsigned" if readsUnsigned else "signed"
+		return "{sideText(left, unsigned: readsUnsigned)}{moved} {compare} {sideText(right, unsigned: readsUnsigned)} {reading}"
+	end 'text'
+
+	// narrowed is the fact that claims 1 more than this one does, by its constant or by what it adds: the plant of a wrong fact. It
+	// misses where no word is left for the constant.
+	export function narrowed() returns ClauseFact throws Miss
+		var out = self.clone()
+		if let value = try constantOf(left) 'left'
+			out.left = ClauseSide.constant(try clauseWord(clauseNumber(value, unsigned: readsUnsigned).add(ast.I128.one()), unsigned: readsUnsigned))
+		end 'left' else if let value = try constantOf(right) 'right'
+			out.right = ClauseSide.constant(try clauseWord(clauseNumber(value, unsigned: readsUnsigned).sub(ast.I128.one()), unsigned: readsUnsigned))
+		end 'right' else 'places'
+			out.above = try above + 1 otherwise throw Miss.notFound
+		end 'places'
+		return out
+	end 'narrowed'
+end 'ClauseFact'
+
+export typealias ClauseFactList = Array with ClauseFact
+
+function constantOf(side ClauseSide) returns Word throws Miss
+	return match side 'side'
+		constant(value) gives value
+		parameter or
+		length or
+		field or
+		nested throws Miss.notFound
+	end 'side'
+end 'constantOf'
+
+// clauseNumber is the number that the word is, read as unsigned or as signed.
+function clauseNumber(word Word, unsigned bool) returns ast.I128
+	return ast.I128.fromCount(bitsOfWord(word)) if unsigned else ast.I128.fromInt(word as FullRangeInt)
+end 'clauseNumber'
+
+// clauseWord is the word that the number is, read so. It misses where no word is it.
+function clauseWord(number ast.I128, unsigned bool) returns Word throws Miss
+	if not (number.fitsU64() if unsigned else number.fitsI64()) then throw Miss.notFound
+	return wordOf(number)
+end 'clauseWord'
+
+function sideText(side ClauseSide, unsigned bool) returns String
+	return match side 'side'
+		constant(value) gives clauseNumber(value, unsigned: unsigned).toString()
+		parameter(word) gives "p{word}"
+		length(word, of) gives "p{word}.length({collectionText(of)})"
+		field(word, offset) gives "p{word}@{offset}"
+		nested(word, outer, offset) gives "p{word}{stepText(outer)}@{offset}"
+	end 'side'
+end 'sideText'
+
+function stepText(step ClauseStep) returns String
+	return match step 'step'
+		addressed(offset) gives "+{offset}"
+		loaded(offset) gives "@{offset}"
+	end 'step'
+end 'stepText'
+
+// NoClauseFact is why a comparison of a clause gives no fact.
+enum NoClauseFact implements Error
+	// untyped is one that compares no numbers, which an error reported already explains.
+	untyped
+	// manyValued is one with a constant that has another value on another target.
+	manyValued
+	// constantsAlone is one of two constants, which says nothing of a word.
+	constantsAlone
+	// changedRoot is a side of a parameter or a receiver that the function may change or give away.
+	changedRoot
+	// frozenRoot is a side of a frozen value, which is read through its box and not where it lies.
+	frozenRoot
+	// unmeasured is the count of a collection that no one read gives: a Table's, a SideTable's, an ArrayView's or a FixedArray's.
+	unmeasured
+	// countOfField is the count of a collection in a field.
+	countOfField
+	// mixedSigns is one of two sides of which one is read as a signed word and the other as an unsigned one.
+	mixedSigns
+	// pastWord is one with a constant that no word of the other side's reading is: every word meets it, or no word does.
+	pastWord
+	// farApart is one of two places with a distance between them that is past 64 bits.
+	farApart
+	// heldBack is `x <= y + c` of two places and a c above 0, where c would be taken from x, which may be below it.
+	heldBack
+end 'NoClauseFact'
+
+// ClauseReading is how the words of a side are read: one whose numbers all lie from 0 to i64.max is the same read either way.
+enum ClauseReading
+	eitherWay
+	signed
+	unsigned
+end 'ClauseReading'
+
+// PlacedSide is the side of a comparison that is a place, without what the clause moves it by.
+type PlacedSide
+	var side as ClauseSide
+	var reading as ClauseReading
+
+	static function of(consumes side ClauseSide, reading ClauseReading) returns Self
+		return Self{side: side, reading: reading}
+	end 'of'
+
+	// besideNumber is the fact that the side compares with number, which is its left side where numberFirst says so.
+	function besideNumber(number ast.I128, numberFirst bool, compares ClauseCompare) returns ClauseFact throws NoClauseFact
+		let unsigned = reading != ClauseReading.signed
+		let bound = ClauseSide.constant(try clauseWord(number, unsigned: unsigned) otherwise throw NoClauseFact.pastWord)
+		if numberFirst then return ClauseFact.of(bound, above: 0, compares: compares, right: side, readsUnsigned: unsigned)
+		return ClauseFact.of(side, above: 0, compares: compares, right: bound, readsUnsigned: unsigned)
+	end 'besideNumber'
+end 'PlacedSide'
+
+// clauseFactsOf is what the clauses of fn, or of the generic function that fn is an instance of, say of the words that fn is entered
+// with. It is the one maker of a function's facts: what the lowering puts beside the code, the verifier compares with it.
+function clauseFactsOf(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns ClauseFactList
+	var facts = ClauseFactList.create(0)
+	if not ast.statesPrecondition(p, ms: ms, f: fn) then return facts
+	let origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
+	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).preconditions.clone()
+	for term in terms 'terms'
+		let fact = try clauseFactOf(p, ms: ms, fn: fn, term: term) otherwise continue 'terms'
+		facts.push(fact)
+	end 'terms'
+	return facts
+end 'clauseFactsOf'
+
+// clauseFactOf is what the comparison term, of the clauses of fn, says of the words that fn is entered with.
+function clauseFactOf(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, term ast.RequireTerm) returns ClauseFact throws NoClauseFact
+	if ast.termTyping(p, ms: ms, term: term) != ast.TermTyping.numbers then throw NoClauseFact.untyped
+	return match term.op 'op'
+		"<=" gives try comparedFact(p, ms: ms, fn: fn, low: term.x, high: term.y, apart: ast.I128.zero(), compares: ClauseCompare.atMost)
+		">=" gives try comparedFact(p, ms: ms, fn: fn, low: term.y, high: term.x, apart: ast.I128.zero(), compares: ClauseCompare.atMost)
+		"<" gives try comparedFact(p, ms: ms, fn: fn, low: term.x, high: term.y, apart: ast.I128.one(), compares: ClauseCompare.atMost)
+		">" gives try comparedFact(p, ms: ms, fn: fn, low: term.y, high: term.x, apart: ast.I128.one(), compares: ClauseCompare.atMost)
+		"==" gives try comparedFact(p, ms: ms, fn: fn, low: term.x, high: term.y, apart: ast.I128.zero(), compares: ClauseCompare.equal)
+		default gives panic("ir: a clause compares with '{term.op}'")
+	end 'op'
+end 'clauseFactOf'
+
+// comparedFact is `low + apart` compared with high, with every constant on one side.
+function comparedFact(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, low ast.RequireSide, high ast.RequireSide, apart ast.I128, compares ClauseCompare) returns ClauseFact throws NoClauseFact
+	if not low.isPlace() and not high.isPlace() then throw NoClauseFact.constantsAlone
+	let lowMove = (try movedBy(p, ms: ms, side: low)).add(apart)
+	let highMove = try movedBy(p, ms: ms, side: high)
+	if not high.isPlace() 'below'
+		let place = try placedSide(p, ms: ms, fn: fn, side: low)
+		return try place.besideNumber(highMove.sub(lowMove), numberFirst: false, compares: compares)
+	end 'below'
+	let right = try placedSide(p, ms: ms, fn: fn, side: high)
+	if not low.isPlace() then return try right.besideNumber(lowMove.sub(highMove), numberFirst: true, compares: compares)
+	let left = try placedSide(p, ms: ms, fn: fn, side: low)
+	let unsigned = (try readTogether(left.reading, other: right.reading)) != ClauseReading.signed
+	let above = lowMove.sub(highMove)
+	let distance = above.neg() if above.isNeg() else above.clone()
+	if not distance.fitsU64() then throw NoClauseFact.farApart
+	if not above.isNeg() then return ClauseFact.of(left.side, above: distance.lo, compares: compares, right: right.side, readsUnsigned: unsigned)
+	return match compares 'compares'
+		atMost throws NoClauseFact.heldBack
+		equal gives ClauseFact.of(right.side, above: distance.lo, compares: compares, right: left.side, readsUnsigned: unsigned)
+	end 'compares'
+end 'comparedFact'
+
+// movedBy is the number that a constant side is, and for a place how far it is moved.
+function movedBy(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns ast.I128 throws NoClauseFact
+	if side.isPlace() then return try ast.sideMove(p, ms: ms, side: side) otherwise throw NoClauseFact.manyValued
+	return try ast.constantSideValue(p, ms: ms, side: side) otherwise throw NoClauseFact.manyValued
+end 'movedBy'
+
+// readTogether is how two sides beside each other are read.
+function readTogether(reading ClauseReading, other ClauseReading) returns ClauseReading throws NoClauseFact
+	if reading == other or other == ClauseReading.eitherWay then return reading
+	if reading == ClauseReading.eitherWay then return other
+	throw NoClauseFact.mixedSigns
+end 'readTogether'
+
+// placedSide is the place that side names, as fn is given it: the types are the instance's, where the side holds its origin's.
+function placedSide(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, side ast.RequireSide) returns PlacedSide throws NoClauseFact
+	let word = wordOfRoot(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), side: side)
+	let (conv, root) = try wordValue(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), word: word) otherwise panic("ir: a clause names the parameter word {word}, which the function does not take")
+	match conv 'conv'
+		convLet then break 'conv'
+		convMutates or
+		convConsumes or
+		convDestructs then throw NoClauseFact.changedRoot
+	end 'conv'
+	if ast.typeKind(ms.types, reads: p.types, t: root) == ast.TypeKind.builtinFrozen then throw NoClauseFact.frozenRoot
+	if side.counted 'counted'
+		if side.depth != 0 then throw NoClauseFact.countOfField
+		return PlacedSide.of(ClauseSide.length(word, of: try countedAs(p, ms: ms, t: root)), reading: ClauseReading.eitherWay)
+	end 'counted'
+	if side.depth == 0 then return PlacedSide.of(ClauseSide.parameter(word), reading: readingOf(p, ms: ms, t: root))
+	let first = ast.fieldType(ms.types, reads: p.types, owner: root, index: side.first)
+	let offset = recordFieldOffset(p, tt: ms.types, owner: root, index: side.first)
+	if side.depth == 1 then return PlacedSide.of(ClauseSide.field(word, offset: offset), reading: readingOf(p, ms: ms, t: first))
+	if ast.typeKind(ms.types, reads: p.types, t: first) == ast.TypeKind.builtinFrozen then throw NoClauseFact.frozenRoot
+	let step = match partHolding(p, ms: ms, owner: root, index: side.first) 'holding'
+		inPlace gives ClauseStep.addressed(offset)
+		box gives ClauseStep.loaded(offset)
+		word or
+		text or
+		tagged or
+		address or
+		packed gives panic("ir: a clause names a field of a field that holds no record")
+	end 'holding'
+	let second = ast.fieldType(ms.types, reads: p.types, owner: first, index: side.second)
+	return PlacedSide.of(ClauseSide.nested(word, outer: step, offset: recordFieldOffset(p, tt: ms.types, owner: first, index: side.second)), reading: readingOf(p, ms: ms, t: second))
+end 'placedSide'
+
+// wordOfRoot is the parameter word of entry that holds what side starts from.
+function wordOfRoot(entry ast.FuncEntry, side ast.RequireSide) returns Count
+	return match side.root 'root'
+		requireReceiver gives 0
+		requireParam gives try ast.leadingParams(entry) + side.param otherwise panic("ir: a parameter past memory")
+		requireLiteral or
+		requireConstant gives panic("ir: a constant of a clause is no parameter's")
+	end 'root'
+end 'wordOfRoot'
+
+// countedAs is the collection that a value of the type t is for the read of its count (Length).
+function countedAs(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Collection throws NoClauseFact
+	if not ast.isMeasuredType(p, ms: ms, t: t) then panic("ir: a clause counts a {ast.typeName(ms.types, reads: p.types, t: t)}, which has no count")
+	let content = ast.contentType(ms.types, reads: p.types, t: t)
+	if content == p.builtins.stringTy then return Collection.collectionString
+	if ast.originOf(ms.types, reads: p.types, t: content) == p.builtins.arrayOrigin then return Collection.collectionArray
+	throw NoClauseFact.unmeasured
+end 'countedAs'
+
+// readingOf is how the word of a number of the type t is read, which its range on every target decides, as the operators' does
+// (ast.needsUnsignedWord).
+function readingOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ClauseReading
+	if not ast.isIntType(ms.types, reads: p.types, t: t) then panic("ir: a clause compares a {ast.typeName(ms.types, reads: p.types, t: t)}, which is no integer")
+	if ast.needsUnsignedWord(ms.types, reads: p.types, l: t, r: t) then return ClauseReading.unsigned
+	return ClauseReading.signed if ast.typeEntry(ms.types, reads: p.types, t: t).someTargetMin.isNeg() else ClauseReading.eitherWay
+end 'readingOf'
+
+// factsText is the facts, each on a line of its own before which goes before.
+function factsText(facts ClauseFactList, before String) returns String
+	var out = ByteArray.create(0)
+	for fact in facts 'facts'
+		out.appendString("{before}{fact.text()}\n")
+	end 'facts'
+	return String.from(out)
+end 'factsText'
+
+// clauseFaults is what is wrong with the facts beside the code of f and of its bodies, and with what that code names, a line for each:
+// facts other than the ones the lowering makes of the clauses, which no change of the code changes; any in a body, which no clause is
+// of; and the address of the code of a function that states a clause, through which a call would enter it with nothing proven.
+export function clauseFaults(p ast.Project, mutates ms ast.ModuleState, f IrFunction) returns ast.StringList
+	var problems = ast.StringList.create(0)
+	let name = irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+	let decl = try f.ownDecl() otherwise ast.noFunc
+	let stated = ClauseFactList.create(0) if decl == ast.noFunc else clauseFactsOf(p, ms: ms, fn: decl)
+	let held = factsText(f.clauseFacts, before: "    ")
+	let said = factsText(stated, before: "    ")
+	if held != said then problems.push("{name}: the function holds the facts\n{held}where its clauses say\n{said}")
+	for i in 0 upto f.bodies.count() 'bodies'
+		factsOfBody(f.bodies.get(i), name: name, problems: problems)
+	end 'bodies'
+	addressedClauses(p, ms: ms, f: f, name: name, problems: problems)
+	return problems
+end 'clauseFaults'
+
+function factsOfBody(f IrFunction, name String, mutates problems ast.StringList)
+	if f.clauseFacts.count() != 0 then problems.push("{name}: a body in it holds facts of a clause, which a body has none of:\n{factsText(f.clauseFacts, before: "    ")}")
+	for i in 0 upto f.bodies.count() 'bodies'
+		factsOfBody(f.bodies.get(i), name: name, problems: problems)
+	end 'bodies'
+end 'factsOfBody'
+
+function addressedClauses(p ast.Project, ms ast.ModuleState, f IrFunction, name String, mutates problems ast.StringList)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op != Opcode.opCodeAddress and x.op != Opcode.opFuncValue then continue 'instrs'
+		let callee = codeAddressCallee(f, x: x) if x.op == Opcode.opCodeAddress else funcValueCallee(f, x: x)
+		if not ast.statesPrecondition(p, ms: ms, f: callee) then continue 'instrs'
+		problems.push("{name}: instruction {k} takes the address of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: callee)}, whose clauses every call proves and a call through the address does not")
+	end 'instrs'
+	for i in 0 upto f.bodies.count() 'bodies'
+		addressedClauses(p, ms: ms, f: f.bodies.get(i), name: name, problems: problems)
+	end 'bodies'
+end 'addressedClauses'

@@ -1,0 +1,81 @@
+// What a function's clauses say of the words that it is entered with (ir.ClauseFact), held at each entry by the interpreter: a program
+// with each form of a fact, called at the edge of each, and a wrong fact, which the verifier refuses and the interpreter reports.
+
+// formsSource calls a function for each form of a fact with the numbers that just meet it. rest is a generic whose clause names a
+// number that only its own module may name, reached through a function of another module.
+let formsMain = "typealias Counts = Array with Count\n\ntypealias Small = int(0 to 1000)\n\ntypealias Signed = int(-100 to 100)\n\nlet limit = 9 as Small\n\ntype Inner\n\tvar low as Small\n\tvar high as Signed\n\n\tstatic function of(low Small, high Signed) returns Self\n\t\treturn Self\{low: low, high: high\}\n\tend 'of'\nend 'Inner'\n\ntype Boxed\n\tvar name as String\n\tvar size as Small\n\n\tstatic function of(consumes name String, size Small) returns Self\n\t\treturn Self\{name: name, size: size\}\n\tend 'of'\nend 'Boxed'\n\ntype Holder\n\tvar data as Counts\n\tvar inner as Inner\n\tvar boxed as Boxed\n\tvar start as Small\n\n\tstatic function of(consumes data Counts, consumes inner Inner, consumes boxed Boxed, start Small) returns Self\n\t\treturn Self\{data: data, inner: inner, boxed: boxed, start: start\}\n\tend 'of'\n\n\tfunction moved(by Small) returns Small requires by <= start\n\t\treturn by\n\tend 'moved'\nend 'Holder'\n\nfunction below(n Small) returns Small requires n < limit\n\treturn n\nend 'below'\n\nfunction above(n Signed) returns Signed requires n >= -5\n\treturn n\nend 'above'\n\nfunction only(n Small) returns Small requires n == 7\n\treturn n\nend 'only'\n\nfunction ordered(low Small, high Small) returns Small requires low < high\n\treturn low\nend 'ordered'\n\nfunction room(xs Counts, at Small) returns Count requires at + 2 <= xs.count()\n\treturn xs.count()\nend 'room'\n\nfunction byteIn(text String, at Small) returns Small requires at < text.byteLength()\n\treturn at\nend 'byteIn'\n\nfunction lowOf(inner Inner) returns Small requires inner.low <= 3\n\treturn inner.low\nend 'lowOf'\n\nfunction highOf(holder Holder) returns Signed requires holder.inner.high < 0\n\treturn holder.inner.high\nend 'highOf'\n\nfunction sizeOf(holder Holder) returns Small requires holder.boxed.size > 1\n\treturn holder.boxed.size\nend 'sizeOf'\n\nfunction word(n Count, past Count) returns Count requires n < past\n\treturn n\nend 'word'\n\nfunction main() returns ExitCode\n\tlet holder = Holder.of([1, 2, 3], inner: Inner.of(3, high: -1), boxed: Boxed.of(\"box\", size: 2), start: 4)\n\tlet xs = [1, 2, 3] as Counts\n\tvar sum = 0 as Count\n\tif 4 <= holder.start then sum = holder.moved(4) as Count\n\tprint(\"\{sum\} \{below(8)\} \{above(-5)\} \{only(7)\} \{ordered(0, high: 1)\}\\n\")\n\tif 1 + 2 <= xs.count() then print(\"\{room(xs, at: 1)\}\\n\")\n\tlet text = \"abc\"\n\tif 2 < text.byteLength() then print(\"\{byteIn(text, at: 2)\}\\n\")\n\tlet inner = Inner.of(3, high: 0)\n\tif inner.low <= 3 then print(\"\{lowOf(inner)\}\\n\")\n\tif holder.inner.high < 0 then print(\"\{highOf(holder)\}\\n\")\n\tif holder.boxed.size > 1 then print(\"\{sizeOf(holder)\}\\n\")\n\tprint(\"\{word(18446744073709551614, past: 18446744073709551615)\}\\n\")\n\tprint(\"\{shelf.kept(\"x\", n: 5)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let formsShelf = "let most = 6 as Count\n\nfunction rest(x T, n Count) uses T returns Count where T implements Cloneable requires n < most\n\t_ = x.clone()\n\treturn n\nend 'rest'\n\nexport function kept(x T, n Count) uses T returns Count where T implements Cloneable\n\tif n < most then return rest(x, n: n)\n\treturn 0\nend 'kept'\n"
+
+let formsPrinted = "4 8 -5 7 0\n3\n2\n3\n-1\n2\n18446744073709551614\n5\n"
+
+// formsStated are the facts of the program's functions, in the order of their names.
+let formsStated = "Holder.moved: p1 <= p0@24 unsigned\nabove: -5 <= p0 signed\nbelow: p0 <= 8 unsigned\nbyteIn: p1 + 1 <= p0.length(string) unsigned\nhighOf: p0+8@2 <= -1 signed\nlowOf: p0@0 <= 3 unsigned\nonly: p0 == 7 unsigned\nordered: p0 + 1 <= p1 unsigned\nrest[String] using stdlib.core: p1 <= 5 unsigned\nroom: p1 + 2 <= p0.length(array) unsigned\nsizeOf: 2 <= p0@16@16 unsigned\nword: p0 + 1 <= p1 unsigned\n"
+
+// compiledForms is the program forms in made, held to the verifier, with its IR as lowered.
+function compiledForms(made driver.TestDirectory) returns driver.CompiledProgram
+	let root = made.madeBelow("source")
+	let shelf = FilePath.joinedSpelling(root, name: "shelf")
+	table.madeDirectory(FilePath.init(shelf))
+	try File.writeText(FilePath.init(FilePath.joinedSpelling(root, name: "main.maxon")), content: formsMain) otherwise panic("clauses: main.maxon cannot be written")
+	try File.writeText(FilePath.init(FilePath.joinedSpelling(shelf, name: "shelf.maxon")), content: formsShelf) otherwise panic("clauses: shelf.maxon cannot be written")
+	let shared = driver.runtimeSanitizing(made, sanitizes: false)
+	var options = shared.blankOptions()
+	options.keepsLowered = true
+	options.verifyIr = true
+	var errs = diag.ErrorList.create(0)
+	let compiled = driver.compileOn(shared, source: driver.ProgramSource.stored(root), output: driver.stagedExecutable(made.path, name: "forms", target: driver.hostTarget()), options: options, errs: errs)
+	if errs.count() > 0 then panic("clauses: the program does not compile: {driver.joinErrors(errs)}")
+	return compiled
+end 'compiledForms'
+
+// factsIn is each fact of the functions that compiled was lowered to, those of the library left out, after the function's symbol.
+function factsIn(compiled driver.CompiledProgram) returns String
+	var found = ast.StringList.create(0)
+	for fns in compiled.generated.modules 'modules'
+		for f in fns 'functions'
+			for fact in f.clauseFacts 'facts'
+				found.push("{ir.irSymbol(compiled.p, tt: ast.TypeSlot.none(), reads: compiled.p.types, ft: ast.FuncSlot.none(), funcReads: compiled.p.funcs, f: f)}: {fact.text()}\n")
+			end 'facts'
+		end 'functions'
+	end 'modules'
+	found.sort()
+	return found.joined(separator: "")
+end 'factsIn'
+
+let entrySource = "typealias Counts = Array with Count\n\nfunction at(xs Counts, k Count) returns Count requires k < xs.count()\n\treturn xs.get(k)\nend 'at'\n\nfunction main() returns ExitCode\n\tlet xs = [7, 8] as Counts\n\tif 1 < xs.count() then print(\"\{at(xs, k: 1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a program that enters a function of each form of a fact with the numbers that just meet it runs under the interpreter and the verifier'
+	var made = driver.TestDirectory.make("clauses", of: "forms")
+	let compiled = compiledForms(made)
+	table.assertEqStr(factsIn(compiled), expected: formsStated, label: "the facts of the program")
+	let out = interpretedRun(compiled)
+	if out.violations.count() > 0 then panic("the interpreter reports {dev.interp.violationReportsText(out.violations, separator: driver.newlineText)}")
+	table.assertEqStr(out.stdout, expected: formsPrinted, label: "what the interpreter prints")
+	table.assertEqStr(driver.cleanRun(made, name: "forms"), expected: formsPrinted, label: "what the program prints")
+	made.ended()
+end 'a program that enters a function of each form of a fact with the numbers that just meet it runs under the interpreter and the verifier'
+
+test 'the interpreter reports a wrong fact at the entry that breaks it, which a build runs past and the verifier refuses'
+	var made = driver.TestDirectory.make("clauses", of: "planted")
+	let plain = driver.runtimeSanitizing(made, sanitizes: false)
+	let plant = driver.TestPlant.planted(driver.Plant.clauseFactPlant)
+	let clean = driver.plantedBuild(plain, made: made, name: "clean", source: entrySource, plant: driver.TestPlant.clean, debugInfo: false, verifies: true)
+	if interpretedRun(clean).violations.count() > 0 then panic("the interpreter reports the program without the plant")
+	let planted = driver.plantedBuild(plain, made: made, name: "planted", source: entrySource, plant: plant, debugInfo: false)
+	table.assertEqStr(driver.cleanRun(made, name: "planted"), expected: "8\n", label: "what the planted program prints")
+	let found = interpretedViolationOf(planted, name: "planted")
+	let detail = "p1 + 2 <= p0.length(array) unsigned, of 1 and 2{ir.provenClauseViolationTail}"
+	if not found.startsWith("{interpretedViolationStart}{ir.violationName(ir.provenClauseViolation)} in function ") or not found.endsWith(": {detail}") then panic("the interpreter says {found}")
+	var ms = ast.ModuleState.ofFinished()
+	var refused = ast.StringList.create(0)
+	for fns in planted.generated.modules 'modules'
+		for f in fns 'functions'
+			refused.append(ir.clauseFaults(planted.p, ms: ms, f: f))
+		end 'functions'
+	end 'modules'
+	if refused.count() != 1 then panic("the verifier finds {refused.count()} faults in the planted program: {refused.joined(separator: "\n")}")
+	let said = refused.joined(separator: "")
+	if not table.contains(said, fragment: "p1 + 2 <= p0.length(array) unsigned\nwhere its clauses say\n    p1 + 1 <= p0.length(array) unsigned") then panic("the verifier says {said}")
+	made.ended()
+end 'the interpreter reports a wrong fact at the entry that breaks it, which a build runs past and the verifier refuses'

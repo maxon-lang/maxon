@@ -208,7 +208,7 @@ end 'typeTakes'
 // module, or one that an extension of an interface adds.
 function holdToRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, req ast.Requirement, method ast.FuncID, typeName String, mutates errs diag.ErrorList)
 	if c.refusedPreconditions.contains(method) then return
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).preconditions.count() == 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).preconditions.count() == 0 then return
+	if not ast.statesPrecondition(p, ms: ms, f: req.sig) and not ast.statesPrecondition(p, ms: ms, f: method) then return
 	let wanted = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).preconditions.clone()
 	let held = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).preconditions.clone()
 	if statesEach(wanted, among: held) and statesEach(held, among: wanted) then return
@@ -457,7 +457,7 @@ function refuseUntypedLines(mutates c Checker, p ast.Project, ms ast.ModuleState
 	if terms.count() <= inferKeyTies(p, ms: ms, fid: fid).count() then return
 	for (k, at) in lineComparisons(ms.tree(), lines: lines).enumerated() 'comparisons'
 		let term = try terms.get(k) otherwise panic("check: a comparison of a lowered 'requires' clause has no term")
-		if termTyping(p, ms: ms, term: term) == TermTyping.noNumbers 'refused'
+		if ast.termTyping(p, ms: ms, term: term) == ast.TermTyping.noNumbers 'refused'
 			failForm(c, p: p, ms: ms, e: at, errs: errs)
 			return
 		end 'refused'
@@ -482,53 +482,6 @@ function addComparisons(t ast.Tree, e ast.NodeID, mutates out ast.NodeIDList)
 	end 'conjunction'
 	out.push(e)
 end 'addComparisons'
-
-// TermTyping is what a lowered comparison of a line compares once the module's constants have types, from the least to the most
-// that its operands decide.
-enum TermTyping
-	// numbers is a comparison of numbers, which each call proves.
-	numbers
-	// consequence is one that names a constant with no number for an error reported already, that of its own declaration or of
-	// the raw values of its enum: nothing more is said of it.
-	consequence
-	// noNumbers is one with an operand that is no number where it stands, which refuseUntypedLines refuses.
-	noNumbers
-end 'TermTyping'
-
-// termTyping is what the lowered comparison term compares: the constants it names, and those a character literal stands beside
-// (RequireTerm.integers), decide it; lowerConjunction judged the rest as it lowered it.
-function termTyping(p ast.Project, ms ast.ModuleState, term ast.RequireTerm) returns TermTyping
-	var typing = TermTyping.numbers
-	for side in [term.x.clone(), term.y.clone()] 'sides'
-		if side.root == ast.RequireRoot.requireConstant then typing = severer(typing, other: constantTyping(p, ms: ms, ref: side.constant))
-		if side.moved != ast.RequireMove.moveNone then typing = severer(typing, other: constantTyping(p, ms: ms, ref: side.offset))
-	end 'sides'
-	for ref in term.integers 'integers'
-		typing = severer(typing, other: integerTyping(p, ms: ms, ref: ref))
-	end 'integers'
-	return typing
-end 'termTyping'
-
-function severer(typing TermTyping, other TermTyping) returns TermTyping
-	return other if other.ordinal > typing.ordinal else typing
-end 'severer'
-
-// constantTyping is what the constant ref is as an operand of a line.
-function constantTyping(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns TermTyping
-	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return TermTyping.consequence
-	return match constant.number 'number'
-		between(_, _) gives TermTyping.numbers
-		noNumber gives TermTyping.noNumbers
-		rawsRefused gives TermTyping.consequence
-	end 'number'
-end 'constantTyping'
-
-// integerTyping is what the constant ref is that a character literal of a line stands beside, which is a number only where
-// the constant is an integer.
-function integerTyping(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns TermTyping
-	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return TermTyping.consequence
-	return TermTyping.numbers if ast.isIntType(ms.types, reads: p.types, t: constant.ty) else TermTyping.noNumbers
-end 'integerTyping'
 
 // areNumbers is whether both operands l and r of an operator of a line of fid's are numbers beside each other, adding to
 // integers each constant with no type yet that one of them is a number beside only where it is an integer.
@@ -687,7 +640,7 @@ function lowerPlace(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.Nod
 		let callee = try ast.memberCallee(t, call: e)
 		if t.listLen(ast.callExprArgsRef(t, id: e)) != 0 then throw ast.Miss.notFound
 		var out = try lowerPlace(p, ms: ms, fid: fid, e: ast.memberExprObj(t, id: callee))
-		if not out.isPlace() or out.counted or not isMeasuredType(p, ms: ms, t: out.ty) or not measuresCount(p, ms: ms, t: out.ty, name: ast.memberExprName(t, id: callee)) 'notACount'
+		if not out.isPlace() or out.counted or not ast.isMeasuredType(p, ms: ms, t: out.ty) or not measuresCount(p, ms: ms, t: out.ty, name: ast.memberExprName(t, id: callee)) 'notACount'
 			throw ast.Miss.notFound
 		end 'notACount'
 		out.counted = true

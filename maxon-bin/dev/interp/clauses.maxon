@@ -1,0 +1,57 @@
+// What a function's clauses say of the words that it is entered with (ir.ClauseFact), which every call proved and no code tests.
+
+// requireClauses goes on when the words that the frame on top was made with hold to each fact of the clauses of its function fn.
+function requireClauses(mutates vm Vm, fn Count) throws Halt
+	if vm.prog.fnClausesAt(fn).count() == 0 then return
+	let facts = vm.prog.fnClausesAt(fn).clone()
+	for fact in facts 'facts'
+		let left = try clauseSide(vm, side: fact.left)
+		let right = try clauseSide(vm, side: fact.right)
+		if fact.holds(left, ofRight: right) then continue 'facts'
+		let words = "{dividedText(left, unsigned: fact.readsUnsigned)} and {dividedText(right, unsigned: fact.readsUnsigned)}"
+		throw violation(vm, kind: provenClause, message: "{fact.text()}, of {words}{ir.provenClauseViolationTail}")
+	end 'facts'
+end 'requireClauses'
+
+// clauseSide is the word that side reads where the function is entered. No thread of the program makes the read, so the race oracle
+// is not told of it.
+function clauseSide(mutates vm Vm, side ir.ClauseSide) returns ir.Word throws Halt
+	return match side 'side'
+		constant(value) gives value
+		parameter(word) gives vm.regNAt(vm.paramAt(word))
+		length(word, _) gives try clauseCount(vm, word: word)
+		field(word, offset) gives try clauseField(vm, word: word, offset: offset)
+		nested(word, outer, offset) gives try clauseNested(vm, word: word, outer: outer, offset: offset)
+	end 'side'
+end 'clauseSide'
+
+let clauseRead = "a clause of the function"
+
+function clauseCount(mutates vm Vm, word Count) returns ir.Word throws Halt
+	let held = vm.paramRef(word)
+	let o = try live(vm, o: held, what: clauseRead)
+	return ir.wordOfBits(collectionCount(vm, o: o))
+end 'clauseCount'
+
+function clauseField(mutates vm Vm, word Count, offset Count) returns ir.Word throws Halt
+	let at = vm.paramAt(word)
+	let c = try fieldOf(vm, at: at, offset: offset, what: clauseRead)
+	return vm.h.cellWords.nAt(c)
+end 'clauseField'
+
+function clauseNested(mutates vm Vm, word Count, outer ir.ClauseStep, offset Count) returns ir.Word throws Halt
+	return match outer 'outer'
+		addressed(start) gives try clauseField(vm, word: word, offset: byteAfter(start, bytes: offset))
+		loaded(start) gives try clauseBoxed(vm, word: word, start: start, offset: offset)
+	end 'outer'
+end 'clauseNested'
+
+// clauseBoxed is the number at the byte offset of the record whose box the field at the byte start holds.
+function clauseBoxed(mutates vm Vm, word Count, start Count, offset Count) returns ir.Word throws Halt
+	let at = vm.paramAt(word)
+	let holder = try fieldOf(vm, at: at, offset: start, what: clauseRead)
+	let held = objectOf(vm.h.cellWords.rAt(holder))
+	let o = try live(vm, o: held, what: clauseRead)
+	let c = try cellAtByte(vm, o: o, offset: offset, what: clauseRead)
+	return vm.h.cellWords.nAt(c)
+end 'clauseBoxed'

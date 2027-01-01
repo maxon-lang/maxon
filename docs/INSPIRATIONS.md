@@ -58,7 +58,10 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
 ## The Compiler and Its Tools
 
 - **[The Go compiler](https://github.com/golang/go/tree/master/src/cmd/compile/internal/ssa/_gen).** The compiler's rewrites and its
-  selection of instructions are written in a small rule language after Go's.
+  selection of instructions are written in a small rule language after Go's. A division leaves out its test for -1 where the
+  ranges of its operands exclude the one pair that faults, as Go's does.
+- **[LLVM](https://llvm.org).** On an x64 processor that divides 64 bits slowly, a division of two words that both lie in 32 bits
+  divides there, as LLVM does for the processors that it is told to compile for.
 - **[Go's linker](https://pkg.go.dev/cmd/link), [lld](https://lld.llvm.org) and Microsoft's `link`.** A
   [static library](LANGUAGE_REFERENCE.md#static-libraries) is linked by Maxon's own linker. As Go's does, it reads COFF, ELF
   and Mach-O objects into one model and takes members of the libraries until nothing changes, the routines that a compiler

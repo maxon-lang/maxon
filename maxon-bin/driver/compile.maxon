@@ -1824,7 +1824,9 @@ end 'appendErrors'
 
 // verifyIr stops the compile at the first function whose IR breaks a rule of the verifier, which is a fault of the compiler.
 function verifyIr(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists)
+	var ms = ast.ModuleState.ofFinished()
 	for m in 0 upto lowered.count() 'modules'
+		verifyClauseFacts(p, ms: ms, fns: lowered.get(m))
 		if m < compiled.count() 'compiled'
 			verifyFunctionsIn(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(m)), ft: ast.FuncSlot.none(), fns: lowered.get(m), optimized: true)
 		end 'compiled' else 'project'
@@ -1835,21 +1837,31 @@ end 'verifyIr'
 
 // verifyFunctions is verifyIr for the functions of one module, which a task that holds ms reads in p; optimized is as ir.verifyIr takes it.
 // Functions as lowered are held to who owns their values too, which the optimizer holds them to after each of its passes.
-function verifyFunctions(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, optimized bool)
+function verifyFunctions(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, optimized bool)
+	verifyClauseFacts(p, ms: ms, fns: fns)
 	verifyFunctionsIn(p, tt: ms.types, ft: ms.funcs, fns: fns, optimized: optimized)
 end 'verifyFunctions'
+
+// verifyClauseFacts stops the compile at the first of fns whose facts are not what its clauses say (ir.clauseFaults).
+function verifyClauseFacts(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList)
+	for f in fns 'functions'
+		stopAtBroken(ir.clauseFaults(p, ms: ms, f: f))
+	end 'functions'
+end 'verifyClauseFacts'
+
+function stopAtBroken(problems ast.StringList)
+	if problems.count() == 0 then return
+	var text = ByteArray.create(0)
+	for problem in problems 'each'
+		text.appendString("\n  {problem}")
+	end 'each'
+	panic("driver: the IR breaks the verifier's rules:{String.from(text)}")
+end 'stopAtBroken'
 
 function verifyFunctionsIn(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, fns ir.IrFunctionList, optimized bool)
 	var memo = ast.LayoutMemo.of(p)
 	for i in 0 upto fns.count() 'functions'
-		let problems = ir.verifyIr(p, tt: tt, memo: memo, reads: p.types, b: p.builtins, ft: ft, funcReads: p.funcs, f: fns.get(i), optimized: optimized)
-		if problems.count() > 0 'broken'
-			var text = ByteArray.create(0)
-			for k in 0 upto problems.count() 'each'
-				text.appendString("\n  {problems.get(k)}")
-			end 'each'
-			panic("driver: the IR breaks the verifier's rules:{String.from(text)}")
-		end 'broken'
+		stopAtBroken(ir.verifyIr(p, tt: tt, memo: memo, reads: p.types, b: p.builtins, ft: ft, funcReads: p.funcs, f: fns.get(i), optimized: optimized))
 	end 'functions'
 	if optimized then return
 	try opt.loweredFault(fns, tt: tt, types: p.types, b: p.builtins, ft: ft, funcReads: p.funcs) otherwise (text) 'fault'

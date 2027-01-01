@@ -1,0 +1,100 @@
+// What the comparisons of a function's precondition (RequireTerm) say once the module's constants have values, which the check proves
+// at every call and the lowering of the function's clauses reads (ir.clauseFactsOf).
+
+// statesPrecondition is whether the function f, or the generic function that it is an instance of, has a precondition, a clause or a
+// tie of a key parameter, which its body takes as proved, so that every call of it proves it and a way in that proves nothing is
+// refused. noFunc has none.
+export function statesPrecondition(p Project, ms ModuleState, f FuncID) returns bool
+	if f == noFunc then return false
+	return funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f)).preconditions.count() > 0
+end 'statesPrecondition'
+
+// TermTyping is what a lowered comparison of a line compares once the module's constants have types, from the least to the most
+// that its operands decide.
+export enum TermTyping
+	// numbers is a comparison of numbers, which each call proves.
+	numbers
+	// consequence is one that names a constant with no number for an error reported already, that of its own declaration or of
+	// the raw values of its enum: nothing more is said of it.
+	consequence
+	// noNumbers is one with an operand that is no number where it stands, which the check refuses.
+	noNumbers
+end 'TermTyping'
+
+// termTyping is what the lowered comparison term compares: the constants it names, and those a character literal stands beside
+// (RequireTerm.integers), decide it; the check judged the rest as it lowered it.
+export function termTyping(p Project, ms ModuleState, term RequireTerm) returns TermTyping
+	var typing = TermTyping.numbers
+	for side in [term.x.clone(), term.y.clone()] 'sides'
+		if side.root == RequireRoot.requireConstant then typing = severer(typing, other: constantTyping(p, ms: ms, ref: side.constant))
+		if side.moved != RequireMove.moveNone then typing = severer(typing, other: constantTyping(p, ms: ms, ref: side.offset))
+	end 'sides'
+	for ref in term.integers 'integers'
+		typing = severer(typing, other: integerTyping(p, ms: ms, ref: ref))
+	end 'integers'
+	return typing
+end 'termTyping'
+
+function severer(typing TermTyping, other TermTyping) returns TermTyping
+	return other if other.ordinal > typing.ordinal else typing
+end 'severer'
+
+// constantTyping is what the constant ref is as an operand of a line.
+function constantTyping(p Project, ms ModuleState, ref DeclRef) returns TermTyping
+	let constant = try lentDeclConst(p, ms: ms, ref: ref) otherwise return TermTyping.consequence
+	return match constant.number 'number'
+		between(_, _) gives TermTyping.numbers
+		noNumber gives TermTyping.noNumbers
+		rawsRefused gives TermTyping.consequence
+	end 'number'
+end 'constantTyping'
+
+// integerTyping is what the constant ref is that a character literal of a line stands beside, which is a number only where
+// the constant is an integer.
+function integerTyping(p Project, ms ModuleState, ref DeclRef) returns TermTyping
+	let constant = try lentDeclConst(p, ms: ms, ref: ref) otherwise return TermTyping.consequence
+	return TermTyping.numbers if isIntType(ms.types, reads: p.types, t: constant.ty) else TermTyping.noNumbers
+end 'integerTyping'
+
+// constantSideValue is the number that side, a literal or a constant, is, moved as it says, where each constant has one value.
+export function constantSideValue(p Project, ms ModuleState, side RequireSide) returns I128 throws Miss
+	let by = try sideMove(p, ms: ms, side: side)
+	if side.root == RequireRoot.requireLiteral then return by
+	let value = try oneConstantValue(p, ms: ms, ref: side.constant)
+	return value.add(by)
+end 'constantSideValue'
+
+// sideMove is how far a side is moved: its number, and the value of the constant it is moved by, where it has one value.
+export function sideMove(p Project, ms ModuleState, side RequireSide) returns I128 throws Miss
+	if side.moved == RequireMove.moveNone then return side.by.clone()
+	let value = try oneConstantValue(p, ms: ms, ref: side.offset)
+	if side.moved == RequireMove.moveDown then return side.by.sub(value)
+	return side.by.add(value)
+end 'sideMove'
+
+// oneConstantValue is the number that a constant is, where it is one.
+function oneConstantValue(p Project, ms ModuleState, ref DeclRef) returns I128 throws Miss
+	let constant = try lentDeclConst(p, ms: ms, ref: ref) otherwise throw Miss.notFound
+	return match constant.number 'number'
+		between(low, high) gives try onlyNumber(low, high: high)
+		noNumber or
+		rawsRefused throws Miss.notFound
+	end 'number'
+end 'oneConstantValue'
+
+// onlyNumber is the number that lies from low to high, where only one does.
+function onlyNumber(low I128, high I128) returns I128 throws Miss
+	if not low.eq(high) then throw Miss.notFound
+	return low.clone()
+end 'onlyNumber'
+
+// isMeasuredType is whether the count of a collection of the type t, read through a frozen value to the type it holds, is a place the
+// range analysis follows: an Array's, a FixedArray's, an ArrayView's, a Table's, a SideTable's, or a String's bytes. A view's count
+// never changes while the view lives, as it borrows its array and has no method that changes it. A '__ManagedMemory' shares Array's
+// intrinsics, but it is an Array's storage, so its length would be a second place for one quantity; a change through it is one of the
+// Array that holds it instead. A '__SlotArray''s get also fails on an empty slot, so a proven index would remove none of its failures.
+export function isMeasuredType(p Project, ms ModuleState, t TypeID) returns bool
+	let content = contentType(ms.types, reads: p.types, t: t)
+	let origin = originOf(ms.types, reads: p.types, t: content)
+	return origin == p.builtins.arrayOrigin or origin == p.builtins.tableOrigin or origin == p.builtins.sideTableOrigin or origin == p.builtins.fixedArrayOrigin or origin == p.builtins.arrayViewOrigin or content == p.builtins.stringTy
+end 'isMeasuredType'

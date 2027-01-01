@@ -1895,6 +1895,22 @@ test 'an edit of which parameter a function returns a place of is read by the mo
 	made.ended()
 end 'an edit of which parameter a function returns a place of is read by the module that calls it'
 
+test 'an edit of a clause, or of a constant that a clause of another module names, remakes the facts that the build cache keeps of it'
+	var made = TestDirectory.make("cache-clauses", of: "layered")
+	var options = cachedOptions(made, name: "cache")
+	options.verifyIr = true
+	let program = LayeredProgram.builtCold(made, options: options, base: "export let most = 90 as Count\n\nexport function under(n Count) returns Count requires n < 50\n\treturn n\nend 'under'\n", top: "function held(n Count) returns Count requires n < base.most\n\treturn n\nend 'held'\n\nexport function two() returns Count\n\tprint(\"\{held(7)\} \{base.under(7)\}\\n\")\n\treturn 1\nend 'two'\n")
+	for (before, after) in [("most = 90", "most = 80"), ("n < 50", "n < 40")] 'edits'
+		program.edit("base", before: before, after: after)
+		let lowered = program.lowered(options, what: "build after the edit to {after}")
+		if lowered < 2 then panic("an edit of base to {after}, which top reads, lowers {lowered} modules")
+	end 'edits'
+	// A unit whose facts are not those that the lowering makes stops the compile.
+	options.verifiesCache = true
+	_ = program.lowered(options, what: "build that verifies the cache")
+	made.ended()
+end 'an edit of a clause, or of a constant that a clause of another module names, remakes the facts that the build cache keeps of it'
+
 test 'an edit that makes a constant built where it is read refuses the module that lends it from a function'
 	var made = TestDirectory.make("cache-datum", of: "layered")
 	let options = cachedOptions(made, name: "cache")

@@ -105,6 +105,27 @@ function loadArrayOfBool(mutates r table.CacheReader) returns Array with bool
 	return a
 end 'loadArrayOfBool'
 
+function storeArrayOfClauseFact(mutates w table.CacheWriter, v Array with ClauseFact)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeClauseFact(w, v: item)
+	end 'items'
+end 'storeArrayOfClauseFact'
+
+function loadArrayOfClauseFact(mutates r table.CacheReader) returns Array with ClauseFact
+	let n = r.items()
+	var a as Array with ClauseFact
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(62, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 62 otherwise panic("cache: a place past memory")
+		a.push(ClauseFact.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfClauseFact'
+
 function storeArrayOfCount(mutates w table.CacheWriter, v Array with Count)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -549,6 +570,125 @@ extension Block
 	end 'cacheLoadAt'
 end 'Block'
 
+function storeClauseFact(mutates w table.CacheWriter, v ClauseFact)
+	storeClauseSide(w, v: v.left)
+	w.word64(v.above as Word64)
+	w.word8(v.compares.ordinal as Word64)
+	storeClauseSide(w, v: v.right)
+	w.flag(v.readsUnsigned)
+end 'storeClauseFact'
+
+extension ClauseFact
+	static function cacheLoadAt(r table.CacheReader, at Count) returns ClauseFact
+		let theLeft = loadClauseSideAt(r, at: at)
+		let theAbove = r.word64At(at, offset: 26) as Count
+		let theCompares = try ClauseCompare.fromRawValue(r.word8At(at, offset: 34) as Count) otherwise panic("cache: a stored ClauseCompare is out of its range")
+		let theRight = loadClauseSideAt(r, at: try at + 35 otherwise panic("cache: a place past memory"))
+		let theReadsUnsigned = r.flagAt(at, offset: 61)
+		return ClauseFact{left: theLeft, above: theAbove, compares: theCompares, right: theRight, readsUnsigned: theReadsUnsigned}
+	end 'cacheLoadAt'
+end 'ClauseFact'
+
+function storeClauseSide(mutates w table.CacheWriter, v ClauseSide)
+	let start = w.length()
+	match v 'v'
+		constant(p0) then storeClauseSideConstant(w, p0: p0)
+		parameter(p0) then storeClauseSideParameter(w, p0: p0)
+		length(p0, p1) then storeClauseSideLength(w, p0: p0, p1: p1)
+		field(p0, p1) then storeClauseSideField(w, p0: p0, p1: p1)
+		nested(p0, p1, p2) then storeClauseSideNested(w, p0: p0, p1: p1, p2: p2)
+	end 'v'
+	w.fill(start, size: 26)
+end 'storeClauseSide'
+
+function storeClauseSideConstant(mutates w table.CacheWriter, p0 Word)
+	w.word8(0 as Word64)
+	w.word64(p0 as Word64)
+end 'storeClauseSideConstant'
+
+function storeClauseSideParameter(mutates w table.CacheWriter, p0 Count)
+	w.word8(1 as Word64)
+	w.word64(p0 as Word64)
+end 'storeClauseSideParameter'
+
+function storeClauseSideLength(mutates w table.CacheWriter, p0 Count, p1 Collection)
+	w.word8(2 as Word64)
+	w.word64(p0 as Word64)
+	w.word8(p1.ordinal as Word64)
+end 'storeClauseSideLength'
+
+function storeClauseSideField(mutates w table.CacheWriter, p0 Count, p1 Count)
+	w.word8(3 as Word64)
+	w.word64(p0 as Word64)
+	w.word64(p1 as Word64)
+end 'storeClauseSideField'
+
+function storeClauseSideNested(mutates w table.CacheWriter, p0 Count, p1 ClauseStep, p2 Count)
+	w.word8(4 as Word64)
+	w.word64(p0 as Word64)
+	storeClauseStep(w, v: p1)
+	w.word64(p2 as Word64)
+end 'storeClauseSideNested'
+
+function loadClauseSideAt(r table.CacheReader, at Count) returns ClauseSide
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 'constant'
+		let theValue = r.word64At(at, offset: 1) as Word
+		return ClauseSide.constant(theValue)
+	end 'constant'
+	if tag == 1 'parameter'
+		let theWord = r.word64At(at, offset: 1) as Count
+		return ClauseSide.parameter(theWord)
+	end 'parameter'
+	if tag == 2 'length'
+		let theWord = r.word64At(at, offset: 1) as Count
+		let theOf = try Collection.fromRawValue(r.word8At(at, offset: 9) as Count) otherwise panic("cache: a stored Collection is out of its range")
+		return ClauseSide.length(theWord, of: theOf)
+	end 'length'
+	if tag == 3 'field'
+		let theWord = r.word64At(at, offset: 1) as Count
+		let theOffset = r.word64At(at, offset: 9) as Count
+		return ClauseSide.field(theWord, offset: theOffset)
+	end 'field'
+	if tag == 4 'nested'
+		let theWord = r.word64At(at, offset: 1) as Count
+		let theOuter = loadClauseStepAt(r, at: try at + 9 otherwise panic("cache: a place past memory"))
+		let theOffset = r.word64At(at, offset: 18) as Count
+		return ClauseSide.nested(theWord, outer: theOuter, offset: theOffset)
+	end 'nested'
+	panic("cache: a stored ClauseSide has no case {tag}")
+end 'loadClauseSideAt'
+
+function storeClauseStep(mutates w table.CacheWriter, v ClauseStep)
+	match v 'v'
+		addressed(p0) then storeClauseStepAddressed(w, p0: p0)
+		loaded(p0) then storeClauseStepLoaded(w, p0: p0)
+	end 'v'
+end 'storeClauseStep'
+
+function storeClauseStepAddressed(mutates w table.CacheWriter, p0 Count)
+	w.word8(0 as Word64)
+	w.word64(p0 as Word64)
+end 'storeClauseStepAddressed'
+
+function storeClauseStepLoaded(mutates w table.CacheWriter, p0 Count)
+	w.word8(1 as Word64)
+	w.word64(p0 as Word64)
+end 'storeClauseStepLoaded'
+
+function loadClauseStepAt(r table.CacheReader, at Count) returns ClauseStep
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 'addressed'
+		let theOffset = r.word64At(at, offset: 1) as Count
+		return ClauseStep.addressed(theOffset)
+	end 'addressed'
+	if tag == 1 'loaded'
+		let theOffset = r.word64At(at, offset: 1) as Count
+		return ClauseStep.loaded(theOffset)
+	end 'loaded'
+	panic("cache: a stored ClauseStep has no case {tag}")
+end 'loadClauseStepAt'
+
 function storeDatum(mutates w table.CacheWriter, v Datum)
 	w.text(v.symbol)
 	w.word64(v.root as Word64)
@@ -794,6 +934,7 @@ export function storeIrFunction(mutates w table.CacheWriter, mutates held ast.He
 	w.flag(v.foundByName)
 	w.word8(v.level.ordinal as Word64)
 	w.flag(v.standsForC)
+	storeArrayOfClauseFact(w, v: v.clauseFacts)
 	w.flag(v.lendsResult)
 	w.flag(v.takesArea)
 	w.flag(v.passesTupleWords)
@@ -865,6 +1006,7 @@ extension IrFunction
 		let theFoundByName = r.flag()
 		let theLevel = try ast.CpuLevel.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ast.CpuLevel is out of its range")
 		let theStandsForC = r.flag()
+		let theClauseFacts = loadArrayOfClauseFact(r)
 		let theLendsResult = r.flag()
 		let theTakesArea = r.flag()
 		let thePassesTupleWords = r.flag()
@@ -893,7 +1035,7 @@ extension IrFunction
 		let theLetFields = loadArrayOfLetField(r)
 		let theRemovedConstants = loadArrayOfInstr(r)
 		let theLoweredAs = loadLoweredForm(r)
-		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, slotBits: theSlotBits, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, places: thePlaces, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, showsPlace: theShowsPlace, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, selfCapture: theSelfCapture, received: theReceived, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, runsUnrun: theRunsUnrun, threadStart: theThreadStart, startBody: theStartBody, callbackType: theCallbackType, foundByName: theFoundByName, level: theLevel, standsForC: theStandsForC, lendsResult: theLendsResult, takesArea: theTakesArea, passesTupleWords: thePassesTupleWords, conversions: theConversions, floatParams: theFloatParams, floatResult: theFloatResult, passes: thePasses, ownedParams: theOwnedParams, lentWords: theLentWords, callStarts: theCallStarts, callMasks: theCallMasks, signedStarts: theSignedStarts, signatures: theSignatures, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, rereads: theRereads, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
+		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, slotBits: theSlotBits, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, places: thePlaces, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, showsPlace: theShowsPlace, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, selfCapture: theSelfCapture, received: theReceived, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, runsUnrun: theRunsUnrun, threadStart: theThreadStart, startBody: theStartBody, callbackType: theCallbackType, foundByName: theFoundByName, level: theLevel, standsForC: theStandsForC, clauseFacts: theClauseFacts, lendsResult: theLendsResult, takesArea: theTakesArea, passesTupleWords: thePassesTupleWords, conversions: theConversions, floatParams: theFloatParams, floatResult: theFloatResult, passes: thePasses, ownedParams: theOwnedParams, lentWords: theLentWords, callStarts: theCallStarts, callMasks: theCallMasks, signedStarts: theSignedStarts, signatures: theSignatures, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, rereads: theRereads, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
 	end 'cacheLoad'
 end 'IrFunction'
 

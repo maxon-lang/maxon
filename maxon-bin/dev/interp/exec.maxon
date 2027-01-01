@@ -115,12 +115,13 @@ function execTakeWord(mutates vm Vm, x ir.Instr)
 	vm.setWords(x.dst, n: n, w: w)
 end 'execTakeWord'
 
-// fieldOf is the cell of a box that begins at the byte an offset names.
-function fieldOf(mutates vm Vm, obj ir.Reg, offset Count, what String) returns Count throws Halt
-	if vm.address(obj) != 0 'inside'
+// fieldOf is the cell of a box that begins at the byte an offset names, the box being the one that the words at at of the thread's
+// words hold, or an address into it.
+function fieldOf(mutates vm Vm, at Count, offset Count, what String) returns Count throws Halt
+	if addressedCell(vm.regRAt(at)) != 0 'inside'
 		// The address of a field whose words are its record's own, the words of a record held in place: its cells are the
 		// box's from that field on.
-		let c = try target(vm, addr: obj, what: what)
+		let c = try target(vm, at: at, what: what)
 		let holder = vm.h.cellHolderAt(c)
 		if isSlot(vm, c: c) and (offset == 0 or slotBitsOf(vm, c: c) != ir.wholeSlot) 'slot'
 			if offset == 0 then return c
@@ -134,7 +135,7 @@ function fieldOf(mutates vm Vm, obj ir.Reg, offset Count, what String) returns C
 		if offset == 0 then return c
 		return try cellAtByte(vm, o: holder, offset: byteAfter(offsetOf(vm, c: c), bytes: offset), what: what)
 	end 'inside'
-	let o = try live(vm, o: vm.ref(obj), what: what)
+	let o = try live(vm, o: objectOf(vm.regRAt(at)), what: what)
 	let kind = vm.h.oKindAt(o)
 	if kind != kindBox and kind != kindClosure then panic("interp: {what} reaches a part of {objectText(vm, o: o)} at offset {offset}")
 	return try cellAtByte(vm, o: o, offset: offset, what: what)
@@ -147,14 +148,14 @@ end 'cellAtByte'
 
 function execLoadField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a field read"
-	let c = try fieldOf(vm, obj: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), what: what)
+	let c = try fieldOf(vm, at: vm.regAt(ir.loadFieldObj(x)), offset: ir.loadFieldOffset(x), what: what)
 	if vm.h.narrow and (try readsPieces(vm, f: f, dst: x.dst, c: c, placed: x.placed(), through: vm.num(ir.loadFieldObj(x)), what: what)) then return
 	raceCell(vm, c: c, write: false)
 	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadFieldObj(x)), what: what)
 end 'execLoadField'
 
 function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let c = try fieldOf(vm, obj: ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), what: "a field write")
+	let c = try fieldOf(vm, at: vm.regAt(ir.storeFieldObj(x)), offset: ir.storeFieldOffset(x), what: "a field write")
 	raceCell(vm, c: c, write: true)
 	let through = vm.num(ir.storeFieldObj(x))
 	if isSealed(through) then try requireUnsealed(vm, word: through, c: c, o: 0, what: "a field write")
@@ -172,7 +173,7 @@ function execFieldAddr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "taking the address of a field"
 	// The number of a pair is at the start of the pair's place, whatever holds it: a box, an array or a frame.
 	let numbered = ir.isPairNumberAddress(f, x: x)
-	let c = try target(vm, addr: ir.fieldAddrObj(x), what: what) if numbered else try fieldOf(vm, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x), what: what)
+	let c = try target(vm, at: vm.regAt(ir.fieldAddrObj(x)), what: what) if numbered else try fieldOf(vm, at: vm.regAt(ir.fieldAddrObj(x)), offset: ir.fieldAddrOffset(x), what: what)
 	try requireAddressed(vm, c: c, what: what)
 	let through = vm.num(ir.fieldAddrObj(x))
 	giveAddress(vm, dst: x.dst, c: c, version: addressVersion(vm, c: c, through: through), through: through)
@@ -215,11 +216,11 @@ function requireValid(mutates vm Vm, c Count, through ir.Word, what String) thro
 	end 'returned'
 end 'requireValid'
 
-// target is the cell an address names, which must still be there.
-function target(mutates vm Vm, addr ir.Reg, what String) returns Count throws Halt
-	let a = vm.address(addr)
+// target is the cell that an address names, the words at at of the thread's words, which must still be there.
+function target(mutates vm Vm, at Count, what String) returns Count throws Halt
+	let a = addressedCell(vm.regRAt(at))
 	if a == 0 then throw violation(vm, kind: movedUse, message: "{what} uses an address that was never taken")
-	let through = vm.num(addr)
+	let through = vm.regNAt(at)
 	if not addressIsValid(vm, c: a, through: through) then try requireValid(vm, c: a, through: through, what: what)
 	if vm.tracking then try requireReachableCell(vm, c: a, what: what)
 	return a
@@ -227,7 +228,7 @@ end 'target'
 
 function execLoadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a read through an address"
-	let c = try target(vm, addr: ir.loadAtAddr(x), what: what)
+	let c = try target(vm, at: vm.regAt(ir.loadAtAddr(x)), what: what)
 	if isPairNumberWord(vm.regRAt(vm.regAt(ir.loadAtAddr(x)))) 'number'
 		raceCell(vm, c: c, write: false)
 		let pair = try pairIn(vm, c: c, what: what)
@@ -243,7 +244,7 @@ end 'execLoadAt'
 
 function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a write through an address"
-	let c = try target(vm, addr: ir.storeAtAddr(x), what: what)
+	let c = try target(vm, at: vm.regAt(ir.storeAtAddr(x)), what: what)
 	if isPairNumberWord(vm.regRAt(vm.regAt(ir.storeAtAddr(x)))) 'number'
 		try storePairNumber(vm, c: c, number: vm.num(ir.storeAtSrc(x)), what: what)
 		return
@@ -280,7 +281,7 @@ end 'storePairNumber'
 // byteCell made a cell for, or a cell that holds the value, all of which the byte holds, since it is from 0 to 255.
 function execLoadByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a read of a byte through an address"
-	let c = try target(vm, addr: ir.loadByteAtAddr(x), what: what)
+	let c = try target(vm, at: vm.regAt(ir.loadByteAtAddr(x)), what: what)
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
 		let at = vm.h.cellIndexAt(c)
@@ -297,7 +298,7 @@ end 'execLoadByteAt'
 // it.
 function execStoreByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a write of a byte through an address"
-	let c = try target(vm, addr: ir.storeByteAtAddr(x), what: what)
+	let c = try target(vm, at: vm.regAt(ir.storeByteAtAddr(x)), what: what)
 	let through = vm.num(ir.storeByteAtAddr(x))
 	if isSealed(through) then try requireUnsealed(vm, word: through, c: c, o: 0, what: what)
 	let n = vm.num(ir.storeByteAtSrc(x))
@@ -487,7 +488,7 @@ end 'execDropSlot'
 
 function execDropAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a drop through an address"
-	let c = try target(vm, addr: ir.dropAtAddr(x), what: what)
+	let c = try target(vm, at: vm.regAt(ir.dropAtAddr(x)), what: what)
 	try requireOwning(vm, c: c, what: what)
 	raceCell(vm, c: c, write: true)
 	// A drop of a place that holds nothing writes nothing.
@@ -527,7 +528,7 @@ function execMoveSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'execMoveSlot'
 
 function execMoveAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let c = try target(vm, addr: ir.moveAtAddr(x), what: "a move through an address")
+	let c = try target(vm, at: vm.regAt(ir.moveAtAddr(x)), what: "a move through an address")
 	if vm.h.narrow then _ = try movesWhole(vm, f: f, r: x.dst, c: c, placed: x.placed(), writes: false, what: "a move through an address")
 	try moveOut(vm, f: f, c: c, dst: x.dst, through: vm.num(ir.moveAtAddr(x)), what: "a move out of the place")
 end 'execMoveAt'
@@ -537,7 +538,7 @@ end 'execMoveAt'
 function execTakeAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a take of the value of the place"
 	let src = ir.takeAtSrc(x)
-	let c = try target(vm, addr: ir.takeAtAddr(x), what: what)
+	let c = try target(vm, at: vm.regAt(ir.takeAtAddr(x)), what: what)
 	try requirePlaceHeld(vm, c: c, what: what)
 	let o = vm.ref(src)
 	if o != vm.h.refOf(c) or keyOf(vm, f: f, r: src) != unsealed(vm.h.cellWords.nAt(c)) 'other'

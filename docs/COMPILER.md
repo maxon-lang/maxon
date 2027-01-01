@@ -7121,6 +7121,24 @@ what a later pass such as reference counting or an optimization changes.
   from 0). A failure edge into a block that another edge also enters, such as the two guards of a cast that share one failure,
   gets a block of its own at the end that jumps there, so the verifier's last rule holds of all lowered IR. A behaviour's body (a service's message) and a closure's body are each an `IrFunction` of its own in `bodies` of the function around it.
 - `--emit-ir` prints a module's IR (`ir.moduleIrText`).
+- **Clause facts.** `IrFunction.clauseFacts` is what the `requires` clauses of a function say of the words that it is entered with
+  (`ir.ClauseFact`, `maxon-bin/ir/clausefacts.maxon`), one fact for each comparison that has one. Lowering makes it, by the one function
+  `ir.clauseFactsOf`, from the comparisons that the checker proves at every call, with an instance's own types and offsets. A fact is
+  `left + above <= right` or `left + above == right`, a strict comparison being the `<=` of the next number: each side is a constant, a
+  parameter word, the count of an array or a String that a parameter word holds, or a number in a field, or in a field of a field, of the
+  record that one holds. Its numbers are exact: both words are read as unsigned, or both as signed, and the sum is never a word's, so it
+  never wraps. Since every call proved the clause, the fact holds at the entry; and since it names only parameters and receivers that the
+  function is lent to read, which nothing changes before it returns, it holds of every later read of the same place. A comparison gives no
+  fact for a reason that `ir.NoClauseFact` names: a side that the function may change or take, a frozen value, a count that no one read
+  gives (a `Table`'s, a `SideTable`'s, an `ArrayView`'s, a `FixedArray`'s, or a field's), two sides of which one is read as signed and the
+  other as unsigned, a number that no word is, a constant that differs between targets, and `x <= y + c` of two places.
+  A fact is data and no instruction: no pass reads it, and a copy of the body into a caller leaves it behind, for it is of the callee's
+  own parameters. `--emit-ir` prints each on a line below the function's header (`clause p1 + 1 <= p0.length(array) unsigned`, where
+  `p13@48` is the number at byte 48 of the record that word 13 holds, `p13+16@8` the one at byte 8 of a record that lies at byte 16 of it,
+  and `p13@32@16` the one at byte 16 of the record whose box the word at byte 32 holds); the digests of a function and the build cache hold
+  it; `--verify-ir` refuses a function whose facts are not the ones its clauses give, a body with any, and an
+  instruction that takes the address of the code of a function with a clause (`ir.clauseFaults`), through which a call would prove
+  nothing; and the interpreter holds each entry to them ("Proven clauses").
 - **Spans.** A build that writes debug info, or is given `--sanitize` (`Project.keepsSpans`), keeps the source position of each instruction in a column beside the
   instructions, `IrFunction.spans`, by instruction index, never in the record: one word, how far it is from where the
   declaration that holds it starts, and an origin among `IrFunction.origins`, which names the module, that declaration and the inline
@@ -9554,8 +9572,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   contents), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
-  what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), a proven shift count past the word, a proven division operand past 32 bits or a proven division
-  that overflows (below), and three that only threads can break (below). A violation in a program the checker
+  what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), a proven shift count past the word, a proven division operand past 32 bits, a proven division
+  that overflows or a proven clause broken at the entry (below), and three that only threads can break (below). A violation in a program the checker
   accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end. A caller that judges a
   run takes the violations as data, each a kind and its text (`Outcome.violations`), and matches the kind.
 - **Destructors.** A box of a type with a destructor is freed only while a destructor of that type runs: a drop of one
@@ -9587,6 +9605,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`fits`) with the least value of its width and -1, that width being 32 bits for a `proven` one and a word for any other, is
   `proven division overflows`, which names the dividend. A division in code that never runs may hold operands that belie its
   proof and is reported by neither oracle.
+- **Proven clauses.** Where a function is entered, by a call, a start or a message, the interpreter reads the sides of each of its clause
+  facts ("The IR") and compares them. Words that break one are the violation `proven clause broken at the entry`, which names the fact and
+  the two numbers: the checker accepted a call that does not keep the clause, or the lowering made a wrong fact of it.
 - **Proven accesses.** The expanded IR (`maxon-bin/opt/expand.maxon`) reads an element or a byte with no `bounds` before it where the
   checker proved the index in range; the interpreter keeps the length test on that read and on the address that a store
   goes through (`ElemAddr`, `ElemLoad`, `LoadByte`), and an index that fails it is the violation `proven access out of range`, which names the access, the index and the count
@@ -12246,7 +12267,9 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
 - **Plants.** A test of the sanitizer plants the defect its checks are for: `Options.plant`, which no command line sets, mutates the lowered
   IR of the program's entry (`maxon-bin/driver/plant.maxon`) where the interpreter's copy is kept, before the optimizer, moving the index of
   an access to the collection's count and marking a call proven as a wrong proof would, emptying the slot that a filled read takes, or
-  claiming of a shift or a division a proof that its operands belie (`ProofPlant`). A
+  claiming of a shift or a division a proof that its operands belie (`ProofPlant`), or making a clause fact of the first function of the
+  entry's module that has one claim 1 more than its clause does (`Plant.clauseFactPlant`), which `--verify-ir` refuses and the interpreter
+  reports (`dev/clausesinterp.maxtest`). A
   plant of an access is held four ways in `dev/sanitizeinterp.maxtest`: the planted program is silent without `--sanitize`, the sanitized build reports the
   kind with exit 66, `dev.interp.run` of the same planted IR reports the same kind, and the program unplanted is clean under `--sanitize`. A
   planted build is compiled with no cache (`uncached`), since no key holds a plant.

@@ -10,12 +10,6 @@ function preconditionsOf(p ast.Project, ms ast.ModuleState, info ast.CallInfo) r
 	return ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
 end 'preconditionsOf'
 
-// statesPrecondition is whether the function f has a precondition, a clause or a tie of a key parameter, which its body takes
-// as proved: every way into a function that proves nothing asks it. An instance has its generic function's.
-function statesPrecondition(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)).preconditions.count() > 0
-end 'statesPrecondition'
-
 // UnprovenEntry is a way into a function whose calls prove nothing.
 export union UnprovenEntry
 	functionValue
@@ -36,7 +30,7 @@ end 'UnprovenEntry'
 // unprovenEntryRefusal is why the function f, called name there, may not be entered by entry, which proves none of its
 // precondition. It misses a function that has none.
 export function unprovenEntryRefusal(p ast.Project, ms ast.ModuleState, f ast.FuncID, name String, entry UnprovenEntry) returns String throws ast.Miss
-	if not statesPrecondition(p, ms: ms, f: f) then throw ast.Miss.notFound
+	if not ast.statesPrecondition(p, ms: ms, f: f) then throw ast.Miss.notFound
 	return entry.message(name)
 end 'unprovenEntryRefusal'
 
@@ -52,19 +46,23 @@ union TermPlace
 	receiver
 	param(at Count)
 
-	function isReadBy(side ast.RequireSide) returns bool
+	function isReadBy(term ast.RequireTerm) returns bool
+		return self.isNamedBy(term.x) or self.isNamedBy(term.y)
+	end 'isReadBy'
+
+	function isNamedBy(side ast.RequireSide) returns bool
 		return match self 'place'
 			receiver gives side.root == ast.RequireRoot.requireReceiver
 			param(at) gives side.root == ast.RequireRoot.requireParam and side.param == at
 		end 'place'
-	end 'isReadBy'
+	end 'isNamedBy'
 end 'TermPlace'
 
 // termReading is the first comparison of the precondition of the function owner that reads place, a field of it or its count.
 // It reads the lowered precondition alone, before any range analysis.
 function termReading(p ast.Project, ms ast.ModuleState, owner ast.FuncID, place TermPlace) returns ast.RequireTerm throws ast.Miss
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
-		if place.isReadBy(term.x) or place.isReadBy(term.y) then return term.clone()
+		if place.isReadBy(term) then return term.clone()
 	end 'terms'
 	throw ast.Miss.notFound
 end 'termReading'
@@ -75,19 +73,23 @@ function suppliedTerm(p ast.Project, ms ast.ModuleState, info ast.CallInfo) retu
 	return try termReading(p, ms: ms, owner: try preconditionsOf(p, ms: ms, info: info), place: TermPlace.receiver)
 end 'suppliedTerm'
 
-// provenTerm is the first comparison that the case at caseIndex of the union u proved of its payload at index where it was
-// made, which the handler of the message takes as proved whenever the message is delivered. It misses a payload that no comparison
-// reads, and any case of a union that is no service's message union.
-function provenTerm(p ast.Project, ms ast.ModuleState, u ast.TypeID, caseIndex Count, index Count) returns ast.RequireTerm throws ast.Miss
-	let message = try ast.messageOfCase(p, ms: ms, u: u, caseIndex: caseIndex)
-	return try termReading(p, ms: ms, owner: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: message), place: TermPlace.param(index))
-end 'provenTerm'
+// readsPayload is whether the precondition of the message that the case at caseIndex of the union u delivers reads its payload at
+// index, which the message's handler takes as proved whenever the message is delivered. A case of a union that is no service's
+// message union delivers no message.
+function readsPayload(p ast.Project, ms ast.ModuleState, u ast.TypeID, caseIndex Count, index Count) returns bool
+	let message = try ast.messageOfCase(p, ms: ms, u: u, caseIndex: caseIndex) otherwise return false
+	let owner = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: message)
+	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
+		if TermPlace.param(index).isReadBy(term) then return true
+	end 'terms'
+	return false
+end 'readsPayload'
 
-// refusesProvenPayload refuses the 'mutates' of binding, which would lend the payload at index of the case at caseIndex of the
+// refuseProvenPayload refuses the 'mutates' of binding, which would lend the payload at index of the case at caseIndex of the
 // union u to be changed, where the message's precondition reads it.
-function refusesProvenPayload(c Checker, p ast.Project, ms ast.ModuleState, binding ast.NodeID, u ast.TypeID, caseIndex Count, index Count, mutates errs diag.ErrorList) returns bool
-	let term = try provenTerm(p, ms: ms, u: u, caseIndex: caseIndex, index: index) otherwise return false
-	let message = try ast.messageOfCase(p, ms: ms, u: u, caseIndex: caseIndex) otherwise panic("check: a payload that a message's precondition reads is of no message")
+function refuseProvenPayload(c Checker, p ast.Project, ms ast.ModuleState, binding ast.NodeID, u ast.TypeID, caseIndex Count, index Count, mutates errs diag.ErrorList)
+	let message = try ast.messageOfCase(p, ms: ms, u: u, caseIndex: caseIndex) otherwise return
+	let term = try termReading(p, ms: ms, owner: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: message), place: TermPlace.param(index)) otherwise return
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message)
 	let payload = entry.paramAt(index).name.clone()
 	var proved = "the clause 'requires {term.lineText}' of '{entry.name}' reads the payload '{payload}'"
@@ -96,8 +98,7 @@ function refusesProvenPayload(c Checker, p ast.Project, ms ast.ModuleState, bind
 		proved = "the payloads '{payload}' and '{entry.paramAt(other).name}' of '{entry.name}' are tied, a table to its keys or its side table, '{term.text}'"
 	end 'tie'
 	failAt(c, p: p, ms: ms, node: binding, code: diag.errRequiresUse, msg: "{proved}, which was proved where the message was made and which '{entry.name}' does not test, so the payload is not changed in place: bind the payloads without 'mutates', take them out with 'match consumes' where they are to change, and make the message anew from them, where it is proved again", errs: errs)
-	return true
-end 'refusesProvenPayload'
+end 'refuseProvenPayload'
 
 // CallSite is the code that makes a call, which the error of a precondition the call does not prove names, with the place to
 // prove it. siteBuilt is a call the library makes to build a value written with no call syntax: a range, a map literal, a
@@ -211,7 +212,7 @@ end 'rangeAssumeBoth'
 
 // ownSide is a side of the precondition of the function being walked, as its body sees it where it starts.
 function ownSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns CompareSide throws ast.Miss
-	if not side.isPlace() then return try constantCompareSide(p, ms: ms, side: side)
+	if not side.isPlace() then return CompareSide.constant(try ast.constantSideValue(p, ms: ms, side: side))
 	var holder as ast.LocalID
 	if side.root == ast.RequireRoot.requireReceiver 'receiver'
 		holder = ast.receiverLocal(p, ms: ms, f: walkedFunction(r))
@@ -249,43 +250,10 @@ function placedSide(r Ranges, p ast.Project, ms ast.ModuleState, at Place, side 
 		if place.counted then throw ast.Miss.notFound
 		place = placeCount(place)
 	end 'count'
-	let by = try sideMove(p, ms: ms, side: side)
+	let by = try ast.sideMove(p, ms: ms, side: side)
 	let span = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: side.ty)
 	return CompareSide.placed(place, span: span, by: by)
 end 'placedSide'
-
-// constantCompareSide is the side that a number or a constant moved by a number and a constant is, where each constant has one
-// value.
-function constantCompareSide(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns CompareSide throws ast.Miss
-	let by = try sideMove(p, ms: ms, side: side)
-	if side.root == ast.RequireRoot.requireLiteral then return CompareSide.constant(by)
-	let value = try oneConstantValue(p, ms: ms, ref: side.constant)
-	return CompareSide.constant(value.add(by))
-end 'constantCompareSide'
-
-// sideMove is how far a side is moved: its number, and the value of the constant it is moved by, where it has one value.
-function sideMove(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns ast.I128 throws ast.Miss
-	if side.moved == ast.RequireMove.moveNone then return side.by.clone()
-	let value = try oneConstantValue(p, ms: ms, ref: side.offset)
-	if side.moved == ast.RequireMove.moveDown then return side.by.sub(value)
-	return side.by.add(value)
-end 'sideMove'
-
-// oneConstantValue is the number that a constant is, where it is one.
-function oneConstantValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.I128 throws ast.Miss
-	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise throw ast.Miss.notFound
-	return match constant.number 'number'
-		between(low, high) gives try onlyNumber(low, high: high)
-		noNumber or
-		rawsRefused throws ast.Miss.notFound
-	end 'number'
-end 'oneConstantValue'
-
-// onlyNumber is the number that lies from low to high, where only one does.
-function onlyNumber(low ast.I128, high ast.I128) returns ast.I128 throws ast.Miss
-	if not low.eq(high) then throw ast.Miss.notFound
-	return low.clone()
-end 'onlyNumber'
 
 // rangeAssume makes 'x op y' known in the current state, as a condition that holds narrows it: the span of x's place, and
 // how far it lies from y's.
@@ -319,7 +287,7 @@ function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
 		// A term that compares anything but numbers is refused where its line stands (refuseUntypedPreconditions), or follows
 		// from an error reported there.
-		if termTyping(p, ms: ms, term: term) != TermTyping.numbers then continue 'terms'
+		if ast.termTyping(p, ms: ms, term: term) != ast.TermTyping.numbers then continue 'terms'
 		let x = try CalledSide.followed(try callSide(r, p: p, ms: ms, side: term.x, info: info, receiver: receiver, site: site, since: since)) otherwise CalledSide.unfollowed
 		if let y = try callSide(r, p: p, ms: ms, side: term.y, info: info, receiver: receiver, site: site, since: since) 'right'
 			let compared = match x 'left'
@@ -347,13 +315,12 @@ end 'CalledSide'
 // have to prove it.
 function rangeProveUncalledRequires(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 	let start = startOf(r, p: p, ms: ms, fid: fid)
-	if start == Start.written then return
+	if start == Start.written or not ast.statesPrecondition(p, ms: ms, f: fid) then return
 	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.clone()
-	if terms.count() == 0 then return
 	// Such a function has no parameter to tie a key of, so its terms are its lines' comparisons, in order.
 	let comparisons = lineComparisons(ms.tree(), lines: ast.ownBody(p, ms: ms, f: fid).clauses)
 	for (k, term) in terms.enumerated() 'terms'
-		if termTyping(p, ms: ms, term: term) != TermTyping.numbers then continue 'terms'
+		if ast.termTyping(p, ms: ms, term: term) != ast.TermTyping.numbers then continue 'terms'
 		if let x = try ownSide(r, p: p, ms: ms, side: term.x) 'left'
 			if let y = try ownSide(r, p: p, ms: ms, side: term.y) 'right'
 				if r.states.provesCompared(r.st, x: x, op: term.op, y: y) then continue 'terms'
@@ -388,7 +355,7 @@ end 'UncalledWords'
 function provesStoredTie(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm, info ast.CallInfo, y CompareSide, since Count) returns bool
 	if term.op != "<" or not term.x.isPlace() or term.x.root != ast.RequireRoot.requireParam or term.x.depth != 0 or term.x.counted then return false
 	if not y.at.isPlaced() or not y.by.eq(ast.I128.zero()) then return false
-	let unmoved = try (sideMove(p, ms: ms, side: term.x).eq(ast.I128.zero())) otherwise false
+	let unmoved = try (ast.sideMove(p, ms: ms, side: term.x).eq(ast.I128.zero())) otherwise false
 	if not unmoved then return false
 	let count = y.place()
 	if not count.counted then return false
@@ -401,7 +368,7 @@ end 'provesStoredTie'
 // callSide is a side of the precondition of a call's function as the caller knows it: a constant's, or the place its argument
 // names, extended by the side's path and count, if the analysis follows it and nothing wrote it since that argument was computed.
 function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, site CallSite, since Count) returns CompareSide throws ast.Miss
-	if not side.isPlace() then return try constantCompareSide(p, ms: ms, side: side)
+	if not side.isPlace() then return CompareSide.constant(try ast.constantSideValue(p, ms: ms, side: side))
 	var arg = receiver
 	if side.root == ast.RequireRoot.requireParam 'param'
 		if side.param >= info.ordered.count() then throw ast.Miss.notFound
@@ -416,7 +383,7 @@ function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.
 		at = selfPlace(r, p: p, ms: ms)
 	end 'implicit' else if side.depth == 0 and not side.counted 'value'
 		var out = try rangeSideOf(r, p: p, ms: ms, e: arg, s: r.st, since: began)
-		let by = try sideMove(p, ms: ms, side: side)
+		let by = try ast.sideMove(p, ms: ms, side: side)
 		out.by = out.by.add(by)
 		return out
 	end 'value' else 'place'
@@ -431,7 +398,7 @@ end 'callSide'
 function runEndSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, arg ast.NodeID, since Count) returns CompareSide throws ast.Miss
 	if side.depth != 1 or side.counted or side.first != ast.keyRangeEndExclusiveField or not isKeyRun(p, ms: ms, t: typeOf(r, e: arg)) then throw ast.Miss.notFound
 	let o = try keyRunOf(r, p: p, ms: ms, e: arg, since: since).endExclusive.offset()
-	let by = try sideMove(p, ms: ms, side: side)
+	let by = try ast.sideMove(p, ms: ms, side: side)
 	if not o.exact or changedSince(r, place: o.at, since: since) then throw ast.Miss.notFound
 	let span = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: o.at, t: side.ty)
 	return CompareSide.placed(o.at.clone(), span: span, by: o.by.add(by))
