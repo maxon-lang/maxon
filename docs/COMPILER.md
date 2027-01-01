@@ -4451,8 +4451,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   internal error.
 - **The keys** of a module. The **first key** (`unitNameOf`) holds what is known before any module is lowered. It is the digest
   of the compile's base (`CompileKeyInputs`: the compiler's identity, the
-  target, the options that change what a module compiles to, whether the compile keeps spans, which a build that writes debug
-  info does and whose IR and units then carry them, the order the parse reads each module's files and declarations in
+  target, the options that change what a module compiles to, whether the build writes debug info, which with the switches
+  decides whether the compile keeps spans (its IR and units then carry them), the order the parse reads each module's files and declarations in
   (`MAXON_SOURCE_ORDER`), which the source's digest, taken in the order of the paths, leaves out, and for a program the
   runtime's source), the module's own inputs
   (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), the
@@ -5159,8 +5159,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   anything, by what the debug list holds. `corpus --compare-debug-info` holds that over the corpus: it builds each program
   with debug info and without, on a standard library shared by the builds of each kind where they are many, and compares the
   two executables byte for byte, all but the tests of the runtime, and `fuzz --native` holds the programs of some seeds to it
-  too. Under `--sanitize` the two differ: the report of a failed check names its place where the build has debug info, so each
-  check's place is in the executable and the code passes it. A `--no-debug-info` build keeps no position anywhere: the columns
+  too. The report of a failed check of `--sanitize` names its place, which is in the executable and which the code passes, so
+  a build given `--sanitize` keeps positions with debug info and without (`Options.keepsSpans`), and the two executables are
+  the same there too; wasm32-wasi has no debug info, and its reports name the function alone. A build that keeps none, one
+  with neither, keeps no position anywhere: the columns
   below stay empty, a pass that makes or lays out instructions tests a flag of the function that is always false, and a
   cold build of `maxon-bin` takes about 4.2 s, against about 4.9 s and a sidecar of 31 MB where the sidecar is written (best of nine in three interleaved rounds). A build that writes it uses the build cache, whose units then carry their rows, frames, locals and types ("Build cache"), under keys of its own: a warm build of `maxon-bin` takes about 1.1 s, against about 0.75 s with `--no-debug-info`, and its sidecar is the cold build's byte for byte.
 - **The build ID, in every native build.** The link hashes the code and writes the ID into the program (`g.traceFacts`,
@@ -5315,9 +5317,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   between two parts of its code there, as where an `if`'s block ends by dropping what it declared. In
   the compiler's own build the statements with no place are about one in seventy-five,
   most of them such tests. Many places lie over long runs of the same definitions, as those of stores that nothing reads do, so a run is not read: only an event that no earlier one of the run says as much as is taken (`UnsettledEvents`), and the walks back over code that is no line's remember where it ends. A place still lists each unsettled local, so a function whose statements with no code lie ahead of many locals has a sidecar that grows with the square of it.
-- **Names in the IR.** A build that writes debug info gives a function the list of the locals and parameters of its source,
-  in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build without
-  it makes nothing more per function: each one's name and type as the instance has it, and what holds it as the
+- **Names in the IR.** A build that keeps spans ("Spans", below) gives a function the list of the locals and parameters of its source,
+  in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build that keeps
+  none makes nothing more per function: each one's name and type as the instance has it, and what holds it as the
   passes go. Lowering names the slot of each local and the place of each parameter; SSA construction names each register a
   store to a promoted slot gives it and each block parameter it places for one, and renumbers the slot of each that stays in the
   frame (each run of it, as later passes make slots and run it again); the
@@ -7112,7 +7114,7 @@ what a later pass such as reference counting or an optimization changes.
   from 0). A failure edge into a block that another edge also enters, such as the two guards of a cast that share one failure,
   gets a block of its own at the end that jumps there, so the verifier's last rule holds of all lowered IR. A behaviour's body (a service's message) and a closure's body are each an `IrFunction` of its own in `bodies` of the function around it.
 - `--emit-ir` prints a module's IR (`ir.moduleIrText`).
-- **Spans.** A build that writes debug info (`Project.keepsSpans`) keeps the source position of each instruction in a column beside the
+- **Spans.** A build that writes debug info, or is given `--sanitize` (`Project.keepsSpans`), keeps the source position of each instruction in a column beside the
   instructions, `IrFunction.spans`, by instruction index, never in the record: one word, how far it is from where the
   declaration that holds it starts, and an origin among `IrFunction.origins`, which names the module, that declaration and the inline
   site (`maxon-bin/ir/spans.maxon`). Any other build leaves the column empty and no pass touches it. See "Debug info" for how
@@ -10057,11 +10059,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   debugger runs too: `standard` those of one seed in four (`describedSeedsIn`), drawn by the seed alone, and every seed's in a
   sanitized run. Of one seed in eight (`debugTwinSeedsIn`), each of which has debug info, they build each without it as well: the two must be
   the same byte for byte (`maxon-bin/dev/fuzzdebugtwin.maxon`), and a difference fails the seed with the size of each and,
-  from the maps of their code, the first function that differs. A sanitized executable names the place of a check where it
-  has debug info ("Debug info"), so it has no such twin: of the seeds that `hasSanitizedTwin` takes, one in 32 of every
-  other hundred, a sanitized run builds each executable's program twice more without the sanitizer, with debug info and
-  without, and holds these two to each other. It prepares the two runtimes that they link with at a worker's first such
-  seed. The run says how many it compared, `N executables compared with the build without debug info`, zero included. With
+  from the maps of their code, the first function that differs. In a sanitized run the seeds with a twin are those that
+  `hasSanitizedTwin` takes, one in 32 of every other hundred: it builds each executable's program once more, sanitized and
+  without debug info, and holds the two to each other. It prepares the runtime that the twins link with at a worker's first
+  such seed. The run says how many it compared, `N executables compared with the build without debug info`, zero included. With
   `--sanitize`, which requires `--native`, the executables are built on the runtime of `--sanitize` (the corpus's,
   `runtimeSwitched`), and a
   run that ends in a report of the sanitizer (`sanitizerReportOf`) is a failure judged before the comparison of its output,
@@ -12083,8 +12084,8 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   into the interpreter's, the pass's and the door's modules (`tools/gen/abi`): the three report a defect alike.
 - **A failed access test** branches to a block of its own after the function's, which calls the report door, as the expansion's checks
   branch to theirs, so a test that passes costs a compare and a branch. The door (`runtime/sanitize.maxon`) takes the fatal door's claim, writes
-  `sanitizer: <kind> at <function>[ (<file>:<line>:<col>)]: <detail>` on standard error, the place where the build has debug info (`--sanitize`
-  adds none), and ends through the fatal door's stack trace with `backend.sanitizerExitCode`, 66, the exit code `abi.tsv`
+  `sanitizer: <kind> at <function>[ (<file>:<line>:<col>)]: <detail>` on standard error, the place in every build but one for wasm32-wasi,
+  whose reports name the function alone, and ends through the fatal door's stack trace with `backend.sanitizerExitCode`, 66, the exit code `abi.tsv`
   names.
 - **The checks of reads** (`maxon-bin/opt/sanitizereads.maxon`) follow the access tests. A free door fills a freed box with one byte (`poisonByte` of
   `abi.tsv`, 0x3F), so what a read gave is a filter and the address decides. Right after each instruction that reads memory that may be the heap's (`heapRead`,
@@ -12314,7 +12315,7 @@ one for an import (Win64) and its system call's for a `syscall` (Linux's), whose
 registers its arguments are in, which `implicitUses` counts as read by it (`newCall`), and a return reads the result
 register of its function's class (`MirFunction.floatResult`).
 
-A build that writes debug info gives a `MirFunction` a column of spans beside its instructions too (`MirFunction.spans`; see
+A build that keeps spans gives a `MirFunction` a column of them beside its instructions too (`MirFunction.spans`; see
 "Debug info").
 
 Before allocation, `DeadCode` (`dead.maxon`) has every read of a virtual register that a copy of another one defines read

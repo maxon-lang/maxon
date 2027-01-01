@@ -69,6 +69,19 @@ function plantedAccess(plant driver.AccessPlant) returns ir.AccessKind
 	end 'plant'
 end 'plantedAccess'
 
+// unplaced is report, whose first line must name a statement of the planted function in the file of the program called name,
+// without that file, line and column, which the test of the driver's that reads them holds to their values.
+function unplaced(report String, name String) returns String
+	let site = "{driver.sanitizerSiteStart}{driver.plantedFunction}"
+	let halves = report.split("{site} ({name}{project.sourceExtension}:")
+	if halves.count() != 2 then panic("sanitize: the report of {name} names no place in its program: {report}")
+	let before = halves.get(0)
+	let behind = halves.get(1)
+	let place = (try behind.split("): ").get(0) otherwise panic("sanitize: the place in the report of {name} is not closed: {report}")).clone()
+	let detail = try behind.cutPrefix("{place}): ") otherwise panic("sanitize: the place in the report of {name} is not closed: {report}")
+	return "{before}{site}: {detail}"
+end 'unplaced'
+
 // uncountedBuild compiles source as plantedBuild does, with the options `maxon execute` builds it with, which count no
 // allocations.
 function uncountedBuild(shared driver.SharedRuntime, made driver.TestDirectory, name String, source String, plant driver.TestPlant) returns driver.CompiledProgram
@@ -127,7 +140,7 @@ test 'a plant is run past, or stopped by the test of its entry, in a plain build
 		let kind = ir.violationName(driver.plantedViolation(plant))
 		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: plantedSource(plant), plant: driver.Plant.accessPlant(plant))
 		plainPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
-		let report = driver.sanitizerReport(made, name: "{plant.name}-caught")
+		let report = unplaced(driver.sanitizerReport(made, name: "{plant.name}-caught"), name: "{plant.name}-caught")
 		let expected = "{driver.sanitizerReportStart}{kind}{driver.sanitizerSiteStart}{driver.plantedFunction}: {ir.accessName(plantedAccess(plant))}"
 		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
 		let violation = interpretedViolation(planted, name: "{plant.name}-planted")
@@ -428,7 +441,9 @@ test 'a read of a freed box is silent in a plain build and reported as a use aft
 		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: freedReadProgram(plant), plant: driver.Plant.freedReadPlant(plant))
 		plainFreedReadPlanted(made, name: "{plant.name}-planted", plain: plain, plant: plant, printed: printed)
 		let said = freedReadSaid(plant)
-		let report = driver.reportText(made, name: "{plant.name}-caught")
+		var report = driver.reportText(made, name: "{plant.name}-caught")
+		// A routine that the clone or the drop of a value is has no statement.
+		if said.site == driver.plantedFunction then report = unplaced(report, name: "{plant.name}-caught")
 		let expected = "{driver.sanitizerReportStart}{ir.violationName(ir.useAfterFreeViolation)}{driver.sanitizerSiteStart}{said.site}{said.detail}"
 		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
 		for section in said.sections 'sections'
@@ -514,7 +529,7 @@ test 'a shift wrongly proven below 64 is reported by a sanitized build as the in
 	table.assertEqStr(driver.cleanRun(made, name: "shift-planted"), expected: "5\n", label: "what a plain build of a shift wrongly proven prints")
 	let kind = ir.violationName(ir.provenShiftViolation)
 	let detail = "{ir.provenShiftSubject}64{ir.provenShiftViolationTail}"
-	table.assertEqStr(driver.sanitizerReport(made, name: "shift-caught"), expected: "{driver.sanitizerReportStart}{kind}{driver.sanitizerSiteStart}{driver.plantedFunction}: {detail}", label: "what a sanitized build reports of a shift wrongly proven")
+	table.assertEqStr(unplaced(driver.sanitizerReport(made, name: "shift-caught"), name: "shift-caught"), expected: "{driver.sanitizerReportStart}{kind}{driver.sanitizerSiteStart}{driver.plantedFunction}: {detail}", label: "what a sanitized build reports of a shift wrongly proven")
 	let violation = interpretedViolationOf(planted, name: "shift-planted")
 	let found = "{interpretedViolationStart}{kind} in function {driver.plantedFunction}"
 	if not violation.startsWith(found) or not violation.contains(detail) then panic("sanitize: the interpreter reports `{violation}` of a shift wrongly proven")
@@ -586,7 +601,8 @@ type DivisionOracles
 	function observe(mutates self, label String, source String, plant driver.ProofPlant) returns String
 		let (planted, _) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: label, source: source, plant: driver.Plant.proofPlant(plant))
 		let out = driver.builtRun(made, name: "{label}-caught")
-		let line = (try out.stderr.split(driver.newlineText).get(0) otherwise panic("sanitize: no first line of {label}")).clone()
+		var line = (try out.stderr.split(driver.newlineText).get(0) otherwise panic("sanitize: no first line of {label}")).clone()
+		if target.shellExitCodeOf(out.status) == backend.sanitizerExitCode then line = unplaced(line, name: "{label}-caught")
 		observed = "{observed}{label}: sanitized exit {target.shellExitCodeOf(out.status)} {line}\n"
 		let run = interpretedRun(planted)
 		if run.violations.count() == 0 then return "none"

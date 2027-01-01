@@ -68,23 +68,62 @@ test 'a report of the sanitizer is its exit code and a line that starts as one a
 	if readsAsReported(backend.sanitizerExitCode as ExitInt, stderr: "exits as a report and says {sanitizerReportStart}late\n") then panic("sanitize: a line that holds the start of a report past its own start reads as reported")
 end 'a report of the sanitizer is its exit code and a line that starts as one after what the program wrote to standard error, and neither alone'
 
-// locatedSite is where the plant of elementRead is in elementReadSource, as a report of a build with debug info names it.
+// locatedSite is where the plant of elementRead is in elementReadSource, as a report names it.
 let locatedSite = "6:29"
 
-test 'a report of --sanitize names the file, line and column of its access where the build has debug info, and its function alone where it has none'
+test 'a report of --sanitize names the file, line and column of its access, with debug info and without'
 	var made = TestDirectory.make("sanitize", of: "located")
 	let sanitized = runtimeSanitizing(made, sanitizes: true)
 	let plant = AccessPlant.elementRead
 	let kind = ir.violationName(plantedViolation(plant))
 	_ = plantedBuild(sanitized, made: made, name: "located", source: elementReadSource, plant: TestPlant.planted(Plant.accessPlant(plant)), debugInfo: true)
-	_ = plantedBuild(sanitized, made: made, name: "unlocated", source: elementReadSource, plant: TestPlant.planted(Plant.accessPlant(plant)), debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "undescribed", source: elementReadSource, plant: TestPlant.planted(Plant.accessPlant(plant)), debugInfo: false)
 	let located = sanitizerReport(made, name: "located")
-	let unlocated = sanitizerReport(made, name: "unlocated")
+	let undescribed = sanitizerReport(made, name: "undescribed")
 	made.ended()
 	let access = ir.accessName(ir.AccessKind.elementRead)
-	table.assertEqStr(located, expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction} (located{project.sourceExtension}:{locatedSite}): {access} at index 8, count 8{ir.provenAccessViolationTail}", label: "the report of a build with debug info")
-	table.assertEqStr(unlocated, expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {access} at index 8, count 8{ir.provenAccessViolationTail}", label: "the report of a build without debug info")
-end 'a report of --sanitize names the file, line and column of its access where the build has debug info, and its function alone where it has none'
+	let said = "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}"
+	let detail = "{access} at index 8, count 8{ir.provenAccessViolationTail}"
+	table.assertEqStr(located, expected: "{said} (located{project.sourceExtension}:{locatedSite}): {detail}", label: "the report of a build with debug info")
+	table.assertEqStr(undescribed, expected: "{said} (undescribed{project.sourceExtension}:{locatedSite}): {detail}", label: "the report of a build without debug info")
+end 'a report of --sanitize names the file, line and column of its access, with debug info and without'
+
+// comparedTargets are the targets that have debug info, which a build for each writes the same executable with and without.
+let comparedTargets = [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows), ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)]
+
+// builtBytes is the executable of source that a build for target writes in a directory of made called name, with --sanitize and
+// debug info where they say.
+function builtBytes(made TestDirectory, name String, source String, target ast.Target, sanitizes bool, debugInfo bool) returns ByteArray
+	var options = made.process.options(project.findHome(), cache: TestCache.cold)
+	options.target = target.clone()
+	options.runtimeSwitches.sanitizes = sanitizes
+	options.debugInfo = debugInfo
+	// A Mach-O image is signed under its file's name, so both builds of a program have one.
+	let exe = FilePath.joinedSpelling(made.madeBelow(name), name: "twin{executableExtension(target)}")
+	var errs = diag.ErrorList.create(0)
+	var start = CompileStart.alone(options, compilesRuntime: false, errs: errs)
+	_ = start.compiled(ProgramSource.held("twin{project.sourceExtension}", text: source.clone()), output: exe, errs: errs)
+	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
+	if File.exists(FilePath.init(mxdbg.sidecarPathOf(exe))) != debugInfo then panic("sanitize: {name} has a sidecar where it is to have none, or none where it is to have one")
+	return try File.readBinary(FilePath.init(exe)) otherwise panic("sanitize: {exe} cannot be read")
+end 'builtBytes'
+
+// claimedSource has functions whose names fit a String's two words and would not with a place behind them, and accesses, reads
+// of the heap and claims of ranges, each of which a report names by such a text.
+test 'a build writes the same executable with debug info and without, sanitized or not, for every target that has debug info'
+	var made = TestDirectory.make("sanitize", of: "twins")
+	var differing = ast.StringList.create(0)
+	for target in comparedTargets 'targets'
+		for sanitizes in [false, true] 'checks'
+			let label = "{target.name()}{"-sanitized" if sanitizes else ""}"
+			let described = builtBytes(made, name: "{label}-described", source: claimedSource, target: target, sanitizes: sanitizes, debugInfo: true)
+			let plain = builtBytes(made, name: "{label}-plain", source: claimedSource, target: target, sanitizes: sanitizes, debugInfo: false)
+			if not described.equals(plain) then differing.push("{label}: {described.count()} bytes with debug info and {plain.count()} without")
+		end 'checks'
+	end 'targets'
+	made.ended()
+	if not differing.isEmpty() then panic("sanitize: debug info changes the executable:\n{differing.joined(separator: "\n")}")
+end 'a build writes the same executable with debug info and without, sanitized or not, for every target that has debug info'
 
 // The program of two modules whose callee, a leaf, reads an element that its caller's inline copies.
 let callerSource = "function main() returns ExitCode\n\tvar counts = lib.Counts.create(0)\n\tfor i in 0 upto 4 'fill'\n\t\tcounts.push(i)\n\tend 'fill'\n\tprint(\"\{lib.second(counts)\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -173,9 +212,11 @@ function moduleText(staged StagedProgram, fns ir.IrFunctionList) returns String
 end 'moduleText'
 
 // calleeTableDigest is the digest of the function table of the callee's module in staged, which the keys of the modules that look
-// at its functions are made of.
+// at its functions are made of, without the debug facts: a sanitized compile keys those, for the places its reports name.
 function calleeTableDigest(staged StagedProgram, work ModuleWork) returns table.Digest
-	return ModuleFunctions.of(staged.p, ms: ast.ModuleState.idle(work.home.module), fns: work.inlineSource, leaves: work.leaves, surface: ast.Surface.whole()).whole()
+	var unspanned = staged.p.clone()
+	unspanned.keepsSpans = false
+	return ModuleFunctions.of(unspanned, ms: ast.ModuleState.idle(work.home.module), fns: work.inlineSource, leaves: work.leaves, surface: ast.Surface.whole()).whole()
 end 'calleeTableDigest'
 
 // stagedPrograms are the program of two modules staged in made without --sanitize and with it.

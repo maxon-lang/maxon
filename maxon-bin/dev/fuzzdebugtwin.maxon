@@ -10,8 +10,8 @@ let describedSeedsIn = 4 as DivisorCount
 // about a build of each of its seed's programs.
 let debugTwinSeedsIn = 8 as DivisorCount
 
-// The twins of a sanitized run are two builds more of each program, on two runtimes that nothing else of the run needs, which cost a
-// worker more than the twins do. So the seeds stand in blocks of as many as a worker takes, only every other block has twins, and in
+// The twins of a sanitized run link with a runtime that nothing else of the run needs, which costs a worker more to prepare than
+// the twins cost to build. So the seeds stand in blocks of as many as a worker takes, only every other block has twins, and in
 // it one seed of sanitizedTwinSeedsIn.
 let sanitizedTwinBlocksIn = 2 as DivisorCount
 
@@ -42,17 +42,12 @@ union DebugTwin
 	unbuilt
 	// builtOn is the same program built on plain, a runtime without debug info.
 	builtOn(plain driver.SharedRuntime)
-	// builtTwice is for a sanitized executable, whose report names the place of a check where the build has debug info, so that the
-	// code which passes the place differs. Its program is built twice more, both without the sanitizer, and these are held to each
-	// other.
-	builtTwice(described driver.SharedRuntime, plain driver.SharedRuntime)
 
 	// isBuilt is whether there is a twin to hold an executable to, whose builds write the map of their code.
 	function isBuilt() returns bool
 		return match self 'twin'
 			unbuilt gives false
 			builtOn(_) gives true
-			builtTwice(_, _) gives true
 		end 'twin'
 	end 'isBuilt'
 
@@ -62,19 +57,18 @@ union DebugTwin
 		match self 'twin'
 			unbuilt then return
 			builtOn(plain) then try holdToPlainBuild(plain, program: program, lane: lane, moves: moves, exe: exe)
-			builtTwice(described, plain) then try holdBuilds(described, plain: plain, program: program, lane: lane, moves: moves, exe: exe)
 		end 'twin'
 	end 'hold'
 end 'DebugTwin'
 
-// DebugTwins are what the debug twins of a worker's seeds are built on. A sanitized run prepares the runtimes with the first seed
+// DebugTwins are what the debug twins of a worker's seeds are built on. A sanitized run prepares that runtime with the first seed
 // that has a twin, since a worker of a few seeds may have none.
 type DebugTwins
 	var twin as DebugTwin
 	var sanitizes as bool
 	var prepares as bool
-	// draws is whether the seeds that have no debug info link with the runtime of the twins. A sanitized run writes it for every
-	// seed, since a report of the sanitizer names its place by it.
+	// draws is whether the seeds that have no debug info link with the runtime of the twins: never in a sanitized run, which has
+	// that runtime only once a seed has had a twin.
 	var draws as bool
 
 	static function of(options FuzzOptions, mutates errs diag.ErrorList) returns DebugTwins
@@ -90,7 +84,6 @@ type DebugTwins
 		return match twin 'twin'
 			builtOn(plain) gives plain.clone()
 			unbuilt panic("fuzz: a run that draws the debug info of its seeds has no runtime without it")
-			builtTwice(_, _) panic("fuzz: a sanitized run draws the debug info of its seeds")
 		end 'twin'
 	end 'runtimeFor'
 
@@ -99,7 +92,7 @@ type DebugTwins
 		if not (hasSanitizedTwin(seed) if sanitizes else isOneSeedIn(seed, of: debugTwinSeedsIn)) then return DebugTwin.unbuilt
 		if prepares 'prepares'
 			prepares = false
-			twin = DebugTwin.builtTwice(twinRuntime(options, debugInfo: true, errs: errs), plain: twinRuntime(options, debugInfo: false, errs: errs))
+			twin = DebugTwin.builtOn(twinRuntime(options, debugInfo: false, errs: errs))
 		end 'prepares'
 		return twin.clone()
 	end 'ofSeed'
@@ -115,29 +108,14 @@ function hasSanitizedTwin(seed Count) returns bool
 	return (seed / programsPerWorker) mod sanitizedTwinBlocksIn == 0 and isOneSeedIn(seed, of: sanitizedTwinSeedsIn)
 end 'hasSanitizedTwin'
 
-// twinRuntime is a runtime without the sanitizer that the twins of the run's executables link with. The builds of a sanitized run's
-// twins do not verify the IR, which its sanitized builds do.
+// twinRuntime is a runtime that the twins of the run's executables link with, sanitized where the run's are. The builds of a
+// sanitized run's twins do not verify the IR, which the builds they are held to do.
 function twinRuntime(options FuzzOptions, debugInfo bool, mutates errs diag.ErrorList) returns driver.SharedRuntime
 	var base = nativeBase(options)
 	base.debugInfo = debugInfo
 	if options.sanitizes then base.verifyIr = false
-	return generatedRuntime(base, sanitizes: false, errs: errs)
+	return generatedRuntime(base, sanitizes: options.sanitizes, errs: errs)
 end 'twinRuntime'
-
-// holdBuilds holds the build of program on described to the one on plain, both beside the executable at exe.
-function holdBuilds(described driver.SharedRuntime, plain driver.SharedRuntime, program dev.fuzz.GeneratedProgram, lane FuzzLane, moves Count, exe String) throws BuildDifference
-	let first = OtherBuild.beside(BuildKind.withDebugInfo, exe: exe, scratches: described.scratches)
-	let said = twinBuild(described, program: program, lane: lane, moves: moves, exe: first.exe)
-	if said.diagnostics != "" 'refused'
-		_ = first.directory.ended()
-		throw BuildDifference.differs("built without the sanitizer, the program is refused:\n{said.diagnostics}")
-	end 'refused'
-	try holdToPlainBuild(plain, program: program, lane: lane, moves: moves, exe: first.exe) otherwise (difference) 'apart'
-		_ = first.directory.ended()
-		throw difference
-	end 'apart'
-	_ = first.directory.ended()
-end 'holdBuilds'
 
 function holdToPlainBuild(plain driver.SharedRuntime, program dev.fuzz.GeneratedProgram, lane FuzzLane, moves Count, exe String) throws BuildDifference
 	let other = OtherBuild.beside(BuildKind.withoutDebugInfo, exe: exe, scratches: plain.scratches)
