@@ -4227,3 +4227,42 @@ interleaved runs). It is the processor's: a bare `cmp` that nothing reads, put b
 loop's place, the branch and the addressing make no difference. The loop reaches one turn a cycle only with an arithmetic instruction in it that
 nothing waits for; that the processor's sharing out of operations to its queues is the reason is a guess. The code is right as it is, and a `cmp`
 for speed would be a trick for one processor.
+
+### Result — 2027-01-01, a read that a removed check held in a loop leaves the loop (#1263)
+
+Loop-invariant code motion runs before the ranges of values take checks out. A read of an array's buffer behind such a check could not leave
+the loop while the check stood, and nothing tried again. The motion, and elimination behind it where something moved, now run once more on a
+function whose ranges took a check or a branch out of a loop. The rules of what may move are the same.
+
+x64-linux, a cloud machine of 4 cores, f8c64072 and the change on it. A loop over n arrays adds an element of each, read by a helper that
+checks its own index, under a `requires` clause for each array or under one test before the loop. 1,000 elements, 300,000 times.
+Instructions are of the whole program by callgrind, in millions; seconds are the median of 9 alternating runs, 7 from 12 arrays on.
+
+| Arrays | Instructions before | now | Seconds before | now |
+|---|---:|---:|---:|---:|
+| 2, `requires` | 2,406 | 2,106 | 0.121 | 0.105 |
+| 4, `requires` | 4,209 | 3,309 | 0.243 | 0.174 |
+| 8, `requires` | 7,812 | 5,718 | 0.541 | 0.326 |
+| 12, `requires` | | | 0.879 | 0.504 |
+| 16, `requires` | | | 1.645 | 0.825 |
+| 20, `requires` | | | 2.477 | 1.118 |
+| 2, a test | 2,406 | 2,106 | 0.126 | 0.110 |
+| 4, a test | 4,209 | 3,309 | 0.257 | 0.182 |
+| 8, a test | 7,812 | 5,719 | 0.505 | 0.302 |
+
+The figures are of the first form of the change, without the elimination behind the motion, which leaves the loops of 4 and 8 arrays looked at
+with the same counts of reads, checks and instructions. On arm64 the loop over four arrays goes from 14 instructions to 11, read in its code and not run.
+
+**What it can lose.** A loop that runs once over 8 arrays executes one instruction more a call (114.1 to 115.1, callgrind over 200,000
+calls); one that runs no time executes as many as before, and from two turns on each is shorter. A loop over arrays that one turn in 1,024 of
+a hot loop enters executes 0.02 to 0.09% fewer. A loop that carries eight sums beside four arrays executes 7% fewer instructions and took 4%
+longer (0.531 to 0.553 s, the median of 9); its time goes to the moves between the sums, and nothing is spilled in either form.
+
+**Registers.** With 2 to 12 arrays and up to 40 sums carried beside them, the most that was tried, no loop is refused (E5001) before or after.
+
+**Cost.** Building `maxon-bin/`, three alternating builds of the first form, the tasks added: the analyses 1,212 to 1,298 ms and the motion
+468 to 502 ms, of about 65 s of processor time. The whole build shows no difference within its spread of 5%.
+
+**Not reached.** Under one test before the loop, the function itself keeps its checks from four arrays on, and the reads behind them: a question of
+the ranges follows bounds through at most 8 nodes (`maxBelowSteps`), and with 64 none of those checks stays. The programs above gain there
+because the copy in `main` sees the counts.

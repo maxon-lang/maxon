@@ -555,6 +555,8 @@ type ValueRanges
 	var decided as Count
 	// settled is how many comparisons that no branch reads the pass made the numbers they are.
 	var settled as Count
+	// freed is the segment of each check and branch that the last prove took out of its function, which a read behind it waited on.
+	var freed as Array with Count
 	// described is how many times the ranges were solved for a reader that asks of them (describe).
 	var described as Count
 	var steps as Count
@@ -666,7 +668,7 @@ type ValueRanges
 	var otherBound as UpperBound
 
 	static function new() returns ValueRanges
-		return ValueRanges{removed: 0, decided: 0, settled: 0, described: 0, tested: Array.create(0), orderings: Array.create(0), comparedAt: Array.create(0), conditions: Array.create(0), isAny: Array.create(0), isGiven: Array.create(0), questionLeft: Array.create(0), questionRight: Array.create(0), steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), editing: false, edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), questionPlaces: Array.create(0), here: 0, defOf: Array.create(0), questionOfBranch: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factOffset: Array.create(0), factWraps: Array.create(0), floors: ir.RegList.create(0), floorsAsked: false, factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
+		return ValueRanges{removed: 0, decided: 0, settled: 0, freed: Array.create(0), described: 0, tested: Array.create(0), orderings: Array.create(0), comparedAt: Array.create(0), conditions: Array.create(0), isAny: Array.create(0), isGiven: Array.create(0), questionLeft: Array.create(0), questionRight: Array.create(0), steps: 0, segs: 0, edgeFrom: Array.create(0), offSegment: Array.create(0), entered: 0, editor: Editor.new(), editing: false, edges: ir.SuccessorVisitor.new(), regs: 0, questions: Array.create(0), questionSegs: Array.create(0), questionPlaces: Array.create(0), here: 0, defOf: Array.create(0), questionOfBranch: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), number: Array.create(0), latest: Array.create(0), renewed: Array.create(0), renewedFrom: Array.create(0), order: Array.create(0), left: Array.create(0), right: Array.create(0), factReg: Array.create(0), factPlace: Array.create(0), factBefore: Array.create(0), factOp: Array.create(0), factUnsigned: Array.create(0), factOther: Array.create(0), factWord: ir.WordList.create(0), factOffset: Array.create(0), factWraps: Array.create(0), floors: ir.RegList.create(0), floorsAsked: false, factsOf: table.Csr.new(), inputHead: Array.create(0), inputTail: Array.create(0), inputNext: Array.create(0), inputNode: Array.create(0), inputPlace: Array.create(0), watched: Array.create(0), wanted: Array.create(0), work: Array.create(0), useHead: Array.create(0), useNext: Array.create(0), useNode: Array.create(0), useInput: Array.create(0), states: NodeStates.new(), queue: Array.create(0), queued: Array.create(0), awaited: Array.create(0), first: false, pendingNode: Array.create(0), pendingNeed: ir.WordList.create(0), passedOver: Array.create(0), fact: Condition.new(), a: ValueRange.new(), b: ValueRange.new(), out: ValueRange.new(), bound: UpperBound.none(), otherBound: UpperBound.none()}
 	end 'new'
 
 	// asks is whether f has a question that the ranges may answer, by scans of it that need no flow. An operand can be told from
@@ -774,6 +776,7 @@ type ValueRanges
 	// prove answers the questions of f by the ranges of its values, and gives whether that changed f. f is in SSA form, and
 	// analysis describes it as it is, and asks said that it has one.
 	function prove(mutates self, mutates f ir.IrFunction, analysis Analysis) returns bool
+		freed.clear()
 		if analysis.flow.defs.againReg.count() > 0 then panic("opt: the ranges of a function that defines a register twice")
 		self.walk(f, analysis: analysis, asking: true)
 		if questions.count() == 0 then return false
@@ -808,6 +811,7 @@ type ValueRanges
 			self.edit(f)
 			editor.remove(k)
 			removed = table.successor(removed)
+			freed.push(table.itemAt(questionSegs, at: i))
 			self.passOver(ir.regIndex(ir.boundsIndex(f.instrAt(k))), s: table.successor(table.itemAt(questionSegs, at: i)), analysis: analysis)
 		end 'bounds' else if op == ir.Opcode.opCmp 'compared'
 			self.answerCompare(f, i: i, analysis: analysis)
@@ -816,11 +820,13 @@ type ValueRanges
 			self.edit(f)
 			editor.remove(k)
 			removed = table.successor(removed)
+			freed.push(table.itemAt(questionSegs, at: i))
 		end 'guard' else if op == ir.Opcode.opNeg 'negation'
 			states.load(one, into: a)
 			if a.low == ir.minWord then return
 			self.edit(f)
 			editor.uncheck(f, k: k)
+			freed.push(table.itemAt(questionSegs, at: i))
 		end 'negation' else if ir.isDivisionOp(ir.binOp(f.instrAt(k))) 'division'
 			states.load(one, into: a)
 			states.load(table.predecessor(other), into: b)
@@ -831,6 +837,7 @@ type ValueRanges
 		end 'division' else if self.passesCheck(f, x: f.instrAt(k), one: one, other: table.predecessor(other), place: place, analysis: analysis) 'exact'
 			self.edit(f)
 			editor.uncheck(f, k: k)
+			freed.push(table.itemAt(questionSegs, at: i))
 		end 'exact'
 	end 'answer'
 
@@ -850,6 +857,7 @@ type ValueRanges
 		let block = analysis.flow.segBlockAt(table.itemAt(questionSegs, at: i))
 		editor.retarget(f, b: block, t: takenSide(f.blockAt(block).term, holds: said == Decided.holds))
 		decided = table.successor(decided)
+		freed.push(table.itemAt(questionSegs, at: i))
 	end 'answerCompare'
 
 	// holdsGuard is whether the guard x holds of every word that the node one can be. One that fails for each is left as it is:

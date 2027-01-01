@@ -6,6 +6,7 @@
 //	// expect-ir: <function> has no <op>
 //	// expect-ir: <function> has some <op>
 //	// expect-ir: <function> has <N> <op>
+//	// expect-ir: <function> has no <op> in a loop
 //	// expect-ir: <function> calls <symbol>
 //	// expect-ir: <function> does not call <symbol>
 //	// expect-ir: <function> has no frame boxes
@@ -15,7 +16,8 @@
 //
 // <function> is the symbol the IR text gives the function (`sum`, `Counter.bump`, `first[Count]`), <op> the name of an IR
 // operation as the text prints it (`bounds`, `length.array`, `add.u`), and <symbol> a function of the program or a runtime
-// entry (`rt.panicEmptySlot`). An op written without its dotted ending (`add`, `length`) is every op that starts so. The frame
+// entry (`rt.panicEmptySlot`). An op written without its dotted ending (`add`, `length`) is every op that starts so. `in a loop` ends
+// a claim of any kind about an op, which is then of the blocks that lead back to themselves alone (driver.loopLines). The frame
 // boxes are the count the function's header gives, the boxes its frame holds, and the rereads its reads that register allocation may make
 // again, whose lines the text marks (ir.rereadMark). A claim reads only the names of operations and
 // symbols and that count, never a register, a block or the order of the lines, so that a change of how code is generated that
@@ -32,6 +34,9 @@ let hasSomeWord = "some "
 let callsWord = " calls "
 
 let doesNotCallWord = " does not call "
+
+// What ends a claim about the operations in the function's loops alone.
+let inLoopWord = " in a loop"
 
 // What a claim names in place of an operation for the frame boxes.
 let frameBoxesWord = "frame boxes"
@@ -63,9 +68,11 @@ type IrClaim
 	var times as Count
 	// name is the operation, or the symbol of a call.
 	var name as String
+	// inLoop is whether the operations are those of the function's loops alone.
+	var inLoop as bool
 
 	static function make(consumes subject String, kind IrClaimKind, times Count, consumes name String) returns IrClaim
-		return IrClaim{subject: subject, kind: kind, times: times, name: name}
+		return IrClaim{subject: subject, kind: kind, times: times, name: name, inLoop: false}
 	end 'make'
 end 'IrClaim'
 
@@ -130,7 +137,11 @@ function countClaim(subject String, rest String) returns IrClaimParse
 end 'countClaim'
 
 function opClaim(subject String, kind IrClaimKind, times Count, op String) returns IrClaimParse
-	let name = table.blankTrimmed(op, fromStart: true, fromEnd: true)
+	let said = table.blankTrimmed(op, fromStart: true, fromEnd: true)
+	let inLoop = said.endsWith(inLoopWord)
+	var name = said.clone()
+	if inLoop then name = (try said.cutSuffix(inLoopWord) otherwise panic("test: a claim about loops ends with its words")).clone()
+	if inLoop and (name == frameBoxesWord or name == rereadsWord) then return IrClaimParse.malformed("`{inLoopWord}` follows an operation, which {name} is not")
 	if name == frameBoxesWord or name == rereadsWord 'exact'
 		if kind == IrClaimKind.present then return IrClaimParse.malformed("write `has no {name}` or `has <N> {name}` after {subject}")
 		return IrClaimParse.parsed(IrClaim.make(subject.clone(), kind: IrClaimKind.frameBoxes if name == frameBoxesWord else IrClaimKind.rereads, times: times, name: name.clone()))
@@ -138,7 +149,9 @@ function opClaim(subject String, kind IrClaimKind, times Count, op String) retur
 	if name.byteLength() == 0 or name.contains(" ") 'malformed'
 		return IrClaimParse.malformed("name one IR operation after `has` for {subject}")
 	end 'malformed'
-	return IrClaimParse.parsed(IrClaim.make(subject.clone(), kind: kind, times: times, name: name.clone()))
+	var claim = IrClaim.make(subject.clone(), kind: kind, times: times, name: name.clone())
+	claim.inLoop = inLoop
+	return IrClaimParse.parsed(claim)
 end 'opClaim'
 
 // checkIrClaims is whether the IR text holds what every expect-ir directive of the program says. A directive that names a
@@ -191,12 +204,13 @@ function checkIrClaimOf(claim IrClaim, f driver.IrFunctionText, text String, fun
 		if not ir.printedOpNames().contains(claim.name) 'unknownOp'
 			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.name} is no operation of the IR")
 		end 'unknownOp'
-		let found = driver.countOps(f.lines, op: claim.name)
+		let found = driver.countOps(driver.loopLines(f.lines), op: claim.name) if claim.inLoop else driver.countOps(f.lines, op: claim.name)
+		let inWhat = inLoopWord if claim.inLoop else ""
 		if claim.kind == IrClaimKind.present and found == 0 'missing'
-			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} has no {claim.name}")
+			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} has no {claim.name}{inWhat}")
 		end 'missing'
 		if claim.kind != IrClaimKind.present and found != claim.times 'count'
-			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} has {found} {claim.name}")
+			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} has {found} {claim.name}{inWhat}")
 		end 'count'
 		return TestResult.of(TestOutcome.testPassed)
 	end 'ops'

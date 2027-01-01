@@ -593,6 +593,8 @@ export type Licm
 	function carriablePlace(f ir.IrFunction, l Count, tagged bool, analysis Analysis, facts LoopFacts) returns ir.Reg
 		let place = facts.ownedPlaceOf(l, tagged: tagged)
 		if place == ir.noReg or not self.knownBefore(f, r: place, l: l, tagged: tagged, analysis: analysis, facts: facts) then return ir.noReg
+		// A run before this one may have carried the array, and left no load of the place for a slot to answer.
+		if not tagged and not self.loadsPlaceIn(f, l: l, place: place, runsFirst: false, analysis: analysis, facts: facts) then return ir.noReg
 		return place if self.readsPlaceFirst(f, l: l, place: place, analysis: analysis, facts: facts) else ir.noReg
 	end 'carriablePlace'
 
@@ -705,15 +707,20 @@ export type Licm
 	// readsPlaceFirst is whether place may be read before loop l: a parameter lends it, or the first iteration reads it.
 	function readsPlaceFirst(f ir.IrFunction, l Count, place ir.Reg, analysis Analysis, facts LoopFacts) returns bool
 		if definingOp(f, defs: analysis.flow.defs, r: place) == ir.Opcode.opLoadParam then return true
+		return self.loadsPlaceIn(f, l: l, place: place, runsFirst: true, analysis: analysis, facts: facts)
+	end 'readsPlaceFirst'
+
+	// loadsPlaceIn is whether loop l loads place, where runsFirst in a segment that the first iteration runs. mustSeg is that of l.
+	function loadsPlaceIn(f ir.IrFunction, l Count, place ir.Reg, runsFirst bool, analysis Analysis, facts LoopFacts) returns bool
 		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
 			let s = facts.members.entryAt(m)
-			if not analysis.flow.graph.dominates(s, b: mustSeg) then continue 'members'
+			if runsFirst and not analysis.flow.graph.dominates(s, b: mustSeg) then continue 'members'
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				if f.instrAt(k).op == ir.Opcode.opLoadAt and samePlace(f, defs: analysis.flow.defs, a: ir.loadAtAddr(f.instrAt(k)), b: place) then return true
 			end 'instrs'
 		end 'members'
 		return false
-	end 'readsPlaceFirst'
+	end 'loadsPlaceIn'
 
 	// placeCarried loads what each carried slot holds into it at the end of its loop's preheader chain, from the loop's place
 	// or from the tagged word there, and has each OwnAt that sets one give the slot the array it gives.

@@ -19,7 +19,8 @@
 // loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader
 // on the guard that rotation leaves, common subexpression elimination (cse.maxon), which merges what moved out of a loop with
 // what was computed before it, the checks, branches and divisions that the ranges of the values settle
-// (valueranges.maxon), which need one register for each length, jump threading and the fold again where a join is left with an edge that gives
+// (valueranges.maxon), which need one register for each length, code motion and elimination once more where the ranges took a
+// check or a branch out of a loop, which had held reads there, jump threading and the fold again where a join is left with an edge that gives
 // its branch a constant condition, the elements of arrays kept in slots across loops (elements.maxon), which needs the one
 // buffer and the addresses that the two before leave, switch lowering (switches.maxon), which needs the loads that the tests
 // of a chain make merged into one register, if-conversion (select.maxon), which makes choices of branches that every pass
@@ -392,15 +393,27 @@ end 'splitAccesses'
 
 // settleByRanges takes out of f, or tells it, what the ranges of its values decide (valueranges.maxon). It follows common
 // subexpression elimination, which leaves o.analysis as f was before it and makes one register of the lengths and the masks that
-// a proof compares.
-function settleByRanges(mutates o Optimizer, mutates f ir.IrFunction)
+// a proof compares. It says whether a check or a branch left a loop, or may have: o.facts has the loops of f as it was before
+// elimination, whose segments are no longer f's where that changed the blocks.
+function settleByRanges(mutates o Optimizer, mutates f ir.IrFunction) returns bool
+	var freed = false
 	if o.ranges.asks(f) 'asked'
 		let renumbered = o.analysis.follow(f, editor: o.cse.editor)
 		if renumbered and o.verifies and not o.analysis.flow.isFlowOf(f, fresh: o.debugFlow) then panic("opt: the flow that elimination kept of '{o.ownership.nameOf(f)}' is not that of the function")
 		if o.ranges.prove(f, analysis: o.analysis) then o.checked(f, phase: OptPhase.ranges)
+		freed = o.ranges.freed.count() > 0 and (not o.cse.editor.keepsShape or freesLoop(o))
 	end 'asked'
 	o.lap(OptPhase.ranges)
+	return freed
 end 'settleByRanges'
+
+// freesLoop is whether the ranges took a check or a branch out of a loop, where o.facts has the segments of the function they read.
+function freesLoop(o Optimizer) returns bool
+	for s in o.ranges.freed 'each'
+		if o.facts.loops.loopOfAt(s) != ir.noLoop then return true
+	end 'each'
+	return false
+end 'freesLoop'
 
 // settleClauses is settleByRanges of f, whose clauses say something, before a copy of it is taken: a fact of a clause holds in f
 // alone, and its copies go without it, so a check that it decides has to go here.
@@ -414,17 +427,18 @@ function settleClauses(mutates o Optimizer, mutates f ir.IrFunction)
 end 'settleClauses'
 
 // mergeCommon merges what f computes twice (cse.maxon), whose dominators and loop facts o.analysis and o.facts hold, and
-// takes the checks and the branches that the ranges of the values then decide.
+// takes the checks and the branches that the ranges of the values then decide. It says whether one of those was in a loop.
 // writes says to write the numbers that known conditions are, which the measure of a copy leaves out: a constant counts
 // as an operation of the copy's size, and one written here lets a comparison fuse, which makes the code smaller. A run
 // that writes is refine's, ahead of the elements pass.
-function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction, writes bool)
+function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction, writes bool) returns bool
 	let decidedBefore = sum(o.cse.decided, b: sum(o.ranges.decided, b: o.ranges.settled))
 	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts, writes: writes)
 	o.checked(f, phase: OptPhase.cse)
-	settleByRanges(o, f: f)
+	let freed = settleByRanges(o, f: f)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
 	if sum(o.cse.decided, b: sum(o.ranges.decided, b: o.ranges.settled)) != decidedBefore then threadAndFold(o, f: f, raises: true, keepsPreheaders: writes)
+	return freed
 end 'mergeCommon'
 
 // sourceOf is the source form of the function at place at of fns, a module's functions as lowerModule lowered them and
@@ -469,8 +483,8 @@ function unrollLoops(mutates o Optimizer, mutates f ir.IrFunction)
 		if not o.unroller.leftAround then break 'rounds'
 		// What the copies of a loop share, and what no trip of the loop around it changes, is not to count in the size of that loop.
 		o.unroller.holdsCopies = false
-		hoistInvariants(o, f: f)
-		mergeCommon(o, f: f, writes: false)
+		_ = hoistInvariants(o, f: f)
+		_ = mergeCommon(o, f: f, writes: false)
 		// The constants of what left a loop stay in it until a fold, and would count in its size.
 		threadAndFold(o, f: f, raises: true)
 		reanalyze(o, f: f)
@@ -483,8 +497,8 @@ function unrolledForm(mutates o Optimizer, mutates f ir.IrFunction)
 	o.analysis.dominators(f)
 	o.facts.find(f, flow: o.analysis.flow)
 	rotateAndUnroll(o, f: f)
-	hoistInvariants(o, f: f)
-	mergeCommon(o, f: f, writes: false)
+	_ = hoistInvariants(o, f: f)
+	_ = mergeCommon(o, f: f, writes: false)
 	threadAndFold(o, f: f, raises: true)
 	o.trim.trim(f)
 	o.layout.lay(f)
@@ -577,12 +591,17 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms 
 		// The motion tells a store from a read by the registers that their addresses come from, and until they are merged each access of a
 		// field has its own read of the word that says where the record is.
 		if o.facts.writesByStores() 'named'
-			mergeCommon(o, f: f, writes: true)
+			_ = mergeCommon(o, f: f, writes: true)
 			reanalyze(o, f: f)
 		end 'named'
-		hoistInvariants(o, f: f)
+		_ = hoistInvariants(o, f: f)
 	end 'loops'
-	mergeCommon(o, f: f, writes: true)
+	let freed = mergeCommon(o, f: f, writes: true)
+	// A read behind a check can leave a loop only once the ranges have taken the check out.
+	if freed and o.analysis.flow.graph.retreatFrom.count() > 0 'freed'
+		reanalyze(o, f: f)
+		if hoistInvariants(o, f: f) then _ = mergeCommon(o, f: f, writes: true)
+	end 'freed'
 	// After the merge, which writes known conditions on edges, and after the folds before it, which can merge a join that
 	// the threading before them ran too early to see.
 	if o.threader.hasDecidedJoin(f) then threadAndFold(o, f: f, raises: true, keepsPreheaders: true)
@@ -627,12 +646,12 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms 
 end 'refine'
 
 // hoistInvariants moves what does not change in a loop of f ahead of it (licm.maxon), and leaves o.analysis and o.facts, which describe f,
-// describing it.
-function hoistInvariants(mutates o Optimizer, mutates f ir.IrFunction)
+// describing it. It says whether anything moved.
+function hoistInvariants(mutates o Optimizer, mutates f ir.IrFunction) returns bool
 	if o.verifies then o.readGuards.learn(f, flow: o.analysis.flow)
 	let hoisted = o.licm.hoist(f, analysis: o.analysis, facts: o.facts)
 	o.lap(OptPhase.licm)
-	if not hoisted then return
+	if not hoisted then return false
 	o.checked(f, phase: OptPhase.licm)
 	if o.verifies 'guards'
 		o.debugFlow.build(f)
@@ -642,6 +661,7 @@ function hoistInvariants(mutates o Optimizer, mutates f ir.IrFunction)
 	end 'guards'
 	if o.licm.carried then construct(o, f: f)
 	reanalyze(o, f: f)
+	return true
 end 'hoistInvariants'
 
 // backendOrder puts the carry pairs of f in the backend's order and lays out its frame boxes again. It ends refine, and runs

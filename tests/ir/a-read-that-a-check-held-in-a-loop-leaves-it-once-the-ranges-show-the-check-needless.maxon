@@ -1,0 +1,96 @@
+// A helper that checks its own index is copied into a loop, and each copy reads the buffer of its array behind its check. Where a
+// `requires` clause or a test before the loop shows the checks needless, they go, and the reads that they held in the loop go before it.
+// A check that nothing shows needless stays, and holds the read behind it in the loop: `picked` reads `from` at an index that it is given, which
+// may be past the end, before it reads `other`.
+// expect-ir: sumTwo has no buffer in a loop
+// expect-ir: sumFour has no buffer in a loop
+// expect-ir: sumFour has no length in a loop
+// expect-ir: sumFour has 4 buffer
+// expect-ir: sumBelow has no buffer in a loop
+// expect-ir: sumBelow has no bounds in a loop
+// expect-ir: added has no buffer in a loop
+// The place of an array that the loop appends to is read once before it, whatever number of times the motion runs, and a read of one
+// buffer that two branches hold leaves the loop as one: `eitherSide` reads those of `a` and `b`.
+// expect-ir: filled has 1 loadat
+// expect-ir: eitherSide has no buffer in a loop
+// expect-ir: eitherSide has 2 buffer
+// expect-ir: picked has some bounds in a loop
+// expect-ir: picked has some buffer in a loop
+typealias Counts = Array with Count
+
+function readAt(xs Counts, i Count) returns Count
+	return try xs.get(i) otherwise panic("past")
+end 'readAt'
+
+function sumTwo(n Count, a Counts, b Counts) returns Count requires n <= a.count() and n <= b.count()
+	var total = 0 as Count
+	for i in 0 upto n 'each'
+		total = total xor readAt(a, i: i) xor readAt(b, i: i)
+	end 'each'
+	return total
+end 'sumTwo'
+
+function sumFour(n Count, a Counts, b Counts, c Counts, d Counts) returns Count
+	requires n <= a.count() and n <= b.count() and n <= c.count() and n <= d.count()
+
+	var total = 0 as Count
+	for i in 0 upto n 'each'
+		total = total xor readAt(a, i: i) xor readAt(b, i: i) xor readAt(c, i: i) xor readAt(d, i: i)
+	end 'each'
+	return total
+end 'sumFour'
+
+function sumBelow(n Count, a Counts, b Counts) returns Count
+	if n > a.count() or n > b.count() then return 0
+	var total = 0 as Count
+	for i in 0 upto n 'each'
+		total = total xor readAt(a, i: i) xor readAt(b, i: i)
+	end 'each'
+	return total
+end 'sumBelow'
+
+function added(mutates to Counts, n Count, a Counts, b Counts)
+	requires n <= to.count() and n <= a.count() and n <= b.count()
+
+	for i in 0 upto n 'each'
+		to.set(i, value: readAt(a, i: i) xor readAt(b, i: i))
+	end 'each'
+end 'added'
+
+function picked(n Count, at Counts, from Counts, other Counts) returns Count requires n <= at.count()
+	var total = 0 as Count
+	for i in 0 upto n 'each'
+		total = total xor readAt(from, i: readAt(at, i: i)) xor readAt(other, i: total)
+	end 'each'
+	return total
+end 'picked'
+
+function filled(n Count, a Counts, b Counts, mutates to Counts) requires n <= a.count() and n <= b.count()
+	for i in 0 upto n 'each'
+		to.push(readAt(a, i: i) xor readAt(b, i: i))
+	end 'each'
+end 'filled'
+
+function eitherSide(n Count, a Counts, b Counts, j Count) returns Count requires n <= a.count()
+	var total = 0 as Count
+	for i in 0 upto n 'each'
+		total = total xor readAt(a, i: i)
+		if i < b.count() then total = total xor readAt(b, i: i)
+		if j < b.count() then total = total xor readAt(b, i: j)
+	end 'each'
+	return total
+end 'eitherSide'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let xs = [1, 2, 3, args.count()] as Counts
+	var to = [0, 0, 0, 0] as Counts
+	if 3 <= xs.count() 'long'
+		print("{sumTwo(3, a: xs, b: xs)} {sumFour(3, a: xs, b: xs, c: xs, d: xs)} {picked(3, at: xs, from: xs, other: xs)}\n")
+		if 3 <= to.count() then added(to, n: 3, a: xs, b: xs)
+		filled(3, a: xs, b: xs, to: to)
+		print("{eitherSide(3, a: xs, b: xs, j: 2)}\n")
+	end 'long'
+	print("{sumBelow(4, a: xs, b: to)}\n")
+	return 0
+end 'main'

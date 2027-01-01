@@ -1672,11 +1672,11 @@ since fix fixes each test again as its fixes left it until a pass changes nothin
 A program under `tests/ir/` holds the optimized IR of its functions to claims, so that a regression in generated code fails the
 gate (`maxon-bin/dev/irexpect.maxon`). It must compile clean and is never run. Its `// expect-ir:` directives each name a function by
 the symbol the IR text gives it (`sum`, `Counter.bump`, `first[Count]`) and say one of `<function> has no <op>`, `<function> has some <op>`,
-`<function> has <N> <op>`, `<function> calls <symbol>`, `<function> does not call <symbol>`, `<function> has no frame boxes`,
+`<function> has <N> <op>`, one of these three followed by ` in a loop`, `<function> calls <symbol>`, `<function> does not call <symbol>`, `<function> has no frame boxes`,
 `<function> has <N> frame boxes`, `<function> has no rereads` or `<function> has <N> rereads`, where `<op>` is an IR operation as
 `--emit-ir` prints it after the optimizer (`bounds`, `length.array`, `add.u`; written without its dotted ending, as `add` or `cmp`, it
 is every operation that begins so), `<symbol>` a function of the program or a runtime entry (`rt.array.elem`), and the frame boxes the
-count that the function's header gives (`frame boxes N`, left out when it is 0), and the rereads the reads whose lines end in `reread`: those
+count that the function's header gives (`frame boxes N`, left out when it is 0), what is said `in a loop` is said of the operations in the blocks that a path leads back to (`driver.loopLines`), and the rereads the reads whose lines end in `reread`: those
 that register allocation may make again where the value is used (`ir.IrFunction.rereads`). The runner reads the text
 of the IR that the program's own compile made, in memory (`Options.keepsIrText`, `ir.moduleIrText`), with no file written, and always
 for the host's target, so that no result depends on the target: a run for another target leaves these programs out as unsupported on this target.
@@ -6810,6 +6810,9 @@ what a later pass such as reference counting or an optimization changes.
     that the block or the loop makes anew. A `select` is joined as a block's parameter is, of its two sides, each as its
     condition leaves it where it is the one given, so that a minimum or a clamp keeps its bound: by one register that both
     sides are at most, one with a bound of its own where the sides have a choice. A length lies below `ast.maxElementCount`.
+    Where the ranges took a check or a branch out of a loop, code motion runs once more on the function, and elimination after it where
+    something moved: a read that stood behind the check is then run by the first iteration anyway, by the same rules as before. The function of a loop over
+    eight arrays whose helper checks each index keeps none of their buffers' reads in the loop. Only such a function pays for the second run.
   - **Jump threading again** (`opt.Threader.hasDecidedJoin`), with the fold, runs before the accesses are split and right after common
     subexpression elimination in a function where a join, no loop's header, has an edge that gives its branch a constant condition,
     or one that the branch the edge leaves decides, and that jump threading can move there. The first run has an inlined

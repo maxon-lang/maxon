@@ -13,6 +13,8 @@ let resultWord = " = "
 
 let percentByte = 37 as Byte
 
+let blockNameByte = 98 as Byte
+
 // The operations whose line names a function or an entry that it calls, and so is a call.
 let callOpWords = ["call", "runtime", "async"]
 
@@ -111,6 +113,91 @@ export function countOps(lines StringArray, op String) returns Count
 	end 'lines'
 	return found
 end 'countOps'
+
+// blockNameAt is the name of a block, `b` and its number, that stands at at of line, where a word starts.
+function blockNameAt(line String, at Count) returns String throws Miss
+	if line.byteAt(at) != blockNameByte or (at > 0 and not table.isBlankByte(line.byteAt(at - 1))) then throw Miss.notFound
+	var stop = table.successor(at)
+	while stop < line.byteLength() and table.isDigitByte(line.byteAt(stop)) 'number'
+		stop = table.successor(stop)
+	end 'number'
+	if stop == table.successor(at) then throw Miss.notFound
+	return line.sliceBytes(at, endPos: stop).clone()
+end 'blockNameAt'
+
+typealias BlockPlaces = Array with Count
+
+// TextBlock is a block of a function's text: its name, where its lines start and the line past them, and the blocks that they go on to.
+type TextBlock
+	var name as String
+	var first as Count
+	var past as Count
+	var next as BlockPlaces
+
+	static function make(consumes name String, first Count) returns TextBlock
+		return TextBlock{name: name, first: first, past: first, next: BlockPlaces.create(0)}
+	end 'make'
+end 'TextBlock'
+
+typealias TextBlocks = Array with TextBlock
+
+// textBlocks is the blocks of a function's lines, whose headers start at the margin.
+function textBlocks(lines StringArray) returns TextBlocks
+	var blocks = TextBlocks.create(0)
+	for i in 0 upto lines.count() 'headers'
+		if lines.get(i).byteLength() > 0 'named'
+			if let name = try blockNameAt(lines.get(i), at: 0) 'header'
+				blocks.push(TextBlock.make(name, first: table.successor(i)))
+			end 'header'
+		end 'named'
+		if blocks.count() > 0 then blocks.last().past = table.successor(i)
+	end 'headers'
+	var placeOf = Map.create() as Map with (String, Count)
+	for i in 0 upto blocks.count() 'places'
+		try placeOf.insert(blocks.get(i).name.clone(), value: i) otherwise panic("test: two blocks of one function have one name")
+	end 'places'
+	for mutates block in blocks 'edges'
+		for i in block.first upto block.past 'lines'
+			let line = table.itemAt(lines, at: i)
+			for at in 0 upto line.byteLength() 'words'
+				let name = try blockNameAt(line, at: at) otherwise continue 'words'
+				if let place = try placeOf.get(name) 'block'
+					block.next.push(place)
+				end 'block'
+			end 'words'
+		end 'lines'
+	end 'edges'
+	return blocks
+end 'textBlocks'
+
+// leadsBackTo is whether a path from the block at place leads to it again.
+function leadsBackTo(blocks TextBlocks, place Count) returns bool
+	var met = Array.filled(blocks.count(), value: false) as Array with bool
+	var open = [place]
+	while open.count() > 0 'open'
+		let at = open.pop()
+		for to in table.itemAt(blocks, at: at).next 'next'
+			if to == place then return true
+			if table.itemAt(met, at: to) then continue 'next'
+			table.setItemAt(met, at: to, value: true)
+			open.push(to)
+		end 'next'
+	end 'open'
+	return false
+end 'leadsBackTo'
+
+// loopLines is the lines of a function's text that stand in a loop: those of each block that a path from it leads back to.
+export function loopLines(lines StringArray) returns StringArray
+	let blocks = textBlocks(lines)
+	var found = StringArray.create(0)
+	for i in 0 upto blocks.count() 'blocks'
+		if not leadsBackTo(blocks, place: i) then continue 'blocks'
+		for k in blocks.get(i).first upto blocks.get(i).past 'lines'
+			found.push(table.itemAt(lines, at: k).clone())
+		end 'lines'
+	end 'blocks'
+	return found
+end 'loopLines'
 
 // countRereads is how many of the lines are a read that register allocation may make again.
 export function countRereads(lines StringArray) returns Count
