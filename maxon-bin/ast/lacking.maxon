@@ -202,9 +202,35 @@ end 'givesCapability'
 // lacksCap is why a value of the type t lacks need, or that it does not, in the code of the function boundedFn, whose bounds
 // a type parameter's answer reads. It says that a type parameter is not bounded only where nothing else is lacking.
 export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
+	if not lacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t) then return LackInfo.ok()
 	let lacking = lacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
 	return lackPastBounds(p, ms: ms, search: search, boundedFn: boundedFn, need: need, lacking: lacking)
 end 'lacksCap'
+
+// lacks is whether a value of the type t lacks need, as lacksCap says why: what an asker that refuses nothing for it asks, since
+// the way to what is lacking, and whether a bound would mend it, take a walk of every instance that t holds.
+export function lacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns bool
+	if t == noType then return false
+	return match ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
+		has gives false
+		lacks(_) gives true
+		param gives paramLacks(p, ms: ms, boundedFn: boundedFn, need: need, t: t).missing
+		parts gives partIsLacking(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+	end 'own'
+end 'lacks'
+
+// partIsLacking is lacks of a part of a value (partLacks). A drop of what nests without end by promises is the one answer that
+// rests on the way to a part, so the walk of the instances gives it.
+export function partIsLacking(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns bool
+	if t == noType then return false
+	let answer = answerOfParts(ms.types, reads: p.types, question: ReachQuestion.lacking(need, copyable: p.builtins.copyableTy), t: t)
+	if answer.found then return true
+	for param in answer.params 'params'
+		if paramLacks(p, ms: ms, boundedFn: boundedFn, need: need, t: param).missing then return true
+	end 'params'
+	if not need.asksDrop() or not holdsNesting(ms.types, reads: p.types, t: t) then return false
+	return partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t).missing
+end 'partIsLacking'
 
 // lackPastBounds is lacking, or where that ends at a type parameter without a bound, what the type lacks need for with every
 // parameter bounded, which a bound would not mend. An instance over type parameters lacks what its generic does over its own, so
@@ -342,6 +368,7 @@ end 'boundLacks'
 // its function gave, so a promise there is Droppable where its result and its error are. A promise of its own, in a local, is
 // must-use whatever it gives (E3213).
 export function partLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
+	if not partIsLacking(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t) then return LackInfo.ok()
 	let lacking = partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
 	return lackPastBounds(p, ms: ms, search: search, boundedFn: boundedFn, need: need, lacking: lacking)
 end 'partLacks'
@@ -398,7 +425,7 @@ end 'Linearity'
 
 // holdsDestructor is whether a value of t is or holds one with a destructor, whatever its type parameters are.
 function holdsDestructor(p Project, mutates ms ModuleState, mutates search CapSearch, t TypeID) returns bool
-	return lacksCap(p, ms: ms, search: search, boundedFn: BoundsInForce.unbounded, need: CapNeed.noDestructor, t: t).missing
+	return lacks(p, ms: ms, search: search, boundedFn: BoundsInForce.unbounded, need: CapNeed.noDestructor, t: t)
 end 'holdsDestructor'
 
 // paramLinearity is the Linearity of t, the type of a parameter of a kind, a message, a requirement or a factory, whose own
@@ -407,7 +434,7 @@ end 'holdsDestructor'
 function paramLinearity(p Project, mutates ms ModuleState, mutates search CapSearch, bounds BoundsInForce, t TypeID) returns Linearity
 	if holdsDestructor(p, ms: ms, search: search, t: t) then return Linearity.certain
 	if hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.typeParam) then return Linearity.droppable
-	if lacksCap(p, ms: ms, search: search, boundedFn: bounds, need: CapNeed.boundedNoDestructor, t: t).missing then return Linearity.open
+	if lacks(p, ms: ms, search: search, boundedFn: bounds, need: CapNeed.boundedNoDestructor, t: t) then return Linearity.open
 	return Linearity.droppable
 end 'paramLinearity'
 

@@ -17,9 +17,12 @@ end 'holdsBorrow'
 // holdsBorrowGiven is holdsBorrow where each type parameter of borrowing is also checked as code over a value that holds one.
 export function holdsBorrowGiven(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList) returns bool
 	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return borrowing.contains(t) or mayBorrowAsParam(tt, reads: reads, t: t)
-	var visiting = TypesWalked.new()
-	var sawCycle = false
-	return holdsBorrowWithin(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: sawCycle)
+	let answer = answerOfParts(tt, reads: reads, question: ReachQuestion.borrow, t: t)
+	if answer.found then return true
+	for param in answer.params 'params'
+		if borrowing.contains(param) or mayBorrowAsParam(tt, reads: reads, t: param) then return true
+	end 'params'
+	return false
 end 'holdsBorrowGiven'
 
 // mayBorrowAsParam is whether t is a type parameter whose code is checked as code over a value that holds a borrow.
@@ -27,88 +30,43 @@ function mayBorrowAsParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.typeParam) and typeEntry(tt, reads: reads, t: t).mayBorrow
 end 'mayBorrowAsParam'
 
-// Cached only after declare (when fields, cases and mayBorrow are sealed), with empty borrowing, and never caching a
-// negative result whose subtree hit a cycle in visiting.
-function holdsBorrowWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked, mutates sawCycle bool) returns bool
-	if t == noType then return false
-	let kind = typeKind(tt, reads: reads, t: t)
-	let canCache = borrowing.isEmpty() and tt.phase > Phase.declare.ordinal and kind.hasParts()
-	if canCache 'cached'
-		if let slot = try tt.holdsBorrowCache.find(t as Count) 'held'
-			return tt.holdsBorrowCache.valueAt(slot)
-		end 'held'
-	end 'cached'
-	var subCycle = false
-	let found = match kind 'k'
-		builtinCursor gives true
-		builtinView gives true
-		typeParam gives mayBorrowAsParam(tt, reads: reads, t: t) or borrowing.contains(t)
-		record gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
-		unionTy gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
-		builtinArray gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
-		builtinGroups gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
-		builtinFrozen gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
-		builtinSlotKey gives false
-		builtinRawWord gives false
-		builtinLogSink gives false
-		builtinVector128 gives false
-		builtinVector256 gives false
-		builtinPromise gives false
-		builtinReply gives false
-		builtinService gives false
-		builtinOwner gives false
-		invalid gives false
-		primBool gives false
-		primString gives false
-		primCharacter gives false
-		primCString gives false
-		primVoid gives false
-		primNever gives false
-		intRange gives false
-		constInt gives false
-		floatRange gives false
-		float32Range gives false
-		constFloat gives false
-		enumTy gives false
-		interfaceTy gives false
-		funcTy gives false
+// borrowStep is what t's own kind says of whether its values hold a borrow.
+function borrowStep(tt TypeSlot, reads TypeTable, t TypeID) returns ReachStep
+	return match typeKind(tt, reads: reads, t: t) 'k'
+		builtinCursor or
+		builtinView gives ReachStep.found
+		typeParam gives ReachStep.param
+		record or
+		unionTy gives ReachStep.parts
+		builtinArray or
+		builtinGroups or
+		builtinFrozen gives ReachStep.args
+		builtinSlotKey or
+		builtinRawWord or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		invalid or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		intRange or
+		constInt or
+		floatRange or
+		float32Range or
+		constFloat or
+		enumTy or
+		interfaceTy or
+		funcTy gives ReachStep.nothing
 	end 'k'
-	if canCache 'cache'
-		if found 'pos'
-			tt.holdsBorrowCache.insert(t as Count, value: true)
-		end 'pos' else if not subCycle 'neg'
-			tt.holdsBorrowCache.insert(t as Count, value: false)
-		end 'neg'
-	end 'cache'
-	if subCycle then sawCycle = true
-	return found
-end 'holdsBorrowWithin'
-
-// argsHoldBorrow is whether a type argument of a built-in instance holds a borrow: an element of a collection, or what a
-// frozen value holds.
-function argsHoldBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked, mutates sawCycle bool) returns bool
-	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
-		if holdsBorrowWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), borrowing: borrowing, visiting: visiting, sawCycle: sawCycle) then return true
-	end 'each'
-	return false
-end 'argsHoldBorrow'
-
-// nominalHoldsBorrow is whether a field of a record, a tuple's element among them, or a payload of a union holds a borrow,
-// at the instance's type arguments. A type that contains itself is looked at once.
-function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked, mutates sawCycle bool) returns bool
-	if not visiting.enters(t) 'cycle'
-		sawCycle = true
-		return false
-	end 'cycle'
-	let made = try PartSource.substituted(substitutedParts(tt, reads: reads, t: t)) otherwise PartSource.declared
-	var group = 0 as Count
-	var index = 0 as Count
-	while true 'parts'
-		let part = try nextPart(tt, reads: reads, t: t, made: made, group: group, index: index) otherwise break 'parts'
-		if holdsBorrowWithin(tt, reads: reads, t: part, borrowing: borrowing, visiting: visiting, sawCycle: sawCycle) then return true
-	end 'parts'
-	return false
-end 'nominalHoldsBorrow'
+end 'borrowStep'
 
 // Make every substituted part before the walk starts. Types are numbered in the order they are made.
 function substitutedParts(mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeIDList throws Miss
@@ -439,7 +397,7 @@ end 'heldServiceState'
 // wayToHeld is the types of the parts that lead from a value of the type t, which has parts, to what held looks for, the last part
 // first. The path is empty when t itself matches. A miss means no part matches.
 function wayToHeld(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held) returns TypeIDList throws Miss
-	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then throw Miss.notFound
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() or not holdsKind(tt, reads: reads, t: t, held: held) then throw Miss.notFound
 	var visiting = TypesWalked.new()
 	var way = TypeIDList.create(0)
 	if not holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting, way: way) then throw Miss.notFound
@@ -493,52 +451,67 @@ function holdsKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held) re
 	if t == noType then return false
 	let kind = typeKind(tt, reads: reads, t: t)
 	if not kind.hasParts() then return isHeld(tt, reads: reads, t: t, kind: kind, held: held)
-	var visiting = TypesWalked.new()
-	var way = TypeIDList.create(0)
-	return holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+	let answer = answerOfParts(tt, reads: reads, question: ReachQuestion.kind(held), t: t)
+	if answer.found then return true
+	for param in answer.params 'params'
+		if isHeld(tt, reads: reads, t: param, kind: TypeKind.typeParam, held: held) then return true
+	end 'params'
+	return false
 end 'holdsKind'
 
 // holdsKindWithin is whether a value of the type t is or holds what held looks for, and adds to way the types of the parts that
 // lead to what it found, the last part first.
 function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
 	if t == noType or not visiting.enters(t) then return false
-	let k = typeKind(tt, reads: reads, t: t)
-	if isHeld(tt, reads: reads, t: t, kind: k, held: held) then return true
-	return match k 'k'
-		builtinReply gives false
-		builtinOwner gives false
-		record gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		unionTy gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinArray gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinGroups gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinFrozen gives held != Held.settles and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinPromise gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinService gives false
-		builtinCursor gives (held == Held.promise or held == Held.function) and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinView gives (held == Held.promise or held == Held.function) and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinSlotKey gives false
-		builtinRawWord gives false
-		builtinLogSink gives false
-		builtinVector128 gives false
-		builtinVector256 gives false
-		typeParam gives false
-		invalid gives false
-		primBool gives false
-		primString gives false
-		primCharacter gives false
-		primCString gives false
-		primVoid gives false
-		primNever gives false
-		intRange gives false
-		constInt gives false
-		floatRange gives false
-		float32Range gives false
-		constFloat gives false
-		enumTy gives false
-		interfaceTy gives false
-		funcTy gives false
-	end 'k'
+	return match heldStep(tt, reads: reads, t: t, held: held) 'step'
+		found gives true
+		nothing gives false
+		param gives isHeld(tt, reads: reads, t: t, kind: TypeKind.typeParam, held: held)
+		args gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		parts gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+	end 'step'
 end 'holdsKindWithin'
+
+// heldStep is what t's own kind and declaration say of whether its values are or hold what held looks for.
+function heldStep(tt TypeSlot, reads TypeTable, t TypeID, held Held) returns ReachStep
+	let k = typeKind(tt, reads: reads, t: t)
+	if k == TypeKind.typeParam then return ReachStep.param
+	if isHeld(tt, reads: reads, t: t, kind: k, held: held) then return ReachStep.found
+	return match k 'k'
+		record or
+		unionTy gives ReachStep.parts
+		builtinArray or
+		builtinGroups or
+		builtinPromise gives ReachStep.args
+		builtinFrozen gives ReachStep.nothing if held == Held.settles else ReachStep.args
+		builtinCursor or
+		builtinView gives ReachStep.args if held == Held.promise or held == Held.function else ReachStep.nothing
+		builtinReply or
+		builtinOwner or
+		builtinService or
+		builtinSlotKey or
+		builtinRawWord or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		invalid or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		intRange or
+		constInt or
+		floatRange or
+		float32Range or
+		constFloat or
+		enumTy or
+		interfaceTy or
+		funcTy or
+		typeParam gives ReachStep.nothing
+	end 'k'
+end 'heldStep'
 
 function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
 	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
