@@ -34,7 +34,11 @@ function main() returns ExitCode
 		// The thread that sends is the thread that is sent to, as long as main stays on it.
 		_ = schedPin()
 		var wait = BusyWait.momentary()
+		testAlone()
 		let paused = wait.paused(testSends)
+		#if os(macOS)
+			threadLetGo(__Raw.threadContext())
+		#endif
 		_ = schedUnpin()
 		testComputes()
 		__Raw.storeReleaseAt(stop, offset: 0, value: set)
@@ -52,6 +56,18 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux) or os(macOS)
+	// testAlone keeps the ticker of macOS off the running thread until threadLetGo, and has its last signal taken: nothing tells a signal of another sender's from
+	// one of the ticker's that is on its way, which gives no sample where the thread has used no whole period.
+	function testAlone()
+		#if os(macOS)
+			let context = __Raw.threadContext()
+			threadHeld(context)
+			while __Raw.loadAcquire(context, offset: contextTickAtOffset) != unset 'comes'
+				procyield(1)
+			end 'comes'
+		#endif
+	end 'testAlone'
+
 	// testSends stands in for the pause of a wait.
 	function testSends(pauseMs DurationMs)
 		if pauseMs == 0 then panic("a pause of no time")

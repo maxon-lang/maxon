@@ -930,7 +930,7 @@
 		// takeSample walks the stack before it takes the spin word, so that the word is held for the copy alone. The two marks decide whether the
 		// sample is one: a thread that a stop has not reached yet, or a start, has another than the profile's. missed is how many further periods the
 		// signal stands for. They are lost samples, not a weight of this one: the time went by, and nobody saw where. Go's sigprof ignores them. sent is what macOS's
-		// ticker said of the signal, and unset elsewhere.
+		// ticker said of the signal, and unset elsewhere. A signal that is owed to a call gives as many samples as the ticker found periods of that call unsampled (tickTaken).
 		function takeSample(context Count, registers Count, missed Count, sent Count)
 			let profile = __Raw.cpuProfileAddress()
 			let frames = __Raw.frameBuffer(mostFramesBytes)
@@ -943,14 +943,19 @@
 			#endif
 			if samples 'sampled'
 				#if os(Linux)
+					let samples = 1 as Count
 					// Under the spin word, which the end of a profile takes before it ends the accounts.
 					let told = try (tickPeriod(mark) as Count) * __Raw.wrappingAdd(missed, right: 1) otherwise panic("a signal stands for less than all the time that a word holds")
 					_ = __Raw.atomicAdd(context, offset: contextSampledOffset, value: told)
 				#else
+					// Before tickSampled, which has the ticker send the next.
+					let samples = 1 as Count if (sent and tickOwed) == 0 else __Raw.loadWord(context, offset: contextTickSamplesOffset)
 					tickSampled(context, sent: sent, mark: mark)
 				#endif
 				samplesLost(profile, count: missed)
-				addSample(profile, flags: flags, frames: frames, count: count)
+				for _ in 0 upto samples 'samples'
+					addSample(profile, flags: flags, frames: frames, count: count)
+				end 'samples'
 			end 'sampled'
 			unlockSamples(profile)
 		end 'takeSample'

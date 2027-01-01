@@ -1,7 +1,7 @@
-// The ticker of a CPU profile on macOS signals a thread that computes at each tick, and the thread drops a signal that it takes late, since it may have
-// had no processor. The signal is as late where the system takes the ticker's processor away between its look at the thread and the signal, while the
+// The ticker of a CPU profile on macOS signals a thread that computes at each tick, and the thread drops a signal that it takes late and in a call, since the call may have begun after
+// the tick. The signal is that late where the system takes the ticker's processor away between its look at the thread and the signal, while the
 // thread computes on. Nobody saw then where the period went that the tick was to sample, so it is a lost sample, as for a tick that is left out: kept as
-// owed, it would be charged to a later call of the thread. The test holds the ticker there, tick after tick, and then has it ask about the thread in a call.
+// owed, it would be charged to a later call of the thread. The test holds the ticker there, tick after tick, has the thread take the signal in a call, and then has it ask about the thread in a call.
 //
 // Each tick that has come due takes a period that the thread is owed by then, so its calls are owed the part of a period that has gone by and less than one
 // beside it, however the system runs the two threads.
@@ -75,7 +75,7 @@ end 'main'
 			while threadCpuTime() < until 'held'
 				procyield(testWork)
 			end 'held'
-			testHoldsChange(scheduler, clear: testTickHeld, add: 0)
+			_ = __Raw.onWorkerStack(__Raw.codeAddress("testTakes"), arg1: __Raw.addressBits(scheduler))
 		end 'ticks'
 		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
 		__Raw.storeRelease(words, offset: testOwedOffset, value: ticksOwedAsked(scheduler, period: testPeriod))
@@ -83,4 +83,18 @@ end 'main'
 		_ = schedUnpin()
 		return 0
 	end 'testComputes'
+
+	// testTakes is the call in which the thread lets the ticker go and takes its signal. The ticker sends it before it lets the thread go, and where the thread had no
+	// processor meanwhile, the next tick may hold it again.
+	function testTakes(scheduler __Address) returns Count
+		testHoldsChange(scheduler, clear: testTickHeld, add: 0)
+		let context = __Raw.threadContext()
+		while __Raw.loadAcquire(context, offset: contextTickHoldOffset) == set and not testHeld(scheduler, bits: testTickHeld) 'sends'
+			procyield(testWork)
+		end 'sends'
+		while __Raw.loadAcquire(context, offset: contextTickAtOffset) != unset 'comes'
+			procyield(testWork)
+		end 'comes'
+		return 0
+	end 'testTakes'
 #endif

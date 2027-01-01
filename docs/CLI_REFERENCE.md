@@ -586,6 +586,9 @@ How exact a profile is depends on the system:
   its configuration. On one with 100 ticks a second a function that runs for a few milliseconds after each sleep is charged too much:
   one that has 20% of the time by its making reads 25 to 29%. A kernel with a faster tick comes closer. Many very short waits, as of a
   thread that reads a pipe, shift about 10 points from the work between the waits to the work beside them.
+- **Short calls that wait, on macOS.** A tick finds a thread that sleeps for a moment over and over as it wakes more often than chance
+  would, so a function of calls that run for tens of microseconds and then sleep, beside one that computes, reads some points too
+  much or too little: one that has 31% of the time reads 24 to 47%. Calls that do not wait are right to within what chance makes.
 - **A rate above the kernel's tick, on Linux.** Such a kernel gives a thread one sample a tick at the most, and the rest are lost ones: at
   `--rate=1000` and 100 ticks a second, nine of ten. The shares of the ones taken hold. `cpu billed` says how much CPU time the whole is of.
 - **A fixed period.** A sample comes after a fixed amount of CPU time, so a program that does the same work in step with it can be
@@ -593,8 +596,8 @@ How exact a profile is depends on the system:
 - **The total.** On Linux the samples and the lost ones together are the CPU time of the program's threads, to within a tenth of what
   the system billed, where the program waits for no child: Linux and macOS bill a program with what the children that it waited for used,
   and Windows with its own time alone, which it counts by whole ticks of its clock. On Windows a thread is sampled by the cycles that it used, so one that waits, for a processor too, has no sample of
-  that time. On macOS a thread that computes is sampled at each tick while it is on a processor, and the total was 88 to 109% of the
-  time used on a machine with more work than processors; a program that macOS holds in the background has about one sample in ten, and the
+  that time. On macOS a thread that computes is sampled at each tick while it is on a processor, and the total is no more than the
+  time that the threads used and a period for each of them, on a machine with more work than processors too. Of 40 threads that compute on 8 processors, less than one in a hundred at 1000 samples a second were lost ones. A program that macOS holds in the background has about one sample in ten, and the
   rest are lost ones.
 
 **Heap.** Build with `--heap-profile`, then `maxon heap run <exe> [-- <args>...]`; `maxon heap report <exe>` prints the report

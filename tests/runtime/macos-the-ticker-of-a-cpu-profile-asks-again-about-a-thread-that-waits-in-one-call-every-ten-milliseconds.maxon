@@ -4,6 +4,9 @@
 // asked about sooner in the one call too: before it could use more than its calls may be owed, which would be lost though no tick was left out.
 // A thread in a sleep of the runtime's own, as an idle one is, which has the profile's mark too, is asked about not even once.
 // A call that is no blocking one has no number to tell it from the next at its place, so a thread in it is asked about at each tick.
+// A signal that finds a thread where the last question did, in the same call by its number, gives a sample for every whole period that the thread is owed by then, and in the next call at that place for one.
+// One that finds it running and owed less, as far as the system told, has it look at its own clock.
+// What a call is owed from before stays apart, and goes one a signal. A call with no number is never known to be the same.
 // A thread that waits is not sampled, though its calls are owed samples: those stay owed. The test looks as the ticker does, at the times
 // it names, at a thread in a read of an empty pipe. One that computes is asked about for the ticks that were left out at the second tick after them and at the third, since
 // the system may tell late what a thread that runs has used, and else never. Of the periods that a thread used while ticks were left out, one in a call keeps one, for the tick that asks to sample, and one that
@@ -29,6 +32,11 @@
 //> believed once more: waits, until 29000000
 //> it runs on in such calls, asked in nine ticks and the tenth: 10, still owed 3, lost 0
 //> asked in nine ticks, in a call with no number: 9
+//> owed three periods where the last question found it: 3 samples
+//> owed them in the next call at that place: 1 samples
+//> owed five there, two of them from before: 3 samples
+//> owed three in a call with no number: 1 samples
+//> owed five there once more: 1 samples
 //> owed three periods in one call: waits, until 40000000
 //> has used all the time since, and the tick comes late: waits, until 0
 //> they are still owed: 10
@@ -36,6 +44,8 @@
 //> owed them, and has run since: waits, until 0
 //> used three periods in its call while three ticks were left out: waits, until 0
 //> they are still owed: 1
+//> a thread that computes in a call, owed a period: sampled
+//> owed less: asked to look at its own clock
 //> a thread that computes: runs, until 0
 //> asked: no
 //> as the first tick after two that were left out finds it: runs, until 0
@@ -104,6 +114,7 @@ end 'main'
 		testLook("believed once more", thread: thread, due: 22 * testMillis)
 		testRunsOn(thread)
 		testUnnumbered(thread)
+		testSamples(thread)
 		__Raw.storeWord(thread, offset: contextWaitSpOffset, value: 0)
 		testLook("owed three periods in one call", thread: thread, due: 33 * testMillis)
 		__Raw.storeWord(thread, offset: contextUsedOffset, value: __Raw.wrappingSub(__Raw.loadWord(thread, offset: contextUsedOffset), right: 7 * testMillis + testLateNanos))
@@ -120,6 +131,9 @@ end 'main'
 		pipeReaderClosed(words)
 		// The test's own thread, the same one at each look, is in no call as it looks at itself.
 		keepThread(schedulerOfThread())
+		enterBlocking()
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testInCall"), arg1: 0)
+		exitBlocking()
 		testComputes("a thread that computes", due: 15 * testMillis, leftOut: 0, leftBefore: 0)
 		testComputes("as the first tick after two that were left out finds it", due: 18 * testMillis, leftOut: 2, leftBefore: 0)
 		testComputes("as the second does", due: 19 * testMillis, leftOut: 2, leftBefore: 2)
@@ -184,9 +198,52 @@ end 'main'
 		print("asked in nine ticks, in a call with no number: {asked}\n")
 	end 'testUnnumbered'
 
+	// testSamples looks at a thread that stands at the one place, in one call, in the next and in calls with no number, and has the signal of each look taken.
+	function testSamples(thread Count)
+		let call = __Raw.loadWord(thread, offset: contextSyscallOffset)
+		__Raw.storeWord(thread, offset: contextOwedBeforeOffset, value: 0)
+		_ = testSamplesOf(thread, call: call, owed: 0)
+		print("owed three periods where the last question found it: {testSamplesOf(thread, call: call, owed: 3)} samples\n")
+		let next = __Raw.wrappingAdd(call, right: 1)
+		print("owed them in the next call at that place: {testSamplesOf(thread, call: next, owed: 3)} samples\n")
+		print("owed five there, two of them from before: {testSamplesOf(thread, call: next, owed: 5)} samples\n")
+		print("owed three in a call with no number: {testSamplesOf(thread, call: unset, owed: 3)} samples\n")
+		print("owed five there once more: {testSamplesOf(thread, call: unset, owed: 5)} samples\n")
+		__Raw.storeWord(thread, offset: contextSyscallOffset, value: call)
+		__Raw.storeWord(thread, offset: contextOwedOffset, value: 3 * testMillis)
+	end 'testSamples'
+
+	// testSamplesOf is how many samples the signal of a tick gives that finds a thread in a call with a number and owed so many periods.
+	function testSamplesOf(thread Count, call Count, owed Count) returns Count
+		__Raw.storeWord(thread, offset: contextSyscallOffset, value: call)
+		__Raw.storeWord(thread, offset: contextOwedOffset, value: try owed * testMillis otherwise panic("a test's time is short"))
+		__Raw.storeWord(thread, offset: contextWaitUntilOffset, value: 0)
+		try usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: 33 * testMillis, period: testPeriod, leftBefore: 0) otherwise ignore
+		if owed == 0 then return 0
+		let samples = tickTaken(thread, word: testMillis or tickOwed, period: testPeriod)
+		__Raw.storeWord(thread, offset: contextTickAtOffset, value: unset)
+		return samples
+	end 'testSamplesOf'
+
 	function testLost() returns Count
 		return __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileTickLostOffset)
 	end 'testLost'
+
+	// testInCall looks at the test's own thread, which computes in this call. The system tells of no more than the account knows.
+	function testInCall(_ Count) returns Count
+		let thread = __Raw.threadContext()
+		_ = meetThread(thread, mark: testMark)
+		__Raw.storeWord(thread, offset: contextUsedOffset, value: __Raw.wrappingAdd(threadCpuTime(), right: nanosPerSecond))
+		print("a thread that computes in a call, owed a period: {testKind(thread, owed: testMillis)}\n")
+		print("owed less: {testKind(thread, owed: testMillis - 1)}\n")
+		return 0
+	end 'testInCall'
+
+	function testKind(thread Count, owed Count) returns String
+		__Raw.storeWord(thread, offset: contextOwedOffset, value: owed)
+		let kind = try usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: 15 * testMillis, period: testPeriod, leftBefore: 0) otherwise return "no signal"
+		return "sampled" if kind == tickOwed else "asked to look at its own clock" if kind == tickAsks else "signalled as in no call"
+	end 'testKind'
 
 	// testMissed looks at a thread as if it had used three periods since the last question.
 	function testMissed(name String, thread Count, due Count)

@@ -4,7 +4,8 @@
 //
 // - The ticker leaves out a thread that is in a wait of the runtime's own, which its word says (markAsleep). One in any other call is
 //   sampled as the processor time that it has used, less what its samples stand for, comes to a period (settleUse), and only while the system says
-//   that it runs. One in no call is signalled at each tick, and takes no sample where it was ready and had no processor (tickCounts).
+//   that it runs. The system tells late of a thread that runs, so one that it says is owed less is signalled too, and samples itself where it is owed a period
+//   by its own clock (owesPeriod). One in no call is signalled at each tick, and takes no sample where it was ready and had no processor (tickCounts).
 //   What either used while ticks were left out is lost samples (missedPeriods), and so is a period whose tick gave a thread that ran no sample.
 // - A thread is held (contextTickHoldOffset) while the ticker looks at it and signals it, so that no signal and no question goes to a pthread
 //   that has ended:
@@ -53,13 +54,16 @@
 	// much below this one drops time that threads use, and one much above it counts time that they wait.
 	let signalTakenNanos = 300000 as Count
 
-	// The bits of contextTickAtOffset in the place of the time's lowest two. tickOwed says that the signal is owed to the thread's calls, so that the account has a
-	// period less for it, and tickSpent that such a signal came and gave no sample, so that the end of the account is to tell that period (tickUntold).
+	// The bits of contextTickAtOffset in the place of the time's lowest three. tickOwed says that the signal is owed to the thread's calls, so that the account has a
+	// period less for it, and tickSpent that such a signal came and gave no sample, so that the end of the account is to tell that period (tickUntold). tickAsks says
+	// that the thread was in a call and owed less than a period as far as the system told, so that its handler is to look (owesPeriod). A signal with none of them went to a thread in no call.
 	let tickOwed = 1 as Count
 
 	let tickSpent = 2 as Count
 
-	let tickTimeMask = u64.max - tickOwed - tickSpent
+	let tickAsks = 4 as Count
+
+	let tickTimeMask = u64.max - tickOwed - tickSpent - tickAsks
 
 	// startProfileTicker starts the ticker of the profile that runs, whose mark it reads itself.
 	function startProfileTicker(profile Count, ticker Count)
@@ -130,21 +134,15 @@
 			if __Raw.loadAcquire(thread, offset: contextAsleepOffset) != set and __Raw.compareExchange(thread, offset: contextTickHoldOffset, expected: unset, desired: set) == unset 'held'
 				let found = monotonicNanos()
 				if isProfiled(thread, profile: profile, mark: mark) 'sampled'
-					if let owed = try usesProcessor(thread, profile: profile, mark: mark, due: due, period: period, leftBefore: leftBefore) 'uses'
+					if let kind = try usesProcessor(thread, profile: profile, mark: mark, due: due, period: period, leftBefore: leftBefore) 'uses'
 						_ = profileHook(profileHookThread, first: testHoldTick, second: testTickHeld)
-						// Where a signal is on its way already, or its handler still runs, the thread is sent no other, whose word it would lack, and the tick gave no sample.
-						let word = (found and tickTimeMask) or (tickOwed if owed else 0)
-						let free = __Raw.compareExchange(thread, offset: contextTickAtOffset, expected: unset, desired: word) == unset
-						if free 'sends'
-							if owed then _ = __Raw.atomicAdd(thread, offset: contextOwedOffset, value: __Raw.wrappingSub(0, right: period as Count))
+						let word = (found and tickTimeMask) or kind
+						let samples = tickTaken(thread, word: word, period: period)
+						if samples != 0 'sends'
 							let refused = intResult(__Raw.callImport2("pthread_kill", arg1: __Raw.loadAcquire(thread, offset: contextThreadOffset), arg2: profileSignal))
 							if refused != 0 then runtimeFatalNumbered("a thread could not be sent SIGPROF: errno ", n: refused, rest: "")
-						end 'sends' else if owed 'asked'
-							tickUntaken(thread)
-						end 'asked' else 'unsent'
-							_ = __Raw.atomicAdd(thread, offset: contextUnsampledOffset, value: 1)
-						end 'unsent'
-						if free or not owed then _ = profileHook(tallyInside if owed else tallyOutside, first: thread, second: 1)
+						end 'sends'
+						_ = profileHook(tallyInside if kind == tickOwed else tallyOutside, first: thread, second: samples if kind == tickOwed else 1)
 					end 'uses'
 				end 'sampled'
 				threadLetGo(thread)
@@ -153,30 +151,56 @@
 		end 'threads'
 	end 'tickThreads'
 
-	// usesProcessor is whether the signal of a thread that the ticker holds, at the tick due at a deadline, is for its calls; it throws where the thread
+	// tickTaken has the account of a held thread take a tick whose signal the word stands for, and gives how many samples that signal is to give, 0 where none is to be sent: where one is on its way already, or its
+	// handler still runs, the thread is sent no other, whose word it would lack, and the tick gives no sample. The signal of a thread in a call samples every whole period that the call is owed, and one at least (callsOwed).
+	function tickTaken(context Count, word Count, period ProfilePeriod) returns Count
+		let owed = (word and tickOwed) != 0
+		if __Raw.loadAcquire(context, offset: contextTickAtOffset) == unset 'free'
+			var samples = 1 as Count
+			if owed 'pays'
+				let owes = __Raw.loadWord(context, offset: contextOwedOffset)
+				let before = lesser(__Raw.loadWord(context, offset: contextOwedBeforeOffset), right: __Raw.wrappingSub(owes / (period as Count), right: 1))
+				samples = __Raw.wrappingSub(owes / (period as Count), right: before)
+				__Raw.storeWord(context, offset: contextOwedBeforeOffset, value: before)
+				__Raw.storeWord(context, offset: contextOwedOffset, value: __Raw.wrappingSub(owes, right: try (period as Count) * samples otherwise panic("whole periods of a time are no longer than it")))
+			end 'pays'
+			// The ticker alone stores a word that is not unset, and the handler reads the number by that word.
+			__Raw.storeWord(context, offset: contextTickSamplesOffset, value: samples)
+			__Raw.storeRelease(context, offset: contextTickAtOffset, value: word)
+			return samples
+		end 'free'
+		if (word and (tickOwed or tickAsks)) != 0 'asked'
+			__Raw.storeWord(context, offset: contextUntakenOffset, value: __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextUntakenOffset), right: 1))
+		end 'asked' else 'unasked'
+			_ = __Raw.atomicAdd(context, offset: contextUnsampledOffset, value: 1)
+		end 'unasked'
+		return 0
+	end 'tickTaken'
+
+	// usesProcessor is the kind of signal that a thread which the ticker holds is to have at the tick due at a deadline, tickOwed, tickAsks or neither; it throws where the thread
 	// is not to be signalled at that tick. In no call the thread is signalled unasked, and says itself whether it ran (tickCounts). The system is asked
 	// about it only where ticks were left out that it has not been asked about yet, or that the last answer may not tell of yet, and not at the first tick after them: the system may not know yet
 	// what a thread uses that makes no call, and the signal of that tick has it learn it (threadUse).
-	function usesProcessor(context Count, profile Count, mark Count, due Count, period ProfilePeriod, leftBefore Count) returns bool throws Miss
+	function usesProcessor(context Count, profile Count, mark Count, due Count, period ProfilePeriod, leftBefore Count) returns Count throws Miss
 		// One whose use the system does not tell has no account: it is signalled where it computes, and in no call.
 		let computes = not recordedCall(__Raw.addressFromBits(context))
 		if __Raw.loadWord(context, offset: contextTickMarkOffset) != mark and not meetThread(context, mark: mark) 'unmet'
-			if computes then return false
+			if computes then return 0
 			throw Miss.notFound
 		end 'unmet'
 		if computes 'computes'
 			if __Raw.loadWord(context, offset: contextLeftOutOffset) < leftBefore or __Raw.loadWord(context, offset: contextUntakenOffset) != 0 'asks'
 				if let computed = try useOfThread(context) 'told'
-					_ = settleUse(context, profile: profile, used: computed, period: period, late: true, leftBefore: leftBefore, spares: 0)
+					_ = settleUse(context, profile: profile, used: computed, period: period, late: true, leftBefore: leftBefore, spares: 0, stays: false)
 				end 'told'
 			end 'asks'
-			askNext(context)
-			return false
+			return 0
 		end 'computes'
 		let pc = __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordPcOffset)
 		let sp = __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
-		// A loop makes call after call at one place, and each blocking call has a number of its own, stored before its place is. The loads of the
-		// place acquire, which holds the number's after them: a place is never of a later call than the number.
+		// A loop makes call after call at one place, two functions may call through one helper, and each blocking call has a number of its own, stored before its place is. The loads of the
+		// place acquire, which holds the number's after them: a place is never of a later call than the number. What the thread used since a question that
+		// read the same number, it used in that call.
 		let call = __Raw.loadAcquire(context, offset: contextSyscallOffset)
 		let proc = __Raw.loadAcquire(context, offset: contextProcOffset)
 		let samePlace = pc == __Raw.loadWord(context, offset: contextWaitPcOffset) and sp == __Raw.loadWord(context, offset: contextWaitSpOffset)
@@ -184,31 +208,35 @@
 		if samePlace and sameCall and due < __Raw.loadWord(context, offset: contextWaitUntilOffset) then throw Miss.notFound
 		_ = profileHook(profileHookThread, first: testHoldTickAsk, second: testTickAskHeld)
 		let (used, runs) = try threadUse(__Raw.loadAcquire(context, offset: contextThreadOffset))
-		let more = settleUse(context, profile: profile, used: used, period: period, late: runs, leftBefore: leftBefore, spares: 1)
-		let left = __Raw.loadWord(context, offset: contextOwedOffset)
-		if left >= (period as Count) 'owed'
-			// A thread that waits is not signalled: that would break its call off, for a sample of what it did before.
-			if runs or more 'soon'
-				askNext(context)
-				if runs then return true
-				throw Miss.notFound
-			end 'soon'
-		end 'owed'
-		if runs then tickUntaken(context)
-		// A thread that runs is not believed to wait, though the system tells of nothing new. And nothing tells a call with no number from the next one at its place, in which
-		// the thread may compute.
-		if not more and (runs or call == unset) 'again'
-			askNext(context)
-			throw Miss.notFound
-		end 'again'
+		let more = useAnswered(context, profile: profile, used: used, runs: runs, period: period, leftBefore: leftBefore, stays: samePlace and sameCall and call != unset)
 		__Raw.storeWord(context, offset: contextWaitPcOffset, value: pc)
 		__Raw.storeWord(context, offset: contextWaitSpOffset, value: sp)
 		__Raw.storeWord(context, offset: contextWaitCallOffset, value: call)
 		__Raw.storeWord(context, offset: contextWaitProcOffset, value: proc)
+		let left = __Raw.loadWord(context, offset: contextOwedOffset)
+		// A thread that runs is not believed to wait, though the system tells of nothing new.
+		if runs 'signalled'
+			askNext(context)
+			return tickOwed if left >= (period as Count) else tickAsks
+		end 'signalled'
+		// A thread that waits is not signalled: that would break its call off, for a sample of what it did before. And nothing tells a call with no number from
+		// the next one at its place, in which the thread may compute.
+		let soon = left >= (period as Count) if more else call == unset
+		if soon 'again'
+			askNext(context)
+			throw Miss.notFound
+		end 'again'
 		// It cannot be owed a period sooner than it can use what is left of one.
 		__Raw.storeWord(context, offset: contextWaitUntilOffset, value: __Raw.wrappingAdd(due, right: __Raw.wrappingSub(period as Count, right: left) if more else believedNanos(left, period: period)))
 		throw Miss.notFound
 	end 'usesProcessor'
+
+	// useAnswered has the account of a held thread in a call take the system's answer about it, and is whether the thread has used more than at the last one. A tick that finds a
+	// signal still on its way samples nothing.
+	function useAnswered(context Count, profile Count, used Count, runs bool, period ProfilePeriod, leftBefore Count, stays bool) returns bool
+		let spares = 1 as Count if __Raw.loadAcquire(context, offset: contextTickAtOffset) == unset else 0
+		return settleUse(context, profile: profile, used: used, period: period, late: runs, leftBefore: leftBefore, spares: spares, stays: stays)
+	end 'useAnswered'
 
 	// believedNanos is how long the ticker asks no more about a thread that waits and is owed what is left. If the thread ran from now on, the
 	// first tick past that time would still find it owed no more than it may be, though it came late by almost a period.
@@ -217,11 +245,6 @@
 		let free = __Raw.wrappingSub(mostOwedPeriods, right: lesser(begun, right: mostOwedPeriods))
 		return lesser(waitBelievedNanos, right: try (period as Count) * free otherwise panic("a period is a second at most"))
 	end 'believedNanos'
-
-	// tickUntaken counts a tick that asked about a held thread, which ran as far as the system says, and that gives no sample.
-	function tickUntaken(context Count)
-		__Raw.storeWord(context, offset: contextUntakenOffset, value: __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextUntakenOffset), right: 1))
-	end 'tickUntaken'
 
 	// tickSampled has the account of the running thread, in SIGPROF's handler, take the sample of a signal of which the ticker said sent. It runs under the profile's
 	// spin word, which the end of a profile takes before it ends the accounts. The word tells of the next signal again.
@@ -239,32 +262,56 @@
 		__Raw.storeRelease(context, offset: contextTickAtOffset, value: unset)
 	end 'tickUnsampled'
 
-	// tickUntold is whether the ticker took a period from what a held thread is owed for a signal that gave no sample and gives none any more, as the thread's account ends. A
+	// tickUntold is how many periods the ticker took from what a held thread is owed for a signal that gave no sample and gives none any more, as the thread's account ends. A
 	// signal that is still on its way keeps its time in the word, by which its handler tells that it is not of the next profile (tickCounts).
-	function tickUntold(context Count) returns bool
+	function tickUntold(context Count) returns Count
 		let sent = __Raw.loadAcquire(context, offset: contextTickAtOffset)
-		if (sent and tickOwed) == 0 then return false
+		if (sent and tickOwed) == 0 then return 0
+		let samples = __Raw.loadWord(context, offset: contextTickSamplesOffset)
 		// The handler may be done with it meanwhile, and says so by tickSpent.
 		let comes = (sent and tickSpent) == 0 and __Raw.compareExchange(context, offset: contextTickAtOffset, expected: sent, desired: sent and tickTimeMask) == sent
 		if not comes then __Raw.storeRelease(context, offset: contextTickAtOffset, value: unset)
-		return true
+		return samples
 	end 'tickUntold'
 
 	// tickCounts is whether the running thread, in SIGPROF's handler, has a sample to take of a signal of which the ticker said sent. None of
 	// one from before the profile began. A signal that the ticker sent it outside its calls comes at once where the thread ran, and where it was
 	// ready only as it has a processor again: then the time was another's, and is no sample. The signal is as late where the ticker lost its processor before
-	// it sent it, and nothing tells the two apart, so the account is told of the tick either way (missedPeriods). One that the ticker sent it in a call is owed to it,
-	// and any other sender's is not the ticker's to judge.
+	// it sent it, and nothing tells the two apart, so the account is told of the tick either way (missedPeriods), but where the thread is in no call and owed a whole period: a thread that was ready stands where
+	// it used that, and one that computed on is in no call that began since. One that the ticker sent it in a call is a sample where a period is owed, and costs nothing else.
+	// Any other sender's is not the ticker's to judge, but one that comes while the ticker's is on its way is taken for that: the ticker's then gives the sample. Nor is one a sample that finds the thread ahead of its time (samplesAhead), which costs it nothing.
 	function tickCounts(context Count, sent Count) returns bool
 		if sent == unset then return true
 		if sent <= __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileStartedOffset) then return false
 		if (sent and tickOwed) != 0 then return true
+		if (sent and tickAsks) != 0 then return owesPeriod(context)
 		if __Raw.wrappingSub(monotonicNanos(), right: sent) > signalTakenNanos 'late'
-			_ = __Raw.atomicAdd(context, offset: contextUnsampledOffset, value: 1)
+			if not recordedCall(__Raw.addressFromBits(context)) and owesPeriod(context) then return true
+			if (sent and tickAsks) == 0 then _ = __Raw.atomicAdd(context, offset: contextUnsampledOffset, value: 1)
 			return false
 		end 'late'
-		return true
+		return not samplesAhead(context)
 	end 'tickCounts'
+
+	// samplesAhead is whether the running thread has more samples than it has used time, by its own clock. A thread that was ready at a tick and has a processor soon after takes the signal as early as one that ran, so on a
+	// machine with more work than processors those ticks would add up to time that it never used.
+	function samplesAhead(context Count) returns bool
+		if __Raw.loadWord(context, offset: contextTickMarkOffset) == noProfileMark then return false
+		return __Raw.loadAcquire(context, offset: contextSampledOffset) > owedByClock(context)
+	end 'samplesAhead'
+
+	// owesPeriod is whether the running thread has used a whole period, by its own clock, that no sample stands for. In a call nothing less will do: the system says of a thread that a wake has made ready
+	// that it runs, so short calls that wait would else have samples of what the thread computes between them.
+	function owesPeriod(context Count) returns bool
+		let mark = __Raw.loadWord(context, offset: contextTickMarkOffset)
+		if mark == noProfileMark then return false
+		return owedByClock(context) >= __Raw.wrappingAdd(__Raw.loadAcquire(context, offset: contextSampledOffset), right: tickPeriod(mark) as Count)
+	end 'owesPeriod'
+
+	// owedByClock is what the running thread has used that is in no sample which the ticker took into its account. Where the ticker settles the account at this very moment, it may be off by one sample.
+	function owedByClock(context Count) returns Count
+		return __Raw.wrappingAdd(__Raw.loadAcquire(context, offset: contextOwedOffset), right: usedSince(context, used: threadCpuTime()))
+	end 'owedByClock'
 
 	// askNext has the next tick that finds the thread in a call ask.
 	function askNext(context Count)

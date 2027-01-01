@@ -1,0 +1,120 @@
+// Two functions of one shape take turns, each with some ten calls through the one helper, so the calls of both have one return address and one stack pointer. In those calls the thread computes with no way into the kernel, and the system tells late of what
+// it used. The ticker of a CPU profile on macOS takes neither for the other: each function has the share of the samples that it has of the processor time.
+//
+// The lost samples are no function's. A tenth of all is many times what chance makes of so many samples.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> the function of short calls that wait has its share of the samples, within a tenth of all: yes
+
+let testPath = "helper.mxcpu"
+
+let testRate = 1000 as Count
+
+// The time that the two use together, for some 1000 samples.
+let testNanos = 1000000000 as Count
+
+// The two differ in this alone, and have frames of one size.
+let testQuickCalls = 10 as Count
+
+let testBulkCalls = 11 as Count
+
+let testWork = 20 as Count
+
+let testQuickRuns = 300000 as Count
+
+let testQuickWaits = 700000 as Count
+
+let testBulkRuns = 700000 as Count
+
+let testQuickOffset = 0 as Count
+
+let testBulkOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+let testWhole = 1000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		let words = keep(testWordsBytes)
+		__Raw.storeWordAt(words, offset: testQuickOffset, value: 0)
+		__Raw.storeWordAt(words, offset: testBulkOffset, value: 0)
+		ticksTallied()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testTurns"), argument: words, count: 1), count: 1)
+		let (file, length) = cpuProfileEnded(testPath)
+		let quick = testSamples(file, length: length, code: __Raw.codeAddress("testQuick"))
+		let bulk = testSamples(file, length: length, code: __Raw.codeAddress("testBulk"))
+		let used = testShare(__Raw.loadWordAt(words, offset: testQuickOffset), beside: __Raw.loadWordAt(words, offset: testBulkOffset))
+		let told = testShare(quick, beside: bulk)
+		let ok = __Raw.wrappingAdd(leftUntil(told, now: used), right: leftUntil(used, now: told)) <= testWhole / 10
+		reportIs("the function of short calls that wait has its share of the samples, within a tenth of all", ok: ok)
+		if not ok 'missed'
+			print("{used} of {testWhole} used, {told} told, by {quick} and {bulk} samples\n")
+			printTicks(testRate)
+		end 'missed'
+		fileRemoved(testPath)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testSamples(file __Address, length Count, code Count) returns Count
+		return samplesThrough(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: length), code: code, beside: [__Raw.codeAddress("testQuick"), __Raw.codeAddress("testBulk"), __Raw.codeAddress("testTurns"), __Raw.codeAddress("testHelper")])
+	end 'testSamples'
+
+	function testShare(part Count, beside Count) returns Count
+		return try (try part * testWhole otherwise panic("a test's time is short")) / __Raw.wrappingAdd(part, right: beside) otherwise panic("neither function has any")
+	end 'testShare'
+
+	function testTurns(g __Address) returns Count
+		let words = __Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0))
+		_ = schedPin()
+		while __Raw.wrappingAdd(__Raw.loadWordAt(words, offset: testQuickOffset), right: __Raw.loadWordAt(words, offset: testBulkOffset)) < testNanos 'turns'
+			testQuick(__Raw.displace(words, bytes: testQuickOffset), waits: testQuickWaits)
+			testBulk(__Raw.displace(words, bytes: testBulkOffset), waits: 0)
+		end 'turns'
+		_ = schedUnpin()
+		return 0
+	end 'testTurns'
+
+	function testQuick(sum __Address, waits Count)
+		let began = threadCpuTime()
+		for _ in 0 upto testQuickCalls 'calls'
+			_ = __Raw.callCode1(__Raw.codeAddress("testHelper"), arg1: waits)
+		end 'calls'
+		_ = __Raw.atomicAddAt(sum, offset: 0, value: __Raw.wrappingSub(threadCpuTime(), right: began))
+	end 'testQuick'
+
+	function testBulk(sum __Address, waits Count)
+		let began = threadCpuTime()
+		for _ in 0 upto testBulkCalls 'calls'
+			_ = __Raw.callCode1(__Raw.codeAddress("testHelper"), arg1: waits)
+		end 'calls'
+		_ = __Raw.atomicAddAt(sum, offset: 0, value: __Raw.wrappingSub(threadCpuTime(), right: began))
+	end 'testBulk'
+
+	// testHelper is called by its address, since a copy of it in each of the two would have a return address of its own.
+	function testHelper(waits Count) returns Count
+		enterBlocking()
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testInCall"), arg1: waits)
+		exitBlocking()
+		return 0
+	end 'testHelper'
+
+	function testInCall(waits Count) returns Count
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testQuickRuns if waits != 0 else testBulkRuns)
+		while monotonicNanos() < until 'computes'
+			procyield(testWork)
+		end 'computes'
+		if waits != 0 then threadNap(waits)
+		return 0
+	end 'testInCall'
+#endif

@@ -1,0 +1,97 @@
+// A thread that computes and sleeps by turns in one blocking call is found in a wait by many ticks of a CPU profile on macOS, which sample nothing, and is not asked about for some milliseconds after each. And while it computes
+// with no way into the kernel, the system tells late of what it used. The ticks that find it running sample that time all the same, each every whole period that the call is owed: the thread used them there.
+//
+// What the thread uses while the machine has the ticker wake late is lost samples, and those are counted apart. Any other lost one is missing in the tenth.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> runs 2 ms and waits 2 ms by turns, the samples are its processor time, within a tenth: yes
+//> runs 5 ms and waits 1 ms by turns, the samples are its processor time, within a tenth: yes
+//> runs 20 ms and waits 5 ms by turns, the samples are its processor time, within a tenth: yes
+
+let testPath = "turns.mxcpu"
+
+let testRate = 1000 as Count
+
+// The processor time that the thread uses beside what ticks left out lose.
+let testPeriods = 400 as Count
+
+let testWork = 100 as Count
+
+let testRunsOffset = 0 as Count
+
+let testWaitsOffset = 8 as Count
+
+let testUsedOffset = 16 as Count
+
+let testContextOffset = 24 as Count
+
+let testWordsBytes = 32 as Count
+
+typealias TestMillis = int(1 to 20)
+
+function main() returns ExitCode
+	#if os(macOS)
+		testTurns(2, waits: 2)
+		testTurns(5, waits: 1)
+		testTurns(20, waits: 5)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testTurns(runs TestMillis, waits TestMillis)
+		let words = keep(testWordsBytes)
+		__Raw.storeWordAt(words, offset: testRunsOffset, value: (runs as Count) * nanosPerMilli)
+		__Raw.storeWordAt(words, offset: testWaitsOffset, value: (waits as Count) * nanosPerMilli)
+		ticksTallied()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testCalls"), argument: words, count: 1), count: 1)
+		let (file, length) = cpuProfileEnded(testPath)
+		let samples = samplesThrough(__Raw.displace(file, bytes: mxcpuHeaderBytes), past: __Raw.displace(file, bytes: length), code: __Raw.codeAddress("testCalls"), beside: [__Raw.codeAddress("testTurns")])
+		let thread = __Raw.loadAddressAcquire(words, offset: testContextOffset)
+		let used = __Raw.loadWordAt(words, offset: testUsedOffset) / (tickPeriod(testRate) as Count)
+		let due = leftUntil(used, now: ticksMissed(thread))
+		let ok = samples >= __Raw.wrappingSub(due, right: due / 10) and samples <= __Raw.wrappingAdd(due, right: due / 10)
+		reportIs("runs {runs} ms and waits {waits} ms by turns, the samples are its processor time, within a tenth", ok: ok)
+		if not ok 'missed'
+			print("{samples} samples for {used} periods, {ticksMissed(thread)} lost by ticks left out, {ticksLost(thread)} lost in all\n")
+			printTicks(testRate)
+		end 'missed'
+		fileRemoved(testPath)
+	end 'testTurns'
+
+	function testCalls(g __Address) returns Count
+		_ = schedPin()
+		enterBlocking()
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testInCall"), arg1: greenArgument(__Raw.addressBits(g), index: 0))
+		exitBlocking()
+		_ = schedUnpin()
+		return 0
+	end 'testCalls'
+
+	// testInCall takes turns until the thread has used its time beside what ticks left out lost.
+	function testInCall(words __Address) returns Count
+		let thread = __Raw.threadContextRecord()
+		let period = tickPeriod(testRate) as Count
+		let began = threadCpuTime()
+		var used = 0 as Count
+		while used / period < __Raw.wrappingAdd(testPeriods, right: ticksMissed(thread)) 'turns'
+			let until = __Raw.wrappingAdd(monotonicNanos(), right: __Raw.loadWordAt(words, offset: testRunsOffset))
+			while monotonicNanos() < until 'computes'
+				procyield(testWork)
+			end 'computes'
+			threadNap(__Raw.loadWordAt(words, offset: testWaitsOffset))
+			used = __Raw.wrappingSub(threadCpuTime(), right: began)
+		end 'turns'
+		__Raw.storeWordAt(words, offset: testUsedOffset, value: used)
+		__Raw.storeAddressRelease(words, offset: testContextOffset, value: thread)
+		return 0
+	end 'testInCall'
+#endif

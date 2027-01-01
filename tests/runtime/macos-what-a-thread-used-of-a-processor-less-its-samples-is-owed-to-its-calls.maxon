@@ -14,15 +14,17 @@
 // it does at none after it.
 //
 // Of a thread that runs the system may tell late. So while it tells of nothing new, no tick is done with, and all of them take the periods that it then tells of at once. The
-// first such answer may still leave out a part, which the next one tells: a tick left out before the first is done with only then. A tick in a call that
-// samples a period of an earlier tick, which the system has told of by then, has no period of its own yet: it costs one once the system tells. An answer older than what the account knows is of no use, and takes nothing back.
+// first such answer may still leave out a part, which the next one tells: a tick left out before the first is done with only then. A tick in a call
+// costs nothing where it samples none: the thread says itself whether it is owed one. An answer older than what the account knows is of no use, and takes nothing back.
+// A thread in no call that used a whole period by such an answer is owed less than two behind the tick, whatever ticks there were. Each tick in a call finds the thread in another one here than the last did.
 //
 // The ticker counts the lost ones without the profile's spin word, whose holder may have no processor. Only the profile whose ticker it was takes them,
 // and once.
 //
 // A signal outside a call is a sample where the thread takes it soon after the tick, and
-// none where it takes it later, as a thread does that had no processor.
-// One in a call is a sample however late it comes, and one from before the profile began is none at all. The test has the system say what times it likes, in microseconds,
+// none where it takes it later, as a thread does that had no processor, or where the thread's samples are ahead of what it used. Later too it is one where the thread is owed a whole period. Where it is none as it is late, the tick is to cost a period.
+// A signal that asks a thread in a call to look at its own clock is a sample where the thread is owed a whole period, however late it comes, and else none, which costs nothing.
+// An owed one in a call is a sample however late it comes, and one from before the profile began is none at all. The test has the system say what times it likes, in microseconds,
 // at a period of a thousand.
 // with: runtime/cpuprofiles
 // with: runtime/looks
@@ -78,25 +80,32 @@
 //> 5500 told at once: owed 500, sampled 0, lost 124, more
 //> 1700 told, four more left out: owed 200, sampled 0, lost 126, more
 //> 2000 from before that answer: owed 200, sampled 0, lost 128, more
-//> 3000 after it: owed 3200, sampled 0, lost 128, more
-//> nothing told while it runs, two more left out: owed 3200, sampled 0, lost 128, no more
-//> nothing told and it waits: owed 3200, sampled 0, lost 128, no more
-//> 3000 more after the wait: owed 6200, sampled 0, lost 128, more
-//> told of less than the account knows: owed 6200, sampled 0, lost 128, no more
-//> met for a call that the system tells of late: owed 0, sampled 0, lost 128
-//> 800 told in it: owed 800, sampled 0, lost 128, more
-//> nothing told at the next tick: owed 800, sampled 0, lost 128, no more
-//> 1000 told, which were used by that tick: owed 1800, sampled 0, lost 128, more
-//> 1000 told, which were used by the tick before: owed 1800, sampled 0, lost 128, more
-//> 2600 told, all that it used: owed 2400, sampled 0, lost 129, more
-//> 1000 told at once: owed 2400, sampled 0, lost 129, more
-//> the next profile takes 0, the ticker's own 129, and then 0
+//> 3000 after it: owed 1200, sampled 0, lost 130, more
+//> nothing told while it runs, two more left out: owed 1200, sampled 0, lost 130, no more
+//> nothing told and it waits: owed 1200, sampled 0, lost 130, no more
+//> 3000 more after the wait: owed 1200, sampled 0, lost 133, more
+//> told of less than the account knows: owed 1200, sampled 0, lost 133, no more
+//> met for a call that the system tells of late: owed 0, sampled 0, lost 133
+//> 800 told in it: owed 800, sampled 0, lost 133, more
+//> nothing told at the next tick: owed 800, sampled 0, lost 133, no more
+//> 1000 told, which were used by that tick: owed 1800, sampled 0, lost 133, more
+//> 1000 told, which were used by the tick before: owed 1800, sampled 0, lost 133, more
+//> 2600 told, all that it used: owed 3400, sampled 0, lost 133, more
+//> 1000 told at once: owed 3400, sampled 0, lost 133, more
+//> the next profile takes 0, the ticker's own 133, and then 0
 //> taken at once: a sample, sampled 1000
-//> taken late: no sample, sampled 1000
+//> taken at once, ahead of what it used: no sample, sampled 1000
+//> taken late: no sample, sampled 1000, costs a period
 //> not the ticker's: a sample, sampled 1000
 //> late in a call: a sample, sampled 1000
-//> of the last profile: no sample, sampled 1000
-//> of the last profile, in a call: no sample, sampled 1000
+//> taken late, owed a period: a sample, sampled 2000
+//> taken late, owed less: no sample, sampled 2000, costs a period
+//> asked in a call, owed less than a period: no sample, sampled 2000
+//> asked late in a call, owed less: no sample, sampled 2000
+//> asked in a call, owed a period: a sample, sampled 3000
+//> asked late in a call, owed a period: a sample, sampled 4000
+//> of the last profile: no sample, sampled 4000
+//> of the last profile, in a call: no sample, sampled 4000
 
 // A profile's mark holds its rate alone in its lowest bits.
 let testMark = 1000 as Count
@@ -186,11 +195,20 @@ end 'main'
 		__Raw.storeWord(profile, offset: cpuProfileCountOffset, value: 0)
 		let own = ticksLostTaken(profile)
 		print("the next profile takes {next}, the ticker's own {own}, and then {ticksLostTaken(profile)}\n")
+		// By its own clock the thread has used nothing since, and is owed nothing.
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.wrappingAdd(threadCpuTime(), right: nanosPerSecond))
 		testTaken("taken at once", sent: monotonicNanos() and tickTimeMask)
+		testTaken("taken at once, ahead of what it used", sent: monotonicNanos() and tickTimeMask)
 		testTaken("taken late", sent: testLateSent())
 		testTaken("not the ticker's", sent: unset)
 		let late = __Raw.wrappingSub(monotonicNanos(), right: testLateNanos)
 		testTaken("late in a call", sent: late or tickOwed)
+		testTaken("taken late, owed a period", sent: testLateSent(), owed: 2000)
+		testTaken("taken late, owed less", sent: testLateSent(), owed: 2999)
+		testTaken("asked in a call, owed less than a period", sent: (monotonicNanos() and tickTimeMask) or tickAsks, owed: 2999)
+		testTaken("asked late in a call, owed less", sent: testLateSent() or tickAsks, owed: 2999)
+		testTaken("asked in a call, owed a period", sent: (monotonicNanos() and tickTimeMask) or tickAsks, owed: 3000)
+		testTaken("asked late in a call, owed a period", sent: testLateSent() or tickAsks, owed: 4000)
 		__Raw.storeWord(profile, offset: cpuProfileStartedOffset, value: monotonicNanos())
 		testTaken("of the last profile", sent: late and tickTimeMask)
 		testTaken("of the last profile, in a call", sent: late or tickOwed)
@@ -236,35 +254,22 @@ end 'main'
 	function testUsed(name String, used __Address, samples Count, micros Count, leftOut Count = 0, leftBefore Count = 0, spares Count = 0, dueSince Count = 0, late Count = 0, runs bool = false)
 		let context = __Raw.threadContext()
 		for _ in 0 upto samples 'samples'
-			var sent = monotonicNanos() and tickTimeMask
-			while not tickCounts(context, sent: sent) 'late'
-				procyield(1)
-				sent = monotonicNanos() and tickTimeMask
-			end 'late'
-			tickSampled(context, sent: sent, mark: testMark)
+			tickSampled(context, sent: monotonicNanos() and tickTimeMask, mark: testMark)
 		end 'samples'
-		// Not those that the machine made late.
-		__Raw.storeWord(context, offset: contextUnsampledOffset, value: 0)
-		for _ in 0 upto late 'drops'
-			if tickCounts(context, sent: testLateSent()) then panic("a signal that came late gave a sample")
-		end 'drops'
+		__Raw.storeWord(context, offset: contextUnsampledOffset, value: late)
 		let nanos = try micros * testMicro otherwise panic("the test's times are small")
 		ticksCounted(leftOut, dueSince: dueSince)
-		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAddAt(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), late: runs, leftBefore: leftBefore, spares: spares)
+		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAddAt(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), late: runs, leftBefore: leftBefore, spares: spares, stays: false)
 		print("{name}: {testDebts(context)}, {"more" if more else "no more"}\n")
 	end 'testUsed'
 
-	// testUsedInCall is testUsed of a tick that finds the thread in a call, and samples it where it is owed a period, or else counts the tick where the thread runs.
+	// testUsedInCall is testUsed of a tick that finds the thread in a call, and samples it where it is owed a period.
 	function testUsedInCall(name String, used __Address, micros Count, leftOut Count, leftBefore Count, samples Count = 0, late Count = 0, runs bool = false)
 		testUsed(name, used: used, samples: samples, micros: micros, leftOut: leftOut, leftBefore: leftBefore, spares: 1, late: late, runs: runs)
 		let context = __Raw.threadContext()
 		let period = tickPeriod(testMark) as Count
 		let owed = __Raw.loadWord(context, offset: contextOwedOffset)
-		if owed >= period 'samples'
-			__Raw.storeWord(context, offset: contextOwedOffset, value: __Raw.wrappingSub(owed, right: period))
-		end 'samples' else if runs 'untaken'
-			tickUntaken(context)
-		end 'untaken'
+		if owed >= period then __Raw.storeWord(context, offset: contextOwedOffset, value: __Raw.wrappingSub(owed, right: period))
 	end 'testUsedInCall'
 
 	// testLateSent is the ticker's word of a signal outside a call that the thread takes late now.
@@ -272,11 +277,14 @@ end 'main'
 		return __Raw.wrappingSub(monotonicNanos(), right: testLateNanos) and tickTimeMask
 	end 'testLateSent'
 
-	function testTaken(name String, sent Count)
+	// testTaken has the test's own thread take a signal, where it is owed so much less the samples that it took.
+	function testTaken(name String, sent Count, owed Count = 0)
 		let context = __Raw.threadContext()
+		__Raw.storeWord(context, offset: contextOwedOffset, value: try owed * testMicro otherwise panic("the test's times are small"))
+		__Raw.storeWord(context, offset: contextUnsampledOffset, value: 0)
 		let counts = tickCounts(context, sent: sent)
 		if counts then tickSampled(context, sent: sent, mark: testMark)
-		print("{name}: {"a sample" if counts else "no sample"}, sampled {__Raw.loadWord(context, offset: contextSampledOffset) / testMicro}\n")
+		print("{name}: {"a sample" if counts else "no sample"}, sampled {__Raw.loadWord(context, offset: contextSampledOffset) / testMicro}{", costs a period" if __Raw.loadWord(context, offset: contextUnsampledOffset) != 0 else ""}\n")
 	end 'testTaken'
 
 	function testDebts(context Count) returns String

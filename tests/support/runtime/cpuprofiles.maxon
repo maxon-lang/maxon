@@ -206,7 +206,7 @@
 				if thread == __Raw.nullAddress() then return
 				let outside = periodsOf(__Raw.wrappingAdd(__Raw.loadWordAt(row, offset: tallyOffset(tallySettled)), right: __Raw.loadWordAt(thread, offset: contextSampledOffset)), period: period)
 				let dropped = __Raw.wrappingSub(__Raw.loadWordAt(row, offset: tallyOffset(tallyOutside)), right: outside)
-				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWordAt(row, offset: tallyOffset(tallyInside))}; dropped late {dropped}; owed {ticksOwed(thread, period: period)}, lost {__Raw.loadWordAt(row, offset: tallyOffset(tallyLost))}\n")
+				print("thread {threadNumber(thread)}: samples by its own look {outside}, by the ticker's {__Raw.loadWordAt(row, offset: tallyOffset(tallyInside))}; dropped late {dropped}; owed {ticksOwed(thread, period: period)}, lost {__Raw.loadWordAt(row, offset: tallyOffset(tallyLost))}\n")
 			end 'rows'
 		end 'printTicks'
 
@@ -267,13 +267,13 @@
 		end 'periodsOf'
 
 		// awaitTickHeld comes back once the ticker holds a thread that computes and is about to signal it (testHoldTick), whichever others it held
-		// before it. The wait is a blocking call, so that the caller's processor is there for the thread.
-		export function awaitTickHeld(scheduler __Address, thread __Address)
+		// before it, and where the thread is owed as much as owing says as far as the ticker knows. The wait is a blocking call, so that the caller's processor is there for the thread.
+		export function awaitTickHeld(scheduler __Address, thread __Address, owing Count = 0)
 			while true 'ticks'
 				enterBlocking()
 				holdUntil(__Raw.addressBits(scheduler), hold: testHoldTick, bits: testTickHeld, value: testTickHeld)
 				exitBlocking()
-				if __Raw.loadAcquireAt(thread, offset: contextTickHoldOffset) == set then return
+				if __Raw.loadAcquireAt(thread, offset: contextTickHoldOffset) == set and __Raw.loadWordAt(thread, offset: contextOwedOffset) >= owing then return
 				testHoldsChange(scheduler, clear: testTickHeld, add: 0)
 			end 'ticks'
 		end 'awaitTickHeld'

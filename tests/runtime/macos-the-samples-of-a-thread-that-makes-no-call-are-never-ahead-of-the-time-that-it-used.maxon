@@ -1,0 +1,78 @@
+// The ticker of a CPU profile on macOS signals a thread in no call at each tick, and the thread judges by how soon it takes the signal whether it ran. One that was ready and has a processor right after the tick takes it as soon as one
+// that ran. So more threads than there are processors, each of which the system stops and lets go over and over, would come to samples of time that they never used. None does by more than the sample that it is in the middle of, and the
+// one that the ticker's own look at the account may hide.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> a thread alone has no samples ahead of its time: yes
+//> threads that share the processors have none: yes
+
+let testPath = "ahead.mxcpu"
+
+let testRate = 1000 as Count
+
+let testComputesNanos = 1000000000 as Count
+
+let testRounds = 20000 as Count
+
+let testMostAhead = 2 as Count
+
+let testAheadOffset = 0 as Count
+
+let testWordsBytes = 8 as Count
+
+let testThreads = 24 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testProfiled("a thread alone has no samples ahead of its time", threads: 1)
+		testProfiled("threads that share the processors have none", threads: testThreads)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testProfiled(name String, threads Count)
+		let words = keep(testWordsBytes)
+		__Raw.storeWordAt(words, offset: testAheadOffset, value: 0)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: threads), count: threads)
+		_ = cpuProfileEnded(testPath)
+		fileRemoved(testPath)
+		let ahead = __Raw.loadAcquireAt(words, offset: testAheadOffset)
+		reportIs(name, ok: ahead == 0)
+		if ahead != 0 then print("{ahead} of {threads} threads have samples of more than they used\n")
+	end 'testProfiled'
+
+	function testComputes(g __Address) returns Count
+		_ = schedPin()
+		let context = __Raw.threadContext()
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testComputesNanos)
+		while monotonicNanos() < until 'computes'
+			testSpins()
+		end 'computes'
+		// The ticker changes the words of the account one after the other as it settles it.
+		threadHeld(context)
+		let owed = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextOwedOffset), right: usedSince(context, used: threadCpuTime()))
+		let ahead = leftUntil(__Raw.loadAcquire(context, offset: contextSampledOffset), now: owed) / (tickPeriod(testRate) as Count)
+		threadLetGo(context)
+		if ahead > testMostAhead 'ahead'
+			print("{ahead} periods ahead\n")
+			_ = __Raw.atomicAddAt(__Raw.addressFromBits(greenArgument(__Raw.addressBits(g), index: 0)), offset: testAheadOffset, value: 1)
+		end 'ahead'
+		_ = schedUnpin()
+		return 0
+	end 'testComputes'
+
+	function testSpins()
+		for _ in 0 upto testRounds 'rounds'
+			procyield(1)
+		end 'rounds'
+	end 'testSpins'
+#endif

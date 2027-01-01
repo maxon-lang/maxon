@@ -1,0 +1,289 @@
+// What the calls of a thread are owed by the ticker of a CPU profile on macOS hangs on an order of events that no test can have the system make: how far the system has told what the
+// thread used, whether the ticker finds it running or in a wait, in the same call as before or elsewhere, whether its last signal is still on its way, and how late the ticker itself is. So this test makes each order by planted
+// answers, and has the runtime's own functions take them: from a thread that has just met the profile, every state of its account that any row of ticks leads to, each once.
+//
+// A tick comes up to two thirds of a period late, with up to one more left out, or after one that asked nothing or as many as the ticker believes a wait for. Meanwhile the thread computed, and where it waits or had no processor, for any part of that time. The
+// system tells of any part of what it used, up to two periods less than all, and of all where it says that the thread waits. That is more than macOS does, whose answer about a thread that runs is as of a moment past the last question or tells
+// of nothing new. A tick that finds the thread in a call and owed less than a period, as far as the system told, sends a signal all the same, and the thread samples itself where it has used a whole period by its own clock. In no call it samples itself
+// where it is not ahead of what it used. So its samples may be ahead of what the system told, and wait for it.
+//
+// The account has three bounds. The first is on what is owed behind a tick. A thread that computes on in one call is owed less than two periods. One that a tick
+// finds in the call of the last tick, and running, is owed no more whole periods than calls before that one left, or one, and less than two where it used a whole period since. In no call, no more than it was owed, or one. Any other is owed ten periods and a part at most.
+//
+// The second is on what is lost, which is no more than what nobody could have sampled. That is a period for each of these:
+// - a tick that was left out, or whose thread still had a signal on its way, or took it late in no call;
+// - each that is owed past the ten;
+// - each but one that calls which are over left to a call that has used a whole period since;
+// - each but what was owed before, or one, where the tick itself can sample none of them, as a signal is on its way or the thread is in no call.
+// So while the ticker makes each tick and the thread stays in one call, running and waiting by turns, nothing is lost that is not past the ten, whatever the ticker left unasked.
+//
+// The third is on what one call is charged of another's time. Each tick of the first kind above costs a period that the thread is owed, where the system has told of one since and the tick that asks does not sample it. And once a tick finds
+// the thread in another call than the last one did, or in none, all that it is still owed counts as of calls that are over. A signal gives a sample for each period that the thread is owed by the call itself, and where that is none, one for a call that is over. No more ticks wait for a period than gave no sample.
+//
+// In each order what the thread used is what it is owed, its samples and the lost ones, less the samples that are ahead.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> a thread that computes on in one call: owed less than two periods in each order, and no more lost than nobody could sample
+//> a thread that runs and waits by turns, in one call, in others and in none: owed what it may be in each order, and no more lost than nobody could sample
+
+// All times are in thirds of a period.
+let testParts = 3 as Count
+
+let testPartNanos = 1000 as Count
+
+let testMostUntold = 2 * testParts
+
+let testMostLeftOut = 1 as Count
+
+// A time that a signal was sent at, which the account does not look at.
+let testSent = 16 as Count
+
+// A thread that is ready for long with no processor has more and more ticks that wait for a period. The walk goes on from fewer than these of each kind.
+let testTickStates = 3 as Count
+
+let testOwedStates = 12 * testParts
+
+let testOthersStates = 12 as Count
+
+let testUntoldStates = testMostUntold + 1
+
+// What the last tick left: nothing, a signal that is owed to the thread's calls, one by which the thread is to look at its own clock, or the belief in a wait.
+let testLeftNothing = 0 as Count
+
+let testLeftOwed = 1 as Count
+
+let testLeftAsks = 2 as Count
+
+let testLeftBelief = 3 as Count
+
+// Samples in no call may be a period ahead of what the thread used.
+let testAheadStates = testMostUntold + testParts + 1
+
+// What one more of each part adds to the number of a state: what the last tick left, how late it was, what the system has not told, the ticks that wait for a period, how far the samples are
+// ahead of what the system told, the periods owed by calls that are over, and what the thread is owed in all.
+let testLateStep = 4 as Count
+
+let testUntoldStep = testLateStep * testParts
+
+let testUntakenStep = testUntoldStep * testUntoldStates
+
+let testAheadStep = testUntakenStep * testTickStates
+
+let testOthersStep = testAheadStep * testAheadStates
+
+let testOwedStep = testOthersStep * testOthersStates
+
+let testStates = testOwedStep * testOwedStates
+
+// What the thread does between two ticks.
+enum TestThread
+	computes
+	ready
+	waits
+end 'TestThread'
+
+// Where a tick finds it.
+enum TestPlace
+	same
+	another
+	noCall
+end 'TestPlace'
+
+// What the test plants for one tick, beside the state.
+type TestTick
+	export let leftOut as Count
+	export let told as Count
+	export let thread as TestThread
+	export let place as TestPlace
+	export let comes as bool
+	// Of the signals that the thread took since the last question and that were not owed to its calls, those that gave a sample and those that came late in no call.
+	export let sampled as Count
+	export let unsampled as Count
+
+	static function of(leftOut Count, told Count, thread TestThread, place TestPlace, comes bool, sampled Count = 0, unsampled Count = 0) returns Self
+		return Self{leftOut: leftOut, told: told, thread: thread, place: place, comes: comes, sampled: sampled, unsampled: unsampled}
+	end 'of'
+end 'TestTick'
+
+function main() returns ExitCode
+	#if os(macOS)
+		sleepMs(0)
+		keepThread(schedulerOfThread())
+		testWalk("a thread that computes on in one call: owed less than two periods in each order, and no more lost than nobody could sample", others: false)
+		testWalk("a thread that runs and waits by turns, in one call, in others and in none: owed what it may be in each order, and no more lost than nobody could sample", others: true)
+		letThreadGo(schedulerOfThread())
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	// testWalk goes from each state to those that one tick more leads to, until there is no new one.
+	function testWalk(name String, others bool)
+		let found = keep(testStates * wordBytes)
+		let queue = keep(testStates * wordBytes)
+		var count = 0 as Count
+		for owed in 0 upto testParts 'starts'
+			count = testFound(testTimes(owed, by: testOwedStep), found: found, queue: queue, count: count)
+		end 'starts'
+		var next = 0 as Count
+		while next < count 'states'
+			let state = __Raw.loadWordAt(queue, offset: testTimes(next, by: wordBytes))
+			next = __Raw.wrappingAdd(next, right: 1)
+			let owed = testTimes(state / testOwedStep, by: testPartNanos)
+			let believed = believedNanos(owed, period: (testParts * testPartNanos) as ProfilePeriod) / (testParts * testPartNanos) if state mod testLateStep == testLeftBelief else 0
+			for passed in 0 to testMostLeftOut + believed 'gaps'
+				for late in 0 upto testParts 'places'
+					// The ticks past the ones left out asked nothing.
+					let leftOuts = lesser(passed, right: testMostLeftOut)
+					let gap = __Raw.wrappingSub(__Raw.wrappingAdd(testTimes(passed + 1, by: testParts), right: late), right: state / testLateStep mod testParts)
+					for leftOut in 0 to leftOuts 'kinds'
+						let unasked = __Raw.wrappingSub(passed, right: leftOut)
+						if unasked > believed or (unasked > 1 and unasked != believed) then continue 'kinds'
+						count = testTicks(state, leftOut: leftOut, late: late, ran: gap, thread: TestThread.computes, others: others, found: found, queue: queue, count: count)
+						if not others then continue 'kinds'
+						for ran in 0 to gap 'parts'
+							count = testTicks(state, leftOut: leftOut, late: late, ran: ran, thread: TestThread.waits, others: true, found: found, queue: queue, count: count)
+							if ran != gap then count = testTicks(state, leftOut: leftOut, late: late, ran: ran, thread: TestThread.ready, others: true, found: found, queue: queue, count: count)
+						end 'parts'
+					end 'kinds'
+				end 'places'
+			end 'gaps'
+		end 'states'
+		print("{name}\n")
+	end 'testWalk'
+
+	// testFound puts a state in the queue where it is new, and gives how many there are.
+	function testFound(state Count, found __Address, queue __Address, count Count) returns Count
+		let word = testTimes(state, by: wordBytes)
+		if __Raw.loadWordAt(found, offset: word) == set then return count
+		__Raw.storeWordAt(found, offset: word, value: set)
+		__Raw.storeWordAt(queue, offset: testTimes(count, by: wordBytes), value: state)
+		return __Raw.wrappingAdd(count, right: 1)
+	end 'testFound'
+
+	function testTimes(n Count, by Count) returns Count
+		return try n * by otherwise panic("the states of an account are few")
+	end 'testTimes'
+
+	// testTicks is one tick more, by each answer that the system may give about a thread that used so much since the last, and with others wherever the tick finds it.
+	function testTicks(state Count, leftOut Count, late Count, ran Count, thread TestThread, others bool, found __Address, queue __Address, count Count) returns Count
+		let used = __Raw.wrappingAdd(state / testUntoldStep mod testUntoldStates, right: ran)
+		let least = used if thread == TestThread.waits else leftUntil(used, now: testMostUntold)
+		let asks = state mod testLateStep == testLeftAsks
+		let flies = asks or state mod testLateStep == testLeftOwed
+		// What the thread has used that no sample stands for, as the last tick found it and by now, each and a period more by as far as the samples are ahead.
+		let ahead = state / testAheadStep mod testAheadStates
+		let usedThen = __Raw.wrappingAdd(state / testOwedStep, right: state / testUntoldStep mod testUntoldStates)
+		let usedNow = __Raw.wrappingAdd(usedThen, right: ran)
+		let due = __Raw.wrappingAdd(ahead, right: testParts)
+		var states = count
+		for told in least to used 'answers'
+			let past = __Raw.wrappingAdd(testTimes(__Raw.wrappingSub(used, right: told), by: testUntoldStep), right: testTimes(late, by: testLateStep))
+			for signal in 0 to 2 'signals'
+				// One that is still on its way, one that gave no sample, or a sample of the thread's own.
+				if signal == 0 and not flies then continue 'signals'
+				if signal == 1 and asks and usedThen >= due then continue 'signals'
+				if signal == 2 and (not asks or usedNow < due) then continue 'signals'
+				let sampled = 1 as Count if signal == 2 else 0
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.same, comes: signal == 0, sampled: sampled), past: past, found: found, queue: queue, count: states)
+				if not others then continue 'signals'
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.another, comes: signal == 0, sampled: sampled), past: past, found: found, queue: queue, count: states)
+				// One that waits is in a call.
+				if thread == TestThread.waits then continue 'signals'
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: signal == 0, sampled: sampled), past: past, found: found, queue: queue, count: states)
+				if signal != 1 or asks then continue 'signals'
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: false, unsampled: 1), past: past, found: found, queue: queue, count: states)
+				if usedNow >= ahead then states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: false, sampled: 1), past: past, found: found, queue: queue, count: states)
+			end 'signals'
+		end 'answers'
+		return states
+	end 'testTicks'
+
+	// testNext has the account take a tick, and puts the state past it in the queue. past is the two parts of it that the test alone knows.
+	function testNext(state Count, tick TestTick, past Count, found __Address, queue __Address, count Count) returns Count
+		let after = testTaken(state, tick: tick)
+		if after / testUntakenStep mod testTickStates == testTickStates - 1 then return count
+		return testFound(__Raw.wrappingAdd(after, right: past), found: found, queue: queue, count: count)
+	end 'testNext'
+
+	// testTaken has the account take a tick as the ticker does (tickThreads), holds it to its bounds, and gives the state past it.
+	function testTaken(state Count, tick TestTick) returns Count
+		let context = __Raw.threadContext()
+		let profile = __Raw.cpuProfileAddress()
+		let period = (testParts * testPartNanos) as ProfilePeriod
+		let owed = state / testOwedStep
+		let others = state / testOthersStep mod testOthersStates
+		let untaken = state / testUntakenStep mod testTickStates
+		let sampled = __Raw.wrappingAdd(state / testAheadStep mod testAheadStates, right: testTimes(tick.sampled, by: testParts))
+		__Raw.storeWord(context, offset: contextOwedOffset, value: testTimes(owed, by: testPartNanos))
+		__Raw.storeWord(context, offset: contextOwedBeforeOffset, value: others)
+		__Raw.storeWord(context, offset: contextUntakenOffset, value: untaken)
+		__Raw.storeWord(context, offset: contextUsedOffset, value: 0)
+		__Raw.storeWord(context, offset: contextLeftOutOffset, value: 0)
+		__Raw.storeWord(context, offset: contextSampledOffset, value: testTimes(sampled, by: testPartNanos))
+		__Raw.storeWord(context, offset: contextUnsampledOffset, value: tick.unsampled)
+		__Raw.storeWord(context, offset: contextTickAtOffset, value: testSent or (tickAsks if state mod testLateStep == testLeftAsks else tickOwed) if tick.comes else unset)
+		__Raw.storeWord(profile, offset: cpuProfileTickLostOffset, value: 0)
+		ticksCounted(tick.leftOut)
+		let runs = tick.thread != TestThread.waits
+		let inCall = tick.place != TestPlace.noCall
+		let stays = tick.place == TestPlace.same
+		let told = testTimes(tick.told, by: testPartNanos)
+		var more = false
+		if inCall 'asks'
+			more = useAnswered(context, profile: profile, used: told, runs: runs, period: period, leftBefore: 0, stays: stays)
+		end 'asks' else 'outside'
+			_ = settleUse(context, profile: profile, used: told, period: period, late: true, leftBefore: 0, spares: 0, stays: false)
+		end 'outside'
+		let owes = __Raw.loadWord(context, offset: contextOwedOffset) / (period as Count)
+		let own = __Raw.wrappingSub(owes, right: __Raw.loadWord(context, offset: contextOwedBeforeOffset))
+		let signal = tickOwed if owes != 0 else tickAsks
+		let signals = tickTaken(context, word: testSent or signal, period: period) if inCall and runs else 0
+		let samples = signals if signal == tickOwed else 0
+		let left = __Raw.loadWord(context, offset: contextOwedOffset) / testPartNanos
+		let lost = __Raw.loadWord(profile, offset: cpuProfileTickLostOffset)
+		let untakenLeft = __Raw.loadWord(context, offset: contextUntakenOffset)
+		let othersLeft = __Raw.loadWord(context, offset: contextOwedBeforeOffset)
+		let flies = __Raw.loadWord(context, offset: contextTickAtOffset)
+		let ahead = __Raw.loadWord(context, offset: contextSampledOffset) / testPartNanos
+		__Raw.storeWord(context, offset: contextTickAtOffset, value: unset)
+		let before = owed / testParts
+		let all = __Raw.wrappingAdd(owed, right: tick.told)
+		let whole = leftUntil(all, now: sampled) / testParts
+		let computes = runs and tick.told >= testParts
+		let blocked = runs and (tick.comes or not inCall)
+		let keeps = 1 if before == 0 or (computes and not stays) else before
+		var most = mostOwedPeriods
+		if runs and stays then most = 1 if computes or others == 0 else others
+		if blocked then most = keeps if not stays or keeps > most else most
+		// A tick left out, or whose signal was late or is still on its way: each costs a period once, and then does not wait for one any more.
+		let ticks = __Raw.wrappingAdd(untaken, right: __Raw.wrappingAdd(tick.leftOut, right: tick.unsampled))
+		let byTicks = leftUntil(__Raw.wrappingAdd(ticks, right: 1 if tick.comes and runs and inCall else 0), now: untakenLeft)
+		let pastTen = leftUntil(whole, now: mostOwedPeriods)
+		let over = leftUntil(others, now: 1) if computes and stays else 0
+		let blockedOnes = leftUntil(whole, now: keeps) if blocked else 0
+		let free = __Raw.wrappingSub(whole, right: lesser(whole, right: 1 if inCall and not tick.comes else 0))
+		let leastLost = lesser(lesser(ticks, right: free), right: periodsBegun(told, period: period))
+		let mostLost = __Raw.wrappingAdd(__Raw.wrappingAdd(lesser(byTicks, right: leastLost), right: over), right: pastTen if pastTen > blockedOnes else blockedOnes)
+		let tells = __Raw.wrappingAdd(all, right: ahead) == __Raw.wrappingAdd(__Raw.wrappingAdd(left, right: sampled), right: testTimes(__Raw.wrappingAdd(lost, right: samples), by: testParts))
+		let counts = (stays or othersLeft == left / testParts) and __Raw.wrappingAdd(untakenLeft, right: leastLost) <= __Raw.wrappingAdd(ticks, right: 1 if runs and inCall and signals == 0 else 0)
+		// A tick that finds a signal on its way to a call waits for a period in any case.
+		let blockedWaits = untakenLeft != 0 or not (tick.comes and runs and inCall)
+		let wholeSignal = samples == 0 or samples == (1 if own == 0 else own)
+		if not blockedWaits or not wholeSignal or left / testParts > most or lost > mostLost or lost < leastLost or not tells or not counts 'breaks'
+			print("owed {owed}, {others} whole ones by calls that are over, {untaken} ticks that wait, {"a signal on its way, " if tick.comes else ""}{tick.leftOut} left out, {tick.unsampled} late, {sampled} sampled, told {tick.told}, {tick.thread.name}, {tick.place.name}: {samples} samples and {ahead} ahead, {lost} lost of {leastLost} to {mostLost}, owed {left} of {testParts} a period, {most} whole ones at most, {othersLeft} by calls that are over\n")
+			panic("an order of ticks and answers leaves a thread owed what it may not be, or loses what could be sampled")
+		end 'breaks'
+		let rest = __Raw.wrappingAdd(testTimes(lesser(untakenLeft, right: testTickStates - 1), by: testUntakenStep), right: testTimes(ahead, by: testAheadStep))
+		let debts = __Raw.wrappingAdd(testTimes(left, by: testOwedStep), right: testTimes(othersLeft, by: testOthersStep))
+		var leaves = testLeftBelief if inCall and not runs and not more else testLeftNothing
+		if flies != unset then leaves = testLeftAsks if (flies and tickAsks) != 0 else testLeftOwed
+		return __Raw.wrappingAdd(__Raw.wrappingAdd(debts, right: rest), right: leaves)
+	end 'testTaken'
+#endif
