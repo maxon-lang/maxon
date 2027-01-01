@@ -6712,7 +6712,10 @@ what a later pass such as reference counting or an optimization changes.
     instructions that would have left the two apart and call nothing (a drop calls): over those it may hold one register
     more than the truth. Otherwise it is written again before every branch that reads it where both words are held past
     each of those branches anyway, read by its terminator or on a path after it, so no copy keeps a register longer;
-    where one branch that reads it has a word that nothing holds past it, the comparison stays a bool. So does one that
+    where one branch that reads it has a word that nothing holds past it, the comparison stays a bool. A function's
+    comparisons search its paths for such a read 256 times at most (`maxHeldWalks`: one search for each word at each
+    branch whose terminator does not read it), in the order of its blocks, so the pass takes time linear in the function;
+    a comparison that needs a search past that stays a bool. So does one that
     anything but a branch reads, and one of an operand of any kind but scalar, which may be dropped or moved on the way. A local bound to a comparison that goes has
     no register, and the debugger shows it optimized out up to its next value, as it does one bound to a comparison that
     fuses into its only branch.

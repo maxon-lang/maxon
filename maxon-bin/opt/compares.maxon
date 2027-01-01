@@ -11,6 +11,21 @@
 // noComparison is a register that no comparison and no constant defines.
 let noComparison = 0 as Count
 
+// noReader is the block plus 1 past the last branch that reads a register.
+let noReader = 0 as Count
+
+// maxHeldWalks is the most walks of its graph that a function's comparisons take, in the order of its blocks, to find what is
+// held past their branches, so that the pass takes time linear in the function: a comparison that needs one more stays a
+// truth.
+let maxHeldWalks = 256 as Count
+
+// Heldness is what heldPastReaders found of a comparison, by the register it defines.
+enum Heldness
+	unasked
+	held
+	notHeld
+end 'Heldness'
+
 type CompareSinking
 	// sunk is how many copies the pass wrote, over every function it was given.
 	var sunk as Count
@@ -27,9 +42,16 @@ type CompareSinking
 	var homes as Array with Count
 	var homesKnown as bool
 	var walk as Reach
+	// The branches that read each register as their condition: by register the block plus 1 of the first, and by block that
+	// of the next.
+	var firstReader as Array with Count
+	var nextReader as Array with Count
+	var heldness as Array with Heldness
+	// walks is how many walks of its graph this function's comparisons have taken (maxHeldWalks).
+	var walks as Count
 
 	static function new() returns CompareSinking
-		return CompareSinking{sunk: 0, editor: Editor.new(), reads: Array.create(0), branches: Array.create(0), defAt: Array.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), homes: Array.create(0), homesKnown: false, walk: Reach.new()}
+		return CompareSinking{sunk: 0, editor: Editor.new(), reads: Array.create(0), branches: Array.create(0), defAt: Array.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), homes: Array.create(0), homesKnown: false, walk: Reach.new(), firstReader: Array.create(0), nextReader: Array.create(0), heldness: Array.create(0), walks: 0}
 	end 'new'
 
 	// sink writes each comparison of f that may move right before the branches that read it, and gives whether it moved any.
@@ -67,7 +89,12 @@ type CompareSinking
 		table.resetCounts(branches, n: f.regs.count())
 		table.resetCounts(defAt, n: f.regs.count())
 		table.resetCounts(blockOf, n: f.instrs.count())
+		table.resetCounts(firstReader, n: f.regs.count())
+		table.resetCounts(nextReader, n: f.blocks.count())
+		heldness.clear()
+		heldness.resize(f.regs.count())
 		homesKnown = false
+		walks = 0
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				let op = f.instrAt(k).op
@@ -76,7 +103,12 @@ type CompareSinking
 					table.setItemAt(blockOf, at: k, value: table.successor(b))
 				end 'kept'
 			end 'instrs'
-			if f.blockAt(b).term.kind == ir.TermKind.termBranch then table.countUp(branches, at: ir.regIndex(ir.branchCond(f.blockAt(b).term)))
+			if f.blockAt(b).term.kind == ir.TermKind.termBranch 'branch'
+				let cond = ir.regIndex(ir.branchCond(f.blockAt(b).term))
+				table.countUp(branches, at: cond)
+				table.setItemAt(nextReader, at: b, value: table.itemAt(firstReader, at: cond))
+				table.setItemAt(firstReader, at: cond, value: table.successor(b))
+			end 'branch'
 		end 'blocks'
 	end 'index'
 
@@ -101,14 +133,22 @@ type CompareSinking
 		return self.heldPastReaders(f, k: k)
 	end 'sinks'
 
-	// heldPastReaders is whether both operands of the comparison k are held past each branch that reads it (heldPast).
+	// heldPastReaders is whether both operands of the comparison k are held past each branch that reads it (heldPast). It is
+	// found once, at the first of them, before any takes a copy, so that all of them take one or none does.
 	function heldPastReaders(mutates self, f ir.IrFunction, k Count) returns bool
 		let x = f.instrAt(k)
-		for b in 0 upto f.blocks.count() 'blocks'
-			if f.blockAt(b).term.kind != ir.TermKind.termBranch or ir.branchCond(f.blockAt(b).term) != x.dst then continue 'blocks'
-			if not self.heldPast(f, r: ir.cmpLeft(x), b: b) or not self.heldPast(f, r: ir.cmpRight(x), b: b) then return false
-		end 'blocks'
-		return true
+		let r = ir.regIndex(x.dst)
+		if table.itemAt(heldness, at: r) == Heldness.unasked 'ask'
+			var reader = table.itemAt(firstReader, at: r)
+			var all = true
+			while all and reader != noReader 'readers'
+				let b = table.predecessor(reader)
+				all = self.heldPast(f, r: ir.cmpLeft(x), b: b) and self.heldPast(f, r: ir.cmpRight(x), b: b)
+				reader = table.itemAt(nextReader, at: b)
+			end 'readers'
+			table.setItemAt(heldness, at: r, value: Heldness.held if all else Heldness.notHeld)
+		end 'ask'
+		return table.itemAt(heldness, at: r) == Heldness.held
 	end 'heldPastReaders'
 
 	// heldPast is whether the terminator of block b reads r, or a path past it does before r is given again. A read by the
@@ -117,6 +157,8 @@ type CompareSinking
 		regs.clear()
 		ir.termReads(f, t: f.blockAt(b).term, out: regs)
 		if regs.contains(r) then return true
+		if walks == maxHeldWalks then return false
+		walks = table.successor(walks)
 		let home = self.homeOf(f, r: r)
 		walk.start()
 		walk.reachFrom(f, b: b, from: f.blockAt(b).endAt)
