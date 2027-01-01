@@ -1,6 +1,6 @@
 // The debug information of ELF files: its sections found by name, decompressed, and in an object relocated, then read as
 // DWARF. A library's file, the file beside it that holds its debug information, an object and an archive of objects are read
-// alike.
+// alike, and with each the supplementary file that it names.
 
 let elfDebugInfoName = ".debug_info"
 
@@ -79,9 +79,15 @@ let x64ThreadOffsets = [17 as Count, 21]
 
 let arm64ThreadOffsets = [1029 as Count]
 
+// SupplementFile is the supplementary file that the caller has read for debug information that names one.
+union SupplementFile
+	notGiven
+	given(bytes ByteArray)
+end 'SupplementFile'
+
 // elfDebugTypes are the types of the debug information of an ELF file, or of the ELF members of an archive of objects, each
 // by its place among the members. A file without debug information has no unit.
-function elfDebugTypes(file ByteArray) returns DebugTypes throws DebugFault
+function elfDebugTypes(file ByteArray, supplement SupplementFile = SupplementFile.notGiven) returns DebugTypes throws DebugFault
 	var types = DebugTypes.empty()
 	let whole = target.wholeFile(file)
 	if isArchive(file, image: whole) 'archive'
@@ -92,16 +98,40 @@ function elfDebugTypes(file ByteArray) returns DebugTypes throws DebugFault
 		for (at, member) in members.enumerated() 'members'
 			if member.span.length < magicBytes then continue 'members'
 			if target.readLittle(file, at: member.span.start, width: magicBytes) != target.elfMagic then continue 'members'
-			let sections = try elfDwarfSections(file, image: member.span, within: " in {member.name}")
-			try addDwarf(sections, member: at as Count, types: types)
+			try addElfDwarf(file, image: member.span, within: " in {member.name}", supplement: supplement, member: at as Count, types: types)
 		end 'members'
 	end 'archive' else 'file'
-		let sections = try elfDwarfSections(file, image: whole, within: "")
-		try addDwarf(sections, member: 0, types: types)
+		try addElfDwarf(file, image: whole, within: "", supplement: supplement, member: 0, types: types)
 	end 'file'
 	types.index()
 	return types
 end 'elfDebugTypes'
+
+// addElfDwarf reads the types of the ELF file at a span, and of the supplementary file that it names.
+function addElfDwarf(file ByteArray, image target.FileSpan, within String, supplement SupplementFile, member Count, mutates types DebugTypes) throws DebugFault
+	let link = try elfSupplementLinkAt(file, image: image, within: within)
+	let supplied = try supplementSectionsOf(link, supplement: supplement)
+	try addDwarf(try elfDwarfSections(file, image: image, within: within), member: member, types: types, supplement: supplied)
+end 'addElfDwarf'
+
+// supplementSectionsOf are the sections of the supplementary file that a link names, which must be the one that it says.
+function supplementSectionsOf(link SupplementLink, supplement SupplementFile) returns DwarfSupplement throws DebugFault
+	let path = match link 'link'
+		unnamed gives ""
+		byBuildId(path, _) gives path.clone()
+		byChecksum(path, _) gives path.clone()
+	end 'link'
+	if path.isEmpty() then return DwarfSupplement.notGiven
+	let bytes = match supplement 'supplement'
+		notGiven throws DebugFault.unread("its types are in the supplementary file '{path}', which is not given")
+		given(bytes) gives bytes.clone()
+	end 'supplement'
+	match try supplementMatch(link, supplement: bytes) 'match'
+		belongs then break
+		differs(identity, ofFile, wanted) then throw DebugFault.unread("the supplementary file '{path}' is of another build: its {identity} is {ofFile}, and the debug information names {wanted}")
+	end 'match'
+	return DwarfSupplement.given(try elfDwarfSections(bytes, image: target.wholeFile(bytes), within: " in the supplementary file"))
+end 'supplementSectionsOf'
 
 // ElfDebugFile is an ELF file whose sections of debug information are being taken.
 type ElfDebugFile
@@ -114,11 +144,12 @@ type ElfDebugFile
 	var relocations as table.IntMap with Count
 	var budget as SectionBudget
 
-	static function read(file ByteArray, image target.FileSpan, within String) returns ElfDebugFile throws DebugFault
+	// subject is what a refusal calls the file.
+	static function read(file ByteArray, image target.FileSpan, within String, subject String = "it") returns ElfDebugFile throws DebugFault
 		let identity = try elfIdentityOf(file, image: image) otherwise (fault) 'damaged'
 			throw DebugFault.damaged(fault, section: "the file{within}")
 		end 'damaged'
-		if identity.class != ElfClass.bits64 or identity.order != target.ByteOrder.little then throw DebugFault.unread("it is not a 64-bit little-endian ELF file")
+		if identity.class != ElfClass.bits64 or identity.order != target.ByteOrder.little then throw DebugFault.unread(notDebugElfRefusal(subject))
 		let object = try ElfObject.read(file, image: image) otherwise (fault) 'unreadable'
 			throw DebugFault.damaged(fault, section: "the file{within}")
 		end 'unreadable'

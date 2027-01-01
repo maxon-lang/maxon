@@ -21,8 +21,9 @@ let debugSectionStarts = [".debug", ".zdebug", ".rela.debug", ".symtab"]
 
 typealias DebugSpans = Array with target.FileSpan
 
-// debugSpansOf are where those sections stand in a file, or in the members of an archive, at which damage is aimed.
-function debugSpansOf(file ByteArray) returns DebugSpans
+// debugSpansOf are where the sections whose names start so stand in a file, or in the members of an archive, at which damage
+// is aimed.
+function debugSpansOf(file ByteArray, starts ast.StringList = debugSectionStarts) returns DebugSpans
 	var images = DebugSpans.create(0)
 	let whole = target.wholeFile(file)
 	if isArchive(file, image: whole) 'archive'
@@ -40,7 +41,7 @@ function debugSpansOf(file ByteArray) returns DebugSpans
 		for section in sections.sections 'sections'
 			if section.size < 16 or section.kind == elfSectionNoBytes then continue 'sections'
 			let name = try elfSectionName(file, image: image, table: sections, section: section, budget: budget) otherwise panic("dwarf damage test: a section without a name")
-			for start in debugSectionStarts 'starts'
+			for start in starts 'starts'
 				if name.startsWith(start) then spans.push(try target.spanWithin(image, at: section.offset, length: section.size, what: "a section") otherwise panic("dwarf damage test: a section past its file"))
 			end 'starts'
 		end 'sections'
@@ -140,6 +141,19 @@ type DwarfDamageTally
 		self.modelRead(types)
 	end 'take'
 
+	function takeSupplemented(mutates self, copy ByteArray, supplement ByteArray, name String)
+		let types = try elfDebugTypes(copy, supplement: SupplementFile.given(supplement.clone())) otherwise (fault) 'refused'
+			self.refused(fault, name: name)
+			return
+		end 'refused'
+		self.modelRead(types)
+	end 'takeSupplemented'
+
+	function answered(mutates self, said String)
+		read = target.sum(read, b: 1)
+		walked = target.sum(walked, b: said.byteLength())
+	end 'answered'
+
 	function modelRead(mutates self, types DebugTypes)
 		read = target.sum(read, b: 1)
 		walked = target.sum(walked, b: walkedTypes(types))
@@ -170,10 +184,10 @@ type DwarfDamageTally
 		return met.joined(separator: " ")
 	end 'ends'
 
-	// expectHeld holds that every copy ended one of the three ways.
-	function expectHeld(fixtures ast.StringList) throws TestFailure
+	// expectHeld holds that every question of every copy ended one of the three ways.
+	function expectHeld(fixtures ast.StringList, questions Count = 1) throws TestFailure
 		try Expect.equal(placeless.joined(separator: "\n"), expected: "")
-		try Expect.equal(target.sum(read, b: target.sum(damaged, b: unread)), expected: target.product(damagedCopiesPerFixture, b: fixtures.count()))
+		try Expect.equal(target.sum(read, b: target.sum(damaged, b: unread)), expected: target.product(target.product(damagedCopiesPerFixture, b: fixtures.count()), b: questions))
 		try Expect.equal(walked > 0, expected: true)
 	end 'expectHeld'
 end 'DwarfDamageTally'
@@ -200,3 +214,96 @@ end 'every damaged copy of a compressed file gives a model or a fault that says 
 test 'every damaged copy of a file of a form that is not read gives a model or a fault that says where'
 	try expectDamaged(damagedRefusedFixtures, ends: "read damaged unread")
 end 'every damaged copy of a file of a form that is not read gives a model or a fault that says where'
+
+// The sections that hold the identities of an ELF file, and those that a file with a supplementary file is read from.
+let identitySectionStarts = [".note", ".gnu_debuglink", ".gnu_debugaltlink", ".debug_sup"]
+
+let supplementedSectionStarts = [".debug", ".note", ".gnu_debugaltlink"]
+
+let damagedIdentityFixtures = ["elf-x64/stripped.so", "elf-x64/stripped.so.debug", "elf-x64/dwz4.so", "elf-x64/dwz5.so", "elf-x64/dwz4.sup", "elf-x64/dwz5.sup"]
+
+// What is asked of each copy: its build id, its debug link, its link to a supplementary file, whether it is the debug file
+// of an intact library and the library of an intact one, and whether it is the supplementary file of an intact one.
+let identityQuestions = 6 as Count
+
+function askIdentities(copy ByteArray, name String, mutates tally DwarfDamageTally)
+	let library = debugFixture("elf-x64/stripped.so")
+	let debugFile = debugFixture("elf-x64/stripped.so.debug")
+	for question in 0 upto identityQuestions 'questions'
+		let said = try identityAnswer(question, copy: copy, library: library, debugFile: debugFile) otherwise (fault) 'refused'
+			tally.refused(fault, name: "{name} question {question}")
+			continue 'questions'
+		end 'refused'
+		tally.answered(said)
+	end 'questions'
+end 'askIdentities'
+
+function identityAnswer(question Count, copy ByteArray, library ByteArray, debugFile ByteArray) returns String throws DebugFault
+	let arch = ast.TargetArch.x64
+	if question == 0 'buildId'
+		return match try elfBuildIdOf(copy) 'id'
+			unstated gives "none"
+			stated(bytes) gives Hex.encode(bytes)
+		end 'id'
+	end 'buildId'
+	if question == 1 'debugLink'
+		return match try elfDebugLinkOf(copy) 'link'
+			unlinked gives "none"
+			linked(held, crc) gives "{held} {crc}"
+		end 'link'
+	end 'debugLink'
+	if question == 2 then return matchedText(try supplementMatch(try elfSupplementLinkOf(copy), supplement: debugFixture("elf-x64/dwz4.sup")))
+	if question == 3 then return matchedText(try debugFileMatch(library, debugFile: copy, arch: arch))
+	if question == 4 then return matchedText(try debugFileMatch(copy, debugFile: debugFile, arch: arch))
+	return matchedText(try supplementMatch(try elfSupplementLinkOf(debugFixture("elf-x64/dwz4.so")), supplement: copy))
+end 'identityAnswer'
+
+test 'every damaged copy gives each identity or a fault that says where'
+	var tally = DwarfDamageTally.empty()
+	var random = table.DamageRandom.seeded(dwarfDamageSeed)
+	for name in damagedIdentityFixtures 'fixtures'
+		let file = debugFixture(name)
+		let spans = debugSpansOf(file, starts: identitySectionStarts)
+		for turn in 0 upto damagedCopiesPerFixture 'copies'
+			askIdentities(damagedDebugCopy(file, spans: spans, turn: turn, random: random), name: "{name} {turn}", tally: tally)
+		end 'copies'
+	end 'fixtures'
+	try tally.expectHeld(damagedIdentityFixtures, questions: identityQuestions)
+	try Expect.equal(tally.ends(), expected: "read damaged unread")
+end 'every damaged copy gives each identity or a fault that says where'
+
+// The files that have a supplementary file, and theirs, in one order.
+let damagedSupplemented = ["elf-x64/dwz4.so", "elf-x64/dwz5.so", "elf-x64/sup8.o"]
+
+let damagedSupplements = ["elf-x64/dwz4.sup", "elf-x64/dwz5.sup", "elf-x64/sup8.sup"]
+
+// expectSupplementDamaged holds the damaged copies of each file of one list, read with the intact one of the other, to a
+// model or a fault. isFileDamaged says which of the two the damage is in.
+function expectSupplementDamaged(isFileDamaged bool) throws TestFailure
+	var tally = DwarfDamageTally.empty()
+	var random = table.DamageRandom.seeded(dwarfDamageSeed)
+	for (at, name) in damagedSupplemented.enumerated() 'fixtures'
+		let main = debugFixture(name)
+		let supplement = debugFixture(table.itemAt(damagedSupplements, at: at as Count))
+		let damagedFile = main.clone() if isFileDamaged else supplement.clone()
+		let spans = debugSpansOf(damagedFile, starts: supplementedSectionStarts)
+		for turn in 0 upto damagedCopiesPerFixture 'copies'
+			let copy = damagedDebugCopy(damagedFile, spans: spans, turn: turn, random: random)
+			if isFileDamaged 'ofFile'
+				tally.takeSupplemented(copy, supplement: supplement, name: "{name} {turn}")
+			end 'ofFile' else 'ofSupplement'
+				tally.takeSupplemented(main, supplement: copy, name: "the supplement of {name} {turn}")
+			end 'ofSupplement'
+		end 'copies'
+	end 'fixtures'
+	try tally.expectHeld(damagedSupplemented)
+	try Expect.equal(tally.ends(), expected: "read damaged unread")
+end 'expectSupplementDamaged'
+
+test 'every damaged copy of a file that has a supplementary file gives a model or a fault that says where'
+	try expectSupplementDamaged(true)
+end 'every damaged copy of a file that has a supplementary file gives a model or a fault that says where'
+
+test 'every damaged copy of a supplementary file gives a model or a fault that says where'
+	try expectSupplementDamaged(false)
+end 'every damaged copy of a supplementary file gives a model or a fault that says where'

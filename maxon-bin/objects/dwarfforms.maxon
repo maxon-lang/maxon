@@ -27,6 +27,8 @@ enum DwarfAttribute
 	stringOffsetsBase
 	// splitUnit is the name or the identity of the file that holds what a split unit does not.
 	splitUnit
+	// imported is the unit whose entries an entry brings into its own.
+	imported
 	vector
 	stride
 end 'DwarfAttribute'
@@ -44,6 +46,7 @@ function dwarfSlotOf(number Count) returns DwarfSlot
 		0x0C gives DwarfSlot.read(DwarfAttribute.bitOffset)
 		0x0D gives DwarfSlot.read(DwarfAttribute.bitSize)
 		0x10 gives DwarfSlot.read(DwarfAttribute.statementList)
+		0x18 gives DwarfSlot.read(DwarfAttribute.imported)
 		0x1C gives DwarfSlot.read(DwarfAttribute.constValue)
 		0x22 gives DwarfSlot.read(DwarfAttribute.lowerBound)
 		0x2E or
@@ -88,7 +91,9 @@ enum DwarfValueKind
 	text
 	lineText
 	textIndex
-	// reference is an entry, by its offset among all the sections of entries.
+	// supplementText is a text of the supplementary file.
+	supplementText
+	// reference is an entry, by its offset among all the sections of entries, the supplementary file's after the file's own.
 	reference
 	// typeSignature names a type of a type unit.
 	typeSignature
@@ -248,8 +253,17 @@ end 'DwarfSteps'
 // A compiler's attributes mostly take a byte or more each, and a table of abbreviations is read once.
 let stepsPerDebugByte = 4 as Count
 
-// DwarfUnit is a unit's header: where the unit stands in its section, where that section's entries start among all, and the
-// sizes that its forms have.
+// DwarfReach is what the forms that refer to a supplementary file reach from a unit.
+union DwarfReach implements Cloneable
+	notGiven
+	// The unit is of the supplementary file, which refers to no other.
+	supplementary
+	// The entries of the supplementary file start at base among all.
+	given(base Count, bytes Count)
+end 'DwarfReach'
+
+// DwarfUnit is a unit's header: where the unit stands in its section, where that section's entries start among all, the
+// sizes that its forms have and what they reach of a supplementary file.
 type DwarfUnit
 	var start as Count
 	var finish as Count
@@ -258,9 +272,10 @@ type DwarfUnit
 	var addressBytes as target.FieldBytes
 	var offsetBytes as target.FieldBytes
 	var abbreviations as Count
+	var reach as DwarfReach
 
-	static function make(start Count, finish Count, base Count, version Count, addressBytes target.FieldBytes, offsetBytes target.FieldBytes, abbreviations Count) returns DwarfUnit
-		return DwarfUnit{start: start, finish: finish, base: base, version: version, addressBytes: addressBytes, offsetBytes: offsetBytes, abbreviations: abbreviations}
+	static function make(start Count, finish Count, base Count, version Count, addressBytes target.FieldBytes, offsetBytes target.FieldBytes, abbreviations Count, consumes reach DwarfReach) returns DwarfUnit
+		return DwarfUnit{start: start, finish: finish, base: base, version: version, addressBytes: addressBytes, offsetBytes: offsetBytes, abbreviations: abbreviations, reach: reach}
 	end 'make'
 
 	function bytes() returns Count
@@ -354,7 +369,7 @@ let formGnuReferenceSupplement = 0x1F20 as Count
 
 let formGnuStringSupplement = 0x1F21 as Count
 
-let supplementaryRefusal = "it refers to a supplementary file, which Maxon does not read"
+let supplementaryRefusal = "it refers to a supplementary file, which is not given"
 
 // readForm passes one value of a form: what it says, its number, and for bytes in place their length. The number of bytes or
 // a text in place is their offset in the section.
@@ -411,11 +426,47 @@ function readForm(section DebugSection, mutates cursor DebugCursor, form Count, 
 		let within = try cursor.uleb(section, what: what)
 		return (DwarfValueKind.reference, try unitReference(section, at: cursor.at, unit: unit, within: within), 0)
 	end 'variable'
-	if written == formReferenceSupplement4 or written == formReferenceSupplement8 or written == formStringSupplement or written == formGnuReferenceSupplement or written == formGnuStringSupplement then throw DebugFault.unread(supplementaryRefusal.clone())
+	if written == formStringSupplement or written == formGnuStringSupplement 'supplementText'
+		let start = cursor.at
+		let at = try cursor.number(section, width: unit.offsetBytes, what: what)
+		match unit.reach 'reach'
+			given then return (DwarfValueKind.supplementText, at, 0)
+			notGiven or
+			supplementary then throw unreachedFault(unit.reach, section: section, at: start)
+		end 'reach'
+	end 'supplementText'
+	if written == formReferenceSupplement4 then return (DwarfValueKind.reference, try supplementReference(section, cursor: cursor, width: target.u32FieldBytes, unit: unit), 0)
+	if written == formReferenceSupplement8 then return (DwarfValueKind.reference, try supplementReference(section, cursor: cursor, width: target.u64FieldBytes, unit: unit), 0)
+	if written == formGnuReferenceSupplement then return (DwarfValueKind.reference, try supplementReference(section, cursor: cursor, width: unit.offsetBytes, unit: unit), 0)
 	let length = try blockLength(section, cursor: cursor, form: written)
 	let start = try cursor.take(section, bytes: length, what: what)
 	return (DwarfValueKind.block, start, length)
 end 'readForm'
+
+// supplementReference passes a reference to an entry of the supplementary file, and is its offset among all.
+function supplementReference(section DebugSection, mutates cursor DebugCursor, width target.FieldBytes, unit DwarfUnit) returns Count throws DebugFault
+	let start = cursor.at
+	let within = try cursor.number(section, width: width, what: "a value of an entry")
+	return match unit.reach 'reach'
+		given(base, bytes) gives try supplementEntry(section, at: start, base: base, bytes: bytes, within: within)
+		notGiven or
+		supplementary throws unreachedFault(unit.reach, section: section, at: start)
+	end 'reach'
+end 'supplementReference'
+
+function supplementEntry(section DebugSection, at Count, base Count, bytes Count, within Count) returns Count throws DebugFault
+	if within >= bytes then throw section.impossible("a reference past the supplementary file's entries", at: at)
+	return target.sum(base, b: within)
+end 'supplementEntry'
+
+// unreachedFault is why a form that refers to a supplementary file is not read in a unit that reaches none.
+function unreachedFault(reach DwarfReach, section DebugSection, at Count) returns DebugFault
+	return match reach 'reach'
+		notGiven gives DebugFault.unread(supplementaryRefusal.clone())
+		supplementary gives section.impossible("a supplementary file that refers to another", at: at)
+		given gives panic("objects: a fault of a unit that reaches its supplementary file")
+	end 'reach'
+end 'unreachedFault'
 
 // indexWidth is the bytes of an index in one of a run of forms, of 1 byte and one more for each after the first.
 function indexWidth(form Count, first Count, last Count) returns target.FieldBytes throws Miss

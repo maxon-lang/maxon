@@ -85,6 +85,8 @@ let tagUnspecifiedType = 0x3B as Count
 
 let tagPartialUnit = 0x3C as Count
 
+let tagImportedUnit = 0x3D as Count
+
 let tagTypeUnit = 0x41 as Count
 
 let tagRvalueReferenceType = 0x42 as Count
@@ -239,15 +241,70 @@ type DwarfEnum
 	end 'make'
 end 'DwarfEnum'
 
-// DwarfReader is the reading of the sections of one file or member.
+// DwarfSupplement is the supplementary file of the sections that are read, to which their entries may refer.
+union DwarfSupplement
+	notGiven
+	given(sections DwarfSections)
+
+	function bytes() returns Count
+		return match self 'supplement'
+			notGiven gives 0
+			given(sections) gives sections.bytes()
+		end 'supplement'
+	end 'bytes'
+
+	// strings are its texts, which the file's own entries may name.
+	function strings() returns DebugSection
+		return match self 'supplement'
+			notGiven gives DebugSection.absent("")
+			given(sections) gives sections.strings.clone()
+		end 'supplement'
+	end 'strings'
+end 'DwarfSupplement'
+
+// DwarfWanted is an entry of the supplementary file whose unit is to be read, for the entry that names it: an import, which
+// names a unit, or an entry that a subprogram says it is of.
+type DwarfWanted
+	var offset as Count
+	var referrer as Count
+	var isImport as bool
+
+	static function make(offset Count, referrer Count, isImport bool) returns DwarfWanted
+		return DwarfWanted{offset: offset, referrer: referrer, isImport: isImport}
+	end 'make'
+end 'DwarfWanted'
+
+typealias DwarfWantedList = Array with DwarfWanted
+
+// DwarfSupplementUnit is a unit of the supplementary file: where it starts in its section, and once it is read the offset
+// among all of its root entry, 0 before.
+type DwarfSupplementUnit
+	var start as Count
+	var root as Count
+
+	static function make(start Count, root Count) returns DwarfSupplementUnit
+		return DwarfSupplementUnit{start: start, root: root}
+	end 'make'
+end 'DwarfSupplementUnit'
+
+typealias DwarfSupplementUnits = Array with DwarfSupplementUnit
+
+// DwarfReader is the reading of the sections of one file or member, and of what it brings in of its supplementary file.
 type DwarfReader
 	var member as Count
 	var abbreviations as DwarfAbbreviations
 	var texts as DwarfTexts
 	var steps as DwarfSteps
 	var values as DwarfValues
-	// bases are where the entries of each section start among all.
+	// bases are where the entries of each section start among all, and infoSections those sections: the file's, then the
+	// supplementary file's.
 	var bases as Array with Count
+	var infoSections as DebugSections
+	// Where the supplementary file's entries start among all, past the file's own, and what of them is wanted.
+	var supplementBase as Count
+	var wanted as DwarfWantedList
+	// What the units that are being read reach of a supplementary file.
+	var reach as DwarfReach
 	// The model's types that entries are, by their offsets, and the entry of each type from firstType on.
 	var typesByOffset as table.IntMap with DebugTypeID
 	var firstType as Count
@@ -276,36 +333,115 @@ type DwarfReader
 	var bitFields as DwarfBitFields
 	var enums as Array with DwarfEnum
 
-	static function of(sections DwarfSections, member Count, types DebugTypes) returns DwarfReader
-		let bytes = sections.bytes()
-		return DwarfReader{member: member, abbreviations: DwarfAbbreviations.empty(), texts: DwarfTexts.forSections(bytes), steps: DwarfSteps.forSections(bytes), values: DwarfValues.empty(), bases: Array.create(0), typesByOffset: table.IntMap.new(), firstType: types.typeCount(), typeOffsets: Array.create(0), unread: table.IntMap.new(), named: Array.create(0), header: DwarfUnit.make(0, finish: 0, base: 0, version: oldestDwarfVersion, addressBytes: target.u64FieldBytes, offsetBytes: target.u32FieldBytes, abbreviations: 0), here: DebugSection.absent(""), stringBase: DwarfStringBase.unstated, unit: 0, files: DwarfFileList.empty(), fileLists: DwarfFileLists.create(0), listsByOffset: table.IntMap.new(), frames: DwarfFrames.create(0), fields: DebugFields.create(0), parameters: DebugParameters.create(0), extents: Array.create(0), subprograms: Array.create(0), subprogramsByOffset: table.IntMap.new(), definitions: Array.create(0), openBitFields: DwarfBitFields.create(0), bitFields: DwarfBitFields.create(0), enums: Array.create(0)}
+	static function of(sections DwarfSections, supplement DwarfSupplement, member Count, types DebugTypes) returns DwarfReader
+		let bytes = target.sum(sections.bytes(), b: supplement.bytes())
+		return DwarfReader{member: member, abbreviations: DwarfAbbreviations.empty(), texts: DwarfTexts.forSections(bytes, supplement: supplement.strings()), steps: DwarfSteps.forSections(bytes), values: DwarfValues.empty(), bases: Array.create(0), infoSections: DebugSections.create(0), supplementBase: 0, wanted: DwarfWantedList.create(0), reach: DwarfReach.notGiven, typesByOffset: table.IntMap.new(), firstType: types.typeCount(), typeOffsets: Array.create(0), unread: table.IntMap.new(), named: Array.create(0), header: DwarfUnit.make(0, finish: 0, base: 0, version: oldestDwarfVersion, addressBytes: target.u64FieldBytes, offsetBytes: target.u32FieldBytes, abbreviations: 0, reach: DwarfReach.notGiven), here: DebugSection.absent(""), stringBase: DwarfStringBase.unstated, unit: 0, files: DwarfFileList.empty(), fileLists: DwarfFileLists.create(0), listsByOffset: table.IntMap.new(), frames: DwarfFrames.create(0), fields: DebugFields.create(0), parameters: DebugParameters.create(0), extents: Array.create(0), subprograms: Array.create(0), subprogramsByOffset: table.IntMap.new(), definitions: Array.create(0), openBitFields: DwarfBitFields.create(0), bitFields: DwarfBitFields.create(0), enums: Array.create(0)}
 	end 'of'
 
-	// readSections reads every unit, then what waits for all of them.
-	function readSections(mutates self, sections DwarfSections, mutates types DebugTypes) throws DebugFault
+	// readSections reads every unit and what they bring in of the supplementary file, then what waits for all of them.
+	function readSections(mutates self, sections DwarfSections, supplement DwarfSupplement, mutates types DebugTypes) throws DebugFault
 		var base = 0 as Count
-		for i in 0 upto sections.infos.count() 'sections'
+		for info in sections.infos 'sections'
 			bases.push(base)
+			infoSections.push(info.clone())
+			base = target.sum(base, b: info.count())
+		end 'sections'
+		supplementBase = base
+		match supplement 'reached'
+			given(held) then reach = try reachOf(held, base: base)
+			notGiven then break
+		end 'reached'
+		for i in 0 upto sections.infos.count() 'read'
 			here = table.itemAt(sections.infos, at: i).clone()
 			var at = 0 as Count
 			while at < here.count() 'units'
-				at = try self.readUnit(sections, at: at, base: base, types: types)
+				let (finish, _) = try self.readUnit(sections, at: at, base: table.itemAt(bases, at: i), types: types)
+				at = finish
 			end 'units'
-			base = target.sum(base, b: here.count())
-		end 'sections'
+		end 'read'
+		match supplement 'supplemented'
+			given(held) then try self.readSupplement(held, types: types)
+			notGiven then break
+		end 'supplemented'
 		for offset in named 'named'
-			if unread.has(offset) then throw self.faultAt(sections, offset: try unread.copied(offset) otherwise panic("objects: an unread entry without a referrer"), what: "a reference to an entry that is no type")
+			if unread.has(offset) then throw self.faultAt(try unread.copied(offset) otherwise panic("objects: an unread entry without a referrer"), what: "a reference to an entry that is no type")
 		end 'named'
 		try types.checkTypes(firstType as DebugTypeID) otherwise (fault) 'unwalkable'
 			match fault 'fault'
-				holdsItself(at) then throw self.faultAt(sections, offset: self.offsetOfType(at), what: "a type that holds itself")
-				tooDeep(at) then throw self.faultAt(sections, offset: self.offsetOfType(at), what: "types nested too deeply")
+				holdsItself(at) then throw self.faultAt(self.offsetOfType(at), what: "a type that holds itself")
+				tooDeep(at) then throw self.faultAt(self.offsetOfType(at), what: "types nested too deeply")
 			end 'fault'
 		end 'unwalkable'
-		try self.placeBitFields(sections, types: types)
-		try self.sizeEnums(sections, types: types)
+		try self.placeBitFields(types)
+		try self.sizeEnums(types)
 		try self.nameDefinitions(sections, types: types)
 	end 'readSections'
+
+	// readSupplement reads the units of the supplementary file that are imported or hold a named entry, and those that
+	// these bring in, each once.
+	function readSupplement(mutates self, sections DwarfSections, mutates types DebugTypes) throws DebugFault
+		here = table.itemAt(sections.infos, at: 0).clone()
+		bases.push(supplementBase)
+		infoSections.push(here.clone())
+		// The tables of the supplementary file are its own, so nothing that was read of the file's by an offset holds for it.
+		abbreviations = DwarfAbbreviations.empty()
+		listsByOffset = table.IntMap.new()
+		fileLists = DwarfFileLists.create(0)
+		texts.forgetOffsets()
+		reach = DwarfReach.supplementary
+		var units = try self.supplementUnits()
+		var wantedAt = 0 as Count
+		var namedAt = 0 as Count
+		while true 'wanted'
+			if wantedAt < wanted.count() 'brought'
+				let want = table.itemAt(wanted, at: wantedAt).clone()
+				wantedAt = table.successor(wantedAt)
+				let root = try self.readSupplementUnit(sections, units: units, offset: want.offset, types: types)
+				if want.isImport and root != want.offset then throw self.faultAt(want.referrer, what: "an import that names no unit")
+			end 'brought' else if namedAt < named.count() 'referred'
+				let offset = table.itemAt(named, at: namedAt)
+				namedAt = table.successor(namedAt)
+				if offset >= supplementBase and unread.has(offset) then _ = try self.readSupplementUnit(sections, units: units, offset: offset, types: types)
+			end 'referred' else 'done'
+				break 'wanted'
+			end 'done'
+		end 'wanted'
+	end 'readSupplement'
+
+	// supplementUnits are where the units of the supplementary file start, in their order.
+	function supplementUnits() returns DwarfSupplementUnits throws DebugFault
+		var units = DwarfSupplementUnits.create(0)
+		var whole = DebugCursor.make(0, bound: here.count())
+		while not whole.isDone() 'units'
+			units.push(DwarfSupplementUnit.make(whole.at, root: 0))
+			_ = try whole.versionedBody(here, what: "a unit")
+		end 'units'
+		return units
+	end 'supplementUnits'
+
+	// readSupplementUnit reads the unit that holds an offset among all, where it has not been read, and is the offset of its
+	// root entry.
+	function readSupplementUnit(mutates self, sections DwarfSections, mutates units DwarfSupplementUnits, offset Count, mutates types DebugTypes) returns Count throws DebugFault
+		let within = try offset - supplementBase otherwise panic("objects: an entry before the supplementary file's")
+		// The last unit that starts at or before the offset.
+		var low = 0 as Count
+		var high = table.predecessor(units.count())
+		while low < high 'halves'
+			let middle = target.sum(target.sum(low, b: high), b: 1) / 2
+			if table.itemAt(units, at: middle).start <= within 'after'
+				low = middle
+			end 'after' else 'before'
+				high = table.predecessor(middle)
+			end 'before'
+		end 'halves'
+		var held = table.itemAt(units, at: low).clone()
+		if held.root == 0 'unread'
+			let (_, root) = try self.readUnit(sections, at: held.start, base: supplementBase, types: types)
+			held.root = target.sum(supplementBase, b: root)
+			table.setItemAt(units, at: low, value: held.clone())
+		end 'unread'
+		return held.root
+	end 'readSupplementUnit'
 
 	// offsetOfType is the entry of a type that this reader has added.
 	function offsetOfType(id DebugTypeID) returns Count
@@ -314,13 +450,13 @@ type DwarfReader
 	end 'offsetOfType'
 
 	// faultAt is damage at an entry, by its offset among all.
-	function faultAt(sections DwarfSections, offset Count, what String) returns DebugFault
+	function faultAt(offset Count, what String) returns DebugFault
 		var i = table.predecessor(bases.count())
 		while offset < table.itemAt(bases, at: i) 'earlier'
 			i = table.predecessor(i)
 		end 'earlier'
 		let at = try offset - table.itemAt(bases, at: i) otherwise panic("objects: an entry before its section")
-		return table.itemAt(sections.infos, at: i).impossible(what, at: at)
+		return table.itemAt(infoSections, at: i).impossible(what, at: at)
 	end 'faultAt'
 
 	// offsetInSection is an entry's offset in the section of entries that is being read.
@@ -328,8 +464,9 @@ type DwarfReader
 		return try offset - header.base otherwise panic("objects: an entry before its section")
 	end 'offsetInSection'
 
-	// readUnit reads the unit at an offset of the section of entries that is being read, and is where the next starts.
-	function readUnit(mutates self, sections DwarfSections, at Count, base Count, mutates types DebugTypes) returns Count throws DebugFault
+	// readUnit reads the unit at an offset of the section of entries that is being read, and is where the next starts and
+	// where its root entry does.
+	function readUnit(mutates self, sections DwarfSections, at Count, base Count, mutates types DebugTypes) returns (Count, Count) throws DebugFault
 		let what = "a unit"
 		var whole = DebugCursor.make(at, bound: here.count())
 		var (cursor, offsetBytes, version) = try whole.versionedBody(here, what: what)
@@ -348,11 +485,12 @@ type DwarfReader
 			addressBytes = try addressBytesOf(here, cursor: cursor)
 		end 'untyped'
 		let abbreviationTable = try abbreviations.tableAt(sections.abbreviations, at: abbreviationsAt, steps: steps)
-		header = DwarfUnit.make(at, finish: finish, base: base, version: version, addressBytes: addressBytes, offsetBytes: offsetBytes, abbreviations: abbreviationTable)
+		header = DwarfUnit.make(at, finish: finish, base: base, version: version, addressBytes: addressBytes, offsetBytes: offsetBytes, abbreviations: abbreviationTable, reach: reach.clone())
 		stringBase = DwarfStringBase.unstated
 		files = DwarfFileList.empty()
+		let root = cursor.at
 		try self.readEntries(sections, cursor: cursor, types: types)
-		return finish
+		return (finish, root)
 	end 'readUnit'
 
 	function readEntries(mutates self, sections DwarfSections, mutates cursor DebugCursor, mutates types DebugTypes) throws DebugFault
@@ -411,7 +549,7 @@ type DwarfReader
 			if let slot = try listsByOffset.find(list) 'read'
 				files = table.itemAt(fileLists, at: listsByOffset.valueAt(slot)).clone()
 			end 'read' else 'new'
-				var lines = try DwarfLineHeader.read(sections, at: list)
+				var lines = try DwarfLineHeader.read(sections, at: list, reach: reach.clone())
 				files = try lines.files(sections, base: stringBase, texts: texts, types: types)
 				listsByOffset.insert(list, value: fileLists.count())
 				fileLists.push(files.clone())
@@ -494,7 +632,10 @@ type DwarfReader
 			frame.isLocal = true
 		end 'block' else if tag == tagVariantPart 'variants'
 			self.markOdd()
-		end 'variants' else if tag == tagStringType or tag == tagSetType or tag == tagPointerToMember or tag == tagUnspecifiedType or tag == tagInterfaceType 'foreign'
+		end 'variants' else if tag == tagImportedUnit 'import'
+			if values.kindOf(DwarfAttribute.imported) != DwarfValueKind.reference then throw here.impossible("an import that names no unit", at: at)
+			self.wantOfSupplement(values.numberOf(DwarfAttribute.imported), referrer: offset, isImport: true)
+		end 'import' else if tag == tagStringType or tag == tagSetType or tag == tagPointerToMember or tag == tagUnspecifiedType or tag == tagInterfaceType 'foreign'
 			self.define(offset, form: DebugType.other(otherTypeName(tag)), types: types)
 		end 'foreign'
 		return frame
@@ -514,7 +655,8 @@ type DwarfReader
 			inlineText or
 			text or
 			lineText or
-			textIndex throws here.impossible("a type that is no reference", at: self.offsetInSection(referrer))
+			textIndex or
+			supplementText throws here.impossible("a type that is no reference", at: self.offsetInSection(referrer))
 		end 'kind'
 	end 'typeOf'
 
@@ -535,6 +677,11 @@ type DwarfReader
 		typesByOffset.insert(offset, value: id)
 		return id
 	end 'addType'
+
+	// wantOfSupplement notes an entry of the supplementary file that an entry names. Those of the file's own are all read.
+	function wantOfSupplement(mutates self, offset Count, referrer Count, isImport bool)
+		if offset >= supplementBase then wanted.push(DwarfWanted.make(offset, referrer: referrer, isImport: isImport))
+	end 'wantOfSupplement'
 
 	// define says what the entry at an offset is.
 	function define(mutates self, offset Count, consumes form DebugType, mutates types DebugTypes)
@@ -559,6 +706,7 @@ type DwarfReader
 			text or
 			lineText or
 			textIndex or
+			supplementText or
 			reference or
 			typeSignature throws here.impossible("a number that is none", at: at)
 		end 'kind'
@@ -784,6 +932,11 @@ type DwarfReader
 		end 'concrete' else if values.kindOf(DwarfAttribute.specification) == DwarfValueKind.reference 'specified'
 			origin = DwarfOrigin.specification(values.numberOf(DwarfAttribute.specification))
 		end 'specified'
+		match origin 'named'
+			concrete(entry) then self.wantOfSupplement(entry, referrer: offset, isImport: false)
+			specification(entry) then self.wantOfSupplement(entry, referrer: offset, isImport: false)
+			own then break
+		end 'named'
 		let place = try self.placeOf(at)
 		let index = subprograms.count()
 		let isExternal = values.isSet(DwarfAttribute.external)
@@ -888,7 +1041,7 @@ type DwarfReader
 		end 'names'
 	end 'baseBehind'
 
-	function placeBitFields(sections DwarfSections, mutates types DebugTypes) throws DebugFault
+	function placeBitFields(mutates types DebugTypes) throws DebugFault
 		for pending in bitFields 'bits'
 			let unitBytes = match types.typeAt(self.baseBehind(pending.typeId, types: types)) 'form'
 				base(_, bytes, _) gives bytes
@@ -900,15 +1053,15 @@ type DwarfReader
 				typedef or
 				qualified or
 				function or
-				other throws self.faultAt(sections, offset: pending.offset, what: "a bit field of no number")
+				other throws self.faultAt(pending.offset, what: "a bit field of no number")
 			end 'form'
-			let first = try bitFromStorageTop(pending.location, unitBytes: unitBytes, bitOffset: pending.bitOffset, width: pending.width) otherwise throw self.faultAt(sections, offset: pending.offset, what: "the place of a bit field")
+			let first = try bitFromStorageTop(pending.location, unitBytes: unitBytes, bitOffset: pending.bitOffset, width: pending.width) otherwise throw self.faultAt(pending.offset, what: "the place of a bit field")
 			types.setFieldPlace(pending.member, at: DebugFieldPlace.bits(first, width: pending.width))
 		end 'bits'
 	end 'placeBitFields'
 
 	// sizeEnums gives each enum its width and sign, from its underlying type where the entry does not say.
-	function sizeEnums(sections DwarfSections, mutates types DebugTypes) throws DebugFault
+	function sizeEnums(mutates types DebugTypes) throws DebugFault
 		for pending in enums 'enums'
 			let held = types.enumAt(pending.id)
 			if not held.isDefinition then continue 'enums'
@@ -925,7 +1078,7 @@ type DwarfReader
 					typedef or
 					qualified or
 					function or
-					other throws self.faultAt(sections, offset: pending.offset, what: "an enum of no number")
+					other throws self.faultAt(pending.offset, what: "an enum of no number")
 				end 'form'
 				if bytes == 0 then bytes = size
 				isSigned = encoding == DebugEncoding.signed
@@ -934,7 +1087,7 @@ type DwarfReader
 				stated(signed) then isSigned = signed
 				unstated then break
 			end 'sign'
-			if bytes < 1 or bytes > 8 then throw self.faultAt(sections, offset: pending.offset, what: "the size of an enum")
+			if bytes < 1 or bytes > 8 then throw self.faultAt(pending.offset, what: "the size of an enum")
 			types.setEnumSigned(pending.id, isSigned: isSigned, bytes: bytes, fitsBothSigns: not pending.hasNegative and pending.highest <= signedMost(bytes))
 		end 'enums'
 	end 'sizeEnums'
@@ -949,7 +1102,7 @@ type DwarfReader
 			var place = held.place.clone()
 			for _ in 0 upto longestOriginChain 'origins'
 				let next = try held.origin.next() otherwise break 'origins'
-				let slot = try subprogramsByOffset.find(next) otherwise throw self.faultAt(sections, offset: next, what: "a specification that is no subprogram")
+				let slot = try subprogramsByOffset.find(next) otherwise throw self.faultAt(next, what: "a specification that is no subprogram")
 				held = table.itemAt(subprograms, at: subprogramsByOffset.valueAt(slot)).clone()
 				if linkage == debugNoName then linkage = held.linkage
 				if name == debugNoName then name = held.name
@@ -973,10 +1126,17 @@ end 'DwarfReader'
 
 // addDwarf reads the types of the units of the sections into the model, as those of the file numbered member among the files
 // that are read together.
-function addDwarf(sections DwarfSections, member Count, mutates types DebugTypes) throws DebugFault
-	var reader = DwarfReader.of(sections, member: member, types: types)
-	try reader.readSections(sections, types: types)
+function addDwarf(sections DwarfSections, member Count, mutates types DebugTypes, supplement DwarfSupplement = DwarfSupplement.notGiven) throws DebugFault
+	var reader = DwarfReader.of(sections, supplement: supplement, member: member, types: types)
+	try reader.readSections(sections, supplement: supplement, types: types)
 end 'addDwarf'
+
+// reachOf is what the file's own units reach of a supplementary file, whose entries start at base among all.
+function reachOf(supplement DwarfSections, base Count) returns DwarfReach throws DebugFault
+	let count = supplement.infos.count()
+	if count != 1 then throw DebugFault.unread("the supplementary file has {count} sections of entries, and Maxon reads one that has 1")
+	return DwarfReach.given(base, bytes: table.itemAt(supplement.infos, at: 0).count())
+end 'reachOf'
 
 function addressBytesOf(section DebugSection, mutates cursor DebugCursor) returns target.FieldBytes throws DebugFault
 	let start = cursor.at

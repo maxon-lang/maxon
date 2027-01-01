@@ -1,0 +1,167 @@
+// The identities that tie a library to its debug information, held to what readelf and llvm-dwarfdump print of the fixtures
+// of build.sh.
+
+let strippedBuildId = "0d512fbd76d17482bc35ab8148809ff0b6304ac1"
+
+// The CRC-32 of stripped.so.debug, which the .gnu_debuglink of stripped.so holds.
+let strippedCrc = "cf4085f1"
+
+let dylibUuid = "4C4C447D-5555-3144-A1ED-6BF6DFD90351"
+
+let otherDylibUuid = "4C4C44D6-5555-3144-A1FF-CD07C9F1E099"
+
+function buildIdTextOf(file ByteArray) returns String
+	let id = try elfBuildIdOf(file) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return match id 'id'
+		unstated gives "none"
+		stated(bytes) gives Hex.encode(bytes)
+	end 'id'
+end 'buildIdTextOf'
+
+function buildIdText(name String) returns String
+	return buildIdTextOf(debugFixture(name))
+end 'buildIdText'
+
+function debugLinkText(file ByteArray) returns String
+	let link = try elfDebugLinkOf(file) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return match link 'link'
+		unlinked gives "none"
+		linked(name, crc) gives "{name} {crc}"
+	end 'link'
+end 'debugLinkText'
+
+// matchText is what the question of one debug file and one library answers.
+function matchText(library ByteArray, debugFile ByteArray) returns String
+	let match_ = try debugFileMatch(library, debugFile: debugFile, arch: ast.TargetArch.arm64) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return matchedText(match_)
+end 'matchText'
+
+function matchedText(answer DebugMatch) returns String
+	return match answer 'answer'
+		belongs gives "belongs"
+		differs(identity, ofFile, wanted) gives "{identity}: {ofFile} for {wanted}"
+	end 'answer'
+end 'matchedText'
+
+function sectionSpan(file ByteArray, name String) returns target.FileSpan
+	let whole = target.wholeFile(file)
+	let sections = try elfSectionsOf(file, image: whole) otherwise panic("debug identity test: a file that does not read")
+	var budget = NameBudget.forObjects(file.count())
+	for section in sections.sections 'sections'
+		let held = try elfSectionName(file, image: whole, table: sections, section: section, budget: budget) otherwise panic("debug identity test: a section without a name")
+		if held == name then return try target.spanWithin(whole, at: section.offset, length: section.size, what: "a section") otherwise panic("debug identity test: a section past its file")
+	end 'sections'
+	panic("debug identity test: no section {name}")
+end 'sectionSpan'
+
+// withoutBuildId is a copy whose build id note is of another type, as of a library linked without one.
+function withoutBuildId(file ByteArray) returns ByteArray
+	var copy = file.clone()
+	// The type of a note follows the lengths of its name and of its value.
+	target.writeLittle(copy, at: target.sum(sectionSpan(file, name: ".note.gnu.build-id").start, b: 8), width: 4, value: 0)
+	return copy
+end 'withoutBuildId'
+
+test 'a library and the debug file stripped from it state one build id, found through the sections or the segments'
+	try Expect.equal(buildIdText("elf-x64/stripped.so"), expected: strippedBuildId)
+	try Expect.equal(buildIdText("elf-x64/stripped.so.debug"), expected: strippedBuildId)
+	// A file without section headers, which the offset of them and their count of 0 say.
+	var bare = debugFixture("elf-x64/stripped.so")
+	target.writeLittle(bare, at: 40, width: 8, value: 0)
+	target.writeLittle(bare, at: 60, width: 2, value: 0)
+	try Expect.equal(buildIdTextOf(bare), expected: strippedBuildId)
+	try Expect.equal(buildIdText("elf-x64/gcc-dw5-shapes.o"), expected: "none")
+end 'a library and the debug file stripped from it state one build id, found through the sections or the segments'
+
+test 'a debug file belongs to a library of its build id'
+	let library = debugFixture("elf-x64/stripped.so")
+	try Expect.equal(matchText(library, debugFile: debugFixture("elf-x64/stripped.so.debug")), expected: "belongs")
+	try Expect.equal(matchText(library, debugFile: debugFixture("elf-x64/gcc-dw4.so")), expected: "build id: {buildIdText("elf-x64/gcc-dw4.so")} for {strippedBuildId}")
+	try Expect.equal(matchText(library, debugFile: debugFixture("elf-x64/gcc-dw5-shapes.o")), expected: "build id: none for {strippedBuildId}")
+end 'a debug file belongs to a library of its build id'
+
+test 'a library without a build id takes the debug file whose CRC-32 its .gnu_debuglink holds'
+	let library = withoutBuildId(debugFixture("elf-x64/stripped.so"))
+	try Expect.equal(buildIdTextOf(library), expected: "none")
+	try Expect.equal(debugLinkText(library), expected: "stripped.so.debug {0xCF4085F1}")
+	var debug = debugFixture("elf-x64/stripped.so.debug")
+	try Expect.equal(matchText(library, debugFile: debug), expected: "belongs")
+	// The last byte of a section header's entry size, which no reader of the identity looks at.
+	target.writeLittle(debug, at: table.predecessor(debug.count()), width: 1, value: 1)
+	let changed = matchText(library, debugFile: debug)
+	try Expect.equal(changed.startsWith(".gnu_debuglink CRC: ") and changed.endsWith(" for {strippedCrc}"), expected: true, message: changed)
+	try Expect.equal(changed.contains("{strippedCrc} for"), expected: false, message: changed)
+	// A library that states neither takes no debug file.
+	let unnamed = withoutBuildId(debugFixture("elf-x64/gcc-dw4.so"))
+	let answer = matchText(unnamed, debugFile: debugFixture("elf-x64/stripped.so.debug"))
+	try Expect.equal(answer, expected: ".gnu_debuglink CRC: {strippedCrc} for none")
+end 'a library without a build id takes the debug file whose CRC-32 its .gnu_debuglink holds'
+
+test 'a dSYM belongs to the dylib of its LC_UUID'
+	let dsym = debugFixture(dsymFixture)
+	try Expect.equal(matchText(debugFixture("macho/dw5.dylib"), debugFile: dsym), expected: "belongs")
+	try Expect.equal(matchText(debugFixture("macho/dw4.dylib"), debugFile: dsym), expected: "UUID: {dylibUuid} for {otherDylibUuid}")
+	try Expect.equal(matchText(debugFixture("macho/dw4.dylib"), debugFile: debugFixture("macho/dw5-shapes.o")), expected: "UUID: none for {otherDylibUuid}")
+end 'a dSYM belongs to the dylib of its LC_UUID'
+
+test 'a file of neither ELF nor Mach-O is matched to no debug file, and neither is one that is no ELF to a library of ELF'
+	try Expect.equal(matchText(debugFixture("shapes.c"), debugFile: debugFixture("elf-x64/stripped.so.debug")), expected: "it is neither an ELF file nor a Mach-O file")
+	try Expect.equal(matchText(debugFixture("elf-x64/stripped.so"), debugFile: debugFixture("shapes.c")), expected: "the debug file is not a 64-bit little-endian ELF file")
+end 'a file of neither ELF nor Mach-O is matched to no debug file, and neither is one that is no ELF to a library of ELF'
+
+// supplementLinkText is what a file's link to its supplementary file says, and whether the file of a name is that one.
+function supplementLinkText(name String, supplement String) returns String
+	let link = try elfSupplementLinkOf(debugFixture(name)) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	let held = match link 'link'
+		unnamed gives "none"
+		byBuildId(path, id) gives "{path} of the build id {Hex.encode(id)}"
+		byChecksum(path, id) gives "{path} of the checksum {Hex.encode(id)}"
+	end 'link'
+	if supplement.isEmpty() then return held
+	let answer = try supplementMatch(link, supplement: debugFixture(supplement)) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return "{held}; {matchedText(answer)}"
+end 'supplementLinkText'
+
+test 'the link to a supplementary file says its path and the identity that it is to have'
+	try Expect.equal(supplementLinkText("elf-x64/dwz4.so", supplement: "elf-x64/dwz4.sup"), expected: "dwz4.sup of the build id {buildIdText("elf-x64/dwz4.sup")}; belongs")
+	let checksummed = supplementLinkText("elf-x64/dwz5.so", supplement: "elf-x64/dwz5.sup")
+	try Expect.equal(checksummed.startsWith("dwz5.sup of the checksum ") and checksummed.endsWith("; belongs"), expected: true, message: checksummed)
+	// The supplementary file of DWARF 5 says itself that it is one.
+	try Expect.equal(supplementLinkText("elf-x64/dwz5.sup", supplement: ""), expected: "none")
+	try Expect.equal(supplementLinkText("elf-x64/gcc-dw4.so", supplement: ""), expected: "none")
+	try Expect.equal(supplementLinkText("elf-x64/sup8.o", supplement: "elf-x64/sup8.sup"), expected: "sup8.sup of the checksum 5e085e08; belongs")
+end 'the link to a supplementary file says its path and the identity that it is to have'
+
+test 'a damaged link is damage at an offset of its section, and a .debug_sup of another version is not read'
+	// A name that fills the section, so that no NUL ends it and no CRC follows.
+	var file = debugFixture("elf-x64/stripped.so")
+	let link = sectionSpan(file, name: ".gnu_debuglink")
+	for at in link.start upto link.finish() 'bytes'
+		target.writeLittle(file, at: at, width: 1, value: 0x61)
+	end 'bytes'
+	try Expect.equal(debugLinkText(file), expected: "at offset 0 of .gnu_debuglink, with no end: a name")
+	var versioned = debugFixture("elf-x64/dwz5.so")
+	target.writeLittle(versioned, at: sectionSpan(versioned, name: ".debug_sup").start, width: 2, value: 4)
+	try Expect.equal(refusalOfBytes(versioned), expected: "its .debug_sup is of version 4, which Maxon does not read")
+end 'a damaged link is damage at an offset of its section, and a .debug_sup of another version is not read'
+
+function refusalOfBytes(file ByteArray) returns String
+	let link = try elfSupplementLinkOf(file) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return match link 'link'
+		unnamed gives "read, none"
+		byBuildId(path, _) gives "read, {path}"
+		byChecksum(path, _) gives "read, {path}"
+	end 'link'
+end 'refusalOfBytes'

@@ -1,16 +1,22 @@
 // The layouts that the reader of DWARF gives for the fixtures under tests/support/objects/debug, held to layouts.tsv, which
 // the C compilers that made the fixtures gave. Every build of the fixtures is in build.sh there.
 
-function typesOf(name String) returns DebugTypes throws TestFailure
-	let types = try elfDebugTypes(debugFixture(name)) otherwise (fault) 'refused'
+// supplementOf is the supplementary file of a fixture's name, none where there is no name.
+function supplementOf(name String) returns SupplementFile
+	if name.isEmpty() then return SupplementFile.notGiven
+	return SupplementFile.given(debugFixture(name))
+end 'supplementOf'
+
+function typesOf(name String, supplement String = "") returns DebugTypes throws TestFailure
+	let types = try elfDebugTypes(debugFixture(name), supplement: supplementOf(supplement)) otherwise (fault) 'refused'
 		try Expect.equal(fault.describe(), expected: "read", message: name)
 		throw TestFailure.assertion
 	end 'refused'
 	return types
 end 'typesOf'
 
-function refusalOf(name String) returns String
-	let types = try elfDebugTypes(debugFixture(name)) otherwise (fault) 'refused'
+function refusalOf(name String, supplement String = "") returns String
+	let types = try elfDebugTypes(debugFixture(name), supplement: supplementOf(supplement)) otherwise (fault) 'refused'
 		return fault.describe()
 	end 'refused'
 	return "read, {types.unitCount()} units"
@@ -171,13 +177,14 @@ end 'a function is found in the unit that defines it, and in an archive in its m
 // Entries that no compiler writes, made by hand: a unit of DWARF 4 whose root holds them, the first at offset 12.
 
 // The abbreviations: 1 a unit, 2 a struct of a size in a byte, 3 a member at a place in a byte, 4 a typedef, 5 a const
-// type, 6 a variable, 7 a member placed by an expression, 8 a typedef of a supplementary file's type, 9 a const void.
-let madeAbbreviations = [1 as Byte, 0x11, 1, 0, 0, 2, 0x13, 1, 0x0B, 0x0B, 0, 0, 3, 0x0D, 0, 0x49, 0x13, 0x38, 0x0B, 0, 0, 4, 0x16, 0, 0x49, 0x13, 0, 0, 5, 0x26, 0, 0x49, 0x13, 0, 0, 6, 0x34, 0, 0, 0, 7, 0x0D, 0, 0x49, 0x13, 0x38, 0x18, 0, 0, 8, 0x16, 0, 0x49, 0xA0, 0x3E, 0, 0, 9, 0x26, 0, 0, 0, 0]
+// type, 6 a variable, 7 a member placed by an expression, 8 a typedef of a supplementary file's type, 9 a const void, 11 an
+// import of a supplementary file's unit and 12 one of a unit of the same file.
+let madeAbbreviations = [1 as Byte, 0x11, 1, 0, 0, 2, 0x13, 1, 0x0B, 0x0B, 0, 0, 3, 0x0D, 0, 0x49, 0x13, 0x38, 0x0B, 0, 0, 4, 0x16, 0, 0x49, 0x13, 0, 0, 5, 0x26, 0, 0x49, 0x13, 0, 0, 6, 0x34, 0, 0, 0, 7, 0x0D, 0, 0x49, 0x13, 0x38, 0x18, 0, 0, 8, 0x16, 0, 0x49, 0xA0, 0x3E, 0, 0, 9, 0x26, 0, 0, 0, 11, 0x3D, 0, 0x18, 0xA0, 0x3E, 0, 0, 12, 0x3D, 0, 0x18, 0x10, 0, 0, 0]
 
 let firstMadeEntry = 12 as Count
 
-// madeRefusal is why the sections that hold the entries under a unit's root are not read.
-function madeRefusal(version Count, entries ByteArray) returns String
+// madeSections are the sections that hold the entries under a unit's root.
+function madeSections(version Count, entries ByteArray) returns DwarfSections
 	var info = ByteArray.create(0)
 	// The version, the offset of the abbreviations, the size of an address, the root, its entries and their end.
 	var unit = ByteArray.create(0)
@@ -192,8 +199,24 @@ function madeRefusal(version Count, entries ByteArray) returns String
 	var sections = DwarfSections.withoutContent(".debug_abbrev", strings: ".debug_str", lineStrings: ".debug_line_str", stringOffsets: ".debug_str_offsets", lines: ".debug_line", naming: DwarfSymbolNaming.plain)
 	sections.abbreviations = DebugSection.make(".debug_abbrev", bytes: madeAbbreviations.clone())
 	sections.infos.push(DebugSection.make(".debug_info", bytes: info))
+	return sections
+end 'madeSections'
+
+// readMade reads the made entries into a model, with those of a supplementary file where there are some.
+function readMade(version Count, entries ByteArray, supplement ByteArray, mutates types DebugTypes) throws DebugFault
+	var given = DwarfSupplement.notGiven
+	if not supplement.isEmpty() 'supplemented'
+		var sections = madeSections(version, entries: supplement)
+		sections.infos = [DebugSection.make(".debug_info in the supplementary file", bytes: table.itemAt(sections.infos, at: 0).bytes.clone())]
+		given = DwarfSupplement.given(sections)
+	end 'supplemented'
+	try addDwarf(madeSections(version, entries: entries), member: 0, types: types, supplement: given)
+end 'readMade'
+
+// madeRefusal is why the made entries are not read.
+function madeRefusal(version Count, entries ByteArray, supplement ByteArray = ByteArray.create(0)) returns String
 	var types = DebugTypes.empty()
-	try addDwarf(sections, member: 0, types: types) otherwise (fault) 'refused'
+	try readMade(version, entries: entries, supplement: supplement, types: types) otherwise (fault) 'refused'
 		return fault.describe()
 	end 'refused'
 	return "read"
@@ -241,7 +264,7 @@ test 'forms that no reader reads are refused by name'
 	try Expect.equal(madeRefusal(6, entries: ByteArray.create(0)), expected: "it is DWARF version 6, which Maxon does not read")
 	var supplementary = ByteArray.create(0)
 	pushReferring(supplementary, abbreviation: 8, to: 0)
-	try expectMade(supplementary, expected: "it refers to a supplementary file, which Maxon does not read")
+	try expectMade(supplementary, expected: "it refers to a supplementary file, which is not given")
 	// A member placed by DW_OP_constu, where only DW_OP_plus_uconst says a place.
 	var expression = [2 as Byte, 8]
 	pushReferring(expression, abbreviation: 7, to: 0)

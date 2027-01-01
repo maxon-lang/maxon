@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds every container of shapes.c + shapes_other.c that this machine can make, into out/. Run in this folder.
-# Made with gcc 13.3.0, GNU binutils 2.42, clang/lld/llvm 18.1.3 (Ubuntu 24.04, x86_64).
+# Made with gcc 13.3.0, GNU binutils 2.42, clang/lld/llvm 18.1.3, dwz 0.15 (Ubuntu 24.04, x86_64).
 set -eu
 cd "$(dirname "$0")"
 rm -rf out
@@ -70,6 +70,21 @@ $GCC -gdwarf-5 $SO -Wl,--build-id=sha1 -o $E/stripped.so shapes.c shapes_other.c
 objcopy --only-keep-debug $E/stripped.so $E/stripped.so.debug
 objcopy --strip-all $E/stripped.so
 (cd $E && objcopy --add-gnu-debuglink=stripped.so.debug stripped.so)
+
+# ---- a supplementary file of dwz: the entries that two libraries share are moved to it, which each names by
+# .gnu_debugaltlink in DWARF 4 and by .debug_sup in DWARF 5. dwz writes DW_FORM_GNU_ref_alt, GNU_strp_alt, ref_sup4 and
+# strp_sup; sup8.S writes ref_sup8, which dwz writes only past 4 GiB.
+# The checksum that dwz -5 gives its supplementary file differs at each run.
+for v in 4 5; do
+  [ $v = 4 ] && DWZ=dwz || DWZ="dwz -5"
+  $GCC -gdwarf-$v $SO -Wl,--build-id=sha1 -o $E/dwz$v.so shapes.c shapes_other.c
+  $GCC -gdwarf-$v $SO -Wl,--build-id=sha1 -o $E/dwz$v-second.so shapes.c
+  (cd $E && $DWZ -m dwz$v.sup -M dwz$v.sup dwz$v.so dwz$v-second.so)
+  rm $E/dwz$v-second.so
+done
+SUP8="clang -Qunused-arguments --target=x86_64-linux-gnu -c sup8.S"
+$SUP8 -o $E/sup8.o
+$SUP8 -DSUPPLEMENT -o $E/sup8.sup
 
 # ---- ELF aarch64 (clang and ld.lld; no aarch64 gcc here)
 AC="$CLANG --target=aarch64-linux-gnu -gdwarf-5"

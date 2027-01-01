@@ -1,0 +1,82 @@
+// The DWARF of libraries whose entries dwz has moved to a supplementary file: the fixtures that build.sh makes, and entries
+// made by hand, which refer to it as no tool writes.
+
+test 'the layouts of libraries whose entries dwz moved to a supplementary file, named by a build id and by a checksum'
+	for version in ["4", "5"] 'versions'
+		let library = "elf-x64/dwz{version}.so"
+		let types = try typesOf(library, supplement: "elf-x64/dwz{version}.sup")
+		try expectLayoutsOf(types, name: library, platform: linuxX64, sources: bothSources)
+		try Expect.equal(definitionText(types, name: "use_padded"), expected: "(*struct padded) signed4 at shapes.c:109", message: library)
+		try Expect.equal(passedText(types, name: "use_twin"), expected: "twin, 8 bytes, 2 fields at shapes.c:95", message: library)
+		try Expect.equal(passedText(types, name: "use_other_twin"), expected: "twin, 16 bytes, 3 fields at shapes_other.c:12", message: library)
+		try Expect.equal(passedText(types, name: "use_elsewhere"), expected: "elsewhere, declared, defined as: 8 bytes at shapes_other.c:14", message: library)
+		try Expect.equal(fieldTypes(types, function_: "use_arrays"), expected: "name [7]plainChar1; grid [3][4]signed4; cube [2][3][2]signed2; records [3]struct inner; pointers [2]*void", message: library)
+	end 'versions'
+end 'the layouts of libraries whose entries dwz moved to a supplementary file, named by a build id and by a checksum'
+
+test 'an imported unit and the entries of a supplementary file are read where they are named in 8 bytes'
+	let types = try typesOf("elf-x64/sup8.o", supplement: "elf-x64/sup8.sup")
+	try Expect.equal(fieldTypes(types, function_: "use_eight"), expected: "a signed4; b signed4")
+	try Expect.equal((try recordPassed(types, name: "use_eight")).bytes, expected: 8)
+end 'an imported unit and the entries of a supplementary file are read where they are named in 8 bytes'
+
+// linkedId is the identity that a file's link to its supplementary file says that file is to have.
+function linkedId(name String) returns String
+	let link = try elfSupplementLinkOf(debugFixture(name)) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return match link 'link'
+		unnamed gives "none"
+		byBuildId(_, id) gives Hex.encode(id)
+		byChecksum(_, id) gives Hex.encode(id)
+	end 'link'
+end 'linkedId'
+
+test 'a supplementary file that is not given, or is of another build, is refused by name'
+	try Expect.equal(refusalOf("elf-x64/dwz4.so"), expected: "its types are in the supplementary file 'dwz4.sup', which is not given")
+	try Expect.equal(refusalOf("elf-x64/dwz5.so"), expected: "its types are in the supplementary file 'dwz5.sup', which is not given")
+	try Expect.equal(refusalOf("elf-x64/dwz4.so", supplement: "elf-x64/gcc-dw4.so"), expected: "the supplementary file 'dwz4.sup' is of another build: its build id is {buildIdText("elf-x64/gcc-dw4.so")}, and the debug information names {linkedId("elf-x64/dwz4.so")}")
+	try Expect.equal(refusalOf("elf-x64/dwz5.so", supplement: "elf-x64/dwz4.sup"), expected: "the supplementary file 'dwz5.sup' is of another build: its .debug_sup checksum is none, and the debug information names {linkedId("elf-x64/dwz5.so")}")
+	try Expect.equal(refusalOf("elf-x64/dwz4.so", supplement: "shapes.c"), expected: "the supplementary file is not a 64-bit little-endian ELF file")
+	// A file that names none takes none.
+	try Expect.equal(refusalOf("elf-x64/gcc-dw4.so", supplement: "elf-x64/dwz4.sup"), expected: "read, 2 units")
+end 'a supplementary file that is not given, or is of another build, is refused by name'
+
+// The abbreviations are those of dwarf.maxtest's made entries. A supplement is made of them as the file is, so its entries
+// start at offset 12 too, and its root is at 11.
+
+// madeSupplemented is why the made entries of a file and of its supplementary file are not read.
+function madeSupplemented(entries ByteArray, supplement ByteArray) returns String
+	return madeRefusal(4, entries: entries, supplement: supplement)
+end 'madeSupplemented'
+
+function supplementDamage(at Count, what String) returns String
+	return "at offset {at} of .debug_info in the supplementary file, not as a file can have it: {what}"
+end 'supplementDamage'
+
+test 'a supplementary file is referred to within it, and refers to no other'
+	var referring = ByteArray.create(0)
+	pushReferring(referring, abbreviation: 8, to: firstMadeEntry)
+	try Expect.equal(madeSupplemented(referring, supplement: [9 as Byte]), expected: "read")
+	try Expect.equal(madeSupplemented(referring, supplement: [6 as Byte]), expected: madeDamage("a reference to an entry that is no type"))
+	var past = ByteArray.create(0)
+	pushReferring(past, abbreviation: 8, to: 99)
+	try Expect.equal(madeSupplemented(past, supplement: [9 as Byte]), expected: "at offset 13 of .debug_info, not as a file can have it: a reference past the supplementary file's entries")
+	try Expect.equal(madeSupplemented(referring, supplement: referring), expected: supplementDamage(13, what: "a supplementary file that refers to another"))
+end 'a supplementary file is referred to within it, and refers to no other'
+
+test 'an imported unit of a supplementary file is read, once, and must be a unit'
+	var importing = ByteArray.create(0)
+	pushReferring(importing, abbreviation: 11, to: 11)
+	// A struct of 8 bytes, which nothing but the import names.
+	let record = [2 as Byte, 8, 0]
+	var types = DebugTypes.empty()
+	try readMade(4, entries: importing, supplement: record, types: types) otherwise panic("a made file that does not read")
+	try Expect.equal(types.recordCount(), expected: 1)
+	var imports = record.clone()
+	pushReferring(imports, abbreviation: 12, to: 11)
+	try Expect.equal(madeSupplemented(importing, supplement: imports), expected: "read")
+	var midUnit = ByteArray.create(0)
+	pushReferring(midUnit, abbreviation: 11, to: firstMadeEntry)
+	try Expect.equal(madeSupplemented(midUnit, supplement: record), expected: madeDamage("an import that names no unit"))
+end 'an imported unit of a supplementary file is read, once, and must be a unit'

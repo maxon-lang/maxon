@@ -1,0 +1,339 @@
+// The identities that tie a library's file to the file that holds its debug information, and debug information to the
+// supplementary file that it names: the build id of ELF, the name and the CRC-32 of .gnu_debuglink, the LC_UUID of Mach-O,
+// and of a supplementary file its build id or the checksum of its .debug_sup.
+
+let elfBuildIdOwner = "GNU"
+
+let elfBuildIdType = 3 as Count
+
+let elfNoteFieldBytes = target.u32FieldBytes
+
+// A note's name and value each start at a multiple of 4, and of 8 in a section that asks for that.
+let elfNoteAlignment = 4 as Count
+
+let elfWideNoteAlignment = 8 as Count
+
+// PT_NOTE, the segment of an image that holds its notes.
+let elfSegmentNotes = 4 as Count
+
+let elfDebugLinkName = ".gnu_debuglink"
+
+let elfAltLinkName = ".gnu_debugaltlink"
+
+let elfSupplementSectionName = ".debug_sup"
+
+// .gnu_debuglink's CRC follows its name at a multiple of 4.
+let elfDebugLinkAlignment = 4 as Count
+
+// The one version of .debug_sup, DWARF 5's.
+let elfSupplementVersion = 5 as Count
+
+let debugLinkCrcIdentity = ".gnu_debuglink CRC"
+
+let crcBytes = 4 as Count
+
+// DebugIdentity is the bytes by which a file says which it is, where it says.
+union DebugIdentity
+	unstated
+	stated(bytes ByteArray)
+end 'DebugIdentity'
+
+// ElfDebugLink is what .gnu_debuglink says of the file that holds the debug information: its name and the CRC-32 of its
+// bytes.
+union ElfDebugLink
+	unlinked
+	linked(name String, crc Count)
+end 'ElfDebugLink'
+
+// SupplementLink is what debug information says of its supplementary file: its path, and the identity that it is to have,
+// a build id as .gnu_debugaltlink says it or a checksum as .debug_sup does.
+union SupplementLink
+	unnamed
+	byBuildId(path String, id ByteArray)
+	byChecksum(path String, id ByteArray)
+end 'SupplementLink'
+
+// DebugMatch is whether a file is the one that another asks for, and where it is not, the identity that they differ in: the
+// one that the file has and the one that is asked for.
+union DebugMatch
+	belongs
+	differs(identity String, ofFile String, wanted String)
+end 'DebugMatch'
+
+// elfBuildIdOf is the build id of an ELF file, which a linker writes in a note.
+function elfBuildIdOf(file ByteArray) returns DebugIdentity throws DebugFault
+	var elf = try identityFile(file, subject: "it", within: "")
+	return try buildIdWithin(file, elf: elf)
+end 'elfBuildIdOf'
+
+function elfDebugLinkOf(file ByteArray) returns ElfDebugLink throws DebugFault
+	var elf = try identityFile(file, subject: "it", within: "")
+	return try debugLinkWithin(file, elf: elf)
+end 'elfDebugLinkOf'
+
+function elfSupplementLinkOf(file ByteArray) returns SupplementLink throws DebugFault
+	var elf = try identityFile(file, subject: "it", within: "")
+	return try supplementLinkWithin(file, elf: elf)
+end 'elfSupplementLinkOf'
+
+// elfSupplementLinkAt is elfSupplementLinkOf of the file at a span, as of an archive's member.
+function elfSupplementLinkAt(file ByteArray, image target.FileSpan, within String) returns SupplementLink throws DebugFault
+	var elf = try ElfDebugFile.read(file, image: image, within: within)
+	return try supplementLinkWithin(file, elf: elf)
+end 'elfSupplementLinkAt'
+
+// supplementMatch is whether a file is the supplementary file that a link names.
+function supplementMatch(link SupplementLink, supplement ByteArray) returns DebugMatch throws DebugFault
+	let subject = "the supplementary file"
+	var elf = try identityFile(supplement, subject: subject, within: " in {subject}")
+	return match link 'link'
+		unnamed throws DebugFault.unread("it names no supplementary file")
+		byBuildId(_, id) gives identityMatch("build id", held: try buildIdWithin(supplement, elf: elf), wanted: id)
+		byChecksum(_, id) gives identityMatch("{elfSupplementSectionName} checksum", held: try supplementChecksumWithin(supplement, elf: elf), wanted: id)
+	end 'link'
+end 'supplementMatch'
+
+// debugFileMatch is whether a file holds the debug information of a library, of ELF or of Mach-O. One of Mach-O has the
+// library's LC_UUID, of the slice for the processor. One of ELF has the library's build id, and only where the library has
+// none, the CRC-32 that the library's .gnu_debuglink holds.
+function debugFileMatch(library ByteArray, debugFile ByteArray, arch ast.TargetArch) returns DebugMatch throws DebugFault
+	if isElfFile(library) then return try elfDebugFileMatch(library, debugFile: debugFile)
+	if isMachoFile(library) then return try machoDebugFileMatch(library, debugFile: debugFile, arch: arch)
+	throw DebugFault.unread("it is neither an ELF file nor a Mach-O file")
+end 'debugFileMatch'
+
+function elfDebugFileMatch(library ByteArray, debugFile ByteArray) returns DebugMatch throws DebugFault
+	var linked = try identityFile(library, subject: "it", within: "")
+	let subject = "the debug file"
+	var separate = try identityFile(debugFile, subject: subject, within: " in {subject}")
+	let held = try buildIdWithin(debugFile, elf: separate)
+	return match try buildIdWithin(library, elf: linked) 'library'
+		stated(wanted) gives identityMatch("build id", held: held, wanted: wanted)
+		unstated gives try debugLinkMatch(library, elf: linked, debugFile: debugFile)
+	end 'library'
+end 'elfDebugFileMatch'
+
+// debugLinkMatch is whether the bytes of a debug file have the CRC-32 that the library's link to it holds.
+function debugLinkMatch(library ByteArray, mutates elf ElfDebugFile, debugFile ByteArray) returns DebugMatch throws DebugFault
+	var crc = Crc32.create()
+	crc.update(debugFile)
+	let held = crc.value() as Count
+	return match try debugLinkWithin(library, elf: elf) 'link'
+		unlinked gives DebugMatch.differs(debugLinkCrcIdentity, ofFile: crcText(held), wanted: "none")
+		linked(_, wanted) gives DebugMatch.belongs if held == wanted else DebugMatch.differs(debugLinkCrcIdentity, ofFile: crcText(held), wanted: crcText(wanted))
+	end 'link'
+end 'debugLinkMatch'
+
+function machoDebugFileMatch(library ByteArray, debugFile ByteArray, arch ast.TargetArch) returns DebugMatch throws DebugFault
+	let wanted = try machoUuidOf(library, arch: arch)
+	let held = try machoUuidOf(debugFile, arch: arch, within: " in the debug file")
+	let belongs = match wanted 'wanted'
+		unstated gives false
+		stated(bytes) gives match held 'held'
+			unstated gives false
+			stated(other) gives other == bytes
+		end 'held'
+	end 'wanted'
+	if belongs then return DebugMatch.belongs
+	return DebugMatch.differs("UUID", ofFile: uuidAsWritten(held), wanted: uuidAsWritten(wanted))
+end 'machoDebugFileMatch'
+
+function identityMatch(identity String, held DebugIdentity, wanted ByteArray) returns DebugMatch
+	return match held 'held'
+		unstated gives DebugMatch.differs(identity.clone(), ofFile: "none", wanted: Hex.encode(wanted))
+		stated(bytes) gives DebugMatch.belongs if bytes == wanted else DebugMatch.differs(identity.clone(), ofFile: Hex.encode(bytes), wanted: Hex.encode(wanted))
+	end 'held'
+end 'identityMatch'
+
+// crcText is a CRC-32 as readelf writes it, 8 digits from its most significant.
+function crcText(crc Count) returns String
+	var bytes = ByteArray.create(0)
+	for k in 1 to crcBytes 'bytes'
+		let shift = (crcBytes - k) * 8
+		bytes.push(((crc shr shift) and 0xFF) as Byte)
+	end 'bytes'
+	return Hex.encode(bytes)
+end 'crcText'
+
+// uuidAsWritten is an LC_UUID as dwarfdump writes it.
+function uuidAsWritten(uuid MachoUuid) returns String
+	return match uuid 'uuid'
+		unstated gives "none"
+		stated(bytes) gives dashedUuid(Hex.encode(bytes).toUpper())
+	end 'uuid'
+end 'uuidAsWritten'
+
+function dashedUuid(digits String) returns String
+	return "{digits.sliceBytes(0, endPos: 8)}-{digits.sliceBytes(8, endPos: 12)}-{digits.sliceBytes(12, endPos: 16)}-{digits.sliceBytes(16, endPos: 20)}-{digits.sliceBytes(20, endPos: 32)}"
+end 'dashedUuid'
+
+function isElfFile(file ByteArray) returns bool
+	return file.count() >= magicBytes and target.readLittle(file, at: 0, width: magicBytes) == target.elfMagic
+end 'isElfFile'
+
+// isMachoFile is whether a file starts as a thin 64-bit Mach-O file or a universal one.
+function isMachoFile(file ByteArray) returns bool
+	if file.count() < magicBytes then return false
+	if target.readLittle(file, at: 0, width: magicBytes) == target.mhMagic64 then return true
+	let big = try target.readNumber(file, at: 0, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the magic number") otherwise return false
+	return big == fatMagic or big == fatMagic64
+end 'isMachoFile'
+
+// identityFile is an ELF file that holds an identity. subject is what a refusal calls it, and within follows the names of
+// its sections.
+function identityFile(file ByteArray, subject String, within String) returns ElfDebugFile throws DebugFault
+	if not isElfFile(file) then throw DebugFault.unread(notDebugElfRefusal(subject))
+	return try ElfDebugFile.read(file, image: target.wholeFile(file), within: within, subject: subject)
+end 'identityFile'
+
+// notDebugElfRefusal refuses a file, called as the subject, that is no ELF file of the one kind that is read.
+function notDebugElfRefusal(subject String) returns String
+	return "{subject} is not a 64-bit little-endian ELF file"
+end 'notDebugElfRefusal'
+
+// buildIdWithin looks for the build id in the sections of notes, and in a file without section headers in its segments of
+// notes.
+function buildIdWithin(file ByteArray, mutates elf ElfDebugFile) returns DebugIdentity throws DebugFault
+	if elf.object.table.sections.isEmpty() then return try segmentBuildId(file)
+	var names = NameBudget.forObjects(elf.object.image.length)
+	for (number, section) in elf.object.table.sections.clone().enumerated() 'sections'
+		if section.kind != elfSectionNote then continue 'sections'
+		let name = try elf.sectionName(file, section: section, names: names)
+		let content = try elf.contentOf(file, number: number as Count, name: name)
+		let alignment = elfWideNoteAlignment if section.alignment == elfWideNoteAlignment else elfNoteAlignment
+		match try noteBuildId(content, alignment: alignment) 'note'
+			stated(bytes) then return DebugIdentity.stated(bytes.clone())
+			unstated then continue 'sections'
+		end 'note'
+	end 'sections'
+	return DebugIdentity.unstated
+end 'buildIdWithin'
+
+function segmentBuildId(file ByteArray) returns DebugIdentity throws DebugFault
+	let segments = try target.elfProgramHeaders(file) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the file")
+	end 'damaged'
+	var budget = SectionBudget.forImage(target.wholeFile(file))
+	for segment in segments 'segments'
+		if segment.kind != elfSegmentNotes then continue 'segments'
+		let span = try budget.take(target.wholeFile(file), at: segment.fileOffset, length: segment.fileBytes, holder: target.elfProgramHeadersAt) otherwise (fault) 'outside'
+			throw DebugFault.damaged(fault, section: "the file")
+		end 'outside'
+		match try noteBuildId(DebugSection.make("a segment of notes", bytes: spanBytes(file, span: span)), alignment: elfNoteAlignment) 'note'
+			stated(bytes) then return DebugIdentity.stated(bytes.clone())
+			unstated then continue 'segments'
+		end 'note'
+	end 'segments'
+	return DebugIdentity.unstated
+end 'segmentBuildId'
+
+// noteBuildId is the value of the build id note among the notes of a section.
+function noteBuildId(notes DebugSection, alignment Count) returns DebugIdentity throws DebugFault
+	let what = "a note"
+	var cursor = DebugCursor.make(0, bound: notes.count())
+	while not cursor.isDone() 'notes'
+		let nameBytes = try cursor.number(notes, width: elfNoteFieldBytes, what: what)
+		let valueBytes = try cursor.number(notes, width: elfNoteFieldBytes, what: what)
+		let kind = try cursor.number(notes, width: elfNoteFieldBytes, what: what)
+		let name = try cursor.take(notes, bytes: nameBytes, what: what)
+		passPadding(cursor, alignment: alignment)
+		let value = try cursor.take(notes, bytes: valueBytes, what: what)
+		passPadding(cursor, alignment: alignment)
+		if kind != elfBuildIdType or valueBytes == 0 or nameBytes != elfBuildIdOwner.byteLength() + 1 then continue 'notes'
+		if (try notes.textAt(name, what: what)) != elfBuildIdOwner then continue 'notes'
+		return DebugIdentity.stated(copiedBytes(notes.bytes, at: value, length: valueBytes))
+	end 'notes'
+	return DebugIdentity.unstated
+end 'noteBuildId'
+
+// passPadding passes what brings a place in a section to a multiple of an alignment, which what is last may lack.
+function passPadding(mutates cursor DebugCursor, alignment Count)
+	let aligned = target.alignDown(target.sum(cursor.at, b: table.predecessor(alignment)), alignment: alignment)
+	cursor.at = aligned if aligned < cursor.bound else cursor.bound
+end 'passPadding'
+
+// namedContent is the content of the section of a name, none of it where the file has no such section.
+function namedContent(file ByteArray, mutates elf ElfDebugFile, wanted String) returns DebugSection throws DebugFault
+	var names = NameBudget.forObjects(elf.object.image.length)
+	for (number, section) in elf.object.table.sections.clone().enumerated() 'sections'
+		if number == 0 then continue 'sections'
+		if (try elf.sectionName(file, section: section, names: names)) == wanted then return try elf.contentOf(file, number: number as Count, name: wanted)
+	end 'sections'
+	return DebugSection.absent("{wanted}{elf.within}")
+end 'namedContent'
+
+function debugLinkWithin(file ByteArray, mutates elf ElfDebugFile) returns ElfDebugLink throws DebugFault
+	let link = try namedContent(file, elf: elf, wanted: elfDebugLinkName)
+	if link.count() == 0 then return ElfDebugLink.unlinked
+	let name = try link.textAt(0, what: "a name")
+	var cursor = DebugCursor.make(0, bound: link.count())
+	_ = try cursor.text(link, what: "a name")
+	passPadding(cursor, alignment: elfDebugLinkAlignment)
+	let crc = try cursor.number(link, width: target.u32FieldBytes, what: "the CRC of a file")
+	return ElfDebugLink.linked(name, crc: crc)
+end 'debugLinkWithin'
+
+function supplementLinkWithin(file ByteArray, mutates elf ElfDebugFile) returns SupplementLink throws DebugFault
+	let alt = try namedContent(file, elf: elf, wanted: elfAltLinkName)
+	let standard = try namedContent(file, elf: elf, wanted: elfSupplementSectionName)
+	if alt.count() > 0 and standard.count() > 0 then throw DebugFault.unread("it has both {elfAltLinkName} and {elfSupplementSectionName}, which Maxon does not read")
+	if standard.count() > 0 then return try standardLink(standard)
+	if alt.count() == 0 then return SupplementLink.unnamed
+	// The path, which a NUL ends, then the build id to the end of the section.
+	var cursor = DebugCursor.make(0, bound: alt.count())
+	let path = try namedPath(alt, cursor: cursor)
+	let idBytes = try alt.count() - cursor.at otherwise panic("objects: a cursor past its section")
+	if idBytes == 0 then throw alt.impossible("the build id of a supplementary file", at: cursor.at)
+	return SupplementLink.byBuildId(path, id: copiedBytes(alt.bytes, at: cursor.at, length: idBytes))
+end 'supplementLinkWithin'
+
+// SupplementSection is what .debug_sup says: whether its file is a supplementary file itself, the path of the other where it
+// is not, and the checksum of the supplementary file.
+type SupplementSection
+	var isSupplement as bool
+	var path as String
+	var checksum as ByteArray
+
+	static function read(section DebugSection) returns SupplementSection throws DebugFault
+		let what = "the link to a supplementary file"
+		var cursor = DebugCursor.make(0, bound: section.count())
+		let version = try cursor.number(section, width: target.u16FieldBytes, what: what)
+		if version != elfSupplementVersion then throw DebugFault.unread("its {elfSupplementSectionName} is of version {version}, which Maxon does not read")
+		let isSupplement = (try cursor.byte(section, what: what)) != 0
+		let start = try cursor.text(section, what: what)
+		let path = try section.textAt(start, what: "a path")
+		let length = try cursor.uleb(section, what: what)
+		let checksum = try cursor.take(section, bytes: length, what: what)
+		return SupplementSection{isSupplement: isSupplement, path: path, checksum: copiedBytes(section.bytes, at: checksum, length: length)}
+	end 'read'
+end 'SupplementSection'
+
+// standardLink is what .debug_sup says of the supplementary file, which a supplementary file's own names none by.
+function standardLink(section DebugSection) returns SupplementLink throws DebugFault
+	let held = try SupplementSection.read(section)
+	if held.isSupplement then return SupplementLink.unnamed
+	if held.path.isEmpty() then throw section.impossible("a supplementary file without a path", at: 0)
+	return SupplementLink.byChecksum(held.path.clone(), id: held.checksum.clone())
+end 'standardLink'
+
+// supplementChecksumWithin is the checksum by which a supplementary file of DWARF 5 says which it is.
+function supplementChecksumWithin(file ByteArray, mutates elf ElfDebugFile) returns DebugIdentity throws DebugFault
+	let section = try namedContent(file, elf: elf, wanted: elfSupplementSectionName)
+	if section.count() == 0 then return DebugIdentity.unstated
+	let held = try SupplementSection.read(section)
+	if not held.isSupplement or held.checksum.isEmpty() then return DebugIdentity.unstated
+	return DebugIdentity.stated(held.checksum.clone())
+end 'supplementChecksumWithin'
+
+// copiedBytes are a copy of bytes that a cursor has passed.
+function copiedBytes(bytes ByteArray, at Count, length Count) returns ByteArray
+	return (try bytes.slice(at, endIndex: target.sum(at, b: length)) otherwise panic("objects: bytes past the section that held them")).toArray()
+end 'copiedBytes'
+
+// namedPath passes the path of a supplementary file, which a NUL ends, and is it.
+function namedPath(section DebugSection, mutates cursor DebugCursor) returns String throws DebugFault
+	let start = try cursor.text(section, what: "a path")
+	let path = try section.textAt(start, what: "a path")
+	if path.isEmpty() then throw section.impossible("a supplementary file without a path", at: start)
+	return path
+end 'namedPath'

@@ -47,22 +47,22 @@ function machoDebugTypes(file ByteArray, arch ast.TargetArch) returns DebugTypes
 end 'machoDebugTypes'
 
 // machoUuidOf is the LC_UUID of the file for a processor, which an object, an archive and a file without a part for it have
-// none of.
-function machoUuidOf(file ByteArray, arch ast.TargetArch) returns MachoUuid throws DebugFault
-	return match try machoPartOf(file, arch: arch) 'part'
+// none of. within follows the part of a file that a fault names.
+function machoUuidOf(file ByteArray, arch ast.TargetArch, within String = "") returns MachoUuid throws DebugFault
+	return match try machoPartOf(file, arch: arch, within: within) 'part'
 		noSlice gives MachoUuid.unstated
-		slice(part) gives try uuidWithin(file, part: part)
+		slice(part) gives try uuidWithin(file, part: part, within: within)
 	end 'part'
 end 'machoUuidOf'
 
-function uuidWithin(file ByteArray, part target.FileSpan) returns MachoUuid throws DebugFault
+function uuidWithin(file ByteArray, part target.FileSpan, within String) returns MachoUuid throws DebugFault
 	if not isThinMacho(file, image: part) then return MachoUuid.unstated
 	let commands = try target.machoLoadCommands(file, image: part) otherwise (fault) 'damaged'
-		throw DebugFault.damaged(fault, section: "the file")
+		throw DebugFault.damaged(fault, section: "the file{within}")
 	end 'damaged'
 	let command = try target.machoFindCommand(commands, kind: target.lcUuid) otherwise return MachoUuid.unstated
 	let held = try identityOf(file, command: command) otherwise (fault) 'short'
-		throw DebugFault.damaged(fault, section: "the file")
+		throw DebugFault.damaged(fault, section: "the file{within}")
 	end 'short'
 	return MachoUuid.stated(spanBytes(file, span: held))
 end 'uuidWithin'
@@ -75,10 +75,10 @@ function identityOf(file ByteArray, command target.MachOCommand) returns target.
 end 'identityOf'
 
 // machoPartOf is the part of a file for a processor, the one that a link for it takes.
-function machoPartOf(file ByteArray, arch ast.TargetArch) returns MachoPart throws DebugFault
+function machoPartOf(file ByteArray, arch ast.TargetArch, within String = "") returns MachoPart throws DebugFault
 	let part = try linkedPartOf(file, linked: LinkedFormat.macho, arch: arch) otherwise (refusal) 'refused'
 		return match refusal 'refusal'
-			damaged(fault) throws DebugFault.damaged(fault.clone(), section: "the file")
+			damaged(fault) throws DebugFault.damaged(fault.clone(), section: "the file{within}")
 			// A universal file without a part for the processor, and a class file of Java, which starts as one does.
 			otherProcessors or
 			notAnArchive gives MachoPart.noSlice
