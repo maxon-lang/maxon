@@ -126,7 +126,7 @@ type ZipRecord
 	static function create(entry ZipNewEntry, offset ZipOffset) returns Self
 		var extra = ByteArray.create(0)
 		for field in entry.extra 'fields'
-			appendExtraItem(extra, id: field.id, data: field.data.clone())
+			appendExtraItem(extra, id: field.id, data: field.data)
 		end 'fields'
 		var flags = 0 as ZipShort
 		if entry.utf8 then flags = zipUtf8Flag
@@ -135,25 +135,27 @@ type ZipRecord
 end 'ZipRecord'
 
 // An item whose data is at most 65,535 bytes, which the encoder has checked.
-function appendExtraItem(mutates extra ByteArray, id ZipShort, consumes data ByteArray)
-	extra.appendWord16(id as Word16)
-	extra.appendWord16(try data.count() as Word16 otherwise panic("appendExtraItem: the item is at most 65,535 bytes"))
-	extra.append(data)
+function appendExtraItem(mutates extra ByteArray, id ZipShort, data ByteArray)
+	appendExtraHead(extra, id: id, dataBytes: data.count())
+	extra.append(data.clone())
 end 'appendExtraItem'
+
+// The head of an item of `dataBytes` bytes of data, which the caller appends.
+function appendExtraHead(mutates extra ByteArray, id ZipShort, dataBytes Count)
+	extra.appendWord16(id as Word16)
+	extra.appendWord16(try dataBytes as Word16 otherwise panic("appendExtraHead: the item is at most 65,535 bytes"))
+end 'appendExtraHead'
 
 function zipLocalRecord(record ZipRecord) returns ByteArray
 	let deferred = (record.flags and zipDescriptorFlag) != 0
 	let large = not deferred and (record.size >= zipWordAllOnes or record.compressedSize >= zipWordAllOnes)
-	var extra = record.extra.clone()
-	if large 'zip64'
-		var sizes = ByteArray.create(0)
-		sizes.appendWord64(record.size as Word64)
-		sizes.appendWord64(record.compressedSize as Word64)
-		appendExtraItem(extra, id: zipZip64ExtraId, data: sizes)
-	end 'zip64'
+	// A ZIP64 item follows the entry's own extra field and states both sizes.
+	let sizesBytes = 2 * zipZip64ValueBytes
+	var extraBytes = record.extra.count()
+	if large then extraBytes = extraBytes + zipExtraHeadBytes + sizesBytes
 	var version = zipVersion
 	if large or record.mayBeLarge then version = zipZip64Version
-	var fields = ZipHeaderFields.of(record, version: version, extra: extra)
+	var fields = ZipHeaderFields.of(record, version: version, extraBytes: extraBytes)
 	if not deferred 'stated'
 		fields.crc32 = record.crc32
 		// A header with a ZIP64 item states both sizes in it.
@@ -164,38 +166,41 @@ function zipLocalRecord(record ZipRecord) returns ByteArray
 	writeWord(out, at: 0, value: zipLocalSignature)
 	fields.write(out, at: zipLocalFieldsAt)
 	out.append(record.name.clone())
-	out.append(extra)
+	out.append(record.extra.clone())
+	if large 'zip64'
+		appendExtraHead(out, id: zipZip64ExtraId, dataBytes: sizesBytes)
+		out.appendWord64(record.size as Word64)
+		out.appendWord64(record.compressedSize as Word64)
+	end 'zip64'
 	return out
 end 'zipLocalRecord'
 
-// The directory entry, with a ZIP64 item for the values that its fields cannot hold.
-function zipDirectoryRecord(record ZipRecord) returns ByteArray
-	var values = ByteArray.create(0)
-	if record.size >= zipWordAllOnes then values.appendWord64(record.size as Word64)
-	if record.compressedSize >= zipWordAllOnes then values.appendWord64(record.compressedSize as Word64)
-	if record.offset >= zipWordAllOnes then values.appendWord64(record.offset as Word64)
-	var extra = record.extra.clone()
-	var version = zipVersion
-	if not values.isEmpty() 'zip64'
-		appendExtraItem(extra, id: zipZip64ExtraId, data: values)
-		version = zipZip64Version
-	end 'zip64'
-	var fields = ZipHeaderFields.of(record, version: version, extra: extra)
+// Appends the directory entry, with a ZIP64 item for the values that its fields cannot hold.
+function appendDirectoryRecord(mutates directory ByteArray, record ZipRecord)
+	let item = zip64ItemBytes(record.size, compressedSize: record.compressedSize, offset: record.offset)
+	let version = zipVersion if item == 0 else zipZip64Version
+	var fields = ZipHeaderFields.of(record, version: version, extraBytes: try record.extra.count() + item otherwise panic("appendDirectoryRecord: an extra field and its item"))
 	fields.crc32 = record.crc32
 	fields.compressedSize = zipWordField(record.compressedSize)
 	fields.size = zipWordField(record.size)
-	var out = ByteArray.create(zipEntryBytes)
-	writeWord(out, at: 0, value: zipEntrySignature)
-	fields.write(out, at: zipEntryFieldsAt)
-	writeShort(out, at: zipEntryMadeByAt, value: record.madeBy)
-	writeShort(out, at: zipEntryCommentLengthAt, value: zipLengthField(record.comment))
-	writeWord(out, at: zipEntryExternalAt, value: record.externalAttributes as Word32)
-	writeWord(out, at: zipEntryOffsetAt, value: zipWordField(record.offset as ZipSize) as Word32)
-	out.append(record.name.clone())
-	out.append(extra)
-	out.append(record.comment.clone())
-	return out
-end 'zipDirectoryRecord'
+	let start = directory.count()
+	directory.resize((start + zipEntryBytes) as ElementIndex)
+	writeWord(directory, at: start, value: zipEntrySignature)
+	fields.write(directory, at: start + zipEntryFieldsAt)
+	writeShort(directory, at: start + zipEntryMadeByAt, value: record.madeBy)
+	writeShort(directory, at: start + zipEntryCommentLengthAt, value: zipLengthField(record.comment.count()))
+	writeWord(directory, at: start + zipEntryExternalAt, value: record.externalAttributes as Word32)
+	writeWord(directory, at: start + zipEntryOffsetAt, value: zipWordField(record.offset as ZipSize) as Word32)
+	directory.append(record.name.clone())
+	directory.append(record.extra.clone())
+	if item != 0 'zip64'
+		appendExtraHead(directory, id: zipZip64ExtraId, dataBytes: try item - zipExtraHeadBytes otherwise panic("appendDirectoryRecord: an item has a head"))
+		if record.size >= zipWordAllOnes then directory.appendWord64(record.size as Word64)
+		if record.compressedSize >= zipWordAllOnes then directory.appendWord64(record.compressedSize as Word64)
+		if record.offset >= zipWordAllOnes then directory.appendWord64(record.offset as Word64)
+	end 'zip64'
+	directory.append(record.comment.clone())
+end 'appendDirectoryRecord'
 
 // What follows the directory: the ZIP64 end record and its locator where a value needs them, or where the 20 bytes before
 // the end record would be read as a locator, and the end record.
@@ -225,15 +230,15 @@ function zipEndRecords(count ZipSize, directorySize ZipSize, directoryOffset Zip
 	writeShort(last, at: zipEndCountAt, value: zipShortField(count))
 	writeWord(last, at: zipEndSizeAt, value: zipWordField(directorySize) as Word32)
 	writeWord(last, at: zipEndOffsetAt, value: zipWordField(directoryOffset as ZipSize) as Word32)
-	writeShort(last, at: zipEndCommentLengthAt, value: zipLengthField(comment))
+	writeShort(last, at: zipEndCommentLengthAt, value: zipLengthField(comment.count()))
 	out.append(last)
 	out.append(comment.clone())
 	return out
 end 'zipEndRecords'
 
 // The length of a name, comment or extra field, which the encoder has held to 65,535 bytes.
-function zipLengthField(text ByteArray) returns ZipShort
-	return try text.count() as ZipShort otherwise panic("zipLengthField: at most 65,535 bytes")
+function zipLengthField(bytes Count) returns ZipShort
+	return try bytes as ZipShort otherwise panic("zipLengthField: at most 65,535 bytes")
 end 'zipLengthField'
 
 // As much of the end of what has been written as an end record before the final one can stand in: its reach before the
@@ -416,7 +421,7 @@ export type ZipEncoder
 	end 'give'
 
 	function list(mutates self, record ZipRecord)
-		self.directory.append(zipDirectoryRecord(record))
+		appendDirectoryRecord(self.directory, record: record)
 		self.count = try self.count + 1 otherwise panic("ZipEncoder: fewer entries than 64 bits count")
 	end 'list'
 

@@ -1,0 +1,140 @@
+// An append of a clone made for it alone allocates what appending the view's toArray() does, which is one clone of each
+// element that owns something and nothing for the run itself: as many boxes as pushing a clone of each element makes.
+// native-only: heapCounts
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+typealias Rows = Array with Counts
+
+type Pair
+	export var a as Count
+	export var b as String
+
+	static function of(a Count, b String) returns Pair
+		return Self{a: a, b: b.clone()}
+	end 'of'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+let Elements = 64 as Count
+
+let Room = 128 as Count
+
+// Heap is what the thread allocated and freed since it was read.
+type Heap
+	export var madeBefore as HeapCount
+	export var freedBefore as HeapCount
+
+	static function now() returns Self
+		return Self{madeBefore: HeapStats.threadAllocations(), freedBefore: HeapStats.threadFrees()}
+	end 'now'
+
+	function made() returns HeapCount
+		return try HeapStats.threadAllocations() - madeBefore otherwise panic("allocations went back")
+	end 'made'
+
+	function freed() returns HeapCount
+		return try HeapStats.threadFrees() - freedBefore otherwise panic("frees went back")
+	end 'freed'
+end 'Heap'
+
+function bytes()
+	var source = ByteArray.create(0)
+	for _ in 0 upto Elements 'fill'
+		source.push(1)
+	end 'fill'
+	var cloned = ByteArray.create(Room, zeroed: false)
+	var viewed = ByteArray.create(Room, zeroed: false)
+	let heap = Heap.now()
+	cloned.append(source.clone())
+	let ofClone = heap.made()
+	viewed.append(try source.slice(0, endIndex: Elements).toArray() otherwise panic("r"))
+	let ofView = try heap.made() - ofClone otherwise panic("allocations went back")
+	print("bytes {ofClone} {ofView} {heap.freed()} {cloned.count()} {viewed.count()}\n")
+end 'bytes'
+
+function counts()
+	var source = Counts.create(0)
+	for i in 0 upto Elements 'fill'
+		source.push(i)
+	end 'fill'
+	var cloned = Counts.create(Room, zeroed: false)
+	let heap = Heap.now()
+	cloned.append(source.clone())
+	let ofClone = heap.made()
+	cloned.append(cloned.clone())
+	let ofSelf = try heap.made() - ofClone otherwise panic("allocations went back")
+	print("counts {ofClone} {ofSelf} {heap.freed()} {cloned.count()}\n")
+end 'counts'
+
+function textsCost(source Texts) returns String
+	var cloned = Texts.create(Room, zeroed: false)
+	var viewed = Texts.create(Room, zeroed: false)
+	var pushed = Texts.create(Room, zeroed: false)
+	let pushing = Heap.now()
+	for element in source 'each'
+		pushed.push(element.clone())
+	end 'each'
+	let each = pushing.made()
+	let cloning = Heap.now()
+	cloned.append(source.clone())
+	let ofClone = cloning.made()
+	let freed = cloning.freed()
+	let viewing = Heap.now()
+	viewed.append(source.slice(0, endIndex: source.count()).toArray())
+	let ofView = viewing.made()
+	return "{each > 0} {ofClone == each} {ofView == each} {freed} {cloned.count()} {viewed.count()} {pushed.count()}"
+end 'textsCost'
+
+function pairsCost(source Pairs) returns String
+	var cloned = Pairs.create(Room, zeroed: false)
+	var pushed = Pairs.create(Room, zeroed: false)
+	let pushing = Heap.now()
+	for element in source 'each'
+		pushed.push(element.clone())
+	end 'each'
+	let each = pushing.made()
+	let cloning = Heap.now()
+	cloned.append(source.clone())
+	let ofClone = cloning.made()
+	return "{each > 0} {ofClone == each} {cloning.freed()} {cloned.count()} {pushed.count()}"
+end 'pairsCost'
+
+function rowsCost(source Rows) returns String
+	var cloned = Rows.create(Room, zeroed: false)
+	var pushed = Rows.create(Room, zeroed: false)
+	let pushing = Heap.now()
+	for element in source 'each'
+		pushed.push(element.clone())
+	end 'each'
+	let each = pushing.made()
+	let cloning = Heap.now()
+	cloned.append(source.clone())
+	let ofClone = cloning.made()
+	return "{each > 0} {ofClone == each} {cloning.freed()} {cloned.count()} {pushed.count()}"
+end 'rowsCost'
+
+function main() returns ExitCode
+	bytes()
+	counts()
+	var texts = Texts.create(0)
+	var pairs = Pairs.create(0)
+	var rows = Rows.create(0)
+	for i in 0 upto Elements 'fill'
+		texts.push("a text long enough to have a box of its own, {i}")
+		pairs.push(Pair.of(i, b: "a pair's text long enough to have a box of its own, {i}"))
+		rows.push(Counts from [i, i])
+	end 'fill'
+	print("texts {textsCost(texts)}\n")
+	print("pairs {pairsCost(pairs)}\n")
+	print("rows {rowsCost(rows)}\n")
+	return 0
+end 'main'
+
+//> bytes 0 0 0 64 64
+//> counts 0 0 0 128
+//> texts true true true 0 64 64 64
+//> pairs true true 0 64 64
+//> rows true true 0 64 64

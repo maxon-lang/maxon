@@ -711,9 +711,11 @@ function tookFailure(l Lowerer)
 end 'tookFailure'
 
 // FusedAppend is what an append's argument is made from when it is made for the append alone, which then copies the
-// elements straight from where they lie: the copy of a view, a slice or the bytes of a String (fusedAppendOf).
+// elements straight from where they lie: the copy of a view, an array's clone, a slice or the bytes of a String
+// (fusedAppendOf).
 union FusedAppend
 	viewCopy(copied ast.NodeID)
+	arrayCopy(source ast.NodeID)
 	textBytes(text ast.NodeID)
 	slice(call CallSite)
 end 'FusedAppend'
@@ -739,6 +741,7 @@ end 'appendThrough'
 function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FusedAppend, box ArrayBox, target HeldReceiver)
 	match source 'source'
 		viewCopy(copied) then appendViewOf(l, p: p, ms: ms, copied: copied, box: box, target: target)
+		arrayCopy(array) then appendArrayOf(l, p: p, ms: ms, source: array, box: box, target: target)
 		slice(call) then appendSliceOf(l, p: p, ms: ms, slice: call, box: box, target: target)
 		textBytes(text) then appendTextOf(l, p: p, ms: ms, text: text, box: box, target: target)
 	end 'source'
@@ -748,6 +751,13 @@ function appendViewOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let run = viewRun(l, p: p, ms: ms, copied: copied)
 	appendRun(l, p: p, ms: ms, run: run, box: box, target: target)
 end 'appendViewOf'
+
+function appendArrayOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source ast.NodeID, box ArrayBox, target HeldReceiver)
+	let array = readForCall(l, p: p, ms: ms, e: source)
+	let count = arrayLength(l, p: p, ms: ms, box: box, arr: array)
+	let run = ElementRun.of(array, start: konst(l, value: 0 as Word), count: count)
+	appendRun(l, p: p, ms: ms, run: run, box: box, target: target)
+end 'appendArrayOf'
 
 function appendSliceOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slice CallSite, box ArrayBox, target HeldReceiver)
 	let run = sliceRun(l, p: p, ms: ms, slice: slice, box: box)

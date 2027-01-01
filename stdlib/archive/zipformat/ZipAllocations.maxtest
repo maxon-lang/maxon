@@ -1,0 +1,38 @@
+// The allocations that writing an entry makes, counted exactly. A header or a directory record is written where it
+// goes, with no array made only to be appended to another.
+
+// What one `append` of a clone allocates: 1, or 0 by a compiler that reads the cloned bytes where they are. The counts below
+// take it off for each such append, so that they hold by either.
+function allocationsOfAnAppendedClone() returns heap.HeapCount
+	var out = ByteArray.create(8, zeroed: false)
+	let source = "x".toByteArray()
+	let before = heap.HeapStats.threadAllocations()
+	out.append(source.clone())
+	return try heap.HeapStats.threadAllocations() - before otherwise panic("a count only rises")
+end 'allocationsOfAnAppendedClone'
+
+// The allocations of a stored entry of no content after the first, but for those of `appendedClones` appends of a clone.
+function allocationsOfAStoredEntry(consumes entry ZipNewEntry, appendedClones Count) returns heap.HeapCount
+	var encoder = ZipEncoder.create()
+	_ = try encoder.beginWhole(ZipNewEntry.create(b"a"), content: ByteArray.create(0)) otherwise panic("the first entry")
+	let content = ByteArray.create(0)
+	let clone = allocationsOfAnAppendedClone()
+	let before = heap.HeapStats.threadAllocations()
+	_ = try encoder.beginWhole(entry, content: content) otherwise panic("the second entry")
+	let made = try heap.HeapStats.threadAllocations() - before otherwise panic("a count only rises")
+	return try made - clone * appendedClones as heap.HeapCount otherwise panic("each appended clone is counted")
+end 'allocationsOfAStoredEntry'
+
+// The local header and the directory record each append the name.
+test 'a directory record is written in the bytes of the directory'
+	let made = allocationsOfAStoredEntry(ZipNewEntry.create(b"b"), appendedClones: 2)
+	if made != 6 then panic("{made} allocations")
+end 'a directory record is written in the bytes of the directory'
+
+// The extended timestamp field is appended to the record's extra field, and each header appends that and the name.
+test 'an extra field is written into each header with no copy of it between'
+	var entry = ZipNewEntry.create(b"b")
+	try entry.setModified(1000000000) otherwise panic("a time that an extended timestamp holds")
+	let made = allocationsOfAStoredEntry(entry, appendedClones: 5)
+	if made != 9 then panic("{made} allocations")
+end 'an extra field is written into each header with no copy of it between'

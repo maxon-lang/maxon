@@ -14,7 +14,9 @@ function block(name String, flag Byte, content ByteArray) returns ByteArray
 end 'block'
 
 function records(key String, value String) returns ByteArray
-	return try paxRecord(key.toByteArray(), value: value.toByteArray()) otherwise panic("a sound key")
+	var out = ByteArray.create(0)
+	try appendPaxRecord(out, key: key.toByteArray(), value: value.toByteArray()) otherwise panic("a sound key")
+	return out
 end 'records'
 
 function zeros(count Count) returns ByteArray
@@ -286,7 +288,8 @@ function commentOfLength(length Count) returns ByteArray
 	var value = ByteArray.create(0)
 	// The record's length has seven digits, and `comment=` with the space and the line feed takes ten bytes.
 	value.growFilled(try (length - 17) as Count otherwise panic("commentOfLength: a long record"), value: 0x61)
-	let record = try paxRecord(b"comment", value: value) otherwise panic("a sound key")
+	var record = ByteArray.create(0)
+	try appendPaxRecord(record, key: b"comment", value: value) otherwise panic("a sound key")
 	if record.count() != length then panic("commentOfLength: {record.count()} bytes")
 	return record
 end 'commentOfLength'
@@ -372,3 +375,35 @@ test 'seconds and nanoseconds give the canonical decimal text'
 	if String.from(before.text()) != "-1.5" then panic("{String.from(before.text())}")
 	if String.from(after.text()) != "3.000000005" or after.nanoseconds() != 5 then panic("{String.from(after.text())}")
 end 'seconds and nanoseconds give the canonical decimal text'
+
+// The allocations of one step of a decoder that has taken its first entry, its entries all given in one chunk.
+function allocationsOfTheSecondEntry(consumes archive ByteArray) returns heap.HeapCount
+	var decoder = TarDecoder.create()
+	decoder.feed(archive)
+	_ = try decoder.next() otherwise panic("the first entry")
+	let before = heap.HeapStats.threadAllocations()
+	_ = try decoder.next() otherwise panic("the second entry")
+	return try heap.HeapStats.threadAllocations() - before otherwise panic("a count only rises")
+end 'allocationsOfTheSecondEntry'
+
+test 'a header block is gathered with no array of its bytes between'
+	let made = allocationsOfTheSecondEntry(joined(ByteArrays from [fileEntry("a", content: ""), fileEntry("b", content: "")]))
+	if made != 6 then panic("{made} allocations")
+end 'a header block is gathered with no array of its bytes between'
+
+test 'the content of an extended header is gathered with no array of its bytes between'
+	let made = allocationsOfTheSecondEntry(joined(ByteArrays from [fileEntry("a", content: ""), block("x", flag: tarPaxFlag, content: records("path", value: "b")), fileEntry("c", content: "")]))
+	if made != 10 then panic("{made} allocations")
+end 'the content of an extended header is gathered with no array of its bytes between'
+
+test 'a name of a prefix and a name is joined with no copy of the name'
+	var name = ByteArray.create(0)
+	name.growFilled(100, value: 0x64)
+	name.push(tarSlashByte)
+	name.growFilled(201, value: 0x66)
+	var headers = fileEntry("a", content: "")
+	var encoder = TarEncoder.create()
+	headers.append(try encoder.begin(TarEntry.create(name, kind: TarKind.file(0), mode: 420, modified: TarTime.ofSeconds(0))) otherwise panic("a name that splits"))
+	let made = allocationsOfTheSecondEntry(headers)
+	if made != 8 then panic("{made} allocations")
+end 'a name of a prefix and a name is joined with no copy of the name'

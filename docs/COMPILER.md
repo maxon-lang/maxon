@@ -7471,7 +7471,9 @@ An append whose argument is the copy of a view made for it alone, `out.append(so
 the same under a try whose fallback leaves (`ast.TryFailure.transparent`), is the view's making, a failure of its bounds going where
 the try sends it before anything is appended, and then one span copied straight from the view's array
 (`ir.appendFused`): no array is made for the copy, and the elements are copied once. A buffer's slice made for an append
-is fused the same way. The array appended to is read once that run is found, where it is `self` (`ir.holdReceiver`).
+is fused the same way, and so is an array's clone made for an append, `out.append(source.clone())`, whose run is the whole
+of `source`: each element that owns something is cloned once, into the array appended to, which may be `source` itself.
+The array appended to is read once that run is found, where it is `self` (`ir.holdReceiver`).
 A record of any kind but a tuple keeps the words of a field held in place among its own, one after another in
 declaration order, so records nest at any depth up to
 `deepestInline`: a field read is the address of the field's words (`fieldaddr`, a borrow of the record), an assignment

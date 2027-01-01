@@ -223,8 +223,7 @@ function tarRecordsOf(entry TarEntry) returns ByteArray
 end 'tarRecordsOf'
 
 function appendRecord(mutates records ByteArray, key ByteArray, value ByteArray)
-	let record = try paxRecord(key, value: value) otherwise panic("appendRecord: the keys of the format are sound")
-	records.append(record)
+	try appendPaxRecord(records, key: key, value: value) otherwise panic("appendRecord: the keys of the format are sound")
 end 'appendRecord'
 
 function fitsOctal(value TarNumber, field TarField) returns bool
@@ -292,7 +291,7 @@ type TarHeader
 	// that does not know the type from writing over the entry's file.
 	static function ofRecords(entryName ByteArray, size TarSize) returns Self
 		var whole = tarPaxHeaderDirectory.clone()
-		whole.append(tarLastComponent(entryName))
+		appendLastComponent(whole, name: entryName)
 		var header = Self.blank(tarCutName(whole), flag: tarPaxFlag, size: size)
 		header.mode = tarPaxHeaderMode
 		return header
@@ -338,16 +337,18 @@ function tarCutName(name ByteArray) returns ByteArray
 	return cut
 end 'tarCutName'
 
-// What follows the last `/` of `name`, those at its end not counted.
-function tarLastComponent(name ByteArray) returns ByteArray
-	var trimmed = name.clone()
-	trimSlashes(trimmed)
-	var from = trimmed.count()
-	while from > 0 and not tarHoldsByteAt(trimmed, at: (from - 1) as ElementIndex, byte: tarSlashByte) 'component'
+// Appends what follows the last `/` of `name`, those at its end not counted.
+function appendLastComponent(mutates out ByteArray, name ByteArray)
+	var past = name.count()
+	while past > 0 and tarHoldsByteAt(name, at: (past - 1) as ElementIndex, byte: tarSlashByte) 'slashes'
+		past = (past - 1) as Count
+	end 'slashes'
+	var from = past
+	while from > 0 and not tarHoldsByteAt(name, at: (from - 1) as ElementIndex, byte: tarSlashByte) 'component'
 		from = (from - 1) as Count
 	end 'component'
-	return (try trimmed.slice(from, endIndex: trimmed.count()) otherwise panic("tarLastComponent: inside the name")).toArray()
-end 'tarLastComponent'
+	out.append((try name.slice(from, endIndex: past) otherwise panic("appendLastComponent: inside the name")).toArray())
+end 'appendLastComponent'
 
 function trimSlashes(mutates name ByteArray)
 	while tarEndsWithSlash(name) 'trailing'
@@ -373,37 +374,43 @@ end 'appendNumber'
 
 // The block of `header`, its fields in their order, with its unsigned checksum.
 function appendHeader(mutates out ByteArray, header TarHeader)
-	var block = ByteArray.create(0)
-	appendText(block, text: header.name, field: TarField.name)
-	appendNumber(block, value: header.mode as TarSize, field: TarField.mode)
-	appendNumber(block, value: header.userId, field: TarField.userId)
-	appendNumber(block, value: header.groupId, field: TarField.groupId)
-	appendNumber(block, value: header.size, field: TarField.size)
-	appendNumber(block, value: header.modified, field: TarField.modified)
+	let start = out.count()
+	let past = (start + tarBlockBytes) as ElementIndex
+	out.reserve(past)
+	appendText(out, text: header.name, field: TarField.name)
+	appendNumber(out, value: header.mode as TarSize, field: TarField.mode)
+	appendNumber(out, value: header.userId, field: TarField.userId)
+	appendNumber(out, value: header.groupId, field: TarField.groupId)
+	appendNumber(out, value: header.size, field: TarField.size)
+	appendNumber(out, value: header.modified, field: TarField.modified)
 	// The checksum is summed with its own field as spaces.
-	block.growFilled(TarField.typeFlag.start(), value: tarSpaceByte)
-	block.push(header.flag)
-	appendText(block, text: header.linkName, field: TarField.linkName)
-	block.append(tarUstarMagic.clone())
-	block.append(tarUstarVersion.clone())
-	appendText(block, text: header.userName, field: TarField.userName)
-	appendText(block, text: header.groupName, field: TarField.groupName)
-	appendNumber(block, value: header.deviceMajor, field: TarField.deviceMajor)
-	appendNumber(block, value: header.deviceMinor, field: TarField.deviceMinor)
-	appendText(block, text: header.prefix, field: TarField.prefix)
-	appendZeros(block, count: try (tarBlockBytes - block.count()) as Count otherwise panic("appendHeader: the fields fit a block"))
-	writeChecksum(block)
-	out.append(block)
+	out.growFilled((start + TarField.typeFlag.start()) as ElementIndex, value: tarSpaceByte)
+	out.push(header.flag)
+	appendText(out, text: header.linkName, field: TarField.linkName)
+	out.append(tarUstarMagic.clone())
+	out.append(tarUstarVersion.clone())
+	appendText(out, text: header.userName, field: TarField.userName)
+	appendText(out, text: header.groupName, field: TarField.groupName)
+	appendNumber(out, value: header.deviceMajor, field: TarField.deviceMajor)
+	appendNumber(out, value: header.deviceMinor, field: TarField.deviceMinor)
+	appendText(out, text: header.prefix, field: TarField.prefix)
+	if out.count() > past then panic("appendHeader: the fields fit a block")
+	out.resize(past)
+	writeChecksum(out)
 end 'appendHeader'
 
-// Six octal digits, a NUL and a space, as the field is commonly written.
-function writeChecksum(mutates block ByteArray)
+// Six octal digits, a NUL and a space, as the field is commonly written, in the block that ends `out`.
+function writeChecksum(mutates out ByteArray)
+	let at = try (out.count() - tarBlockBytes) as ElementIndex otherwise panic("writeChecksum: out ends in a block")
+	// The sums are read through a view of the block, which ends before the field is written.
+	let sums = checksums(try out.slice(at, endIndex: out.count()) otherwise panic("writeChecksum: out ends in a block"))
+	let sum = try sums.unsigned as TarSize otherwise panic("writeChecksum: a sum of bytes is not below zero")
 	var field = ByteArray.create(0)
-	appendOctal(field, value: try checksums(block).unsigned as TarSize otherwise panic("writeChecksum: a sum of bytes is not below zero"), width: 7)
+	appendOctal(field, value: sum, width: 7)
 	field.push(tarSpaceByte)
-	let start = TarField.checksum.start() as Count
+	let start = (at + TarField.checksum.start()) as Count
 	for (i, byte) in field.enumerated() 'eachByte'
-		let at = try (start + i) as ElementIndex otherwise panic("writeChecksum: inside the block")
-		try block.set(at, value: byte) otherwise panic("writeChecksum: inside the block")
+		let place = try (start + i) as ElementIndex otherwise panic("writeChecksum: inside the block")
+		try out.set(place, value: byte) otherwise panic("writeChecksum: inside the block")
 	end 'eachByte'
 end 'writeChecksum'

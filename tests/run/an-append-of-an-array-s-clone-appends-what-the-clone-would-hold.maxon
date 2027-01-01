@@ -1,0 +1,385 @@
+// An append of a clone made for it alone appends what the clone would hold, with no array made for it: each element the
+// receiver is given is its own, whatever the element owns, and a later change of the source leaves it. The source may be
+// the receiver, or lie in a field or an element that is reached through it, which the append's growth moves; it may be
+// empty, a constant, a temporary that is made once or a frozen record's. Where taking the source fails, nothing is
+// appended.
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+typealias Rows = Array with Counts
+
+type Pair
+	export var a as Count
+	export var b as String
+
+	static function of(a Count, b String) returns Pair
+		return Self{a: a, b: b.clone()}
+	end 'of'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+type Head
+	export var size as Count
+
+	static function create(size Count) returns Self
+		return Self{size: size}
+	end 'create'
+end 'Head'
+
+// Framing is held in a box, Label as its String and Link as its record or 0.
+union Framing
+	none
+	sized(head Head, tail Head)
+end 'Framing'
+
+union Label
+	blank
+	named(name String)
+end 'Label'
+
+union Link
+	plain
+	headed(head Head)
+end 'Link'
+
+typealias Framings = Array with Framing
+
+typealias Labels = Array with Label
+
+typealias Links = Array with Link
+
+interface Channel extends Copyable
+	function serial() returns Count
+end 'Channel'
+
+type Pipe implements Channel
+	export var n as Count
+
+	static function create(n Count) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function serial() returns Count
+		return n
+	end 'serial'
+end 'Pipe'
+
+typealias Channels = Array with Channel
+
+type Tree
+	export var kids as Forest
+	export var name as String
+
+	static function named(name String) returns Tree
+		return Tree{kids: Forest.create(0), name: name.clone()}
+	end 'named'
+end 'Tree'
+
+typealias Forest = Array with Tree
+
+type Holder
+	export var counts as Counts
+
+	static function create() returns Self
+		return Self{counts: Counts from [4, 5]}
+	end 'create'
+
+	function twice(mutates self)
+		counts.append(counts.clone())
+	end 'twice'
+end 'Holder'
+
+extension Array where Element implements Copyable
+	function doubled(mutates self)
+		self.append(self.clone())
+	end 'doubled'
+end 'Array'
+
+let Fixed = Counts from [8, 9]
+
+function made() returns Counts
+	print("made\n")
+	return Counts from [30, 31]
+end 'made'
+
+function countsText(counts Counts) returns String
+	var text = ""
+	for c in counts 'each'
+		text = "{text} {c}"
+	end 'each'
+	return text
+end 'countsText'
+
+function rowsText(rows Rows) returns String
+	var text = ""
+	for row in rows 'each'
+		text = "{text} [{countsText(row)}]"
+	end 'each'
+	return text
+end 'rowsText'
+
+function textsText(texts Texts) returns String
+	var text = ""
+	for t in texts 'each'
+		text = "{text} {t}"
+	end 'each'
+	return text
+end 'textsText'
+
+function pairsText(pairs Pairs) returns String
+	var text = ""
+	for pair in pairs 'each'
+		text = "{text} {pair.a}{pair.b}"
+	end 'each'
+	return text
+end 'pairsText'
+
+function framingsText(framings Framings) returns String
+	var text = ""
+	for f in framings 'each'
+		match f 'f'
+			none then text = "{text} none"
+			sized(head, tail) then text = "{text} {head.size}+{tail.size}"
+		end 'f'
+	end 'each'
+	return text
+end 'framingsText'
+
+function labelsText(labels Labels) returns String
+	var text = ""
+	for l in labels 'each'
+		match l 'l'
+			blank then text = "{text} blank"
+			named(name) then text = "{text} {name}"
+		end 'l'
+	end 'each'
+	return text
+end 'labelsText'
+
+function linksText(links Links) returns String
+	var text = ""
+	for k in links 'each'
+		match k 'k'
+			plain then text = "{text} plain"
+			headed(head) then text = "{text} {head.size}"
+		end 'k'
+	end 'each'
+	return text
+end 'linksText'
+
+function appendedRow(mutates out Counts, rows Rows, index Count) returns String
+	out.append(try rows.get(index).clone() otherwise return "refused")
+	return "appended"
+end 'appendedRow'
+
+function appendedOrThrown(mutates out Counts, rows Rows, index Count) throws ArrayError
+	out.append(try rows.get(index).clone())
+end 'appendedOrThrown'
+
+// appendAll is lowered once for each element type, one whose copy is its bytes and one whose copy is its own.
+function appendAll(mutates out Array with T, source Array with T) uses T where T implements Copyable
+	out.append(source.clone())
+	out.append(out.clone())
+end 'appendAll'
+
+function generics()
+	var counts = Counts from [1]
+	appendAll(counts, source: Counts from [2])
+	var texts = Texts from ["a{counts.count()}"]
+	appendAll(texts, source: Texts from ["b{counts.count()}"])
+	var channels = Channels from [Pipe.create(1)]
+	appendAll(channels, source: Channels from [Pipe.create(2)])
+	var serials = ""
+	for channel in channels 'each'
+		serials = "{serials} {channel.serial()}"
+	end 'each'
+	var rows = Rows from [Counts from [3]]
+	for row in rows.clone() 'rows'
+		counts.append(row.clone())
+	end 'rows'
+	print("generic{countsText(counts)}{textsText(texts)}{serials}\n")
+end 'generics'
+
+type Keeper
+	export var items as Texts
+
+	static function create(n Count) returns Self
+		return Self{items: Texts from ["k{n}"]}
+	end 'create'
+end 'Keeper'
+
+// fromFrozen appends a clone of the array that a frozen record holds, which stays as it is.
+function fromFrozen(mutates out Texts, keeper frozen with Keeper)
+	out.append(keeper.items.clone())
+end 'fromFrozen'
+
+union Bag
+	spent
+	full(texts Texts)
+end 'Bag'
+
+// emptied appends a clone of what the bag it consumes holds, which is dropped with the bag.
+function emptied(mutates out Texts, consumes bag Bag)
+	match consumes bag 'bag'
+		spent then return
+		full(texts) then out.append(texts.clone())
+	end 'bag'
+end 'emptied'
+
+function consumed(mutates out Texts, consumes source Texts)
+	out.append(source.clone())
+end 'consumed'
+
+function taken()
+	var texts = Texts from ["a"]
+	emptied(texts, bag: Bag.full(Texts from ["b{texts.count()}"]))
+	emptied(texts, bag: Bag.spent)
+	consumed(texts, source: Texts from ["c{texts.count()}"])
+	texts.doubled()
+	print("taken{textsText(texts)}\n")
+	let keeper = freeze(Keeper.create(texts.count()))
+	var kept = Texts.create(0)
+	fromFrozen(kept, keeper: keeper)
+	fromFrozen(kept, keeper: keeper)
+	print("frozen{textsText(kept)} {keeper.items.count()}\n")
+end 'taken'
+
+function plain()
+	var bytes = ByteArray from [1]
+	var source = ByteArray from [5, 6]
+	bytes.append(source.clone())
+	source.push(7)
+	bytes.append(bytes.clone())
+	var text = ""
+	for b in bytes 'each'
+		text = "{text} {b}"
+	end 'each'
+	print("bytes{text}\n")
+	var counts = Counts from [1]
+	var words = Counts from [2, 3]
+	counts.append(words.clone())
+	words.push(4)
+	counts.append(counts.clone())
+	counts.append(Fixed.clone())
+	counts.append(made().clone())
+	print("counts{countsText(counts)}\n")
+	print("fixed{countsText(Fixed)}\n")
+end 'plain'
+
+function owning()
+	var texts = Texts from ["a"]
+	var words = Texts from ["b{texts.count()}", "c"]
+	texts.append(words.clone())
+	words.push("d")
+	texts.append(texts.clone())
+	print("texts{textsText(texts)}\n")
+	var pairs = Pairs from [Pair.of(1, b: "x")]
+	var more = Pairs from [Pair.of(2, b: "y{pairs.count()}")]
+	pairs.append(more.clone())
+	var changed = try more.pop() otherwise panic("one")
+	changed.b = "gone"
+	pairs.append(pairs.clone())
+	print("pairs{pairsText(pairs)} {changed.b}\n")
+	var rows = Rows from [Counts from [1]]
+	var inner = Rows from [Counts from [2], Counts.create(0)]
+	rows.append(inner.clone())
+	var row = try inner.pop() otherwise panic("empty")
+	row.push(99)
+	rows.append(rows.clone())
+	print("rows{rowsText(rows)}{countsText(row)}\n")
+end 'owning'
+
+function unions()
+	var framings = Framings from [Framing.none]
+	let sized = Framings from [Framing.sized(Head.create(1), tail: Head.create(2)), Framing.none]
+	framings.append(sized.clone())
+	framings.append(framings.clone())
+	print("framings{framingsText(framings)}\n")
+	var labels = Labels from [Label.blank]
+	let named = Labels from [Label.named("n{labels.count()}"), Label.blank]
+	labels.append(named.clone())
+	labels.append(labels.clone())
+	print("labels{labelsText(labels)}\n")
+	var links = Links from [Link.plain]
+	let headed = Links from [Link.headed(Head.create(3)), Link.plain]
+	links.append(headed.clone())
+	links.append(links.clone())
+	print("links{linksText(links)}\n")
+end 'unions'
+
+// through appends to a forest the kids of its own first tree, and those of that tree's first, as the forest's buffer grows.
+function through()
+	var root = Tree.named("root")
+	var first = Tree.named("first{root.kids.count()}")
+	var second = Tree.named("second")
+	second.kids.push(Tree.named("third"))
+	for i in 0 upto 20 'kids'
+		first.kids.push(Tree.named("k{i}"))
+	end 'kids'
+	root.kids.push(first)
+	root.kids.append(root.kids.get(0).kids.clone())
+	root.kids.append(root.kids.clone())
+	second.kids.append(second.kids.clone())
+	root.kids.push(second)
+	root.kids.append(root.kids.get(root.kids.count() - 1).kids.clone())
+	var text = ""
+	for kid in root.kids 'each'
+		text = "{text} {kid.name}/{kid.kids.count()}"
+	end 'each'
+	print("forest {root.kids.count()}{text}\n")
+end 'through'
+
+function edges()
+	var counts = Counts.create(0)
+	let empty = Counts.create(0)
+	counts.append(empty.clone())
+	counts.append(counts.clone())
+	print("empty {counts.count()}\n")
+	counts.push(1)
+	counts.append(empty.clone())
+	print("still{countsText(counts)}\n")
+	var holder = Holder.create()
+	holder.twice()
+	counts.append(holder.counts.clone())
+	print("held{countsText(counts)}\n")
+	let rows = Rows from [Counts from [70]]
+	print("{appendedRow(counts, rows: rows, index: 3)}{countsText(counts)}\n")
+	print("{appendedRow(counts, rows: rows, index: 0)}{countsText(counts)}\n")
+	try appendedOrThrown(counts, rows: rows, index: 2) otherwise 'outside'
+		print("thrown {counts.count()}\n")
+	end 'outside'
+end 'edges'
+
+function main() returns ExitCode
+	plain()
+	owning()
+	unions()
+	through()
+	edges()
+	generics()
+	taken()
+	return 0
+end 'main'
+
+//> bytes 1 5 6 1 5 6
+//> made
+//> counts 1 2 3 1 2 3 8 9 30 31
+//> fixed 8 9
+//> texts a b1 c a b1 c
+//> pairs 1x 2y1 1x 2y1 gone
+//> rows [ 1] [ 2] [] [ 1] [ 2] [] 99
+//> framings none 1+2 none none 1+2 none
+//> labels blank n1 blank blank n1 blank
+//> links plain 3 plain plain 3 plain
+//> forest 45 first0/20 k0/0 k1/0 k2/0 k3/0 k4/0 k5/0 k6/0 k7/0 k8/0 k9/0 k10/0 k11/0 k12/0 k13/0 k14/0 k15/0 k16/0 k17/0 k18/0 k19/0 first0/20 k0/0 k1/0 k2/0 k3/0 k4/0 k5/0 k6/0 k7/0 k8/0 k9/0 k10/0 k11/0 k12/0 k13/0 k14/0 k15/0 k16/0 k17/0 k18/0 k19/0 second/2 third/0 third/0
+//> empty 0
+//> still 1
+//> held 1 4 5 4 5
+//> refused 1 4 5 4 5
+//> appended 1 4 5 4 5 70
+//> thrown 6
+//> generic 1 2 1 2 3 a4 b4 a4 b4 1 2 1 2
+//> taken a b1 c2 a b1 c2
+//> frozen k6 k6 1

@@ -136,3 +136,41 @@ test 'less content than the size is refused by the next entry and by the end'
 	let wanted = "the content of the entry is not as long as its size says"
 	if next != wanted or last != wanted then panic("{next}; {last}")
 end 'less content than the size is refused by the next entry and by the end'
+
+// What one `append` of a clone allocates: 1, or 0 by a compiler that reads the cloned bytes where they are. The counts below
+// take it off for each such append a header makes, so that they hold by either.
+function allocationsOfAnAppendedClone() returns heap.HeapCount
+	var out = ByteArray.create(8, zeroed: false)
+	let source = "x".toByteArray()
+	let before = heap.HeapStats.threadAllocations()
+	out.append(source.clone())
+	return try heap.HeapStats.threadAllocations() - before otherwise panic("a count only rises")
+end 'allocationsOfAnAppendedClone'
+
+// The allocations of what stands before the second entry of an archive, but for those of `appendedClones` appends of a
+// clone.
+function allocationsOfABegin(consumes name ByteArray, appendedClones Count) returns heap.HeapCount
+	var encoder = TarEncoder.create()
+	let first = TarEntry.create("a".toByteArray(), kind: TarKind.file(0), mode: 420, modified: TarTime.ofSeconds(0))
+	_ = try encoder.begin(first) otherwise panic("the first entry")
+	let second = TarEntry.create(name, kind: TarKind.file(0), mode: 420, modified: TarTime.ofSeconds(0))
+	let clone = allocationsOfAnAppendedClone()
+	let before = heap.HeapStats.threadAllocations()
+	_ = try encoder.begin(second) otherwise panic("the second entry")
+	let made = try heap.HeapStats.threadAllocations() - before otherwise panic("a count only rises")
+	return try made - clone * appendedClones as heap.HeapCount otherwise panic("each appended clone is counted")
+end 'allocationsOfABegin'
+
+// The header appends its name, the magic and the version.
+test 'a header block is written in the bytes given, with no block of its own'
+	let made = allocationsOfABegin("b".toByteArray(), appendedClones: 3)
+	if made != 6 then panic("{made} allocations")
+end 'a header block is written in the bytes given, with no block of its own'
+
+// A name of 101 bytes with no slash is stated by a record of an extended header, which has a header of its own.
+test 'a record of an extended header is written in the bytes of the records'
+	var name = ByteArray.create(0)
+	name.growFilled(101, value: 0x6E)
+	let made = allocationsOfABegin(name, appendedClones: 6)
+	if made != 22 then panic("{made} allocations")
+end 'a record of an extended header is written in the bytes of the records'

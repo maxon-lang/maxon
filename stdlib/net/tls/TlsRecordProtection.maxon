@@ -317,7 +317,7 @@ type Tls12RecordProtection implements TlsRecordOpener
 		let bodyBytes = explicit.count() + plaintext.count() + tlsTagBytes
 		// The record is the header, the explicit nonce and the sealed plaintext, which the AEAD writes into it.
 		var record = ByteArray.create(tlsRecordHeaderBytes + bodyBytes, zeroed: false)
-		record.append(tlsRecordHeader(contentType, version: tlsRecordVersion, bodyBytes: bodyBytes))
+		appendTlsRecordHeader(record, contentType: contentType, version: tlsRecordVersion, bodyBytes: bodyBytes)
 		record.append(explicit)
 		// The plaintext is copied into the record once, the tag's room after it, and the AEAD seals it where it lies.
 		let plaintextStart = record.count()
@@ -418,11 +418,15 @@ end 'tlsRequireFraming'
 
 function tlsRecordHeader(contentType TlsContentType, version TlsRecordVersion, bodyBytes Count) returns ByteArray
 	var header = ByteArray.create(0)
-	header.push(try contentType.rawValue as Byte otherwise panic("out of range"))
-	header.appendWord16((version as Word16).byteSwapped())
-	header.appendWord16(((bodyBytes and 0xFFFF) as Word16).byteSwapped())
+	appendTlsRecordHeader(header, contentType: contentType, version: version, bodyBytes: bodyBytes)
 	return header
 end 'tlsRecordHeader'
+
+function appendTlsRecordHeader(mutates output ByteArray, contentType TlsContentType, version TlsRecordVersion, bodyBytes Count)
+	output.push(try contentType.rawValue as Byte otherwise panic("out of range"))
+	output.appendWord16((version as Word16).byteSwapped())
+	output.appendWord16(((bodyBytes and 0xFFFF) as Word16).byteSwapped())
+end 'appendTlsRecordHeader'
 
 function tlsRecordByte(bytes ArrayView with Byte, offset ElementIndex) returns Byte
 	return try bytes.get(offset) otherwise panic("tlsRecordByte: the offset was checked against the length")
@@ -443,7 +447,7 @@ end 'tls12ExplicitNonce'
 function tls12AdditionalData(sequenceNumber TlsSequenceNumber, contentType TlsContentType, plaintextBytes Count) returns ByteArray
 	var additionalData = ByteArray.create(0)
 	additionalData.appendWord64((sequenceNumber as Word64).byteSwapped())
-	additionalData.append(tlsRecordHeader(contentType, version: tlsRecordVersion, bodyBytes: plaintextBytes))
+	appendTlsRecordHeader(additionalData, contentType: contentType, version: tlsRecordVersion, bodyBytes: plaintextBytes)
 	return additionalData
 end 'tls12AdditionalData'
 

@@ -279,6 +279,10 @@ end 'zipCopyOf'
 
 typealias ZipFieldsPlace = int(4 to 6) implements Count
 
+// Where the fields of a header are written in bytes that may hold other records before it: past a count, which is at
+// most 2^62, by the signature and what precedes the fields.
+typealias ZipWritePlace = int(4 to 4611686018427387910) implements Count
+
 // The fields that the local header and the directory entry both have, in one order.
 type ZipHeaderFields
 	var version as ZipShort
@@ -293,15 +297,15 @@ type ZipHeaderFields
 	var extraLength as ZipShort
 
 	// The fields of `record` as an entry has them that states no CRC-32 and no size.
-	static function of(record ZipRecord, version ZipShort, extra ByteArray) returns Self
-		return Self{version: version, flags: record.flags, method: record.method, dosTime: record.dosTime, dosDate: record.dosDate, crc32: 0, compressedSize: 0, size: 0, nameLength: zipLengthField(record.name), extraLength: zipLengthField(extra)}
+	static function of(record ZipRecord, version ZipShort, extraBytes Count) returns Self
+		return Self{version: version, flags: record.flags, method: record.method, dosTime: record.dosTime, dosDate: record.dosDate, crc32: 0, compressedSize: 0, size: 0, nameLength: zipLengthField(record.name.count()), extraLength: zipLengthField(extraBytes)}
 	end 'of'
 
 	static function read(record ByteArray, at ZipFieldsPlace) returns Self
 		return Self{version: zipShortAt(record, at: at), flags: zipShortAt(record, at: at + zipFlagsAt), method: zipShortAt(record, at: at + zipMethodAt), dosTime: zipShortAt(record, at: at + zipTimeAt), dosDate: zipShortAt(record, at: at + zipDateAt), crc32: try record.readWord32((at + zipCrcAt) as Count) otherwise panic("ZipHeaderFields.read: inside the record"), compressedSize: zipWordAt(record, at: at + zipCompressedAt), size: zipWordAt(record, at: at + zipSizeAt), nameLength: zipShortAt(record, at: at + zipNameLengthAt), extraLength: zipShortAt(record, at: at + zipExtraLengthAt)}
 	end 'read'
 
-	function write(mutates record ByteArray, at ZipFieldsPlace)
+	function write(mutates record ByteArray, at ZipWritePlace)
 		writeShort(record, at: at, value: self.version)
 		writeShort(record, at: at + zipFlagsAt, value: self.flags)
 		writeShort(record, at: at + zipMethodAt, value: self.method)

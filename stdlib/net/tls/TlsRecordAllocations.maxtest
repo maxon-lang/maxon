@@ -1,0 +1,26 @@
+// The allocations that protecting a TLS 1.2 record makes, counted exactly: its header, in the record and in the additional
+// data, is written where it goes, with no array made only to be appended to another.
+
+// The allocations of sealing a record after the first, and of opening it.
+function allocationsOfARecord() returns (heap.HeapCount, heap.HeapCount)
+	let key = ByteArray.filled(16, value: 0x4B)
+	let iv = ByteArray.filled(4, value: 0x49)
+	var writer = try Tls12RecordProtection.create(Tls12CipherSuite.ecdheRsaAes128GcmSha256, key: key, iv: iv) otherwise panic("a suite's key and iv")
+	var reader = try Tls12RecordProtection.create(Tls12CipherSuite.ecdheRsaAes128GcmSha256, key: key, iv: iv) otherwise panic("a suite's key and iv")
+	let plaintext = ByteArray.filled(1024, value: 0x50)
+	let first = try writer.seal(TlsContentType.applicationData, plaintext: plaintext) otherwise panic("the first record")
+	_ = try reader.open(first) otherwise panic("the first record opens")
+	var before = heap.HeapStats.threadAllocations()
+	let second = try writer.seal(TlsContentType.applicationData, plaintext: plaintext) otherwise panic("the second record")
+	let sealed = try heap.HeapStats.threadAllocations() - before otherwise panic("a count only rises")
+	before = heap.HeapStats.threadAllocations()
+	let opened = try reader.open(second) otherwise panic("the second record opens")
+	let read = try heap.HeapStats.threadAllocations() - before otherwise panic("a count only rises")
+	if not opened.plaintext().equals(plaintext) then panic("another plaintext")
+	return (sealed, read)
+end 'allocationsOfARecord'
+
+test 'the header of a record is written where it goes, with no array of its own'
+	let (sealed, opened) = allocationsOfARecord()
+	if sealed != 8 or opened != 7 then panic("seal {sealed}, open {opened} allocations")
+end 'the header of a record is written where it goes, with no array of its own'

@@ -548,7 +548,7 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'lowerIntrinsic'
 
 // The append alone must take the argument. A transparent try leaves the statement on failure.
-function fusedAppendOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite) returns FusedAppend throws Miss
+function fusedAppendOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns FusedAppend throws Miss
 	if c.receiver == 0 or c.info(p).ordered.count() != 1 then throw Miss.notFound
 	var covered = c.info(p).orderedAt(0)
 	if covered == 0 then throw Miss.notFound
@@ -560,6 +560,12 @@ function fusedAppendOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c C
 	if p.moduleAt(l.mi).tree.kindOf(covered) != ast.NodeKind.callExpr then throw Miss.notFound
 	let info = callInfoAt(p, module: l.module, node: covered)
 	if info.kind == ast.CallKind.callBound then throw Miss.notFound
+	if info.kind == ast.CallKind.callCopy 'clone'
+		let source = copiedNode(l, p: p, copied: covered)
+		let sourceTy = appliedTypeOf(l, p: p, ms: ms, node: source)
+		if ast.typeKind(ms.types, reads: p.types, t: sourceTy) != ast.TypeKind.builtinArray then throw Miss.notFound
+		return FusedAppend.arrayCopy(source)
+	end 'clone'
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
 	if ast.callReceiver(p.moduleAt(l.mi).tree, e: covered, kind: info.kind) == 0 then throw Miss.notFound
 	if isTry and op == ast.Intrinsic.intrArraySlice then return FusedAppend.slice(callSite(l, p: p, node: covered))

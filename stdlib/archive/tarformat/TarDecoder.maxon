@@ -298,8 +298,8 @@ export type TarDecoder implements stream.ChunkFed
 		let held = self.held()
 		if count > held then count = held
 		if count > 0 'some'
-			let piece = self.take(count)
-			self.gathered.append(piece)
+			appendRun(self.gathered, chunk: self.chunk, from: self.position, count: count)
+			self.skip(count)
 		end 'some'
 		if self.gathered.count() == tarBlockBytes then return TarGathered.whole
 		if not self.inputEnded then return TarGathered.awaited
@@ -430,8 +430,8 @@ export type TarDecoder implements stream.ChunkFed
 			var count = self.held()
 			if count == 0 then return try self.awaitInput()
 			if count > self.remaining then count = self.remaining as Count
-			let piece = self.take(count)
-			self.extended.append(piece)
+			appendRun(self.extended, chunk: self.chunk, from: self.position, count: count)
+			self.skip(count)
 			self.spend(count)
 		end 'gathering'
 		if not self.drain() then return try self.awaitInput()
@@ -564,6 +564,12 @@ export type TarDecoder implements stream.ChunkFed
 	end 'returnLoans'
 end 'TarDecoder'
 
+// Appends the `count` bytes of `chunk` from `from` to `into`, with no array of them between.
+function appendRun(mutates into ByteArray, chunk ByteArray, from ElementIndex, count Count)
+	let past = try (from + count) as ElementIndex otherwise panic("appendRun: inside the chunk")
+	into.append((try chunk.slice(from, endIndex: past) otherwise panic("appendRun: inside the chunk")).toArray())
+end 'appendRun'
+
 function recordThatGave(global bool, stated Count) returns TarRecordSource
 	if not global then return TarRecordSource.entryOwn
 	return TarRecordSource.global(stated)
@@ -633,12 +639,12 @@ end 'numberInEffect'
 
 // The name that the header itself states.
 function tarHeaderName(block ByteArray, format TarFormatKind) returns ByteArray
-	let name = tarTextOf(TarField.name.within(block))
-	if format != TarFormatKind.ustar then return name
+	let name = TarField.name.within(block)
+	if format != TarFormatKind.ustar then return tarTextOf(name)
 	var whole = tarTextOf(TarField.prefix.within(block))
-	if whole.isEmpty() then return name
+	if whole.isEmpty() then return tarTextOf(name)
 	whole.push(tarSlashByte)
-	whole.append(name)
+	whole.append((try name.slice(0, endIndex: tarTextLength(name)) otherwise panic("tarHeaderName: the text lies in its field")).toArray())
 	return whole
 end 'tarHeaderName'
 
