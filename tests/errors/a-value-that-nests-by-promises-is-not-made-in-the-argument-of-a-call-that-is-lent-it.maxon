@@ -1,0 +1,63 @@
+// A value made in the argument of a call that is lent it is dropped after the call, so one of a type that nests without end by promises is
+// refused there though the case it is made of holds nothing to end, also where another case holds a type with a destructor.
+typealias Small = int(0 to 10)
+
+type Closing
+	var n as Small
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	export function close(destructs self)
+		print("closed\n")
+	end 'close'
+end 'Closing'
+
+union Nest uses T
+	leaf(item T)
+	done(closing Closing)
+	node(next Promise with (Nest with (Array with T)))
+end 'Nest'
+
+typealias SmallNest = Nest with Small
+
+function wait(consumes nest Nest with Small) returns Nest with Small
+	return nest
+end 'wait'
+
+function ofAsync() returns Nest with Small
+	return SmallNest.leaf(3)
+end 'ofAsync'
+
+function lent(nest Nest with Small) returns Small
+	return 1
+end 'lent'
+
+function lendsMade() returns Small
+	return lent(SmallNest.leaf(2))
+end 'lendsMade'
+
+function deeper(consumes nest Nest with (Array with Small))
+	match consumes nest 'nest'
+		leaf(item) then print("inner {item.count()}\n")
+		done(closing) then closing.close()
+		node(next) then deepest(next)
+	end 'nest'
+end 'deeper'
+
+function deepest(consumes next Promise with (Nest with (Array with (Array with Small))))
+	panic("deep")
+end 'deepest'
+
+function main() returns ExitCode
+	match consumes ofAsync() 'nest'
+		leaf(item) then print("leaf {item}\n")
+		done(closing) then closing.close()
+		node(next) then deeper(await next)
+	end 'nest'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3919 at 38:24 containing this value is dropped when the statement ends, because nothing takes it, but 'Nest with Small' cannot be dropped ('Nest with Small' holds 'Closing' in the payload 'closing' of its case 'done'; 'Closing' has a destructor); a 'Closing' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on

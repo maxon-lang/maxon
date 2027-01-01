@@ -36,6 +36,13 @@ release's version as its heading when the release is cut.
   Fix: bind the payload without `mutates`, and make a new case from its parts: `match consumes` the message, test the
   condition, and write `Service.Message.kind(...)` again.
 
+- A type that nests without end by promises, such as a union with a case of `Promise with (Self over a larger argument)`, has no
+  drop also where a part before the one that nests has a destructor or a type parameter without a bound: an `async` call that
+  takes a value of it is `E3184`, a call that is lent one made in its argument `E3919`, and a field of it in the
+  declaration of a generic foreign type `E3935`. 0.8.0 accepted each of these.
+  Fix: have the type hold itself over its own type parameters, or take each value of it apart; for a call that is
+  lent one, bind it to a variable first and take that apart after the call.
+
 #### Collections
 
 - An `Array` or `ByteArray` that grows takes all the room of the memory block it is given, so `capacity()` answers

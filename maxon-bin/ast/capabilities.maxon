@@ -8,6 +8,9 @@ export enum CapNeed
 	// droppableButOwners is droppable, were the owners of services droppable: what tells a finding of the owner analysis
 	// from any other.
 	droppableButOwners
+	// endingDrop is droppable failing only for a type that nests without end by promises, whose drop has no end, whatever else
+	// of the type cannot be dropped.
+	endingDrop
 	// oneOwner is Copyable failing for a reason a value's own graph gives, whatever the type parameters it mentions are: a
 	// declared `noncopyable`, a destructor, a promise, a reply or an owner. An interface value and a closure that changes its
 	// captures share what they hold, which the share walk judges, and a type parameter is taken as a value.
@@ -27,7 +30,8 @@ export enum CapNeed
 	export function asksDrop() returns bool
 		return match self 'need'
 			droppable or
-			droppableButOwners gives true
+			droppableButOwners or
+			endingDrop gives true
 			copyable or
 			oneOwner or
 			noDestructor or
@@ -42,6 +46,7 @@ export enum CapNeed
 			oneOwner gives true
 			droppable or
 			droppableButOwners or
+			endingDrop or
 			noDestructor or
 			boundedNoDestructor gives false
 		end 'need'
@@ -92,6 +97,7 @@ export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNe
 		copyable or
 		droppable or
 		droppableButOwners or
+		endingDrop or
 		noDestructor or
 		boundedNoDestructor gives false
 	end 'shares'
@@ -125,7 +131,7 @@ export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNe
 		builtinOwner gives ownerCap(need)
 		interfaceTy gives lackIf(wantCopy and not shares and not reachesInterface(tt, reads: reads, have: t, want: copyable), reason: LackReason.lackInterface)
 		record or
-		unionTy gives declaredCap(tt, reads: reads, wantCopy: wantCopy, t: t)
+		unionTy gives declaredCap(tt, reads: reads, need: need, t: t)
 		builtinArray or
 		builtinGroups gives OwnCap.parts
 	end 'kind'
@@ -137,6 +143,7 @@ function ownerCap(need CapNeed) returns OwnCap
 		droppable or
 		oneOwner gives OwnCap.lacks(LackReason.lackOwner)
 		droppableButOwners or
+		endingDrop or
 		noDestructor or
 		boundedNoDestructor gives OwnCap.has
 	end 'need'
@@ -148,6 +155,7 @@ function promiseCap(need CapNeed) returns OwnCap
 		droppable or
 		droppableButOwners or
 		oneOwner gives OwnCap.lacks(LackReason.lackPromise)
+		endingDrop or
 		noDestructor or
 		boundedNoDestructor gives OwnCap.has
 	end 'need'
@@ -159,7 +167,9 @@ end 'lackIf'
 
 // declaredCap is a record's or a union's own answer: its declaration's `service`, destructor or `noncopyable`, and otherwise its
 // parts'.
-function declaredCap(tt TypeSlot, reads TypeTable, wantCopy bool, t TypeID) returns OwnCap
+function declaredCap(tt TypeSlot, reads TypeTable, need CapNeed, t TypeID) returns OwnCap
+	if need == CapNeed.endingDrop then return OwnCap.parts
+	let wantCopy = need.asksCopy()
 	if wantCopy and isServiceType(tt, reads: reads, t: t) then return OwnCap.lacks(LackReason.lackServiceState)
 	if hasDestructor(tt, reads: reads, t: t) then return OwnCap.lacks(LackReason.lackDestructor)
 	if wantCopy and typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).isNoncopyable then return OwnCap.lacks(LackReason.lackDeclared)

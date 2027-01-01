@@ -2,17 +2,14 @@
 // that it keeps. A drop's walk that comes to an instance of a generic type which nests without end by promises
 // (TypeEntry.nestsByPromise) starts again over every path: it refuses a second instance of the generic on a way, so what it
 // finds past a type that leads to such a generic depends on the way it came there, and it keeps that for the ways it is so on
-// alone (Entered.held). onWay are the nesting generics on the way, and walking the numbers of the types on it, each by when it
-// was entered.
+// alone (Entered.held). onWay are the nesting generics on the way, each with its instance there.
 type CapWalk
 	var entered as table.IntMap with Entered
-	var onWay as table.IntMap with bool
-	var walking as table.IntMap with bool
-	var enters as Count
-	// cutAt are the numbers of the types on the way that the parts walked so far were cut at, and met the nesting generics that they
-	// led to, both of a walk over every path alone. What a type adds stands past what was there when it was entered.
-	var cutAt as table.Places
-	var met as TypeIDList
+	var onWay as table.IntMap with TypeID
+	// origins are the generics of the nesting instances that the walk entered.
+	var origins as table.IntMap with TypeID
+	// found is what the parts walked so far of the type that the walk is at rest on, in a walk over every path alone.
+	var found as FoundPast
 	var everyPath as bool
 	var restarts as bool
 	// hangs is whether what the walk has found of the type it is at may be otherwise on another way there: a part was cut as one
@@ -28,7 +25,7 @@ type CapWalk
 	end 'overEveryPath'
 
 	static function over(everyPath bool) returns Self
-		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), walking: table.IntMap.new(), enters: 0, cutAt: table.Places.create(0), met: TypeIDList.create(0), everyPath: everyPath, restarts: false, hangs: false}
+		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), origins: table.IntMap.new(), found: FoundPast.none(), everyPath: everyPath, restarts: false, hangs: false}
 	end 'over'
 
 	function isEmpty() returns bool
@@ -43,7 +40,7 @@ type CapWalk
 		let isCut = match known 'known'
 			settled gives true
 			passed gives true
-			walked(number) gives not everyPath or self.takes(FoundPast.at(number))
+			walked gives not everyPath or self.takes(FoundPast.at(t))
 			held(past) gives self.takes(past)
 		end 'known'
 		hangs = hangs or isCut
@@ -51,21 +48,43 @@ type CapWalk
 	end 'cuts'
 
 	// takes is whether what was found past a type is so on the way that the walk is on, and if so adds it to what the walk found.
+	// Where a type that it was cut at is no longer on the way, what was found past that one stands in for the cut: no way past both
+	// is refused where no generic has two instances among them.
 	function takes(mutates self, past FoundPast) returns bool
-		for number in past.cutAt 'cuts'
-			if not walking.has(number) then return false
+		var whole = past.clone()
+		var live = TypeIDList.create(0)
+		var at = 0 as Count
+		while at < whole.cutAt.count() 'cuts'
+			let cut = table.itemAt(whole.cutAt, at: at)
+			at = table.successor(at)
+			let slot = try entered.find(cut as Count) otherwise return false
+			match entered.valueAt(slot) 'cut'
+				walked then live.push(cut)
+				held(other) then whole.adds(other)
+				passed then continue 'cuts'
+				settled then continue 'cuts'
+			end 'cut'
 		end 'cuts'
-		for origin in past.met 'met'
-			if onWay.has(origin as Count) then return false
+		if live.count() < whole.cutAt.count() and self.instancesClash(whole.met) then return false
+		for instance in whole.met 'met'
+			if onWay.getOr(origins.expect(instance as Count, what: "the generic of a nesting instance") as Count, fallback: instance) != instance then return false
 		end 'met'
-		for number in past.cutAt 'addCuts'
-			if not cutAt.contains(number) then cutAt.push(number)
-		end 'addCuts'
-		for origin in past.met 'addMet'
-			if not met.contains(origin) then met.push(origin)
-		end 'addMet'
+		whole.cutAt = live
+		found.adds(whole)
 		return true
 	end 'takes'
+
+	// instancesClash is whether two of instances are of one generic.
+	function instancesClash(instances TypeIDList) returns bool
+		var seen as table.IntMap with bool
+		seen = table.IntMap.new()
+		for instance in instances 'instances'
+			let origin = origins.expect(instance as Count, what: "the generic of a nesting instance")
+			if seen.has(origin as Count) then return true
+			seen.insert(origin as Count, value: true)
+		end 'instances'
+		return false
+	end 'instancesClash'
 
 	// refuses is whether an instance of origin, which nests without end, is a second one on the way.
 	function refuses(mutates self, origin TypeID) returns bool
@@ -77,13 +96,14 @@ type CapWalk
 	// enter begins the walk of the parts of t, an instance of origin, which nests without end where nests. It gives what leave takes
 	// back.
 	function enter(mutates self, t TypeID, origin TypeID, nests bool) returns WayBefore
-		enters = table.successor(enters)
-		let before = WayBefore.make(hangs, number: enters, cutAt: cutAt.clone(), met: met.clone())
-		cutAt = table.Places.create(0)
-		met = TypeIDList.create(0)
-		entered.insert(t as Count, value: Entered.walked(enters))
-		if everyPath then walking.insert(enters, value: true)
-		if nests then onWay.insert(origin as Count, value: true)
+		let before = WayBefore.make(hangs, found: found.clone())
+		found = FoundPast.none()
+		entered.insert(t as Count, value: Entered.walked)
+		if nests 'nesting'
+			onWay.insert(origin as Count, value: t)
+			origins.insert(t as Count, value: origin)
+			found.met.push(t)
+		end 'nesting'
 		hangs = nests
 		return before
 	end 'enter'
@@ -92,19 +112,14 @@ type CapWalk
 	// what was found of t is so on every way.
 	function leave(mutates self, t TypeID, origin TypeID, nests bool, leads bool, consumes before WayBefore) returns bool
 		let isSettled = not hangs
-		if nests 'nesting'
-			try onWay.remove(origin as Count) otherwise ignore
-			if not met.contains(origin) then met.push(origin)
-		end 'nesting'
-		try walking.remove(before.number) otherwise ignore
-		let past = FoundPast.make(cutAt, met: met.clone(), number: before.number)
+		if nests then try onWay.remove(origin as Count) otherwise ignore
+		let past = found.without(t)
 		hangs = hangs or before.hangs
-		cutAt = before.cutAt
-		met = before.met
+		found = before.found
 		entered.insert(t as Count, value: Entered.settled if isSettled else Entered.passed)
 		// What leads to no such generic is never refused for one, whatever it was cut at.
 		if isSettled or not everyPath or not leads then return isSettled
-		_ = self.takes(past)
+		found.adds(past)
 		entered.insert(t as Count, value: Entered.held(past))
 		return isSettled
 	end 'leave'
@@ -112,8 +127,8 @@ end 'CapWalk'
 
 // Entered is what a walk knows of a type that it entered.
 union Entered
-	// walked is one whose parts are being walked, which was entered as the one of that number.
-	walked(number Count)
+	// walked is one whose parts are being walked.
+	walked
 	// passed is one found to lack nothing on every way that the walk still takes.
 	passed
 	// held is one found to lack nothing on the ways that past is so on (CapWalk.takes).
@@ -123,7 +138,7 @@ union Entered
 
 	function isSettled() returns bool
 		return match self 'entered'
-			walked(_) gives false
+			walked gives false
 			passed gives false
 			held(_) gives false
 			settled gives true
@@ -131,36 +146,49 @@ union Entered
 	end 'isSettled'
 end 'Entered'
 
-// FoundPast is what the walk of a type that lacks nothing rests on: the types on the way that it was cut at, which have to be on the
-// way still, and the nesting generics it led to, none of which may be.
+// FoundPast is what it rests on that the walk of a type found nothing lacking: cutAt are the types on the way that it was cut at, and met
+// the instances of nesting generics that it entered.
 type FoundPast
-	var cutAt as table.Places
+	var cutAt as TypeIDList
 	var met as TypeIDList
 
-	// at is what a cut at the type on the way of that number rests on.
-	static function at(number Count) returns Self
-		return Self{cutAt: table.Places from [number], met: TypeIDList.create(0)}
+	static function none() returns Self
+		return Self{cutAt: TypeIDList.create(0), met: TypeIDList.create(0)}
+	end 'none'
+
+	// at is what a cut at the type t on the way rests on.
+	static function at(t TypeID) returns Self
+		return Self{cutAt: TypeIDList from [t], met: TypeIDList.create(0)}
 	end 'at'
 
-	// make leaves out the type's own number, since a walk that comes to it again is cut there again.
-	static function make(cutAt table.Places, consumes met TypeIDList, number Count) returns Self
-		var others = table.Places.create(0)
-		for at in cutAt 'cuts'
-			if at != number then others.push(at)
+	function adds(mutates self, other FoundPast)
+		addTypesOnce(cutAt, added: other.cutAt)
+		addTypesOnce(met, added: other.met)
+	end 'adds'
+
+	// without leaves out a cut at t itself, since a walk that comes to t again is cut there again.
+	function without(t TypeID) returns Self
+		var others = Self{cutAt: TypeIDList.create(0), met: met.clone()}
+		for cut in cutAt 'cuts'
+			if cut != t then others.cutAt.push(cut)
 		end 'cuts'
-		return Self{cutAt: others, met: met}
-	end 'make'
+		return others
+	end 'without'
 end 'FoundPast'
 
-// WayBefore is what a walk had found of a type before it entered a part of that type, and the number of the part.
+function addTypesOnce(mutates types TypeIDList, added TypeIDList)
+	for t in added 'types'
+		if not types.contains(t) then types.push(t)
+	end 'types'
+end 'addTypesOnce'
+
+// WayBefore is what a walk had found of a type before it entered a part of that type.
 type WayBefore
 	var hangs as bool
-	var number as Count
-	var cutAt as table.Places
-	var met as TypeIDList
+	var found as FoundPast
 
-	static function make(hangs bool, number Count, consumes cutAt table.Places, consumes met TypeIDList) returns Self
-		return Self{hangs: hangs, number: number, cutAt: cutAt, met: met}
+	static function make(hangs bool, consumes found FoundPast) returns Self
+		return Self{hangs: hangs, found: found}
 	end 'make'
 end 'WayBefore'
 

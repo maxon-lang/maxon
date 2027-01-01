@@ -1,0 +1,55 @@
+// A type that nests without end by promises has no drop, so an argument of it that an async call may drop is refused, also where a
+// part before the one that nests, here a type with a destructor, lacks the drop for a reason of its own.
+typealias Small = int(0 to 10)
+
+type Closing
+	var n as Small
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	export function close(destructs self)
+		print("closed\n")
+	end 'close'
+end 'Closing'
+
+union Nest uses T
+	leaf(item T)
+	done(closing Closing)
+	node(next Promise with (Nest with (Array with T)))
+end 'Nest'
+
+typealias SmallNest = Nest with Small
+
+function wait(consumes nest Nest with Small) returns Nest with Small
+	return nest
+end 'wait'
+
+function ofAsync() returns Nest with Small
+	return await async wait(SmallNest.leaf(3))
+end 'ofAsync'
+
+function deeper(consumes nest Nest with (Array with Small))
+	match consumes nest 'nest'
+		leaf(item) then print("inner {item.count()}\n")
+		done(closing) then closing.close()
+		node(next) then deepest(next)
+	end 'nest'
+end 'deeper'
+
+function deepest(consumes next Promise with (Nest with (Array with (Array with Small))))
+	panic("deep")
+end 'deepest'
+
+function main() returns ExitCode
+	match consumes ofAsync() 'nest'
+		leaf(item) then print("leaf {item}\n")
+		done(closing) then closing.close()
+		node(next) then deeper(await next)
+	end 'nest'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3184 at 30:15 containing a cancel of `async wait(…)` before the coroutine starts drops the argument for 'nest', but 'Nest with Small' cannot be dropped ('Nest with Small' holds 'Promise with (Nest with (Array with Small))' in the payload 'next' of its case 'node'; 'Promise with (Nest with (Array with Small))' holds 'Nest with (Array with Small)' as its result; 'Nest with (Array with Small)' holds the same over a larger type again, and so on without end); have it hold 'Nest with T', over its own type parameters, instead, or take each value of it apart, so that none is dropped

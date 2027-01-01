@@ -207,14 +207,28 @@ export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSe
 end 'lacksCap'
 
 // lackPastBounds is lacking, or where that ends at a type parameter without a bound, what the type lacks need for with every
-// parameter bounded, which a bound would not mend.
-function lackPastBounds(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, lacking LackInfo) returns LackInfo
-	if not lacking.unbounded() or lacking.stepCount() == 1 then return lacking.clone()
+// parameter bounded, which a bound would not mend. An instance over type parameters lacks what its generic does over its own, so
+// that one is asked first, whose answer every function that names such an instance shares.
+function lackPastBounds(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, consumes lacking LackInfo) returns LackInfo
+	if not lacking.unbounded() or lacking.stepCount() == 1 then return lacking
+	let t = lacking.stepAt(0).owner
 	search.assumesBounds = true
-	let other = partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: lacking.stepAt(0).owner)
+	var other = LackInfo.ok()
+	if not overParamsAlone(ms.types, reads: p.types, t: t) or lacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: originOf(ms.types, reads: p.types, t: t)).missing 'asked'
+		other = partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+	end 'asked'
 	search.assumesBounds = false
-	return other if other.missing else lacking.clone()
+	return other if other.missing else lacking
 end 'lackPastBounds'
+
+// overParamsAlone is whether t is a record or a union whose type arguments are type parameters.
+function overParamsAlone(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if not hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.record) and not hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.unionTy) then return false
+	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'args'
+		if not hasTypeKind(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), kind: TypeKind.typeParam) then return false
+	end 'args'
+	return true
+end 'overParamsAlone'
 
 // lacksWithin is the walk of lacksCap. Every drop that a body or a declaration makes is allowed by it, or refused, so it is the
 // one walk that meets a type which nests without end by promises: it refuses such a type where it comes to a second instance
@@ -233,12 +247,13 @@ function lacksWithin(p Project, mutates ms ModuleState, mutates search CapSearch
 		copyable gives "C"
 		droppable gives "D"
 		droppableButOwners gives "O"
+		endingDrop gives "E"
 		oneOwner gives "M"
 		noDestructor gives "N"
 		boundedNoDestructor gives "B"
 	end 'tag'
 	if search.walk.cuts(t) then return LackInfo.ok()
-	let key = "{capTag}{"+" if search.assumesBounds else ""}|{t}|{boundedFn}"
+	let key = "{capTag}|{t}|{"assumed" if search.assumesBounds else "{boundedFn}"}"
 	let outermost = search.walk.isEmpty()
 	if let hitSlot = try search.known.find(key) 'foundHit'
 		if outermost or search.known.valueAt(hitSlot).everywhere then return search.known.valueAt(hitSlot).info.clone()
@@ -311,6 +326,7 @@ function paramLacks(p Project, ms ModuleState, boundedFn BoundsInForce, need Cap
 		droppable or
 		droppableButOwners gives boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: false)
 		oneOwner or
+		endingDrop or
 		noDestructor gives LackInfo.ok()
 		// `sendable` admits no type with a destructor (E3215).
 		boundedNoDestructor gives LackInfo.ok() if isSendableBoundParam(ms.types, reads: p.types, t: t) else boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: false)
