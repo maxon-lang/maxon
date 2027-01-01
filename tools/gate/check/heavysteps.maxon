@@ -1,0 +1,57 @@
+// The steps of a plan that need much memory, each with the most that all its processes held committed at once where it was
+// measured, with as many processors as the gate takes by itself. A step with no row is light: its peak is under 1 GB.
+
+// PeakTenths is a peak in tenths of a GB, rounded up.
+typealias PeakTenths = int(10 to 1280)
+
+let tenthsPerGigabyte = 10 as ByteCount
+
+let gigabyte = 1073741824 as ByteCount
+
+type HeavyStep
+	var name as String
+	var tenths as PeakTenths
+
+	static function make(name String, tenths PeakTenths) returns HeavyStep
+		return HeavyStep{name: name.clone(), tenths: tenths}
+	end 'make'
+
+	function peak() returns ByteCount
+		return (tenths as ByteCount) * gigabyte / tenthsPerGigabyte
+	end 'peak'
+end 'HeavyStep'
+
+typealias HeavySteps = Array with HeavyStep
+
+function heavySteps() returns HeavySteps
+	var rows = HeavySteps.create(0)
+	rows.push(HeavyStep.make(compilerThroughC1Step, tenths: 28))
+	rows.push(HeavyStep.make(chainStepName, tenths: 20))
+	rows.push(HeavyStep.make(suites.developmentBuildStep, tenths: 26))
+	rows.push(HeavyStep.make(suites.compilerTree().lintStep(), tenths: 31))
+	rows.push(HeavyStep.make(suites.lintSupportFilesStep, tenths: 49))
+	rows.push(HeavyStep.make(suites.duplicationLedgerStep, tenths: 18))
+	rows.push(HeavyStep.make(suites.layersStep, tenths: 24))
+	rows.push(HeavyStep.make(suites.sourceTestsStep, tenths: 33))
+	rows.push(HeavyStep.make(suites.interpRootsStep, tenths: 27))
+	rows.push(HeavyStep.make(suites.serverHarnessStep, tenths: 14))
+	rows.push(HeavyStep.make(CaseStep.corpus.name(), tenths: 16))
+	rows.push(HeavyStep.make(CaseStep.testFiles.name(), tenths: 45))
+	rows.push(HeavyStep.make(CaseStep.specs.name(), tenths: 28))
+	rows.push(HeavyStep.make(CaseStep.otherTargets.name(), tenths: 11))
+	rows.push(HeavyStep.make(debugInfoStep, tenths: 45))
+	return rows
+end 'heavySteps'
+
+// StepWeight is what a step asks of the machine's memory.
+union StepWeight
+	light
+	heavy(peak ByteCount)
+end 'StepWeight'
+
+function weightOf(step String) returns StepWeight
+	for row in heavySteps() 'rows'
+		if row.name == step then return StepWeight.heavy(row.peak())
+	end 'rows'
+	return StepWeight.light
+end 'weightOf'

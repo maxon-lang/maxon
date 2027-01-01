@@ -1,0 +1,205 @@
+// When a heavy step of a plan may start (heavysteps.maxon). A plan has one keeper, which every heavy step asks before it
+// starts and tells when it has ended, whether it runs in turn or beside. The keeper admits a step at once where no other
+// heavy step runs, so no step waits for what cannot come, and else where what the system has left, less a reserve, covers the
+// step's peak and what the running ones have still to take. Steps that wait are admitted in the order they asked.
+//
+// The keeper reads nothing itself: the reading is a value handed in, and what a service's message may call of one may not run
+// a program, which a reading of this machine does. A coroutine of the plan (readMemory) takes the readings, when a step that
+// asks or ends calls for one, and at a slow pace while a step waits.
+
+// lookPaceMs is how often the memory is read again for a step that waits, since it changes by itself.
+let lookPaceMs = 3000 as Milliseconds
+
+// A fifth of the machine's memory is no second heavy step's to take: other programs of the machine need it, and a machine
+// that runs low ends what runs, or pages.
+let reservedPartOfMachine = 5 as ByteCount
+
+// MemoryReading is what one look at the system gives.
+export union MemoryReading
+	unread
+	// left is what the system can still give, held what the processes of this gate have of it, and machine the memory that the
+	// machine has.
+	read(left ByteCount, held ByteCount, machine ByteCount)
+
+	// covers is whether a step of the peak fits, with the reserve kept, beside running steps whose peaks sum to running. A
+	// system that gives no reading refuses nothing.
+	function covers(peak ByteCount, running ByteCount) returns bool
+		return match self 'reading'
+			unread gives true
+			read(left, held, machine) gives left >= bytesSum(machine / reservedPartOfMachine, more: bytesSum(peak, more: running - held if running > held else 0))
+		end 'reading'
+	end 'covers'
+end 'MemoryReading'
+
+export interface SystemMemory
+	function reading(mutates self) returns MemoryReading
+end 'SystemMemory'
+
+function bytesSum(bytes ByteCount, more ByteCount) returns ByteCount
+	return try bytes + more otherwise panic("check: more memory than bytes count")
+end 'bytesSum'
+
+// Admission is how a heavy step's turn came.
+enum Admission
+	atOnce
+	afterWaiting
+	// letGo is the turn of a step whose plan was cut: it starts nothing.
+	letGo
+end 'Admission'
+
+typealias AdmissionReply = Reply with Admission
+
+typealias AdmissionReplies = Array with AdmissionReply
+
+typealias LookReplies = Array with Reply with bool
+
+// AskedStep is a heavy step that waits or runs. waited is whether a reading has found no room for it, or for one before it.
+type AskedStep
+	var name as String
+	var peak as ByteCount
+	var waited as bool
+
+	static function make(consumes name String, peak ByteCount) returns AskedStep
+		return AskedStep{name: name, peak: peak, waited: false}
+	end 'make'
+end 'AskedStep'
+
+typealias AskedSteps = Array with AskedStep
+
+service MemoryKeeper has stopPolicy Drain
+	var running as AskedSteps
+	// queued are those that wait, and replies their answers, in the order they asked.
+	var queued as AskedSteps
+	var replies as AdmissionReplies
+	var isCut as bool
+	// lookers is the pending question of the reader of the memory, and lookDue whether a step has asked or ended since it was
+	// last answered.
+	var lookers as LookReplies
+	var lookDue as bool
+	var isClosed as bool
+
+	static function create() returns Self
+		return Self{running: AskedSteps.create(0), queued: AskedSteps.create(0), replies: AdmissionReplies.create(0), isCut: false, lookers: LookReplies.create(0), lookDue: false, isClosed: false}
+	end 'create'
+
+	export function asked(mutates self, consumes name String, peak ByteCount) returns Admission throws ReplyStopped
+		let pending = reply.later()
+		if self.isCut 'cut'
+			pending.answer(Admission.letGo)
+			return
+		end 'cut'
+		if self.running.count() == 0 'alone'
+			self.running.push(AskedStep.make(name, peak: peak))
+			pending.answer(Admission.atOnce)
+			return
+		end 'alone'
+		self.queued.push(AskedStep.make(name, peak: peak))
+		self.replies.push(pending)
+		self.lookDue = true
+		self.answerLooker()
+		return
+	end 'asked'
+
+	export function ended(mutates self, name String)
+		for (i, step) in self.running.clone().enumerated() 'running'
+			if step.name != name then continue 'running'
+			_ = try self.running.remove(i) otherwise panic("check: an ended step is gone")
+			break 'running'
+		end 'running'
+		if self.running.count() == 0 and self.queued.count() > 0 then self.admitHead()
+		self.lookDue = true
+		self.answerLooker()
+	end 'ended'
+
+	// looked admits the steps that the reading has room for, from the head of those that wait.
+	export function looked(mutates self, reading MemoryReading)
+		while self.queued.count() > 0 'queued'
+			let head = self.queued.get(0).clone()
+			var taking = 0 as ByteCount
+			for step in self.running 'running'
+				taking = bytesSum(taking, more: step.peak)
+			end 'running'
+			if self.running.count() > 0 and not reading.covers(head.peak, running: taking) then break 'queued'
+			self.admitHead()
+		end 'queued'
+		for i in 0 upto self.queued.count() 'held'
+			var step = self.queued.get(i).clone()
+			step.waited = true
+			self.queued.set(i, value: step)
+		end 'held'
+	end 'looked'
+
+	export function isWaiting() returns bool
+		return self.queued.count() > 0
+	end 'isWaiting'
+
+	// nextLook is answered true once the memory is to be read for a step that waits, and false once the plan has ended.
+	export function nextLook(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.lookers.push(pending)
+		self.answerLooker()
+		return
+	end 'nextLook'
+
+	// cut lets every step that waits go, and admits none from then on. Its answer says that it has.
+	export function cut(mutates self) returns bool
+		self.isCut = true
+		while self.replies.count() > 0 'waiting'
+			let pending = self.replies.pop()
+			pending.answer(Admission.letGo)
+		end 'waiting'
+		self.queued.clear()
+		return true
+	end 'cut'
+
+	export function wasCut() returns bool
+		return self.isCut
+	end 'wasCut'
+
+	export function close(mutates self)
+		self.isClosed = true
+		self.answerLooker()
+	end 'close'
+
+	function admitHead(mutates self)
+		let step = try self.queued.remove(0) otherwise panic("check: a step that waits is gone")
+		let pending = try self.replies.remove(0) otherwise panic("check: a step that waits has no answer to give")
+		let admission = Admission.afterWaiting if step.waited else Admission.atOnce
+		self.running.push(step)
+		pending.answer(admission)
+	end 'admitHead'
+
+	function answerLooker(mutates self)
+		if self.lookers.count() == 0 then return
+		if not self.isClosed and (not self.lookDue or self.queued.count() == 0) then return
+		self.lookDue = false
+		let pending = self.lookers.pop()
+		pending.answer(not self.isClosed)
+	end 'answerLooker'
+end 'MemoryKeeper'
+
+function nextLookOf(consumes keeper MemoryKeeper.handle) returns bool
+	return try await keeper.nextLook() otherwise panic("check: the keeper of the memory has stopped")
+end 'nextLookOf'
+
+// lookedFor reads the memory and tells the keeper what it read.
+function lookedFor(keeper MemoryKeeper.handle, mutates memory S) uses S where S implements SystemMemory
+	let reading = memory.reading()
+	try keeper.looked(reading) otherwise panic("check: the keeper of the memory has stopped")
+end 'lookedFor'
+
+// readMemory is the coroutine of a plan that takes its keeper's readings, until the keeper is closed.
+function readMemory(consumes keeper MemoryKeeper.handle, consumes memory S, pace Milliseconds) uses S returns bool where S implements SystemMemory, S implements Droppable
+	var own = memory
+	while true 'reading'
+		var waits = Waits.create(0)
+		waits.push(async nextLookOf(keeper.clone()))
+		while not endsWithin(waits, interval: pace) 'paced'
+			let waiting = try await keeper.isWaiting() otherwise panic("check: the keeper of the memory has stopped")
+			if waiting then lookedFor(keeper, memory: own)
+		end 'paced'
+		let more = try waits.remove(0) otherwise panic("check: the reader of the memory waits for nothing")
+		if not await more then return true
+		lookedFor(keeper, memory: own)
+	end 'reading'
+end 'readMemory'

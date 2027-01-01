@@ -1822,9 +1822,12 @@ export type Times
 	// notes is whether the record of the machine's lock names the step that these times are in, which is one step's to take: a
 	// step that runs beside others leaves it.
 	var notes as bool
+	// waiters are the steps that waited for memory before they started, which no step's time holds, and waits how long.
+	var waiters as StringArray
+	var waits as Spans
 
 	export static function create() returns Times
-		return Times{names: StringArray.create(0), lanes: StringArray.create(0), phases: StringArray.create(0), spans: Spans.create(0), counted: Spans.create(0), busies: Busies.create(0), notes: true}
+		return Times{names: StringArray.create(0), lanes: StringArray.create(0), phases: StringArray.create(0), spans: Spans.create(0), counted: Spans.create(0), busies: Busies.create(0), notes: true, waiters: StringArray.create(0), waits: Spans.create(0)}
 	end 'create'
 
 	// beside are the times of a step that runs beside others.
@@ -1873,8 +1876,32 @@ export type Times
 		end 'verdict'
 	end 'ended'
 
+	// waitedForMemory keeps and says how long the step waited for memory before it started.
+	export function waitedForMemory(mutates self, name String, span sys.Nanos)
+		waiters.push(name.clone())
+		waits.push(span)
+		print("{name} waited {secondsText(span).trim()} for memory\n")
+	end 'waitedForMemory'
+
+	// memoryWaitTexts are the steps that waited for memory, each with how long.
+	export function memoryWaitTexts() returns StringArray
+		var texts = StringArray.create(0)
+		for (i, name) in waiters.enumerated() 'waiters'
+			texts.push("{name} {secondsText(try waits.get(i as Count) otherwise panic("gate: a wait has no span")).trim()}")
+		end 'waiters'
+		return texts
+	end 'memoryWaitTexts'
+
+	function addWaits(mutates self, other Times)
+		for (i, name) in other.waiters.enumerated() 'waiters'
+			waiters.push(name.clone())
+			waits.push(try other.waits.get(i as Count) otherwise panic("gate: a wait has no span"))
+		end 'waiters'
+	end 'addWaits'
+
 	// addAll keeps the times of another table's steps too.
 	export function addAll(mutates self, other Times)
+		self.addWaits(other)
 		for (i, name) in other.names.enumerated() 'steps'
 			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: try other.counted.get(i as Count) otherwise 0, busy: try other.busies.get(i as Count) otherwise CpuTimeReading.unavailable)
 		end 'steps'
@@ -1883,6 +1910,7 @@ export type Times
 	// addBeside keeps the time of a step that ran beside others, which adds to the total the time that the gate waited for it once
 	// it had no other step to run.
 	export function addBeside(mutates self, other Times, waited sys.Nanos)
+		self.addWaits(other)
 		var added = waited
 		for (i, name) in other.names.enumerated() 'steps'
 			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: added, busy: try other.busies.get(i as Count) otherwise CpuTimeReading.unavailable)
@@ -1936,6 +1964,8 @@ export type Times
 		end 'each'
 		print("gate time: total {minutesText(total)} min; slowest: {self.slowestText(", ")}\n")
 		print("step times (s, with the processors used of {Scheduler.machineCpuCount()}): {each.joined(separator: "; ")}\n")
+		let waited = self.memoryWaitTexts()
+		if waited.count() > 0 then print("waited for memory before starting: {waited.joined(separator: ", ")}\n")
 	end 'printSummary'
 
 	// printTable prints the steps, the longest first, and the time since the run began, then the lanes and the phases.

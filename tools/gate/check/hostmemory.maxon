@@ -1,0 +1,190 @@
+// The keeper's reading of this machine: what the system can still give, what the processes of this gate, this one and all
+// below it, hold of it, and the memory that the machine has. Windows counts commit, whose limit ends a process that asks past it; Linux and macOS count the memory
+// that the processes hold resident.
+
+let kilobyte = 1024 as ByteCount
+
+// macReclaimedPages are the counts of vm_stat whose pages a program that asks can have.
+let macReclaimedPages = ["Pages free", "Pages inactive", "Pages purgeable"]
+
+// ProcessBytes is what one process holds.
+type ProcessBytes
+	var pid as Count
+	var bytes as ByteCount
+
+	static function make(pid Count, bytes ByteCount) returns ProcessBytes
+		return ProcessBytes{pid: pid, bytes: bytes}
+	end 'make'
+end 'ProcessBytes'
+
+typealias ProcessesBytes = Array with ProcessBytes
+
+// heldBy is what the process own and those below it hold together.
+function heldBy(own Count, processes ProcessesBytes, parents sys.Parents) returns ByteCount
+	var held = 0 as ByteCount
+	for process in processes 'processes'
+		if process.pid != own and not sys.descendsFrom(process.pid, ancestor: own, parents: parents) then continue 'processes'
+		held = bytesSum(held, more: process.bytes)
+	end 'processes'
+	return held
+end 'heldBy'
+
+function ofKilobytes(text String) returns ByteCount throws Miss
+	let kilobytes = try ByteCount.fromString(text) otherwise throw Miss.notFound
+	return try kilobytes * kilobyte otherwise panic("check: more memory than bytes count")
+end 'ofKilobytes'
+
+// windowsReading reads what the script of windowsListing printed: `left <KB>`, `machine <KB>`, `self <pid>` of the script's own
+// process, whose memory is no part of the gate's, and `<pid> <bytes>` for each process of the machine.
+function windowsReading(output String, parents sys.Parents, own Count) returns MemoryReading
+	var left = BytesFound.none
+	var machine = BytesFound.none
+	var script = ScriptFound.none
+	var processes = ProcessesBytes.create(0)
+	for line in output.split("\n") 'lines'
+		let words = line.splitOn()
+		if words.count() != 2 then continue 'lines'
+		let first = words.get(0)
+		let second = words.get(1)
+		if first == "left" 'left'
+			left = BytesFound.bytes(try ofKilobytes(second) otherwise return MemoryReading.unread)
+		end 'left' else if first == "machine" 'machine'
+			machine = BytesFound.bytes(try ofKilobytes(second) otherwise return MemoryReading.unread)
+		end 'machine' else if first == "self" 'script'
+			script = ScriptFound.pid(try Count.fromString(second) otherwise return MemoryReading.unread)
+		end 'script' else 'process'
+			let pid = try Count.fromString(first) otherwise continue 'lines'
+			let bytes = try ByteCount.fromString(second) otherwise continue 'lines'
+			processes.push(ProcessBytes.make(pid, bytes: bytes))
+		end 'process'
+	end 'lines'
+	var read = ProcessesBytes.create(0)
+	for process in processes 'processes'
+		let isScript = match script 'script'
+			pid(of) gives of == process.pid
+			none gives false
+		end 'script'
+		if not isScript then read.push(process.clone())
+	end 'processes'
+	let leftBytes = try left.value() otherwise return MemoryReading.unread
+	let machineBytes = try machine.value() otherwise return MemoryReading.unread
+	return MemoryReading.read(leftBytes, held: heldBy(own, processes: read, parents: parents), machine: machineBytes)
+end 'windowsReading'
+
+union BytesFound
+	none
+	bytes(found ByteCount)
+
+	function value() returns ByteCount throws Miss
+		match self 'found'
+			bytes(found) then return found
+			none then throw Miss.notFound
+		end 'found'
+	end 'value'
+end 'BytesFound'
+
+union ScriptFound
+	none
+	pid(of Count)
+end 'ScriptFound'
+
+// meminfoBytes is a field of /proc/meminfo, in bytes.
+function meminfoBytes(meminfo String, field String) returns ByteCount throws Miss
+	for line in meminfo.split("\n") 'lines'
+		let words = line.splitOn()
+		if words.count() < 2 or words.get(0) != field then continue 'lines'
+		return try ofKilobytes(words.get(1))
+	end 'lines'
+	throw Miss.notFound
+end 'meminfoBytes'
+
+// macLeft is the free, inactive and purgeable pages of vm_stat, in bytes, its first line naming the size of a page.
+function macLeft(vmStat String) returns ByteCount throws Miss
+	let lines = vmStat.split("\n")
+	let heading = try lines.get(0) otherwise throw Miss.notFound
+	let sizeText = try heading.cutSuffix(" bytes)") otherwise throw Miss.notFound
+	let words = sizeText.splitOn()
+	let pageSize = try ByteCount.fromString(try words.get(words.count() - 1) otherwise "") otherwise throw Miss.notFound
+	var pages = 0 as ByteCount
+	var counted = 0 as Count
+	for line in lines 'lines'
+		let parts = line.split(":")
+		if parts.count() != 2 or not macReclaimedPages.contains(parts.get(0)) then continue 'lines'
+		let text = parts.get(1).replace(".", with: "").trim().clone()
+		pages = bytesSum(pages, more: try ByteCount.fromString(text) otherwise throw Miss.notFound)
+		counted = try counted + 1 otherwise panic("check: more page counts than a count holds")
+	end 'lines'
+	if counted != macReclaimedPages.count() then throw Miss.notFound
+	return try pages * pageSize otherwise panic("check: more memory than bytes count")
+end 'macLeft'
+
+#if os(Windows) or os(macOS)
+	// Far above what a reading takes: a busy machine, whose memory is what matters, is slow to start a program, and a reading
+	// given up lets every step that waits start.
+	let readDeadlineMs = 30000 as WaitDeadlineMs
+
+	function readOutput(name String, args StringArray) returns String throws Miss
+		let out = try sys.ranWithin(".", env: sys.noEnvironment(), name: name, args: args, deadline: readDeadlineMs) otherwise throw Miss.notFound
+		if not out.succeeded then throw Miss.notFound
+		return out.standardOutput.clone()
+	end 'readOutput'
+#endif
+
+#if os(Windows)
+	function windowsListing() returns String throws Miss
+		let script = "$os = Get-CimInstance -ClassName Win32_OperatingSystem -Property FreeVirtualMemory, TotalVisibleMemorySize; \"left $($os.FreeVirtualMemory)\"; \"machine $($os.TotalVisibleMemorySize)\"; \"self $PID\"; foreach ($p in [Diagnostics.Process]::GetProcesses()) \{ \"$($p.Id) $($p.PrivateMemorySize64)\" \}"
+		return try readOutput("powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", script])
+	end 'windowsListing'
+#endif
+
+#if os(Linux) or os(macOS)
+	// residentReading is the reading of a system whose processes the library gives with what they hold.
+	function residentReading(left ByteCount, machine ByteCount) returns MemoryReading
+		let listed = try Process.list() otherwise return MemoryReading.unread
+		var processes = ProcessesBytes.create(0)
+		for entry in listed 'entries'
+			match entry.resident() 'resident'
+				value(bytes) then processes.push(ProcessBytes.make(entry.pid as Count, bytes: bytes))
+				unsupported or
+				denied or
+				ended then continue 'entries'
+			end 'resident'
+		end 'entries'
+		return MemoryReading.read(left, held: heldBy(Process.id() as Count, processes: processes, parents: sys.parentsOf(listed)), machine: machine)
+	end 'residentReading'
+#endif
+
+function hostReading() returns MemoryReading
+	#if os(Windows)
+		let output = try windowsListing() otherwise return MemoryReading.unread
+		// Listed after the script, so that a process it names has its parents here unless it has ended.
+		let listed = try Process.list() otherwise return MemoryReading.unread
+		return windowsReading(output, parents: sys.parentsOf(listed), own: Process.id() as Count)
+	#endif
+	#if os(Linux)
+		let meminfo = try sys.readText("/proc/meminfo") otherwise return MemoryReading.unread
+		let left = try meminfoBytes(meminfo, field: "MemAvailable:") otherwise return MemoryReading.unread
+		let machine = try meminfoBytes(meminfo, field: "MemTotal:") otherwise return MemoryReading.unread
+		return residentReading(left, machine: machine)
+	#endif
+	#if os(macOS)
+		let vmStat = try readOutput("/usr/bin/vm_stat", args: StringArray.create(0)) otherwise return MemoryReading.unread
+		let left = try macLeft(vmStat) otherwise return MemoryReading.unread
+		let memsize = try readOutput("/usr/sbin/sysctl", args: ["-n", "hw.memsize"]) otherwise return MemoryReading.unread
+		let machine = try ByteCount.fromString(memsize.trim()) otherwise return MemoryReading.unread
+		return residentReading(left, machine: machine)
+	#endif
+	#if os(Wasi)
+		return MemoryReading.unread
+	#endif
+end 'hostReading'
+
+export type HostMemory implements SystemMemory
+	export static function make() returns HostMemory
+		return HostMemory{}
+	end 'make'
+
+	export function reading(mutates self) returns MemoryReading
+		return hostReading()
+	end 'reading'
+end 'HostMemory'

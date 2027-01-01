@@ -1061,10 +1061,21 @@ The focused gate stops at the first step that fails, so it runs the quick steps 
 
 **Six project-wide checks** (`projectWideSteps` in `tools/gate/check/focused.maxon`) are of every landing, an earlier one of a task too, each where the change touches
 what it reads: `site pages`, `CI workflows`, `lint maxon-bin`, the duplication ledger, `layers` and `source tests`. The first two read files alone and run in their place, before the compiler is
-built. **The other four run beside the other steps**: they start once the compiler is built, run beside each other and beside the steps that follow, and are waited for
+built. **The other four run beside the other steps**: they start once the compiler is built, a heavy one as the memory allows (below), run beside each other and beside the steps that follow, and are waited for
 before `debug info`, `maxon-dev builds` and `compiler reproduces itself`, or at the end. A failure of one stops no step that runs beside it: it is reported with those of the other steps, and
 stops the run before those two. Each prints its time when it ends, and the time of a landing's steps counts for it only what the gate waited for it once it had no other
 step to run.
+
+**A heavy step starts only while the system has the memory for it.** `tools/gate/check/heavysteps.maxon` lists the steps whose
+processes hold 1 GB or more at once, each with its measured peak; every other step is light and starts in its turn. A heavy
+step, in turn or beside, asks the plan's keeper (`keeper.maxon`) before it starts. With no other heavy step running it starts at
+once, whatever is left. Else it starts once what the system has left, less a reserve of one fifth of the machine's memory that
+other programs need, covers its peak and what the running heavy steps are still to take (the sum of their peaks less what the
+gate's processes hold). Steps that wait start in the order they asked, and the memory is read again when a heavy step ends and
+every few seconds. What is left is, on Windows, the commit limit less the charge, on Linux `MemAvailable`, and on macOS the
+free, inactive and purgeable pages; the machine's memory is `TotalVisibleMemorySize`, `MemTotal` and `hw.memsize`. A system
+that gives no reading holds nothing back. A step that waited is said so as it starts (`<step> waited <time> s for memory`) and again after the step times, and the wait is no part
+of its time. The full gate runs its steps one at a time and asks nothing.
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
 only where its paths would pass a command line's length on Windows): `corpus cases` is `corpus <cases> --verify-ir --debug-info` on the host, then

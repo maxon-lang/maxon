@@ -121,11 +121,34 @@ end 'BesideRun'
 
 typealias BesidePromises = Array with Promise with BesideRun
 
+// ranAdmitted runs the step, a heavy one once the keeper of the memory has admitted it, and tells the keeper of its end. One
+// whose plan was cut meanwhile starts nothing, and passes, the plan having failed already.
+function ranAdmitted(mutates runner R, step PlanStep, index Count, candidates Candidates, mutates times suites.Times, keeper MemoryKeeper.handle) uses R returns sys.StepVerdict where R implements StepRunner
+	var peak = 0 as ByteCount
+	match weightOf(step.name) 'weight'
+		light then return runner.runStep(step, index: index, candidates: candidates, times: times)
+		heavy(measured) then peak = measured
+	end 'weight'
+	let asked = sys.now()
+	let admission = try await keeper.asked(step.name.clone(), peak: peak) otherwise panic("check: the keeper of the memory has stopped")
+	match admission 'turn'
+		atOnce then break
+		afterWaiting then times.waitedForMemory(step.name, span: sys.since(asked))
+		letGo then return sys.StepVerdict.passed
+	end 'turn'
+	// A cut may have come between the admission and here, its processes ended before this step had any.
+	let cut = try await keeper.wasCut() otherwise panic("check: the keeper of the memory has stopped")
+	if cut then return sys.StepVerdict.passed
+	let verdict = runner.runStep(step, index: index, candidates: candidates, times: times)
+	try keeper.ended(step.name.clone()) otherwise panic("check: the keeper of the memory has stopped")
+	return verdict
+end 'ranAdmitted'
+
 // ranBeside is the coroutine of one of them.
-function ranBeside(consumes runner R, consumes step PlanStep, index Count, consumes candidates Candidates) uses R returns BesideRun where R implements StepRunner, R implements Droppable
+function ranBeside(consumes runner R, consumes step PlanStep, index Count, consumes candidates Candidates, consumes keeper MemoryKeeper.handle) uses R returns BesideRun where R implements StepRunner, R implements Droppable
 	var own = runner
 	var times = suites.Times.beside()
-	let verdict = own.runStep(step, index: index, candidates: candidates, times: times)
+	let verdict = ranAdmitted(own, step: step, index: index, candidates: candidates, times: times, keeper: keeper)
 	return BesideRun.make(verdict, times: times)
 end 'ranBeside'
 
@@ -137,9 +160,11 @@ type Besides
 	var started as bool
 	// dropped names those that were cut.
 	var dropped as StringArray
+	// keeper is the plan's keeper of the memory, which the steps in turn ask too.
+	var keeper as MemoryKeeper.handle
 
-	static function create() returns Besides
-		return Besides{names: StringArray.create(0), runs: BesidePromises.create(0), started: false, dropped: StringArray.create(0)}
+	static function create(consumes keeper MemoryKeeper.handle) returns Besides
+		return Besides{names: StringArray.create(0), runs: BesidePromises.create(0), started: false, dropped: StringArray.create(0), keeper: keeper}
 	end 'create'
 
 	// start starts them, once.
@@ -149,12 +174,14 @@ type Besides
 		for (i, step) in steps.enumerated() 'steps'
 			if step.turn != StepTurn.beside then continue 'steps'
 			names.push(step.name.clone())
-			runs.push(async ranBeside(runner.clone(), step: step.clone(), index: i as Count, candidates: candidates.clone()))
+			runs.push(async ranBeside(runner.clone(), step: step.clone(), index: i as Count, candidates: candidates.clone(), keeper: keeper.clone()))
 		end 'steps'
 	end 'start'
 
-	// cut asks each that has not ended to end early, and drops what it then gives: its processes are ended next.
+	// cut lets the steps that wait for memory go unstarted, then asks each that has not ended to end early, and drops what it
+	// then gives: its processes are ended next.
 	function cut(mutates self)
+		_ = try await keeper.cut() otherwise panic("check: the keeper of the memory has stopped")
 		for (i, running) in runs.enumerated() 'unended'
 			if running.isComplete() then continue 'unended'
 			running.requestCancel()
@@ -222,9 +249,20 @@ function runInTurn(steps PlanSteps, candidates Candidates, mutates runner R, mut
 	if failures.count() == 0 then besides.start(steps, candidates: candidates, runner: runner)
 end 'runInTurn'
 
-export function runStepPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G) uses R, G returns sys.StepVerdict where R implements StepRunner, R implements Copyable, R implements Droppable, G implements StepGuard
+// runStepPlan runs the plan, its heavy steps as the memory that the system has lets them run (keeper.maxon).
+export function runStepPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G, consumes memory S, pace Milliseconds = lookPaceMs) uses R, G, S returns sys.StepVerdict where R implements StepRunner, R implements Copyable, R implements Droppable, G implements StepGuard, S implements SystemMemory, S implements Droppable
+	let keeper = spawn MemoryKeeper.create()
+	let reader = async readMemory(keeper.handle.clone(), memory: memory, pace: pace)
+	let verdict = ranPlan(steps, candidates: candidates, runner: runner, times: times, guard: guard, keeper: keeper.handle.clone())
+	try keeper.close() otherwise panic("check: the keeper of the memory has stopped")
+	_ = await reader
+	keeper.stop()
+	return verdict
+end 'runStepPlan'
+
+function ranPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G, consumes keeper MemoryKeeper.handle) uses R, G returns sys.StepVerdict where R implements StepRunner, R implements Copyable, R implements Droppable, G implements StepGuard
 	var failures = FailedSteps.create(0)
-	var besides = Besides.create()
+	var besides = Besides.create(keeper)
 	try runInTurn(steps, candidates: candidates, runner: runner, times: times, guard: guard, besides: besides, failures: failures) otherwise (refusal) 'stopped'
 		besides.cut()
 		sys.endStartedProcesses()
@@ -241,4 +279,4 @@ export function runStepPlan(steps PlanSteps, candidates Candidates, mutates runn
 	besides.join(failures, times: times)
 	if failures.count() > 0 then return combinedFailure(failures)
 	return sys.StepVerdict.passed
-end 'runStepPlan'
+end 'ranPlan'

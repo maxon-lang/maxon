@@ -195,7 +195,9 @@ Only its last landing is a substantial one:
   target, and `server harness` runs for a changed source of the server tests. Six checks of the project run too, as on every
   landing, each where the change touches what it reads: `site pages` and `CI workflows`, before the compiler is built, then `lint maxon-bin` (with
   its tests), `duplication ledger`, `layers` (`maxon-bin/resolve/layers.maxtest`) and `source tests` (the tests that read the
-  compiler's sources), beside each other and beside the case steps.
+  compiler's sources), beside each other and beside the case steps. A heavy step, beside or in turn, starts beside another
+  only while the system has the memory for it with a fifth of the machine's kept free, and says how long it waited
+  (docs/COMPILER.md, "A heavy step starts only while").
   It runs no other lint, no waits ledger, no other step, compares no self compile time, and gets
   no review. Its line says `an earlier landing of its task`: keep the commit it names.
 - **The last landing is `gate land --completes=<commit>,...`**, with every commit that the task's earlier landings put on main. Its

@@ -130,8 +130,10 @@ end 'watched'
 // ranWatched runs a step with a coroutine asking the guard meanwhile, and throws where that refused.
 function ranWatched(mutates runner R, step PlanStep, index Count, candidates Candidates, mutates times suites.Times, mutates guard G, mutates besides Besides, interval Milliseconds) uses R, G returns sys.StepVerdict throws Refusal where R implements StepRunner, G implements StepGuard
 	let ended = spawn Latch.create()
+	let keeper = besides.keeper.clone()
 	let watching = async watched(guard, besides: besides, ended: ended.handle, interval: interval, name: step.name)
-	let verdict = runner.runStep(step, index: index, candidates: candidates, times: times)
+	// A step that waits for memory is watched as one that runs is, so a refusal meanwhile lets it go.
+	let verdict = ranAdmitted(runner, step: step, index: index, candidates: candidates, times: times, keeper: keeper)
 	openLatch(ended.handle)
 	let watch = await watching
 	ended.stop()
@@ -144,7 +146,7 @@ end 'ranWatched'
 // ranGuarded runs a step in turn, the guard asked meanwhile at its pace, and throws where it refuses then.
 function ranGuarded(mutates runner R, step PlanStep, index Count, candidates Candidates, mutates times suites.Times, mutates guard G, mutates besides Besides) uses R, G returns sys.StepVerdict throws Refusal where R implements StepRunner, G implements StepGuard
 	match guard.pace(step) 'pace'
-		unwatched then return runner.runStep(step, index: index, candidates: candidates, times: times)
+		unwatched then return ranAdmitted(runner, step: step, index: index, candidates: candidates, times: times, keeper: besides.keeper)
 		every(interval) then return try ranWatched(runner, step: step, index: index, candidates: candidates, times: times, guard: guard, besides: besides, interval: interval)
 	end 'pace'
 end 'ranGuarded'

@@ -1,0 +1,488 @@
+// When a heavy step may start, with the readings of the machine's memory planted.
+
+typealias MemoryReadings = Array with MemoryReading
+
+// PlantedMemory gives its readings in their order, the last of them from then on, and opens read at each.
+type PlantedMemory implements SystemMemory
+	var readings as MemoryReadings
+	var read as Latch.handle
+
+	static function make(consumes readings MemoryReadings, consumes read Latch.handle) returns PlantedMemory
+		return PlantedMemory{readings: readings, read: read}
+	end 'make'
+
+	function reading(mutates self) returns MemoryReading
+		openLatch(read)
+		let next = (try readings.get(0) otherwise panic("no reading is planted")).clone()
+		if readings.count() > 1 then _ = readings.remove(0)
+		return next
+	end 'reading'
+end 'PlantedMemory'
+
+// AmpleMemory has room for every step.
+type AmpleMemory implements SystemMemory
+	static function make() returns AmpleMemory
+		return AmpleMemory{}
+	end 'make'
+
+	function reading(mutates self) returns MemoryReading
+		return left(1000)
+	end 'reading'
+end 'AmpleMemory'
+
+// UnaskedMemory fails the test that has it read.
+type UnaskedMemory implements SystemMemory
+	static function make() returns UnaskedMemory
+		return UnaskedMemory{}
+	end 'make'
+
+	function reading(mutates self) returns MemoryReading
+		panic("the memory was read")
+	end 'reading'
+end 'UnaskedMemory'
+
+// left is a reading of so many GB left on a machine of 10, whose reserve is 2.
+function left(count ByteCount, held ByteCount = 0) returns MemoryReading
+	return MemoryReading.read(gigabytes(count), held: gigabytes(held), machine: gigabytes(10))
+end 'left'
+
+function tenthGigabytes(count ByteCount) returns ByteCount
+	return try count * gigabyte / tenthsPerGigabyte otherwise panic("too much")
+end 'tenthGigabytes'
+
+function gigabytes(count ByteCount) returns ByteCount
+	return try count * gigabyte otherwise panic("too much")
+end 'gigabytes'
+
+function askedOf(keeper MemoryKeeper.handle, name String, peak ByteCount) returns Admission
+	return try await keeper.asked(name.clone(), peak: peak) otherwise panic("the keeper stopped")
+end 'askedOf'
+
+function endedOf(keeper MemoryKeeper.handle, name String)
+	try keeper.ended(name.clone()) otherwise panic("the keeper stopped")
+end 'endedOf'
+
+function lookedAt(keeper MemoryKeeper.handle, reading MemoryReading)
+	try keeper.looked(reading.clone()) otherwise panic("the keeper stopped")
+end 'lookedAt'
+
+// answered returns once the keeper has run every message sent to it before this one.
+function answered(keeper MemoryKeeper.handle)
+	_ = try await keeper.wasCut() otherwise panic("the keeper stopped")
+end 'answered'
+
+function expectAdmission(got Admission, want Admission, what String)
+	if got != want then panic("{what}: admitted {got}, not {want}")
+end 'expectAdmission'
+
+// keeperRunning is a keeper with a step "first" of so many GB running.
+function keeperRunning(peak ByteCount) returns MemoryKeeper.owner
+	let keeper = spawn MemoryKeeper.create()
+	expectAdmission(askedOf(keeper.handle, name: "first", peak: gigabytes(peak)), want: Admission.atOnce, what: "the first")
+	return keeper
+end 'keeperRunning'
+
+test 'a heavy step starts where no other runs, whatever is left, without a reading'
+	let keeper = spawn MemoryKeeper.create()
+	expectAdmission(askedOf(keeper.handle, name: suites.layersStep, peak: gigabytes(900)), want: Admission.atOnce, what: "the only heavy step")
+	endedOf(keeper.handle, name: suites.layersStep)
+	expectAdmission(askedOf(keeper.handle, name: suites.sourceTestsStep, peak: gigabytes(900)), want: Admission.atOnce, what: "the next heavy step")
+	keeper.stop()
+end 'a heavy step starts where no other runs, whatever is left, without a reading'
+
+// Second is a second heavy step that asks while "first" runs: their peaks in GB, the reading taken for it, and how its turn
+// came once "first" had ended.
+type Second
+	var what as String
+	var firstPeak as ByteCount
+	var peak as ByteCount
+	var reading as MemoryReading
+	var admission as Admission
+
+	static function make(what String, firstPeak ByteCount, peak ByteCount, consumes reading MemoryReading, admission Admission) returns Second
+		return Second{what: what.clone(), firstPeak: firstPeak, peak: peak, reading: reading, admission: admission}
+	end 'make'
+end 'Second'
+
+typealias Seconds = Array with Second
+
+// A running step of 3 GB that holds 1 has 2 still to take, and one that holds 3 or more has none. The reserve is 2.
+test 'a second heavy step starts where what is left covers its peak and what the running one is still to take'
+	var seconds = Seconds.create(0)
+	seconds.push(Second.make("little left", firstPeak: 2, peak: 2, reading: left(5), admission: Admission.afterWaiting))
+	seconds.push(Second.make("much left", firstPeak: 2, peak: 2, reading: left(6), admission: Admission.atOnce))
+	seconds.push(Second.make("beside a step that holds little yet", firstPeak: 3, peak: 2, reading: left(5, held: 1), admission: Admission.afterWaiting))
+	seconds.push(Second.make("beside a step that holds its peak", firstPeak: 3, peak: 2, reading: left(4, held: 3), admission: Admission.atOnce))
+	seconds.push(Second.make("beside a step that holds more than its peak", firstPeak: 3, peak: 2, reading: left(4, held: 5), admission: Admission.atOnce))
+	seconds.push(Second.make("with no reading", firstPeak: 900, peak: 900, reading: MemoryReading.unread, admission: Admission.atOnce))
+	for second in seconds 'seconds'
+		let keeper = keeperRunning(second.firstPeak)
+		let turn = keeper.handle.asked("second", peak: gigabytes(second.peak))
+		lookedAt(keeper.handle, reading: second.reading)
+		endedOf(keeper.handle, name: "first")
+		expectAdmission(try await turn otherwise panic("the keeper stopped"), want: second.admission, what: second.what)
+		keeper.stop()
+	end 'seconds'
+end 'a second heavy step starts where what is left covers its peak and what the running one is still to take'
+
+test 'steps that wait start in the order they asked, a small one behind a large one'
+	let keeper = keeperRunning(2)
+	let large = keeper.handle.asked("large", peak: gigabytes(4))
+	let small = keeper.handle.asked("small", peak: gigabytes(1))
+	lookedAt(keeper.handle, reading: left(5))
+	answered(keeper.handle)
+	if large.isComplete() or small.isComplete() then panic("one started with room for the small one, the large one first in line")
+	endedOf(keeper.handle, name: "first")
+	expectAdmission(try await large otherwise panic("the keeper stopped"), want: Admission.afterWaiting, what: "the large one")
+	answered(keeper.handle)
+	if small.isComplete() then panic("the small one started beside the large one")
+	endedOf(keeper.handle, name: "large")
+	expectAdmission(try await small otherwise panic("the keeper stopped"), want: Admission.afterWaiting, what: "the small one")
+	keeper.stop()
+end 'steps that wait start in the order they asked, a small one behind a large one'
+
+test 'a cut lets the steps that wait go, and admits none after it'
+	let keeper = keeperRunning(2)
+	var waiting = [keeper.handle.asked("second", peak: gigabytes(2)), keeper.handle.asked("third", peak: gigabytes(2))]
+	_ = try await keeper.handle.cut() otherwise panic("the keeper stopped")
+	for reply in waiting.drain() 'let'
+		expectAdmission(try await reply otherwise panic("the keeper stopped"), want: Admission.letGo, what: "one that waited")
+	end 'let'
+	endedOf(keeper.handle, name: "first")
+	expectAdmission(askedOf(keeper.handle, name: "fourth", peak: gigabytes(2)), want: Admission.letGo, what: "one that asks after the cut")
+	keeper.stop()
+end 'a cut lets the steps that wait go, and admits none after it'
+
+typealias Turn = Promise with (Admission, ReplyStopped)
+
+typealias Turns = Array with Turn
+
+// startedTogether asks, for a machine that gives reading, for the steps with a row that a plan runs beside, in its order, and
+// gives those that run together, each group ended whole before the next.
+function startedTogether(reading MemoryReading) returns String
+	let keeper = spawn MemoryKeeper.create()
+	var turns = Turns.create(0)
+	var names = StringArray.create(0)
+	for candidate in focusedOn("README.md").candidates() 'steps'
+		if turnOf(candidate) != StepTurn.beside then continue 'steps'
+		let peak = match weightOf(candidate.name) 'weight'
+			light panic("{candidate.name} runs beside and has no row")
+			heavy(bytes) gives bytes
+		end 'weight'
+		let turn = try keeper.handle.asked(candidate.name.clone(), peak: peak) otherwise panic("the keeper stopped")
+		turns.push(turn)
+		names.push(candidate.name.clone())
+	end 'steps'
+	var groups = StringArray.create(0)
+	var next = 0 as Count
+	while next < names.count() 'groups'
+		lookedAt(keeper.handle, reading: reading)
+		answered(keeper.handle)
+		var group = StringArray.create(0)
+		while turns.count() > 0 'running'
+			let turn = turns.remove(0)
+			if not turn.isComplete() 'waits'
+				turns.insert(0, value: turn)
+				break 'running'
+			end 'waits'
+			_ = try await turn otherwise panic("the keeper stopped")
+			group.push((try names.get(next) otherwise panic("a turn has no step")).clone())
+			next = try next + 1 otherwise panic("more steps than a count holds")
+		end 'running'
+		if group.count() == 0 then panic("no step runs")
+		for name in group 'ends'
+			endedOf(keeper.handle, name: name)
+		end 'ends'
+		groups.push(group.joined(separator: ", "))
+	end 'groups'
+	keeper.stop()
+	return groups.joined(separator: " | ")
+end 'startedTogether'
+
+// A machine of 32.7 GB keeps 6.54, so 11.2 left have room for the ledger and "layers" together, 4.2, and for no other two.
+test 'the four steps beside of a plan share what is left less the reserve'
+	let little = MemoryReading.read(tenthGigabytes(112), held: 0, machine: tenthGigabytes(327))
+	let scarce = startedTogether(little)
+	let scarceWant = "{suites.compilerTree().lintStep()} | {suites.duplicationLedgerStep}, {suites.layersStep} | {suites.sourceTestsStep}"
+	if scarce != scarceWant then panic("with 11.2 GB left: {scarce}")
+	let much = MemoryReading.read(tenthGigabytes(250), held: 0, machine: tenthGigabytes(327))
+	let ample = startedTogether(much)
+	let ampleWant = "{suites.compilerTree().lintStep()}, {suites.duplicationLedgerStep}, {suites.layersStep}, {suites.sourceTestsStep}"
+	if ample != ampleWant then panic("with 25 GB left: {ample}")
+end 'the four steps beside of a plan share what is left less the reserve'
+
+test 'every step with a row is one that a plan can have, and no step has two'
+	var named = focusedOn("README.md").candidates()
+	var names = StringArray.create(0)
+	for candidate in named 'candidates'
+		names.push(candidate.name.clone())
+	end 'candidates'
+	var seen = StringArray.create(0)
+	for row in heavySteps() 'rows'
+		if not names.contains(row.name) then panic("no plan has the step {row.name}")
+		if seen.contains(row.name) then panic("two rows for {row.name}")
+		seen.push(row.name.clone())
+	end 'rows'
+end 'every step with a row is one that a plan can have, and no step has two'
+
+// HeavyStepRunner runs "layers", which opens up as it starts and is then held until release opens, and other steps, which wait
+// for up, say what marks of "layers" they found and open release. Each step leaves a file in dir as it starts and as it ends.
+type HeavyStepRunner implements StepRunner
+	var dir as String
+	var up as Latch.handle
+	var release as Latch.handle
+
+	static function make(dir String, consumes up Latch.handle, consumes release Latch.handle) returns HeavyStepRunner
+		return HeavyStepRunner{dir: dir.clone(), up: up, release: release}
+	end 'make'
+
+	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
+		put(dir, path: "{step.name}.started", text: "")
+		if step.name == suites.layersStep 'held'
+			openLatch(up)
+			passLatch(release)
+		end 'held' else 'other'
+			passLatch(up)
+			var seen = "saw"
+			for mark in ["started", "ended"] 'marks'
+				if marked(dir, name: "{suites.layersStep}.{mark}") then seen = "{seen}+{mark}"
+			end 'marks'
+			put(dir, path: "{step.name}.saw", text: seen)
+			openLatch(release)
+		end 'other'
+		put(dir, path: "{step.name}.ended", text: "")
+		return sys.StepVerdict.passed
+	end 'runStep'
+end 'HeavyStepRunner'
+
+// HeavyRun is what a run of a plan by a HeavyStepRunner gave: what its second step saw of "layers", and the waits it reports.
+type HeavyRun
+	export var saw as String
+	export var waits as StringArray
+
+	static function of(steps PlanSteps, release Latch.handle, consumes memory S, pace Milliseconds = lookPaceMs) uses S returns HeavyRun where S implements SystemMemory, S implements Droppable
+		let dir = try sys.temporaryDirectory("maxon-heavy-") otherwise panic("no directory")
+		let up = spawn Latch.create()
+		var runner = HeavyStepRunner.make(dir, up: up.handle, release: release.clone())
+		var times = suites.Times.create()
+		var guard = NoGuard.make()
+		let verdict = runStepPlan(steps, candidates: Candidates.create(0), runner: runner, times: times, guard: guard, memory: memory, pace: pace)
+		let second = try steps.get(1) otherwise panic("the plan has no second step")
+		let saw = try sys.readText(sys.inRoot(dir, path: "{second.name}.saw")) otherwise "did not run"
+		sys.removeTree(dir)
+		up.stop()
+		if not verdict.isPassed() then panic("{failedText(verdict)}")
+		return HeavyRun{saw: saw, waits: times.memoryWaitTexts()}
+	end 'of'
+end 'HeavyRun'
+
+function marked(dir String, name String) returns bool
+	return File.exists(try sys.pathOf(sys.inRoot(dir, path: name)) otherwise panic("no path"))
+end 'marked'
+
+function besideStep(name String) returns PlanStep
+	return PlanStep.make(name, phase: suites.StepPhase.runsPrograms, turn: StepTurn.beside)
+end 'besideStep'
+
+// besideAndInTurn are "layers" beside and then a step in turn.
+function besideAndInTurn(name String) returns PlanSteps
+	var steps = PlanSteps.create(0)
+	steps.push(besideStep(suites.layersStep))
+	steps.push(PlanStep.make(name, phase: suites.StepPhase.runsPrograms))
+	return steps
+end 'besideAndInTurn'
+
+// besideSteps are two heavy steps beside, "layers" first.
+function besideSteps() returns PlanSteps
+	var steps = PlanSteps.create(0)
+	steps.push(besideStep(suites.layersStep))
+	steps.push(besideStep(suites.duplicationLedgerStep))
+	return steps
+end 'besideSteps'
+
+// "layers" has yet to take its 2.4 GB of the 4 left, of which 2 are reserve, so the ledger, whose peak is 1.8, has room only
+// once "layers" has ended. "layers" ends once the memory has been read for the ledger.
+test 'two heavy steps of a plan with little left run one after the other, and the report says which waited'
+	let read = spawn Latch.create()
+	let run = HeavyRun.of(besideSteps(), release: read.handle, memory: PlantedMemory.make([left(4)], read: read.handle.clone()))
+	read.stop()
+	if run.saw != "saw+started+ended" then panic("the ledger {run.saw}")
+	if run.waits.count() != 1 or not run.waits.get(0).startsWith("{suites.duplicationLedgerStep} ") then panic("the waits are {run.waits.joined(separator: ", ")}")
+end 'two heavy steps of a plan with little left run one after the other, and the report says which waited'
+
+// The first reading has no room and the next has, with no step ended between them: "layers" ends once the other step has
+// started.
+test 'a step that waits has the memory read again, and starts once the system has it'
+	let started = spawn Latch.create()
+	let unused = spawn Latch.create()
+	let run = HeavyRun.of(besideSteps(), release: started.handle, memory: PlantedMemory.make([left(3), left(11)], read: unused.handle.clone()), pace: 1)
+	unused.stop()
+	started.stop()
+	if run.saw != "saw+started" then panic("the ledger {run.saw}")
+	if run.waits.count() != 1 then panic("no step is said to have waited")
+end 'a step that waits has the memory read again, and starts once the system has it'
+
+// "layers" ends once the other step has started.
+test 'two heavy steps of a plan with much left run together, and none is said to have waited'
+	let started = spawn Latch.create()
+	let run = HeavyRun.of(besideSteps(), release: started.handle, memory: AmpleMemory.make())
+	started.stop()
+	if run.saw != "saw+started" then panic("the ledger {run.saw}")
+	if run.waits.count() != 0 then panic("a step waited")
+end 'two heavy steps of a plan with much left run together, and none is said to have waited'
+
+test 'a light step does not wait'
+	let started = spawn Latch.create()
+	let run = HeavyRun.of(besideAndInTurn(suites.sitePagesStep), release: started.handle, memory: UnaskedMemory.make())
+	started.stop()
+	if run.saw != "saw+started" then panic("the light step {run.saw}")
+end 'a light step does not wait'
+
+// SleepingStepRunner runs "layers", which opens up as it starts and then sleeps until it is cut, and marks each step that it
+// starts in dir.
+type SleepingStepRunner implements StepRunner
+	var dir as String
+	var up as Latch.handle
+
+	static function make(dir String, consumes up Latch.handle) returns SleepingStepRunner
+		return SleepingStepRunner{dir: dir.clone(), up: up}
+	end 'make'
+
+	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
+		put(dir, path: "{step.name}.started", text: "")
+		if step.name == suites.layersStep 'held'
+			openLatch(up)
+			sleep(600000)
+		end 'held'
+		return sys.StepVerdict.passed
+	end 'runStep'
+end 'SleepingStepRunner'
+
+// cutWhileWaiting runs the plan, whose guard refuses once the memory has been read for the step that then waits, and gives the
+// steps that started.
+function cutWhileWaiting(steps PlanSteps, mutates guard G, up Latch.handle, read Latch.handle) uses G returns String where G implements StepGuard
+	let dir = try sys.temporaryDirectory("maxon-heavy-") otherwise panic("no directory")
+	var runner = SleepingStepRunner.make(dir, up: up.clone())
+	var times = suites.Times.create()
+	let verdict = runStepPlan(steps, candidates: Candidates.create(0), runner: runner, times: times, guard: guard, memory: PlantedMemory.make([left(3)], read: read.clone()))
+	var started = StringArray.create(0)
+	for step in steps 'steps'
+		if marked(dir, name: "{step.name}.started") then started.push(step.name.clone())
+	end 'steps'
+	sys.removeTree(dir)
+	let why = failedText(verdict)
+	if why != "main moved with a conflict" then panic("the failure is {why}")
+	if times.memoryWaitTexts().count() != 0 then panic("a step that never started is said to have waited")
+	return started.joined(separator: ", ")
+end 'cutWhileWaiting'
+
+// The guard's first question is the one before the step in turn, which follows the start of those beside.
+test 'a cut while a step beside waits for memory ends the plan and starts it not'
+	let up = spawn Latch.create()
+	let read = spawn Latch.create()
+	var steps = besideSteps()
+	steps.push(PlanStep.make(suites.sitePagesStep, phase: suites.StepPhase.runsPrograms))
+	var guard = UpStepGuard.make(ScriptedStepGuard.make(1, refusal: "main moved with a conflict"), up: read.handle.clone())
+	let started = cutWhileWaiting(steps, guard: guard, up: up.handle, read: read.handle)
+	read.stop()
+	up.stop()
+	if started != suites.layersStep then panic("started {started}")
+end 'a cut while a step beside waits for memory ends the plan and starts it not'
+
+// A ReadStepGuard lets a step in turn ask for the memory once the step beside is up, and refuses once the memory has been
+// read for it.
+type ReadStepGuard implements StepGuard
+	var up as Latch.handle
+	var read as Latch.handle
+
+	static function make(consumes up Latch.handle, consumes read Latch.handle) returns ReadStepGuard
+		return ReadStepGuard{up: up, read: read}
+	end 'make'
+
+	function beforeStep(mutates self, step PlanStep) returns sys.StepVerdict
+		passLatch(up)
+		return sys.StepVerdict.passed
+	end 'beforeStep'
+
+	function pace(step PlanStep) returns GuardPace
+		return GuardPace.every(1)
+	end 'pace'
+
+	function duringStep(mutates self) returns sys.StepVerdict
+		passLatch(read)
+		return sys.StepVerdict.failed("main moved with a conflict")
+	end 'duringStep'
+end 'ReadStepGuard'
+
+test 'a refusal while a step in turn waits for memory lets it go unstarted'
+	let up = spawn Latch.create()
+	let read = spawn Latch.create()
+	var guard = ReadStepGuard.make(up.handle.clone(), read: read.handle.clone())
+	let started = cutWhileWaiting(besideAndInTurn(suites.duplicationLedgerStep), guard: guard, up: up.handle, read: read.handle)
+	read.stop()
+	up.stop()
+	if started != suites.layersStep then panic("started {started}")
+end 'a refusal while a step in turn waits for memory lets it go unstarted'
+
+test 'the report names each step that waited for memory with how long, through the times of a step beside'
+	var beside = suites.Times.beside()
+	beside.waitedForMemory(suites.layersStep, span: 12000 * sys.millisecond)
+	var times = suites.Times.create()
+	times.waitedForMemory(suites.duplicationLedgerStep, span: 90000 * sys.millisecond)
+	times.addBeside(beside, waited: 0)
+	var all = suites.Times.create()
+	all.addAll(times)
+	let got = all.memoryWaitTexts().joined(separator: ", ")
+	let want = "{suites.duplicationLedgerStep} 90.0 s, {suites.layersStep} 12.0 s"
+	if got != want then panic("the waits are \"{got}\", not \"{want}\"")
+end 'the report names each step that waited for memory with how long, through the times of a step beside'
+
+function readingText(reading MemoryReading) returns String
+	return match reading 'reading'
+		read(left, held, machine) gives "{left} left of {machine}, {held} held"
+		unread gives "unread"
+	end 'reading'
+end 'readingText'
+
+test 'the reading of Windows is what is left and what the gate\'s own processes hold, the script\'s not counted'
+	var parents = sys.Parents.create()
+	parents.upsert(10, value: 1)
+	parents.upsert(11, value: 10)
+	parents.upsert(12, value: 11)
+	parents.upsert(13, value: 10)
+	parents.upsert(20, value: 1)
+	let output = "left 1000\r\nmachine 5000\r\nself 13\r\n10 100\r\n11 200\r\n12 400\r\n13 800\r\n20 1600\r\n"
+	let read = readingText(windowsReading(output, parents: parents, own: 10))
+	if read != "1024000 left of 5120000, 700 held" then panic("the reading is {read}")
+	for partial in ["machine 5000\n10 100\n", "left 1000\n10 100\n"] 'partial'
+		let nothing = readingText(windowsReading(partial, parents: parents, own: 10))
+		if nothing != "unread" then panic("a listing without what is left or the machine's memory gives {nothing}")
+	end 'partial'
+end 'the reading of Windows is what is left and what the gate\'s own processes hold, the script\'s not counted'
+
+test 'the memory left is MemAvailable on Linux, and the free, inactive and purgeable pages on macOS'
+	let meminfo = "MemTotal:       16000000 kB\nMemFree:          100 kB\nMemAvailable:     2000 kB\n"
+	let linux = try meminfoBytes(meminfo, field: "MemAvailable:") otherwise panic("no MemAvailable")
+	if linux != 2048000 then panic("Linux has {linux} left")
+	let machine = try meminfoBytes(meminfo, field: "MemTotal:") otherwise panic("no MemTotal")
+	if machine != 16384000000 then panic("Linux has a machine of {machine}")
+	let vmStat = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10.\nPages active:                             99.\nPages inactive:                            5.\nPages purgeable:                           1.\n"
+	let mac = try macLeft(vmStat) otherwise panic("no pages")
+	if mac != 262144 then panic("macOS has {mac} left")
+	if let none = try meminfoBytes("MemTotal: 1 kB\n", field: "MemAvailable:") 'linux'
+		panic("a file without MemAvailable gives {none}")
+	end 'linux'
+	if let none = try macLeft("Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: 1.\n") 'mac'
+		panic("a vm_stat without its counts gives {none}")
+	end 'mac'
+end 'the memory left is MemAvailable on Linux, and the free, inactive and purgeable pages on macOS'
+
+// Only Windows counts the memory of a process as small as a test's for certain: Linux's resident figure can read 0.
+test 'this machine gives a reading with memory left'
+	var memory = HostMemory.make()
+	let reading = readingText(memory.reading())
+	if reading == "unread" or reading.startsWith("0 left") or reading.contains(" of 0,") then panic("the reading is {reading}")
+	#if os(Windows)
+		if reading.endsWith(", 0 held") then panic("the test's own processes hold nothing: {reading}")
+	#endif
+end 'this machine gives a reading with memory left'

@@ -91,8 +91,6 @@ end 'Seen'
 
 typealias Snapshot = Array with Seen
 
-typealias Parents = Map with Count, Count
-
 // Use is the processor time that one process used between two listings.
 type Use
 	export var name as String
@@ -109,7 +107,7 @@ typealias Uses = Array with Use
 // process. It only names the busiest processes: one the system denies us, or that started and ended between the two listings, is
 // not in it, and the other use is the machine's figure (otherUse).
 function foreignUse(before Snapshot, after Snapshot, own Count) returns Uses
-	var parents = Parents.create()
+	var parents = sys.Parents.create()
 	for p in after 'parents'
 		match p.parent 'of'
 			child(parent) then parents.upsert(p.pid, value: parent)
@@ -123,7 +121,7 @@ function foreignUse(before Snapshot, after Snapshot, own Count) returns Uses
 			measured(nanos) then used = nanos
 			unknown then continue 'procs'
 		end 'later'
-		if p.pid == own or p.pid == idleProcess or descendsFrom(p.pid, ancestor: own, parents: parents) then continue 'procs'
+		if p.pid == own or p.pid == idleProcess or sys.descendsFrom(p.pid, ancestor: own, parents: parents) then continue 'procs'
 		var base = 0 as sys.Nanos
 		for b in before 'before'
 			if b.sameProcess(p) 'same'
@@ -137,22 +135,6 @@ function foreignUse(before Snapshot, after Snapshot, own Count) returns Uses
 	end 'procs'
 	return found
 end 'foreignUse'
-
-// descendsFrom is whether the process pid has ancestor among its parents. A parent's id may have been reused by a process started
-// later, which can make a cycle, so the walk stops at a process it has seen.
-function descendsFrom(pid Count, ancestor Count, parents Parents) returns bool
-	var seen = Parents.create()
-	seen.upsert(pid, value: 0)
-	var at = pid
-	while true 'walk'
-		if not parents.contains(at) then return false
-		let parent = try parents.get(at) otherwise return false
-		if seen.contains(parent) then return false
-		if parent == ancestor then return true
-		seen.upsert(parent, value: 0)
-		at = parent
-	end 'walk'
-end 'descendsFrom'
 
 // shareOf is how many processors the share of a machine of this many is.
 function shareOf(share FullRangeFloat, processors Count) returns FullRangeFloat
