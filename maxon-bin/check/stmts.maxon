@@ -956,10 +956,12 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			failNotIterable(c, p: p, ms: ms, s: s, t: typed, errs: errs)
 			return ast.failedType
 		end 'none'
-		if factory.thrown != ast.noType and factory.thrown != p.builtins.iterationErrorTy 'otherError'
-			let errors = clashTypes(p, ms: ms, a: factory.thrown, b: p.builtins.iterationErrorTy)
-			return failWith(nodeError(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}`, whose `{createIteratorMethod}()` throws `{errors.first}` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `{errors.second}`; a factory throwing anything else must be called with an explicit `try` and its result iterated"), errs: errs)
-		end 'otherError'
+		if let error = try factory.thrown.error() 'throws'
+			if error != p.builtins.iterationErrorTy 'otherError'
+				let errors = clashTypes(p, ms: ms, a: error, b: p.builtins.iterationErrorTy)
+				return failWith(nodeError(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}`, whose `{createIteratorMethod}()` throws `{errors.first}` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `{errors.second}`; a factory throwing anything else must be called with an explicit `try` and its result iterated"), errs: errs)
+			end 'otherError'
+		end 'throws'
 		if refuseUnclaimed(c, p: p, ms: ms, s: s, t: t, call: factory, name: createIteratorMethod, errs: errs) then return ast.failedType
 		cursor = ast.contentType(ms.types, reads: p.types, t: factory.result)
 		if not isCursor(c, p: p, ms: ms, t: cursor, extended: true) 'notCursor'
@@ -1143,7 +1145,7 @@ end 'requireProtocolVisible'
 function isCursor(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, extended bool) returns bool
 	let current = extendedProtocolCall(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false) if extended else protocolCallTaking(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false)
 	let advance = extendedProtocolCall(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false) if extended else protocolCallTaking(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false)
-	return current.found and advance.found and current.result != p.builtins.voidTy and current.thrown == ast.noType and advance.thrown == p.builtins.iterationErrorTy
+	return current.found and advance.found and current.result != p.builtins.voidTy and current.thrown.isNothing() and advance.thrown.isOnly(p.builtins.iterationErrorTy)
 end 'isCursor'
 
 // NamedAssociated is the associated type that a requirement called through a value of a bare interface names (unclaimedIn),
@@ -1153,18 +1155,44 @@ union NamedAssociated
 	unclaimed(name String)
 end 'NamedAssociated'
 
+// Thrown is what a function, or a call of it, throws.
+union Thrown
+	nothing
+	raises(error ast.TypeID)
+
+	function error() returns ast.TypeID throws ast.Miss
+		return match self 'thrown'
+			nothing throws ast.Miss.notFound
+			raises(error) gives error
+		end 'thrown'
+	end 'error'
+
+	function isNothing() returns bool
+		return match self 'thrown'
+			nothing gives true
+			raises(_) gives false
+		end 'thrown'
+	end 'isNothing'
+
+	// isOnly is whether t is what is thrown.
+	function isOnly(t ast.TypeID) returns bool
+		let thrown = try error() otherwise return false
+		return thrown == t
+	end 'isOnly'
+end 'Thrown'
+
 // ProtocolCall is how a for calls a method of the iteration protocol, which takes no arguments, on a value of a type: the
 // call, the type it gives and the error it throws.
 type ProtocolCall
 	var found as bool
 	var info as ast.CallInfo
 	var result as ast.TypeID
-	var thrown as ast.TypeID
+	var thrown as Thrown
 	var generic as bool
 	var unclaimed as NamedAssociated
 
 	static function none() returns ProtocolCall
-		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), result: ast.noType, thrown: ast.noType, generic: false, unclaimed: NamedAssociated.claimed}
+		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), result: ast.noType, thrown: Thrown.nothing, generic: false, unclaimed: NamedAssociated.claimed}
 	end 'none'
 
 	// ownMethodRun is the type's own method, or the one that an extension adds, that the call runs. It misses where nothing is
@@ -1197,9 +1225,7 @@ function ownProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID
 	out.found = true
 	out.info = methodCall(p, ms: ms, recv: t, method: method)
 	out.result = methodResult(p, ms: ms, recv: t, method: method)
-	if let thrown = try callErrorType(p, ms: ms, info: out.info) 'throws'
-		out.thrown = thrown
-	end 'throws'
+	out.thrown = try Thrown.raises(try callErrorType(p, ms: ms, info: out.info)) otherwise Thrown.nothing
 	out.generic = isGeneric(p, ms: ms, f: method)
 	return out
 end 'ownProtocolCall'
@@ -1218,7 +1244,7 @@ function requirementProtocolCall(p ast.Project, mutates ms ast.ModuleState, rece
 	out.found = true
 	out.info = info
 	out.result = at.result
-	out.thrown = at.thrown
+	out.thrown = Thrown.nothing if at.thrown == ast.noType else Thrown.raises(at.thrown)
 	out.generic = generic
 	if not generic then out.unclaimed = try NamedAssociated.unclaimed(try unclaimedIn(ms, p: p, iface: receiver, req: found.get(0))) otherwise NamedAssociated.claimed
 	return out
