@@ -1,0 +1,659 @@
+// The runs of a function of compareranges.maxon. A slot that some run refutes is one that no knowledge may prove, so a
+// `try` there is needed and its absence is an error. Each run takes inputs of its own, and one whose steps are spent stops
+// where it is: what it saw until then it saw.
+
+let relatedRuns = 40 as Count
+
+let relatedRunSteps = 600 as Count
+
+let relatedLoopRounds = 6 as Count
+
+let relatedListMost = 6 as Count
+
+// relatedEdges are the inputs that bounds are met or missed by.
+let relatedEdges = [0, 1, 2, 3, 4, 5, 10, 50, 99, 100, 101, 500, 998, 999, 1000] as RelatedNumbers
+
+let relatedSmallDraws = 12 as Count
+
+let relatedEdgePercent = 50 as Count
+
+typealias RelatedLists = Array with RelatedNumbers
+
+// relatedBoxParts are the lists that hold a part of each box, beside the boxes.
+let relatedBoxParts = [RelatedList.inners, RelatedList.boxCounts] as RelatedParts
+
+typealias RelatedParts = Array with RelatedList
+
+// RelatedSeen is what is known of a slot, a call or a loop's invariant where it stands, and what the runs saw of it.
+type RelatedSeen
+	export var reached as bool
+	export var innerKnown as bool
+	export var outerKnown as bool
+	export var innerFailed as bool
+	export var outerFailed as bool
+
+	static function new() returns RelatedSeen
+		return RelatedSeen{reached: false, innerKnown: false, outerKnown: false, innerFailed: false, outerFailed: false}
+	end 'new'
+end 'RelatedSeen'
+
+typealias RelatedSeens = Array with RelatedSeen
+
+// RelatedRunFlow is how a statement of a run ended.
+union RelatedRunFlow
+	falls
+	returned
+	broke(label String)
+	continued(label String)
+	// spent is a run whose steps or rounds are used up.
+	spent
+end 'RelatedRunFlow'
+
+type RelatedRun
+	var values as RelatedNumbers
+	var lists as RelatedLists
+	var mode as Count
+	var steps as Count
+
+	static function drawn(mutates rng Rand, slots Count) returns RelatedRun
+		var values = RelatedNumbers.create(0)
+		for _ in 0 upto slots 'slots'
+			values.push(drawnInput(rng))
+		end 'slots'
+		var lists = RelatedLists.create(0)
+		for list in RelatedList.allCases 'lists'
+			var held = RelatedNumbers.create(0)
+			for _ in 0 upto rng.intn(relatedListMost) 'elements'
+				held.push(drawnInput(rng))
+			end 'elements'
+			if list == RelatedList.inners or list == RelatedList.boxCounts 'paired'
+				let boxes = try lists.get(RelatedList.boxes.index()) otherwise panic("fuzz: boxes before their parts")
+				held = RelatedNumbers.create(0)
+				for _ in boxes 'boxes'
+					held.push(drawnInput(rng) if list == RelatedList.inners else relatedCounted(rng.intn(relatedListMost)))
+				end 'boxes'
+			end 'paired'
+			lists.push(held)
+		end 'lists'
+		return RelatedRun{values: values, lists: lists, mode: rng.intn(3), steps: relatedRunSteps}
+	end 'drawn'
+
+	function valueAt(slot Count) returns RelatedNumber
+		return table.itemAt(self.values, at: slot)
+	end 'valueAt'
+
+	function store(mutates self, slot Count, value RelatedNumber)
+		table.setItemAt(self.values, at: slot, value: value)
+	end 'store'
+
+	function list(at Count) returns RelatedNumbers
+		return table.itemAt(self.lists, at: at).clone()
+	end 'list'
+
+	function setList(mutates self, at Count, consumes held RelatedNumbers)
+		try self.lists.set(at, value: held) otherwise panic("fuzz: a list past the lists")
+	end 'setList'
+
+	function sizeOf(list Count) returns Count
+		let found = try self.lists.get(list) otherwise panic("fuzz: a list past the lists")
+		return found.count()
+	end 'sizeOf'
+
+	function valueOf(fn RelatedFunction, operand RelatedOperand, carried RelatedNumber = 0) returns RelatedNumber
+		return match operand 'operand'
+			number(value) gives value
+			carried gives carried
+			place(at) gives self.placed(fn, at: at)
+		end 'operand'
+	end 'valueOf'
+
+	function placed(fn RelatedFunction, at Count) returns RelatedNumber
+		let named = fn.place(at)
+		return match named.at 'where'
+			held(slot) gives self.valueAt(slot)
+			sizeOf(sized) gives relatedCounted(self.sizeOf(sized))
+			elementOf(sized, index, _) gives self.elementAt(fn, sized: sized, index: index)
+		end 'where'
+	end 'placed'
+
+	function elementAt(fn RelatedFunction, sized Count, index Count) returns RelatedNumber
+		let held = self.list(sized)
+		let which = self.valueOf(fn, operand: RelatedOperand.place(index))
+		return try held.get(relatedIndex(which)) otherwise panic("fuzz: a run reads past a list that it did not test")
+	end 'elementAt'
+
+	function holds(fn RelatedFunction, atom RelatedAtom) returns bool
+		let left = self.valueOf(fn, operand: atom.left)
+		let right = relatedSum(self.valueOf(fn, operand: atom.right), more: atom.offset)
+		return match atom.relation 'relation'
+			below gives left < right
+			atMost gives left <= right
+			above gives left > right
+			atLeast gives left >= right
+			same gives left == right
+			differs gives left != right
+		end 'relation'
+	end 'holds'
+
+	function holdsAll(fn RelatedFunction, atoms RelatedAtoms) returns bool
+		for atom in atoms 'atoms'
+			if not self.holds(fn, atom: atom) then return false
+		end 'atoms'
+		return true
+	end 'holdsAll'
+
+	function meets(fn RelatedFunction, condition RelatedCondition) returns bool
+		return match condition 'condition'
+			every(atoms) gives self.holdsAll(fn, atoms: atoms)
+			denied(atoms) gives not self.holdsAll(fn, atoms: atoms)
+			either(first, second) gives self.holds(fn, atom: first) or self.holds(fn, atom: second)
+		end 'condition'
+	end 'meets'
+
+	// computed is what the operation gives, which it throws in place of where it fails.
+	function computed(mutates self, fn RelatedFunction, operation RelatedOperation, carried RelatedNumber) returns RelatedNumber throws Miss
+		match operation.compute 'compute'
+			difference(left, right, less, least, most) then return try within(relatedDifference(self.apartOf(fn, left: left, right: right, carried: carried), less: less), least: least, most: most)
+			sum(left, right, most) then return try within(relatedSum(self.valueOf(fn, operand: left, carried: carried), more: self.valueOf(fn, operand: right, carried: carried)), least: 0, most: most)
+			cast(source, least, most) then return try within(self.valueOf(fn, operand: source, carried: carried), least: least, most: most)
+			quotient(divisor) then return try self.quotientBy(fn, divisor: divisor, carried: carried)
+			midpoint(low, high) then return try self.middle(fn, low: low, high: high)
+			element(sized, index) then return try self.elementRead(fn, sized: sized, index: index, carried: carried)
+			lastElement(sized) then return try self.lastOf(sized)
+			popped(sized) then return try self.pop(sized)
+			shifted(sized) then return try self.shift(sized)
+			stored(sized, index, value) then return try self.stored(fn, sized: sized, index: index, value: value, carried: carried)
+		end 'compute'
+	end 'computed'
+
+	function apartOf(fn RelatedFunction, left RelatedOperand, right RelatedOperand, carried RelatedNumber) returns RelatedNumber
+		return relatedDifference(self.valueOf(fn, operand: left, carried: carried), less: self.valueOf(fn, operand: right, carried: carried))
+	end 'apartOf'
+
+	function quotientBy(fn RelatedFunction, divisor RelatedOperand, carried RelatedNumber) returns RelatedNumber throws Miss
+		let by = self.valueOf(fn, operand: divisor, carried: carried)
+		if by == 0 then throw Miss.notFound
+		return relatedDividend / by
+	end 'quotientBy'
+
+	function middle(fn RelatedFunction, low RelatedOperand, high RelatedOperand) returns RelatedNumber throws Miss
+		let bottom = self.valueOf(fn, operand: low)
+		let top = self.valueOf(fn, operand: high)
+		if top < bottom then throw Miss.notFound
+		return relatedSum(bottom, more: relatedDifference(top, less: bottom) / 2)
+	end 'middle'
+
+	function elementRead(fn RelatedFunction, sized Count, index RelatedOperand, carried RelatedNumber) returns RelatedNumber throws Miss
+		let held = self.list(sized)
+		let which = self.valueOf(fn, operand: index, carried: carried)
+		if which < 0 then throw Miss.notFound
+		return try held.get(relatedIndex(which)) otherwise throw Miss.notFound
+	end 'elementRead'
+
+	function lastOf(sized Count) returns RelatedNumber throws Miss
+		var held = self.list(sized)
+		return try held.pop() otherwise throw Miss.notFound
+	end 'lastOf'
+
+	function pop(mutates self, sized Count) returns RelatedNumber throws Miss
+		var held = self.list(sized)
+		let last = try held.pop() otherwise throw Miss.notFound
+		self.setList(sized, held: held)
+		self.dropParts(sized, first: false)
+		return last
+	end 'pop'
+
+	function shift(mutates self, sized Count) returns RelatedNumber throws Miss
+		var held = self.list(sized)
+		let first = try held.remove(0) otherwise throw Miss.notFound
+		self.setList(sized, held: held)
+		self.dropParts(sized, first: true)
+		return first
+	end 'shift'
+
+	// stored sets an element, and gives a box that it sets a new inner record.
+	function stored(mutates self, fn RelatedFunction, sized Count, index RelatedOperand, value RelatedNumber, carried RelatedNumber) returns RelatedNumber throws Miss
+		var held = self.list(sized)
+		let which = self.valueOf(fn, operand: index, carried: carried)
+		if which < 0 then throw Miss.notFound
+		try held.set(relatedIndex(which), value: value) otherwise throw Miss.notFound
+		self.setList(sized, held: held)
+		if sized == RelatedList.boxes.index() 'fresh'
+			for part in relatedBoxParts 'parts'
+				self.storePart(part, which: relatedIndex(which), value: 0)
+			end 'parts'
+		end 'fresh'
+		return value
+	end 'stored'
+
+	function storePart(mutates self, part RelatedList, which Count, value RelatedNumber)
+		var held = self.list(part.index())
+		try held.set(which, value: value) otherwise panic("fuzz: a run writes past the boxes")
+		self.setList(part.index(), held: held)
+	end 'storePart'
+
+	// dropParts takes the parts of the box that was taken out of the boxes.
+	function dropParts(mutates self, sized Count, first bool)
+		if sized != RelatedList.boxes.index() then return
+		for part in relatedBoxParts 'parts'
+			var held = self.list(part.index())
+			if first 'first'
+				_ = try held.remove(0) otherwise panic("fuzz: a box with a part missing")
+			end 'first' else 'last'
+				_ = try held.pop() otherwise panic("fuzz: a box with a part missing")
+			end 'last'
+			self.setList(part.index(), held: held)
+		end 'parts'
+	end 'dropParts'
+
+	function insertFirst(mutates self, sized Count, value RelatedNumber)
+		var held = self.list(sized)
+		held.insert(0, value: value)
+		self.setList(sized, held: held)
+	end 'insertFirst'
+
+	function resize(mutates self, sized Count, size RelatedNumber)
+		var held = self.list(sized)
+		while held.count() as RelatedNumber > size 'shrink'
+			_ = try held.pop() otherwise panic("fuzz: a size below none")
+		end 'shrink'
+		while held.count() as RelatedNumber < size 'grow'
+			held.push(0)
+		end 'grow'
+		self.setList(sized, held: held)
+	end 'resize'
+
+	function push(mutates self, sized Count, value RelatedNumber)
+		var held = self.list(sized)
+		held.push(value)
+		self.setList(sized, held: held)
+	end 'push'
+
+	// storeAt sets the place, which holds a number that the program itself keeps.
+	function storeAt(mutates self, fn RelatedFunction, at Count, value RelatedNumber)
+		let named = fn.place(at)
+		match named.at 'where'
+			held(slot) then self.store(slot, value: value)
+			sizeOf or
+			elementOf then panic("fuzz: a write of what no statement assigns")
+		end 'where'
+	end 'storeAt'
+
+	// storeField sets the field of the box, where the function names it.
+	function storeField(mutates self, fn RelatedFunction, record RelatedRecord, field RelatedField, value RelatedNumber)
+		for at in fieldPlaces(fn.places, record: record, field: field) 'places'
+			self.storeAt(fn, at: at, value: value)
+		end 'places'
+	end 'storeField'
+
+	function field(fn RelatedFunction, record RelatedRecord, field RelatedField) returns RelatedNumber
+		for at in fieldPlaces(fn.places, record: record, field: field) 'places'
+			return self.valueOf(fn, operand: RelatedOperand.place(at))
+		end 'places'
+		panic("fuzz: a field that the function does not name")
+	end 'field'
+
+	function freshBox(mutates self, fn RelatedFunction, record RelatedRecord, value RelatedNumber)
+		for field in RelatedField.allCases 'fields'
+			self.storeField(fn, record: record, field: field, value: value if field == RelatedField.a else 0)
+		end 'fields'
+		self.setList(record.items().index(), held: RelatedNumbers.create(0))
+		self.setList(record.deep().index(), held: RelatedNumbers.create(0))
+	end 'freshBox'
+
+	function copyBox(mutates self, fn RelatedFunction, target RelatedRecord, source RelatedRecord)
+		for field in RelatedField.allCases 'fields'
+			for at in fieldPlaces(fn.places, record: target, field: field) 'targets'
+				for other in fieldPlaces(fn.places, record: source, field: field) 'sources'
+					self.storeAt(fn, at: at, value: self.valueOf(fn, operand: RelatedOperand.place(other)))
+				end 'sources'
+			end 'targets'
+		end 'fields'
+		self.setList(target.items().index(), held: self.list(source.items().index()))
+		self.setList(target.deep().index(), held: self.list(source.deep().index()))
+	end 'copyBox'
+
+	function freshInner(mutates self, fn RelatedFunction, record RelatedRecord)
+		self.storeField(fn, record: record, field: RelatedField.v, value: 0)
+		self.storeField(fn, record: record, field: RelatedField.w, value: 0)
+		self.setList(record.deep().index(), held: RelatedNumbers.create(0))
+	end 'freshInner'
+
+	function resetBox(mutates self, fn RelatedFunction, record RelatedRecord)
+		self.storeField(fn, record: record, field: RelatedField.a, value: 0)
+		self.storeField(fn, record: record, field: RelatedField.b, value: 0)
+		self.freshInner(fn, record: record)
+	end 'resetBox'
+
+	function bumpBox(mutates self, fn RelatedFunction, record RelatedRecord)
+		let value = self.field(fn, record: record, field: RelatedField.a)
+		self.storeField(fn, record: record, field: RelatedField.a, value: relatedSum(value, more: 1) if value < relatedNumMost else 0)
+	end 'bumpBox'
+
+	function noBoxes(mutates self)
+		self.setList(RelatedList.boxes.index(), held: RelatedNumbers.create(0))
+		for part in relatedBoxParts 'parts'
+			self.setList(part.index(), held: RelatedNumbers.create(0))
+		end 'parts'
+	end 'noBoxes'
+
+	function pushBox(mutates self, value RelatedNumber, inner RelatedNumber, items Count)
+		self.push(RelatedList.boxes.index(), value: value)
+		self.push(RelatedList.inners.index(), value: inner)
+		self.push(RelatedList.boxCounts.index(), value: relatedCounted(items))
+	end 'pushBox'
+
+	function pushClone(mutates self, fn RelatedFunction, record RelatedRecord)
+		let value = self.field(fn, record: record, field: RelatedField.a)
+		let inner = self.field(fn, record: record, field: RelatedField.v)
+		self.pushBox(value, inner: inner, items: self.sizeOf(record.items().index()))
+	end 'pushClone'
+
+	function clearItems(mutates self, fn RelatedFunction, index Count)
+		let which = relatedIndex(self.valueOf(fn, operand: RelatedOperand.place(index)))
+		self.storePart(RelatedList.boxCounts, which: which, value: 0)
+	end 'clearItems'
+
+	function growItems(mutates self, fn RelatedFunction, index Count)
+		let which = relatedIndex(self.valueOf(fn, operand: RelatedOperand.place(index)))
+		let held = self.list(RelatedList.boxCounts.index())
+		let count = try held.get(which) otherwise panic("fuzz: a run writes past the boxes")
+		self.storePart(RelatedList.boxCounts, which: which, value: relatedSum(count, more: 1))
+	end 'growItems'
+
+	// recount gives every box the count of items that it had, none, or one more.
+	function recount(mutates self, kept bool, more RelatedNumber)
+		var counts = RelatedNumbers.create(0)
+		for count in self.list(RelatedList.boxCounts.index()) 'boxes'
+			counts.push(relatedSum(count if kept else 0, more: more))
+		end 'boxes'
+		self.setList(RelatedList.boxCounts.index(), held: counts)
+	end 'recount'
+
+	function zeroElement(mutates self, fn RelatedFunction, index Count)
+		var boxes = self.list(RelatedList.boxes.index())
+		let which = self.valueOf(fn, operand: RelatedOperand.place(index))
+		try boxes.set(relatedIndex(which), value: 0) otherwise panic("fuzz: a run writes past the boxes")
+		self.setList(RelatedList.boxes.index(), held: boxes)
+	end 'zeroElement'
+
+	function zeroBoxes(mutates self)
+		var zeroed = RelatedNumbers.create(0)
+		for _ in self.list(RelatedList.boxes.index()) 'boxes'
+			zeroed.push(0)
+		end 'boxes'
+		self.setList(RelatedList.boxes.index(), held: zeroed)
+	end 'zeroBoxes'
+
+	function raise(mutates self, fn RelatedFunction, target Count)
+		let value = self.valueOf(fn, operand: RelatedOperand.place(target))
+		self.storeAt(fn, at: target, value: relatedSum(value, more: 1))
+	end 'raise'
+
+	function zero(mutates self, fn RelatedFunction, record RelatedRecord)
+		self.storeField(fn, record: record, field: RelatedField.a, value: 0)
+		self.setList(record.items().index(), held: RelatedNumbers.create(0))
+	end 'zero'
+
+	function perform(mutates self, fn RelatedFunction, action RelatedAction)
+		match action 'action'
+			assign(target, source) then self.storeAt(fn, at: target, value: self.valueOf(fn, operand: source))
+			push(sized, value) then self.push(sized, value: self.valueOf(fn, operand: value))
+			insert(sized, value) then self.insertFirst(sized, value: value)
+			clear(sized) then self.setList(sized, held: RelatedNumbers.create(0))
+			resize(sized, size) then self.resize(sized, size: size)
+			grow(sized) then self.push(sized, value: 1)
+			cloneList(target, source) then self.setList(target, held: self.list(source))
+			createBox(record, value) then self.freshBox(fn, record: record, value: self.valueOf(fn, operand: value))
+			cloneBox(target, source) then self.copyBox(fn, target: target, source: source)
+			createInner(record) then self.freshInner(fn, record: record)
+			zeroBox(record) then self.zero(fn, record: record)
+			resetBox(record) then self.resetBox(fn, record: record)
+			bumpBox(record) then self.bumpBox(fn, record: record)
+			addBox(record) then self.push(record.items().index(), value: self.field(fn, record: record, field: RelatedField.a))
+			stepPlace(target) then self.raise(fn, target: target)
+			handZero(record) then self.zero(fn, record: record)
+			handStep(target) then self.raise(fn, target: target)
+			createBoxes then self.noBoxes()
+			pushBoxes(value) then self.pushBox(value, inner: 0, items: 0)
+			zeroElement(index) then self.zeroElement(fn, index: index)
+			clearItems(index) then self.clearItems(fn, index: index)
+			growItems(index) then self.growItems(fn, index: index)
+			elementOther then return
+			eachBox then self.zeroBoxes()
+			eachCleared then self.recount(false, more: 0)
+			eachGrown then self.recount(true, more: 1)
+			pushClone(record) then self.pushClone(fn, record: record)
+		end 'action'
+	end 'perform'
+end 'RelatedRun'
+
+function drawnInput(mutates rng Rand) returns RelatedNumber
+	if not rng.chance(relatedEdgePercent) then return relatedCounted(rng.intn(relatedSmallDraws))
+	let at = rng.intn(relatedEdges.count())
+	return try relatedEdges.get(at) otherwise panic("fuzz: a draw past its list")
+end 'drawnInput'
+
+function within(value RelatedNumber, least RelatedNumber, most RelatedNumber) returns RelatedNumber throws Miss
+	if value < least or value > most then throw Miss.notFound
+	return value
+end 'within'
+
+// RelatedRunner runs a function once for each of its inputs and marks what the runs see.
+type RelatedRunner
+	var fn as RelatedFunction
+	var removed as RelatedFlags
+	export var slots as RelatedSeens
+	export var calls as RelatedSeens
+	export var loops as RelatedSeens
+
+	static function make(consumes fn RelatedFunction, consumes removed RelatedFlags, consumes slots RelatedSeens, consumes calls RelatedSeens, consumes loops RelatedSeens) returns RelatedRunner
+		return RelatedRunner{fn: fn, removed: removed, slots: slots, calls: calls, loops: loops}
+	end 'make'
+
+	function runAll(mutates self, mutates rng Rand, held Count)
+		for _ in 0 upto relatedRuns 'runs'
+			var run = RelatedRun.drawn(rng, slots: held)
+			for declaration in self.fn.declarations 'declarations'
+				run.storeAt(self.fn, at: declaration.place, value: run.valueOf(self.fn, operand: declaration.source))
+			end 'declarations'
+			if not run.holdsAll(self.fn, atoms: self.fn.clause) then continue 'runs'
+			let body = self.fn.body.clone()
+			_ = self.walk(body, run: run)
+		end 'runs'
+	end 'runAll'
+
+	function walk(mutates self, list project.CountList, mutates run RelatedRun) returns RelatedRunFlow
+		for at in list 'nodes'
+			if run.steps == 0 then return RelatedRunFlow.spent
+			run.steps = run.steps - 1
+			let flow = self.step(at, run: run)
+			match flow 'flow'
+				falls then continue 'nodes'
+				returned or
+				broke or
+				continued or
+				spent then return flow
+			end 'flow'
+		end 'nodes'
+		return RelatedRunFlow.falls
+	end 'walk'
+
+	function step(mutates self, at Count, mutates run RelatedRun) returns RelatedRunFlow
+		match self.fn.node(at) 'node'
+			slot(which) then self.stepSlot(which, run: run)
+			act(_, action) then run.perform(self.fn, action: action)
+			shown then return RelatedRunFlow.falls
+			branch(condition, taken, other) then return self.stepBranch(condition, taken: taken, other: other, run: run)
+			guard(condition, exit) then return self.stepGuard(condition, exit: exit, run: run)
+			loop(which) then return self.stepLoop(which, run: run)
+			cases(arms) then return self.stepCases(arms, run: run)
+			leave(exit) then return exitFlow(exit)
+			call(which) then self.stepCall(which, run: run)
+		end 'node'
+		return RelatedRunFlow.falls
+	end 'step'
+
+	function stepBranch(mutates self, condition RelatedCondition, taken project.CountList, other project.CountList, mutates run RelatedRun) returns RelatedRunFlow
+		if run.meets(self.fn, condition: condition) then return self.walk(taken, run: run)
+		return self.walk(other, run: run)
+	end 'stepBranch'
+
+	function stepGuard(condition RelatedCondition, exit RelatedExit, run RelatedRun) returns RelatedRunFlow
+		if run.meets(self.fn, condition: condition) then return exitFlow(exit)
+		return RelatedRunFlow.falls
+	end 'stepGuard'
+
+	function stepCases(mutates self, arms project.CountList, mutates run RelatedRun) returns RelatedRunFlow
+		let arm = try arms.get(run.mode) otherwise panic("fuzz: a mode with no arm")
+		return self.walk([arm] as project.CountList, run: run)
+	end 'stepCases'
+
+	function stepSlot(mutates self, which Count, mutates run RelatedRun)
+		let skipped = try self.removed.get(which) otherwise panic("fuzz: a slot past the slots")
+		if skipped then return
+		let slot = self.fn.slotAt(which)
+		var seen = seenAt(self.slots, at: which)
+		seen.reached = true
+		var carried = 0 as RelatedNumber
+		if let inner = try slot.inner.operationHeld() 'operation'
+			if let value = try run.computed(self.fn, operation: inner, carried: 0) 'gave'
+				carried = value
+			end 'gave' else 'failed'
+				seen.innerFailed = true
+				carried = fallbackValue(inner)
+			end 'failed'
+		end 'operation'
+		var result = 0 as RelatedNumber
+		if let value = try run.computed(self.fn, operation: slot.outer, carried: carried) 'gave'
+			result = value
+		end 'gave' else 'failed'
+			seen.outerFailed = true
+			result = fallbackValue(slot.outer)
+		end 'failed'
+		for target in slot.targets() 'targets'
+			run.storeAt(self.fn, at: target, value: result)
+		end 'targets'
+		setSeen(self.slots, at: which, seen: seen)
+	end 'stepSlot'
+
+	function stepCall(mutates self, which Count, mutates run RelatedRun)
+		let call = self.fn.callAt(which)
+		seeRequired(self.calls, at: which, holds: run.holdsAll(self.fn, atoms: call.clause))
+	end 'stepCall'
+
+	function checkInvariant(mutates self, which Count, mutates run RelatedRun)
+		let loop = self.fn.loopAt(which)
+		seeRequired(self.loops, at: which, holds: run.holdsAll(self.fn, atoms: loop.invariant))
+	end 'checkInvariant'
+
+	// round runs the body of the loop once and says whether the loop goes on, and where not, how it ended.
+	function round(mutates self, which Count, mutates run RelatedRun, mutates ended RelatedRunFlow) returns bool
+		let loop = self.fn.loopAt(which)
+		let flow = self.walk(loop.body, run: run)
+		match flow.clone() 'flow'
+			falls then return true
+			broke(label) then ended = RelatedRunFlow.falls if label == loop.label else flow.clone()
+			continued(label) then return self.continuedHere(label, loop: loop, flow: flow, ended: ended)
+			returned or
+			spent then ended = flow.clone()
+		end 'flow'
+		return false
+	end 'round'
+
+	// continuedHere says whether a `continue` is this loop's own, and keeps one of a loop around it.
+	function continuedHere(label String, loop RelatedLoop, flow RelatedRunFlow, mutates ended RelatedRunFlow) returns bool
+		if label == loop.label then return true
+		ended = flow.clone()
+		return false
+	end 'continuedHere'
+
+	function stepLoop(mutates self, which Count, mutates run RelatedRun) returns RelatedRunFlow
+		return match self.fn.loopAt(which).form 'form'
+			guarded(condition) gives self.runGuarded(which, condition: condition, run: run)
+			counted(index, first, past) gives self.runCounted(which, index: index, first: first, past: past, run: run)
+			elements(index, sized) gives self.runElements(which, index: index, sized: sized, run: run)
+			boxes gives self.runBoxes(which, run: run)
+		end 'form'
+	end 'stepLoop'
+
+	function runGuarded(mutates self, which Count, condition RelatedCondition, mutates run RelatedRun) returns RelatedRunFlow
+		var ended = RelatedRunFlow.falls
+		var rounds = 0 as Count
+		self.checkInvariant(which, run: run)
+		while run.meets(self.fn, condition: condition) 'rounds'
+			if rounds >= relatedLoopRounds then return RelatedRunFlow.spent
+			rounds = rounds + 1
+			if not self.round(which, run: run, ended: ended) then return ended
+			self.checkInvariant(which, run: run)
+		end 'rounds'
+		return RelatedRunFlow.falls
+	end 'runGuarded'
+
+	function runCounted(mutates self, which Count, index Count, first RelatedOperand, past RelatedOperand, mutates run RelatedRun) returns RelatedRunFlow
+		var ended = RelatedRunFlow.falls
+		var value = run.valueOf(self.fn, operand: first)
+		let limit = run.valueOf(self.fn, operand: past)
+		var rounds = 0 as Count
+		while value < limit 'rounds'
+			if rounds >= relatedLoopRounds then return RelatedRunFlow.spent
+			rounds = rounds + 1
+			run.storeAt(self.fn, at: index, value: value)
+			if not self.round(which, run: run, ended: ended) then return ended
+			value = relatedSum(value, more: 1)
+		end 'rounds'
+		return RelatedRunFlow.falls
+	end 'runCounted'
+
+	function runElements(mutates self, which Count, index Count, sized Count, mutates run RelatedRun) returns RelatedRunFlow
+		var ended = RelatedRunFlow.falls
+		var rounds = 0 as Count
+		for element in run.list(sized) 'rounds'
+			if rounds >= relatedLoopRounds then return RelatedRunFlow.spent
+			rounds = rounds + 1
+			run.storeAt(self.fn, at: index, value: element)
+			if not self.round(which, run: run, ended: ended) then return ended
+		end 'rounds'
+		return RelatedRunFlow.falls
+	end 'runElements'
+
+	function runBoxes(mutates self, which Count, mutates run RelatedRun) returns RelatedRunFlow
+		var ended = RelatedRunFlow.falls
+		var rounds = 0 as Count
+		for _ in run.list(RelatedList.boxes.index()) 'rounds'
+			if rounds >= relatedLoopRounds then return RelatedRunFlow.spent
+			rounds = rounds + 1
+			if not self.round(which, run: run, ended: ended) then return ended
+		end 'rounds'
+		return RelatedRunFlow.falls
+	end 'runBoxes'
+end 'RelatedRunner'
+
+function exitFlow(exit RelatedExit) returns RelatedRunFlow
+	return match exit 'exit'
+		returns gives RelatedRunFlow.returned
+		breaks(label, _) gives RelatedRunFlow.broke(label.clone())
+		continues(label, _) gives RelatedRunFlow.continued(label.clone())
+	end 'exit'
+end 'exitFlow'
+
+function fallbackValue(operation RelatedOperation) returns RelatedNumber
+	return 1 if operation.fallback == "1" else 0
+end 'fallbackValue'
+
+function seenAt(seen RelatedSeens, at Count) returns RelatedSeen
+	let found = try seen.get(at) otherwise panic("fuzz: a mark past the marks")
+	return found.clone()
+end 'seenAt'
+
+// seeRequired records that a run came to the condition at `at`, and whether it held there.
+function seeRequired(mutates all RelatedSeens, at Count, holds bool)
+	var seen = seenAt(all, at: at)
+	seen.reached = true
+	if not holds then seen.outerFailed = true
+	setSeen(all, at: at, seen: seen)
+end 'seeRequired'
+
+function setSeen(mutates all RelatedSeens, at Count, consumes seen RelatedSeen)
+	try all.set(at, value: seen) otherwise panic("fuzz: a mark past the marks")
+end 'setSeen'

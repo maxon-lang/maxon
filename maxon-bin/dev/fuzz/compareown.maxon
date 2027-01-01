@@ -15,8 +15,6 @@ let ownedMaxDepth = 3 as Count
 // ownedTries is how many kinds of statement are drawn that have nothing to work on before a declaration is written.
 let ownedTries = 6 as Count
 
-let ownedBrokenPercent = 50 as Count
-
 // ownedEvenPercent is the chance of each of two forms of a statement.
 let ownedEvenPercent = 50 as Count
 
@@ -24,11 +22,8 @@ let ownedLeavePercent = 30 as Count
 
 let ownedEndInArmPercent = 40 as Count
 
-// ownedRuleSeed keeps the draws that say what a seed breaks apart from those that write its program.
-let ownedRuleSeed = 1000000007 as Count
-
 // OwnedBreak is a rule that a program is written to break.
-export enum OwnedBreak
+enum OwnedBreak
 	// useGone uses what was moved, ended or awaited.
 	useGone
 	// useStaleView uses a borrow after what it borrows from changed.
@@ -52,28 +47,6 @@ export enum OwnedBreak
 end 'OwnedBreak'
 
 typealias OwnedBreaks = Array with OwnedBreak
-
-// OwnedBroken is what a program is written to break.
-export union OwnedBroken
-	nothing
-	rule(broken OwnedBreak)
-end 'OwnedBroken'
-
-// OwnedProgram is a program of this generator.
-export type OwnedProgram
-	export var source as String
-	export var broken as OwnedBroken
-
-	static function make(consumes source String, consumes broken OwnedBroken) returns OwnedProgram
-		return OwnedProgram{source: source, broken: broken}
-	end 'make'
-end 'OwnedProgram'
-
-// ChanceTaken is which of the chances to break a rule a writer takes, counted as they pass.
-union ChanceTaken
-	none
-	at(index Count)
-end 'ChanceTaken'
 
 enum OwnedKind
 	text
@@ -133,7 +106,7 @@ enum OwnedUse
 end 'OwnedUse'
 
 // OwnedStatement is a kind of statement.
-enum OwnedStatement
+enum OwnedStatement implements DrawnStatement
 	declare
 	view
 	start
@@ -284,19 +257,6 @@ function borrower(consumes name String, kind OwnedKind, consumes lender String) 
 	return made
 end 'borrower'
 
-// interpolated is the String literal that holds the value of the expression.
-function interpolated(expression String) returns String
-	return inQuotes("{openBrace}{expression}{closeBrace}")
-end 'interpolated'
-
-function reported(expression String) returns String
-	return "{printCall}{interpolated(expression)}{printClose}"
-end 'reported'
-
-function printedAs(expression String) returns String
-	return "{printCall}{expression}{printClose}"
-end 'printedAs'
-
 type OwnedWriter
 	var rng as Rand
 	var lines as StringList
@@ -304,7 +264,7 @@ type OwnedWriter
 	var depth as Count
 	var loops as Count
 	// serial numbers the names and the labels, each of which is used once.
-	var serial as Count
+	var namer as ComparedNames
 	var budget as Count
 	// assigned are the names that the body of the innermost loop has assigned so far, whose move there is lawful.
 	var assigned as StringList
@@ -314,13 +274,8 @@ type OwnedWriter
 	var taken as ChanceTaken
 
 	static function make(seed Count, consumes taken ChanceTaken) returns OwnedWriter
-		return OwnedWriter{rng: Rand.new(seed), lines: StringList.create(0), env: OwnedNames.create(0), depth: 0, loops: 0, serial: 0, budget: 0, assigned: StringList.create(0), movedForGood: false, chances: OwnedBreaks.create(0), taken: taken}
+		return OwnedWriter{rng: Rand.new(seed), lines: StringList.create(0), env: OwnedNames.create(0), depth: 0, loops: 0, namer: ComparedNames.new(), budget: 0, assigned: StringList.create(0), movedForGood: false, chances: OwnedBreaks.create(0), taken: taken}
 	end 'make'
-
-	function fresh(mutates self, prefix String) returns String
-		self.serial = try self.serial + 1 otherwise panic("fuzz: more names than a Count")
-		return "{prefix}{self.serial}"
-	end 'fresh'
 
 	function put(mutates self, consumes line String)
 		self.lines.push(line)
@@ -430,16 +385,9 @@ type OwnedWriter
 		return found
 	end 'namesAllowing'
 
-	function oneOf(mutates self, names StringList) returns String throws Miss
-		if names.count() == 0 then throw Miss.notFound
-		let at = self.rng.intn(names.count())
-		let found = try names.get(at) otherwise panic("fuzz: a draw past its list")
-		return found.clone()
-	end 'oneOf'
-
 	function chosen(mutates self, doing OwnedUse, kind OwnedKind) returns String throws Miss
 		let found = self.candidates(doing, kind: kind)
-		return try self.oneOf(found)
+		return try drawnFrom(self.rng, among: found)
 	end 'chosen'
 
 	function textReads() returns OwnedReads
@@ -583,7 +531,7 @@ type OwnedWriter
 		for read in self.textReads() 'reads'
 			if not read.lends.contains(name) then apart.push(read.text.clone())
 		end 'reads'
-		return try self.oneOf(apart)
+		return try drawnFrom(self.rng, among: apart)
 	end 'textApartFrom'
 
 	function pairsChange(mutates self, name String) returns String
@@ -629,7 +577,7 @@ type OwnedWriter
 			ledger or
 			shape or
 			closure or
-			promise gives "{kwLet} {self.fresh("kept")} = {name}"
+			promise gives "{kwLet} {self.namer.fresh("kept")} = {name}"
 		end 'kind'
 	end 'giveLine'
 
@@ -638,7 +586,7 @@ type OwnedWriter
 		var found = self.candidates(OwnedUse.move, kind: OwnedKind.text)
 		found.append(self.candidates(OwnedUse.move, kind: OwnedKind.pair))
 		found.append(self.candidates(OwnedUse.move, kind: OwnedKind.db))
-		return try self.oneOf(found)
+		return try drawnFrom(self.rng, among: found)
 	end 'mayGive'
 
 	// usable is every name that may be read, but for the promises, which settle awaits.
@@ -656,7 +604,7 @@ type OwnedWriter
 		for each in self.env 'each'
 			if self.breaks(each, rule: rule) then found.push(each.name.clone())
 		end 'each'
-		return try self.oneOf(found)
+		return try drawnFrom(self.rng, among: found)
 	end 'targetOf'
 
 	function breaks(each OwnedName, rule OwnedBreak) returns bool
@@ -746,7 +694,7 @@ type OwnedWriter
 
 	function capturedDue(mutates self, name String)
 		let each = self.named(name)
-		let closure = self.fresh("c")
+		let closure = self.namer.fresh("c")
 		let body = "{kwAwait} {name}" if each.kind == OwnedKind.promise else "{name}.n"
 		self.put("{kwLet} {closure} = {kwFunction}() {kwGives} {body}")
 		self.put(reported("{closure}()"))
@@ -760,7 +708,7 @@ type OwnedWriter
 	function outlived(mutates self, name String)
 		let each = self.named(name)
 		let source = try each.lenders.get(0) otherwise panic("fuzz: a view of nothing")
-		let local = self.fresh("n")
+		let local = self.namer.fresh("n")
 		self.put("{kwLet} {local} = {tagged("n")}")
 		self.put("{name} = {kwTry} {source}.get(anyIndex(flag)) {kwOtherwise} {local}")
 		self.put(printedAs(name))
@@ -787,7 +735,7 @@ type OwnedWriter
 
 	// declareBound declares a name of the kind, mutable by chance, that is bound to the value.
 	function declareBound(mutates self, prefix String, kind OwnedKind, value String)
-		let name = self.fresh(prefix)
+		let name = self.namer.fresh(prefix)
 		var made = OwnedName.make(name.clone(), kind: kind)
 		made.mutable = self.even()
 		self.put("{self.introducer(made.mutable)} {name} = {value}")
@@ -795,7 +743,7 @@ type OwnedWriter
 	end 'declareBound'
 
 	function declareNames(mutates self)
-		let name = self.fresh("a")
+		let name = self.namer.fresh("a")
 		var made = OwnedName.make(name.clone(), kind: OwnedKind.names)
 		made.mutable = true
 		self.put("{kwVar} {name} = Names.create(0)")
@@ -804,7 +752,7 @@ type OwnedWriter
 	end 'declareNames'
 
 	function declarePairs(mutates self)
-		let name = self.fresh("rs")
+		let name = self.namer.fresh("rs")
 		var made = OwnedName.make(name.clone(), kind: OwnedKind.pairs)
 		made.mutable = true
 		self.put("{kwVar} {name} = Pairs.create(0)")
@@ -813,7 +761,7 @@ type OwnedWriter
 	end 'declarePairs'
 
 	function declareLedger(mutates self)
-		let name = self.fresh("dbs")
+		let name = self.namer.fresh("dbs")
 		var made = OwnedName.make(name.clone(), kind: OwnedKind.ledger)
 		made.mutable = true
 		self.put("{kwVar} {name} = Dbs.create(0)")
@@ -822,7 +770,7 @@ type OwnedWriter
 	end 'declareLedger'
 
 	function declareShape(mutates self)
-		let name = self.fresh("sh")
+		let name = self.namer.fresh("sh")
 		var made = OwnedName.make(name.clone(), kind: OwnedKind.shape)
 		made.mutable = self.even()
 		let value = "Shape.dot" if self.rng.intn(3) == 0 else "Shape.named({tagged("n")})"
@@ -833,7 +781,7 @@ type OwnedWriter
 	// borrowing draws an array of the kind from that may be read, and gives it with a new name that borrows an element of it.
 	function borrowing(mutates self, from OwnedKind, prefix String, kind OwnedKind) returns (String, OwnedName) throws Miss
 		let array = try self.chosen(OwnedUse.read, kind: from)
-		let made = borrower(self.fresh(prefix), kind: kind, lender: array.clone())
+		let made = borrower(self.namer.fresh(prefix), kind: kind, lender: array.clone())
 		return (array, made)
 	end 'borrowing'
 
@@ -918,7 +866,7 @@ type OwnedWriter
 
 	function startPromise(mutates self) throws Miss
 		var (call, promise) = try self.startedCall()
-		let name = self.fresh("q")
+		let name = self.namer.fresh("q")
 		promise.name = name.clone()
 		self.put("{kwLet} {name} = {kwAsync} {call}")
 		self.declared(promise)
@@ -929,10 +877,10 @@ type OwnedWriter
 		for each in self.env 'each'
 			if each.kind == OwnedKind.promise and each.state == OwnedState.held and each.loops == self.loops then found.push(each.name.clone())
 		end 'each'
-		let name = try self.oneOf(found)
+		let name = try drawnFrom(self.rng, among: found)
 		let each = self.named(name)
 		if each.reply == OwnedReply.db and self.even() 'kept'
-			let database = self.fresh("d")
+			let database = self.namer.fresh("d")
 			self.put("{kwLet} {database} = {kwAwait} {name}")
 			self.setState(name, state: OwnedState.gone)
 			self.declared(OwnedName.make(database, kind: OwnedKind.db))
@@ -940,7 +888,7 @@ type OwnedWriter
 		end 'kept'
 		if each.lenders.count() == 0 and each.written.count() == 0 and self.even() 'renamed'
 			var moved = each.clone()
-			moved.name = self.fresh("q")
+			moved.name = self.namer.fresh("q")
 			self.put("{kwLet} {moved.name} = {name}")
 			self.setState(name, state: OwnedState.gone)
 			self.declared(moved)
@@ -962,7 +910,7 @@ type OwnedWriter
 		end 'nothing' else if self.even() 'printed'
 			self.put(reported(awaited))
 		end 'printed' else 'bound'
-			let number = self.fresh("m")
+			let number = self.namer.fresh("m")
 			self.put("{kwLet} {number} = {awaited}")
 			self.put(reported(number))
 		end 'bound'
@@ -970,13 +918,13 @@ type OwnedWriter
 
 	function readOne(mutates self) throws Miss
 		let found = self.usable()
-		let name = try self.oneOf(found)
+		let name = try drawnFrom(self.rng, among: found)
 		if self.named(name).kind != OwnedKind.shape or self.even() 'line'
 			self.put(self.useLine(name))
 			return
 		end 'line'
-		let label = self.fresh("m")
-		let binding = self.fresh("t")
+		let label = self.namer.fresh("m")
+		let binding = self.namer.fresh("t")
 		self.put("{kwMatch} {name} '{label}'")
 		self.put("\tnamed({binding}) {kwThen} {printedAs(binding)}")
 		self.put("\tdot {kwThen} {printNothing}")
@@ -992,7 +940,7 @@ type OwnedWriter
 		for kind in [OwnedKind.pair, OwnedKind.names, OwnedKind.pairs, OwnedKind.db, OwnedKind.ledger, OwnedKind.shape] as OwnedKinds 'kinds'
 			found.append(self.candidates(OwnedUse.move, kind: kind))
 		end 'kinds'
-		let name = try self.oneOf(found)
+		let name = try drawnFrom(self.rng, among: found)
 		let each = self.named(name)
 		match each.kind 'kind'
 			text then self.moveText(each)
@@ -1013,7 +961,7 @@ type OwnedWriter
 		for each in self.env 'each'
 			if each.kind == OwnedKind.text and each.owns and each.mutable and each.state == OwnedState.held and not self.lent(each.name) and not self.pinned(each.name) then found.push(each.name.clone())
 		end 'each'
-		let name = try self.oneOf(found)
+		let name = try drawnFrom(self.rng, among: found)
 		self.put("take({name})")
 		self.spoil(name)
 		self.put("{name} = {tagged("again")}")
@@ -1023,7 +971,7 @@ type OwnedWriter
 	// rebind moves the value of the name to a new one.
 	function rebind(mutates self, each OwnedName)
 		var moved = each.clone()
-		moved.name = self.fresh("kept")
+		moved.name = self.namer.fresh("kept")
 		moved.mutable = each.kind == OwnedKind.ledger
 		self.put("{self.introducer(moved.mutable)} {moved.name} = {each.name}")
 		self.setState(each.name, state: OwnedState.gone)
@@ -1044,7 +992,7 @@ type OwnedWriter
 	function moveText(mutates self, each OwnedName)
 		let form = self.rng.intn(5)
 		if form == 3 'chosen'
-			let made = OwnedName.make(self.fresh("kept"), kind: OwnedKind.text)
+			let made = OwnedName.make(self.namer.fresh("kept"), kind: OwnedKind.text)
 			self.put("{kwLet} {made.name} = {each.name} {kwIf} flag > 1 {kwElse} \"other\"")
 			self.setState(each.name, state: OwnedState.gone)
 			self.spoil(each.name)
@@ -1053,7 +1001,7 @@ type OwnedWriter
 		end 'chosen'
 		if form == 0 and self.pushed(each.name, into: OwnedKind.names) then return
 		if form == 1 'built'
-			let pair = self.fresh("p")
+			let pair = self.namer.fresh("p")
 			self.put("{kwVar} {pair} = Pair.make({each.name}, right: \"r\")")
 			self.setState(each.name, state: OwnedState.gone)
 			self.spoil(each.name)
@@ -1111,7 +1059,7 @@ type OwnedWriter
 		for each in self.env 'each'
 			if each.kind == OwnedKind.ledger and (each.state == OwnedState.held or each.state == OwnedState.emptied) and each.loops == self.loops then found.push(each.name.clone())
 		end 'each'
-		return try self.oneOf(found)
+		return try drawnFrom(self.rng, among: found)
 	end 'ledgerTaking'
 
 	function moveShape(mutates self, name String)
@@ -1119,8 +1067,8 @@ type OwnedWriter
 			self.rebind(self.named(name))
 			return
 		end 'bound'
-		let label = self.fresh("m")
-		let binding = self.fresh("t")
+		let label = self.namer.fresh("m")
+		let binding = self.namer.fresh("t")
 		self.put("{kwMatch} {kwConsumes} {name} '{label}'")
 		self.put("\tnamed({binding}) {kwThen} take({binding})")
 		self.put("\tdot {kwThen} {printNothing}")
@@ -1131,7 +1079,7 @@ type OwnedWriter
 
 	function changeOne(mutates self) throws Miss
 		let found = self.changeable()
-		let name = try self.oneOf(found)
+		let name = try drawnFrom(self.rng, among: found)
 		let each = self.named(name)
 		if each.kind == OwnedKind.ledger and each.state == OwnedState.gone then throw Miss.notFound
 		self.put(self.changeLine(name))
@@ -1141,7 +1089,7 @@ type OwnedWriter
 	function captureOne(mutates self) throws Miss
 		var found = self.candidates(OwnedUse.read, kind: OwnedKind.text)
 		found.append(self.candidates(OwnedUse.read, kind: OwnedKind.names))
-		let name = try self.oneOf(found)
+		let name = try drawnFrom(self.rng, among: found)
 		let each = self.named(name)
 		if each.owns and not self.allows(each, doing: OwnedUse.move) then throw Miss.notFound
 		let reply = OwnedReply.text if each.kind == OwnedKind.text else OwnedReply.number
@@ -1154,7 +1102,7 @@ type OwnedWriter
 			self.put(reported("run({kwFunction}() {kwGives} {body})"))
 			return
 		end 'inline'
-		let closure = self.fresh("c")
+		let closure = self.namer.fresh("c")
 		var made = OwnedName.make(closure.clone(), kind: OwnedKind.closure)
 		made.reply = reply
 		if not each.owns 'borrows'
@@ -1189,8 +1137,8 @@ type OwnedWriter
 
 	// handled is a `try` whose handler leaves the function.
 	function handled(mutates self)
-		let value = self.fresh("t")
-		let label = self.fresh("h")
+		let value = self.namer.fresh("t")
+		let label = self.namer.fresh("h")
 		let before = self.env.clone()
 		let outer = self.open()
 		self.put(printedAs("e.message()"))
@@ -1205,8 +1153,8 @@ type OwnedWriter
 	end 'handled'
 
 	function boundTry(mutates self)
-		let value = self.fresh("t")
-		let label = self.fresh("il")
+		let value = self.namer.fresh("t")
+		let label = self.namer.fresh("il")
 		var first = self.arm(false, statements: self.rng.intn(2))
 		first.body.insert(0, value: reported(value))
 		var arms = OwnedArms.create(0)
@@ -1223,7 +1171,7 @@ type OwnedWriter
 			self.put(reported("perhaps(flag, s: {read.text})"))
 			return
 		end 'lazy'
-		let truth = self.fresh("z")
+		let truth = self.namer.fresh("z")
 		self.put("{kwLet} {truth} = flag > 2 {kwAnd} work({read.text}) > 1")
 		self.put(printedAs("{read.text}.clone() {kwIf} {truth} {kwElse} \"other\""))
 	end 'deferred'
@@ -1249,8 +1197,8 @@ type OwnedWriter
 		let name = each.name.clone()
 		if each.kind == OwnedKind.db then return ["sink({name})" if self.even() else "{name}.abandon()"] as StringList
 		if each.kind == OwnedKind.ledger 'drained'
-			let element = self.fresh("e")
-			let label = self.fresh("w")
+			let element = self.namer.fresh("e")
+			let label = self.namer.fresh("w")
 			let ending = "sink({element})" if self.even() else "{element}.abandon()"
 			return labelled("{kwFor} {element} {kwIn} {name}.drain()", label: label, body: [ending] as StringList)
 		end 'drained'
@@ -1327,8 +1275,7 @@ type OwnedWriter
 	end 'endWhereEnded'
 
 	function nameAt(index Count) returns OwnedName
-		let found = try self.env.get(index) otherwise panic("fuzz: a name past the names")
-		return found.clone()
+		return table.itemAt(self.env, at: index).clone()
 	end 'nameAt'
 
 	// mergeStates gives every name what it is where the arms that fall through meet.
@@ -1348,7 +1295,7 @@ type OwnedWriter
 
 	function branch(mutates self)
 		let condition = self.flagAbove()
-		let first = self.fresh("b")
+		let first = self.namer.fresh("b")
 		var one = self.arm(true, statements: self.rng.atLeast(1, extra: 3))
 		if self.rng.chance(ownedEndInArmPercent) then self.endInArm(one)
 		let other = self.even()
@@ -1366,16 +1313,12 @@ type OwnedWriter
 	function conditional(mutates self, header String, label String, arms OwnedArms)
 		let whenTrue = try arms.get(0) otherwise panic("fuzz: an arm that was pushed")
 		let whenFalse = try arms.get(1) otherwise panic("fuzz: an arm that was pushed")
-		self.put("{header} '{label}'")
-		self.lines.append(indented(whenTrue.body))
 		if whenFalse.body.count() == 0 'alone'
-			self.put("{kwEnd} '{label}'")
+			self.lines.append(labelled(header, label: label, body: whenTrue.body.clone()))
 			return
 		end 'alone'
-		let second = self.fresh("b")
-		self.put("{kwEnd} '{label}' {kwElse} '{second}'")
-		self.lines.append(indented(whenFalse.body))
-		self.put("{kwEnd} '{second}'")
+		let second = self.namer.fresh("b")
+		self.lines.append(labelledElse(header, label: label, body: whenTrue.body.clone(), elseLabel: second, otherwise: whenFalse.body.clone()))
 	end 'conditional'
 
 	// endInArm ends in the arm one value from outside it that has to be ended.
@@ -1412,7 +1355,7 @@ type OwnedWriter
 
 	// matchMode is a match of three arms of one statement each, which may all end the same value.
 	function matchMode(mutates self)
-		let label = self.fresh("m")
+		let label = self.namer.fresh("m")
 		var due = ""
 		if self.even() then due = try self.chosen(OwnedUse.move, kind: OwnedKind.db) otherwise ""
 		var arms = OwnedArms.create(0)
@@ -1460,21 +1403,21 @@ type OwnedWriter
 			end 'given'
 		end 'give'
 		let found = self.usable()
-		let name = try self.oneOf(found) otherwise return printNothing
+		let name = try drawnFrom(self.rng, among: found) otherwise return printNothing
 		return self.useLine(name)
 	end 'oneLiner'
 
 	function changeAny(mutates self) returns String throws Miss
 		let found = self.changeable()
-		let name = try self.oneOf(found)
+		let name = try drawnFrom(self.rng, among: found)
 		let each = self.named(name)
 		if (each.kind == OwnedKind.ledger or each.kind == OwnedKind.db) and each.state != OwnedState.held then throw Miss.notFound
 		return self.changeLine(name)
 	end 'changeAny'
 
 	function matchShape(mutates self, shape String)
-		let label = self.fresh("m")
-		let binding = self.fresh("t")
+		let label = self.namer.fresh("m")
+		let binding = self.namer.fresh("t")
 		let moves = self.even() and self.allows(self.named(shape), doing: OwnedUse.move)
 		var bound = OwnedName.make(binding.clone(), kind: OwnedKind.text)
 		bound.owns = moves
@@ -1515,7 +1458,7 @@ type OwnedWriter
 
 	// repeated writes a loop of the header over an arm that starts with the names introduced.
 	function repeated(mutates self, header String, introduced OwnedNames)
-		let label = self.fresh("l")
+		let label = self.namer.fresh("l")
 		self.loops = try self.loops + 1 otherwise panic("fuzz: loops past a Count")
 		let around = exchange(self.assigned, value: StringList.create(0))
 		let body = self.arm(false, statements: self.rng.atLeast(1, extra: 3), introduced: introduced)
@@ -1534,7 +1477,7 @@ type OwnedWriter
 			self.repeated("{kwWhile} {self.flagAbove()}", introduced: OwnedNames.create(0))
 			return
 		end 'while'
-		let index = self.fresh("i")
+		let index = self.namer.fresh("i")
 		self.repeated("{kwFor} {index} {kwIn} 0 {kwUpto} 3", introduced: OwnedNames.create(0))
 	end 'loop'
 
@@ -1555,7 +1498,7 @@ type OwnedWriter
 
 	function drainNames(mutates self) throws Miss
 		let array = try self.chosen(OwnedUse.mutate, kind: OwnedKind.names)
-		let element = self.fresh("e")
+		let element = self.namer.fresh("e")
 		var introduced = OwnedNames.create(0)
 		introduced.push(OwnedName.make(element.clone(), kind: OwnedKind.text))
 		self.spoil(array)
@@ -1566,14 +1509,14 @@ type OwnedWriter
 
 	// late declares a variable without a value, assigns it in the arms of an if and reads it.
 	function late(mutates self)
-		let name = self.fresh("u")
-		let first = self.fresh("b")
+		let name = self.namer.fresh("u")
+		let first = self.namer.fresh("b")
 		self.put("{kwVar} {name} {kwAs} String")
 		let both = not self.takes(OwnedBreak.readUnset)
 		self.put("{kwIf} {self.flagAbove()} '{first}'")
 		self.put("\t{name} = {tagged("one")}")
 		if both 'both'
-			let second = self.fresh("b")
+			let second = self.namer.fresh("b")
 			self.put("{kwEnd} '{first}' {kwElse} '{second}'")
 			self.put("\t{name} = \"two\"")
 			self.put("{kwEnd} '{second}'")
@@ -1586,21 +1529,6 @@ type OwnedWriter
 		self.declared(made)
 		self.put(printedAs(name))
 	end 'late'
-
-	function drawStatement(mutates self) returns OwnedStatement
-		let nesting = self.depth < ownedMaxDepth and self.budget > 0
-		var total = 0 as Count
-		for kind in OwnedStatement.allCases 'weights'
-			if nesting or not kind.nests() then total = try total + kind.weight() otherwise panic("fuzz: weights past a Count")
-		end 'weights'
-		var left = self.rng.intn(total)
-		for kind in OwnedStatement.allCases 'kinds'
-			if not nesting and kind.nests() then continue
-			if left < kind.weight() then return kind
-			left = try left - kind.weight() otherwise panic("fuzz: a draw below its weight")
-		end 'kinds'
-		panic("fuzz: a draw past the weights")
-	end 'drawStatement'
 
 	function write(mutates self, kind OwnedStatement) throws Miss
 		match kind 'kind'
@@ -1626,7 +1554,7 @@ type OwnedWriter
 	function statement(mutates self)
 		if self.planted() then return
 		for _ in 0 upto ownedTries 'tries'
-			let kind = self.drawStatement()
+			let kind = drawnStatement(self.rng, kinds: OwnedStatement.allCases, nesting: self.depth < ownedMaxDepth and self.budget > 0)
 			try self.write(kind) otherwise continue 'tries'
 			return
 		end 'tries'
@@ -1706,27 +1634,13 @@ function goneInSome(arms OwnedArms, at Count) returns bool
 	return false
 end 'goneInSome'
 
-// generateOwned is the program of the seed. About half break no rule. The others break one: the program is written once to
-// count the chances it has, then again taking one of them, a rule first and then one of that rule's chances, so that a rule
-// with few chances is broken as often as one with many.
-export function generateOwned(seed Count, library String) returns OwnedProgram
+// generateOwned is the program of the seed. It is written once to count the chances it has to break a rule, and again if
+// it takes one.
+export function generateOwned(seed Count, library String) returns ComparedWritten
 	var whole = OwnedWriter.make(seed, taken: ChanceTaken.none)
 	var source = whole.program(library)
-	var draws = Rand.new(try seed + ownedRuleSeed otherwise panic("fuzz: a seed past 64 bits"))
-	let chances = whole.chances.clone()
-	if not draws.chance(ownedBrokenPercent) or chances.count() == 0 then return OwnedProgram.make(source, broken: OwnedBroken.nothing)
-	var rules = OwnedBreaks.create(0)
-	for each in chances 'rules'
-		if not rules.contains(each) then rules.push(each)
-	end 'rules'
-	let pick = draws.intn(rules.count())
-	let rule = try rules.get(pick) otherwise panic("fuzz: a draw past its list")
-	var places = project.CountList.create(0)
-	for (i, each) in chances.enumerated() 'places'
-		if each == rule then places.push(i as Count)
-	end 'places'
-	let chance = draws.intn(places.count())
-	let place = try places.get(chance) otherwise panic("fuzz: a draw past its list")
+	let place = try brokenChance(seed, chances: whole.chances) otherwise return ComparedWritten.make(source, breaks: ComparedBreak.nothing)
+	let rule = try whole.chances.get(place) otherwise panic("fuzz: a draw past its list")
 	var broken = OwnedWriter.make(seed, taken: ChanceTaken.at(place))
-	return OwnedProgram.make(broken.program(library), broken: OwnedBroken.rule(rule))
+	return ComparedWritten.make(broken.program(library), breaks: ComparedBreak.rule(rule.name))
 end 'generateOwned'

@@ -1,0 +1,529 @@
+// What is known of the names of a function of compareranges.maxon at a point of it: the bounds of each and the least
+// difference of each two, followed along every chain. It is a part of what the checker knows, never more: an operation that it
+// proves is written without a `try`, so a claim past the checker's is a program that fails to compile. Two bounds give a
+// difference but no relation, so where paths meet a relation holds only if each path related the two. A test narrows the
+// bounds of its two sides by what is known of them then, and no later test carries on to them.
+
+type RelatedKnown
+	var size as Count
+	var bounded as RelatedFlags
+	// narrows says of each place whether its bounds may leave those of its type.
+	var narrows as RelatedFlags
+	// relates says of each place whether a difference to another is kept.
+	var relates as RelatedFlags
+	var low as RelatedNumbers
+	var high as RelatedNumbers
+	// related says that `x - y >= gaps` is known, at x * size + y.
+	var related as RelatedFlags
+	var gaps as RelatedNumbers
+	// impossible is whether two tests on the way here contradict each other, so no run comes this way.
+	var impossible as bool
+
+	static function new(places RelatedPlaces) returns RelatedKnown
+		var limits = RelatedFlags.create(0)
+		var narrows = RelatedFlags.create(0)
+		var relates = RelatedFlags.create(0)
+		var lows = RelatedNumbers.create(0)
+		var highs = RelatedNumbers.create(0)
+		for place in places 'places'
+			limits.push(place.bounded)
+			narrows.push(place.at.takesBounds())
+			relates.push(place.at.takesRelations())
+			lows.push(0)
+			highs.push(relatedNumMost if place.bounded else relatedUnbounded)
+		end 'places'
+		var ties = RelatedFlags.create(0)
+		var least = RelatedNumbers.create(0)
+		for _ in 0 upto try places.count() * places.count() otherwise panic("fuzz: names past a Count") 'pairs'
+			ties.push(false)
+			least.push(0)
+		end 'pairs'
+		return RelatedKnown{size: places.count(), bounded: limits, narrows: narrows, relates: relates, low: lows, high: highs, related: ties, gaps: least, impossible: false}
+	end 'new'
+
+	function pair(x Count, y Count) returns Count
+		return try x * self.size + y otherwise panic("fuzz: a pair past a Count")
+	end 'pair'
+
+	function lowOf(at Count) returns RelatedNumber
+		return table.itemAt(self.low, at: at)
+	end 'lowOf'
+
+	function highOf(at Count) returns RelatedNumber
+		return table.itemAt(self.high, at: at)
+	end 'highOf'
+
+	// mostOf is the most that a place of its type holds.
+	function mostOf(at Count) returns RelatedNumber
+		let limited = try self.bounded.get(at) otherwise panic("fuzz: a name past the names")
+		return relatedNumMost if limited else relatedUnbounded
+	end 'mostOf'
+
+	function setBounds(mutates self, at Count, least RelatedNumber, most RelatedNumber)
+		if self.impossible then return
+		if not (try self.narrows.get(at) otherwise panic("fuzz: a name past the names")) then return
+		try self.low.set(at, value: least) otherwise panic("fuzz: a name past the names")
+		try self.high.set(at, value: most) otherwise panic("fuzz: a name past the names")
+	end 'setBounds'
+
+	function relatedAt(x Count, y Count) returns bool
+		return try self.related.get(self.pair(x, y: y)) otherwise panic("fuzz: a pair past the names")
+	end 'relatedAt'
+
+	function gapAt(x Count, y Count) returns RelatedNumber
+		return try self.gaps.get(self.pair(x, y: y)) otherwise panic("fuzz: a pair past the names")
+	end 'gapAt'
+
+	function setRelated(mutates self, x Count, y Count, tied bool, gap RelatedNumber)
+		let at = self.pair(x, y: y)
+		try self.related.set(at, value: tied) otherwise panic("fuzz: a pair past the names")
+		try self.gaps.set(at, value: gap) otherwise panic("fuzz: a pair past the names")
+	end 'setRelated'
+
+	function copied() returns RelatedKnown
+		return RelatedKnown{size: self.size, bounded: self.bounded.clone(), narrows: self.narrows.clone(), relates: self.relates.clone(), low: self.low.clone(), high: self.high.clone(), related: self.related.clone(), gaps: self.gaps.clone(), impossible: self.impossible}
+	end 'copied'
+
+	// forget drops all that is known of the place. What was known of two others through it stays, each chain being followed
+	// when it is made.
+	function forget(mutates self, at Count)
+		for other in 0 upto self.size 'others'
+			self.setRelated(at, y: other, tied: false, gap: 0)
+			self.setRelated(other, y: at, tied: false, gap: 0)
+		end 'others'
+		self.setBounds(at, least: 0, most: self.mostOf(at))
+	end 'forget'
+
+	function forgetAll(mutates self, places project.CountList)
+		for at in places 'places'
+			self.forget(at)
+		end 'places'
+	end 'forgetAll'
+
+	// forgetEverything is what is known where two tests contradict each other, which claims nothing there or after: the
+	// checker keeps by rules of its own what it knows of code that never runs.
+	function forgetEverything(mutates self)
+		for at in 0 upto self.size 'places'
+			self.forget(at)
+		end 'places'
+		self.impossible = true
+	end 'forgetEverything'
+
+	// knowsApart is whether `left - right >= gap`.
+	function knowsApart(left RelatedOperand, right RelatedOperand, gap RelatedNumber) returns bool
+		return match left 'left'
+			place(x) gives self.knowsAbove(x, right: right, gap: gap)
+			number(value) gives self.knowsUnder(value, right: right, gap: gap)
+			carried gives false
+		end 'left'
+	end 'knowsApart'
+
+	function knowsAbove(x Count, right RelatedOperand, gap RelatedNumber) returns bool
+		return match right 'right'
+			place(y) gives self.knowsBetween(x, y: y, gap: gap)
+			number(value) gives relatedDifference(self.lowOf(x), less: value) >= gap
+			carried gives false
+		end 'right'
+	end 'knowsAbove'
+
+	function knowsBetween(x Count, y Count, gap RelatedNumber) returns bool
+		if x == y then return gap <= 0
+		if self.relatedAt(x, y: y) and self.gapAt(x, y: y) >= gap then return true
+		return self.highOf(y) < relatedUnbounded and relatedDifference(self.lowOf(x), less: self.highOf(y)) >= gap
+	end 'knowsBetween'
+
+	function knowsUnder(value RelatedNumber, right RelatedOperand, gap RelatedNumber) returns bool
+		return match right 'right'
+			place(y) gives self.highOf(y) < relatedUnbounded and relatedDifference(value, less: self.highOf(y)) >= gap
+			number(other) gives relatedDifference(value, less: other) >= gap
+			carried gives false
+		end 'right'
+	end 'knowsUnder'
+
+	function lowOfOperand(operand RelatedOperand) returns RelatedNumber
+		return match operand 'operand'
+			place(at) gives self.lowOf(at)
+			number(value) gives value
+			carried gives 0
+		end 'operand'
+	end 'lowOfOperand'
+
+	function highOfOperand(operand RelatedOperand) returns RelatedNumber
+		return match operand 'operand'
+			place(at) gives self.highOf(at)
+			number(value) gives value
+			carried gives relatedUnbounded
+		end 'operand'
+	end 'highOfOperand'
+
+	function knows(fact RelatedFact) returns bool
+		return match fact 'fact'
+			apart(left, right, gap) gives self.knowsApart(left, right: right, gap: gap)
+			sumWithin(left, right, most) gives relatedSum(self.highOfOperand(left), more: self.highOfOperand(right)) <= most
+			differenceWithin(left, right, most) gives self.spansWithin(left, right: right, most: most)
+			headroom(place, step) gives self.hasHeadroom(place, step: step)
+			unwalked gives false
+		end 'fact'
+	end 'knows'
+
+	function spansWithin(left RelatedOperand, right RelatedOperand, most RelatedNumber) returns bool
+		let top = self.highOfOperand(left)
+		return top < relatedUnbounded and relatedDifference(top, less: self.lowOfOperand(right)) <= most
+	end 'spansWithin'
+
+	function knowsAll(facts RelatedFacts) returns bool
+		for fact in facts 'facts'
+			if not self.knows(fact) then return false
+		end 'facts'
+		return true
+	end 'knowsAll'
+
+	function knowsAtoms(atoms RelatedAtoms) returns bool
+		for atom in atoms 'atoms'
+			if not self.knowsAll(atom.facts()) then return false
+		end 'atoms'
+		return true
+	end 'knowsAtoms'
+
+	function hasHeadroom(place Count, step RelatedNumber) returns bool
+		if self.highOf(place) < relatedUnbounded then return true
+		for other in 0 upto self.size 'others'
+			if other != place and self.relatedAt(other, y: place) and self.gapAt(other, y: place) >= step then return true
+		end 'others'
+		return false
+	end 'hasHeadroom'
+
+	// relate records `x - y >= gap` between two places, and every difference that follows from it.
+	function relate(mutates self, x Count, y Count, gap RelatedNumber)
+		let first = try self.relates.get(x) otherwise panic("fuzz: a name past the names")
+		let second = try self.relates.get(y) otherwise panic("fuzz: a name past the names")
+		if self.impossible or not first or not second then return
+		var above = project.CountList.create(0)
+		var aboveGaps = RelatedNumbers.create(0)
+		var under = project.CountList.create(0)
+		var underGaps = RelatedNumbers.create(0)
+		for other in 0 upto self.size 'others'
+			if other == x 'itself'
+				above.push(other)
+				aboveGaps.push(0)
+			end 'itself' else if self.relatedAt(other, y: x) 'over'
+				above.push(other)
+				aboveGaps.push(self.gapAt(other, y: x))
+			end 'over'
+			if other == y 'same'
+				under.push(other)
+				underGaps.push(0)
+			end 'same' else if self.relatedAt(y, y: other) 'beneath'
+				under.push(other)
+				underGaps.push(self.gapAt(y, y: other))
+			end 'beneath'
+		end 'others'
+		var contradicted = false
+		for (i, start) in above.enumerated() 'starts'
+			let first = try aboveGaps.get(i) otherwise panic("fuzz: a chain past its list")
+			for (j, finish) in under.enumerated() 'ends'
+				let last = try underGaps.get(j) otherwise panic("fuzz: a chain past its list")
+				let total = relatedSum(relatedSum(first, more: gap), more: last)
+				if start == finish 'cycle'
+					if total > 0 then contradicted = true
+					continue 'ends'
+				end 'cycle'
+				if not self.relatedAt(start, y: finish) or self.gapAt(start, y: finish) < total then self.setRelated(start, y: finish, tied: true, gap: total)
+			end 'ends'
+		end 'starts'
+		if contradicted then self.forgetEverything()
+	end 'relate'
+
+	// narrow records `left - right >= gap`, which a test found.
+	function narrow(mutates self, left RelatedOperand, right RelatedOperand, gap RelatedNumber)
+		match left 'left'
+			place(x) then self.narrowAbove(x, right: right, gap: gap)
+			number(value) then self.narrowUnder(value, right: right, gap: gap)
+			carried then panic("fuzz: a test of what no name holds")
+		end 'left'
+	end 'narrow'
+
+	function narrowAbove(mutates self, x Count, right RelatedOperand, gap RelatedNumber)
+		match right 'right'
+			place(y) then self.narrowBetween(x, y: y, gap: gap)
+			number(value) then self.raiseLow(x, least: relatedSum(value, more: gap))
+			carried then panic("fuzz: a test of what no name holds")
+		end 'right'
+	end 'narrowAbove'
+
+	function narrowUnder(mutates self, value RelatedNumber, right RelatedOperand, gap RelatedNumber)
+		match right 'right'
+			place(y) then self.lowerHigh(y, most: relatedDifference(value, less: gap))
+			number or
+			carried then panic("fuzz: a test of no name")
+		end 'right'
+	end 'narrowUnder'
+
+	function narrowBetween(mutates self, x Count, y Count, gap RelatedNumber)
+		let least = relatedSum(self.lowOf(y), more: gap)
+		if least > self.lowOf(x) then self.setBounds(x, least: least, most: self.highOf(x))
+		if self.highOf(x) < relatedUnbounded 'capped'
+			let most = relatedDifference(self.highOf(x), less: gap)
+			if most < self.highOf(y) then self.setBounds(y, least: self.lowOf(y), most: most)
+		end 'capped'
+		self.relate(x, y: y, gap: gap)
+		self.contradiction(y)
+		self.contradiction(x)
+	end 'narrowBetween'
+
+	function raiseLow(mutates self, at Count, least RelatedNumber)
+		if least > self.lowOf(at) then self.setBounds(at, least: least, most: self.highOf(at))
+		self.contradiction(at)
+	end 'raiseLow'
+
+	function lowerHigh(mutates self, at Count, most RelatedNumber)
+		if most < self.highOf(at) then self.setBounds(at, least: self.lowOf(at), most: most)
+		self.contradiction(at)
+	end 'lowerHigh'
+
+	function contradiction(mutates self, at Count)
+		if self.lowOf(at) > self.highOf(at) then self.forgetEverything()
+	end 'contradiction'
+
+	// exclude narrows a bound of the place by the one value that it does not hold.
+	function exclude(mutates self, at Count, value RelatedNumber)
+		if self.lowOf(at) == value then self.setBounds(at, least: relatedSum(value, more: 1), most: self.highOf(at))
+		if self.highOf(at) == value then self.setBounds(at, least: self.lowOf(at), most: relatedDifference(value, less: 1))
+		self.contradiction(at)
+	end 'exclude'
+
+	function assumeAtom(mutates self, atom RelatedAtom)
+		match atom.relation 'relation'
+			differs then self.assumeUnequal(atom)
+			below or
+			atMost or
+			above or
+			atLeast or
+			same then self.assumeFacts(atom.facts())
+		end 'relation'
+	end 'assumeAtom'
+
+	function assumeFacts(mutates self, facts RelatedFacts)
+		for fact in facts 'facts'
+			match fact 'fact'
+				apart(left, right, gap) then self.narrow(left, right: right, gap: gap)
+				sumWithin or
+				differenceWithin or
+				headroom or
+				unwalked then panic("fuzz: a test that is no difference")
+			end 'fact'
+		end 'facts'
+	end 'assumeFacts'
+
+	function assumeUnequal(mutates self, atom RelatedAtom)
+		let at = try atom.left.namedPlace() otherwise return
+		let value = try atom.right.constantValue() otherwise return
+		self.exclude(at, value: relatedSum(value, more: atom.offset))
+	end 'assumeUnequal'
+
+	function assumeAll(mutates self, atoms RelatedAtoms)
+		for atom in atoms 'atoms'
+			self.assumeAtom(atom)
+		end 'atoms'
+	end 'assumeAll'
+
+	// assume narrows by what the condition says where it is as truth says. A conjunction that failed and a disjunction
+	// that held say which of two it is not, and nothing is taken from that.
+	function assume(mutates self, condition RelatedCondition, truth bool)
+		match condition 'condition'
+			every(atoms) then self.assumeEvery(atoms, truth: truth)
+			denied(atoms) then self.assumeEvery(atoms, truth: not truth)
+			either(first, second) then self.assumeEither(first, second: second, truth: truth)
+		end 'condition'
+	end 'assume'
+
+	function assumeEither(mutates self, first RelatedAtom, second RelatedAtom, truth bool)
+		if truth then return
+		self.assumeAtom(first.denied())
+		self.assumeAtom(second.denied())
+	end 'assumeEither'
+
+	function assumeEvery(mutates self, atoms RelatedAtoms, truth bool)
+		if truth 'all'
+			self.assumeAll(atoms)
+			return
+		end 'all'
+		if atoms.count() != 1 then return
+		let only = atoms.get(0)
+		self.assumeAtom(only.denied())
+	end 'assumeEvery'
+
+	// assign records that the target now holds what value does, plus offset, which its type holds.
+	function assign(mutates self, target Count, value RelatedOperand, offset RelatedNumber)
+		match value 'value'
+			number(constant) then self.assignNumber(target, value: relatedSum(constant, more: offset))
+			place(source) then self.assignPlace(target, source: source, offset: offset)
+			carried then panic("fuzz: an assignment of what no name holds")
+		end 'value'
+	end 'assign'
+
+	function assignNumber(mutates self, target Count, value RelatedNumber)
+		self.forget(target)
+		self.setBounds(target, least: value, most: value)
+	end 'assignNumber'
+
+	function assignPlace(mutates self, target Count, source Count, offset RelatedNumber)
+		if source == target 'moved'
+			self.shift(target, offset: offset)
+			return
+		end 'moved'
+		self.forget(target)
+		let least = relatedSum(self.lowOf(source), more: offset)
+		var most = relatedUnbounded
+		if self.highOf(source) < relatedUnbounded then most = relatedSum(self.highOf(source), more: offset)
+		self.clip(target, least: least, most: most)
+		self.relate(target, y: source, gap: offset)
+		self.relate(source, y: target, gap: relatedDifference(0, less: offset))
+	end 'assignPlace'
+
+	// clip sets the bounds of the place, within those of its type.
+	function clip(mutates self, at Count, least RelatedNumber, most RelatedNumber)
+		let limit = self.mostOf(at)
+		self.setBounds(at, least: least if least > 0 else 0, most: most if most < limit else limit)
+	end 'clip'
+
+	// shift raises the place by offset, and with it every difference that it has.
+	function shift(mutates self, target Count, offset RelatedNumber)
+		for other in 0 upto self.size 'others'
+			if other == target then continue
+			if self.relatedAt(target, y: other) then self.setRelated(target, y: other, tied: true, gap: relatedSum(self.gapAt(target, y: other), more: offset))
+			if self.relatedAt(other, y: target) then self.setRelated(other, y: target, tied: true, gap: relatedDifference(self.gapAt(other, y: target), less: offset))
+		end 'others'
+		var most = relatedUnbounded
+		if self.highOf(target) < relatedUnbounded then most = relatedSum(self.highOf(target), more: offset)
+		self.clip(target, least: relatedSum(self.lowOf(target), more: offset), most: most)
+	end 'shift'
+
+	// join keeps what holds on this path and on the other: the wider bounds, and of each two the lesser difference that
+	// both have.
+	function join(mutates self, other RelatedKnown)
+		for x in 0 upto self.size 'places'
+			let bottom = self.lowOf(x)
+			let top = self.highOf(x)
+			let least = other.lowOf(x)
+			let most = other.highOf(x)
+			self.setBounds(x, least: bottom if bottom < least else least, most: top if top > most else most)
+			for y in 0 upto self.size 'pairs'
+				if not self.relatedAt(x, y: y) then continue
+				if not other.relatedAt(x, y: y) 'one'
+					self.setRelated(x, y: y, tied: false, gap: 0)
+					continue 'pairs'
+				end 'one'
+				if other.gapAt(x, y: y) < self.gapAt(x, y: y) then self.setRelated(x, y: y, tied: true, gap: other.gapAt(x, y: y))
+			end 'pairs'
+		end 'places'
+		self.impossible = self.impossible and other.impossible
+	end 'join'
+end 'RelatedKnown'
+
+typealias RelatedKnowns = Array with RelatedKnown
+
+// joinedKnown is what holds where the paths meet, of which there is at least one.
+function joinedKnown(paths RelatedKnowns) returns RelatedKnown
+	let first = try paths.get(0) otherwise panic("fuzz: no path meets")
+	var joined = first.copied()
+	for i in 1 upto paths.count() 'paths'
+		let other = paths.get(i)
+		joined.join(other)
+	end 'paths'
+	return joined
+end 'joinedKnown'
+
+// recordPlaces are the names that a box holds: its fields and the sizes of its lists.
+function recordPlaces(places RelatedPlaces, record RelatedRecord) returns project.CountList
+	return placesStarting(places, prefix: "{record.spelled()}.")
+end 'recordPlaces'
+
+function placesStarting(places RelatedPlaces, prefix String) returns project.CountList
+	var out = project.CountList.create(0)
+	for (i, place) in places.enumerated() 'places'
+		if place.name.startsWith(prefix) then out.push(i as Count)
+	end 'places'
+	return out
+end 'placesStarting'
+
+function fieldPlaces(places RelatedPlaces, record RelatedRecord, field RelatedField) returns project.CountList
+	var out = project.CountList.create(0)
+	let name = "{record.spelled()}.{field.spelled()}"
+	for (i, place) in places.enumerated() 'places'
+		if place.name == name then out.push(i as Count)
+	end 'places'
+	return out
+end 'fieldPlaces'
+
+// innerPlaces are the names that the inner record of a box holds.
+function innerPlaces(places RelatedPlaces, record RelatedRecord) returns project.CountList
+	var out = fieldPlaces(places, record: record, field: RelatedField.v)
+	out.append(fieldPlaces(places, record: record, field: RelatedField.w))
+	out.append(sizePlaces(places, list: record.deep().index()))
+	return out
+end 'innerPlaces'
+
+// RelatedChange is what an action does to what is known: the sizes that it raises by one, those that it sets to none, and
+// the places that nothing is known of after it.
+type RelatedChange
+	export var raised as project.CountList
+	export var forgotten as project.CountList
+
+	static function new() returns RelatedChange
+		return RelatedChange{raised: project.CountList.create(0), forgotten: project.CountList.create(0)}
+	end 'new'
+
+	static function raising(consumes places project.CountList) returns RelatedChange
+		var change = RelatedChange.new()
+		change.raised = places
+		return change
+	end 'raising'
+
+	static function forgetting(consumes places project.CountList) returns RelatedChange
+		var change = RelatedChange.new()
+		change.forgotten = places
+		return change
+	end 'forgetting'
+
+	// written are the places that hold another value after the change.
+	function written() returns project.CountList
+		var out = self.raised.clone()
+		out.append(self.forgotten.clone())
+		return out
+	end 'written'
+end 'RelatedChange'
+
+// actionChange is what the action changes, of the names of the function. `assign` also says what the target holds, which
+// is recorded apart.
+function actionChange(action RelatedAction, places RelatedPlaces) returns RelatedChange
+	match action 'action'
+		assign(target, _) then return RelatedChange.forgetting([target] as project.CountList)
+		push(list, _) then return RelatedChange.raising(sizePlaces(places, list: list))
+		insert(list, _) then return RelatedChange.raising(sizePlaces(places, list: list))
+		clear(list) then return RelatedChange.forgetting(sizePlaces(places, list: list))
+		resize(list, _) then return RelatedChange.forgetting(sizePlaces(places, list: list))
+		grow(list) then return RelatedChange.forgetting(sizePlaces(places, list: list))
+		cloneList(target, _) then return RelatedChange.forgetting(sizePlaces(places, list: target))
+		createBox(record, _) then return RelatedChange.forgetting(recordPlaces(places, record: record))
+		cloneBox(record, _) then return RelatedChange.forgetting(recordPlaces(places, record: record))
+		createInner(record) then return RelatedChange.forgetting(innerPlaces(places, record: record))
+		zeroBox(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
+		resetBox(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
+		bumpBox(record) then return RelatedChange.forgetting(fieldPlaces(places, record: record, field: RelatedField.a))
+		addBox(record) then return RelatedChange.forgetting(sizePlaces(places, list: record.items().index()))
+		stepPlace(target) then return RelatedChange.forgetting([target] as project.CountList)
+		handZero(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
+		handStep(target) then return RelatedChange.forgetting([target] as project.CountList)
+		createBoxes then return RelatedChange.forgetting(sizePlaces(places, list: RelatedList.boxes.index()))
+		pushBoxes(_) then return RelatedChange.raising(sizePlaces(places, list: RelatedList.boxes.index()))
+		pushClone(_) then return RelatedChange.raising(sizePlaces(places, list: RelatedList.boxes.index()))
+		zeroElement or
+		clearItems or
+		growItems or
+		elementOther or
+		eachBox or
+		eachCleared or
+		eachGrown then return RelatedChange.new()
+	end 'action'
+end 'actionChange'

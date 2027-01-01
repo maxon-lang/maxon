@@ -1,0 +1,116 @@
+// What the generators of `maxon-dev compare` share: the draw of what a seed's program breaks, the draws of a statement and
+// of a name, and the layout of the statements that they write.
+
+let comparedBrokenPercent = 50 as Count
+
+// comparedRuleSeed keeps the draws that say what a seed breaks apart from those that write its program.
+let comparedRuleSeed = 1000000007 as Count
+
+// ComparedBreak is what a program is written to break.
+export union ComparedBreak
+	nothing
+	rule(name String)
+end 'ComparedBreak'
+
+// ComparedWritten is a program that a generator wrote.
+export type ComparedWritten
+	export var source as String
+	export var breaks as ComparedBreak
+
+	static function make(consumes source String, consumes breaks ComparedBreak) returns ComparedWritten
+		return ComparedWritten{source: source, breaks: breaks}
+	end 'make'
+end 'ComparedWritten'
+
+// ChanceTaken is which of the chances to break a rule a program takes, counted in the order they were met.
+union ChanceTaken
+	none
+	at(index Count)
+end 'ChanceTaken'
+
+// brokenChance is the chance that the program of the seed takes of those it has, each named by its rule, and throws where
+// it takes none, as about half do. A rule is drawn first and then one of that rule's chances, so that a rule with few chances
+// is broken as often as one with many.
+function brokenChance(seed Count, chances Array with R) uses R returns Count throws Miss where R implements Equatable and Copyable and Droppable
+	var draws = Rand.new(try seed + comparedRuleSeed otherwise panic("fuzz: a seed past 64 bits"))
+	if not draws.chance(comparedBrokenPercent) or chances.count() == 0 then throw Miss.notFound
+	var rules as Array with R
+	rules = Array.create(0)
+	for each in chances 'rules'
+		if not rules.contains(each) then rules.push(each.clone())
+	end 'rules'
+	let rule = chosen(draws, from: rules)
+	var places = project.CountList.create(0)
+	for (i, each) in chances.enumerated() 'places'
+		if each == rule then places.push(i as Count)
+	end 'places'
+	return chosen(draws, from: places)
+end 'brokenChance'
+
+// ComparedNames makes names that no two of are alike.
+type ComparedNames
+	var made as Count
+
+	static function new() returns Self
+		return Self{made: 0}
+	end 'new'
+
+	function fresh(mutates self, prefix String) returns String
+		self.made = try self.made + 1 otherwise panic("fuzz: more names than a Count")
+		return "{prefix}{self.made}"
+	end 'fresh'
+end 'ComparedNames'
+
+// DrawnStatement is a kind of statement that a generator draws.
+interface DrawnStatement
+	function weight() returns Count
+	// nests is whether it holds statements of its own.
+	function nests() returns bool
+end 'DrawnStatement'
+
+// drawnStatement draws one of the kinds, each as often as its weight says, and none that holds statements where nothing may
+// nest.
+function drawnStatement(mutates rng Rand, kinds Array with K, nesting bool) uses K returns K where K implements DrawnStatement and Copyable and Droppable
+	var total = 0 as Count
+	for kind in kinds 'total'
+		if nesting or not kind.nests() then total = try total + kind.weight() otherwise panic("fuzz: weights past a Count")
+	end 'total'
+	var left = rng.intn(total)
+	for kind in kinds 'kinds'
+		if not nesting and kind.nests() then continue
+		let weight = kind.weight()
+		if left < weight then return kind.clone()
+		left = left - weight
+	end 'kinds'
+	panic("fuzz: a draw past the weights")
+end 'drawnStatement'
+
+// drawnFrom is one of the choices, thrown where there is none.
+function drawnFrom(mutates rng Rand, among Array with T) uses T returns T throws Miss where T implements Copyable and Droppable
+	if among.count() == 0 then throw Miss.notFound
+	return chosen(rng, from: among)
+end 'drawnFrom'
+
+// interpolated is the String literal that holds the value of the expression.
+function interpolated(expression String) returns String
+	return inQuotes("{openBrace}{expression}{closeBrace}")
+end 'interpolated'
+
+function reported(expression String) returns String
+	return "{printCall}{interpolated(expression)}{printClose}"
+end 'reported'
+
+function printedAs(expression String) returns String
+	return "{printCall}{expression}{printClose}"
+end 'printedAs'
+
+// labelledElse is an if of the header with an else, each block with its label.
+function labelledElse(header String, label String, body StringList, elseLabel String, otherwise StringList) returns StringList
+	var out = StringList.create(0)
+	out.push("{header} '{label}'")
+	out.append(indented(body))
+	out.push("{kwEnd} '{label}' {kwElse} '{elseLabel}'")
+	out.append(indented(otherwise))
+	out.push("{kwEnd} '{elseLabel}'")
+	return out
+end 'labelledElse'

@@ -1,0 +1,593 @@
+// What the generator of ranges (compareranges.maxon) writes, as data: the names of a function, the conditions it tests, the
+// operations that fail unless something is known, and its statements. The knowledge of the program (comparerangesknown.maxon)
+// and its runs (comparerangesworlds.maxon) both read this tree.
+
+// RelatedNumber is a value of a generated program, or a difference of two of them.
+typealias RelatedNumber = int(i64.min to i64.max)
+
+typealias RelatedNumbers = Array with RelatedNumber
+
+typealias RelatedFlags = Array with bool
+
+// relatedNumMost and relatedSmallMost are the largest values of `Num` and of `Small`, of compareranges.txt.
+let relatedNumMost = 1000 as RelatedNumber
+
+let relatedSmallMost = 100 as RelatedNumber
+
+// relatedCounted is the count as a number of a generated program.
+function relatedCounted(count Count) returns RelatedNumber
+	return try count as RelatedNumber otherwise panic("fuzz: a count past a number")
+end 'relatedCounted'
+
+// relatedIndex is the number as an index, which the walk has proven it to be.
+function relatedIndex(number RelatedNumber) returns Count
+	return try number as Count otherwise panic("fuzz: an index below 0")
+end 'relatedIndex'
+
+// relatedDividend is what a quotient of a generated program divides.
+let relatedDividend = 100 as RelatedNumber
+
+// relatedUnbounded is the upper bound of what has none known, far above every value that a run reaches.
+let relatedUnbounded = 1000000000000 as RelatedNumber
+
+// RelatedList is a collection that a generated function is given, or declares.
+enum RelatedList
+	xs
+	items
+	deep
+	otherItems
+	otherDeep
+	fixed
+	boxes
+	// inners are the `inner.v` of the elements of os, and boxCounts how many items each holds. os has as many of each as
+	// of boxes.
+	inners
+	boxCounts
+
+	function index() returns Count
+		return match self 'list'
+			xs gives 0
+			items gives 1
+			deep gives 2
+			otherItems gives 3
+			otherDeep gives 4
+			fixed gives 5
+			boxes gives 6
+			inners gives 7
+			boxCounts gives 8
+		end 'list'
+	end 'index'
+
+	// spelled is the collection of Nums as a program names it. The boxes are named by what reads their fields.
+	function spelled() returns String
+		return match self 'list'
+			xs gives "xs"
+			items gives "o.items"
+			deep gives "o.inner.list"
+			otherItems gives "p.items"
+			otherDeep gives "p.inner.list"
+			fixed gives "fs"
+			boxes or
+			inners or
+			boxCounts gives "os"
+		end 'list'
+	end 'spelled'
+end 'RelatedList'
+
+// RelatedWhere is where a run keeps what a name holds.
+union RelatedWhere
+	held(slot Count)
+	sizeOf(list Count)
+	// elementOf is an element of the list at the place that holds its index, and byVariable says that the index is a
+	// variable: the checker follows no element that is read at a field.
+	elementOf(list Count, index Count, byVariable bool)
+
+	function sizes(list Count) returns bool
+		return match self 'where'
+			sizeOf(sized) gives sized == list
+			held or
+			elementOf gives false
+		end 'where'
+	end 'sizes'
+
+	// takesBounds says whether a test of the place by a number narrows what it holds, as one of an element of a
+	// collection of numbers does not: only a relation to a name does.
+	function takesBounds() returns bool
+		return match self 'where'
+			elementOf(list, _, byVariable) gives byVariable and (list == RelatedList.boxes.index() or list == RelatedList.boxCounts.index())
+			held or
+			sizeOf gives true
+		end 'where'
+	end 'takesBounds'
+
+	// takesRelations says whether a test relates the place to a name. An element of a list that lies two deep, and a field
+	// of a field of an element, take none.
+	function takesRelations() returns bool
+		return match self 'where'
+			elementOf(list, _, byVariable) gives byVariable and list != RelatedList.deep.index() and list != RelatedList.otherDeep.index() and list != RelatedList.inners.index()
+			held or
+			sizeOf gives true
+		end 'where'
+	end 'takesRelations'
+
+	function isElement() returns bool
+		return match self 'where'
+			elementOf gives true
+			held or
+			sizeOf gives false
+		end 'where'
+	end 'isElement'
+end 'RelatedWhere'
+
+type RelatedPlace
+	export var name as String
+	// bounded is a Num, which holds at most relatedNumMost. Anything else is a Count.
+	export var bounded as bool
+	export var at as RelatedWhere
+
+	static function make(consumes name String, bounded bool, consumes at RelatedWhere) returns RelatedPlace
+		return RelatedPlace{name: name, bounded: bounded, at: at}
+	end 'make'
+end 'RelatedPlace'
+
+typealias RelatedPlaces = Array with RelatedPlace
+
+// RelatedOperand is a name of the program or a number written in it.
+union RelatedOperand
+	place(at Count)
+	number(value RelatedNumber)
+	// carried is the result of a statement's inner operation, which nothing is known of by itself.
+	carried
+
+	function namedPlace() returns Count throws Miss
+		match self 'operand'
+			place(at) then return at
+			number or
+			carried then throw Miss.notFound
+		end 'operand'
+	end 'namedPlace'
+
+	function constantValue() returns RelatedNumber throws Miss
+		match self 'operand'
+			number(value) then return value
+			place or
+			carried then throw Miss.notFound
+		end 'operand'
+	end 'constantValue'
+end 'RelatedOperand'
+
+// RelatedFact is what an operation needs in order not to fail.
+union RelatedFact
+	// apart is `left - right >= gap`.
+	apart(left RelatedOperand, right RelatedOperand, gap RelatedNumber)
+	sumWithin(left RelatedOperand, right RelatedOperand, most RelatedNumber)
+	// differenceWithin is `left - right <= most`, which the checker reads of the two spans and of no relation.
+	differenceWithin(left RelatedOperand, right RelatedOperand, most RelatedNumber)
+	// headroom is a Count that may be raised by the step, which nothing that a run holds comes near refusing.
+	headroom(place Count, step RelatedNumber)
+	// unwalked is what the walk never holds, so that only a run that fails the operation has it written.
+	unwalked
+end 'RelatedFact'
+
+typealias RelatedFacts = Array with RelatedFact
+
+enum RelatedRelation
+	below
+	atMost
+	above
+	atLeast
+	same
+	differs
+
+	function spelled() returns String
+		return match self 'relation'
+			below gives "<"
+			atMost gives "<="
+			above gives ">"
+			atLeast gives ">="
+			same gives "=="
+			differs gives "!="
+		end 'relation'
+	end 'spelled'
+
+	function denial() returns RelatedRelation
+		return match self 'relation'
+			below gives RelatedRelation.atLeast
+			atMost gives RelatedRelation.above
+			above gives RelatedRelation.atMost
+			atLeast gives RelatedRelation.below
+			same gives RelatedRelation.differs
+			differs gives RelatedRelation.same
+		end 'relation'
+	end 'denial'
+end 'RelatedRelation'
+
+// RelatedAtom is `left relation right + offset`. An offset below 0 is written on the left, which then is a Num, as a right
+// that an offset above 0 is added to is.
+type RelatedAtom
+	export var left as RelatedOperand
+	export var relation as RelatedRelation
+	export var right as RelatedOperand
+	export var offset as RelatedNumber
+
+	static function make(consumes left RelatedOperand, relation RelatedRelation, consumes right RelatedOperand, offset RelatedNumber = 0) returns RelatedAtom
+		return RelatedAtom{left: left, relation: relation, right: right, offset: offset}
+	end 'make'
+
+	function denied() returns RelatedAtom
+		return RelatedAtom.make(self.left.clone(), relation: self.relation.denial(), right: self.right.clone(), offset: self.offset)
+	end 'denied'
+
+	// facts are the differences that hold where the atom does. Those of `!=` are no difference, and nothing asks for them.
+	function facts() returns RelatedFacts
+		var out = RelatedFacts.create(0)
+		match self.relation 'relation'
+			below then out.push(RelatedFact.apart(self.right.clone(), right: self.left.clone(), gap: relatedDifference(1, less: self.offset)))
+			atMost then out.push(RelatedFact.apart(self.right.clone(), right: self.left.clone(), gap: relatedDifference(0, less: self.offset)))
+			above then out.push(RelatedFact.apart(self.left.clone(), right: self.right.clone(), gap: relatedSum(self.offset, more: 1)))
+			atLeast then out.push(RelatedFact.apart(self.left.clone(), right: self.right.clone(), gap: self.offset))
+			same then out.append(self.equality())
+			differs then panic("fuzz: an inequality asked for as a difference")
+		end 'relation'
+		return out
+	end 'facts'
+
+	// equality is the two differences that hold where the sides are the same.
+	function equality() returns RelatedFacts
+		let above = RelatedFact.apart(self.left.clone(), right: self.right.clone(), gap: self.offset)
+		let below = RelatedFact.apart(self.right.clone(), right: self.left.clone(), gap: relatedDifference(0, less: self.offset))
+		return [above, below] as RelatedFacts
+	end 'equality'
+end 'RelatedAtom'
+
+typealias RelatedAtoms = Array with RelatedAtom
+
+union RelatedCondition
+	every(atoms RelatedAtoms)
+	either(first RelatedAtom, second RelatedAtom)
+	// denied is `not` of a conjunction.
+	denied(atoms RelatedAtoms)
+end 'RelatedCondition'
+
+// RelatedCompute is what an operation gives in a run, which fails outside what it may give.
+union RelatedCompute
+	// difference is `left - right - less`.
+	difference(left RelatedOperand, right RelatedOperand, less RelatedNumber, least RelatedNumber, most RelatedNumber)
+	sum(left RelatedOperand, right RelatedOperand, most RelatedNumber)
+	// cast is `source as` a type, whose result the checker relates to nothing.
+	cast(source RelatedOperand, least RelatedNumber, most RelatedNumber)
+	quotient(divisor RelatedOperand)
+	midpoint(low RelatedOperand, high RelatedOperand)
+	element(list Count, index RelatedOperand)
+	lastElement(list Count)
+	// popped and shifted take the last and the first element out.
+	popped(list Count)
+	shifted(list Count)
+	stored(list Count, index RelatedOperand, value RelatedNumber)
+end 'RelatedCompute'
+
+// RelatedOperation is one part of a statement that can fail: its text, what it needs and what it gives.
+type RelatedOperation
+	export var text as String
+	export var facts as RelatedFacts
+	export var compute as RelatedCompute
+	// fallback is what the `otherwise` of its `try` gives.
+	export var fallback as String
+
+	static function make(consumes text String, consumes facts RelatedFacts, consumes compute RelatedCompute, consumes fallback String = "0") returns RelatedOperation
+		return RelatedOperation{text: text, facts: facts, compute: compute, fallback: fallback}
+	end 'make'
+end 'RelatedOperation'
+
+// RelatedInner is the operation whose result is an operand of a statement's own.
+union RelatedInner
+	none
+	operation(inner RelatedOperation)
+
+	function operationHeld() returns RelatedOperation throws Miss
+		match self 'inner'
+			operation(inner) then return inner.clone()
+			none then throw Miss.notFound
+		end 'inner'
+	end 'operationHeld'
+
+	function isOperation() returns bool
+		return match self 'inner'
+			operation gives true
+			none gives false
+		end 'inner'
+	end 'isOperation'
+end 'RelatedInner'
+
+union RelatedResult
+	// dropped is a result that is printed or discarded.
+	dropped
+	stored(target Count)
+end 'RelatedResult'
+
+// RelatedSlot is a statement that can fail. Its own operation's text stands between before and after, around the inner
+// one's where it has one, and the statement around that between head and tail.
+type RelatedSlot
+	export var head as String
+	export var inner as RelatedInner
+	export var outer as RelatedOperation
+	export var after as String
+	export var tail as String
+	export var result as RelatedResult
+
+	static function make(consumes head String, consumes inner RelatedInner, consumes outer RelatedOperation, consumes after String, consumes tail String, consumes result RelatedResult) returns RelatedSlot
+		return RelatedSlot{head: head, inner: inner, outer: outer, after: after, tail: tail, result: result}
+	end 'make'
+
+	function targets() returns project.CountList
+		return match self.result 'result'
+			dropped gives project.CountList.create(0)
+			stored(target) gives [target] as project.CountList
+		end 'result'
+	end 'targets'
+
+	// writes are the places that the slot changes.
+	function writes(places RelatedPlaces) returns project.CountList
+		var out = self.targets()
+		match self.outer.compute 'compute'
+			popped(list) then out.append(sizePlaces(places, list: list))
+			shifted(list) then out.append(sizePlaces(places, list: list))
+			difference or
+			sum or
+			cast or
+			quotient or
+			midpoint or
+			element or
+			lastElement or
+			stored then return out
+		end 'compute'
+		return out
+	end 'writes'
+
+	// hasEffect is whether a run, or what is known after it, depends on the slot being written.
+	function hasEffect() returns bool
+		if self.targets().count() > 0 then return true
+		return match self.outer.compute 'compute'
+			popped or
+			shifted or
+			stored gives true
+			difference or
+			sum or
+			cast or
+			quotient or
+			midpoint or
+			element or
+			lastElement gives false
+		end 'compute'
+	end 'hasEffect'
+end 'RelatedSlot'
+
+typealias RelatedSlots = Array with RelatedSlot
+
+// RelatedRecord is one of the two boxes of a function.
+enum RelatedRecord
+	o
+	p
+
+	function spelled() returns String
+		return match self 'record'
+			o gives "o"
+			p gives "p"
+		end 'record'
+	end 'spelled'
+
+	function items() returns RelatedList
+		return match self 'record'
+			o gives RelatedList.items
+			p gives RelatedList.otherItems
+		end 'record'
+	end 'items'
+
+	function deep() returns RelatedList
+		return match self 'record'
+			o gives RelatedList.deep
+			p gives RelatedList.otherDeep
+		end 'record'
+	end 'deep'
+end 'RelatedRecord'
+
+// RelatedField is a field of a box, or of its inner record, that holds a number.
+enum RelatedField
+	a
+	b
+	at
+	v
+	w
+
+	function spelled() returns String
+		return match self 'field'
+			a gives "a"
+			b gives "b"
+			at gives "at"
+			v gives "inner.v"
+			w gives "inner.w"
+		end 'field'
+	end 'spelled'
+
+	function index() returns Count
+		return match self 'field'
+			a gives 0
+			b gives 1
+			at gives 2
+			v gives 3
+			w gives 4
+		end 'field'
+	end 'index'
+end 'RelatedField'
+
+// RelatedAction is a statement that cannot fail and changes something.
+union RelatedAction
+	assign(target Count, source RelatedOperand)
+	push(list Count, value RelatedOperand)
+	// insert puts the value before the first element.
+	insert(list Count, value RelatedNumber)
+	clear(list Count)
+	resize(list Count, size RelatedNumber)
+	grow(list Count)
+	cloneList(target Count, source Count)
+	createBox(record RelatedRecord, value RelatedOperand)
+	cloneBox(target RelatedRecord, source RelatedRecord)
+	createInner(record RelatedRecord)
+	zeroBox(record RelatedRecord)
+	resetBox(record RelatedRecord)
+	bumpBox(record RelatedRecord)
+	addBox(record RelatedRecord)
+	stepPlace(target Count)
+	// handZero and handStep make the call inside a closure that is handed to a function.
+	handZero(record RelatedRecord)
+	handStep(target Count)
+	createBoxes
+	pushBoxes(value RelatedNumber)
+	// zeroElement and setElement change a field of the element at the place that holds its index.
+	zeroElement(index Count)
+	// clearItems and growItems change the items of the element at the place that holds its index.
+	clearItems(index Count)
+	growItems(index Count)
+	// elementOther changes a part of an element that no name stands for.
+	elementOther
+	// eachBox, eachCleared and eachGrown change every element in a loop.
+	eachBox
+	eachCleared
+	eachGrown
+	// pushClone adds a copy of the record to os.
+	pushClone(record RelatedRecord)
+end 'RelatedAction'
+
+// RelatedExit is a way out of the middle of a block.
+union RelatedExit
+	returns
+	// breaks and continues name their loop, and write it where it is not the innermost.
+	breaks(label String, named bool)
+	continues(label String, named bool)
+end 'RelatedExit'
+
+union RelatedNode
+	slot(at Count)
+	act(text String, action RelatedAction)
+	// shown reads and changes nothing.
+	shown(text String)
+	branch(condition RelatedCondition, taken project.CountList, other project.CountList)
+	guard(condition RelatedCondition, exit RelatedExit)
+	loop(at Count)
+	// cases is the match of the mode, with one statement for each of its cases.
+	cases(arms project.CountList)
+	leave(exit RelatedExit)
+	call(at Count)
+end 'RelatedNode'
+
+typealias RelatedNodes = Array with RelatedNode
+
+// RelatedCall is a call of a function with a clause, which its arguments have to be proven to meet.
+type RelatedCall
+	export var text as String
+	export var clause as RelatedAtoms
+
+	static function make(consumes text String, consumes clause RelatedAtoms) returns RelatedCall
+		return RelatedCall{text: text, clause: clause}
+	end 'make'
+end 'RelatedCall'
+
+typealias RelatedCalls = Array with RelatedCall
+
+union RelatedLoopForm
+	guarded(condition RelatedCondition)
+	// counted is `for index in from upto past`.
+	counted(index Count, first RelatedOperand, past RelatedOperand)
+	elements(index Count, list Count)
+	boxes
+end 'RelatedLoopForm'
+
+type RelatedLoop
+	export var label as String
+	export var form as RelatedLoopForm
+	export var body as project.CountList
+	// invariant is what a `requires` on a while loop may state, and is empty where it states nothing.
+	export var invariant as RelatedAtoms
+
+	static function make(consumes label String, consumes form RelatedLoopForm, consumes body project.CountList, consumes invariant RelatedAtoms) returns RelatedLoop
+		return RelatedLoop{label: label, form: form, body: body, invariant: invariant}
+	end 'make'
+end 'RelatedLoop'
+
+typealias RelatedLoops = Array with RelatedLoop
+
+// RelatedDeclaration is a local that starts the function with the value.
+type RelatedDeclaration
+	export var place as Count
+	export var source as RelatedOperand
+
+	static function make(place Count, consumes source RelatedOperand) returns RelatedDeclaration
+		return RelatedDeclaration{place: place, source: source}
+	end 'make'
+end 'RelatedDeclaration'
+
+typealias RelatedDeclarations = Array with RelatedDeclaration
+
+// RelatedFunction is one function of a program, as drawn.
+type RelatedFunction
+	export var name as String
+	export var places as RelatedPlaces
+	export var declarations as RelatedDeclarations
+	export var nodes as RelatedNodes
+	export var slots as RelatedSlots
+	export var loops as RelatedLoops
+	export var calls as RelatedCalls
+	export var body as project.CountList
+	// clause is the `requires` of the function itself, which is empty where it has none.
+	export var clause as RelatedAtoms
+
+	static function new(consumes name String) returns RelatedFunction
+		return RelatedFunction{name: name, places: RelatedPlaces.create(0), declarations: RelatedDeclarations.create(0), nodes: RelatedNodes.create(0), slots: RelatedSlots.create(0), loops: RelatedLoops.create(0), calls: RelatedCalls.create(0), body: project.CountList.create(0), clause: RelatedAtoms.create(0)}
+	end 'new'
+
+	function node(at Count) returns RelatedNode
+		return table.itemAt(self.nodes, at: at).clone()
+	end 'node'
+
+	function slotAt(at Count) returns RelatedSlot
+		return table.itemAt(self.slots, at: at).clone()
+	end 'slotAt'
+
+	function loopAt(at Count) returns RelatedLoop
+		return table.itemAt(self.loops, at: at).clone()
+	end 'loopAt'
+
+	function callAt(at Count) returns RelatedCall
+		return table.itemAt(self.calls, at: at).clone()
+	end 'callAt'
+
+	function place(at Count) returns RelatedPlace
+		return table.itemAt(self.places, at: at).clone()
+	end 'place'
+end 'RelatedFunction'
+
+function relatedSum(a RelatedNumber, more RelatedNumber) returns RelatedNumber
+	return try a + more otherwise panic("fuzz: a number past 64 bits")
+end 'relatedSum'
+
+function relatedDifference(a RelatedNumber, less RelatedNumber) returns RelatedNumber
+	return try a - less otherwise panic("fuzz: a number past 64 bits")
+end 'relatedDifference'
+
+// sizePlaces are the names that stand for the size of the list.
+function sizePlaces(places RelatedPlaces, list Count) returns project.CountList
+	var out = project.CountList.create(0)
+	for (i, place) in places.enumerated() 'places'
+		if place.at.sizes(list) then out.push(i as Count)
+	end 'places'
+	return out
+end 'sizePlaces'
+
+// elementPlaces are the names that stand for an element of a list.
+function elementPlaces(places RelatedPlaces) returns project.CountList
+	var out = project.CountList.create(0)
+	for (i, place) in places.enumerated() 'places'
+		if place.at.isElement() then out.push(i as Count)
+	end 'places'
+	return out
+end 'elementPlaces'

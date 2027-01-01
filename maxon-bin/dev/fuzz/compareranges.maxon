@@ -1,0 +1,1468 @@
+// The generator of ranges, groups and relations between names of `maxon-dev compare`. A program is the library of
+// compareranges.txt, one or two functions of random statements over numbers, fields and sizes of collections, and a main
+// that calls each once. Each function is drawn as a tree (comparerangestree.maxon), walked with a part of what the checker
+// knows at each point (comparerangesknown.maxon, comparerangesstudy.maxon) and run over inputs of its own
+// (comparerangesworlds.maxon). An operation that the walk proves is written bare, one that a run refutes is written with
+// a `try`, and one that is neither is left out. The program is written to be accepted, or with one rule broken
+// (RelatedBreak) in one place.
+
+let relatedFunctionsMost = 2 as Count
+
+let relatedLeastStatements = 8 as Count
+
+let relatedExtraStatements = 20 as Count
+
+let relatedMostDepth = 3 as Count
+
+// relatedTries is how many kinds of statement are drawn that have nothing to work on before a probe is written.
+let relatedTries = 4 as Count
+
+let relatedLeastLocals = 2 as Count
+
+let relatedExtraLocals = 3 as Count
+
+// relatedWidePercent is the chance of a function of many names, and relatedWideExtra how many more of each kind it may have.
+let relatedWidePercent = 10 as Count
+
+let relatedWideExtra = 12 as Count
+
+// relatedLeastCounts is the fewest locals that are Counts, which a binary search takes.
+let relatedLeastCounts = 3 as Count
+
+let relatedLocalPercent = 60 as Count
+
+let relatedSizePercent = 25 as Count
+
+let relatedOffsetPercent = 25 as Count
+
+let relatedOffsetMost = 5 as Count
+
+let relatedConstants = [0, 1, 2, 5, 10, 50, 100] as RelatedNumbers
+
+let relatedElsePercent = 60 as Count
+
+let relatedLeavePercent = 30 as Count
+
+let relatedBurstLeast = 4 as Count
+
+let relatedBurstExtra = 32 as Count
+
+let relatedChainLeast = 3 as Count
+
+let relatedChainExtra = 5 as Count
+
+let relatedClausePercent = 40 as Count
+
+let relatedEvenPercent = 50 as Count
+
+// RelatedBreak is a rule that a program is written to break.
+enum RelatedBreak
+	// unprovenOperation writes bare an operation that a run refutes.
+	unprovenOperation
+	// needlessTry writes a `try` around an operation that is proven.
+	needlessTry
+	// unprovenClause calls with arguments that a run refutes the clause with.
+	unprovenClause
+	// unprovenInvariant states of a loop what a run refutes.
+	unprovenInvariant
+end 'RelatedBreak'
+
+typealias RelatedBreaks = Array with RelatedBreak
+
+// relatedDrainedAt is how many of the first elements the read after a draining loop may ask for, and the loop take.
+let relatedDrainedAt = 3 as Count
+
+// RelatedChance is a place where a function may be written to break a rule.
+union RelatedChance
+	nothing
+	inner(slot Count)
+	outer(slot Count)
+	call(at Count)
+	invariant(loop Count)
+end 'RelatedChance'
+
+// RelatedStatement is a kind of statement.
+enum RelatedStatement implements DrawnStatement
+	probe
+	write
+	listChange
+	replace
+	call
+	clauseCall
+	branch
+	guard
+	repeat
+	counted
+	walkList
+	eachBox
+	cases
+	burst
+	elementTest
+	elementChange
+	boxItems
+	search
+	fork
+	drain
+	advance
+
+	function weight() returns Count
+		return match self 'statement'
+			probe gives 12
+			write gives 10
+			branch gives 5
+			listChange or
+			guard gives 3
+			call or
+			clauseCall or
+			replace or
+			repeat or
+			fork or
+			drain or
+			advance or
+			counted gives 2
+			walkList or
+			eachBox or
+			cases or
+			burst or
+			elementTest or
+			elementChange or
+			boxItems or
+			search gives 1
+		end 'statement'
+	end 'weight'
+
+	function nests() returns bool
+		return match self 'statement'
+			branch or
+			repeat or
+			counted or
+			walkList or
+			eachBox or
+			burst or
+			elementTest or
+			elementChange or
+			boxItems or
+			search or
+			fork or
+			drain or
+			advance gives true
+			probe or
+			write or
+			listChange or
+			replace or
+			call or
+			clauseCall or
+			guard or
+			cases gives false
+		end 'statement'
+	end 'nests'
+end 'RelatedStatement'
+
+enum RelatedProbe
+	difference
+	deepDifference
+	cast
+	quotient
+	element
+	add
+end 'RelatedProbe'
+
+enum RelatedWrite
+	copy
+	raise
+	lower
+	sum
+	difference
+	midpoint
+	size
+	sizeLess
+	element
+	quotient
+	constant
+end 'RelatedWrite'
+
+enum RelatedListChange
+	push
+	insert
+	clear
+	resize
+	grow
+	pop
+	removeFirst
+	set
+end 'RelatedListChange'
+
+enum RelatedReplacement
+	boxFromInput
+	boxClone
+	boxFromField
+	inner
+	newList
+	cloneList
+	newBoxes
+	pushBox
+	popBox
+	setBox
+	pushClone
+end 'RelatedReplacement'
+
+enum RelatedCalled
+	zeroed
+	reset
+	bump
+	add
+	grow
+	step
+	handZero
+	handStep
+end 'RelatedCalled'
+
+enum RelatedClaused
+	ordered
+	apart
+	within
+	boxed
+	capped
+	positive
+end 'RelatedClaused'
+
+type RelatedWriter
+	var rng as Rand
+	var drawn as RelatedFunction
+	// held is how many numbers a run of the function keeps.
+	var held as Count
+	var locals as project.CountList
+	var fields as project.CountList
+	var inputs as project.CountList
+	var sizes as project.CountList
+	var indexes as project.CountList
+	// current are the statements of the block being written.
+	var current as project.CountList
+	// loops are the labels of the loops around it, the innermost last.
+	var loops as StringList
+	var namer as ComparedNames
+	var budget as Count
+	var depth as Count
+	// walking says that a loop walks a collection, whose body changes no collection.
+	var walking as bool
+
+	static function make(consumes rng Rand, consumes name String) returns RelatedWriter
+		return RelatedWriter{rng: rng, drawn: RelatedFunction.new(name), held: 0, locals: project.CountList.create(0), fields: project.CountList.create(0), inputs: project.CountList.create(0), sizes: project.CountList.create(0), indexes: project.CountList.create(0), current: project.CountList.create(0), loops: StringList.create(0), namer: ComparedNames.new(), budget: 0, depth: 0, walking: false}
+	end 'make'
+
+	function chance(mutates self, percent Count) returns bool
+		return self.rng.chance(percent)
+	end 'chance'
+
+	function even(mutates self) returns bool
+		return self.rng.chance(relatedEvenPercent)
+	end 'even'
+
+	function drawnConstant(mutates self) returns RelatedNumber
+		let at = self.rng.intn(relatedConstants.count())
+		return try relatedConstants.get(at) otherwise panic("fuzz: a draw past its list")
+	end 'drawnConstant'
+
+	function smallOffset(mutates self) returns RelatedNumber
+		return relatedCounted(self.rng.atLeast(1, extra: relatedOffsetMost))
+	end 'smallOffset'
+
+	function nameOf(at Count) returns String
+		let place = self.drawn.place(at)
+		return place.name.clone()
+	end 'nameOf'
+
+	function isBounded(at Count) returns bool
+		let place = self.drawn.place(at)
+		return place.bounded
+	end 'isBounded'
+
+	function textOf(operand RelatedOperand) returns String
+		return match operand 'operand'
+			place(at) gives self.nameOf(at)
+			number(value) gives "{value}"
+			carried gives panic("fuzz: an inner result has no name")
+		end 'operand'
+	end 'textOf'
+
+	function addPlace(mutates self, consumes name String, bounded bool, consumes at RelatedWhere) returns Count
+		let index = self.drawn.places.count()
+		self.drawn.places.push(RelatedPlace.make(name, bounded: bounded, at: at))
+		return index
+	end 'addPlace'
+
+	function addHeld(mutates self, consumes name String, bounded bool) returns Count
+		let slot = self.held
+		self.held = try self.held + 1 otherwise panic("fuzz: more numbers than a Count")
+		return self.addPlace(name, bounded: bounded, at: RelatedWhere.held(slot))
+	end 'addHeld'
+
+	function addNode(mutates self, consumes node RelatedNode)
+		let index = self.drawn.nodes.count()
+		self.drawn.nodes.push(node)
+		self.current.push(index)
+	end 'addNode'
+
+	function addSlot(mutates self, consumes slot RelatedSlot)
+		let index = self.drawn.slots.count()
+		self.drawn.slots.push(slot)
+		self.addNode(RelatedNode.slot(index))
+	end 'addSlot'
+
+	function act(mutates self, consumes text String, consumes action RelatedAction)
+		self.addNode(RelatedNode.act(text, action: action))
+	end 'act'
+
+	function probeSlot(mutates self, consumes inner RelatedInner, consumes outer RelatedOperation, consumes after String = "")
+		self.addSlot(RelatedSlot.make("{printCall}\"{openBrace}", inner: inner, outer: outer, after: after, tail: "{closeBrace}\\n\"{printClose}", result: RelatedResult.dropped))
+	end 'probeSlot'
+
+	function writeSlot(mutates self, target Count, consumes inner RelatedInner, consumes outer RelatedOperation, consumes after String = "")
+		self.addSlot(RelatedSlot.make("{self.nameOf(target)} = ", inner: inner, outer: outer, after: after, tail: "", result: RelatedResult.stored(target)))
+	end 'writeSlot'
+
+	// names are the numbers that the function may read by name.
+	function names() returns project.CountList
+		var out = self.locals.clone()
+		out.append(self.inputs.clone())
+		out.append(self.fields.clone())
+		out.append(self.indexes.clone())
+		return out
+	end 'names'
+
+	function anyName(mutates self) returns Count
+		if self.chance(relatedLocalPercent) then return try drawnFrom(self.rng, among: self.locals) otherwise panic("fuzz: a function of no local")
+		return try drawnFrom(self.rng, among: self.names()) otherwise panic("fuzz: a function of no name")
+	end 'anyName'
+
+	// anyTerm is a name or the size of a collection.
+	function anyTerm(mutates self) returns Count
+		if self.chance(relatedSizePercent) then return try drawnFrom(self.rng, among: self.sizes) otherwise panic("fuzz: a function of no collection")
+		return self.anyName()
+	end 'anyTerm'
+
+	function namesWhere(bounded bool) returns project.CountList
+		var out = project.CountList.create(0)
+		for at in self.names() 'names'
+			if self.isBounded(at) == bounded then out.push(at)
+		end 'names'
+		return out
+	end 'namesWhere'
+
+	function boundedName(mutates self) returns Count
+		return try drawnFrom(self.rng, among: self.namesWhere(true)) otherwise panic("fuzz: a function of no Num")
+	end 'boundedName'
+
+	// writable is a local or a field of a box.
+	function writable(mutates self) returns Count
+		let among = self.locals.clone() if self.chance(relatedLocalPercent) else self.fields.clone()
+		return try drawnFrom(self.rng, among: among) otherwise panic("fuzz: a function with nothing to write")
+	end 'writable'
+
+	function countLocals() returns project.CountList
+		var out = project.CountList.create(0)
+		for at in self.locals 'locals'
+			if not self.isBounded(at) then out.push(at)
+		end 'locals'
+		return out
+	end 'countLocals'
+
+	// other is a name apart from the one given.
+	function otherName(mutates self, than Count) returns Count throws Miss
+		var among = project.CountList.create(0)
+		for at in self.names() 'names'
+			if at != than then among.push(at)
+		end 'names'
+		return try drawnFrom(self.rng, among: among)
+	end 'otherName'
+
+	function sizeOf(list RelatedList) returns Count
+		for at in sizePlaces(self.drawn.places, list: list.index()) 'sizes'
+			return at
+		end 'sizes'
+		panic("fuzz: a collection with no size")
+	end 'sizeOf'
+
+	// readList is a collection of numbers that is read, and changedList one that may be changed.
+	function readList(mutates self) returns RelatedList
+		let among = [RelatedList.xs, RelatedList.items, RelatedList.deep, RelatedList.otherItems, RelatedList.fixed] as RelatedListNames
+		return chosen(self.rng, from: among)
+	end 'readList'
+
+	function changedList(mutates self) returns RelatedList
+		let among = [RelatedList.xs, RelatedList.items, RelatedList.deep, RelatedList.otherItems] as RelatedListNames
+		return chosen(self.rng, from: among)
+	end 'changedList'
+
+	function declarePlaces(mutates self)
+		for input in ["raw", "other"] 'inputs'
+			let place = self.addHeld(input.clone(), bounded: true)
+			self.inputs.push(place)
+		end 'inputs'
+		for field in RelatedField.allCases 'fields'
+			let place = self.addHeld("o.{field.spelled()}", bounded: true)
+			self.fields.push(place)
+		end 'fields'
+		for field in [RelatedField.a, RelatedField.b, RelatedField.v] as RelatedFieldNames 'others'
+			let place = self.addHeld("p.{field.spelled()}", bounded: true)
+			self.fields.push(place)
+		end 'others'
+		for list in [RelatedList.xs, RelatedList.items, RelatedList.deep, RelatedList.otherItems, RelatedList.fixed, RelatedList.boxes] as RelatedListNames 'lists'
+			let place = self.addPlace("{list.spelled()}.count()", bounded: false, at: RelatedWhere.sizeOf(list.index()))
+			self.sizes.push(place)
+		end 'lists'
+		let wide = self.chance(relatedWidePercent)
+		let extra = relatedWideExtra if wide else relatedExtraLocals
+		for _ in 0 upto self.rng.atLeast(relatedLeastLocals, extra: extra) 'numbers'
+			let source = try drawnFrom(self.rng, among: self.inputs) otherwise panic("fuzz: a function of no input")
+			let local = self.addHeld(self.namer.fresh("n"), bounded: true)
+			self.locals.push(local)
+			self.drawn.declarations.push(RelatedDeclaration.make(local, source: RelatedOperand.place(source)))
+		end 'numbers'
+		for _ in 0 upto self.rng.atLeast(relatedLeastCounts, extra: extra) 'counts'
+			let local = self.addHeld(self.namer.fresh("k"), bounded: false)
+			self.locals.push(local)
+			self.drawn.declarations.push(RelatedDeclaration.make(local, source: RelatedOperand.number(0)))
+		end 'counts'
+	end 'declarePlaces'
+
+	// differenceOf is `left - right - less`, which holds at most what the type that takes it does.
+	function differenceOf(left RelatedOperand, right RelatedOperand, less RelatedNumber, most RelatedNumber) returns RelatedOperation
+		var text = "{self.textOf(left)} - {self.textOf(right)}"
+		if less > 0 then text = "{text} - {less}"
+		var facts = RelatedFacts.create(0)
+		facts.push(RelatedFact.apart(left.clone(), right: right.clone(), gap: less))
+		if most < relatedUnbounded then facts.push(RelatedFact.differenceWithin(left.clone(), right: right.clone(), most: relatedSum(most, more: less)))
+		return RelatedOperation.make(text, facts: facts, compute: RelatedCompute.difference(left.clone(), right: right.clone(), less: less, least: 0, most: most))
+	end 'differenceOf'
+
+	// readDifference is a difference that nothing narrows, cast to Num. Without the cast one of operands that the checker
+	// knows to lie within i64 is signed and cannot fail, and whether it knows that is no property of their types.
+	function readDifference(left RelatedOperand, right RelatedOperand) returns RelatedOperation
+		return self.readDifferenceBy(left, right: right, less: 0)
+	end 'readDifference'
+
+	function readDifferenceBy(left RelatedOperand, right RelatedOperand, less RelatedNumber) returns RelatedOperation
+		var operation = self.differenceOf(left, right: right, less: less, most: relatedNumMost)
+		operation.text = "({operation.text}) {kwAs} Num"
+		return operation
+	end 'readDifferenceBy'
+
+	// sumOf is `left + right`, which holds at most what the type that takes it does.
+	function sumOf(left RelatedOperand, right RelatedOperand, most RelatedNumber) returns RelatedOperation
+		let facts = [RelatedFact.sumWithin(left.clone(), right: right.clone(), most: most)] as RelatedFacts
+		return RelatedOperation.make("{self.textOf(left)} + {self.textOf(right)}", facts: facts, compute: RelatedCompute.sum(left.clone(), right: right.clone(), most: most))
+	end 'sumOf'
+
+	// castOf is the text as a type of the range, of the source whose value it is.
+	function castOf(consumes text String, source RelatedOperand, least RelatedNumber, most RelatedNumber, typed String) returns RelatedOperation
+		var facts = RelatedFacts.create(0)
+		if least > 0 then facts.push(RelatedFact.apart(source.clone(), right: RelatedOperand.number(0), gap: least))
+		if most < relatedUnbounded then facts.push(RelatedFact.apart(RelatedOperand.number(most), right: source.clone(), gap: 0))
+		return RelatedOperation.make("{text} {kwAs} {typed}", facts: facts, compute: RelatedCompute.cast(source.clone(), least: least, most: most), fallback: "1" if least > 0 else "0")
+	end 'castOf'
+
+	// getAt reads the element of the list, which is proven where the index is below the size.
+	function getAt(list RelatedList, index RelatedOperand) returns RelatedOperation
+		let facts = [RelatedFact.apart(RelatedOperand.place(self.sizeOf(list)), right: index.clone(), gap: 1)] as RelatedFacts
+		return RelatedOperation.make("{list.spelled()}.get({self.textOf(index)})", facts: facts, compute: RelatedCompute.element(list.index(), index: index.clone()))
+	end 'getAt'
+
+	function quotientOf(divisor RelatedOperand) returns RelatedOperation
+		let facts = [RelatedFact.apart(divisor.clone(), right: RelatedOperand.number(0), gap: 1)] as RelatedFacts
+		return RelatedOperation.make("{relatedDividend} / {self.textOf(divisor)}", facts: facts, compute: RelatedCompute.quotient(divisor.clone()))
+	end 'quotientOf'
+
+	// notEmpty is that the collection of the list holds an element.
+	function notEmpty(list RelatedList) returns RelatedFacts
+		return [RelatedFact.apart(RelatedOperand.place(self.sizeOf(list)), right: RelatedOperand.number(0), gap: 1)] as RelatedFacts
+	end 'notEmpty'
+
+	function probe(mutates self) throws Miss
+		let kinds = RelatedProbe.allCases.count()
+		let kind = try RelatedProbe.allCases.get(self.rng.intn(kinds)) otherwise panic("fuzz: a draw past the probes")
+		match kind 'kind'
+			difference then try self.probeDifference(0)
+			deepDifference then try self.probeDifference(self.smallOffset())
+			cast then try self.probeCast()
+			quotient then try self.probeQuotient()
+			element then try self.probeElement()
+			add then self.probeAdd()
+		end 'kind'
+	end 'probe'
+
+	function probeDifference(mutates self, less RelatedNumber) throws Miss
+		let left = self.anyTerm()
+		var right = RelatedOperand.number(self.smallOffset())
+		if less > 0 or self.chance(relatedLocalPercent) then right = RelatedOperand.place(try self.otherName(left))
+		self.probeSlot(RelatedInner.none, outer: self.readDifferenceBy(RelatedOperand.place(left), right: right, less: less))
+	end 'probeDifference'
+
+	function probeCast(mutates self) throws Miss
+		let form = self.rng.intn(4)
+		if form == 0 'small'
+			let from = self.anyName()
+			self.probeCastOf(from, least: 0, most: relatedSmallMost, typed: "Small")
+			return
+		end 'small'
+		if form == 1 'positive'
+			let from = self.anyTerm()
+			self.probeCastOf(from, least: 1, most: relatedUnbounded, typed: "Pos")
+			return
+		end 'positive'
+		let left = self.anyTerm()
+		let right = try self.otherName(left)
+		let typed = "Small" if form == 2 else "Pos"
+		let least = 0 as RelatedNumber if form == 2 else 1
+		let most = relatedSmallMost if form == 2 else relatedUnbounded
+		var operation = self.differenceOf(RelatedOperand.place(left), right: RelatedOperand.place(right), less: least, most: most)
+		operation.text = "({self.nameOf(left)} - {self.nameOf(right)}) {kwAs} {typed}"
+		operation.compute = RelatedCompute.difference(RelatedOperand.place(left), right: RelatedOperand.place(right), less: 0, least: least, most: most)
+		if least > 0 then operation.fallback = "1"
+		self.probeSlot(RelatedInner.none, outer: operation)
+	end 'probeCast'
+
+	function probeCastOf(mutates self, from Count, least RelatedNumber, most RelatedNumber, typed String)
+		self.probeSlot(RelatedInner.none, outer: self.castOf(self.nameOf(from), source: RelatedOperand.place(from), least: least, most: most, typed: typed))
+	end 'probeCastOf'
+
+	function probeQuotient(mutates self) throws Miss
+		let divisor = self.anyTerm()
+		if self.even() 'alone'
+			self.probeSlot(RelatedInner.none, outer: self.quotientOf(RelatedOperand.place(divisor)))
+			return
+		end 'alone'
+		let right = try self.otherName(divisor)
+		var inner = self.readDifference(RelatedOperand.place(divisor), right: RelatedOperand.place(right))
+		inner.fallback = "1"
+		let facts = [RelatedFact.apart(RelatedOperand.place(divisor), right: RelatedOperand.place(right), gap: 1)] as RelatedFacts
+		let outer = RelatedOperation.make("{relatedDividend} / (", facts: facts, compute: RelatedCompute.quotient(RelatedOperand.carried))
+		self.probeSlot(RelatedInner.operation(inner), outer: outer, after: ")")
+	end 'probeQuotient'
+
+	function probeElement(mutates self) throws Miss
+		let list = self.readList()
+		let size = self.sizeOf(list)
+		let form = self.rng.intn(6)
+		if form == 5 'boxField'
+			self.probeBoxField()
+			return
+		end 'boxField'
+		if form == 0 'fixedIndex'
+			let index = relatedCounted(self.rng.intn(2))
+			self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: RelatedOperand.number(index)))
+			return
+		end 'fixedIndex'
+		if form == 1 'end'
+			let first = self.even()
+			let compute = RelatedCompute.element(list.index(), index: RelatedOperand.number(0)) if first else RelatedCompute.lastElement(list.index())
+			let called = "first()" if first else "last()"
+			self.probeSlot(RelatedInner.none, outer: RelatedOperation.make("{list.spelled()}.{called}", facts: self.notEmpty(list), compute: compute))
+			return
+		end 'end'
+		let from = self.anyName()
+		if form == 2 'plain'
+			self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: RelatedOperand.place(from)))
+			return
+		end 'plain'
+		var taken = RelatedOperand.number(self.smallOffset())
+		if form == 4 then taken = RelatedOperand.place(try self.otherName(from))
+		let inner = self.readDifference(RelatedOperand.place(from), right: taken)
+		// The walk bounds no difference of two names, which the checker does where it knows both.
+		let facts = match taken 'taken'
+			number(value) gives [RelatedFact.apart(RelatedOperand.place(size), right: RelatedOperand.place(from), gap: relatedDifference(1, less: value))] as RelatedFacts
+			place gives [RelatedFact.unwalked] as RelatedFacts
+			carried gives panic("fuzz: an index taken from no name")
+		end 'taken'
+		let outer = RelatedOperation.make("{list.spelled()}.get(", facts: facts, compute: RelatedCompute.element(list.index(), index: RelatedOperand.carried))
+		self.probeSlot(RelatedInner.operation(inner), outer: outer, after: ")")
+	end 'probeElement'
+
+	// probeBoxField reads a field of the box at an index.
+	function probeBoxField(mutates self)
+		let index = self.anyName()
+		var operation = self.getAt(RelatedList.boxes, index: RelatedOperand.place(index))
+		operation.text = "os.get({self.nameOf(index)}).a"
+		self.probeSlot(RelatedInner.none, outer: operation)
+	end 'probeBoxField'
+
+	// probeAdd adds to a Num, which its type may not hold.
+	function probeAdd(mutates self)
+		let left = self.boundedName()
+		var right = RelatedOperand.number(self.smallOffset())
+		if self.even() then right = RelatedOperand.place(self.boundedName())
+		var operation = self.sumOf(RelatedOperand.place(left), right: right, most: relatedNumMost)
+		operation.text = "({operation.text}) {kwAs} Num"
+		self.probeSlot(RelatedInner.none, outer: operation)
+	end 'probeAdd'
+
+	function write(mutates self) throws Miss
+		let kind = chosen(self.rng, from: RelatedWrite.allCases)
+		let target = self.writable()
+		let bounded = self.isBounded(target)
+		let most = relatedNumMost if bounded else relatedUnbounded
+		let into = RelatedOperand.place(target)
+		match kind 'kind'
+			copy then try self.writeCopy(target, source: try self.otherName(target))
+			raise then try self.writeRaise(target, from: target if self.even() else self.anyName(), step: self.smallOffset())
+			lower then self.writeLower(target, into: into, most: most)
+			sum then self.writeSum(target, most: most)
+			difference then try self.writeDifference(target, most: most)
+			midpoint then try self.writeMidpoint()
+			size then try self.writeSize()
+			sizeLess then self.writeSizeLess(target, most: most)
+			element then self.writeSlot(target, inner: RelatedInner.none, outer: self.getAt(self.readList(), index: RelatedOperand.place(self.anyName())))
+			quotient then self.writeSlot(target, inner: RelatedInner.none, outer: self.quotientOf(RelatedOperand.place(self.anyName())))
+			constant then self.writeConstant(target)
+		end 'kind'
+	end 'write'
+
+	function writeLower(mutates self, target Count, into RelatedOperand, most RelatedNumber)
+		let from = into.clone() if self.even() else RelatedOperand.place(self.anyName())
+		self.writeSlot(target, inner: RelatedInner.none, outer: self.differenceOf(from, right: RelatedOperand.number(self.smallOffset()), less: 0, most: most))
+	end 'writeLower'
+
+	function writeSum(mutates self, target Count, most RelatedNumber)
+		let left = RelatedOperand.place(self.boundedName())
+		let right = RelatedOperand.place(self.boundedName())
+		self.writeSlot(target, inner: RelatedInner.none, outer: self.sumOf(left, right: right, most: most))
+	end 'writeSum'
+
+	function writeDifference(mutates self, target Count, most RelatedNumber) throws Miss
+		let left = self.anyTerm()
+		let right = try self.otherName(left)
+		self.writeSlot(target, inner: RelatedInner.none, outer: self.differenceOf(RelatedOperand.place(left), right: RelatedOperand.place(right), less: 0, most: most))
+	end 'writeDifference'
+
+	// writeSize keeps the size of a collection in a local that holds it.
+	function writeSize(mutates self) throws Miss
+		let list = self.readList()
+		let counted = try drawnFrom(self.rng, among: self.countLocals())
+		self.act("{self.nameOf(counted)} = {list.spelled()}.count()", action: RelatedAction.assign(counted, source: RelatedOperand.place(self.sizeOf(list))))
+	end 'writeSize'
+
+	function writeSizeLess(mutates self, target Count, most RelatedNumber)
+		let size = RelatedOperand.place(self.sizeOf(self.readList()))
+		self.writeSlot(target, inner: RelatedInner.none, outer: self.differenceOf(size, right: RelatedOperand.number(1), less: 0, most: most))
+	end 'writeSizeLess'
+
+	function writeConstant(mutates self, target Count)
+		let value = self.drawnConstant()
+		self.act("{self.nameOf(target)} = {value}", action: RelatedAction.assign(target, source: RelatedOperand.number(value)))
+	end 'writeConstant'
+
+	// writeCopy assigns a name to another, through `as Num` where the type of the target does not hold that of the source.
+	function writeCopy(mutates self, target Count, source Count) throws Miss
+		if not self.isBounded(target) or self.isBounded(source) 'fits'
+			self.act("{self.nameOf(target)} = {self.nameOf(source)}", action: RelatedAction.assign(target, source: RelatedOperand.place(source)))
+			return
+		end 'fits'
+		self.writeSlot(target, inner: RelatedInner.none, outer: self.castOf(self.nameOf(source), source: RelatedOperand.place(source), least: 0, most: relatedNumMost, typed: "Num"))
+	end 'writeCopy'
+
+	function writeRaise(mutates self, target Count, from Count, step RelatedNumber) throws Miss
+		let into = self.isBounded(target)
+		if into and not self.isBounded(from) then throw Miss.notFound
+		if into 'capped'
+			self.writeSlot(target, inner: RelatedInner.none, outer: self.sumOf(RelatedOperand.place(from), right: RelatedOperand.number(step), most: relatedNumMost))
+			return
+		end 'capped'
+		let facts = [RelatedFact.headroom(from, step: step)] as RelatedFacts
+		let compute = RelatedCompute.sum(RelatedOperand.place(from), right: RelatedOperand.number(step), most: relatedUnbounded)
+		self.writeSlot(target, inner: RelatedInner.none, outer: RelatedOperation.make("{self.nameOf(from)} + {step}", facts: facts, compute: compute))
+	end 'writeRaise'
+
+	// middle is the middle of two names, which differ from the target.
+	function middle(low Count, high Count) returns RelatedOperation
+		let facts = [RelatedFact.apart(RelatedOperand.place(high), right: RelatedOperand.place(low), gap: 0)] as RelatedFacts
+		let text = "{self.nameOf(low)} + ({self.nameOf(high)} - {self.nameOf(low)}) / 2"
+		return RelatedOperation.make(text, facts: facts, compute: RelatedCompute.midpoint(RelatedOperand.place(low), high: RelatedOperand.place(high)))
+	end 'middle'
+
+	// threeCounts are three locals that are Counts, the third unlike the second and both unlike the first.
+	function threeCounts(mutates self) returns (Count, Count, Count) throws Miss
+		var free = self.countLocals()
+		let first = try drawnFrom(self.rng, among: free)
+		free = without(free, dropped: first)
+		let second = try drawnFrom(self.rng, among: free)
+		let third = try drawnFrom(self.rng, among: without(free, dropped: second))
+		return (first, second, third)
+	end 'threeCounts'
+
+	function writeMidpoint(mutates self) throws Miss
+		let (target, low, high) = try self.threeCounts()
+		self.writeSlot(target, inner: RelatedInner.none, outer: self.middle(low, high: high))
+	end 'writeMidpoint'
+
+	function listChange(mutates self) throws Miss
+		if self.walking then throw Miss.notFound
+		let kind = chosen(self.rng, from: RelatedListChange.allCases)
+		let list = self.changedList()
+		let name = list.spelled()
+		let at = list.index()
+		match kind 'kind'
+			push then self.pushValue(list)
+			insert then self.act("{name}.insert(0, value: 1)", action: RelatedAction.insert(at, value: 1))
+			clear then self.act("{name}.clear()", action: RelatedAction.clear(at))
+			resize then self.act("{name}.resize(2)", action: RelatedAction.resize(at, size: 2))
+			grow then self.act("grow({name})", action: RelatedAction.grow(at))
+			pop then self.takeOut(list, call: "pop()", compute: RelatedCompute.popped(at), fallback: "0")
+			removeFirst then self.takeOut(list, call: "remove(0)", compute: RelatedCompute.shifted(at), fallback: "0")
+			set then self.setElement(list)
+		end 'kind'
+	end 'listChange'
+
+	function pushValue(mutates self, list RelatedList)
+		let value = self.boundedName()
+		self.act("{list.spelled()}.push({self.nameOf(value)})", action: RelatedAction.push(list.index(), value: RelatedOperand.place(value)))
+	end 'pushValue'
+
+	function setElement(mutates self, list RelatedList)
+		let index = self.anyName()
+		let value = self.setValue()
+		self.storeSlot(list, index: index, value: "{value}", stored: value)
+	end 'setElement'
+
+	function setValue(mutates self) returns RelatedNumber
+		return relatedCounted(self.rng.intn(relatedSetValues))
+	end 'setValue'
+
+	// takeOut is `pop()` or `remove(0)`, whose element is discarded.
+	function takeOut(mutates self, list RelatedList, call String, consumes compute RelatedCompute, consumes fallback String)
+		let operation = RelatedOperation.make("{list.spelled()}.{call}", facts: self.notEmpty(list), compute: compute, fallback: fallback)
+		self.addSlot(RelatedSlot.make("_ = ", inner: RelatedInner.none, outer: operation, after: "", tail: "", result: RelatedResult.dropped))
+	end 'takeOut'
+
+	function storeSlot(mutates self, list RelatedList, index Count, consumes value String, stored RelatedNumber)
+		let facts = [RelatedFact.apart(RelatedOperand.place(self.sizeOf(list)), right: RelatedOperand.place(index), gap: 1)] as RelatedFacts
+		let text = "{list.spelled()}.set({self.nameOf(index)}, value: {value})"
+		let compute = RelatedCompute.stored(list.index(), index: RelatedOperand.place(index), value: stored)
+		self.addSlot(RelatedSlot.make("", inner: RelatedInner.none, outer: RelatedOperation.make(text, facts: facts, compute: compute, fallback: kwIgnore), after: "", tail: "", result: RelatedResult.dropped))
+	end 'storeSlot'
+
+	function eitherRecord(mutates self) returns RelatedRecord
+		return RelatedRecord.o if self.even() else RelatedRecord.p
+	end 'eitherRecord'
+
+	function replace(mutates self) throws Miss
+		if self.walking then throw Miss.notFound
+		let kind = chosen(self.rng, from: RelatedReplacement.allCases)
+		let record = self.eitherRecord()
+		let other = RelatedRecord.p if record == RelatedRecord.o else RelatedRecord.o
+		let name = record.spelled()
+		match kind 'kind'
+			boxFromInput then self.createBox(record, value: try drawnFrom(self.rng, among: self.inputs))
+			boxClone then self.act("{name} = {other.spelled()}.clone()", action: RelatedAction.cloneBox(record, source: other))
+			boxFromField then self.createBox(record, value: self.fieldNamed("{other.spelled()}.a"))
+			inner then self.act("{name}.inner = Inner.create(0)", action: RelatedAction.createInner(record))
+			newList then self.replaceList()
+			cloneList then try self.cloneList()
+			newBoxes then self.act("os = Boxes.create(0)", action: RelatedAction.createBoxes)
+			pushBox then self.pushBox()
+			popBox then self.takeOut(RelatedList.boxes, call: "pop()", compute: RelatedCompute.popped(RelatedList.boxes.index()), fallback: "Box.create(0)")
+			setBox then self.setBox()
+			pushClone then self.act("os.push({name}.clone())", action: RelatedAction.pushClone(record))
+		end 'kind'
+	end 'replace'
+
+	function createBox(mutates self, record RelatedRecord, value Count)
+		self.act("{record.spelled()} = Box.create({self.nameOf(value)})", action: RelatedAction.createBox(record, value: RelatedOperand.place(value)))
+	end 'createBox'
+
+	function replaceList(mutates self)
+		let list = self.changedList()
+		self.act("{list.spelled()} = Nums.create(0)", action: RelatedAction.clear(list.index()))
+	end 'replaceList'
+
+	function cloneList(mutates self) throws Miss
+		let source = self.changedList()
+		let target = self.changedList()
+		if source == target then throw Miss.notFound
+		self.act("{target.spelled()} = {source.spelled()}.clone()", action: RelatedAction.cloneList(target.index(), source: source.index()))
+	end 'cloneList'
+
+	function pushBox(mutates self)
+		let value = self.setValue()
+		self.act("os.push(Box.create({value}))", action: RelatedAction.pushBoxes(value))
+	end 'pushBox'
+
+	function setBox(mutates self)
+		let index = self.anyName()
+		let value = self.setValue()
+		self.storeSlot(RelatedList.boxes, index: index, value: "Box.create({value})", stored: value)
+	end 'setBox'
+
+	function fieldNamed(name String) returns Count
+		for at in self.fields 'fields'
+			if self.nameOf(at) == name then return at
+		end 'fields'
+		panic("fuzz: no field {name}")
+	end 'fieldNamed'
+
+	function call(mutates self) throws Miss
+		if self.walking then throw Miss.notFound
+		let kind = chosen(self.rng, from: RelatedCalled.allCases)
+		let record = self.eitherRecord()
+		let name = record.spelled()
+		match kind 'kind'
+			zeroed then self.act("_ = zeroed({name})", action: RelatedAction.zeroBox(record))
+			reset then self.act("reset({name})", action: RelatedAction.resetBox(record))
+			bump then self.act("{name}.bump()", action: RelatedAction.bumpBox(record))
+			add then self.act("{name}.add()", action: RelatedAction.addBox(record))
+			grow then self.growList()
+			step then try self.stepLocal()
+			handZero then self.act("_ = hand({kwFunction}() {kwGives} zeroed({name}))", action: RelatedAction.handZero(record))
+			handStep then try self.handStep()
+		end 'kind'
+	end 'call'
+
+	function growList(mutates self)
+		let list = self.changedList()
+		self.act("grow({list.spelled()})", action: RelatedAction.grow(list.index()))
+	end 'growList'
+
+	function stepLocal(mutates self) throws Miss
+		let counted = try drawnFrom(self.rng, among: self.countLocals())
+		self.act("_ = step({self.nameOf(counted)})", action: RelatedAction.stepPlace(counted))
+	end 'stepLocal'
+
+	function handStep(mutates self) throws Miss
+		let counted = try drawnFrom(self.rng, among: self.countLocals())
+		self.act("_ = hand({kwFunction}() {kwGives} step({self.nameOf(counted)}))", action: RelatedAction.handStep(counted))
+	end 'handStep'
+
+	// argument is a Num or a number written at the call.
+	function argument(mutates self) returns RelatedOperand
+		if self.chance(relatedSizePercent) then return RelatedOperand.number(self.drawnConstant())
+		return RelatedOperand.place(self.boundedName())
+	end 'argument'
+
+	function clauseCall(mutates self) throws Miss
+		let kind = chosen(self.rng, from: RelatedClaused.allCases)
+		let first = RelatedOperand.place(self.boundedName())
+		let second = self.argument()
+		let (atom, text) = self.claused(kind, first: first, second: second)
+		let index = self.drawn.calls.count()
+		self.drawn.calls.push(RelatedCall.make("{printCall}\"{openBrace}{text}{closeBrace}\\n\"{printClose}", clause: [atom] as RelatedAtoms))
+		self.addNode(RelatedNode.call(index))
+	end 'clauseCall'
+
+	// claused is a call of a helper, and what its clause asks of the arguments.
+	function claused(mutates self, kind RelatedClaused, first RelatedOperand, second RelatedOperand) returns (RelatedAtom, String)
+		return match kind 'kind'
+			ordered gives (RelatedAtom.make(first.clone(), relation: RelatedRelation.atMost, right: second.clone()), "ordered({self.textOf(first)}, high: {self.textOf(second)})")
+			apart gives (RelatedAtom.make(first.clone(), relation: RelatedRelation.atMost, right: second.clone(), offset: -2), "apart({self.textOf(first)}, high: {self.textOf(second)})")
+			within gives self.withinCall()
+			boxed gives self.boxedCall(first)
+			capped gives (RelatedAtom.make(first.clone(), relation: RelatedRelation.atMost, right: RelatedOperand.number(relatedSmallMost)), "capped({self.textOf(first)})")
+			positive gives self.positiveCall()
+		end 'kind'
+	end 'claused'
+
+	function withinCall(mutates self) returns (RelatedAtom, String)
+		let list = self.readList()
+		let index = RelatedOperand.place(self.anyName())
+		let atom = RelatedAtom.make(index.clone(), relation: RelatedRelation.below, right: RelatedOperand.place(self.sizeOf(list)))
+		return (atom, "within({list.spelled()}, at: {self.textOf(index)})")
+	end 'withinCall'
+
+	function boxedCall(mutates self, least RelatedOperand) returns (RelatedAtom, String)
+		let record = self.eitherRecord()
+		let field = RelatedOperand.place(self.fieldNamed("{record.spelled()}.a"))
+		let atom = RelatedAtom.make(field, relation: RelatedRelation.atMost, right: least.clone())
+		return (atom, "boxed({record.spelled()}, least: {self.textOf(least)})")
+	end 'boxedCall'
+
+	function positiveCall(mutates self) returns (RelatedAtom, String)
+		let counted = RelatedOperand.place(self.anyName())
+		let atom = RelatedAtom.make(counted.clone(), relation: RelatedRelation.atLeast, right: RelatedOperand.number(1))
+		return (atom, "positive({self.textOf(counted)})")
+	end 'positiveCall'
+
+	// compared is a test of the place against another name or a number, with a number added to one side now and then.
+	function compared(mutates self, left Count) returns RelatedAtom
+		let relations = RelatedRelation.allCases.count()
+		let relation = try RelatedRelation.allCases.get(self.rng.intn(relations)) otherwise panic("fuzz: a draw past the relations")
+		var right = RelatedOperand.number(self.drawnConstant())
+		if self.chance(relatedLocalPercent) 'named'
+			let named = try self.otherName(left) otherwise left
+			if named != left then right = RelatedOperand.place(named)
+		end 'named' else if self.chance(relatedSizePercent) 'sized'
+			let sized = try drawnFrom(self.rng, among: self.sizes) otherwise panic("fuzz: a function of no collection")
+			if sized != left then right = RelatedOperand.place(sized)
+		end 'sized'
+		var offset = 0 as RelatedNumber
+		if self.chance(relatedOffsetPercent) then offset = self.drawnOffset(left, right: right)
+		return RelatedAtom.make(RelatedOperand.place(left), relation: relation, right: right, offset: offset)
+	end 'compared'
+
+	// drawnOffset is what a test of two names adds to one side, which the type of that side holds.
+	function drawnOffset(mutates self, left Count, right RelatedOperand) returns RelatedNumber
+		let at = try right.namedPlace() otherwise return 0
+		if self.isBounded(at) and self.even() then return self.smallOffset()
+		if self.isBounded(left) then return relatedDifference(0, less: self.smallOffset())
+		return 0
+	end 'drawnOffset'
+
+	// ordering is a test that one name is below another or a number.
+	function ordering(mutates self, left Count, right RelatedOperand) returns RelatedAtom
+		return RelatedAtom.make(RelatedOperand.place(left), relation: RelatedRelation.below if self.even() else RelatedRelation.atMost, right: right.clone())
+	end 'ordering'
+
+	// chain orders a run of different locals and ends at a size or a number.
+	function chain(mutates self) returns RelatedAtoms
+		var left = self.locals.clone()
+		var links = project.CountList.create(0)
+		for _ in 0 upto self.rng.atLeast(relatedChainLeast, extra: relatedChainExtra) 'links'
+			let next = try drawnFrom(self.rng, among: left) otherwise break 'links'
+			links.push(next)
+			left = without(left, dropped: next)
+		end 'links'
+		var atoms = RelatedAtoms.create(0)
+		for i in 1 upto links.count() 'atoms'
+			atoms.push(self.ordering(links.get(i - 1), right: RelatedOperand.place(links.get(i))))
+		end 'atoms'
+		let last = try links.last() otherwise panic("fuzz: a chain of no link")
+		var limit = RelatedOperand.number(relatedSmallMost)
+		if self.even() then limit = RelatedOperand.place(try drawnFrom(self.rng, among: self.sizes) otherwise panic("fuzz: a function of no collection"))
+		atoms.push(self.ordering(last, right: limit))
+		return atoms
+	end 'chain'
+
+	function conjunction(mutates self) returns RelatedAtoms
+		var atoms = RelatedAtoms.create(0)
+		for _ in 0 upto self.rng.atLeast(2, extra: 3) 'atoms'
+			atoms.push(self.compared(self.anyTerm()))
+		end 'atoms'
+		return atoms
+	end 'conjunction'
+
+	function condition(mutates self) returns RelatedCondition
+		let form = self.rng.intn(10)
+		if form < 4 'one'
+			var atoms = RelatedAtoms.create(0)
+			atoms.push(self.compared(self.anyTerm()))
+			return RelatedCondition.every(atoms)
+		end 'one'
+		if form < 6 then return RelatedCondition.every(self.chain())
+		if form == 6 then return RelatedCondition.every(self.conjunction())
+		if form == 7 then return RelatedCondition.either(self.compared(self.anyTerm()), second: self.compared(self.anyTerm()))
+		if form == 8 then return RelatedCondition.denied(self.conjunction())
+		return RelatedCondition.denied(self.chain())
+	end 'condition'
+
+	// exit is a way out of the middle of the function, or of a loop where one is around.
+	function exit(mutates self) returns RelatedExit
+		if self.loops.count() == 0 or self.chance(relatedLeavePercent) then return RelatedExit.returns
+		let at = self.rng.intn(self.loops.count())
+		let label = (try self.loops.get(at) otherwise panic("fuzz: a draw past its list")).clone()
+		let past = try at + 1 otherwise panic("fuzz: loops past a Count")
+		let named = past != self.loops.count()
+		if self.even() then return RelatedExit.breaks(label.clone(), named: named)
+		return RelatedExit.continues(label.clone(), named: named)
+	end 'exit'
+
+	// open begins a block and gives the statements of the one around it, which close takes back.
+	function open(mutates self) returns project.CountList
+		self.depth = try self.depth + 1 otherwise panic("fuzz: blocks past a Count")
+		return exchange(self.current, value: project.CountList.create(0))
+	end 'open'
+
+	function close(mutates self, consumes outer project.CountList) returns project.CountList
+		self.depth = try self.depth - 1 otherwise panic("fuzz: a block closed that was not opened")
+		return exchange(self.current, value: outer)
+	end 'close'
+
+	// closeWhen ends the block that was opened at `outer` as an `if` of the tests with no `else`.
+	function closeWhen(mutates self, consumes outer project.CountList, consumes atoms RelatedAtoms)
+		let body = self.close(outer)
+		self.addNode(RelatedNode.branch(RelatedCondition.every(atoms), taken: body, other: project.CountList.create(0)))
+	end 'closeWhen'
+
+	function block(mutates self, statements Count, mayLeave bool) returns project.CountList
+		let outer = self.open()
+		self.statements(statements)
+		if mayLeave and self.chance(relatedLeavePercent) then self.addNode(RelatedNode.leave(self.exit()))
+		return self.close(outer)
+	end 'block'
+
+	function branch(mutates self)
+		let condition = self.condition()
+		let mayLeave = self.even()
+		let taken = self.block(self.rng.atLeast(1, extra: 3), mayLeave: mayLeave)
+		var other = project.CountList.create(0)
+		if self.chance(relatedElsePercent) then other = self.block(self.rng.atLeast(1, extra: 3), mayLeave: not mayLeave)
+		self.addNode(RelatedNode.branch(condition, taken: taken, other: other))
+	end 'branch'
+
+	function guard(mutates self)
+		let condition = self.condition()
+		self.addNode(RelatedNode.guard(condition, exit: self.exit()))
+	end 'guard'
+
+	function addLoop(mutates self, consumes label String, consumes form RelatedLoopForm, consumes body project.CountList, consumes invariant RelatedAtoms)
+		let index = self.drawn.loops.count()
+		self.drawn.loops.push(RelatedLoop.make(label, form: form, body: body, invariant: invariant))
+		self.addNode(RelatedNode.loop(index))
+	end 'addLoop'
+
+	// repeat is a while loop, over a counter that its body raises where it counts up to its bound.
+	function repeat(mutates self) throws Miss
+		let label = self.namer.fresh("l")
+		let counter = try drawnFrom(self.rng, among: self.locals)
+		var bound = RelatedOperand.number(self.drawnConstant())
+		if self.chance(relatedLocalPercent) 'named'
+			bound = RelatedOperand.place(try self.otherName(counter))
+		end 'named' else if self.even() 'sized'
+			bound = RelatedOperand.place(try drawnFrom(self.rng, among: self.sizes))
+		end 'sized'
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(RelatedAtom.make(RelatedOperand.place(counter), relation: RelatedRelation.below, right: bound.clone()))
+		var invariant = RelatedAtoms.create(0)
+		invariant.push(RelatedAtom.make(RelatedOperand.place(counter), relation: RelatedRelation.atMost, right: bound.clone()))
+		if self.chance(relatedClausePercent) 'other'
+			invariant = RelatedAtoms.create(0)
+			invariant.push(self.ordering(self.anyName(), right: RelatedOperand.place(self.anyTerm())))
+		end 'other'
+		self.loops.push(label.clone())
+		let outer = self.open()
+		self.statements(self.rng.atLeast(1, extra: 3))
+		if self.even() then self.raiseCounter(counter)
+		let body = self.close(outer)
+		_ = try self.loops.pop() otherwise panic("fuzz: a loop that was pushed")
+		self.addLoop(label, form: RelatedLoopForm.guarded(RelatedCondition.every(atoms)), body: body, invariant: invariant)
+	end 'repeat'
+
+	function raiseCounter(mutates self, counter Count)
+		let most = relatedNumMost if self.isBounded(counter) else relatedUnbounded
+		let facts = [RelatedFact.headroom(counter, step: 1)] as RelatedFacts
+		var operation = RelatedOperation.make("{self.nameOf(counter)} + 1", facts: facts, compute: RelatedCompute.sum(RelatedOperand.place(counter), right: RelatedOperand.number(1), most: most))
+		if self.isBounded(counter) then operation = self.sumOf(RelatedOperand.place(counter), right: RelatedOperand.number(1), most: most)
+		self.writeSlot(counter, inner: RelatedInner.none, outer: operation)
+	end 'raiseCounter'
+
+	// indexBody writes the body of a for loop, which prints its index first.
+	function indexBody(mutates self, index Count, consumes label String, consumes form RelatedLoopForm)
+		self.loops.push(label.clone())
+		self.indexes.push(index)
+		let outer = self.open()
+		self.addNode(RelatedNode.shown(reported(self.nameOf(index))))
+		self.statements(self.rng.atLeast(1, extra: 3))
+		let body = self.close(outer)
+		_ = try self.indexes.pop() otherwise panic("fuzz: an index that was pushed")
+		_ = try self.loops.pop() otherwise panic("fuzz: a loop that was pushed")
+		self.addLoop(label, form: form, body: body, invariant: RelatedAtoms.create(0))
+	end 'indexBody'
+
+	function counted(mutates self) throws Miss
+		let name = self.namer.fresh("i")
+		var first = RelatedOperand.number(relatedCounted(self.rng.intn(2)))
+		if self.chance(relatedSizePercent) then first = RelatedOperand.place(self.anyName())
+		var past = RelatedOperand.number(3)
+		let form = self.rng.intn(3)
+		if form == 0 'named'
+			past = RelatedOperand.place(self.anyName())
+		end 'named' else if form == 1 'sized'
+			past = RelatedOperand.place(try drawnFrom(self.rng, among: self.sizes))
+		end 'sized'
+		let bounded = self.typedBounded(first) and self.typedBounded(past)
+		let index = self.addHeld(name, bounded: bounded)
+		self.indexBody(index, label: self.namer.fresh("l"), form: RelatedLoopForm.counted(index, first: first, past: past))
+	end 'counted'
+
+	// typedBounded says whether the type of the operand is of Num's range, as a constant's is.
+	function typedBounded(operand RelatedOperand) returns bool
+		return match operand 'operand'
+			place(at) gives self.isBounded(at)
+			number gives true
+			carried gives false
+		end 'operand'
+	end 'typedBounded'
+
+	function walkOver(mutates self)
+		let list = self.readList()
+		let index = self.addHeld(self.namer.fresh("w"), bounded: true)
+		let around = self.walking
+		self.walking = true
+		self.indexBody(index, label: self.namer.fresh("l"), form: RelatedLoopForm.elements(index, list: list.index()))
+		self.walking = around
+	end 'walkOver'
+
+	function eachBox(mutates self) throws Miss
+		if self.walking then throw Miss.notFound
+		let name = self.namer.fresh("v")
+		let outer = self.open()
+		for _ in 0 upto self.rng.atLeast(1, extra: 3) 'changes'
+			let form = self.rng.intn(4)
+			if form == 0 then self.act("{name}.a = 0", action: RelatedAction.eachBox)
+			if form == 1 then self.act("{name}.add()", action: RelatedAction.eachGrown)
+			if form == 2 then self.act("{name}.items.clear()", action: RelatedAction.eachCleared)
+			if form == 3 then self.act("{name}.inner.v = 1", action: RelatedAction.elementOther)
+		end 'changes'
+		let body = self.close(outer)
+		self.addLoop(name, form: RelatedLoopForm.boxes, body: body, invariant: RelatedAtoms.create(0))
+	end 'eachBox'
+
+	// cases is a match of the mode with one statement for each of its cases.
+	function cases(mutates self)
+		var arms = project.CountList.create(0)
+		for _ in 0 upto relatedModes 'arms'
+			let outer = self.open()
+			if self.even() 'written'
+				try self.write() otherwise 'none'
+					self.shownName()
+				end 'none'
+			end 'written' else 'probed'
+				try self.probe() otherwise 'nothing'
+					self.shownName()
+				end 'nothing'
+			end 'probed'
+			let made = self.close(outer)
+			arms.push(try made.get(0) otherwise panic("fuzz: a case with no statement"))
+		end 'arms'
+		self.addNode(RelatedNode.cases(arms))
+	end 'cases'
+
+	function shownName(mutates self)
+		self.addNode(RelatedNode.shown(reported(self.nameOf(self.anyName()))))
+	end 'shownName'
+
+	// burstWrite is one of a long run of writes: a copy, a raise, a guard or a write under a test.
+	function burstWrite(mutates self, previous Count) returns Count throws Miss
+		let target = try drawnFrom(self.rng, among: self.locals)
+		if target == previous then throw Miss.notFound
+		let form = self.rng.intn(5)
+		if form == 0 'copied'
+			try self.writeCopy(target, source: previous)
+			return target
+		end 'copied'
+		if form == 1 'chained'
+			try self.writeRaise(target, from: previous, step: self.smallOffset())
+			return target
+		end 'chained'
+		if form == 2 'fanned'
+			try self.writeRaise(target, from: self.anyName(), step: self.smallOffset())
+			return previous
+		end 'fanned'
+		if form == 3 'guarded'
+			var atoms = RelatedAtoms.create(0)
+			atoms.push(RelatedAtom.make(RelatedOperand.place(previous), relation: RelatedRelation.atLeast, right: RelatedOperand.place(target)))
+			self.addNode(RelatedNode.guard(RelatedCondition.every(atoms), exit: self.exit()))
+			return target
+		end 'guarded'
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(self.ordering(target, right: RelatedOperand.place(previous)))
+		let outer = self.open()
+		try self.writeCopy(target, source: previous)
+		self.closeWhen(outer, atoms: atoms)
+		return target
+	end 'burstWrite'
+
+	function burstArm(mutates self) returns project.CountList
+		let outer = self.open()
+		var previous = try drawnFrom(self.rng, among: self.locals) otherwise panic("fuzz: a function of no local")
+		for _ in 0 upto self.rng.atLeast(relatedBurstLeast, extra: relatedBurstExtra) 'writes'
+			previous = try self.burstWrite(previous) otherwise continue 'writes'
+		end 'writes'
+		return self.close(outer)
+	end 'burstArm'
+
+	function burst(mutates self)
+		let condition = self.condition()
+		let taken = self.burstArm()
+		self.addNode(RelatedNode.branch(condition, taken: taken, other: self.burstArm()))
+		for _ in 0 upto 3 'after'
+			try self.probe() otherwise continue 'after'
+		end 'after'
+	end 'burst'
+
+	// elementPlace is the name of an element of the collection, which is a part of a box where the collection is os.
+	function elementPlace(mutates self, list RelatedList, index Count) returns Count
+		var name = "{list.spelled()}.get({self.nameOf(index)})"
+		if list == RelatedList.boxes then name = "{name}.a"
+		if list == RelatedList.inners then name = "{name}.inner.v"
+		if list == RelatedList.boxCounts then name = "{name}.items.count()"
+		for (i, place) in self.drawn.places.enumerated() 'places'
+			if place.name == name then return i as Count
+		end 'places'
+		let byVariable = not self.nameOf(index).contains(".")
+		return self.addPlace(name, bounded: list != RelatedList.boxCounts, at: RelatedWhere.elementOf(list.index(), index: index, byVariable: byVariable))
+	end 'elementPlace'
+
+	// elementGuard is the test that an index lies below a size and a number of the element at it above a bound, which it
+	// draws and gives with the test.
+	function elementGuard(mutates self, index Count, size Count, tested Count) returns (RelatedAtoms, RelatedOperand) throws Miss
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(RelatedAtom.make(RelatedOperand.place(index), relation: RelatedRelation.below, right: RelatedOperand.place(size)))
+		var against = RelatedOperand.number(self.drawnConstant())
+		if self.even() then against = RelatedOperand.place(try self.otherName(index))
+		atoms.push(RelatedAtom.make(RelatedOperand.place(tested), relation: RelatedRelation.above if self.even() else RelatedRelation.atLeast, right: against.clone()))
+		return (atoms, against)
+	end 'elementGuard'
+
+	// elementTest is an if that tests an index and then the element at it, and probes the element before anything changes.
+	function elementTest(mutates self) throws Miss
+		let lists = [RelatedList.xs, RelatedList.items, RelatedList.boxes, RelatedList.inners] as RelatedListNames
+		let list = chosen(self.rng, from: lists)
+		let sized = RelatedList.boxes if list == RelatedList.inners else list
+		let size = self.sizeOf(sized)
+		let index = self.anyName()
+		let element = self.elementPlace(list, index: index)
+		let (atoms, against) = try self.elementGuard(index, size: size, tested: element)
+		let outer = self.open()
+		for _ in 0 upto self.rng.atLeast(1, extra: 2) 'probes'
+			var right = against.clone()
+			if self.even() then right = RelatedOperand.number(self.smallOffset())
+			var operation = self.readDifference(RelatedOperand.place(element), right: right)
+			operation.facts.push(RelatedFact.apart(RelatedOperand.place(size), right: RelatedOperand.place(index), gap: 1))
+			self.probeSlot(RelatedInner.none, outer: operation)
+		end 'probes'
+		self.statements(self.rng.intn(3))
+		self.closeWhen(outer, atoms: atoms)
+	end 'elementTest'
+
+	// elementChange changes a box of os under a test of its index.
+	function elementChange(mutates self) throws Miss
+		if self.walking then throw Miss.notFound
+		let index = self.anyName()
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(RelatedAtom.make(RelatedOperand.place(index), relation: RelatedRelation.below, right: RelatedOperand.place(self.sizeOf(RelatedList.boxes))))
+		let outer = self.open()
+		for _ in 0 upto self.rng.atLeast(1, extra: 3) 'changes'
+			self.changeElement(index)
+		end 'changes'
+		self.closeWhen(outer, atoms: atoms)
+	end 'elementChange'
+
+	function changeElement(mutates self, index Count)
+		let element = "os.get({self.nameOf(index)})"
+		let form = self.rng.intn(5)
+		if form == 0 then self.act("{element}.a = 0", action: RelatedAction.zeroElement(index))
+		if form == 1 then self.act("{element}.items.clear()", action: RelatedAction.clearItems(index))
+		if form == 2 then self.act("{element}.add()", action: RelatedAction.growItems(index))
+		if form == 3 then self.act("{element}.inner = Inner.create(0)", action: RelatedAction.elementOther)
+		if form == 4 then self.act("{element}.items.push(1)", action: RelatedAction.growItems(index))
+	end 'changeElement'
+
+	// boxItems tests an index and then the count of the items of the box at it, reads the items under the test, and may
+	// change the box and read them again.
+	function boxItems(mutates self) throws Miss
+		if self.walking then throw Miss.notFound
+		let index = self.anyName()
+		let count = self.elementPlace(RelatedList.boxCounts, index: index)
+		let (atoms, against) = try self.elementGuard(index, size: self.sizeOf(RelatedList.boxes), tested: count)
+		let outer = self.open()
+		for _ in 0 upto self.rng.atLeast(1, extra: 2) 'before'
+			self.probeItems(index, count: count, against: against.clone())
+		end 'before'
+		if self.even() 'changed'
+			self.changeElement(index)
+			self.probeItems(index, count: count, against: against.clone())
+		end 'changed'
+		self.closeWhen(outer, atoms: atoms)
+	end 'boxItems'
+
+	// probeItems reads the items of the box at the index, whose count is the place given.
+	function probeItems(mutates self, index Count, count Count, consumes against RelatedOperand)
+		let items = "os.get({self.nameOf(index)}).items"
+		let holds = RelatedFact.apart(RelatedOperand.place(self.sizeOf(RelatedList.boxes)), right: RelatedOperand.place(index), gap: 1)
+		let form = self.rng.intn(4)
+		if form == 0 'end'
+			let called = "first()" if self.even() else "last()"
+			self.probeSlot(RelatedInner.none, outer: self.itemRead("{items}.{called}", holds: holds, count: count, at: RelatedOperand.number(0)))
+			return
+		end 'end'
+		if form == 1 'less'
+			var operation = self.differenceOf(RelatedOperand.place(count), right: RelatedOperand.number(self.smallOffset()), less: 0, most: relatedUnbounded)
+			operation.facts.push(holds)
+			self.probeSlot(RelatedInner.none, outer: operation)
+			return
+		end 'less'
+		var at = against
+		if form == 2 then at = RelatedOperand.number(relatedCounted(self.rng.intn(3)))
+		if form == 3 and self.even() then at = RelatedOperand.place(self.anyName())
+		self.probeSlot(RelatedInner.none, outer: self.itemRead("{items}.get({self.textOf(at)})", holds: holds, count: count, at: at))
+	end 'probeItems'
+
+	// itemRead is a read that is proven where the count lies above the index. What a run reads is not kept, so the operation
+	// computes the room above the index, which fails exactly where the read does.
+	function itemRead(consumes text String, consumes holds RelatedFact, count Count, consumes at RelatedOperand) returns RelatedOperation
+		let facts = [holds, RelatedFact.apart(RelatedOperand.place(count), right: at.clone(), gap: 1)] as RelatedFacts
+		return RelatedOperation.make(text, facts: facts, compute: RelatedCompute.difference(RelatedOperand.place(count), right: at, less: 1, least: 0, most: relatedUnbounded))
+	end 'itemRead'
+
+	// search is a binary search of a collection, whose invariant keeps the upper end within it.
+	function search(mutates self) throws Miss
+		let (low, high, middle) = try self.threeCounts()
+		let list = self.readList()
+		let size = RelatedOperand.place(self.sizeOf(list))
+		let label = self.namer.fresh("l")
+		self.act("{self.nameOf(low)} = 0", action: RelatedAction.assign(low, source: RelatedOperand.number(0)))
+		self.act("{self.nameOf(high)} = {list.spelled()}.count()", action: RelatedAction.assign(high, source: size.clone()))
+		var going = RelatedAtoms.create(0)
+		going.push(RelatedAtom.make(RelatedOperand.place(low), relation: RelatedRelation.below, right: RelatedOperand.place(high)))
+		var invariant = RelatedAtoms.create(0)
+		invariant.push(RelatedAtom.make(RelatedOperand.place(high), relation: RelatedRelation.atMost, right: size.clone()))
+		let outer = self.open()
+		self.writeSlot(middle, inner: RelatedInner.none, outer: self.middle(low, high: high))
+		self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: RelatedOperand.place(middle)))
+		// The test reads the element under its own index's test, which holds wherever the walk to here is right or not.
+		var test = RelatedAtoms.create(0)
+		test.push(RelatedAtom.make(RelatedOperand.place(middle), relation: RelatedRelation.below, right: size.clone()))
+		let element = self.elementPlace(list, index: middle)
+		test.push(RelatedAtom.make(RelatedOperand.place(element), relation: RelatedRelation.below, right: RelatedOperand.place(self.boundedName())))
+		let lower = self.open()
+		let facts = [RelatedFact.headroom(middle, step: 1)] as RelatedFacts
+		let compute = RelatedCompute.sum(RelatedOperand.place(middle), right: RelatedOperand.number(1), most: relatedUnbounded)
+		self.writeSlot(low, inner: RelatedInner.none, outer: RelatedOperation.make("{self.nameOf(middle)} + 1", facts: facts, compute: compute))
+		let raised = self.close(lower)
+		let upper = self.open()
+		self.act("{self.nameOf(high)} = {self.nameOf(middle)}", action: RelatedAction.assign(high, source: RelatedOperand.place(middle)))
+		let lowered = self.close(upper)
+		self.addNode(RelatedNode.branch(RelatedCondition.every(test), taken: raised, other: lowered))
+		let body = self.close(outer)
+		self.addLoop(label, form: RelatedLoopForm.guarded(RelatedCondition.every(going)), body: body, invariant: invariant)
+	end 'search'
+
+	// fork puts one name above another by one of two numbers, on the two arms of a test, and then asks for the greater.
+	function fork(mutates self) throws Miss
+		let target = try drawnFrom(self.rng, among: self.countLocals())
+		let from = try self.otherName(target)
+		let condition = self.condition()
+		let near = self.smallOffset()
+		let far = relatedSum(near, more: relatedSum(self.smallOffset(), more: 1))
+		let taken = try self.raisedArm(target, from: from, step: near)
+		self.addNode(RelatedNode.branch(condition, taken: taken, other: try self.raisedArm(target, from: from, step: far)))
+		self.probeSlot(RelatedInner.none, outer: self.readDifferenceBy(RelatedOperand.place(target), right: RelatedOperand.place(from), less: far if self.even() else near))
+	end 'fork'
+
+	function raisedArm(mutates self, target Count, from Count, step RelatedNumber) returns project.CountList throws Miss
+		let outer = self.open()
+		try self.writeRaise(target, from: from, step: step) otherwise 'none'
+			_ = self.close(outer)
+			throw Miss.notFound
+		end 'none'
+		return self.close(outer)
+	end 'raisedArm'
+
+	// drain reads an element that a test said a collection holds, after a loop that takes from the collection.
+	function drain(mutates self) throws Miss
+		if self.walking then throw Miss.notFound
+		let list = self.changedList()
+		var at = RelatedOperand.number(relatedCounted(self.rng.intn(relatedDrainedAt)))
+		if self.even() then at = RelatedOperand.place(self.anyName())
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(RelatedAtom.make(at.clone(), relation: RelatedRelation.below, right: RelatedOperand.place(self.sizeOf(list))))
+		let outer = self.open()
+		self.drainLoop(list)
+		self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: at.clone()))
+		self.closeWhen(outer, atoms: atoms)
+	end 'drain'
+
+	function drainLoop(mutates self, list RelatedList)
+		let name = self.namer.fresh("i")
+		let index = self.addHeld(name, bounded: true)
+		let outer = self.open()
+		self.addNode(RelatedNode.shown(reported(self.nameOf(index))))
+		self.takeOut(list, call: "pop()", compute: RelatedCompute.popped(list.index()), fallback: "0")
+		let body = self.close(outer)
+		let past = RelatedOperand.number(relatedCounted(self.rng.atLeast(1, extra: relatedDrainedAt)))
+		self.addLoop(self.namer.fresh("l"), form: RelatedLoopForm.counted(index, first: RelatedOperand.number(0), past: past), body: body, invariant: RelatedAtoms.create(0))
+	end 'drainLoop'
+
+	// advance raises a name that a test puts below a number or a size, and asks how far below it still is.
+	function advance(mutates self) throws Miss
+		let target = try drawnFrom(self.rng, among: self.countLocals())
+		let list = self.readList()
+		let sized = self.even()
+		let above = self.sizeOf(list) if sized else try self.otherName(target)
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(self.ordering(target, right: RelatedOperand.place(above)))
+		let outer = self.open()
+		try self.writeRaise(target, from: target, step: self.smallOffset()) otherwise 'none'
+			_ = self.close(outer)
+			throw Miss.notFound
+		end 'none'
+		self.probeSlot(RelatedInner.none, outer: self.readDifferenceBy(RelatedOperand.place(above), right: RelatedOperand.place(target), less: relatedCounted(self.rng.intn(2))))
+		if sized then self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: RelatedOperand.place(target)))
+		self.closeWhen(outer, atoms: atoms)
+	end 'advance'
+
+	function writeStatement(mutates self, kind RelatedStatement) throws Miss
+		match kind 'kind'
+			probe then try self.probe()
+			write then try self.write()
+			listChange then try self.listChange()
+			replace then try self.replace()
+			call then try self.call()
+			clauseCall then try self.clauseCall()
+			branch then self.branch()
+			guard then self.guard()
+			repeat then try self.repeat()
+			counted then try self.counted()
+			walkList then self.walkOver()
+			eachBox then try self.eachBox()
+			cases then self.cases()
+			burst then self.burst()
+			elementTest then try self.elementTest()
+			elementChange then try self.elementChange()
+			boxItems then try self.boxItems()
+			search then try self.search()
+			fork then try self.fork()
+			drain then try self.drain()
+			advance then try self.advance()
+		end 'kind'
+	end 'writeStatement'
+
+	function statement(mutates self)
+		for _ in 0 upto relatedTries 'tries'
+			let kind = drawnStatement(self.rng, kinds: RelatedStatement.allCases, nesting: self.depth < relatedMostDepth and self.budget > 0)
+			try self.writeStatement(kind) otherwise continue 'tries'
+			return
+		end 'tries'
+		self.shownName()
+	end 'statement'
+
+	function statements(mutates self, count Count)
+		for _ in 0 upto count 'each'
+			if self.budget == 0 then return
+			self.budget = self.budget - 1
+			self.statement()
+		end 'each'
+	end 'statements'
+
+	// requirement is the clause of the function itself, over its two inputs.
+	function requirement(mutates self)
+		if not self.chance(relatedClausePercent) then return
+		let raw = RelatedOperand.place(try self.inputs.get(0) otherwise panic("fuzz: a function of no input"))
+		let other = RelatedOperand.place(try self.inputs.get(1) otherwise panic("fuzz: a function of no input"))
+		let form = self.rng.intn(3)
+		if form == 0 then self.drawn.clause.push(RelatedAtom.make(raw.clone(), relation: RelatedRelation.atMost, right: other.clone()))
+		if form == 1 then self.drawn.clause.push(RelatedAtom.make(raw.clone(), relation: RelatedRelation.atMost, right: other, offset: -2))
+		if form == 2 then self.drawn.clause.push(RelatedAtom.make(raw, relation: RelatedRelation.atMost, right: RelatedOperand.number(relatedSmallMost)))
+	end 'requirement'
+
+	function draw(mutates self)
+		self.declarePlaces()
+		self.requirement()
+		self.budget = self.rng.atLeast(relatedLeastStatements, extra: relatedExtraStatements)
+		self.statements(self.budget)
+		self.drawn.body = self.current.clone()
+	end 'draw'
+end 'RelatedWriter'
+
+let relatedSetValues = 5 as Count
+
+let relatedModes = 3 as Count
+
+typealias RelatedListNames = Array with RelatedList
+
+typealias RelatedFieldNames = Array with RelatedField
+
+function without(places project.CountList, dropped Count) returns project.CountList
+	var out = project.CountList.create(0)
+	for at in places 'places'
+		if at != dropped then out.push(at)
+	end 'places'
+	return out
+end 'without'

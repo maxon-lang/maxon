@@ -1,0 +1,433 @@
+// What becomes of a drawn function of compareranges.maxon: it is walked and run until every statement that changes
+// something can be written, the places where it could be written to break a rule are counted, and it is written out.
+
+// relatedRunSeed keeps the draws of a function's inputs apart from those that draw it.
+let relatedRunSeed = 2000000011 as Count
+
+// RelatedStudied is a function with what is known of each of its statements and what its runs saw there.
+type RelatedStudied
+	export var drawn as RelatedFunction
+	// removed are the slots that nothing can write: neither proven nor refuted, or in a place that no run reached.
+	export var removed as RelatedFlags
+	export var slots as RelatedSeens
+	export var calls as RelatedSeens
+	export var loops as RelatedSeens
+	// dead are the statements whose test no run can meet.
+	var dead as project.CountList
+
+	static function make(consumes drawn RelatedFunction, consumes removed RelatedFlags, consumes slots RelatedSeens, consumes calls RelatedSeens, consumes loops RelatedSeens, consumes dead project.CountList) returns RelatedStudied
+		return RelatedStudied{drawn: drawn, removed: removed, slots: slots, calls: calls, loops: loops, dead: dead}
+	end 'make'
+
+	function isRemoved(which Count) returns bool
+		return table.itemAt(self.removed, at: which)
+	end 'isRemoved'
+
+	function isWritten(which Count) returns bool
+		return not self.isRemoved(which) and isUsable(self.drawn.slotAt(which), seen: seenAt(self.slots, at: which))
+	end 'isWritten'
+
+	// prune puts a line that only prints where a test stands that no run can meet. What the checker knows past such a
+	// test follows rules of its own, which the walk does not, so none is written.
+	function prune(mutates self) returns bool
+		for at in self.dead 'dead'
+			try self.drawn.nodes.set(at, value: RelatedNode.shown(reported("0"))) otherwise panic("fuzz: a node past the tree")
+		end 'dead'
+		return not self.dead.isEmpty()
+	end 'prune'
+
+	// remove takes out every slot with an effect that nothing can write, and says whether it took any.
+	function remove(mutates self) returns bool
+		var took = false
+		for which in 0 upto self.drawn.slots.count() 'slots'
+			if self.isRemoved(which) or not self.drawn.slotAt(which).hasEffect() or self.isWritten(which) then continue
+			try self.removed.set(which, value: true) otherwise panic("fuzz: a slot past the slots")
+			took = true
+		end 'slots'
+		return took
+	end 'remove'
+
+	// requireSound panics where something is known of a statement that a run of it refuted.
+	function requireSound()
+		for which in 0 upto self.drawn.slots.count() 'slots'
+			let seen = seenAt(self.slots, at: which)
+			if not self.isRemoved(which) and ((seen.innerKnown and seen.innerFailed) or (seen.outerKnown and seen.outerFailed)) then panic("fuzz: a run refutes what is known of '{self.drawn.slotAt(which).outer.text}'")
+		end 'slots'
+		for seen in self.calls 'calls'
+			if seen.outerKnown and seen.outerFailed then panic("fuzz: a run refutes a clause that is known at a call")
+		end 'calls'
+		for seen in self.loops 'loops'
+			if seen.outerKnown and seen.outerFailed then panic("fuzz: a run refutes an invariant that is known")
+		end 'loops'
+	end 'requireSound'
+end 'RelatedStudied'
+
+typealias RelatedStudies = Array with RelatedStudied
+
+function isUsable(slot RelatedSlot, seen RelatedSeen) returns bool
+	if not seen.reached then return false
+	if slot.inner.isOperation() and not seen.innerKnown and not seen.innerFailed then return false
+	return seen.outerKnown or seen.outerFailed
+end 'isUsable'
+
+function unseen(count Count) returns RelatedSeens
+	var out = RelatedSeens.create(0)
+	for _ in 0 upto count 'marks'
+		out.push(RelatedSeen.new())
+	end 'marks'
+	return out
+end 'unseen'
+
+// walkedRelated walks and runs the function with the slots that are removed left out.
+function walkedRelated(drawn RelatedFunction, held Count, removed RelatedFlags, seed Count) returns RelatedStudied
+	var study = RelatedStudy.make(removed.clone(), slots: unseen(drawn.slots.count()), calls: unseen(drawn.calls.count()), loops: unseen(drawn.loops.count()))
+	study.study(drawn)
+	var runner = RelatedRunner.make(drawn.clone(), removed: removed.clone(), slots: study.slots.clone(), calls: study.calls.clone(), loops: study.loops.clone())
+	var rng = Rand.new(seed)
+	runner.runAll(rng, held: held)
+	return RelatedStudied.make(drawn.clone(), removed: removed.clone(), slots: runner.slots.clone(), calls: runner.calls.clone(), loops: runner.loops.clone(), dead: study.dead.clone())
+end 'walkedRelated'
+
+// studied is the function with no test that cannot be met, and every slot that has an effect either written or removed:
+// taking either out changes what holds after it, so it is walked and run again until none is.
+function studied(drawn RelatedFunction, held Count, seed Count) returns RelatedStudied
+	var removed = RelatedFlags.create(0)
+	for _ in 0 upto drawn.slots.count() 'slots'
+		removed.push(false)
+	end 'slots'
+	var found = walkedRelated(drawn, held: held, removed: removed, seed: seed)
+	while found.prune() or found.remove() 'again'
+		found = walkedRelated(found.drawn, held: held, removed: found.removed, seed: seed)
+	end 'again'
+	found.requireSound()
+	return found
+end 'studied'
+
+// RelatedPlanted is a place of one of the program's functions that may be written to break a rule.
+type RelatedPlanted
+	export var among as Count
+	export var chance as RelatedChance
+
+	static function make(among Count, consumes chance RelatedChance) returns RelatedPlanted
+		return RelatedPlanted{among: among, chance: chance}
+	end 'make'
+end 'RelatedPlanted'
+
+typealias RelatedPlantings = Array with RelatedPlanted
+
+// countChances adds the places of a function where a rule may be broken, each with its rule.
+function countChances(fn RelatedStudied, among Count, mutates plantings RelatedPlantings, mutates rules RelatedBreaks)
+	for which in 0 upto fn.drawn.slots.count() 'slots'
+		if not fn.isWritten(which) then continue
+		let seen = seenAt(fn.slots, at: which)
+		// An inner operation loses its `try` only under a bare outer one: a `try` around both takes one type of failure, and
+		// where the inner one always fails it takes no other.
+		if fn.drawn.slotAt(which).inner.isOperation() and (seen.innerKnown or seen.outerKnown) 'inner'
+			plantings.push(RelatedPlanted.make(among, chance: RelatedChance.inner(which)))
+			rules.push(RelatedBreak.needlessTry if seen.innerKnown else RelatedBreak.unprovenOperation)
+		end 'inner'
+		plantings.push(RelatedPlanted.make(among, chance: RelatedChance.outer(which)))
+		rules.push(RelatedBreak.needlessTry if seen.outerKnown else RelatedBreak.unprovenOperation)
+	end 'slots'
+	for (at, seen) in fn.calls.enumerated() 'calls'
+		if not seen.reached or seen.outerKnown or not seen.outerFailed then continue
+		plantings.push(RelatedPlanted.make(among, chance: RelatedChance.call(at as Count)))
+		rules.push(RelatedBreak.unprovenClause)
+	end 'calls'
+	for (at, seen) in fn.loops.enumerated() 'loops'
+		if fn.drawn.loopAt(at as Count).invariant.count() == 0 or seen.outerKnown or not seen.outerFailed then continue
+		plantings.push(RelatedPlanted.make(among, chance: RelatedChance.invariant(at as Count)))
+		rules.push(RelatedBreak.unprovenInvariant)
+	end 'loops'
+end 'countChances'
+
+// RelatedPage writes a studied function out, in one of its places breaking a rule or in none.
+type RelatedPage
+	var fn as RelatedStudied
+	var chance as RelatedChance
+	// assigned are the names that a written statement assigns, whose declarations say `var`.
+	var assigned as project.CountList
+	// names are the labels of the blocks that the tree does not name.
+	var namer as ComparedNames
+
+	static function make(consumes fn RelatedStudied, consumes chance RelatedChance) returns RelatedPage
+		return RelatedPage{fn: fn, chance: chance, assigned: project.CountList.create(0), namer: ComparedNames.new()}
+	end 'make'
+
+	function flipsInner(which Count) returns bool
+		return match self.chance 'chance'
+			inner(slot) gives slot == which
+			nothing or
+			outer or
+			call or
+			invariant gives false
+		end 'chance'
+	end 'flipsInner'
+
+	function flipsOuter(which Count) returns bool
+		return match self.chance 'chance'
+			outer(slot) gives slot == which
+			nothing or
+			inner or
+			call or
+			invariant gives false
+		end 'chance'
+	end 'flipsOuter'
+
+	function breaksCall(which Count) returns bool
+		return match self.chance 'chance'
+			call(at) gives at == which
+			nothing or
+			inner or
+			outer or
+			invariant gives false
+		end 'chance'
+	end 'breaksCall'
+
+	function breaksInvariant(which Count) returns bool
+		return match self.chance 'chance'
+			invariant(loop) gives loop == which
+			nothing or
+			inner or
+			outer or
+			call gives false
+		end 'chance'
+	end 'breaksInvariant'
+
+	function nameOf(at Count) returns String
+		let place = self.fn.drawn.place(at)
+		return place.name.clone()
+	end 'nameOf'
+
+	function operandText(operand RelatedOperand) returns String
+		return match operand 'operand'
+			place(at) gives self.nameOf(at)
+			number(value) gives "{value}"
+			carried gives panic("fuzz: an inner result has no name")
+		end 'operand'
+	end 'operandText'
+
+	function atomText(atom RelatedAtom) returns String
+		var left = self.operandText(atom.left)
+		var right = self.operandText(atom.right)
+		if atom.offset > 0 then right = "{right} + {atom.offset}"
+		if atom.offset < 0 then left = "{left} + {relatedDifference(0, less: atom.offset)}"
+		return "{left} {atom.relation.spelled()} {right}"
+	end 'atomText'
+
+	function atomsText(atoms RelatedAtoms) returns String
+		var texts = StringList.create(0)
+		for atom in atoms 'atoms'
+			texts.push(self.atomText(atom))
+		end 'atoms'
+		return texts.joined(separator: " {kwAnd} ")
+	end 'atomsText'
+
+	function conditionText(condition RelatedCondition) returns String
+		return match condition 'condition'
+			every(atoms) gives self.atomsText(atoms)
+			either(first, second) gives "{self.atomText(first)} {kwOr} {self.atomText(second)}"
+			denied(atoms) gives "{kwNot} ({self.atomsText(atoms)})"
+		end 'condition'
+	end 'conditionText'
+
+	function slotText(mutates self, which Count) returns String
+		let slot = self.fn.drawn.slotAt(which)
+		let seen = seenAt(self.fn.slots, at: which)
+		let carried = match slot.inner 'inner'
+			none gives ""
+			operation(inner) gives triedWhere(inner.text, fallback: inner.fallback, needed: seen.innerKnown == self.flipsInner(which))
+		end 'inner'
+		let outer = triedWhere("{slot.outer.text}{carried}{slot.after}", fallback: slot.outer.fallback, needed: seen.outerKnown == self.flipsOuter(which))
+		self.assigned.append(slot.targets())
+		return "{slot.head}{outer}{slot.tail}"
+	end 'slotText'
+
+	function exitText(exit RelatedExit) returns String
+		return match exit 'exit'
+			returns gives "{kwReturn} 0"
+			breaks(label, named) gives "{kwBreak} '{label}'" if named else kwBreak
+			continues(label, named) gives "{kwContinue} '{label}'" if named else kwContinue
+		end 'exit'
+	end 'exitText'
+
+	// lines are the statements of a block, which is never empty.
+	function lines(mutates self, list project.CountList) returns StringList
+		var out = StringList.create(0)
+		for at in list 'nodes'
+			self.write(at, out: out)
+		end 'nodes'
+		if out.count() == 0 then out.push(printNothing)
+		return out
+	end 'lines'
+
+	function write(mutates self, at Count, mutates out StringList)
+		match self.fn.drawn.node(at) 'node'
+			slot(which) then self.writeSlotLine(which, out: out)
+			act(text, action) then self.writeAct(text, action: action, out: out)
+			shown(text) then out.push(text.clone())
+			branch(condition, taken, other) then self.writeBranch(condition, taken: taken, other: other, out: out)
+			guard(condition, exit) then out.push("{kwIf} {self.conditionText(condition)} {kwThen} {self.exitText(exit)}")
+			loop(which) then self.writeLoop(which, out: out)
+			cases(arms) then self.writeCases(arms, out: out)
+			leave(exit) then out.push(self.exitText(exit))
+			call(which) then self.writeCall(which, out: out)
+		end 'node'
+	end 'write'
+
+	function writeSlotLine(mutates self, which Count, mutates out StringList)
+		if self.fn.isWritten(which) then out.push(self.slotText(which))
+	end 'writeSlotLine'
+
+	function writeAct(mutates self, text String, action RelatedAction, mutates out StringList)
+		self.noteAssigned(action)
+		out.push(text.clone())
+	end 'writeAct'
+
+	function writeBranch(mutates self, condition RelatedCondition, taken project.CountList, other project.CountList, mutates out StringList)
+		let header = "{kwIf} {self.conditionText(condition)}"
+		let label = self.namer.fresh("b")
+		let body = self.lines(taken)
+		if other.count() == 0 'alone'
+			out.append(labelled(header, label: label, body: body))
+		end 'alone' else 'both'
+			let second = self.namer.fresh("b")
+			out.append(labelledElse(header, label: label, body: body, elseLabel: second, otherwise: self.lines(other)))
+		end 'both'
+	end 'writeBranch'
+
+	function writeCases(mutates self, arms project.CountList, mutates out StringList)
+		let label = self.namer.fresh("m")
+		out.push("{kwMatch} mode '{label}'")
+		for (i, arm) in arms.enumerated() 'arms'
+			let body = self.lines([arm] as project.CountList)
+			let statement = try body.get(0) otherwise panic("fuzz: a case with no statement")
+			let pattern = try relatedModeNames.get(i) otherwise panic("fuzz: more cases than modes")
+			out.push("\t{pattern} {kwThen} {statement}")
+		end 'arms'
+		out.push("{kwEnd} '{label}'")
+	end 'writeCases'
+
+	function writeCall(mutates self, which Count, mutates out StringList)
+		let seen = seenAt(self.fn.calls, at: which)
+		if (seen.reached and seen.outerKnown) or self.breaksCall(which) then out.push(self.fn.drawn.callAt(which).text.clone())
+	end 'writeCall'
+
+	function noteAssigned(mutates self, action RelatedAction)
+		match action 'action'
+			assign(target, _) then self.assigned.push(target)
+			stepPlace(target) then self.assigned.push(target)
+			handStep(target) then self.assigned.push(target)
+			push or
+			insert or
+			clear or
+			resize or
+			grow or
+			cloneList or
+			createBox or
+			cloneBox or
+			createInner or
+			zeroBox or
+			resetBox or
+			bumpBox or
+			addBox or
+			handZero or
+			createBoxes or
+			pushBoxes or
+			zeroElement or
+			clearItems or
+			growItems or
+			elementOther or
+			eachBox or
+			eachCleared or
+			eachGrown or
+			pushClone then return
+		end 'action'
+	end 'noteAssigned'
+
+	function writeLoop(mutates self, which Count, mutates out StringList)
+		let loop = self.fn.drawn.loopAt(which)
+		var header = match loop.form 'form'
+			guarded(condition) gives "{kwWhile} {self.conditionText(condition)}"
+			counted(index, first, past) gives "{kwFor} {self.nameOf(index)} {kwIn} {self.operandText(first)} {kwUpto} {self.operandText(past)}"
+			elements(index, list) gives "{kwFor} {self.nameOf(index)} {kwIn} {listNamed(list)}"
+			boxes gives "{kwFor} {kwMutates} {loop.label} {kwIn} os"
+		end 'form'
+		let seen = seenAt(self.fn.loops, at: which)
+		if loop.invariant.count() > 0 and (seen.outerKnown or self.breaksInvariant(which)) then header = "{header} {kwRequires} {self.atomsText(loop.invariant)}"
+		out.append(labelled(header, label: loop.label.clone(), body: self.lines(loop.body)))
+	end 'writeLoop'
+
+	// text is the function, its declarations first.
+	function text(mutates self) returns StringList
+		let top = self.fn.drawn.body.clone()
+		let body = self.lines(top)
+		var out = StringList.create(0)
+		for declaration in self.fn.drawn.declarations 'declarations'
+			let word = kwVar if self.assigned.contains(declaration.place) else kwLet
+			let from = match declaration.source 'source'
+				place(at) gives self.nameOf(at)
+				number(value) gives "{value} {kwAs} Count"
+				carried gives panic("fuzz: a declaration of no value")
+			end 'source'
+			out.push("{word} {self.nameOf(declaration.place)} = {from}")
+		end 'declarations'
+		out.push("{kwLet} fs = Nums.create(0)")
+		out.append(body)
+		out.push("{kwReturn} 0")
+		let name = self.fn.drawn.name.clone()
+		var header = "{kwFunction} {name}(raw Num, other Num, mode Mode, {kwMutates} xs Nums, {kwMutates} o Box, {kwMutates} p Box, {kwMutates} os Boxes) {kwReturns} Count"
+		if self.fn.drawn.clause.count() > 0 then header = "{header} {kwRequires} {self.atomsText(self.fn.drawn.clause)}"
+		return block(header, label: name, body: out)
+	end 'text'
+end 'RelatedPage'
+
+let relatedModeNames = ["one", "two", "three"] as StringList
+
+// triedWhere is the text, inside a `try` with its fallback where it needs one.
+function triedWhere(text String, fallback String, needed bool) returns String
+	return tried(text, fallback: fallback) if needed else text.clone()
+end 'triedWhere'
+
+function listNamed(index Count) returns String
+	for list in RelatedList.allCases 'lists'
+		if list.index() == index then return list.spelled()
+	end 'lists'
+	panic("fuzz: a list past the lists")
+end 'listNamed'
+
+// generateRelated is the program of the seed.
+export function generateRelated(seed Count, library String) returns ComparedWritten
+	var rng = Rand.new(seed)
+	var functions = RelatedStudies.create(0)
+	for number in 0 upto rng.atLeast(1, extra: relatedFunctionsMost) 'functions'
+		var writer = RelatedWriter.make(Rand.new(rng.int63()), name: "f{number}")
+		writer.draw()
+		let runs = rng.int63() mod relatedRunSeed
+		functions.push(studied(writer.drawn, held: writer.held, seed: runs))
+	end 'functions'
+	var plantings = RelatedPlantings.create(0)
+	var rules = RelatedBreaks.create(0)
+	for (i, fn) in functions.enumerated() 'chances'
+		countChances(fn, among: i as Count, plantings: plantings, rules: rules)
+	end 'chances'
+	var planted = RelatedPlanted.make(0, chance: RelatedChance.nothing)
+	var breaks = ComparedBreak.nothing
+	if let place = try brokenChance(seed, chances: rules) 'broken'
+		let found = try plantings.get(place) otherwise panic("fuzz: a draw past its list")
+		planted = found.clone()
+		let rule = try rules.get(place) otherwise panic("fuzz: a draw past its list")
+		breaks = ComparedBreak.rule(rule.name)
+	end 'broken'
+	var body = StringList.create(0)
+	var calls = ["{kwVar} xs = Nums.create(0)", "{kwVar} o = Box.create(1)", "{kwVar} p = Box.create(2)", "{kwVar} os = Boxes.create(0)"] as StringList
+	for (i, fn) in functions.enumerated() 'pages'
+		var page = RelatedPage.make(fn.clone(), chance: planted.chance.clone() if planted.among == i as Count else RelatedChance.nothing)
+		body.append(page.text())
+		body.push("")
+		calls.push(reported("{fn.drawn.name}(1, other: 10, mode: Mode.one, xs: xs, o: o, p: p, os: os)"))
+	end 'pages'
+	calls.push("{kwReturn} 0")
+	body.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
+	return ComparedWritten.make(programText(library, body: body.joined(separator: "\n")), breaks: breaks)
+end 'generateRelated'
