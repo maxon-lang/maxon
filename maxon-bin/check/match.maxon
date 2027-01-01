@@ -19,14 +19,6 @@ type MatchState
 	end 'make'
 end 'MatchState'
 
-function pushScope(mutates c Checker)
-	c.scopes.push(LocalScope.new())
-end 'pushScope'
-
-function popScope(mutates c Checker)
-	try c.scopes.pop() otherwise ignore
-end 'popScope'
-
 function pushBlock(mutates c Checker, consumes label String, givesValue bool, node ast.NodeID)
 	c.blocks.push(BlockFrame.make(label, givesValue: givesValue, node: node))
 end 'pushBlock'
@@ -35,33 +27,16 @@ function popBlock(mutates c Checker)
 	try c.blocks.pop() otherwise ignore
 end 'popBlock'
 
-function lookupScopes(scopes ScopeList, name String) returns ast.LocalID throws ast.Miss
-	var i = scopes.count()
-	while i > 0 'scopes'
-		i = i - 1
-		return try (try scopes.get(i) otherwise panic("scopes: index out of range")).get(name) otherwise continue 'scopes'
-	end 'scopes'
-	throw ast.Miss.notFound
-end 'lookupScopes'
-
-// declaredInScopes is whether one of scopes declares name (lookupScopes).
-function declaredInScopes(scopes ScopeList, name String) returns bool
-	for scope in scopes 'scopes'
-		if scope.has(name) then return true
-	end 'scopes'
-	return false
-end 'declaredInScopes'
-
 // lookupLocal is the local that a name stands for where it is written. For a name inside a behaviour that is a variable of
 // an enclosing function it is that variable, and nothing is captured: this only asks.
 function lookupLocal(c Checker, name String) returns ast.LocalID throws ast.Miss
-	if let own = try lookupScopes(c.scopes, name: name) 'own'
+	if let own = try c.scopes.find(name) 'own'
 		return own
 	end 'own'
 	var i = c.outers.count()
 	while i > 0 'outers'
 		i = i - 1
-		if let found = try lookupScopes(c.outerAt(i).scopes, name: name) 'found'
+		if let found = try c.outerAt(i).scopes.find(name) 'found'
 			return found
 		end 'found'
 		if not c.outerAt(i).closure then break 'outers'
@@ -71,11 +46,11 @@ end 'lookupLocal'
 
 // namesLocal is whether a name stands for a local where it is written: lookupLocal would find one.
 function namesLocal(c Checker, name String) returns bool
-	if declaredInScopes(c.scopes, name: name) then return true
+	if c.scopes.has(name) then return true
 	var i = c.outers.count()
 	while i > 0 'outers'
 		i = i - 1
-		if declaredInScopes(c.outerAt(i).scopes, name: name) then return true
+		if c.outerAt(i).scopes.has(name) then return true
 		if not c.outerAt(i).closure then break 'outers'
 	end 'outers'
 	return false
@@ -109,13 +84,12 @@ function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consume
 			throw Reported.refused
 		end 'shadows'
 	end 'method'
-	let top = table.predecessor(c.scopes.count())
-	if c.scopeAt(top).has(name) 'twice'
+	if c.scopes.declaresHere(name) 'twice'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is declared twice in this scope", errs: errs)
 		throw Reported.refused
 	end 'twice'
 	let id = c.typing.allocLocal(entry)
-	c.scopeAt(top).insert(name, value: id)
+	c.scopes.declare(name, local: id)
 	c.fnLocals.push(id)
 	return id
 end 'bindLocal'
@@ -295,7 +269,7 @@ function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'mustThrow'
 		state.hasDefault = true
 	end 'default'
-	pushScope(c)
+	c.scopes.open()
 	let outer = branches.arm.clone()
 	let at = c.standingArms.count()
 	if isExpr 'stands'
@@ -304,8 +278,8 @@ function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'stands'
 	checkArm(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, state: state, branches: branches, errs: errs)
 	branches.arm = outer
-	let scope = try c.scopes.pop() otherwise panic("check: an arm ended the scope it was checked in")
-	if isExpr then (try c.standingArms.get(at) otherwise panic("check: an arm that is not among those that stand")).scope = scope
+	if isExpr then c.scopes.addInnermost((try c.standingArms.get(at) otherwise panic("check: an arm that is not among those that stand")).names)
+	c.scopes.close()
 end 'checkArmScoped'
 
 // checkArm checks one arm of a match. owned is whether the match consumes its subject, so each payload the arm binds is

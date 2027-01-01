@@ -245,3 +245,40 @@ test 'a value that may be either of two borrows each place once, however long th
 		if borrows.places.count() != 5 or borrows.inherits.count() != 1 then panic("growth: a chain of {n} values holds {borrows.places.count()} places and what {borrows.inherits.count()} locals borrow, not 5 and 1")
 	end 'chains'
 end 'a value that may be either of two borrows each place once, however long the chain of them'
+
+// nameReadSteps opens the scopes of a chain of arms `else if`s deep, each declaring a name and reading two names of the
+// body's own scope, and gives the places that the reads searched.
+function nameReadSteps(arms GrowthSize) returns Count
+	var scopes = Scopes.new()
+	scopes.declare("a", local: 1 as ast.LocalID)
+	scopes.declare("b", local: 2 as ast.LocalID)
+	var read = 0 as Count
+	for arm in 0 upto arms 'arms'
+		scopes.open()
+		scopes.declare("t{arm}", local: 3 as ast.LocalID)
+		for name in ["a", "b"] 'names'
+			let (_, steps) = try scopes.seek(name) otherwise panic("growth: {name} is not in scope")
+			read = try read + steps otherwise panic("growth: a count past memory")
+		end 'names'
+	end 'arms'
+	return read
+end 'nameReadSteps'
+
+test 'a name read inside nested scopes does not cost their depth'
+	assertLinear(nameReadSteps(growthLocals), large: nameReadSteps(growthLocals * 2), sites: growthLocals * 2, perSite: 1 as Count, what: "name reads in nested scopes")
+end 'a name read inside nested scopes does not cost their depth'
+
+test 'the end of a scope gives a name back what the scope hid'
+	var scopes = Scopes.new()
+	scopes.declare("x", local: 1 as ast.LocalID)
+	scopes.open()
+	scopes.declare("x", local: 2 as ast.LocalID)
+	scopes.declare("y", local: 3 as ast.LocalID)
+	if (try scopes.find("x") otherwise panic("x is not in scope")) != 2 as ast.LocalID then panic("the inner x is hidden")
+	if not scopes.declaresHere("x") then panic("the inner scope does not declare x")
+	scopes.close()
+	if (try scopes.find("x") otherwise panic("x is not in scope")) != 1 as ast.LocalID then panic("the outer x is not given back")
+	if scopes.has("y") then panic("y outlived its scope")
+	scopes.clear()
+	if scopes.has("x") or scopes.declaresHere("x") then panic("x outlived a clear")
+end 'the end of a scope gives a name back what the scope hid'

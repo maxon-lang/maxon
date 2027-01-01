@@ -1,7 +1,15 @@
 // pushScope opens a scope.
 function pushScope(mutates l Lowerer, block bool)
-	l.scopes.push(Scope.make(block))
+	openScope(l, scope: Scope.make(block))
 end 'pushScope'
+
+// openScope opens scope inside those that are open, whose declarations it counts through.
+function openScope(mutates l Lowerer, consumes scope Scope)
+	var inner = scope
+	let (through, _) = declaredBelow(l, scope: l.scopes.count())
+	inner.declaredThrough = through
+	l.scopes.push(inner)
+end 'openScope'
 
 // popScope leaves the innermost scope, dropping what it holds.
 function popScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
@@ -315,18 +323,16 @@ end 'storeThrowError'
 // lowered leaves them: one entry, whatever the number of bindings, so that a function's exits cost what they are.
 function endBindings(mutates l Lowerer, depth Count)
 	if not l.b.keepsSpans then return
-	let from = declaredBelow(l, scope: depth)
-	if declaredBelow(l, scope: l.scopes.count()) == from then return
+	let (from, _) = declaredBelow(l, scope: depth)
+	let (through, _) = declaredBelow(l, scope: l.scopes.count())
+	if through == from then return
 	l.b.f.debug.push(DebugEntry.scopesEnd(from, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 end 'endBindings'
 
-// declaredBelow is how many debug info locals the scopes below scope declared.
-function declaredBelow(l Lowerer, scope Count) returns Count
-	var count = 0 as Count
-	for i in 0 upto scope 'scopes'
-		count = try count + l.scopeAt(i).declared otherwise panic("ir: more locals than a count holds")
-	end 'scopes'
-	return count
+// declaredBelow is how many debug info locals the scopes below scope declared, and how many scopes it read for that.
+function declaredBelow(l Lowerer, scope Count) returns (Count, Count)
+	if scope == 0 then return (0 as Count, 0 as Count)
+	return (l.scopeAt(table.predecessor(scope)).declaredThrough, 1 as Count)
 end 'declaredBelow'
 
 // DeclaredIn is the scope whose end ends a local's binding in the debug info: the innermost block, which owns a let's
@@ -343,9 +349,13 @@ function declareLocal(mutates l Lowerer, slot Count, in DeclaredIn)
 	var scope = table.predecessor(l.scopes.count())
 	if in == DeclaredIn.block then scope = enclosingBlockScope(l, below: l.scopes.count())
 	var entry = (try l.b.f.debug.get(binding) otherwise panic("ir: a binding past the debug list")).clone()
-	entry.depth = declaredBelow(l, scope: table.successor(scope))
+	let (through, _) = declaredBelow(l, scope: table.successor(scope))
+	entry.depth = through
 	try l.b.f.debug.set(binding, value: entry) otherwise panic("ir: a binding past the debug list")
-	l.scopeAt(scope).declared = table.successor(l.scopeAt(scope).declared)
+	// The scope that declares it lies at or just below the top, and each from it up counts it.
+	for i in scope upto l.scopes.count() 'above'
+		l.scopeAt(i).declaredThrough = table.successor(l.scopeAt(i).declaredThrough)
+	end 'above'
 	shadowLent(l, binding: binding)
 end 'declareLocal'
 
@@ -386,7 +396,7 @@ function pushDrainScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	var scope = Scope.make(false)
 	let drop = elementDrop(l, p: p, ms: ms, box: box)
 	scope.walk = ScopeWalk.drains(DrainWalk.make(box.clone(), slot: slot, drop: drop))
-	l.scopes.push(scope)
+	openScope(l, scope: scope)
 end 'pushDrainScope'
 
 function emitDrop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d PendingDrop)

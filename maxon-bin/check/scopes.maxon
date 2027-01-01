@@ -1,0 +1,102 @@
+// ScopedName is a name as a scope declares it, and the declaration that it hides until that scope ends.
+type ScopedName
+	var name as String
+	var local as ast.LocalID
+	var hides as bool
+	var hidden as Count
+
+	static function make(consumes name String, local ast.LocalID, hides bool, hidden Count) returns Self
+		return Self{name: name, local: local, hides: hides, hidden: hidden}
+	end 'make'
+end 'ScopedName'
+
+typealias ScopedNames = Array with ScopedName
+
+// Scopes are the names in scope in one body, in the body's own scope and those open inside it. A lookup costs the same at
+// any depth and an empty scope costs no allocation: one map holds where each name's innermost declaration lies, and the end
+// of a scope gives each name that it declared back what it hid.
+export type Scopes
+	var innermost as table.StringMap with Count
+	var declarations as ScopedNames
+	// opened holds, for each scope open inside the body's own, how many declarations stood when it opened.
+	var opened as table.Places
+
+	static function new() returns Self
+		return Self{innermost: table.StringMap.new(), declarations: ScopedNames.create(0), opened: table.Places.create(0)}
+	end 'new'
+
+	function open(mutates self)
+		opened.push(declarations.count())
+	end 'open'
+
+	function close(mutates self)
+		self.undo(try opened.pop() otherwise panic("check: a scope ended that was never opened"))
+	end 'close'
+
+	// clear leaves the body's own scope alone, with no name in it.
+	function clear(mutates self)
+		opened.truncate(0)
+		self.undo(0 as Count)
+	end 'clear'
+
+	// undo takes back every declaration past the first kept, the newest first.
+	function undo(mutates self, kept Count)
+		while declarations.count() > kept 'declared'
+			let ended = declarations.pop()
+			if ended.hides 'hid'
+				innermost.insert(ended.name.clone(), value: ended.hidden)
+			end 'hid' else 'alone'
+				_ = try innermost.remove(ended.name) otherwise panic("check: a declared name that is not in scope")
+			end 'alone'
+		end 'declared'
+	end 'undo'
+
+	// declare names local in the innermost scope, hiding any declaration of the name until that scope ends.
+	function declare(mutates self, consumes name String, local ast.LocalID)
+		var hides = false
+		var hidden = 0 as Count
+		if let slot = try innermost.find(name) 'known'
+			hides = true
+			hidden = innermost.valueAt(slot)
+		end 'known'
+		innermost.insert(name.clone(), value: declarations.count())
+		declarations.push(ScopedName.make(name, local: local, hides: hides, hidden: hidden))
+	end 'declare'
+
+	// seek is where name's innermost declaration lies among declarations, and how many places the search read.
+	function seek(name String) returns (Count, Count) throws ast.Miss
+		let slot = try innermost.find(name) otherwise throw ast.Miss.notFound
+		return (innermost.valueAt(slot), 1 as Count)
+	end 'seek'
+
+	// find is the local that name stands for.
+	function find(name String) returns ast.LocalID throws ast.Miss
+		let (at, _) = try self.seek(name)
+		return self.declarationAt(at).local
+	end 'find'
+
+	function has(name String) returns bool
+		return innermost.has(name)
+	end 'has'
+
+	// declaresHere is whether the innermost scope declares name.
+	function declaresHere(name String) returns bool
+		let (at, _) = try self.seek(name) otherwise return false
+		return at >= self.innermostStart()
+	end 'declaresHere'
+
+	// addInnermost adds to names those that the innermost scope declares, in the order it declared them.
+	function addInnermost(mutates names ScopedNames)
+		for i in self.innermostStart() upto declarations.count() 'declared'
+			names.push(self.declarationAt(i).clone())
+		end 'declared'
+	end 'addInnermost'
+
+	function innermostStart() returns Count
+		return try opened.last() otherwise 0 as Count
+	end 'innermostStart'
+
+	function declarationAt(at Count) returns borrowed ScopedName
+		return try declarations.get(at) otherwise panic("Scopes.declarations: an index past the end")
+	end 'declarationAt'
+end 'Scopes'

@@ -5,7 +5,7 @@
 // captured: the closure's body gets a local of its own that holds the value. It misses where the name stands for no
 // variable, and after reporting why a variable cannot be captured.
 function useLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
-	if let own = try lookupScopes(c.scopes, name: name) 'own'
+	if let own = try c.scopes.find(name) 'own'
 		requireParallelRead(c, p: p, ms: ms, use: use, local: own, errs: errs)
 		return own
 	end 'own'
@@ -25,7 +25,7 @@ end 'captureOuter'
 // function's own, or one a closure captures by names made for it (ast.Tree.newCaptureRefs). It misses where neither the
 // function nor one around the closure has it, and as useLocal does.
 function useHiddenLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
-	if let own = try lookupScopes(c.scopes, name: name) 'own'
+	if let own = try c.scopes.find(name) 'own'
 		return own
 	end 'own'
 	if not c.inClosure then throw ast.Miss.notFound
@@ -40,7 +40,7 @@ end 'useHiddenLocal'
 // reads it by, one for each level, or 0 for the use's own (ast.Tree.appendCaptureRefs).
 function captureFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, frame Count, level Count, use ast.NodeID, refs ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
 	var outer as ast.LocalID
-	if let here = try lookupScopes(c.outerAt(level).scopes, name: name) 'here'
+	if let here = try c.outerAt(level).scopes.find(name) 'here'
 		outer = here
 	end 'here' else 'enclosing'
 		if not c.outerAt(level).closure then throw ast.Miss.notFound
@@ -128,7 +128,7 @@ end 'borrowsValue'
 // enterNested starts checking the body fid of a closure as a function of its own, inside the one being
 // checked, and gives the index of its frame.
 function enterNested(mutates c Checker, fid ast.FuncID) returns Count
-	let scopes = exchange(c.scopes, value: ScopeList.create(0))
+	let scopes = exchange(c.scopes, value: Scopes.new())
 	let blocks = exchange(c.blocks, value: BlockFrameList.create(0))
 	let locals = exchange(c.fnLocals, value: ast.LocalIDList.create(0))
 	let tries = exchange(c.tries, value: TryFrameList.create(0))
@@ -141,7 +141,6 @@ function enterNested(mutates c Checker, fid ast.FuncID) returns Count
 	c.activeClosure = bi
 	c.inClosure = true
 	c.fn = ast.WithinFunction.inside(fid)
-	c.scopes.push(LocalScope.new())
 	c.bodiesMade = 0 as Count
 	return bi
 end 'enterNested'
@@ -150,7 +149,7 @@ end 'enterNested'
 function restoreOuter(mutates c Checker, consumes outer OuterLevel)
 	var o = outer
 	c.fn = o.fn
-	c.scopes = exchange(o.scopes, value: ScopeList.create(0))
+	c.scopes = exchange(o.scopes, value: Scopes.new())
 	c.blocks = exchange(o.blocks, value: BlockFrameList.create(0))
 	c.fnLocals = exchange(o.fnLocals, value: ast.LocalIDList.create(0))
 	c.tries = exchange(o.tries, value: TryFrameList.create(0))

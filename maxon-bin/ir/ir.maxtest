@@ -548,3 +548,27 @@ end 'the word of a String says its length and, where it holds its bytes in its w
 test 'the token argument that a second run of tests replaces is the one an executable of tests is given'
 	table.assertEqStr(table.testTokenArgument, expected: testTokenArgument, label: "the argument")
 end 'the token argument that a second run of tests replaces is the one an executable of tests is given'
+
+// endedScopeReads opens scopes nested arms deep and ends them, asking at each end what debug info locals end with it, as
+// endBindings does, and gives the scopes read for that.
+function endedScopeReads(arms Count) returns Count
+	var l = unboundLowerer()
+	for _ in 0 upto arms 'open'
+		pushScope(l, block: false)
+	end 'open'
+	var read = 0 as Count
+	while l.scopes.count() > 0 'close'
+		let (_, below) = declaredBelow(l, scope: table.predecessor(l.scopes.count()))
+		let (_, through) = declaredBelow(l, scope: l.scopes.count())
+		read = try read + below + through otherwise panic("ir: a count past memory")
+		_ = l.scopes.pop()
+	end 'close'
+	return read
+end 'endedScopeReads'
+
+test 'the end of a scope does not read every scope around it'
+	let arms = 1000 as Count
+	let small = endedScopeReads(arms)
+	let large = endedScopeReads(arms * 2)
+	if large > small * 3 then panic("ir: ending nested scopes read {large} scopes against {small} for half as many")
+end 'the end of a scope does not read every scope around it'

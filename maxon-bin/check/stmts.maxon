@@ -72,9 +72,9 @@ function failAfter(c Checker, tree ast.Tree, leaving ast.NodeID, next ast.NodeID
 end 'failAfter'
 
 function checkBlock(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, body diag.U32, mutates errs diag.ErrorList)
-	pushScope(c)
+	c.scopes.open()
 	checkStmts(c, p: p, ms: ms, body: body, errs: errs)
-	popScope(c)
+	c.scopes.close()
 end 'checkBlock'
 
 // checkStmts types the statements of a block. Each stops at its first error and the ones after it are checked all the same,
@@ -513,7 +513,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(ifTryText(c, p: p, ms: ms, target: call, givesValue: false)), errs: errs)
 		return
 	end 'noValue'
-	pushScope(c)
+	c.scopes.open()
 	if binds 'bind'
 		let isVar = ast.ifTryStmtIsVar(ms.tree(), id: s)
 		var held = varAlias(c, p: p, ms: ms, isVar: isVar, initNode: call, t: t, errs: errs)
@@ -522,7 +522,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'bind'
 	if discards then noteDiscard(c, p: p, ms: ms, statement: s, value: call, door: ast.DiscardDoor.explicit, offset: ifTryWordOffset(ms.tree(), s: s, word: ast.discardName))
 	checkStmts(c, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), errs: errs)
-	popScope(c)
+	c.scopes.close()
 	let failed = ast.ifTryStmtErrName(ms.tree(), id: s).clone()
 	if failed == "" 'unnamed'
 		mergeUnnamed(c, p: p, ms: ms, s: call, errors: caught.errors)
@@ -665,7 +665,7 @@ function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s as
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).firstInner = FirstLocal.from(c.typing.nextLocal())
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).tries = c.tries.count()
 	end 'parallel'
-	pushScope(c)
+	c.scopes.open()
 end 'enterForBody'
 
 // refuseMutatesSource is the error of a `for mutates` over what lends no element to change: what names it.
@@ -739,7 +739,7 @@ end 'requireParallelCrossing'
 // leaveForBody ends what enterForBody began for the for s. A parallel loop whose crossings each instance is judged for
 // (requireParallelCrossing) is recorded here, once its body is checked, so that no expression of the body holds that record.
 function leaveForBody(mutates c Checker, s ast.NodeID)
-	popScope(c)
+	c.scopes.close()
 	popBlock(c)
 	if c.typing.parallelCrossings.has(s as Count) then recordUse(c, call: s)
 end 'leaveForBody'
@@ -2293,17 +2293,17 @@ function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	// A body that failed or reached what an error refused before it said what it throws leaves the error the handler names unknown, so the
 	// handler's uses of it are consequences of that.
 	if binding != "" and caught.errors.count() == 0 and (caught.unknown or diag.shownSince(errs, mark: mark)) then return
-	pushScope(c)
+	c.scopes.open()
 	if binding == "" 'anonymous'
 		requireErrorsEnded(c, p: p, ms: ms, node: s, errors: caught.errors, errs: errs)
 		checkStmts(c, p: p, ms: ms, body: handler, errs: errs)
-		popScope(c)
+		c.scopes.close()
 		return
 	end 'anonymous'
 	// maxon's terminal handler, `otherwise (e) panic(...)` or `otherwise (e) throws ...`, is one statement that reads the error or not.
 	let isBlock = ast.tryStmtHandlerLabelRef(ms.tree(), id: s) != 0
 	checkHandlerBinding(c, p: p, ms: ms, s: s, declaredBy: s, binding: binding, caught: caught, body: handler, requireMatch: isBlock, errs: errs)
-	popScope(c)
+	c.scopes.close()
 end 'checkTryStmt'
 
 // checkHandlerBinding types the body of a handler that names the error, which a try block's handler must match on and a
@@ -2330,12 +2330,12 @@ end 'HandlerName'
 
 // checkHandlerScope types the body of a handler in a scope of its own, which names the error where binding holds the name.
 function checkHandlerScope(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, declaredBy ast.NodeID, consumes binding HandlerName, caught Caught, body diag.U32, mutates errs diag.ErrorList)
-	pushScope(c)
+	c.scopes.open()
 	match consumes binding 'scope'
 		named(name) then checkHandlerBinding(c, p: p, ms: ms, s: s, declaredBy: declaredBy, binding: name, caught: caught, body: body, requireMatch: false, errs: errs)
 		unnamed then checkStmts(c, p: p, ms: ms, body: body, errs: errs)
 	end 'scope'
-	popScope(c)
+	c.scopes.close()
 end 'checkHandlerScope'
 
 // handlerError is the error that the handler of the try s names: the one error what s covers fails with, or with none of
