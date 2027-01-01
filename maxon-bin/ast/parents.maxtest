@@ -40,6 +40,7 @@ end 'asking what holds each node of a tree takes near-linear work'
 // questions have been asked of the tree.
 test 'what holds a node is what the tree says after it is written over'
 	var t = emptyTree()
+	t.logChanges()
 	let call = newCallExpr(t, start: 2 as diag.U32)
 	let name = newNameExpr(t, start: 1 as diag.U32)
 	setCallExprCallee(t, id: call, value: name)
@@ -49,7 +50,6 @@ test 'what holds a node is what the tree says after it is written over'
 	let member = newMemberExpr(t, start: 1 as diag.U32)
 	setMemberExprObj(t, id: member, value: receiver)
 	setCallExprCallee(t, id: call, value: member)
-	parents.rewrote(call)
 	if parents.isOperand(t, e: name) then panic("the name that the call no longer calls is an operand")
 	if not parents.isOperand(t, e: member) or not parents.isOperand(t, e: receiver) then panic("the member and its receiver are no operands")
 	let dropped = newNameExpr(t, start: 0 as diag.U32)
@@ -57,11 +57,30 @@ test 'what holds a node is what the tree says after it is written over'
 	let over = newUnaryExpr(t, start: 0 as diag.U32)
 	setUnaryExprE(t, id: over, value: dropped)
 	t.becomeLast(name)
-	parents.rewrote(name)
-	parents.dropped(t)
 	if not parents.isOperand(t, e: dropped) then panic("the operand of the node that took another's place is none")
 	let negated = newNameExpr(t, start: 0 as diag.U32)
 	let again = newUnaryExpr(t, start: 0 as diag.U32)
 	setUnaryExprE(t, id: again, value: negated)
 	if not parents.isOperand(t, e: negated) then panic("the operand of a node in a dropped node's place is none")
 end 'what holds a node is what the tree says after it is written over'
+
+// putStatement writes the body of the for loop, in its record's block, as a list of body and one statement more, and holds
+// that the loop holds that one.
+function putStatement(mutates t Tree, mutates parents ParentIndex, loop NodeID, mutates body U32List)
+	let statement = newExprStmt(t, start: 0 as diag.U32)
+	body.push(statement as diag.U32)
+	let listed = t.pushList(body)
+	setForStmtBodyRef(t, id: loop, ref: listed)
+	if not parents.notedHolders(t, e: statement).contains(loop) then panic("the loop does not hold the statement {body.count()} of its body")
+end 'putStatement'
+
+// The check puts the bindings of a loop over tuples into its body, after questions may have been asked of the tree.
+test 'a statement put into a list of a node the tree already had is held by that node'
+	var t = emptyTree()
+	t.logChanges()
+	let loop = newForStmt(t, start: 0 as diag.U32)
+	var body = U32List.create(0)
+	var parents = ParentIndex.new()
+	putStatement(t, parents: parents, loop: loop, body: body)
+	putStatement(t, parents: parents, loop: loop, body: body)
+end 'a statement put into a list of a node the tree already had is held by that node'

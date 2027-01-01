@@ -607,9 +607,9 @@ function messageClause(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 		let slot = try p.typingAt(ast.modIndex(module)).names.find(node as Count) otherwise continue 'each'
 		let local = p.typingAt(ast.modIndex(module)).names.valueAt(slot).local
 		if local == ast.noLocal then continue 'each'
-		let pattern = p.typingAt(ast.modIndex(module)).localAt(local as Count).definedAt
-		if pattern == 0 or p.moduleAt(ast.modIndex(module)).tree.kindOf(pattern) != ast.NodeKind.pattern then continue 'each'
-		let subject = subjectOfPattern(p, module: module, pattern: pattern)
+		let binding = p.typingAt(ast.modIndex(module)).localAt(local as Count).definedAt
+		if binding == 0 or p.moduleAt(ast.modIndex(module)).tree.kindOf(binding) != ast.NodeKind.patternBinding then continue 'each'
+		let (subject, pattern) = matchBinding(p.moduleAt(ast.modIndex(module)).tree, binding: binding)
 		let declared = try ast.originDecl(p, ms: ms, t: exprType(p, module: module, node: subject)) otherwise continue 'each'
 		if not ast.isMessageUnionDecl(p, decl: declared) then continue 'each'
 		let owner = try ast.nestedAliasOwner(ast.declName(p, ref: declared)) otherwise panic("ir: a message union is named after no type")
@@ -619,25 +619,27 @@ function messageClause(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	return ""
 end 'messageClause'
 
-// subjectOfPattern is the subject of the match that has the pattern in one of its arms. A match is made before its arms,
-// so it is looked for back from the pattern, which reads no more of the tree than the match.
-function subjectOfPattern(p ast.Project, module diag.ModuleID, pattern ast.NodeID) returns ast.NodeID
-	for back in 1 upto pattern as Count 'nodes'
-		let core = ast.nodeOf(try (pattern as Count) - back otherwise panic("ir: a node before the tree's first"))
-		// The pattern is in a body that the tree holds, so a node that it leaves out is of no match that has it.
-		if not p.moduleAt(ast.modIndex(module)).tree.holds(core) then continue 'nodes'
-		if p.moduleAt(ast.modIndex(module)).tree.kindOf(core) != ast.NodeKind.matchCore then continue 'nodes'
-		let armsRef = ast.matchCoreArmsRef(p.moduleAt(ast.modIndex(module)).tree, id: core)
-		for a in 0 upto p.moduleAt(ast.modIndex(module)).tree.listLen(armsRef) 'arms'
-			let arm = p.moduleAt(ast.modIndex(module)).tree.listAt(armsRef, index: a) as ast.NodeID
-			let patternsRef = ast.matchArmPatternsRef(p.moduleAt(ast.modIndex(module)).tree, id: arm)
-			for i in 0 upto p.moduleAt(ast.modIndex(module)).tree.listLen(patternsRef) 'patterns'
-				if p.moduleAt(ast.modIndex(module)).tree.listAt(patternsRef, index: i) as ast.NodeID == pattern then return ast.matchCoreSubject(p.moduleAt(ast.modIndex(module)).tree, id: core)
+// matchBinding is the subject of the match that has the binding in a pattern of one of its arms, and that pattern. A match
+// is made before its arms, so it is looked for back from the binding, which reads no more of the tree than the match.
+function matchBinding(t ast.Tree, binding ast.NodeID) returns (ast.NodeID, ast.NodeID)
+	for back in 1 upto binding as Count 'nodes'
+		let core = ast.nodeOf(try (binding as Count) - back otherwise panic("ir: a node before the tree's first"))
+		// The binding is in a body that the tree holds, so a node that it leaves out is of no match that has it.
+		if not t.holds(core) or t.kindOf(core) != ast.NodeKind.matchCore then continue 'nodes'
+		let armsRef = ast.matchCoreArmsRef(t, id: core)
+		for a in 0 upto t.listLen(armsRef) 'arms'
+			let patternsRef = ast.matchArmPatternsRef(t, id: t.listAt(armsRef, index: a) as ast.NodeID)
+			for i in 0 upto t.listLen(patternsRef) 'patterns'
+				let pattern = t.listAt(patternsRef, index: i) as ast.NodeID
+				let bindingsRef = ast.patternBindingsRef(t, id: pattern)
+				for b in 0 upto t.listLen(bindingsRef) 'bindings'
+					if t.listAt(bindingsRef, index: b) as ast.NodeID == binding then return (ast.matchCoreSubject(t, id: core), pattern)
+				end 'bindings'
 			end 'patterns'
 		end 'arms'
 	end 'nodes'
-	panic("ir: a pattern that no match holds")
-end 'subjectOfPattern'
+	panic("ir: a binding that no match holds")
+end 'matchBinding'
 
 // codeName is how a message names code: a method by its type and its name, as it is written.
 function codeName(p ast.Project, ms ast.ModuleState, code FrameCode) returns String

@@ -157,6 +157,174 @@ test 'lowering a long chain with statements in its blocks takes near-linear work
 	expectNearLinear("computed constants", small: chainWork(500, stride: 3, arms: WorkArms.constants, entries: WorkAnchors.blocks), large: chainWork(2000, stride: 3, arms: WorkArms.constants, entries: WorkAnchors.blocks))
 end 'lowering a long chain with statements in its blocks takes near-linear work'
 
+// The markers that the blocks a limit's chain leaves to return a constant of their own: its fallback, and the arm of the
+// test that repeats a value.
+let missedMarker = 1000001 as ir.Word
+
+let repeatedMarker = 1000002 as ir.Word
+
+let limitStride = 1000 as ir.Word
+
+// ArmCount is how many arms a limit's chain has.
+typealias ArmCount = int(1 to 10000)
+
+typealias PassedTests = Array with Count
+
+// limitKey is the value of the test numbered i.
+function limitKey(i Count) returns ir.Word
+	return try (i as ir.Word) * limitStride otherwise panic("switches: a key past a word")
+end 'limitKey'
+
+// statementSpan is the span that says which test a statement is of: its number plus 1.
+function statementSpan(i Count) returns ir.Word
+	return try table.successor(i) as ir.Word otherwise panic("switches: a test past a word")
+end 'statementSpan'
+
+// LimitChain is a lowered chain: cases tests of values apart, each with a statement of its own, whose arms are arms blocks
+// in turn, each returning a sum with its number; where repeats is set one more test of the second value follows.
+type LimitChain
+	var f as ir.IrFunction
+	var cases as ShapeSize
+	var arms as ArmCount
+	var repeats as bool
+
+	static function lowered(cases ShapeSize, arms ArmCount, repeats bool) returns LimitChain
+		var p = ir.irProject()
+		var b = ir.BpFn.ofTwoWords(p)
+		var test = b.block()
+		let input = b.loadedParam(test, param: 0)
+		let other = b.loadedParam(test, param: 1)
+		var targets = ir.BlockIDList.create(0)
+		for a in 0 upto arms as Count 'arms'
+			let arm = b.block()
+			let own = b.konst(arm, value: a as ir.Word)
+			let sum = b.bin(arm, op: ir.BinOp.binAdd, left: other, right: own, fail: ir.noBlock)
+			b.b.terminate(arm, t: ir.newRet(sum))
+			targets.push(arm)
+		end 'arms'
+		for i in 0 upto cases as Count 'tests'
+			let next = b.block()
+			let key = b.konst(test, value: limitKey(i))
+			ir.pushDebug(b.b.f, entry: ir.DebugEntry.statement(statementSpan(i), block: ir.blockIndex(test), offset: 0))
+			b.branchOn(test, op: ir.CmpOp.cmpEq, left: input, right: key, ifTrue: table.itemAt(targets, at: i mod (arms as Count)), ifFalse: next)
+			test = next
+		end 'tests'
+		if repeats 'again'
+			let arm = b.block()
+			b.returnsConstant(arm, value: repeatedMarker)
+			let missed = b.block()
+			let key = b.konst(test, value: limitStride)
+			ir.pushDebug(b.b.f, entry: ir.DebugEntry.statement(statementSpan(cases as Count), block: ir.blockIndex(test), offset: 0))
+			b.branchOn(test, op: ir.CmpOp.cmpEq, left: input, right: key, ifTrue: arm, ifFalse: missed)
+			test = missed
+		end 'again'
+		b.returnsConstant(test, value: missedMarker)
+		var f = b.b.finish()
+		f.keepsSpans = true
+		ir.spanEach(f, span: ir.noSpan)
+		var switches = Switches.new()
+		switches.lower(f)
+		return LimitChain{f: f, cases: cases, arms: arms, repeats: repeats}
+	end 'lowered'
+
+	// pathOf runs the lowered code on the value x, and gives the marker of the block that returns and the statements whose
+	// places the path passes.
+	function pathOf(x ir.Word) returns String
+		var held = ir.WordList.create(0)
+		held.resize(f.regs.count())
+		var passed = Array.filled(table.successor(cases as Count), value: false)
+		var at = 0 as Count
+		while true 'blocks'
+			self.passAt(passed, b: at, edge: ir.noAnchor)
+			let block = f.blockAt(at)
+			var marker = 0 as ir.Word
+			var marked = false
+			for k in block.first upto block.endAt 'instrs'
+				let i = f.instrAt(k)
+				if i.op == ir.Opcode.opConst 'const'
+					table.setItemAt(held, at: ir.regIndex(i.dst), value: ir.constValue(i))
+					if not marked then marker = ir.constValue(i)
+					marked = true
+				end 'const' else if i.op == ir.Opcode.opLoadParam 'parameter'
+					table.setItemAt(held, at: ir.regIndex(i.dst), value: x)
+				end 'parameter' else if i.op == ir.Opcode.opCmp 'compare'
+					let holds = ir.evalCmp(ir.cmpOp(i), a: table.itemAt(held, at: ir.regIndex(ir.cmpLeft(i))), b: table.itemAt(held, at: ir.regIndex(ir.cmpRight(i))), unsigned: ir.cmpUnsigned(i))
+					table.setItemAt(held, at: ir.regIndex(i.dst), value: 1 if holds else 0)
+				end 'compare' else if i.op != ir.Opcode.opBin 'other'
+					panic("switches: a lowered chain holds an instruction that the test does not run")
+				end 'other'
+			end 'instrs'
+			let t = block.term.clone()
+			var edge = ir.jumpSlot
+			var next = ir.noBlock
+			if t.kind == ir.TermKind.termRet 'returned'
+				var seen = PassedTests.create(0)
+				for (statement, was) in passed.enumerated() 'statements'
+					if was then seen.push(statement as Count)
+				end 'statements'
+				return "{marker}: {seen.joined(separator: " ")}"
+			end 'returned' else if t.kind == ir.TermKind.termJump 'jump'
+				next = ir.jumpTarget(t)
+			end 'jump' else if t.kind == ir.TermKind.termBranch 'branch'
+				let taken = table.itemAt(held, at: ir.regIndex(ir.branchCond(t))) != 0
+				edge = ir.trueSlot if taken else ir.falseSlot
+				next = ir.branchIfTrue(t) if taken else ir.branchIfFalse(t)
+			end 'branch' else 'other'
+				panic("switches: a lowered chain ends a block in what the test does not run")
+			end 'other'
+			self.passAt(passed, b: at, edge: edge)
+			at = ir.blockIndex(next)
+		end 'blocks'
+	end 'pathOf'
+
+	// passAt marks the statements whose places are block b on the edge in slot edge, or on its every path for ir.noAnchor.
+	function passAt(mutates passed Array with bool, b Count, edge Count)
+		for i in 0 upto f.debug.count() 'entries'
+			if f.debugAt(i).kind != ir.DebugKind.debugStatement or f.debugAt(i).block != b or f.debugAt(i).edge != edge then continue 'entries'
+			let statement = try f.debugAt(i).call as Count otherwise panic("switches: a statement of no test")
+			table.setItemAt(passed, at: table.predecessor(statement), value: true)
+		end 'entries'
+	end 'passAt'
+
+	// expectPaths holds every value to the arm that the chain gave it, and to the statements of the tests it ran whose
+	// places all that reach them ran: those up to the first test of its arm, and all of them for a value of no test.
+	function expectPaths()
+		for j in 0 upto cases as Count 'cases'
+			let arm = j mod (arms as Count)
+			var seen = PassedTests.create(0)
+			for i in 0 upto table.successor(arm) 'statements'
+				seen.push(i)
+			end 'statements'
+			table.assertEqStr(self.pathOf(limitKey(j)), expected: "{arm}: {seen.joined(separator: " ")}", label: "{cases} cases of {arms} arms, case {j}")
+		end 'cases'
+		var all = PassedTests.create(0)
+		for i in 0 upto cases as Count 'statements'
+			all.push(i)
+		end 'statements'
+		if repeats then all.push(cases as Count)
+		table.assertEqStr(self.pathOf(1), expected: "{missedMarker}: {all.joined(separator: " ")}", label: "{cases} cases of {arms} arms, no case")
+		if repeats then self.expectRepeatApart()
+	end 'expectPaths'
+
+	// expectRepeatApart holds the statement of the test that repeats a value to its one place: the chain ended before it.
+	function expectRepeatApart()
+		var places = 0 as Count
+		for i in 0 upto f.debug.count() 'entries'
+			if f.debugAt(i).kind == ir.DebugKind.debugStatement and f.debugAt(i).call == statementSpan(cases as Count) and f.debugAt(i).block != ir.noAnchor then places = places + 1
+		end 'entries'
+		if places != 1 then panic("switches: the test that repeats a value after {cases} has {places} places for its statement: the chain took it in")
+	end 'expectRepeatApart'
+end 'LimitChain'
+
+// A chain scans its cases and its arms up to a number of them, and keeps them in a map past it.
+test 'a chain whose cases or arms are one past what is scanned lowers as one at the limit does'
+	for cases in [16 as ShapeSize, 17 as ShapeSize] 'cases'
+		LimitChain.lowered(cases, arms: 2, repeats: true).expectPaths()
+	end 'cases'
+	LimitChain.lowered(17, arms: 16, repeats: false).expectPaths()
+	LimitChain.lowered(18, arms: 17, repeats: false).expectPaths()
+end 'a chain whose cases or arms are one past what is scanned lowers as one at the limit does'
+
 // A tree of comparisons decides a case in a place of its own, so what is on one edge of a test goes to its case's places
 // alone.
 test 'lowering a sparse chain with statements on its edges takes near-linear work'

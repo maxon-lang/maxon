@@ -6,8 +6,7 @@ end 'pushScope'
 // openScope opens scope inside those that are open, whose declarations it counts through.
 function openScope(mutates l Lowerer, consumes scope Scope)
 	var inner = scope
-	let (through, _) = declaredBelow(l, scope: l.scopes.count())
-	inner.declaredThrough = through
+	inner.declaredThrough = declaredBelow(l, scope: l.scopes.count())
 	l.scopes.open(inner)
 end 'openScope'
 
@@ -201,7 +200,8 @@ function ladderFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let prev = (try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock if j == 0 else try (try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.get(table.predecessor(j)) otherwise panic("ScopeLadder.steps: index out of range")
 		let blk = l.b.newBlock()
 		l.cur = blk
-		emitDrop(l, p: p, ms: ms, d: l.scopes.scopeAt(scope).dropAt(try base + j otherwise panic("ir: ladder step past memory")).clone())
+		let step = l.scopes.scopeAt(scope).dropAt(try base + j otherwise panic("ir: ladder step past memory")).clone()
+		emitDrop(l, p: p, ms: ms, d: step)
 		l.b.terminate(l.cur, t: newJump(prev))
 		(try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.push(blk)
 	end 'grow'
@@ -217,7 +217,8 @@ function ladderBelow(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let position = l.scopes.holdingFrom(scope)
 	if position <= l.scopes.holdingFrom(floor) then return exitTerminal(l, p: p, ms: ms, dest: dest)
 	let below = l.scopes.holdingAt(table.predecessor(position))
-	return ladderFrom(l, p: p, ms: ms, dest: dest, scope: below, count: l.scopes.scopeAt(below).drops.count(), floor: floor)
+	let count = l.scopes.scopeAt(below).drops.count()
+	return ladderFrom(l, p: p, ms: ms, dest: dest, scope: below, count: count, floor: floor)
 end 'ladderBelow'
 
 function openExitTerminal(mutates l Lowerer) returns BlockID
@@ -313,16 +314,15 @@ end 'storeThrowError'
 // lowered leaves them: one entry, whatever the number of bindings, so that a function's exits cost what they are.
 function endBindings(mutates l Lowerer, depth Count)
 	if not l.b.keepsSpans then return
-	let (from, _) = declaredBelow(l, scope: depth)
-	let (through, _) = declaredBelow(l, scope: l.scopes.count())
-	if through == from then return
+	let from = declaredBelow(l, scope: depth)
+	if declaredBelow(l, scope: l.scopes.count()) == from then return
 	l.b.f.debug.push(DebugEntry.scopesEnd(from, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 end 'endBindings'
 
-// declaredBelow is how many debug info locals the scopes below scope declared, and how many scopes it read for that.
-function declaredBelow(l Lowerer, scope Count) returns (Count, Count)
-	if scope == 0 then return (0 as Count, 0 as Count)
-	return (l.scopes.scopeAt(table.predecessor(scope)).declaredThrough, 1 as Count)
+// declaredBelow is how many debug info locals the scopes below scope declared.
+function declaredBelow(mutates l Lowerer, scope Count) returns Count
+	if scope == 0 then return 0 as Count
+	return l.scopes.scopeAt(table.predecessor(scope)).declaredThrough
 end 'declaredBelow'
 
 // DeclaredIn is the scope whose end ends a local's binding in the debug info: the innermost block, which owns a let's
@@ -339,12 +339,12 @@ function declareLocal(mutates l Lowerer, slot Count, in DeclaredIn)
 	var scope = table.predecessor(l.scopes.count())
 	if in == DeclaredIn.block then scope = enclosingBlockScope(l, below: l.scopes.count())
 	var entry = (try l.b.f.debug.get(binding) otherwise panic("ir: a binding past the debug list")).clone()
-	let (through, _) = declaredBelow(l, scope: table.successor(scope))
-	entry.depth = through
+	entry.depth = declaredBelow(l, scope: table.successor(scope))
 	try l.b.f.debug.set(binding, value: entry) otherwise panic("ir: a binding past the debug list")
 	// The scope that declares it lies at or just below the top, and each from it up counts it.
 	for i in scope upto l.scopes.count() 'above'
-		l.scopes.scopeAt(i).declaredThrough = table.successor(l.scopes.scopeAt(i).declaredThrough)
+		let counted = table.successor(l.scopes.scopeAt(i).declaredThrough)
+		l.scopes.scopeAt(i).declaredThrough = counted
 	end 'above'
 	shadowLent(l, binding: binding)
 end 'declareLocal'
@@ -418,7 +418,8 @@ function emitDropsFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			continue 'drops'
 		end 'emptied'
 		n = n - 1
-		emitDrop(l, p: p, ms: ms, d: l.scopes.scopeAt(scope).dropAt(n).clone())
+		let taken = l.scopes.scopeAt(scope).dropAt(n).clone()
+		emitDrop(l, p: p, ms: ms, d: taken)
 	end 'drops'
 end 'emitDropsFrom'
 
@@ -481,7 +482,7 @@ function disownTemp(mutates l Lowerer, v Reg) returns bool
 end 'disownTemp'
 
 // enclosingBlockScope is the index of the innermost block scope below the given depth.
-function enclosingBlockScope(l Lowerer, below Count) returns Count
+function enclosingBlockScope(mutates l Lowerer, below Count) returns Count
 	var i = below
 	while i > 0 'scopes'
 		i = i - 1
@@ -601,9 +602,10 @@ function spillAnew(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'spillAnew'
 
 // bindingScope is the scope that keeps what the binding of slot, being lowered, keeps: the block that declares the slot.
-function bindingScope(l Lowerer, slot Count) returns Count
+function bindingScope(mutates l Lowerer, slot Count) returns Count
 	let top = table.predecessor(l.scopes.count())
-	return l.slotScopes.getOr(slot, fallback: enclosingBlockScope(l, below: top))
+	let enclosing = enclosingBlockScope(l, below: top)
+	return l.slotScopes.getOr(slot, fallback: enclosing)
 end 'bindingScope'
 
 // keepValue keeps v, the value of e that the binding being lowered keeps (ast.keptValue), in the binding's block, until

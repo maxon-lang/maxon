@@ -14,7 +14,8 @@ type JoinRow
 
 	// make is a row of n joins. Where comesBack is set the last goes back to the first one, and where changes is set x takes
 	// the function's parameter behind each join, ahead of the read. Where late is set the last block reads the first parameter too.
-	static function make(n JoinCount, comesBack bool, changes bool, late bool = false) returns JoinRow
+	// Where fails is set the first join can fail into a block that gives x the function's parameter and reads the join's.
+	static function make(n JoinCount, comesBack bool, changes bool, late bool = false, fails bool = false) returns JoinRow
 		var p = ir.irProject(ast.Target.linuxX64())
 		var b = ir.BpFn.new(p)
 		b.b.f.keepsSpans = true
@@ -31,6 +32,14 @@ type JoinRow
 		b.jumpTo(entry, target: table.itemAt(joins, at: 0), args: ir.regs1(given))
 		let out = b.block()
 		b.b.terminate(out, t: ir.newRet(given))
+		if fails 'failing'
+			let first = try params.get(0) otherwise panic("a join without a parameter")
+			let failure = b.block()
+			b.b.emit(table.itemAt(joins, at: 0), i: ir.newBounds(given, length: given, fail: failure))
+			ir.holdIn(b.b.f, binding: x, r: given, block: ir.blockIndex(failure), offset: 0)
+			let read = b.cmp(failure, op: ir.CmpOp.cmpLe, left: first, right: given)
+			b.b.terminate(failure, t: ir.newRet(read))
+		end 'failing'
 		for i in 0 upto n as Count 'reads'
 			let join = table.itemAt(joins, at: i)
 			let param = try params.get(i) otherwise panic("a join without a parameter")
@@ -109,6 +118,12 @@ end 'a name that takes another value ahead of a read of the parameter does not k
 test 'a name keeps the parameter of a join in a loop that changes it after the read'
 	_ = JoinRow.make(2, comesBack: true, changes: false).expectBound(false, label: "a loop of two joins")
 end 'a name keeps the parameter of a join in a loop that changes it after the read'
+
+// The first join's own instruction fails into a block that no edge of a terminator reaches.
+test 'a name that takes another value where the join itself fails does not keep its parameter'
+	let row = JoinRow.make(2, comesBack: false, changes: false, fails: true)
+	if not row.firstBoundAgain() then panic("x is not bound again where the first join fails")
+end 'a name that takes another value where the join itself fails does not keep its parameter'
 
 // The second join gives x its own parameter, and the block behind it reads the first one's.
 test 'a store of another slot does not hide that a name takes another value behind it'

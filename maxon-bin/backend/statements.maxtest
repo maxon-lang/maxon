@@ -147,3 +147,77 @@ test 'the places of a statement copied to many blocks take near-linear work'
 	let large = copiedSteps(1200)
 	if large / 8 >= small then panic("four times the copies took {large} steps against {small}: more than near-linear growth")
 end 'the places of a statement copied to many blocks take near-linear work'
+
+// AnchorSpot is where a debug entry is anchored: the block, how many instructions of it are ahead, and its rank among
+// those at that point.
+type AnchorSpot
+	var b as Count
+	var point as Count
+	var rank as Count
+
+	static function make(b Count, point Count, rank Count) returns AnchorSpot
+		return AnchorSpot{b: b, point: point, rank: rank}
+	end 'make'
+end 'AnchorSpot'
+
+typealias AnchorSpots = Array with AnchorSpot
+
+// limitSpots are the anchors of one line, in the order of the debug list: two at one point, whose ranks alone order them,
+// and blocks and points out of order.
+function limitSpots() returns AnchorSpots
+	return AnchorSpots from [AnchorSpot.make(2, point: 1, rank: 1), AnchorSpot.make(0, point: 0, rank: 0), AnchorSpot.make(2, point: 1, rank: 0), AnchorSpot.make(1, point: 3, rank: 0), AnchorSpot.make(4, point: 0, rank: 0), AnchorSpot.make(4, point: 2, rank: 0), AnchorSpot.make(1, point: 0, rank: 0), AnchorSpot.make(3, point: 1, rank: 0), AnchorSpot.make(2, point: 0, rank: 0)]
+end 'limitSpots'
+
+// expectAnchorAnswers asks, of a line of the first count spots, each question about an anchor of it at every point, and
+// holds the answer to what a look at every spot gives. Each anchor of another line lies where one of the line's does.
+function expectAnchorAnswers(count Count)
+	let spots = limitSpots()
+	var fn = MirFunction.new("anchors", canThrow: false, arch: ast.TargetArch.x64)
+	var places = StatementPlaces.new()
+	for on in 0 upto 2 'lines'
+		places.lines.push(StatementLine.new(ir.noSpan, offset: 0, source: SourcePlace.make(0, line: 0, column: 0), call: noItem, resumable: true))
+	end 'lines'
+	var own = project.CountList.create(0)
+	for i in 0 upto count 'anchors'
+		for on in [1 as Count, 0 as Count] 'lines'
+			let spot = try spots.get(i) otherwise panic("statements: a spot past the list")
+			if on == 1 and i mod 4 != 0 then continue 'lines'
+			if on == 0 then own.push(places.anchorAt.count())
+			places.noteAnchor(fn.anchorBlock.count(), on: on)
+			fn.anchorBlock.push(spot.b)
+			fn.anchorOffset.push(spot.point)
+			fn.anchorRank.push(spot.rank)
+		end 'lines'
+	end 'anchors'
+	for b in 0 upto 6 'blocks'
+		for from in 0 upto 5 'points'
+			for upTo in from upto 5 'ends'
+				var within = false
+				for n in own 'own'
+					let i = table.itemAt(places.anchorAt, at: n)
+					let point = table.itemAt(fn.anchorOffset, at: i)
+					if table.itemAt(fn.anchorBlock, at: i) == b and point >= from and point < upTo then within = true
+				end 'own'
+				if places.anchorWithin(fn, b: b, from: from, to: upTo, n: table.itemAt(own, at: 0)) != within then panic("{count} anchors: one within block {b} from {from} to {upTo} is {within}")
+			end 'ends'
+			for n in own 'asked'
+				for again in [false, true] 'again'
+					var stands = false
+					for other in own 'own'
+						let i = table.itemAt(places.anchorAt, at: other)
+						let here = table.itemAt(fn.anchorBlock, at: i) == b and table.itemAt(fn.anchorOffset, at: i) == from
+						if here and (again or (other != n and happensBefore(fn, i: i, other: table.itemAt(places.anchorAt, at: n)))) then stands = true
+					end 'own'
+					if places.anchorStands(fn, b: b, point: from, n: n, again: again) != stands then panic("{count} anchors: one stands at block {b} point {from} for anchor {n}, again {again}, is {stands}")
+				end 'again'
+			end 'asked'
+		end 'points'
+	end 'blocks'
+end 'expectAnchorAnswers'
+
+// A question about a line's anchors goes over them up to a number of them, and searches them in the order of their points
+// past it.
+test 'a line whose anchors are one past what is gone over answers as one at the limit does'
+	expectAnchorAnswers(8)
+	expectAnchorAnswers(9)
+end 'a line whose anchors are one past what is gone over answers as one at the limit does'

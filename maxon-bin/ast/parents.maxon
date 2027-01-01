@@ -39,8 +39,8 @@ type TakenNodes
 end 'TakenNodes'
 
 // ParentIndex notes, by node, the nodes that hold it. It is filled from the whole tree at the first question and then from
-// what is made or written over since, so whoever writes a node that the tree already had says so (rewrote, dropped). A
-// noted node may hold it no longer, which each question tests.
+// what is made since and what the tree logs as written over or cut (Tree.logChanges). A noted node may hold it no longer,
+// which each question tests.
 export type ParentIndex
 	// The module of the tree that was noted: a question of another module's tree starts over.
 	var module as diag.ModuleID
@@ -48,25 +48,16 @@ export type ParentIndex
 	var newest as Array with Count
 	var holders as NodeList
 	var earlier as Array with Count
-	// The nodes below noted are in, and rewritten are those of them to note again.
+	// The nodes below noted are in. cutsRead and changesRead are how much of the tree's two logs has been taken.
 	var noted as Count
-	var rewritten as NodeList
+	var cutsRead as Count
+	var changesRead as Count
 	// steps counts the nodes noted and the holders looked at, which a test holds to linear.
 	export var steps as Count
 
 	export static function new() returns Self
-		return Self{module: diag.stdlibID, newest: Array.create(0), holders: NodeList.create(0), earlier: Array.create(0), noted: 0, rewritten: NodeList.create(0), steps: 0}
+		return Self{module: diag.stdlibID, newest: Array.create(0), holders: NodeList.create(0), earlier: Array.create(0), noted: 0, cutsRead: 0, changesRead: 0, steps: 0}
 	end 'new'
-
-	// rewrote says that node was written over in place.
-	export function rewrote(mutates self, node NodeID)
-		if (node as Count) < noted then rewritten.push(node)
-	end 'rewrote'
-
-	// dropped says that t no longer has its last nodes, whose places others take.
-	export function dropped(mutates self, t Tree)
-		if t.records.count() < noted then noted = t.records.count()
-	end 'dropped'
 
 	// isOperand is whether the expression e stands as an operand: of an operator, a negation or a conditional, as the value
 	// of a cast, or as what a member or a call is taken from. An expression that is wrapped there needs parentheses around
@@ -136,22 +127,31 @@ export type ParentIndex
 			newest.clear()
 			holders.clear()
 			earlier.clear()
-			rewritten.clear()
 			noted = 0
 		end 'another'
+		// An index that has noted nothing takes the tree as it stands, so what was logged before says nothing to it.
+		if noted == 0 'afresh'
+			cutsRead = t.cuts.count()
+			changesRead = t.changed.count()
+		end 'afresh'
 		let count = t.records.count()
 		while newest.count() < count 'room'
 			newest.push(0)
 		end 'room'
+		// The cuts go first: a node past one is noted as a new node is.
+		for i in cutsRead upto t.cuts.count() 'cut'
+			noted = min(noted, table.itemAt(t.cuts, at: i))
+		end 'cut'
+		cutsRead = t.cuts.count()
+		for i in changesRead upto t.changed.count() 'written'
+			let node = table.itemAt(t.changed, at: i)
+			if (node as Count) < noted then self.note(t, node: node)
+		end 'written'
+		changesRead = t.changed.count()
 		while noted < count 'made'
 			self.note(t, node: nodeOf(noted))
 			noted = table.successor(noted)
 		end 'made'
-		for i in 0 upto rewritten.count() 'written'
-			let node = table.itemAt(rewritten, at: i)
-			if (node as Count) < count then self.note(t, node: node)
-		end 'written'
-		rewritten.clear()
 	end 'catchUp'
 
 	// note adds node as a holder of each node that it holds in one of the ways that are asked about.

@@ -63,17 +63,23 @@ export type Scopes
 		declarations.push(ScopedName.make(name, local: local, hides: hides, hidden: hidden))
 	end 'declare'
 
-	// seek is where name's innermost declaration lies among declarations, and how many places the search read.
-	function seek(name String) returns (Count, Count) throws ast.Miss
+	// seek is where name's innermost declaration lies among declarations.
+	function seek(name String) returns Count throws ast.Miss
 		let slot = try innermost.find(name) otherwise throw ast.Miss.notFound
-		return (innermost.valueAt(slot), 1 as Count)
+		return innermost.valueAt(slot)
 	end 'seek'
 
 	// find is the local that name stands for.
 	function find(name String) returns ast.LocalID throws ast.Miss
-		let (at, _) = try self.seek(name)
-		return self.declarationAt(at).local
+		var read = 0 as Count
+		return try self.findCounting(name, read: read)
 	end 'find'
+
+	// findCounting is find, and adds to read the declarations it read, which a test holds to one at any depth.
+	function findCounting(name String, mutates read Count) returns ast.LocalID throws ast.Miss
+		let at = try self.seek(name)
+		return self.declarationAt(at, read: read).local
+	end 'findCounting'
 
 	function has(name String) returns bool
 		return innermost.has(name)
@@ -81,14 +87,15 @@ export type Scopes
 
 	// declaresHere is whether the innermost scope declares name.
 	function declaresHere(name String) returns bool
-		let (at, _) = try self.seek(name) otherwise return false
+		let at = try self.seek(name) otherwise return false
 		return at >= self.innermostStart()
 	end 'declaresHere'
 
 	// addInnermost adds to names those that the innermost scope declares, in the order it declared them.
 	function addInnermost(mutates names ScopedNames)
+		var read = 0 as Count
 		for i in self.innermostStart() upto declarations.count() 'declared'
-			names.push(self.declarationAt(i).clone())
+			names.push(self.declarationAt(i, read: read).clone())
 		end 'declared'
 	end 'addInnermost'
 
@@ -96,7 +103,10 @@ export type Scopes
 		return try opened.last() otherwise 0 as Count
 	end 'innermostStart'
 
-	function declarationAt(at Count) returns borrowed ScopedName
+	// declarationAt is the one way a declaration that stands is read, and counts it in read: so a search that goes over
+	// declarations is counted as it is made.
+	function declarationAt(at Count, mutates read Count) returns borrowed ScopedName
+		read = table.successor(read)
 		return try declarations.get(at) otherwise panic("Scopes.declarations: an index past the end")
 	end 'declarationAt'
 end 'Scopes'

@@ -18,6 +18,9 @@ export typealias U16 = int(0 to 65535)
 
 export typealias U32List = Array with diag.U32
 
+// RecordCounts are the counts that a tree's records were cut to, one for each cut.
+export typealias RecordCounts = Array with Count
+
 export typealias StringList = Array with String
 
 // unreadable is what a place that a checked state leaves out holds where a word of its would be: past every node, list word
@@ -298,14 +301,32 @@ export type Tree
 	export var lines as LineSpans
 	// lineTable is where every line of text starts, blank and comment lines included, file by file.
 	export var lineTable as LineTable
+	// changed are the nodes written over and cuts the counts the records were cut to, each in order, from logChanges on: an
+	// index of the tree reads them to stay with it (ParentIndex). So a write of a node's words or kind, and a removal of
+	// records, go through the methods here, which log them; a node's flags and aux name no node.
+	export var changed as NodeIDList
+	export var cuts as RecordCounts
+	export var logsChanges as bool
 
 	export static function new(module diag.ModuleID, consumes text String, consumes lineTable LineTable) returns Tree
 		var recs = RecordList.create(0)
 		recs.push(Record.make(NodeKind.none, start: 0 as diag.U32))
 		var ls = U32List.create(0)
 		ls.push(0 as diag.U32)
-		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), lostMembers: LostMemberList.create(0), lostExtensions: LostExtensionList.create(0), inactiveNames: NameUses.create(0), nameUses: NameUses.create(0), reservedUses: NameUses.create(0), conditionalOtherwise: TargetSet.none(), grouped: GroupedNodes.create(0), writtenOver: WrittenOvers.create(0), lines: LineSpans.create(0), lineTable: lineTable}
+		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), lostMembers: LostMemberList.create(0), lostExtensions: LostExtensionList.create(0), inactiveNames: NameUses.create(0), nameUses: NameUses.create(0), reservedUses: NameUses.create(0), conditionalOtherwise: TargetSet.none(), grouped: GroupedNodes.create(0), writtenOver: WrittenOvers.create(0), lines: LineSpans.create(0), lineTable: lineTable, changed: NodeIDList.create(0), cuts: RecordCounts.create(0), logsChanges: false}
 	end 'new'
+
+	export function logChanges(mutates self)
+		logsChanges = true
+	end 'logChanges'
+
+	function noteChanged(mutates self, id NodeID)
+		if logsChanges then changed.push(id)
+	end 'noteChanged'
+
+	function noteCut(mutates self, recordCount Count)
+		if logsChanges then cuts.push(recordCount)
+	end 'noteCut'
 
 	// writes is whether the module's code writes name (nameUses): a mention in a comment or in the text of a string is none.
 	export function writes(name String) returns bool
@@ -323,6 +344,7 @@ export type Tree
 		records.truncate(recordCount)
 		lists.truncate(listCount)
 		strings.truncate(stringCount)
+		self.noteCut(recordCount)
 	end 'rewind'
 
 	export function writtenOverOf(id NodeID) returns WrittenOver throws Miss
@@ -373,6 +395,8 @@ export type Tree
 	export function becomeLast(mutates self, target NodeID)
 		let made = try records.pop() otherwise panic("becomeLast: a tree with no records")
 		try records.set(target as Count, value: made) otherwise panic("records: index out of range")
+		self.noteCut(records.count())
+		self.noteChanged(target)
 	end 'becomeLast'
 
 	function holdsAt(at Count, id NodeID) returns bool
@@ -554,22 +578,15 @@ export type Tree
 		return diag.Site.make(module, offset: (try records.get(id as Count) otherwise panic("records: index out of range")).start as diag.U32)
 	end 'posOf'
 
-	export function wordAt(id NodeID, word Count) returns diag.U32
-		if word == 0 then return (try records.get(id as Count) otherwise panic("records: index out of range")).a
-		let base = (try records.get(id as Count) otherwise panic("records: index out of range")).b as Count
-		if word == 1 then return (try records.get(id as Count) otherwise panic("records: index out of range")).b
-		let idx = try base + (word - 1) otherwise panic("AST word index overflow")
-		return try lists.get(idx) otherwise panic("lists: index out of range")
-	end 'wordAt'
+	export function setRecordA(mutates self, id NodeID, value diag.U32)
+		(try records.get(id as Count) otherwise panic("records: index out of range")).a = value
+		self.noteChanged(id)
+	end 'setRecordA'
 
-	export function setWordAt(mutates self, id NodeID, word Count, value diag.U32)
-		if word == 0 'w0'
-			(try records.get(id as Count) otherwise panic("records: index out of range")).a = value
-			return
-		end 'w0'
-		let idx = try ((try records.get(id as Count) otherwise panic("records: index out of range")).b as Count) + (word - 1) otherwise panic("AST word index overflow")
-		try lists.set(idx, value: value) otherwise panic("lists: index out of range")
-	end 'setWordAt'
+	export function setRecordB(mutates self, id NodeID, value diag.U32)
+		(try records.get(id as Count) otherwise panic("records: index out of range")).b = value
+		self.noteChanged(id)
+	end 'setRecordB'
 
 	export function blockWordAt(id NodeID, offset Count) returns diag.U32
 		let idx = try ((try records.get(id as Count) otherwise panic("records: index out of range")).b as Count) + offset otherwise panic("AST block index overflow")
@@ -579,6 +596,7 @@ export type Tree
 	export function setBlockWordAt(mutates self, id NodeID, offset Count, value diag.U32)
 		let idx = try ((try records.get(id as Count) otherwise panic("records: index out of range")).b as Count) + offset otherwise panic("AST block index overflow")
 		try lists.set(idx, value: value) otherwise panic("lists: index out of range")
+		self.noteChanged(id)
 	end 'setBlockWordAt'
 
 	export function addString(mutates self, consumes s String) returns diag.U32
@@ -669,18 +687,20 @@ export type Tree
 		var rec = Record.make(NodeKind.nameExpr, start: start)
 		rec.a = nameRef
 		try records.set(target as Count, value: rec) otherwise panic("records: index out of range")
+		self.noteChanged(target)
 	end 'becomeNameAt'
 
 	// becomeCapturedReceiver makes the receiver at target, which a bare call in a closure was given, the name a closure
 	// captures the receiver by, keeping its capture refs; a message reads it as the name it starts at, the method's.
 	export function becomeCapturedReceiver(mutates self, target NodeID)
 		(try records.get(target as Count) otherwise panic("records: index out of range")).kind = NodeKind.nameExpr
-		(try records.get(target as Count) otherwise panic("records: index out of range")).a = try (try records.get(target as Count) otherwise panic("records: index out of range")).start + 1 otherwise panic("AST name offset overflow")
+		self.setRecordA(target, value: try (try records.get(target as Count) otherwise panic("records: index out of range")).start + 1 otherwise panic("AST name offset overflow"))
 	end 'becomeCapturedReceiver'
 
 	// restore makes the node target what it is in written, the tree this one was copied from, whatever the check made of it.
 	export function restore(mutates self, target NodeID, written Tree)
 		try records.set(target as Count, value: written.recordAt(target as Count).clone()) otherwise panic("records: index out of range")
+		self.noteChanged(target)
 		if let over = try written.writtenOverOf(target) 'over'
 			self.standFor(target, written: over)
 		end 'over' else 'none'
@@ -701,7 +721,7 @@ export type Tree
 			let cID = self.alloc(NodeKind.nameExpr, start: st)
 			(try records.get(cID as Count) otherwise panic("records: index out of range")).a = nRef
 		end 'cap'
-		(try records.get(useNode as Count) otherwise panic("records: index out of range")).b = first
+		self.setRecordB(useNode, value: first)
 	end 'appendCaptureRefs'
 
 	// newCaptureRefs makes the names, one for each closure level of depth, that a capture of a variable no name writes reads it
