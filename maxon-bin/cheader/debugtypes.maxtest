@@ -588,3 +588,39 @@ test 'a header settles a record only where the definition has the names of its f
 		Expect.equal(same.contains("head@0 int (") and not same.contains("does not define"), expected: true, message: "{file}: {same}")
 	end 'files'
 end 'a header settles a record only where the definition has the names of its fields, in order'
+
+// nestedRecords are `struct M0 { int a; int b; }` and above it records that each hold the one below twice, with no name for it, one on a
+// line, and a function of a pointer to the last.
+function nestedRecords(last String) returns HeaderPlaces
+	var lines = ["struct M0 \{ int a; {last} \};"]
+	for i in 1 to nestedDepth 'records'
+		lines.push("struct M{i} \{ struct M{i - 1}; struct M{i - 1}; \};")
+	end 'records'
+	var places = HeaderPlaces.none()
+	places.add(declaredBy(CTarget.x64Windows, text: lines.joined(separator: "\n")))
+	return places
+end 'nestedRecords'
+
+let nestedDepth = 40 as Count
+
+// nestedModel are the same records in the unit main.c, each size with both of what it holds at byte 0, and a unit that only declares the last.
+function nestedModel() returns objects.DebugModel
+	var model = objects.DebugModel.codeview()
+	model.enter("main.c")
+	model.record("M0", bytes: 8, members: "a int 0, b int 4")
+	for i in 1 to nestedDepth 'records'
+		model.record("M{i}", bytes: 8, members: "_ M{i - 1} 0, _ M{i - 1} 0")
+	end 'records'
+	model.enter("partial.c")
+	model.declare(["M{nestedDepth}"])
+	model.addUsers(["M{nestedDepth}"])
+	return model
+end 'nestedModel'
+
+test 'a record that holds another twice at each of 40 levels is held against debug information by the names of each once'
+	for (last, isSame) in [("int b;", true), ("int c;", false)] 'headers'
+		var types = CDebugTypes.of(nestedModel().indexed(), cTarget: CTarget.x64Windows, headers: nestedRecords(last))
+		let said = passed(types, name: "use_M40")
+		Expect.equal(said.contains("does not define struct M40"), expected: not isSame, message: "{last}: {said}")
+	end 'headers'
+end 'a record that holds another twice at each of 40 levels is held against debug information by the names of each once'

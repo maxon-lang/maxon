@@ -167,42 +167,102 @@ let unnamedNamespaceName = "`anonymous"
 // file's name without its directory, since the debug information of a library may be of another machine's paths. A record is
 // told by the names of its members too, since headers of one name may define another at the same line.
 export type HeaderPlaces implements Cloneable
-	var places as table.StringMap with bool
+	// records are the places in members of the records that stand at each place, and enums the places that hold an enum.
+	var records as table.StringMap with Tallies
+	var enums as table.StringMap with bool
+	// members are those of every record of every reading.
+	var members as ListedMembers
 	// isGiven is whether the run reads headers.
 	var isGiven as bool
 
 	export static function none() returns HeaderPlaces
-		return HeaderPlaces{places: table.StringMap.new(), isGiven: false}
+		return HeaderPlaces{records: table.StringMap.new(), enums: table.StringMap.new(), members: ListedMembers.create(0), isGiven: false}
 	end 'none'
 
 	// add takes the records and the enums that a reading of headers defines, under a tag or, where they have none, under the
 	// first typedef that names them.
 	export function add(mutates self, declarations HeaderDeclarations)
 		isGiven = true
+		let first = members.count()
 		for record in declarations.types.records 'records'
-			if record.isDefined then self.addDefinition("union" if record.isUnion else "struct", tag: record.tag, alias: record.alias, at: declarations.positionOf(record.place), members: record.memberNames.joined(separator: memberSeparator))
+			let place = members.count()
+			members.push(CListedMembers.make(first, names: record.memberNames.clone()))
+			if not record.isDefined then continue 'records'
+			let key = try definitionKey(recordKind(record.isUnion), tag: record.tag, alias: record.alias, at: declarations.positionOf(record.place)) otherwise continue 'records'
+			var standing = self.recordsAt(key)
+			standing.push(place)
+			records.insert(key, value: standing)
 		end 'records'
 		for held in declarations.types.enums 'enums'
-			if held.isDefined then self.addDefinition("enum", tag: held.tag, alias: held.alias, at: declarations.positionOf(held.place), members: "")
+			if not held.isDefined then continue 'enums'
+			enums.insert(try definitionKey(enumKind, tag: held.tag, alias: held.alias, at: declarations.positionOf(held.place)) otherwise continue 'enums', value: true)
 		end 'enums'
 	end 'add'
 
-	function addDefinition(mutates self, kind String, tag String, alias String, at HeaderPosition, members String)
-		let name = alias.clone() if tag.isEmpty() else tag.clone()
-		if not name.isEmpty() then places.insert(headerPlaceKey(kind, name: name, file: at.file, line: at.line, members: members), value: true)
-	end 'addDefinition'
+	function recordsAt(key String) returns Tallies
+		let slot = try records.find(key) otherwise return Tallies.create(0)
+		return records.valueAt(slot).clone()
+	end 'recordsAt'
 
-	function holds(kind String, name String, file String, line Count, members String) returns bool
-		return places.has(headerPlaceKey(kind, name: name, file: file, line: line, members: members))
-	end 'holds'
+	// holdsRecord is whether a record of the name stands at the line with the members, which are as objects.DebugTypes.memberNames
+	// gives them.
+	function holdsRecord(isUnion bool, name String, file String, line Count, written StringArray) returns bool
+		for at in self.recordsAt(headerPlaceKey(recordKind(isUnion), name: name, file: file, line: line)) 'standing'
+			var names = StringArray.create(0)
+			var met = table.IntMap.new() as table.IntMap with bool
+			self.addNames(at, names: names, met: met)
+			if names == written then return true
+		end 'standing'
+		return false
+	end 'holdsRecord'
+
+	// addNames adds the names of a record's members, each record once: cl lets a record hold another with no name twice, and debug
+	// information gives the names of that one once.
+	function addNames(at Count, mutates names StringArray, mutates met table.IntMap with bool)
+		if met.has(at) then return
+		met.insert(at, value: true)
+		let listed = table.itemAt(members, at: at).clone()
+		for member in listed.names 'members'
+			match member 'member'
+				named(name) then names.push(name.clone())
+				nameless(record) then self.addNames(target.sum(listed.first, b: record as Count), names: names, met: met)
+			end 'member'
+		end 'members'
+	end 'addNames'
+
+	function holdsEnum(name String, file String, line Count) returns bool
+		return enums.has(headerPlaceKey(enumKind, name: name, file: file, line: line))
+	end 'holdsEnum'
 end 'HeaderPlaces'
 
-function headerPlaceKey(kind String, name String, file String, line Count, members String) returns String
-	return "{kind} {name} {line} {members} {fileNameOf(file)}"
-end 'headerPlaceKey'
+// CListedMembers are the names of a record's members, whose nameless ones are counted from first, where its reading starts.
+type CListedMembers implements Cloneable
+	let first as Count
+	let names as CMemberNames
 
-// Between the names of a record's members, which no name of C has.
-let memberSeparator = ","
+	static function make(first Count, consumes names CMemberNames) returns CListedMembers
+		return CListedMembers{first: first, names: names}
+	end 'make'
+end 'CListedMembers'
+
+typealias ListedMembers = Array with CListedMembers
+
+let enumKind = "enum"
+
+function recordKind(isUnion bool) returns String
+	return "union" if isUnion else "struct"
+end 'recordKind'
+
+// definitionKey is the key of a definition at a place, which a definition with no tag and no typedef has none of.
+function definitionKey(kind String, tag String, alias String, at HeaderPosition) returns String throws Miss
+	let name = alias.clone() if tag.isEmpty() else tag.clone()
+	if name.isEmpty() then throw Miss.notFound
+	return headerPlaceKey(kind, name: name, file: at.file, line: at.line)
+end 'definitionKey'
+
+function headerPlaceKey(kind String, name String, file String, line Count) returns String
+	return "{kind} {name} {line} {fileNameOf(file)}"
+end 'headerPlaceKey'
 
 // DebugAlignments gathers the alignment that the members of a record give it, which is its own where each stands at a multiple of its
 // own.
@@ -680,7 +740,7 @@ extension CDebugTypes
 		let name = debug.nameText(held.name)
 		for at in debug.recordsNamed(held.name) 'definitions'
 			let definition = debug.recordAt(at as objects.DebugRecordID)
-			if definition.isUnion == held.isUnion and self.isInHeader("union" if held.isUnion else "struct", name: name, place: definition.place, members: debug.memberNames(at as objects.DebugRecordID).joined(separator: memberSeparator)) then listed.push(at)
+			if definition.isUnion == held.isUnion and self.isRecordInHeader(at as objects.DebugRecordID, name: name) then listed.push(at)
 		end 'definitions'
 		return listed
 	end 'headerRecords'
@@ -690,17 +750,25 @@ extension CDebugTypes
 		if name == objects.debugNoName then return listed
 		let text = debug.nameText(name)
 		for at in debug.enumsNamed(name) 'definitions'
-			if self.isInHeader("enum", name: text, place: debug.enumAt(at as objects.DebugEnumID).place, members: "") then listed.push(at)
+			if self.isEnumInHeader(text, place: debug.enumAt(at as objects.DebugEnumID).place) then listed.push(at)
 		end 'definitions'
 		return listed
 	end 'headerEnums'
 
-	function isInHeader(kind String, name String, place objects.DebugPlace, members String) returns bool
+	function isRecordInHeader(id objects.DebugRecordID, name String) returns bool
+		let record = debug.recordAt(id).clone()
+		return match record.place 'place'
+			unplaced gives false
+			line(file, line) gives headers.holdsRecord(record.isUnion, name: name, file: debug.fileText(file), line: line, written: debug.memberNames(id))
+		end 'place'
+	end 'isRecordInHeader'
+
+	function isEnumInHeader(name String, place objects.DebugPlace) returns bool
 		return match place 'place'
 			unplaced gives false
-			line(file, line) gives headers.holds(kind, name: name, file: debug.fileText(file), line: line, members: members)
+			line(file, line) gives headers.holdsEnum(name, file: debug.fileText(file), line: line)
 		end 'place'
-	end 'isInHeader'
+	end 'isEnumInHeader'
 
 	// sharedRecords are the definitions in the units of C++ that a declaration in one of them names: none where its unit is not of
 	// C++, or the name is not that of one type in every unit.
