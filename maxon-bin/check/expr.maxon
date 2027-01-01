@@ -390,8 +390,10 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		end 'refused'
 	end 'inMethod' else if c.inClosure 'inClosure'
 		let mark = errs.count()
-		let fieldTy = closureSelfField(c, p: p, ms: ms, e: e, name: name, errs: errs)
-		if fieldTy != ast.noType or failedSince(errs, mark: mark) then return fieldTy
+		if let fieldTy = try closureSelfField(c, p: p, ms: ms, e: e, name: name, errs: errs) 'field'
+			return fieldTy
+		end 'field'
+		if failedSince(errs, mark: mark) then return ast.failedType
 	end 'inClosure'
 	if let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
 		noteMemberUse(c, p: p, ms: ms, member: ref, instance: UsedInstance.unnamed, receiver: UsedReceiver.extendedType, off: offsetOf(c, p: p, ms: ms, node: e))
@@ -452,18 +454,18 @@ end 'selfFieldType'
 
 // closureSelfField types a bare name in a closure inside a method that names a field of the method's receiver, as maxon reads
 // it: self.n, so the closure captures the receiver as it does for self.n written out, and the name reads the field of
-// what it captured. It gives noType where the name is no such field.
-function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let owner = try c.owner.enclosing() otherwise return ast.noType
-	let rt = try nominalRecord(p, ms: ms, t: owner) otherwise return ast.noType
+// what it captured. It misses where the name is no such field, and where the receiver is not captured.
+function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	let owner = try c.owner.enclosing()
+	let rt = try nominalRecord(p, ms: ms, t: owner)
 	var index = 0 as Count
 	match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
 		field(i) then index = i
 		refused then return ast.failedType
 		view(_) then panic("check: the record '{nameOfType(p, ms: ms, t: rt)}' has a view of built-in type")
-		nothing then return ast.noType
+		nothing then throw ast.Miss.notFound
 	end 'field'
-	let holder = try captureOuter(c, p: p, ms: ms, use: e, name: ast.receiverName, errs: errs) otherwise return ast.noType
+	let holder = try captureOuter(c, p: p, ms: ms, use: e, name: ast.receiverName, errs: errs)
 	c.typing.names.insert(e as Count, value: ast.NameInfo.capturedFieldName(name.clone(), fieldIndex: index, holder: holder))
 	noteBareFieldBrand(p, ms: ms, e: e, record: rt, index: index)
 	return ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
