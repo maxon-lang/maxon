@@ -2587,6 +2587,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 18:41:19 | dc44a305 | SSA construction places a slot's parameters in time that no longer grows with its live range | 524263 | 9149 | 8097 | 6745 | 22736640 | 1544.2 | 1565.0 | eric-pc x64-windows | Peak MB +4.4% since 5ce30500, Lint +2.1% since 562b0364, Instructions +1.23% since b44d5d37 | 4520 | 128758 | 4.7 | 1.5 | 3.0 | 26973 | — | 250234577126 (index 88.534024, e9dc14e9) |
 | 2027-01-01 18:44:30 | 3d07d0e8 | Warn about avoidable storage costs in arrays and maps | 525010 | 8771 | 8295 | 7083 | 22767744 | 1499.2 | 1516.2 | eric-pc x64-windows | busy machine | 4555 | 128758 | 3.6 | 1.0 | 0.5 | 34432 | — | 252208952871 (index 88.894812, e9dc14e9) |
 | 2027-01-01 19:06:48 | 7ef7bb02 | A test made again hides no bound that the first one gave | 525038 | 9730 | 17146 | 8464 | 22768384 | 1516.3 | 1541.3 | eric-pc x64-windows | busy machine | 4699 | 128758 | 100.6 | 1.4 | 1.8 | 31350 | — | 252009902471 (index 89.186499, e9dc14e9) |
+| 2027-01-01 19:30:57 | 081a4868 | The error type of a call misses where nothing is thrown | 525086 | 9484 | 9540 | 6820 | 22769024 | 1531.1 | 1551.1 | eric-pc x64-windows | Peak MB +3.4% since 5ce30500, Lint +2.4% since 562b0364, Instructions +1.34% since b44d5d37 | 4664 | 128758 | 1.0 | 33.9 | 1.7 | 27075 | — | 250036424661 (index 88.635122, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4376,6 +4377,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 18:41:19 | dc44a305 | eric-pc x64-windows | 6 | 51373134 | 10939.6 | 17796 | 1307.2 | 1.995 | 2.27 | 1.83 | — | 36059489 | 1.999 |
 | 2027-01-01 18:44:30 | 3d07d0e8 | eric-pc x64-windows | 6 | 51373134 | 10939.6 | 22078 | 1306.8 | 1.995 | 2.33 | 1.89 | lint BENT: g of the lint allocations made at the top rungs is 2.069, over 2.05: a stage grows faster than the program | 37777436 | 2.069 |
 | 2027-01-01 19:06:48 | 7ef7bb02 | eric-pc x64-windows | 6 | 51374406 | 10939.6 | 28671 | 1301.4 | 1.995 | 1.53 | 1.82 | lint BENT: g of the lint allocations made at the top rungs is 2.069, over 2.05: a stage grows faster than the program | 37777436 | 2.069 |
+| 2027-01-01 19:30:57 | 081a4868 | eric-pc x64-windows | 6 | 51374404 | 10939.6 | 18234 | 1305.1 | 1.995 | 2.13 | 1.80 | lint BENT: g of the lint allocations made at the top rungs is 2.069, over 2.05: a stage grows faster than the program | 37777434 | 2.069 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
