@@ -95,8 +95,7 @@ end 'refusesFactory'
 // recordCallFailure notes that the function a call runs can fail, for the try that catches it.
 function recordCallFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList)
 	let slot = try c.typing.calls.find(call as Count) otherwise return
-	let failure = callErrorType(p, ms: ms, info: c.typing.calls.valueAt(slot))
-	if failure == ast.noType then return
+	let failure = try callErrorType(p, ms: ms, info: c.typing.calls.valueAt(slot)) otherwise return
 	if ast.intrinsicRequires(c.typing.calls.valueAt(slot).intrinsic) != ast.Precondition.requiresNone 'access'
 		recordAccessFailure(c, e: failure, source: call)
 		return
@@ -104,18 +103,26 @@ function recordCallFailure(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	recordFailure(c, p: p, ms: ms, e: failure, source: call, errs: errs)
 end 'recordCallFailure'
 
-// callErrorType is the error that the function a call runs throws, at the type arguments of the call, or none.
-function callErrorType(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.TypeID
+// callErrorType is the error that the function a call runs throws, at the type arguments of the call. It misses where that
+// throws nothing.
+function callErrorType(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.TypeID throws ast.Miss
 	if info.kind == ast.CallKind.callSend 'send'
 		if info.failure == ast.noType then panic("check: a send was typed without what it fails with")
 		return info.failure
 	end 'send'
 	if info.kind.runsItsFunction() or info.kind == ast.CallKind.callBound 'target'
-		if info.typeArgs.count() > 0 or info.intrinsic == ast.Intrinsic.intrFloatTrunc then return info.failure
-		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).errTy
+		let atArgs = info.typeArgs.count() > 0 or info.intrinsic == ast.Intrinsic.intrFloatTrunc
+		let failure = info.failure if atArgs else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).errTy
+		if failure != ast.noType then return failure
 	end 'target'
-	return ast.noType
+	throw ast.Miss.notFound
 end 'callErrorType'
+
+// callThrows is whether the function that a call runs throws.
+function callThrows(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	_ = try callErrorType(p, ms: ms, info: info) otherwise return false
+	return true
+end 'callThrows'
 
 // bindCallArguments gives the call info its type arguments, args, and what it fails with at them, a send's error or its
 // callee's, which every reader of what a call fails with reads from the record (callErrorType).
@@ -130,12 +137,18 @@ function bindCallArguments(p ast.Project, mutates ms ast.ModuleState, mutates in
 	info.typeArgs = args
 end 'bindCallArguments'
 
-// recordedErrorType is the error that the call recorded at the node e throws, a written one or one made with no call syntax, or
-// none where e records no call.
-function recordedErrorType(p ast.Project, ms ast.ModuleState, typing ast.Typing, e ast.NodeID) returns ast.TypeID
-	let slot = try typing.calls.find(e as Count) otherwise return ast.noType
-	return callErrorType(p, ms: ms, info: typing.calls.valueAt(slot))
+// recordedErrorType is the error that the call recorded at the node e throws, a written one or one made with no call syntax.
+// It misses where e records no call, or one that throws nothing.
+function recordedErrorType(p ast.Project, ms ast.ModuleState, typing ast.Typing, e ast.NodeID) returns ast.TypeID throws ast.Miss
+	let slot = try typing.calls.find(e as Count) otherwise throw ast.Miss.notFound
+	return try callErrorType(p, ms: ms, info: typing.calls.valueAt(slot))
 end 'recordedErrorType'
+
+// recordedThrows is whether the node e records a call that throws.
+function recordedThrows(p ast.Project, ms ast.ModuleState, typing ast.Typing, e ast.NodeID) returns bool
+	_ = try recordedErrorType(p, ms: ms, typing: typing, e: e) otherwise return false
+	return true
+end 'recordedThrows'
 
 // callTargetName is the name of the function that a call that throws runs.
 function callTargetName(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns String

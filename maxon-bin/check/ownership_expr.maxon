@@ -2067,7 +2067,7 @@ function failed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 	if let slot = try o.c.typing.arith.find(e as Count) 'held'
 		fails = o.c.typing.arith.valueAt(slot).fails
 	end 'held'
-	let raises = recordedErrorType(p, ms: ms, typing: o.c.typing, e: e) != ast.noType
+	let raises = recordedThrows(p, ms: ms, typing: o.c.typing, e: e)
 	if fails != ast.failNone or raises or recovers(o, p: p, ms: ms, e: e) then failure(o, p: p, ms: ms, e: e, s: s)
 	return s
 end 'failed'
@@ -2169,7 +2169,7 @@ function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		if arg != 0 and onlyLends(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) then borrowNestedConstants(o, p: p, ms: ms, e: arg)
 	end 'args'
 	frameClosures(o, p: p, ms: ms, e: e, call: call)
-	return passArguments(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver, fails: callErrorType(p, ms: ms, info: call) != ast.noType and not ast.isLentCursorCall(ms.tree(), call: e), s: s)
+	return passArguments(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver, fails: callThrows(p, ms: ms, info: call) and not ast.isLentCursorCall(ms.tree(), call: e), s: s)
 end 'userCall'
 
 // onlyLends is whether the parameter at i of the call e only borrows a function value given to it: a let parameter that may not keep
@@ -2214,7 +2214,9 @@ function framesClosure(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if declared.isForeign() or not ast.hasTypeKind(ms.types, reads: p.types, t: declared.paramAt(i).ty, kind: ast.TypeKind.funcTy) then return false
 	if ast.isMutatingFunction(ms.types, reads: p.types, t: ownType(o, node: arg)) or not onlyLends(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) then return false
 	if call.result == ast.ResultConv.resultBorrowed and ast.lendsFrom(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, call: call, position: table.successor(i)) then return false
-	return not mayLieInLent(o, p: p, ms: ms, t: ownType(o, node: e)) and not mayLieInLent(o, p: p, ms: ms, t: callErrorType(p, ms: ms, info: call))
+	if mayLieInLent(o, p: p, ms: ms, t: ownType(o, node: e)) then return false
+	let thrown = try callErrorType(p, ms: ms, info: call) otherwise return true
+	return not mayLieInLent(o, p: p, ms: ms, t: thrown)
 end 'framesClosure'
 
 // mayLieInLent is whether a value of the type t, which a call gives, may hold a borrow of what the call was lent, or a function value of it.

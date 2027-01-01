@@ -1838,10 +1838,12 @@ function rangeBeginFailure(mutates r Ranges, h RangeHandler, beside Count, needl
 	return outer
 end 'rangeBeginFailure'
 
-// fnErrorType is the error the function being walked throws, or none.
-function fnErrorType(r Ranges, p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	let fn = try r.fn.enclosing() otherwise return ast.noType
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).errTy
+// fnErrorType is the error the function being walked throws. It misses where that throws nothing, and outside every function.
+function fnErrorType(r Ranges, p ast.Project, ms ast.ModuleState) returns ast.TypeID throws ast.Miss
+	let fn = try r.fn.enclosing() otherwise throw ast.Miss.notFound
+	let thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).errTy
+	if thrown == ast.noType then throw ast.Miss.notFound
+	return thrown
 end 'fnErrorType'
 
 // walkedUnrun is the message whose unrun body the function being walked is.
@@ -1899,18 +1901,19 @@ function rangeThrowStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	_ = rangeEval(r, p: p, ms: ms, e: value)
 	let e = typeOf(r, e: value)
 	if r.handlers.count() == 0 'toCaller'
-		let thrown = fnErrorType(r, p: p, ms: ms)
 		if not r.probing 'reported'
 			if let unrun = try walkedUnrun(r, p: p, ms: ms) 'unrun'
 				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "a throw passes its error to the caller, and the unrun body of '{unrun}' has none to take it: handle the failure in the body")
 			end 'unrun' else if r.behaviour 'behaviour'
 				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "a throw passes its error to the caller, and nothing waits for a behaviour: handle the failure in the behaviour")
-			end 'behaviour' else if thrown == ast.noType 'noThrows'
+			end 'behaviour' else if let thrown = try fnErrorType(r, p: p, ms: ms) 'throws'
+				if thrown != e 'other'
+					let names = clashTypes(p, ms: ms, a: e, b: thrown)
+					rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: diag.throwMismatch(writableName(p, ms: ms, name: names.first.clone(), t: e), enclosing: names.second))
+				end 'other'
+			end 'throws' else 'noThrows'
 				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: diag.throwNoThrows(writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: e), t: e)))
-			end 'noThrows' else if thrown != e 'other'
-				let names = clashTypes(p, ms: ms, a: e, b: thrown)
-				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: diag.throwMismatch(writableName(p, ms: ms, name: names.first.clone(), t: e), enclosing: names.second))
-			end 'other'
+			end 'noThrows'
 		end 'reported'
 		rangeEndPath(r)
 		return

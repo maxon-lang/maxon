@@ -753,8 +753,8 @@ end 'relatesItsValue'
 
 // rangeCallFailure holds the call e, written or made with no call syntax, to a try around it where what it runs throws.
 function rangeCallFailure(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo)
-	let err = callErrorType(p, ms: ms, info: info)
-	if err == ast.noType or ast.isLentCursorCall(ms.tree(), call: e) then return
+	let err = try callErrorType(p, ms: ms, info: info) otherwise return
+	if ast.isLentCursorCall(ms.tree(), call: e) then return
 	if info.intrinsic == ast.Intrinsic.intrFloatTrunc 'trunc'
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.truncation(precisionOf(p, ms: ms, t: info.paramSpecAt(0).ty)))
 		return
@@ -1881,7 +1881,10 @@ function coveringFix(mutates r Ranges, p ast.Project, ms ast.ModuleState, why Un
 		cast or
 		recovered gives true
 	end 'why'
-	let passes = passable and fnErrorType(r, p: p, ms: ms) == err
+	var passes = false
+	if let thrown = try fnErrorType(r, p: p, ms: ms) 'throws'
+		passes = passable and thrown == err
+	end 'throws'
 	if not passes and r.returnedArms.unfit.count() > 0 'arms'
 		// The arms are known only while the conversion that a return makes of a match is checked.
 		return armsReturnFix(r, p: p, ms: ms, within: r.declared.clone(), arms: r.returnedArms.clone(), ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: walkedFunction(r)).retTy)
@@ -2105,14 +2108,18 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 	// A failure that the try passes on to a caller that takes another error is refused at the try, as maxon places it.
 	let tryNode = r.handlers.get(last).site if r.handlers.get(last).site != 0 else site
 	if not r.probing 'judged'
-		let thrown = fnErrorType(r, p: p, ms: ms)
-		if propagates and thrown != err 'otherError'
-			let names = clashTypes(p, ms: ms, a: err, b: thrown)
-			let fix = ownTryFix(r, p: p, ms: ms, within: r.declared.clone(), why: why, site: site)
-			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.first, enclosing: names.second), fix: fix)
-			return
-		end 'otherError'
-		if not propagates then rangeRequireOneError(r, p: p, ms: ms, at: last, site: site, err: err)
+		if propagates 'passedOn'
+			// Where the function throws nothing, rangeRequirePropagates has refused the try.
+			let thrown = try fnErrorType(r, p: p, ms: ms) otherwise return
+			if thrown != err 'otherError'
+				let names = clashTypes(p, ms: ms, a: err, b: thrown)
+				let fix = ownTryFix(r, p: p, ms: ms, within: r.declared.clone(), why: why, site: site)
+				rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.first, enclosing: names.second), fix: fix)
+				return
+			end 'otherError'
+		end 'passedOn' else 'caughtHere'
+			rangeRequireOneError(r, p: p, ms: ms, at: last, site: site, err: err)
+		end 'caughtHere'
 	end 'judged'
 	if not propagates and not hasEnded(r) 'caught'
 		let kept = rangeKeep(r)

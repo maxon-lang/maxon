@@ -40,8 +40,10 @@ end 'valueBorrows'
 // either holds a borrow (startedBorrow).
 function startedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns OwnBorrows
 	var out = OwnBorrows.new()
-	let error = errorTypeOwn(o, p: p, ms: ms, e: call)
-	let fails = error != ast.noType and holdsBorrowOf(o, p: p, ms: ms, t: error)
+	var fails = false
+	if let error = try errorTypeOwn(o, p: p, ms: ms, e: call) 'throws'
+		fails = holdsBorrowOf(o, p: p, ms: ms, t: error)
+	end 'throws'
 	addCallBorrows(o, p: p, ms: ms, e: call, fallback: false, out: out, gives: CallGift.either if fails else CallGift.result)
 	return out
 end 'startedBorrows'
@@ -798,20 +800,23 @@ function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.M
 end 'requireBorrowsStay'
 
 // errorTypeOwn is the type of the error that the node e fails with: what a throw throws, what the function of the promise that an
-// await takes throws, and else what the call at e does, or none for arithmetic or a cast, whose error holds no borrow.
-function errorTypeOwn(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+// await takes throws, and else what the call at e does. It misses where the await or the call throws nothing, and for
+// arithmetic or a cast, whose error holds no borrow.
+function errorTypeOwn(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.throwStmt then return ownType(o, node: ast.throwStmtValue(ms.tree(), id: e))
-	if k == ast.NodeKind.awaitExpr then return ast.promiseError(ms.types, reads: p.types, t: ownType(o, node: ast.awaitExprE(ms.tree(), id: e)))
-	return recordedErrorType(p, ms: ms, typing: o.c.typing, e: e)
+	if k != ast.NodeKind.awaitExpr then return try recordedErrorType(p, ms: ms, typing: o.c.typing, e: e)
+	let failure = ast.promiseError(ms.types, reads: p.types, t: ownType(o, node: ast.awaitExprE(ms.tree(), id: e)))
+	if failure == ast.noType then throw ast.Miss.notFound
+	return failure
 end 'errorTypeOwn'
 
 // errorBorrows is what the error that the node e fails with borrows: what a result of its call would, for an await what one of
 // the call its promise started would, or what a throw throws.
 function errorBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
 	var out = OwnBorrows.new()
-	let error = errorTypeOwn(o, p: p, ms: ms, e: e)
-	if error == ast.noType or not holdsBorrowOf(o, p: p, ms: ms, t: error) then return out
+	let error = try errorTypeOwn(o, p: p, ms: ms, e: e) otherwise return out
+	if not holdsBorrowOf(o, p: p, ms: ms, t: error) then return out
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.throwStmt 'throws'
 		addValueBorrows(o, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: e), fallback: false, out: out)
@@ -882,8 +887,10 @@ end 'catchError'
 function failCaught(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, borrowed String, fix String)
 	let isThrow = ms.tree().kindOf(e) == ast.NodeKind.throwStmt
 	let error = "the thrown error" if isThrow else "the error of this call"
-	let ty = errorTypeOwn(o, p: p, ms: ms, e: e)
-	let unnamed = "" if ty == ast.noType or isUndroppable(o, p: p, ms: ms, t: ty) else ", or leave the error unnamed where the handler does not read it"
+	var unnamed = ""
+	if let ty = try errorTypeOwn(o, p: p, ms: ms, e: e) 'typed'
+		if not isUndroppable(o, p: p, ms: ms, t: ty) then unnamed = ", or leave the error unnamed where the handler does not read it"
+	end 'typed'
 	fail(o, p: p, site: errorSite(o, p: p, ms: ms, e: e), code: diag.errBorrowEscapes, msg: "{error} borrows {borrowed}, which ends before the handler that names the error runs; {fix}{unnamed}")
 end 'failCaught'
 
