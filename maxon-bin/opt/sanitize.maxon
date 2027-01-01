@@ -163,35 +163,32 @@ export type Sanitizer
 		f.instrs.push(ir.newConst(none, value: 0))
 		let other = unsignedComparison(f, op: ir.CmpOp.cmpNe, left: value, right: none)
 		let one = constReg(f, value: 1)
-		self.testClaimedRange(f, value: other, limit: one, taken: taken, what: what, of: value, first: 0, last: 0, unsigned: true)
+		let tested = numberOf(f, r: value)
+		self.testClaimedRange(f, value: other, limit: one, taken: taken, what: what, of: tested, first: 0, last: 0, unsigned: true)
 	end 'testNull'
 
-	// numberOf is a register of the word of r that an order or a difference may take, which the verifier lets none do of a
+	// orderedNumberOf is a register of the word of r that an order or a difference may take, which the verifier lets none do of a
 	// float32 (ir.FloatChecker): the bits of a float are read as a number off a mask of them, here one of every bit. Nor does it let one
 	// of them take an address beside a number, as the ends of a range are: an address is turned into the number that it is.
-	function numberOf(mutates self, mutates f ir.IrFunction, r ir.Reg) returns ir.Reg
-		if f.holdsAt(r) == ir.Representation.dataAddress 'address'
-			let number = f.newReg(ir.IrKind.kindScalar)
-			f.instrs.push(ir.newConvert(number, src: r))
-			if f.conversions == ir.Conversions.none then f.conversions = ir.Conversions.written
-			return number
-		end 'address'
-		if not claimsFloats or f.formAt(r) != ir.RegForm.number then return r
+	function orderedNumberOf(mutates self, mutates f ir.IrFunction, r ir.Reg) returns ir.Reg
+		let number = numberOf(f, r: r, ordered: true)
+		if number != r or not claimsFloats then return number
 		let every = constReg(f, value: -1)
 		return uncheckedOp(f, op: ir.BinOp.binAnd, left: r, right: every)
-	end 'numberOf'
+	end 'orderedNumberOf'
 
 	// testRange writes the test that value lies from first to last, read as unsigned says: less first, which wraps, it is
 	// then below the number of words from first to last.
 	function testRange(mutates self, mutates f ir.IrFunction, value ir.Reg, first ir.Word, last ir.Word, unsigned bool, taken ir.Reg, what String)
-		var offset = self.numberOf(f, r: value)
+		let tested = numberOf(f, r: value)
+		var offset = self.orderedNumberOf(f, r: tested)
 		if first != 0 'offset'
 			let start = constReg(f, value: first)
 			offset = uncheckedOp(f, op: ir.BinOp.binSub, left: offset, right: start)
 		end 'offset'
 		let words = ir.wrapAdd(ir.wrapSub(ir.bitsOfWord(last), b: ir.bitsOfWord(first)), b: 1)
 		let limit = constReg(f, value: ir.wordOfBits(words))
-		self.testClaimedRange(f, value: offset, limit: limit, taken: taken, what: what, of: value, first: first, last: last, unsigned: unsigned)
+		self.testClaimedRange(f, value: offset, limit: limit, taken: taken, what: what, of: tested, first: first, last: last, unsigned: unsigned)
 	end 'testRange'
 
 	function testClaimedRange(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, what String, of ir.Reg, first ir.Word, last ir.Word, unsigned bool)
@@ -202,19 +199,21 @@ export type Sanitizer
 	// testSymbolicBound writes the test that value plus slack is at most other, as two tests that no sum wraps in: other at
 	// least slack, and then value at most other less slack.
 	function testSymbolicBound(mutates self, mutates f ir.IrFunction, value ir.Reg, other ir.Reg, slack Count, taken ir.Reg, what String)
-		let number = self.numberOf(f, r: value)
-		let most = self.numberOf(f, r: other)
+		let tested = numberOf(f, r: value)
+		let bound = numberOf(f, r: other)
+		let number = self.orderedNumberOf(f, r: tested)
+		let most = self.orderedNumberOf(f, r: bound)
 		if slack == 0 'none'
 			let above = unsignedComparison(f, op: ir.CmpOp.cmpGt, left: number, right: most)
 			let one = constReg(f, value: 1)
-			self.testClaimedBound(f, value: above, limit: one, taken: taken, what: what, of: value, slack: slack, other: other)
+			self.testClaimedBound(f, value: above, limit: one, taken: taken, what: what, of: tested, slack: slack, other: bound)
 			return
 		end 'none'
 		let less = constReg(f, value: ir.wordOfBits(table.predecessor(slack)))
-		self.testClaimedBound(f, value: less, limit: most, taken: taken, what: what, of: value, slack: slack, other: other)
+		self.testClaimedBound(f, value: less, limit: most, taken: taken, what: what, of: tested, slack: slack, other: bound)
 		var limit = most
 		if slack > 1 then limit = uncheckedOp(f, op: ir.BinOp.binSub, left: most, right: less)
-		self.testClaimedBound(f, value: number, limit: limit, taken: taken, what: what, of: value, slack: slack, other: other)
+		self.testClaimedBound(f, value: number, limit: limit, taken: taken, what: what, of: tested, slack: slack, other: bound)
 	end 'testSymbolicBound'
 
 	function testClaimedBound(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, what String, of ir.Reg, slack Count, other ir.Reg)

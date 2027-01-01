@@ -218,20 +218,22 @@ end 'buildImage'
 // writePointers fills in the words of the data that hold addresses of the image, as the system's format has them: the
 // address in the image at its base for PE, whose base relocations move it, and for ELF, which is never moved,
 // and for Mach-O a chained rebase, which dyld turns into the address.
-function writePointers(system ast.TargetSystem, image Image, mutates data ByteArray, pointers ImagePointerList)
+function writePointers(system ast.TargetSystem, image Image, mutates data ByteArray, pointers ImagePointerList, addressBytes Count)
 	match ast.imageFormatOf(system) 'format'
 		pe or
-		elf then writeAddresses(data, pointers: pointers, base: image.base)
+		elf then writeAddresses(data, pointers: pointers, base: image.base, addressBytes: addressBytes)
 		machO then writeChainedRebases(data, pointers: pointers)
 		wasm then panic("backend: the WebAssembly link writes the words of its data itself")
 	end 'format'
 end 'writePointers'
 
-// writeAddresses writes in each word the address that its pointer names, in an image loaded at base.
-function writeAddresses(mutates data ByteArray, pointers ImagePointerList, base Count)
+// writeAddresses writes in each slot the address that its pointer names, in an image loaded at base, in the addressBytes that
+// an address takes, unsigned: the highest address of that width is written as it is.
+function writeAddresses(mutates data ByteArray, pointers ImagePointerList, base Count, addressBytes Count)
 	for pointer in pointers 'pointers'
 		let address = try base + pointer.rva otherwise panic("link: an address past the image")
-		target.writeLittle(data, at: pointer.pos, width: wordBytes, value: address)
+		if addressBytes < wordBytes and address shr (addressBytes * target.bitsPerByte) != 0 then panic("link: the address {address} takes more than {addressBytes} bytes")
+		target.writeLittle(data, at: pointer.pos, width: addressBytes, value: address)
 	end 'pointers'
 end 'writeAddresses'
 

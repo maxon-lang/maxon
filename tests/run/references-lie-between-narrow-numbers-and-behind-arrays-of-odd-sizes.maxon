@@ -1,0 +1,112 @@
+// References lie between numbers of one byte in a record, and arrays whose buffers end short of a word, of bytes and of an odd
+// number of references, are followed by a box made after them: each write of the last element of one and each write of a field
+// beside a reference leaves what lies past it as it was.
+//> record 1 box 10 2 box 20 3
+//> record 9 box 10 8 box 20 7
+//> record 9 box 11 8 box 21 7
+//> bytes 1 2 3 4 5 6 7 | canary 100
+//> bytes 1 2 3 4 5 6 70 | canary 100
+//> boxes box 1 box 2 box 3 | canary 200
+//> boxes box 1 box 2 box 33 | canary 200
+//> boxes box 3 box 2 box 1 | canary 200
+//> grown 9 box 9 | canary 300
+typealias Num = int(0 to 1000)
+
+typealias Small = int(0 to 255)
+
+typealias Smalls = Array with Small
+
+type Box
+	export var n as Num
+	export var name as String
+
+	static function make(n Num) returns Box
+		return Box{n: n, name: "box {n}"}
+	end 'make'
+end 'Box'
+
+typealias Boxes = Array with Box
+
+type Between
+	export var a as Small
+	export var first as Box
+	export var b as Small
+	export var second as Box
+	export var c as Small
+
+	static function make() returns Between
+		return Between{a: 1, first: Box.make(10), b: 2, second: Box.make(20), c: 3}
+	end 'make'
+end 'Between'
+
+function said(between Between)
+	print("record {between.a} {between.first.name} {between.b} {between.second.name} {between.c}\n")
+end 'said'
+
+function record()
+	var between = Between.make()
+	said(between)
+	between.a = 9
+	between.b = 8
+	between.c = 7
+	said(between)
+	between.first = Box.make(11)
+	between.second = Box.make(21)
+	said(between)
+end 'record'
+
+function shownSmalls(smalls Smalls, canary Box)
+	var text = "bytes"
+	for s in smalls 'smalls'
+		text = "{text} {s}"
+	end 'smalls'
+	print("{text} | canary {canary.n}\n")
+end 'shownSmalls'
+
+function bytes()
+	var smalls = Smalls.create(0)
+	for i in 1 to 7 'fill'
+		smalls.push(i as Small)
+	end 'fill'
+	let canary = Box.make(100)
+	shownSmalls(smalls, canary: canary)
+	try smalls.set(6, value: 70) otherwise panic("outside")
+	shownSmalls(smalls, canary: canary)
+end 'bytes'
+
+function shownBoxes(boxes Boxes, canary Box)
+	var text = "boxes"
+	for box in boxes 'boxes'
+		text = "{text} {box.name}"
+	end 'boxes'
+	print("{text} | canary {canary.n}\n")
+end 'shownBoxes'
+
+function boxes()
+	var held = [Box.make(1), Box.make(2), Box.make(3)] as Boxes
+	let canary = Box.make(200)
+	shownBoxes(held, canary: canary)
+	try held.set(2, value: Box.make(33)) otherwise panic("outside")
+	shownBoxes(held, canary: canary)
+	try held.set(2, value: Box.make(1)) otherwise panic("outside")
+	try held.set(0, value: Box.make(3)) otherwise panic("outside")
+	shownBoxes(held, canary: canary)
+end 'boxes'
+
+function grown()
+	var held = Boxes.create(0)
+	let canary = Box.make(300)
+	for i in 1 to 9 'fill'
+		held.push(Box.make(i as Num))
+	end 'fill'
+	let last = try held.get(held.count() - 1) otherwise panic("empty")
+	print("grown {held.count()} {last.name} | canary {canary.n}\n")
+end 'grown'
+
+function main() returns ExitCode
+	record()
+	bytes()
+	boxes()
+	grown()
+	return 0
+end 'main'

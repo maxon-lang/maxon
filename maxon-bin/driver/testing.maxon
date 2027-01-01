@@ -298,17 +298,32 @@ export function optionsFor(command String, asked DebugInfoAsk = DebugInfoAsk.uns
 	return options
 end 'optionsFor'
 
-// loweredForInterpreter is source written to the file in made and lowered as the runners lower a program for the interpreter; a
-// program that does not compile is a panic of the test that what names.
-export function loweredForInterpreter(made TestDirectory, file String, source String, what String) returns CompiledProgram
+// loweredForInterpreter is source written to the file in made and lowered for target as the runners lower a program for the
+// interpreter, with its IR verified where verifies says so; a program that does not compile is a panic of the test that what names.
+export function loweredForInterpreter(made TestDirectory, file String, source String, what String, target ast.Target = ast.Target.host(), consumes switches ast.RuntimeSwitches = ast.RuntimeSwitches.none(), verifies bool = false) returns CompiledProgram
 	try File.writeText(FilePath.init(file), content: source) otherwise panic("{what}: {file} cannot be written")
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.host())
+	var p = ast.Project.new("", home: project.findHome(), target: target.clone())
+	p.switches = switches.clone()
 	project.loadSourceInto(p, path: file, text: source, errs: errs)
-	let generated = lowerAndLocate(p, options: made.process.options(project.findHome(), cache: TestCache.cold), errs: errs)
+	var options = made.process.options(project.findHome(), cache: TestCache.cold)
+	options.target = target.clone()
+	options.runtimeSwitches = switches
+	let generated = lowerAndLocate(p, options: options, errs: errs)
 	if errs.count() > 0 then panic("{what}: the program does not compile: {joinErrors(errs)}")
+	// A compile that makes no code runs no verifier of its own.
+	if verifies then verifyLowered(p, generated: generated)
 	return CompiledProgram.make(p, generated: generated)
 end 'loweredForInterpreter'
+
+// verifyLowered stops where a function of generated, the lowered IR of a program of p, breaks a rule of the verifier.
+function verifyLowered(p ast.Project, generated Generated)
+	for (at, functions) in generated.modules.enumerated() 'modules'
+		let place = try generated.places.get(at as Count) otherwise panic("driver: a list of functions of no module")
+		let module = p.moduleAt(place).id
+		verifyFunctionsIn(p, tt: ast.moduleTypeSlot(p, module: module), ft: ast.FuncSlot.none(), fns: functions, optimized: false)
+	end 'modules'
+end 'verifyLowered'
 
 // loweredInItsOwn is loweredForInterpreter of source in a directory made for it alone, which is gone again.
 export function loweredInItsOwn(use String, of String, source String) returns CompiledProgram
@@ -1142,6 +1157,9 @@ end 'RefusedRewrite'
 // that reads or writes at the count prints what the program prints unplanted.
 export let elementReadSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(16)\n\tcounts.truncate(8)\n\tif 1 < counts.count() then print(\"\{counts.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
 
+// elementReadFreedSource reads an element of an array whose elements a box of their own holds.
+export let elementReadFreedSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(64)\n\tcounts.truncate(0)\n\tcounts.push(7)\n\tif 0 < counts.count() then print(\"\{counts.get(0)\}\\n\")\n\treturn 0\nend 'main'\n"
+
 export let plantedFunction = "main"
 
 // plantedViolation is the kind of violation that plant is.
@@ -1493,13 +1511,15 @@ end 'tracesText'
 export let wasmHashingProgram = "function main() returns ExitCode\n\tprint(\"\{Hasher.create().finalize()\}\\n\")\n\treturn 0\nend 'main'\n"
 
 // wasmProgramBuilt is the component of the program source, built in made for wasm32-wasi as a user builds it, without
-// --hash-env.
-export function wasmProgramBuilt(made TestDirectory, name String, source String) returns String
+// --hash-env, with --sanitize where sanitizes says and with plant in its main.
+export function wasmProgramBuilt(made TestDirectory, name String, source String, sanitizes bool = false, plant TestPlant = TestPlant.clean) returns String
 	let file = FilePath.joinedSpelling(made.path, name: "{name}{project.sourceExtension}")
 	writeTestFile(file, text: source)
 	let exe = stagedExecutable(made.path, name: name, target: targetOrPanic("wasm32-wasi"))
 	var options = made.process.options(project.findHome(), cache: TestCache.cold)
 	options.target = targetOrPanic("wasm32-wasi")
+	options.runtimeSwitches.sanitizes = sanitizes
+	options.plant = plant.clone()
 	var errs = diag.ErrorList.create(0)
 	compileProject(file, output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("wasm runtime: {name} does not compile: {joinErrors(errs)}")

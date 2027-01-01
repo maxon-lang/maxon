@@ -93,6 +93,11 @@ let byteElementBytes = 1 as Count
 // largestBoxBytes is the most bytes a box has: a larger one's run, with its pad before it, passes largestRunBytes.
 let largestBoxBytes = ir.largestRunBytes - ir.largeBoxPadBytes
 
+// An address of fewer bytes than a word reaches narrowReachBytes, past which the system gives no memory.
+let narrowReachBytes = 4294967296 as Count
+
+let largestNarrowBoxBytes = narrowReachBytes - ir.largeBoxPadBytes
+
 let fatalErrorPrefix = "fatal error: "
 
 // Room is what the size of a collection that takes more elements is: held by a word and a run, past the count or the bytes that
@@ -105,18 +110,19 @@ end 'Room'
 
 // roomOf is the Room of a collection of length elements that takes count more, of elementBytes bytes each: the runtime's
 // collectionExtend and collectionBytes, which panic where a word does not hold the count or the bytes, and the allocation
-// of the bytes (runEnd), which ends the process out of memory where no run holds them.
-function roomOf(length Count, count Count, elementBytes Count) returns Room
+// of the bytes (runEnd), which ends the process out of memory where no box of at most largest bytes holds them.
+function roomOf(length Count, count Count, elementBytes Count, largest Count = largestBoxBytes) returns Room
 	let total = try length + count otherwise return Room.overflowsWord
 	let bytes = try total * elementBytes otherwise return Room.overflowsWord
-	if bytes > largestBoxBytes then return Room.pastBox
+	if bytes > largest then return Room.pastBox
 	return Room.fits
 end 'roomOf'
 
 // requireRoom goes on when roomOf says the room fits, and else ends the run as the runtime does: every entry that gives a
 // collection room takes its size through it, though the interpreter keeps a collection's elements and no buffer.
 function requireRoom(mutates vm Vm, length Count, count Count, elementBytes Count) throws Halt
-	match roomOf(length, count: count, elementBytes: elementBytes) 'room'
+	let largest = largestBoxBytes if vm.addressBytes() == ir.wordBytes else largestNarrowBoxBytes
+	match roomOf(length, count: count, elementBytes: elementBytes, largest: largest) 'room'
 		fits then break
 		overflowsWord then throw trap(vm, message: ir.arraySizeOverflows)
 		pastBox then throw panicLine(vm, prefix: fatalErrorPrefix, message: ir.outOfMemory)
@@ -915,13 +921,15 @@ function entryRecsElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try giveElementInPlace(vm, f: f, x: x, element: element, bytes: recordBytes(vm, f: f, x: x), through: argNum(vm, f: f, x: x, i: 0))
 end 'entryRecsElem'
 
-// giveElementInPlace gives the result of x the address of the element held in place, of bytes bytes, whose cell is element.
+// giveElementInPlace gives the result of x the address of the element of bytes bytes whose cell is element: its box where it
+// is held in place, and else the cell.
 function giveElementInPlace(mutates vm Vm, f ir.IrFunction, x ir.Instr, element Count, bytes Count, through ir.Word) throws Halt
 	try noteElementBytes(vm, a: vm.h.cellHolderAt(element), bytes: bytes, what: ir.accessName(ir.AccessKind.elementAddress))
-	if vm.h.refOf(element) == 0 'scalar'
+	// A reference of under a word held as one value is a place of its own, as a number is: only a value held in place is its box.
+	if vm.h.refOf(element) == 0 or bytes < ir.wordBytes and not holdsInPlace(vm, a: vm.h.cellHolderAt(element)) 'value'
 		giveAddress(vm, dst: result(x), c: element, version: elementVersion(vm, c: element), through: through)
 		return
-	end 'scalar'
+	end 'value'
 	try giveCell(vm, f: f, x: x, c: element, through: through, what: ir.accessName(ir.AccessKind.elementAddress))
 end 'giveElementInPlace'
 

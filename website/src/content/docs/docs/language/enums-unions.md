@@ -758,7 +758,7 @@ message or a `Map` value. A thrown one is in a box while it is thrown.
 
 Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
-service handle or a promise), is one machine word: the payload's address with the case's key in its low three
+service handle or a promise), takes the bytes of one address: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
 and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
 holds the case and its payload: for example one with eight or more cases, one with a case of two payloads, or

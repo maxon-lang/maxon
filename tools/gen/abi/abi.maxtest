@@ -19,6 +19,15 @@ function smallSystems() returns target.OsReaches
 	return systems
 end 'smallSystems'
 
+// smallWidths are the architectures of the target table: an address takes a word on x64 and arm64, and four bytes on wasm32.
+function smallWidths() returns target.ArchWidths
+	var widths = target.ArchWidths.create(0)
+	widths.push(target.ArchWidth.make("x64", pointerBytes: 8))
+	widths.push(target.ArchWidth.make("arm64", pointerBytes: 8))
+	widths.push(target.ArchWidth.make("wasm32", pointerBytes: 4))
+	return widths
+end 'smallWidths'
+
 function smallTable() returns String
 	return "{smallConsts}{smallArm64}{smallEntry}{smallImports}"
 end 'smallTable'
@@ -26,9 +35,9 @@ end 'smallTable'
 // smallHelperRows ask the IR for the number of the record's kind of box and the target for SIGKILL's number on macOS.
 let smallHelperRows = "maxon-bin/ir/layout_gen.maxon\trecordBoxKind\nmaxon-bin/target/layout_gen.maxon\tmacosSigkill\n"
 
-// generated is every output of a table's text, against the small systems.
+// generated is every output of a table's text, against the small systems and widths.
 function generated(src String) returns output.Outputs throws AbiError
-	return try generate(src, systems: smallSystems(), helpers: fixture.helpers(smallHelperRows))
+	return try generate(src, systems: smallSystems(), widths: smallWidths(), helpers: fixture.helpers(smallHelperRows))
 end 'generated'
 
 // tableProblem is the refusal of a table's text, which a test expects refused.
@@ -435,7 +444,7 @@ end 'a bit of a set of words carries the tag of its word above its place, and th
 
 test 'the model has the bits that its table of helpers asks for, and no other'
 	let asked = "{smallHelperRows}maxon-bin/dev/model/layout_gen.maxon\tparkHeld\n"
-	let outs = try generate("{smallTable()}{setRows}", systems: smallSystems(), helpers: fixture.helpers(asked)) otherwise panic("the table of a bit the model asks for is refused")
+	let outs = try generate("{smallTable()}{setRows}", systems: smallSystems(), widths: smallWidths(), helpers: fixture.helpers(asked)) otherwise panic("the table of a bit the model asks for is refused")
 	let modelCode = fixture.outputCode(outs, path: modelOutput)
 	Expect.contains(modelCode, needle: "\nlet parkHeld = 11529215046068469760 as Count\n", message: "the bit the model asks for")
 	if modelCode.contains("holdPark") or modelCode.contains("everyHold") then panic("the model has a bit it does not ask for")
@@ -464,7 +473,7 @@ test 'a record that every target lays out alike has every word of its own'
 end 'a record that every target lays out alike has every word of its own'
 
 // The rows of the small records: a box of a count and a wide value, and a run of a length and as many elements as it has.
-let smallBoxRecord = "record\tbox\tboxBytes\t8\ta box.\n"
+let smallBoxRecord = "record\tbox\tboxBytes\t8\tevery\ta box.\n"
 
 let smallBoxCount = "field\tbox\tboxCountOffset\tcount\t-\t-\t-\truntime ir\tthe count of owners.\n"
 
@@ -472,14 +481,14 @@ let smallBoxValue = "field\tbox\tboxValueOffset\twide\t16\t-\t8\tir\tthe value.\
 
 let smallBoxSize = "const\tboxBytes\t3\twords\truntime\t-\tthe size of a box.\n"
 
-let smallRunFields = "record\trun\t-\t8\ta run.\nfield\trun\trunLengthOffset\tword\t-\t-\t-\truntime\tthe length.\n"
+let smallRunFields = "record\trun\t-\t8\tevery\ta run.\nfield\trun\trunLengthOffset\tword\t-\t-\t-\truntime\tthe length.\n"
 
 let smallRunArea = "field\trun\trunAreaOffset\tarea\trunStrideBytes\t-\t-\truntime\tthe elements.\n"
 
 let smallRunStride = "const\trunStrideBytes\t2\twords\truntime\t-\tthe room of an element.\n"
 
 // halvesRows are a record whose fields are wide values of half a word, two of them one row, and a word.
-let halvesRows = "record\tpair\tpairBytes\t8\ta pair.\nfield\tpair\tpairLowOffset\twide\t4\t-\t-\truntime\tthe low half.\nfield\tpair\tpairMidOffset\twide\t4\t2\t-\truntime\ttwo more halves.\nfield\tpair\tpairHighOffset\tword\t-\t-\t-\truntime\tthe last.\nconst\tpairBytes\t3\twords\truntime\t-\tthe size of a pair.\n"
+let halvesRows = "record\tpair\tpairBytes\t8\tevery\ta pair.\nfield\tpair\tpairLowOffset\twide\t4\t-\t-\truntime\tthe low half.\nfield\tpair\tpairMidOffset\twide\t4\t2\t-\truntime\ttwo more halves.\nfield\tpair\tpairHighOffset\tword\t-\t-\t-\truntime\tthe last.\nconst\tpairBytes\t3\twords\truntime\t-\tthe size of a pair.\n"
 
 // smallRecords is the small table with the small records after it, the box from line 12 and the run from line 16.
 function smallRecords() returns String
@@ -563,7 +572,7 @@ test 'the kind of a field decides its width, a word or a String, and no row stat
 end 'the kind of a field decides its width, a word or a String, and no row states it'
 
 test 'an area lies at its record\'s alignment'
-	let short = "record\ttail\t-\t8\ta tail.\nfield\ttail\ttailKeyOffset\twide\t4\t-\t-\truntime\ta key.\nfield\ttail\ttailAreaOffset\tarea\trunStrideBytes\t-\t-\truntime\tthe elements.\n"
+	let short = "record\ttail\t-\t8\tevery\ta tail.\nfield\ttail\ttailKeyOffset\twide\t4\t-\t-\truntime\ta key.\nfield\ttail\ttailAreaOffset\tarea\trunStrideBytes\t-\t-\truntime\tthe elements.\n"
 	let outs = accepted("{smallRecords()}{short}", what: "an area after half a word")
 	Expect.contains(fixture.outputCode(outs, path: runtimeOutput), needle: "let tailAreaOffset = 8 as Count\n", message: "the area, past the padding")
 	Expect.contains(tableProblem("{smallRecords()}{short.replace("runStrideBytes\t-\t-", with: "runStrideBytes\t-\t4")}"), needle: ":22: the field tailAreaOffset is misaligned at byte 4: its alignment is 8 bytes", message: "an area off its alignment")
@@ -576,3 +585,82 @@ test 'an area ends its record, and its stride is a const row'
 	Expect.contains(recordProblem("runStrideBytes\t2\twords", new: "runStrideBytes\t12\tplain"), needle: ":18: the area runAreaOffset is misaligned after its first element: its stride runStrideBytes is no multiple of the 8 bytes", message: "a stride off the alignment")
 	Expect.contains(tableProblem("{smallRecords()}field\trun\trunPastOffset\tword\t-\t-\t-\truntime\tpast the end.\n"), needle: ":20: the field runPastOffset follows the area of run", message: "a field past an area")
 end 'an area ends its record, and its stride is a const row'
+
+// The rows of records that hold addresses, each held to numbers written here by hand: an address takes 8 bytes of a word's
+// width and 4 on wasm32.
+let closureRows = "record\tclosure\t-\t8\tevery\ta closure.\nfield\tclosure\tclosureCountOffset\tcount\t-\t-\t-\truntime backend\tthe count.\nfield\tclosure\tclosureCodeOffset\tcodeReference\t-\t-\t-\truntime backend\tthe code.\nfield\tclosure\tclosureDropOffset\tcodeReference\t-\t-\t-\truntime backend\tthe drop.\nfield\tclosure\tclosureCapturesOffset\tarea\tclosureStrideBytes\t-\t-\truntime ast\tthe captures.\nconst\tclosureStrideBytes\t2\twords\truntime\t-\tthe room of a capture.\n"
+
+let boxRows = "record\tarray\tarrayHeaderBytes\t8\tevery\tan array.\nfield\tarray\tarrayLengthOffset\tcount\t-\t-\t-\truntime ast\tthe length.\nfield\tarray\tarrayCapacityOffset\tcount\t-\t-\t-\truntime ast\tthe capacity.\nfield\tarray\tarrayDataOffset\tdataAddress\t-\t-\t-\truntime ast\tthe buffer.\nconst\tarrayHeaderBytes\t3\twords\truntime ast\t-\tthe size.\nrecord\tinterface\tifaceBoxBytes\t8\tevery\tan interface value.\nfield\tinterface\tifaceTableOffset\tcodeReference\t-\t-\t-\truntime ast\tthe table.\nfield\tinterface\tifaceValueOffset\twide\t16\t-\t-\truntime ast\tthe value.\nconst\tifaceBoxBytes\t3\twords\truntime ast\t-\tthe size.\n"
+
+// betweenRows are an address between two words.
+let betweenRows = "record\tframe\tframeBytes\t8\tevery\ta frame.\nfield\tframe\tframeFirstOffset\tword\t-\t-\t-\truntime backend\ta word.\nfield\tframe\tframeAddressOffset\tdataAddress\t-\t-\t-\truntime backend\tan address.\nfield\tframe\tframeLastOffset\tword\t-\t-\t-\truntime backend\ta word.\nconst\tframeBytes\t3\twords\truntime backend\t-\tthe size.\n"
+
+// partRows are two addresses and a word before the reserved bytes that close a record.
+let partRows = "record\tpart\tpartBytes\t8\tevery\ta part.\nfield\tpart\tpartLinkOffset\tdataAddress\t-\t-\t-\truntime ir\tthe link.\nfield\tpart\tpartEnvOffset\tdataAddress\t-\t-\t-\truntime ir\tthe environment.\nfield\tpart\tpartLowOffset\tcount\t-\t-\t-\truntime ir\tthe first index.\nfield\tpart\t-\treserved\t8\t-\t-\t-\twhat nothing names.\nconst\tpartBytes\t4\twords\truntime ir\t-\tthe size.\n"
+
+// slotRows are three addresses of a record that native code alone reads.
+let slotRows = "record\tslot\tslotBytes\t8\tnative\ta slot.\nfield\tslot\tslotServiceOffset\tdataAddress\t-\t-\t-\truntime backend\tthe service.\nfield\tslot\tslotNextOffset\tdataAddress\t-\t-\t-\truntime backend\tthe next.\nfield\tslot\tslotOwnerOffset\ttaggedReference\t-\t-\t-\truntime backend\tthe owner.\nconst\tslotBytes\t3\twords\truntime backend\t-\tthe size.\n"
+
+// expectEach holds code to each of lines.
+function expectEach(code String, lines StringArray) throws TestFailure
+	for line in lines 'lines'
+		try Expect.contains(code, needle: line, message: line)
+	end 'lines'
+end 'expectEach'
+
+// expectOneArm holds the runtime code of a table to have no arm of a width, and to each of lines.
+function expectOneArm(runtimeCode String, lines StringArray) throws TestFailure
+	if runtimeCode.contains("#if arch(wasm32)") then panic("a record that lies alike for each width has an arm: {runtimeCode}")
+	try expectEach(runtimeCode, lines: lines)
+end 'expectOneArm'
+
+function byWidth(name String, narrow Count, word Count) returns String
+	return "function {name}(addressBytes Count) returns Count\n\treturn match addressBytes 'width'\n\t\t4 gives {narrow}\n\t\t8 gives {word}\n"
+end 'byWidth'
+
+test 'a closure has its drop at one address past its code, and its captures past both, for each width'
+	let outs = accepted("{smallTable()}{closureRows}", what: "a closure")
+	let backendCode = fixture.outputCode(outs, path: backendOutput)
+	Expect.contains(backendCode, needle: "let closureCodeOffset = 8\n", message: "the code, past the count")
+	Expect.contains(backendCode, needle: byWidth("closureDropOffset", narrow: 12, word: 16), message: "the drop by the width")
+	let astCode = fixture.outputCode(outs, path: astOutput)
+	Expect.contains(astCode, needle: byWidth("closureCapturesOffset", narrow: 16, word: 24), message: "the captures by the width")
+end 'a closure has its drop at one address past its code, and its captures past both, for each width'
+
+test 'the runtime s arm of wasm32 holds the offsets of four-byte addresses, and the other arm those of a word'
+	let outs = accepted("{smallTable()}{closureRows}", what: "a closure")
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	let word = "\tlet closureDropOffset = 16 as Count\n\n\tlet closureCapturesOffset = 24 as Count\n"
+	Expect.contains(runtimeCode, needle: "\n#if arch(wasm32)\n\tlet closureDropOffset = 12 as Count\n\n\tlet closureCapturesOffset = 16 as Count\n#else\n{word}#endif\n", message: "four bytes to each address")
+	Expect.contains(runtimeCode, needle: "\n// closureDropOffset is the drop.\n// It differs between widths of an address: the end of the file declares it.\n", message: "the doc where the constant would be")
+end 'the runtime s arm of wasm32 holds the offsets of four-byte addresses, and the other arm those of a word'
+
+test 'an array, an interface value and an address between two words lie alike for each width'
+	let outs = accepted("{smallTable()}{boxRows}{betweenRows}", what: "the boxes")
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	expectOneArm(runtimeCode, lines: ["let arrayDataOffset = 16 as Count\n", "let arrayHeaderBytes = 24 as Count\n", "let ifaceTableOffset = 0 as Count\n", "let ifaceValueOffset = 8 as Count\n", "let ifaceBoxBytes = 24 as Count\n", "let frameFirstOffset = 0 as Count\n", "let frameAddressOffset = 8 as Count\n", "let frameLastOffset = 16 as Count\n", "let frameBytes = 24 as Count\n"])
+end 'an array, an interface value and an address between two words lie alike for each width'
+
+test 'the reserved bytes that close a record end where they do at a word, so its size stays'
+	let outs = accepted("{smallTable()}{partRows}", what: "a record closed by reserved bytes")
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	Expect.contains(runtimeCode, needle: "let partBytes = 32 as Count\n", message: "one size for each width")
+	Expect.contains(runtimeCode, needle: "\n#if arch(wasm32)\n\tlet partEnvOffset = 4 as Count\n\n\tlet partLowOffset = 8 as Count\n#else\n\tlet partEnvOffset = 8 as Count\n\n\tlet partLowOffset = 16 as Count\n#endif\n", message: "the fields before them")
+	Expect.contains(fixture.outputCode(outs, path: irOutput), needle: byWidth("partEnvOffset", narrow: 4, word: 8), message: "the compiler's offset by the width")
+end 'the reserved bytes that close a record end where they do at a word, so its size stays'
+
+test 'a record of native code alone lies at the widths of a word on every target, in the runtime as in the compiler'
+	let outs = accepted("{smallTable()}{slotRows}", what: "a record of native code")
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	if runtimeCode.contains("#if arch(wasm32)") then panic("a record of native code has an arm: {runtimeCode}")
+	expectEach(runtimeCode, lines: ["let slotNextOffset = 8 as Count\n", "let slotOwnerOffset = 16 as Count\n", "let slotBytes = 24 as Count\n"])
+	expectEach(fixture.outputCode(outs, path: backendOutput), lines: ["let slotNextOffset = 8\n", "let slotBytes = 24\n"])
+end 'a record of native code alone lies at the widths of a word on every target, in the runtime as in the compiler'
+
+test 'an asserted offset of a table of addresses holds at every width'
+	let asserted = fixture.replacedOnce(closureRows, old: "codeReference\t-\t-\t-\truntime backend\tthe drop.", new: "codeReference\t-\t-\t16\truntime backend\tthe drop.")
+	Expect.contains(tableProblem("{smallTable()}{asserted}"), needle: ":15: the field closureDropOffset has the fixed offset 16, and where an address takes 4 bytes the fields before it put it at byte 12", message: "an offset of one width alone")
+	let overlapping = fixture.replacedOnce(closureRows, old: "codeReference\t-\t-\t-\truntime backend\tthe drop.", new: "codeReference\t-\t-\t8\truntime backend\tthe drop.")
+	Expect.contains(tableProblem("{smallTable()}{overlapping}"), needle: "the field closureDropOffset at byte 8 overlaps the fields before it, which end at byte 16", message: "two fields on one byte")
+	Expect.contains(tableProblem("{smallTable()}{fixture.replacedOnce(closureRows, old: "record\tclosure\t-\t8\tevery", new: "record\tclosure\t-\t8\tsome")}"), needle: "\"some\" is none of its column's words", message: "code that is neither")
+end 'an asserted offset of a table of addresses holds at every width'

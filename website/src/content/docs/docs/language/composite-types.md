@@ -656,7 +656,7 @@ end 'main'
   `FullRangeFloat` and `FullRangeFloat32` among them, is a type argument as any other. As the element of an `Array`
   or a `FixedArray` the bare word is **E2061**.
 - A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: a value at an
-  interface type is two machine words (the value and its witness table), which no element holds.
+  interface type is two addresses (the value's and its witness table's), which no element holds.
   It is reported once, where the instance is written, however many uses the typealias that names it has.
   An interface base's arguments bind its associated types instead; one bound to an interface is
   **E2015** only where a requirement takes that associated type as a parameter.

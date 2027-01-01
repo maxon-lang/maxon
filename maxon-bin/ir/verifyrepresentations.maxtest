@@ -57,16 +57,6 @@ type HeldTrial
 	export function says(mutates self, label String, said String)
 		expectHeldSaid(self.problems(), label: label, said: said)
 	end 'says'
-
-	// saysInRuntime is says of the function as one of the runtime's source.
-	export function saysInRuntime(mutates self, label String, said String)
-		let f = self.ended()
-		var flow = Flow.new()
-		flow.build(f)
-		var problems = ast.StringList.create(0)
-		representationFaults(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, name: "main", f: f, tellsApart: tellsWordsApart(true), defs: flow.defs, problems: problems)
-		expectHeldSaid(problems, label: "{label}, in the runtime", said: said)
-	end 'saysInRuntime'
 end 'HeldTrial'
 
 function expectHeldSaid(problems ast.StringList, label String, said String)
@@ -76,8 +66,6 @@ function expectHeldSaid(problems ast.StringList, label String, said String)
 	end 'kept'
 	if problems.count() != 1 or not problems.get(0).contains(said) then panic("{label}: the verifier says\n{problems.joined(separator: "\n")}\nand not '{said}'")
 end 'expectHeldSaid'
-
-let oneWordForms = [RegForm.number, RegForm.address, RegForm.code, RegForm.managed] as RegFormList
 
 // readThrough reads a number through a parameter made as form, and calledBy calls such a parameter.
 function readThrough(form RegForm) returns HeldTrial
@@ -98,10 +86,6 @@ function calledBy(form RegForm) returns HeldTrial
 end 'calledBy'
 
 test 'memory is reached through an address alone'
-	for form in oneWordForms 'forms'
-		var trial = readThrough(form)
-		trial.saysInRuntime(form.name, said: "")
-	end 'forms'
 	for (form, held) in [(RegForm.number, "a number"), (RegForm.code, "a reference to code"), (RegForm.address, ""), (RegForm.managed, "")] 'forms'
 		var trial = readThrough(form)
 		trial.says("a load through {form.name}", said: "" if held.isEmpty() else "reads %0, {held}, as the address of memory, which is an address")
@@ -323,7 +307,7 @@ function movedIn(form RegForm, width RawWidth, purpose ast.LayoutPurpose) return
 end 'movedIn'
 
 test 'an address, a tagged reference and a reference to code are read in the bytes that the layout keeps an address in, and a number in any'
-	for (purpose, own) in [(ast.LayoutPurpose.numeric, RawWidth.width64), (ast.LayoutPurpose.proposed, RawWidth.width32)] 'layouts'
+	for (purpose, own) in [(ast.LayoutPurpose.current, RawWidth.width64), (ast.LayoutPurpose.proposed, RawWidth.width32)] 'layouts'
 		for width in [RawWidth.width32, RawWidth.width64] 'widths'
 			for (form, held) in [(RegForm.address, "an address"), (RegForm.reference, "a tagged word"), (RegForm.code, "a reference to code"), (RegForm.number, "")] 'forms'
 				var trial = movedIn(form, width: width, purpose: purpose)
@@ -335,7 +319,7 @@ test 'an address, a tagged reference and a reference to code are read in the byt
 end 'an address, a tagged reference and a reference to code are read in the bytes that the layout keeps an address in, and a number in any'
 
 test 'a number and an address are each other by a step of their own'
-	for (from, into, said) in [(RegForm.number, RegForm.address, ""), (RegForm.address, RegForm.number, ""), (RegForm.number, RegForm.number, "gives an address in %1, which is made as a number"), (RegForm.address, RegForm.address, "gives a number in %1, which is made as an address"), (RegForm.code, RegForm.address, "reads %0, a reference to code, as its operand, which is a number"), (RegForm.reference, RegForm.address, "reads %0, a tagged word, as its operand, which is a number")] 'steps'
+	for (from, into, said) in [(RegForm.number, RegForm.address, ""), (RegForm.address, RegForm.number, ""), (RegForm.number, RegForm.number, "gives an address in %1, which is made as a number"), (RegForm.address, RegForm.address, "gives a number in %1, which is made as an address"), (RegForm.number, RegForm.code, ""), (RegForm.code, RegForm.number, ""), (RegForm.code, RegForm.address, "gives a number in %1, which is made as an address"), (RegForm.reference, RegForm.address, "reads %0, a tagged word, as its operand, which is a number")] 'steps'
 		var trial = HeldTrial.new()
 		let word = trial.given(from)
 		let other = trial.reg(into)
@@ -343,6 +327,23 @@ test 'a number and an address are each other by a step of their own'
 		trial.says("{from.name} as {into.name}", said: said)
 	end 'steps'
 end 'a number and an address are each other by a step of their own'
+
+// shrinking is a call of the entry that shortens an array, which is made as array, by a word that is made as length.
+function shrinking(array RegForm, length RegForm) returns HeldTrial
+	var trial = HeldTrial.new()
+	let given = trial.given(array)
+	let word = trial.given(length)
+	let call = trial.fn.b.callRuntime(noReg, symbol: Rt.rtArrayShrink, args: regs2(given, b: word), routine: ast.noFunc, proven: false)
+	trial.emit(call)
+	return trial
+end 'shrinking'
+
+test 'an entry of the runtime is passed what the function that defines it takes'
+	for (array, length, said) in [(RegForm.address, RegForm.number, ""), (RegForm.managed, RegForm.number, ""), (RegForm.address, RegForm.address, ""), (RegForm.number, RegForm.number, "passes a number, %0, for argument 0, which runtime::arrayShrink takes as an address"), (RegForm.code, RegForm.number, "passes a reference to code, %0, for argument 0, which runtime::arrayShrink takes as an address")] 'calls'
+		var trial = shrinking(array, length: length)
+		trial.says("an array as {array.name} and a length as {length.name}", said: said)
+	end 'calls'
+end 'an entry of the runtime is passed what the function that defines it takes'
 
 test 'a select chooses from two words that hold what it gives'
 	for (second, into, said) in [(RegForm.address, RegForm.address, ""), (RegForm.number, RegForm.address, "has %0, an address, beside %1, a number"), (RegForm.address, RegForm.number, "has %3, a number, beside %0, an address")] 'words'
@@ -370,7 +371,7 @@ end 'a tag is a number that is added to an address, taken from it again, or left
 test 'an element narrower than an address is none'
 	for (isWide, shift, said) in [(true, wordElementShift, ""), (false, elementShiftOf(4), "gives a number in %2, which is made as an address")] 'elements'
 		var p = irProject()
-		p.switches.emittedLayout = ast.LayoutPurpose.numeric
+		p.switches.emittedLayout = ast.LayoutPurpose.proposed
 		let numbers = NarrowNumbers.of(p)
 		var trial = HeldTrial.over(p)
 		let data = trial.given(RegForm.address)
@@ -392,7 +393,7 @@ test 'a slot and a place are written and read as what they hold'
 		var inPlace = HeldTrial.new()
 		let field = inPlace.given(stored)
 		let base = inPlace.given(RegForm.address)
-		inPlace.emit(newStoreField(base, offset: 8, src: field, borrow: true, place: rawForm(slot)))
+		inPlace.emit(newStoreField(base, offset: 8, src: field, borrow: true, place: rawForm(slot, addressBytes: wordBytes)))
 		inPlace.says("a place of {slot.name} written with {stored.name}", said: said.replace("the slot holds", with: "the place holds"))
 	end 'slots'
 	var read = HeldTrial.new()
@@ -421,7 +422,7 @@ test 'a number wraps, narrows and counts past 32 bits'
 	let given = trial.given(RegForm.number)
 	let sum = trial.by(given, op: BinOp.binMul, value: 5000000000)
 	let wrapped = trial.by(sum, op: BinOp.binAnd, value: 0xFF)
-	for (src, bits) in [(wrapped, slotBitsOf(scalarAccess(1, signed: false))), (sum, wholeSlot)] 'slots'
+	for (src, bits) in [(wrapped, slotBitsOf(scalarAccess(1, signed: false), wholeBytes: wordBytes)), (sum, wholeSlot)] 'slots'
 		let slot = trial.fn.b.f.newSlot(IrKind.kindScalar, bits: bits)
 		trial.emit(newStoreSlot(slot, src: src, borrow: false))
 	end 'slots'
@@ -445,10 +446,3 @@ test 'the first word of a String is a number, and an operation of the String alo
 	second.emit(newStrWord(into, src: source))
 	second.says("the second word as an address", said: "gives a number in %1, which is made as an address")
 end 'the first word of a String is a number, and an operation of the String alone makes an address of it'
-
-test 'a function of the runtime s source is held to all but the difference between the words of a Count'
-	var words = calledBy(RegForm.number)
-	words.saysInRuntime("a Count that is called", said: "")
-	var tagged = readThrough(RegForm.tagged)
-	tagged.saysInRuntime("a tagged word as an address", said: "reads %0, a tagged word, as the address of memory, which is an address")
-end 'a function of the runtime s source is held to all but the difference between the words of a Count'

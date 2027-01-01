@@ -1,7 +1,7 @@
 // A WebAssembly component through the vendored wasmtime, as the test runner starts one: the variables and arguments a run gives its
-// program reach it, a trap's report names its module by a stand-in, and a program's hash seed differs from run to run. The gate's
-// step `wasm32-wasi runs` runs this file; by hand, where vendor/wasmtime is fetched (bin/release fetch-vendor wasmtime):
-// `maxon-dev test maxon-bin/dev --manual --filter=wasmrun`.
+// program reach it, a trap's report names its module by a stand-in, a program's hash seed differs from run to run, and a
+// build with --sanitize reports a fault of its program. The gate's step `wasm32-wasi runs` runs this file; by hand, where
+// vendor/wasmtime is fetched (bin/release fetch-vendor wasmtime): `maxon-dev test maxon-bin/dev --manual --filter=wasmrun`.
 
 // wasmProbeComponent is a component whose run ends with the number of variables it is given, and traps when it is given an
 // argument of its own. Its module, in the text format, is
@@ -104,6 +104,43 @@ test 'a trap of a component that wasmtime runs is reported with its module named
 	if not out.stderr.contains("failed to run main module `{driver.wasmModuleStandIn}`") then panic("wasmrun: the report of the trap is {out.stderr}")
 	if out.stderr.contains(wasmProbeUse) then panic("wasmrun: the report of the trap names the directory of the run: {out.stderr}")
 end 'a trap of a component that wasmtime runs is reported with its module named by a stand-in, not by the path of the run'
+
+// SanitizedFault is a program, the defect a test has it compiled with and how the report of --sanitize of it starts.
+type SanitizedFault
+	var name as String
+	var source as String
+	var plant as driver.Plant
+	var report as String
+
+	static function of(name String, source String, consumes plant driver.Plant, consumes report String) returns SanitizedFault
+		return SanitizedFault{name: name.clone(), source: source.clone(), plant: plant, report: report}
+	end 'of'
+end 'SanitizedFault'
+
+typealias SanitizedFaults = Array with SanitizedFault
+
+// sanitizedFaults are a read at an array's count that a wrong proof leaves unchecked, and a read of an array's element
+// after the array's free.
+function sanitizedFaults() returns SanitizedFaults
+	let past = driver.AccessPlant.elementRead
+	var faults = SanitizedFaults.create(0)
+	faults.push(SanitizedFault.of("past", source: driver.elementReadSource, plant: driver.Plant.accessPlant(past), report: "{driver.sanitizerReportStart}{ir.violationName(driver.plantedViolation(past))}{driver.sanitizerSiteStart}{driver.plantedFunction}: {ir.accessName(ir.AccessKind.elementRead)} at index 8, count 8{ir.provenAccessViolationTail}\n"))
+	faults.push(SanitizedFault.of("freed", source: driver.elementReadFreedSource, plant: driver.Plant.freedReadPlant(driver.FreedReadPlant.element), report: "{driver.sanitizerReportStart}{ir.violationName(ir.useAfterFreeViolation)}{driver.sanitizerSiteStart}{driver.plantedFunction}: a read of a freed array buffer\n"))
+	return faults
+end 'sanitizedFaults'
+
+test 'a sanitized component reports a read past an array and a read of a freed array, and runs the program without the defect clean'
+	var made = driver.TestDirectory.make(wasmProbeUse, of: "sanitized")
+	for fault in sanitizedFaults() 'faults'
+		let sound = driver.wasmProgramBuilt(made, name: "{fault.name}-sound", source: fault.source, sanitizes: true)
+		let clean = wasmRunOf(sound, assignments: StringArray.create(0), arguments: StringArray.create(0))
+		if target.shellExitCodeOf(clean.status) != 0 or not clean.stderr.isEmpty() then panic("wasmrun: the sanitized {fault.name} exited {target.shellExitCodeOf(clean.status)} with no defect: {clean.stdout}{clean.stderr}")
+		let planted = driver.wasmProgramBuilt(made, name: "{fault.name}-caught", source: fault.source, sanitizes: true, plant: driver.TestPlant.planted(fault.plant.clone()))
+		let caught = wasmRunOf(planted, assignments: StringArray.create(0), arguments: StringArray.create(0))
+		if target.shellExitCodeOf(caught.status) != backend.sanitizerExitCode or not caught.stderr.startsWith(fault.report) then panic("wasmrun: the sanitized {fault.name} with its defect exited {target.shellExitCodeOf(caught.status)}, not {backend.sanitizerExitCode} with `{fault.report}`: {caught.stdout}{caught.stderr}")
+	end 'faults'
+	made.ended()
+end 'a sanitized component reports a read past an array and a read of a freed array, and runs the program without the defect clean'
 
 test 'a component in the narrow layout prints what the program prints in today s layout'
 	var made = driver.TestDirectory.make(wasmProbeUse, of: "narrow")

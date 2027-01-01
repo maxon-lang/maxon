@@ -130,18 +130,20 @@ end 'indented'
 // system differs in (the event entry's) is written under `#if os(Windows)` with Windows' and under its `#else` with the
 // other systems', and a row whose value the arm64 kernel differs in, or that it lacks, is written under `#if arch(arm64)`
 // with that value, and under its `#else` with x64's; the backend writes the code of every target, so it gets the arm64 value
-// of such a row by the row's name after arm64.
-function layoutText(table Table, dest Dest, helpers output.Helpers) returns String
+// of such a row by the row's name after arm64. A constant of a record that differs between widths of an address
+// (Table.constsAt) is written for the runtime under the arms of the architectures of that width (widthArms), and for the
+// compiler's files, where every target's code reads its record, as a function of the width.
+function layoutText(table Table, dest Dest, helpers output.Helpers, widths target.ArchWidths) returns String
 	var rows = Consts.create(0)
 	for c in table.consts 'rows'
 		if c.to.has(dest) then rows.push(c.clone())
 	end 'rows'
 	let w = table.wordBytes
 	return match dest 'dest'
-		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.runtime)}{kindTexts(table, dest: Dest.runtime, helpers: helpers)}{waitReasonTexts(table)}{bitTexts(table)}{workerImportPlaces(table.workerImports)}"
-		ir gives "{layoutFile(rows, wordBytes: w, count: true)}{violationKinds(table)}{violationTails(table)}{accessKinds(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.ir)}{kindTexts(table, dest: Dest.ir, helpers: helpers)}"
-		ast gives layoutFile(rows, wordBytes: w, count: true)
-		backend gives backendText(table, rows: rows)
+		runtime gives "{runtimeText(table, rows: rows, widthRows: differingConsts(table, widths: widths))}{violationTexts(table)}{violationTails(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.runtime)}{kindTexts(table, dest: Dest.runtime, helpers: helpers)}{waitReasonTexts(table)}{bitTexts(table)}{workerImportPlaces(table.workerImports)}{widthArms(table, rows: rows, widths: widths)}"
+		ir gives "{compilerLayout(table, rows: rows, widths: widths, site: "ir", count: true)}{violationKinds(table)}{violationTails(table)}{accessKinds(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.ir)}{kindTexts(table, dest: Dest.ir, helpers: helpers)}"
+		ast gives "{compilerLayout(table, rows: rows, widths: widths, site: "ast", count: true)}"
+		backend gives backendText(table, rows: rows, widths: widths)
 		target gives "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(askedNumbers(table, helpers: helpers), wordBytes: w, count: false))}{signalsText(table, helpers: helpers)}"
 		model gives "{modelText(table, rows: rows)}{askedBitTexts(table, helpers: helpers)}"
 		debugger gives contractText(rows, wordBytes: w)
@@ -319,7 +321,7 @@ function bitText(table Table, r BitRow) returns String
 	return "\n// {r.name} is a bit of {r.word}: {r.doc}\nlet {r.name} = {value} as Count\n"
 end 'bitText'
 
-function runtimeText(table Table, rows Consts) returns String
+function runtimeText(table Table, rows Consts, widthRows ConstsByName) returns String
 	let w = table.wordBytes
 	var shared = Consts.create(0)
 	var differing = Consts.create(0)
@@ -340,7 +342,7 @@ function runtimeText(table Table, rows Consts) returns String
 		shared.push(c.clone())
 	end 'entry'
 	shared.append(signalConsts(table))
-	let sharedText = layoutFile(shared, wordBytes: w, count: true)
+	let sharedText = sharedLayout(shared, wordBytes: w, widthRows: widthRows)
 	let windowsText = indented(layoutFile(entryConsts(table, windows: true, same: false), wordBytes: w, count: true))
 	let elsewhereText = indented(layoutFile(entryConsts(table, windows: false, same: false), wordBytes: w, count: true))
 	let arm64Text = indented(layoutFile(arm64, wordBytes: w, count: true))
@@ -348,7 +350,102 @@ function runtimeText(table Table, rows Consts) returns String
 	return "{sharedText}\n#if os(Windows)\n{windowsText}#else\n{elsewhereText}#endif\n\n#if arch(arm64)\n{arm64Text}#else\n{x64Text}#endif\n"
 end 'runtimeText'
 
-function backendText(table Table, rows Consts) returns String
+// sharedLayout is the runtime's constants that no arm of their own holds. One that differs between widths of an address is
+// declared by the arms at the end of the file (widthArms), and has its doc here in as many lines as a constant takes, so that
+// what follows keeps its lines.
+function sharedLayout(rows Consts, wordBytes Count, widthRows ConstsByName) returns String
+	var b = headerLine()
+	for c in rows 'rows'
+		if widthRows.contains(c.name) 'armed'
+			b = "{b}\n// {c.name} is {c.doc}\n// It differs between widths of an address: the end of the file declares it.\n"
+		end 'armed' else 'whole'
+			b = "{b}{letText(c.name, doc: c.doc, value: c.bytes(wordBytes), typed: " as Count")}"
+		end 'whole'
+	end 'rows'
+	return b
+end 'sharedLayout'
+
+// narrowArches are the architectures whose addresses take fewer bytes than a word.
+function narrowArches(table Table, widths target.ArchWidths) returns target.ArchWidths
+	var out = target.ArchWidths.create(0)
+	for width in widths 'widths'
+		if width.pointerBytes != table.wordBytes then out.push(width.clone())
+	end 'widths'
+	return out
+end 'narrowArches'
+
+// narrowBytes is the bytes of an address of the narrow architectures, which the target table gives one width below a word's.
+function narrowBytes(table Table, widths target.ArchWidths) returns Count throws Miss
+	let narrow = narrowArches(table, widths: widths)
+	let first = try narrow.first() otherwise throw Miss.notFound
+	for width in narrow 'same'
+		if width.pointerBytes != first.pointerBytes then panic("abi: two widths of an address below a word's, {first.pointerBytes} and {width.pointerBytes}")
+	end 'same'
+	return first.pointerBytes
+end 'narrowBytes'
+
+// differingConsts are the constants of the records whose value at the narrow width of an address is not their value at a
+// word's, none where no architecture has a narrow one.
+function differingConsts(table Table, widths target.ArchWidths) returns ConstsByName
+	let bytes = try narrowBytes(table, widths: widths) otherwise return ConstsByName.create()
+	return table.constsAt(bytes)
+end 'differingConsts'
+
+// widthArms are the runtime's constants that differ between widths of an address: under `#if arch(...)` of the architectures
+// whose addresses are narrower than a word, their values at that width, and under the `#else` their values at a word's.
+function widthArms(table Table, rows Consts, widths target.ArchWidths) returns String
+	let bytes = try narrowBytes(table, widths: widths) otherwise return ""
+	let narrow = table.constsAt(bytes)
+	var tests = StringArray.create(0)
+	for arch in narrowArches(table, widths: widths) 'arches'
+		tests.push("arch({arch.name})")
+	end 'arches'
+	var armed = StringArray.create(0)
+	var whole = StringArray.create(0)
+	for c in rows 'rows'
+		if not narrow.contains(c.name) then continue 'rows'
+		let value = (try narrow.get(c.name) otherwise panic("abi: {c.name} differs and has no narrow value")).bytes(table.wordBytes)
+		armed.push("\tlet {c.name} = {value} as Count\n")
+		whole.push("\tlet {c.name} = {c.bytes(table.wordBytes)} as Count\n")
+	end 'rows'
+	if armed.count() == 0 then return ""
+	return "\n// The constants that differ between widths of an address, whose docs stand above.\n#if {tests.joined(separator: " or ")}\n{armed.joined(separator: "\n")}#else\n{whole.joined(separator: "\n")}#endif\n"
+end 'widthArms'
+
+// compilerLayout is a file of the compiler's of the rows: each a constant at a word's width, but one that differs between
+// widths of an address and whose record every target's code reads, which is a function of the address's bytes.
+function compilerLayout(table Table, rows Consts, widths target.ArchWidths, site String, count bool) returns String
+	let differing = differingConsts(table, widths: widths)
+	let typed = " as Count" if count else ""
+	var b = headerLine()
+	for c in rows 'rows'
+		if isByWidth(table, c: c, differing: differing) 'function'
+			b = "{b}{widthFunction(table, c: c, widths: widths, site: site)}"
+		end 'function' else 'constant'
+			b = "{b}{letText(c.name, doc: c.doc, value: c.bytes(table.wordBytes), typed: typed)}"
+		end 'constant'
+	end 'rows'
+	return b
+end 'compilerLayout'
+
+function isByWidth(table Table, c Const, differing ConstsByName) returns bool
+	if not differing.contains(c.name) then return false
+	let held = try table.recordHeld(c.name) otherwise panic("abi: {c.name} differs between widths and is of no record")
+	return match held 'held'
+		every gives true
+		native gives false
+	end 'held'
+end 'isByWidth'
+
+// widthFunction is the function that gives a constant at each width of an address that a target has.
+function widthFunction(table Table, c Const, widths target.ArchWidths, site String) returns String
+	let bytes = try narrowBytes(table, widths: widths) otherwise panic("abi: {c.name} differs between widths where there is one")
+	let narrow = (try table.constsAt(bytes).get(c.name) otherwise panic("abi: {c.name} differs and has no narrow value")).clone()
+	let doc = try c.doc.cutSuffix(".") otherwise c.doc
+	return "\n// {c.name} is {doc}, where an address takes addressBytes.\nfunction {c.name}(addressBytes Count) returns Count\n\treturn match addressBytes 'width'\n\t\t{bytes} gives {narrow.bytes(table.wordBytes)}\n\t\t{table.wordBytes} gives {c.bytes(table.wordBytes)}\n\t\tdefault gives panic(\"{site}: no target has an address of \{addressBytes\} bytes\")\n\tend 'width'\nend '{c.name}'\n"
+end 'widthFunction'
+
+function backendText(table Table, rows Consts, widths target.ArchWidths) returns String
 	var arm64 = Consts.create(0)
 	for c in rows 'rows'
 		let doc = (try c.doc.cutSuffix(".") otherwise c.doc)
@@ -359,7 +456,7 @@ function backendText(table Table, rows Consts) returns String
 		if c.to.backend then arm64.push(Const.renamed(c, name: arm64Name(c.name), value: c.value, plain: c.plain, doc: c.doc.clone()))
 	end 'extra'
 	let w = table.wordBytes
-	return "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, count: false))}{workerImportsText(table.workerImports)}"
+	return "{compilerLayout(table, rows: rows, widths: widths, site: "backend", count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, count: false))}{workerImportsText(table.workerImports)}"
 end 'backendText'
 
 // missedArm is the arm of a generated match for a value that has nothing to give.

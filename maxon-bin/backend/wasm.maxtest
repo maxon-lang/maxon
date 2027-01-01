@@ -199,6 +199,32 @@ function minimalCoreModule() returns ByteArray
 	return b.finish()
 end 'minimalCoreModule'
 
+// ModuleSection is a section of a component or of a core module.
+type ModuleSection
+	export var id as Count
+	export var payload as ByteArray
+
+	static function make(id Count, consumes payload ByteArray) returns ModuleSection
+		return ModuleSection{id: id, payload: payload}
+	end 'make'
+end 'ModuleSection'
+
+typealias ModuleSections = Array with ModuleSection
+
+// sectionsOf are the sections that follow the eight bytes of the head of a component or of a core module.
+function sectionsOf(bytes ByteArray) returns ModuleSections
+	var found = ModuleSections.create(0)
+	var at = 8 as Count
+	while at < bytes.count() 'sections'
+		let id = bytes.get(at) as Count
+		let length = readUlebAt(bytes, at: target.sum(at, b: 1))
+		let start = target.sum(target.sum(at, b: 1), b: ulebLength(length))
+		found.push(ModuleSection.make(id, payload: bytesFrom(bytes.clone(), start: start, until: target.sum(start, b: length))))
+		at = target.sum(start, b: length)
+	end 'sections'
+	return found
+end 'sectionsOf'
+
 // componentLayout is the sections of a component as their ids in order, separated by spaces, and the payloads of the core
 // module sections.
 type ComponentLayout
@@ -207,14 +233,9 @@ type ComponentLayout
 
 	static function read(bytes ByteArray) returns ComponentLayout
 		var layout = ComponentLayout{ids: "", coreModules: ByteArrays.create(0)}
-		var at = 8 as Count
-		while at < bytes.count() 'sections'
-			let id = bytes.get(at) as Count
-			let length = readUlebAt(bytes, at: target.sum(at, b: 1))
-			let start = target.sum(target.sum(at, b: 1), b: ulebLength(length))
-			layout.ids = "{layout.ids}{id} "
-			if id == componentSectionCoreModule then layout.coreModules.push(bytesFrom(bytes, start: start, until: target.sum(start, b: length)))
-			at = target.sum(start, b: length)
+		for section in sectionsOf(bytes) 'sections'
+			layout.ids = "{layout.ids}{section.id} "
+			if section.id == componentSectionCoreModule then layout.coreModules.push(section.payload.clone())
 		end 'sections'
 		return layout
 	end 'read'
@@ -313,7 +334,7 @@ end 'wasm the body of a function of one block is its instructions, with the resu
 test 'wasm a loop is a dispatcher on the block to go to, and its slots are a frame of the shadow stack'
 	var p = wasmProject()
 	let id = addFunction(p, name: "sum", errTy: ast.noType)
-	expectPlainFunction(unitOf(p, f: sumFunction(id)), expected: "230041206b221023014904404200420042001080808080001a1a000b20102400201041004120fc0b000340024002400240024020110e0400010203030b420021012010ad210e200ea72001370300420121022010ad42107c210e200ea72002370300410121110c030b200021032010ad42107c210e200ea729030021042004200357ad210520054200520440410221110c0305410321110c030b0b2010ad210e200ea729030021062010ad42107c210e200ea72903002107200620077c21082010ad210e200ea7200837030042012109200720097c210a2010ad42107c210e200ea7200a370300410121110c010b2010ad210e200ea7290300210b201041206a2400200b42000f0b00", label: "sum")
+	expectPlainFunction(unitOf(p, f: sumFunction(id)), expected: "230041206b221123014904404200420042001080808080001a1a000b20112400201141004120fc0b000340024002400240024020120e0400010203030b420021012011210f200f200137030042012102201141106a210f200f2002370300410121120c030b20002103201141106a210f200f29030021042004200357ad210520054200520440410221120c0305410321120c030b0b2011210f200f2903002106201141106a210f200f2903002107200620077c21082011210f200f200837030042012109200720097c210a201141106a210f200f200a370300410121120c010b2011210f200f290300210b201141206a2400200b42000f0b00", label: "sum")
 end 'wasm a loop is a dispatcher on the block to go to, and its slots are a frame of the shadow stack'
 
 // callerFunction calls the function callee with a constant and gives what it gives.
@@ -341,7 +362,7 @@ test 'wasm a function that throws returns its error as a third word, and the cal
 	let half = addFunction(p, name: "half", errTy: p.builtins.arithmeticErrorTy)
 	let caller = addFunction(p, name: "main", errTy: ast.noType)
 	let thrower = unitOf(p, f: halfFunction(half))
-	expectWasmHex(thrower.asm.code, expected: "0340024002400240200b0e03000102020b200021014201210220012002832103200342005204404101210b0c03054102210b0c030b0b420121044200420020040f0b42022105200120057f21062006420042000f0b00", label: "half")
+	expectWasmHex(thrower.asm.code, expected: "0340024002400240200c0e03000102020b200021014201210220012002832103200342005204404101210c0c03054102210c0c030b0b420121044200420020040f0b42022105200120057f21062006420042000f0b00", label: "half")
 	let signature = signatureOf(thrower, at: 0)
 	if signature.params.count() != 1 or not signature.throws() then panic("half is {signature.params.count()} words, throwing {signature.throws()}")
 	var b = ir.FnBuilder.new(caller, name: "main", paramCount: 0)
@@ -350,7 +371,7 @@ test 'wasm a function that throws returns its error as a third word, and the cal
 	let failed = b.constant(1)
 	b.finish(ir.newRet(failed))
 	let calling = unitOf(p, f: b.f)
-	expectWasmHex(calling.asm.code, expected: "034002400240024020080e03000102020b42042100200010808080800021011a210220014200520440410121080c0305410221080c030b0b200242000f0b42012103200342000f0b00", label: "main")
+	expectWasmHex(calling.asm.code, expected: "034002400240024020090e03000102020b42042100200010808080800021011a210220014200520440410121090c0305410221090c030b0b200242000f0b42012103200342000f0b00", label: "main")
 end 'wasm a function that throws returns its error as a third word, and the call of it takes the word'
 
 // These options have the test below emit, in a second process of this executable, a function that is refused, which ends that process.
@@ -474,20 +495,41 @@ end 'wasm a link that takes the base of an interface table as a data address is 
 // wasmCodeMarker is the word before the one that names code, by which the data of a module is found.
 let wasmCodeMarker = 0x1122334455667788 as ir.Word
 
-test 'wasm a word of data that names code holds the function\'s index in the table, and code that only dead data names has none'
+// markedUnit is a unit of a program that takes the addresses of namedFunction and of codeWord, whose addresses take
+// addressBytes, with the first word of the piece that codeWord names written: wasmCodeMarker, at the offset given back.
+function markedUnit(mutates u CodeUnit, addressBytes Count) returns Count
 	let entry = ir.rtSymbol(ir.Rt.rtEntry)
-	var u = CodeUnit.new()
+	u.data.addressBytes = addressBytes
 	wasmNamingFunction(u, symbol: entry, signature: routineSignature(), codeNames: [wasmReallocSymbol, namedFunction], dataNames: [codeWord])
-	wasmPlainFunctions(u, symbols: [unnamedFunction, namedFunction])
+	wasmPlainFunctions(u, symbols: [namedFunction])
+	return markedPiece(u)
+end 'markedUnit'
+
+// markedPiece starts the piece of data that codeWord names with wasmCodeMarker, and gives its offset.
+function markedPiece(mutates u CodeUnit) returns Count
 	let at = u.data.startPiece(false)
 	target.pushU64(u.data.bytes, v: ir.bitsOfWord(wasmCodeMarker))
-	pushCodePointer(u.data, symbol: namedFunction)
 	u.dataSymbols.push(SymbolDef.make(codeWord.clone(), offset: at, instance: false))
+	return at
+end 'markedPiece'
+
+// linkedCore is the core module of the component that u alone links into.
+function linkedCore(consumes u CodeUnit) returns ByteArray
+	let addressBytes = u.data.addressBytes
+	let linked = linkedAlone(u, platform: ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi), addressBytes: addressBytes)
+	let modules = readComponent(linked.image.file.clone()).coreModules.clone()
+	return (try modules.get(0) otherwise panic("a component of no core module")).clone()
+end 'linkedCore'
+
+test 'wasm a word of data that names code holds the function\'s index in the table, and code that only dead data names has none'
+	var u = CodeUnit.new()
+	_ = markedUnit(u, addressBytes: wordBytes)
+	pushCodePointer(u.data, symbol: namedFunction)
+	wasmNamingFunction(u, symbol: unnamedFunction, signature: routineSignature(), codeNames: StringArray.create(0))
 	let dead = u.data.startPiece(false)
 	pushCodePointer(u.data, symbol: unnamedFunction)
 	u.dataSymbols.push(SymbolDef.make(otherCodeWord.clone(), offset: dead, instance: false))
-	let linked = linkedAlone(u, platform: ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi))
-	let core = readComponent(linked.image.file.clone()).coreModules.get(0).clone()
+	let core = linkedCore(u)
 	// The imports, the entry and the allocator come before the function, and the one that dead data names is not linked.
 	let index = target.sum(wasiImportCount, b: 2)
 	let marker = findWord(core, word: wasmCodeMarker, label: "the marker")
@@ -496,6 +538,21 @@ test 'wasm a word of data that names code holds the function\'s index in the tab
 	pushPaddedLeb(taken, v: index)
 	if not Hex.encode(core).contains("42{Hex.encode(taken)}1a") then panic("the code does not take the function's index {index} for its address")
 end 'wasm a word of data that names code holds the function\'s index in the table, and code that only dead data names has none'
+
+test 'wasm the words of data that name code and data are written in the bytes of an address'
+	var u = CodeUnit.new()
+	let at = markedUnit(u, addressBytes: 4)
+	pushCodePointer(u.data, symbol: namedFunction)
+	pushPointer(u.data, address: at, addend: 0)
+	target.pushU64(u.data.bytes, v: ir.bitsOfWord(wasmCodeMarker))
+	let core = linkedCore(u)
+	let marker = findWord(core, word: wasmCodeMarker, label: "the marker")
+	let words = target.sum(marker, b: wordBytes)
+	expectValue(target.readLittle(core, at: words, width: 4), expected: target.sum(wasiImportCount, b: 2), label: "the function's index")
+	// The data starts at wasmDataBase, and the marker is its first word, so its address is that base.
+	expectValue(target.readLittle(core, at: target.sum(words, b: 4), width: 4), expected: wasmDataBase, label: "the data's address")
+	expectValue(target.readLittle(core, at: target.sum(words, b: wordBytes), width: wordBytes), expected: ir.bitsOfWord(wasmCodeMarker), label: "the word past them")
+end 'wasm the words of data that name code and data are written in the bytes of an address'
 
 // The checker refuses the call before a link, so only a unit made by hand reaches the link with one.
 test 'wasm a link whose code reaches a runtime entry that the target lacks is refused, naming the entry'
@@ -507,3 +564,570 @@ test 'wasm a link whose code reaches a runtime entry that the target lacks is re
 	u.asm.ret()
 	expectRefused(u, platform: ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi), refusal: "'{entry}' reaches the runtime entry 'rt.os.processId', which the runtime of the target has no implementation of")
 end 'wasm a link whose code reaches a runtime entry that the target lacks is refused, naming the entry'
+
+// The code of a function run over a linear memory as large as wasm32 addresses, of which only what is written is held: an access
+// reaches the bytes from its i32 address plus the offset of its memory argument on, which wraps nowhere, and traps past the end.
+
+// memoryEnd is the first address past a linear memory of wasm32 at its largest.
+let memoryEnd = 4294967296 as Count
+
+// i32Values is how many values an i32 takes, by which a negative one and a wrapped one are read without a sign.
+let i32Values = 4294967296 as Count
+
+enum MemoryFault implements Error
+	pastTheEnd
+end 'MemoryFault'
+
+// Instruction is an opcode of a body and its immediate: a local's or a constant's value, or the offset of an access of memory.
+type Instruction
+	var code as Count
+	var immediate as FullRangeInt
+
+	static function make(code Count, immediate FullRangeInt) returns Instruction
+		return Instruction{code: code, immediate: immediate}
+	end 'make'
+end 'Instruction'
+
+typealias Instructions = Array with Instruction
+
+typealias Counts = Array with Count
+
+// readSlebAt is the signed LEB128 at a place, and the place past it.
+function readSlebAt(code ByteArray, at Count) returns (FullRangeInt, Count)
+	var value = 0 as FullRangeInt
+	var shift = 0 as Count
+	var next = at
+	while true 'digits'
+		let digit = codeByte(code, at: next)
+		next = target.sum(next, b: 1)
+		value = value or (try ((digit and 127) as FullRangeInt) shl shift otherwise panic("a LEB128 past a word"))
+		shift = target.sum(shift, b: 7)
+		if (digit and 128) == 0 'last'
+			if (digit and 64) != 0 and shift < 64 then value = value or ((-1 as FullRangeInt) shl shift)
+			return (value, next)
+		end 'last'
+	end 'digits'
+end 'readSlebAt'
+
+// memOpAt is the access of memory of an opcode.
+function memOpAt(code Count) returns WasmMemOp throws MemoryFault
+	for op in WasmMemOp.allCases 'accesses'
+		if memOpcode(op) == code then return op
+	end 'accesses'
+	throw MemoryFault.pastTheEnd
+end 'memOpAt'
+
+// holdsImmediate is whether an opcode is one of the three of a local, which lie in a row.
+function holdsImmediate(code Count) returns bool
+	return code >= opLocalGet and code <= opLocalTee
+end 'holdsImmediate'
+
+// instructionsOf is a straight-line body as its instructions, which panics on one that the reader below does not run.
+function instructionsOf(code ByteArray) returns Instructions
+	var found = Instructions.create(0)
+	var at = 0 as Count
+	while at < code.count() 'instructions'
+		let op = codeByte(code, at: at)
+		at = target.sum(at, b: 1)
+		if holdsImmediate(op) 'local'
+			found.push(Instruction.make(op, immediate: fullOf(readUlebAt(code, at: at))))
+			at = target.sum(at, b: ulebLength(readUlebAt(code, at: at)))
+			continue 'instructions'
+		end 'local'
+		if op == opI32Const or op == opI64Const 'constant'
+			let (value, next) = readSlebAt(code, at: at)
+			found.push(Instruction.make(op, immediate: value))
+			at = next
+			continue 'instructions'
+		end 'constant'
+		if not isAccess(op) 'plain'
+			found.push(Instruction.make(op, immediate: 0))
+			continue 'instructions'
+		end 'plain'
+		at = target.sum(at, b: 1)
+		let offset = readUlebAt(code, at: at)
+		found.push(Instruction.make(op, immediate: fullOf(offset)))
+		at = target.sum(at, b: ulebLength(offset))
+	end 'instructions'
+	return found
+end 'instructionsOf'
+
+function isAccess(code Count) returns bool
+	let op = try memOpAt(code) otherwise return false
+	return memOpcode(op) == code
+end 'isAccess'
+
+// WasmMachine is the locals, the stack and the memory of a run of a body.
+type WasmMachine
+	var places as Counts
+	var bytes as Counts
+	var locals as Counts
+	var stack as Counts
+
+	static function make(consumes arguments Counts) returns WasmMachine
+		return WasmMachine{places: Counts.create(0), bytes: Counts.create(0), locals: arguments, stack: Counts.create(0)}
+	end 'make'
+
+	function byteAt(at Count) returns Count
+		for i in 0 upto places.count() 'written'
+			if places.get(i) == at then return try bytes.get(i) otherwise panic("a byte of no place")
+		end 'written'
+		return 0
+	end 'byteAt'
+
+	function load(at Count, width Count) returns Count throws MemoryFault
+		if target.sum(at, b: width) > memoryEnd then throw MemoryFault.pastTheEnd
+		var value = 0 as Count
+		for i in 0 upto width 'bytes'
+			value = value or (try self.byteAt(target.sum(at, b: i)) shl target.product(i, b: 8) otherwise panic("a load past a word"))
+		end 'bytes'
+		return value
+	end 'load'
+
+	function store(mutates self, at Count, width Count, value Count) throws MemoryFault
+		if target.sum(at, b: width) > memoryEnd then throw MemoryFault.pastTheEnd
+		for i in 0 upto width 'bytes'
+			places.insert(0, value: target.sum(at, b: i))
+			bytes.insert(0, value: (value shr target.product(i, b: 8)) and 255)
+		end 'bytes'
+	end 'store'
+
+	function pop(mutates self) returns Count
+		return try stack.pop() otherwise panic("a body that takes more than it has")
+	end 'pop'
+
+	function local(at Count) returns Count
+		return try locals.get(at) otherwise 0
+	end 'local'
+
+	function setLocal(mutates self, at Count, value Count)
+		while locals.count() <= at 'grow'
+			locals.push(0)
+		end 'grow'
+		locals.set(at, value: value)
+	end 'setLocal'
+
+	// run runs a body up to its return, and gives what it leaves.
+	function run(mutates self, body Instructions) returns Counts throws MemoryFault
+		for x in body 'instructions'
+			if x.code == opReturn then break 'instructions'
+			try self.step(x)
+		end 'instructions'
+		return stack.clone()
+	end 'run'
+
+	function step(mutates self, x Instruction) throws MemoryFault
+		if holdsImmediate(x.code) 'local'
+			let at = try x.immediate as Count otherwise panic("a local of no number")
+			if x.code == opLocalGet 'get'
+				stack.push(self.local(at))
+				return
+			end 'get'
+			let value = self.pop()
+			self.setLocal(at, value: value)
+			if x.code == opLocalTee then stack.push(value)
+			return
+		end 'local'
+		if x.code == opI32Const or x.code == opI64Const 'constant'
+			let bits = ir.bitsOfWord(x.immediate as ir.Word)
+			stack.push(bits mod i32Values if x.code == opI32Const else bits)
+			return
+		end 'constant'
+		if x.code == opI32WrapI64 or x.code == opI64ExtendI32U 'width'
+			let narrowed = self.pop() mod i32Values
+			stack.push(narrowed)
+			return
+		end 'width'
+		if isAccess(x.code) 'access'
+			try self.access(x)
+			return
+		end 'access'
+		let right = self.pop()
+		let left = self.pop()
+		stack.push(combined(x.code, left: left, right: right))
+	end 'step'
+
+	function access(mutates self, x Instruction) throws MemoryFault
+		let op = try memOpAt(x.code)
+		let width = try (1 as Count) shl memAlign(op) otherwise panic("an access past a word")
+		let offset = try x.immediate as Count otherwise panic("an offset below 0")
+		match op 'op'
+			i32Load or
+			i64Load or
+			i32Load8U or
+			i64Load8U or
+			i64Load32U then try self.read(offset, width: width)
+			i32Store or
+			i64Store or
+			i32Store8 or
+			i64Store8 then try self.write(offset, width: width)
+			f32Load or
+			f64Load or
+			i32Load16U or
+			i64Load16U or
+			i64Load8S or
+			i64Load16S or
+			i64Load32S or
+			f32Store or
+			f64Store or
+			i32Store16 or
+			i64Store16 or
+			i64Store32 panic("the reader runs no {op.name}")
+		end 'op'
+	end 'access'
+
+	// read pops an address and pushes what lies offset bytes past it, and write pops a value and an address and stores it there.
+	function read(mutates self, offset Count, width Count) throws MemoryFault
+		let at = target.sum(self.pop(), b: offset)
+		let value = try self.load(at, width: width)
+		stack.push(value)
+	end 'read'
+
+	function write(mutates self, offset Count, width Count) throws MemoryFault
+		let value = self.pop()
+		let at = target.sum(self.pop(), b: offset)
+		try self.store(at, width: width, value: value)
+	end 'write'
+end 'WasmMachine'
+
+// combined is what an operation of two words gives.
+function combined(code Count, left Count, right Count) returns Count
+	if code == opI32Add then return target.sum(left, b: right) mod i32Values
+	if code == opI64Add then return ir.wrapAdd(left, b: right)
+	if code == opI64Sub then return ir.wrapSub(left, b: right)
+	if code == opI64And then return left and right
+	if code == opI64Or then return left or right
+	if code == opI64Shl then return try left shl right otherwise panic("a shift past a word")
+	if code == opI64Mul then return target.product(left, b: right)
+	panic("the reader runs no opcode {code}")
+end 'combined'
+
+// referenceDecl declares a function of the module that takes a value of each type of params and gives one of result.
+function referenceDecl(mutates p ast.Project, name String, params ast.TypeIDList, result ast.TypeID) returns ast.FuncID
+	var entry = ir.interpEntry(p, name: name, convs: ir.ConvList.create(0))
+	for (i, t) in params.enumerated() 'params'
+		ir.lets(entry, name: "p{i}", t: t)
+	end 'params'
+	entry.retTy = result
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'referenceDecl'
+
+// narrowPlace is the place in raw memory of a reference of four bytes made as form.
+function narrowPlace(form ir.RegForm) returns ir.Placed
+	return ir.rawForm(form, addressBytes: 4)
+end 'narrowPlace'
+
+// loadedNarrow is the word of the form that a box holds at an offset in four bytes.
+function loadedNarrow(mutates b ir.FnBuilder, box ir.Reg, offset Count, form ir.RegForm) returns ir.Reg
+	let word = b.f.newFormReg(form)
+	b.emit(ir.newLoadField(word, obj: box, offset: offset, place: narrowPlace(form)))
+	return word
+end 'loadedNarrow'
+
+// builderOverBox is a builder of the function named name of paramCount parameters, and its first, a box.
+function builderOverBox(decl ast.FuncID, name String, paramCount Count) returns (ir.FnBuilder, ir.Reg)
+	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: paramCount)
+	let box = b.loadedParam(0, form: ir.RegForm.managed)
+	return (b, box)
+end 'builderOverBox'
+
+// exchangeAdjacent stores each of the two references of a box into the place of the other, and gives the first.
+function exchangeAdjacent(decl ast.FuncID) returns ir.IrFunction
+	var (b, box) = builderOverBox(decl, name: "exchange", paramCount: 1)
+	let place = narrowPlace(ir.RegForm.managed)
+	let first = loadedNarrow(b, box: box, offset: 0, form: ir.RegForm.managed)
+	let second = loadedNarrow(b, box: box, offset: 4, form: ir.RegForm.managed)
+	b.emit(ir.newStoreField(box, offset: 0, src: second, borrow: false, place: place))
+	b.emit(ir.newStoreField(box, offset: 4, src: first, borrow: false, place: place))
+	b.finishReturning(first)
+	return b.f
+end 'exchangeAdjacent'
+
+// boxAt is where the box of a body that is run lies.
+let boxAt = 64 as Count
+
+// ranOverBox is the machine and what body leaves when it is run on a box whose words of four bytes, from its start, are words.
+function ranOverBox(body Instructions, words Counts) returns (WasmMachine, String)
+	var machine = WasmMachine.make(Counts from [boxAt])
+	for (i, word) in words.enumerated() 'words'
+		stored(machine, at: target.sum(boxAt, b: target.product(i as Count, b: 4)), width: 4, value: word)
+	end 'words'
+	let left = ranAt(machine, body: body)
+	return (machine, left)
+end 'ranOverBox'
+
+// referenceElement gives the reference at an index of an array of references.
+function referenceElement(decl ast.FuncID) returns ir.IrFunction
+	var (b, box) = builderOverBox(decl, name: "element", paramCount: 2)
+	let index = b.loadedParam(1)
+	let data = loadedNarrow(b, box: box, offset: ast.arrayDataOffset, form: ir.RegForm.address)
+	let at = b.address()
+	b.emit(ir.newElemAddrAt(at, data: data, index: index, stride: 4, disp: ir.noDisplacement, units: false))
+	let element = b.f.newFormReg(ir.RegForm.managed)
+	b.emit(ir.newLoadAt(element, addr: at, filled: false, place: narrowPlace(ir.RegForm.managed)))
+	b.finishReturning(element)
+	return b.f
+end 'referenceElement'
+
+// byteAt gives the byte offset bytes into a box.
+function byteAt(decl ast.FuncID, offset Count) returns ir.IrFunction
+	var (b, box) = builderOverBox(decl, name: "byteAt", paramCount: 1)
+	let read = b.reg()
+	b.emit(ir.newLoadField(read, obj: box, offset: offset, place: ir.rawScalar(1)))
+	b.finishReturning(read)
+	return b.f
+end 'byteAt'
+
+// tagSeven makes the tagged word of the greatest key of the reference at the start of a box, and stores it, its tag and the
+// reference that it gives back.
+function tagSeven(decl ast.FuncID) returns ir.IrFunction
+	var (b, box) = builderOverBox(decl, name: "tagSeven", paramCount: 1)
+	let reference = loadedNarrow(b, box: box, offset: 0, form: ir.RegForm.managed)
+	let tagged = b.f.newFormReg(ir.RegForm.tagged)
+	b.emit(ir.newTagWord(tagged, payload: reference, key: 7))
+	let tag = b.reg()
+	b.emit(ir.newWordTag(tag, word: tagged))
+	let back = b.f.newFormReg(ir.RegForm.managed)
+	b.emit(ir.newUntagWord(back, word: tagged, key: 7))
+	b.emit(ir.newStoreField(box, offset: 4, src: tagged, borrow: false, place: narrowPlace(ir.RegForm.tagged)))
+	b.emit(ir.newStoreField(box, offset: 8, src: tag, borrow: false, place: ir.rawScalar(wordBytes)))
+	b.emit(ir.newStoreField(box, offset: 16, src: back, borrow: false, place: narrowPlace(ir.RegForm.managed)))
+	b.finishReturning(back)
+	return b.f
+end 'tagSeven'
+
+// compiled is the instructions of the one function of the unit of f, and its type's parameters and first result.
+function compiled(mutates p ast.Project, consumes f ir.IrFunction) returns (Instructions, String)
+	let u = unitOf(p, f: f)
+	let signature = signatureOf(u, at: 0)
+	let words = WasmWords.of(4)
+	var types = ""
+	for t in words.types(signature.params.clone()) 'params'
+		types = "{types}{t.name} "
+	end 'params'
+	let results = words.types(signature.results())
+	return (instructionsOf(u.asm.code), "{types}-> {(try results.get(0) otherwise panic("no result")).name}")
+end 'compiled'
+
+typealias ReferenceBuild = function(ast.FuncID) returns ir.IrFunction
+
+// compiledOverArray is compiled of what build makes of a declaration named name, which takes an array of references, then a
+// number where indexed says, and gives a reference where givesReference says and else a number.
+function compiledOverArray(name String, indexed bool, givesReference bool, build ReferenceBuild) returns (Instructions, String)
+	var p = wasmProject()
+	let array = ir.arrayType(p, element: p.builtins.countTy)
+	var params = ast.TypeIDList from [array]
+	if indexed then params.push(p.builtins.countTy)
+	let id = referenceDecl(p, name: name, params: params, result: array if givesReference else p.builtins.countTy)
+	return compiled(p, f: build(id))
+end 'compiledOverArray'
+
+// accessesOf are the accesses of memory of a body, each by its name and its offset.
+function accessesOf(body Instructions) returns String
+	var found = ""
+	for x in body 'instructions'
+		let op = try memOpAt(x.code) otherwise continue 'instructions'
+		found = "{found}{op.name}+{x.immediate} "
+	end 'instructions'
+	return found
+end 'accessesOf'
+
+// expectNoWidthChange holds a body to wrapping and widening nothing.
+function expectNoWidthChange(body Instructions, label String)
+	for x in body 'instructions'
+		if x.code == opI32WrapI64 or x.code == opI64ExtendI32U or x.code == opI64ExtendI32S then panic("{label}: a word is wrapped or widened")
+	end 'instructions'
+end 'expectNoWidthChange'
+
+// ranAt is what body leaves when it is run with arguments over a memory of machine, or that it traps.
+function ranAt(mutates machine WasmMachine, body Instructions) returns String
+	let left = try machine.run(body) otherwise return "traps"
+	var said = ""
+	for value in left 'results'
+		said = "{said}{value} "
+	end 'results'
+	return said
+end 'ranAt'
+
+function stored(mutates machine WasmMachine, at Count, width Count, value Count)
+	try machine.store(at, width: width, value: value) otherwise panic("a store past the end")
+end 'stored'
+
+function loaded(machine WasmMachine, at Count, width Count) returns Count
+	return try machine.load(at, width: width) otherwise panic("a load past the end")
+end 'loaded'
+
+test 'wasm two adjacent references are moved four bytes apart as i32, and nothing wraps or widens an address'
+	let (body, signature) = compiledOverArray("exchange", indexed: false, givesReference: true, build: function(id ast.FuncID) gives exchangeAdjacent(id))
+	expectWasmEqual(signature, expected: "i32 -> i32", label: "the type of a function of a reference that gives one")
+	expectWasmEqual(accessesOf(body), expected: "i32Load+0 i32Load+4 i32Store+0 i32Store+4 ", label: "the accesses")
+	expectNoWidthChange(body, label: "two references")
+	let (machine, left) = ranOverBox(body, words: Counts from [2147483664, 4294967288])
+	expectWasmEqual(left, expected: "2147483664 0 ", label: "the first reference, whose high bit is kept")
+	expectWasmEqual("{loaded(machine, at: 64, width: 4)} {loaded(machine, at: 68, width: 4)}", expected: "4294967288 2147483664", label: "the two places")
+end 'wasm two adjacent references are moved four bytes apart as i32, and nothing wraps or widens an address'
+
+test 'wasm an element of an array of references lies four bytes past the one before it, up to the last word of memory'
+	let (body, signature) = compiledOverArray("element", indexed: true, givesReference: true, build: function(id ast.FuncID) gives referenceElement(id))
+	expectWasmEqual(signature, expected: "i32 i64 -> i32", label: "the type of a function of a reference and a number")
+	expectWasmEqual(accessesOf(body), expected: "i32Load+16 i32Load+0 ", label: "the buffer's address and the element")
+	var machine = WasmMachine.make(Counts from [64, 3])
+	stored(machine, at: 80, width: 4, value: 4294967280)
+	stored(machine, at: 4294967292, width: 4, value: 4294967288)
+	expectWasmEqual(ranAt(machine, body: body), expected: "4294967288 0 ", label: "the element that ends where memory does")
+end 'wasm an element of an array of references lies four bytes past the one before it, up to the last word of memory'
+
+test 'wasm an access reaches the last byte of memory and traps one past it, with no wrap of its address'
+	let (atZero, _) = compiledOverArray("last", indexed: false, givesReference: false, build: function(id ast.FuncID) gives byteAt(id, offset: 0))
+	let (atOne, _) = compiledOverArray("past", indexed: false, givesReference: false, build: function(id ast.FuncID) gives byteAt(id, offset: 1))
+	var last = WasmMachine.make(Counts from [4294967295])
+	stored(last, at: 4294967295, width: 1, value: 7)
+	expectWasmEqual(ranAt(last, body: atZero), expected: "7 0 ", label: "the last byte")
+	var past = WasmMachine.make(Counts from [4294967295])
+	stored(past, at: 0, width: 1, value: 9)
+	expectWasmEqual(ranAt(past, body: atOne), expected: "traps", label: "the byte past the last, which an address that wrapped would find at 0")
+end 'wasm an access reaches the last byte of memory and traps one past it, with no wrap of its address'
+
+test 'wasm a tagged word of the greatest key keeps its tag and gives its reference back'
+	let (body, _) = compiledOverArray("tagSeven", indexed: false, givesReference: true, build: function(id ast.FuncID) gives tagSeven(id))
+	let (machine, left) = ranOverBox(body, words: Counts from [4294967288])
+	expectWasmEqual(left, expected: "4294967288 0 ", label: "the reference given back")
+	expectValue(loaded(machine, at: 68, width: 4), expected: 4294967295, label: "the tagged word")
+	expectValue(loaded(machine, at: 72, width: 8), expected: 7, label: "its tag")
+	expectValue(loaded(machine, at: 80, width: 4), expected: 4294967288, label: "its reference")
+end 'wasm a tagged word of the greatest key keeps its tag and gives its reference back'
+
+// halfOfMemory is the least address whose high bit is set.
+let halfOfMemory = 2147483648 as Count
+
+test 'wasm a data address whose high bit is set is an i32.const of five bytes of signed LEB128'
+	var u = CodeUnit.new()
+	u.data.addressBytes = 4
+	u.beginSection(SectionKind.compiled)
+	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
+	u.beginWasmFunction(routineSignature())
+	wasmTake(u, kind: FixupKind.wasmIndex, symbol: wasmReallocSymbol)
+	var body = WasmBody.make()
+	let at = body.i32ConstPadded()
+	body.drop()
+	body.i64Const(0)
+	u.asm.addSymbolFixup(FixupKind.wasmAddress, at: target.sum(u.asm.pos(), b: at), symbol: codeWord, addend: halfOfMemory)
+	u.asm.code.append(body.bytes())
+	wasmNamingFunction(u, symbol: wasmReallocSymbol, signature: WasmSignature.make([asAddress, asNumber, asNumber, asNumber], first: asAddress), codeNames: StringArray.create(0))
+	_ = markedPiece(u)
+	let core = linkedCore(u)
+	// The datum is the first of the data, so its address is the base of the data, and the addend past it.
+	if not Hex.encode(core).contains("418088808078") then panic("the address {wasmDataBase + halfOfMemory} is no i32.const of five bytes of signed LEB128")
+end 'wasm a data address whose high bit is set is an i32.const of five bytes of signed LEB128'
+
+// calledThroughValue is main of a program that calls an area of its frame, as large as a closure's header, with a number. Nothing runs
+// it: no code word is written there.
+function calledThroughValue(decl ast.FuncID) returns ir.IrFunction
+	var builder = ir.Builder.new()
+	builder.start(decl, name: "", paramCount: 0 as Count)
+	var fn = ir.BpFn.of(builder, decl: decl)
+	let entry = fn.block()
+	let value = fn.b.f.newFormReg(ir.RegForm.managed)
+	let box = fn.b.f.newFrameBoxes(1)
+	fn.b.emit(entry, i: ir.newFrameArea(value, bytes: ast.closureCapturesOffset(4), box: box))
+	let argument = fn.konst(entry, value: 41)
+	let args = ir.regs1(argument)
+	let result = fn.b.f.newReg(ir.IrKind.kindScalar)
+	fn.callThrough(entry, target: value, args: args, dst: result)
+	fn.b.terminate(entry, t: ir.newRet(result))
+	return fn.b.clone().finish()
+end 'calledThroughValue'
+
+// ModuleParts is what of a core module the table's test reads: its function types, how many functions it has, and the payloads of its
+// table, element and code sections.
+type ModuleParts
+	var types as StringArray
+	var functions as Count
+	var tables as String
+	var elements as ByteArray
+	var code as ByteArray
+
+	static function read(core ByteArray) returns ModuleParts
+		var parts = ModuleParts{types: StringArray.create(0), functions: wasiImportCount, tables: "", elements: ByteArray.create(0), code: ByteArray.create(0)}
+		for section in sectionsOf(core) 'sections'
+			let id = section.id
+			if id == coreTypeSection then parts.types = functionTypes(section.payload)
+			if id == coreFunctionSection then parts.functions = target.sum(parts.functions, b: readUlebAt(section.payload, at: 0))
+			if id == coreTableSection then parts.tables = Hex.encode(section.payload)
+			if id == coreElementSection then parts.elements = section.payload.clone()
+			if id == coreCodeSection then parts.code = section.payload.clone()
+		end 'sections'
+		return parts
+	end 'read'
+end 'ModuleParts'
+
+let coreTypeSection = 1 as Count
+
+let coreFunctionSection = 3 as Count
+
+let coreTableSection = 4 as Count
+
+let coreElementSection = 9 as Count
+
+let coreCodeSection = 10 as Count
+
+// functionTypes are the function types of a type section, each as the hex of its parameters and of its results.
+function functionTypes(payload ByteArray) returns StringArray
+	var found = StringArray.create(0)
+	let count = readUlebAt(payload, at: 0)
+	var at = ulebLength(count)
+	for _ in 0 upto count 'types'
+		// The form of a function type, then its two vectors of one-byte value types.
+		let params = readUlebAt(payload, at: target.sum(at, b: 1))
+		let paramsFrom = target.sum(target.sum(at, b: 1), b: ulebLength(params))
+		let paramsTo = target.sum(paramsFrom, b: params)
+		let results = readUlebAt(payload, at: paramsTo)
+		let resultsFrom = target.sum(paramsTo, b: ulebLength(results))
+		at = target.sum(resultsFrom, b: results)
+		found.push("{Hex.encode(bytesFrom(payload.clone(), start: paramsFrom, until: paramsTo))}>{Hex.encode(bytesFrom(payload.clone(), start: resultsFrom, until: at))}")
+	end 'types'
+	return found
+end 'functionTypes'
+
+// callsThroughClosures is, for each call_indirect of a code section that follows a load of a closure's code word as an i32, the type
+// that it names.
+function callsThroughClosures(parts ModuleParts) returns StringArray
+	var found = StringArray.create(0)
+	var loaded = false
+	var at = 0 as Count
+	while target.sum(at, b: 3) <= parts.code.count() 'bytes'
+		let first = codeByte(parts.code, at: at)
+		if first == memOpcode(WasmMemOp.i32Load) and codeByte(parts.code, at: target.sum(at, b: 1)) == 2 and codeByte(parts.code, at: target.sum(at, b: 2)) == closureCodeOffset as Count then loaded = true
+		if loaded and first == opCallIndirect 'call'
+			let typeIndex = readUlebAt(parts.code, at: target.sum(at, b: 1))
+			found.push((try parts.types.get(typeIndex) otherwise panic("a call of a type the module has not")).clone())
+			loaded = false
+		end 'call'
+		at = target.sum(at, b: 1)
+	end 'bytes'
+	return found
+end 'callsThroughClosures'
+
+test 'wasm a call through a function value loads its code as an i32 and calls it through the table of every function'
+	var p = wasmProject()
+	let mainId = addFunction(p, name: "main", errTy: ast.noType)
+	let linked = linkIr(p, fns: ir.oneFunction(calledThroughValue(mainId)), entry: mainId, count: false)
+	let modules = readComponent(linked.image.file.clone()).coreModules.clone()
+	let parts = ModuleParts.read(try modules.get(0) otherwise panic("a component of no core module"))
+	// One table of funcref with a least size, of every function, which one segment fills from its start in their order.
+	expectWasmEqual(parts.tables, expected: "017000{ulebHex(parts.functions)}", label: "the table")
+	var segment = ByteArray.create(0)
+	pushUleb128(segment, v: 1)
+	pushUleb128(segment, v: 0)
+	segment.push(opI32Const as Byte)
+	segment.push(0 as Byte)
+	segment.push(opEnd as Byte)
+	pushUleb128(segment, v: parts.functions)
+	for i in 0 upto parts.functions 'functions'
+		pushUleb128(segment, v: i)
+	end 'functions'
+	expectWasmHex(parts.elements.clone(), expected: Hex.encode(segment), label: "the element segment")
+	// The call takes the closure, which an i32 carries, and a number.
+	let calls = callsThroughClosures(parts)
+	if not calls.contains("7f7e>7e7e") then panic("no call through a closure's code is of the type of a closure and a number: {calls.joined(separator: " ")}")
+end 'wasm a call through a function value loads its code as an i32 and calls it through the table of every function'

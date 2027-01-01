@@ -31,6 +31,7 @@ function rowEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'args'
 	if spans != 0 then given = spannedArgs(l, p: p, ms: ms, c: c, args: given, reads: spans)
 	words.append(given)
+	words = recordWords(l, p: p, symbol: symbol, args: words)
 	let site = siteOf(l, p: p, node: c.node)
 	let d = match result 'result'
 		entryResultNone gives noReg
@@ -46,6 +47,19 @@ function rowEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'plain'
 	return d
 end 'rowEntry'
+
+// recordWords are the arguments args of a built-in's call of an entry, with the address that each is where the library keeps that of a record of
+// the runtime as a Count, as a log sink's id is.
+function recordWords(mutates l Lowerer, p ast.Project, symbol Rt, args RegList) returns RegList
+	let passed = rtPassed(symbol)
+	var words = RegList.create(0)
+	for i in 0 upto args.count() 'args'
+		let r = args.get(i)
+		let isRecord = i < passed.count() and passed.get(i) == Representation.dataAddress and l.b.f.holdsAt(r) == Representation.word
+		words.push(addressOfNumber(l, p: p, bits: r) if isRecord else r)
+	end 'args'
+	return words
+end 'recordWords'
 
 // argAt is the register of the argument of an intrinsic's call at index, which its row says it has.
 function argAt(args RegList, index Count) returns Reg
@@ -582,10 +596,8 @@ function builtinCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	// The primitive has the arguments now, and drops what it was given itself when it fails, as a callee does.
 	popPending(l, n: mark)
 	fillPlaces(l, p: p, ms: ms, mark: places)
-	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, receiver: receiver, args: args)
-	// A row of the runtime's typed words shares its lowering with the row of numbers beside it, and gives what its type says.
-	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).retTy
-	if declared != ast.noType and ast.isRawWordType(ms.types, reads: p.types, t: declared) then l.b.f.remake(result, form: formOfType(p, ms: ms, t: declared))
+	let lowered = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, receiver: receiver, args: args)
+	let result = asDeclared(l, p: p, ms: ms, c: c, result: lowered)
 	writeBack(l, p: p, ms: ms, mark: places)
 	return result
 end 'builtinCall'

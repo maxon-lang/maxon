@@ -1,0 +1,183 @@
+// Where the code of wasm32 keeps an address in the four bytes of its pointer, the verifier's rules of places, of addresses and of what
+// registers hold take an address, a tagged reference and a reference to code in those bytes, and each rule still holds what it held
+// where an address takes a word.
+
+// LayoutWidth is a layout and the bytes that it keeps an address in on wasm32.
+typealias LayoutWidth = (ast.LayoutPurpose, Count)
+
+function layoutWidths() returns Array with LayoutWidth
+	return [(ast.LayoutPurpose.current, 8), (ast.LayoutPurpose.proposed, 4)]
+end 'layoutWidths'
+
+// Referring is a project of wasm32 with an array, a record of two of those and a record of one between two numbers, and the
+// function main being built.
+type Referring
+	var p as ast.Project
+	var numbers as ast.TypeID
+	var two as ast.TypeID
+	var between as ast.TypeID
+	var fn as BpFn
+	var entry as BlockID
+
+	static function make(purpose ast.LayoutPurpose) returns Self
+		var p = wasmProject(purpose)
+		let count = p.builtins.countTy
+		let numbers = arrayType(p, element: count)
+		let two = plainRecord(p, name: "Two", fields: ast.TypeIDList from [numbers, numbers])
+		let between = plainRecord(p, name: "Between", fields: ast.TypeIDList from [count, numbers, count])
+		var fn = BpFn.new(p)
+		let entry = fn.block()
+		return Self{p: p, numbers: numbers, two: two, between: between, fn: fn, entry: entry}
+	end 'make'
+
+	// offsets are where the parts of a box of the type owner lie.
+	function offsets(mutates self, owner ast.TypeID) returns String
+		var found = ast.LayoutOffsets.create(0)
+		var lent = ast.lendProject(p)
+		ast.emittedPlaces(p, tt: lent.types, t: owner, run: ast.ContentRun.parts, places: found)
+		ast.giveBack(p, ms: lent)
+		var text = ""
+		for i in 0 upto fieldsOf(ast.TypeSlot.none(), reads: p.types, owner: owner) 'parts'
+			text = "{text} {table.itemAt(found, at: i)}"
+		end 'parts'
+		return text
+	end 'offsets'
+
+	// reference is the access of the reference that the field at index of Two is.
+	function reference(mutates self, index Count) returns Placed
+		let place = StoragePlace.make(StoragePlaceKind.part, owner: two, holding: ast.HoldingKind.box, index: index)
+		return placedAt(fn.b.placeNumber(place), access: referenceAccess(p))
+	end 'reference'
+
+	function box(mutates self) returns Reg
+		return fn.allocated(entry, bytes: 16, ty: two)
+	end 'box'
+
+	function managed(mutates self) returns Reg
+		return fn.nothing(entry, form: RegForm.managed)
+	end 'managed'
+
+	// slotAddress is the address of a new slot that holds a reference.
+	function slotAddress(mutates self) returns Reg
+		let address = fn.b.f.newAddress()
+		let slot = fn.b.f.newSlot(IrKind.kindManaged)
+		let value = self.managed()
+		fn.b.emit(entry, i: newStoreSlot(slot, src: value, borrow: false))
+		fn.b.emit(entry, i: newSlotAddr(address, slot: slot))
+		return address
+	end 'slotAddress'
+
+	function problems(mutates self) returns ast.StringList
+		fn.returnsConstant(entry, value: 0)
+		return bpProblems(p, f: fn.b.clone().finish())
+	end 'problems'
+
+	function accepted(mutates self, label String)
+		let found = self.problems()
+		if not found.isEmpty() then panic("{label}: the verifier refuses {found.get(0)}")
+	end 'accepted'
+
+	function refused(mutates self, label String, fragment String)
+		expectProblem(self.problems(), label: label, fragment: fragment)
+	end 'refused'
+end 'Referring'
+
+test 'two references side by side lie as many bytes apart as an address takes, and each is read and written there'
+	for (purpose, bytes) in layoutWidths() 'layouts'
+		var t = Referring.make(purpose)
+		table.assertEqStr(t.offsets(t.two), expected: " 0 {bytes}", label: "a record of two references, laid out as {purpose.name}")
+		table.assertEqStr(t.offsets(t.between), expected: " 0 8 16", label: "a reference between two numbers, laid out as {purpose.name}")
+		let box = t.box()
+		for (index, offset) in [(0 as Count, 0 as Count), (1 as Count, bytes)] 'fields'
+			let into = t.fn.b.f.newReg(IrKind.kindManaged)
+			let place = t.reference(index)
+			t.fn.b.emit(t.entry, i: newLoadField(into, obj: box, offset: offset, place: place))
+			let value = t.managed()
+			t.fn.b.emit(t.entry, i: newStoreField(box, offset: offset, src: value, borrow: false, place: place))
+		end 'fields'
+		t.accepted("two references, laid out as {purpose.name}")
+	end 'layouts'
+end 'two references side by side lie as many bytes apart as an address takes, and each is read and written there'
+
+test 'a store of a word over a reference of four bytes is refused'
+	for (purpose, bytes) in layoutWidths() 'layouts'
+		let isNarrow = bytes < wordBytes
+		var raw = Referring.make(purpose)
+		let rawBoxed = raw.box()
+		let value = raw.managed()
+		raw.fn.b.emit(raw.entry, i: newStoreField(rawBoxed, offset: 0, src: value, borrow: false, place: rawWordAccessOf(IrKind.kindManaged)))
+		var through = Referring.make(purpose)
+		let throughBoxed = through.box()
+		let address = through.fn.b.f.newAddress()
+		let first = through.reference(0)
+		through.fn.b.emit(through.entry, i: newFieldAddr(address, obj: throughBoxed, offset: 0, place: first))
+		let number = through.fn.konst(through.entry, value: 0)
+		through.fn.b.emit(through.entry, i: newStoreAt(address, src: number, place: rawScalar(wordBytes)))
+		var typed = Referring.make(purpose)
+		let typedBoxed = typed.box()
+		// A number's register moves a word, so that the access is held to the part alone.
+		let stored = typed.fn.konst(typed.entry, value: 0) if isNarrow else typed.managed()
+		let place = StoragePlace.make(StoragePlaceKind.part, owner: typed.two, holding: ast.HoldingKind.box, index: 0)
+		let wide = placedAt(typed.fn.b.placeNumber(place), access: accessWith(wordBytes, signed: false, what: Representation.dataAddress))
+		typed.fn.b.emit(typed.entry, i: newStoreField(typedBoxed, offset: 0, src: stored, borrow: false, place: wide))
+		if isNarrow 'narrow'
+			raw.refused("a reference stored raw as a word", fragment: "moves 4 bytes, and its access says of 8 bytes as dataAddress")
+			through.refused("a word stored through a reference's address", fragment: "moves u64 at 0 of an address of u32")
+			typed.refused("a reference stored as a word", fragment: "has the access of 8 bytes as dataAddress of part 0 of Two, which its layout keeps as of 4 bytes as dataAddress")
+		end 'narrow' else 'word'
+			raw.accepted("a reference stored raw where it takes a word")
+			through.accepted("a word stored through a reference's address where it takes a word")
+			typed.accepted("a reference stored where it takes a word")
+		end 'word'
+	end 'layouts'
+end 'a store of a word over a reference of four bytes is refused'
+
+test 'an element that takes the bytes of an address is read as an address'
+	for (purpose, bytes) in layoutWidths() 'layouts'
+		var t = Referring.make(purpose)
+		let data = t.fn.b.f.newAddress()
+		t.fn.b.emit(t.entry, i: newConst(data, value: 0))
+		let index = t.fn.konst(t.entry, value: 0)
+		let into = t.fn.b.f.newReg(IrKind.kindManaged)
+		let place = t.fn.b.placeNumber(StoragePlace.make(StoragePlaceKind.whole, owner: t.numbers, holding: ast.HoldingKind.box))
+		t.fn.b.emit(t.entry, i: newElemAt(into, data: data, index: index, shift: elementShiftOf(bytes), disp: noDisplacement, filled: false, signed: false, place: place))
+		t.accepted("an element of {bytes} bytes, laid out as {purpose.name}")
+	end 'layouts'
+end 'an element that takes the bytes of an address is read as an address'
+
+test 'the box of a body takes a reference in the bytes of an address'
+	for (purpose, bytes) in layoutWidths() 'layouts'
+		var p = wasmProject(purpose)
+		let held = ast.HeldPartList from [wholePart(RegForm.managed), wholePart(RegForm.managed)]
+		let box = ast.emittedBodyLayout(p, tt: ast.TypeSlot.none(), box: ast.BodyBox.environment, held: held)
+		// The layout of whole words gives each value of the box a slot of 16 bytes, whatever it takes.
+		let offset = 16 as Count if purpose == ast.LayoutPurpose.current else bytes
+		table.assertEqStr("{box.partAt(1).offset} {box.partAt(1).bytes}", expected: "{offset} {bytes}", label: "the second reference of a box, laid out as {purpose.name}")
+		let none = ast.BodyLayout.make(ast.LaidParts.create(0), bytes: 0)
+		let references = readerOf(p, kind: StoragePlaceKind.environment, held: held, reads: none, laid: box)
+		let filled = holderProblems(p, body: references.clone(), kinds: [IrKind.kindManaged, IrKind.kindManaged])
+		if not filled.isEmpty() then panic("a box of references laid out as {purpose.name}: the verifier refuses {filled.get(0)}")
+		let numbered = holderProblems(p, body: references, kinds: [IrKind.kindManaged, IrKind.kindScalar])
+		expectProblem(numbered, label: "a number for a reference laid out as {purpose.name}", fragment: "for value 1 of its body's box")
+	end 'layouts'
+end 'the box of a body takes a reference in the bytes of an address'
+
+test 'a slot of a reference is read and written through its address in the bytes of an address'
+	for (purpose, bytes) in layoutWidths() 'layouts'
+		var t = Referring.make(purpose)
+		let address = t.slotAddress()
+		let place = t.fn.b.placeNumber(StoragePlace.make(StoragePlaceKind.whole, owner: t.numbers, holding: ast.HoldingKind.box))
+		let into = t.fn.b.f.newReg(IrKind.kindManaged)
+		t.fn.b.emit(t.entry, i: newLoadAt(into, addr: address, filled: false, place: placedAt(place, access: referenceAccess(t.p))))
+		t.accepted("a slot of a reference, laid out as {purpose.name}")
+		var over = Referring.make(purpose)
+		let overAddress = over.slotAddress()
+		let number = over.fn.konst(over.entry, value: 0)
+		over.fn.b.emit(over.entry, i: newStoreAt(overAddress, src: number, place: rawScalar(wordBytes)))
+		if bytes < wordBytes 'narrow'
+			over.refused("a word stored over a slot of a reference", fragment: "reaches 8 bytes of slot 0, which has 4")
+		end 'narrow' else 'word'
+			over.accepted("a word stored over a slot of a word")
+		end 'word'
+	end 'layouts'
+end 'a slot of a reference is read and written through its address in the bytes of an address'

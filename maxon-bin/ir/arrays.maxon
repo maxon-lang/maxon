@@ -102,8 +102,8 @@ function elementBytes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'elementBytes'
 
 // ElementRoom is which entries make and give up the room of an array's elements: a byte's, a word's, a String's, a record's
-// of whole words, or those that take the element's bytes, for a scalar held as a word in under a word's bytes (sizedWord)
-// and for a record of no whole words (sizedRecord), which write no byte beside an element.
+// of whole words, or those that take the element's bytes, for a number or a reference held as one value in under a word's
+// bytes (sizedWord) and for a record of no whole words (sizedRecord), which write no byte beside an element.
 enum ElementRoom
 	byte
 	word
@@ -272,10 +272,10 @@ function arrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return match roomOf(p, ms: ms, box: box) 'room'
 		byte gives accessEntry(l, p: p, site: box.site, symbol: Rt.rtBytesRemove, kind: IrKind.kindScalar, args: argsOf2(arr, b: index), checked: checked)
 		record or
-		sizedRecord gives removeFound(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, scalar: false)
+		sizedRecord gives removeFound(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, isOneValue: false)
 		string gives removeString(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 		word gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		sizedWord gives removeFound(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, scalar: true)
+		sizedWord gives removeFound(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, isOneValue: true)
 	end 'room'
 end 'arrayRemove'
 
@@ -318,23 +318,24 @@ function elementOfWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'form'
 end 'elementOfWord'
 
-// popSized moves the last element, at last, of an array of elements in under a word out: its value is read, and the length is one less.
+// popSized moves the last value, at last, of an array of values in under a word out: it is taken from its place, and the length is one
+// less.
 function popSized(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, last Reg, checked bool) returns Reg
 	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
-	let d = takenForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
+	let d = movedForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayShrink, args: argsOf2(arr, b: last))
 	return d
 end 'popSized'
 
 // removeFound moves out the element at index of an array whose elements are found by their bytes, a record's words to a
-// frame area of its own and one of under a word by its value, and closes its room.
-function removeFound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool, scalar bool) returns Reg
+// frame area of its own and any other by its value, and closes its room.
+function removeFound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool, isOneValue bool) returns Reg
 	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	let at = accessEntry(l, p: p, site: box.site, symbol: Rt.rtRecsElem, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes), checked: checked)
 	var d as Reg
-	if scalar 'value'
+	if isOneValue 'value'
 		let elem = arrayElem(p, ms: ms, box: box)
-		d = takenForm(l, p: p, ms: ms, elem: elem, addr: at)
+		d = movedForm(l, p: p, ms: ms, elem: elem, addr: at)
 	end 'value' else 'words'
 		d = placedCopy(l, p: p, ms: ms, v: at, t: arrayElem(p, ms: ms, box: box))
 	end 'words'
@@ -342,20 +343,10 @@ function removeFound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return d
 end 'removeFound'
 
-// takenForm moves the value of the type elem that a register holds out of the element at addr: a number is read, and a reference leaves none.
-function takenForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, elem ast.TypeID, addr Reg) returns Reg
-	let form = formOf(l, p: p, ms: ms, t: elem)
-	if form.kind() == IrKind.kindScalar then return lentForm(l, p: p, ms: ms, elem: elem, addr: addr)
-	let d = newFormReg(l, form: form)
-	let place = formPlace(l, p: p, ms: ms, t: elem)
-	emit(l, i: newMoveAt(d, addr: addr, place: place))
-	return d
-end 'takenForm'
-
 // removeString moves the String at index of an array of Strings out.
 function removeString(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	let at = elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
-	let d = takenForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
+	let d = movedForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsClose, args: argsOf2(arr, b: index))
 	return d
 end 'removeString'
@@ -582,6 +573,13 @@ function lentForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let place = formPlace(l, p: p, ms: ms, t: elem)
 	return lentWordAt(l, addr: addr, kind: kind, place: place)
 end 'lentForm'
+
+// movedForm is the value at addr of an element that leaves its array, taken out where it owns what it holds.
+function movedForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, elem ast.TypeID, addr Reg) returns Reg
+	let kind = kindOf(l, p: p, ms: ms, t: elem)
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	return takeAt(l, addr: addr, kind: kind, place: place)
+end 'movedForm'
 
 // fillSlotMessage is the trap of a fillSlot of a slot that holds an element, which it would have to drop.
 let fillSlotMessage = "fillSlot of a slot that holds an element"

@@ -445,7 +445,8 @@ end 'contentMap'
 
 // captureMap is the box of a closure that is laid out as given, what its body is given (IrFunction.received), and captured values of the
 // types captured. It has no place for the address of a variable, but where that is the address of a record's words, and none for a value
-// that has no layout (hasLayout).
+// that has no layout (hasLayout). An address of a variable that takes fewer bytes than a word has a place that says nothing of it but
+// where it lies, so that a box of the map has a cell there.
 export function captureMap(p ast.Project, mutates tt ast.TypeSlot, captured ast.TypeIDList, given ast.BodyLayout, purpose ast.LayoutPurpose) returns ByteMap
 	var map = ByteMap.new()
 	map.bytes = given.bytes
@@ -453,7 +454,10 @@ export function captureMap(p ast.Project, mutates tt ast.TypeSlot, captured ast.
 		let part = given.partAt(i as Count)
 		let known = hasLayout(tt, reads: p.types, b: p.builtins, t: t)
 		let lent = part.holding == ast.HoldingKind.address
-		if not known or (lent and not ast.heldInPlace(tt, reads: p.types, t: t)) then continue 'places'
+		if not known or (lent and not ast.heldInPlace(tt, reads: p.types, t: t)) 'unsaid'
+			if lent and part.bytes < wordBytes then map.places.push(Place.make(PlaceKind.placeOpaque, at: part.offset, bytes: part.bytes, ty: t))
+			continue 'places'
+		end 'unsaid'
 		let held = ast.HoldingKind.box if lent else part.holding
 		let bytes = layoutOf(p, tt: tt, t: t, held: held, purpose: purpose).bytes
 		if bytes != part.bytes then map.faults.push("capture {i}, {ast.typeName(tt, reads: p.types, t: t)}, takes {bytes} bytes, and its closure gives it {part.bytes}")

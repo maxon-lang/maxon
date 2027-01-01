@@ -1,6 +1,19 @@
 // A Program is the lowered IR of a whole program, as the modules' lists of functions; the interpreter indexes every function in
 // it, a behaviour's body included, by a number from 1, in the order it finds them.
 
+// slotsAsTaken is how each slot of f is read and written through its address (ir.IrFunction.slotBits), a slot of an address saying
+// that it takes the bytes of one where those are fewer than a word's.
+function slotsAsTaken(f ir.IrFunction) returns ir.AccessCodes
+	if f.addressBytes == ir.wordBytes then return f.slotBits.clone()
+	var taken = ir.AccessCodes.create(0)
+	for slot in 0 upto f.slots.count() 'slots'
+		let bits = f.slotBitsAt(slot)
+		let isAddress = bits == ir.wholeSlot and f.bytesOfForm(f.slotFormAt(slot)) == f.addressBytes
+		taken.push(ir.movedAs(f.addressBytes, signed: false) if isAddress else bits)
+	end 'slots'
+	return taken
+end 'slotsAsTaken'
+
 // addFunction indexes a function and the bodies of the behaviours, closures and parallel loops it holds.
 function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList)
 	let fi = prog.symbols.count()
@@ -13,7 +26,7 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 		end 'function'
 	end 'declared'
 	if f.startBody.isStart then accesses = ir.startAccesses(f)
-	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), slotBits: f.slotBits.clone(), regs: f.regs.count(), frameBoxes: f.frameBoxes, accesses: accesses)
+	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), slotBits: slotsAsTaken(f), regs: f.regs.count(), frameBoxes: f.frameBoxes, accesses: accesses)
 	var owned = BoolList.create(0)
 	for word in 0 upto prog.fnParamsAt(fi) 'words'
 		owned.push(table.hasArg(f.ownedParams, place: word, wide: f.wideArgs))

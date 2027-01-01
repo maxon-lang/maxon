@@ -698,7 +698,7 @@ end 'spotBits'
 // owns what it holds is taken by its store, so only a scalar's is.
 function forwardable(f ir.IrFunction, x ir.Instr) returns bool
 	if f.kindAt(storedValue(x)) != ir.IrKind.kindScalar then return false
-	if ir.hasPlace(x.op) then return readsAsStored(x.placed())
+	if ir.hasPlace(x.op) then return readsAsStored(x.placed(), stored: f.formAt(storedValue(x)))
 	return x.op == ir.Opcode.opStoreSlot and f.slotBitsAt(ir.storeSlotSlot(x)) == ir.wholeSlot
 end 'forwardable'
 
@@ -716,7 +716,7 @@ end 'accessedAddress'
 // first word of what it drops tells it from the place.
 function accessBytes(f ir.IrFunction, x ir.Instr) returns Count
 	if ir.hasPlace(x.op) then return ir.placedBytes(x.placed())
-	return ir.bytesOfKind(ir.IrKind.kindManaged if x.op == ir.Opcode.opDropAt else f.kindAt(x.dst))
+	return f.addressBytes if x.op == ir.Opcode.opDropAt else f.bytesOfForm(f.formAt(x.dst))
 end 'accessBytes'
 
 // farthestHolder is how many words up from a box are told apart from it: a word it is held by, the word that holds the box of that one,
@@ -795,10 +795,10 @@ type SelfStores
 			if not plainStore(f.instrAt(k)) then continue 'instrs'
 			let stored = storedValue(f.instrAt(k))
 			let written = try spotOf(f, defs: defs, x: f.instrAt(k)) otherwise continue 'instrs'
-			let address = Spot.of(f, defs: defs, address: stored, offset: 0, bytes: ir.wordBytes)
+			let address = Spot.of(f, defs: defs, address: stored, offset: 0, bytes: f.addressBytes)
 			let onItself = written.onRootOf(f, defs: defs, other: address)
 			if onItself then stores.push(k)
-			if written.bytes != ir.wordBytes then continue 'instrs'
+			if written.bytes != ir.wordBytes and written.bytes != f.addressBytes then continue 'instrs'
 			let atChosen = written.chosen(f, defs: defs) and f.kindAt(stored) == ir.IrKind.kindScalar
 			let ofChosen = address.chosen(f, defs: defs)
 			if not (atChosen or ofChosen) or sources.isNumber(f, defs: defs, r: stored) then continue 'instrs'
@@ -831,14 +831,16 @@ function holdingLoad(f ir.IrFunction, defs ir.Defs, spot Spot) returns Count thr
 		at = defOf(defs, r: box)
 	end 'array'
 	let x = f.instrAt(at)
-	let slotHolds = x.op == ir.Opcode.opLoadSlot and f.slotBytesAt(ir.loadSlotSlot(x)) == ir.wordBytes
+	// A slot holds an address in the bytes of one, and a word that may be one in those of a word.
+	let bytes = f.slotBytesAt(ir.loadSlotSlot(x)) if x.op == ir.Opcode.opLoadSlot else 0 as Count
+	let slotHolds = bytes == ir.wordBytes or bytes == f.addressBytes
 	if not slotHolds and not holdsBox(f, x: x) and not (readsPlace(x) and holdsWords(f, x: x)) then throw Miss.notFound
 	return at
 end 'holdingLoad'
 
 // holdsBox is whether x reads a word that the type which lays it out says owns or borrows a box.
 function holdsBox(f ir.IrFunction, x ir.Instr) returns bool
-	if not readsPlace(x) or ir.placedBytes(x.placed()) != ir.wordBytes or x.place() == ir.rawPlace then return false
+	if not readsPlace(x) or ir.placedBytes(x.placed()) != f.addressBytes or x.place() == ir.rawPlace then return false
 	return f.placeAt(x.place()).holding == ast.HoldingKind.box
 end 'holdsBox'
 
@@ -846,7 +848,7 @@ end 'holdsBox'
 // element and a payload hold their value in place themselves, and a word that holds an address there, as a cursor's does, says nothing of
 // what lies around it.
 function holdsWords(f ir.IrFunction, x ir.Instr) returns bool
-	if ir.placedBytes(x.placed()) != ir.wordBytes or x.place() == ir.rawPlace then return false
+	if ir.placedBytes(x.placed()) != f.addressBytes or x.place() == ir.rawPlace then return false
 	let place = f.placeAt(x.place())
 	return place.kind == ir.StoragePlaceKind.whole and place.holding == ast.HoldingKind.address
 end 'holdsWords'

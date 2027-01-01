@@ -1,0 +1,33 @@
+// wasm's shifts take their count modulo 64, so a shift whose count may be 64 or more tests it. A count that is a constant below 64 needs
+// no test, whoever made the shift: a division by a power of two is one.
+
+// countTestHex is the test of a count: i64.const 64 and i64.ge_u.
+let countTestHex = "42c0005a"
+
+// shiftTrial is the code of wasm32 of a function that gives its parameter shifted by count, a constant, or by its second parameter
+// where count is none.
+function shiftTrial(op ir.BinOp, unsigned bool, count ir.Word, constant bool) returns String
+	var p = wasmProject()
+	let id = addFunction(p, name: "shifted", errTy: ast.noType)
+	var b = ir.FnBuilder.new(id, name: "shifted", paramCount: 2)
+	let value = b.loadedParam(0)
+	let given = b.loadedParam(1)
+	var by = given
+	if constant then by = b.constant(count)
+	let shifted = b.bin(op, left: value, right: by, unsigned: unsigned, fail: ir.noBlock)
+	b.finish(ir.newRet(shifted))
+	return Hex.encode(unitOf(p, f: b.f).asm.code)
+end 'shiftTrial'
+
+test 'wasm a shift by a constant below the width of a word tests no count'
+	for (op, unsigned) in [(ir.BinOp.binShl, false), (ir.BinOp.binShr, true), (ir.BinOp.binShr, false)] 'shifts'
+		for count in [0 as ir.Word, 3, 63] 'counts'
+			let code = shiftTrial(op, unsigned: unsigned, count: count, constant: true)
+			if code.contains(countTestHex) then panic("a {op.name} by {count} tests its count: {code}")
+		end 'counts'
+		let past = shiftTrial(op, unsigned: unsigned, count: 64, constant: true)
+		if not past.contains(countTestHex) then panic("a {op.name} by 64 tests no count: {past}")
+		let given = shiftTrial(op, unsigned: unsigned, count: 0, constant: false)
+		if not given.contains(countTestHex) then panic("a {op.name} by a parameter tests no count: {given}")
+	end 'shifts'
+end 'wasm a shift by a constant below the width of a word tests no count'

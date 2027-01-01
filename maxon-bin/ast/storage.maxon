@@ -9,16 +9,17 @@ export enum LayoutPurpose
 	// current is the layout of whole words: a word to each scalar and each address on every target, but for the elements that
 	// an array packs a byte each.
 	current
-	// numeric is the narrow layout of the numbers alone: each scalar in the least bytes that hold its values, and each address in
-	// a word on every target.
-	numeric
-	// proposed is the narrow layout whole: numeric's scalars, each address in the target's bytes.
+	// proposed is the narrow layout: each scalar in the least bytes that hold its values, and each address in the target's bytes.
 	proposed
 	// proposedLanguage is the measure of the narrow layout, the same on every target: the declared fields of a record and those
 	// of the records it holds, a scalar or a union held as a value by the bytes it takes, an integer's by its bounds over every
 	// system, and one word for any other value, whatever an address of the target takes.
 	proposedLanguage
 end 'LayoutPurpose'
+
+// emittedPurpose is the layout that the code of a build keeps values in, on every target. A project keeps it with the switches that
+// its runtime is compiled with (Project.layoutPurpose), so that a test alone may ask for another.
+let emittedPurpose = LayoutPurpose.proposed
 
 // StorageKind is what a value's bytes are.
 export enum StorageKind
@@ -381,10 +382,6 @@ export function storageLayout(mutates tt TypeSlot, reads TypeTable, t TypeID, ho
 	return wordLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
 end 'storageLayout'
 
-// emittedPurpose is the layout that the code of a build keeps values in, on every target. A project keeps it with the switches that its
-// runtime is compiled with (Project.layoutPurpose), so that a test alone may ask for another.
-let emittedPurpose = LayoutPurpose.numeric
-
 // storageStride is the bytes from one value to the next in a run of them, as an array's buffer holds its elements. It lays out no
 // more than that takes: of the current layout, nothing but the contents of a value held in place.
 export function storageStride(mutates tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns Count
@@ -595,7 +592,7 @@ end 'emittedCaseImage'
 
 export function caseImage(tt TypeSlot, reads TypeTable, t TypeID, layout StorageLayout, target Target) returns CaseImage throws Miss
 	if layout.kind != StorageKind.cases or layout.indexBytes == 0 then throw Miss.notFound
-	let payload = narrowScalar(tt, reads: reads, t: carriedOr(tt, reads: reads, t: t), target: target, purpose: LayoutPurpose.numeric)
+	let payload = narrowScalar(tt, reads: reads, t: carriedOr(tt, reads: reads, t: t), target: target, purpose: LayoutPurpose.proposed)
 	let carrier = 0 as Count if carrierlessCase(tt, reads: reads, t: t) == 1 else 1
 	return CaseImage.make(carrier, shift: bitsIn(layout.payloadStart()), bits: bitsIn(payload.bytes), signed: payload.signed)
 end 'caseImage'
@@ -749,7 +746,6 @@ function wordLayout(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind,
 		language or
 		proposedLanguage gives measuredLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
 		current or
-		numeric or
 		proposed gives heldLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose, within: within)
 	end 'purpose'
 end 'wordLayout'
@@ -796,8 +792,13 @@ end 'addressRoom'
 
 // emittedAddressBytes is the bytes of an address, a tagged reference or a code reference that the code of p keeps in memory.
 export function emittedAddressBytes(p Project) returns Count
-	return addressRoom(HoldingKind.address, target: p.layoutTarget(), purpose: p.layoutPurpose()).bytes
+	return addressBytesIn(p.layoutTarget(), purpose: p.layoutPurpose())
 end 'emittedAddressBytes'
+
+// addressBytesIn is emittedAddressBytes of the code of a layout of purpose on target.
+export function addressBytesIn(target Target, purpose LayoutPurpose) returns Count
+	return addressRoom(HoldingKind.address, target: target, purpose: purpose).bytes
+end 'addressBytesIn'
 
 // currentScalar is a scalar in bytes of the layout of whole words, a word or an element's byte. The byte's patterns stand for nothing.
 function currentScalar(tt TypeSlot, reads TypeTable, t TypeID, bytes Count, target Target, within TypeID) returns StorageLayout
@@ -1001,7 +1002,6 @@ function keptContents(mutates tt TypeSlot, reads TypeTable, t TypeID, target Tar
 			language or
 			proposedLanguage gives measuredContents(tt, reads: reads, t: t, at: at)
 			current or
-			numeric or
 			proposed gives physicalContents(tt, reads: reads, t: t, at: at)
 		end 'purpose'
 	end 'unlaid'
@@ -1206,7 +1206,7 @@ export enum BodyBox
 	// start is where the box holds its first value, past the words that every box of the kind has.
 	function start(target Target, purpose LayoutPurpose) returns Count
 		return match self 'box'
-			closure gives closureHeaderBytes(target) if purpose == LayoutPurpose.proposed else closureCapturesOffset
+			closure gives closureCapturesOffset(addressBytesIn(target, purpose: purpose))
 			message gives behaviourSlotsOffset + requestSlotBytes
 			environment or
 			arguments gives 0
@@ -1223,11 +1223,6 @@ export enum BodyBox
 		end 'box'
 	end 'hasSlots'
 end 'BodyBox'
-
-// closureHeaderBytes is what the count and the two references to code of a closure take in the proposed layout.
-function closureHeaderBytes(target Target) returns Count
-	return try wordBytes + target.pointerBytes() * 2 otherwise panic("ast: a layout past memory")
-end 'closureHeaderBytes'
 
 // HeldPart is a value of the type ty that a holder keeps as holding. A word of no type of the program's, as one that the runtime
 // reads by itself, is noType's.
@@ -1259,7 +1254,7 @@ export type LaidPart
 		return LaidPart{offset: offset, bytes: bytes, alignment: alignment, signed: signed, holding: holding}
 	end 'make'
 
-	// isNarrow is whether the part takes fewer bytes than a word: a number, a bool or an enum, and no reference.
+	// isNarrow is whether the part takes fewer bytes than a word: a number, a bool, an enum, or a reference where an address does.
 	export function isNarrow() returns bool
 		return bytes < wordBytes
 	end 'isNarrow'

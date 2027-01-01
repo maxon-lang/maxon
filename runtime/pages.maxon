@@ -559,9 +559,10 @@ end 'readyBlock'
 // named: each word is stored with release and read with acquire. A word that changes under a lookup is that of a later arena, which
 // starts above the address in the same range, and which the lookup compares with the address and does not read (arenaOf).
 function indexArena(pages __Address, arena __Address, total Count)
-	let past = pageAddress(arena, page: total)
+	// The end is a number: an arena may end where the addresses of four bytes do, and no address holds that end.
+	let past = __Raw.wrappingAdd(__Raw.addressBits(arena), right: runBytes(total))
 	let first = __Raw.addressBits(arena) shr arenaRangeShift
-	let last = __Raw.wrappingSub(__Raw.addressBits(past), right: 1) shr arenaRangeShift
+	let last = __Raw.wrappingSub(past, right: 1) shr arenaRangeShift
 	if last >= arenaRanges 'past'
 		unlockHeap(pages, offset: pagesLockOffset)
 		runtimeFatal(arenaUnindexed)
@@ -574,7 +575,7 @@ function indexArena(pages __Address, arena __Address, total Count)
 	for leaf in first shr arenaLeafShift upto __Raw.wrappingAdd(last shr arenaLeafShift, right: 1) 'leaves'
 		if tableWord(root, index: leaf) == __Raw.nullAddress() then storeTableWord(root, index: leaf, value: indexTable(pages, words: arenaLeafRanges))
 	end 'leaves'
-	for range in first upto __Raw.addressBits(past) shr arenaRangeShift 'ranges'
+	for range in first upto past shr arenaRangeShift 'ranges'
 		storeTableWord(tableWord(root, index: range shr arenaLeafShift), index: range and (arenaLeafRanges - 1), value: arena)
 	end 'ranges'
 end 'indexArena'
@@ -1133,7 +1134,12 @@ end 'arenaAfter'
 
 // arenaHolds is whether an address lies in an arena.
 function arenaHolds(arena __Address, address __Address) returns bool
-	return address >= arena and address < pageAddress(arena, page: __Raw.loadWordAt(arena, offset: arenaPagesOffset))
+	#if arch(wasm32)
+		// The end of the arena that ends where the addresses do is 0 as an address, so the distance from its start is compared.
+		return address >= arena and __Raw.addressDistance(address, low: arena) < runBytes(__Raw.loadWordAt(arena, offset: arenaPagesOffset))
+	#else
+		return address >= arena and address < pageAddress(arena, page: __Raw.loadWordAt(arena, offset: arenaPagesOffset))
+	#endif
 end 'arenaHolds'
 
 // runBytes is the bytes of a number of pages.

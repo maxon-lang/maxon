@@ -1,0 +1,175 @@
+// Two references lie side by side, each a union's box or none, in a record, an array, a tuple, a union's payload and what a
+// closure captured: a store into one, a store of none, a swap and a drop of one leave the other as it was, and whatever takes a
+// reference's bytes beside it would change it.
+//> record 10:box 10 20:box 20
+//> record 11:box 11 20:box 20
+//> record - 20:box 20
+//> record 20:box 20 -
+//> record 20:box 20 12:box 12
+//> record 20:box 20 -
+//> array 10:box 10 20:box 20 30:box 30
+//> array 11:box 11 20:box 20 30:box 30
+//> array - 20:box 20 30:box 30
+//> array 20:box 20 - 30:box 30
+//> array 20:box 20 30:box 30
+//> array 12:box 12 20:box 20 30:box 30
+//> tuple 10:box 10 20:box 20
+//> tuple 11:box 11 20:box 20
+//> tuple - 20:box 20
+//> tuple 20:box 20 -
+//> tuple 20:box 20 12:box 12
+//> payload 10:box 10 20:box 20
+//> payload 11:box 11 20:box 20
+//> payload - 20:box 20
+//> payload 20:box 20 -
+//> payload 20:box 20 12:box 12
+//> captured 10:box 10 20:box 20
+//> captured 11:box 11 20:box 20
+//> captured - 20:box 20
+//> captured 20:box 20 -
+//> captured 20:box 20 12:box 12
+typealias Num = int(0 to 1000)
+
+type Box
+	export var n as Num
+	export var name as String
+
+	static function make(n Num) returns Box
+		return Box{n: n, name: "box {n}"}
+	end 'make'
+end 'Box'
+
+union Cell
+	full(box Box)
+	empty
+end 'Cell'
+
+function cell(n Num) returns Cell
+	return Cell.full(Box.make(n))
+end 'cell'
+
+function shown(c Cell) returns String
+	return match c 'cell'
+		full(box) gives "{box.n}:{box.name}"
+		empty gives "-"
+	end 'cell'
+end 'shown'
+
+function say(what String, left Cell, right Cell)
+	print("{what} {shown(left)} {shown(right)}\n")
+end 'say'
+
+function traded(mutates left Cell, mutates right Cell)
+	let first = exchange(left, value: Cell.empty)
+	let second = exchange(right, value: first)
+	left = second
+end 'traded'
+
+type Pair
+	export var left as Cell
+	export var right as Cell
+
+	static function make(consumes left Cell, consumes right Cell) returns Pair
+		return Pair{left: left, right: right}
+	end 'make'
+end 'Pair'
+
+function record()
+	var pair = Pair.make(cell(10), right: cell(20))
+	say("record", left: pair.left, right: pair.right)
+	pair.left = cell(11)
+	say("record", left: pair.left, right: pair.right)
+	pair.left = Cell.empty
+	say("record", left: pair.left, right: pair.right)
+	traded(pair.left, right: pair.right)
+	say("record", left: pair.left, right: pair.right)
+	pair.right = cell(12)
+	say("record", left: pair.left, right: pair.right)
+	pair.right = Cell.empty
+	say("record", left: pair.left, right: pair.right)
+end 'record'
+
+typealias Cells = Array with Cell
+
+function shownAll(cells Cells) returns String
+	var said = "array"
+	for c in cells 'cells'
+		said = "{said} {shown(c)}"
+	end 'cells'
+	return said
+end 'shownAll'
+
+function array()
+	var cells = [cell(10), cell(20), cell(30)] as Cells
+	print("{shownAll(cells)}\n")
+	try cells.set(0, value: cell(11)) otherwise panic("outside")
+	print("{shownAll(cells)}\n")
+	try cells.set(0, value: Cell.empty) otherwise panic("outside")
+	print("{shownAll(cells)}\n")
+	cells.swap(0, j: 1)
+	print("{shownAll(cells)}\n")
+	_ = try cells.remove(1) otherwise panic("outside")
+	print("{shownAll(cells)}\n")
+	cells.insert(0, value: cell(12))
+	print("{shownAll(cells)}\n")
+end 'array'
+
+function tuple()
+	var pair = (cell(10), cell(20))
+	say("tuple", left: pair.0, right: pair.1)
+	pair.0 = cell(11)
+	say("tuple", left: pair.0, right: pair.1)
+	pair.0 = Cell.empty
+	say("tuple", left: pair.0, right: pair.1)
+	traded(pair.0, right: pair.1)
+	say("tuple", left: pair.0, right: pair.1)
+	pair.1 = cell(12)
+	say("tuple", left: pair.0, right: pair.1)
+end 'tuple'
+
+union Holding
+	both(left Cell, right Cell)
+	nothing
+end 'Holding'
+
+function payload()
+	var held = Holding.both(cell(10), right: cell(20))
+	match held 'held'
+		both(mutates left, mutates right) then _ = changes("payload", left: left, right: right)
+		nothing then panic("held nothing")
+	end 'held'
+end 'payload'
+
+typealias Turned = function() returns Num mutates captures
+
+function run(mutates turned Turned) returns Num
+	return turned()
+end 'run'
+
+function changes(what String, mutates left Cell, mutates right Cell) returns Num
+	say(what, left: left, right: right)
+	left = cell(11)
+	say(what, left: left, right: right)
+	left = Cell.empty
+	say(what, left: left, right: right)
+	traded(left, right: right)
+	say(what, left: left, right: right)
+	right = cell(12)
+	say(what, left: left, right: right)
+	return 0
+end 'changes'
+
+function captured()
+	var left = cell(10)
+	var right = cell(20)
+	_ = run(function() gives changes("captured", left: left, right: right))
+end 'captured'
+
+function main() returns ExitCode
+	record()
+	array()
+	tuple()
+	payload()
+	captured()
+	return 0
+end 'main'

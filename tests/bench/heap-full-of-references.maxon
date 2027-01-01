@@ -1,0 +1,91 @@
+// A heap full of references: an array of 800,000 boxes that each hold six references and a number, and 160,000 closures
+// that each capture four, so the heap's size is the width of a reference. All refer to one function value, which takes
+// next to nothing of it.
+typealias Small = int(0 to 1000000)
+
+typealias Sum = int(0 to i64.max)
+
+typealias Step = function() returns Small
+
+type Node
+	export var a as Step
+	export var b as Step
+	export var c as Step
+	export var d as Step
+	export var e as Step
+	export var f as Step
+	export var id as Small
+
+	static function make(consumes shared Step, id Small) returns Node
+		return Node{a: shared.clone(), b: shared.clone(), c: shared.clone(), d: shared.clone(), e: shared.clone(), f: shared.clone(), id: id}
+	end 'make'
+end 'Node'
+
+typealias Nodes = Array with Node
+
+typealias Steps = Array with Step
+
+// The boxes take more than one arena of 64 MB where a reference takes eight bytes, and less than one where it takes four.
+let nodeCount = 800000
+
+let closureCount = 160000
+
+let rounds = 40
+
+function constant(value Small) returns Step
+	return function() gives value
+end 'constant'
+
+function combined(consumes shared Step) returns Step
+	let first = shared.clone()
+	let second = shared.clone()
+	let third = shared.clone()
+	let fourth = shared.clone()
+	return function() gives try first() + second() + third() + fourth() otherwise 0
+end 'combined'
+
+function walked(nodes Nodes, steps Steps) returns Sum
+	var total = 0 as Sum
+	for node in nodes 'nodes'
+		total = try total + (node.a() as Sum) + (node.f() as Sum) + (node.id as Sum) otherwise panic("a sum past a word")
+	end 'nodes'
+	for step in steps 'steps'
+		total = try total + (step() as Sum) otherwise panic("a sum past a word")
+	end 'steps'
+	return total
+end 'walked'
+
+function work() returns ExitCode
+	let started = Clock.nowNanos()
+	let shared = constant(1)
+	var nodes = Nodes.create(0)
+	for i in 0 upto nodeCount 'nodes'
+		nodes.push(Node.make(shared.clone(), id: i as Small))
+	end 'nodes'
+	var steps = Steps.create(0)
+	for _ in 0 upto closureCount 'steps'
+		steps.push(combined(shared.clone()))
+	end 'steps'
+	let filled = Clock.nowNanos()
+	var total = 0 as Sum
+	for _ in 0 upto rounds 'rounds'
+		total = try total + walked(nodes, steps: steps) otherwise panic("a sum past a word")
+	end 'rounds'
+	let walk = try Clock.nowNanos() - filled otherwise panic("the clock went backwards")
+	let fill = try filled - started otherwise panic("the clock went backwards")
+	print("fill ns {fill}\n")
+	print("walk ns {walk}\n")
+	print("{total}\n")
+	return 0
+end 'work'
+
+// main times the work, which benchrun reads from the line it prints after the result. The boxes are dropped within it.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> 12800073600000

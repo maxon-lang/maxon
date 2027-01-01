@@ -234,9 +234,10 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 	raceForkChunks(vm, job: job, chunks: chunks)
 	let cancelled = isCancelled(vm)
 	for k in 0 upto workers 'workers'
-		let part = newBox(vm, bytes: ir.partBytes, shape: wordShape)
+		let shape = partShape(vm)
+		let part = newBox(vm, bytes: ir.partBytes, shape: shape)
 		try vm.h.oFrameArea.set(part, value: true) otherwise panic("Heap.oFrameArea: an index past the end")
-		setPartWord(vm, part: part, offset: ir.partEnvOffset, n: envN, r: envR)
+		setPartWord(vm, part: part, offset: ir.partEnvOffset(vm.addressBytes()), n: envN, r: envR, bytes: f.addressBytes)
 		var thread = Thread.new(code, behaviour: 0)
 		thread.job = job
 		thread.reportJob = job
@@ -253,8 +254,24 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 	return job
 end 'startJob'
 
-function setPartWord(mutates vm Vm, part Count, offset Count, n ir.Word, r ir.Word)
-	vm.h.putPart(vm.h.partCell(part, offset: offset), n: n, r: r)
+// partShape is where the cells of a part begin: one to each address before the chunk's bounds, in the bytes that an address takes,
+// and one to each word from there.
+function partShape(mutates vm Vm) returns Count
+	let addressBytes = vm.addressBytes()
+	if addressBytes == ir.wordBytes then return wordShape
+	var cells = project.CountList.create(0)
+	var at = 0 as Count
+	while at < ir.partBytes 'cells'
+		cells.push(at)
+		let step = addressBytes if at < ir.partLowOffset(addressBytes) else ir.wordBytes
+		at = try at + step otherwise panic("interp: a part past memory")
+	end 'cells'
+	return vm.h.shapes.startingAt(cells, given: ir.partBytes)
+end 'partShape'
+
+// setPartWord sets the value of bytes bytes at offset of a part.
+function setPartWord(mutates vm Vm, part Count, offset Count, n ir.Word, r ir.Word, bytes Count = ir.wordBytes)
+	vm.h.putPart(vm.h.partCell(part, offset: offset), n: n, r: r, bytes: bytes)
 end 'setPartWord'
 
 // takeChunk gives a worker the next chunk of its loop in its part, passing over each that starts past the lowest index
@@ -269,8 +286,8 @@ function takeChunk(mutates vm Vm, t Count) returns bool
 		vm.threadAt(t).reportChunk = c
 		vm.threadAt(t).ranChunk = true
 		let part = partOf(vm, t: t)
-		setPartWord(vm, part: part, offset: ir.partLowOffset, n: try low as ir.Word otherwise panic("interp: an index past a word"), r: 0)
-		setPartWord(vm, part: part, offset: ir.partHighOffset, n: try high as ir.Word otherwise panic("interp: an index past a word"), r: 0)
+		setPartWord(vm, part: part, offset: ir.partLowOffset(vm.addressBytes()), n: try low as ir.Word otherwise panic("interp: an index past a word"), r: 0)
+		setPartWord(vm, part: part, offset: ir.partHighOffset(vm.addressBytes()), n: try high as ir.Word otherwise panic("interp: an index past a word"), r: 0)
 		raceTakeChunk(vm, t: t, chunk: c, part: part)
 		return true
 	end 'take'
@@ -323,7 +340,7 @@ function chunkFinished(mutates vm Vm, t Count) throws Halt
 		chunkEnded(vm, job: job, chunk: vm.threadAt(t).reportChunk)
 		return
 	end 'succeeded'
-	let index = try vm.h.cellWords.nAt(vm.h.partCell(partOf(vm, t: t), offset: ir.partFailIndexOffset)) as Count otherwise panic("interp: a failed index past a count")
+	let index = try vm.h.cellWords.nAt(vm.h.partCell(partOf(vm, t: t), offset: ir.partFailIndexOffset(vm.addressBytes()))) as Count otherwise panic("interp: a failed index past a count")
 	var word = n
 	// A box's number is 0, so the mark stands for it; a tagged word's is its key, which stays.
 	if r > 0 then word = managedErrorMark if versionOf(n) == 0 else unsealed(n)

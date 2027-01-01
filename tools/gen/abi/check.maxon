@@ -5,7 +5,9 @@
 // workerImport row is of a system whose programs make system calls and has at most one result, a row a debugger, the tool
 // child's layout, the target's or the sidecar's format reads is one value on every target, no two bits of a
 // word share a place, no two rows of a record in ownWordRecords share a word, and each record's fields lie one after
-// another, each at its alignment, and fill the size that the record names.
+// another, each at its alignment, and fill the size that the record names; an offset that a record asserts holds at every width of
+// an address, a table that holds an address says once which layout the build emits, and no constant of a record that differs
+// between those widths differs on the arm64 kernel too.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -75,6 +77,8 @@ export union CheckError implements Error
 	fixedOffset(line Count, name String, offset Count, computed Count)
 	pastSize(line Count, name String, past Count, record String, size Count)
 	unfilled(line Count, record String, filled Count, size String, bytes Count)
+	fixedAtWidth(line Count, name String, offset Count, computed Count, addressBytes Count)
+	splitWidth(name String)
 
 	export function text() returns String
 		return match self 'error'
@@ -133,6 +137,8 @@ export union CheckError implements Error
 			fixedOffset(line, name, offset, computed) gives "{at(line)}the field {name} has the fixed offset {offset}, and the fields before it put it at byte {computed}"
 			pastSize(line, name, past, record, size) gives "{at(line)}the field {name} ends at byte {past}, past the {size} bytes of {record}"
 			unfilled(line, record, filled, size, bytes) gives "{at(line)}the fields of {record} end at byte {filled}, and {size} says {bytes}: a field is missing, or the size is wrong"
+			fixedAtWidth(line, name, offset, computed, addressBytes) gives "{at(line)}the field {name} has the fixed offset {offset}, and where an address takes {addressBytes} bytes the fields before it put it at byte {computed}: a fixed offset holds at every width"
+			splitWidth(name) gives "{tablePath}: {name} differs between widths of an address and on the arm64 kernel, and a generated file chooses by one of the two"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -152,7 +158,7 @@ let windowsSystem = "windows"
 
 // checkTable refuses a table that contradicts itself, and an import row of a system that the target table says its programs
 // do not reach through libraries.
-function checkTable(table Table, systems target.OsReaches) throws CheckError
+function checkTable(table Table, systems target.OsReaches, widths target.ArchWidths) throws CheckError
 	try checkEntry(table, windows: true)
 	try checkEntry(table, windows: false)
 	try checkFigures(table)
@@ -168,7 +174,26 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkBits(table)
 	try checkOwnWords(table)
 	try checkRecords(table)
+	try checkAtWidths(table, widths: widths)
 end 'checkTable'
+
+// checkAtWidths refuses, for each width of an address below a word's, an offset that a row asserts and the fields before it do
+// not give there, and a constant of a record that differs there and on the arm64 kernel too.
+function checkAtWidths(table Table, widths target.ArchWidths) throws CheckError
+	let wordPlaces = table.placesAt(table.wordBytes, wordPlaces: FieldPlaces.create(0))
+	for width in widths 'widths'
+		if width.pointerBytes == table.wordBytes then continue 'widths'
+		let places = table.placesAt(width.pointerBytes, wordPlaces: wordPlaces)
+		for (i, f) in table.fields.enumerated() 'fields'
+			let place = try places.get(i as Count) otherwise panic("abi: a field with no place")
+			if f.fixed.isWritten() and not f.fixed.holds(place.offset) then throw CheckError.fixedAtWidth(f.line, name: f.name.clone(), offset: f.fixed.held("a fixed offset"), computed: place.offset, addressBytes: width.pointerBytes)
+		end 'fields'
+		let differing = table.constsAt(width.pointerBytes)
+		for c in table.consts 'split'
+			if not c.arm64.isSame() and differing.contains(c.name) then throw CheckError.splitWidth(c.name.clone())
+		end 'split'
+	end 'widths'
+end 'checkAtWidths'
 
 // checkRecords refuses a record declared twice or of no alignment, a field that its record cannot hold where it lies, and a
 // record whose fields do not fill the size it names.
@@ -226,7 +251,7 @@ function checkWidth(table Table, f FieldRow, record RecordRow) throws CheckError
 		bytes(_) gives true
 		stride(_) gives true
 	end 'extent'
-	let decided = rule == WidthRule.word or rule == WidthRule.stringValue
+	let decided = rule == WidthRule.word or rule == WidthRule.address or rule == WidthRule.stringValue
 	if decided and stated then throw CheckError.widthStated(f.line, name: f.name.clone(), kind: f.kind.name)
 	if not decided and not stated then throw CheckError.noWidth(f.line, name: f.name.clone())
 	if rule == WidthRule.strideRow 'area'

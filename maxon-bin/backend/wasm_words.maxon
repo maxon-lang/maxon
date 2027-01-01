@@ -38,23 +38,9 @@ enum WasmCarrier
 	end 'store'
 end 'WasmCarrier'
 
-// isReference is whether a word names a place or code.
-function isReference(what ir.Representation) returns bool
-	return match what 'what'
-		dataAddress or
-		taggedReference or
-		codeReference gives true
-		word gives false
-		string or
-		wide or
-		vector or
-		vector256 gives panic("wasm: a {what.name} is no one word")
-	end 'what'
-end 'isReference'
-
 // wasmCarrier is the one table of how a word that is what is carried where an address takes addressBytes bytes.
 function wasmCarrier(what ir.Representation, addressBytes Count) returns WasmCarrier
-	if not isReference(what) then return WasmCarrier.whole
+	if not what.isReference() then return WasmCarrier.whole
 	return match addressBytes 'bytes'
 		4 gives WasmCarrier.narrow
 		8 gives WasmCarrier.whole
@@ -126,16 +112,19 @@ type WasmWords
 		if not self.narrows(what) then self.widen(body)
 	end 'fromIndex'
 
-	// turn has the word on the stack, which is one that is was, carried as one that is what: a reference as the number that it is, and a
-	// number that is known to be a reference as one.
+	// turn has the word on the stack, which is one that is was, carried as one that is what: a reference is read as the number that it is where a
+	// number is wanted. A number is no reference but where the code says so (ofNumber).
 	function turn(mutates body WasmBody, was ir.Representation, what ir.Representation)
 		if self.narrows(was) == self.narrows(what) then return
-		if self.narrows(was) 'number'
-			self.widen(body)
-		end 'number' else 'reference'
-			self.wrap(body, what: was)
-		end 'reference'
+		if not self.narrows(was) then panic("wasm: a {was.name} taken for a {what.name}")
+		self.widen(body)
 	end 'turn'
+
+	// ofNumber has the number on the stack carried as a word that is what: one that is a reference by the operation that made it, or the distance
+	// that one is moved by.
+	function ofNumber(mutates body WasmBody, what ir.Representation)
+		if self.narrows(what) then self.wrap(body, what: ir.Representation.word)
+	end 'ofNumber'
 
 	// constant pushes a word that is what: a number, a distance, or the 0 that is no reference.
 	function constant(mutates body WasmBody, what ir.Representation, value FullRangeInt)
@@ -185,13 +174,13 @@ type WasmWords
 	// rawLoad is the access that loads the bytes of a width of raw memory into a word that is what, and rawStore the one that stores them: a
 	// reference is moved whole.
 	function rawLoad(what ir.Representation, width ir.RawWidth, signed bool = false) returns WasmMemOp
-		if not isReference(what) then return wasmLoadOf(width, signed: signed)
+		if not what.isReference() then return wasmLoadOf(width, signed: signed)
 		self.requireWhole(what, width: width)
 		return self.carrier(what).load()
 	end 'rawLoad'
 
 	function rawStore(what ir.Representation, width ir.RawWidth) returns WasmMemOp
-		if not isReference(what) then return wasmStoreOf(width)
+		if not what.isReference() then return wasmStoreOf(width)
 		self.requireWhole(what, width: width)
 		return self.carrier(what).store()
 	end 'rawStore'
@@ -222,10 +211,37 @@ type WasmSignature
 	// thrown is what the error is, and holds none for a function that throws none.
 	var thrown as WordKinds
 	var given as WordKinds
+	// reads is how many of the words that it takes the function may read, and not only takes by the convention of its kind.
+	var reads as Count
+	// valueWords is how many of the two words of its value are more than room: none of a function that has no value, and only the first of one whose
+	// value is known to take one word.
+	var valueWords as Count
 
 	static function make(consumes params WordKinds, first ir.Representation = ir.Representation.word) returns WasmSignature
-		return WasmSignature{params: params, first: first, thrown: WordKinds.create(0), given: WordKinds.create(0)}
+		return WasmSignature{reads: params.count(), params: params, first: first, thrown: WordKinds.create(0), given: WordKinds.create(0), valueWords: wasmValueResultWords}
 	end 'make'
+
+	// ending is the type of a routine that has no value, and is given one whose first word is what held says, which a reference is all of.
+	static function ending(held ir.Representation) returns WasmSignature
+		var made = WasmSignature.make(routineKinds(held))
+		made.reads = wordsHeld(held)
+		made.valueWords = 0
+		return made
+	end 'ending'
+
+	// copying is the type of a routine that copies a value whose first word is what held says, which a reference is all of.
+	static function copying(held ir.Representation) returns WasmSignature
+		var made = WasmSignature.make(routineKinds(held), first: held)
+		made.reads = wordsHeld(held)
+		made.valueWords = wordsHeld(held)
+		return made
+	end 'copying'
+
+	// taking has the function take other words, all of which it may read.
+	function taking(mutates self, consumes words WordKinds)
+		self.reads = words.count()
+		self.params = words
+	end 'taking'
 
 	function throws() returns bool
 		return not thrown.isEmpty()
@@ -243,6 +259,11 @@ type WasmSignature
 		return params == other.params and first == other.first and thrown == other.thrown and given == other.given
 	end 'sameAs'
 end 'WasmSignature'
+
+// wordsHeld is how many words a value may take whose first is what held says: a String's is a number.
+function wordsHeld(held ir.Representation) returns Count
+	return wasmValueResultWords if held == ir.Representation.word else 1
+end 'wordsHeld'
 
 // firstWordKind is what the first word of a value that is what holds: a String's, and that of a vector, is a number.
 function firstWordKind(what ir.Representation) returns ir.Representation
@@ -283,6 +304,8 @@ function wasmFuncSignature(p ast.Project, ms ast.ModuleState, fid ast.FuncID) re
 	let places = target.sum(signaturePlaces(p, ms: ms, fid: fid), b: resultAreasOf(p, ms: ms, fid: fid))
 	var signature = WasmSignature.make(passedKinds(passes, wide: wide, from: 0, count: places), first: firstWordKind(passes.result))
 	signature.thrown = thrownBy(p, ms: ms, fid: fid)
+	if passes.result != ir.Representation.string then signature.valueWords = 1
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy == ast.noType then signature.valueWords = 0
 	return signature
 end 'wasmFuncSignature'
 
@@ -309,24 +332,39 @@ end 'routineSignature'
 
 // typeEntrySignature is the type of the entry of the table of an interface value that gives the name of the type that the value has.
 function typeEntrySignature() returns WasmSignature
-	return WasmSignature.make(routineKinds(ir.Representation.word), first: ir.Representation.dataAddress)
+	var signature = WasmSignature.make(routineKinds(ir.Representation.word), first: ir.Representation.dataAddress)
+	signature.valueWords = 1
+	return signature
 end 'typeEntrySignature'
 
 // typeRoutineSignature is the type of the routine of a kind of a type whose values' first word is what held says. A copy into a place takes
 // the place, and the key of it, and a copy gives a value of the type.
 function typeRoutineSignature(kind RoutineKind, held ir.Representation) returns WasmSignature
 	return match kind 'kind'
-		dropRoutine gives WasmSignature.make(routineKinds(held))
-		copyRoutine gives WasmSignature.make(routineKinds(held), first: held)
-		copyIntoRoutine gives WasmSignature.make([held, ir.Representation.dataAddress, ir.Representation.taggedReference])
+		dropRoutine gives WasmSignature.ending(held)
+		copyRoutine gives WasmSignature.copying(held)
+		copyIntoRoutine gives copyIntoSignature(held)
 	end 'kind'
 end 'typeRoutineSignature'
+
+function copyIntoSignature(held ir.Representation) returns WasmSignature
+	var made = WasmSignature.make([held, ir.Representation.dataAddress, ir.Representation.taggedReference])
+	made.valueWords = 0
+	return made
+end 'copyIntoSignature'
+
+// givenValueSignature is the type of a routine that is given the words of a value of whatever type, as numbers.
+function givenValueSignature() returns WasmSignature
+	var made = routineSignature()
+	made.reads = wordsHeld(ir.Representation.word)
+	return made
+end 'givenValueSignature'
 
 // calleeSignature is the type of what a routine calls by a register.
 function calleeSignature(callee RoutineCallee) returns WasmSignature
 	return match callee 'callee'
-		closureDrop gives WasmSignature.make(routineKinds(ir.Representation.dataAddress))
+		closureDrop gives WasmSignature.ending(ir.Representation.dataAddress)
 		tableRoutine or
-		stateEnd gives routineSignature()
+		stateEnd gives givenValueSignature()
 	end 'callee'
 end 'calleeSignature'

@@ -38,21 +38,31 @@ test 'wasm an access of raw memory moves the bytes of a number and the whole of 
 	expectSays(words.rawStore(asCode, width: ir.RawWidth.width32).name, expected: "i32Store", label: "the store of a reference to code")
 end 'wasm an access of raw memory moves the bytes of a number and the whole of a reference'
 
-// turned is the hex of what takes a word that is was as one that is what, where an address takes addressBytes.
+// turned is the hex of what takes a word that is was as one that is what, where an address takes addressBytes, and madeOfNumber that of what
+// makes a number a word that is what.
 function turned(was ir.Representation, what ir.Representation, addressBytes Count) returns String
 	var body = WasmBody.make()
 	WasmWords.of(addressBytes).turn(body, was: was, what: what)
 	return Hex.encode(body.bytes())
 end 'turned'
 
+function madeOfNumber(what ir.Representation, addressBytes Count) returns String
+	var body = WasmBody.make()
+	WasmWords.of(addressBytes).ofNumber(body, what: what)
+	return Hex.encode(body.bytes())
+end 'madeOfNumber'
+
 test 'wasm an address becomes a number by an extension without its sign and a number an address by a wrap, where the two are carried apart'
 	expectSays(turned(asAddress, what: asNumber, addressBytes: 4), expected: "ad", label: "an address as a number")
-	expectSays(turned(asNumber, what: asTagged, addressBytes: 4), expected: "a7", label: "a number as a tagged reference")
+	expectSays(madeOfNumber(asTagged, addressBytes: 4), expected: "a7", label: "a number made a tagged reference")
+	expectSays(madeOfNumber(asTagged, addressBytes: 8), expected: "", label: "a number made a tagged reference of a word")
 	expectSays(turned(asAddress, what: asTagged, addressBytes: 4), expected: "", label: "an address as a tagged reference")
 	expectSays(turned(asAddress, what: asNumber, addressBytes: 8), expected: "", label: "an address of a word as a number")
 end 'wasm an address becomes a number by an extension without its sign and a number an address by a wrap, where the two are carried apart'
 
 // The options have a test below run, in a second process of this executable, what is refused, which ends that process.
+let takesNumberOption = "takes-a-number-for-an-address"
+
 let wrapsAddressOption = "wraps-an-address-that-an-i32-carries"
 
 let movesAddressInWordOption = "moves-an-address-of-four-bytes-in-eight"
@@ -72,6 +82,11 @@ function wrapped(addressBytes Count) returns String
 	WasmWords.of(addressBytes).wrap(body, what: asAddress)
 	return Hex.encode(body.bytes())
 end 'wrapped'
+
+test 'wasm a number is taken for no reference but by what makes it one'
+	if table.startedWith(takesNumberOption) then panic("a number is an address by {turned(asNumber, what: asAddress, addressBytes: 4)}")
+	table.expectPanicOfSecondRun(takesNumberOption, expected: "wasm: a word taken for a dataAddress")
+end 'wasm a number is taken for no reference but by what makes it one'
 
 test 'wasm a move of a reference in other bytes than it takes is refused'
 	if table.startedWith(movesAddressInWordOption) then panic("an address is moved by {WasmWords.of(4).rawLoad(asAddress, width: ir.RawWidth.width64).name}")
@@ -119,8 +134,8 @@ function expectReader(layout ast.LayoutPurpose, code String, locals String)
 end 'expectReader'
 
 test 'wasm a register of an address is a local of its width, which a load reaches memory by and a number moves'
-	expectReader(ast.LayoutPurpose.numeric, code: "20002102200121032002a72903002104200420037c2105200542000f", locals: "i64 i64 i64 i64 i64 i64 i64 f64")
-	expectReader(ast.LayoutPurpose.proposed, code: "20002102200121032002280200210420042003a76a2105200542000f", locals: "i32 i64 i32 i32 i64 i64 i64 i32 i32 f64")
+	expectReader(ast.LayoutPurpose.current, code: "20002102200121032002a72903002104200420037c2105200542000f", locals: "i64 i64 i64 i64 i64 i64 i64")
+	expectReader(ast.LayoutPurpose.proposed, code: "20002106200121022006280200210720072002a76a2108200842000f", locals: "i64 i64 i64 i64 i32 i32 i32 i32 i32")
 end 'wasm a register of an address is a local of its width, which a load reaches memory by and a number moves'
 
 // translated is the function that the ops are of a routine that takes and gives an address, which takes addressBytes.
@@ -154,7 +169,7 @@ end 'expectTranslates'
 test 'wasm a register of a routine is a local of each width that what it holds is carried in'
 	let ops = [RoutineOp.load(rWork, base: rArg, disp: 8, holds: asNumber), RoutineOp.store(rArg, disp: 16, src: rWork, holds: asNumber), RoutineOp.load(rWork, base: rArg, disp: 24, holds: asAddress), RoutineOp.addImm(rWork, imm: 32, holds: asAddress), RoutineOp.move(rResult, src: rWork, holds: asAddress), RoutineOp.ret]
 	expectTranslated(ops, addressBytes: 8, code: "2000a729030821032000a720033703102000a72903182103200342207c21032003210a200a200c0f00", locals: "i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i32 i32 i32")
-	expectTranslated(ops, addressBytes: 4, code: "200029030821032000200337031020002802182116201641206a21162016211d201d200c0f00", locals: "i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32")
+	expectTranslated(ops, addressBytes: 4, code: "200029030821032000200337031020002802182115201541206a21152015211c201c42000f00", locals: "i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32")
 end 'wasm a register of a routine is a local of each width that what it holds is carried in'
 
 // numberAsAddress are steps that load a number and read it as an address, where recasts says so behind the step that makes it one.
@@ -184,3 +199,19 @@ test 'wasm a register that holds a number by one way to a label and an address b
 	expectTranslates(eitherAtLabel(asTagged))
 	table.expectPanicOfSecondRun(readsEitherOption, expected: "link: a step of a routine reads register 3, which holds either, as a dataAddress")
 end 'wasm a register that holds a number by one way to a label and an address by the other is read as neither'
+
+// loopLeaving are steps that load a word that is what into the work register ahead of a label, read it there as one that is read, and load an
+// address into it before they jump back.
+function loopLeaving(what ir.Representation, read ir.Representation) returns Array with RoutineOp
+	let top = 0 as LabelID
+	let out = 1 as LabelID
+	return [RoutineOp.load(rWork, base: rArg, disp: 8, holds: what), RoutineOp.zero(rResult, holds: asAddress), RoutineOp.bind(top), RoutineOp.store(rArg, disp: 16, src: rWork, holds: read), RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: out, holds: asAddress), RoutineOp.load(rWork, base: rArg, disp: 24, holds: asAddress), RoutineOp.jump(top), RoutineOp.bind(out), RoutineOp.ret]
+end 'loopLeaving'
+
+let readsLeftOption = "reads-what-a-jump-back-left-in-the-other-local"
+
+test 'wasm a register that a loop reads as it begins is left by each jump back as the steps ahead of it did'
+	if table.startedWith(readsLeftOption) then expectTranslates(loopLeaving(asNumber, read: asNumber))
+	expectTranslates(loopLeaving(asAddress, read: asAddress))
+	table.expectPanicOfSecondRun(readsLeftOption, expected: "link: a step of a routine reads register 3, which holds either, as a word")
+end 'wasm a register that a loop reads as it begins is left by each jump back as the steps ahead of it did'

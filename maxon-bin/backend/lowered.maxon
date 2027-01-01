@@ -562,15 +562,16 @@ export function staticBoxSymbol(code String) returns String
 end 'staticBoxSymbol'
 
 // closureStores are the stores that make the box of a closure: a count of 1, the address of its code, and the address of the
-// routine that drops what it owns, 0 for none (an empty drop), then each of its captures' values where held has it.
-function closureStores(code String, drop String, held ast.GivenBox) returns BoxStores
+// routine that drops what it owns, 0 for none (an empty drop), then each of its captures' values where held has it, in a box
+// of code references of addressBytes.
+function closureStores(code String, drop String, held ast.GivenBox, addressBytes Count) returns BoxStores
 	var stores = BoxStores.create(0)
 	stores.push(BoxStore.make(closureCountOffset, field: BoxField.word(1)))
 	stores.push(BoxStore.make(closureCodeOffset, field: BoxField.codeAddress(code.clone())))
 	if drop == "" 'nothing'
-		stores.push(BoxStore.make(closureDropOffset, field: BoxField.word(0)))
+		stores.push(BoxStore.make(closureDropOffset(addressBytes), field: BoxField.word(0)))
 	end 'nothing' else 'routine'
-		stores.push(BoxStore.make(closureDropOffset, field: BoxField.codeAddress(drop.clone())))
+		stores.push(BoxStore.make(closureDropOffset(addressBytes), field: BoxField.codeAddress(drop.clone())))
 	end 'routine'
 	if held.count() > 0 then storeParts(held.layout(), base: 0, stores: stores)
 	return stores
@@ -578,16 +579,16 @@ end 'closureStores'
 
 // bodyClosureStores are the stores of the closure of the body at index of f, a function whose link name is symbol, which owns
 // the captures it drops.
-export function bodyClosureStores(f ir.IrFunction, symbol String, index Count) returns BoxStores
+export function bodyClosureStores(f ir.IrFunction, symbol String, index Count, addressBytes Count) returns BoxStores
 	let body = bodySymbol(symbol, f: f, index: index)
 	let drop = captureDropSymbol(body) if ownsCaptures(f.bodyAt(index)) else ""
-	return closureStores(body, drop: drop, held: f.bodyAt(index).received)
+	return closureStores(body, drop: drop, held: f.bodyAt(index).received, addressBytes: addressBytes)
 end 'bodyClosureStores'
 
 // framedClosureStores are bodyClosureStores of a closure whose box lies in the frame, whose drop word is the symbol lost
 // (ir.Rt.rtFramedClosureLost): only its EndClosure ends it, so a drop that finds itself the last owner's is a fault of the compiler.
-export function framedClosureStores(f ir.IrFunction, symbol String, index Count, lost String) returns BoxStores
-	return closureStores(bodySymbol(symbol, f: f, index: index), drop: lost, held: f.bodyAt(index).received)
+export function framedClosureStores(f ir.IrFunction, symbol String, index Count, lost String, addressBytes Count) returns BoxStores
+	return closureStores(bodySymbol(symbol, f: f, index: index), drop: lost, held: f.bodyAt(index).received, addressBytes: addressBytes)
 end 'framedClosureStores'
 
 // No count is stepped: the function that made the closure is its one owner by then.

@@ -1,4 +1,4 @@
-// The narrow layout (ast.LayoutPurpose.numeric) held by each part of the compiler that reads what it laid out: the verifier of the IR, the
+// The narrow layout (ast.LayoutPurpose.proposed) held by each part of the compiler that reads what it laid out: the verifier of the IR, the
 // interpreter, the machine model, the debugger's tables and what C is given, on a program of the corpus that keeps numbers of every width in
 // every place that keeps one. narrowcopies.maxtest has the values held in place.
 
@@ -73,17 +73,17 @@ end 'fieldAccess'
 
 // numberBytes is the bytes that the layout for purpose keeps a number of two bytes in, and staleBytes those that the other one does.
 function numberBytes(purpose ast.LayoutPurpose) returns Count
-	return 2 if purpose == ast.LayoutPurpose.numeric else ir.wordBytes
+	return 2 if purpose == ast.LayoutPurpose.proposed else ir.wordBytes
 end 'numberBytes'
 
 function staleBytes(purpose ast.LayoutPurpose) returns Count
-	return numberBytes(ast.LayoutPurpose.current if purpose == ast.LayoutPurpose.numeric else ast.LayoutPurpose.numeric)
+	return numberBytes(ast.LayoutPurpose.current if purpose == ast.LayoutPurpose.proposed else ast.LayoutPurpose.proposed)
 end 'staleBytes'
 
 // plantLayoutFault writes fault into f, laid out for purpose, and throws where f has no place for it.
 function plantLayoutFault(mutates f ir.IrFunction, purpose ast.LayoutPurpose, fault LaidFault) throws driver.Miss
 	match fault 'fault'
-		staleStore then try plantAccess(f, op: ir.Opcode.opStoreField, held: numberBytes(purpose), signed: purpose == ast.LayoutPurpose.numeric, bytes: staleBytes(purpose))
+		staleStore then try plantAccess(f, op: ir.Opcode.opStoreField, held: numberBytes(purpose), signed: purpose == ast.LayoutPurpose.proposed, bytes: staleBytes(purpose))
 		staleShift then try plantShift(f, held: numberBytes(purpose), bytes: staleBytes(purpose))
 		staleStride then try plantStride(f, bytes: staleBytes(purpose))
 		staleElement then try plantElement(f, held: numberBytes(purpose), bytes: staleBytes(purpose), signed: true)
@@ -146,8 +146,8 @@ typealias Opcodes = Array with ir.Opcode
 // plantLend has the first instruction of f that one of makers is, and that is given the address of a slot of a number of two bytes, given that
 // of a slot which the other layout would have it in.
 function plantLend(mutates f ir.IrFunction, makers Opcodes, purpose ast.LayoutPurpose) throws driver.Miss
-	let kept = ir.slotBitsOf(ir.scalarAccess(numberBytes(purpose), signed: numberBytes(purpose) < ir.wordBytes))
-	let stale = ir.slotBitsOf(ir.scalarAccess(staleBytes(purpose), signed: staleBytes(purpose) < ir.wordBytes))
+	let kept = ir.slotBitsOf(ir.scalarAccess(numberBytes(purpose), signed: numberBytes(purpose) < ir.wordBytes), wholeBytes: ir.wordBytes)
+	let stale = ir.slotBitsOf(ir.scalarAccess(staleBytes(purpose), signed: staleBytes(purpose) < ir.wordBytes), wholeBytes: ir.wordBytes)
 	for x in f.instrs.clone() 'makers'
 		if not makers.contains(x.op) then continue 'makers'
 		var given = ir.RegList.create(0)
@@ -306,7 +306,7 @@ end 'a thrown union of a number and nothing reads back in the layout of whole wo
 
 // lendsNarrowly runs lendsProgram, built in made on shared, the runtime in the narrow layout, and has each fault of the place that it lends refused.
 function lendsNarrowly(shared driver.SharedRuntime, made driver.TestDirectory)
-	let lends = laidProgram(shared, made: made, name: lendsProgram, purpose: ast.LayoutPurpose.numeric)
+	let lends = laidProgram(shared, made: made, name: lendsProgram, purpose: ast.LayoutPurpose.proposed)
 	expectCorpusRun(lends, made: made, name: lendsProgram)
 	for fault in [LaidFault.staleLend, LaidFault.staleStart, LaidFault.staleCapture] 'lends'
 		_ = plantedProgram(lends, fault: fault, said: "an address that is one of u64, where one of i16 is lent")
@@ -314,7 +314,7 @@ function lendsNarrowly(shared driver.SharedRuntime, made driver.TestDirectory)
 end 'lendsNarrowly'
 
 test 'each fault that the narrow layout and that of whole words both have a place for is refused in either'
-	for purpose in [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current] 'layouts'
+	for purpose in [ast.LayoutPurpose.proposed, ast.LayoutPurpose.current] 'layouts'
 		var made = driver.TestDirectory.make("narrow", of: "{purpose}")
 		let shared = laidRuntime(made, purpose: purpose, sanitizes: false)
 		let numbers = laidProgram(shared, made: made, name: boundsProgram, purpose: purpose)
@@ -324,9 +324,9 @@ test 'each fault that the narrow layout and that of whole words both have a plac
 		_ = plantedProgram(numbers, fault: LaidFault.staleShift, said: "{through} a whole SignedHalf, of which one takes {numberBytes(purpose)}")
 		_ = plantedProgram(numbers, fault: LaidFault.staleElement, said: "in elements of {staleBytes(purpose)} bytes, of which one takes {numberBytes(purpose)}")
 		_ = plantedProgram(numbers, fault: LaidFault.movedCapture, said: "goes to offset")
-		_ = plantedProgram(records, fault: LaidFault.staleStride, said: "{through} part 0 of Trio, of which one takes 12" if purpose == ast.LayoutPurpose.numeric else "reaches 8 bytes of an element of 2")
+		_ = plantedProgram(records, fault: LaidFault.staleStride, said: "{through} part 0 of Trio, of which one takes 12" if purpose == ast.LayoutPurpose.proposed else "reaches 8 bytes of an element of 2")
 		// Each form of a call is held to the lent width in either layout by itself (ir/verifylent.maxtest).
-		if purpose == ast.LayoutPurpose.numeric then lendsNarrowly(shared, made: made)
+		if purpose == ast.LayoutPurpose.proposed then lendsNarrowly(shared, made: made)
 		made.ended()
 	end 'layouts'
 end 'each fault that the narrow layout and that of whole words both have a place for is refused in either'
@@ -367,7 +367,7 @@ end 'a float32 is four bytes of a place and no double in an operation, in the na
 // narrowComponent is the path of the program name of the corpus, built for wasm32 in the narrow layout in made with the IR of it and of its runtime verified.
 function narrowComponent(made driver.TestDirectory, name String) returns String
 	var switches = ast.RuntimeSwitches.none()
-	switches.emittedLayout = ast.LayoutPurpose.numeric
+	switches.emittedLayout = ast.LayoutPurpose.proposed
 	let wasm = driver.targetOrPanic("wasm32-wasi")
 	let given = made.process.options(project.findHome(), cache: driver.TestCache.cold)
 	let shared = driver.prepareCachedRuntime(wasm, cacheDir: given.cacheDir, sharesLibrary: false, verifies: true, tier: diag.CodeTier.build, switches: switches, given: given)
@@ -377,7 +377,7 @@ function narrowComponent(made driver.TestDirectory, name String) returns String
 	var errs = diag.ErrorList.create(0)
 	let compiled = driver.compileOn(shared, source: driver.ProgramSource.held("{name}{project.sourceExtension}", text: corpusText(name)), output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("narrowlayout: {name} does not compile for wasm32: {driver.joinErrors(errs)}")
-	if compiled.p.layoutPurpose() != ast.LayoutPurpose.numeric then panic("narrowlayout: the component of {name} is not in the narrow layout")
+	if compiled.p.layoutPurpose() != ast.LayoutPurpose.proposed then panic("narrowlayout: the component of {name} is not in the narrow layout")
 	return exe
 end 'narrowComponent'
 
@@ -402,7 +402,7 @@ test 'a program in the narrow layout is built for wasm32 with every access as th
 end 'a program in the narrow layout is built for wasm32 with every access as the layout keeps it'
 
 test 'the machine model runs a program and a runtime in the narrow layout as native code does'
-	assertRunsAsNativeUnder("a-string-reply-and-a-coroutine-with-more-than-eight-words-run-on-the-scheduler.maxon", searched: true, layout: ast.LayoutPurpose.numeric)
+	assertRunsAsNativeUnder("a-string-reply-and-a-coroutine-with-more-than-eight-words-run-on-the-scheduler.maxon", searched: true, layout: ast.LayoutPurpose.proposed)
 end 'the machine model runs a program and a runtime in the narrow layout as native code does'
 
 test 'a record whose ranges take fewer bytes than the types of C that they stand for crosses to C in the layout of C'

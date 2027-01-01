@@ -4,7 +4,8 @@
 // argAddress is the address that a raw operation works at: its first two arguments, the address and the offset, added modulo
 // 2^64.
 function argAddress(mutates l Lowerer, args RegList) returns Reg
-	return wrappingBin(l, op: BinOp.binAdd, a: argAt(args, index: 0), b: argAt(args, index: 1), unsigned: true)
+	let base = asReference(l, v: argAt(args, index: 0), form: RegForm.address)
+	return wrappingBin(l, op: BinOp.binAdd, a: base, b: argAt(args, index: 1), unsigned: true)
 end 'argAddress'
 
 // ReferenceStep is what a row of the RawReference family does with the address, tagged reference or code reference in a slot.
@@ -115,7 +116,7 @@ function lowerRawTagBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c
 	return binConst(l, op: BinOp.binAnd, a: argAt(args, index: 0), value: countWord(ast.taggedKeyMask), unsigned: true)
 end 'lowerRawTagBits'
 
-// wordAs is the word of v, a number or an address, in a register made as form, which holds the other of the two.
+// wordAs is the word of v, a number or a reference, in a register made as form, which holds the other of the two.
 function wordAs(mutates l Lowerer, v Reg, form RegForm) returns Reg
 	let d = newFormReg(l, form: form)
 	emit(l, i: newConvert(d, src: v))
@@ -123,27 +124,53 @@ function wordAs(mutates l Lowerer, v Reg, form RegForm) returns Reg
 	return d
 end 'wordAs'
 
-// asNumberWord is the word of v as a number, which the first word of a String is, whatever v is made as.
+// asNumberWord is the word of v as a number, which the first word of a String is, whatever v is made as, and asReference the word of v made as
+// form, which the operations on a Count give a machine operation that reaches memory or calls code.
 function asNumberWord(mutates l Lowerer, v Reg) returns Reg
-	return wordAs(l, v: v, form: RegForm.number) if l.b.f.holdsAt(v) == Representation.dataAddress else v
+	return v if l.b.f.holdsAt(v) == Representation.word else wordAs(l, v: v, form: RegForm.number)
 end 'asNumberWord'
+
+function asReference(mutates l Lowerer, v Reg, form RegForm) returns Reg
+	return wordAs(l, v: v, form: form) if l.b.f.holdsAt(v) == Representation.word and form != RegForm.number else v
+end 'asReference'
+
+// isUnownedReference is whether a register made as form holds an address, a reference to code or a tagged reference that it does not own.
+function isUnownedReference(form RegForm) returns bool
+	return form.kind() == IrKind.kindScalar and form.holds() != Representation.word
+end 'isUnownedReference'
+
+// asDeclared is result, what a built-in's lowering gives, as what the declaration of the built-in says it is: a row of the runtime's typed
+// words shares its lowering with the row of a Count beside it, and the operation that both are may make either.
+function asDeclared(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, result Reg) returns Reg
+	let form = declaredForm(p, ms: ms, c: c)
+	let made = l.b.f.formAt(result)
+	if made.holds() == form.holds() then return result
+	if ast.isRawWordType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).retTy) 'typed'
+		l.b.f.remake(result, form: form)
+		return result
+	end 'typed'
+	return wordAs(l, v: result, form: form) if form == RegForm.number and isUnownedReference(made) else result
+end 'asDeclared'
 
 function lowerRawAddressBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return wordAs(l, v: argAt(args, index: 0), form: RegForm.number)
 end 'lowerRawAddressBits'
 
-// lowerRawAddressFromBits is the number as an address. Where the target's pointers are narrower than a word, it panics on a
-// number past them, which would name other memory once an access took the pointer's bytes of it.
 function lowerRawAddressFromBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let bits = argAt(args, index: 0)
-	let bytes = p.layoutTarget().pointerBytes()
+	return addressOfNumber(l, p: p, bits: argAt(args, index: 0))
+end 'lowerRawAddressFromBits'
+
+// addressOfNumber is the number as an address. Where the target's pointers are narrower than a word, it panics on a
+// number past them, which would name other memory once an access took the pointer's bytes of it.
+function addressOfNumber(mutates l Lowerer, p ast.Project, bits Reg) returns Reg
+	let bytes = ast.emittedAddressBytes(p)
 	if bytes == wordBytes then return wordAs(l, v: bits, form: RegForm.address)
 	let past = try (1 as Count) shl (try bytes * bitsOfByte otherwise panic("lower: a pointer of {bytes} bytes")) otherwise panic("lower: a pointer of {bytes} bytes")
 	let limit = konst(l, value: countWord(past))
 	let fits = compare(l, op: CmpOp.cmpLt, a: bits, b: limit, unsigned: true)
 	requireOrTrap(l, cond: fits, message: addressPastPointers)
 	return wordAs(l, v: bits, form: RegForm.address)
-end 'lowerRawAddressFromBits'
+end 'addressOfNumber'
 
 let addressPastPointers = "an address past what the target's pointers hold"
 
@@ -195,7 +222,7 @@ end 'compareExchange'
 
 // globalAddress is the address of a symbol of the entry stub: a global, or the code a thread starts at.
 function globalAddress(mutates l Lowerer, symbol Rt) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let d = newAddress(l)
 	emit(l, i: newGlobalAddr(d, symbol: symbol))
 	return d
 end 'globalAddress'
@@ -245,7 +272,7 @@ end 'stringWord'
 // stringBytes is the address of the first byte of a String: its first word, or, where it holds its bytes in its words, a
 // frame box of its own that it writes them to, which lives as long as the frame.
 function stringBytes(mutates l Lowerer, text Reg) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let d = newAddress(l)
 	let box = l.b.f.newFrameBox()
 	emit(l, i: newStrBytes(d, src: text, box: box))
 	return d
@@ -269,7 +296,8 @@ end 'lowerRawStringLength'
 function lowerRawStringFirstWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newStrPtr(d, src: argAt(args, index: 0)))
-	return d
+	// One read serves the code that reads the word as the address and that which reads it as bytes of the String's own.
+	return asReference(l, v: d, form: declaredForm(p, ms: ms, c: c))
 end 'lowerRawStringFirstWord'
 
 function lowerRawStringSecondWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -308,7 +336,8 @@ end 'lowerRawStringRoom'
 
 // lowerRawFreeStringRoom gives 0 as its value, as a store does.
 function lowerRawFreeStringRoom(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	_ = runtime(l, symbol: Rt.rtFree, kind: IrKind.kindScalar, args: argsOf1(argAt(args, index: 0)))
+	let room = asReference(l, v: argAt(args, index: 0), form: RegForm.address)
+	_ = runtime(l, symbol: Rt.rtFree, kind: IrKind.kindScalar, args: argsOf1(room))
 	return konst(l, value: 0 as Word)
 end 'lowerRawFreeStringRoom'
 
@@ -381,7 +410,9 @@ end 'lowerRawCompareExchange'
 
 // lowerRawCopyBytes calls rt.copyBytes, the backend's copy, and gives 0 as its value, as a store does.
 function lowerRawCopyBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtCopyBytes, args: argsOf3(argAt(args, index: 0), b: argAt(args, index: 1), c: argAt(args, index: 2)), routine: ast.noFunc)
+	let source = asReference(l, v: argAt(args, index: 0), form: RegForm.address)
+	let target = asReference(l, v: argAt(args, index: 1), form: RegForm.address)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtCopyBytes, args: argsOf3(source, b: target, c: argAt(args, index: 2)), routine: ast.noFunc)
 	return konst(l, value: 0 as Word)
 end 'lowerRawCopyBytes'
 
@@ -401,7 +432,7 @@ end 'lowerRawStandsForC'
 // function's frame holds (FrameArea); a wiped one is zeroed wherever the function is left (unwind).
 function frameBuffer(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, wiped bool) returns Reg
 	let bytes = table.alignUp(operandValue(p, l: l, c: c, index: 0), alignment: wordBytes)
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let d = newAddress(l)
 	let area = l.b.frameArea(d, bytes: bytes)
 	let box = frameAreaBox(area)
 	emit(l, i: area)
@@ -432,7 +463,7 @@ function lowerRawSpinPause(mutates l Lowerer, p ast.Project, ms ast.ModuleState,
 end 'lowerRawSpinPause'
 
 function lowerRawThreadContext(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let d = newAddress(l)
 	emit(l, i: newThreadContext(d))
 	return d
 end 'lowerRawThreadContext'
@@ -440,17 +471,29 @@ end 'lowerRawThreadContext'
 function lowerRawCallCode(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	// The signature of the call says what the register of the result holds.
 	let d = newFormReg(l, form: declaredForm(p, ms: ms, c: c))
-	let instr = l.b.callCode(d, args: args)
+	let words = calledWords(l, args: args)
+	let instr = l.b.callCode(d, args: words)
 	emit(l, i: instr)
 	return d
 end 'lowerRawCallCode'
+
+// calledWords are args, the words of a call whose first is the code that it calls, with that as a reference to code.
+function calledWords(mutates l Lowerer, args RegList) returns RegList
+	let code = asReference(l, v: argAt(args, index: 0), form: RegForm.code)
+	var words = RegList.create(0)
+	words.push(code)
+	for i in 1 upto args.count() 'words'
+		words.push(args.get(i))
+	end 'words'
+	return words
+end 'calledWords'
 
 // lowerRawCodeAddress is the address of the code of the function that its operand, a string literal, names bare
 // (ast.codeFunctionNamed), which the checker made sure is one.
 function lowerRawCodeAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let fn = try ast.codeFunctionNamed(p, ms: ms, module: p.moduleAt(l.mi).id, name: plainText(l, p: p, e: c.info(p).orderedAt(0))) otherwise ast.noFunc
 	if fn == ast.noFunc then panic("lower: the code of a function that the module does not declare")
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let d = newFormReg(l, form: RegForm.code)
 	let called = codeByAddress(l, p: p, ms: ms, fn: fn)
 	let instr = l.b.codeAddressInstr(d, fn: called)
 	emit(l, i: instr)
@@ -475,11 +518,9 @@ function lowerRawAskWholeStack(mutates l Lowerer, p ast.Project, ms ast.ModuleSt
 	return konst(l, value: 0 as Word)
 end 'lowerRawAskWholeStack'
 
-// lowerRawFramePointer is the address of the function's own frame record, as the number that it is where the call is of a Count.
+// lowerRawFramePointer is the address of the function's own frame record.
 function lowerRawFramePointer(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let record = frameRecord(l)
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).retTy == p.builtins.addressTy then return record
-	return asNumberWord(l, v: record)
+	return frameRecord(l)
 end 'lowerRawFramePointer'
 
 function frameRecord(mutates l Lowerer) returns Reg
@@ -629,8 +670,9 @@ end 'lowerRawForeignSlotsAddress'
 function lowerRawForeignCallbackType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let value = argAt(args, index: 0)
 	let t = appliedTypeOf(l, p: p, ms: ms, node: c.info(p).orderedAt(0))
-	callbackTypeRecord(l, p: p, ms: ms, t: t, record: argAt(args, index: 1))
-	let word = newReg(l, kind: IrKind.kindScalar)
+	let record = asReference(l, v: argAt(args, index: 1), form: RegForm.address)
+	callbackTypeRecord(l, p: p, ms: ms, t: t, record: record)
+	let word = newAddress(l)
 	emit(l, i: newFieldAddr(word, obj: value, offset: 0, place: rawArea()))
 	return word
 end 'lowerRawForeignCallbackType'
@@ -729,7 +771,8 @@ end 'lowerRawCallImport'
 
 function lowerRawCallHost(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = newReg(l, kind: IrKind.kindScalar)
-	let instr = l.b.callHost(d, args: args)
+	let words = calledWords(l, args: args)
+	let instr = l.b.callHost(d, args: words)
 	emit(l, i: instr)
 	return d
 end 'lowerRawCallHost'

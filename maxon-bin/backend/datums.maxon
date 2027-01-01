@@ -41,7 +41,7 @@ export function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 end 'layOutDatum'
 
 // pushDatumWord writes the value w of the datum in the bytes it takes: a number as its low bytes, a string or a box as its
-// address. A reference and a String are written as they are wide, which their place has to be.
+// address. A reference and a String are written as they are wide (DataSection.addressBytes), which their place has to be.
 function pushDatumWord(mutates data DataSection, d ir.Datum, w Count, boxAt project.CountList, textAt project.CountList)
 	let word = d.wordAt(w).clone()
 	let at = data.bytes.count()
@@ -64,12 +64,9 @@ end 'pushDatumWord'
 function pushArrayHeader(mutates data DataSection, box ir.DatumBox, at Count)
 	target.pushU64(data.bytes, v: box.length)
 	target.pushU64(data.bytes, v: box.capacity)
-	if box.capacity == 0 'empty'
-		// An array that never grew has no buffer, as a new one on the heap has none.
-		target.pushU64(data.bytes, v: 0)
-	end 'empty' else 'buffer'
-		pushPointer(data, address: try at + arrayHeaderBytes otherwise panic("backend: a constant past memory"), addend: 0)
-	end 'buffer'
+	// An array that never grew has no buffer, as a new one on the heap has none.
+	if box.capacity > 0 then pushPointer(data, address: try at + arrayHeaderBytes otherwise panic("backend: a constant past memory"), addend: 0)
+	target.pushZeros(data.bytes, n: try at + arrayHeaderBytes - data.bytes.count() otherwise panic("backend: an array's box past its header"))
 end 'pushArrayHeader'
 
 // pushNumber writes value in bytes bytes, little-endian.
@@ -126,6 +123,8 @@ function pushLiteral(mutates data DataSection, text String, bytesAt Count)
 		return
 	end 'inline'
 	pushPointer(data, address: bytesAt, addend: 0)
+	// A String's first word is a word, which may hold its bytes, so an address narrower than one leaves zeros above it.
+	target.pushZeros(data.bytes, n: try wordBytes - data.addressBytes otherwise panic("backend: an address wider than a word"))
 	target.pushU64(data.bytes, v: try literalWord(text) as Count otherwise panic("backend: a literal's word past a word"))
 end 'pushLiteral'
 
@@ -145,33 +144,36 @@ end 'layOutText'
 function layOutStaticBox(mutates data DataSection, code String) returns Count
 	let at = data.startPiece(false)
 	if at mod wordBytes != 0 then panic("backend: the box of {code} starts a piece that is not aligned to a word")
-	for store in closureStores(code, drop: "", held: ast.GivenBox.none) 'words'
+	for store in closureStores(code, drop: "", held: ast.GivenBox.none, addressBytes: data.addressBytes) 'words'
 		if data.bytes.count() != target.sum(at, b: store.offset) then panic("backend: the words of the box of {code} are out of order")
 		if store.offset == closureCountOffset 'count'
 			target.pushU64(data.bytes, v: closureNeverCounted)
 			continue 'words'
 		end 'count'
 		match store.field 'field'
-			word(value) then target.pushU64(data.bytes, v: ir.bitsOfWord(value as ir.Word))
+			// The drop word, the one other word of such a box, is a code reference.
+			word(value) then pushNumber(data, value: ir.bitsOfWord(value as ir.Word), bytes: data.addressBytes)
 			codeAddress(symbol) then pushCodePointer(data, symbol: symbol)
 			value or
 			lowBytes then panic("backend: the box of {code}, which captures nothing, holds a capture")
 		end 'field'
 	end 'words'
+	data.align8()
 	return at
 end 'layOutStaticBox'
 
-// pushPointer writes a word that the link fills in with the address of target, an offset of the data, and addend added.
+// pushPointer writes a slot of an address that the link fills in with the address of target, an offset of the data, and
+// addend added.
 function pushPointer(mutates data DataSection, address Count, addend Count)
 	let pointer = DataPointer.make(data.bytes.count(), target: address, addend: addend)
 	pointer.checkAddendRoom(address)
 	data.pointers.push(pointer)
-	target.pushU64(data.bytes, v: 0)
+	target.pushZeros(data.bytes, n: data.addressBytes)
 end 'pushPointer'
 
-// pushCodePointer writes a word that the link fills in with the address of the code that symbol names.
+// pushCodePointer writes a slot of a code reference that the link fills in with the address of the code that symbol names.
 function pushCodePointer(mutates data DataSection, symbol String)
-	if data.bytes.count() mod wordBytes != 0 then panic("backend: the address of '{symbol}' off a word boundary")
+	if (try data.bytes.count() mod data.addressBytes otherwise panic("backend: an address of no bytes")) != 0 then panic("backend: the address of '{symbol}' off a boundary of {data.addressBytes} bytes")
 	data.codePointers.push(SymbolWord.make(data.bytes.count(), symbol: symbol.clone()))
-	target.pushU64(data.bytes, v: 0)
+	target.pushZeros(data.bytes, n: data.addressBytes)
 end 'pushCodePointer'

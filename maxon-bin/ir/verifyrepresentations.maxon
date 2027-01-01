@@ -6,21 +6,13 @@
 // the words alone says nothing.
 //
 // A number becomes an address, and an address a number, in two ways. The operations that take a String (StrBytes and StrPtr) give the address
-// that its first word is, a number, which may hold the String's own bytes; and a Convert, which only the runtime's source says
-// (__Raw.addressBits and addressFromBits), gives a word of one as the other.
+// that its first word is, a number, which may hold the String's own bytes; and a Convert gives a word of one as the other. Only the runtime's
+// source says one: by __Raw.addressBits and addressFromBits, and by each primitive that takes or gives an address or code as a Count.
 
-// tellsWordsApart is whether a function is held to the difference between a number, an address and a reference to code, as all code is but the
-// runtime's source and its tests, whose primitives take and give an address and a reference to code as a Count: there the three are one word
-// to each rule. They are held to the rest, and to this too once they name each by its type.
-function tellsWordsApart(inRuntime bool) returns bool
-	return not inRuntime
-end 'tellsWordsApart'
-
-// representationFaults adds to problems what f, the function name, breaks of the rules. tellsApart is tellsWordsApart of it, and defs where its
-// registers are defined.
-function representationFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, tellsApart bool, defs Defs, mutates problems ast.StringList)
+// representationFaults adds to problems what f, the function name, breaks of the rules. defs is where its registers are defined.
+function representationFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, defs Defs, mutates problems ast.StringList)
 	// Where the steps between the two were taken out, a register may be read as either.
-	var held = HeldRegisters.new(tellsApart and f.conversions != Conversions.forgotten, addressBytes: ast.emittedAddressBytes(p))
+	var held = HeldRegisters.new(f.conversions != Conversions.forgotten)
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			held.instr(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k, defs: defs)
@@ -75,13 +67,11 @@ end 'Wanted'
 // HeldRegisters holds the instructions of one function to the rules, and faults are what the one looked at last breaks.
 type HeldRegisters
 	var tellsApart as bool
-	// addressBytes is how many bytes an address, a tagged reference or a reference to code takes in memory.
-	var addressBytes as Count
 	var faults as ast.StringList
 	var scratch as RegList
 
-	static function new(tellsApart bool, addressBytes Count) returns HeldRegisters
-		return HeldRegisters{tellsApart: tellsApart, addressBytes: addressBytes, faults: ast.StringList.create(0), scratch: RegList.create(0)}
+	static function new(tellsApart bool) returns HeldRegisters
+		return HeldRegisters{tellsApart: tellsApart, faults: ast.StringList.create(0), scratch: RegList.create(0)}
 	end 'new'
 
 	// tell adds the faults to problems, each behind where, and forgets them.
@@ -97,6 +87,12 @@ type HeldRegisters
 	function agree(a Representation, b Representation) returns bool
 		return a == b or (not tellsApart and fitsCount(a) and fitsCount(b))
 	end 'agree'
+
+	// fitsRuntime is whether a register that holds a may be given to a function of the runtime that takes what: one that takes a Count, as those do
+	// that hand an address to the system and those that hold a word of any kind, has a reference as the number that it is.
+	function fitsRuntime(a Representation, what Representation) returns bool
+		return self.agree(a, b: what) or (what == Representation.word and (fitsCount(a) or a == Representation.taggedReference))
+	end 'fitsRuntime'
 
 	// takes holds an instruction to reading what in r, and makes to giving it in dst, a register or noReg.
 	function takes(mutates self, f IrFunction, r Reg, what Representation, as String)
@@ -252,17 +248,17 @@ type HeldRegisters
 	// rawMoves holds r to what a raw access of width moves: a number, or, in the bytes that one takes in memory, an address, a tagged reference
 	// or a reference to code.
 	function rawMoves(mutates self, f IrFunction, r Reg, width RawWidth)
-		if rawWidthBytes(width) == addressBytes and heldInWord(f, r: r) then return
+		if rawWidthBytes(width) == f.addressBytes and heldInWord(f, r: r) then return
 		self.takes(f, r: r, what: Representation.word, as: "the {rawWidthText(width)} bits of a raw access")
 	end 'rawMoves'
 
 	// passed holds the count arguments from start on to the signature sig, whose sets are of wide, of the code that of names, and dst
-	// to its result.
-	function passed(mutates self, f IrFunction, start Count, count Count, sig Signature, wide table.WideArgs, dst Reg, of String)
+	// to its result. inRuntime says that the code is a function of the runtime's source.
+	function passed(mutates self, f IrFunction, start Count, count Count, sig Signature, wide table.WideArgs, dst Reg, of String, inRuntime bool = false)
 		for i in 0 upto count 'args'
 			let r = f.argAt(try start + i otherwise panic("ir: an argument past the pool"))
 			let what = sig.holdsAt(i, wide: wide)
-			if not self.agree(f.holdsAt(r), b: what) then faults.push("passes {representationText(f.holdsAt(r))}, %{r}, for argument {i}, which {of} takes as {representationText(what)}")
+			if not self.agree(f.holdsAt(r), b: what) and not (inRuntime and self.fitsRuntime(f.holdsAt(r), what: what)) then faults.push("passes {representationText(f.holdsAt(r))}, %{r}, for argument {i}, which {of} takes as {representationText(what)}")
 		end 'args'
 		if dst != noReg and not self.agree(f.holdsAt(dst), b: sig.result) then faults.push("takes the result as {representationText(f.holdsAt(dst))}, which {of} gives as {representationText(sig.result)}")
 	end 'passed'
@@ -288,7 +284,8 @@ type HeldRegisters
 	function byDeclaration(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, callee ast.FuncID, start Count, count Count, dst Reg)
 		var wide = table.WideArgs.none
 		let sig = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callee, wide: wide)
-		self.passed(f, start: start, count: count, sig: sig, wide: wide, dst: dst, of: "its callee's declaration")
+		let inRuntime = ast.moduleWithId(p, modID: ast.funcEntry(ft, funcReads: funcReads, f: callee).module).tier.isRuntimeSource()
+		self.passed(f, start: start, count: count, sig: sig, wide: wide, dst: dst, of: "its callee's declaration", inRuntime: inRuntime)
 	end 'byDeclaration'
 
 	// started holds an async call to the declaration of its callee, whose result its promise has.
@@ -418,13 +415,12 @@ type HeldRegisters
 	end 'sum'
 
 	// constant holds a constant of a register of numbers to any value, and one of any other to 0, which is no address, no code and no value, or
-	// to the poison that the sanitizer's tests compare a word with. The tag alone, of a tagged reference to nothing, is any, and so is an
-	// address that the function's code makes of a number.
+	// to the poison that the sanitizer's tests compare a word with. The tag alone, of a tagged reference to nothing, is any. A number becomes an
+	// address by a Convert alone, whose number may be a constant.
 	function constant(mutates self, f IrFunction, x Instr)
 		let what = f.holdsAt(x.dst)
 		let value = constValue(x)
-		let isMade = what == Representation.dataAddress and f.conversions != Conversions.none
-		if value == 0 or isPoison(value, addressBytes: addressBytes) or isMade or f.formAt(x.dst) == RegForm.reference or self.agree(what, b: Representation.word) then return
+		if value == 0 or isPoison(value, addressBytes: f.addressBytes) or f.formAt(x.dst) == RegForm.reference or self.agree(what, b: Representation.word) then return
 		faults.push("gives the number {value} in %{x.dst}, which is made as {representationText(what)}")
 	end 'constant'
 
@@ -514,11 +510,11 @@ type HeldRegisters
 			opLength then self.turns(f, src: lengthSrc(x), what: collectionHeld(lengthOf(x)), dst: x.dst, into: Representation.word)
 			opBounds then self.compared(f, a: boundsIndex(x), b: boundsLength(x), dst: noReg)
 			opElemAddr then self.indexed(f, address: elemAddrArr(x), by: elemAddrIndex(x), dst: x.dst, into: Representation.dataAddress)
-			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemLoadShift(x), addressBytes: addressBytes))
+			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemLoadShift(x)))
 			opLoadByte then self.collectionRead(f, src: loadByteSrc(x), of: loadByteOf(x), index: loadByteIndex(x), dst: x.dst)
 			opLoadWord then self.collectionRead(f, src: loadWordSrc(x), of: loadWordOf(x), index: loadWordIndex(x), dst: x.dst)
 			opBuffer then self.turns(f, src: bufferSrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
-			opElemAt then self.indexed(f, address: elemAtData(x), by: elemAtIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemAtShift(x), addressBytes: addressBytes))
+			opElemAt then self.indexed(f, address: elemAtData(x), by: elemAtIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemAtShift(x)))
 			opElemAddrAt then self.indexed(f, address: elemAddrAtData(x), by: elemAddrAtIndex(x), dst: x.dst, into: Representation.dataAddress)
 			opByteAt then self.indexed(f, address: byteAtData(x), by: byteAtIndex(x), dst: x.dst, into: Representation.word)
 			opWordAt then self.indexed(f, address: wordAtData(x), by: wordAtIndex(x), dst: x.dst, into: Representation.word)
@@ -595,13 +591,15 @@ type HeldRegisters
 		if not self.tagged(f, x: x) then self.numbers(f, x: x)
 	end 'masked'
 
-	// convert holds a Convert to giving an address as a number, or a number as an address.
+	// convert holds a Convert to giving an address or a reference to code as a number, or a number as one of the two.
 	function convert(mutates self, f IrFunction, x Instr)
-		if f.holdsAt(convertSrc(x)) == Representation.dataAddress 'number'
+		let from = f.holdsAt(convertSrc(x))
+		if from == Representation.dataAddress or from == Representation.codeReference 'number'
 			self.makes(f, dst: x.dst, what: Representation.word)
 			return
 		end 'number'
-		self.turns(f, src: convertSrc(x), what: Representation.word, dst: x.dst, into: Representation.dataAddress)
+		let into = Representation.codeReference if f.holdsAt(x.dst) == Representation.codeReference else Representation.dataAddress
+		self.turns(f, src: convertSrc(x), what: Representation.word, dst: x.dst, into: into)
 	end 'convert'
 
 	// added holds an addition in one step to memory that has a number, or an address, which the number moves: what the step finds there.
@@ -634,10 +632,9 @@ type HeldRegisters
 		if x.dst != noReg then self.oneWord(f, r: x.dst)
 	end 'outside'
 
-	// entry holds a call of a runtime entry to what the entry gives. What it is passed is the runtime's source's to say, which takes an address
-	// as a Count.
+	// entry holds a call of a runtime entry to what the function that defines it takes and gives.
 	function entry(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
-		self.read(f, x: x, from: 0, wants: Wanted.noVector)
+		self.entryPassed(f, x: x)
 		if x.dst == noReg then return
 		if awaitsAddressIn(f, x: x) 'lent'
 			let promise = defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0)))
@@ -656,6 +653,20 @@ type HeldRegisters
 		if callRuntimeSymbol(x) == Rt.rtFrozenGet and f.formAt(x.dst) == RegForm.address then return
 		self.makes(f, dst: x.dst, what: resultForm(callRuntimeSymbol(x), kind: f.kindAt(x.dst)).holds())
 	end 'entry'
+
+	// entryPassed holds the arguments of a call of a runtime entry to what the function that defines it takes (rtPassed), which says nothing of
+	// those of an entry that no function of the runtime's source defines.
+	function entryPassed(mutates self, f IrFunction, x Instr)
+		let passed = rtPassed(callRuntimeSymbol(x))
+		for i in 0 upto callRuntimeArgsCount(x) 'args'
+			let r = callRuntimeArg(f, x: x, i: i)
+			if i >= passed.count() 'untold'
+				if isVectorKind(f.kindAt(r)) then self.number(f, r: r)
+				continue 'args'
+			end 'untold'
+			if not takesAnyValue(callRuntimeSymbol(x), i: i) and not self.fitsRuntime(f.holdsAt(r), what: passed.get(i)) then faults.push("passes {representationText(f.holdsAt(r))}, %{r}, for argument {i}, which {rtSymbol(callRuntimeSymbol(x))} takes as {representationText(passed.get(i))}")
+		end 'args'
+	end 'entryPassed'
 
 	function term(mutates self, f IrFunction, b Count)
 		let t = f.blockAt(b).term.clone()
@@ -686,6 +697,12 @@ function awaitsAddressIn(f IrFunction, x Instr) returns bool
 	return f.formAt(x.dst) == RegForm.address and (callRuntimeSymbol(x) == Rt.rtAsyncAwait or callRuntimeSymbol(x) == Rt.rtAsyncTake)
 end 'awaitsAddressIn'
 
+// takesAnyValue is whether the argument at i of an entry is a value of whatever type the call has, which the back end boxes where it takes more
+// than the word that the entry keeps: what is frozen, and the value of a reply.
+function takesAnyValue(symbol Rt, i Count) returns bool
+	return (symbol == Rt.rtFrozenFreeze and i == 0) or ((symbol == Rt.rtReplyGive or symbol == Rt.rtReplyAnswer) and i == 1)
+end 'takesAnyValue'
+
 // whenGives is what a when of the kind gives, where it gives anything: a posted one the record that it made, and a parked one how the wait
 // ended.
 function whenGives(kind WhenKind) returns Representation
@@ -711,10 +728,10 @@ function collectionHeld(of Collection) returns Representation
 end 'collectionHeld'
 
 // elementHeld is what a read of an element of 1 shl shift bytes may give in dst: what its slot has, which may be an address only where it is as
-// wide as the addressBytes of one, and never a reference to code.
-function elementHeld(f IrFunction, dst Reg, shift Count, addressBytes Count) returns Representation
+// wide as one, and never a reference to code.
+function elementHeld(f IrFunction, dst Reg, shift Count) returns Representation
 	let what = f.holdsAt(dst)
-	if what == Representation.dataAddress and accessBytes(elementMoved(shift, signed: false)) != addressBytes then return Representation.word
+	if what == Representation.dataAddress and accessBytes(elementMoved(shift, signed: false)) != f.addressBytes then return Representation.word
 	return Representation.word if what == Representation.codeReference else what
 end 'elementHeld'
 

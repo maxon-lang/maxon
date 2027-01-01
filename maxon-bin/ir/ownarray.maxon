@@ -65,23 +65,26 @@ end 'ownArrayAt'
 function ownLent(mutates l Lowerer, at Count, arr Reg, packed bool) returns Reg
 	let place = l.lentPlaceAt(at).clone()
 	let owned = match place.source 'source'
-		element(held, index, _) gives ownElement(l, held: held, index: index, arr: arr, packed: packed, at: place.at)
+		element(held, index, _, bytes) gives ownElement(l, held: held, index: index, bytes: bytes, arr: arr, packed: packed, at: place.at)
 		payload(subject, _, _, form) gives ownPayload(l, subject: subject, form: form, arr: arr, packed: packed, at: place.at)
 	end 'source'
 	giveLent(l, at: at, v: owned)
 	return owned
 end 'ownLent'
 
-// ownElement is ownLent of the element of the array that the slot held holds, at the index that the slot index holds: a word
-// of an array of words, since it is an array.
-function ownElement(mutates l Lowerer, held Count, index Count, arr Reg, packed bool, at Placed) returns Reg
+// ownElement is ownLent of the element of the array that the slot held holds, at the index that the slot index holds: since
+// it is an array, a word of an array of words, or an address of bytes bytes, fewer than a word's, which is found by them.
+function ownElement(mutates l Lowerer, held Count, index Count, bytes Word, arr Reg, packed bool, at Placed) returns Reg
 	let of = load(l, slot: held)
 	let i = load(l, slot: index)
 	let place = newAddress(l)
-	let isWord = placedBytes(at) == wordBytes
+	var symbol = Rt.rtArrayElem
 	var args = argsOf2(of, b: i)
-	if not isWord then args.push(konst(l, value: countWord(placedBytes(at))))
-	let call = runtimeCall(l, dst: place, symbol: Rt.rtArrayElem if isWord else Rt.rtRecsElem, args: args, routine: ast.noFunc, proven: true)
+	if bytes < wordBytes as Word 'sized'
+		symbol = Rt.rtRecsElem
+		args.push(konst(l, value: bytes))
+	end 'sized'
+	let call = runtimeCall(l, dst: place, symbol: symbol, args: args, routine: ast.noFunc, proven: true)
 	emit(l, i: call)
 	return ownArrayAt(l, base: place, offset: 0, key: noKey, arr: arr, packed: packed, place: at)
 end 'ownElement'

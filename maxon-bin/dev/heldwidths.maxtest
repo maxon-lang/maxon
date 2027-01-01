@@ -1,5 +1,5 @@
 // What a debugger shows of a value that a call or a loop has out of its place, and of what lies beside it, in today's layout and in the
-// narrow one (ast.LayoutPurpose.numeric), where a place keeps a number in 1, 2 or 4 bytes: the same in both. The programs are those of
+// narrow one (ast.LayoutPurpose.proposed), where a place keeps a number in 1, 2 or 4 bytes: the same in both. The programs are those of
 // tests/check whose names begin with heldPrefix. A session of each stops at every line that ends with stopMark, and does at its stops
 // in turn what the lines of askedLead behind the program's text say, whose answers to a print the lines of shownLead have.
 
@@ -11,8 +11,8 @@ let askedLead = "//: "
 
 let shownLead = "//= "
 
-// debugsOption, before the path of an executable, has a second run of the test debug that program: a session is a process's own, and
-// writes what it shows to standard output.
+// debugsOption, before a layout's purpose, a colon and the path of an executable, has a second run of the test debug that
+// program: a session is a process's own, and writes what it shows to standard output.
 let debugsOption = "debugs-held-places="
 
 // heldPrograms are the names of the programs.
@@ -210,10 +210,11 @@ function heldBuilt(shared driver.SharedRuntime, made driver.TestDirectory, name 
 	return compiled
 end 'heldBuilt'
 
-// debuggedProgram is the program that this run of the test is asked to debug.
-function debuggedProgram() returns FilePath throws driver.Miss
+// debuggedProgram is the program that this run is asked to debug as one of the layout purpose: a second run may hold the tests
+// of both layouts.
+function debuggedProgram(purpose ast.LayoutPurpose) returns FilePath throws driver.Miss
 	for argument in CommandLine.args() 'arguments'
-		return FilePath.init(try argument.cutPrefix("--{debugsOption}") otherwise continue 'arguments')
+		return FilePath.init(try argument.cutPrefix("--{debugsOption}{purpose}:") otherwise continue 'arguments')
 	end 'arguments'
 	throw driver.Miss.notFound
 end 'debuggedProgram'
@@ -221,7 +222,7 @@ end 'debuggedProgram'
 // debugged holds what a session of the program name, built in made, shows to what its text says.
 function debugged(made driver.TestDirectory, name String, purpose ast.LayoutPurpose)
 	let exe = driver.stagedExecutable(made.path, name: name, target: driver.hostTarget())
-	let ran = try table.secondRun("{debugsOption}{exe}") otherwise panic("heldwidths: a second run builds nothing")
+	let ran = try table.secondRun("{debugsOption}{purpose}:{exe}") otherwise panic("heldwidths: a second run builds nothing")
 	let shown = valuesIn(ran.stdout)
 	let expected = saidIn(heldText(name), lead: shownLead)
 	for (i, line) in expected.enumerated() 'shown'
@@ -231,13 +232,15 @@ function debugged(made driver.TestDirectory, name String, purpose ast.LayoutPurp
 	if shown.count() != expected.count() or table.exitOfSecondRun(ran) != 0 then panic("heldwidths: the session of {name}, {purpose}, ends otherwise: {ran.stdout}{ran.stderr}")
 end 'debugged'
 
-test 'a value that a call or a loop has out of its place is shown with what lies beside it, in each layout'
+// shownHeld holds the sessions of the programs, compiled in the layout of purpose, to what their texts say, and the verifier to
+// its refusals of their debug lists. The test that calls it is run again for each session.
+function shownHeld(purpose ast.LayoutPurpose)
 	let isServed = match consumes debugger.hostChoice(driver.hostTarget()) 'host'
 		served(_) gives true
 		refused(_) gives false
 	end 'host'
 	if not isServed then return
-	if let exe = try debuggedProgram() 'child'
+	if let exe = try debuggedProgram(purpose) 'child'
 		var session = driver.TestDirectory.make("heldwidths", of: "session")
 		let commands = "{commandline.commandsPrefix}{heldCommands(exe.stem())}"
 		let code = driver.debugSession([commands, exe.path.clone()], from: 0, batch: true, ordered: false, scratches: session.process.scratches())
@@ -246,22 +249,28 @@ test 'a value that a call or a loop has out of its place is shown with what lies
 		return
 	end 'child'
 	if table.startedWith(table.secondRunOption) then return
-	for purpose in [ast.LayoutPurpose.current, ast.LayoutPurpose.numeric] 'layouts'
-		var made = driver.TestDirectory.make("heldwidths", of: "{purpose}")
-		let shared = laidRuntime(made, purpose: purpose, sanitizes: false)
-		for name in heldPrograms() 'programs'
-			let compiled = heldBuilt(shared, made: made, name: name)
-			if compiled.p.layoutPurpose() != purpose then panic("heldwidths: {name} is compiled in another layout")
-			debugged(made, name: name, purpose: purpose)
-			if purpose == ast.LayoutPurpose.numeric and name == placesProgram then expectHeldFaults(compiled)
-			if name == loopsProgram then expectIndexFaults(compiled)
-			if name == rowsProgram then _ = heldBuilt(laidRuntime(made, purpose: purpose, sanitizes: true), made: made, name: name)
-			if purpose == ast.LayoutPurpose.numeric and name == unionsProgram then expectPayloadFaults(compiled)
-		end 'programs'
-		if purpose == ast.LayoutPurpose.numeric 'optionals'
-			_ = heldBuilt(shared, made: made, name: optionalsProgram)
-			debugged(made, name: optionalsProgram, purpose: purpose)
-		end 'optionals'
-		made.ended()
-	end 'layouts'
-end 'a value that a call or a loop has out of its place is shown with what lies beside it, in each layout'
+	var made = driver.TestDirectory.make("heldwidths", of: "{purpose}")
+	let shared = laidRuntime(made, purpose: purpose, sanitizes: false)
+	for name in heldPrograms() 'programs'
+		let compiled = heldBuilt(shared, made: made, name: name)
+		if compiled.p.layoutPurpose() != purpose then panic("heldwidths: {name} is compiled in another layout")
+		debugged(made, name: name, purpose: purpose)
+		if purpose == ast.LayoutPurpose.proposed and name == placesProgram then expectHeldFaults(compiled)
+		if name == loopsProgram then expectIndexFaults(compiled)
+		if name == rowsProgram then _ = heldBuilt(laidRuntime(made, purpose: purpose, sanitizes: true), made: made, name: name)
+		if purpose == ast.LayoutPurpose.proposed and name == unionsProgram then expectPayloadFaults(compiled)
+	end 'programs'
+	if purpose == ast.LayoutPurpose.proposed 'optionals'
+		_ = heldBuilt(shared, made: made, name: optionalsProgram)
+		debugged(made, name: optionalsProgram, purpose: purpose)
+	end 'optionals'
+	made.ended()
+end 'shownHeld'
+
+test 'a value that a call or a loop has out of its place is shown with what lies beside it, in the layout of whole words'
+	shownHeld(ast.LayoutPurpose.current)
+end 'a value that a call or a loop has out of its place is shown with what lies beside it, in the layout of whole words'
+
+test 'a value that a call or a loop has out of its place is shown with what lies beside it, in the narrow layout'
+	shownHeld(ast.LayoutPurpose.proposed)
+end 'a value that a call or a loop has out of its place is shown with what lies beside it, in the narrow layout'

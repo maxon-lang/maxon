@@ -117,7 +117,7 @@ type ProbeParams
 	var array as ir.Reg
 
 	static function load(mutates b ir.FnBuilder) returns ProbeParams
-		return ProbeParams{base: b.loadedParam(0), index: b.loadedParam(1), value: b.loadedParam(2), array: b.loadedParam(3)}
+		return ProbeParams{base: b.loadedParam(0, form: ir.RegForm.address), index: b.loadedParam(1), value: b.loadedParam(2), array: b.loadedParam(3, form: ir.RegForm.address)}
 	end 'load'
 end 'ProbeParams'
 
@@ -208,15 +208,24 @@ function probedIndex(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKind,
 	return b.constant(try offsetReached(reach, kind: kind) / bytes otherwise panic("a kind of no bytes"))
 end 'probedIndex'
 
+function movedAddress(mutates b ir.FnBuilder, base ir.Reg, by ir.Reg) returns ir.Reg
+	let moved = b.address()
+	b.emit(ir.newBin(moved, op: ir.BinOp.binAdd, left: base, right: by, unsigned: false, fail: ir.noBlock))
+	return moved
+end 'movedAddress'
+
 // probedAddress is the address of a place that is no field, which what makes it gives.
 function probedAddress(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKind, reach NarrowReach) returns ir.Reg
 	if reach == NarrowReach.register or reach == NarrowReach.emptied then return given.base
-	if reach == NarrowReach.constantAdded or reach == NarrowReach.constantTaken then return b.addConstant(given.base, value: offsetReached(reach, kind: kind))
-	if reach == NarrowReach.indexAdded then return b.add(given.base, right: given.index)
+	if reach == NarrowReach.constantAdded or reach == NarrowReach.constantTaken 'constant'
+		let distance = b.constant(offsetReached(reach, kind: kind))
+		return movedAddress(b, base: given.base, by: distance)
+	end 'constant'
+	if reach == NarrowReach.indexAdded then return movedAddress(b, base: given.base, by: given.index)
 	let index = probedIndex(b, given: given, kind: kind, reach: reach)
 	let shift = ir.wordElementShift if reach == NarrowReach.firstOfWord else kind.shift()
 	let disp = -2 if reach == NarrowReach.elementDisplaced or reach == NarrowReach.lentDisplaced else ir.noDisplacement
-	let address = b.reg()
+	let address = b.address()
 	b.emit(ir.newElemAddrAt(address, data: given.base, index: index, stride: ir.strideOfShift(shift), disp: disp, units: false))
 	return address
 end 'probedAddress'
@@ -459,13 +468,13 @@ test 'arm64 selects the instruction of each narrow access, at the address that i
 end 'arm64 selects the instruction of each narrow access, at the address that it holds'
 
 // i64.store8, i64.store16 and i64.store32; i64.load8_u (31), load8_s (30), load16_u (33), load16_s (32), load32_u (35) and load32_s (34),
-// each with the alignment of its bytes and its offset, after the wrap of its address.
+// each with the alignment of its bytes and its offset, at an address in an i32, which the wrap of an index moves.
 test 'wasm32 selects the instruction of each narrow access, with its alignment and its offset'
 	let targets = [ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)]
-	expectNarrowCode(targets, reach: NarrowReach.field, codes: ["a720063c0003 a7310003", "a720063c0003 a7300003", "a720063d0106 a7330106", "a720063d0106 a7320106", "a720063e020c a735020c", "a720063e020c a734020c"])
-	expectNarrowCode(targets, reach: NarrowReach.farField, codes: ["a720063c00908001 a73100908001", "a720063c00908001 a73000908001", "a720063d01908001 a73301908001", "a720063d01908001 a73201908001", "a720063e02908001 a73502908001", "a720063e02908001 a73402908001"])
-	expectNarrowCode(targets, reach: NarrowReach.lentIndexed, codes: ["4200867c 20063c0000 a7310000", "4200867c 20063c0000 a7300000", "4201867c 20063d0100 a7330100", "4201867c 20063d0100 a7320100", "4202867c 20063e0200 a7350200", "4202867c 20063e0200 a7340200"])
-	expectNarrowCode(targets, reach: NarrowReach.firstOfWord, codes: ["4203867c 20063c0000 a7310000", "4203867c 20063c0000 a7300000", "4203867c 20063d0100 a7330100", "4203867c 20063d0100 a7320100", "4203867c 20063e0200 a7350200", "4203867c 20063e0200 a7340200"])
+	expectNarrowCode(targets, reach: NarrowReach.field, codes: ["20053c0003 310003", "20053c0003 300003", "20053d0106 330106", "20053d0106 320106", "20053e020c 35020c", "20053e020c 34020c"])
+	expectNarrowCode(targets, reach: NarrowReach.farField, codes: ["20053c00908001 3100908001", "20053c00908001 3000908001", "20053d01908001 3301908001", "20053d01908001 3201908001", "20053e02908001 3502908001", "20053e02908001 3402908001"])
+	expectNarrowCode(targets, reach: NarrowReach.lentIndexed, codes: ["420086a76a 20053c0000 310000", "420086a76a 20053c0000 300000", "420186a76a 20053d0100 330100", "420186a76a 20053d0100 320100", "420286a76a 20053e0200 350200", "420286a76a 20053e0200 340200"])
+	expectNarrowCode(targets, reach: NarrowReach.firstOfWord, codes: ["420386a76a 20053c0000 310000", "420386a76a 20053c0000 300000", "420386a76a 20053d0100 330100", "420386a76a 20053d0100 320100", "420386a76a 20053e0200 350200", "420386a76a 20053e0200 340200"])
 end 'wasm32 selects the instruction of each narrow access, with its alignment and its offset'
 
 // arm64PairOfWords is an stp or an ldp of two x registers at an offset, and arm64PairFixed the bits that every one of them has.

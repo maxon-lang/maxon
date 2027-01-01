@@ -174,11 +174,11 @@ end 'movedBits'
 // wholeSlot is how a slot of the frame is read and written that takes the whole of a register of its kind (IrFunction.slotBits).
 export let wholeSlot = 0 as AccessCode
 
-// slotBitsOf is how a slot of the frame that an access reaches whole is read and written: movedBits where it takes fewer bytes than a
-// word, and else wholeSlot.
-export function slotBitsOf(access AccessCode) returns AccessCode
+// slotBitsOf is how a slot of the frame that an access reaches whole is read and written: movedBits where it takes fewer than
+// wholeBytes, what the slot's register takes in memory, and else wholeSlot.
+export function slotBitsOf(access AccessCode, wholeBytes Count) returns AccessCode
 	let bytes = accessBytes(access)
-	return wholeSlot if bytes == wideBytes or bytes >= wordBytes else movedBits(access)
+	return wholeSlot if bytes == wideBytes or bytes >= wholeBytes else movedBits(access)
 end 'slotBitsOf'
 
 // bytesHeldIn is how many bytes a scalar takes that lies in a slot, or elsewhere in memory, as bits says.
@@ -187,10 +187,12 @@ export function bytesHeldIn(bits AccessCode) returns Count
 end 'bytesHeldIn'
 
 // variableBits is how a slot of the kind kind is read and written that a variable of the type t, an instance's, lies in. Only a number, a
-// bool or an enum takes fewer bytes than a word.
+// bool or an enum takes fewer bytes than its register does in memory.
 function variableBits(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind IrKind) returns AccessCode
 	if kind != IrKind.kindScalar then return wholeSlot
-	return slotBitsOf(accessOf(p, tt: ms.types, t: t, holding: heldAs(p, ms: ms, t: t), within: ast.noType))
+	let access = accessOf(p, tt: ms.types, t: t, holding: heldAs(p, ms: ms, t: t), within: ast.noType)
+	let whole = wordBytes if accessHolds(access) == Representation.word else ast.emittedAddressBytes(p)
+	return slotBitsOf(access, wholeBytes: whole)
 end 'variableBits'
 
 // bitsMoved is movedBits of an access of a place, and placedBytes how many bytes it moves, or wideBytes.
@@ -302,16 +304,41 @@ function valuePart(p ast.Project, ms ast.ModuleState, t ast.TypeID, form RegForm
 	return ast.HeldPart.make(t, holding: ast.HoldingKind.word)
 end 'valuePart'
 
-// rawAccess is the access of raw memory that a register of the kind kind is read from or written to, a number's where that owns nothing,
-// and rawForm that of a register made as form.
-export function rawAccess(kind IrKind = IrKind.kindScalar) returns Placed
-	return rawForm(formOfKind(kind))
+// formBytes is how many bytes a register made as form takes in memory where an address takes addressBytes: an address, a tagged
+// reference or a reference to code takes those of an address.
+function formBytes(form RegForm, addressBytes Count) returns Count
+	return match form 'form'
+		number gives wordBytes
+		address or
+		code or
+		reference or
+		managed or
+		tagged gives addressBytes
+		string or
+		vector or
+		vector256 gives kindBytes(form.kind())
+	end 'form'
+end 'formBytes'
+
+// rawAccess is the access of a word of raw memory that a register of a number is read from or written to, and rawForm that of a
+// register made as form, where an address takes addressBytes.
+export function rawAccess() returns Placed
+	return rawForm(RegForm.number, addressBytes: wordBytes)
 end 'rawAccess'
 
-export function rawForm(form RegForm) returns Placed
+export function rawForm(form RegForm, addressBytes Count) returns Placed
 	let what = form.holds()
-	let bytes = stringValueBytes if what == Representation.string else wordBytes
-	return placedAt(rawPlace, access: accessWith(bytes, signed: false, what: what))
+	match what 'what'
+		word or
+		dataAddress or
+		codeReference or
+		taggedReference or
+		string then break
+		wide or
+		vector or
+		vector256 then panic("ir: a {what.name} is no word of raw memory that a register holds")
+	end 'what'
+	return placedAt(rawPlace, access: accessWith(formBytes(form, addressBytes: addressBytes), signed: false, what: what))
 end 'rawForm'
 
 // rawMoved is the access of raw memory that moves the bits bits (movedBits) of a number.
@@ -324,42 +351,13 @@ function placedForm(kind IrKind, at Placed) returns RegForm
 	return formOfKind(kind, what: accessHolds(accessIn(at)))
 end 'placedForm'
 
-// bytesOfKind is how many bytes an access moves for a register of the kind kind, which no vector is, where it says no fewer.
-export function bytesOfKind(kind IrKind) returns Count
-	return placedBytes(rawAccess(kind))
-end 'bytesOfKind'
-
 // movesReference is whether an access moves an address, a tagged reference or a reference to code.
 export function movesReference(at Placed) returns bool
-	return match accessHolds(accessIn(at)) 'holds'
-		dataAddress or
-		taggedReference or
-		codeReference gives true
-		word or
-		string or
-		wide or
-		vector or
-		vector256 gives false
-	end 'holds'
+	return accessHolds(accessIn(at)).isReference()
 end 'movesReference'
 
-// bytesHeld is how many bytes an access of a place moves for a register made as form, which no vector is, where a reference takes
-// addressBytes and a number a word.
-function bytesHeld(form RegForm, addressBytes Count) returns Count
-	return match form.holds() 'holds'
-		dataAddress or
-		taggedReference or
-		codeReference gives addressBytes
-		word or
-		string or
-		wide or
-		vector or
-		vector256 gives bytesOfKind(form.kind())
-	end 'holds'
-end 'bytesHeld'
-
-// rawPiece is the access of bytes bytes of raw memory, 1, 2, 4 or 8, and rawByte that of one.
-function rawPiece(bytes Count) returns Placed
+// rawPiece is the access of bytes bytes of raw memory, 1, 2, 4 or 8, as a number, and rawByte that of one.
+export function rawPiece(bytes Count) returns Placed
 	return placedAt(rawPlace, access: accessWith(bytes, signed: false, what: Representation.word))
 end 'rawPiece'
 

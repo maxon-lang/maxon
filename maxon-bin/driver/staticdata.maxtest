@@ -35,14 +35,18 @@ end 'nativeImage'
 
 // wasmImage is nativeImage on wasm32.
 function wasmImage(name String) returns String
+	if name == "holding" then return "root 32: 0300000000000000 0300000000000000 0000000000000000 0100feff03000000 0100000000000000 0200000000000000 @16=24+0 @36=0+0"
+	if name == "shapes" then return "root 40: 0100000000000000 fdff000000000000 0000000000000000 c800000000000000 0200000000000000 0300000000000000 0300000000000000 0000000000000000 0000000000000000 0000000000000000 @56=64+0 @64=0+0 @68=16+0 @72=32+0"
+	if name == "branched" then return "root 32: 0100000000000000 0100000000000000 0000000000000000 0500000000000000 0100000000000000 0200000000000000 @16=24+0 @36=0+2"
 	if name == "bare" then return "root 0: 0100000001000000 0200000000000000"
 	panic("staticdata: no bytes written for {name}")
 end 'wasmImage'
 
-// writtenImage is the datum d as the back end writes it: where its value is, its bytes eight to a group, and each address as
-// where it lies, what it is of and what is added.
-function writtenImage(d ir.Datum) returns String
+// writtenImage is the datum d as the back end writes it for code that keeps an address in addressBytes: where its value is,
+// its bytes eight to a group, and each address as where it lies, what it is of and what is added.
+function writtenImage(d ir.Datum, addressBytes Count) returns String
 	var data = backend.DataSection.new()
+	data.addressBytes = addressBytes
 	var text = "root {backend.layOutDatum(data, d: d)}:"
 	for (i, byte) in data.bytes.enumerated() 'bytes'
 		if i mod 8 == 0 then text = "{text} "
@@ -67,16 +71,22 @@ end 'narrowConstant'
 
 typealias AddressedImage = function(String) returns String
 
-function expectNarrow(target ast.Target, addressed ast.StringList, addressedImage AddressedImage)
+// expectImages holds each of the constants names of the program text, laid out for target in the narrow layout, to what image
+// says of it.
+function expectImages(target ast.Target, path String, text String, names ast.StringList, image AddressedImage)
 	var p = ast.Project.new("", home: checkoutHome(), target: target.clone())
-	var ms = lentLowered(p, path: "narrowdatums.maxon", text: narrowForms)
-	for name in ast.StringList from ["padded", "signed", "pairs", "flagged", "outer", "triple", "named", "shorts", "zeros", "reserved", "flags", "letters", "absent", "maybes", "side", "both"] 'constants'
-		table.assertEqStr(writtenImage(narrowConstant(p, ms: ms, name: name)), expected: narrowImage(name), label: "{name} for {target.name()}")
+	var ms = lentLowered(p, path: path, text: text)
+	let addressBytes = ast.addressBytesIn(target, purpose: ast.LayoutPurpose.proposed)
+	for name in names 'constants'
+		table.assertEqStr(writtenImage(narrowConstant(p, ms: ms, name: name), addressBytes: addressBytes), expected: image(name), label: "{name} for {target.name()}")
 	end 'constants'
-	for name in addressed 'addressed'
-		table.assertEqStr(writtenImage(narrowConstant(p, ms: ms, name: name)), expected: addressedImage(name), label: "{name} for {target.name()}")
-	end 'addressed'
 	ast.giveBack(p, ms: ms)
+end 'expectImages'
+
+function expectNarrow(target ast.Target, addressed ast.StringList, addressedImage AddressedImage)
+	let plain = ast.StringList from ["padded", "signed", "pairs", "flagged", "outer", "triple", "named", "shorts", "zeros", "reserved", "flags", "letters", "absent", "maybes", "side", "both"]
+	expectImages(target, path: "narrowdatums.maxon", text: narrowForms, names: plain, image: narrowImage)
+	expectImages(target, path: "narrowdatums.maxon", text: narrowForms, names: addressed, image: addressedImage)
 end 'expectNarrow'
 
 test 'a constant in the narrow layout is written in the bytes of each of its places on x64'
@@ -84,5 +94,36 @@ test 'a constant in the narrow layout is written in the bytes of each of its pla
 end 'a constant in the narrow layout is written in the bytes of each of its places on x64'
 
 test 'a constant in the narrow layout is written in the bytes of each of its places on wasm32'
-	expectNarrow(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi), addressed: ast.StringList from ["bare"], addressedImage: wasmImage)
+	expectNarrow(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi), addressed: ast.StringList from ["holding", "shapes", "branched", "bare"], addressedImage: wasmImage)
 end 'a constant in the narrow layout is written in the bytes of each of its places on wasm32'
+
+// referenceForms are constants that keep references one after another, and one between two words.
+let referenceForms = "typealias I16 = int(-32768 to 32767)\n\ntypealias Big = int(0 to u64.max)\n\ntypealias Shorts = Array with I16\n\ntypealias Rows = Array with Shorts\n\ntype Between\n\texport var a as Big\n\texport var xs as Shorts\n\texport var b as Big\n\n\tstatic function make(a Big, consumes xs Shorts, b Big) returns Self\n\t\treturn Self\{a: a, xs: xs, b: b\}\n\tend 'make'\nend 'Between'\n\nlet two = [[1], [2]] as Rows\n\nlet between = Between.make(1, xs: [3], b: 2)\n\nfunction main() returns ExitCode\n\tprint(\"\{two.count()\} \{between.a\} \{between.b\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// innerArrays are the two arrays that two holds, each with its one element.
+let innerArrays = "0100000000000000 0100000000000000 0000000000000000 0100000000000000 0100000000000000 0100000000000000 0000000000000000 0200000000000000"
+
+// betweenImage keeps its words at 0 and 16 and its reference at 8 whatever an address takes.
+let betweenImage = "root 32: 0100000000000000 0100000000000000 0000000000000000 0300000000000000 0100000000000000 0000000000000000 0200000000000000 @16=24+0 @40=0+0"
+
+// wordReferences and narrowReferences are what referenceForms' constants are where an address is a word and where it is four
+// bytes.
+function wordReferences(name String) returns String
+	if name == "two" then return "root 64: {innerArrays} 0200000000000000 0200000000000000 0000000000000000 0000000000000000 0000000000000000 @16=24+0 @48=56+0 @80=88+0 @88=0+0 @96=32+0"
+	if name == "between" then return betweenImage
+	panic("staticdata: no bytes written for {name}")
+end 'wordReferences'
+
+function narrowReferences(name String) returns String
+	if name == "two" then return "root 64: {innerArrays} 0200000000000000 0200000000000000 0000000000000000 0000000000000000 @16=24+0 @48=56+0 @80=88+0 @88=0+0 @92=32+0"
+	if name == "between" then return betweenImage
+	panic("staticdata: no bytes written for {name}")
+end 'narrowReferences'
+
+test 'references one after another in a constant are a word apart where an address is a word'
+	expectImages(ast.Target.linuxX64(), path: "referencedatums.maxon", text: referenceForms, names: ast.StringList from ["two", "between"], image: wordReferences)
+end 'references one after another in a constant are a word apart where an address is a word'
+
+test 'references one after another in a constant are four bytes apart on wasm32'
+	expectImages(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi), path: "referencedatums.maxon", text: referenceForms, names: ast.StringList from ["two", "between"], image: narrowReferences)
+end 'references one after another in a constant are four bytes apart on wasm32'

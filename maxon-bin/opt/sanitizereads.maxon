@@ -19,9 +19,9 @@ union HeapRead
 	none
 	// loaded: its result holds what it read, width bits of it.
 	loaded(address ReadAddress, width ir.RawWidth)
-	// ahead: the code of the operation loads a word itself and gives it to no register, so a load written before the
-	// instruction reads the word at address and is tested in its place.
-	ahead(address ReadAddress)
+	// ahead: the code of the operation loads bytes bytes itself, a word's or an address's, and gives them to no register, so a
+	// load written before the instruction reads them at address and is tested in its place.
+	ahead(address ReadAddress, bytes Count)
 end 'HeapRead'
 
 // ReadChecks is the state of the checks of reads, kept from one function to the next so that its lists keep their room.
@@ -55,7 +55,7 @@ type ReadChecks
 			match self.testedRead(f, x: x) 'read'
 				none then f.instrs.push(x)
 				loaded(address, width) then self.testResult(f, x: x, address: address, width: width, place: ir.namedPlace(p, f: f, name: name, span: ir.spanAt(f, k: rw.k)))
-				ahead(address) then self.testAhead(f, x: x, address: address, place: ir.namedPlace(p, f: f, name: name, span: ir.spanAt(f, k: rw.k)))
+				ahead(address, bytes) then self.testAhead(f, x: x, address: address, bytes: bytes, place: ir.namedPlace(p, f: f, name: name, span: ir.spanAt(f, k: rw.k)))
 			end 'read'
 			rw.next(f)
 		end 'instrs'
@@ -96,7 +96,7 @@ type ReadChecks
 		let base = match read 'read'
 			none gives ir.noReg
 			loaded(address, _) gives addressBase(address)
-			ahead(address) gives addressBase(address)
+			ahead(address, _) gives addressBase(address)
 		end 'read'
 		if base == ir.noReg or self.isOutsideHeap(base) then return HeapRead.none
 		return read
@@ -110,23 +110,24 @@ type ReadChecks
 		self.testValue(f, value: value, address: address, width: width, place: place)
 	end 'testResult'
 
-	// testAhead writes a load of the word at address that x's own code loads, its check, and x after them.
-	function testAhead(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, address ReadAddress, consumes place String)
+	// testAhead writes a load of the bytes bytes at address that x's own code loads, its check, and x after them.
+	function testAhead(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, address ReadAddress, bytes Count, consumes place String)
 		let word = f.newReg(ir.IrKind.kindScalar)
 		let load = match address 'address'
-			register(r) gives ir.newLoadAt(word, addr: r, filled: false, place: ir.rawAccess())
-			field(base, offset) gives ir.newLoadField(word, obj: base, offset: offset, place: ir.rawAccess())
+			register(r) gives ir.newLoadAt(word, addr: r, filled: false, place: ir.rawPiece(bytes))
+			field(base, offset) gives ir.newLoadField(word, obj: base, offset: offset, place: ir.rawPiece(bytes))
 			element gives panic("opt: an operation that reads an element in its own code")
 		end 'address'
 		f.instrs.push(load)
-		self.testValue(f, value: word, address: address, width: ir.RawWidth.width64, place: place)
+		self.testValue(f, value: word, address: address, width: ir.rawWidthOfBytes(bytes), place: place)
 		f.instrs.push(x)
 	end 'testAhead'
 
 	// testValue writes, at the end of f's instructions, the comparison of value, read at address, with the fill of width,
 	// and notes the cut there and the cold block that calls the door.
 	function testValue(mutates self, mutates f ir.IrFunction, value ir.Reg, address ReadAddress, width ir.RawWidth, consumes place String)
-		let word = firstWord(f, value: value)
+		let first = firstWord(f, value: value)
+		let word = numberOf(f, r: first)
 		let fill = f.newRegLike(word)
 		f.instrs.push(ir.newConst(fill, value: filledAt(width)))
 		let same = f.newReg(ir.IrKind.kindScalar)
@@ -173,6 +174,17 @@ function firstWord(mutates f ir.IrFunction, value ir.Reg) returns ir.Reg
 	return word
 end 'firstWord'
 
+// numberOf is r, or, where r is a reference, the number that it is, written to the end of f's instructions. A check that compares words
+// for being the same, and the report, take one of a word's bytes as it is, and what orders words or takes their difference, as ordered says,
+// takes none.
+function numberOf(mutates f ir.IrFunction, r ir.Reg, ordered bool = false) returns ir.Reg
+	if f.holdsAt(r) == ir.Representation.word or (f.addressBytes == ir.wordBytes and not ordered) then return r
+	let number = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newConvert(number, src: r))
+	if f.conversions == ir.Conversions.none then f.conversions = ir.Conversions.written
+	return number
+end 'numberOf'
+
 // filledAt is what a read of width gives of a freed box, the poison's byte in each of its bytes. The byte's top bit is clear, so a read
 // that extends the sign gives it too.
 function filledAt(width ir.RawWidth) returns ir.Word
@@ -204,9 +216,11 @@ function readOfPlace(consumes address ReadAddress, at ir.Placed) returns HeapRea
 	return HeapRead.loaded(address, width: ir.rawWidthOfBytes(ir.placedBytes(at)) if ir.isNarrow(at) else ir.RawWidth.width64)
 end 'readOfPlace'
 
-// readOfField is a read of the word at offset from the box base.
-function readOfField(base ir.Reg, offset Count) returns HeapRead
-	return HeapRead.loaded(ReadAddress.field(base, offset: offset), width: ir.RawWidth.width64)
+// readOfField is a read at offset from the box base of what x gives, whose first word or address a check compares.
+function readOfField(f ir.IrFunction, x ir.Instr, base ir.Reg, offset Count) returns HeapRead
+	let taken = f.bytesOfForm(f.formAt(x.dst))
+	let bytes = taken if taken < ir.wordBytes else ir.wordBytes
+	return HeapRead.loaded(ReadAddress.field(base, offset: offset), width: ir.rawWidthOfBytes(bytes))
 end 'readOfField'
 
 // readOfElement is the read of an element by x, whose first word a check compares.
@@ -242,19 +256,20 @@ function heapRead(f ir.IrFunction, x ir.Instr) returns HeapRead
 		opAtomicExchange gives readAt(ir.atomicExchangeAddr(x), width: ir.RawWidth.width64)
 		opCompareExchange gives readAt(f.argAt(ir.compareExchangeArgsStart(x)), width: ir.RawWidth.width64)
 		// A String's length is in its words.
-		opLength gives readOfField(ir.lengthSrc(x), offset: ast.arrayLengthOffset) if ir.lengthOf(x) == ir.Collection.collectionArray else HeapRead.none
-		opBuffer gives readOfField(ir.bufferSrc(x), offset: ast.arrayDataOffset)
+		opLength gives readOfField(f, x: x, base: ir.lengthSrc(x), offset: ast.arrayLengthOffset) if ir.lengthOf(x) == ir.Collection.collectionArray else HeapRead.none
+		opBuffer gives readOfField(f, x: x, base: ir.bufferSrc(x), offset: ast.arrayDataOffset)
 		opElemAt gives readOfElement(x)
 		opByteAt gives HeapRead.loaded(ReadAddress.element(ir.byteAtData(x), index: ir.byteAtIndex(x), stride: ir.byteStride, disp: ir.byteAtDisp(x)), width: ir.RawWidth.width8)
 		opWordAt gives HeapRead.loaded(ReadAddress.element(ir.wordAtData(x), index: ir.wordAtIndex(x), stride: ir.byteStride, disp: ir.wordAtDisp(x)), width: ir.wordAtWidth(x))
 		opCallRuntime gives runtimeRead(f, x: x)
 		// A drop of a place loads what the place holds before it calls the routine.
-		opDropAt gives HeapRead.ahead(ReadAddress.register(ir.dropAtAddr(x)))
+		opDropAt gives HeapRead.ahead(ReadAddress.register(ir.dropAtAddr(x)), bytes: f.addressBytes)
 		// The code of a closure, and the table of an interface value, are the first word of its box, which the call loads.
-		opCallValue gives HeapRead.ahead(ReadAddress.field(f.argAt(ir.callValueArgsStart(x)), offset: 0))
-		opCallWitness gives HeapRead.ahead(ReadAddress.field(f.argAt(ir.callWitnessArgsStart(x)), offset: 0))
-		opIsType gives HeapRead.ahead(ReadAddress.field(ir.isTypeSrc(x), offset: 0))
-		opFrameCopy gives HeapRead.ahead(ReadAddress.field(ir.frameCopySrc(x), offset: 0))
+		opCallValue gives HeapRead.ahead(ReadAddress.field(f.argAt(ir.callValueArgsStart(x)), offset: 0), bytes: f.addressBytes)
+		opCallWitness gives HeapRead.ahead(ReadAddress.field(f.argAt(ir.callWitnessArgsStart(x)), offset: 0), bytes: f.addressBytes)
+		opIsType gives HeapRead.ahead(ReadAddress.field(ir.isTypeSrc(x), offset: 0), bytes: f.addressBytes)
+		// A box holds no fewer bytes than an address takes, whatever lies first in it.
+		opFrameCopy gives HeapRead.ahead(ReadAddress.field(ir.frameCopySrc(x), offset: 0), bytes: f.addressBytes)
 		opConst or
 		opStr or
 		opDatum or
@@ -385,7 +400,7 @@ function runtimeRead(f ir.IrFunction, x ir.Instr) returns HeapRead
 	// The expansion replaces every call that keeps a byte, whose value the code written in place would leave untested.
 	if symbol == ir.Rt.rtBytesGet or symbol == ir.Rt.rtStrByteAt then panic("opt: {ir.rtSymbol(symbol)} keeps a byte in the code the sanitizer checks, where the expansion leaves no such call")
 	let box = f.argAt(ir.callRuntimeArgsStart(x))
-	if symbol == ir.Rt.rtFrozenGet then return readOfField(box, offset: ast.frozenValueOffset) if kept else HeapRead.none
-	if symbol == ir.Rt.rtArrayLen or symbol == ir.Rt.rtBytesLen then return readOfField(box, offset: ast.arrayLengthOffset) if kept else HeapRead.none
-	return HeapRead.ahead(ReadAddress.field(box, offset: ast.arrayLengthOffset))
+	if symbol == ir.Rt.rtFrozenGet then return readOfField(f, x: x, base: box, offset: ast.frozenValueOffset) if kept else HeapRead.none
+	if symbol == ir.Rt.rtArrayLen or symbol == ir.Rt.rtBytesLen then return readOfField(f, x: x, base: box, offset: ast.arrayLengthOffset) if kept else HeapRead.none
+	return HeapRead.ahead(ReadAddress.field(box, offset: ast.arrayLengthOffset), bytes: ir.wordBytes)
 end 'runtimeRead'

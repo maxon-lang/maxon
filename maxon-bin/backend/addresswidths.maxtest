@@ -1,0 +1,93 @@
+// Where the references of a box lie, and how the data and the link write them, at the width that the emitted layout gives an
+// address: a word in the layout of whole words, and four bytes under the proposed layout of wasm32. Every number here is written by hand.
+
+// laidAs is a project of the target that keeps its values in the layout of purpose.
+function laidAs(target ast.Target, purpose ast.LayoutPurpose) returns ast.Project
+	var p = ir.irProject(target: target.clone())
+	p.switches.emittedLayout = purpose
+	return p
+end 'laidAs'
+
+let wasm32 = ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)
+
+function expectFigure(got Count, want Count, label String)
+	if got != want then panic("{label}: expected {want}, got {got}")
+end 'expectFigure'
+
+// expectOffsets holds the stores of a box to writing where want says, in their order.
+function expectOffsets(stores BoxStores, want project.CountList, label String)
+	expectFigure(stores.count(), want: want.count(), label: "{label}: the stores")
+	for (i, store) in stores.enumerated() 'stores'
+		expectFigure(store.offset, want: try want.get(i as Count) otherwise panic("{label}: a store past the wanted"), label: label)
+	end 'stores'
+end 'expectOffsets'
+
+test 'an address takes four bytes on wasm32 in the proposed layout alone'
+	expectFigure(ast.emittedAddressBytes(laidAs(wasm32, purpose: ast.LayoutPurpose.proposed)), want: 4, label: "wasm32 proposed")
+	expectFigure(ast.emittedAddressBytes(laidAs(wasm32, purpose: ast.LayoutPurpose.current)), want: 8, label: "wasm32 current")
+	expectFigure(ast.emittedAddressBytes(laidAs(ast.Target.linuxX64(), purpose: ast.LayoutPurpose.proposed)), want: 8, label: "x64 proposed")
+end 'an address takes four bytes on wasm32 in the proposed layout alone'
+
+test 'the drop word and the captures of a closure follow the width of its code references'
+	let narrow = ast.emittedAddressBytes(laidAs(wasm32, purpose: ast.LayoutPurpose.proposed))
+	let word = ast.emittedAddressBytes(laidAs(wasm32, purpose: ast.LayoutPurpose.current))
+	expectOffsets(closureStores("code", drop: "drop", held: ast.GivenBox.none, addressBytes: narrow), want: [0, 8, 12] as project.CountList, label: "count, code and drop of four bytes")
+	expectOffsets(closureStores("code", drop: "drop", held: ast.GivenBox.none, addressBytes: word), want: [0, 8, 16] as project.CountList, label: "count, code and drop of a word")
+	expectFigure(ast.closureCapturesOffset(narrow), want: 16, label: "the captures past references of four bytes")
+	expectFigure(ast.closureCapturesOffset(word), want: 24, label: "the captures past references of a word")
+end 'the drop word and the captures of a closure follow the width of its code references'
+
+test 'an interface box, a frozen box and an array header keep their places at every width'
+	expectOffsets(ifaceStores("table"), want: [0, 8] as project.CountList, label: "the table and the value of an interface box")
+	expectFigure(ifaceBoxBytes, want: 24, label: "an interface box")
+	expectFigure(frozenCountOffset, want: 0, label: "a frozen box's count")
+	expectFigure(frozenValueOffset, want: 8, label: "a frozen box's value")
+	expectFigure(arrayDataOffset, want: 16, label: "an array's buffer")
+	expectFigure(arrayHeaderBytes, want: 24, label: "an array's header")
+end 'an interface box, a frozen box and an array header keep their places at every width'
+
+test 'a part of a parallel loop keeps its size, and its words follow its addresses'
+	table.assertEqStr("{ir.partEnvOffset(4)} {ir.partLowOffset(4)} {ir.partHighOffset(4)} {ir.partFailIndexOffset(4)}", expected: "12 16 24 32", label: "addresses of four bytes")
+	table.assertEqStr("{ir.partEnvOffset(8)} {ir.partLowOffset(8)} {ir.partHighOffset(8)} {ir.partFailIndexOffset(8)}", expected: "24 32 40 48", label: "addresses of a word")
+	expectFigure(ir.partBytes, want: 128, label: "a part")
+end 'a part of a parallel loop keeps its size, and its words follow its addresses'
+
+// staticClosureImage is the data of the box of a function value that captures nothing, in a unit of the project p, and where
+// its code references are.
+function staticClosureImage(p ast.Project) returns String
+	var u = CodeUnit.new()
+	u.data.addressBytes = ast.emittedAddressBytes(p)
+	_ = u.defineStaticBox("code")
+	var text = Hex.encode(u.data.bytes.clone())
+	for word in u.data.codePointers 'code'
+		text = "{text} @{word.pos}"
+	end 'code'
+	return text
+end 'staticClosureImage'
+
+test 'a static closure holds its references in the width of an address'
+	table.assertEqStr(staticClosureImage(laidAs(wasm32, purpose: ast.LayoutPurpose.proposed)), expected: "00000000000000800000000000000000 @8", label: "four bytes of code and four of drop")
+	table.assertEqStr(staticClosureImage(laidAs(wasm32, purpose: ast.LayoutPurpose.current)), expected: "000000000000008000000000000000000000000000000000 @8", label: "a word of code and a word of drop")
+end 'a static closure holds its references in the width of an address'
+
+// writtenAddress is eight bytes of 0xAA with the address rva written at their start in addressBytes.
+function writtenAddress(rva Count, addressBytes Count) returns String
+	var data = ByteArray.create(0)
+	for _ in 0 upto 8 'bytes'
+		data.push(0xAA)
+	end 'bytes'
+	writeAddresses(data, pointers: [ImagePointer.make(0, rva: rva)] as ImagePointerList, base: 0, addressBytes: addressBytes)
+	return Hex.encode(data)
+end 'writtenAddress'
+
+test 'the highest addresses of four bytes are written unsigned, and nothing past them'
+	table.assertEqStr(writtenAddress(0xFFFF0000, addressBytes: 4), expected: "0000ffffaaaaaaaa", label: "an address with the high bit of four bytes set")
+	table.assertEqStr(writtenAddress(0xFFFF0000, addressBytes: 8), expected: "0000ffff00000000", label: "the same in a word")
+end 'the highest addresses of four bytes are written unsigned, and nothing past them'
+
+let pastFourBytesOption = "writes-an-address-past-four-bytes"
+
+test 'an address that four bytes do not hold is refused'
+	if table.startedWith(pastFourBytesOption) then table.assertEqStr(writtenAddress(0x100000000, addressBytes: 4), expected: "", label: "written")
+	table.expectPanicOfSecondRun(pastFourBytesOption, expected: "link: the address 4294967296 takes more than 4 bytes")
+end 'an address that four bytes do not hold is refused'

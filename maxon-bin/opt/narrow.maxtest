@@ -95,7 +95,7 @@ test 'a slot whose narrow value is written and read through its address is a reg
 	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: false)), expected: ir.staysHeld, label: "a signed halfword read as an unsigned one")
 	table.assertEqStr(slotAnswers(typedAs(1, signed: false), value: 200, read: rawAs(8)), expected: ir.staysHeld, label: "a byte read with the word around it")
 	table.assertEqStr(slotAnswers(rawAs(1), value: 300, read: typedAs(1, signed: false)), expected: ir.staysHeld, label: "the low byte of a register that holds more")
-	let half = ir.slotBitsOf(ir.scalarAccess(2, signed: true))
+	let half = ir.slotBitsOf(ir.scalarAccess(2, signed: true), wholeBytes: ir.wordBytes)
 	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: true), bits: half), expected: "-5 -5", label: "a slot of a signed halfword, accessed as one")
 	table.assertEqStr(slotAnswers(typedAs(2, signed: false), value: 65531, read: typedAs(2, signed: false), bits: half), expected: ir.staysHeld, label: "a slot of a signed halfword, accessed as an unsigned one")
 end 'a slot whose narrow value is written and read through its address is a register, where each access moves the same bits'
@@ -151,7 +151,7 @@ function movesField(at Count, back ir.Placed, dropsOther bool = false, reach Dro
 	var fn = narrowFn(p)
 	let entry = ir.block(0)
 	let box = heldParam(fn)
-	let text = fieldIn(fn, box: box, at: fieldOffsetHere, place: ir.rawAccess(ir.IrKind.kindString), kind: ir.IrKind.kindString)
+	let text = fieldIn(fn, box: box, at: fieldOffsetHere, place: ir.rawWordAccessOf(ir.IrKind.kindString), kind: ir.IrKind.kindString)
 	let ty = fn.b.typed(p.builtins.stringTy)
 	let copy = fn.b.f.newReg(ir.IrKind.kindString)
 	emitIn(fn, x: ir.newCopy(copy, src: text, ty: ty))
@@ -163,7 +163,7 @@ function movesField(at Count, back ir.Placed, dropsOther bool = false, reach Dro
 	end 'other'
 	let address = addressIn(fn, box: box, at: fieldOffsetHere)
 	emitIn(fn, x: ir.newDropAt(address, ty: ty))
-	emitIn(fn, x: ir.newStoreField(box, offset: fieldOffsetHere, src: copy if back == ir.rawAccess(ir.IrKind.kindString) else word, borrow: false, place: back))
+	emitIn(fn, x: ir.newStoreField(box, offset: fieldOffsetHere, src: copy if back == ir.rawWordAccessOf(ir.IrKind.kindString) else word, borrow: false, place: back))
 	var f = finishedIn(fn)
 	var copies = Copies.new(reach)
 	_ = copies.elide(f, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs)
@@ -171,7 +171,7 @@ function movesField(at Count, back ir.Placed, dropsOther bool = false, reach Dro
 end 'movesField'
 
 test 'a copy of a field is a move out of it only where nothing between writes a byte of the field and the whole of it is stored next'
-	let whole = ir.rawAccess(ir.IrKind.kindString)
+	let whole = ir.rawWordAccessOf(ir.IrKind.kindString)
 	if not movesField(24, back: whole) then panic("a word past the String keeps the copy")
 	if not movesField(0, back: whole) then panic("a word before the String keeps the copy")
 	if movesField(16, back: whole) then panic("a word stored in the String is taken for another field")
@@ -323,7 +323,7 @@ function takenFindings(field Count, at Count, place ir.Placed) returns String
 	let ty = ir.partTypeNamed(p, name: "ref")
 	var fn = narrowFn(p)
 	let box = heldParam(fn)
-	let managed = ir.rawAccess(ir.IrKind.kindManaged)
+	let managed = ir.rawWordAccessOf(ir.IrKind.kindManaged)
 	let read = fieldIn(fn, box: box, at: field, place: managed, kind: ir.IrKind.kindManaged)
 	let address = addressIn(fn, box: box, at: field)
 	let taken = fn.b.f.newReg(ir.IrKind.kindManaged)
@@ -434,7 +434,7 @@ test 'a read of fewer bytes than a word is compared with as many of the freed fi
 end 'a read of fewer bytes than a word is compared with as many of the freed fill'
 
 test 'a copy of a field is no move out of it past a drop of a register where drops end reads'
-	let whole = ir.rawAccess(ir.IrKind.kindString)
+	let whole = ir.rawWordAccessOf(ir.IrKind.kindString)
 	for reach in DropReach.allCases 'reaches'
 		if not movesField(24, back: whole, reach: reach) then panic("{reach.name}: the copy stays with no drop between")
 		if movesField(24, back: whole, dropsOther: true, reach: reach) != (reach == DropReach.endsNone) then panic("{reach.name}: the copy past a drop")

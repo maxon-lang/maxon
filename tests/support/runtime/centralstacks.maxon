@@ -1,7 +1,12 @@
 // What the tests of the central record read of its stacks: the slots they hold, and whether the words that lead to them agree.
 
-// The most slots of a segment.
-let segmentRoom = (pageBytes - segmentSlotsOffset) / wordBytes
+// SegmentRoom is a number of slots that a segment, which is one page, has room for.
+export typealias SegmentRoom = int(1 to 2048)
+
+// segmentRoom is the most slots of a segment.
+export function segmentRoom() returns SegmentRoom
+	return (pageBytes - segmentSlotsOffset) / __Raw.addressStride()
+end 'segmentRoom'
 
 // countGiven runs the first phase of a trim alone, which counts every slot that the record was given: a process with the monitor counts
 // none as it is given, so a test that reads how many pages are covered calls this first. It ends a trim that is under way.
@@ -45,17 +50,17 @@ export function fillSpares(pages __Address)
 end 'fillSpares'
 
 // spareOnWorker is spareSegment under the central lock.
-function spareOnWorker(call __Address) returns __Address
+function spareOnWorker(call __Address) returns Count
 	let pages = __Raw.loadAddress(call, offset: callFirstOffset)
 	lockHeap(pages, offset: pagesCentralLockOffset)
 	let loose = spareSegment(pages, segment: __Raw.loadAddress(call, offset: callSecondOffset))
 	unlockHeap(pages, offset: pagesCentralLockOffset)
-	return loose
+	return __Raw.addressBits(loose)
 end 'spareOnWorker'
 
 // segmentsOf is how many segments a stack of the central record lies in.
 export function segmentsOf(stack __Address) returns Count
-	return (__Raw.wrappingAdd(__Raw.loadWordAt(stack, offset: centralHeldOffset), right: segmentRoom - 1)) / segmentRoom
+	return (__Raw.wrappingAdd(__Raw.loadWordAt(stack, offset: centralHeldOffset), right: __Raw.wrappingSub(segmentRoom() as Count, right: 1))) / (segmentRoom() as Count)
 end 'segmentsOf'
 
 // recordSegments is how many segments the central record has: those that the stacks of every class lie in, and the spare ones.
@@ -91,7 +96,7 @@ export function gatherCentralSlots(central __Address, seen __Address, found Coun
 		var left = __Raw.loadWordAt(stack, offset: centralHeldOffset)
 		var place = firstPlace(__Raw.loadAddress(stack, offset: centralBaseOffset))
 		while left != 0 'slots'
-			if total < most then __Raw.storeWordAt(seen, offset: shiftedUp(total, bits: wordBytesShift), value: __Raw.loadWordAt(place, offset: 0))
+			if total < most then __Raw.storeWordAt(seen, offset: shiftedUp(total, bits: wordBytesShift), value: __Raw.addressBits(__Raw.loadAddress(place, offset: 0)))
 			total = __Raw.wrappingAdd(total, right: 1)
 			left = __Raw.wrappingSub(left, right: 1)
 			if left != 0 then place = placeAbove(place)
@@ -144,7 +149,7 @@ function requireMarksOnWorker(pages __Address) returns Count
 		var left = uncountedSlots(stack)
 		var place = __Raw.loadAddress(stack, offset: centralTopOffset)
 		while left != 0 'slots'
-			if not fitsBeside(pages, uncounted: uncounted, box: __Raw.loadWordAt(place, offset: 0), slotBytes: slotBytes) then over = true
+			if not fitsBeside(pages, uncounted: uncounted, box: __Raw.addressBits(__Raw.loadAddress(place, offset: 0)), slotBytes: slotBytes) then over = true
 			place = placeBelow(place)
 			left = __Raw.wrappingSub(left, right: 1)
 		end 'slots'
@@ -225,9 +230,9 @@ function placeOf(stack __Address, height Count) returns __Address
 	if height == 0 then return __Raw.nullAddress()
 	var segment = __Raw.loadAddress(stack, offset: centralBaseOffset)
 	var left = __Raw.wrappingSub(height, right: 1)
-	while left >= segmentRoom 'segments'
+	while left >= (segmentRoom() as Count) 'segments'
 		segment = __Raw.loadAddress(segment, offset: segmentAboveOffset)
-		left = __Raw.wrappingSub(left, right: segmentRoom)
+		left = __Raw.wrappingSub(left, right: segmentRoom() as Count)
 	end 'segments'
-	return __Raw.displace(firstPlace(segment), bytes: shiftedUp(left, bits: wordBytesShift))
+	return __Raw.displace(firstPlace(segment), bytes: try left * __Raw.addressStride() otherwise panic("a slot past its segment"))
 end 'placeOf'

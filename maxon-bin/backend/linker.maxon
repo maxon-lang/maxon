@@ -567,6 +567,16 @@ type LinkUnits
 		return try own.get(source - ready.count()) otherwise panic("own: index out of range")
 	end 'at'
 
+	// requireAddressBytes refuses a unit whose data holds an address in another number of bytes than addressBytes, which the link
+	// writes every such word in.
+	function requireAddressBytes(addressBytes Count)
+		for i in 0 upto self.count() 'units'
+			let u = self.at(i)
+			if u.data.pointers.count() == 0 and u.data.codePointers.count() == 0 then continue 'units'
+			if u.data.addressBytes != addressBytes then panic("link: {u.origin} keeps addresses in {u.data.addressBytes} bytes, and the program in {addressBytes}")
+		end 'units'
+	end 'requireAddressBytes'
+
 	// takeLocals is the locals' records of the unit at place i, which a unit of this program's own then no longer holds. A ready
 	// unit is shared with other links, and keeps its own.
 	function takeLocals(mutates self, i Count) returns DebugLocalList
@@ -612,7 +622,7 @@ end 'newLinkUnits'
 // only when the program needs it (choice). With mapsSymbols it also gives the map of the code's symbols (see
 // symbolMapText), with describesLines the lines of its code (describeLines), and with describes its parts (describeParts).
 // Each of foreignParts is placed in the image (placeParts). branchReach is how far an arm64 branch is taken to reach (Veneers.reach), and
-// addressBytes how many bytes the code of a WebAssembly program keeps an address in.
+// addressBytes how many bytes the program keeps an address in, in its code and in its data.
 function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, platform ast.Target, stamp ImageStamp, mutates shares table.Shares, mapsSymbols bool, describesLines bool, describes bool, countsCopies bool, consumes foreignParts ForeignParts = ForeignParts.create(0), branchReach Count = arm64FarBranchBytes, addressBytes Count = wordBytes) returns Linked
 	let holdsParts = not platform.isWasm()
 	if foreignParts.count() > 0 and not holdsParts then panic("link: a part of a static library in an image for {platform.name()}, which holds none")
@@ -688,6 +698,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
 	end 'late'
 	let startsHostProcess = reachesAny(links, symbols: symbols, defined: defined, witnesses: hostStartSymbols())
+	units.requireAddressBytes(addressBytes)
 	if platform.isWasm() 'wasm'
 		var substituted = SavedTargetList.create(0)
 		for saving in [settled, saved] as Array with SavedTargetList 'lists'
@@ -808,7 +819,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 			writeForeignRoleStubs(parts.constants, at: roleAt, stubs: codeOffset(links, t: t), image: image, system: platform.system)
 		end 'stubs'
 	end 'role'
-	writePointers(platform.system, image: image, data: parts.data, pointers: imagePointers(links, live: live, positions: positions, image: image, places: places))
+	writePointers(platform.system, image: image, data: parts.data, pointers: imagePointers(links, live: live, positions: positions, image: image, places: places), addressBytes: addressBytes)
 	appendLoaderStub(code, image: image, at: loaderStubAt)
 	// The code is patched, so its hash is what a reader of the executable finds.
 	let buildId = codeBuildId(code)

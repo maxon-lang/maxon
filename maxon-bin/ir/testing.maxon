@@ -57,6 +57,12 @@ function addPair(mutates ms ast.ModuleState, owner ast.TypeID, first ast.TypeID,
 	ms.types.openEntry(owner).addField("n", ty: second, isVar: true, exported: true)
 end 'addPair'
 
+// rawWordAccessOf is the raw access of a register of the kind kind, a number's where that owns nothing, where an address takes a
+// word, as a test's trial is made.
+export function rawWordAccessOf(kind IrKind) returns Placed
+	return rawForm(formOfKind(kind), addressBytes: wordBytes)
+end 'rawWordAccessOf'
+
 // scalarAccess is the access of a scalar kept in bytes bytes, whose sign a read extends where signed says so.
 export function scalarAccess(bytes Count, signed bool) returns AccessCode
 	return accessWith(bytes, signed: signed, what: Representation.word)
@@ -127,9 +133,10 @@ function narrowLayout(mutates lent ast.ModuleState, p ast.Project, t ast.TypeID,
 	return ast.storageLayout(lent.types, reads: p.types, t: t, holding: holding, target: ast.Target.linuxX64(), purpose: ast.LayoutPurpose.proposed)
 end 'narrowLayout'
 
-// boxOf is the box box of values that are held as held, for purpose on a native target, and rawBox the emitted one of count words.
-export function boxOf(p ast.Project, box ast.BodyBox, held ast.HeldPartList, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns ast.BodyLayout
-	return ast.bodyLayout(ast.TypeSlot.none(), reads: p.types, box: box, held: held, target: ast.Target.linuxX64(), purpose: purpose)
+// boxOf is the box box of values that are held as held, for purpose on target, a native one unless another is asked, and rawBox the
+// emitted one of count words.
+export function boxOf(p ast.Project, box ast.BodyBox, held ast.HeldPartList, purpose ast.LayoutPurpose = ast.LayoutPurpose.current, target ast.Target = ast.Target.linuxX64()) returns ast.BodyLayout
+	return ast.bodyLayout(ast.TypeSlot.none(), reads: p.types, box: box, held: held, target: target, purpose: purpose)
 end 'boxOf'
 
 export function rawBox(p ast.Project, box ast.BodyBox, count Count) returns ast.BodyLayout
@@ -432,6 +439,27 @@ export function rawScalar(bytes Count) returns Placed
 	return rawPiece(bytes)
 end 'rawScalar'
 
+// startedBuilder is a builder that has started the function decl of p under name, of paramCount parameters, in the layout of the code
+// of p.
+function startedBuilder(p ast.Project, decl ast.FuncID, name String, paramCount Count) returns Builder
+	var b = Builder.new()
+	b.start(decl, name: name.clone(), paramCount: paramCount)
+	b.f.addressBytes = ast.emittedAddressBytes(p)
+	return b
+end 'startedBuilder'
+
+// referenceAccess is the access of a word that holds a reference in the code that p is compiled to.
+export function referenceAccess(p ast.Project) returns AccessCode
+	return accessWith(ast.emittedAddressBytes(p), signed: false, what: Representation.dataAddress)
+end 'referenceAccess'
+
+// wasmProject is irProject of wasm32 whose code keeps an address in the bytes of the layout emittedLayout.
+export function wasmProject(emittedLayout ast.LayoutPurpose) returns ast.Project
+	var p = irProject(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi))
+	p.switches.emittedLayout = emittedLayout
+	return p
+end 'wasmProject'
+
 export function regs1(a Reg) returns RegList
 	var list = RegList.create(0)
 	list.push(a)
@@ -460,16 +488,14 @@ export type BpFn
 
 	export static function new(mutates p ast.Project) returns BpFn
 		let decl = interpFunction(p, name: "main", convs: convs0())
-		var b = Builder.new()
-		b.start(decl, name: "", paramCount: 0 as Count)
+		let b = startedBuilder(p, decl: decl, name: "", paramCount: 0 as Count)
 		return BpFn{b: b, decl: decl}
 	end 'new'
 
 	// ofTwoWords builds main of two Counts, which it only reads.
 	export static function ofTwoWords(mutates p ast.Project) returns BpFn
 		let decl = interpFunction(p, name: "main", convs: ConvList from [ast.Convention.convLet, ast.Convention.convLet])
-		var b = Builder.new()
-		b.start(decl, name: "", paramCount: 2 as Count)
+		let b = startedBuilder(p, decl: decl, name: "", paramCount: 2 as Count)
 		return BpFn{b: b, decl: decl}
 	end 'ofTwoWords'
 
@@ -481,8 +507,7 @@ export type BpFn
 		var entry = ast.FuncEntry.make("lend", visibility: "export", module: 0 as diag.ModuleID, nodeID: node)
 		entry.result = ast.ResultConv.resultBorrowed
 		let decl = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
-		var b = Builder.new()
-		b.start(decl, name: "", paramCount: 0 as Count)
+		let b = startedBuilder(p, decl: decl, name: "", paramCount: 0 as Count)
 		return BpFn{b: b, decl: decl}
 	end 'lending'
 
@@ -507,6 +532,13 @@ export type BpFn
 		let holding = ast.holdingKind(ast.TypeSlot.none(), reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inElement)
 		return b.placeNumber(StoragePlace.make(StoragePlaceKind.whole, owner: t, holding: holding))
 	end 'elementPlace'
+
+	// callThrough appends to block a call through target, a closure, with args into dst, by the signature a lowering gives it.
+	export function callThrough(mutates self, block BlockID, target Reg, args RegList, dst Reg)
+		let sig = signatureAsMade(b.f, holder: target, args: args, dst: dst)
+		let call = b.callValueInstr(dst, target: target, args: args, sig: sig, owns: table.noArgs)
+		b.emit(block, i: call)
+	end 'callThrough'
 
 	// tally appends to block a counter of the word at index of the coverage counter named name.
 	export function tally(mutates self, block BlockID, name String, index Count)
@@ -785,7 +817,7 @@ export type FnBuilder
 	end 'alloc'
 
 	export function storeWord(mutates self, obj Reg, offset Count, src Reg)
-		self.emit(newStoreField(obj, offset: offset, src: src, borrow: false, place: rawAccess(f.regAt(regIndex(src)))))
+		self.emit(newStoreField(obj, offset: offset, src: src, borrow: false, place: rawWordAccessOf(f.regAt(regIndex(src)))))
 	end 'storeWord'
 
 	export function loadWord(mutates self, obj Reg, offset Count) returns Reg
@@ -797,7 +829,7 @@ export type FnBuilder
 	// loadString loads the String at an offset of the box obj.
 	export function loadString(mutates self, obj Reg, offset Count) returns Reg
 		let dst = self.regOf(IrKind.kindString)
-		self.emit(newLoadField(dst, obj: obj, offset: offset, place: rawAccess(IrKind.kindString)))
+		self.emit(newLoadField(dst, obj: obj, offset: offset, place: rawWordAccessOf(IrKind.kindString)))
 		return dst
 	end 'loadString'
 
@@ -833,15 +865,25 @@ export type FnBuilder
 end 'FnBuilder'
 
 // taggedFixture is a datum named symbol whose root box holds rootMark, the address of its second box, that address as the
-// tagged word of payloadKey and the tagged word of an empty case of emptyKey; the second box holds boxMark.
-export function taggedFixture(consumes symbol String, rootMark Word, boxMark Word, payloadKey Count, emptyKey Count) returns Datum
+// tagged word of payloadKey and the tagged word of an empty case of emptyKey; the second box holds boxMark. Each of the three
+// addresses takes addressBytes of its word, and zeros fill the rest.
+export function taggedFixture(consumes symbol String, rootMark Word, boxMark Word, payloadKey Count, emptyKey Count, addressBytes Count) returns Datum
 	var d = Datum.make(symbol)
 	d.words.push(DatumWord.make(DatumPart.scalar, value: rootMark))
-	d.words.push(DatumWord.make(DatumPart.box, value: 1 as Word))
-	d.words.push(DatumWord.taggedBoxOf(1, key: payloadKey))
-	d.words.push(DatumWord.taggedEmptyOf(emptyKey))
+	pushAddressWord(d, w: DatumWord.make(DatumPart.box, value: 1 as Word), addressBytes: addressBytes)
+	pushAddressWord(d, w: DatumWord.taggedBoxOf(1, key: payloadKey), addressBytes: addressBytes)
+	pushAddressWord(d, w: DatumWord.taggedEmptyOf(emptyKey), addressBytes: addressBytes)
+	let rootWords = d.words.count()
 	d.words.push(DatumWord.make(DatumPart.scalar, value: boxMark))
-	d.boxes.push(DatumBox.make(DatumShape.words, first: 0, count: 4))
-	d.boxes.push(DatumBox.make(DatumShape.words, first: 4, count: 1))
+	d.boxes.push(DatumBox.make(DatumShape.words, first: 0, count: rootWords))
+	d.boxes.push(DatumBox.make(DatumShape.words, first: rootWords, count: 1))
 	return d
 end 'taggedFixture'
+
+// pushAddressWord appends to d the word w, whose value takes addressBytes, and the zeros above it.
+function pushAddressWord(mutates d Datum, consumes w DatumWord, addressBytes Count)
+	var narrow = w
+	narrow.bytes = addressBytes
+	d.words.push(narrow)
+	if addressBytes < wordBytes then d.words.push(DatumWord.number(0 as Word, bytes: wordBytes - addressBytes, signed: false))
+end 'pushAddressWord'

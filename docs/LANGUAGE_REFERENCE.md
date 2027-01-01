@@ -848,6 +848,8 @@ it is below 0:
   never their raw values.
 - A `float` takes 8 bytes and a `float32` takes 4, whatever their ranges.
 - `ExitCode`, whose range depends on the target, takes 1 byte on Linux, macOS and WASI and 4 on Windows.
+- A reference, as that to an array, to a function value or to a record held in a box, takes the bytes of an address: 8,
+  and 4 on `wasm32`. `sizeof` counts it as 8 on every target.
 
 A record's fields lie in the order of their declaration, each at the next multiple of its alignment, and the record
 ends at a multiple of its own. A number's alignment is its bytes, and a record's or a tuple's is the greatest among its
@@ -2260,7 +2262,7 @@ end 'main'
   `FullRangeFloat` and `FullRangeFloat32` among them, is a type argument as any other. As the element of an `Array`
   or a `FixedArray` the bare word is **E2061**.
 - A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: a value at an
-  interface type is two machine words (the value and its witness table), which no element holds.
+  interface type is two addresses (the value's and its witness table's), which no element holds.
   It is reported once, where the instance is written, however many uses the typealias that names it has.
   An interface base's arguments bind its associated types instead; one bound to an interface is
   **E2015** only where a requirement takes that associated type as a parameter.
@@ -3629,7 +3631,7 @@ message or a `Map` value. A thrown one is in a box while it is thrown.
 
 Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
-service handle or a promise), is one machine word: the payload's address with the case's key in its low three
+service handle or a promise), takes the bytes of one address: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
 and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
 holds the case and its payload: for example one with eight or more cases, one with a case of two payloads, or
@@ -3986,8 +3988,8 @@ end 'main'
   follows the same rules (see [Static Fields](#static-fields)).
 - A struct literal at file scope is **E3076**; declare a `static let` holding the literal inside the type
   (`static let origin = Self{x: 0, y: 0}`), or build the record where it is used.
-- An initializer whose value has an interface type is **E2015**: an interface value is two words, a value
-  and its witness, and a global holds one. Return a concrete type from the initializer, or hold the interface
+- An initializer whose value has an interface type is **E2015**: an interface value is two addresses, a value's
+  and its witness's, and a global holds one. Return a concrete type from the initializer, or hold the interface
   in a function's local.
 - A tuple literal is accepted in an initializer wherever a function body accepts one, with the same type.
   `let pair = (1, "one")` is a tuple of the types its elements have; a slot that states a tuple type —
@@ -8522,7 +8524,8 @@ compiler or its runtime, worth reporting with the program that produced it. Exit
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). Exit code 2 with
 `fatal error: runtime: out of memory` is the system refusing the runtime the address space or the memory it asked for, as Go's runtime
 throws it, and a program asking for one block of more than 2^48 bytes (an array's room, a `ByteArray.create(n)`), which no
-system gives, gets it at once, in `maxon-dev interp` as in an executable. On Linux and
+system gives, or on `wasm32-wasi` of more than its 4 GiB of memory, gets it at once, in `maxon-dev interp` as in an
+executable. On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,
 unless the program watches `quit`; on Windows the event `Local\maxon-dump-<pid>` does (the [CLI reference](CLI_REFERENCE.md)
 describes the dump).
@@ -8530,7 +8533,7 @@ describes the dump).
 ### Targets
 
 Green threads, `async`, `awaitAny`, parallel loops and services run on every native target (`x64-windows`, `x64-linux`, `arm64-linux`, `arm64-macos`). The `wasm32-wasi`
-target is one thread with no scheduler: a program that starts a green thread, an `async` call, a `parallel` loop, a `spawn` or a message send, or that uses a service or the scheduler's queries,
+target is one thread with no scheduler: a `parallel` loop runs its iterations on that one thread, a program that starts a green thread, an `async` call, a `spawn` or a message send, or that uses a service or the scheduler's queries,
 is refused at compile time with `E3104`, naming the runtime entry the construct lowers to, and `sleep` blocks the whole program. It reads and writes what WASI's component
 interfaces give it (standard output and error, the arguments and the environment, the clocks and random numbers) and ends with its exit code.
 

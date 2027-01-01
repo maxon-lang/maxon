@@ -352,6 +352,8 @@ function movesWhole(mutates vm Vm, f ir.IrFunction, r ir.Reg, c Count, placed ir
 	end 'alone'
 	let offset = offsetOf(vm, c: c)
 	if byteAfter(offset, bytes: ir.accessBytes(moved)) > vm.h.oSizeAt(holder) then throw misplaced(vm, o: holder, offset: vm.h.oSizeAt(holder), what: what, does: accessText(moved, writes: writes))
+	// A copy of whole words moves a reference that takes fewer bytes than a word with the padding after it, as native code does.
+	if raw and not pieced and ref != 0 and ir.accessBytes(moved) == ir.wordBytes and isPadded(vm, o: holder, c: c) then return true
 	if pieced 'pieces'
 		if raw then return false
 		throw misplaced(vm, o: holder, offset: offset, what: what, does: "writes the bytes of parts of a box as {movedText(moved)}")
@@ -381,6 +383,21 @@ function movesWhole(mutates vm Vm, f ir.IrFunction, r ir.Reg, c Count, placed ir
 	if writes and scalar then try requireHeldIn(vm, n: n, r: ref, moved: moved, what: what)
 	return true
 end 'movesWhole'
+
+// isPadded is whether the part that begins at the cell c of the box o takes fewer bytes than a word, and the rest of its word holds
+// no part.
+function isPadded(vm Vm, o Count, c Count) returns bool
+	let moved = try partAt(vm, c: c) otherwise return false
+	let start = offsetOf(vm, c: c)
+	let past = byteAfter(start, bytes: ir.wordBytes)
+	var at = byteAfter(start, bytes: ir.accessBytes(moved))
+	if at >= past then return false
+	while at < past and at < vm.h.oSizeAt(o) 'padding'
+		if (try partOver(vm, o: o, offset: at) otherwise 0 as Count) != 0 then return false
+		at = table.successor(at)
+	end 'padding'
+	return true
+end 'isPadded'
 
 // isSecondWord is whether the cell c of a box of no type is the second word of a String that lies there.
 function isSecondWord(vm Vm, c Count) returns bool
@@ -477,11 +494,15 @@ end 'takeUnits'
 // partsOf is, in a narrow heap, the first cell of the parts of the element c of an array, where the element is a value of parts.
 function partsOf(vm Vm, c Count) returns Count throws Miss
 	if vm.h.refOf(c) == 0 then throw Miss.notFound
-	let a = vm.h.cellHolderAt(c)
-	let m = vm.h.oTypeAt(a)
-	if not (vm.prog.places.inPlaceAt(m) if m != untyped else vm.h.holdsParts(a)) then throw Miss.notFound
+	if not holdsInPlace(vm, a: vm.h.cellHolderAt(c)) then throw Miss.notFound
 	return vm.h.cellIn(vm.h.refOf(c), i: 0)
 end 'partsOf'
+
+// holdsInPlace is whether an element of the array a is a value of parts, held in place.
+function holdsInPlace(vm Vm, a Count) returns bool
+	let m = vm.h.oTypeAt(a)
+	return vm.prog.places.inPlaceAt(m) if m != untyped else vm.h.holdsParts(a)
+end 'holdsInPlace'
 
 // readsElement reads the element c of an array into the register dst of f where it is a value of parts, whole, as any copy of one moves the
 // bytes of its parts, and is whether it did. An element of one part is read by the caller, once the bytes moved are held to it.
@@ -631,7 +652,11 @@ function writesPieces(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, place
 	let holder = vm.h.cellHolderAt(c)
 	if (try movesWhole(vm, f: f, r: src, c: c, placed: placed, writes: true, what: what)) 'whole'
 		let kind = vm.h.oKindAt(holder)
-		if holder != 0 and (kind == kindBox or kind == kindClosure) and rowAt(vm, c: c) == untyped then try claimPart(vm, c: c, moved: moved, what: what)
+		if holder != 0 and (kind == kindBox or kind == kindClosure) and rowAt(vm, c: c) == untyped 'claimed'
+			// A copy of whole words gives the part that a reference takes, and the rest of its word is padding.
+			let copiesReference = ir.placeOf(placed) == ir.rawPlace and ir.accessBytes(moved) == ir.wordBytes and vm.regRAt(vm.regAt(src)) != 0
+			try claimPart(vm, c: c, moved: ir.movedAs(f.addressBytes, signed: false) if copiesReference else moved, what: what)
+		end 'claimed'
 		return false
 	end 'whole'
 	let pieces = piecesOf(vm, r: src, moved: moved)

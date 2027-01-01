@@ -48,11 +48,11 @@ type LendTrial
 
 	// bits is how a variable of the number is moved, and stale how it is in the other layout.
 	function bits() returns AccessCode
-		return slotBitsOf(accessOf(p, tt: ast.TypeSlot.none(), t: number, holding: ast.HoldingKind.word, within: ast.noType))
+		return slotBitsOf(accessOf(p, tt: ast.TypeSlot.none(), t: number, holding: ast.HoldingKind.word, within: ast.noType), wholeBytes: wordBytes)
 	end 'bits'
 
 	function stale() returns AccessCode
-		return slotBitsOf(scalarAccess(2, signed: true)) if self.bits() == wholeSlot else wholeSlot
+		return slotBitsOf(scalarAccess(2, signed: true), wholeBytes: wordBytes) if self.bits() == wholeSlot else wholeSlot
 	end 'stale'
 
 	// problems is what the verifier says of the function.
@@ -289,7 +289,7 @@ function callsMethod(mutates fn BpFn, p ast.Project, method ast.FuncID, args Reg
 	fn.callFirstMethod(block(0), recv: boxed, args: args, dst: dst, lends: lends)
 end 'callsMethod'
 
-let bothLayouts = [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current]
+let bothLayouts = [ast.LayoutPurpose.proposed, ast.LayoutPurpose.current]
 
 test 'a place of a number is lent in the width that the function takes it in, by each form of call and from each box, and in no other'
 	for purpose in bothLayouts 'layouts'
@@ -469,7 +469,7 @@ function storesOutside(mutates fn BpFn, given Reg)
 end 'storesOutside'
 
 function storesWord(mutates fn BpFn, obj Reg, src Reg)
-	fn.b.emit(block(0), i: newStoreField(obj, offset: 0, src: src, borrow: false, place: rawForm(RegForm.address)))
+	fn.b.emit(block(0), i: newStoreField(obj, offset: 0, src: src, borrow: false, place: rawForm(RegForm.address, addressBytes: wordBytes)))
 end 'storesWord'
 
 // lendsWords passes the words at given to a function that takes a record as conv.
@@ -510,7 +510,7 @@ function lentElementOf(mutates fn BpFn, bytes Count) returns Reg
 end 'lentElementOf'
 
 test 'an address that is one of places of two widths by the way to it is lent to no function'
-	var trial = LendTrial.over(ast.LayoutPurpose.numeric)
+	var trial = LendTrial.over(ast.LayoutPurpose.proposed)
 	let number = lentSlotOf(trial.fn, bits: trial.bits())
 	let word = lentSlotOf(trial.fn, bits: trial.stale())
 	let yes = trial.fn.konst(block(0), value: 1)
@@ -551,7 +551,7 @@ end 'readProblem'
 test 'an element is read in the bytes, and with the extension, that the layout has of the place that the read stands for'
 	let number = function(t LendTrial) returns StoragePlace gives StoragePlace.make(StoragePlaceKind.whole, owner: t.number, holding: ast.HoldingKind.word)
 	for split in [false, true] 'reads'
-		for (purpose, kept, sign) in [(ast.LayoutPurpose.numeric, 1 as Count, true), (ast.LayoutPurpose.current, wordElementShift, false)] 'layouts'
+		for (purpose, kept, sign) in [(ast.LayoutPurpose.proposed, 1 as Count, true), (ast.LayoutPurpose.current, wordElementShift, false)] 'layouts'
 			let label = "an element of a number, laid out as {purpose.name}, {"split" if split else "whole"}"
 			for shift in 0 to stringElementShift 'elements'
 				let said = readProblem(purpose, shift: shift, signed: sign, split: split, placed: number)
@@ -559,13 +559,13 @@ test 'an element is read in the bytes, and with the extension, that the layout h
 				if shift != kept then expectSaid(said, label: label, fragment: "finds a whole Signed in elements of {strideOfShift(shift)} bytes, of which one takes {strideOfShift(kept)}")
 			end 'elements'
 		end 'layouts'
-		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: 1, signed: false, split: split, placed: number), label: "a number below 0 read with zeros", fragment: "reads a whole Signed as u16, which its layout keeps as of 2 bytes as word, its sign extended")
+		expectSaid(readProblem(ast.LayoutPurpose.proposed, shift: 1, signed: false, split: split, placed: number), label: "a number below 0 read with zeros", fragment: "reads a whole Signed as u16, which its layout keeps as of 2 bytes as word, its sign extended")
 		let count = function(t LendTrial) returns StoragePlace gives StoragePlace.make(StoragePlaceKind.whole, owner: ast.fieldTypeIn(ast.TypeSlot.none(), reads: t.p.types, owner: t.spot, index: 2), holding: ast.HoldingKind.word)
-		table.assertEqStr(readProblem(ast.LayoutPurpose.numeric, shift: 2, signed: false, split: split, placed: count), expected: "", label: "a number of 32 bits")
-		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: 2, signed: true, split: split, placed: count), label: "a number of 32 bits read with its sign", fragment: "reads a whole Wide as i32, which its layout keeps as of 4 bytes as word")
+		table.assertEqStr(readProblem(ast.LayoutPurpose.proposed, shift: 2, signed: false, split: split, placed: count), expected: "", label: "a number of 32 bits")
+		expectSaid(readProblem(ast.LayoutPurpose.proposed, shift: 2, signed: true, split: split, placed: count), label: "a number of 32 bits read with its sign", fragment: "reads a whole Wide as i32, which its layout keeps as of 4 bytes as word")
 		let given = function(_ LendTrial) returns StoragePlace gives StoragePlace.make(StoragePlaceKind.capture, owner: ast.noType, holding: ast.HoldingKind.address)
-		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: wordElementShift, signed: false, split: split, placed: given), label: "a capture read as an element", fragment: "reads as an element capture 0, a variable, which is none")
-		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: 1, signed: true, split: split, placed: number, number: 2), label: "a place past the function's", fragment: "names place 2 of 1")
+		expectSaid(readProblem(ast.LayoutPurpose.proposed, shift: wordElementShift, signed: false, split: split, placed: given), label: "a capture read as an element", fragment: "reads as an element capture 0, a variable, which is none")
+		expectSaid(readProblem(ast.LayoutPurpose.proposed, shift: 1, signed: true, split: split, placed: number, number: 2), label: "a place past the function's", fragment: "names place 2 of 1")
 	end 'reads'
 end 'an element is read in the bytes, and with the extension, that the layout has of the place that the read stands for'
 

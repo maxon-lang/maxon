@@ -104,7 +104,7 @@ end 'slotTrial'
 
 test 'a slot of fewer bytes than a word is read, written and lent, and nothing goes past its bytes'
 	var p = irProject()
-	let byte = slotBitsOf(scalarAccess(1, signed: false))
+	let byte = slotBitsOf(scalarAccess(1, signed: false), wholeBytes: wordBytes)
 	var named = slotTrial(p, bits: byte)
 	named.accepted(p, label: "a load of the slot", x: newLoadSlot(named.into, slot: 0))
 	var through = slotTrial(p, bits: byte)
@@ -113,11 +113,11 @@ test 'a slot of fewer bytes than a word is read, written and lent, and nothing g
 	wide.refused(p, label: "a word stored through the address", x: newStoreAt(wide.address, src: wide.number, place: rawAccess()), fragment: "reaches 8 bytes of slot 0, which has 1")
 	var past = slotTrial(p, bits: wholeSlot)
 	past.refused(p, label: "the word after a slot of a word", x: newLoadField(past.into, obj: past.address, offset: 8, place: rawAccess()), fragment: "reaches 16 bytes of slot 0, which has 8")
-	var dropped = slotTrial(p, bits: slotBitsOf(scalarAccess(2, signed: true)))
+	var dropped = slotTrial(p, bits: slotBitsOf(scalarAccess(2, signed: true), wholeBytes: wordBytes))
 	let word = dropped.fn.b.typed(p.builtins.countTy)
 	dropped.refused(p, label: "a drop of the slot", x: newDropSlot(0, ty: word), fragment: "takes the whole of slot 0, which is read as i16")
 	var owning = PlaceTrial.of(p)
-	_ = owning.fn.b.f.newSlot(IrKind.kindManaged, bits: slotBitsOf(scalarAccess(4, signed: false)))
+	_ = owning.fn.b.f.newSlot(IrKind.kindManaged, bits: slotBitsOf(scalarAccess(4, signed: false), wholeBytes: wordBytes))
 	owning.refused(p, label: "half of a reference", x: newConst(owning.into, value: 0), fragment: "slot 0, a managed, is read as u32")
 end 'a slot of fewer bytes than a word is read, written and lent, and nothing goes past its bytes'
 
@@ -151,14 +151,14 @@ test 'a byte that is lent is moved in the low byte of a word where the layout ke
 	var wideWritten = slotTrial(p, bits: wholeSlot)
 	let countWritten = wideWritten.named(count, access: byte)
 	refusedAmong(wideWritten, p: p, label: "the low byte of a count written", x: newStoreByteAt(wideWritten.address, src: wideWritten.number, place: countWritten), fragment: "moves u8 at 0 {whole}")
-	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	p.switches.emittedLayout = ast.LayoutPurpose.proposed
 	var narrowRead = slotTrial(p, bits: wholeSlot)
 	let laidRead = narrowRead.named(small, access: byte)
 	narrowRead.refused(p, label: "a lent byte read in a word of the narrow layout", x: newLoadByteAt(narrowRead.into, addr: narrowRead.address, place: laidRead), fragment: "moves u8 at 0 {whole}")
 	var narrowWritten = slotTrial(p, bits: wholeSlot)
 	let laidWritten = narrowWritten.named(small, access: byte)
 	narrowWritten.refused(p, label: "a lent byte written in a word of the narrow layout", x: newStoreByteAt(narrowWritten.address, src: narrowWritten.number, place: laidWritten), fragment: "moves u8 at 0 {whole}")
-	var ownRead = slotTrial(p, bits: slotBitsOf(byte))
+	var ownRead = slotTrial(p, bits: slotBitsOf(byte, wholeBytes: wordBytes))
 	let ownByte = ownRead.named(small, access: byte)
 	ownRead.accepted(p, label: "a lent byte read in a byte of its own", x: newLoadByteAt(ownRead.into, addr: ownRead.address, place: ownByte))
 end 'a byte that is lent is moved in the low byte of a word where the layout keeps a variable of its type in one, and no other byte is'
@@ -168,7 +168,7 @@ test 'an access that says nothing, or other bytes than its operation moves, is r
 	var silent = PlaceTrial.of(p)
 	silent.refused(p, label: "no access", x: newLoadAt(silent.into, addr: silent.address, filled: false, place: 0 as Placed), fragment: "says nothing of how it reads or writes")
 	var wide = PlaceTrial.of(p)
-	wide.refused(p, label: "a word read as a String", x: newLoadAt(wide.into, addr: wide.address, filled: false, place: rawAccess(IrKind.kindString)), fragment: "moves 8 bytes, and its access says of 16 bytes as string")
+	wide.refused(p, label: "a word read as a String", x: newLoadAt(wide.into, addr: wide.address, filled: false, place: rawWordAccessOf(IrKind.kindString)), fragment: "moves 8 bytes, and its access says of 16 bytes as string")
 	var narrow = PlaceTrial.of(p)
 	let reference = narrow.fn.b.f.newReg(IrKind.kindManaged)
 	narrow.refused(p, label: "a reference read as a halfword", x: newLoadAt(reference, addr: narrow.address, filled: false, place: rawPiece(2)), fragment: "moves 8 bytes, and its access says of 2 bytes as word")
@@ -190,7 +190,7 @@ test 'a number s register may move the fewer bytes that its place s layout keeps
 	let reference = managed.fn.b.f.newReg(IrKind.kindManaged)
 	let lent = managed.truth(p, signed: false)
 	managed.refused(p, label: "a reference read of a byte", x: newLoadAt(reference, addr: managed.address, filled: false, place: lent), fragment: "moves 8 bytes, and its access says of 1 bytes as word")
-	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	p.switches.emittedLayout = ast.LayoutPurpose.proposed
 	var own = PlaceTrial.of(p)
 	let byte = own.named(flag, access: partAccess(narrow))
 	own.accepted(p, label: "a byte's place read as a byte", x: newLoadField(own.into, obj: own.address, offset: 0, place: byte))
@@ -216,7 +216,7 @@ function expectOtherBytesRefused(layout ast.LayoutPurpose)
 end 'expectOtherBytesRefused'
 
 test 'an access of other bytes than its place has is refused'
-	for layout in [ast.LayoutPurpose.current, ast.LayoutPurpose.numeric] 'layouts'
+	for layout in [ast.LayoutPurpose.current, ast.LayoutPurpose.proposed] 'layouts'
 		expectOtherBytesRefused(layout)
 	end 'layouts'
 	var p = irProject()
@@ -284,8 +284,7 @@ end 'readerOf'
 
 function startedBody(mutates p ast.Project, encloses bool) returns Builder
 	let decl = interpFunction(p, name: "body", convs: ConvList from [ast.Convention.convLet])
-	var b = Builder.new()
-	b.start(decl, name: "main$body", paramCount: 1)
+	var b = startedBuilder(p, decl: decl, name: "main$body", paramCount: 1)
 	b.f.declIsEnclosing = encloses
 	return b
 end 'startedBody'
@@ -459,7 +458,7 @@ end 'expectNested'
 
 test 'a part of a generic s instance lies where a record around it keeps an instance over a type parameter, and no other instance s does'
 	var p = irProject()
-	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	p.switches.emittedLayout = ast.LayoutPurpose.proposed
 	let numbers = NarrowNumbers.of(p)
 	let small = ast.oneType(numbers.small)
 	let none = ast.TypeIDList.create(0)
@@ -484,7 +483,7 @@ end 'a part of a generic s instance lies where a record around it keeps an insta
 // A duo holds a number of its first argument and a small one, and nothing of its second.
 test 'a part over a type parameter lies where its other arguments are the same, and where they are others, one deep or two, none does'
 	var p = irProject()
-	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	p.switches.emittedLayout = ast.LayoutPurpose.proposed
 	let numbers = NarrowNumbers.of(p)
 	let text = p.builtins.stringTy
 	var ms = ast.lendProject(p)

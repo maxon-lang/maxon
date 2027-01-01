@@ -11,7 +11,12 @@
 
 let testBoxBytes = 104 as Count
 
-let testBoxes = 2600 as Count
+#if os(Wasi)
+	// A slot of a segment takes half the bytes there, so a segment holds twice as many.
+	let testBoxes = 5200 as Count
+#else
+	let testBoxes = 2600 as Count
+#endif
 
 // Every testKeptStep-th box stays in use, at least one in a page.
 let testKeptStep = 40 as Count
@@ -48,7 +53,7 @@ end 'testWord'
 function main() returns ExitCode
 	let pages = runningPages()
 	let key = linearKey(testBoxBytes)
-	let stack = centralStack(__Raw.addressFromBits(testWord(pages, offset: pagesCentralOffset)), key: key)
+	let stack = centralStack(__Raw.loadAddress(pages, offset: pagesCentralOffset), key: key)
 	pagesMonitored(pages)
 	let giver = newClassRecord(pages)
 	let taker = newClassRecord(pages)
@@ -68,18 +73,18 @@ function main() returns ExitCode
 		if not trimUnderWay(pages) then panic("the trim ended before it came to the class")
 		trimStep(pages)
 	end 'claims'
-	while testWord(pages, offset: pagesTrimPositionOffset) < segmentRoom * 2 'walk'
+	while testWord(pages, offset: pagesTrimPositionOffset) < (segmentRoom() as Count) * 2 'walk'
 		trimStep(pages)
 		requireMarks()
 		if testWord(pages, offset: pagesTrimKeyOffset) != key then panic("the walk ended below the third segment")
 	end 'walk'
 	print("the walk stands in the third segment\n")
 	let position = testWord(pages, offset: pagesTrimPositionOffset)
-	let stood = segmentOf(__Raw.addressFromBits(testWord(pages, offset: pagesTrimPlaceOffset)))
+	let stood = segmentOf(__Raw.loadAddress(pages, offset: pagesTrimPlaceOffset))
 	fillSpares(pages)
 	let boxesTaken = alloc(testBoxes * wordBytes)
 	var taken = 0 as Count
-	while testWord(stack, offset: centralHeldOffset) > segmentRoom * 2 'takes'
+	while testWord(stack, offset: centralHeldOffset) > (segmentRoom() as Count) * 2 'takes'
 		if not takeCentral(taker, key: key) then panic("a take of a stack of {testWord(stack, offset: centralHeldOffset)} slots gave none")
 		requireMarks()
 		while true 'pop'

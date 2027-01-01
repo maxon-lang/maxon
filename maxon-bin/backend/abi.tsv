@@ -24,11 +24,20 @@
 #   compiled for one target, so it gets a row of a different or no value on arm64 under `#if arch(arm64)` with its arm64
 #   value and under the `#else` with x64's; the backend writes the code of every target, so it gets the arm64 value of such a
 #   row by the row's name after arm64 (linuxSysRead and arm64LinuxSysRead).
-# record	name	size	alignment	doc
+# record	name	size	alignment	held	doc
 #   a record that the table lays out from its field rows: the const row that holds its size (- for one that no row gives the
-#   size of: its length varies, ending in an area or followed by what the code places, or no code takes its size), and the
-#   alignment of its box in bytes, a power of two. A record of a size is filled by its fields: one that ends short of it, past
-#   it or off its alignment is refused.
+#   size of: its length varies, ending in an area or followed by what the code places, or no code takes its size), the
+#   alignment of its box in bytes, a power of two, and which targets' code reads it by the compiler's constants: every, or
+#   native, only the code written for a target whose address is a word. A native record is one that else the runtime alone
+#   reads: it is laid out at a word's width on every target, an address in the low bytes of its word. A record of a size is
+#   filled by its fields: one that ends short of it, past it or off its alignment is refused.
+#   A dataAddress, codeReference or taggedReference takes the bytes of an address, which the target table gives each target,
+#   so a record that holds them is laid out once for each such width: at a word's and, where a target's addresses are
+#   narrower, at theirs. A constant (a field's offset or a record's size) that
+#   differs between the widths is written for the runtime under `#if arch(...)` of the narrow targets, with the value at
+#   their width, and under the `#else` with a word's; for the compiler's files (ast, ir, backend) it is a function
+#   of the bytes of an address where the record is held by every target's code, and a number at a word's width where by
+#   native code alone. The other files have the number at a word's width.
 # field	record	name	kind	extent	repeat	fixed	to	doc
 #   a field of a record that a record row above declares, in the order of the record's memory: the files of to get name as a
 #   const row's, its value the offset of the field, the end of the fields before it rounded up to the field's alignment (the
@@ -37,8 +46,9 @@
 #   the bytes that extent declares, a value of any of the program's types, or words or a record that lie in this one and that
 #   rows of their own lay out; area, the record's tail, elements of one stride, as many as each box has, which no field
 #   follows, extent naming the const row of the stride; reserved, the bytes that extent declares, which no row names: its name
-#   and to are -, and it keeps the fields past it at their places. extent is - for a kind that decides the width; repeat is how many lie one after another (- for one, and for an area); fixed an offset in bytes that
-#   the field is asserted to have (- for none), which is refused where the fields before it give another.
+#   and to are -, and it keeps the fields past it at their places, ending at every width of an address where it ends at a
+#   word's. extent is - for a kind that decides the width; repeat is how many lie one after another (- for one, and for an area); fixed an offset in bytes that
+#   the field is asserted to have (- for none), which is refused where the fields before it give another at any width.
 # arm64	name	value	scale	to	doc
 #   a number that only the arm64 kernel has: a call the runtime makes there in place of one it lacks (each the one relative
 #   to a directory fd of the call it lacks, or the one with a signal mask), the runtime's under `#if arch(arm64)` and the
@@ -176,17 +186,19 @@ const	wordElementShift	3	plain	ir backend model	-	how far the index of an elemen
 const	stringElementShift	4	plain	ir backend model	-	how far the index of a String element is shifted to its offset in a buffer: stringValueBytes is 1 shifted by it.
 const	byteElementShift	0	plain	ir backend	-	how far the index of a byte of a byte array's buffer is shifted to its offset: none, a byte being 1 byte.
 
+# The layout that every build emits, which the runtime's arms of a narrow width (`#if arch(...)`) are written for.
+
 # A byte array's box is an array's box, so its routines read the same offsets; only its buffer differs.
-record	array	arrayHeaderBytes	8	the box of an array and of a byte array.
+record	array	arrayHeaderBytes	8	every	the box of an array and of a byte array.
 field	array	arrayLengthOffset	count	-	-	-	runtime ast backend model	where the box of an array, and of a byte array, holds its length, a count of elements.
 field	array	arrayCapacityOffset	count	-	-	-	runtime ast backend model	where the box of an array, and of a byte array, holds its capacity, a count of elements.
-field	array	arrayDataOffset	dataAddress	-	-	-	runtime ast backend model	where the box of an array, and of a byte array, holds the address of its buffer, which has a word of 8 bytes to an element of an array and a byte to an element of a byte array.
+field	array	arrayDataOffset	dataAddress	-	-	-	runtime ast backend model	where the box of an array, and of a byte array, holds the address of its buffer, which holds each element of an array in the bytes that one takes and a byte to an element of a byte array.
 const	arrayHeaderBytes	3	words	runtime ast backend model	-	the size of the box of an array and of a byte array.
 const	waitNameCodeOffset	0	words	runtime backend	-	where a row of the link's table of wait names (rt.waitNames) holds its code: as how far below the table the code is, so the table is the same wherever the image is loaded.
 const	waitNameTextOffset	1	words	runtime backend	-	where a row of the table of wait names holds where its name's bytes are: as how far above the table.
 const	waitNameLengthOffset	2	words	runtime backend	-	where a row of the table of wait names holds the length of its name in bytes.
 const	waitNameRowBytes	3	words	runtime backend	-	the size of a row of the table of wait names, which follows its count.
-record	traceFacts	traceFactsBytes	8	the link's record of the trace facts, g.traceFacts.
+record	traceFacts	traceFactsBytes	8	every	the link's record of the trace facts, g.traceFacts.
 field	traceFacts	traceFactsListingOffset	word	-	-	-	runtime backend	where the link's record of the trace facts (g.traceFacts) holds how far below the record the listing is that the fatal door calls: fatalTraceback, or its form for a program of one thread.
 field	traceFacts	traceFactsBuildIdOffset	word	-	-	-	runtime backend	where the record of the trace facts holds the build ID of the code, the sidecar's word.
 field	traceFacts	traceFactsPreemptStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.asyncPreempt starts, 0 in a link without it.
@@ -218,16 +230,16 @@ const	largeBoxPadBytes	64	plain	runtime ir model	-	what a large box's run holds 
 
 # A view of an array and a cursor are words that borrow what they see or walk: in place or, where something consumes the value,
 # in a box of them.
-record	arrayView	arrayViewBytes	8	a view of an array.
+record	arrayView	arrayViewBytes	8	every	a view of an array.
 field	arrayView	viewSourceOffset	dataAddress	-	-	-	ast	where a view of an array holds the address of the array's box, which it borrows.
 field	arrayView	viewStartOffset	count	-	-	-	ast	where a view of an array holds the index in the array of its first element.
 field	arrayView	viewCountOffset	count	-	-	-	ast	where a view of an array holds how many elements it sees.
 const	arrayViewBytes	3	words	ast	-	the size of a view of an array.
-record	cursor	cursorBytes	8	the box of the cursor of a buffer.
+record	cursor	cursorBytes	8	every	the box of the cursor of a buffer.
 field	cursor	cursorSourceOffset	dataAddress	-	-	-	ast	where the box of a buffer's cursor holds the address of the buffer's box, which it borrows.
 field	cursor	cursorPositionOffset	count	-	-	-	ast	where the box of a buffer's cursor holds the index of the element it is at.
 const	cursorBytes	2	words	ast	-	the size of the box of a buffer's cursor.
-record	stringCursor	stringCursorBytes	8	the box of the cursor of a String.
+record	stringCursor	stringCursorBytes	8	every	the box of the cursor of a String.
 field	stringCursor	stringCursorTextOffset	string	-	-	-	ast	where the box of a String's cursor holds the String, which it borrows.
 field	stringCursor	stringCursorStartOffset	count	-	-	-	ast	where the box of a String's cursor holds the byte position where the cluster it is at starts.
 field	stringCursor	stringCursorEndOffset	count	-	-	-	ast	where the box of a String's cursor holds the byte position where the cluster it is at ends.
@@ -235,7 +247,7 @@ const	stringCursorBytes	4	words	ast	-	the size of the box of a String's cursor.
 
 # A closure is a box: a function value is one word, the address of it, and copying the value shares the box, which counts the
 # values that share it but where nothing does (closureNeverCounted).
-record	closure	-	8	the box of a closure.
+record	closure	-	8	every	the box of a closure.
 field	closure	closureCountOffset	count	-	-	-	backend model runtime	where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
 const	closureNeverCounted	0x8000000000000000	plain	backend runtime	-	the count of a box that no one counts, writes or frees, that of a function value that captures nothing, which lies in the executable's data: the word with its top bit set alone, which no count of owners reaches.
 field	closure	closureCodeOffset	codeReference	-	-	-	backend model runtime	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
@@ -246,7 +258,7 @@ const	closureCaptureBytes	2	words	ast runtime	-	the room a closure gives each ca
 # An interface value is the box of a value of a type that implements the interface, and the address of the table of
 # that type's code for the interface, the box owned like a record's: the address a word, and the value as many as it
 # takes, a String's two.
-record	interface	ifaceBoxBytes	8	the box of an interface value.
+record	interface	ifaceBoxBytes	8	every	the box of an interface value.
 field	interface	ifaceTableOffset	codeReference	-	-	-	ast ir backend model	where the box of an interface value holds the address of its table.
 field	interface	ifaceValueOffset	wide	16	-	-	ast backend model	where the box of an interface value holds the value, which it owns unless it lends it to a call.
 const	ifaceBoxBytes	3	words	ast backend model	-	the size of the box of an interface value: the table's address and the widest value, a String's two words.
@@ -260,13 +272,13 @@ const	tableTypeEntry	2	plain	backend	-	the entry of a table that gives the addre
 const	tableFirstMethod	3	plain	backend	-	the entry of the first method of a table, the methods following in the order the interface requires them.
 
 # A frozen value is a counted box that holds the value, read in place by every owner and borrow.
-record	frozen	frozenBoxBytes	8	the box of a frozen value.
+record	frozen	frozenBoxBytes	8	every	the box of a frozen value.
 field	frozen	frozenCountOffset	count	-	-	-	runtime ast backend	where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
 field	frozen	frozenValueOffset	wide	16	-	-	runtime ast backend	where the box of a frozen value holds the value: a scalar, the address of its box, or a String's two words.
 const	frozenBoxBytes	3	words	runtime ast	-	the size of the box of a frozen value.
 
 # A cown has no lock word: the behaviours waiting on it are a chain of their request slots, the newest at tail.
-record	service	serviceBytes	8	a service's record.
+record	service	serviceBytes	8	native	a service's record.
 field	service	serviceCountOffset	count	-	-	-	runtime backend	where a service's record holds how many holds keep it, stepped atomically.
 field	service	serviceTailOffset	dataAddress	-	-	-	runtime	where a service's record holds the address of the newest request slot queued on it, its mailbox's tail, or 0 when no message holds or waits for it.
 field	service	serviceEndingOffset	codeReference	-	-	-	runtime backend	where a service's record holds the address of the code that ends its state in place of a drop (its `Ends` finish), or 0.
@@ -323,11 +335,11 @@ const	watchNextOffset	2	words	runtime	-	where a watch holds the watch after it o
 const	watchBytes	3	words	runtime	-	the size of a watch.
 
 # A message's behaviour record: its header, its request slot, its service, and its captures.
-record	behaviour	-	8	a message's behaviour record: its header and its request slot, which its service and its captures follow.
+record	behaviour	-	8	native	a message's behaviour record: its header and its request slot, which its service and its captures follow.
 field	behaviour	behaviourLinkOffset	dataAddress	-	-	-	runtime	where a runnable behaviour's record links to the next entry of the global run queue.
 field	behaviour	behaviourRunOffset	codeReference	-	-	-	runtime backend	where a behaviour's record holds the address of its thunk, which is called with the record.
 field	behaviour	behaviourSlotsOffset	wide	24	-	-	ast runtime	where a behaviour's request slot begins; its service follows it, and its captures, a word each, follow that.
-record	requestSlot	requestSlotBytes	8	a request slot, a behaviour's place in the queue of its service.
+record	requestSlot	requestSlotBytes	8	native	a request slot, a behaviour's place in the queue of its service.
 field	requestSlot	requestServiceOffset	dataAddress	-	-	-	runtime	where a request slot holds the service it asks for.
 field	requestSlot	requestNextOffset	dataAddress	-	-	-	runtime	where a request slot holds the address of the slot queued on the same service after it, or 0.
 field	requestSlot	requestOwnerOffset	taggedReference	-	-	-	runtime	where a request slot holds the address of the record of its behaviour, plus the bits that say what it is (requestGoesOn, requestPosted, requestShed).
@@ -340,7 +352,7 @@ const	releaseMuted	2	plain	runtime backend	-	the answer of the release of a beha
 # A parallel loop's job (runtime/parallel.maxon): its header, then a part for each processor that takes chunks of it,
 # the caller's first. A helper's part is queued as a behaviour's record is, so its first two words are a behaviour's
 # link and run; the chunk code that the compiler makes reads the part's closure and its chunk's indices.
-record	part	partBytes	8	a part of a parallel loop.
+record	part	partBytes	8	every	a part of a parallel loop.
 field	part	partLinkOffset	dataAddress	-	-	-	runtime	where a part of a parallel loop links to the next entry of the global run queue while it is queued, as behaviourLinkOffset.
 field	part	partRunOffset	codeReference	-	-	-	runtime	where a part of a parallel loop holds the code that runs it, parallelHelper, as behaviourRunOffset.
 field	part	partJobOffset	dataAddress	-	-	-	runtime	where a part of a parallel loop holds the address of its job.
@@ -378,7 +390,7 @@ const	reportQueueBytes	2	words	runtime	-	the size of the queue of a chunk's repo
 # runtime's. It is Go's M, the machine: the fields of the OS thread whatever processor (P) it holds. The main thread's
 # is reserved by the entry of the compiler that built the program, so a field the runtime writes is in the layout
 # from the seed that compiles the runtime on.
-record	context	contextBytes	8	a thread's context.
+record	context	contextBytes	8	native	a thread's context.
 field	context	contextSchedulerOffset	dataAddress	-	-	-	runtime backend debugger model	where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
 field	context	contextAllNextOffset	dataAddress	-	-	-	runtime model	where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows: the context of a thread that ended stays on it (contextEndOffset).
 field	context	contextStackRootOffset	dataAddress	-	-	-	runtime backend debugger model	where a thread's context holds the bound every frame record of the thread's own stack lies wholly below, above which a walk of its frames reads nothing (contextStackGuardOffset is the one below): on Windows and for a macOS worker the frame record of the thread's start, whose return is into the system and which the walk does not keep, on Linux and for the macOS main thread the top of the stack the entry moved the main thread to, and for a Linux worker the top word of its stack, which holds its context. The entry writes the main thread's, and a worker's start, or on Linux the runtime's startThread, the worker's. The worker of a foreign library on Windows and macOS runs on the stack its process started with, and its bound is the frame record of the code that called its life. 0 is a stack whose bound nothing wrote.
@@ -477,7 +489,7 @@ const	standardFrameStream	2	plain	runtime ir	-	the stream of frames, which keeps
 # The system record: where a thread's code called into the system's code, or left its green thread's stack for a function that runs on
 # the worker's (maxon-bin/backend/workerstack.maxon), which a debugger, a trace and a stop walk the green thread from while the thread
 # is off its stack.
-record	systemRecord	-	8	a system record, where a thread's code called into the system's code.
+record	systemRecord	-	8	native	a system record, where a thread's code called into the system's code.
 field	systemRecord	systemRecordSpOffset	dataAddress	-	-	-	runtime backend debugger model	where a system record holds the stack pointer of the code that made the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
 field	systemRecord	systemRecordFpOffset	dataAddress	-	-	-	runtime backend debugger model	where a system record holds the frame pointer of the code that made the call.
 field	systemRecord	systemRecordPcOffset	codeReference	-	-	-	runtime backend debugger model	where a system record holds the address the call returns to, the record's validity flag: set last, cleared first, and 0 while the thread is in no such call.
@@ -492,7 +504,7 @@ const	workerFrameBelowArm64	2	words	runtime backend debugger	-	workerFrameBelowX
 # the write end of a pipe whose read end the hub's entry is, written a byte; on Windows the port, which a packet keyed by the hub's
 # entry is posted to. The watched set, by number, which the handler looks at once it has stored the word, and the Windows handler
 # before that too.
-record	interruptHub	-	8	the interrupts' hub.
+record	interruptHub	-	8	native	the interrupts' hub.
 field	interruptHub	interruptPendingOffset	wide	256	-	-	runtime backend model	where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
 const	interruptSignalLimit	32	plain	runtime ir backend model	-	how many signals' numbers the hub has a word and a bit of a watch's set for, 0 to 31: every signal of macOS, and the standard signals of Linux.
 field	interruptHub	interruptWakeOffset	word	-	-	-	runtime backend model	where the hub holds what the handler wakes it by: the eventfd (Linux), the pipe's write end (macOS), the port (Windows).
@@ -521,7 +533,7 @@ const	hashStateBytes	5	words	runtime backend	-	the size of the hash state, g.has
 # in the worker's own memory: the function's address, the address of errno (an int), the words the stub writes after the
 # call, GetLastError and errno, and then the argument words, a lent text and a record already the address of its bytes, and where
 # the result is a record the address of the place for its bytes.
-record	foreignCall	-	8	the record of a call of a C function that the worker of a foreign type makes through a stub.
+record	foreignCall	-	8	native	the record of a call of a C function that the worker of a foreign type makes through a stub.
 field	foreignCall	foreignCallFunctionOffset	codeReference	-	-	-	runtime backend model	where the record of a foreign call holds the address of the C function.
 field	foreignCall	foreignCallErrnoPlaceOffset	dataAddress	-	-	-	runtime backend model	where the record of a foreign call holds the address of errno.
 field	foreignCall	foreignCallLastErrorOffset	word	-	-	-	runtime backend	where the stub writes GetLastError of a foreign call.
@@ -593,7 +605,7 @@ const	cpuProfileBytes	43	words	runtime backend	-	the size of the record of the p
 # record of the stack in use: the second word below fs on Linux, in a thread-local slot of its own on Windows
 # (g.tlsStackOffset), and in x28 on arm64 (docs/COMPILER.md, "The record of the running stack"). Nothing reads the limit yet, so 0,
 # which no stack pointer is below, and a span of 0 say nothing of the stack.
-record	stackRecord	stackRecordBytes	8	a stack record.
+record	stackRecord	stackRecordBytes	8	native	a stack record.
 field	stackRecord	stackRecordLimitOffset	dataAddress	-	-	-	runtime backend model	where a stack record holds the address that the stack pointer of a function's frame may not pass, the first word, which a check reads with the shortest load.
 field	stackRecord	stackRecordAreaTopOffset	dataAddress	-	-	-	runtime backend model	where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
 field	stackRecord	stackRecordAreaEndOffset	dataAddress	-	-	-	runtime backend model	where a stack record holds the end of the block of its area that the top lies in, which no object passes. On the record of a thread's own stack and of its handlers it lies areaReserveBytes before the block's end, and those bytes are the slow path's own (runtime/areas.maxon).
@@ -602,12 +614,12 @@ field	stackRecord	stackRecordAreaSpareOffset	dataAddress	-	-	-	runtime backend m
 field	stackRecord	stackRecordSpanOffset	taggedReference	-	-	-	runtime backend debugger model	where a stack record holds the top of its stack with the class of the stack's size in the low bits, in one word so that no reader sees the top of one stack with the size of another, 0 for no stack.
 const	stackRecordBytes	6	words	runtime backend model	-	the size of a stack record.
 const	threadWordsBytes	4	words	runtime backend model	-	the room of the words that an x64 Linux thread has around its thread pointer, a multiple of what a stack is aligned to: the address of the record of the stack in use, the limit of that stack, and at the thread pointer its context's address.
-record	threadWords	threadWordsBytes	8	the words that an x64 Linux thread has around its thread pointer.
+record	threadWords	threadWordsBytes	8	native	the words that an x64 Linux thread has around its thread pointer.
 field	threadWords	-	reserved	16	-	-	-	the address of the record of the stack in use and the limit of that stack.
 field	threadWords	threadPointerOffset	dataAddress	-	-	-	runtime backend model	where in that room the thread pointer points, at the address of the context. The two words below are ours in a process that the C library started too, where the thread pointer is its own: the image of a foreign library's worker asks the loader for them (PT_TLS), which gives them, 0 at first, to every thread, one that C makes among them.
 field	threadWords	-	reserved	8	-	-	-	what rounds the room up to a multiple of what a stack is aligned to.
 # The words whose address macOS gives rt.calledByC: a function of the runtime's, and the word that it is called with.
-record	calledByC	calledByCBytes	8	the words whose address macOS gives rt.calledByC.
+record	calledByC	calledByCBytes	8	native	the words whose address macOS gives rt.calledByC.
 field	calledByC	calledByCFunctionOffset	codeReference	-	-	-	runtime backend	where the address of the function's code is.
 field	calledByC	calledByCArgumentOffset	word	-	-	-	runtime backend	where its one word is.
 const	calledByCBytes	2	words	runtime backend	-	the two.
@@ -624,7 +636,7 @@ const	areaReserveBytes	8192	plain	runtime backend	-	how much of a block of a thr
 # The words before the first object of a block linked to an area, which rt.areaMore and rt.areaLess read and write where they only cross
 # to the block that a record keeps and back. A room that a moved area takes in the block it stands in has them too, and is a block of no
 # size (runtime/areas.maxon).
-record	areaHeader	areaHeaderBytes	8	the header of a block linked to an area.
+record	areaHeader	areaHeaderBytes	8	native	the header of a block linked to an area.
 field	areaHeader	areaBelowOffset	dataAddress	-	-	-	runtime backend model	where a block's header holds what the record held for its block (stackRecordAreaBlockOffset) when the block was linked.
 field	areaHeader	areaBelowEndOffset	dataAddress	-	-	-	runtime backend model	where a block's header holds the record's end from then.
 field	areaHeader	areaBelowTopOffset	dataAddress	-	-	-	runtime backend model	where a block's header holds the record's top from when its first object was taken.
@@ -637,7 +649,7 @@ const	areaHeaderBytes	8	words	runtime backend model	-	the size of a header, a mu
 
 # What rt.areaMoreSlow and rt.areaLessSlow hand the runtime's code on the worker's stack (areaGrown, areaShrunk): the address of these words in
 # their own frame.
-record	areaCall	areaCallBytes	8	the words of a call of the area's slow path.
+record	areaCall	areaCallBytes	8	native	the words of a call of the area's slow path.
 field	areaCall	areaCallRecordOffset	dataAddress	-	-	-	runtime backend model	where a call of the area's slow path holds the stack record whose area it changes.
 field	areaCall	areaCallWordOffset	word	-	-	-	runtime backend model	where a call of the area's slow path holds the bytes that a function takes, or the address that it gives back.
 field	areaCall	areaCallPagesOffset	wide	32	-	-	runtime	where a call of the area's slow path has the four words that it hands a function of the page heap (callFirstOffset and those after it), so that it needs no area for them itself.
@@ -647,7 +659,7 @@ const	areaCallBytes	6	words	runtime backend model	-	the size of the words of a c
 # leaves the stack and loads when it goes back on it. The stack record comes first, so the address of the one is that of the other,
 # and a switch makes its record the one in use with one store. The registers are those the internal convention keeps across a call, which is
 # what the switch is to the code that calls it, and the frame pointer.
-record	switchRecord	switchBytes	8	a switch record.
+record	switchRecord	switchBytes	8	native	a switch record.
 field	switchRecord	-	reserved	48	-	-	-	the stack record, which lies first (stackRecord).
 field	switchRecord	switchSpOffset	dataAddress	-	-	-	runtime backend debugger model	where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
 field	switchRecord	switchRbxOffset	word	-	-	-	runtime backend	where a switch record holds rbx, which rt.greenStart passes to the code it calls.
@@ -833,7 +845,7 @@ const	schedCounterGlobalPushes	13	plain	runtime ir	-	the count of pushes on the 
 # counts every thread reads, the global run queue, the idle processors and threads, the free green threads and stacks,
 # the event queue, the fork lock and the writers' list, then the address of each processor, the main thread's first. The words that several fields
 # change together are under its lock; the timers are each processor's (procTimersOffset).
-record	sched	-	8	the scheduler's record: its words, then the address of each processor.
+record	sched	-	8	native	the scheduler's record: its words, then the address of each processor.
 field	sched	schedProcsOffset	count	-	-	-	runtime model	where the scheduler's record holds how many processors there are (Go's gomaxprocs): the processors the process may use, or what MAXON_MAX_PROCS asks.
 field	sched	schedMadeProcsOffset	count	-	-	-	runtime	where the scheduler's record holds how many processors are made: a processor is made when a thread first takes it, and those made are the first of the ids, under the lock.
 field	sched	schedLockOffset	word	-	-	-	runtime	where the scheduler's record holds its lock (Go's sched.lock): 1 while a thread holds it.
@@ -1282,7 +1294,7 @@ const	procBytes	352	words	runtime model	-	the size of a processor.
 
 # A green thread (Go's g): its state, the code it runs and the word it runs it with, the arguments the code reads, the
 # word the code gave back, the stack it runs on once it runs and the registers of that stack while it does not.
-record	green	greenBytes	8	a green thread's record.
+record	green	greenBytes	8	native	a green thread's record.
 field	green	greenStatusOffset	word	-	-	-	runtime debugger	where a green thread holds its status (greenIdle, greenRunnable, ...), changed by a compare-exchange or an exchange where another thread may change it at once, and otherwise by its one writer's release store.
 field	green	greenLinkOffset	dataAddress	-	-	-	runtime	where a green thread holds the next of the list it is on: the global run queue or a list of free records.
 field	green	greenDropSettleOffset	codeReference	-	-	-	runtime	where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
@@ -1521,7 +1533,7 @@ const	foreignEndingSystemRefused	12	plain	runtime	-	the reason of a worker whose
 
 # What the program's code says of a callback type to the entries that bind a function to a slot (runtime/foreigncallbacks.maxon), in words from its
 # start, on the frame of the caller.
-record	foreignCallbackType	foreignCallbackTypeBytes	8	the record of a callback type.
+record	foreignCallbackType	foreignCallbackTypeBytes	8	native	the record of a callback type.
 field	foreignCallbackType	foreignCallbackTypeThunkOffset	codeReference	-	-	-	runtime ir	where the record of a callback type holds the address of its thunk, which runs the function in the program: (box, address of the library value's word, area) -> foreignOk, or the status that refuses the callback.
 field	foreignCallbackType	foreignCallbackTypeEntryOffset	codeReference	-	-	-	runtime ir	where the record of a callback type holds the address of its entry routine, which copies C's arguments in the worker: (frame, area) -> the address of the area's end.
 field	foreignCallbackType	foreignCallbackTypeResultOffset	codeReference	-	-	-	runtime ir	where the record of a callback type holds the address of its result routine, which lays the result out for C in the worker: (frame, area) -> the result word.
@@ -1544,7 +1556,7 @@ const	foreignSlotCodeBytes	9184	plain	backend	-	the size of the stubs, the entry
 
 # The record that the entry of a callback makes on C's stack, in words from its start: what C passed in registers, by their number in the
 # order of the convention (backend/foreignconventions.maxon), and what it gets back in them.
-record	foreignFrame	foreignFrameBytes	8	the record that the entry of a callback makes on C's stack.
+record	foreignFrame	foreignFrameBytes	8	native	the record that the entry of a callback makes on C's stack.
 field	foreignFrame	foreignFrameWordsOffset	wide	64	-	-	runtime backend model	where the record of an entry holds the registers of whole numbers and addresses that C passes arguments in, up to eight.
 field	foreignFrame	foreignFrameFloatsOffset	wide	64	-	-	runtime backend model	where the record of an entry holds the low 8 bytes of the registers of floats that C passes arguments in, up to eight.
 field	foreignFrame	foreignFrameStackOffset	dataAddress	-	-	-	runtime backend model	where the record of an entry holds the address of the arguments that C passed on the stack.
@@ -1575,7 +1587,7 @@ const	foreignStepResultRecord	6	plain	runtime backend	-	the step that copies the
 
 # The program's record of a request, in words from its start (runtime/foreign.maxon, foreignEnter): on the frame of the code of a C function
 # for a call, so that a request that is made while C runs has another, and within the worker's record for any other request.
-record	foreignRequest	foreignRequestBytes	8	the program's record of a request.
+record	foreignRequest	foreignRequestBytes	8	native	the program's record of a request.
 field	foreignRequest	foreignRequestParentOffset	dataAddress	-	-	-	runtime	where the record of a request holds the address of the one that it is made during, or of the worker's own.
 field	foreignRequest	foreignRequestNumberOffset	count	-	-	-	runtime	where the record of a request holds its number.
 field	foreignRequest	foreignRequestStartOffset	count	-	-	-	runtime	where the record of a request holds where its area starts (foreignAreaStartOffset).

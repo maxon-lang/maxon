@@ -1552,7 +1552,8 @@ compiler or its runtime, worth reporting with the program that produced it. Exit
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](/docs/language/overview/#entry-point). Exit code 2 with
 `fatal error: runtime: out of memory` is the system refusing the runtime the address space or the memory it asked for, as Go's runtime
 throws it, and a program asking for one block of more than 2^48 bytes (an array's room, a `ByteArray.create(n)`), which no
-system gives, gets it at once, in `maxon-dev interp` as in an executable. On Linux and
+system gives, or on `wasm32-wasi` of more than its 4 GiB of memory, gets it at once, in `maxon-dev interp` as in an
+executable. On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,
 unless the program watches `quit`; on Windows the event `Local\maxon-dump-<pid>` does (the [CLI reference](/docs/cli/)
 describes the dump).
@@ -1560,6 +1561,6 @@ describes the dump).
 ## Targets
 
 Green threads, `async`, `awaitAny`, parallel loops and services run on every native target (`x64-windows`, `x64-linux`, `arm64-linux`, `arm64-macos`). The `wasm32-wasi`
-target is one thread with no scheduler: a program that starts a green thread, an `async` call, a `parallel` loop, a `spawn` or a message send, or that uses a service or the scheduler's queries,
+target is one thread with no scheduler: a `parallel` loop runs its iterations on that one thread, a program that starts a green thread, an `async` call, a `spawn` or a message send, or that uses a service or the scheduler's queries,
 is refused at compile time with `E3104`, naming the runtime entry the construct lowers to, and `sleep` blocks the whole program. It reads and writes what WASI's component
 interfaces give it (standard output and error, the arguments and the environment, the clocks and random numbers) and ends with its exit code.

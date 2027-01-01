@@ -1,0 +1,107 @@
+// The interpreter on wasm32 where an address takes the four bytes of its pointer: its cells are of the emitted width, so two
+// references side by side are two cells, and an access of a word over one of them is a fault of the model.
+
+// TwoReferences is main of a wasm32 program whose records are laid out for purpose, being built: a box of two references, each to an
+// array.
+type TwoReferences
+	var p as ast.Project
+	var b as Fn
+	var numbers as ast.TypeID
+	var two as ast.TypeID
+	// second is where the second reference lies.
+	var second as Count
+
+	static function start(purpose ast.LayoutPurpose, second Count) returns Self
+		var p = ir.wasmProject(purpose)
+		let numbers = ir.arrayType(p, element: p.builtins.countTy)
+		let two = ir.plainRecord(p, name: "Two", fields: ast.TypeIDList from [numbers, numbers])
+		let b = Fn.main(p)
+		return Self{p: p, b: b, numbers: numbers, two: two, second: second}
+	end 'start'
+
+	// arrayOf is a new array of elements elements.
+	function arrayOf(mutates self, elements Count) returns ir.Reg
+		let a = b.arrayOfWord(0)
+		for _ in 1 upto elements 'more'
+			let element = b.konst(0)
+			b.insertFront(a, v: element)
+		end 'more'
+		return a
+	end 'arrayOf'
+
+	function reference(mutates self, index Count) returns ir.Placed
+		let place = ir.StoragePlace.make(ir.StoragePlaceKind.part, owner: two, holding: ast.HoldingKind.box, index: index)
+		return ir.placedAt(b.b.placeNumber(place), access: ir.referenceAccess(p))
+	end 'reference'
+
+	// holding is a box of two that holds first and second.
+	function holding(mutates self, first ir.Reg, then ir.Reg) returns ir.Reg
+		let made = allocated(b, ty: two, bytes: try 2 * second otherwise panic("a box past memory"))
+		let low = self.reference(0)
+		b.emit(ir.newStoreField(made, offset: 0, src: first, borrow: false, place: low))
+		let high = self.reference(1)
+		b.emit(ir.newStoreField(made, offset: second, src: then, borrow: false, place: high))
+		return made
+	end 'holding'
+
+	// holdingTwo is a box of two that holds an array of one element and one of two.
+	function holdingTwo(mutates self) returns ir.Reg
+		let first = self.arrayOf(1)
+		let other = self.arrayOf(2)
+		return self.holding(first, then: other)
+	end 'holdingTwo'
+
+	// writesLengthOf writes the length of the array that the reference at offset of obj holds.
+	function writesLengthOf(mutates self, obj ir.Reg, offset Count, index Count)
+		let held = b.reg(ir.IrKind.kindManaged)
+		let place = self.reference(index)
+		b.emit(ir.newLoadField(held, obj: obj, offset: offset, place: place))
+		writeArrayLength(b, a: held)
+	end 'writesLengthOf'
+
+	function nothing(mutates self) returns ir.Reg
+		let r = b.reg(ir.IrKind.kindManaged)
+		b.emit(ir.newConst(r, value: 0))
+		return r
+	end 'nothing'
+
+	// said runs main, which first drops the box made.
+	function said(mutates self, made ir.Reg) returns String
+		let dropped = b.b.drop(made, ty: two)
+		b.emit(dropped)
+		let main = b.idle()
+		return saidBy(runLaid(p, main: main, others: ir.IrFunctionList.create(0)))
+	end 'said'
+end 'TwoReferences'
+
+test 'two references side by side are two cells'
+	for (purpose, second) in [(ast.LayoutPurpose.current, 8 as Count), (ast.LayoutPurpose.proposed, 4 as Count)] 'layouts'
+		var t = TwoReferences.start(purpose, second: second)
+		let box = t.holdingTwo()
+		t.writesLengthOf(box, offset: 0, index: 0)
+		t.writesLengthOf(box, offset: second, index: 1)
+		table.assertEqStr(t.said(box), expected: "1 2 ", label: "the two lengths, laid out as {purpose.name}")
+	end 'layouts'
+end 'two references side by side are two cells'
+
+test 'a load of a word over a slot of a reference of four bytes is a fault'
+	for filled in [true, false] 'slots'
+		var t = TwoReferences.start(ast.LayoutPurpose.proposed, second: 4)
+		var first = t.nothing()
+		var other = t.nothing()
+		if filled 'points'
+			first = t.arrayOf(1)
+			other = t.arrayOf(2)
+		end 'points'
+		let box = t.holding(first, then: other)
+		let number = t.b.reg(ir.IrKind.kindScalar)
+		t.b.emit(ir.newLoadField(number, obj: box, offset: 0, place: ir.rawScalar(ir.wordBytes)))
+		let said = t.said(box)
+		if not table.contains(said, fragment: "reads 8 bytes at byte 0") then panic("a word read over a {"reference" if filled else "null reference"}: {said}")
+	end 'slots'
+	var whole = TwoReferences.start(ast.LayoutPurpose.current, second: 8)
+	let box = whole.holdingTwo()
+	let held = whole.b.reg(ir.IrKind.kindManaged)
+	whole.b.emit(ir.newLoadField(held, obj: box, offset: 0, place: ir.rawWordAccessOf(ir.IrKind.kindManaged)))
+	table.assertEqStr(whole.said(box), expected: "", label: "a reference read as a word where it takes a word")
+end 'a load of a word over a slot of a reference of four bytes is a fault'

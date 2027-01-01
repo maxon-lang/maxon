@@ -68,7 +68,8 @@ typealias WasmSignatures = Array with WasmSignature
 let routineRegisters = 13 as Count
 
 // RoutineLocals is where the registers of a routine are among the locals of its function. Each has a second local from twins on, of the other
-// type, where an i32 carries a reference: a register of a routine holds a number in one part of it and an address in another.
+// type, where an i32 carries a reference: a register of a routine holds a number in one part of it and an address in another. The twins of
+// i32 lie first, beside the locals of i32, and those of i64 after them, so that the function declares each run of one type once.
 type RoutineLocals
 	var arguments as Count
 	var base as Count
@@ -118,6 +119,28 @@ end 'RegisterHeld'
 
 typealias RegistersHeld = Array with RegisterHeld
 
+// twinsOf is the local of the second word of each of the places registers of a routine of the signature: that of i32 of a register of i64,
+// numbered first, and that of i64 of a parameter that an i32 carries, after them.
+function twinsOf(places Count, locals RoutineLocals, words WasmWords, signature WasmSignature) returns WasmCounts
+	var narrowParams = 0 as Count
+	for what in signature.params 'params'
+		if words.narrows(what) then narrowParams = table.successor(narrowParams)
+	end 'params'
+	var twins = WasmCounts.create(0)
+	var next32 = locals.twins
+	var next64 = try locals.twins + places - narrowParams otherwise panic("link: a routine with more parameters than registers")
+	for place in 0 upto places 'places'
+		if place < signature.params.count() and words.narrows(table.itemAt(signature.params, at: place)) 'wide'
+			twins.push(next64)
+			next64 = table.successor(next64)
+		end 'wide' else 'narrow'
+			twins.push(next32)
+			next32 = table.successor(next32)
+		end 'narrow'
+	end 'places'
+	return twins
+end 'twinsOf'
+
 // RoutineBody is a function being written from steps: its instructions, the locals it declares, and where the dispatcher is.
 type RoutineBody
 	var body as WasmBody
@@ -131,6 +154,14 @@ type RoutineBody
 	// by the label. Both are empty where an i64 carries every word.
 	var held as RegistersHeld
 	var heldAt as Array with RegistersHeld
+	// heads is what each register holds where the steps past a label were written to begin, by the label, and isSettled whether every jump back to
+	// one leaves that: else they are written again, with what those jumps leave in heldAt from the start.
+	var heads as Array with RegistersHeld
+	var isSettled as bool
+	// twinAt is the local of the second word of each register, by its local (RoutineLocals).
+	var twinAt as WasmCounts
+	// usesWholeTwins is whether a step reads or writes the twin of i64 of a parameter: those twins lie last, and are declared only then.
+	var usesWholeTwins as bool
 	// runs is whether the step being written is reached from the one before it.
 	var runs as bool
 
@@ -144,18 +175,26 @@ type RoutineBody
 				held.push(RegisterHeld.nothing)
 			end 'rest'
 		end 'narrow'
-		return RoutineBody{body: WasmBody.make(), words: words.clone(), locals: locals, signature: signature, blocks: blocks, block: 0, labelBlock: WasmCounts.create(0), held: held, heldAt: Array.create(0), runs: true}
+		let twinAt = twinsOf(held.count(), locals: locals, words: words, signature: signature)
+		return RoutineBody{body: WasmBody.make(), words: words.clone(), locals: locals, signature: signature, blocks: blocks, block: 0, labelBlock: WasmCounts.create(0), held: held, heldAt: Array.create(0), heads: Array.create(0), isSettled: true, twinAt: twinAt, usesWholeTwins: false, runs: true}
 	end 'make'
 
 	// carrying is the local of the register at place that carries a word as an i32, or as an i64: its own where that has the type, else its twin.
 	function carrying(place Count, narrow bool) returns Count
 		let own = place < self.signature.params.count() and self.words.narrows(table.itemAt(self.signature.params, at: place))
-		return place if own == narrow else target.sum(self.locals.twins, b: place)
+		return place if own == narrow else table.itemAt(self.twinAt, at: place)
 	end 'carrying'
+
+	// carried is carrying for a step, which notes a use of a twin of i64.
+	function carried(mutates self, place Count, narrow bool) returns Count
+		let local = self.carrying(place, narrow: narrow)
+		if not narrow and local != place and self.carrying(place, narrow: true) == place then self.usesWholeTwins = true
+		return local
+	end 'carried'
 
 	// read pushes the register at place as a word that is what. A reference in it is read as the number that it is where a number is wanted,
 	// and a number as no reference but by a recast. spare is whether the word may be one that nobody reads, such as an argument that a callee
-	// takes by the routines' convention alone.
+	// takes by the routines' convention alone: 0 where the register holds nothing.
 	function read(mutates self, place Count, what ir.Representation, spare bool = false)
 		if self.held.isEmpty() 'whole'
 			self.body.localGet(place)
@@ -163,14 +202,20 @@ type RoutineBody
 		end 'whole'
 		let narrow = self.words.narrows(what)
 		let holds = table.itemAt(self.held, at: place)
+		if spare and holds == RegisterHeld.nothing 'spare'
+			self.words.constant(self.body, what: what, value: 0)
+			return
+		end 'spare'
 		if holds == RegisterHeld.narrow and not narrow 'number'
-			self.body.localGet(self.carrying(place, narrow: true))
+			let reference = self.carried(place, narrow: true)
+			self.body.localGet(reference)
 			self.words.widen(self.body)
 			return
 		end 'number'
 		let wanted = RegisterHeld.narrow if narrow else RegisterHeld.whole
-		if holds != wanted and not (spare and not narrow) then panic("link: a step of a routine reads register {place}, which holds {holds.name}, as a {what.name}")
-		self.body.localGet(self.carrying(place, narrow: narrow))
+		if holds != wanted then panic("link: a step of a routine reads register {place}, which holds {holds.name}, as a {what.name}")
+		let local = self.carried(place, narrow: narrow)
+		self.body.localGet(local)
 	end 'read'
 
 	// write pops a word that is what into the register at place.
@@ -180,7 +225,8 @@ type RoutineBody
 			return
 		end 'whole'
 		let narrow = self.words.narrows(what)
-		self.body.localSet(self.carrying(place, narrow: narrow))
+		let local = self.carried(place, narrow: narrow)
+		self.body.localSet(local)
 		table.setItemAt(self.held, at: place, value: RegisterHeld.narrow if narrow else RegisterHeld.whole)
 	end 'write'
 
@@ -198,6 +244,15 @@ type RoutineBody
 		self.words.turn(self.body, was: what, what: ir.Representation.word)
 	end 'getNumber'
 
+	// moves has the word on the stack, which is one that is was, carried as one that is what, whichever of the two a number is.
+	function moves(mutates self, was ir.Representation, what ir.Representation)
+		if was == ir.Representation.word 'number'
+			self.words.ofNumber(self.body, what: what)
+			return
+		end 'number'
+		self.words.turn(self.body, was: was, what: what)
+	end 'moves'
+
 	// address pushes the i32 address of the word a register holds plus disp, and gives the displacement left for the access.
 	function address(mutates self, base RoutineReg, disp Imm32) returns Count
 		self.get(base, what: ir.Representation.dataAddress)
@@ -212,21 +267,32 @@ type RoutineBody
 		let wrappers = try self.blocks - 1 - self.block otherwise panic("link: a block past the routine's")
 		self.body.br(target.sum(wrappers, b: extra))
 		if self.held.isEmpty() then return
-		while self.heldAt.count() <= (label as Count) 'room'
-			self.heldAt.push(RegistersHeld.create(0))
-		end 'room'
-		table.setItemAt(self.heldAt, at: label as Count, value: heldWhereMet(table.itemAt(self.heldAt, at: label as Count), other: self.held))
+		noteHeld(self.heldAt, label: label, held: heldWhereMet(heldOf(self.heldAt, label: label), other: self.held))
+		let head = heldOf(self.heads, label: label)
+		if not head.isEmpty() and heldWhereMet(head, other: self.held) != head then self.isSettled = false
 	end 'jump'
 
-	// arrive begins the steps of a label: a register holds what each way there leaves in it. A branch back to the label is not seen.
+	// arrive begins the steps of a label: a register holds what each way there leaves in it.
 	function arrive(mutates self, label LabelID)
 		if self.held.isEmpty() then return
-		let at = label as Count
-		let jumped = at < self.heldAt.count() and not table.itemAt(self.heldAt, at: at).isEmpty()
-		if jumped then self.held = heldWhereMet(table.itemAt(self.heldAt, at: at), other: self.held) if self.runs else table.itemAt(self.heldAt, at: at).clone()
+		let jumped = heldOf(self.heldAt, label: label)
+		if not jumped.isEmpty() then self.held = heldWhereMet(jumped, other: self.held) if self.runs else jumped
+		noteHeld(self.heads, label: label, held: self.held.clone())
 		self.runs = true
 	end 'arrive'
 end 'RoutineBody'
+
+// heldOf is what a list by labels has for a label, which is empty where nothing was kept of it, and noteHeld keeps held there.
+function heldOf(list Array with RegistersHeld, label LabelID) returns RegistersHeld
+	return try list.get(label as Count).clone() otherwise RegistersHeld.create(0)
+end 'heldOf'
+
+function noteHeld(mutates list Array with RegistersHeld, label LabelID, consumes held RegistersHeld)
+	while list.count() <= (label as Count) 'room'
+		list.push(RegistersHeld.create(0))
+	end 'room'
+	table.setItemAt(list, at: label as Count, value: held)
+end 'noteHeld'
 
 // heldWhereMet is what the registers hold where two ways meet, the first of which may be none yet.
 function heldWhereMet(held RegistersHeld, other RegistersHeld) returns RegistersHeld
@@ -345,10 +411,10 @@ function callReturned(mutates b RoutineBody, callee WasmSignature)
 	b.set(RoutineReg.result, what: callee.first)
 end 'callReturned'
 
-// pushArguments pushes the arguments that a callee takes.
+// pushArguments pushes the arguments that a callee takes, 0 for one that it never reads.
 function pushArguments(mutates b RoutineBody, callee WasmSignature)
 	for (i, what) in callee.params.enumerated() 'arguments'
-		b.read(i as Count, what: what, spare: true)
+		pushUnlessRoom(b, place: i as Count, what: what, isRoom: (i as Count) >= callee.reads)
 	end 'arguments'
 end 'pushArguments'
 
@@ -361,10 +427,19 @@ function stepCall(mutates b RoutineBody, plan WasmPlan, symbol String)
 	callReturned(b, callee: callee)
 end 'stepCall'
 
+// pushUnlessRoom pushes the register at place, or 0 where the word is room that nobody reads.
+function pushUnlessRoom(mutates b RoutineBody, place Count, what ir.Representation, isRoom bool)
+	if isRoom and not b.held.isEmpty() 'room'
+		b.words.constant(b.body, what: what, value: 0)
+		return
+	end 'room'
+	b.read(place, what: what, spare: true)
+end 'pushUnlessRoom'
+
 // stepReturn gives the result registers, and the error register where the routine throws.
 function stepReturn(mutates b RoutineBody)
-	b.read(b.locals.register(RoutineReg.result), what: b.signature.first, spare: true)
-	b.read(b.locals.register(RoutineReg.resultWord), what: ir.Representation.word, spare: true)
+	pushUnlessRoom(b, place: b.locals.register(RoutineReg.result), what: b.signature.first, isRoom: b.signature.valueWords == 0)
+	pushUnlessRoom(b, place: b.locals.register(RoutineReg.resultWord), what: ir.Representation.word, isRoom: b.signature.valueWords < wasmValueResultWords)
 	for what in b.signature.thrown.clone() 'error'
 		b.get(RoutineReg.error, what: what)
 	end 'error'
@@ -459,7 +534,7 @@ end 'stepStoreNarrow'
 function stepAdd(mutates b RoutineBody, dst RoutineReg, src RoutineReg, what ir.Representation, by ir.Representation)
 	b.get(dst, what: what)
 	b.get(src, what: by)
-	b.words.turn(b.body, was: by, what: what)
+	b.moves(by, what: what)
 	b.words.move(b.body, what: what)
 	b.set(dst, what: what)
 end 'stepAdd'
@@ -469,7 +544,7 @@ function stepSubtract(mutates b RoutineBody, dst RoutineReg, src RoutineReg, wha
 	b.getNumber(dst, what: what)
 	b.getNumber(src, what: what)
 	b.body.i64Sub()
-	b.words.turn(b.body, was: ir.Representation.word, what: what)
+	b.words.ofNumber(b.body, what: what)
 	b.set(dst, what: what)
 end 'stepSubtract'
 
@@ -645,7 +720,7 @@ end 'stepMoveImm'
 function stepRecast(mutates b RoutineBody, place Count, was ir.Representation, what ir.Representation)
 	if b.words.narrows(was) == b.words.narrows(what) then return
 	b.read(place, what: was)
-	b.words.turn(b.body, was: was, what: what)
+	b.moves(was, what: what)
 	b.write(place, what: what)
 end 'stepRecast'
 
@@ -659,6 +734,19 @@ type TranslatedBody
 		return TranslatedBody{code: code, locals: locals}
 	end 'make'
 end 'TranslatedBody'
+
+// writeSteps writes the steps first up to until of a unit's steps into b, each label's in a block of a dispatcher.
+function writeSteps(mutates b RoutineBody, mutates plan WasmPlan, steps RoutineSteps, first Count, until Count)
+	if b.blocks > 1 'dispatch'
+		b.body.beginDispatch(b.locals.pc, blocks: b.blocks)
+		b.body.endOp()
+	end 'dispatch'
+	for k in first upto until 'steps'
+		stepOf(b, plan: plan, op: (try steps.get(k) otherwise panic("link: a step past the unit's")).op)
+	end 'steps'
+	if b.blocks > 1 then b.body.endOp()
+	b.body.unreachable()
+end 'writeSteps'
 
 // translateRoutine writes the function of the steps first up to until of a unit's steps, of a type.
 function translateRoutine(mutates plan WasmPlan, steps RoutineSteps, first Count, until Count, signature WasmSignature) returns TranslatedBody
@@ -676,15 +764,15 @@ function translateRoutine(mutates plan WasmPlan, steps RoutineSteps, first Count
 	end 'labels'
 	var b = RoutineBody.make(RoutineLocals.layout(argWords), words: plan.words, signature: signature.clone(), blocks: blocks)
 	b.labelBlock = labels
-	if blocks > 1 'dispatch'
-		b.body.beginDispatch(b.locals.pc, blocks: blocks)
-		b.body.endOp()
-	end 'dispatch'
-	for k in first upto until 'steps'
-		stepOf(b, plan: plan, op: (try steps.get(k) otherwise panic("link: a step past the unit's")).op)
-	end 'steps'
-	if blocks > 1 then b.body.endOp()
-	b.body.unreachable()
+	writeSteps(b, plan: plan, steps: steps, first: first, until: until)
+	// Each time a label has one more register that either of the two words may be in, so this ends.
+	while not b.isSettled 'settling'
+		var again = RoutineBody.make(b.locals.clone(), words: plan.words, signature: signature.clone(), blocks: blocks)
+		again.labelBlock = b.labelBlock.clone()
+		again.heldAt = b.heldAt.clone()
+		writeSteps(again, plan: plan, steps: steps, first: first, until: until)
+		b = again
+	end 'settling'
 	var types = WasmTypeList.create(0)
 	for _ in signature.params.count() upto b.locals.frameLow 'registers'
 		types.push(WasmValType.i64)
@@ -692,8 +780,14 @@ function translateRoutine(mutates plan WasmPlan, steps RoutineSteps, first Count
 	types.push(WasmValType.i32)
 	types.push(WasmValType.i32)
 	types.push(WasmValType.i32)
+	var whole = 0 as Count
 	for place in 0 upto b.held.count() 'twins'
-		types.push(WasmValType.i64 if b.carrying(place, narrow: true) == place else WasmValType.i32)
+		if b.carrying(place, narrow: true) == place then whole = table.successor(whole)
 	end 'twins'
+	let beside = try b.held.count() - whole otherwise panic("link: more twins of i64 than registers")
+	let declared = b.held.count() if b.usesWholeTwins else beside
+	for twin in 0 upto declared 'second'
+		types.push(WasmValType.i32 if twin < beside else WasmValType.i64)
+	end 'second'
 	return TranslatedBody.make(b.body.bytes(), locals: types)
 end 'translateRoutine'

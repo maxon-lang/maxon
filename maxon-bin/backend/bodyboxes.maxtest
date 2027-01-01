@@ -105,7 +105,7 @@ type BoxTrial
 			types.push(t)
 			parts.push(ast.HeldPart.make(t, holding: holding))
 		end 'kinds'
-		let layout = ir.boxOf(p, box: box, held: parts, purpose: ast.LayoutPurpose.proposed)
+		let layout = ir.boxOf(p, box: box, held: parts, purpose: ast.LayoutPurpose.proposed, target: target)
 		let main = Checks.begin(ir.BpFn.new(p))
 		return BoxTrial{p: p, fns: ir.IrFunctionList.create(0), standIns: StandIns.create(0), main: main, kinds: kinds.clone(), types: types, layout: layout, held: held, closureTy: closureTy, values: ir.RegList.create(0)}
 	end 'of'
@@ -244,12 +244,12 @@ type Checks
 
 	function load(mutates self, box ir.Reg, offset Count, form ir.RegForm = ir.RegForm.number) returns ir.Reg
 		let r = fn.b.f.newFormReg(form)
-		self.emit(ir.newLoadField(r, obj: box, offset: offset, place: ir.rawForm(form)))
+		self.emit(ir.newLoadField(r, obj: box, offset: offset, place: ir.rawForm(form, addressBytes: ir.wordBytes)))
 		return r
 	end 'load'
 
 	function store(mutates self, box ir.Reg, offset Count, src ir.Reg)
-		self.emit(ir.newStoreField(box, offset: offset, src: src, borrow: false, place: ir.rawForm(fn.b.f.formAt(src))))
+		self.emit(ir.newStoreField(box, offset: offset, src: src, borrow: false, place: ir.rawForm(fn.b.f.formAt(src), addressBytes: ir.wordBytes)))
 	end 'store'
 
 	function adds(mutates self, count ir.Reg)
@@ -443,9 +443,10 @@ test 'arm64 and wasm32 fill the box of a closure with stores of the bytes that e
 			if not found then panic("arm64 {system.name}: no store of the form {form} at {field} units in {Hex.encode(code)}")
 		end 'stores'
 	end 'systems'
-	// i64.store8 (3c) at 24 and 32, store16 (3d) at 26 and store32 (3e) at 28, each with the alignment of its bytes.
+	// i64.store8 (3c) at 16 and 24, store16 (3d) at 18 and store32 (3e) at 20, each with the alignment of its bytes: the captures of a
+	// closure of wasm32 begin after two references to code of four bytes.
 	let code = Hex.encode(filledBy(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)))
-	for piece in ["3c0018", "3d011a", "3e021c", "3c0020"] 'pieces'
+	for piece in ["3c0010", "3d0112", "3e0214", "3c0018"] 'pieces'
 		if not code.contains(piece) then panic("wasm32: the code is {code}, without {piece}")
 	end 'pieces'
 end 'arm64 and wasm32 fill the box of a closure with stores of the bytes that each value has'
@@ -512,9 +513,9 @@ function parallelRunner(mutates trial BoxTrial) returns Checks
 	let count = runner.param(2)
 	let part = runner.param(4, form: ir.RegForm.address)
 	let zero = runner.konst(0)
-	runner.store(part, offset: ir.partEnvOffset, src: env)
-	runner.store(part, offset: ir.partLowOffset, src: zero)
-	runner.store(part, offset: ir.partHighOffset, src: count)
+	runner.store(part, offset: ir.partEnvOffset(wordBytes), src: env)
+	runner.store(part, offset: ir.partLowOffset(wordBytes), src: zero)
+	runner.store(part, offset: ir.partHighOffset(wordBytes), src: count)
 	let given = runner.calls(ir.regs2(code, b: part))
 	runner.gives(given)
 	return runner
@@ -525,11 +526,11 @@ test 'the chunks of a parallel loop read the narrow values of its environment, a
 		var trial = BoxTrial.of(ast.BodyBox.environment, kinds: kinds)
 		trial.give()
 		(var chunk, let part) = trial.opened("$fn0", encloses: true, form: ir.RegForm.address)
-		let env = chunk.load(part, offset: ir.partEnvOffset, form: ir.RegForm.address)
+		let env = chunk.load(part, offset: ir.partEnvOffset(wordBytes), form: ir.RegForm.address)
 		trial.readsBox(chunk, kind: ir.StoragePlaceKind.environment, box: env)
-		let low = chunk.load(part, offset: ir.partLowOffset)
+		let low = chunk.load(part, offset: ir.partLowOffset(wordBytes))
 		chunk.holds(low, value: 0)
-		let high = chunk.load(part, offset: ir.partHighOffset)
+		let high = chunk.load(part, offset: ir.partHighOffset(wordBytes))
 		chunk.holds(high, value: wideIndices)
 		let index = trial.closes(chunk)
 		let area = trial.main.area(trial.layout.bytes)
@@ -542,10 +543,11 @@ test 'the chunks of a parallel loop read the narrow values of its environment, a
 		let code = trial.main.fn.b.f.newFormReg(ir.RegForm.code)
 		trial.main.emit(ir.newBodyAddress(code, body: index))
 		let count = trial.main.konst(wideIndices)
-		let zero = trial.main.konst(0)
+		let none = trial.main.fn.b.f.newFormReg(ir.RegForm.code)
+		trial.main.emit(ir.newConst(none, value: 0))
 		let partArea = trial.main.area(ir.partBytes)
 		let word = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
-		let run = trial.main.fn.b.callRuntime(word, symbol: ir.Rt.rtParallelRun, args: [code, area, count, zero, partArea] as ir.RegList, routine: ast.noFunc, proven: false)
+		let run = trial.main.fn.b.callRuntime(word, symbol: ir.Rt.rtParallelRun, args: [code, area, count, none, partArea] as ir.RegList, routine: ast.noFunc, proven: false)
 		trial.main.emit(run)
 		trial.main.adds(word)
 		// The loop only lends what its environment holds.

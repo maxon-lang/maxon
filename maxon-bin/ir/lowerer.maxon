@@ -481,7 +481,7 @@ end 'PayloadForm'
 // LentSource is where what a variable is lent lies: an element of an array, whose array and index the slots held and index
 // hold, or the payload at index of the case caseIndex of a match's subject.
 union LentSource
-	element(held Count, index Count, box ArrayBox)
+	element(held Count, index Count, box ArrayBox, bytes Word)
 	payload(subject SubjectPlace, caseIndex Count, index Count, form PayloadForm)
 end 'LentSource'
 
@@ -1250,12 +1250,11 @@ function binConst(mutates l Lowerer, op BinOp, a Reg, value Word, unsigned bool)
 end 'binConst'
 
 // resultForm is what a register is made as for what a call of a runtime entry gives, of the kind kind: a String's whatever the caller asks,
-// since a String is two words and the entry's own signature says it gives one, and an address where the entry gives one that no one owns
-// (entryGivesAddress). A word that no one owns is else a number to the code that calls the entry, which types it as one, whatever typed
-// word the runtime's function declares for its own callers.
+// since a String is two words and the entry's own signature says it gives one, and else, of a word that no one owns, what the function that
+// defines the entry declares (rtGives).
 function resultForm(symbol Rt, kind IrKind) returns RegForm
 	if rtGives(symbol) == Representation.string then return RegForm.string
-	return formOfKind(kind, what: Representation.dataAddress if entryGivesAddress(symbol) else Representation.word)
+	return formOfKind(kind, what: rtGives(symbol))
 end 'resultForm'
 
 // runtime calls a runtime entry of the runtime unit and gives its value.
@@ -1350,9 +1349,17 @@ function emitCallRuntime(mutates l Lowerer, dst Reg, symbol Rt, args RegList, ro
 end 'emitCallRuntime'
 
 function emitWhen(mutates l Lowerer, behaviour Count, serviceRecord Reg, captures RegList)
-	let instr = l.b.whenInstr(noReg, behaviour: behaviour, serviceRecord: serviceRecord, captures: captures)
+	let record = serviceAddress(l, record: serviceRecord)
+	let instr = l.b.whenInstr(noReg, behaviour: behaviour, serviceRecord: record, captures: captures)
 	emit(l, i: instr)
 end 'emitWhen'
+
+// serviceAddress is record, the record of the service that a when names, in a register made as an address, which its body's box
+// holds: the runtime gives some records in a word that may say a failure instead.
+function serviceAddress(mutates l Lowerer, record Reg) returns Reg
+	if l.b.f.formAt(record) != RegForm.number then return record
+	return wordAs(l, v: record, form: RegForm.address)
+end 'serviceAddress'
 
 // emitDropReg, emitDropSlot and emitDropAt are the door of every drop the compiled code makes: the drop, and after it the
 // settling of the promises it queued (emitSettleDrops).

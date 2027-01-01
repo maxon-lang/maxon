@@ -33,7 +33,7 @@ enum RowKind
 	waitReason = tsv.Shape.of(5)
 	bitset = tsv.Shape.of(6)
 	bit = tsv.Shape.of(6)
-	record = tsv.Shape.of(5)
+	record = tsv.Shape.of(6)
 	field = tsv.Shape.of(9)
 
 	// declaredColumn is the column of a row of the kind that holds the name its generated constant or case is made of,
@@ -747,25 +747,37 @@ end 'BitsetRow'
 
 typealias BitsetRows = Array with BitsetRow
 
+// RecordHeld is which targets' compiled code reads a record by the compiler's constants: every one, so that a constant of it
+// that differs between the widths of an address is a function of the width in the compiler's files, or only code written for a
+// target whose address is a word. A record of the latter, which else the runtime alone reads, is laid out at a word's width on
+// every target, and takes a number.
+enum RecordHeld
+	every
+	native
+end 'RecordHeld'
+
 // RecordRow is a record laid out from its field rows: its name, the const row that holds its size, unwritten for a record
-// whose length varies, and the alignment in bytes of its box.
+// whose length varies, the alignment in bytes of its box, and which targets' code reads it.
 type RecordRow
 	var line as Count
 	var name as String
 	var size as tsv.CellText
 	var alignment as Count
+	var held as RecordHeld
 
 	static function fromRow(row tsv.Row) returns RecordRow throws tsv.CellError
-		return RecordRow{line: row.line, name: row.column(1), size: row.cell(2), alignment: try row.number(3)}
+		let held = try RecordHeld.fromName(row.column(4)) otherwise throw row.notWord(4, words: RecordHeld.allCaseNames)
+		return RecordRow{line: row.line, name: row.column(1), size: row.cell(2), alignment: try row.number(3), held: held}
 	end 'fromRow'
 end 'RecordRow'
 
 typealias RecordRows = Array with RecordRow
 
-// WidthRule is where the width of a field comes from: its kind, as a word or as a String's words, or its extent cell, as the
-// bytes it declares or as the const row of the stride of an area.
+// WidthRule is where the width of a field comes from: its kind, as a word, as an address or as a String's words, or its extent
+// cell, as the bytes it declares or as the const row of the stride of an area.
 enum WidthRule
 	word
+	address
 	stringValue
 	declared
 	strideRow
@@ -787,10 +799,10 @@ enum FieldKind
 	function widthRule() returns WidthRule
 		return match self 'kind'
 			count or
-			word or
+			word gives WidthRule.word
 			dataAddress or
 			codeReference or
-			taggedReference gives WidthRule.word
+			taggedReference gives WidthRule.address
 			string gives WidthRule.stringValue
 			wide or
 			reserved gives WidthRule.declared
@@ -846,6 +858,7 @@ type FieldRow
 			match kind.widthRule() 'rule'
 				strideRow then extent = FieldExtent.stride(row.column(4))
 				word or
+				address or
 				stringValue or
 				declared then extent = FieldExtent.bytes(try row.number(4))
 			end 'rule'
@@ -890,6 +903,28 @@ end 'FieldRow'
 
 typealias FieldRows = Array with FieldRow
 
+// FieldPlace is where a field lies in its record where an address takes some width: its bytes, its alignment, the end of the
+// fields before it and its offset.
+type FieldPlace
+	var width as Count
+	var alignment as Count
+	var before as Count
+	var offset as Count
+
+	static function make(width Count, alignment Count, before Count, offset Count) returns FieldPlace
+		return FieldPlace{width: width, alignment: alignment, before: before, offset: offset}
+	end 'make'
+
+	// past is the byte after a field of repeat such widths.
+	function past(repeat AbiCount) returns Count
+		var times = 1 as Count
+		if repeat.isWritten() then times = repeat.held("a repeat")
+		return try offset + width * times otherwise panic("abi: a field past a Count in bytes")
+	end 'past'
+end 'FieldPlace'
+
+typealias FieldPlaces = Array with FieldPlace
+
 // alignmentOf is the alignment of a field of the bytes: the largest power of two up to a word that divides them.
 function alignmentOf(bytes Count, wordBytes Count) returns Count
 	var alignment = 1 as Count
@@ -910,6 +945,8 @@ function alignedUp(bytes Count, alignment Count) returns Count
 end 'alignedUp'
 
 typealias EndByRecord = Map with (String, Count)
+
+typealias ConstsByName = Map with (String, Const)
 
 // Table is the whole table, each kind of row in its order.
 type Table
@@ -966,18 +1003,17 @@ type Table
 		fields.push(f)
 	end 'addField'
 
-	// placeFields gives each field its width, its alignment, an area's being its record's, and its offset, the end of the
-	// fields before it in its record at that alignment, and writes its const row.
+	// placeFields gives each field its width, its alignment, an area's being its record's, and its offset where an address is a
+	// word, and writes its const row.
 	function placeFields(mutates self)
-		var ends = EndByRecord.create()
+		let places = self.placesAt(wordBytes, wordPlaces: FieldPlaces.create(0))
 		for i in 0 upto fields.count() 'fields'
 			var f = fields.get(i).clone()
-			f.width = self.widthOf(f)
-			f.alignment = alignmentOf(f.width, wordBytes: wordBytes)
-			if f.kind == FieldKind.area then f.alignment = self.alignmentOfRecord(f.record)
-			f.before = try ends.get(f.record) otherwise 0
-			f.offset = alignedUp(f.before, alignment: f.alignment)
-			ends.upsert(f.record.clone(), value: f.past())
+			let place = (try places.get(i) otherwise panic("abi: a field with no place")).clone()
+			f.width = place.width
+			f.alignment = place.alignment
+			f.before = place.before
+			f.offset = place.offset
 			if f.kind != FieldKind.reserved 'named'
 				try consts.set(f.constAt, value: Const.placed(f, wordBytes: wordBytes)) otherwise panic("abi: a field with no const row")
 			end 'named'
@@ -985,15 +1021,88 @@ type Table
 		end 'fields'
 	end 'placeFields'
 
+	// placesAt is where each field lies where an address takes addressBytes: the end of the fields before it in its record at its
+	// alignment. Where wordPlaces are given, those of a word's width, a reserved field ends where it does there, so that what
+	// follows it keeps its place and a record that it closes keeps its size.
+	function placesAt(addressBytes Count, wordPlaces FieldPlaces) returns FieldPlaces
+		var ends = EndByRecord.create()
+		var out = FieldPlaces.create(0)
+		for (i, f) in fields.enumerated() 'fields'
+			var width = self.widthOf(f, addressBytes: addressBytes if self.heldOfRecord(f.record) == RecordHeld.every else wordBytes)
+			let alignment = self.alignmentOfRecord(f.record) if f.kind == FieldKind.area else alignmentOf(width, wordBytes: wordBytes)
+			let before = try ends.get(f.record) otherwise 0
+			let offset = alignedUp(before, alignment: alignment)
+			if f.kind == FieldKind.reserved and wordPlaces.count() > 0 'kept'
+				let kept = (try wordPlaces.get(i as Count) otherwise panic("abi: a field with no place")).past(f.repeat)
+				width = try kept - offset otherwise panic("abi: the reserved field of {f.record} begins past where it ends at a word's width")
+			end 'kept'
+			let place = FieldPlace.make(width, alignment: alignment, before: before, offset: offset)
+			ends.upsert(f.record.clone(), value: place.past(f.repeat))
+			out.push(place)
+		end 'fields'
+		return out
+	end 'placesAt'
+
 	// widthOf is the bytes of one of what a field holds, by the rule of its kind.
-	function widthOf(f FieldRow) returns Count
+	function widthOf(f FieldRow, addressBytes Count) returns Count
 		return match f.kind.widthRule() 'rule'
 			word gives wordBytes
+			address gives addressBytes
 			stringValue gives try constBytes(self, name: stringValueBytesName) otherwise 0
 			declared gives f.declaredBytes()
 			strideRow gives 0 as Count
 		end 'rule'
 	end 'widthOf'
+
+	// constsAt are the constants of the records whose value where an address takes addressBytes is not their value at a word's
+	// width: the offsets of their fields and the sizes of their records, each in bytes, by name.
+	function constsAt(addressBytes Count) returns ConstsByName
+		let wordPlaces = self.placesAt(wordBytes, wordPlaces: FieldPlaces.create(0))
+		let places = self.placesAt(addressBytes, wordPlaces: wordPlaces)
+		var out = ConstsByName.create()
+		for (i, f) in fields.enumerated() 'fields'
+			if f.kind == FieldKind.reserved then continue 'fields'
+			let place = (try places.get(i as Count) otherwise panic("abi: a field with no place")).clone()
+			if place.offset == f.offset then continue 'fields'
+			let c = try consts.get(f.constAt) otherwise panic("abi: a field with no const row")
+			out.upsert(f.name.clone(), value: Const.renamed(c, name: f.name.clone(), value: place.offset, plain: true, doc: c.doc.clone()))
+		end 'fields'
+		for r in records 'records'
+			if not r.size.isWritten() then continue 'records'
+			var filled = 0 as Count
+			for (i, f) in fields.enumerated() 'last'
+				if f.record == r.name then filled = (try places.get(i as Count) otherwise panic("abi: a field with no place")).past(f.repeat)
+			end 'last'
+			let size = alignedUp(filled, alignment: r.alignment)
+			let name = r.size.held("a size")
+			for c in consts 'sized'
+				if c.name != name or c.bytes(wordBytes) == size then continue 'sized'
+				out.upsert(name.clone(), value: Const.renamed(c, name: name.clone(), value: size, plain: true, doc: c.doc.clone()))
+			end 'sized'
+		end 'records'
+		return out
+	end 'constsAt'
+
+	// recordHeld is which targets' code reads the record that a constant of the name is a field or the size of, a miss for a
+	// constant of no record.
+	function recordHeld(name String) returns RecordHeld throws Miss
+		for r in records 'records'
+			if r.size.isWritten() and r.size.held("a size") == name then return r.held
+			for f in fields 'fields'
+				if f.record == r.name and f.name == name then return r.held
+			end 'fields'
+		end 'records'
+		throw Miss.notFound
+	end 'recordHeld'
+
+	// heldOfRecord is which targets' code reads the record of a name, every one for one that no record row declares, which the
+	// check refuses.
+	function heldOfRecord(name String) returns RecordHeld
+		for r in records 'records'
+			if r.name == name then return r.held
+		end 'records'
+		return RecordHeld.every
+	end 'heldOfRecord'
 
 	// alignmentOfRecord is the alignment of the record of a name, a word for one that no record row declares, which the check
 	// refuses.

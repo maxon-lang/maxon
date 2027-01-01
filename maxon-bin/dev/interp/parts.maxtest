@@ -50,10 +50,7 @@ type Laid
 
 	// box is a new box of bytes bytes of the type ty.
 	function box(mutates self, ty ast.TypeID, bytes Count) returns ir.Reg
-		let d = b.reg(ir.IrKind.kindManaged)
-		let made = b.b.alloc(d, bytes: bytes, ty: ty, drop: 0)
-		b.emit(made)
-		return d
+		return allocated(b, ty: ty, bytes: bytes)
 	end 'box'
 
 	// trio is a box of a u8, a u32 and a u8, at 0, 4 and 8 of 12 bytes, which hold 255, 4294967295 and 7.
@@ -257,12 +254,12 @@ test 'a narrow part beside a String and a reference leaves both what they are'
 	let made = t.b.b.str(text, text: "ab")
 	t.b.emit(made)
 	let array = t.b.arrayOfWord(5)
-	t.put(box, offset: 8, v: text, place: ir.rawAccess(ir.IrKind.kindString))
-	t.put(box, offset: 32, v: array, place: ir.rawAccess(ir.IrKind.kindManaged))
+	t.put(box, offset: 8, v: text, place: ir.rawWordAccessOf(ir.IrKind.kindString))
+	t.put(box, offset: 32, v: array, place: ir.rawWordAccessOf(ir.IrKind.kindManaged))
 	t.fill(box, parts: [(0, 1, false, 200), (24, 2, true, -300)])
-	let held = t.take(box, offset: 8, place: ir.rawAccess(ir.IrKind.kindString), kind: ir.IrKind.kindString)
+	let held = t.take(box, offset: 8, place: ir.rawWordAccessOf(ir.IrKind.kindString), kind: ir.IrKind.kindString)
 	t.b.writeTo(ir.standardOutputStream as ir.Word, text: held)
-	let elements = t.take(box, offset: 32, place: ir.rawAccess(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
+	let elements = t.take(box, offset: 32, place: ir.rawWordAccessOf(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
 	writeArrayLength(t.b, a: elements)
 	t.expect("u8, String, i16, array", obj: box, wanted: "200 -300 ab1 ")
 end 'a narrow part beside a String and a reference leaves both what they are'
@@ -494,8 +491,8 @@ test 'elements in under a word keep the bytes that their entries say'
 	let a = t.b.newArray()
 	sized(t.b, symbol: ir.Rt.rtArrayFillSized, a: a, first: 2, second: -3, bytes: 2)
 	sized(t.b, symbol: ir.Rt.rtArrayInsertSized, a: a, first: 1, second: i16Least, bytes: 2)
-	t.put(box, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
-	let held = t.take(box, offset: 0, place: ir.rawAccess(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
+	t.put(box, offset: 0, v: a, place: ir.rawWordAccessOf(ir.IrKind.kindManaged))
+	let held = t.take(box, offset: 0, place: ir.rawWordAccessOf(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
 	for index in 0 upto 3 'elements'
 		let at = laidElement(t, a: held, index: index as ir.Word, bytes: 2)
 		let v = t.b.reg(ir.IrKind.kindScalar)
@@ -513,7 +510,7 @@ test 'records of no whole words in an array keep their parts, and a swap of two 
 	let box = t.box(holder, bytes: 8)
 	let a = t.b.newArray()
 	fillRun(t.b, symbol: ir.Rt.rtRecsFillSized, a: a, count: 2, word: 4)
-	t.put(box, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
+	t.put(box, offset: 0, v: a, place: ir.rawWordAccessOf(ir.IrKind.kindManaged))
 	let first = laidElement(t, a: a, index: 0, bytes: 4)
 	let second = laidElement(t, a: a, index: 1, bytes: 4)
 	t.store(first, offset: 0, n: 100, bytes: 1)
@@ -578,7 +575,7 @@ function options(mutates t Laid, ty ast.TypeID, bytes ir.Word) returns (ir.Reg, 
 	let holder = t.record("Holder", fields: ast.TypeIDList from [list])
 	let box = t.box(holder, bytes: 8)
 	let a = filledElements(t, count: 2, word: 1, bytes: bytes)
-	t.put(box, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
+	t.put(box, offset: 0, v: a, place: ir.rawWordAccessOf(ir.IrKind.kindManaged))
 	return (box, a)
 end 'options'
 
@@ -918,7 +915,7 @@ end 'an access where no part begins is refused, whatever it covers'
 test 'a part is read and written as the kind of value it holds, in its bounds'
 	var kind = Laid.start()
 	let trio = kind.trio()
-	_ = kind.take(trio, offset: 0, place: ir.rawAccess(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
+	_ = kind.take(trio, offset: 0, place: ir.rawWordAccessOf(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
 	kind.expectRefused("reads 8 bytes at byte 0 of record", holds: "an integer from 0 to 255 in 1 unsigned byte")
 	var bounds = Laid.start()
 	let ty = bounds.record("Flag", fields: ast.TypeIDList from [bounds.flag])
@@ -934,7 +931,7 @@ test 'a number takes no word of a String part, and an array of a part no number 
 	let text = over.b.reg(ir.IrKind.kindString)
 	let made = over.b.b.str(text, text: "ab")
 	over.b.emit(made)
-	over.put(box, offset: 0, v: text, place: ir.rawAccess(ir.IrKind.kindString))
+	over.put(box, offset: 0, v: text, place: ir.rawWordAccessOf(ir.IrKind.kindString))
 	over.store(box, offset: 8, n: 7, bytes: 8)
 	over.expectRefused("at byte 8 of record", holds: "where Named has a String in 16 bytes")
 	var grown = Laid.start()
@@ -944,7 +941,7 @@ test 'a number takes no word of a String part, and an array of a part no number 
 	let held = grown.box(holder, bytes: 8)
 	let a = grown.b.newArray()
 	sized(grown.b, symbol: ir.Rt.rtArrayFillSized, a: a, first: 1, second: 7, bytes: 2)
-	grown.put(held, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
+	grown.put(held, offset: 0, v: a, place: ir.rawWordAccessOf(ir.IrKind.kindManaged))
 	sized(grown.b, symbol: ir.Rt.rtArrayInsertSized, a: a, first: 0, second: 1001, bytes: 2)
 	grown.expectRefused("the insert writes 1001 at an element of array", holds: "an integer from 0 to 1000")
 end 'a number takes no word of a String part, and an array of a part no number out of the bounds of its elements'
@@ -1329,7 +1326,7 @@ test 'a copy of a String that becomes a move out of its field leaves the narrow 
 	var t = Laid.start()
 	let ty = t.record("Named", fields: ast.TypeIDList from [t.u8, t.text, t.i16])
 	let box = t.box(ty, bytes: 32)
-	let string = ir.rawAccess(ir.IrKind.kindString)
+	let string = ir.rawWordAccessOf(ir.IrKind.kindString)
 	let text = t.b.reg(ir.IrKind.kindString)
 	let made = t.b.b.str(text, text: "ab")
 	t.b.emit(made)
@@ -1354,7 +1351,7 @@ end 'a copy of a String that becomes a move out of its field leaves the narrow p
 // slotTrial is a program whose main has a slot of the bytes and the sign given, which holds 9, and its address.
 function slotTrial(bytes Count, signed bool) returns (Laid, Count, ir.Reg)
 	var t = Laid.start()
-	let slot = t.b.b.f.newSlot(ir.IrKind.kindScalar, bits: ir.slotBitsOf(ir.scalarAccess(bytes, signed: signed)))
+	let slot = t.b.b.f.newSlot(ir.IrKind.kindScalar, bits: ir.slotBitsOf(ir.scalarAccess(bytes, signed: signed), wholeBytes: ir.wordBytes))
 	let nine = t.b.konst(9)
 	t.b.store(slot, v: nine)
 	let at = t.b.addr(slot)
@@ -1445,3 +1442,11 @@ test 'a part stored and read back past a store of its neighbour reads what was s
 		end 'instrs'
 	end 'functions'
 end 'a part stored and read back past a store of its neighbour reads what was stored'
+
+// allocated is a new box of bytes bytes of the type ty, allocated in f.
+function allocated(mutates f Fn, ty ast.TypeID, bytes Count) returns ir.Reg
+	let d = f.reg(ir.IrKind.kindManaged)
+	let made = f.b.alloc(d, bytes: bytes, ty: ty, drop: 0)
+	f.emit(made)
+	return d
+end 'allocated'

@@ -845,7 +845,7 @@ function newClassRecord(pages __Address) returns __Address
 		boxBytes = __Raw.wrappingAdd(boxBytes, right: step)
 		key = __Raw.wrappingAdd(key, right: classStepBytes)
 	end 'classes'
-	__Raw.storeAddress(heap, offset: __Raw.wrappingAdd(heapLargeKey, right: heapLimitsOffset), value: __Raw.displace(__Raw.nullAddress(), bytes: __Raw.addressStride()))
+	__Raw.storeAddress(heap, offset: __Raw.wrappingAdd(heapLargeKey, right: heapLimitsOffset), value: __Raw.addressFromBits(__Raw.addressStride()))
 	__Raw.storeWordAt(heap, offset: heapLargeVictimOffset, value: heapLargeSlotsOffset)
 	if __Raw.loadWordAt(heap, offset: __Raw.wrappingAdd(lastKey, right: heapBoxBytesOffset)) != largestSmallBytes or doublingKey(largestSmallBytes) != lastKey 'ladder'
 		panic("heap: the class ladder does not end at lastKey")
@@ -919,7 +919,7 @@ function allocFresh(heap __Address, key Count, bytes Count, zeroed bool) returns
 	end 'refilled'
 	let slotBytes = slotBytesOf(heap, key: key)
 	var slot = __Raw.loadAddress(heap, offset: heapNextOffset)
-	if __Raw.addressDistance(__Raw.loadAddress(heap, offset: heapEndOffset), low: slot) < slotBytes 'chunk'
+	if bytesToEnd(__Raw.loadAddress(heap, offset: heapEndOffset), at: slot) < slotBytes 'chunk'
 		slot = newChunk(heap, slotBytes: slotBytes)
 	end 'chunk'
 	__Raw.storeAddress(heap, offset: heapNextOffset, value: __Raw.displace(slot, bytes: slotBytes))
@@ -941,7 +941,7 @@ function newChunkOnWorker(call __Address) returns Count
 	let slotBytes = __Raw.loadWordAt(call, offset: callSecondOffset)
 	let pages = heapPages(heap)
 	let left = __Raw.loadAddress(heap, offset: heapNextOffset)
-	let leftBytes = __Raw.addressDistance(__Raw.loadAddress(heap, offset: heapEndOffset), low: left)
+	let leftBytes = bytesToEnd(__Raw.loadAddress(heap, offset: heapEndOffset), at: left)
 	if leftBytes != 0 'abandon'
 		let arena = arenaOf(pages, address: left)
 		let counts = coveredPlace(arena, page: 0)
@@ -956,6 +956,21 @@ function newChunkOnWorker(call __Address) returns Count
 	__Raw.storeAddress(heap, offset: heapEndOffset, value: pageAddress(chunk, page: count))
 	return __Raw.addressBits(chunk)
 end 'newChunkOnWorker'
+
+// bytesToEnd is how many bytes lie from at to the exclusive end of a block. The end of a block that ends where the addresses of
+// four bytes do is 0 as an address, so there the distance is taken in the bytes of an address.
+function bytesToEnd(past __Address, at __Address) returns Count
+	#if arch(wasm32)
+		return __Raw.addressDistance(past, low: at) and addressOfFourBytes
+	#else
+		return __Raw.addressDistance(past, low: at)
+	#endif
+end 'bytesToEnd'
+
+#if arch(wasm32)
+	// addressOfFourBytes is the bits of an address of four bytes.
+	let addressOfFourBytes = 0xFFFFFFFF as Count
+#endif
 
 // nextBlockBytes is the size of the block a record takes next, whose word at an offset holds it (0 for first), and steps that
 // word to twice it, up to most.

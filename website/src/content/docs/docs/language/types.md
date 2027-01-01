@@ -330,6 +330,8 @@ it is below 0:
   never their raw values.
 - A `float` takes 8 bytes and a `float32` takes 4, whatever their ranges.
 - `ExitCode`, whose range depends on the target, takes 1 byte on Linux, macOS and WASI and 4 on Windows.
+- A reference, as that to an array, to a function value or to a record held in a box, takes the bytes of an address: 8,
+  and 4 on `wasm32`. `sizeof` counts it as 8 on every target.
 
 A record's fields lie in the order of their declaration, each at the next multiple of its alignment, and the record
 ends at a multiple of its own. A number's alignment is its bytes, and a record's or a tuple's is the greatest among its

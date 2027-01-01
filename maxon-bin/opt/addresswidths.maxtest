@@ -1,0 +1,99 @@
+// What the common subexpression elimination knows of references where the code of wasm32 keeps an address in four bytes: two of
+// them side by side are apart, a word that holds a box is one that says where a value lies, and a store of one into memory that it
+// is an address of is seen.
+
+// LayoutWidth is a layout and the bytes that it keeps an address in on wasm32.
+typealias LayoutWidth = (ast.LayoutPurpose, Count)
+
+function layoutWidths() returns Array with LayoutWidth
+	return [(ast.LayoutPurpose.current, 8), (ast.LayoutPurpose.proposed, 4)]
+end 'layoutWidths'
+
+// referenceAt is a typed place that holds a box, read and written in the bytes of an address.
+function referenceAt(mutates s TwoWords, p ast.Project) returns ir.Placed
+	let place = ir.StoragePlace.make(ir.StoragePlaceKind.part, owner: p.builtins.countTy, holding: ast.HoldingKind.box)
+	return ir.placedAt(s.b.b.placeNumber(place), access: ir.referenceAccess(p))
+end 'referenceAt'
+
+// readsReference is the box that the reference offset bytes into obj holds.
+function readsReference(mutates s TwoWords, p ast.Project, obj ir.Reg, offset Count) returns ir.Reg
+	let at = referenceAt(s, p: p)
+	return loadsField(s, block: s.entry, obj: obj, offset: offset, at: at, form: ir.RegForm.managed)
+end 'readsReference'
+
+function writesReference(mutates s TwoWords, p ast.Project, obj ir.Reg, offset Count, src ir.Reg)
+	let at = referenceAt(s, p: p)
+	storesField(s, block: s.entry, obj: obj, offset: offset, src: src, at: at)
+end 'writesReference'
+
+// expectAroundStore reads the reference offset bytes into obj before and after a store of another word into the reference written bytes
+// into a box, and holds the second read to be the first one's value: the box is obj, or with throughRead the one the first read gave,
+// which may be obj itself, and then the second read is a read of its own.
+function expectAroundStore(label String, consumes s TwoWords, p ast.Project, obj ir.Reg, offset Count, written Count, throughRead bool)
+	var trial = s
+	let first = readsReference(trial, p: p, obj: obj, offset: offset)
+	let into = first if throughRead else obj
+	let y = trial.y
+	writesReference(trial, p: p, obj: into, offset: written, src: y)
+	let second = readsReference(trial, p: p, obj: obj, offset: offset)
+	let wanted = second if throughRead else first
+	expectReadAs(label, s: trial, first: first, second: second, wantFirst: first, wantSecond: wanted)
+end 'expectAroundStore'
+
+test 'a store of a reference leaves what is known of the reference beside it'
+	for (purpose, bytes) in layoutWidths() 'layouts'
+		var p = ir.wasmProject(purpose)
+		for (written, kept) in [(0, bytes), (bytes, 0)] 'sides'
+			var s = TwoWords.start(p)
+			let x = s.x
+			expectAroundStore("{purpose.name}, a store at {written}", s: s, p: p, obj: x, offset: kept, written: written, throughRead: false)
+		end 'sides'
+	end 'layouts'
+end 'a store of a reference leaves what is known of the reference beside it'
+
+test 'the place of a box and a field of the box are read once around a store into a box that the field holds, by references of the bytes of an address'
+	for (purpose, bytes) in layoutWidths() 'layouts'
+		var p = ir.wasmProject(purpose)
+		var s = TwoWords.start(p)
+		let x = s.x
+		let outer = readsReference(s, p: p, obj: x, offset: 0)
+		let inner = readsReference(s, p: p, obj: outer, offset: bytes)
+		storesThrough(s, address: inner, src: s.y)
+		let outerAgain = readsReference(s, p: p, obj: x, offset: 0)
+		let innerAgain = readsReference(s, p: p, obj: outerAgain, offset: bytes)
+		expectReadAs("a box in a box, laid out as {purpose.name}", s: s, first: outerAgain, second: innerAgain, wantFirst: outer, wantSecond: inner)
+	end 'layouts'
+end 'the place of a box and a field of the box are read once around a store into a box that the field holds, by references of the bytes of an address'
+
+test 'a reference that may be one of the memory it lies in is read again after a store through it'
+	for (purpose, _) in layoutWidths() 'layouts'
+		var p = ir.wasmProject(purpose)
+		for given in [GivenAddress.selected, GivenAddress.passed] 'given'
+			var s = TwoWords.start(p)
+			let own = s.x
+			let src = givenAddress(s, given: given, own: own)
+			writesReference(s, p: p, obj: own, offset: 0, src: src)
+			emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(own))
+			expectAroundStore("{given.name}, laid out as {purpose.name}", s: s, p: p, obj: own, offset: 0, written: 0, throughRead: true)
+		end 'given'
+	end 'layouts'
+end 'a reference that may be one of the memory it lies in is read again after a store through it'
+
+test 'the checks of --sanitize of what a read of a reference gave compare numbers'
+	for (purpose, _) in layoutWidths() 'layouts'
+		var p = ir.wasmProject(purpose)
+		var s = ir.BpFn.new(p)
+		let entry = s.block()
+		let obj = s.loadedParam(entry, param: 0, form: ir.RegForm.managed)
+		let held = s.b.f.newReg(ir.IrKind.kindManaged)
+		let at = ir.placedAt(ir.rawPlace, access: ir.referenceAccess(p))
+		s.b.emit(entry, i: ir.newLoadField(held, obj: obj, offset: 0, place: at))
+		let read = emitLoadField(s, blk: entry, obj: held, offset: 8)
+		s.b.terminate(entry, t: ir.newRet(read))
+		var f = s.b.clone().finish()
+		_ = claimTested(p, f: f)
+		var checks = ReadChecks.new()
+		if not checks.test(f, p: p, name: "held") then panic("a read of a reference is tested by nothing")
+		ir.expectVerified("a checked read, laid out as {purpose.name}", p: p, f: f, optimized: true)
+	end 'layouts'
+end 'the checks of --sanitize of what a read of a reference gave compare numbers'

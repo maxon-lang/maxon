@@ -332,11 +332,13 @@ function referencedBy(plan WasmPlan, fixup SymbolFixup) returns Count
 	panic("link: a fixup of kind {fixup.kind.name} in a WebAssembly function names {fixup.symbol}")
 end 'referencedBy'
 
-// constantOf is a reference as the constant that code holds it in, which an i32 holds too without a sign.
+// constantOf is a reference as the constant that code holds it in, which 32 bits hold.
 function constantOf(reference Count) returns Count
-	if fullOf(reference) > wasmMaxOffset then panic("link: a reference to {reference}, past what a constant of 32 bits holds")
+	if reference > greatestAddress32 then panic("link: a reference to {reference}, past what a constant of 32 bits holds")
 	return reference
 end 'constantOf'
+
+let greatestAddress32 = 0xFFFFFFFF as Count
 
 // patchedBody is the bytes of the function at a place among a unit's, up to a code offset, with the references in them filled in:
 // each symbol's index or address, each constant of the data's address, and the type of each indirect call.
@@ -351,12 +353,12 @@ function patchedBody(mutates plan WasmPlan, links LinkUnitList, units LinkUnits,
 	for j in begin.symbolFixups upto next.symbolFixups 'symbols'
 		let fixup = u.asm.symbolFixupAt(j)
 		if fixup.pos < fn.at or fixup.pos >= finish then continue 'symbols'
-		patchPaddedLeb(code, at: fixup.pos - fn.at, v: constantOf(target.sum(referencedBy(plan, fixup: fixup), b: fixup.addend)))
+		patchConstant(code, at: fixup.pos - fn.at, reference: constantOf(target.sum(referencedBy(plan, fixup: fixup), b: fixup.addend)))
 	end 'symbols'
 	for j in begin.dataFixups upto next.dataFixups 'data'
 		let fixup = u.asm.dataFixupAt(j)
 		if fixup.pos < fn.at or fixup.pos >= finish then continue 'data'
-		patchPaddedLeb(code, at: fixup.pos - fn.at, v: constantOf(addressOfData(links, places: places, unit: unit, offset: fixup.dataOffset)))
+		patchConstant(code, at: fixup.pos - fn.at, reference: constantOf(addressOfData(links, places: places, unit: unit, offset: fixup.dataOffset)))
 	end 'data'
 	for indirect in fn.indirects 'indirects'
 		patchPaddedLeb(code, at: try indirect.pos - fn.at otherwise panic("link: an indirect call before its function"), v: plan.typeOf(indirect.signature.clone()))
@@ -482,7 +484,7 @@ function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, define
 		next = table.successor(next)
 	end 'adapters'
 	// After the adapters, whose indices the symbols they stand in for have.
-	writeAddresses(bytes, pointers: wasmPointers(links, places: data, plan: plan, live: livePointers(links, units: units, defined: defined)), base: 0)
+	writeAddresses(bytes, pointers: wasmPointers(links, places: data, plan: plan, live: livePointers(links, units: units, defined: defined)), base: 0, addressBytes: addressBytes)
 	addFunctions(plan, links: links, units: units, places: data)
 	for adapter in adapters 'bodies'
 		let typeIndex = plan.typeOf(adapter.replaced.clone())

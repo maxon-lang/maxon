@@ -359,6 +359,7 @@ function emitRoutines(p ast.Project, mutates ms ast.ModuleState, routines TypeRo
 	var unrecorded = ast.TargetReads.none()
 	let a = p.targetReadBy(unrecorded).arch
 	var u = CodeUnit.new()
+	u.data.addressBytes = ast.emittedAddressBytes(p)
 	u.needed.spellings = exchange(spellings, value: ast.EmittedNames.new())
 	u.origin = "the routines of the types that the units ask for"
 	for i in 0 upto routines.count() 'each'
@@ -467,11 +468,9 @@ function routineCall(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutate
 	callLoweredWithWork(u, a: a, call: call, value: held, gives: held if kind == RoutineKind.copyRoutine else asNumber)
 end 'routineCall'
 
-// firstWordOf is what the word of a value of the type ty holds that a routine of its is given first: a String's, which may be bytes of its
-// own, is a number.
+// firstWordOf is what the word of a value of the type ty holds that a routine of its is given first.
 function firstWordOf(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns ir.Representation
-	let held = ir.passedAs(p.builtins, tt: ms.types, reads: p.types, t: ty)
-	return asNumber if held == ir.Representation.string else held
+	return firstWordKind(ir.passedAs(p.builtins, tt: ms.types, reads: p.types, t: ty))
 end 'firstWordOf'
 
 // errorHolds is what a thrown error of the type errTy is held by, noType for none: a number, or what owns the error.
@@ -1550,7 +1549,7 @@ function dropClosure(mutates u CodeUnit, a ast.TargetArch, p ast.Project)
 		let done = beginNonEmpty(u, a: a, locals: holdLocals(p, locals: 0))
 		branchWhereMarked(u, a: a, box: rWork, done: done)
 		leaveUnlessLast(u, a: a, sanitizes: true, countOffset: closureCountOffset, done: done)
-		let release = branchOnArgWord(u, a: a, base: rArg, reg: rWork, disp: imm32Of(closureDropOffset), cond: MCond.equal, holds: asCode)
+		let release = branchOnArgWord(u, a: a, base: rArg, reg: rWork, disp: imm32Of(closureDropOffset(ast.emittedAddressBytes(p))), cond: MCond.equal, holds: asCode)
 		RoutineOp.callRegister(rWork, callee: RoutineCallee.closureDrop).emit(u, a: a)
 		RoutineOp.bind(release).emit(u, a: a)
 		endDrop(u, a: a, done: done)
@@ -1561,7 +1560,7 @@ function dropClosure(mutates u CodeUnit, a ast.TargetArch, p ast.Project)
 	branchWhereBelowZero(u, a: a, box: rArg, spare: rWork, done: done)
 	leaveOwner(u, a: a, box: rArg, countOffset: closureCountOffset, done: done)
 	// An argument register, which the entry check of the routine that calls the drop word keeps.
-	RoutineOp.load(rArgThird, base: rArg, disp: imm32Of(closureDropOffset), holds: asCode).emit(u, a: a)
+	RoutineOp.load(rArgThird, base: rArg, disp: imm32Of(closureDropOffset(ast.emittedAddressBytes(p))), holds: asCode).emit(u, a: a)
 	let bare = u.asm.newLabel()
 	RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare, holds: asCode).emit(u, a: a)
 	if a == ast.TargetArch.wasm32 'here'
@@ -1806,7 +1805,7 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 	let managed = ir.holderDrops(ms.types, reads: p.types, t: t.concrete)
 	let held = firstWordOf(p, ms: ms, ty: t.concrete)
 	var start = u.asm.pos()
-	beginTypedRoutine(u, a: a, signature: routineSignature())
+	beginTypedRoutine(u, a: a, signature: WasmSignature.ending(asNumber))
 	if managed 'drop'
 		let drop = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: t.concrete)
 		takeBoxed(u, a: a, holds: held)
@@ -1879,7 +1878,7 @@ function methodEntrySignature(p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 		params.push(signature.params.get(i))
 	end 'others'
 	params.push(asNumber)
-	signature.params = params
+	signature.taking(params)
 	return signature
 end 'methodEntrySignature'
 

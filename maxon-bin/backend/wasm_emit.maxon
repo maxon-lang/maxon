@@ -71,9 +71,10 @@ type WasmFn
 	// localTypes are the types of the locals past the parameters.
 	var localTypes as WasmTypeList
 	var signature as WasmSignature
-	// regLocal is the local of each register of the IR, its first word's, the others following, which are numbers, and regHolds what the
-	// first word holds.
+	// regLocal is the local of each register of the IR, its first word's, and regRest that of its second word, which the further words
+	// follow: they are numbers, and lie among the locals of their type apart from the first word. regHolds is what the first word holds.
 	var regLocal as WasmCounts
+	var regRest as WasmCounts
 	var regHolds as WordKinds
 	// paramAt is the first parameter word of each parameter of the IR.
 	var paramAt as WasmCounts
@@ -90,12 +91,14 @@ type WasmFn
 	var tempC as Count
 	var tempAddress as Count
 	var tempHeld as Count
+	// tempFloat holds a float, and is made for the first instruction that asks for it (floatTemp).
 	var tempFloat as Count
+	var hasFloatTemp as bool
 	var blockCount as Count
 	var block as Count
 
 	static function make(consumes signature WasmSignature, addressBytes Count) returns WasmFn
-		return WasmFn{body: WasmBody.make(), words: WasmWords.of(addressBytes), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), signature: signature, regLocal: WasmCounts.create(0), regHolds: WordKinds.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, slotPlaces: FrameSlots.new(), boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempAddress: 0, tempHeld: 0, tempFloat: 0, blockCount: 1, block: 0}
+		return WasmFn{body: WasmBody.make(), words: WasmWords.of(addressBytes), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), signature: signature, regLocal: WasmCounts.create(0), regRest: WasmCounts.create(0), regHolds: WordKinds.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, slotPlaces: FrameSlots.new(), boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempAddress: 0, tempHeld: 0, tempFloat: 0, hasFloatTemp: false, blockCount: 1, block: 0}
 	end 'make'
 
 	// newLocal is a new local of a type, past those it has, and newWord one of a word that is what.
@@ -126,9 +129,55 @@ type WasmFn
 			self.tempAddress = address
 			self.tempHeld = held
 		end 'narrow'
-		let float = self.newLocal(WasmValType.f64)
-		self.tempFloat = float
 	end 'newTemps'
+
+	// floatTemp is the temporary of a float. It is the one local of its type, so making it after the others moves none.
+	function floatTemp(mutates self) returns Count
+		if not self.hasFloatTemp 'first'
+			let float = self.newLocal(WasmValType.f64)
+			self.tempFloat = float
+			self.hasFloatTemp = true
+		end 'first'
+		return self.tempFloat
+	end 'floatTemp'
+
+	// groupLocals numbers the locals again, those of one type side by side, so that the function declares each type once: a
+	// declaration names each run of locals of one type. Every local is made by then, and no instruction has named one.
+	function groupLocals(mutates self)
+		let params = self.signature.params.count()
+		var placed = WasmCounts.filled(self.localTypes.count(), value: 0)
+		var grouped = WasmTypeList.create(0)
+		// i64, the most common, first: a function of numbers alone keeps the numbers of its locals.
+		for declared in [WasmValType.i64, WasmValType.i32, WasmValType.f32, WasmValType.f64] 'types'
+			for (i, own) in self.localTypes.enumerated() 'locals'
+				if own != declared then continue 'locals'
+				let place = target.sum(params, b: grouped.count())
+				try placed.set(i as Count, value: place) otherwise panic("backend: a local past the function's")
+				grouped.push(own)
+			end 'locals'
+		end 'types'
+		self.localTypes = grouped
+		for r in 0 upto self.regLocal.count() 'registers'
+			let first = relocated(table.itemAt(self.regLocal, at: r), params: params, placed: placed)
+			let rest = relocated(table.itemAt(self.regRest, at: r), params: params, placed: placed)
+			table.setItemAt(self.regLocal, at: r, value: first)
+			table.setItemAt(self.regRest, at: r, value: rest)
+		end 'registers'
+		let a = relocated(self.tempA, params: params, placed: placed)
+		let b = relocated(self.tempB, params: params, placed: placed)
+		let c = relocated(self.tempC, params: params, placed: placed)
+		let address = relocated(self.tempAddress, params: params, placed: placed)
+		let held = relocated(self.tempHeld, params: params, placed: placed)
+		let fp = relocated(self.fpLocal, params: params, placed: placed)
+		let pc = relocated(self.pcLocal, params: params, placed: placed)
+		self.tempA = a
+		self.tempB = b
+		self.tempC = c
+		self.tempAddress = address
+		self.tempHeld = held
+		self.fpLocal = fp
+		self.pcLocal = pc
+	end 'groupLocals'
 
 	// heldTemp is the temporary of a word that is what.
 	function heldTemp(what ir.Representation) returns Count
@@ -138,6 +187,13 @@ type WasmFn
 	function localOf(r ir.Reg) returns Count
 		return try self.regLocal.get(ir.regIndex(r)) otherwise panic("backend: a register past the function's locals")
 	end 'localOf'
+
+	// wordLocal is the local of word w of a register's value, the first of which is word 0.
+	function wordLocal(r ir.Reg, word Count) returns Count
+		if word == 0 then return self.localOf(r)
+		let rest = try self.regRest.get(ir.regIndex(r)) otherwise panic("backend: a register past the function's locals")
+		return try rest + word - 1 otherwise panic("backend: a word of a register past the function's locals")
+	end 'wordLocal'
 
 	// holdsOf is what the first word of a register holds.
 	function holdsOf(r ir.Reg) returns ir.Representation
@@ -151,7 +207,7 @@ type WasmFn
 	end 'get'
 
 	function getSecond(mutates self, r ir.Reg)
-		self.body.localGet(target.sum(self.localOf(r), b: 1))
+		self.body.localGet(self.wordLocal(r, word: 1))
 	end 'getSecond'
 
 	// set pops a word that is what into the first word of a register, and setSecond a number into the second of a String's.
@@ -160,8 +216,21 @@ type WasmFn
 		self.body.localSet(self.localOf(r))
 	end 'set'
 
+	// getMade and setMade are get and set of a number that the operation which has it makes a reference: one pushes a register's first word as one
+	// that is what, and one pops a number into a register of a word of any kind.
+	function getMade(mutates self, r ir.Reg, what ir.Representation)
+		if self.holdsOf(r).isReference() then panic("wasm: a {self.holdsOf(r).name} that an operation makes a {what.name} again")
+		self.get(r)
+		self.words.ofNumber(self.body, what: what)
+	end 'getMade'
+
+	function setMade(mutates self, r ir.Reg)
+		self.words.ofNumber(self.body, what: self.holdsOf(r))
+		self.body.localSet(self.localOf(r))
+	end 'setMade'
+
 	function setSecond(mutates self, r ir.Reg)
-		self.body.localSet(target.sum(self.localOf(r), b: 1))
+		self.body.localSet(self.wordLocal(r, word: 1))
 	end 'setSecond'
 
 	// setOrDrop pops a word into a register, or drops it where there is none.
@@ -175,11 +244,11 @@ type WasmFn
 
 	// getWordOf and setWordOf push and pop word w of a register's value, the first of which is word 0, as the register holds it (wordHolds).
 	function getWordOf(mutates self, r ir.Reg, word Count)
-		self.body.localGet(target.sum(self.localOf(r), b: word))
+		self.body.localGet(self.wordLocal(r, word: word))
 	end 'getWordOf'
 
 	function setWordOf(mutates self, r ir.Reg, word Count)
-		self.body.localSet(target.sum(self.localOf(r), b: word))
+		self.body.localSet(self.wordLocal(r, word: word))
 	end 'setWordOf'
 
 	// wordHolds is what word w of a register's value holds.
@@ -222,10 +291,17 @@ type WasmFn
 		self.indirects.push(WasmIndirect.make(at, signature: typed))
 	end 'callIndirect'
 
-	// wrap turns the number on the stack into an i32, and widen an i32 into a number.
-	function wrap(mutates self)
-		self.words.wrap(self.body, what: ir.Representation.word)
-	end 'wrap'
+	// wrapOf turns the number on the stack, which is the word of the register r, into an i32, and refuses a register that holds an
+	// address, which pushAsIndex pushes as it is. widen turns an i32 into a number.
+	function wrapOf(mutates self, r ir.Reg)
+		self.words.wrap(self.body, what: self.holdsOf(r))
+	end 'wrapOf'
+
+	// pushAsIndex pushes, as an i32, the first word of a register: an address as it is, and a number wrapped.
+	function pushAsIndex(mutates self, r ir.Reg)
+		self.body.localGet(self.localOf(r))
+		self.words.toIndex(self.body, what: self.holdsOf(r))
+	end 'pushAsIndex'
 
 	function widen(mutates self)
 		self.words.widen(self.body)
@@ -281,7 +357,7 @@ type WasmFn
 
 	// moveByNumber moves the address below the number on the stack by it.
 	function moveByNumber(mutates self)
-		self.words.turn(self.body, was: ir.Representation.word, what: ir.Representation.dataAddress)
+		self.words.ofNumber(self.body, what: ir.Representation.dataAddress)
 		self.words.move(self.body, what: ir.Representation.dataAddress)
 	end 'moveByNumber'
 end 'WasmFn'
@@ -461,6 +537,12 @@ function wasmTerm(mutates e WasmFn, f ir.IrFunction, t ir.Term)
 	end 'kind'
 end 'wasmTerm'
 
+// relocated is the number that the local takes where placed says, by its place past the params, and a parameter's own.
+function relocated(local Count, params Count, placed WasmCounts) returns Count
+	if local < params then return local
+	return table.itemAt(placed, at: local - params)
+end 'relocated'
+
 // wasmFunction writes f, the function with the link name symbol, into the unit as a section of its own: its body as the module
 // holds it, and the references in it as fixups, which the link fills in. thrown is the error that its type gives (thrownBy), and
 // caller what calls it.
@@ -480,10 +562,13 @@ function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, m
 	for r in 0 upto f.regs.count() 'registers'
 		let what = firstWordKind(f.regs.get(r).holds())
 		let first = e.newWord(what)
-		for _ in 1 upto wasmKindWords(f.regAt(r)) 'rest'
-			_ = e.newWord(ir.Representation.word)
+		var rest = first
+		for w in 1 upto wasmKindWords(f.regAt(r)) 'rest'
+			let local = e.newWord(ir.Representation.word)
+			if w == 1 then rest = local
 		end 'rest'
 		e.regLocal.push(first)
+		e.regRest.push(rest)
 		e.regHolds.push(what)
 	end 'registers'
 	e.newTemps()
@@ -496,12 +581,13 @@ function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, m
 	end 'framed'
 	e.blockCount = f.blocks.count()
 	let straight = e.blockCount == 1 and (f.blockAt(0).term.kind == ir.TermKind.termRet or f.blockAt(0).term.kind == ir.TermKind.termTrap or f.blockAt(0).term.kind == ir.TermKind.termThrow)
-	wasmPrologue(e)
-	if not straight 'dispatch'
+	if not straight 'pc'
 		let pc = e.newLocal(WasmValType.i32)
 		e.pcLocal = pc
-		e.body.beginDispatch(e.pcLocal, blocks: e.blockCount)
-	end 'dispatch'
+	end 'pc'
+	e.groupLocals()
+	wasmPrologue(e)
+	if not straight then e.body.beginDispatch(e.pcLocal, blocks: e.blockCount)
 	for i in 0 upto e.blockCount 'blocks'
 		if not straight then e.body.endOp()
 		e.block = i
@@ -625,6 +711,7 @@ end 'wasmFunctionTree'
 // of some of them where forms stops the emit.
 function wasmEmitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, forms F) uses C, F returns CodeUnit where C implements FunctionCode, F implements SourceForms
 	var u = CodeUnit.new()
+	u.data.addressBytes = ast.emittedAddressBytes(p)
 	u.origin = unitOrigin(p, ms: ms)
 	var m = WasmModule.new()
 	for i in 0 upto fns.count() 'each'

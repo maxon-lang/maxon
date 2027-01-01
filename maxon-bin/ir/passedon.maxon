@@ -2,16 +2,21 @@
 // finds the local in the register that holds it, so the machine code keeps that address in a register and does not fold it into the
 // accesses that read it (backend/foldedaddresses). Debug info plays no part: the code is the same with it and without.
 
-// markPassedOn marks, in f and the bodies it holds, each address that a runtime entry gives (entryGivesAddress) and that the code as
+// markPassedOn marks, in f and the bodies it holds, each address that a runtime entry gives (givesAddress) and that the code as
 // lowered reads as more than the address of an access: a variable that holds it, a slot or a call that is given it. It is asked before any pass has taken a local out of its slot.
 function markPassedOn(mutates f IrFunction)
 	var elements as Array with bool
 	elements = Array.create(0)
 	elements.resize(f.regs.count())
+	// given are the registers of a number that an entry gives, which a conversion may make the address of.
+	var given as Array with bool
+	given = Array.create(0)
+	given.resize(f.regs.count())
 	var any = false
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
-		if x.op != Opcode.opCallRuntime or x.dst == noReg or not entryGivesAddress(callRuntimeSymbol(x)) then continue 'instrs'
+		if x.op == Opcode.opCallRuntime and x.dst != noReg and f.kindAt(x.dst) == IrKind.kindScalar and f.holdsAt(x.dst) == Representation.word then table.setItemAt(given, at: regIndex(x.dst), value: true)
+		if not givesAddress(f, x: x, given: given) then continue 'instrs'
 		table.setItemAt(elements, at: regIndex(x.dst), value: true)
 		any = true
 	end 'instrs'
@@ -27,11 +32,29 @@ function markPassedOn(mutates f IrFunction)
 			termReads(f, t: f.blockAt(b).term, out: reads)
 			passOnRead(f, reads: reads, elements: elements, from: 0)
 		end 'blocks'
+		passOnConverted(f, given: given)
 	end 'elements'
 	for i in 0 upto f.bodies.count() 'bodies'
 		markPassedOn(f.bodies.get(i))
 	end 'bodies'
 end 'markPassedOn'
+
+// givesAddress is whether x gives an address that a runtime entry made: the entry itself, in a register that owns nothing, or the conversion
+// of a number that one gave.
+function givesAddress(f IrFunction, x Instr, given Array with bool) returns bool
+	if x.dst == noReg or f.kindAt(x.dst) != IrKind.kindScalar or f.holdsAt(x.dst) != Representation.dataAddress then return false
+	return x.op == Opcode.opCallRuntime or (x.op == Opcode.opConvert and table.itemAt(given, at: regIndex(convertSrc(x))))
+end 'givesAddress'
+
+// passOnConverted marks the number beside each marked address that is a conversion of it: where an address takes a word, the optimizer
+// takes the conversion out and the number's register is the one that stays.
+function passOnConverted(mutates f IrFunction, given Array with bool)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op != Opcode.opConvert or not table.itemAt(given, at: regIndex(convertSrc(x))) or not f.isPassedOn(regIndex(x.dst)) then continue 'instrs'
+		f.passOn(convertSrc(x))
+	end 'instrs'
+end 'passOnConverted'
 
 // readsAtFirst is whether the first register an instruction of the opcode op reads is the address it accesses memory at.
 function readsAtFirst(op Opcode) returns bool

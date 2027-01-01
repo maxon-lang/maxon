@@ -4153,3 +4153,26 @@ then such a loop gains only the `lea` that doubles the index, which is what the 
 The greatest number of words that a loop of #1249 compiles with is the same before and after, on 14a042e6, for records of 16 bytes and for
 Strings on x64 and arm64. arm64 already reads such an element by an `add` of the shifted index and an `ldp`, and wasm32 by
 `data + (index shl 4)`; neither changes.
+
+### Result — 2027-01-01, a wasm32 program keeps an address in four bytes (#792)
+
+A wasm32 program kept every address in a word of eight bytes, whose upper four were always zero: each field that holds a reference, each element of an array of them, each capture of a closure, each reference in the runtime's own records. The emitted code now gives an address, and a reference to code, the four bytes that one has on the target (`docs/COMPILER.md`, "The layout owner"), in memory and in the locals of WebAssembly. What `sizeof` measures is unchanged, and so are the other targets.
+
+**wasm32** under Wasmtime 44, on a quiet machine of 4 cores. "Before" is the compiler that could already tell an address from a number everywhere and still emitted eight bytes for one. The heap is what the live boxes occupy, their headers included, at the program's fullest.
+
+| program | occupied heap, before | after | | peak pages of 64 KB | component, bytes | `i32.wrap_i64` |
+|---|---:|---:|---:|---:|---:|---:|
+| `examples/binary-trees.maxon`, depth 10 | 98,312 | 73,736 | −25% | 1,057, the same | 127,758 → 127,901 | 1,342 → 819 |
+| a chain of 4,000 closures | 160,048 | 128,040 | −20% | 1,057, the same | 113,273 → 113,138 | 1,196 → 762 |
+| an array of slots that hold tokens | 1,008 | 912 | −10% | 1,057, the same | 196,740 → 193,302 | 2,638 → 1,047 |
+| a heap full of references, 960,005 boxes | 70,213,736 | 42,872,928 | −39% | 2,083 → 1,057 | 123,257 → 123,439 | 1,346 → 807 |
+
+The second and third are `a-long-chain-of-closures-is-dropped-at-once` and `a-copy-writes-every-byte-of-the-unzeroed-storage-it-takes` of `tests/run/`.
+
+**The last program is written for the shape.** It is the benchmark `tests/bench/heap-full-of-references.maxon`, run as it stands: an array of 800,000 boxes that hold six references and a number, and 160,000 closures that capture four. The steady gain is the 39% of its occupied heap. The halved pages are not: the page heap takes memory in arenas of 64 MB, and the program's size is chosen to need a second one before and none after, so that is one step of one arena. A program that fits one arena both times, as the other three do, has the same peak.
+
+**Time.** The heap full of references takes 20% to 26% less: medians of 5 runs of the whole process, 1,171 and 1,178 ms before against 871 and 904 after, and 955 and 1,008 against 764 and 767 for the same program without its clock. The other three run for 6 to 23 ms, too short to show a difference.
+
+**The code.** No component grows by more than 0.15%. Of the conversions of an `i64` to an `i32`, 36% to 60% are gone. Those that are left take a number that is no address, and the emitter refuses one of an address.
+
+**Not taken.** A `local.tee` where a `local.get` follows the `local.set` of the same local would save 3 to 4 KB in each of these components.

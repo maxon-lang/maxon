@@ -202,10 +202,10 @@ function sharedCopyOps() returns RoutineOps
 end 'sharedCopyOps'
 
 // lastDropOps are the drop of a function value, where lastOwner is what calls the drop word of a closure that holds one.
-function lastDropOps(consumes lastOwner RoutineOp) returns RoutineOps
+function lastDropOps(consumes lastOwner RoutineOp, addressBytes Count = wordBytes) returns RoutineOps
 	let done = 0 as LabelID
 	let bare = 1 as LabelID
-	let ops = [RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done, holds: asAddress), RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: done, holds: asNumber), RoutineOp.moveImm(rWork, imm: -1, holds: asNumber), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.branchCompareImm(MCond.notEqual, left: rWork, imm: 1, label: done), RoutineOp.load(rArgThird, base: rArg, disp: closureDropOffset, holds: asCode), RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare, holds: asCode), lastOwner, RoutineOp.bind(bare), RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtFree)), RoutineOp.bind(done), RoutineOp.ret]
+	let ops = [RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done, holds: asAddress), RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: done, holds: asNumber), RoutineOp.moveImm(rWork, imm: -1, holds: asNumber), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.branchCompareImm(MCond.notEqual, left: rWork, imm: 1, label: done), RoutineOp.load(rArgThird, base: rArg, disp: imm32Of(closureDropOffset(addressBytes)), holds: asCode), RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare, holds: asCode), lastOwner, RoutineOp.bind(bare), RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtFree)), RoutineOp.bind(done), RoutineOp.ret]
 	return ops
 end 'lastDropOps'
 
@@ -231,9 +231,10 @@ test 'a function value is copied and dropped with no frame and no call, and its 
 		expectRoutine(functionValueRoutine(a, kind: RoutineKind.copyRoutine, sanitizes: false), ops: sharedCopyOps(), behind: none, label: "{a.name} copy")
 		expectRoutine(functionValueRoutine(a, kind: RoutineKind.dropRoutine, sanitizes: false), ops: lastDropOps(RoutineOp.jumpSymbol(closureLastDropSymbol)), behind: lastDropRoutineOps(a), label: "{a.name} drop")
 	end 'targets'
-	// WebAssembly has no frame to go without, so its drop calls the drop word itself.
+	// WebAssembly has no frame to go without, so its drop calls the drop word itself, which its closure holds at the offset of
+	// four-byte addresses.
 	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.copyRoutine, sanitizes: false), ops: sharedCopyOps(), behind: none, label: "wasm32 copy")
-	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.dropRoutine, sanitizes: false), ops: lastDropOps(RoutineOp.callRegister(rArgThird, callee: RoutineCallee.closureDrop)), behind: none, label: "wasm32 drop")
+	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.dropRoutine, sanitizes: false), ops: lastDropOps(RoutineOp.callRegister(rArgThird, callee: RoutineCallee.closureDrop), addressBytes: 4), behind: none, label: "wasm32 drop")
 end 'a function value is copied and dropped with no frame and no call, and its last owner jumps to the free'
 
 // startOfSymbol is where the code of a symbol that the unit defines starts.

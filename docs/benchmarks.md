@@ -1,6 +1,6 @@
 # Benchmarks against Go
 
-The comparison covers the nineteen programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
+The comparison covers the twenty programs of `tests/bench/` ([COMPILER.md](COMPILER.md#tests) says what they are).
 `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the same work (the same sizes, keys and
 scrambling) and prints the same checksum. Both print the time of each phase of the work as a `<phase> ns <nanoseconds>`
 line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs share `tests/bench/go/phase` for
@@ -202,6 +202,8 @@ failed build. `--note=<text>` appends rows to the harness's log in `docs/`; a ru
   do the plain operation and Go does less work per step.
 - `records-and-unions`: Go has no union, so the shapes are an interface and a type switch, each shape boxed in the interface
   where Maxon's union holds its payload inline in the array.
+- `heap-full-of-references`: Maxon counts the owners of each function value and frees every box before its `work` time ends;
+  Go copies a pointer, and its collector runs beside the program and frees nothing at the end.
 - `float-calls`: Go's compiler may inline `mix` and devirtualize the call through the function value; the cost of passing
   floats may not be measured at all there.
 - `float-dot-and-nbody` and `float-calls`: products are converted to `float64` before they are added, so arm64 does not fuse
