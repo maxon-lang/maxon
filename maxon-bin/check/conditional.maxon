@@ -46,24 +46,48 @@ function givenWhere(p ast.Project, ms ast.ModuleState, scope ScopeGuard, withinF
 	end 'scope'
 end 'givenWhere'
 
+// UsedInstance is the instance of the extended type that a use names a member of: unnamed where it names none, whose
+// parameters are then the type's own.
+union UsedInstance
+	unnamed
+	named(ty ast.TypeID)
+
+	function head() returns ast.TypeID throws ast.Miss
+		return match self 'instance'
+			unnamed throws ast.Miss.notFound
+			named(ty) gives ty
+		end 'instance'
+	end 'head'
+end 'UsedInstance'
+
+// UsedReceiver is the type that a use names a member as a member of.
+union UsedReceiver
+	extendedType
+	conformer(ty ast.TypeID)
+end 'UsedReceiver'
+
 // noteMemberUse leaves for the verify the use at off of the typealias or the static let member, where a conditional extension
-// declares it. instance is the instance of the extended type that the use names the member of, noType where it names none,
-// whose parameters are then the type's own, and receiver the type it is named as a member of, noType for the extended type.
-function noteMemberUse(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.DeclRef, instance ast.TypeID, receiver ast.TypeID, off diag.U32)
+// declares it.
+function noteMemberUse(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.DeclRef, instance UsedInstance, receiver UsedReceiver, off diag.U32)
 	let declared = try ast.conditionalMember(p, ms: ms, ref: member) otherwise return
 	pushMemberUse(c, p: p, ms: ms, member: member, extended: declared.extended, instance: instance, receiver: receiver, off: off)
 end 'noteMemberUse'
 
-function pushMemberUse(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.DeclRef, extended ast.TypeID, instance ast.TypeID, receiver ast.TypeID, off diag.U32)
-	// An extension that was refused files its members under no type.
-	if extended == ast.noType then return
+function pushMemberUse(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.DeclRef, extended ast.TypeID, instance UsedInstance, receiver UsedReceiver, off diag.U32)
+	// An extension that was refused files its members under the failed type.
+	if extended == ast.failedType then return
 	let origin = ast.originOf(ms.types, reads: p.types, t: extended)
 	var args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams)
 	if args.count() == 0 then return
-	if instance != ast.noType and ast.originOf(ms.types, reads: p.types, t: instance) == origin and ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs.count() > 0 'applied'
-		args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs)
-	end 'applied'
-	let named = origin if receiver == ast.noType else receiver
+	if let head = try instance.head() 'named'
+		if ast.originOf(ms.types, reads: p.types, t: head) == origin and ast.typeEntry(ms.types, reads: p.types, t: head).typeArgs.count() > 0 'applied'
+			args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: head).typeArgs)
+		end 'applied'
+	end 'named'
+	let named = match receiver 'as'
+		extendedType gives origin
+		conformer(ty) gives ty
+	end 'as'
 	pushPendingBound(c, bound: PendingBound.memberUsed(c.modID, off: off, use: MemberUse.make(member.clone(), args: args, receiver: named), withinFn: c.boundedFn, inFn: c.rootFn))
 end 'pushMemberUse'
 

@@ -531,7 +531,7 @@ end 'viewsBytes'
 // place through a frozen value or a let field is refused as the same selection from a variable is, whatever the lend allows.
 // what is how the change is said, change and call are requireMutable's, and cursor is whether a for makes the change, as it
 // moves on the cursor it walks.
-function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, what String, change ChangeKind, call ast.TypeID, cursor bool, s OwnState) returns bool
+function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, what String, change ChangeKind, call CalledValue, cursor bool, s OwnState) returns bool
 	let lending = projectionOf(o, ms: ms, e: e)
 	if lending == 0 then return false
 	let selected = lentTail(o, p: p, ms: ms, e: e)
@@ -591,7 +591,7 @@ end 'changesProjection'
 function refusedAtLendingPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32) returns bool
 	let path = lendingPlace(o, p: p, ms: ms, call: call)
 	if not path.isPlace() or (parallelAllows(o, place: path) and not o.c.typing.localAt(path.rootLocal() as Count).isCapture) then return false
-	return not requireMutable(o, p: p, ms: ms, site: site, path: path, call: ast.noType, change: ChangeKind.inPlace)
+	return not requireMutable(o, p: p, ms: ms, site: site, path: path, call: CalledValue.noCall, change: ChangeKind.inPlace)
 end 'refusedAtLendingPlace'
 
 // lendingPlace is the place that call, and every call that lends its receiver in turn, lends from: the receiver at the
@@ -664,7 +664,7 @@ end 'mayChangeReceiver'
 function mayChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath) returns bool
 	let was = o.probing
 	o.probing = true
-	let ok = requireMutable(o, p: p, ms: ms, site: 0 as diag.U32, path: path, call: ast.noType, change: ChangeKind.inPlace)
+	let ok = requireMutable(o, p: p, ms: ms, site: 0 as diag.U32, path: path, call: CalledValue.noCall, change: ChangeKind.inPlace)
 	o.probing = was
 	return ok
 end 'mayChange'
@@ -766,31 +766,38 @@ export enum ChangeKind
 	inPlace
 end 'ChangeKind'
 
+// CalledValue is the function value that a change is a call of: one whose type mutates its captures, which the call
+// changes.
+union CalledValue
+	noCall
+	ofType(ty ast.TypeID)
+end 'CalledValue'
+
 // requireWritableUnlent refuses a change to a place that is not mutable, at writeSite, and one that a let bound to a borrowed
 // result still borrows, or a coroutine, at site; place is the expression of the place.
 function requireWritableUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, writeSite diag.U32, site diag.U32, place ast.NodeID, path AccessPath, change ChangeKind, s OwnState)
-	requireWritableFor(o, p: p, ms: ms, site: writeSite, path: path, call: ast.noType, change: change)
+	requireWritableFor(o, p: p, ms: ms, site: writeSite, path: path, call: CalledValue.noCall, change: change)
 	requireUnlent(o, p: p, ms: ms, path: path, site: site, s: s, place: place)
 end 'requireWritableUnlent'
 
 // requireChangedApart refuses a change in place of the place that e names, at path, as requireWritableUnlent does, by a call of it where call
-// is its type, as requireWritableFor takes it, or by a call that it is passed to where call is none.
-function requireChangedApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, call ast.TypeID, s OwnState)
+// gives its type, as requireWritableFor takes it, or by a call that it is passed to where call is noCall.
+function requireChangedApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, call CalledValue, s OwnState)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	requireWritableFor(o, p: p, ms: ms, site: site, path: path, call: call, change: ChangeKind.inPlace)
 	requireUnlent(o, p: p, ms: ms, path: path, site: site, s: s, place: e)
 end 'requireChangedApart'
 
-// requireWritableFor is requireWritable for a change that is a call of the value at path, of the function type call that
-// mutates its captures, or for a plain change when call is none.
-function requireWritableFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind)
+// requireWritableFor is requireWritable for a change that is a call of the value at path, of the function type that call
+// gives, or for a plain change when call is noCall.
+function requireWritableFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call CalledValue, change ChangeKind)
 	if refusesGuardedWrite(o, p: p, ms: ms, path: path) then return
 	requireChangeable(o, p: p, ms: ms, site: site, path: path, call: call, change: change)
 end 'requireWritableFor'
 
 // requireChangeable is requireWritableFor without the rule of a guarded method, which may rebind a parameter as any function
 // may: the whole of a variable that is assigned is refused as a let parameter's reassignment, and changes no caller's value.
-function requireChangeable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind)
+function requireChangeable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call CalledValue, change ChangeKind)
 	if requireMutable(o, p: p, ms: ms, site: site, path: path, call: call, change: change) 'mutable'
 		requireNotProjectedBy(o, p: p, ms: ms, path: path, site: site, byChange: true)
 	end 'mutable'
@@ -856,8 +863,8 @@ end 'isComparisonMethod'
 
 // requireMutable refuses a change to a place that is not mutable, and says whether it is. No part of a frozen value's contents
 // is, whatever names it, and none that the body of a parallel loop reaches but by its element or what it declares. A call of a
-// value whose type call mutates its captures changes the value, so it is refused where a change is, saying so.
-function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
+// value whose type mutates its captures changes the value, so it is refused where a change is, saying so.
+function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call CalledValue, change ChangeKind) returns bool
 	// Before the rule of a parallel loop: no declaration would let its body change a frozen value's contents.
 	if lentCrossesFrozen(o, path: path) 'frozen'
 		refuseInFrozen(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path))
@@ -875,7 +882,7 @@ end 'requireMutable'
 // variable that is lent a place to change (ast.lentToChange) is a part of that place, so it is as mutable as that part of what
 // lends it, as a part of any variable of a for is of the element it borrows. The place that lends is not asked parallelAllows:
 // a body may change its element, and not the array by name.
-function requireDeclaredMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
+function requireDeclaredMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call CalledValue, change ChangeKind) returns bool
 	let root = o.c.typing.localAt(path.rootLocal() as Count)
 	if root.isView() and path.steps.count() == 0 'view'
 		let bound = root.clone()
@@ -948,18 +955,18 @@ end 'requireDeclaredMutable'
 
 // refusedByLender is whether something lends the variable at the root of path (lenderOf) and refuses the change as
 // requireDeclaredMutable does.
-function refusedByLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
+function refusedByLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call CalledValue, change ChangeKind) returns bool
 	let lender = try lenderOf(o, local: path.rootLocal()) otherwise return false
 	return not requireDeclaredMutable(o, p: p, ms: ms, site: site, path: lender.through(path), call: call, change: change)
 end 'refusedByLender'
 
 // refuseInFrozen refuses a change of the place text, which lies in a frozen value's contents.
-function refuseInFrozen(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String)
+function refuseInFrozen(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call CalledValue, text String)
 	mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errFrozenChange, msg: "'{text}' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'")
 end 'refuseInFrozen'
 
 // refuseAtLetField refuses a change of the place text, which steps select through a let field, the step at. A rebinding of that field itself is its reassignment, and any other change is one in place.
-function refuseAtLetField(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, steps PathSteps, at Count, change ChangeKind)
+function refuseAtLetField(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call CalledValue, text String, steps PathSteps, at Count, change ChangeKind)
 	let step = try steps.get(at) otherwise panic("firstLetField: an index past the end of its steps")
 	let field = fieldName(p, ms: ms, step: step)
 	let reassigns = change == ChangeKind.rebinding and steps.count() == try at + 1 otherwise panic("firstLetField: an index past the end of its steps")
@@ -997,7 +1004,7 @@ end 'rootKindOf'
 
 // refuseLocal reports the refusal of a change of the place at path by the local at its root (refusalText), and is false, the
 // answer of requireMutable. A binding of a match whose arm could take 'mutates' is offered it (matchMutatesFix).
-function refuseLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.TypeID, root ast.LocalEntry, path AccessPath, change ChangeKind, consumes fix diag.Fix) returns bool
+function refuseLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call CalledValue, root ast.LocalEntry, path AccessPath, change ChangeKind, consumes fix diag.Fix) returns bool
 	var offered = fix
 	var shown = ""
 	let marker = matchMutatesFix(o, p: p, ms: ms, path: path, change: change, site: site) if not o.probing else diag.Fix.none()
@@ -1012,7 +1019,7 @@ end 'refuseLocal'
 
 // refuseImmutable reports that the place at path cannot be changed, since it is not mutable (mutableFail), and is false,
 // the answer of requireMutable.
-function refuseImmutable(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, path AccessPath, consumes fix diag.Fix, consumes msg String) returns bool
+function refuseImmutable(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call CalledValue, path AccessPath, consumes fix diag.Fix, consumes msg String) returns bool
 	mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: fix, code: diag.errAssignToImmutable, msg: msg)
 	return false
 end 'refuseImmutable'
@@ -1043,13 +1050,12 @@ end 'plainForText'
 
 // mutableFail reports why the place text cannot be changed: for a call of a value whose type mutates its captures, as why
 // that call needs it mutable.
-function mutableFail(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, consumes fix diag.Fix, code String, consumes msg String)
+function mutableFail(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call CalledValue, text String, consumes fix diag.Fix, code String, consumes msg String)
 	if o.probing then return
-	if call == ast.noType 'change'
-		failFixed(o, p: p, site: site, code: code, msg: msg, fix: fix)
-		return
+	match call 'change'
+		noCall then failFixed(o, p: p, site: site, code: code, msg: msg, fix: fix)
+		ofType(t) then failFixed(o, p: p, site: site, code: code, msg: "calling '{text}' changes the state its closure holds, since '{nameOfType(p, ms: ms, t: t)}' mutates captures, so it needs a place that may be changed: {msg}", fix: fix)
 	end 'change'
-	failFixed(o, p: p, site: site, code: code, msg: "calling '{text}' changes the state its closure holds, since '{nameOfType(p, ms: ms, t: call)}' mutates captures, so it needs a place that may be changed: {msg}", fix: fix)
 end 'mutableFail'
 
 // parallelWriteText is the refusal of a change or a move of text, a place from around a parallel loop, in its body.
@@ -2634,7 +2640,7 @@ function mayCaptureToChange(mutates o Ownership, p ast.Project, mutates ms ast.M
 	let site = offsetOfOwn(o, p: p, ms: ms, node: ref)
 	let path = changedArgument(o, p: p, ms: ms, e: ref, dest: dest, s: s)
 	if not path.isPlace() then return false
-	let may = not refusesGuardedWrite(o, p: p, ms: ms, path: path) and requireMutable(o, p: p, ms: ms, site: site, path: path, call: ast.noType, change: ChangeKind.inPlace)
+	let may = not refusesGuardedWrite(o, p: p, ms: ms, path: path) and requireMutable(o, p: p, ms: ms, site: site, path: path, call: CalledValue.noCall, change: ChangeKind.inPlace)
 	// What changes a variable in place may take the promise out of it, as an exchange does.
 	if path.steps.count() == 0 and hasLendWith(s, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: site, s: s)
 	return may
@@ -2684,7 +2690,7 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let out = eval(o, p: p, ms: ms, e: e, s: s)
 	let path = changedArgument(o, p: p, ms: ms, e: e, dest: dest, s: out)
 	if not path.isPlace() then return out
-	requireChangedApart(o, p: p, ms: ms, e: e, path: path, call: ast.noType, s: out)
+	requireChangedApart(o, p: p, ms: ms, e: e, path: path, call: CalledValue.noCall, s: out)
 	// What changes a variable in place may take the promise out of it, as an exchange does.
 	if path.steps.count() == 0 and hasLendWith(out, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: out)
 	return out
@@ -2695,7 +2701,7 @@ end 'mutatesArgument'
 function changedArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, s OwnState) returns AccessPath
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if refusedLazyChange(o, p: p, ms: ms, e: e, how: "passes", to: " to the 'mutates' parameter '{dest.name}'") then return AccessPath.none()
-	if changesProjection(o, p: p, ms: ms, e: e, site: site, what: "passed to the 'mutates' parameter '{dest.name}'", change: ChangeKind.inPlace, call: ast.noType, cursor: false, s: s) 'projection'
+	if changesProjection(o, p: p, ms: ms, e: e, site: site, what: "passed to the 'mutates' parameter '{dest.name}'", change: ChangeKind.inPlace, call: CalledValue.noCall, cursor: false, s: s) 'projection'
 		return AccessPath.none()
 	end 'projection'
 	let path = pathOf(o, p: p, ms: ms, e: e)

@@ -1215,7 +1215,7 @@ function rangeStmtOfKind(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 	end 'for'
 	if k == ast.NodeKind.matchStmt 'match'
 		var unfit = ast.U32List.create(0)
-		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), target: ValueTarget.unassigned, converts: ast.noType, unfit: unfit)
+		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), target: ValueTarget.unassigned, converts: ArmsConverted.asGiven, unfit: unfit)
 		return
 	end 'match'
 	if k == ast.NodeKind.tryStmt 'try'
@@ -1954,7 +1954,7 @@ function rangeReturned(mutates r Ranges, p ast.Project, ms ast.ModuleState, valu
 		var unfit = ast.U32List.create(0)
 		var v as Span
 		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and ast.isIntType(ms.types, reads: p.types, t: ret) and not r.stopped 'arms'
-			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: ValueTarget.unassigned, converts: ret, unfit: unfit)
+			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: ValueTarget.unassigned, converts: ArmsConverted.toInt(ret), unfit: unfit)
 		end 'arms' else 'one'
 			v = rangeEval(r, p: p, ms: ms, e: value)
 		end 'one'
@@ -2036,12 +2036,32 @@ function narrowsByPatterns(p ast.Project, ms ast.ModuleState, t ast.TypeID) retu
 	end 'domain'
 end 'narrowsByPatterns'
 
+// ArmsConverted is the integer type that the values of a match's arms are converted to, as a return converts them.
+union ArmsConverted
+	asGiven
+	toInt(ty ast.TypeID)
+
+	function target() returns ast.TypeID throws ast.Miss
+		return match self 'converted'
+			asGiven throws ast.Miss.notFound
+			toInt(ty) gives ty
+		end 'converted'
+	end 'target'
+
+	function isConverted() returns bool
+		return match self 'converted'
+			asGiven gives false
+			toInt(_) gives true
+		end 'converted'
+	end 'isConverted'
+end 'ArmsConverted'
+
 // rangeMatch walks each arm from the state after the subject, narrowed by the arm's patterns when the subject is an
 // integer place, and gives the span of the values the arms give. Where the match's value goes to a place, each arm
-// that gives one assigns it (rangeArm). Where it is converted to the integer type
-// converts, as a return converts it, the values of the arms that may not fit it are added to unfit, the arms of a match
+// that gives one assigns it (rangeArm). Where it is converted to an integer type
+// (converts), as a return converts it, the values of the arms that may not fit it are added to unfit, the arms of a match
 // that an arm gives among them: a fix converts each of them, since a match spans lines that a cast around it cannot.
-function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, target ValueTarget, converts ast.TypeID, mutates unfit ast.U32List) returns Span
+function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, target ValueTarget, converts ArmsConverted, mutates unfit ast.U32List) returns Span
 	let since = r.written.count()
 	let reads = r.readOrder.count()
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
@@ -2082,13 +2102,13 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 			rangeStmt(r, p: p, ms: ms, s: ast.matchArmAction(ms.tree(), id: arm))
 		end 'then' else if form == ast.ArmKind.armGives 'gives'
 			var v as Span
-			if converts != ast.noType and ms.tree().kindOf(value) == ast.NodeKind.matchExpr 'nested'
+			if converts.isConverted() and ms.tree().kindOf(value) == ast.NodeKind.matchExpr 'nested'
 				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: target, converts: converts, unfit: unfit)
 			end 'nested' else 'value'
 				v = rangeArm(r, p: p, ms: ms, arm: value, target: target, since: since)
-				if converts != ast.noType and not r.states.isPast(r.st, b: start) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: converts, targetReads: r.reads).here != ast.failNone 'unfit'
-					unfit.push(value as diag.U32)
-				end 'unfit'
+				if let into = try converts.target() 'converted'
+					if not r.states.isPast(r.st, b: start) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: into, targetReads: r.reads).here != ast.failNone then unfit.push(value as diag.U32)
+				end 'converted'
 			end 'value'
 			if not r.states.isPast(r.st, b: start) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) 'int'
 				if anyGives 'more'
