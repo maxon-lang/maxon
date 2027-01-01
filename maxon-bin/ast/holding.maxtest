@@ -130,14 +130,10 @@ test 'a union of numbers with one wider than four bytes that no spare word holds
 	expectForm(p, name: "Mixed", payloads: TypeIDList from [double, whole, none], form: UnionForm.unionPair)
 	expectForm(p, name: "Both", payloads: TypeIDList from [double, whole], form: UnionForm.unionPair)
 	expectForm(p, name: "Wanted", payloads: TypeIDList from [full, none, none], form: UnionForm.unionPair)
-	expectForm(p, name: "Alone", payloads: TypeIDList from [full], form: UnionForm.unionPair)
 	expectForm(p, name: "Flags", payloads: TypeIDList from [p.builtins.boolTy, p.builtins.fullRangeFloat32Ty, byte, full], form: UnionForm.unionPair)
 	expectForm(p, name: "Nine", payloads: TypeIDList from [none, none, none, none, none, none, none, none, full], form: UnionForm.unionPair)
-	// Numbers of at most four bytes, a wide integer whose spare words hold the empty cases, and payloads that are no numbers
-	// keep the form they have.
+	// Numbers of at most four bytes beside one another, and payloads that are no numbers, keep the form they have.
 	expectForm(p, name: "Narrow", payloads: TypeIDList from [byte, level, none], form: UnionForm.unionBoxed)
-	expectForm(p, name: "Spared", payloads: TypeIDList from [whole, none, none], form: UnionForm.unionBoxed)
-	expectForm(p, name: "Single", payloads: TypeIDList from [level], form: UnionForm.unionBoxed)
 	expectForm(p, name: "Owner", payloads: TypeIDList from [full, record], form: UnionForm.unionBoxed)
 	expectForm(p, name: "Nested", payloads: TypeIDList from [full, inner, none], form: UnionForm.unionBoxed)
 	expectForm(p, name: nestedAliasName("Mailbox", name: "Message"), payloads: TypeIDList from [full, double], form: UnionForm.unionBoxed)
@@ -153,9 +149,42 @@ test 'the spare words below a wide integer end at the least word of 32 bits, wha
 	let far = rangeFrom(p, low: 3000000000, high: 9223372036854775807)
 	expectForm(p, name: "One", payloads: TypeIDList from [last, none], form: UnionForm.unionNiche)
 	expectForm(p, name: "OneMore", payloads: TypeIDList from [last, none, none], form: UnionForm.unionPair)
-	expectForm(p, name: "Two", payloads: TypeIDList from [two, none, none], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Two", payloads: TypeIDList from [two, none, none], form: UnionForm.unionNiche)
 	expectForm(p, name: "TwoMore", payloads: TypeIDList from [two, none, none, none], form: UnionForm.unionPair)
 	expectForm(p, name: "Least", payloads: TypeIDList from [least, none], form: UnionForm.unionPair)
 	expectForm(p, name: "Far", payloads: TypeIDList from [far, none], form: UnionForm.unionPair)
 	expectForm(p, name: "Wide", payloads: TypeIDList from [full, none], form: UnionForm.unionPair)
 end 'the spare words below a wide integer end at the least word of 32 bits, whatever the count of empty cases'
+
+typealias PayloadLists = Array with TypeIDList
+
+// expectForms is expectForm of a union for each of the lists of payloads in unions, named name and its place among them.
+function expectForms(mutates p Project, name String, unions PayloadLists, form UnionForm)
+	for (i, payloads) in unions.enumerated() 'unions'
+		expectForm(p, name: "{name}{i}", payloads: payloads.clone(), form: form)
+	end 'unions'
+end 'expectForms'
+
+test 'a union of one number whose bytes have a spare pattern for each other case is that number'
+	var p = moduleProject("holding")
+	let none = noType
+	let level = rangeFrom(p, low: 0, high: 1000)
+	let two = rangeFrom(p, low: 0, high: 253)
+	let one = rangeFrom(p, low: 0, high: 254)
+	let digit = rangeFrom(p, low: 1, high: 255)
+	let below = rangeFrom(p, low: 2, high: 255)
+	let signed = rangeFrom(p, low: -5, high: 5)
+	let word = rangeFrom(p, low: 0, high: 4294967295)
+	let whole = rangeFrom(p, low: 0, high: 9223372036854775807)
+	let float32 = p.builtins.fullRangeFloat32Ty
+	let exit = p.builtins.exitCodeTy
+	let spared = PayloadLists from [TypeIDList from [level, none, none], [none, signed, none, none], [none, none, p.builtins.boolTy], [none, whole, none, none], [none, none, none, none, none, none, none, none, level], [two, none, none], [below, none, none]]
+	expectForms(p, name: "Spared", unions: spared, form: UnionForm.unionNiche)
+	// One pattern too few, or none: a byte to 254, one from 1, a full word of four bytes, a float32, and a range that a
+	// target fills.
+	let boxed = PayloadLists from [TypeIDList from [one, none, none], [digit, none, none], [word, none, none], [float32, none, none], [exit, none, none]]
+	expectForms(p, name: "Boxed", unions: boxed, form: UnionForm.unionBoxed)
+	// A union of one case is its number, whatever the number.
+	let alone = PayloadLists from [TypeIDList from [level], [exit], [float32], [p.builtins.fullRangeIntTy], [p.builtins.fullRangeFloatTy]]
+	expectForms(p, name: "Alone", unions: alone, form: UnionForm.unionNiche)
+end 'a union of one number whose bytes have a spare pattern for each other case is that number'

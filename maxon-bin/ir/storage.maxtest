@@ -50,7 +50,7 @@ function documentedContents(ms ast.ModuleState, p ast.Project, t ast.TypeID) ret
 end 'documentedContents'
 
 // documentedScalar is the least of 1, 2, 4 and 8 bytes that hold every value of the scalar t, at their own alignment. A union held as its
-// payload takes the payload's, and twice as many where they have no pattern to spare for its other case.
+// payload takes the payload's, and twice as many where it has one case without a payload and they have no pattern to spare for it.
 function documentedScalar(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns DocumentedRoom
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy then return (1, 1)
@@ -61,9 +61,9 @@ function documentedScalar(ms ast.ModuleState, p ast.Project, t ast.TypeID) retur
 	end 'range'
 	if kind != ast.TypeKind.unionTy then return (documentedWord, documentedWord)
 	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) then return (1, 1)
-	let payload = nichePayload(ms.types, reads: p.types, owner: t, caseIndex: payloadCase(ms.types, reads: p.types, t: t))
+	let payload = carriedType(ms.types, reads: p.types, t: t)
 	let (bytes, alignment) = documentedScalar(ms, p: p, t: payload)
-	if documentedSpares(ms, p: p, t: payload) then return (bytes, alignment)
+	if ast.emptyCaseCount(ms.types, reads: p.types, t: t) != 1 or documentedSpares(ms, p: p, t: payload) then return (bytes, alignment)
 	return (try 2 * bytes otherwise panic("a scalar past memory"), alignment)
 end 'documentedScalar'
 
@@ -188,11 +188,11 @@ end 'expectHeld'
 // is the index of the case where the bytes of the payload have no pattern to spare, and the greatest number they hold where a range's least
 // is the least they hold.
 function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Word
-	let payload = nichePayload(ms.types, reads: p.types, owner: t, caseIndex: payloadCase(ms.types, reads: p.types, t: t))
+	let payload = carriedType(ms.types, reads: p.types, t: t)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
 	if kind == ast.TypeKind.primBool then return 2
 	if kind == ast.TypeKind.enumTy then return ast.typeEntry(ms.types, reads: p.types, t: payload).cases.count() as Word
-	if (kind == ast.TypeKind.intRange or kind == ast.TypeKind.float32Range) and laysNarrow(p) and not documentedSpares(ms, p: p, t: payload) then return wordAt(emptyCase(ms.types, reads: p.types, t: t))
+	if (kind == ast.TypeKind.intRange or kind == ast.TypeKind.float32Range) and laysNarrow(p) and not documentedSpares(ms, p: p, t: payload) then return wordAt(ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0))
 	if kind == ast.TypeKind.float32Range then return -1
 	if kind != ast.TypeKind.intRange then return 0
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: payload)
@@ -206,17 +206,28 @@ function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) retur
 	return entry.minVal.sub(ast.I128.one()).toSigned() as Word
 end 'documentedMarker'
 
-// expectSpare holds the word that stands for the empty case of a union held as its payload, where it is one word.
+// expectSpare holds the words that stand for the cases without a payload of a union held as its payload, where each is one word: the
+// first is documentedMarker, and each next one the word past it for a bool or an enum, and below it otherwise.
 function expectSpare(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
 	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) or ast.heldAsString(ms.types, reads: p.types, t: t) then return
+	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
+	if empties == 0 then return
 	let layout = emittedLayoutOf(ms, p: p, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
 	let want = documentedMarker(ms, p: p, t: t)
 	if layout.kind != ast.StorageKind.cases 'spared'
 		let word = try layout.spareWord() otherwise panic("{name}: a union held as its payload with no spare pattern")
 		if word as Word != want then panic("{name}: the spare pattern of its layout is {word}, not the {want} documented")
 	end 'spared'
-	let marker = emptyMarker(p, tt: ms.types, t: t)
-	if marker != want then panic("{name}: its empty marker is {marker}, not the {want} documented")
+	let payload = carriedType(ms.types, reads: p.types, t: t)
+	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
+	let upward = kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy
+	var next = want
+	for i in 0 upto empties 'empties'
+		let caseIndex = ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: i)
+		let marker = emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex)
+		if marker != next then panic("{name}: the empty word of case {caseIndex} is {marker}, not the {next} documented")
+		next = (try next + 1 otherwise panic("a word past a word")) if upward else try next - 1 otherwise panic("a word past a word")
+	end 'empties'
 end 'expectSpare'
 
 // expectPlaces holds the places that a holder of a slot it may not write reads.
@@ -297,7 +308,7 @@ function told(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns S
 	let element = ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: t)
 	var text = "{ast.emittedStride(p, tt: ms.types, t: t, holding: form)}{" dropped" if holderDrops(ms.types, reads: p.types, t: t) else ""}"
 	text = "{text}; element {ast.emittedStride(p, tt: ms.types, t: t, holding: element)}{"" if plainElementBytes(p, tt: ms.types, t: t) > 0 else " copied alone"}"
-	if ast.heldAsPayload(ms.types, reads: p.types, t: t) and not ast.heldAsString(ms.types, reads: p.types, t: t) then text = "{text}; empty {emptyMarker(p, tt: ms.types, t: t)}"
+	if ast.heldAsPayload(ms.types, reads: p.types, t: t) and not ast.heldAsString(ms.types, reads: p.types, t: t) then text = "{text}; empty {emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0))}"
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.record 'fields'
 		text = "{text}; fields"

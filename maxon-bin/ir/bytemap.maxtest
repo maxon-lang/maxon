@@ -251,3 +251,40 @@ test 'a closure that is lent a record holds the address of its words'
 	let map = captureMap(p, tt: tt, captured: ast.TypeIDList from [pair], given: boxOf(p, box: ast.BodyBox.closure, held: held), purpose: ast.LayoutPurpose.current)
 	expectMap("a lent record", map: map, bytes: 40, want: ast.StringList from ["24+8 the address of a record's words"])
 end 'a closure that is lent a record holds the address of its words'
+
+// plainPlace is a place of an integer from low to high.
+function plainPlace(low Word, high Word) returns Place
+	return boundedPlace(PlaceKind.placeNumber, at: 0, low: low, high: high, ty: ast.noType)
+end 'plainPlace'
+
+// sparedPlace is plainPlace whose union has empty cases, held as the words from least to most.
+function sparedPlace(low Word, high Word, least Word, most Word) returns Place
+	var place = plainPlace(low, high: high)
+	place.admitSpares(least, most: most)
+	return place
+end 'sparedPlace'
+
+test 'a run of spare words joins the bounds it adjoins and stays apart from those it does not'
+	// The bounds of a place, its run of spare words, what it then says it holds, words it admits and words it refuses.
+	let rows = [(0 as Word, 1000 as Word, 65534 as Word, 65535 as Word, "an integer from 0 to 1000 or 65534 to 65535", [0 as Word, 1000, 65534, 65535], [1001 as Word, 65533, 65536, 0 - 1]), (0 as Word, 250 as Word, 251 as Word, 255 as Word, "an integer from 0 to 255", [0 as Word, 251, 255], [256 as Word, 0 - 1]), (10 as Word, 20 as Word, 7 as Word, 9 as Word, "an integer from 7 to 20", [7 as Word, 9, 20], [6 as Word, 21]), (100 as Word, 200 as Word, 10 as Word, 12 as Word, "an integer from 100 to 200 or 10 to 12", [10 as Word, 12, 100], [9 as Word, 13, 99])]
+	for (low, high, least, most, text, admitted, refused) in rows 'rows'
+		let place = sparedPlace(low, high: high, least: least, most: most)
+		if place.valueText() != text then panic("the place holds {place.valueText()}, not {text}")
+		for n in admitted 'admitted'
+			if not place.admits(n) then panic("{text}: {n} is refused")
+		end 'admitted'
+		for n in refused 'refused'
+			if place.admits(n) then panic("{text}: {n} is admitted")
+		end 'refused'
+	end 'rows'
+end 'a run of spare words joins the bounds it adjoins and stays apart from those it does not'
+
+test 'a place lies within another only where the other admits its whole run of spare words'
+	let spared = sparedPlace(0, high: 1000, least: 65533, most: 65535)
+	if not spared.liesWithin(plainPlace(0, high: 65535)) then panic("a place whose words are all bounds of the other does not lie within it")
+	if not spared.liesWithin(sparedPlace(0, high: 2000, least: 65533, most: 65535)) then panic("a place does not lie within one with wider bounds and the same spares")
+	if not plainPlace(0, high: 1000).liesWithin(spared) then panic("a place without spares does not lie within one with them and its bounds")
+	if spared.liesWithin(plainPlace(0, high: 1000)) then panic("a place with spares lies within one that admits none of them")
+	if spared.liesWithin(sparedPlace(0, high: 1000, least: 65534, most: 65535)) then panic("a place lies within one that refuses the first of its spares")
+	if spared.liesWithin(sparedPlace(0, high: 1000, least: 65533, most: 65534)) then panic("a place lies within one that refuses the last of its spares")
+end 'a place lies within another only where the other admits its whole run of spare words'

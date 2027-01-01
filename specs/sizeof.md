@@ -1305,7 +1305,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-a-union-of-numbers-of-any-count-of-cases -->
-A union whose cases each carry at most one number, one of them wider than four bytes, is the number and then the case's index, 16 bytes at a multiple of 8, whatever its count of cases, unless its one number has spare patterns below its values for every empty case. The second line is a record of each and a `bool`.
+A union whose cases each carry at most one number, one of them wider than four bytes, is the number and then the case's index, 16 bytes at a multiple of 8, whatever its count of cases, unless it has one number, whose bytes have spare patterns for every empty case. The second line is a record of each and a `bool`.
 ```maxon
 typealias Level = int(0 to 1000)
 
@@ -1350,7 +1350,7 @@ union Wide
 	big(n Total)
 end 'Wide'
 
-// An integer whose spare patterns hold every empty case, and numbers of at most four bytes, are a box beside two empty cases.
+// A number whose bytes have a spare pattern for each empty case is that number alone.
 union Spared
 	some(v Whole)
 	missing
@@ -1383,7 +1383,7 @@ end 'main'
 0
 ```
 ```stdout
-16 16 16 16 16 8 8
+16 16 16 8 16 8 2
 24 16
 ```
 
@@ -1727,4 +1727,148 @@ end 'main'
 1 4 2 1 4
 8 24
 8 4 4
+```
+
+<!-- test: sizeof-of-a-union-of-one-number-and-empty-cases-is-the-number-s -->
+A union of any count of cases, one of which carries a number whose bytes have a spare pattern for each of the others, takes the number's bytes: one of an integer to 1000, of a signed byte, of a `bool`, of an enum, of an integer of 8 bytes and of one whose least value leaves as many patterns as there are empty cases. With one pattern too few it is a box, whose address is 8 bytes: `ExitCode` fills its bytes on Windows, so the union is a box on every target. A union of one case takes its number's bytes. The last line is records of such unions.
+```maxon
+typealias Level = int(0 to 1000)
+
+typealias Step = int(-5 to 5)
+
+typealias Digit = int(1 to 255)
+
+typealias AboveFive = int(5 to 255)
+
+typealias Whole = int(0 to i64.max)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Total = int(0 to u64.max)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Levels
+	value(n Level)
+	missing
+	unknown
+end 'Levels'
+
+union Steps
+	left
+	step(d Step)
+	right
+end 'Steps'
+
+union Flags
+	off
+	broken
+	on(b bool)
+end 'Flags'
+
+union Colors
+	solid(c Color)
+	none
+	mixed
+end 'Colors'
+
+union Wholes
+	whole(n Whole)
+	none
+	blank
+end 'Wholes'
+
+union Exits
+	code(c ExitCode)
+	none
+	blank
+end 'Exits'
+
+union Digits
+	digit(n Digit)
+	none
+	blank
+end 'Digits'
+
+union Fives
+	five(n AboveFive)
+	f0
+	f1
+	f2
+	f3
+	f4
+end 'Fives'
+
+union Words
+	word(n Word32)
+	none
+	blank
+end 'Words'
+
+union Shares
+	share(r Share)
+	none
+	blank
+end 'Shares'
+
+union OneLevel
+	only(n Level)
+end 'OneLevel'
+
+union OneExit
+	code(c ExitCode)
+end 'OneExit'
+
+union OneShare
+	share(r Share)
+end 'OneShare'
+
+union OneReal
+	real(x Real)
+end 'OneReal'
+
+union OneTotal
+	total(n Total)
+end 'OneTotal'
+
+type BesideLevels
+	export var a as Levels
+	export var b as bool
+end 'BesideLevels'
+
+type BesideSteps
+	export var a as Steps
+	export var b as Flags
+	export var c as Colors
+end 'BesideSteps'
+
+type BesideWholes
+	export var a as Wholes
+	export var b as bool
+end 'BesideWholes'
+
+function main() returns ExitCode
+	print("{sizeof(Levels)} {sizeof(Steps)} {sizeof(Flags)} {sizeof(Colors)} {sizeof(Wholes)} {sizeof(Fives)}\n")
+	print("{sizeof(Exits)} {sizeof(Digits)} {sizeof(Words)} {sizeof(Shares)}\n")
+	print("{sizeof(OneLevel)} {sizeof(OneExit)} {sizeof(OneShare)} {sizeof(OneReal)} {sizeof(OneTotal)}\n")
+	print("{sizeof(BesideLevels)} {sizeof(BesideSteps)} {sizeof(BesideWholes)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 1 1 1 8 1
+8 8 8 8
+2 4 4 8 8
+4 3 16
 ```

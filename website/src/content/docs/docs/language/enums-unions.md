@@ -739,9 +739,20 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 
 A union with no payload is its case's number, held as an enum is. A union of two cases, one that carries a value and
 one that carries nothing, holds the value itself, with no box, where the value is a record, an array, a `String`, an
-enum, a `bool` or a number (an integer, a float or a `bits(n)` pattern), among others, so a number beside a case with no
+enum, a `bool` or a number (an integer, a float or a `bits(n)` pattern), among others, so a number beside one case with no
 payload is never in a box. A range that differs by target, as `ExitCode`'s does, counts by its bounds over every target,
 so the form is the same on every target.
+
+A union of one case that carries a number (an integer, a `bits(n)` pattern, a `bool`, an enum or a float) and of no other
+case is that number. One with two or more cases that carry nothing beside it is that number too, with no box, where the
+number's bytes have a pattern that no value of it has for each of those cases. The patterns run on from the one that stands
+for a single empty case, away from the values, and the cases take them in the order they are declared. So
+`value(n Level) / missing / unknown` over `int(0 to 1000)` takes 2 bytes, `missing` being 65535 and `unknown` 65534; the
+empty cases of a union over a `bool` are 2 and 3, over an enum of three cases 3 and 4, and over `int(-5 to 5)` -6 and -7.
+An `int(1 to 255)` has one pattern, 0, so a union over it beside two empty cases is a box, as is one over an
+`int(0 to u32.max)`, an `ExitCode` or a `float32`, which have none. An integer of 8 bytes has its patterns below its least
+value, which run on below 0, where its upper bound is at most `i64.max`, its lower bound at most 2147483647 and the last
+pattern used at least -2147483648.
 
 A pattern that no value of the type has stands for the empty case, as in `NextTask` above, so a union over
 `int(i32.min to 0)` takes 4 bytes. Where the value's bytes have no such pattern (a range that fills them, such as
@@ -762,8 +773,9 @@ one whose lower bound is less than that many above -2147483648. So `value(n Leve
 `some(n int(0 to u64.max)) / missing / unknown` take 16 bytes and no box.
 
 This holds wherever the value is: a variable, a parameter, a result, an element, a field, a tuple, a capture, a
-message or a `Map` value. A thrown one is in a box while it is thrown, one shared value of the program's data for a case
-with no payload.
+message or a `Map` value. A thrown one of two words is in a box while it is thrown, one shared value of the program's data
+for a case with no payload. A thrown one that is its number is thrown with no allocation, but for a union of one case whose
+number fills 8 bytes (a `float`, a `bits(64)`, an `int(0 to u64.max)`), which is in a box while it is thrown.
 
 Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a

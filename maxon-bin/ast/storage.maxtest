@@ -305,6 +305,27 @@ test 'a range takes the bytes, the extension and the spare pattern that the desi
 	table.assertEqStr(across(laid, names: "everyCount everySigned", say: saidNarrow), expected: "everyCount 8 by 8 unsigned spare none, everySigned 8 by 8 signed spare none", label: "the widest ranges")
 end 'a range takes the bytes, the extension and the spare pattern that the design gives its bounds'
 
+// saidSpares is how many spare patterns the narrow layout of a scalar has, the first and the last of them, and the side of
+// them that the values lie on.
+function saidSpares(mutates laid LaidTypes, name String) returns String
+	let layout = laid.word(name, purpose: LayoutPurpose.proposed)
+	if layout.spareCount == 0 then return "none"
+	let patterns = layout.spares(layout.spareCount)
+	let side = "above" if patterns.valuesAbove else "below"
+	return "{patterns.count} from {patterns.word(0)} to {patterns.word(table.predecessor(patterns.count))} {side}"
+end 'saidSpares'
+
+test 'the spare patterns of a scalar run from its spare word away from its values'
+	var laid = LaidTypes.make()
+	let rows = [(0, 1000, "64535 from 65535 to 1001 below"), (-5, 5, "123 from -6 to -128 above"), (1, 255, "1 from 0 to 0 above"), (5, 255, "5 from 4 to 0 above"), (0, 253, "2 from 255 to 254 below"), (0, 254, "1 from 255 to 255 below"), (0, 255, "none"), (0, 4294967295, "none"), (0, 9223372036854775807, "2147483648 from -1 to -2147483648 above"), (5, 9223372036854775807, "2147483653 from 4 to -2147483648 above"), (-2147483646, 9223372036854775807, "2 from -2147483647 to -2147483648 above"), (3000000000, 9223372036854775807, "none")]
+	for (low, high, want) in rows 'rows'
+		laid.addRange("range", low: I128.fromInt(low), high: I128.fromInt(high))
+		table.assertEqStr(saidSpares(laid, name: "range"), expected: want, label: "{low} to {high}")
+	end 'rows'
+	laid.addEnums([3, 256])
+	table.assertEqStr(across(laid, names: "bool of3 of256 float32 float", say: saidSpares), expected: "bool 254 from 2 to 255 below, of3 253 from 3 to 255 below, of256 none, float32 none, float none", label: "the other scalars")
+end 'the spare patterns of a scalar run from its spare word away from its values'
+
 test 'a bool is one byte of the language and of the narrow layout, and a word in the layout of whole words'
 	var laid = LaidTypes.make()
 	table.assertEqStr(bytesForEach(laid, name: "bool"), expected: "1 8 1 1", label: "a bool for the language, in whole words, in the narrow layouts and by their measure")

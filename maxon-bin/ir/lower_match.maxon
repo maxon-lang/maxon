@@ -59,7 +59,12 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		if casePoint != ast.noPoint then dispatch = l.b.newBlock()
 		if ast.matchArmIsDefault(p.moduleAt(l.mi).tree, id: arm) or (last and closedSubject(p, ms: ms, st: st)) 'default'
 			goTo(l, target: dispatch)
-		end 'default' else 'patterns'
+		end 'default' else if namesEveryEmptyCase(l, p: p, ms: ms, st: st, patterns: patternsRef) 'empties'
+			// The arm's cases are all those that the payload's word is not, which one test of the carrier tells.
+			let applied = applyType(l, p: p, ms: ms, t: st)
+			let carries = carrierTest(l, p: p, ms: ms, t: applied, v: subject)
+			l.b.terminate(l.cur, t: newBranch(carries, ifTrue: next, ifFalse: dispatch))
+		end 'empties' else 'patterns'
 			for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'each'
 				testPattern(l, p: p, ms: ms, pat: p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID, st: st, overSelf: overSelf, subject: subject, body: dispatch)
 			end 'each'
@@ -121,6 +126,30 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	if result == noSlot then return konst(l, value: 0 as Word)
 	return fetch(l, slot: slotIndex(result))
 end 'lowerMatch'
+
+// casePatternTest is 1 where v, the subject of a match of the type st, is the case or the enum value at caseIndex.
+function casePatternTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count) returns Reg
+	let applied = applyType(l, p: p, ms: ms, t: t)
+	if ast.typeKind(ms.types, reads: p.types, t: applied) == ast.TypeKind.unionTy then return caseTest(l, p: p, ms: ms, t: applied, v: v, caseIndex: caseIndex)
+	return compareWith(l, op: CmpOp.cmpEq, a: v, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
+end 'casePatternTest'
+
+// namesEveryEmptyCase is whether the patterns are the two or more cases without a payload of a union held as its payload's
+// number, all of them and nothing else.
+function namesEveryEmptyCase(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, st ast.TypeID, patterns diag.U32) returns bool
+	let applied = applyType(l, p: p, ms: ms, t: st)
+	if ast.typeKind(ms.types, reads: p.types, t: applied) != ast.TypeKind.unionTy then return false
+	if ast.unionForm(ms.types, reads: p.types, t: applied) != ast.UnionForm.unionNiche then return false
+	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: applied)
+	if empties < 2 or p.moduleAt(l.mi).tree.listLen(patterns) != empties then return false
+	for i in 0 upto empties 'patterns'
+		let pat = p.moduleAt(l.mi).tree.listAt(patterns, index: i) as ast.NodeID
+		if ast.patternForm(p.moduleAt(l.mi).tree, id: pat) != ast.PatternKind.patCase then return false
+		if payloadsOf(ms.types, reads: p.types, owner: applied, caseIndex: patternInfoAt(p, module: l.module, node: pat).caseIdx) > 0 then return false
+	end 'patterns'
+	// The checker refuses a case that a match names twice (E3006), so as many empty cases as the union has are each of them.
+	return true
+end 'namesEveryEmptyCase'
 
 // closedSubject is whether a match on a value of type st that has no default arm names every value st can hold, which the
 // checker holds an enum, a union and a bool to: its last arm then takes what no arm before it took, untested.
@@ -217,8 +246,7 @@ function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let form = ast.patternForm(p.moduleAt(l.mi).tree, id: pat)
 	let domain = try ast.matchDomainOf(ms.types, reads: p.types, t: st) otherwise panic("ir: a match over a subject that takes no patterns is lowered")
 	if form == ast.PatternKind.patCase 'case'
-		let scrutinee = caseIndexOf(l, p: p, ms: ms, t: st, v: subject)
-		let cmp = compareWith(l, op: CmpOp.cmpEq, a: scrutinee, value: try patternInfoAt(p, module: l.module, node: pat).caseIdx as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
+		let cmp = casePatternTest(l, p: p, ms: ms, t: st, v: subject, caseIndex: patternInfoAt(p, module: l.module, node: pat).caseIdx)
 		l.b.terminate(l.cur, t: newBranch(cmp, ifTrue: body, ifFalse: fail))
 	end 'case' else if form == ast.PatternKind.patLiteral 'literal'
 		testLiteral(l, p: p, ms: ms, pat: pat, domain: domain, st: st, overSelf: overSelf, subject: subject, body: body, fail: fail)

@@ -210,9 +210,9 @@ end 'addDatum'
 // DatumValue is the value of a constant expression, before it has a place in a box.
 union DatumValue
 	whole(w DatumWord)
-	// noPayload is the case without a payload of a union held as its payload's number (ast.UnionForm.unionNiche), whose
-	// bytes are those that the layout of its place gives it.
-	noPayload
+	// noPayload is a case without a payload of a union held as its payload's number (ast.UnionForm.unionNiche), the
+	// ordinal-th of them in declaration order (ast.emptyOrdinal), whose bytes are those that the layout of its place gives it.
+	noPayload(ordinal Count)
 end 'DatumValue'
 
 typealias DatumValueList = Array with DatumValue
@@ -502,7 +502,7 @@ end 'scalarValue'
 function wholeWord(v DatumValue) returns DatumWord
 	return match v 'value'
 		whole(w) gives w.clone()
-		noPayload gives panic("ir: the empty case of a union held as a number, where no number is")
+		noPayload(_) gives panic("ir: the empty case of a union held as a number, where no number is")
 	end 'value'
 end 'wholeWord'
 
@@ -682,12 +682,12 @@ function placeScalar(p ast.Project, ms ast.ModuleState, mutates parts BoxParts, 
 	end 'kind'
 end 'placeScalar'
 
-// numberIn is the number that v is where layout lays out its place: its own, or the spare pattern that stands for the empty
-// case.
+// numberIn is the number that v is where layout lays out its place: its own, or the spare pattern that stands for its case
+// without a payload.
 function numberIn(layout ast.StorageLayout, v DatumValue) returns DatumWord
 	let value = match v 'value'
 		whole(w) gives numberOf(w)
-		noPayload gives (try layout.spareWord() otherwise panic("ir: the empty case of a union in a place with no spare pattern")) as Word
+		noPayload(ordinal) gives layout.spares(table.successor(ordinal)).word(ordinal) as Word
 	end 'value'
 	return DatumWord.number(value, bytes: layout.bytes, signed: layout.signed)
 end 'numberIn'
@@ -702,16 +702,18 @@ function imageIn(p ast.Project, ms ast.ModuleState, t ast.TypeID, layout ast.Sto
 	let image = try ast.caseImage(ms.types, reads: p.types, t: t, layout: layout, target: p.layoutTarget()) otherwise panic("ir: a constant in a place of a union held in a box")
 	let value = match v 'value'
 		whole(w) gives image.carried(numberOf(w) as FullRangeInt) as Word
-		noPayload gives wordAt(emptyCase(ms.types, reads: p.types, t: t))
+		noPayload(_) gives wordAt(ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0))
 	end 'value'
 	return DatumWord.number(value, bytes: layout.bytes, signed: false)
 end 'imageIn'
 
 // datumUnionValue is the value of the case caseIndex of the union t held in no box (ast.UnionForm): its case index, the
-// payload of the case that carries one, or the other case, which the empty word of the String or the null form stands for, or
-// the spare pattern of a number (DatumValue.noPayload); or, for a union held as a tagged word, its key added to the
+// payload of the case that carries one, or a case without one, which the empty word of the String or the null form stands
+// for, or a spare pattern of a number (DatumValue.noPayload); or, for a union held as a tagged word, its key added to the
 // payload's box, and for one held as a number and its case's word, the two words.
 function datumUnionValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns DatumValue
+	// A constant array asks the union's form and its cases once for each of its elements.
+	ast.rememberUnion(ms.types, reads: p.types, t: t)
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionTagged gives datumTaggedValue(b, p: p, ms: ms, caseIndex: caseIndex, values: values)
 		unionNiche or
@@ -723,15 +725,15 @@ function datumUnionValue(mutates b DatumBuild, p ast.Project, mutates ms ast.Mod
 	end 'form'
 end 'datumUnionValue'
 
-// datumNicheValue is the value of a case of the union t held as its payload (ast.heldAsPayload): the payload, or the other
-// case.
+// datumNicheValue is the value of a case of the union t held as its payload (ast.heldAsPayload): the payload, or a case
+// without one.
 function datumNicheValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns DatumValue
-	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) 'payload'
+	if caseIndex == ast.carrierCase(ms.types, reads: p.types, t: t) 'payload'
 		let payload = try values.get(0) otherwise panic("ir: a payload case without its payload")
 		return datumValue(b, p: p, ms: ms, module: payload.module, e: payload.node)
 	end 'payload'
 	if values.count() > 0 then panic("ir: a case of a union held in no box that carries a payload and is not its payload case")
-	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionNiche then return DatumValue.noPayload
+	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionNiche then return DatumValue.noPayload(ast.emptyOrdinal(ms.types, reads: p.types, t: t, caseIndex: caseIndex))
 	return DatumValue.whole(emptyCaseWord(p, tt: ms.types, t: t, caseIndex: caseIndex))
 end 'datumNicheValue'
 
@@ -758,7 +760,7 @@ end 'datumTaggedValue'
 // as the part that says what it holds.
 function emptyCaseWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID, caseIndex Count) returns DatumWord
 	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
-		unionNull gives DatumWord.make(DatumPart.nullNiche, value: emptyMarker(p, tt: tt, t: t))
+		unionNull gives DatumWord.make(DatumPart.nullNiche, value: emptyWord(p, tt: tt, t: t, caseIndex: caseIndex))
 		unionString gives DatumWord.make(DatumPart.stringNiche, value: 0 as Word)
 		unionPair gives DatumWord.pairOf(0 as Word, caseIndex: caseIndex)
 		unionBoxed or
@@ -808,8 +810,8 @@ export function emptyErrorDatum(p ast.Project, mutates tt ast.TypeSlot, t ast.Ty
 		unionTagged gives panic("ir: an error of no box of its own has no box of the data")
 	end 'form'
 	if form == ast.UnionForm.unionPair then return errorTableDatum(p, tt: tt, t: t, symbol: symbol, bytes: bytes)
-	let empty = try emptyCasesOf(tt, reads: p.types, owner: t).get(0) otherwise panic("ir: a thrown error with no case without a payload has no box of the data")
-	var word = emptyCaseWord(p, tt: tt, t: t, caseIndex: empty)
+	if ast.emptyCaseCount(tt, reads: p.types, t: t) == 0 then panic("ir: a thrown error with no case without a payload has no box of the data")
+	var word = emptyCaseWord(p, tt: tt, t: t, caseIndex: ast.emptyCaseAt(tt, reads: p.types, t: t, ordinal: 0))
 	word.bytes = bytes
 	return oneWordDatum(symbol, word: word, bytes: bytes)
 end 'emptyErrorDatum'

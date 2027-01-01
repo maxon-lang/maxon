@@ -399,6 +399,8 @@ type DebugTypes
 	// each case a field at the offset caseWord gives, typed by its payload.
 	function describeCases(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String, kind mxdbg.MxdbgIndex)
 		let t = typeOfRef(ref)
+		// Each case's word is asked for, which asks the union's form and its cases.
+		ast.rememberUnion(ms.types, reads: p.types, t: t)
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
 		let cases = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
 		let form = ast.formKind(ms.types, reads: p.types, t: t)
@@ -604,18 +606,16 @@ let offsetBytes = 4 as Count
 let wordOffsetModulus = 4294967296 as ir.Word
 
 // caseWord is the offset the debug info gives the case caseIndex of t: its case index, except in a union held as its
-// payload's word, whose case with no payload is at its empty marker (markerOffset). One held as String words is told by the
+// payload's word, whose cases with no payload are each at their empty word (markerOffset). One held as String words is told by the
 // String niche. One held as a number and its case's word has each case at that word, and one held as a tagged word each
 // case at its key. bytes and signed are how the union is read.
 function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.MxdbgIndex, caseIndex Count, bytes Count, signed bool) returns Count
 	if kind == mxdbg.MxdbgTypeKindUnionTagged then return ast.taggedKeyOf(caseIndex)
 	if kind == mxdbg.MxdbgTypeKindUnionPair then return ir.pairCaseWord(caseIndex)
-	if kind != mxdbg.MxdbgTypeKindUnionWord or caseIndex != ir.emptyCase(ms.types, reads: p.types, t: t) 'index'
-		return caseIndex
-	end 'index'
+	if kind != mxdbg.MxdbgTypeKindUnionWord or ir.payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) > 0 then return caseIndex
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionNiche or
-		unionNull gives markerOffset(ir.emptyMarker(p, tt: ms.types, t: t), bytes: bytes, signed: signed)
+		unionNull gives markerOffset(ir.emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex), bytes: bytes, signed: signed)
 		unionBoxed or
 		unionCases or
 		unionString or

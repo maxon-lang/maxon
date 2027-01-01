@@ -196,8 +196,8 @@ end 'boxedTag'
 function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionCases gives v
-		unionNiche or
-		unionNull gives markerTag(l, p: p, ms: ms, t: t, word: v, marker: emptyMarker(p, tt: ms.types, t: t))
+		unionNiche gives numberTag(l, p: p, ms: ms, t: t, v: v)
+		unionNull gives markerTag(l, p: p, ms: ms, t: t, word: v, marker: emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0)))
 		unionString gives nicheTag(l, p: p, ms: ms, t: t, v: v)
 		unionPair gives pairTag(l, v: v)
 		unionBoxed gives boxedTag(l, t: t, v: v)
@@ -216,7 +216,7 @@ end 'taggedTag'
 // nicheTag is the tag of v, a union held as its payload's String words: the empty case where v is the String niche.
 function nicheTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	let niche = isEmptyCase(l, p: p, ms: ms, t: t, v: v)
-	if emptyCase(ms.types, reads: p.types, t: t) == 1 then return niche
+	if ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0) == 1 then return niche
 	let tag = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newNot(tag, src: niche))
 	return tag
@@ -233,9 +233,85 @@ end 'pairTag'
 // the other where not.
 function markerTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, word Reg, marker Word) returns Reg
 	var test = CmpOp.cmpNe
-	if emptyCase(ms.types, reads: p.types, t: t) == 1 then test = CmpOp.cmpEq
+	if ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0) == 1 then test = CmpOp.cmpEq
 	return compareWith(l, op: test, a: word, value: marker, unsigned: false)
 end 'markerTag'
+
+// numberTag is the tag of v, a union held as its payload's number: its one case's index where it has no other; of one case
+// without a payload, whether the word is the one that stands for it; and of more, how far the word lies past the first
+// spare pattern, which is which of those cases it is where that is below their count, and the carrier otherwise.
+function numberTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
+	if empties == 0 then return konst(l, value: 0 as Word)
+	if empties == 1 then return markerTag(l, p: p, ms: ms, t: t, word: v, marker: emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0)))
+	let patterns = severalPatterns(p, tt: ms.types, t: t)
+	let first = konst(l, value: patterns.word(0) as Word)
+	let past = wrappingBin(l, op: BinOp.binSub, a: v if patterns.upward else first, b: first if patterns.upward else v, unsigned: true)
+	let isEmpty = compareWith(l, op: CmpOp.cmpLt, a: past, value: try empties as Word otherwise panic("ir: a count of cases past a word"), unsigned: true)
+	let carrier = ast.carrierCase(ms.types, reads: p.types, t: t)
+	let emptyIndex = emptyCaseIndex(l, ordinal: past, carrier: carrier, empties: empties)
+	let carrierIndex = konst(l, value: try carrier as Word otherwise panic("ir: a case index is out of range"))
+	let tag = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newSelect(tag, kind: SelectKind.selectWord, cond: isEmpty, ifTrue: emptyIndex, ifFalse: carrierIndex))
+	return tag
+end 'numberTag'
+
+// severalPatterns are the spare patterns of a union t held as its payload's number that has two or more cases without a
+// payload, which its bytes have a pattern for each of.
+function severalPatterns(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns ast.SparePatterns
+	return try ast.emptyPatterns(p, tt: tt, t: t) otherwise panic("ir: a union of two empty cases whose payload has no spare pattern")
+end 'severalPatterns'
+
+// emptyCaseIndex is the index of the case without a payload that ordinal says which of them it is (ast.emptyCaseAt), of a union
+// of empties such cases whose carrier is the case carrier: the ordinal, and one more from the carrier's index on, which is
+// the sign of the carrier's index less 1 less the ordinal.
+function emptyCaseIndex(mutates l Lowerer, ordinal Reg, carrier Count, empties Count) returns Reg
+	if carrier == empties then return ordinal
+	if carrier == 0 then return binConst(l, op: BinOp.binAdd, a: ordinal, value: 1 as Word, unsigned: true)
+	let last = konst(l, value: try (carrier - 1) as Word otherwise panic("ir: a case index is out of range"))
+	let room = wrappingBin(l, op: BinOp.binSub, a: last, b: ordinal, unsigned: true)
+	let past = binConst(l, op: BinOp.binShr, a: room, value: signShift, unsigned: true)
+	return wrappingBin(l, op: BinOp.binAdd, a: ordinal, b: past, unsigned: true)
+end 'emptyCaseIndex'
+
+// signShift is the shift that leaves the sign bit of a word.
+let signShift = 63 as Word
+
+// caseTest is 1 where v, a value of the union t, is its case caseIndex, and 0 where it is not, by one compare of the word
+// where that tells it (comparesWord) and of the tag otherwise.
+function caseTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count) returns Reg
+	if not comparesWord(ms.types, reads: p.types, t: t) 'tag'
+		let tag = unionTag(l, p: p, ms: ms, t: t, v: v)
+		return compareWith(l, op: CmpOp.cmpEq, a: tag, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
+	end 'tag'
+	if payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) == 0 then return compareWith(l, op: CmpOp.cmpEq, a: v, value: emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex), unsigned: false)
+	return carrierTest(l, p: p, ms: ms, t: t, v: v)
+end 'caseTest'
+
+// comparesWord is whether a case of the union t is told by one compare of its word: one held as its payload's number or
+// managed word.
+function comparesWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	return match ast.unionForm(tt, reads: reads, t: t) 'form'
+		unionNiche or
+		unionNull gives true
+		unionBoxed or
+		unionCases or
+		unionString or
+		unionPair or
+		unionTagged gives false
+	end 'form'
+end 'comparesWord'
+
+// carrierTest is 1 where v, a value of the union t held as its payload's number or managed word, is its case that carries the
+// payload, and 0 where it is not: of more cases without one, the values lie all on one side of their spare patterns.
+function carrierTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
+	if empties == 0 then return konst(l, value: 1 as Word)
+	if empties == 1 then return compareWith(l, op: CmpOp.cmpNe, a: v, value: emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0)), unsigned: false)
+	let patterns = severalPatterns(p, tt: ms.types, t: t)
+	if patterns.valuesAbove then return compareWith(l, op: CmpOp.cmpGt, a: v, value: patterns.greatest() as Word, unsigned: false)
+	return compareWith(l, op: CmpOp.cmpLt, a: v, value: patterns.least() as Word, unsigned: false)
+end 'carrierTest'
 
 // dropPending drops the values in flight from index from to index to, newest first.
 function dropPending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, first Count, past Count)
@@ -396,7 +472,7 @@ end 'isEmptyCase'
 // promise cannot: the constant is owned by a copy of it, and such a union has no routine for one.
 function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, written WrittenCase, at ast.NodeID) returns Reg
 	if not errorWrapped(ms.types, reads: p.types, t: t) then return value
-	if not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: t) then return errorBox(l, p: p, ms: ms, value: value, t: t)
+	if ast.emptyCaseCount(ms.types, reads: p.types, t: t) == 0 or not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: t) then return errorBox(l, p: p, ms: ms, value: value, t: t)
 	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionPair then return wrappedPair(l, p: p, ms: ms, value: value, t: t, written: written, at: at)
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: value)
 	let datum = datumReg(l, d: emptyErrorDatum(p, tt: ms.types, t: t))
@@ -417,10 +493,9 @@ function constantOrNewBox(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	return fetch(l, slot: boxes)
 end 'constantOrNewBox'
 
-// wrappedPair is wrappedError of a union held as a number and its case's word: where every case carries a number, a new
-// box, and otherwise the box that the throw's written case says, or that only the value says.
+// wrappedPair is wrappedError of a union held as a number and its case's word, one case of which carries nothing: the box
+// that the throw's written case says, or that only the value says.
 function wrappedPair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, written WrittenCase, at ast.NodeID) returns Reg
-	if emptyCasesOf(ms.types, reads: p.types, owner: t).isEmpty() then return errorBox(l, p: p, ms: ms, value: value, t: t)
 	return match written 'case'
 		written(caseIndex) gives writtenPair(l, p: p, ms: ms, value: value, t: t, caseIndex: caseIndex, at: at)
 		unwritten gives unwrittenPair(l, p: p, ms: ms, value: value, t: t, at: at)
@@ -530,13 +605,19 @@ function unwrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let offset = recordFieldOffset(p, tt: ms.types, owner: errDrop, index: 0)
 	let place = fieldOf(l, p: p, ms: ms, owner: errDrop, index: 0)
 	let held = readField(l, obj: err, offset: offset, kind: kind, place: place)
-	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionPair 'pair'
+	let form = ast.unionForm(ms.types, reads: p.types, t: t)
+	if form == ast.UnionForm.unionPair 'pair'
 		// A pair owns nothing, so its copy is its words, whichever box holds them.
 		let copy = newFormReg(l, form: placedForm(kind, at: place))
 		emitCopy(l, dst: copy, src: held, ty: t)
 		emitDropReg(l, p: p, ms: ms, src: err, ty: errDrop)
 		return copy
 	end 'pair'
+	if form == ast.UnionForm.unionNiche 'number'
+		// The word read is the value, and the box holds nothing more to drop.
+		emitDropReg(l, p: p, ms: ms, src: err, ty: errDrop)
+		return held
+	end 'number'
 	let values = l.b.f.newFormSlot(placedForm(kind, at: place))
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: held)
 	let empty = emptyCaseValue(l, p: p, ms: ms, t: t)

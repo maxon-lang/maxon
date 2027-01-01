@@ -6323,3 +6323,1766 @@ end 'main'
 ```exitcode
 0
 ```
+
+<!-- test: a-union-of-one-number-and-empty-cases-is-stored-without-an-allocation -->
+A union of any count of cases, one of which carries one number whose bytes have a spare pattern for each of the others, is that number alone: storing its values allocates nothing. The case that carries stands first, in the middle or last, over a `bool`, an enum, a signed and an unsigned integer and one of 8 bytes, whose spare words run on below 0; the values at the ends of a range lie beside the patterns; a union of one case is its number whatever the number; and more empty cases than a tagged word has keys change nothing.
+```maxon
+// native-only: heapCounts
+typealias Level = int(0 to 1000)
+
+typealias Step = int(-5 to 5)
+
+typealias Digit = int(1 to 255)
+
+typealias Snug = int(0 to 253)
+
+typealias Whole = int(0 to i64.max)
+
+typealias AboveFive = int(5 to i64.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Tally = int(0 to u64.max)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Leading
+	value(n Level)
+	missing
+	unknown
+end 'Leading'
+
+union Middle
+	low
+	step(d Step)
+	high
+	top
+end 'Middle'
+
+union Trailing
+	no
+	maybe
+	flag(on bool)
+end 'Trailing'
+
+union Tinted
+	plain
+	tint(c Color)
+	clear
+end 'Tinted'
+
+union Counted
+	before
+	count(n Whole)
+	after
+	later
+end 'Counted'
+
+// The words below a number of 8 bytes whose least value is above 0 run through 0 into the words below it.
+union Over
+	e0
+	e1
+	e2
+	e3
+	e4
+	e5
+	e6
+	big(n AboveFive)
+	e7
+	e8
+end 'Over'
+
+union Full
+	zero
+	byte(n Snug)
+	one
+end 'Full'
+
+union Digits
+	digit(d Digit)
+	none
+end 'Digits'
+
+union OneLevel
+	only(n Level)
+end 'OneLevel'
+
+union OneShare
+	share(r Share)
+end 'OneShare'
+
+union OneReal
+	real(x Real)
+end 'OneReal'
+
+union OneTotal
+	total(n Tally)
+end 'OneTotal'
+
+typealias Leadings = Array with Leading
+
+typealias Middles = Array with Middle
+
+typealias Trailings = Array with Trailing
+
+typealias Tinteds = Array with Tinted
+
+typealias Counteds = Array with Counted
+
+typealias Overs = Array with Over
+
+typealias Fulls = Array with Full
+
+typealias Digitses = Array with Digits
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function leading(r Leading) returns String
+	return match r 'kind'
+		value(n) gives "value {n}"
+		missing gives "missing"
+		unknown gives "unknown"
+	end 'kind'
+end 'leading'
+
+function middle(r Middle) returns String
+	return match r 'kind'
+		low gives "low"
+		step(d) gives "step {d}"
+		high gives "high"
+		top gives "top"
+	end 'kind'
+end 'middle'
+
+function trailing(r Trailing) returns String
+	return match r 'kind'
+		no gives "no"
+		maybe gives "maybe"
+		flag(on) gives "flag {on}"
+	end 'kind'
+end 'trailing'
+
+function tinted(r Tinted) returns String
+	return match r 'kind'
+		plain gives "plain"
+		tint(c) gives "tint {c.name}"
+		clear gives "clear"
+	end 'kind'
+end 'tinted'
+
+function counted(r Counted) returns String
+	return match r 'kind'
+		before gives "before"
+		count(n) gives "count {n}"
+		after gives "after"
+		later gives "later"
+	end 'kind'
+end 'counted'
+
+function over(r Over) returns String
+	return match r 'kind'
+		e0 or
+		e1 or
+		e2 or
+		e3 or
+		e4 or
+		e5 or
+		e6 or
+		e7 or
+		e8 gives r.name
+		big(n) gives "big {n}"
+	end 'kind'
+end 'over'
+
+function full(r Full) returns String
+	return match r 'kind'
+		zero gives "zero"
+		byte(n) gives "byte {n}"
+		one gives "one"
+	end 'kind'
+end 'full'
+
+function digits(r Digits) returns String
+	return match r 'kind'
+		digit(d) gives "digit {d}"
+		none gives "none"
+	end 'kind'
+end 'digits'
+
+// Each of these asks only whether the value carries the number.
+function levelOr(r Leading) returns Level
+	return match r 'kind'
+		value(n) gives n
+		missing or
+		unknown gives 0
+	end 'kind'
+end 'levelOr'
+
+function isEmpty(r Middle) returns bool
+	return match r 'kind'
+		low or
+		high or
+		top gives true
+		step(_) gives false
+	end 'kind'
+end 'isEmpty'
+
+function firsts()
+	var a = Leadings.filled(6, value: Leading.missing)
+	var b = Middles.filled(6, value: Middle.low)
+	var c = Trailings.filled(4, value: Trailing.no)
+	var d = Tinteds.filled(3, value: Tinted.plain)
+	let before = HeapStats.threadAllocations()
+	try a.set(0, value: Leading.value(0)) otherwise panic("set")
+	try a.set(1, value: Leading.value(1000)) otherwise panic("set")
+	try a.set(3, value: Leading.unknown) otherwise panic("set")
+	try b.set(1, value: Middle.step(-5)) otherwise panic("set")
+	try b.set(2, value: Middle.step(5)) otherwise panic("set")
+	try b.set(3, value: Middle.high) otherwise panic("set")
+	try b.set(4, value: Middle.top) otherwise panic("set")
+	try c.set(1, value: Trailing.maybe) otherwise panic("set")
+	try c.set(2, value: Trailing.flag(false)) otherwise panic("set")
+	try c.set(3, value: Trailing.flag(true)) otherwise panic("set")
+	try d.set(1, value: Tinted.tint(Color.blue)) otherwise panic("set")
+	try d.set(2, value: Tinted.clear) otherwise panic("set")
+	let made = since(before)
+	print("{made}\n")
+	for each in a 'leadings'
+		print("{each.ordinal} {leading(each)} {levelOr(each)}; ")
+	end 'leadings'
+	print("\n")
+	for each in b 'middles'
+		print("{each.ordinal} {middle(each)} {isEmpty(each)}; ")
+	end 'middles'
+	print("\n")
+	for each in c 'trailings'
+		print("{each.ordinal} {trailing(each)}; ")
+	end 'trailings'
+	print("\n")
+	for each in d 'tinteds'
+		print("{each.ordinal} {tinted(each)} {each}; ")
+	end 'tinteds'
+	print("\n")
+end 'firsts'
+
+function wides()
+	var a = Counteds.filled(5, value: Counted.before)
+	var b = Overs.filled(12, value: Over.e0)
+	let before = HeapStats.threadAllocations()
+	try a.set(0, value: Counted.count(0)) otherwise panic("set")
+	try a.set(1, value: Counted.count(i64.max)) otherwise panic("set")
+	try a.set(3, value: Counted.after) otherwise panic("set")
+	try a.set(4, value: Counted.later) otherwise panic("set")
+	try b.set(1, value: Over.e1) otherwise panic("set")
+	try b.set(2, value: Over.e2) otherwise panic("set")
+	try b.set(3, value: Over.e3) otherwise panic("set")
+	try b.set(4, value: Over.e4) otherwise panic("set")
+	try b.set(5, value: Over.e5) otherwise panic("set")
+	try b.set(6, value: Over.e6) otherwise panic("set")
+	try b.set(7, value: Over.big(5)) otherwise panic("set")
+	try b.set(8, value: Over.e7) otherwise panic("set")
+	try b.set(9, value: Over.e8) otherwise panic("set")
+	try b.set(10, value: Over.big(i64.max)) otherwise panic("set")
+	let made = since(before)
+	print("{made}\n")
+	for each in a 'counteds'
+		print("{each.ordinal} {counted(each)}; ")
+	end 'counteds'
+	print("\n")
+	for each in b 'overs'
+		print("{each.ordinal} {over(each)}; ")
+	end 'overs'
+	print("\n")
+end 'wides'
+
+function edges()
+	var a = Fulls.filled(5, value: Full.zero)
+	var b = Digitses.filled(3, value: Digits.none)
+	let before = HeapStats.threadAllocations()
+	try a.set(1, value: Full.byte(0)) otherwise panic("set")
+	try a.set(2, value: Full.byte(253)) otherwise panic("set")
+	try a.set(3, value: Full.one) otherwise panic("set")
+	try b.set(0, value: Digits.digit(1)) otherwise panic("set")
+	try b.set(1, value: Digits.digit(255)) otherwise panic("set")
+	let made = since(before)
+	print("{made}\n")
+	for each in a 'fulls'
+		print("{each.ordinal} {full(each)}; ")
+	end 'fulls'
+	print("\n")
+	for each in b 'digitses'
+		print("{each.ordinal} {digits(each)}; ")
+	end 'digitses'
+	print("\n")
+end 'edges'
+
+function alone()
+	let before = HeapStats.threadAllocations()
+	let level = OneLevel.only(1000)
+	let share = OneShare.share(-0.5)
+	let real = OneReal.real(-2.5)
+	let total = OneTotal.total(u64.max)
+	let named = try Leading.fromName("unknown") otherwise panic("a case of that name")
+	let made = since(before)
+	match level 'level'
+		only(n) then print("{made} {level.ordinal} {level.name} {n}")
+	end 'level'
+	match share 'share'
+		share(r) then print(" {r}")
+	end 'share'
+	match real 'real'
+		real(x) then print(" {x}")
+	end 'real'
+	match total 'total'
+		total(n) then print(" {n}")
+	end 'total'
+	print(" {leading(named)}\n")
+end 'alone'
+
+function main() returns ExitCode
+	firsts()
+	wides()
+	edges()
+	alone()
+	return 0
+end 'main'
+```
+```stdout
+0
+0 value 0 0; 0 value 1000 1000; 1 missing 0; 2 unknown 0; 1 missing 0; 1 missing 0; 
+0 low true; 1 step -5 false; 1 step 5 false; 2 high true; 3 top true; 0 low true; 
+0 no; 1 maybe; 2 flag false; 2 flag true; 
+0 plain plain; 1 tint blue tint; 2 clear clear; 
+0
+1 count 0; 1 count 9223372036854775807; 0 before; 2 after; 3 later; 
+0 e0; 1 e1; 2 e2; 3 e3; 4 e4; 5 e5; 6 e6; 7 big 5; 8 e7; 9 e8; 7 big 9223372036854775807; 0 e0; 
+0
+0 zero; 1 byte 0; 1 byte 253; 2 one; 0 zero; 
+0 digit 1; 0 digit 255; 1 none; 
+0 0 only 1000 -0.5 -2.5 18446744073709551615 unknown
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-one-number-and-empty-cases-is-held-wherever-a-value-is -->
+Such a union is the same value as a constant of the module and in a constant array, as a variable, a parameter, a result, an element, a field, a map's value, a tuple's element, a capture and a generic argument, and a method that changes its `self` changes it where it lies.
+```maxon
+// native-only: heapCounts
+typealias Level = int(0 to 1000)
+
+typealias Step = int(-5 to 5)
+
+typealias Whole = int(0 to i64.max)
+
+typealias Key = int(0 to 100)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Reading
+	missing
+	value(n Level)
+	unknown
+
+	function doubled(mutates self)
+		match self 'own'
+			value(mutates n) then n = try n * 2 as Level otherwise panic("big")
+			missing then return
+			unknown then return
+		end 'own'
+	end 'doubled'
+end 'Reading'
+
+union Turn
+	left
+	right
+	by(d Step)
+
+	function flipped(mutates self)
+		match self 'own'
+			by(mutates d) then d = 0 - d as Step
+			left then return
+			right then return
+		end 'own'
+	end 'flipped'
+end 'Turn'
+
+union Lit
+	on(b bool)
+	off
+	broken
+
+	function flipped(mutates self)
+		match self 'own'
+			on(mutates b) then b = not b
+			off then return
+			broken then return
+		end 'own'
+	end 'flipped'
+end 'Lit'
+
+union Paint
+	none
+	solid(c Color)
+	mixed
+end 'Paint'
+
+union Seen
+	never
+	times(n Whole)
+	often
+	always
+end 'Seen'
+
+union Maybe uses T
+	some(v T)
+	never
+	none
+end 'Maybe'
+
+type Slot uses T
+	export var held as Maybe with T
+
+	static function make(consumes held Maybe with T) returns Self
+		return Self{held: held}
+	end 'make'
+end 'Slot'
+
+typealias MaybeLevel = Maybe with Level
+
+typealias LevelSlot = Slot with Level
+
+typealias Readings = Array with Reading
+
+typealias Turns = Array with Turn
+
+typealias ByKey = Map with (Key, Reading)
+
+typealias Read = function() returns String
+
+type Holder
+	export var reading as Reading
+	export var turn as Turn
+	export var lit as Lit
+	export var paint as Paint
+	export var seen as Seen
+
+	static function make() returns Self
+		return Self{reading: Reading.missing, turn: Turn.left, lit: Lit.off, paint: Paint.none, seen: Seen.never}
+	end 'make'
+end 'Holder'
+
+let highest = Reading.value(1000)
+
+let lowest = Turn.by(-5)
+
+let gone = Seen.always
+
+let table = [Reading.value(7), Reading.missing, Reading.unknown, Reading.value(0)]
+
+let pairs = [(Lit.on(false), Paint.mixed), (Lit.broken, Paint.solid(Color.blue))]
+
+function reading(r Reading) returns String
+	return match r 'kind'
+		missing gives "missing"
+		value(n) gives "value {n}"
+		unknown gives "unknown"
+	end 'kind'
+end 'reading'
+
+function turn(r Turn) returns String
+	return match r 'kind'
+		left gives "left"
+		right gives "right"
+		by(d) gives "by {d}"
+	end 'kind'
+end 'turn'
+
+function lit(r Lit) returns String
+	return match r 'kind'
+		on(b) gives "on {b}"
+		off gives "off"
+		broken gives "broken"
+	end 'kind'
+end 'lit'
+
+function paint(r Paint) returns String
+	return match r 'kind'
+		none gives "none"
+		solid(c) gives "solid {c.name}"
+		mixed gives "mixed"
+	end 'kind'
+end 'paint'
+
+function seen(r Seen) returns String
+	return match r 'kind'
+		never gives "never"
+		times(n) gives "times {n}"
+		often gives "often"
+		always gives "always"
+	end 'kind'
+end 'seen'
+
+function maybe(r MaybeLevel) returns String
+	return match r 'kind'
+		some(v) gives "some {v}"
+		never gives "never"
+		none gives "none"
+	end 'kind'
+end 'maybe'
+
+function made(which Key) returns Reading
+	return match which 'which'
+		0 gives Reading.value(3)
+		1 gives Reading.unknown
+		default gives Reading.missing
+	end 'which'
+end 'made'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function constants()
+	print("{reading(highest)}, {turn(lowest)}, {seen(gone)}\n")
+	for each in table 'table'
+		print("{reading(each)}; ")
+	end 'table'
+	for each in pairs 'pairs'
+		print("{lit(each.0)} {paint(each.1)}; ")
+	end 'pairs'
+	print("\n")
+end 'constants'
+
+function holders()
+	var list = Readings.filled(3, value: Reading.missing)
+	var turns = Turns.filled(2, value: Turn.left)
+	var map = ByKey.create()
+	map.upsert(1, value: Reading.missing)
+	var holder = Holder.make()
+	var slot = LevelSlot.make(MaybeLevel.none)
+	let before = HeapStats.threadAllocations()
+	var local = Reading.value(9)
+	for i in 0 upto 3 'fill'
+		try list.set(i, value: made(i as Key)) otherwise panic("set")
+	end 'fill'
+	try turns.set(1, value: Turn.by(-4)) otherwise panic("set")
+	map.upsert(1, value: Reading.value(5))
+	holder.reading = Reading.value(4)
+	holder.turn = Turn.by(5)
+	holder.lit = Lit.on(true)
+	holder.paint = Paint.solid(Color.green)
+	holder.seen = Seen.times(i64.max)
+	slot.held = MaybeLevel.some(1000)
+	let pair = (Turn.by(-1), Seen.often)
+	let copied = local.clone()
+	local.doubled()
+	holder.reading.doubled()
+	holder.turn.flipped()
+	holder.lit.flipped()
+	let count = since(before)
+	print("{count} {reading(local)} {reading(copied)}\n")
+	print("{reading(holder.reading)} {turn(holder.turn)} {lit(holder.lit)} {paint(holder.paint)} {seen(holder.seen)}\n")
+	for each in list 'read'
+		var changed = each.clone()
+		changed.doubled()
+		print("{reading(each)}>{reading(changed)}; ")
+	end 'read'
+	for each in turns 'turned'
+		var changed = each.clone()
+		changed.flipped()
+		print("{turn(each)}>{turn(changed)}; ")
+	end 'turned'
+	print("\n")
+	let found = try map.get(1) otherwise Reading.unknown
+	print("{reading(found)} {turn(pair.0)} {seen(pair.1)} {maybe(slot.held)}\n")
+	let read = function() gives "{reading(local)}, {reading(copied)}"
+	print("{read()}\n")
+end 'holders'
+
+function main() returns ExitCode
+	constants()
+	holders()
+	return 0
+end 'main'
+```
+```stdout
+value 1000, by -5, always
+value 7; missing; unknown; value 0; on false mixed; broken solid blue; 
+0 value 18 value 9
+value 8 by -5 on false solid green times 9223372036854775807
+value 3>value 6; unknown>unknown; missing>missing; left>left; by -4>by 4; 
+value 5 by -1 often some 1000
+value 18, value 9
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-one-number-and-empty-cases-crosses-to-another-green-thread -->
+Such a union is a message and its reply, and a coroutine that yields before it writes the payload it is lent changes it.
+```maxon
+// native-only: heapCounts
+typealias Level = int(0 to 1000)
+
+typealias Step = int(-5 to 5)
+
+typealias Whole = int(0 to i64.max)
+
+union Reading
+	missing
+	value(n Level)
+	unknown
+end 'Reading'
+
+union Turn
+	left
+	right
+	by(d Step)
+end 'Turn'
+
+union Seen
+	times(n Whole)
+	never
+	often
+end 'Seen'
+
+union Lit
+	off
+	on(b bool)
+	broken
+end 'Lit'
+
+service Keeper has stopPolicy Drain
+	var held as Reading
+	var turned as Turn
+	var seen as Seen
+	var lit as Lit
+
+	static function create() returns Self
+		return Self{held: Reading.missing, turned: Turn.left, seen: Seen.never, lit: Lit.off}
+	end 'create'
+
+	export function reading(mutates self, consumes r Reading) returns Reading
+		let was = self.held.clone()
+		self.held = r
+		return was
+	end 'reading'
+
+	export function turn(mutates self, consumes r Turn) returns Turn
+		let was = self.turned.clone()
+		self.turned = r
+		return was
+	end 'turn'
+
+	export function see(mutates self, consumes r Seen) returns Seen
+		let was = self.seen.clone()
+		self.seen = r
+		return was
+	end 'see'
+
+	export function light(mutates self, consumes r Lit) returns Lit
+		let was = self.lit.clone()
+		self.lit = r
+		return was
+	end 'light'
+end 'Keeper'
+
+function reading(r Reading) returns String
+	return match r 'kind'
+		missing gives "missing"
+		value(n) gives "value {n}"
+		unknown gives "unknown"
+	end 'kind'
+end 'reading'
+
+function turn(r Turn) returns String
+	return match r 'kind'
+		left gives "left"
+		right gives "right"
+		by(d) gives "by {d}"
+	end 'kind'
+end 'turn'
+
+function seen(r Seen) returns String
+	return match r 'kind'
+		times(n) gives "times {n}"
+		never gives "never"
+		often gives "often"
+	end 'kind'
+end 'seen'
+
+function lit(r Lit) returns String
+	return match r 'kind'
+		off gives "off"
+		on(b) gives "on {b}"
+		broken gives "broken"
+	end 'kind'
+end 'lit'
+
+function later(mutates d Step)
+	Scheduler.yield()
+	d = -5
+end 'later'
+
+function laterLevel(mutates n Level)
+	Scheduler.yield()
+	n = 1000
+end 'laterLevel'
+
+function lentToACoroutine()
+	var turned = Turn.by(2)
+	var read = Reading.value(2)
+	match turned 'awaited'
+		by(mutates d) then await async later(d)
+		left then return
+		right then return
+	end 'awaited'
+	match read 'level'
+		value(mutates n) then await async laterLevel(n)
+		missing then return
+		unknown then return
+	end 'level'
+	print("{turn(turned)} {reading(read)}\n")
+end 'lentToACoroutine'
+
+function messages()
+	let keeper = spawn Keeper.create()
+	let a = try await keeper.reading(Reading.value(1000)) otherwise panic("stopped")
+	let b = try await keeper.reading(Reading.unknown) otherwise panic("stopped")
+	let c = try await keeper.reading(Reading.missing) otherwise panic("stopped")
+	print("{reading(a)}, {reading(b)}, {reading(c)}\n")
+	let d = try await keeper.turn(Turn.by(-5)) otherwise panic("stopped")
+	let e = try await keeper.turn(Turn.right) otherwise panic("stopped")
+	let f = try await keeper.turn(Turn.left) otherwise panic("stopped")
+	print("{turn(d)}, {turn(e)}, {turn(f)}\n")
+	let g = try await keeper.see(Seen.times(i64.max)) otherwise panic("stopped")
+	let h = try await keeper.see(Seen.often) otherwise panic("stopped")
+	let i = try await keeper.see(Seen.never) otherwise panic("stopped")
+	print("{seen(g)}, {seen(h)}, {seen(i)}\n")
+	let j = try await keeper.light(Lit.on(true)) otherwise panic("stopped")
+	let k = try await keeper.light(Lit.broken) otherwise panic("stopped")
+	let m = try await keeper.light(Lit.off) otherwise panic("stopped")
+	print("{lit(j)}, {lit(k)}, {lit(m)}\n")
+	keeper.stop()
+end 'messages'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+// Making a value to send allocates nothing.
+function sent()
+	let before = HeapStats.threadAllocations()
+	let r = Reading.value(7)
+	let t = Turn.by(1)
+	let s = Seen.times(7)
+	let l = Lit.on(false)
+	let made = since(before)
+	print("{made} {reading(r)} {turn(t)} {seen(s)} {lit(l)}\n")
+end 'sent'
+
+function main() returns ExitCode
+	messages()
+	lentToACoroutine()
+	sent()
+	return 0
+end 'main'
+```
+```stdout
+missing, value 1000, unknown
+left, by -5, right
+never, times 9223372036854775807, often
+off, on true, broken
+by -5 value 1000
+0 value 7 by 1 times 7 on false
+```
+```exitcode
+0
+```
+
+<!-- test: a-payload-lent-from-a-union-of-one-number-and-empty-cases-is-changed-there -->
+A payload lent from such a union is changed where it lies, and no byte of the union beside it in the record moves.
+```maxon
+// native-only: heapCounts
+typealias Level = int(0 to 1000)
+
+typealias Step = int(-5 to 5)
+
+typealias Byte8 = int(0 to 253)
+
+typealias Whole = int(0 to i64.max)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Lit
+	off
+	on(b bool)
+	broken
+end 'Lit'
+
+union Turn
+	left
+	by(d Step)
+	right
+end 'Turn'
+
+union Low
+	zero
+	one
+	byte(n Byte8)
+end 'Low'
+
+union Paint
+	solid(c Color)
+	none
+	mixed
+end 'Paint'
+
+union Reading
+	value(n Level)
+	missing
+	unknown
+end 'Reading'
+
+union Seen
+	never
+	often
+	times(n Whole)
+end 'Seen'
+
+union Alone
+	only(n Byte8)
+end 'Alone'
+
+// Each union lies beside the next in the record, so a write of one that moved a byte too many would change its neighbour.
+type Panel
+	export var a as Lit
+	export var b as Turn
+	export var c as Low
+	export var d as Paint
+	export var e as Alone
+	export var f as Reading
+	export var g as Seen
+
+	static function make() returns Self
+		return Self{a: Lit.off, b: Turn.left, c: Low.zero, d: Paint.none, e: Alone.only(1), f: Reading.missing, g: Seen.never}
+	end 'make'
+end 'Panel'
+
+typealias Panels = Array with Panel
+
+function toggled(mutates b bool)
+	b = not b
+end 'toggled'
+
+function negated(mutates d Step)
+	d = 0 - d as Step
+end 'negated'
+
+function grown(mutates n Byte8)
+	n = 253
+end 'grown'
+
+function painted(mutates c Color)
+	c = Color.blue
+end 'painted'
+
+function filled(mutates n Level)
+	n = 1000
+end 'filled'
+
+function counted(mutates n Whole)
+	n = i64.max
+end 'counted'
+
+function changed(mutates panel Panel)
+	match panel.a 'a'
+		on(mutates b) then toggled(b)
+		off then return
+		broken then return
+	end 'a'
+	match panel.b 'b'
+		by(mutates d) then negated(d)
+		left then return
+		right then return
+	end 'b'
+	match panel.c 'c'
+		byte(mutates n) then grown(n)
+		zero then return
+		one then return
+	end 'c'
+	match panel.d 'd'
+		solid(mutates c) then painted(c)
+		none then return
+		mixed then return
+	end 'd'
+	match panel.e 'e'
+		only(mutates n) then grown(n)
+	end 'e'
+	match panel.f 'f'
+		value(mutates n) then filled(n)
+		missing then return
+		unknown then return
+	end 'f'
+	match panel.g 'g'
+		times(mutates n) then counted(n)
+		never then return
+		often then return
+	end 'g'
+end 'changed'
+
+function shown(panel Panel)
+	let a = match panel.a 'a'
+		on(b) gives "on {b}"
+		off gives "off"
+		broken gives "broken"
+	end 'a'
+	let b = match panel.b 'b'
+		by(d) gives "by {d}"
+		left gives "left"
+		right gives "right"
+	end 'b'
+	let c = match panel.c 'c'
+		byte(n) gives "byte {n}"
+		zero gives "zero"
+		one gives "one"
+	end 'c'
+	let d = match panel.d 'd'
+		solid(color) gives "solid {color.name}"
+		none gives "none"
+		mixed gives "mixed"
+	end 'd'
+	let e = match panel.e 'e'
+		only(n) gives "only {n}"
+	end 'e'
+	let f = match panel.f 'f'
+		value(n) gives "value {n}"
+		missing gives "missing"
+		unknown gives "unknown"
+	end 'f'
+	let g = match panel.g 'g'
+		times(n) gives "times {n}"
+		never gives "never"
+		often gives "often"
+	end 'g'
+	print("{a}, {b}, {c}, {d}, {e}, {f}, {g}\n")
+end 'shown'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function main() returns ExitCode
+	var panel = Panel.make()
+	var panels = Panels.create(0)
+	panels.push(Panel.make())
+	let before = HeapStats.threadAllocations()
+	panel.a = Lit.on(false)
+	panel.b = Turn.by(3)
+	panel.c = Low.byte(7)
+	panel.d = Paint.solid(Color.red)
+	panel.f = Reading.value(2)
+	panel.g = Seen.times(2)
+	changed(panel)
+	print("{since(before)}\n")
+	shown(panel)
+	shown(panels.get(0))
+	return 0
+end 'main'
+```
+```stdout
+0
+on true, by -3, byte 253, solid blue, only 253, value 1000, times 9223372036854775807
+off, left, zero, none, only 1, missing, never
+```
+```exitcode
+0
+```
+
+<!-- test: a-thrown-union-of-one-number-and-empty-cases-allocates-nothing -->
+A thrown union of this kind is its word counted from below the least that it may be, so throwing it, catching it and throwing it again allocate nothing. A union whose one number fills 8 bytes leaves no word to say that nothing failed, and is a box while it is thrown.
+```maxon
+// native-only: heapCounts
+typealias Level = int(0 to 1000)
+
+typealias Step = int(-5 to 5)
+
+typealias Ten = int(10 to 20)
+
+typealias Whole = int(0 to i64.max)
+
+typealias Total = int(0 to u64.max)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Which = int(0 to 100)
+
+typealias Tally = int(0 to u64.max)
+
+union Failure implements Error
+	first
+	code(n Level)
+	second
+	third
+end 'Failure'
+
+union Signed implements Error
+	under
+	over
+	by(d Step)
+end 'Signed'
+
+union Wide implements Error
+	at(n Whole)
+	early
+	late
+end 'Wide'
+
+union Flagged implements Error
+	never
+	flag(on bool)
+	often
+end 'Flagged'
+
+union Sole implements Error
+	ten(n Ten)
+end 'Sole'
+
+// A number that fills its 8 bytes leaves no word for "no error", so its throw makes a box.
+union Filled implements Error
+	total(n Total)
+end 'Filled'
+
+union Measured implements Error
+	real(x Real)
+end 'Measured'
+
+function fail(which Which) throws Failure
+	match which 'which'
+		0 then throw Failure.first
+		1 then throw Failure.code(0)
+		2 then throw Failure.code(1000)
+		3 then throw Failure.second
+		4 then throw Failure.third
+		default then return
+	end 'which'
+end 'fail'
+
+function signed(which Which) throws Signed
+	match which 'which'
+		0 then throw Signed.under
+		1 then throw Signed.over
+		2 then throw Signed.by(-5)
+		3 then throw Signed.by(5)
+		4 then throw Signed.by(0)
+		default then return
+	end 'which'
+end 'signed'
+
+function wide(which Which) throws Wide
+	match which 'which'
+		0 then throw Wide.at(0)
+		1 then throw Wide.at(i64.max)
+		2 then throw Wide.early
+		3 then throw Wide.late
+		default then return
+	end 'which'
+end 'wide'
+
+function flagged(which Which) throws Flagged
+	match which 'which'
+		0 then throw Flagged.never
+		1 then throw Flagged.flag(false)
+		2 then throw Flagged.flag(true)
+		3 then throw Flagged.often
+		default then return
+	end 'which'
+end 'flagged'
+
+function sole(which Which) throws Sole
+	if which == 0 then throw Sole.ten(10)
+	if which == 1 then throw Sole.ten(20)
+end 'sole'
+
+function rethrow(which Which) throws Failure
+	try fail(which) otherwise (e) 'caught'
+		throw e
+	end 'caught'
+end 'rethrow'
+
+function passes(which Which) throws Failure
+	try rethrow(which)
+end 'passes'
+
+function shown(e Failure) returns String
+	return match e 'why'
+		first gives "first"
+		code(n) gives "code {n}"
+		second gives "second"
+		third gives "third"
+	end 'why'
+end 'shown'
+
+function signedText(e Signed) returns String
+	return match e 'why'
+		under gives "under"
+		over gives "over"
+		by(d) gives "by {d}"
+	end 'why'
+end 'signedText'
+
+function wideText(e Wide) returns String
+	return match e 'why'
+		at(n) gives "at {n}"
+		early gives "early"
+		late gives "late"
+	end 'why'
+end 'wideText'
+
+function flaggedText(e Flagged) returns String
+	return match e 'why'
+		never gives "never"
+		flag(on) gives "flag {on}"
+		often gives "often"
+	end 'why'
+end 'flaggedText'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function words()
+	let before = HeapStats.threadAllocations()
+	var said = 0 as Tally
+	for which in 0 upto 6 'cases'
+		try passes(which as Which) otherwise (e) 'caught'
+			print("{shown(e)} {e.ordinal}; ")
+		end 'caught'
+		try signed(which as Which) otherwise (e) 'caughtSigned'
+			print("{signedText(e)}; ")
+		end 'caughtSigned'
+		try wide(which as Which) otherwise (e) 'caughtWide'
+			print("{wideText(e)}; ")
+		end 'caughtWide'
+		try flagged(which as Which) otherwise (e) 'caughtFlag'
+			print("{flaggedText(e)}; ")
+		end 'caughtFlag'
+		try sole(which as Which) otherwise (e) 'caughtSole'
+			match e 'why'
+				ten(n) then print("ten {n}; ")
+			end 'why'
+		end 'caughtSole'
+		print("\n")
+	end 'cases'
+	_ = since(before)
+	let quiet = HeapStats.threadAllocations()
+	for which in 0 upto 1000 'many'
+		try passes((which mod 6) as Which) otherwise (e) 'counted'
+			match e 'why'
+				code(n) then said = try said + (n as Tally) otherwise panic("tally")
+				first or
+				second or
+				third then said = try said + 1 otherwise panic("tally")
+			end 'why'
+		end 'counted'
+		try signed((which mod 6) as Which) otherwise ignore
+		try wide((which mod 6) as Which) otherwise ignore
+		try flagged((which mod 6) as Which) otherwise ignore
+		try sole((which mod 6) as Which) otherwise ignore
+	end 'many'
+	print("{since(quiet)} {said}\n")
+end 'words'
+
+function boxes()
+	for which in 0 upto 2 'cases'
+		let before = HeapStats.threadAllocations()
+		let freed = HeapStats.threadFrees()
+		var total = 0 as Total
+		var real = 0.0 as Real
+		try filled(which as Which) otherwise (e) 'caught'
+			match e 'why'
+				total(n) then total = n
+			end 'why'
+		end 'caught'
+		try measured(which as Which) otherwise (e) 'caughtReal'
+			match e 'why'
+				real(x) then real = x
+			end 'why'
+		end 'caughtReal'
+		let made = since(before)
+		let dropped = try HeapStats.threadFrees() - freed otherwise panic("a counter only rises")
+		print("{total} {real} {made} {dropped}\n")
+	end 'cases'
+end 'boxes'
+
+function filled(which Which) throws Filled
+	if which == 0 then throw Filled.total(u64.max)
+end 'filled'
+
+function measured(which Which) throws Measured
+	if which == 0 then throw Measured.real(-2.5)
+end 'measured'
+
+function main() returns ExitCode
+	words()
+	boxes()
+	var kept = Failure.first
+	try fail(2) otherwise (e) 'keep'
+		kept = e
+	end 'keep'
+	print("{shown(kept)} {kept.name} {kept.ordinal}\n")
+	return 0
+end 'main'
+```
+```stdout
+first 0; under; at 0; never; ten 10; 
+code 0 1; over; at 9223372036854775807; flag false; ten 20; 
+code 1000 1; by -5; early; flag true; 
+second 2; by 5; late; often; 
+third 3; by 0; 
+
+0 167500
+18446744073709551615 -2.5 2 2
+0 0.0 0 0
+code 1000 code 1
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-one-number-and-empty-cases-fails-a-parallel-loop-and-an-awaited-call -->
+Such a union is the error a parallel loop fails with, the lowest iteration's, and the error an awaited call gives.
+```maxon
+typealias Step = int(-5 to 5)
+
+union Signed implements Error
+	under
+	over
+	by(d Step)
+end 'Signed'
+
+typealias Steps = Array with Step
+
+function check(i Step) returns Step throws Signed
+	if i == -3 then throw Signed.under
+	if i == 0 then throw Signed.by(i)
+	if i == 3 then throw Signed.over
+	return i
+end 'check'
+
+function loop(from Step) throws Signed
+	var out = Steps.filled(3, value: 0)
+	parallel (i, each) in out.enumerated() 'each'
+		each = try check(try from + (i as Step) otherwise 0)
+	end 'each'
+	print("all {out.count()} ")
+end 'loop'
+
+function started(i Step) returns Step throws Signed
+	Scheduler.yield()
+	return try check(i)
+end 'started'
+
+function awaited(i Step) returns String
+	let p = async started(i)
+	let v = try await p otherwise (e) 'failed'
+		return signedText(e)
+	end 'failed'
+	return "{v}"
+end 'awaited'
+
+function signedText(e Signed) returns String
+	return match e 'why'
+		under gives "under"
+		over gives "over"
+		by(d) gives "by {d}"
+	end 'why'
+end 'signedText'
+
+function main() returns ExitCode
+	for from in [-4 as Step, -1, 2, 1] 'loops'
+		try loop(from) otherwise (e) 'caught'
+			print("{signedText(e)} ")
+		end 'caught'
+	end 'loops'
+	print("\n{awaited(1)} {awaited(-3)} {awaited(0)} {awaited(3)}\n")
+	return 0
+end 'main'
+```
+```stdout
+under by 0 over over 
+1 under by 0 over
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-with-one-empty-case-more-than-its-number-has-patterns-for-is-a-box -->
+A union with one empty case more than its number's bytes have spare patterns for is a box for each value with a number, as is a union of two cases that carry one. With one empty case fewer it is the number.
+```maxon
+// native-only: heapCounts
+typealias Digit = int(1 to 255)
+
+typealias AboveFive = int(5 to 255)
+
+typealias Nearly = int(0 to 254)
+
+typealias Fits = int(0 to 253)
+
+typealias Step = int(-127 to 127)
+
+typealias Level = int(0 to 1000)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Share = float32(-8.0 to 8.0)
+
+// Each union here has one empty case more than its number's bytes have spare patterns for, so it is a box for each value.
+union Digits
+	digit(n Digit)
+	none
+	blank
+end 'Digits'
+
+union Fives
+	five(n AboveFive)
+	f0
+	f1
+	f2
+	f3
+	f4
+	f5
+end 'Fives'
+
+union Nearlies
+	near(n Nearly)
+	low
+	high
+end 'Nearlies'
+
+union Signed
+	under
+	step(d Step)
+	over
+end 'Signed'
+
+union Wides
+	word(n Word32)
+	none
+	blank
+end 'Wides'
+
+union Shares
+	share(r Share)
+	none
+	blank
+end 'Shares'
+
+union Twice
+	left(n Level)
+	right(n Level)
+	neither
+end 'Twice'
+
+// And each here has just as many as fit.
+union Fiveful
+	five(n AboveFive)
+	f0
+	f1
+	f2
+	f3
+	f4
+end 'Fiveful'
+
+union Fitting
+	fit(n Fits)
+	low
+	high
+end 'Fitting'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function main() returns ExitCode
+	let before = HeapStats.threadAllocations()
+	let digit = Digits.digit(1)
+	let none = Digits.blank
+	let digits = since(before)
+	let five = Fives.five(5)
+	let fives = try since(before) - digits otherwise 0
+	let near = Nearlies.near(254)
+	let nearlies = try since(before) - digits - fives otherwise 0
+	let step = Signed.step(-127)
+	let signed = try since(before) - digits - fives - nearlies otherwise 0
+	let word = Wides.word(u32.max)
+	let share = Shares.share(-0.5)
+	let twice = Twice.right(1000)
+	let rest = try since(before) - digits - fives - nearlies - signed otherwise 0
+	print("{digits} {fives} {nearlies} {signed} {rest}\n")
+	let fivefuls = [Fiveful.five(5), Fiveful.f0, Fiveful.f4, Fiveful.five(255)]
+	let fittings = [Fitting.fit(253), Fitting.low, Fitting.high, Fitting.fit(0)]
+	var held = Fiveful.f1
+	var fitted = Fitting.high
+	let boxesBefore = HeapStats.threadAllocations()
+	held = Fiveful.five(254)
+	fitted = Fitting.fit(1)
+	print("{since(boxesBefore)}\n")
+	for each in fivefuls 'fives'
+		match each 'kind'
+			five(n) then print("five {n}; ")
+			f0 or
+			f1 or
+			f2 or
+			f3 or
+			f4 then print("{each}; ")
+		end 'kind'
+	end 'fives'
+	for each in fittings 'fits'
+		match each 'kind'
+			fit(n) then print("fit {n}; ")
+			low or
+			high then print("{each}; ")
+		end 'kind'
+	end 'fits'
+	match held 'held'
+		five(n) then print("five {n}")
+		f0 or
+		f1 or
+		f2 or
+		f3 or
+		f4 then print("{held}")
+	end 'held'
+	match fitted 'fitted'
+		fit(n) then print(" fit {n}\n")
+		low or
+		high then print(" {fitted}\n")
+	end 'fitted'
+	print("{digit} {none} {five} {near} {step} {word} {share} {twice}\n")
+	return 0
+end 'main'
+```
+```stdout
+1 1 1 1 3
+0
+five 5; f0; f4; five 255; fit 253; low; high; fit 0; five 254 fit 1
+digit blank five near step word share right
+```
+```exitcode
+0
+```
+
+<!-- test: each-of-several-empty-cases-of-a-union-held-as-its-number-is-kept-wherever-it-is-written -->
+A union of one number and several empty cases keeps which case it is in every holder: a constant, a constant array, an array, a record's field, a map, a tuple, a capture and a generic union, over numbers whose spare words lie past their greatest value and below their least.
+```maxon
+typealias Level = int(0 to 250)
+
+typealias Step = int(-5 to 5)
+
+typealias Key = int(0 to 100)
+
+union Reading
+	low
+	value(n Level)
+	high
+	stale
+	gone
+	unread
+end 'Reading'
+
+union Turn
+	left
+	right
+	back
+	by(d Step)
+end 'Turn'
+
+union Lit
+	off
+	on(b bool)
+	broken
+	gone
+end 'Lit'
+
+union Maybe uses T
+	some(v T)
+	never
+	none
+	later
+end 'Maybe'
+
+typealias MaybeLevel = Maybe with Level
+
+typealias Readings = Array with Reading
+
+typealias Turns = Array with Turn
+
+typealias ByKey = Map with (Key, Reading)
+
+typealias Read = function() returns String
+
+type Holder
+	export var reading as Reading
+	export var turn as Turn
+	export var lit as Lit
+	export var maybe as MaybeLevel
+
+	static function make() returns Self
+		return Self{reading: Reading.unread, turn: Turn.back, lit: Lit.gone, maybe: MaybeLevel.later}
+	end 'make'
+end 'Holder'
+
+let table = [Reading.value(250), Reading.low, Reading.high, Reading.stale, Reading.gone, Reading.unread, Reading.value(0)]
+
+let pairs = [(Turn.by(-5), Lit.broken), (Turn.back, Lit.on(true))]
+
+let held = Turn.right
+
+function reading(r Reading) returns String
+	return match r 'kind'
+		value(n) gives "{n}"
+		low gives "low"
+		high gives "high"
+		stale gives "stale"
+		gone gives "gone"
+		unread gives "unread"
+	end 'kind'
+end 'reading'
+
+function turn(r Turn) returns String
+	return match r 'kind'
+		left gives "left"
+		right gives "right"
+		back gives "back"
+		by(d) gives "{d}"
+	end 'kind'
+end 'turn'
+
+function lit(r Lit) returns String
+	return match r 'kind'
+		off gives "off"
+		on(b) gives "{b}"
+		broken gives "broken"
+		gone gives "gone"
+	end 'kind'
+end 'lit'
+
+function maybe(r MaybeLevel) returns String
+	return match r 'kind'
+		some(v) gives "{v}"
+		never gives "never"
+		none gives "none"
+		later gives "later"
+	end 'kind'
+end 'maybe'
+
+function main() returns ExitCode
+	for each in table 'table'
+		print("{reading(each)} {each.ordinal}; ")
+	end 'table'
+	print("{turn(held)}\n")
+	for each in pairs 'pairs'
+		print("{turn(each.0)} {lit(each.1)}; ")
+	end 'pairs'
+	print("\n")
+	var list = Readings.filled(6, value: Reading.gone)
+	for (i, each) in table.enumerated() 'fill'
+		if i < 6 'fits'
+			try list.set(5 - i, value: each.clone()) otherwise panic("set")
+		end 'fits'
+	end 'fill'
+	var turns = Turns.create(0)
+	turns.push(Turn.left)
+	turns.push(Turn.by(5))
+	turns.push(Turn.right)
+	turns.push(Turn.back)
+	var map = ByKey.create()
+	map.upsert(1, value: Reading.stale)
+	map.upsert(2, value: Reading.value(9))
+	map.upsert(1, value: Reading.unread)
+	var holder = Holder.make()
+	print("{reading(holder.reading)} {turn(holder.turn)} {lit(holder.lit)} {maybe(holder.maybe)}; ")
+	holder.reading = Reading.high
+	holder.turn = Turn.by(-1)
+	holder.lit = Lit.off
+	holder.maybe = MaybeLevel.some(250)
+	print("{reading(holder.reading)} {turn(holder.turn)} {lit(holder.lit)} {maybe(holder.maybe)}\n")
+	for each in list 'list'
+		print("{reading(each)} ")
+	end 'list'
+	print("; ")
+	for each in turns 'turns'
+		print("{turn(each)} ")
+	end 'turns'
+	let first = try map.get(1) otherwise Reading.low
+	let second = try map.get(2) otherwise Reading.low
+	let third = try map.get(3) otherwise Reading.low
+	print("; {reading(first)} {reading(second)} {reading(third)}\n")
+	let kept = (Reading.stale, Turn.left, MaybeLevel.none)
+	let read = function() gives "{reading(kept.0)} {turn(kept.1)} {maybe(kept.2)} {maybe(MaybeLevel.never)}"
+	print("{read()}\n")
+	return 0
+end 'main'
+```
+```stdout
+250 1; low 0; high 2; stale 3; gone 4; unread 5; 0 1; right
+-5 broken; back true; 
+unread back gone later; high -1 off 250
+unread gone stale high low 250 ; left 5 right back ; unread 9 low
+stale left none never
+```
+```exitcode
+0
+```
+
+<!-- test: a-case-of-several-empty-ones-is-changed-thrown-and-matched-where-a-union-held-as-its-number-lies -->
+A case of such a union is changed where it lies, through a lend of the union and of its payload, is told from the others by an arm that names every empty case, and crosses a `throw`.
+```maxon
+typealias Level = int(0 to 250)
+
+union Reading implements Error
+	low
+	high
+	value(n Level)
+	stale
+	gone
+end 'Reading'
+
+typealias Readings = Array with Reading
+
+type Holder
+	export var reading as Reading
+
+	static function make() returns Self
+		return Self{reading: Reading.gone}
+	end 'make'
+end 'Holder'
+
+function next(r Reading) returns Reading
+	return match r 'kind'
+		low gives Reading.high
+		high gives Reading.stale
+		stale gives Reading.gone
+		gone gives Reading.value(248)
+		value(n) gives Reading.value(n)
+	end 'kind'
+end 'next'
+
+function step(mutates r Reading)
+	match r 'kind'
+		value(mutates n) then n = try n + 1 as Level otherwise 0
+		low or
+		high or
+		stale or
+		gone then r = next(r)
+	end 'kind'
+end 'step'
+
+function shown(r Reading) returns String
+	return match r 'kind'
+		value(n) gives "{n}"
+		low gives "low"
+		high gives "high"
+		stale gives "stale"
+		gone gives "gone"
+	end 'kind'
+end 'shown'
+
+function empty(r Reading) returns bool
+	return match r 'kind'
+		low or
+		high or
+		stale or
+		gone gives true
+		value(_) gives false
+	end 'kind'
+end 'empty'
+
+function clear(mutates r Reading)
+	r = Reading.stale
+end 'clear'
+
+function raise(r Reading) throws Reading
+	throw r.clone()
+end 'raise'
+
+function relay(r Reading) throws Reading
+	try raise(r) otherwise (e) 'caught'
+		var changed = e.clone()
+		step(changed)
+		throw changed
+	end 'caught'
+end 'relay'
+
+function thrown(r Reading) returns String
+	try relay(r) otherwise (e) 'caught'
+		return shown(e)
+	end 'caught'
+	return "nothing"
+end 'thrown'
+
+function main() returns ExitCode
+	var list = Readings.create(0)
+	list.push(Reading.low)
+	list.push(Reading.high)
+	list.push(Reading.value(249))
+	list.push(Reading.stale)
+	list.push(Reading.gone)
+	var holder = Holder.make()
+	for round in 0 upto 3 'rounds'
+		for mutates each in list 'each'
+			step(each)
+		end 'each'
+		step(holder.reading)
+		for each in list 'read'
+			print("{shown(each)} {empty(each)}; ")
+		end 'read'
+		print("{shown(holder.reading)} {round}\n")
+	end 'rounds'
+	var local = Reading.value(5)
+	clear(local)
+	print("{shown(local)} {local.ordinal} {local.name}; ")
+	clear(holder.reading)
+	print("{shown(holder.reading)}; ")
+	match holder.reading 'match'
+		value(mutates n) then n = 0
+		low or
+		high or
+		stale or
+		gone then holder.reading = Reading.low
+	end 'match'
+	print("{shown(holder.reading)}\n")
+	for each in list 'throw'
+		print("{thrown(each)} ")
+	end 'throw'
+	print("{thrown(Reading.low)} {thrown(Reading.gone)}\n")
+	return 0
+end 'main'
+```
+```stdout
+high true; stale true; 250 false; gone true; 248 false; 248 0
+stale true; gone true; 0 false; 248 false; 249 false; 249 1
+gone true; 248 false; 1 false; 249 false; 250 false; 250 2
+stale 3 stale; stale; low
+248 249 2 250 0 high 248
+```
+```exitcode
+0
+```

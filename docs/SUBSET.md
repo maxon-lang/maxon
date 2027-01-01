@@ -533,8 +533,9 @@ end 'forms'
   tables and nothing is allocated for an error of an enum; a failure drops what it leaves as any other exit does.
 - An error of a union that carries payloads comes back in that register as the union's value, where 0 means none: the
   address of its box, or its tagged word. A union held in one word as its one payload's number, enum or `bool` comes back
-  as that word plus a bias that makes it nonzero, and one held as its payload's address, as `String` words, or as a number
-  and the index of its case is thrown in a box of its own, since 0 would say no failure or two words do not fit
+  as that word plus a bias that makes it nonzero, and one held as its payload's address, as `String` words, as a number
+  and the index of its case, or as a number that fills 8 bytes is thrown in a box of its own, since 0 would say no failure
+  or two words do not fit
   (see "The IR" in COMPILER.md). A case with no payload of any of these is thrown with no allocation. A `throw` of a value moves it out of
   the function, and the caller owns it from the call. A handler that names it (`(e)`) owns the
   value as a local of its block, which it may `match` on (the payloads are borrowed there), pass on, wrap
