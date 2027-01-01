@@ -81,6 +81,12 @@ let testOwedStep = testOthersStep * testOthersStates
 
 let testStates = testOwedStep * testOwedStates
 
+// The slots of the table of what the account made of the ticks, each a key and the state it gave. A walk has fewer ticks that differ than slots.
+let testKeptSlots = 1048573 as Count
+
+// Every part of a tick's key but what it tells of is below this.
+let testKeyBase = 4 as Count
+
 // What the thread does between two ticks.
 enum TestThread
 	computes
@@ -127,6 +133,7 @@ end 'main'
 	function testWalk(name String, others bool)
 		let found = keep(testStates * wordBytes)
 		let queue = keep(testStates * wordBytes)
+		let kept = keep(testKeptSlots * 2 * wordBytes)
 		var count = 0 as Count
 		for owed in 0 upto testParts 'starts'
 			count = testFound(testTimes(owed, by: testOwedStep), found: found, queue: queue, count: count)
@@ -145,11 +152,11 @@ end 'main'
 					for leftOut in 0 to leftOuts 'kinds'
 						let unasked = __Raw.wrappingSub(passed, right: leftOut)
 						if unasked > believed or (unasked > 1 and unasked != believed) then continue 'kinds'
-						count = testTicks(state, leftOut: leftOut, late: late, ran: gap, thread: TestThread.computes, others: others, found: found, queue: queue, count: count)
+						count = testTicks(state, leftOut: leftOut, late: late, ran: gap, thread: TestThread.computes, others: others, kept: kept, found: found, queue: queue, count: count)
 						if not others then continue 'kinds'
 						for ran in 0 to gap 'parts'
-							count = testTicks(state, leftOut: leftOut, late: late, ran: ran, thread: TestThread.waits, others: true, found: found, queue: queue, count: count)
-							if ran != gap then count = testTicks(state, leftOut: leftOut, late: late, ran: ran, thread: TestThread.ready, others: true, found: found, queue: queue, count: count)
+							count = testTicks(state, leftOut: leftOut, late: late, ran: ran, thread: TestThread.waits, others: true, kept: kept, found: found, queue: queue, count: count)
+							if ran != gap then count = testTicks(state, leftOut: leftOut, late: late, ran: ran, thread: TestThread.ready, others: true, kept: kept, found: found, queue: queue, count: count)
 						end 'parts'
 					end 'kinds'
 				end 'places'
@@ -172,7 +179,7 @@ end 'main'
 	end 'testTimes'
 
 	// testTicks is one tick more, by each answer that the system may give about a thread that used so much since the last, and with others wherever the tick finds it.
-	function testTicks(state Count, leftOut Count, late Count, ran Count, thread TestThread, others bool, found __Address, queue __Address, count Count) returns Count
+	function testTicks(state Count, leftOut Count, late Count, ran Count, thread TestThread, others bool, kept __Address, found __Address, queue __Address, count Count) returns Count
 		let used = __Raw.wrappingAdd(state / testUntoldStep mod testUntoldStates, right: ran)
 		let least = used if thread == TestThread.waits else leftUntil(used, now: testMostUntold)
 		let asks = state mod testLateStep == testLeftAsks
@@ -191,36 +198,66 @@ end 'main'
 				if signal == 1 and asks and usedThen >= due then continue 'signals'
 				if signal == 2 and (not asks or usedNow < due) then continue 'signals'
 				let sampled = 1 as Count if signal == 2 else 0
-				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.same, comes: signal == 0, sampled: sampled), past: past, found: found, queue: queue, count: states)
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.same, comes: signal == 0, sampled: sampled), past: past, kept: kept, found: found, queue: queue, count: states)
 				if not others then continue 'signals'
-				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.another, comes: signal == 0, sampled: sampled), past: past, found: found, queue: queue, count: states)
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.another, comes: signal == 0, sampled: sampled), past: past, kept: kept, found: found, queue: queue, count: states)
 				// One that waits is in a call.
 				if thread == TestThread.waits then continue 'signals'
-				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: signal == 0, sampled: sampled), past: past, found: found, queue: queue, count: states)
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: signal == 0, sampled: sampled), past: past, kept: kept, found: found, queue: queue, count: states)
 				if signal != 1 or asks then continue 'signals'
-				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: false, unsampled: 1), past: past, found: found, queue: queue, count: states)
-				if usedNow >= ahead then states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: false, sampled: 1), past: past, found: found, queue: queue, count: states)
+				states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: false, unsampled: 1), past: past, kept: kept, found: found, queue: queue, count: states)
+				if usedNow >= ahead then states = testNext(state, tick: TestTick.of(leftOut, told: told, thread: thread, place: TestPlace.noCall, comes: false, sampled: 1), past: past, kept: kept, found: found, queue: queue, count: states)
 			end 'signals'
 		end 'answers'
 		return states
 	end 'testTicks'
 
 	// testNext has the account take a tick, and puts the state past it in the queue. past is the two parts of it that the test alone knows.
-	function testNext(state Count, tick TestTick, past Count, found __Address, queue __Address, count Count) returns Count
-		let after = testTaken(state, tick: tick)
-		if after / testUntakenStep mod testTickStates == testTickStates - 1 then return count
-		return testFound(__Raw.wrappingAdd(after, right: past), found: found, queue: queue, count: count)
+	//
+	// The account reads of a state the parts from testUntakenStep up, and of what the last tick left only whether it is a look, so it is handed no more, and what it made of
+	// that and a tick is kept: a walk has many times more ticks than ticks that differ, and under --move-stacks each call costs.
+	function testNext(state Count, tick TestTick, past Count, kept __Address, found __Address, queue __Address, count Count) returns Count
+		let looks = testLeftAsks if state mod testLateStep == testLeftAsks else testLeftNothing
+		let words = __Raw.wrappingAdd(testTimes(state / testUntakenStep, by: testUntakenStep), right: looks)
+		var number = testKey(tick.told, part: tick.leftOut)
+		number = testKey(number, part: tick.thread.ordinal)
+		number = testKey(number, part: tick.place.ordinal)
+		number = testKey(number, part: 1 if tick.comes else 0)
+		number = testKey(number, part: tick.sampled)
+		number = testKey(number, part: tick.unsampled)
+		// A slot that holds no key holds 0.
+		let key = __Raw.wrappingAdd(testTimes(number, by: testStates), right: __Raw.wrappingAdd(words, right: 1))
+		for probe in 0 upto testKeptSlots 'probes'
+			let at = testTimes(__Raw.wrappingAdd(key, right: probe) mod testKeptSlots, by: 2 * wordBytes)
+			let held = __Raw.loadWordAt(kept, offset: at)
+			if held == 0 'unkept'
+				__Raw.storeWordAt(kept, offset: at, value: key)
+				__Raw.storeWordAt(kept, offset: __Raw.wrappingAdd(at, right: wordBytes), value: testTaken(words, tick: tick))
+			end 'unkept'
+			if held == 0 or held == key 'kept'
+				let after = __Raw.loadWordAt(kept, offset: __Raw.wrappingAdd(at, right: wordBytes))
+				if after / testUntakenStep mod testTickStates == testTickStates - 1 then return count
+				return testFound(__Raw.wrappingAdd(after, right: past), found: found, queue: queue, count: count)
+			end 'kept'
+		end 'probes'
+		panic("the table of what the account made of the ticks is full")
 	end 'testNext'
 
-	// testTaken has the account take a tick as the ticker does (tickThreads), holds it to its bounds, and gives the state past it.
-	function testTaken(state Count, tick TestTick) returns Count
+	// testKey is a key with one part more, which keeps keys that differ apart.
+	function testKey(key Count, part Count) returns Count
+		if part >= testKeyBase then panic("a part of a tick's key is past its base")
+		return __Raw.wrappingAdd(testTimes(key, by: testKeyBase), right: part)
+	end 'testKey'
+
+	// testTaken has the account take a tick as the ticker does (tickThreads), holds it to its bounds, and gives the state past it. words is the state less what the account does not read (testNext).
+	function testTaken(words Count, tick TestTick) returns Count
 		let context = __Raw.threadContext()
 		let profile = __Raw.cpuProfileAddress()
 		let period = (testParts * testPartNanos) as ProfilePeriod
-		let owed = state / testOwedStep
-		let others = state / testOthersStep mod testOthersStates
-		let untaken = state / testUntakenStep mod testTickStates
-		let sampled = __Raw.wrappingAdd(state / testAheadStep mod testAheadStates, right: testTimes(tick.sampled, by: testParts))
+		let owed = words / testOwedStep
+		let others = words / testOthersStep mod testOthersStates
+		let untaken = words / testUntakenStep mod testTickStates
+		let sampled = __Raw.wrappingAdd(words / testAheadStep mod testAheadStates, right: testTimes(tick.sampled, by: testParts))
 		__Raw.storeWord(context, offset: contextOwedOffset, value: testTimes(owed, by: testPartNanos))
 		__Raw.storeWord(context, offset: contextOwedBeforeOffset, value: others)
 		__Raw.storeWord(context, offset: contextUntakenOffset, value: untaken)
@@ -228,7 +265,7 @@ end 'main'
 		__Raw.storeWord(context, offset: contextLeftOutOffset, value: 0)
 		__Raw.storeWord(context, offset: contextSampledOffset, value: testTimes(sampled, by: testPartNanos))
 		__Raw.storeWord(context, offset: contextUnsampledOffset, value: tick.unsampled)
-		__Raw.storeWord(context, offset: contextTickAtOffset, value: testSent or (tickAsks if state mod testLateStep == testLeftAsks else tickOwed) if tick.comes else unset)
+		__Raw.storeWord(context, offset: contextTickAtOffset, value: testSent or (tickAsks if words mod testLateStep == testLeftAsks else tickOwed) if tick.comes else unset)
 		__Raw.storeWord(profile, offset: cpuProfileTickLostOffset, value: 0)
 		ticksCounted(tick.leftOut)
 		let runs = tick.thread != TestThread.waits
