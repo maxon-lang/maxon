@@ -1,0 +1,202 @@
+// The door of the ownership lane for a deferred reply: a message takes its reply as a 'Reply' and answers it with a value, at
+// once or from a later message, and its sender awaits one reply and awaits, discards or cancels another. Each case runs clean,
+// and prints what the replies gave. The cells are taken in turn by the seeds, one by each.
+
+// AnswerValue is what a reply is answered with. A record or a tuple of numbers is held in place, so that the box which
+// 'answer' consumes is made for the answer alone.
+enum AnswerValue
+	record = "a record of numbers"
+	tuple = "a tuple of numbers"
+	nested = "a record of records of numbers"
+	named = "a record with a String"
+end 'AnswerValue'
+
+// AnswerTime is which message answers a reply, and where in it.
+enum AnswerTime
+	atOnce = "by the message that took it"
+	inArms = "by the message that took it, in either arm of an 'if'"
+	later = "by a later message, out of the service's state"
+end 'AnswerTime'
+
+// OtherReply is what the sender does with the reply that it asks for beside the one it awaits.
+enum OtherReply
+	awaited = "awaited"
+	discarded = "discarded as it is sent"
+	cancelled = "cancelled"
+end 'OtherReply'
+
+// AnswerCell is a cell of the door.
+type AnswerCell
+	var value as AnswerValue
+	var time as AnswerTime
+	var other as OtherReply
+
+	static function make(value AnswerValue, time AnswerTime, other OtherReply) returns AnswerCell
+		return AnswerCell{value: value, time: time, other: other}
+	end 'make'
+
+	function text() returns String
+		return "{value.rawValue}, answered {time.rawValue}, beside a reply that is {other.rawValue}"
+	end 'text'
+end 'AnswerCell'
+
+typealias AnswerCells = Array with AnswerCell
+
+function answerCells() returns AnswerCells
+	var out = AnswerCells.create(0)
+	for value in AnswerValue.allCases 'values'
+		for time in AnswerTime.allCases 'times'
+			for other in OtherReply.allCases 'others'
+				out.push(AnswerCell.make(value, time: time, other: other))
+			end 'others'
+		end 'times'
+	end 'values'
+	return out
+end 'answerCells'
+
+function answerCellInTurn(turn Count) returns AnswerCell
+	let cells = answerCells()
+	return table.itemAt(cells, at: placeInTurn(turn, count: cells.count())).clone()
+end 'answerCellInTurn'
+
+// parkedName is the field of a service that holds the replies it answers later.
+let parkedName = "parkedReplies"
+
+// firstAnswer is the number of the first value that a service answers with, each answer after it being one more, and
+// answerSecond is what a value holds beside its number.
+let firstAnswer = 41 as Count
+
+let answerSecond = 9 as Count
+
+// AnswerText writes the values of a cell, their types named after the case's helper.
+type AnswerText
+	var value as AnswerValue
+	var helper as String
+
+	static function make(value AnswerValue, helper String) returns AnswerText
+		return AnswerText{value: value, helper: helper.clone()}
+	end 'make'
+
+	function valueType() returns String
+		return "{helper}Value"
+	end 'valueType'
+
+	function partType() returns String
+		return "{helper}Part"
+	end 'partType'
+
+	function declarations() returns Blocks
+		let numbers = ["{kwLet} a {kwAs} Tag", "{kwLet} b {kwAs} Tag"]
+		return match value 'value'
+			record gives [recordDeclaration(self.valueType(), fields: numbers, parameters: "a Tag, b Tag", initial: "a: a, b: b")]
+			tuple gives [[aliased(self.valueType(), to: "(Tag, Tag)")]]
+			nested gives [recordDeclaration(self.partType(), fields: numbers, parameters: "a Tag, b Tag", initial: "a: a, b: b"), recordDeclaration(self.valueType(), fields: ["{kwLet} first {kwAs} {self.partType()}", "{kwLet} second {kwAs} {self.partType()}"], parameters: "{kwConsumes} first {self.partType()}, {kwConsumes} second {self.partType()}", initial: "first: first, second: second")]
+			named gives [recordDeclaration(self.valueType(), fields: ["{kwLet} name {kwAs} String", "{kwLet} n {kwAs} Tag"], parameters: "{kwConsumes} name String, n Tag", initial: "name: name, n: n")]
+		end 'value'
+	end 'declarations'
+
+	// madeOf is the value of the number that the expression n gives.
+	function madeOf(n String) returns String
+		return match value 'value'
+			record gives "{self.valueType()}.make({n}, b: {answerSecond})"
+			tuple gives "({n}, {answerSecond})"
+			nested gives "{self.valueType()}.make({self.partType()}.make({n}, b: {answerSecond}), second: {self.partType()}.make({answerSecond}, b: {n}))"
+			named gives "{self.valueType()}.make({made("nested", from: n)}, n: {n})"
+		end 'value'
+	end 'madeOf'
+
+	// shown is what an interpolation writes of every part of the value e, and read what it writes where e was made of n.
+	function shown(e String) returns String
+		return match value 'value'
+			record gives "{braced("{e}.a")} {braced("{e}.b")}"
+			tuple gives "{braced("{e}.0")} {braced("{e}.1")}"
+			nested gives "{braced("{e}.first.a")} {braced("{e}.first.b")} {braced("{e}.second.a")} {braced("{e}.second.b")}"
+			named gives "{braced("{e}.n")} {braced("textWorth({e}.name, n: {e}.n)")}"
+		end 'value'
+	end 'shown'
+
+	function read(n Count) returns String
+		return match value 'value'
+			record or
+			tuple gives "{n} {answerSecond}"
+			nested gives "{n} {answerSecond} {answerSecond} {n}"
+			named gives "{n} {n}"
+		end 'value'
+	end 'read'
+end 'AnswerText'
+
+// answeringService is the service of a cell, whose message 'asked' takes its reply, and answers it or parks it for the
+// message 'answered'.
+function answeringService(cell AnswerCell, text AnswerText, name String) returns Blocks
+	let waiting = "{text.helper}Waiting"
+	let reply = "{pendingName}.answer({text.madeOf("{kwSelf}.next")})"
+	let advance = "{kwSelf}.next = ({kwSelf}.next + 1) mod digestModulus"
+	var out = text.declarations()
+	var fields = ["{kwVar} next {kwAs} Tag"]
+	var initial = "next: {firstAnswer}"
+	var taken = ["{kwLet} {pendingName} = {deferredReply}"]
+	let asked = "{kwExport} {signature("asked", receiver: receiverWord(HookConv.mutates), parameters: "", result: text.valueType())} {kwThrows} ReplyStopped"
+	var methods = Blocks.create(0)
+	match cell.time 'time'
+		atOnce then taken.append([reply.clone(), advance.clone()])
+		inArms then taken.append(eitherArm(reply, advance: advance))
+		later then taken.push("{kwSelf}.{parkedName}.push({pendingName})")
+	end 'time'
+	let parks = cell.time == AnswerTime.later
+	if parks 'parked'
+		out.push([aliased(waiting, to: "Array {kwWith} Reply {kwWith} {text.valueType()}")])
+		fields.push("{kwVar} {parkedName} {kwAs} {waiting}")
+		initial = "{initial}, {parkedName}: {waiting}.create(0)"
+	end 'parked'
+	methods.push(method("{kwStatic} {kwFunction} create() {kwReturns} Self", name: "create", body: ["{kwReturn} Self{braced(initial)}"]))
+	methods.push(method(asked, name: "asked", body: taken))
+	if parks 'answering'
+		let each = ["{kwLet} {pendingName} = {kwSelf}.{parkedName}.pop()", reply.clone(), advance.clone(), "count = (count + 1) mod digestModulus"]
+		var body = ["{kwVar} count = 0 {kwAs} Tag"]
+		body.append(labelled("{kwWhile} {kwSelf}.{parkedName}.count() > 0", label: "each", body: each))
+		body.push("{kwReturn} count")
+		let head = "{kwExport} {signature("answered", receiver: receiverWord(HookConv.mutates), parameters: "", result: "Tag")}"
+		methods.push(method(head, name: "answered", body: body))
+	end 'answering'
+	out.push(typeDeclaration("{kwService} {name} {drainClause}", name: name, fields: fields, methods: methods))
+	return out
+end 'answeringService'
+
+// eitherArm is the reply in each arm of a branch on the number that it answers with, so that one reply of a case goes by each.
+function eitherArm(reply String, advance String) returns StringList
+	var arms = labelled("{kwIf} {kwSelf}.next mod 2 == 0", label: "even", body: [reply.clone()])
+	strayElse(arms, header: "", label: "odd", body: [reply.clone()])
+	arms.push(advance.clone())
+	return arms
+end 'eitherArm'
+
+// answeredCase asks a service for two replies, of which it awaits the second. A cancel of the first waits for its answer, so
+// that it stands after the message that answers it.
+function answeredCase(cell AnswerCell, helper String) returns CaseText
+	let name = "{helper}Answerer"
+	let text = AnswerText.make(cell.value, helper: helper)
+	let later = cell.time == AnswerTime.later
+	let asked = tried("answerer.handle.asked()", fallback: panicking("refused"))
+	var body = ["{kwLet} answerer = {kwSpawn} {name}.create()"]
+	body.push("_ = {asked}" if cell.other == OtherReply.discarded else "{kwLet} other = {asked}")
+	body.push("{kwLet} kept = {asked}")
+	if later then body.push("{kwLet} answering = {tried("answerer.handle.answered()", fallback: panicking("refused"))}")
+	if cell.other == OtherReply.cancelled then body.push("other.cancel()")
+	body.push("{kwLet} got = {tried("{kwAwait} kept", fallback: panicking("unanswered"))}")
+	// A later message takes the replies from the last parked to the first.
+	var shown = [text.shown("got")]
+	var wanted = [text.read(firstAnswer if later else table.successor(firstAnswer))]
+	if cell.other == OtherReply.awaited 'both'
+		body.push("{kwLet} also = {tried("{kwAwait} other", fallback: panicking("unanswered"))}")
+		shown.push(text.shown("also"))
+		wanted.push(text.read(table.successor(firstAnswer) if later else firstAnswer))
+	end 'both'
+	if later 'counted'
+		body.push("{kwLet} count = {kwAwait} answering")
+		shown.push(braced("count"))
+		wanted.push("2")
+	end 'counted'
+	body.append(heldToLine(wanted.joined(separator: ", "), shown: ["{printCall}{quoted("{shown.joined(separator: ", ")}\\n")}{printClose}"]))
+	body.push("answerer.stop()")
+	return hookCase(body, helpers: answeringService(cell, text: text, name: name), facts: cell.text(), verdict: HookVerdict.legal())
+end 'answeredCase'

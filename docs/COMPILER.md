@@ -10078,6 +10078,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   So are those of a case that lends one list to a function that reads ranges of it by calls and then has a call write a range, make the
   list longer or replace it (`maxon-bin/dev/fuzz/rangelends.maxon`): the array of a list that is made at its length, and that no call grows or
   replaces, lies in the frame, its slot borrows it, and `--verify-ir` finds that at each call by going back through the blocks before it.
+  So are those of a case whose message takes its reply with `reply.later()` and answers it (`maxon-bin/dev/fuzz/answered.maxon`), with
+  a record, a tuple or a record of records of numbers, which are held in place, or a record with a String: at once, in either arm of
+  an `if`, or from a later message out of the service's state; the sender awaits one reply, and awaits, discards or cancels another.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped, an array or the receiver of a method that consumes it, held in place or in a box, while a failure after
   it is handled, and leaves the handler each way, from a handler inside it and from the arguments of a call in it too, or
