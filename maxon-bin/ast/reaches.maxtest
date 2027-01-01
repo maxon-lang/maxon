@@ -1,0 +1,134 @@
+// What a declaration answers for its instances is what a walk of the instances finds.
+
+// InstanceWalk answers a question by the parts of each instance, made with its arguments, as no declaration's answer is kept.
+type InstanceWalk
+	var question as ReachQuestion
+	var entered as TypesWalked
+	var params as TypeIDList
+	var found as bool
+
+	static function of(question ReachQuestion) returns Self
+		return Self{question: question.clone(), entered: TypesWalked.new(), params: TypeIDList.create(0), found: false}
+	end 'of'
+
+	function ask(mutates self, p Project, mutates ms ModuleState, t TypeID)
+		if t == noType or not entered.enters(t) then return
+		match question.step(ms.types, reads: p.types, t: t) 'step'
+			found then self.found = true
+			nothing then return
+			param then params.push(t)
+			args then self.askArguments(p, ms: ms, t: t)
+			parts then self.askParts(p, ms: ms, t: t)
+		end 'step'
+	end 'ask'
+
+	function askArguments(mutates self, p Project, mutates ms ModuleState, t TypeID)
+		for i in 0 upto typeArgCount(ms.types, reads: p.types, t: t) 'each'
+			let arg = typeArgAt(ms.types, reads: p.types, t: t, index: i)
+			self.ask(p, ms: ms, t: arg)
+		end 'each'
+	end 'askArguments'
+
+	function askParts(mutates self, p Project, mutates ms ModuleState, t TypeID)
+		for i in 0 upto typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).fields.count() 'fields'
+			let held = fieldType(ms.types, reads: p.types, owner: t, index: i)
+			self.ask(p, ms: ms, t: held)
+		end 'fields'
+	end 'askParts'
+end 'InstanceWalk'
+
+// Generics are generic records, each of two type parameters.
+type Generics
+	export var origins as TypeIDList
+	export var params as Array with TypeIDList
+
+	static function declare(mutates ms ModuleState, at Count, count Count) returns Self
+		var made = Self{origins: TypeIDList.create(0), params: Array.create(0)}
+		for i in 0 upto count 'generics'
+			let owner = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.record, name: "Generic{at}x{i}"))
+			var own = TypeIDList.create(0)
+			for name in ["A", "B"] 'params'
+				let param = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.typeParam, name: name.clone()))
+				addTypeParam(ms.types, owner: owner, param: param)
+				own.push(param)
+			end 'params'
+			made.origins.push(owner)
+			made.params.push(own)
+		end 'generics'
+		return made
+	end 'declare'
+
+	// drawn is a type that a field of the generic at may have: a type parameter of its own, a leaf, a collection or a promise of
+	// one of those, or an instance over them. An argument is no larger than what it is given for, so no type grows.
+	function drawn(mutates ms ModuleState, p Project, mutates draws SearchDraws, at Count, leaves TypeIDList) returns TypeID
+		let choice = draws.below(10)
+		if choice < 3 then return self.plain(draws, at: at, leaves: leaves)
+		if choice == 3 then return instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayOrigin, args: oneType(self.plain(draws, at: at, leaves: leaves)))
+		let args = TypeIDList from [self.plain(draws, at: at, leaves: leaves), self.plain(draws, at: at, leaves: leaves)]
+		if choice == 4 then return instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: args)
+		return instantiateType(ms.types, reads: p.types, origin: drawnOf(draws, types: origins), args: args)
+	end 'drawn'
+
+	function plain(mutates draws SearchDraws, at Count, leaves TypeIDList) returns TypeID
+		if draws.below(4) == 0 then return drawnOf(draws, types: leaves)
+		return drawnOf(draws, types: try params.get(at) otherwise panic("reaches: a generic past the last"))
+	end 'plain'
+end 'Generics'
+
+function drawnOf(mutates draws SearchDraws, types TypeIDList) returns TypeID
+	let bound = try types.count() as SearchBound otherwise panic("reaches: a draw from no types")
+	return table.itemAt(types, at: draws.below(bound) as Count)
+end 'drawnOf'
+
+typealias AskedQuestions = Array with ReachQuestion
+
+function questionsOf(p Project) returns AskedQuestions
+	var questions = AskedQuestions from [ReachQuestion.borrow]
+	for held in Held.allCases 'held'
+		questions.push(ReachQuestion.kind(held))
+	end 'held'
+	for need in CapNeed.allCases 'needs'
+		questions.push(ReachQuestion.lacking(need, copyable: p.builtins.copyableTy))
+	end 'needs'
+	return questions
+end 'questionsOf'
+
+test 'what random generic types answer by their declarations is what a walk of their instances finds'
+	var draws = SearchDraws.new()
+	var yes = 0 as Count
+	for at in 0 upto 200 'graphs'
+		var p = Project.new("", home: Home.none(), target: Target.host())
+		var ms = lendProject(p)
+		let lacking = Lacking.make(ms, at: at)
+		let leaves = TypeIDList from [p.builtins.countTy, p.builtins.countTy, p.builtins.stringTy, p.builtins.stringCursorTy, lacking.lone, lacking.closing]
+		let generics = Generics.declare(ms, at: at, count: 5)
+		for (i, origin) in generics.origins.enumerated() 'fill'
+			for _ in 0 upto draws.below(4) 'fields'
+				let held = generics.drawn(ms, p: p, draws: draws, at: i as Count, leaves: leaves)
+				holdField(ms, record: origin, held: held)
+			end 'fields'
+		end 'fill'
+		if at mod 2 == 0 then ms.types.whileTypesStand()
+		for question in questionsOf(p) 'questions'
+			for (i, origin) in generics.origins.enumerated() 'types'
+				let over = instantiateType(ms.types, reads: p.types, origin: origin, args: TypeIDList from [generics.plain(draws, at: i as Count, leaves: leaves), generics.plain(draws, at: i as Count, leaves: leaves)])
+				for asked in [origin, over] 'asked'
+					var walk = InstanceWalk.of(question)
+					walk.ask(p, ms: ms, t: asked)
+					let got = answerOfParts(ms.types, reads: p.types, question: question, t: asked)
+					if got.found != walk.found then panic("graph {at}: question {question.place()} of {typeName(ms.types, reads: p.types, t: asked)} is {got.found}, not {walk.found}")
+					if got.found 'found'
+						yes = table.successor(yes)
+						continue 'asked'
+					end 'found'
+					if got.params.count() != walk.params.count() then panic("graph {at}: question {question.place()} comes to {got.params.count()} type parameters, not {walk.params.count()}")
+					for param in walk.params 'params'
+						if not got.params.contains(param) then panic("graph {at}: question {question.place()} leaves out a type parameter")
+					end 'params'
+				end 'asked'
+			end 'types'
+		end 'questions'
+		giveBack(p, ms: ms)
+	end 'graphs'
+	if yes < 1000 then panic("only {yes} answers were yes")
+end 'what random generic types answer by their declarations is what a walk of their instances finds'

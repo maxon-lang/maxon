@@ -1572,6 +1572,8 @@ end 'GuardedMethod'
 type Ownership
 	var c as Checker
 	var errs as diag.ErrorList
+	// localsRead are, in a lint, the locals that something reads (readLocals).
+	var localsRead as table.IntMap with bool
 	var fn as ast.WithinFunction
 	var frames as OwnFrames
 	var projections as OwnProjections
@@ -1744,7 +1746,7 @@ type Ownership
 	var obligedPlaces as ObligedPlaces
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.WithinFunction.outside, frames: OwnFrames.create(0), projections: OwnProjections.create(0), deciding: BoolIntMap.new(), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ClosureBody.noClosure, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: GuardedMethod.unguarded, defaultOf: ast.ParameterDefault.notParameter, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.WithinFunction.outside, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: ValueKeeper.statement, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.PlacedSites.new(), keptDefaults: ast.PlacedSites.new(), judged: ast.KeptValues.none(), destructuring: TakenApart.outside, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: RefusedValue.noRefusal, walkSteps: 0 as Count, listsStamped: 0 as Count, quietExit: QuietExit.none, factTree: OwnFactTree.new(), obligedPlaces: ObligedPlaces.new()}
+		return Ownership{c: c, errs: errs, localsRead: table.IntMap.new(), fn: ast.WithinFunction.outside, frames: OwnFrames.create(0), projections: OwnProjections.create(0), deciding: BoolIntMap.new(), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ClosureBody.noClosure, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: GuardedMethod.unguarded, defaultOf: ast.ParameterDefault.notParameter, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.WithinFunction.outside, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: ValueKeeper.statement, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.PlacedSites.new(), keptDefaults: ast.PlacedSites.new(), judged: ast.KeptValues.none(), destructuring: TakenApart.outside, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: RefusedValue.noRefusal, walkSteps: 0 as Count, listsStamped: 0 as Count, quietExit: QuietExit.none, factTree: OwnFactTree.new(), obligedPlaces: ObligedPlaces.new()}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1816,6 +1818,7 @@ function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let checker = exchange(c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 	let found = exchange(errs, value: diag.ErrorList.create(0))
 	var o = Ownership.make(checker, errs: found)
+	if o.c.lints then o.localsRead = readLocals(o.c.typing)
 	var isDeclared = BoolIntMap.new()
 	for i in 0 upto functions.count() 'mark'
 		isDeclared.insert(functions.get(i) as Count, value: true)
@@ -2026,6 +2029,12 @@ function droppableLack(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	return ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: t)
 end 'droppableLack'
 
+// isUndroppable is whether a value of type t cannot be dropped, which an accepted program may ask of any value that it moves on:
+// only a refusal asks why (droppableLack).
+function isUndroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.lacks(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: t)
+end 'isUndroppable'
+
 // endlessDrop is why the drop of a value of the type t, or of what it gives where it is a promise, has no end: the type nests without
 // end by promises. Whatever else t lacks hides that from a question of its drop.
 function endlessDrop(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.LackInfo
@@ -2079,15 +2088,15 @@ function apartCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	return try editedText(ms.tree(), e: e, edits: cloneEdits(ms.tree(), e: e))
 end 'apartCopy'
 
-// oblige records a local that owns a value of a type that cannot be dropped, and, in a lint, how that value is ended, which
-// E3219 says of a local that nothing reads (ast.Typing.undroppableLocals).
+// oblige records a local that owns a value of a type that cannot be dropped, and, in a lint, how that value is ended where
+// nothing reads the local, which E3219 says (ast.Typing.undroppableLocals).
 function oblige(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32)
 	let t = o.c.typing.localAt(l as Count).ty
 	if not ast.isManagedType(ms.types, reads: p.types, t: t) then return
-	let info = droppableLack(o, p: p, ms: ms, t: t)
-	if not info.missing then return
+	if not isUndroppable(o, p: p, ms: ms, t: t) then return
 	addObliged(o, ob: OwnObliged.make(l, site: site, destroys: false))
-	if o.c.lints 'lints'
+	if o.c.lints and isNeverNamed(ms.tree(), local: o.c.typing.localAt(l as Count), read: o.localsRead) 'lints'
+		let info = droppableLack(o, p: p, ms: ms, t: t)
 		let words = "{whyNotDropped(p, ms: ms, t: t, info: info)}; {droppingAdvice(o.c, p: p, ms: ms, t: t, info: info)}"
 		o.c.typing.undroppableLocals.insert(l as Count, value: words)
 	end 'lints'
@@ -2316,7 +2325,7 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	var partType = ast.noType
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: t, index: f.index)
-		if ast.isManagedType(ms.types, reads: p.types, t: fTy) and ast.partLacks(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: fTy).missing 'linear'
+		if ast.isManagedType(ms.types, reads: p.types, t: fTy) and ast.partIsLacking(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: fTy) 'linear'
 			parts.push(f.name.clone())
 			partType = fTy
 		end 'linear'
@@ -2393,7 +2402,7 @@ end 'partsHoldNothingToEnd'
 
 // slotHoldsNothingToEnd is holdsNothingToEnd of the field or payload of the type slot that part fills.
 function slotHoldsNothingToEnd(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, slot ast.TypeID) returns bool
-	if not ast.partLacks(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: slot).missing then return true
+	if not ast.partIsLacking(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: slot) then return true
 	return holdsNothingToEnd(o, p: p, ms: ms, e: part)
 end 'slotHoldsNothingToEnd'
 
@@ -2702,7 +2711,7 @@ end 'failFixed'
 
 // canCopy is whether a value of type t can be copied, which is when a message offers '.clone()'.
 function canCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	return not ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.copyable, t: t).missing
+	return not ast.lacks(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.copyable, t: t)
 end 'canCopy'
 
 // adviceOrCopy is advice, and copy as the other way out where a value of type t can be copied.
