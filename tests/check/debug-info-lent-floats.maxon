@@ -1,0 +1,334 @@
+// Exercises debug info for a float that a call changes by the address of what a match arm or a loop lends a variable, at stops in the function
+// called before and after its write: the variable, and the union or the array that it lies in, show what the function called has. A union of
+// one case that carries a float holds it as its word, a union of two such cases of four bytes at most beside the index of its case, a union of
+// a number of a whole word with one as a pair, and a case of several payloads in a box.
+typealias Narrow = float32(-8.0 to 8.0)
+
+typealias Broad = float(-8.0 to 8.0)
+
+typealias Octet = int(0 to 255)
+
+typealias Total = int(0 to u64.max)
+
+union Maybe uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'maybe'
+			some gives true
+			none gives false
+		end 'maybe'
+	end 'isSome'
+end 'Maybe'
+
+union Two
+	narrow(value Narrow)
+	octet(value Octet)
+	neither
+end 'Two'
+
+union NarrowPair
+	narrow(value Narrow)
+	total(value Total)
+	neither
+end 'NarrowPair'
+
+union BroadPair
+	broad(value Broad)
+	total(value Total)
+	neither
+end 'BroadPair'
+
+union Boxed
+	both(first Narrow, second Narrow)
+	neither
+end 'Boxed'
+
+typealias Narrows = Array with Narrow
+
+// The code of narrowed and of broadened stays theirs, as each calls itself.
+function narrowed(mutates place Narrow, depth Octet)
+	if depth > 0 'deeper'
+		narrowed(place, depth: depth - 1)
+		return
+	end 'deeper'
+	print("held {place}\n") // stop
+	place = 8.0
+	print("written {place}\n") // stop
+end 'narrowed'
+
+function broadened(mutates place Broad, depth Octet)
+	if depth > 0 'deeper'
+		broadened(place, depth: depth - 1)
+		return
+	end 'deeper'
+	print("held {place}\n") // stop
+	place = 8.0
+	print("written {place}\n") // stop
+end 'broadened'
+
+function oneParam(mutates u Maybe with Narrow)
+	match u 'one'
+		some(mutates v) then narrowed(v, depth: 0)
+		none then return
+	end 'one'
+end 'oneParam'
+
+function broadParam(mutates u Maybe with Broad)
+	match u 'one'
+		some(mutates v) then broadened(v, depth: 0)
+		none then return
+	end 'one'
+end 'broadParam'
+
+function twoParam(mutates u Two)
+	match u 'two'
+		narrow(mutates v) then narrowed(v, depth: 0)
+		octet then return
+		neither then return
+	end 'two'
+end 'twoParam'
+
+function pairParam(mutates u NarrowPair)
+	match u 'pair'
+		narrow(mutates v) then narrowed(v, depth: 0)
+		total then return
+		neither then return
+	end 'pair'
+end 'pairParam'
+
+function broadPairParam(mutates u BroadPair)
+	match u 'pair'
+		broad(mutates v) then broadened(v, depth: 0)
+		total then return
+		neither then return
+	end 'pair'
+end 'broadPairParam'
+
+function oneLocal()
+	var u = Maybe.some(-0.5) as Maybe with Narrow
+	match u 'one'
+		some(mutates v) then narrowed(v, depth: 0)
+		none then return
+	end 'one'
+end 'oneLocal'
+
+function twoLocal()
+	var u = Two.narrow(-0.5)
+	match u 'two'
+		narrow(mutates v) then narrowed(v, depth: 0)
+		octet then return
+		neither then return
+	end 'two'
+end 'twoLocal'
+
+function pairLocal()
+	var u = NarrowPair.narrow(-0.5)
+	match u 'pair'
+		narrow(mutates v) then narrowed(v, depth: 0)
+		total then return
+		neither then return
+	end 'pair'
+end 'pairLocal'
+
+function boxedLocal()
+	var u = Boxed.both(-0.5, second: 1.0)
+	match u 'boxed'
+		both(mutates v, _) then narrowed(v, depth: 0)
+		neither then return
+	end 'boxed'
+end 'boxedLocal'
+
+function looped(mutates list Narrows)
+	for mutates v in list 'list'
+		narrowed(v, depth: 0)
+	end 'list'
+end 'looped'
+
+// The code of narrowedHere is copied to where it is called.
+function narrowedHere(mutates place Narrow)
+	print("held {place}\n") // stop
+	place = 8.0
+	print("written {place}\n") // stop
+end 'narrowedHere'
+
+function copiedOne(mutates u Maybe with Narrow)
+	match u 'one'
+		some(mutates v) then narrowedHere(v)
+		none then return
+	end 'one'
+end 'copiedOne'
+
+function copiedTwo(mutates u Two)
+	match u 'two'
+		narrow(mutates v) then narrowedHere(v)
+		octet then return
+		neither then return
+	end 'two'
+end 'copiedTwo'
+
+function copiedPair(mutates u NarrowPair)
+	match u 'pair'
+		narrow(mutates v) then narrowedHere(v)
+		total then return
+		neither then return
+	end 'pair'
+end 'copiedPair'
+
+// The unions of these lie in variables of the function, whose payload the code copied changes in place.
+function copiedLocals()
+	var u = Maybe.some(-0.5) as Maybe with Narrow
+	match u 'one'
+		some(mutates v) then narrowedHere(v)
+		none then return
+	end 'one'
+	var w = NarrowPair.narrow(-0.5)
+	match w 'pair'
+		narrow(mutates x) then narrowedHere(x)
+		total then return
+		neither then return
+	end 'pair'
+	w = NarrowPair.total(5)
+	print("changed {u.isSome()}\n") // stop
+end 'copiedLocals'
+
+function main() returns ExitCode
+	var one = Maybe.some(-0.5) as Maybe with Narrow
+	oneParam(one)
+	var broad = Maybe.some(-0.5) as Maybe with Broad
+	broadParam(broad)
+	var two = Two.narrow(-0.5)
+	twoParam(two)
+	var pair = NarrowPair.narrow(-0.5)
+	pairParam(pair)
+	var broadPair = BroadPair.broad(-0.5)
+	broadPairParam(broadPair)
+	oneLocal()
+	twoLocal()
+	pairLocal()
+	boxedLocal()
+	var list = [-0.5] as Narrows
+	looped(list)
+	var other = Maybe.some(-0.5) as Maybe with Narrow
+	copiedOne(other)
+	var another = Two.narrow(-0.5)
+	copiedTwo(another)
+	var third = NarrowPair.narrow(-0.5)
+	copiedPair(third)
+	copiedLocals()
+	return 0
+end 'main'
+
+// What a debug session is asked at each stop, and what it shows (maxon-bin/dev/heldwidths.maxtest). Each function called stops twice.
+//: frame 1;print v;print u;frame 2;print one
+//= v=-0.5
+//= u=some some=-0.5
+//= one=some some=-0.5
+//: frame 1;print v;print u;frame 2;print one
+//= v=8.0
+//= u=some some=8.0
+//= one=some some=8.0
+//: frame 1;print v;print u;frame 2;print broad
+//= v=in-register
+//= u=optimized-out
+//= broad=some some=-0.5
+//: frame 1;print v;print u;frame 2;print broad
+//= v=in-register
+//= u=optimized-out
+//= broad=some some=8.0
+//: frame 1;print v;print u;frame 2;print two
+//= v=-0.5
+//= u=narrow narrow=-0.5
+//= two=narrow narrow=-0.5
+//: frame 1;print v;print u;frame 2;print two
+//= v=8.0
+//= u=narrow narrow=8.0
+//= two=narrow narrow=8.0
+//: frame 1;print v;print u;frame 2;print pair
+//= v=in-register
+//= u=optimized-out
+//= pair=narrow narrow=-0.5
+//: frame 1;print v;print u;frame 2;print pair
+//= v=in-register
+//= u=optimized-out
+//= pair=narrow narrow=8.0
+//: frame 1;print v;print u;frame 2;print broadPair
+//= v=in-register
+//= u=optimized-out
+//= broadPair=broad broad=-0.5
+//: frame 1;print v;print u;frame 2;print broadPair
+//= v=in-register
+//= u=optimized-out
+//= broadPair=broad broad=8.0
+//: frame 1;print v;print u
+//= v=-0.5
+//= u=some some=-0.5
+//: frame 1;print v;print u
+//= v=8.0
+//= u=some some=8.0
+//: frame 1;print v;print u
+//= v=-0.5
+//= u=narrow narrow=-0.5
+//: frame 1;print v;print u
+//= v=8.0
+//= u=narrow narrow=8.0
+//: frame 1;print v;print u
+//= v=-0.5
+//= u=narrow narrow=-0.5
+//: frame 1;print v;print u
+//= v=8.0
+//= u=narrow narrow=8.0
+//: frame 1;print v;print u
+//= v=in-register
+//= u=both both={…} first=-0.5 second=1.0
+//: frame 1;print v;print u
+//= v=in-register
+//= u=both both={…} first=8.0 second=1.0
+//: frame 1;print v;print list
+//= v=in-register
+//= list=optimized-out
+//: frame 1;print v;print list
+//= v=in-register
+//= list=optimized-out
+//: frame 1;print v;print u;frame 2;print other
+//= v=-0.5
+//= u=some some=-0.5
+//= other=some some=-0.5
+//: frame 1;print v;print u;frame 2;print other
+//= v=8.0
+//= u=some some=8.0
+//= other=some some=8.0
+//: frame 1;print v;print u;frame 2;print another
+//= v=-0.5
+//= u=narrow narrow=-0.5
+//= another=narrow narrow=-0.5
+//: frame 1;print v;print u;frame 2;print another
+//= v=8.0
+//= u=narrow narrow=8.0
+//= another=narrow narrow=8.0
+//: frame 1;print v;print u;frame 2;print third
+//= v=in-register
+//= u=optimized-out
+//= third=narrow narrow=-0.5
+//: frame 1;print v;print u;frame 2;print third
+//= v=in-register
+//= u=optimized-out
+//= third=narrow narrow=8.0
+//: frame 1;print v;print u
+//= v=-0.5
+//= u=some some=-0.5
+//: frame 1;print v;print u
+//= v=8.0
+//= u=some some=8.0
+//: frame 1;print x;print w
+//= x=-0.5
+//= w=narrow narrow=-0.5
+//: frame 1;print x;print w
+//= x=8.0
+//= w=narrow narrow=8.0
+//: print v;print x;print u;print w
+//= v=not-live-here
+//= x=not-live-here
+//= u=some some=8.0
+//= w=total total=5

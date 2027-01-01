@@ -451,19 +451,22 @@ function markCopyLent(mutates l Lowerer, slot Count, word Count)
 	end 'copies'
 end 'markCopyLent'
 
-// markCopies says of each place whose word a call changes in a slot of the frame's own that it has no value while the call that has just been
-// emitted runs.
+// markCopies says of each place whose word a call changes in a slot of the frame's own that the slot has it while the call that has just been
+// emitted runs. A slot whose word shares its bits in the place with others tells nothing of the place, which then has no value for as long.
 function markCopies(mutates l Lowerer)
 	for n in 0 upto l.heldCopies.count() 'copies'
-		markLent(l, binding: table.itemAt(l.heldCopies, at: n).word, word: mxdbg.mxdbgCopiedWord(n), isPayload: false, payloadCase: 0)
+		let copy = table.itemAt(l.heldCopies, at: n).clone()
+		let slot = noBinding if copy.way == CopyWay.shared else copy.slot
+		markLent(l, binding: copy.word, word: mxdbg.mxdbgCopiedWord(n), isPayload: copy.way == CopyWay.payload, payloadCase: copy.payloadCase, slot: slot)
 	end 'copies'
 end 'markCopies'
 
-function markLent(mutates l Lowerer, binding Count, word Count, isPayload bool, payloadCase Count)
+function markLent(mutates l Lowerer, binding Count, word Count, isPayload bool, payloadCase Count, slot Count = noBinding)
 	var lent = DebugEntry.lent(binding, word: word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
 	lent.byRef = true
 	lent.isPayload = isPayload
 	lent.payloadCase = payloadCase
+	lent.slot = slot
 	l.b.f.debug.push(lent)
 end 'markLent'
 
@@ -589,7 +592,7 @@ function holdCopied(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owed W
 		byteAt(at, slot, place) then holdPlaceCopy(l, addr: at, place: place, slot: slot, way: CopyWay.whole)
 		word(address, slot, place, t, caseIndex) then holdPayloadCopy(l, p: p, ms: ms, addr: address, place: place, slot: slot, t: t, caseIndex: caseIndex)
 		retag(address, slot, _, _, place) then holdPlaceCopy(l, addr: address, place: place, slot: slot, way: CopyWay.shared)
-		relend(place, _) then endLentVariable(l, place: place)
+		relend(place, given) then endLentVariable(l, p: p, ms: ms, place: place, given: given)
 	end 'owed'
 end 'holdCopied'
 
@@ -634,16 +637,20 @@ function holdCopy(mutates l Lowerer, word Count, slot Count, way CopyWay, payloa
 	l.heldCopies.push(HeldCopy.make(slot, word: word, way: way, payloadCase: payloadCase))
 end 'holdCopy'
 
-// releaseCopy says for the debug info that what a call left in the slot of owed is back in the place that it stands for.
+// releaseCopy says for the debug info that what a call left in the place of owed is back where it belongs: the word of a slot in the place
+// that it stands for, and a lent variable in its own slot.
 function releaseCopy(mutates l Lowerer, owed WriteBack)
-	if l.heldCopies.count() == 0 then return
-	let slot = match owed 'owed'
-		element(_, _, _, slot, _) gives slot
-		byteAt(_, slot, _) gives slot
-		word(_, slot, _, _, _) gives slot
-		retag(_, slot, _, _, _) gives slot
-		relend(_, _) gives noSlotLent
+	match owed 'owed'
+		element(_, _, _, slot, _) then releaseSlot(l, slot: slot)
+		byteAt(_, slot, _) then releaseSlot(l, slot: slot)
+		word(_, slot, _, _, _) then releaseSlot(l, slot: slot)
+		retag(_, slot, _, _, _) then releaseSlot(l, slot: slot)
+		relend(place, _) then releaseByPlace(l, place: place)
 	end 'owed'
+end 'releaseCopy'
+
+// releaseSlot releases the places that the slot stands for.
+function releaseSlot(mutates l Lowerer, slot Count)
 	var i = l.heldCopies.count()
 	while i > 0 'copies'
 		i = i - 1
@@ -656,14 +663,42 @@ function releaseCopy(mutates l Lowerer, owed WriteBack)
 		end 'variable'
 		_ = try l.heldCopies.remove(i) otherwise panic("ir: a held copy past the list")
 	end 'copies'
-end 'releaseCopy'
+end 'releaseSlot'
 
-// endLentVariable says for the debug info that the variable at place among the lent places has no value from here until it is lent its
-// place again: the call that is about to be made changes the place itself.
-function endLentVariable(mutates l Lowerer, place Count)
+// endLentVariable says for the debug info that the slot of the variable at place among the lent places does not have its value from here until
+// it is lent its place again: the call that is about to be made changes the place itself, whose address it is passed in given. A float is
+// passed by that address alone and no word of it comes back (isOneWord), so what lies there names the variable for as long (nameByPlace).
+function endLentVariable(mutates l Lowerer, p ast.Project, ms ast.ModuleState, place Count, given Reg)
 	let binding = slotBinding(l, slot: l.lentPlaceAt(place).slot)
-	if binding != noBinding then l.b.f.debug.push(DebugEntry.valueEnd(binding, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+	if binding == noBinding then return
+	l.b.f.debug.push(DebugEntry.valueEnd(binding, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+	if ast.typeKind(ms.types, reads: p.types, t: l.b.f.debugAt(binding).ty).isFloat() then nameByPlace(l, place: place, binding: binding, given: given)
 end 'endLentVariable'
+
+// nameByPlace says for the debug info that the variable binding, lent the place at place among the lent places, is what lies at the address in
+// given: by a second name of it by reference, as a parameter has one that takes the place by 'mutates', which is a name of the slot where the
+// address is that of one (ir.bindPlaces). releaseByPlace ends it.
+function nameByPlace(mutates l Lowerer, place Count, binding Count, given Reg)
+	var lent = l.lentPlaceAt(place).clone()
+	var byPlace = lent.byPlace
+	if byPlace == noBinding 'first'
+		let variable = l.b.f.debugAt(binding)
+		var named = DebugEntry.local(variable.name.clone(), ty: variable.ty, param: noBinding, slot: noBinding, byRef: true, body: variable.body)
+		named.depth = variable.depth
+		named.lentForScope = true
+		named.binding = binding
+		byPlace = l.b.f.debug.count()
+		l.b.f.debug.push(named)
+		lent.byPlace = byPlace
+		try l.lentPlaces.set(place, value: lent) otherwise panic("ir: a lent place past the list")
+	end 'first'
+	nowHolds(l, binding: byPlace, r: given)
+end 'nameByPlace'
+
+function releaseByPlace(mutates l Lowerer, place Count)
+	let byPlace = l.lentPlaceAt(place).byPlace
+	if byPlace != noBinding then l.b.f.debug.push(DebugEntry.release(byPlace, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+end 'releaseByPlace'
 
 function holdLentVariable(l Lowerer, mutates held HeldWords, word Count, place Count, isLent bool)
 	if not isLent then return

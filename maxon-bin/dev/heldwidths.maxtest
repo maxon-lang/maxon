@@ -2,11 +2,17 @@
 // narrow one (ast.LayoutPurpose.proposed), where a place keeps a number in 1, 2 or 4 bytes: the same in both. The programs are those of
 // tests/check whose names begin with heldPrefix. A session of each stops at every line that ends with stopMark, and does at its stops
 // in turn what the lines of askedLead behind the program's text say, whose answers to a print the lines of shownLead have. overwrittenProgram
-// is one of them too: what a removed store wrote is held as what a call or a loop has is.
+// is one of them too: what a removed store wrote is held as what a call or a loop has is. Those of narrowPrograms are asked in the narrow
+// layout alone.
 
 let heldPrefix = "debug-info-held-"
 
 let overwrittenProgram = "debug-info-overwritten"
+
+// narrowPrograms are debugged in the narrow layout alone. In that of whole words the empty case of a full 32-bit number, as
+// debug-info-optionals has in its unions of no box, is a word that no offset of the debug info holds, and the debugger does not read a
+// float of four bytes, as debug-info-lent-floats has.
+let narrowPrograms = ["debug-info-optionals", "debug-info-lent-floats"]
 
 let stopMark = "// stop"
 
@@ -72,10 +78,6 @@ let placesProgram = "debug-info-held-places"
 let loopsProgram = "debug-info-held-loops"
 
 let unionsProgram = "debug-info-held-unions"
-
-// optionalsProgram has unions of a number and an empty case that hold no box. It is debugged in the narrow layout alone: in that of whole
-// words the empty case of a full 32-bit number is a word that no offset of the debug info holds.
-let optionalsProgram = "debug-info-optionals"
 
 // rowsProgram lends records to loops: the checks of --sanitize cut the code of a loop behind what finds a record, and the variable's name has to
 // be past the cut with it.
@@ -154,7 +156,7 @@ function expectPayloadFaults(compiled driver.CompiledProgram)
 					expectPlaceRefused(compiled, f: f, i: at, piece: entry.piece, bits: ir.movedAs(1, signed: false), said: "releases a payload held in 1 bytes, which its store writes within 2 with another sign or width")
 				end 'placed'
 				if entry.kind != ir.DebugKind.debugLent or entry.released then continue 'entries'
-				if not isGiven and entry.isPayload 'given'
+				if not isGiven and entry.isPayload and entry.slot == ir.noBinding 'given'
 					isGiven = true
 					changed.isPayload = false
 					expectHeldRefused(compiled, f: f, i: at, changed: changed, said: "debug entry {i} says that a call has the whole of a variable, and its store writes that 8 bits up")
@@ -264,10 +266,12 @@ function shownHeld(purpose ast.LayoutPurpose)
 		if name == rowsProgram then _ = heldBuilt(laidRuntime(made, purpose: purpose, sanitizes: true), made: made, name: name)
 		if purpose == ast.LayoutPurpose.proposed and name == unionsProgram then expectPayloadFaults(compiled)
 	end 'programs'
-	if purpose == ast.LayoutPurpose.proposed 'optionals'
-		_ = heldBuilt(shared, made: made, name: optionalsProgram)
-		debugged(made, name: optionalsProgram, purpose: purpose)
-	end 'optionals'
+	if purpose == ast.LayoutPurpose.proposed 'narrow'
+		for name in narrowPrograms 'alone'
+			_ = heldBuilt(shared, made: made, name: name)
+			debugged(made, name: name, purpose: purpose)
+		end 'alone'
+	end 'narrow'
 	made.ended()
 end 'shownHeld'
 

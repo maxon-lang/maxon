@@ -51,7 +51,8 @@ end 'DebugKind'
 // that holds it (or noBinding once its values are registers), whether the caller's place holds it (a parameter taken by
 // mutates, byRef) and the body that declares it (ownBody, or s + 1 for the inline site s), and, for the second name
 // that a byRef one has by the box its place is in (nameHolders), that local (binding) and how far past the address its
-// definitions give the place is (piece); for debugValue, the
+// definitions give the place is (piece), and for the second name that a lent variable has while a call has its place (nameByPlace), that
+// variable (binding); for debugValue, the
 // binding, the register and the anchor (block, and offset: how many of the block's instructions come before it, and edge: the
 // slot among the edges of block's terminator, in the order visitTerm gives them, of the one edge it happens on alone, or
 // noAnchor where it happens before the terminator; even a jump has a slot for what happens after it), and whether it only names the parameter of block that
@@ -79,7 +80,8 @@ end 'DebugKind'
 // which of the words that the callee gives back is the binding's (param), and byRef where the call passes the address of the binding's
 // slot, so that only a stub (ast.addressStub) has the word apart from it, and isPayload where the word is the payload of the union that the
 // binding holds, beside its case (ast.CaseImage), and payloadCase, where it is, the index of the case, as it is in the
-// debugHeld of a place that holds such a payload. A debugLocal's given is, from 1, which of the words that the
+// debugHeld of a place that holds such a payload, and slot, of a copy that no function gives back (mxdbg.mxdbgCopiedWord), the slot of the
+// frame that has the word for as long as the call runs, or noBinding. A debugLocal's given is, from 1, which of the words that the
 // function gives back the local is, or 0, and ofParam whether it is a parameter of the function, which it may be with no
 // param to place it by, as a piece of a split aggregate is; no inlined copy's parameter is one. What a closure captured is
 // byRef and no parameter: its place is piece bytes past the closure's environment (captured), and holds the value, or the
@@ -183,6 +185,12 @@ export type DebugEntry
 		if kind != DebugKind.debugValue or edge != noAnchor then panic("ir: only a definition on every path joins a block's parameter")
 		joined = true
 	end 'join'
+
+	// namesAgain is whether the entry is a second name that a variable has while a call has its place (nameByPlace), and no variable of its
+	// own: binding is the variable's.
+	export function namesAgain() returns bool
+		return kind == DebugKind.debugLocal and binding != noBinding and piece == noPiece
+	end 'namesAgain'
 
 	// placeOffset is how far past the address its definitions give the place of a parameter by reference is.
 	export function placeOffset() returns Count
@@ -292,7 +300,8 @@ export type DebugEntry
 		return entry
 	end 'returned'
 
-	// release is the place past which the memory of the word that binding holds is current again.
+	// release is the place past which the memory of the word that binding holds is current again, and past which a call no longer has the
+	// place that binding names a lent variable by (nameByPlace).
 	export static function release(binding Count, block Count, offset Count) returns DebugEntry
 		var entry = DebugEntry.valueEnd(binding, block: block, offset: offset)
 		entry.released = true
@@ -1572,12 +1581,12 @@ export function moveAnchors(mutates f IrFunction, from Count, to Count)
 	end 'entries'
 end 'moveAnchors'
 
-// reslot gives each binding that SSA construction found in a slot the number kept gives that slot among those that stay in
-// the frame, or noBinding when promoted says its values became registers.
+// reslot gives each binding that SSA construction found in a slot, and each lent word that a slot has, the number kept gives that slot
+// among those that stay in the frame, or noBinding when promoted says its values became registers.
 export function reslot(mutates f IrFunction, promoted Array with bool, kept Array with Count)
 	for i in 0 upto f.debug.count() 'entries'
 		let slot = f.debug.get(i).slot
-		if f.debug.get(i).isBinding() and slot != noBinding and slot < promoted.count() 'slotted'
+		if (f.debug.get(i).isBinding() or f.debug.get(i).kind == DebugKind.debugLent) and slot != noBinding and slot < promoted.count() 'slotted'
 			if promoted.get(slot) 'promoted'
 				f.debug.get(i).slot = noBinding
 			end 'promoted' else 'stays'
@@ -1616,6 +1625,14 @@ extension IrFunction
 	function isHeldPlace(binding Count) returns bool
 		return binding != noBinding and self.debugAt(binding).kind == DebugKind.debugHeld and self.debugAt(binding).piece == noPiece
 	end 'isHeldPlace'
+
+	// isReleasable is whether entry binding of the debug list is one that a release ends: a held word, or the second name that a lent variable
+	// has while a call has its place (nameByPlace).
+	function isReleasable(binding Count) returns bool
+		if binding >= self.debug.count() then return false
+		let named = self.debugAt(binding)
+		return named.kind == DebugKind.debugHeld or (named.kind == DebugKind.debugLocal and named.lentForScope)
+	end 'isReleasable'
 end 'IrFunction'
 
 // notInSlot is what a SlotOfPlace gives for a place that it knows no slot of.
@@ -1652,7 +1669,7 @@ export function nameSlots(mutates f IrFunction, ends bool, slotOf SlotOfPlace)
 		if f.isHeldPlace(binding) then continue 'places'
 		var named = f.debugAt(binding).clone()
 		named.slot = slot
-		named.binding = noBinding
+		if not named.namesAgain() then named.binding = noBinding
 		named.nameValueItself()
 		try f.debug.set(binding, value: named) otherwise panic("ir: a parameter past the debug list")
 		var defined = f.debugAt(i).clone()
@@ -1752,8 +1769,9 @@ function soleSlots(f IrFunction, slots Array with Count) returns Array with Coun
 	for i in 0 upto slots.count() 'definitions'
 		let entry = f.debugAt(i)
 		if not entry.changesBinding() or entry.endsScopes() or entry.block == noAnchor then continue 'definitions'
-		// An end of a held word's address says nothing of where the word is: its memory is current from there on, or a path parted from it.
-		if entry.kind == DebugKind.debugEnd and f.isHeldPlace(entry.binding) then continue 'definitions'
+		// A release says nothing of where the binding is, and nor does an end of a held word's address: its memory is current from there on,
+		// or a path parted from it.
+		if entry.kind == DebugKind.debugEnd and (entry.released or f.isHeldPlace(entry.binding)) then continue 'definitions'
 		let slot = table.itemAt(slots, at: i)
 		let before = table.itemAt(home, at: entry.binding)
 		if slot == notInSlot or slot == noBinding or (before != notInSlot and before != slot) then table.setItemAt(apart, at: entry.binding, value: true)
@@ -1840,7 +1858,7 @@ function nameHolders(mutates f IrFunction, fields Array with Count)
 	for i in 0 upto listed 'definitions'
 		if not f.debugAt(i).changesBinding() or f.debugAt(i).endsScopes() or f.debugAt(i).block == noAnchor then continue 'definitions'
 		let first = f.debugAt(i).binding
-		if not f.debugAt(first).byRef or f.debugAt(first).binding != noBinding then continue 'definitions'
+		if not f.debugAt(first).byRef or (f.debugAt(first).binding != noBinding and not f.debugAt(first).namesAgain()) then continue 'definitions'
 		// A second name from before was given every definition of the first.
 		if table.itemAt(second, at: first) != noBinding and table.itemAt(second, at: first) < listed then continue 'definitions'
 		var holder = f.debugAt(i).reg
@@ -1865,6 +1883,7 @@ function nameHolders(mutates f IrFunction, fields Array with Count)
 		var said = DebugEntry.valueEnd(name, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
 		if inField and f.debugAt(name).piece == offset then said = DebugEntry.value(name, reg: holder, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
 		said.edge = f.debugAt(i).edge
+		said.released = f.debugAt(i).released
 		pushDebug(f, entry: said)
 	end 'definitions'
 end 'nameHolders'

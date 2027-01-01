@@ -847,7 +847,7 @@ type LocalHarvest
 
 	// finish gives the unit the frame of fn, which f was selected into and the encoder has just written as lay says, and the
 	// records of its locals at their places in the code: a binding with none is optimized out over the whole function.
-	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem)
+	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, slots FrameSlots)
 		if nameOf.count() != f.debug.count() then panic("backend: the locals of a function that harvest did not name")
 		let functionEnd = u.asm.pos()
 		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function"), areaBase: areaBaseFigure(fn)))
@@ -904,7 +904,7 @@ type LocalHarvest
 			let ty = u.debugTypeOf(f.debug.get(i).ty)
 			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: lay.codeStart, stop: functionEnd, second: false)
 		end 'optimizedOut'
-		self.lendWords(u, f: f, fn: fn, lay: lay, convs: convs, system: system, firstRecord: firstRecord)
+		self.lendWords(u, f: f, fn: fn, lay: lay, convs: convs, system: system, slots: slots, firstRecord: firstRecord)
 		if reportsReach then self.reportReach(u, f: f, constants: constants, start: lay.codeStart, stop: functionEnd)
 		heldHarvest.finish(u, f: f, fn: fn, lay: lay)
 		self.spareConstants = constants
@@ -912,8 +912,9 @@ type LocalHarvest
 
 	// lendWords says of each variable whose word a call takes back (ir.DebugKind.debugLent) that the function called has it from the
 	// call's start on until it returns: a frame that stands in the call reads it there, and one that stands at the call, which has
-	// not run, where the records from firstRecord on have it.
-	function lendWords(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, firstRecord Count)
+	// not run, where the records from firstRecord on have it. A word of a copy that no function gives back is in the slot of the frame
+	// that the entry names, which slots lays out.
+	function lendWords(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, slots FrameSlots, firstRecord Count)
 		for i in 0 upto f.debug.count() 'lent'
 			let b = table.itemAt(fn.anchorBlock, at: i)
 			if f.debugAt(i).kind != ir.DebugKind.debugLent or b == ir.noAnchor or lay.codeEndAt(b) == notPlaced then continue 'lent'
@@ -930,12 +931,14 @@ type LocalHarvest
 			let start = table.successor(lay.codeAtAt(k))
 			let stop = codeFrom(fn, lay: lay, b: b, k: table.successor(k))
 			let binding = f.debugAt(i).binding
-			let held = LocalFold.make(mxdbg.MxdbgLocKind.lent, value: figureOf(f.debugAt(i).param), inData: false)
+			let word = figureOf(f.debugAt(i).param)
+			let slot = f.debugAt(i).slot
+			let held = LocalFold.make(mxdbg.MxdbgLocKind.lent, value: word, inData: false) if slot == ir.noBinding else slotFold(fn, slots: slots, slot: slot)
 			if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'place'
 				heldHarvest.lend(binding, held: held, start: start, stop: stop)
 				continue 'lent'
 			end 'place'
-			if byAddress and not mxdbg.mxdbgIsCopiedWord(held.value) 'address'
+			if byAddress and not mxdbg.mxdbgIsCopiedWord(word) 'address'
 				self.lendSlots(u, f: f, binding: binding, held: held, firstRecord: firstRecord, start: start, stop: stop)
 				continue 'lent'
 			end 'address'
@@ -1338,12 +1341,12 @@ type LocalHarvest
 		end 'params'
 	end 'addParamGaps'
 
-	// countLocals counts, by name, the locals of f that have it (nameLocals).
+	// countLocals counts, by name, the locals of f that have it (nameLocals), a second name of one none of its own (namesAgain).
 	function countLocals(mutates self, f ir.IrFunction)
 		nameLocals.clear()
 		nameLocals.resize(nameCount)
 		for i in 0 upto f.debug.count() 'locals'
-			if f.debugAt(i).isBinding() then table.countUp(nameLocals, at: table.itemAt(nameOf, at: i))
+			if f.debugAt(i).isBinding() and not f.debugAt(i).namesAgain() then table.countUp(nameLocals, at: table.itemAt(nameOf, at: i))
 		end 'locals'
 	end 'countLocals'
 end 'LocalHarvest'
@@ -1362,6 +1365,16 @@ function isRecordOf(u CodeUnit, r Count, f ir.IrFunction, binding Count) returns
 	let record = table.itemAt(u.debugLocals, at: r)
 	return record.body == u.unitBody(f.debugAt(binding).body) and record.name == f.debugAt(binding).name
 end 'isRecordOf'
+
+// slotFold is where the records say the word is that the slot of fn's frame holds, which slots lays out: in the frame, or in the area
+// that its object was moved to.
+function slotFold(fn MirFunction, slots FrameSlots, slot Count) returns LocalFold
+	let disp = slotOffsetIn(fn.arch, places: slots, slot: slot)
+	if let moved = try areaPlaceOf(fn.areaObjects, disp: disp as FrameOffset) 'moved'
+		return LocalFold.make(mxdbg.MxdbgLocKind.areaSlot, value: try moved as mxdbg.MxdbgRecordFigure otherwise panic("backend: an area past memory"), inData: false)
+	end 'moved'
+	return LocalFold.make(mxdbg.MxdbgLocKind.stackSlot, value: disp as mxdbg.MxdbgRecordFigure, inData: false)
+end 'slotFold'
 
 function isInRegister(u CodeUnit, r Count) returns bool
 	return table.itemAt(u.debugLocals, at: r).kind == mxdbg.MxdbgLocKind.register
