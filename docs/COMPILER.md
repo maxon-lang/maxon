@@ -8203,7 +8203,10 @@ says. How a constant is held is one decision, `ast.ConstForm` (built where it is
 assumed), made by one walk (`ast.checkedForm`) that the checker runs when it types each constant and keeps in
 `ConstValue.form`, so a module that reads another's constant knows it from that module's tables; lowering lays out a
 datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumValue`) decides nothing. A type that
-an error refused has no layout, so the walk misses at a value of one and the constant gets no value. A union held
+an error refused has no layout, so the walk misses at a value of one and the constant gets no value. Where a form rests on
+what an error refused (a literal factory that one refused, a field's default whose check failed, a value with no type) the
+walk answers that it is refused, which no constant keeps: the ownership pass takes a default that reads it to lie in the
+data, and so reports nothing that turns on it, and a lint that lowers past the error builds it where it is read. A union held
 in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0), or a pair's two
 words (the datum part `pair`), and a tagged word is a datum part that names the payload's box and adds the key, or holds the key alone. A field's
 default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is

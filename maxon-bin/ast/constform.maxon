@@ -3,18 +3,21 @@
 // plain string, a case of a union held in no box that holds none), or a box of the executable's data, whose address a union
 // held in no box of its own is, a tagged word's key added. assumed is a box whose parts include
 // what the checker cannot see when it types the constant, a literal factory's body or a field's default: the checker holds
-// such a constant as either, and lowering resolves it (constantForm) to a box or built.
+// such a constant as either, and lowering resolves it (constantForm) to a box or built. refused rests on what an error
+// refused, so nothing is known of it: no check says what turns on its form, and lowering builds it where it is read.
 export enum ConstForm
 	built
 	word
 	box
 	assumed
+	refused
 
 	// mayBeBuilt is whether a value of the form may be built where it is read.
 	export function mayBeBuilt() returns bool
 		return match self 'form'
 			built or
-			assumed gives true
+			assumed or
+			refused gives true
 			word or
 			box gives false
 		end 'form'
@@ -157,6 +160,10 @@ export type Walked
 	static function word() returns Walked
 		return Walked.make(ConstForm.word, size: DataSize.counted(0), reported: false)
 	end 'word'
+
+	static function refused() returns Walked
+		return Walked.make(ConstForm.refused, size: DataSize.counted(0), reported: false)
+	end 'refused'
 
 	// isPastLimit is whether the value is a box past the limit, which is refused where it is declared.
 	function isPastLimit() returns bool
@@ -389,11 +396,12 @@ function typesOf(w FormWalk, ms ModuleState) returns borrowed TypeSlot
 end 'typesOf'
 
 // checkedForm is what the walk finds of e, the value of a constant of the module of ms, as the checker types it with typing,
-// adding to targetReads what a target decides of it. It misses where the value holds one of a type that an error refused.
+// adding to targetReads what a target decides of it. It misses where the value holds one of a type that an error refused, or
+// its form rests on what one refused, so that no constant holds that form.
 export function checkedForm(p Project, ms ModuleState, typing Typing, e NodeID, mutates targetReads TargetReads) returns Walked throws Miss
 	var w = FormWalk.make(false)
 	let walked = formOf(w, p: p, ms: ms, typing: typing, tree: ms.tree(), e: e)
-	if w.lost then throw Miss.notFound
+	if w.lost or walked.form == ConstForm.refused then throw Miss.notFound
 	targetReads.merge(w.reads)
 	return walked
 end 'checkedForm'
@@ -412,7 +420,7 @@ end 'constantForm'
 // checked. Every module that the walk then reads is one the module names, through others or not, whose check has ended; and
 // none of those names it, so a walk that leaves the module never comes back to it. A constant that holds itself is not
 // built: it has no value, which the build of its module refuses (ir.refuseEndlessConstants) only where nothing else was
-// refused.
+// refused. Nor is one said to be built whose form rests on what an error refused.
 export function isMadeWhereRead(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns bool
 	var w = FormWalk.make(true)
 	return walkedConstant(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref).form == ConstForm.built and not w.endless
@@ -430,8 +438,13 @@ export function walkedConstant(mutates w FormWalk, p Project, ms ModuleState, ty
 	if ref.module != typing.module then enterExpr(p, module: ref.module, node: node)
 	// A constant is declared outside every generic.
 	let resolved = walkedUnbound(w, p: p, ms: ms, typing: typing, tree: tree, module: ref.module, e: node)
-	if resolved.form != ConstForm.box and resolved.form != ConstForm.built then panic("ast: an assumed constant is neither a box nor built")
-	return resolved
+	match resolved.form 'form'
+		built or
+		box or
+		refused then return resolved
+		word or
+		assumed then panic("ast: an assumed constant walked whole is a word or still assumed")
+	end 'form'
 end 'walkedConstant'
 
 // walkedExpr is what the walk w finds of e, a constant's value, a case's raw value or a field's default, of module, asked
@@ -474,9 +487,12 @@ end 'factoryBody'
 
 // defaultPart is walkedExpr of e, the default of a field of the type origin, as the record that leaves the field out takes it, read at the
 // type arguments that the walk is in. One past the limit is refused at its declaration, or, where they may decide its size
-// (turnsOnTypeArguments), where they are given.
+// (turnsOnTypeArguments), where they are given. What one whose check failed makes is not read.
 function defaultPart(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, origin TypeID, e NodeID) returns Walked
-	var part = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: typeEntry(ms.types, reads: p.types, t: origin).decl.module, e: e)
+	let module = typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	let unsound = typing.unsoundValues.has(e as Count) if module == typing.module else p.typingAt(modIndex(module)).unsoundValues.has(e as Count)
+	if unsound then return Walked.refused()
+	var part = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
 	if not part.isPastLimit() then return part
 	if not turnsOnTypeArguments(p, ms: ms, typing: typing, tree: tree, origin: origin, e: e) then part.data.reported = true
 	return part
@@ -498,11 +514,13 @@ end 'turnsOnTypeArguments'
 
 // RawPlace is where the raw values of the cases of an enum or a union are: each a box of the executable's data, every
 // case's built where it is read, so that a read has one owner whichever case it is, or each a box, of which one is past the
-// limit, which the check refuses.
+// limit, which the check refuses. refused is where it rests on what an error refused: no check says what turns on it, and
+// lowering builds each where it is read.
 export enum RawPlace
 	inData
 	builtWhereRead
 	pastLimit
+	refused
 end 'RawPlace'
 
 // rawPlace is where the raw values of the cases of the enum or union origin are, asked from the module of typing and tree,
@@ -514,8 +532,13 @@ export function rawPlace(p Project, ms ModuleState, typing Typing, tree Tree, or
 	var place = RawPlace.inData
 	for case in typeEntry(ms.types, reads: p.types, t: origin).cases 'each'
 		let walked = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: case.rawExpr)
+		// A later case that is certainly built decides, whatever a refused one is.
+		if walked.form == ConstForm.refused 'unknown'
+			place = RawPlace.refused
+			continue 'each'
+		end 'unknown'
 		if walked.form != ConstForm.box then return RawPlace.builtWhereRead
-		if walked.data.size.pastLimit() then place = RawPlace.pastLimit
+		if walked.data.size.pastLimit() and place == RawPlace.inData then place = RawPlace.pastLimit
 	end 'each'
 	return place
 end 'rawPlace'
@@ -558,7 +581,8 @@ function isBuilt(p Project, ms ModuleState, typing Typing, code StoredCode) retu
 	enterExpr(p, module: code.module, node: code.node)
 	var w = FormWalk.make(true)
 	return match formOf(w, p: p, ms: ms, typing: typing, tree: p.moduleAt(modIndex(code.module)).tree, e: code.node).form 'form'
-		built gives true
+		built or
+		refused gives true
 		word or
 		box gives false
 		assumed gives panic("ast: a value read whole has an assumed form")
@@ -705,9 +729,10 @@ function storedForm(p Project, ms ModuleState, ref DeclRef) returns Walked
 end 'storedForm'
 
 // boxWith is the form of a box whose parts so far have the form, with one more of the form part: built where any part is,
-// and assumed where any part is assumed.
+// else refused where any part is, and else assumed where any part is assumed.
 function boxWith(form ConstForm, part ConstForm) returns ConstForm
 	if form == ConstForm.built or part == ConstForm.built then return ConstForm.built
+	if form == ConstForm.refused or part == ConstForm.refused then return ConstForm.refused
 	if form == ConstForm.assumed or part == ConstForm.assumed then return ConstForm.assumed
 	return ConstForm.box
 end 'boxWith'
@@ -723,11 +748,13 @@ end 'isLost'
 function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Walked
 	if e == 0 then return Walked.built()
 	let written = nodeType(typing, node: e)
-	if written == noType or boxedTo(typing, node: e) != noType or typing.rawReads.has(e as Count) then return Walked.built()
+	// A value with no type is one that an error refused.
+	if written == noType then return Walked.refused()
+	if boxedTo(typing, node: e) != noType or typing.rawReads.has(e as Count) then return Walked.built()
 	let ty = w.typeOf(p, ms: ms, t: written)
 	if ms.failedBefore and isLost(w, p: p, ms: ms, t: ty) 'lost'
 		w.lost = true
-		return Walked.built()
+		return Walked.refused()
 	end 'lost'
 	let k = tree.kindOf(e)
 	if isNumberConstant(typesOf(w, ms: ms), reads: p.types, t: ty) or typing.singles.has(e as Count) then return Walked.built() if constantRuns(p, ms: ms, t: tree, typing: typing, e: e) else Walked.word()
@@ -979,7 +1006,7 @@ function walkedArguments(mutates w FormWalk, p Project, ms ModuleState, typing T
 			let counted = w.bound.counted.clone()
 			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
 			w.bound.counted = counted
-			if part.form != ConstForm.built then part = Walked.word()
+			if part.form != ConstForm.built and part.form != ConstForm.refused then part = Walked.word()
 		end 'unread'
 		let form = part.form
 		parts.push(part)
@@ -989,7 +1016,8 @@ function walkedArguments(mutates w FormWalk, p Project, ms ModuleState, typing T
 end 'walkedArguments'
 
 // factoryForm is what a call of a literal factory, a function whose body is one return of a record literal, is: built where
-// an argument is built or left to its default; at check its body, which the checker types after the constants, is assumed.
+// an argument is built or left to its default; at check its body, which the checker types after the constants, is assumed;
+// and refused where an error refused the function, whose literal then says nothing of what it makes.
 // Every argument that the literal reads is laid out at the call and counted there, but for the box that the literal copies
 // into another and reaches no other way.
 function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns Walked
@@ -998,12 +1026,13 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	end 'each'
 	if not w.whole 'atCheck'
 		let parts = together(walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered))
-		return parts if parts.form == ConstForm.built else w.unseen()
+		return parts if parts.form == ConstForm.built or parts.form == ConstForm.refused else w.unseen()
 	end 'atCheck'
 	let args = walkedArguments(w, p: p, ms: ms, typing: typing, tree: tree, info: info)
 	let given = together(args)
 	if given.form == ConstForm.built then return given
 	let fn = info.fn
+	if refusedBody(p, ms: ms, typing: typing, fn: fn) then return Walked.refused()
 	let (module, value) = try factoryLiteral(p, ms: ms, typing: typing, fn: fn) otherwise return Walked.built()
 	let around = w.enter(p, ms: ms, params: funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics, args: info.typeArgs)
 	let made = factoryBody(w, p: p, ms: ms, typing: typing, tree: tree, fn: fn, count: args.count(), module: module, e: value)
@@ -1019,7 +1048,7 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 			notParam then size = size.less(bytes)
 		end 'counted'
 	end 'arguments'
-	return Walked.make(made.form, size: size, reported: given.data.reported or made.data.reported)
+	return Walked.make(boxWith(given.form, part: made.form), size: size, reported: given.data.reported or made.data.reported)
 end 'factoryForm'
 
 // literalForm is what a record or tuple literal is: a box of its fields, of which one left to its default is read from the
@@ -1048,7 +1077,7 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		if value != 0 'given'
 			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
 			// An element that its column makes another value of (Typing.castLiterals) is built: the data converts none.
-			if converts and part.form != ConstForm.built 'converted'
+			if converts and part.form != ConstForm.built and part.form != ConstForm.refused 'converted'
 				let given = w.typeOf(p, ms: ms, t: nodeType(typing, node: value))
 				let column = typeEntry(typesOf(w, ms: ms), reads: p.types, t: ty).typeArgAt(i)
 				if not keepsWords(typesOf(w, ms: ms), reads: p.types, src: given, target: column) then return Walked.built()

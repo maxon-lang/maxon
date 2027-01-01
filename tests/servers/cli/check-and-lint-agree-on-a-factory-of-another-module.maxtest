@@ -1,5 +1,6 @@
 // `check`, `lint` and `lint --fix` refuse one program for the same errors where a literal factory stands in another
-// module: a lint reads fewer bodies than it declares, and what it does not read is not what an error refused.
+// module: a lint reads fewer bodies than it declares, and what it does not read is not what an error refused. None of the
+// three says anything that turns on what a refused factory or default would make.
 
 let LintAgreesCaseDirName = "cli-check-and-lint-agree-on-a-factory-of-another-module"
 
@@ -26,6 +27,34 @@ let LintBorrowedModule = "export typealias NodeKey = int(0 to i64.max) implement
 let LintBorrowedMain = "type Tree\n\texport var nodes as Table with (nodes.NodeKey, nodes.Node)\n\n\tstatic function make() returns Tree\n\t\treturn Tree\{nodes: Table.create()\}\n\tend 'make'\nend 'Tree'\n\nfunction main() returns ExitCode\n\tvar t = Tree.make()\n\t_ = t.nodes.push(nodes.Node.make(5 as nodes.NodeKey, label: \"x\"))\n\treturn 0\nend 'main'\n"
 
 let LintBorrowedReport = "error E3057: app/main.maxon:11:18: 't.nodes.push(nodes.Node.make(5 as nodes.NodeKey, label: \"x\"))' stores '5 as nodes.NodeKey' in 't', which holds only keys of its table 't.nodes', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try t.nodes.check(k)' that leaves on a failure, and where it is read out of 't'; convert it with 'try t.nodes.check(5 as nodes.NodeKey)'\nerror E3900: app/nodes/node.maxon:8:32: 'label' is borrowed, not owned, so it cannot be moved into field 'label'; use 'label.clone()' to give it its own copy\n"
+
+let LintRefusedModule = "export type Meta\n\texport let label as String\n\n\texport static function make(consumes label String) returns Self\n\t\treturn Self\{label: label, nope: 1\}\n\tend 'make'\nend 'Meta'\n"
+
+let LintRefusedOneModule = "type Meta\n\tlet label as String\n\n\tstatic function make(consumes label String) returns Self\n\t\treturn Self\{label: label, nope: 1\}\n\tend 'make'\nend 'Meta'\n"
+
+let LintRefusedOneMain = "enum Kind\n\tone = Meta.make(\"one\")\n\ttwo = Meta.make(\"two\")\nend 'Kind'\n\nfunction pick(m Meta = Kind.one.rawValue) returns borrowed String\n\treturn m.label\nend 'pick'\n\nfunction main() returns ExitCode\n\tlet c = pick()\n\tprint(\"\{c\} \{Kind.two.rawValue.label\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintRefusedReport = "error E3018: app/metas/meta.maxon:5:29: type 'Meta' has no field named 'nope'\n"
+
+let LintRefusedOneReport = "error E3018: app/meta.maxon:5:29: type 'Meta' has no field named 'nope'\n"
+
+let LintRefusedNamedMain = "let shared = metas.Meta.make(\"one\")\n\nfunction pick(m metas.Meta = shared) returns borrowed String\n\treturn m.label\nend 'pick'\n\nfunction wrapped() returns borrowed String\n\treturn pick()\nend 'wrapped'\n\nfunction main() returns ExitCode\n\tprint(\"\{wrapped()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintRefusedLentModule = "export type Meta\n\texport let label as String\n\n\texport static function make(consumes label String) returns Self\n\t\treturn Self\{label: label, nope: 1\}\n\tend 'make'\nend 'Meta'\n\nexport let shared = Meta.make(\"one\")\n"
+
+let LintRefusedLentMain = "function pick(m metas.Meta = metas.shared) returns borrowed String\n\treturn m.label\nend 'pick'\n\nfunction wrapped() returns borrowed String\n\treturn pick()\nend 'wrapped'\n\nfunction main() returns ExitCode\n\tprint(\"\{wrapped()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintCastDefaultModule = "export typealias Count = int(0 to 10)\n\nexport type Meta\n\texport let label as String\n\texport let other = missing as Count\n\n\texport static function make(consumes label String) returns Self\n\t\treturn Self\{label: label\}\n\tend 'make'\nend 'Meta'\n"
+
+let LintCastDefaultReport = "error E2004: app/metas/meta.maxon:5:21: Undefined variable 'missing'\n"
+
+let LintTextDefaultModule = "export type Meta\n\texport let label as String\n\texport let other = \"\{missing\}\"\n\n\texport static function make(consumes label String) returns Self\n\t\treturn Self\{label: label\}\n\tend 'make'\nend 'Meta'\n"
+
+let LintTextDefaultReport = "error E2004: app/metas/meta.maxon:3:21: Expected default value: a bool or string literal, 'Type.member', 'Type.member(...)', or an expression cast with 'as': 'var name = expr as Type'.\n"
+
+let LintWrongMain = "enum Kind\n\tone = metas.Meta.make(\"one\")\nend 'Kind'\n\nfunction pick(m metas.Meta = Kind.one.rawValue) returns borrowed String\n\treturn m.label\nend 'pick'\n\nfunction fresh() returns metas.Meta\n\treturn metas.Meta.make(\"t\")\nend 'fresh'\n\nfunction main() returns ExitCode\n\tlet c = pick()\n\tlet d = pick(fresh())\n\tprint(\"\{c\} \{d\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintWrongReport = "error E3927: app/main.maxon:15:15: 'd' is bound to what 'pick' lends from this value, which ends with the statement, so 'd' would outlive it; copy what 'd' is bound to with '.clone()', or bind the value to a variable first\nerror E3018: app/metas/meta.maxon:5:29: type 'Meta' has no field named 'nope'\n"
 
 // requireAgreed runs each of commands over the program of main and the module at path: each prints report and leaves both
 // files as they were.
@@ -57,3 +86,28 @@ end 'a syntax error elsewhere in its module hides no unproven store of what a fa
 test 'an error of the ownership check in a factory hides no unproven store of what it returns'
 	requireAgreed("borrowed", path: "app/nodes/node.maxon", module: LintBorrowedModule, main: LintBorrowedMain, report: LintBorrowedReport, commands: [["check", "app"], ["lint", "app"]])
 end 'an error of the ownership check in a factory hides no unproven store of what it returns'
+
+test 'a refused factory makes its raw value lend nothing that a default leaves out'
+	requireAgreed("refused", path: "app/metas/meta.maxon", module: LintRefusedModule, main: LintOwnedMain, report: LintRefusedReport, commands: [["check", "app"], ["lint", "app"], ["lint", "--fix", "app"]])
+end 'a refused factory makes its raw value lend nothing that a default leaves out'
+
+test 'a refused factory makes its raw value lend nothing in its own module'
+	requireAgreed("refused-one", path: "app/meta.maxon", module: LintRefusedOneModule, main: LintRefusedOneMain, report: LintRefusedOneReport, commands: [["check", "app"], ["lint", "app"], ["lint", "--fix", "app"]])
+end 'a refused factory makes its raw value lend nothing in its own module'
+
+test 'a refused factory makes its constant lend nothing that a default leaves out'
+	requireAgreed("named", path: "app/metas/meta.maxon", module: LintRefusedModule, main: LintRefusedNamedMain, report: LintRefusedReport, commands: [["check", "app"], ["lint", "app"], ["lint", "--fix", "app"]])
+end 'a refused factory makes its constant lend nothing that a default leaves out'
+
+test 'a refused factory makes a constant of its own module lend nothing to another'
+	requireAgreed("lent-constant", path: "app/metas/meta.maxon", module: LintRefusedLentModule, main: LintRefusedLentMain, report: LintRefusedReport, commands: [["check", "app"], ["lint", "app"], ["lint", "--fix", "app"]])
+end 'a refused factory makes a constant of its own module lend nothing to another'
+
+test 'a refused default of a field makes the raw value of a factory that leaves it out lend nothing'
+	requireAgreed("cast-default", path: "app/metas/meta.maxon", module: LintCastDefaultModule, main: LintOwnedMain, report: LintCastDefaultReport, commands: [["check", "app"], ["lint", "app"], ["lint", "--fix", "app"]])
+	requireAgreed("text-default", path: "app/metas/meta.maxon", module: LintTextDefaultModule, main: LintOwnedMain, report: LintTextDefaultReport, commands: [["check", "app"], ["lint", "app"], ["lint", "--fix", "app"]])
+end 'a refused default of a field makes the raw value of a factory that leaves it out lend nothing'
+
+test 'a result that ends with its statement is refused beside a refused factory'
+	requireAgreed("wrong", path: "app/metas/meta.maxon", module: LintRefusedModule, main: LintWrongMain, report: LintWrongReport, commands: [["check", "app"], ["lint", "app"]])
+end 'a result that ends with its statement is refused beside a refused factory'
