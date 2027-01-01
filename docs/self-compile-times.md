@@ -2493,6 +2493,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 00:52:29 | c5d19469 | The fuzzer's ownership lane answers deferred replies | 498796 | 8625 | 8321 | 7079 | 22262528 | 1509.1 | 1543.5 | eric-pc x64-windows | Peak MB +1.2% since 6b006e4d | 4240 | 127850 | 4.6 | 3.8 | 0.3 | 27187 | — | 235784932092 (index 89.519438, 6b006e4d) |
 | 2027-01-01 01:02:05 | 91fd2c74 | Jump threading refuses a function it can do nothing for before it lists anything, and a compare is found held once | 498864 | 8969 | 7856 | 7216 | 22262784 | 1510.2 | 1543.1 | eric-pc x64-windows | Peak MB +1.3% since 6b006e4d | 4229 | 127850 | 7.2 | 1.1 | 0.3 | 27193 | — | 234093496540 (index 89.222473, 6b006e4d) |
 | 2027-01-01 01:14:52 | 9a6f79d9 | A run over a module's functions is split where two processors are idle, and asks again | 499642 | 8471 | 7636 | 6533 | 22312192 | 1508.8 | 1545.5 | eric-pc x64-windows | Peak MB +1.1% since 6b006e4d, Lint +2.2% | 4251 | 127850 | 1.5 | 2.1 | 0.2 | 27821 | — | 236195390543 (index 89.663352, 6b006e4d) |
+| 2027-01-01 01:17:15 | 2e2e70e7 | No function of maxon-bin or tools stands in for one the library has | 499429 | 8649 | 7676 | 6505 | 22309696 | 1505.3 | 1540.9 | eric-pc x64-windows | Peak MB +0.9% since 6b006e4d, Lint +1.1% since 9a6f79d9 | 4232 | 127850 | 2.1 | 2.6 | 0.6 | 27515 | — | 234714985178 (index 89.816785, 6b006e4d) |
 
 ## Accepted rises
 
@@ -2540,6 +2541,7 @@ its row by hand.
 | 2026-12-31 23:34:16 | 5b7650c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2027-01-01 00:17:54 | 1954db89 | eric-pc x64-windows | Instructions | The inliner copies in shares since e8b23fa1: 0.8% more instructions for 11% less wall time of the self build |
 | 2027-01-01 00:50:39 | 6b006e4d | eric-pc x64-windows | C2, Cached, Lint | a gain that 2 quiet rows in turn show |
+| 2027-01-01 01:17:15 | 2e2e70e7 | eric-pc x64-windows | C2 | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4179,6 +4181,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 00:52:29 | c5d19469 | eric-pc x64-windows | 6 | 50813491 | 9184.7 | 64546 | 1011.1 | 1.994 | 6.15 | 4.46 | — | 31412569 | 2.001 |
 | 2027-01-01 01:02:05 | 91fd2c74 | eric-pc x64-windows | 6 | 50804467 | 9178.3 | 63796 | 1012.6 | 1.994 | 6.01 | 4.41 | — | 31412569 | 2.001 |
 | 2027-01-01 01:14:52 | 9a6f79d9 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 64640 | 1012.9 | 1.994 | 6.17 | 4.47 | — | 31412680 | 2.001 |
+| 2027-01-01 01:17:15 | 2e2e70e7 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 63750 | 1010.9 | 1.994 | 5.84 | 4.35 | — | 31412680 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
