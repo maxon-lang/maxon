@@ -2494,6 +2494,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 01:02:05 | 91fd2c74 | Jump threading refuses a function it can do nothing for before it lists anything, and a compare is found held once | 498864 | 8969 | 7856 | 7216 | 22262784 | 1510.2 | 1543.1 | eric-pc x64-windows | Peak MB +1.3% since 6b006e4d | 4229 | 127850 | 7.2 | 1.1 | 0.3 | 27193 | — | 234093496540 (index 89.222473, 6b006e4d) |
 | 2027-01-01 01:14:52 | 9a6f79d9 | A run over a module's functions is split where two processors are idle, and asks again | 499642 | 8471 | 7636 | 6533 | 22312192 | 1508.8 | 1545.5 | eric-pc x64-windows | Peak MB +1.1% since 6b006e4d, Lint +2.2% | 4251 | 127850 | 1.5 | 2.1 | 0.2 | 27821 | — | 236195390543 (index 89.663352, 6b006e4d) |
 | 2027-01-01 01:17:15 | 2e2e70e7 | No function of maxon-bin or tools stands in for one the library has | 499429 | 8649 | 7676 | 6505 | 22309696 | 1505.3 | 1540.9 | eric-pc x64-windows | Peak MB +0.9% since 6b006e4d, Lint +1.1% since 9a6f79d9 | 4232 | 127850 | 2.1 | 2.6 | 0.6 | 27515 | — | 234714985178 (index 89.816785, 6b006e4d) |
+| 2027-01-01 01:25:43 | 43c85937 | The block that no branch reads from has its row among the reserved values | 499429 | 8585 | 7640 | 6491 | 22309696 | 1507.3 | 1545.4 | eric-pc x64-windows | Peak MB +1.0% since 6b006e4d, Lint +1.8% since 9a6f79d9, Instructions +0.58% | 4231 | 127850 | 0.8 | 1.6 | 0.5 | 27696 | — | 236341308093 (index 90.034406, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4182,6 +4183,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 01:02:05 | 91fd2c74 | eric-pc x64-windows | 6 | 50804467 | 9178.3 | 63796 | 1012.6 | 1.994 | 6.01 | 4.41 | — | 31412569 | 2.001 |
 | 2027-01-01 01:14:52 | 9a6f79d9 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 64640 | 1012.9 | 1.994 | 6.17 | 4.47 | — | 31412680 | 2.001 |
 | 2027-01-01 01:17:15 | 2e2e70e7 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 63750 | 1010.9 | 1.994 | 5.84 | 4.35 | — | 31412680 | 2.001 |
+| 2027-01-01 01:25:43 | 43c85937 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 64156 | 1010.5 | 1.994 | 5.56 | 4.25 | — | 31412680 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
