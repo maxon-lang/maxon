@@ -1399,6 +1399,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 			let following = try revSegs.get(table.predecessor(revSegs.count())) otherwise panic("revSegs: index out of range")
 			noteValueSendError(r, p: p, ms: ms, node: cur, member: following.name)
 		end 'sendError'
+		noteNodeNeed(r, p: p, id: cur, offset: r.tree.startOf(cur))
 		revSegs.push(Segment.make(segment, node: cur))
 		cur = ast.memberExprObj(r.tree, id: cur)
 	end 'collect'
@@ -1649,9 +1650,7 @@ function resolveCallExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	let argsRef = ast.callExprArgsRef(r.tree, id: id)
 	let n = r.tree.listLen(argsRef)
 	if n == 1 then recordDebugStreamName(r, callee: callee, arg: ast.argValue(r.tree, id: r.tree.listAt(argsRef, index: 0) as ast.NodeID))
-	if let need = try ast.nodeNeed(r.tree, id: id) 'need'
-		noteNeed(r, p: p, need: need, offset: r.tree.startOf(callee), built: not r.inTests)
-	end 'need'
+	noteNodeNeed(r, p: p, id: id, offset: r.tree.startOf(callee))
 	for i in 0 upto n 'each'
 		let aNode = r.tree.listAt(argsRef, index: i) as ast.NodeID
 		resolveExpr(r, p: p, ms: ms, id: ast.argValue(r.tree, id: aNode), errs: errs)
@@ -2538,6 +2537,13 @@ function noteDeclaredNeeds(mutates r Resolver, p ast.Project)
 		noteNeed(r, p: p, need: need, offset: 0, built: need == ast.UnwrittenNeed.core or need == ast.UnwrittenNeed.holder)
 	end 'needs'
 end 'noteDeclaredNeeds'
+
+// noteNodeNeed makes the module depend on what the node id needs of its own (ast.nodeNeed), if anything, at offset.
+function noteNodeNeed(mutates r Resolver, p ast.Project, id ast.NodeID, offset diag.U32)
+	if let need = try ast.nodeNeed(r.tree, id: id) 'need'
+		noteNeed(r, p: p, need: need, offset: offset, built: not r.inTests)
+	end 'need'
+end 'noteNodeNeed'
 
 // noteNeed makes the module depend on the module that need is of, at offset. built is ast.ModuleNaming.addDep's.
 function noteNeed(mutates r Resolver, p ast.Project, need ast.UnwrittenNeed, offset diag.U32, built bool)

@@ -2211,6 +2211,7 @@
 - **A program calls a C library** through a `foreign type`, on x64-windows, x64-linux, arm64-linux and arm64-macos, which runs it
   in a worker process (LANGUAGE_REFERENCE.md, "Foreign Libraries"). Maxon has no way to call C. `foreign` is a word only before `type`,
   `function` and `pointer`, and `pointer` only after `foreign`, so a Maxon name `foreign` or `pointer` stays a name.
+  A record that crosses to C has `layoutInC`, C's layout of it, which is the compiler's name on such a type (`E3006`).
 - **What a declaration has is a clause of it**, `has stopPolicy T` on a service, `has backlogPolicy T` on a message and
   `has workers n` on a parallel loop, after `where` and before any `requires` clause, `has library c` on a foreign
   type and `has symbol "name"` on a foreign function. Maxon has none of the five.

@@ -32,6 +32,10 @@ export let hashMember = "hash"
 
 export let equalsMember = "equals"
 
+// layoutInC is C's layout of a record, `Rec.layoutInC`, a `foreign.ForeignLayout`. It is a member of a record that C lays
+// out (ast.laysOutInC) and of no other type, so the kind of a type does not say that it has it.
+export let layoutInCMember = "layoutInC"
+
 // The limits of a sized integer, `u64.max`.
 let lowestLimitMember = "min"
 
@@ -77,6 +81,7 @@ export enum SuppliedMember
 	highestValue
 	messageUnion
 	caseCompanion
+	cLayout
 
 	// word is how a program writes the member.
 	export function word() returns String
@@ -97,6 +102,7 @@ export enum SuppliedMember
 			highestValue gives highestLimitMember
 			messageUnion gives messageUnionMember
 			caseCompanion gives unionCasesMember
+			cLayout gives layoutInCMember
 		end 'member'
 	end 'word'
 
@@ -119,6 +125,7 @@ export enum SuppliedMember
 			highestValue gives "The greatest value of the sized type."
 			messageUnion gives "The service's message union, with a case for each of its messages."
 			caseCompanion gives "The companion enum of the union, with one bare case per union case, in declaration order."
+			cLayout gives "The record's layout in C for the target of the compile: its size, its alignment and the offset of each field."
 		end 'member'
 	end 'help'
 
@@ -143,7 +150,8 @@ export enum SuppliedMember
 			selfHandle or
 			ownerHandle or
 			lowestValue or
-			highestValue gives SuppliedForm.property
+			highestValue or
+			cLayout gives SuppliedForm.property
 			messageUnion or
 			caseCompanion gives SuppliedForm.namedType
 		end 'member'
@@ -167,7 +175,8 @@ export enum SuppliedMember
 			lowestValue or
 			highestValue or
 			messageUnion or
-			caseCompanion gives false
+			caseCompanion or
+			cLayout gives false
 		end 'member'
 	end 'onValue'
 
@@ -185,7 +194,8 @@ export enum SuppliedMember
 			keyHash or
 			keyEquality gives kind == TypeKind.enumTy
 			selfHandle or
-			messageUnion gives kind == TypeKind.record
+			messageUnion or
+			cLayout gives kind == TypeKind.record
 			ownerHandle gives kind == TypeKind.builtinOwner
 			lowestValue or
 			highestValue gives kind == TypeKind.intRange
@@ -195,6 +205,8 @@ export enum SuppliedMember
 
 	// takesName is whether no member that is declared for a type with this one may take its name: a name written after the
 	// type's reaches the supplied one before any declared one. A case may take the name of a member read from a value.
+	// cLayout takes its name only of a record that C lays out, which the kind does not say, so the check judges it (E3006)
+	// once every field is declared.
 	export function takesName() returns bool
 		return match self 'member'
 			deepCopy or
@@ -212,7 +224,8 @@ export enum SuppliedMember
 			lowestValue or
 			highestValue or
 			messageUnion or
-			caseCompanion gives false
+			caseCompanion or
+			cLayout gives false
 		end 'member'
 	end 'takesName'
 
@@ -233,7 +246,8 @@ export enum SuppliedMember
 			lowestValue or
 			highestValue or
 			messageUnion or
-			caseCompanion gives false
+			caseCompanion or
+			cLayout gives false
 		end 'member'
 	end 'hasCaseProperty'
 
@@ -255,7 +269,8 @@ export enum SuppliedMember
 			lowestValue or
 			highestValue or
 			messageUnion or
-			caseCompanion gives panic("ast: a member that reads no case property")
+			caseCompanion or
+			cLayout gives panic("ast: a member that reads no case property")
 		end 'member'
 	end 'caseProperty'
 
@@ -277,7 +292,8 @@ export enum SuppliedMember
 			lowestValue or
 			highestValue or
 			messageUnion or
-			caseCompanion gives false
+			caseCompanion or
+			cLayout gives false
 		end 'member'
 	end 'runs'
 end 'SuppliedMember'
@@ -345,6 +361,7 @@ export function suppliedRead(kind MemberKind, name String) returns SuppliedMembe
 		memberAllCaseNames gives SuppliedMember.caseNameList
 		memberSelfHandle gives SuppliedMember.selfHandle
 		memberOwnerHandle gives SuppliedMember.ownerHandle
+		memberCLayout gives SuppliedMember.cLayout
 		memberLimit gives SuppliedMember.lowestValue if name == lowestLimitMember else SuppliedMember.highestValue
 		memberUnresolved or
 		memberField or
@@ -366,8 +383,14 @@ export union TakenName
 end 'TakenName'
 
 export function isTakenName(kind TypeKind, foreign ForeignKind, name String) returns bool
-	return namesCompanion(kind, name: name) or suppliesForeign(foreign, name: name) or hasSuppliedMember(kind, name: name)
+	return namesCompanion(kind, name: name) or suppliesForeign(foreign, name: name) or namesLayout(kind, foreign: foreign, name: name) or hasSuppliedMember(kind, name: name)
 end 'isTakenName'
+
+// namesLayout is whether name is `layoutInC` for a record that holds what C holds, as one made of a C header's record
+// does: no field of it may take the name.
+function namesLayout(kind TypeKind, foreign ForeignKind, name String) returns bool
+	return kind == TypeKind.record and foreign == ForeignKind.ordinary and name == layoutInCMember
+end 'namesLayout'
 
 export function takenName(kind TypeKind, foreign ForeignKind, name String) returns TakenName throws Miss
 	if namesCompanion(kind, name: name) then return TakenName.companion

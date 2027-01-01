@@ -111,6 +111,11 @@ release's version as its heading when the release is cut.
   Fix: write `%ls` for a wide string and `%hs` for a narrow one, which mean the same everywhere. A library that was
   changed to suit 0.8.0, with `%s` for a narrow string in a wide format, needs `%hs` there.
 
+- `layoutInC` is a member that the compiler gives every record that C lays out, its layout in C. A field, a method, a
+  static function, a static `let` or a typealias of that name on such a `type`, in its body or in an extension, is
+  `E3006`, where 0.8.0 took it. A type that does not cross to C keeps its member of the name.
+  Fix: give the member another name.
+
 #### Commands
 
 - `maxon fix` refuses a spec file, and a directory of them: the compiler's development program fixes them, and `maxon`
@@ -129,6 +134,11 @@ release's version as its heading when the release is cut.
   `float32.fromString` reads a text with one rounding.
 - `Math.float32BitsOf` and `Math.float32FromBits` give the 32 bits of a float32 and the float32 of 32 bits, as
   `Float32Bits` (`int(0 to u32.max)`).
+
+#### C libraries
+
+- `Rec.layoutInC` is C's layout of a record that crosses to C, for the target the program is compiled for: a
+  `ForeignLayout` of its `size`, its `alignment` and the `offsets` of its fields.
 
 ## 0.8.0 — 2026-12-31
 

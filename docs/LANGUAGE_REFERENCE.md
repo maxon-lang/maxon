@@ -10708,6 +10708,39 @@ a parameter or the result of any function and a `let` of a module or a type, so 
 of a service and in no argument of a service's factory, no value of an interface, no element, no payload, no type argument and no field of a type that C
 does not lay out.
 
+#### A Record's Layout in C
+
+`Rec.layoutInC` is a [`ForeignLayout`](STDLIB_REFERENCE.md#foreignlayout): C's layout of the record `Rec` for the target
+that the program is compiled for, the one by which a call lays it out. `size` is C's `sizeof`, `alignment` its
+`_Alignof`, and `offsets` holds C's `offsetof` of each field, in the order of their declaration.
+
+```maxon
+type Header
+	export var kind as CInt8
+	export var length as CInt32
+	export var flags as CInt16
+end 'Header'
+
+function main() returns ExitCode
+	let layout = Header.layoutInC
+	let offsets = layout.offsets.joined(separator: ", ")
+	print("{layout.size} {layout.alignment} [{offsets}]\n") // 12 4 [0, 4, 8]
+	return 0
+end 'main'
+```
+
+The numbers are those of the target: with a `CLong` field they differ between Windows, where a `long` has 4 bytes, and
+Linux and macOS, where it has 8.
+
+The member is on every record that [crosses to C](#records) where it is read, a record with a `String` or a `WideText`
+field among them, and inside the type it is `Self.layoutInC`. A type that does not cross is refused at the member with
+what the crossing says of it (**E3934**): a generic record, one with a destructor or with no field, and one with a field
+that does not cross or that the module may not name. A [`ForeignPointer`](#foreignpointer) is C's `void *` and no record,
+and has no layout.
+
+The name is the compiler's on a type that crosses: a field, a method, a static function, a static `let` or a typealias of
+that name, in the type or in an `extension`, is **E3006**. A type that does not cross may declare one.
+
 #### What C Writes
 
 What C writes is data from outside. After the call the program reads each result and each value of a `mutates`

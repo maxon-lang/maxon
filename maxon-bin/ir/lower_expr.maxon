@@ -2217,6 +2217,7 @@ function visitMemberExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	if kind == ast.MemberKind.memberAllCases or kind == ast.MemberKind.memberAllCaseNames 'caseList'
 		return lowerCaseList(l, p: p, ms: ms, e: e, member: member)
 	end 'caseList'
+	if kind == ast.MemberKind.memberCLayout then return lowerCLayout(l, p: p, ms: ms, e: e, record: member.ownerTy)
 	if kind == ast.MemberKind.memberEnumOrdinal then return lowerExpr(l, p: p, ms: ms, e: obj)
 	if kind == ast.MemberKind.memberEnumName 'enumName'
 		let v = lowerExpr(l, p: p, ms: ms, e: obj)
@@ -2310,6 +2311,40 @@ function lowerCaseList(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'each'
 	return list
 end 'lowerCaseList'
+
+// lowerCLayout builds the ForeignLayout that `Rec.layoutInC` of the record type record is: a new one each time, since its
+// array of offsets has one owner, of the numbers that the stubs of a call lay the record out by (ast.valueInC).
+function lowerCLayout(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, record ast.TypeID) returns Reg
+	let from = ast.ForeignScope.of(p, module: l.module, reads: l.targetReads())
+	let value = ast.valueInC(p, ms: ms, from: from, t: record)
+	let offsets = match consumes ast.foreignShape(p, ms: ms, from: from, t: record) 'shape'
+		record(fields) gives fields
+		scalar or
+		address or
+		text or
+		repeated panic("ir: the layout of a value of C that is no record")
+	end 'shape'
+	let t = exprType(p, module: l.module, node: e)
+	let made = NewRecord.begin(l, p: p, ms: ms, t: t)
+	let size = layoutWord(l, n: value.size)
+	made.place(l, p: p, ms: ms, index: ast.layoutSizeField, v: size)
+	let alignment = layoutWord(l, n: value.alignment)
+	made.place(l, p: p, ms: ms, index: ast.layoutAlignmentField, v: alignment)
+	let box = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), t: partType(p, ms: ms, t: t, index: ast.layoutOffsetsField))
+	let count = layoutWord(l, n: offsets.count() as Count)
+	let list = arrayNewWith(l, p: p, ms: ms, box: box, count: count)
+	for offset in offsets 'each'
+		let word = layoutWord(l, n: offset)
+		arrayPush(l, p: p, ms: ms, box: box, arr: list, v: word)
+	end 'each'
+	made.place(l, p: p, ms: ms, index: ast.layoutOffsetsField, v: list)
+	return made.value
+end 'lowerCLayout'
+
+// layoutWord is the constant of the number n of a record's layout.
+function layoutWord(mutates l Lowerer, n Count) returns Reg
+	return konst(l, value: try n as Word otherwise panic("ir: a number of a record's layout past a word"))
+end 'layoutWord'
 
 // readsRawDatums is whether a read of a raw value of origin takes a datum (ast.rawPlace). Raw values past the limit are built
 // where a lint lowers past the error that refused them, and lay out, which stops the compile, anywhere else.

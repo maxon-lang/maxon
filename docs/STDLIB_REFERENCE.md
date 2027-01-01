@@ -11443,6 +11443,18 @@ What the last call of a foreign value left in its worker, which its `lastError()
 | `errno` | `CInt` | The C runtime's `errno`, cleared before the call. |
 | `windowsError` | `CUint32` | What `GetLastError` answered right after the call. It exists on Windows alone: a program that reads it elsewhere does not compile. |
 
+### ForeignLayout
+
+C's layout of a record, for the target that the program is compiled for, which `Rec.layoutInC` gives of a `type` that
+crosses to C ([A Record's Layout in C](LANGUAGE_REFERENCE.md#a-records-layout-in-c)): the numbers by which a call lays the
+record out, and no layout of the program's own, which `sizeof` gives.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `size` | `CSize` | The record's size in bytes, C's `sizeof`. |
+| `alignment` | `CSize` | The number of bytes that the record's address is a multiple of, C's `_Alignof`. |
+| `offsets` | `Array with CSize` | The offset in bytes of each field, C's `offsetof`, in the order that the type declares them. |
+
 ## Testing
 
 `Expect` is the assertion library a `test` declaration uses. Every matcher throws `TestFailure.assertion`

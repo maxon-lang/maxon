@@ -38,6 +38,8 @@ enum TakenType
 	lastFailure
 	deadline
 	ender
+	cSize
+	cSizes
 
 	function declared(p ast.Project, mutates ms ast.ModuleState) returns ast.TypeID throws ast.Miss
 		return match self 'type'
@@ -55,6 +57,8 @@ enum TakenType
 			lastFailure gives try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.foreignLastError)
 			deadline gives p.builtins.waitDeadlineTy
 			ender gives try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.foreignEnder)
+			cSize gives try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.cSize)
+			cSizes gives ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.cSize))
 		end 'type'
 	end 'declared'
 
@@ -81,6 +85,8 @@ enum TakenType
 			lastFailure gives ast.LibraryDecl.foreignLastError.written()
 			deadline gives "WaitDeadline"
 			ender gives ast.LibraryDecl.foreignEnder.written()
+			cSize gives ast.LibraryDecl.cSize.written()
+			cSizes gives "Array with {ast.LibraryDecl.cSize.written()}"
 		end 'type'
 	end 'spelled'
 end 'TakenType'
@@ -178,6 +184,8 @@ function requireTakenForeignTypes(mutates c Checker, p ast.Project, mutates ms a
 		libraryMismatch(c, p: p, ms: ms, ref: entry.decl, msg: "the compiler requires '{row.written()}' to implement Error", errs: errs)
 	end 'errors'
 	requireTakenFields(c, p: p, ms: ms, row: ast.LibraryDecl.wideText, fields: [TakenField.of("units", taken: TakenType.bytes)], errs: errs)
+	let layout = [TakenField.of("size", taken: TakenType.cSize), TakenField.of("alignment", taken: TakenType.cSize), TakenField.of("offsets", taken: TakenType.cSizes)]
+	requireTakenFields(c, p: p, ms: ms, row: ast.LibraryDecl.foreignLayout, fields: layout, errs: errs)
 	let worker = TakenField.of(ast.pointerWorkerName.clone(), taken: TakenType.count)
 	let address = TakenField.of(ast.pointerAddressName.clone(), taken: TakenType.word)
 	requireTakenFields(c, p: p, ms: ms, row: ast.LibraryDecl.foreignPointer, fields: [worker, address], errs: errs)
@@ -633,9 +641,9 @@ function failCrossing(mutates c Checker, p ast.Project, ms ast.ModuleState, from
 end 'failCrossing'
 
 // failFault refuses what fault says does not cross, as a consequence where an error refused its type already.
-function failFault(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, at ast.NodeID, fault ast.ForeignFault, mutates errs diag.ErrorList)
+function failFault(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, at ast.NodeID, fault ast.ForeignFault, mutates errs diag.ErrorList, known ast.TypeID = ast.noType)
 	let isTold = restsOnError(p, ms: ms, fault: fault) or nullNever(p, ms: ms, t: fault.ty)
-	failUnlessTold(c, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errNotForeignCrossing, msg: faultText(c, p: p, ms: ms, from: from, fault: fault), isTold: isTold, errs: errs)
+	failUnlessTold(c, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errNotForeignCrossing, msg: faultText(c, p: p, ms: ms, from: from, fault: fault, known: known), isTold: isTold, errs: errs)
 end 'failFault'
 
 // failUnlessTold reports msg, as a consequence where isTold: another error says what refuses it.

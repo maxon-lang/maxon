@@ -1,0 +1,51 @@
+// `Rec.layoutInC`, which the compiler gives a record that C lays out (ast.laysOutInC). Whether a record is one is known only
+// once every field of it, and of the records in it, has a type, so a member declared under the name is judged by the verify.
+
+// PendingLayoutName is a member that is declared for the type ty under the name `layoutInC`, at off.
+export type PendingLayoutName
+	export let off as diag.U32
+	export let ty as ast.TypeID
+	export let declared as ast.DeclaredMember
+
+	static function make(off diag.U32, ty ast.TypeID, declared ast.DeclaredMember) returns Self
+		return Self{off: off, ty: ty, declared: declared}
+	end 'make'
+end 'PendingLayoutName'
+
+export typealias PendingLayoutNameList = Array with PendingLayoutName
+
+// queueLayoutName has the verify stage judge a member that is declared for the type t under the name name.
+function queueLayoutName(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.DeclaredMember, name String, off diag.U32)
+	if name != ast.layoutInCMember or kindOfType(p, ms: ms, t: t) != ast.TypeKind.record then return
+	c.pendingLayoutNames.push(PendingLayoutName.make(off, ty: t, declared: declared))
+end 'queueLayoutName'
+
+// verifyLayoutNames refuses (E3006) each member of the module's declarations that is named `layoutInC` on a record that C
+// lays out as its own module sees it.
+function verifyLayoutNames(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	for pending in c.pendingLayoutNames.clone() 'names'
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: pending.ty)
+		let module = entry.decl.module if entry.hasDecl else c.modID
+		let from = ast.ForeignScope.of(p, module: module, reads: c.reads)
+		if not ast.laysOutInC(p, ms: ms, from: from, t: pending.ty) then continue 'names'
+		refuseSupplied(c, member: ast.SuppliedMember.cLayout, declared: pending.declared, off: pending.off, errs: errs)
+	end 'names'
+end 'verifyLayoutNames'
+
+// checkLayoutRead types `layoutInC` read at e after the name obj of the record t, which declares no static let of the
+// name: the compiler's layout where C lays the record out for this module, the record's own method where it declares one,
+// and the crossing's refusal otherwise.
+function checkLayoutRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let from = ast.ForeignScope.of(p, module: c.modID, reads: c.reads)
+	if ast.laysOutInC(p, ms: ms, from: from, t: t) 'laidOut'
+		let layout = try requiredLibraryType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), row: ast.LibraryDecl.foreignLayout, errs: errs) otherwise return ast.failedType
+		c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberCLayout, ownerTy: t))
+		return layout
+	end 'laidOut'
+	let member = ast.memberExprName(ms.tree(), id: e).clone()
+	// A ForeignPointer is declared with `type` and does cross, so the crossing has nothing to say of it.
+	if ast.isForeignPointerAddress(p, ms: ms, t: t) or not lacksMember(c, p: p, ms: ms, t: t, member: member) then return refuseStaticRead(c, p: p, ms: ms, e: e, obj: obj, t: t, member: member, errs: errs)
+	let fault = try ast.recordFault(p, ms: ms, from: from, t: t, place: "'{nameOfType(p, ms: ms, t: t)}'") otherwise panic("check: a record that C lays out has no layout")
+	failFault(c, p: p, ms: ms, from: from, at: e, fault: fault, errs: errs, known: t)
+	return ast.failedType
+end 'checkLayoutRead'

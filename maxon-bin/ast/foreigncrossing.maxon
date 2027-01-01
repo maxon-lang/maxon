@@ -677,6 +677,14 @@ export function recordFault(p Project, ms ModuleState, from ForeignScope, t Type
 	end 'record'
 end 'recordFault'
 
+// laysOutInC is whether C lays out the type t, for the scope from, as a record, which is what gives it `layoutInC`. A
+// ForeignPointer is declared with `type` and is C's `void *`, no record.
+export function laysOutInC(p Project, ms ModuleState, from ForeignScope, t TypeID) returns bool
+	if typeKind(ms.types, reads: p.types, t: t) != TypeKind.record or isForeignPointerAddress(p, ms: ms, t: t) then return false
+	_ = try recordFault(p, ms: ms, from: from, t: t, place: "") otherwise return true
+	return false
+end 'laysOutInC'
+
 // isPlainRecord is whether t was declared with `type` and nothing before it.
 export function isPlainRecord(p Project, ms ModuleState, t TypeID) returns bool
 	let origin = originOf(ms.types, reads: p.types, t: t)
@@ -745,7 +753,9 @@ function placeFields(p Project, ms ModuleState, t TypeID, place String, mutates 
 	let entry = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t))
 	if entry.typeParams.count() > 0 then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.genericRecord, ty: t, place: place.clone()))
 	if entry.hasDestructor then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.endedRecord, ty: t, place: place.clone()))
-	if entry.fields.isEmpty() then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.refusedType if entry.refused else ForeignFaultKind.emptyRecord, ty: t, place: place.clone()))
+	// A record that a syntax error took every field from is not empty: the error noted what it took.
+	let fieldsRefused = entry.refused or not entry.refusedParts.isEmpty()
+	if entry.fields.isEmpty() then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.refusedType if fieldsRefused else ForeignFaultKind.emptyRecord, ty: t, place: place.clone()))
 	walk.within.push(t)
 	var record = CRecord.new()
 	for i in 0 upto entry.fields.count() 'fields'

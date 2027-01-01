@@ -20,7 +20,8 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   `serve` answers while no call of C goes on. A `ForeignBlock` of `allocate` is memory of the worker that C may keep, ended by `freeBlock` alone. A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
   never copied, a C function that `consumes` it or its `abandon()` ends it, and one left over is refused (`E3919`). Its
   `taking(address)`, called in the body of a foreign type alone (`E3188`), makes one of an address that C set. What C gives or takes as null
-  is the library's `ForeignMaybeNull`, which stands at that border alone (`E3931`).
+  is the library's `ForeignMaybeNull`, which stands at that border alone (`E3931`). `Rec.layoutInC` is C's layout of a
+  record `Rec` that crosses to C, a `ForeignLayout`.
   A name is declared once per type, interface or module, whatever its parameters (`E3006`), as in maxon; only requirements
   of one name in an interface and one it extends are told apart by a call's argument count.
 - Function values (see "Function values"): a function type, named by a typealias
