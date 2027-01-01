@@ -2500,6 +2500,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 01:53:37 | 440f6b71 | A branch whose short, cheap sides only choose a value is a select: a conditional move, with no branch to mispredict | 500832 | 8620 | 7805 | 6662 | 22317760 | 1539.2 | 1573.1 | eric-pc x64-windows | Peak MB +2.9%, Lint +0.7%, Instructions +3.57% | 4294 | 127850 | 1.9 | 1.4 | 0.4 | 27657 | — | 245465229988 (index 92.711731, 6b006e4d) |
 | 2027-01-01 02:00:02 | 969a0b57 | x64 divides words in 32 bits where the processor divides 64 slowly and both operands fit | 500956 | 9208 | 7846 | 6719 | 22345600 | 1539.3 | 1573.1 | eric-pc x64-windows | Peak MB +2.9% since 440f6b71, Lint +0.8%, Instructions +4.02% since 440f6b71 | 4303 | 127892 | 1.7 | 2.0 | 0.1 | 27700 | — | 245819075191 (index 93.118751, 6b006e4d) |
 | 2027-01-01 02:21:44 | dc4a9ce5 | A tick of a CPU profile on macOS that samples an earlier tick's period waits for its own | 503409 | 8976 | 7867 | 6615 | 22174720 | 1542.2 | 1580.1 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +0.6% since 969a0b57, Instructions +1.94% since 440f6b71 | 4379 | 127893 | 2.9 | 1.7 | 0.2 | 27738 | — | 241571478165 (index 91.256515, 6b006e4d) |
+| 2027-01-01 02:36:53 | c5d25d11 | An array's clone made to be appended is never made, and the library makes no array only to append it | 503424 | 8665 | 7775 | 6509 | 22180288 | 1540.2 | 1577.9 | eric-pc x64-windows | Peak MB +2.6% since 440f6b71, Instructions +1.15% since 440f6b71 | 4381 | 127895 | 1.4 | 1.0 | 0.3 | 27378 | — | 241431099924 (index 90.550757, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4196,6 +4197,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 01:53:37 | 440f6b71 | eric-pc x64-windows | 6 | 51844948 | 9191.0 | 65734 | 1000.4 | 1.994 | 6.29 | 4.47 | — | 31414443 | 2.001 |
 | 2027-01-01 02:00:02 | 969a0b57 | eric-pc x64-windows | 6 | 51913921 | 9219.0 | 66203 | 999.1 | 1.994 | 5.79 | 4.33 | — | 31414443 | 2.001 |
 | 2027-01-01 02:21:44 | dc4a9ce5 | eric-pc x64-windows | 6 | 36724717 | 8650.6 | 64781 | 1003.9 | 1.996 | 5.77 | 4.31 | — | 25924031 | 2.001 |
+| 2027-01-01 02:36:53 | c5d25d11 | eric-pc x64-windows | 6 | 36560894 | 8630.5 | 66140 | 1001.9 | 1.996 | 5.84 | 4.38 | — | 25917538 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
