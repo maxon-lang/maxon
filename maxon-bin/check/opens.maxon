@@ -726,15 +726,47 @@ enum MeetsAs
 	end 'converts'
 end 'MeetsAs'
 
+// HeldBeside is what the values that meet at one place hold between them (mergedBeside), where a value is read beside any.
+union HeldBeside
+	alone
+	holding(ty ast.TypeID)
+
+	function held() returns ast.TypeID throws ast.Miss
+		return match self 'beside'
+			alone throws ast.Miss.notFound
+			holding(ty) gives ty
+		end 'beside'
+	end 'held'
+
+	function isHolding() returns bool
+		return match self 'beside'
+			alone gives false
+			holding(_) gives true
+		end 'beside'
+	end 'isHolding'
+
+	// with is what they hold once a value of type t is among them.
+	function with(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns HeldBeside
+		let ty = try held() otherwise return HeldBeside.holding(t)
+		return HeldBeside.holding(mergedBeside(p, ms: ms, a: ty, b: t))
+	end 'with'
+
+	// partAt is what they hold at the part index of a value of the type own.
+	function partAt(p ast.Project, ms ast.ModuleState, own ast.TypeID, index Count) returns HeldBeside
+		let ty = try held() otherwise return HeldBeside.alone
+		if not isOneShape(p, ms: ms, a: ty, b: own) then return HeldBeside.alone
+		return HeldBeside.holding(ast.typeArgAt(ms.types, reads: p.types, t: ty, index: index))
+	end 'partAt'
+end 'HeldBeside'
+
 // Meeting is what each of the values that meet at one place is read beside: kind says what they are there, floats whether
-// one of them is a float that a branch converts integers to, and held what they hold between them (mergedBeside), or
-// noType where that is not asked.
+// one of them is a float that a branch converts integers to, and held what they hold between them.
 type Meeting
 	var kind as MeetsAs
 	var floats as bool
-	var held as ast.TypeID
+	var held as HeldBeside
 
-	static function make(kind MeetsAs, floats bool, held ast.TypeID) returns Self
+	static function make(kind MeetsAs, floats bool, consumes held HeldBeside) returns Self
 		return Self{kind: kind, floats: floats, held: held}
 	end 'make'
 end 'Meeting'
@@ -762,8 +794,8 @@ end 'isScalarLiteral'
 // itself, a tuple, an array or a map literal the forms of its elements, those of a column joined, a conditional or a match
 // the join of its values', and a value that anything else gives is declared, since it cannot be built again. A let of a
 // literal of bare numbers is as open as the literal it holds: no alias names what its type says of them. beside is what
-// the values that e joins hold where it stands (mergedBeside), or noType where that is not asked.
-function openForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, own ast.TypeID, beside ast.TypeID = ast.noType) returns ast.TypeID
+// the values that e joins hold where it stands.
+function openForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, own ast.TypeID, beside HeldBeside = HeldBeside.alone) returns ast.TypeID
 	if own == ast.noType then return own
 	let value = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(value)
@@ -781,14 +813,14 @@ function openForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	var forms = ast.TypeIDList.create(0)
 	if k == ast.NodeKind.tupleExpr and ast.isTupleType(ms.types, reads: p.types, t: own) 'tuple'
 		for (i, element) in listedNodes(ms.tree(), ref: ast.tupleExprElemsRef(ms.tree(), id: value)).enumerated() 'elements'
-			forms.push(elementForm(c, p: p, ms: ms, e: element, own: ast.typeArgAt(ms.types, reads: p.types, t: own, index: i as Count), beside: partBeside(p, ms: ms, beside: beside, own: own, index: i as Count)))
+			forms.push(elementForm(c, p: p, ms: ms, e: element, own: ast.typeArgAt(ms.types, reads: p.types, t: own, index: i as Count), beside: beside.partAt(p, ms: ms, own: own, index: i as Count)))
 		end 'elements'
 	end 'tuple' else if k == ast.NodeKind.collectionLitExpr and (origin == p.builtins.arrayOrigin or isLibraryMap(p, ms: ms, t: own)) 'collection'
 		// The elements, and a map's values, which an array has none of.
 		let columns = ast.U32List from [ast.collectionLitExprElemsRef(ms.tree(), id: value), ast.collectionLitExprValuesRef(ms.tree(), id: value)]
 		for (i, ref) in columns.enumerated() 'columns'
 			let values = listedNodes(ms.tree(), ref: ref)
-			if not values.isEmpty() then forms.push(joinedForm(c, p: p, ms: ms, values: values, own: ast.typeArgAt(ms.types, reads: p.types, t: own, index: i as Count), beside: partBeside(p, ms: ms, beside: beside, own: own, index: i as Count), kind: MeetsAs.elements))
+			if not values.isEmpty() then forms.push(joinedForm(c, p: p, ms: ms, values: values, own: ast.typeArgAt(ms.types, reads: p.types, t: own, index: i as Count), beside: beside.partAt(p, ms: ms, own: own, index: i as Count), kind: MeetsAs.elements))
 		end 'columns'
 	end 'collection' else 'declared'
 		return own
@@ -797,9 +829,9 @@ function openForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 end 'openForm'
 
 // elementForm is openForm of e, an element of a literal: a character literal beside integers is its code point there.
-function elementForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, own ast.TypeID, beside ast.TypeID) returns ast.TypeID
-	if beside != ast.noType 'beside'
-		if let point = try codepointBeside(p, ms: ms, e: ast.through(ms.tree(), e: e), other: beside) 'codepoint'
+function elementForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, own ast.TypeID, beside HeldBeside) returns ast.TypeID
+	if let other = try beside.held() 'beside'
+		if let point = try codepointBeside(p, ms: ms, e: ast.through(ms.tree(), e: e), other: other) 'codepoint'
 			let number = ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(point))
 			return rangeOfNumber(p, ms: ms, t: number)
 		end 'codepoint'
@@ -810,8 +842,7 @@ end 'elementForm'
 // mergedBeside is what two values of the types a and b that join hold between them: an integer at each part where either
 // does, of types of one shape, and otherwise what a holds.
 function mergedBeside(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
-	if a == ast.noType then return b
-	if a == b or b == ast.noType or ast.isIntType(ms.types, reads: p.types, t: a) then return a
+	if a == b or ast.isIntType(ms.types, reads: p.types, t: a) then return a
 	if ast.isIntType(ms.types, reads: p.types, t: b) then return b
 	if isFunction(p, ms: ms, t: a) or not isOneShape(p, ms: ms, a: a, b: b) then return a
 	var args = ast.TypeIDList.create(0)
@@ -820,12 +851,6 @@ function mergedBeside(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b
 	end 'args'
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: a), args: args)
 end 'mergedBeside'
-
-// partBeside is what beside holds at the part index of a value of the type own, or noType where it has no such part.
-function partBeside(p ast.Project, ms ast.ModuleState, beside ast.TypeID, own ast.TypeID, index Count) returns ast.TypeID
-	if beside == ast.noType or not isOneShape(p, ms: ms, a: beside, b: own) then return ast.noType
-	return ast.typeArgAt(ms.types, reads: p.types, t: beside, index: index)
-end 'partBeside'
 
 // LiteralDepth is how many literals a value stands in, of which more than one is told as two.
 typealias LiteralDepth = int(0 to 2)
@@ -858,14 +883,14 @@ end 'listedNodes'
 
 // joinedForm is the open form of values, which join at own as kind says: the elements of a column, or the branches of a
 // conditional or a match, of which one that gives none has no part in it. beside is as in openForm.
-function joinedForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values ast.NodeIDList, own ast.TypeID, beside ast.TypeID, kind MeetsAs) returns ast.TypeID
+function joinedForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values ast.NodeIDList, own ast.TypeID, beside HeldBeside, kind MeetsAs) returns ast.TypeID
 	var floats = false
 	if kind.converts() 'converts'
 		for value in values 'kinds'
 			floats = floats or ast.isAnyFloat(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value))
 		end 'kinds'
 	end 'converts'
-	let meeting = Meeting.make(kind, floats: floats, held: beside)
+	let meeting = Meeting.make(kind, floats: floats, held: beside.clone())
 	var forms = ast.TypeIDList.create(0)
 	for value in values 'values'
 		if ast.nodeType(c.typing, node: value) == p.builtins.neverTy then continue 'values'
@@ -879,7 +904,7 @@ end 'joinedForm'
 // a generic function or static, that names no instance is open at each type argument that only open parts of its arguments
 // fixed, since the call fixes it anew where the place says what it is to give. Any other call is declared. beside is as in
 // openForm: what the values that the call's joins hold where a type argument stands is what they hold where its arguments do.
-function constructedForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, own ast.TypeID, beside ast.TypeID) returns ast.TypeID
+function constructedForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, own ast.TypeID, beside HeldBeside) returns ast.TypeID
 	let slot = try c.typing.calls.find(call as Count) otherwise return own
 	let info = share(c.typing.calls.valueAt(slot))
 	let kind = info.kind
@@ -906,13 +931,14 @@ function constructedForm(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if fixed.isEmpty() or fixed.count() != params.count() or namesInstance(c, p: p, ms: ms, call: call) then return own
 	var held = ast.TypeIDList.create(0)
 	for param in params 'held'
-		held.push(heldOf(p, ms: ms, param: param, declared: result, held: beside))
+		held.push(heldOf(p, ms: ms, param: param, declared: result, beside: beside))
 	end 'held'
 	var given = GivenArguments.create(0)
 	for (i, node) in info.ordered.enumerated() 'arguments'
 		if node == 0 then continue 'arguments'
 		let t = ast.nodeType(c.typing, node: node)
-		let around = ast.noType if beside == ast.noType else ast.substituteType(ms.types, reads: p.types, t: table.itemAt(specs, at: i as Count).ty, params: params, args: held)
+		var around = HeldBeside.alone
+		if beside.isHolding() then around = HeldBeside.holding(ast.substituteType(ms.types, reads: p.types, t: table.itemAt(specs, at: i as Count).ty, params: params, args: held))
 		let form = openForm(c, p: p, ms: ms, e: node, own: t, beside: around)
 		given.push(GivenArgument.make(i as Count, own: t, form: form, written: true, writtenCase: CaseWritten.noCase))
 	end 'arguments'
@@ -927,10 +953,10 @@ function constructedForm(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return filledForm(p, ms: ms, form: form, own: ast.noType) if isMessages(p, ms: ms, t: form) else form
 end 'constructedForm'
 
-// heldOf is what held, a type of the shape of declared or noType, has where declared names param, and the erased type
-// where it says nothing of it.
-function heldOf(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, declared ast.TypeID, held ast.TypeID) returns ast.TypeID
-	if held == ast.noType then return p.builtins.erasedTy
+// heldOf is what beside holds, in the shape of declared, where declared names param, and the erased type where it says
+// nothing of it.
+function heldOf(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, declared ast.TypeID, beside HeldBeside) returns ast.TypeID
+	let held = try beside.held() otherwise return p.builtins.erasedTy
 	let parts = partsGiven(p, ms: ms, param: param, declared: declared, arg: held)
 	return p.builtins.erasedTy if parts.isEmpty() else table.itemAt(parts, at: 0)
 end 'heldOf'
@@ -1106,19 +1132,19 @@ function takeForms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// What the arguments that give each type parameter hold between them (mergedBeside).
 	var held = ast.TypeIDList.create(0)
 	for param in params 'params'
-		var shape = ast.noType
+		var shape = HeldBeside.alone
 		for each in given 'shapes'
 			for t in partsGiven(p, ms: ms, param: param, declared: table.itemAt(specs, at: each.slot).ty, arg: each.own) 'parts'
-				shape = mergedBeside(p, ms: ms, a: shape, b: t)
+				shape = shape.with(p, ms: ms, t: t)
 			end 'parts'
 		end 'shapes'
-		held.push(p.builtins.erasedTy if shape == ast.noType else shape)
+		held.push(try shape.held() otherwise p.builtins.erasedTy)
 	end 'params'
 	for i in 0 upto given.count() 'written'
 		let slot = table.itemAt(given, at: i).slot
 		if not table.itemAt(given, at: i).written then continue 'written'
 		let beside = ast.substituteType(ms.types, reads: p.types, t: table.itemAt(specs, at: slot).ty, params: params, args: held)
-		let form = openForm(c, p: p, ms: ms, e: table.itemAt(ordered, at: slot), own: table.itemAt(given, at: i).own, beside: beside)
+		let form = openForm(c, p: p, ms: ms, e: table.itemAt(ordered, at: slot), own: table.itemAt(given, at: i).own, beside: HeldBeside.holding(beside))
 		given.get(i).form = form
 	end 'written'
 end 'takeForms'
@@ -1253,7 +1279,7 @@ function readByItself(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if written.isWritten() and typeIsAnonInt(ms.types, reads: p.types, t: beside) 'case'
 			form = try written.number() otherwise panic("check: a written case with no number")
 		end 'case' else 'other'
-			form = elementForm(c, p: p, ms: ms, e: e, own: own, beside: beside)
+			form = elementForm(c, p: p, ms: ms, e: e, own: own, beside: HeldBeside.holding(beside))
 		end 'other'
 	end 'read'
 	forgetReading(c, p: p, ms: ms, reading: Reading.since(e, from: from, c: c))
