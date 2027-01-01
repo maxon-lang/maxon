@@ -2574,6 +2574,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 14:30:38 | 0191bd5c | What runs of a block is found without asking about its last statement | 523776 | 8835 | 8222 | 6649 | 22716800 | 1525.7 | 1546.8 | eric-pc x64-windows | Peak MB +3.3% since 5ce30500, Lint +1.0% since 562b0364, Instructions +1.41% since b44d5d37 | 4478 | 128760 | 1.1 | 4.6 | 2.2 | 26664 | — | 248582742532 (index 88.694311, e9dc14e9) |
 | 2027-01-01 14:33:58 | c83a1dd7 | reach check fails a row whose function any judged run reaches | 523772 | 9343 | 8536 | 6698 | 22716800 | 1505.5 | 1524.7 | eric-pc x64-windows | Lint +1.5% since 562b0364, Instructions +1.21% since b44d5d37 | 4513 | 128760 | 8.2 | 1.3 | 0.5 | 26805 | — | 250345638334 (index 88.517548, e9dc14e9) |
 | 2027-01-01 14:45:19 | 27447956 | A float that a call changes in a lent variable is shown where the caller holds its address | 523841 | 8830 | 8674 | 6707 | 22719296 | 1523.3 | 1540.4 | eric-pc x64-windows | Lint +0.4% since 562b0364, Instructions +1.70% since b44d5d37 | 4466 | 128760 | 4.3 | 1.9 | 1.9 | 26497 | — | 247830677755 (index 88.948885, e9dc14e9) |
+| 2027-01-01 15:06:24 | 21d29e07 | Three faults of the fuzzer's generators that turned the nightly standard lane red | 523854 | 8916 | 7911 | 6898 | 22719424 | 1506.4 | 1525.3 | eric-pc x64-windows | Lint +0.5% since 562b0364, Instructions +2.04% since b44d5d37 | 4499 | 128760 | 5.4 | 0.9 | 2.4 | 26527 | — | 248633584242 (index 89.245843, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4350,6 +4351,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 14:30:38 | 0191bd5c | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 18671 | 1301.3 | 1.995 | 2.38 | 1.88 | — | 36038343 | 1.999 |
 | 2027-01-01 14:33:58 | c83a1dd7 | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 18328 | 1303.7 | 1.995 | 2.46 | 1.88 | — | 36038343 | 1.999 |
 | 2027-01-01 14:45:19 | 27447956 | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 18390 | 1299.8 | 1.995 | 2.38 | 1.86 | — | 36038343 | 1.999 |
+| 2027-01-01 15:06:24 | 21d29e07 | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 18343 | 1302.4 | 1.995 | 2.32 | 1.86 | — | 36038343 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
