@@ -79,6 +79,7 @@ typealias ReachMaps = Array with ReachMap
 // and grows with those it rests on, whose askers are asked again, until none grows.
 type ReachWalk
 	var question as ReachQuestion
+	var questionPlace as Count
 	var asked as TypeID
 	var open as ReachMap
 	// order are the declarations of open in the order they were met.
@@ -91,7 +92,7 @@ type ReachWalk
 	var waiting as TypeIDList
 
 	static function make(question ReachQuestion, asked TypeID) returns Self
-		var walk = Self{question: question.clone(), asked: asked, open: ReachMap.new(), order: TypeIDList.create(0), askers: TypeIDList.create(0), askedBefore: AskerPlaces.create(0), lastAsker: table.IntMap.new(), waiting: TypeIDList.create(0)}
+		var walk = Self{question: question.clone(), questionPlace: question.place(), asked: asked, open: ReachMap.new(), order: TypeIDList.create(0), askers: TypeIDList.create(0), askedBefore: AskerPlaces.create(0), lastAsker: table.IntMap.new(), waiting: TypeIDList.create(0)}
 		walk.meet(noType)
 		return walk
 	end 'make'
@@ -133,6 +134,16 @@ type ReachWalk
 	// ask adds to made what the type t, written in asker, answers by what is known so far.
 	function ask(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker TypeID, mutates entered TypesWalked, mutates made PartsAnswer)
 		if made.found or t == noType or not entered.enters(t) then return
+		// A declaration's answer covers only its parts. An instance's includes its own step and already binds its arguments.
+		if tt.keepsReaches and t != originOf(tt, reads: reads, t: t) 'instance'
+			if let kept = try tt.keptReach(questionPlace, t: t) 'kept'
+				made.found = kept.found
+				for param in kept.params 'params'
+					if entered.enters(param) then made.params.push(param)
+				end 'params'
+				return
+			end 'kept'
+		end 'instance'
 		match question.step(tt, reads: reads, t: t) 'step'
 			found then made.found = true
 			nothing then return
@@ -166,7 +177,7 @@ type ReachWalk
 	// answerOf is what is known of the declaration origin: what the slot keeps, or what the walk found so far, which asker is asked
 	// again after.
 	function answerOf(mutates self, tt TypeSlot, origin TypeID, asker TypeID) returns PartsAnswer
-		if let kept = try tt.keptReach(question.place(), origin: origin) 'kept'
+		if let kept = try tt.keptReach(questionPlace, t: origin) 'kept'
 			return kept
 		end 'kept'
 		if not open.has(origin as Count) then self.meet(origin)
@@ -180,11 +191,10 @@ type ReachWalk
 	end 'answerOf'
 end 'ReachWalk'
 
-// answerOfParts is the answer to question of a value of the type t. It is kept of each declaration it rests on while no type
-// changes (TypeSlot.keepsReaches).
+// Keep the instance asked as well as the declarations it rests on: ownership asks about each nested literal in turn.
 function answerOfParts(mutates tt TypeSlot, reads TypeTable, question ReachQuestion, t TypeID) returns PartsAnswer
 	var walk = ReachWalk.make(question, asked: t)
 	walk.run(tt, reads: reads)
-	if tt.keepsReaches then tt.keepReaches(walk)
+	if tt.keepsReaches then tt.keepReaches(walk, types: reads)
 	return walk.open.expect(noType as Count, what: "the answer of the type asked").clone()
 end 'answerOfParts'

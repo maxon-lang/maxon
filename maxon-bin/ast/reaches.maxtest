@@ -35,6 +35,15 @@ type InstanceWalk
 			self.ask(p, ms: ms, t: held)
 		end 'fields'
 	end 'askParts'
+
+	function check(p Project, ms ModuleState, t TypeID, at Count, got PartsAnswer)
+		if got.found != self.found then panic("graph {at}: question {question.place()} of {typeName(ms.types, reads: p.types, t: t)} is {got.found}, not {self.found}")
+		if got.found then return
+		if got.params.count() != params.count() then panic("graph {at}: question {question.place()} comes to {got.params.count()} type parameters, not {params.count()}")
+		for param in params 'params'
+			if not got.params.contains(param) then panic("graph {at}: question {question.place()} leaves out a type parameter")
+		end 'params'
+	end 'check'
 end 'InstanceWalk'
 
 // Generics are generic records, each of two type parameters.
@@ -108,7 +117,8 @@ test 'what random generic types answer by their declarations is what a walk of t
 				holdField(ms, record: origin, held: held)
 			end 'fields'
 		end 'fill'
-		if at mod 2 == 0 then ms.types.whileTypesStand()
+		let stable = at mod 2 == 0
+		if stable then ms.types.whileTypesStand()
 		for question in questionsOf(p) 'questions'
 			for (i, origin) in generics.origins.enumerated() 'types'
 				let over = instantiateType(ms.types, reads: p.types, origin: origin, args: TypeIDList from [generics.plain(draws, at: i as Count, leaves: leaves), generics.plain(draws, at: i as Count, leaves: leaves)])
@@ -116,15 +126,14 @@ test 'what random generic types answer by their declarations is what a walk of t
 					var walk = InstanceWalk.of(question)
 					walk.ask(p, ms: ms, t: asked)
 					let got = answerOfParts(ms.types, reads: p.types, question: question, t: asked)
-					if got.found != walk.found then panic("graph {at}: question {question.place()} of {typeName(ms.types, reads: p.types, t: asked)} is {got.found}, not {walk.found}")
-					if got.found 'found'
-						yes = table.successor(yes)
-						continue 'asked'
-					end 'found'
-					if got.params.count() != walk.params.count() then panic("graph {at}: question {question.place()} comes to {got.params.count()} type parameters, not {walk.params.count()}")
-					for param in walk.params 'params'
-						if not got.params.contains(param) then panic("graph {at}: question {question.place()} leaves out a type parameter")
-					end 'params'
+					walk.check(p, ms: ms, t: asked, at: at, got: got)
+					if got.found then yes = table.successor(yes)
+					if stable and asked != origin 'warm'
+						let kept = try ms.types.keptReach(question.place(), t: over) otherwise panic("graph {at}: missing instance answer")
+						walk.check(p, ms: ms, t: over, at: at, got: kept)
+						let again = answerOfParts(ms.types, reads: p.types, question: question, t: over)
+						walk.check(p, ms: ms, t: over, at: at, got: again)
+					end 'warm'
 				end 'asked'
 			end 'types'
 		end 'questions'

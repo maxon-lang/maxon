@@ -314,18 +314,19 @@ end 'allocUncountedFirst'
 // that the list does not have fails the test, on every target.
 
 // allocUncounted is alloc of a box that no counter counts.
+// Keep a return address read only for the sanitizer inside its call. A separate load survives in the bare runtime
+// of the byte-for-byte test and blocks jump threading through the result of classPop.
 function allocUncounted(bytes Count) returns __Address
 	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
 	if heap == __Raw.nullAddress() then return allocUncountedFirst(bytes, zeroed: true, caller: __Raw.returnAddress())
 	let box = classPop(heap, bytes: bytes)
-	let caller = __Raw.returnAddress()
 	if box == __Raw.nullAddress() 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: true)
-		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: __Raw.returnAddress())
 		return missed
 	end 'miss'
 	zeroSlot(box, bytes: bytes)
-	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind, caller: __Raw.returnAddress())
 	return box
 end 'allocUncounted'
 
@@ -338,23 +339,21 @@ function allocUncountedUnzeroed(bytes Count) returns __Address
 	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
 	if heap == __Raw.nullAddress() then return allocUncountedFirst(bytes, zeroed: false, caller: __Raw.returnAddress())
 	let box = classPop(heap, bytes: bytes)
-	let caller = __Raw.returnAddress()
 	if box == __Raw.nullAddress() 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: false)
 		poisonFreed(missed)
-		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: __Raw.returnAddress())
 		return missed
 	end 'miss'
 	poisonFreed(box)
-	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind, caller: __Raw.returnAddress())
 	return box
 end 'allocUncountedUnzeroed'
 
 // freeUncounted is free of a box that no counter counts.
 function freeUncounted(box __Address)
-	let caller = __Raw.returnAddress()
 	if box == __Raw.nullAddress() then return
-	if sanitizeFree(box, counted: false, caller: caller) then return
+	if sanitizeFree(box, counted: false, caller: __Raw.returnAddress()) then return
 	poisonFreed(box)
 	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
 	let header = __Raw.loadWordAt(__Raw.displaceBack(box, bytes: boxHeaderBytes), offset: 0)
@@ -416,9 +415,8 @@ end 'heapPages'
 // free gives a box back to its class, or a large one's block back (freeLarge). An empty place is skipped. The heap
 // profile's hook reads and clears the box's mark before the box is on a stack, whence another thread may take it.
 function free(box __Address)
-	let caller = __Raw.returnAddress()
 	if box == __Raw.nullAddress() then return
-	if sanitizeFree(box, counted: true, caller: caller) then return
+	if sanitizeFree(box, counted: true, caller: __Raw.returnAddress()) then return
 	poisonFreed(box)
 	heapProfileFree(box)
 	let heap = __Raw.loadAddress(__Raw.threadContextRecord(), offset: contextHeapOffset)
