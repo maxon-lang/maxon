@@ -649,6 +649,36 @@ test 'a local of the area is read by the address that its function\'s frame keep
 	end 'paths'
 end 'a local of the area is read by the address that its function\'s frame keeps, and an address is itself'
 
+// The box of an array, of which the register 1 has the address, keeps the address of its elements 16 bytes past it, and the register 2 has an
+// index. The elements are Pairs held in place, or the boxes of some.
+test 'an address that nothing holds is made again from the words that are held'
+	let (box, elements, pairs) = (0x3000 as Count, 0x3018 as Count, 0x3028 as Count)
+	let memory = WordMemory.of(box, words: [2, 2, elements, pairs, pairs + 16, 5, 6, 7, 8])
+	let array = mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.register, figure: 1)
+	let index = mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.register, figure: 2)
+	let inArray = mxdbg.MxdbgRemadeFrom.memory(16)
+	var w = mainSidecarWriter()
+	addStructOfTwo(w, name: "Pair", size: 16, first: "a", firstType: 0, second: "b", secondType: 0)
+	for (name, remade) in [("placed", mxdbg.MxdbgRemade.make(array.clone(), from: inArray.clone(), index: mxdbg.MxdbgRemadeIndex.strides(index.clone(), stride: 16), displacement: 16, to: mxdbg.MxdbgRemadeTo.place)), ("boxed", mxdbg.MxdbgRemade.make(array.clone(), from: inArray, index: mxdbg.MxdbgRemadeIndex.strides(index, stride: 8), displacement: 0, to: mxdbg.MxdbgRemadeTo.box(0))), ("direct", mxdbg.MxdbgRemade.make(array, from: mxdbg.MxdbgRemadeFrom.word, index: mxdbg.MxdbgRemadeIndex.none, displacement: 40, to: mxdbg.MxdbgRemadeTo.place))] 'locals'
+		let at = addConstantWords(w, words: wordsOf(remade))
+		addOverMain(w, name: name, kind: mxdbg.MxdbgLocKind.remade, value: at, typeId: 1, flags: mxdbg.MxdbgLocalFlagIndirect)
+	end 'locals'
+	let reader = readSidecar(w)
+	var reading = Reading.framed(heldFramePointer)
+	reading.kept.push(KeptRegister.make(1, word: box))
+	expectSplitPaths(memory, reader: reader, reading: reading, paths: ["direct.b", "placed"], wanted: ["6|", "|{inRegisterReason}"])
+	reading.kept.push(KeptRegister.make(2, word: 1))
+	expectSplitPaths(memory, reader: reader, reading: reading, paths: ["placed.a", "placed.b", "boxed.a", "boxed.b", "direct.a"], wanted: ["7|", "8|", "7|", "8|", "5|"])
+end 'an address that nothing holds is made again from the words that are held'
+
+function wordsOf(remade mxdbg.MxdbgRemade) returns project.CountList
+	var words = project.CountList.create(0)
+	for word in remade.words() 'words'
+		words.push(word)
+	end 'words'
+	return words
+end 'wordsOf'
+
 // The register holds a box, and the record says how far past it the field is that the parameter was passed.
 test 'a parameter by reference is read as far past the address as its record says'
 	var w = mainSidecarWriter()

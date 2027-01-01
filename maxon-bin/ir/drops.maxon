@@ -346,7 +346,24 @@ function declareLocal(mutates l Lowerer, slot Count, in DeclaredIn)
 	entry.depth = declaredBelow(l, scope: table.successor(scope))
 	try l.b.f.debug.set(binding, value: entry) otherwise panic("ir: a binding past the debug list")
 	l.scopeAt(scope).declared = table.successor(l.scopeAt(scope).declared)
+	shadowLent(l, binding: binding)
 end 'declareLocal'
+
+// shadowLent takes from each local in scope of the name that binding, just declared, takes over what it says of its place
+// (DebugEntry.lentForScope), which would be shown for the inner local wherever that has no value.
+function shadowLent(mutates l Lowerer, binding Count)
+	let inner = l.b.f.debugAt(binding).clone()
+	while l.lentNames.count() > 0 'left'
+		let depth = l.b.f.debugAt(l.lentNames.last()).depth
+		if depth == noBinding or depth < inner.depth then break 'left'
+		_ = l.lentNames.pop()
+	end 'left'
+	for outer in l.lentNames 'outer'
+		if l.b.f.debugAt(outer).name != inner.name then continue 'outer'
+		(try l.b.f.debug.get(outer) otherwise panic("ir: a binding past the debug list")).lentForScope = false
+	end 'outer'
+	if inner.lentForScope then l.lentNames.push(binding)
+end 'shadowLent'
 
 // awaitSlot says, for the debug info, that the local that slot holds has no value from here until something gives it one.
 function awaitSlot(mutates l Lowerer, slot Count)

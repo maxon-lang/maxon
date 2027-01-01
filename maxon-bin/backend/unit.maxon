@@ -555,6 +555,8 @@ export type DataSection
 	var literals as StringOffsets
 	// inlines are where the two words of a literal that holds its bytes in them are (runtime/inline.maxon).
 	var inlines as StringOffsets
+	// runs are where runs of words are that are put there once, by their text (runText).
+	var runs as StringOffsets
 	// words are the offsets of the words that constants read into xmm registers are, by their bits.
 	var words as WordOffsets
 	// pieces are the offsets where each string, each constant and each reserved value begins, which the link keeps or
@@ -580,7 +582,7 @@ export type DataSection
 	export var depths as SymbolWordList
 
 	export static function new() returns DataSection
-		return DataSection{bytes: ByteArray.create(0), strings: StringOffsets.new(), literals: StringOffsets.new(), inlines: StringOffsets.new(), words: WordOffsets.new(), pieces: project.CountList.create(0), ends: project.CountList.create(0), readOnly: Array.create(0), wide: Array.create(0), vectorLows: project.CountList.create(0), vectorHighs: project.CountList.create(0), vectorAts: project.CountList.create(0), pointers: DataPointerList.create(0), codePointers: SymbolWordList.create(0), depths: SymbolWordList.create(0)}
+		return DataSection{bytes: ByteArray.create(0), strings: StringOffsets.new(), literals: StringOffsets.new(), inlines: StringOffsets.new(), runs: StringOffsets.new(), words: WordOffsets.new(), pieces: project.CountList.create(0), ends: project.CountList.create(0), readOnly: Array.create(0), wide: Array.create(0), vectorLows: project.CountList.create(0), vectorHighs: project.CountList.create(0), vectorAts: project.CountList.create(0), pointers: DataPointerList.create(0), codePointers: SymbolWordList.create(0), depths: SymbolWordList.create(0)}
 	end 'new'
 
 	// stackDepthOffset is where the word is that the link fills in with the stack depth of the calls of the function of a
@@ -688,6 +690,20 @@ export type DataSection
 		return at
 	end 'inlineOffset'
 
+	// runOffset is where the words given are, one after another, put there once however often they are asked for.
+	function runOffset(mutates self, run mxdbg.MxdbgWordList) returns Count
+		let key = runText(run)
+		if let knownSlot = try runs.find(key) 'held'
+			return runs.valueAt(knownSlot)
+		end 'held'
+		let at = self.startPiece(true)
+		for word in run 'words'
+			target.pushU64(bytes, v: word)
+		end 'words'
+		runs.insert(key, value: at)
+		return at
+	end 'runOffset'
+
 	// countedTextOffset is where a text is, as the length and then the bytes, which the entry stubs read themselves, put
 	// there once however often it is asked for.
 	export function countedTextOffset(mutates self, text String) returns Count
@@ -725,6 +741,15 @@ export type DataSection
 		return try codePointers.get(at) otherwise panic("DataSection.codePointers: an index past the end")
 	end 'codePointerAt'
 end 'DataSection'
+
+// runText is the text that a run of words is found by, which no other run has.
+function runText(run mxdbg.MxdbgWordList) returns String
+	var text = ByteArray.create(0)
+	for word in run 'words'
+		text.appendString("{word},")
+	end 'words'
+	return String.from(text)
+end 'runText'
 
 // RowArrival is what a row of the line table is to the statement whose span it has.
 export enum RowArrival

@@ -162,9 +162,21 @@ function bindsToChange(l Lowerer, p ast.Project, loc ast.LocalEntry) returns boo
 	return loc.definedAt != 0 and ast.lentToChange(p.moduleAt(ast.modIndex(l.fnModule)).tree, v: loc)
 end 'bindsToChange'
 
+// lendsForScope is whether the place that loc, a variable with a slot, is lent stays its own for as long as it is in scope
+// (DebugEntry.lentForScope): a payload that an arm binds with 'mutates', or the element of a loop over an array, which the
+// checker lets nothing change in between. A drain moves the element out, and a cursor may give any place.
+function lendsForScope(l Lowerer, p ast.Project, loc ast.LocalEntry) returns bool
+	if loc.definedAt == 0 then return false
+	if bindsToChange(l, p: p, loc: loc) then return true
+	if p.moduleAt(ast.modIndex(l.fnModule)).tree.kindOf(loc.definedAt) != ast.NodeKind.forStmt then return false
+	let iterates = p.typingAt(ast.modIndex(l.fnModule)).iterations.has(loc.definedAt as Count)
+	return not iterates and not drainsAt(p, module: l.fnModule, node: loc.definedAt)
+end 'lendsForScope'
+
 // declareBindings names, for the debug info, each local of the function that a parameter, a closure's environment or a slot
 // holds, with its type as the instance has it (bindings.maxon).
 function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ids ast.LocalIDList)
+	l.lentNames.clear()
 	for i in 0 upto ids.count() 'each'
 		let loc = localEntry(p, module: l.fnModule, id: ids.get(i))
 		// A lazy parameter has no word of its own: its reads are the caller's code, copied there.
@@ -176,6 +188,8 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		end 'captured' else if loc.isParam 'param'
 			let binding = l.b.f.debug.count()
 			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(l, local: loc), body: ownBody)
+			local.lentForScope = loc.conv != ast.Convention.convConsumes
+			if local.lentForScope then l.lentNames.push(binding)
 			if let word = try l.words.wordOf(loc.paramIndex) 'given'
 				local.slot = wordSlot(l, i: word)
 				local.given = table.successor(word)
@@ -185,7 +199,9 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 				l.b.f.debug.push(local)
 			end 'passed'
 		end 'param' else if loc.slot != ast.noSlot 'slotted'
-			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(l, e: loc), byRef: false, body: ownBody))
+			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(l, e: loc), byRef: false, body: ownBody)
+			local.lentForScope = lendsForScope(l, p: p, loc: loc)
+			l.b.f.debug.push(local)
 		end 'slotted'
 	end 'each'
 	slotNames(l.b.f, names: l.slotBindings)

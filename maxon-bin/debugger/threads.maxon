@@ -496,10 +496,26 @@ function registersNamedAt(reader mxdbg.MxdbgReader, offset Count, locals LocalsR
 	let window = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 	for k in window.first upto window.stop 'locals'
 		if locals == LocalsRead.given and not mxdbg.mxdbgIsGivenWord(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags)) then continue 'locals'
-		if reader.localKind(k) == mxdbg.MxdbgLocKind.register and holdsAt(reader, k: k, offset: offset) then noteRegister(reader.figureAt(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue), numbers: numbers)
+		if not holdsAt(reader, k: k, offset: offset) then continue 'locals'
+		let kind = reader.localKind(k)
+		if kind == mxdbg.MxdbgLocKind.register then noteRegister(reader.figureAt(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue), numbers: numbers)
+		if kind == mxdbg.MxdbgLocKind.remade then notePartRegisters(reader.remadeLocal(k), numbers: numbers)
 	end 'locals'
 	return numbers
 end 'registersNamedAt'
+
+// notePartRegisters notes the registers that a remade address is made from.
+function notePartRegisters(remade mxdbg.MxdbgRemade, mutates numbers project.CountList)
+	noteRegisterOf(remade.base, numbers: numbers)
+	match remade.index 'index'
+		none then return
+		strides(place, _) then noteRegisterOf(place, numbers: numbers)
+	end 'index'
+end 'notePartRegisters'
+
+function noteRegisterOf(place mxdbg.MxdbgWordPlace, mutates numbers project.CountList)
+	if place.kind == mxdbg.MxdbgLocKind.register then noteRegister(place.figure, numbers: numbers)
+end 'noteRegisterOf'
 
 function noteRegister(value mxdbg.MxdbgRecordFigure, mutates numbers project.CountList)
 	if value >= 0 and not numbers.contains(value as Count) then numbers.push(value as Count)

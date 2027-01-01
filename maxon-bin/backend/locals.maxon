@@ -14,6 +14,7 @@
 // its own at that block's start. All of this holds only within the binding's reach (ReachFlow): from each of its anchored
 // definitions up to the next, an end of its value or the end of its scope; where paths that give it different values, or a
 // value and none, meet it is optimized out. Where two values of one binding are live in its reach, it is the one defined last.
+// Where no record holds the address of a place that is a binding's for its whole scope, one says how it is made again (Remakes).
 // A held binding (ir.DebugKind.debugHeld) is placed as a local is, each with a name of its own, and its records are the
 // sidecar's held elements (heldwords.maxon).
 
@@ -285,7 +286,8 @@ function placeAs(kind mxdbg.MxdbgLocKind, disp FullRangeInt) returns FullRangeIn
 		register or
 		constant or
 		constantAddress or
-		lent gives panic("backend: a place outside the frame and the area")
+		lent or
+		remade gives panic("backend: a place outside the frame and the area")
 	end 'kind'
 	return try kinds * placesApart + disp otherwise panic("backend: a place past the frame's")
 end 'placeAs'
@@ -408,11 +410,12 @@ type LocalHarvest
 	var exits as BlockExits
 	// areaCode is where the function's area is taken.
 	var areaCode as AreaStretches
+	var remakes as Remakes
 	// reportsReach is whether finish also records the reach of each local (ast.Project.reportsReach).
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -430,7 +433,7 @@ type LocalHarvest
 		self.findParams(f)
 		self.groupWords(f)
 		places.findFamilies(fn, s: s, c: c, pool: pool)
-		places.describe(named, fn: fn, s: s, c: c)
+		places.describe(named, operands: remakes.operands, fn: fn, s: s, c: c)
 		reach.findPairs(f, fn: fn, paramOfReg: paramOfReg)
 		self.findNowhere(f, fn: fn, s: s, c: c)
 		pool.start(max(places.slots.holdings.count(), reach.pairs.count()))
@@ -451,7 +454,35 @@ type LocalHarvest
 			let first = table.itemAt(keyFirst, at: key)
 			if table.itemAt(keyMembers, at: first) == i then self.describeGroup(fn, f: f, s: s, c: c, lay: lay, functionEnd: functionEnd, first: first, upTo: table.itemAt(keyFirst, at: table.successor(key)))
 		end 'groups'
+		self.describeOperands(fn, s: s, c: c, lay: lay, functionEnd: functionEnd)
 	end 'harvest'
+
+	// describeOperands finds the records of each operand of a remade address over the whole function, which are those of the group that
+	// described its value where one did.
+	function describeOperands(mutates self, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count)
+		within = ir.ownBody
+		for o in 0 upto remakes.operands.count() 'operands'
+			let word = (try remakes.operands.get(o) otherwise panic("operands: index out of range")).clone()
+			words.begin()
+			if word.reg == noMReg 'framed'
+				let ready = frameSetupEndOf(fn, lay: lay)
+				if ready != notPlaced and ready < functionEnd then words.record(o, kind: placeKind(word.disp), value: placeFigure(word.disp), start: ready, stop: functionEnd, def: word.value)
+				remakes.noteSwept(words.firstRecord, past: words.outBinding.count())
+				continue 'operands'
+			end 'framed'
+			let root = places.describedAs(s, r: word.reg)
+			let group = noValue if root == noValue else table.itemAt(describer, at: root)
+			if group != noValue 'described'
+				remakes.noteSwept(table.itemAt(groupFirst, at: group), past: table.itemAt(groupPast, at: group))
+				continue 'operands'
+			end 'described'
+			if root != noValue 'alone'
+				self.addOver(root, fn: fn, c: c, binding: o, value: word.value, disp: 0, everywhere: true, rank: 0)
+				words.sweep(places, spots: spots, fn: fn, c: c, lay: lay)
+			end 'alone'
+			remakes.noteSwept(words.firstRecord, past: words.outBinding.count())
+		end 'operands'
+	end 'describeOperands'
 
 	// describeGroup adds the group of the named words from first up to upTo of keyMembers, and finds its records.
 	function describeGroup(mutates self, fn MirFunction, f ir.IrFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count, first Count, upTo Count)
@@ -627,7 +658,8 @@ type LocalHarvest
 	end 'addPlacePiece'
 
 	// findReach finds which value each binding holds where: besides in the slots, a value has a place at a block's start where
-	// a register has it or the place its caller passed it in, a word of the frame has one everywhere, and a constant needs none.
+	// a register has it or the place its caller passed it in, a word of the frame has one everywhere, and a constant and a value that can
+	// be made again need none.
 	function findReach(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
 		var everywhere = emptySet
 		for v in 0 upto reach.values.count() 'constants'
@@ -635,6 +667,10 @@ type LocalHarvest
 			let constant = value < reach.constantDefs.count() and table.itemAt(reach.constantDefs, at: value) != ir.notConstant
 			if constant or value >= paramValue(f, place: f.paramCount) then everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
 		end 'constants'
+		for value in remakes.values 'remade'
+			let v = reach.numberOf(value)
+			if v != noValue then everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
+		end 'remade'
 		words.begin()
 		for i in 0 upto named.count() 'words'
 			let v = reach.numberOf((try named.get(i) otherwise panic("named: index out of range")).value)
@@ -800,6 +836,7 @@ type LocalHarvest
 		self.countLocals(f)
 		placedKey.clear()
 		placedStart.clear()
+		remakes.takeRecords(words, areaCode: areaCode)
 		for g in 0 upto shareOf.count() 'groups'
 			let binding = table.itemAt(groupBinding, at: g)
 			let share = table.itemAt(shareOf, at: g)
@@ -815,6 +852,7 @@ type LocalHarvest
 				end 'records'
 			end 'own'
 			self.pendConstants(u, f: f, constants: constants, placed: placed, binding: binding, word: table.itemAt(groupWord, at: g))
+			if table.itemAt(groupWord, at: g) == firstWord then self.pendRemade(u, f: f, constants: constants, placed: placed, key: wordKeyOf(nameOf, binding: binding, word: firstWord))
 			self.settle(u, f: f, constants: constants, word: table.itemAt(groupWord, at: g))
 		end 'groups'
 		self.addParamGaps(u, f: f, placed: placed, firstRecord: firstRecord, start: lay.codeStart, stop: functionEnd)
@@ -1016,6 +1054,94 @@ type LocalHarvest
 		self.notePending(u, f: f, placed: placed, binding: binding, pending: pending)
 	end 'pendConstants'
 
+	// pendRemade makes pending how the address that a local of the name whose first word has the key holds is made again, over the
+	// code of its definitions' reach that none of the pending records, which are all of the name, holds it over.
+	function pendRemade(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, mutates placed BoolList, key Count)
+		remakes.clearFilled()
+		var located = HeldSpans.none()
+		var any = false
+		for m in table.itemAt(keyFirst, at: key) upto table.itemAt(keyFirst, at: table.successor(key)) 'words'
+			let binding = self.memberAt(m).binding
+			let value = self.memberAt(m).value
+			if not f.debugAt(binding).lentForScope or not remakes.isRemade(value) then continue 'words'
+			if not any then located = self.locatedPending(u, f: f, constants: constants)
+			any = true
+			for e in reach.placedStops.rowStart(binding) upto reach.placedStops.rowEnd(binding) 'reach'
+				if table.itemAt(reach.placedDef, at: e) != value then continue 'reach'
+				let gaps = self.gapsIn(f.debugAt(binding).body, located: located, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
+				for g in 0 upto gaps.starts.count() 'gaps'
+					remakes.fill(u, binding: binding, value: value, start: gaps.starts.get(g), stop: table.itemAt(gaps.stops, at: g))
+				end 'gaps'
+			end 'reach'
+		end 'words'
+		if remakes.filledStart.isEmpty() then return
+		orderByCount(order, counts: remakes.filledStart, moved: scratch, tally: tally)
+		let nowhere = pendingStart.count()
+		var filled = HeldSpans.none()
+		var at = 0 as Count
+		for o in 0 upto order.count() 'filled'
+			let i = table.itemAt(order, at: o)
+			// Two bindings of one parameter, by its place and by the record around it, may be made over the same code.
+			let start = max(at, table.itemAt(remakes.filledStart, at: i))
+			let stop = table.itemAt(remakes.filledStop, at: i)
+			if start >= stop then continue 'filled'
+			at = stop
+			filled.join(start, stop: stop)
+			let pending = pendingStart.count()
+			self.pendWhole(table.itemAt(remakes.filledBinding, at: i), def: table.itemAt(remakes.filledValue, at: i), kind: mxdbg.MxdbgLocKind.remade, value: figureOf(table.itemAt(remakes.filledFigure, at: i)) as FullRangeInt, start: start, stop: stop)
+			self.notePending(u, f: f, placed: placed, binding: table.itemAt(remakes.filledBinding, at: i), pending: pending)
+		end 'filled'
+		for p in 0 upto nowhere 'nowhere'
+			if self.isNowherePending(u, f: f, constants: constants, p: p) then self.takePending(p, taken: filled)
+		end 'nowhere'
+	end 'pendRemade'
+
+	// isNowherePending is whether the pending record p says that nothing holds its word: one of a constant has its value (settle).
+	function isNowherePending(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, p Count) returns bool
+		if (try pendingKind.get(p) otherwise panic("pendingKind: index out of range")) != mxdbg.MxdbgLocKind.optimizedOut then return false
+		return not constants.hasFold(u, f: f, v: table.itemAt(pendingDef, at: p), word: firstWord)
+	end 'isNowherePending'
+
+	// locatedPending is the code over which a pending record says where its word is.
+	function locatedPending(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants) returns HeldSpans
+		var located = HeldSpans.none()
+		orderByCount(order, counts: pendingStart, moved: scratch, tally: tally)
+		for i in 0 upto order.count() 'pending'
+			let p = table.itemAt(order, at: i)
+			if self.isNowherePending(u, f: f, constants: constants, p: p) then continue 'pending'
+			located.join(table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p))
+		end 'pending'
+		return located
+	end 'locatedPending'
+
+	// gapsIn is the code of the body from start up to stop that located does not hold.
+	function gapsIn(body Count, located HeldSpans, start Count, stop Count) returns HeldSpans
+		var gaps = HeldSpans.none()
+		if body == ir.ownBody 'own'
+			located.addGaps(gaps, start: start, stop: stop)
+			return gaps
+		end 'own'
+		for e in bodyStops.firstAtLeast(body, value: table.successor(start)) upto bodyStops.rowEnd(body) 'ranges'
+			let from = bodyStarts.entryAt(e)
+			if from >= stop then break 'ranges'
+			located.addGaps(gaps, start: max(from, start), stop: min(bodyStops.entryAt(e), stop))
+		end 'ranges'
+		return gaps
+	end 'gapsIn'
+
+	// takePending takes the code of taken out of the pending record p, which is over no code where nothing is left of it.
+	function takePending(mutates self, p Count, taken HeldSpans)
+		let stop = table.itemAt(pendingStop, at: p)
+		var gaps = HeldSpans.none()
+		taken.addGaps(gaps, start: table.itemAt(pendingStart, at: p), stop: stop)
+		table.setItemAt(pendingStart, at: p, value: stop if gaps.starts.isEmpty() else gaps.starts.get(0))
+		table.setItemAt(pendingStop, at: p, value: stop if gaps.starts.isEmpty() else table.itemAt(gaps.stops, at: 0))
+		for g in 1 upto gaps.starts.count() 'rest'
+			self.pendWhole(table.itemAt(pendingBinding, at: p), def: table.itemAt(pendingDef, at: p), kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, start: gaps.starts.get(g), stop: table.itemAt(gaps.stops, at: g))
+			pendingType.push(table.itemAt(pendingType, at: p))
+		end 'rest'
+	end 'takePending'
+
 	// notePending marks binding placed and types the records made pending for it from pending on, where there are any.
 	function notePending(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates placed BoolList, binding Count, pending Count)
 		if pendingStart.count() == pending then return
@@ -1081,14 +1207,12 @@ type LocalHarvest
 
 	// pend makes a record pending over the code from start up to stop, and one of a place in the area where the area is taken alone.
 	function pend(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
-		if areaCode.everywhere or not (kind == mxdbg.MxdbgLocKind.areaSlot or kind == mxdbg.MxdbgLocKind.areaAddress) 'whole'
+		if not areaCode.limits(kind) 'whole'
 			self.pendWhole(binding, def: def, kind: kind, value: value, start: start, stop: stop)
 			return
 		end 'whole'
-		for i in firstAtLeast(areaCode.stops, from: 0, to: areaCode.stops.count(), value: table.successor(start)) upto areaCode.stops.count() 'stretches'
-			let from = table.itemAt(areaCode.starts, at: i)
-			if from >= stop then return
-			self.pendWhole(binding, def: def, kind: kind, value: value, start: max(from, start), stop: min(table.itemAt(areaCode.stops, at: i), stop))
+		for (from, to) in areaCode.within(start, stop: stop) 'stretches'
+			self.pendWhole(binding, def: def, kind: kind, value: value, start: from, stop: to)
 		end 'stretches'
 	end 'pend'
 
@@ -1120,8 +1244,10 @@ type LocalHarvest
 		for p in order 'pending'
 			let start = table.itemAt(pendingStart, at: p)
 			let stop = table.itemAt(pendingStop, at: p)
+			if start >= stop then continue 'pending'
 			let binding = table.itemAt(pendingBinding, at: p)
-			var held = LocalFold.make(try pendingKind.get(p) otherwise panic("pendingKind: index out of range"), value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), inData: false)
+			let kind = (try pendingKind.get(p) otherwise panic("pendingKind: index out of range")).clone()
+			var held = LocalFold.make(kind, value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), inData: kind == mxdbg.MxdbgLocKind.remade)
 			if let fold = try constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: word) 'folded'
 				held = fold
 			end 'folded'

@@ -833,6 +833,30 @@ test 'a store of an element at an index register ends a read at a constant index
 	end 'storesFixed'
 end 'a store of an element at an index register ends a read at a constant index, and one at a constant index a read at a register'
 
+test 'a binding whose place is lent for its scope holds the equal address that is read where its own is read no more'
+	var p = ir.irProject()
+	for lent in [true, false] 'lent'
+		var s = TwoWords.start(p)
+		let index = s.y
+		let stored = loadsField(s, block: s.entry, obj: s.y, offset: 0)
+		let first = strideAddress(s, index: index)
+		storesThrough(s, address: first, src: stored)
+		let second = strideAddress(s, index: index)
+		let entry = s.entry
+		let binding = s.b.holdsNamed("held", r: second, block: entry, offset: 6)
+		(try s.b.b.f.debug.get(binding) otherwise panic("no binding")).lentForScope = lent
+		let read = loadsField(s, block: s.entry, obj: second, offset: 0)
+		_ = returnsReads(s, block: s.entry, left: read, right: stored)
+		var f = s.b.b.finish()
+		f.keepsSpans = true
+		f.spans = ir.SpanList.filled(f.instrs.count(), value: ir.spanAtOrigin(0, delta: 10))
+		_ = eliminated(f)
+		for held in f.debug 'definitions'
+			if held.definesRegisterValue() and held.reg != (first if lent else second) then panic("lent {lent}: the binding holds %{held.reg}, where the address read is %{first} and the other %{second}")
+		end 'definitions'
+	end 'lent'
+end 'a binding whose place is lent for its scope holds the equal address that is read where its own is read no more'
+
 // PartRead is the read of a part of an element, against a store of the 8 bytes from the fourth on of the element at the same index.
 enum PartRead
 	same

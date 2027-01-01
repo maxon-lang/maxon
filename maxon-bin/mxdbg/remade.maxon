@@ -1,0 +1,133 @@
+// A remade local (MxdbgLocKind.remade) is an address that no register or slot holds and that a debugger makes again from words that
+// some do: a base, or the word at an offset past the base, then so many strides as an index says, and a displacement; and where the
+// box that it lies in is an element or a field of its own, the word there and an offset past that. Its figure is the offset in
+// the constant data of the words that say so:
+//
+//	the kind and the figure of the base, in the low and the high half
+//	those of the index, or of the constant 0 for none
+//	the stride, 0 for no index, and the offset past the base that the address is read at, MxdbgRemadeNone where the base is the address
+//	the displacement
+//	the offset past the word in memory there, MxdbgRemadeNone where the place there is the address, in the low half
+
+// MxdbgRemadeNone is the offset of a read that an address is made without.
+export let MxdbgRemadeNone = MxdbgNone
+
+export typealias MxdbgWordList = Array with Count
+
+// MxdbgWordPlace is where a word of a frame is: a location kind that mxdbgHoldsPart allows and its figure.
+export type MxdbgWordPlace
+	export var kind as MxdbgLocKind
+	export var figure as MxdbgRecordFigure
+
+	export static function make(kind MxdbgLocKind, figure MxdbgRecordFigure) returns MxdbgWordPlace
+		return MxdbgWordPlace{kind: kind, figure: figure}
+	end 'make'
+
+	function bits() returns Count
+		return halves(mxdbgLocKindWord(kind), high: mxdbgFigureWord(figure))
+	end 'bits'
+end 'MxdbgWordPlace'
+
+// MxdbgRemadeFrom is the address that a remade one starts from: the word of the base, or the word in memory at an offset past it.
+export union MxdbgRemadeFrom
+	word
+	memory(past MxdbgIndex)
+end 'MxdbgRemadeFrom'
+
+export union MxdbgRemadeIndex
+	none
+	strides(place MxdbgWordPlace, stride MxdbgIndex)
+end 'MxdbgRemadeIndex'
+
+// MxdbgRemadeTo is where a remade address goes from the place that its base, its index and its displacement make: it is that place, or
+// lies at an offset past the word in memory there.
+export union MxdbgRemadeTo
+	place
+	box(past MxdbgIndex)
+end 'MxdbgRemadeTo'
+
+// MxdbgRemade is what a remade local says of its address. displacement is a signed word by its bits.
+export type MxdbgRemade
+	export var base as MxdbgWordPlace
+	export var from as MxdbgRemadeFrom
+	export var index as MxdbgRemadeIndex
+	export var displacement as Count
+	export var to as MxdbgRemadeTo
+
+	export static function make(consumes base MxdbgWordPlace, consumes from MxdbgRemadeFrom, consumes index MxdbgRemadeIndex, displacement Count, consumes to MxdbgRemadeTo) returns MxdbgRemade
+		return MxdbgRemade{base: base, from: from, index: index, displacement: displacement, to: to}
+	end 'make'
+
+	// words are the words of the constant data that say it.
+	export function words() returns MxdbgWordList
+		let past = match from 'from'
+			word gives MxdbgRemadeNone
+			memory(offset) gives offset
+		end 'from'
+		let beyond = match to 'to'
+			place gives MxdbgRemadeNone
+			box(offset) gives offset
+		end 'to'
+		return match index 'index'
+			none gives [base.bits(), halves(mxdbgLocKindWord(MxdbgLocKind.constant), high: 0), halves(0, high: past), displacement, halves(beyond, high: 0)]
+			strides(place, stride) gives [base.bits(), place.bits(), halves(stride, high: past), displacement, halves(beyond, high: 0)]
+		end 'index'
+	end 'words'
+end 'MxdbgRemade'
+
+function halves(low MxdbgIndex, high MxdbgIndex) returns Count
+	return ((high as Count) shl wordBits) or (low as Count)
+end 'halves'
+
+function lowHalf(bits Count) returns MxdbgIndex
+	return mxdbgWord(bits and lowWordMask)
+end 'lowHalf'
+
+function highHalf(bits Count) returns MxdbgIndex
+	return mxdbgWord(bits shr wordBits)
+end 'highHalf'
+
+// mxdbgHoldsPart is whether the base or the index of a remade address may be at a place of the location kind.
+function mxdbgHoldsPart(kind MxdbgLocKind) returns bool
+	return match kind 'kind'
+		stackSlot or
+		areaSlot or
+		frameAddress or
+		areaAddress or
+		register gives true
+		optimizedOut or
+		constant or
+		constantAddress or
+		lent or
+		remade gives false
+	end 'kind'
+end 'mxdbgHoldsPart'
+
+// partOf is the place that the bits of a base or an index say, and misses where a remade address has none there.
+function partOf(bits Count) returns MxdbgWordPlace throws Miss
+	let kind = try mxdbgLocKindOf(lowHalf(bits))
+	if not mxdbgHoldsPart(kind) then throw Miss.notFound
+	return MxdbgWordPlace.make(kind, figure: mxdbgSignedWord(highHalf(bits)))
+end 'partOf'
+
+extension MxdbgReader
+	// remadeAt is what the constant data at the offset says of a remade address.
+	function remadeAt(offset Count) returns MxdbgRemade throws Miss
+		let base = try partOf(try self.constantWord(offset))
+		let indexBits = try self.constantWord(sumOf(offset, b: machineWordBytes))
+		let reach = try self.constantWord(sumOf(offset, b: 2 * machineWordBytes))
+		let displacement = try self.constantWord(sumOf(offset, b: 3 * machineWordBytes))
+		let beyond = lowHalf(try self.constantWord(sumOf(offset, b: 4 * machineWordBytes)))
+		let past = highHalf(reach)
+		let from = MxdbgRemadeFrom.word if past == MxdbgRemadeNone else MxdbgRemadeFrom.memory(past)
+		let to = MxdbgRemadeTo.place if beyond == MxdbgRemadeNone else MxdbgRemadeTo.box(beyond)
+		let stride = lowHalf(reach)
+		if stride == 0 then return MxdbgRemade.make(base, from: from, index: MxdbgRemadeIndex.none, displacement: displacement, to: to)
+		return MxdbgRemade.make(base, from: from, index: MxdbgRemadeIndex.strides(try partOf(indexBits), stride: stride), displacement: displacement, to: to)
+	end 'remadeAt'
+
+	// remadeLocal is how the address of the remade local i is made, which parse holds to the format.
+	export function remadeLocal(i Count) returns MxdbgRemade
+		return try self.remadeAt(self.word(locals, i: i, field: MxdbgLocalLocValue) as Count) otherwise panic("MxdbgReader.remadeLocal: local {i} says what parse refuses")
+	end 'remadeLocal'
+end 'MxdbgReader'

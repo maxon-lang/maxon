@@ -825,8 +825,36 @@ function localPlace(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retu
 		constant gives "{name} {constantText(reader, k: k)}{words}"
 		constantAddress gives "{name} +{hexOffset(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue) as Count)}"
 		lent gives "{name} word {value}"
+		remade gives "{name} {remadePlace(reader.remadeLocal(k), arch: arch)}"
 	end 'kind'
 end 'localPlace'
+
+// remadePlace is how a remade address is made: the place of its base, in brackets with the offset that it is read at past it where it
+// is, the place of its index times the stride, and the displacement, and where it lies past a word there, that in brackets and the offset:
+// `[rbx+0x10]+rcx*2+0x4`, `[[rbx+0x10]+rcx*8]+0x18`.
+function remadePlace(remade mxdbg.MxdbgRemade, arch ast.TargetArch) returns String
+	let made = steppedPlace(remade, arch: arch)
+	return match remade.to 'to'
+		place gives made
+		box(past) gives "[{made}]+{hexOffset(past as Count)}"
+	end 'to'
+end 'remadePlace'
+
+function steppedPlace(remade mxdbg.MxdbgRemade, arch ast.TargetArch) returns String
+	let base = placeText(remade.base.kind, value: remade.base.figure, arch: arch)
+	let from = match remade.from 'from'
+		word gives base
+		memory(past) gives "[{base}+{hexOffset(past as Count)}]"
+	end 'from'
+	let index = match remade.index 'index'
+		none gives ""
+		strides(place, stride) gives "+{placeText(place.kind, value: place.figure, arch: arch)}*{stride}"
+	end 'index'
+	let displacement = ir.wordOfBits(remade.displacement)
+	if displacement == 0 then return "{from}{index}"
+	if displacement < 0 then return "{from}{index}-{hexOffset(debugger.minus(0, by: remade.displacement))}"
+	return "{from}{index}+{hexOffset(remade.displacement)}"
+end 'steppedPlace'
 
 // placeText is a slot by its displacement from the frame pointer or into the area, an address of the frame, a register by its name, or the name of a kind with no place.
 function placeText(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, arch ast.TargetArch) returns String
@@ -839,7 +867,8 @@ function placeText(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, arch 
 		optimizedOut gives mxdbg.mxdbgLocKindName(kind)
 		constant or
 		constantAddress or
-		lent gives panic("debug: a constant and a lent word have no place to name")
+		lent or
+		remade gives panic("debug: a constant, a lent word and a remade address have no place to name")
 	end 'kind'
 end 'placeText'
 

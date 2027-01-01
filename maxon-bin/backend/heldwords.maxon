@@ -351,9 +351,13 @@ type HeldSpans
 	var starts as project.CountList
 	var stops as project.CountList
 
+	static function none() returns HeldSpans
+		return HeldSpans{starts: project.CountList.create(0), stops: project.CountList.create(0)}
+	end 'none'
+
 	// merged are the stretches of the row of rows, which lists them in the order they start, joined where they meet.
 	static function merged(rows table.Csr, row Count, starts project.CountList, stops project.CountList) returns HeldSpans
-		var spans = HeldSpans{starts: project.CountList.create(0), stops: project.CountList.create(0)}
+		var spans = HeldSpans.none()
 		for e in rows.rowStart(row) upto rows.rowEnd(row) 'stretches'
 			let i = rows.entryAt(e)
 			spans.join(table.itemAt(starts, at: i), stop: table.itemAt(stops, at: i))
@@ -374,22 +378,25 @@ type HeldSpans
 
 	// subtract takes the stretches of other out of these.
 	function subtract(mutates self, other HeldSpans)
-		var left = HeldSpans{starts: project.CountList.create(0), stops: project.CountList.create(0)}
+		var left = HeldSpans.none()
 		for i in 0 upto starts.count() 'own'
-			var from = starts.get(i)
-			let stop = table.itemAt(stops, at: i)
-			for j in 0 upto other.starts.count() 'taken'
-				let low = other.starts.get(j)
-				let high = table.itemAt(other.stops, at: j)
-				if high <= from or low >= stop then continue 'taken'
-				if low > from then left.join(from, stop: low)
-				from = high
-			end 'taken'
-			if from < stop then left.join(from, stop: stop)
+			other.addGaps(left, start: starts.get(i), stop: table.itemAt(stops, at: i))
 		end 'own'
 		starts = left.starts.clone()
 		stops = left.stops.clone()
 	end 'subtract'
+
+	// addGaps adds to gaps the code from start up to stop that none of these stretches holds.
+	function addGaps(mutates gaps HeldSpans, start Count, stop Count)
+		var from = start
+		for j in firstAtLeast(stops, from: 0, to: stops.count(), value: table.successor(start)) upto stops.count() 'taken'
+			let low = table.itemAt(starts, at: j)
+			if low >= stop then break 'taken'
+			if low > from then gaps.join(from, stop: low)
+			from = table.itemAt(stops, at: j)
+		end 'taken'
+		if from < stop then gaps.join(from, stop: stop)
+	end 'addGaps'
 end 'HeldSpans'
 
 union BlockTail

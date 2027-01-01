@@ -173,9 +173,86 @@ export type Cse
 		self.walk(f, analysis: analysis, facts: facts)
 		self.writeTerms(f, analysis: analysis)
 		if not editor.changed then return
-		if replaced and f.keepsSpans then ir.renameBound(f, repl: repl)
+		if f.keepsSpans 'debug'
+			if replaced then ir.renameBound(f, repl: repl)
+			self.nameTwins(f, analysis: analysis)
+		end 'debug'
 		editor.finish(f)
 	end 'eliminate'
+
+	// nameTwins has each binding whose place is lent for its scope (ir.DebugEntry.lentForScope), and whose address no instruction that
+	// stays reads, hold an equal one that is made before it and read. The fold then removes the unread one, and with it all
+	// that says how the address is made.
+	function nameTwins(mutates self, mutates f ir.IrFunction, analysis Analysis)
+		if not self.holdsFolded(f) then return
+		self.countKeptReads(f)
+		// By the hash of what an address computes, the read ones in their order: the first and the last of each, and by instruction the next.
+		var first = table.IntMap.new() as table.IntMap with Count
+		var last = table.IntMap.new() as table.IntMap with Count
+		var next = Array.filled(f.instrs.count(), value: noEntry) as Array with Count
+		for k in 0 upto f.instrs.count() 'addresses'
+			let x = f.instrAt(k).clone()
+			if x.op != ir.Opcode.opElemAddrAt or editor.isRemoved(k) or table.itemAt(reads, at: ir.regIndex(x.dst)) == 0 then continue 'addresses'
+			let hash = self.computationHash(f, x: x)
+			if let before = try last.get(hash) 'linked'
+				table.setItemAt(next, at: before, value: table.successor(k))
+			end 'linked' else 'opens'
+				first.insert(hash, value: k)
+			end 'opens'
+			last.insert(hash, value: k)
+		end 'addresses'
+		for i in 0 upto f.debug.count() 'definitions'
+			if not self.holdsFoldedAt(f, i: i) or table.itemAt(reads, at: ir.regIndex(f.debugAt(i).reg)) != 0 then continue 'definitions'
+			let k = table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(f.debugAt(i).reg)))
+			let hash = self.computationHash(f, x: f.instrAt(k))
+			var at = table.successor(try first.get(hash) otherwise continue 'definitions')
+			while at != noEntry 'twins'
+				let twin = table.predecessor(at)
+				if self.runsBefore(f, first: twin, k: k, analysis: analysis) and self.sameComputation(f, a: f.instrAt(twin), b: f.instrAt(k)) 'named'
+					f.debug.get(i).reg = f.instrAt(twin).dst
+					break 'twins'
+				end 'named'
+				at = table.itemAt(next, at: twin)
+			end 'twins'
+		end 'definitions'
+	end 'nameTwins'
+
+	// holdsFoldedAt is whether entry i of f's debug list gives a binding whose place is lent for its scope an element's address.
+	function holdsFoldedAt(f ir.IrFunction, i Count) returns bool
+		if not f.debugAt(i).definesRegisterValue() or not f.debugAt(f.debugAt(i).binding).lentForScope then return false
+		if not self.isFolded(f.debugAt(i).reg) then return false
+		return f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(f.debugAt(i).reg)))).op == ir.Opcode.opElemAddrAt
+	end 'holdsFoldedAt'
+
+	function holdsFolded(f ir.IrFunction) returns bool
+		for i in 0 upto f.debug.count() 'entries'
+			if self.holdsFoldedAt(f, i: i) then return true
+		end 'entries'
+		return false
+	end 'holdsFolded'
+
+	// countKeptReads makes reads how many times what the walk leaves of f reads each register.
+	function countKeptReads(mutates self, f ir.IrFunction)
+		table.resetCounts(reads, n: f.regs.count())
+		regs.clear()
+		for k in 0 upto f.instrs.count() 'instrs'
+			if not editor.isRemoved(k) then ir.instrReads(f, x: f.instrAt(k), out: regs)
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'blocks'
+			ir.termReads(f, t: f.blockAt(b).term, out: regs)
+		end 'blocks'
+		for r in regs 'reads'
+			table.countUp(reads, at: ir.regIndex(r))
+		end 'reads'
+	end 'countKeptReads'
+
+	// runsBefore is whether every path to the address that the instruction k makes runs the one that first makes.
+	function runsBefore(f ir.IrFunction, first Count, k Count, analysis Analysis) returns bool
+		let above = analysis.flow.defs.segAt(ir.regIndex(f.instrAt(first).dst))
+		let below = analysis.flow.defs.segAt(ir.regIndex(f.instrAt(k).dst))
+		if above == below then return first < k
+		return analysis.flow.graph.reachedAt(below) and analysis.flow.graph.reachedAt(above) and analysis.flow.graph.dominates(above, b: below)
+	end 'runsBefore'
 
 	// findConstants records which registers of f a constant gives.
 	function findConstants(mutates self, f ir.IrFunction)

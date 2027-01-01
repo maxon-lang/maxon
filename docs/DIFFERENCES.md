@@ -1007,7 +1007,8 @@
   where the register that gives its value is made from constants alone: a constant past the record's figure is in two constant
   words (the flag `constantWords`, 8, this compiler's), and a value that is an address (of a long String literal, of a constant's
   box or array, or a tagged word over one) is a `constantAddress` (this compiler's), whose contents the sidecar holds, where
-  maxon writes a folded aggregate for a struct or union of constants that fit 32 bits and has the rest optimized out.
+  maxon writes a folded aggregate for a struct or union of constants that fit 32 bits and has the rest optimized out. The address of a
+  lent place that nothing holds is `remade` (this compiler's) from the words that it was made of, where those are held.
 - A compiled program frees each value where its owner dies, as the IR says (see "Drops" in COMPILER.md and "Native freeing" in COMPILER.md), with one
   free and no reference counting; Maxon counts references. A panic, a fault and a fatal error write after their line
   `stack trace, build <id>` and the calls of each thread as offsets in the code, and then, where the program's `.mxdbg` sidecar

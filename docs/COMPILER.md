@@ -5456,7 +5456,16 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   `MxdbgConstantBase` is no canonical address of x64 or arm64, so the debugger tells a constant address from one of the
   program's: every value it reads goes through `recordedBytes`, which serves a constant address from the sidecar, and none
   past the end of the constant data. A local of a constant type (`const(7)`, a float literal's) is its type's value, by the same rules, wherever it
-  would be optimized out and no other local of its name holds there (`foldConstantTypes`, as its unit closes its types). A
+  would be optimized out and no other local of its name holds there (`foldConstantTypes`, as its unit closes its types). The address of a place that is lent a binding for its whole scope (`DebugEntry.lentForScope`: the element of a loop over an array, what
+  an arm binds with `mutates`, what a parameter borrows; no `let`, whose loan ends with its last reader) holds for that scope, while
+  its register lives only up to its last reader, which an optimization may take away: a read behind a store gives the stored value.
+  Where no record holds such an address, it is made again from what it was made of, as far as that is still held (`Remakes`,
+  `backend/remakes.maxon`): a `remade` record, whose figure is the offset in the constant data of the words that say how (`MxdbgRemade`),
+  a base in a register or a slot, or the word in memory at an offset past it, the strides of an index, a displacement, and for an
+  element or a field that is a box the word there. An element's address that
+  nothing reads any more goes with all that says how it is made, so the binding holds the equal one made before it that is read, where there
+  is one (`Cse.nameTwins`). Nothing is kept alive for it, so the code is the same, and an address whose array or
+  record is gone too, as that of a parameter which only its caller's register had, stays optimized out. A
   split-aggregate piece binding (`DebugLocal.piece != ir.noPiece`) emits
   uniform 64-bit word records (a two-word String piece at offset `off` emits its first word at `off` and its second word at
   `off + 8`, both without the `secondWord` flag), describes a piece by its constant where its register is made from constants,
@@ -5566,7 +5575,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a record of a parameter `(parameter)`, a
   String's second word as such, one by reference `(by reference)`, one by address `(by address)` too, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
-  constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
+  constant address as `constant-address +0x<offset>`, an address made again as `remade [rbx+0x0010]+rcx*8 *`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
   `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`, with ` [<index>]` behind the offset of one at an index and ` as i16` or the like behind that of one that takes fewer bytes than a word), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
   `0x<offset>  <file:line:column>`, `[behind the instruction]`, `[branch taken]` or `[branch not taken]` and its unsettled locals), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info (as is one that states the calls of a `Stack trace:`, "Tests") and its sidecar walked as
@@ -5878,7 +5887,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     caller's stack pointer, and a step there runs it on to that address as it runs a call over, since stepped on the stub
     would park the green thread and a step whose return lands there would run the program freely.
   - **Values** are read by the sidecar's locals and types (`maxon-bin/debugger/values.maxon`): a local in a register of the stopped thread (an xmm register for a
-    double), a frame slot or a constant of the sidecar (what a constant address names from the constant data), one of a name with no record at the stop `not-live-here` and one that a record there says is optimized out
+    double), a frame slot, a constant of the sidecar (what a constant address names from the constant data) or at an address made again from registers, slots and memory (`Reading.remadeWord`), one of a name with no record at the stop `not-live-here` and one that a record there says is optimized out
     `optimized-out`; a String from its two words, as `"text" (len=N)`, the text the whole characters of its first 256
     bytes, escaped as `{text:q}` writes it; a record's box, or its words held in place, with its fields as children, an enum's case, a union's case with its
     payload (the values of a case that holds several as the fields of one child, each under its name), an array's count
@@ -5951,7 +5960,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   The sidecar of a target the host does not run is held by the dump alone. `maxon-bin/dev/heldwidths.maxtest` has such a session read
   the held programs (`tests/check/debug-info-held-*.maxon`), built in today's layout and in the one of narrow numbers, where a call
   or a loop has a value of 1, 2, 4 or 8 bytes out of a field, an element, a tuple, a union's payload, a capture or a variable, and where loops
-  lend each element of an array, each with what lies beside it. A program's own text says what the session is asked at each stop and what it shows. The
+  lend each element of an array, each with what lies beside it, and where a loop, a call or an arm of a match lends a record whose address nothing reads any more. A program's own text says what the session is asked at each stop and what it shows. The
   sidecar is the only debug info any target writes (no PDB or CodeView, no DWARF). A closure's body names what the closure
   captured, at its place in the environment, while code still has the environment; a parallel loop's chunk names none. The
   parameters and locals of a function copied into its
@@ -5960,7 +5969,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   made a slot per field, or a frame area `FrameAreas` made a slot per part, is described by the piece record of each part
   (`SplitDebug`) and reconstructed by the debugger as a `SplitBox`. A `mutates` parameter of a copy is described by value
   where the caller's variable is in registers or a slot of the frame, and by reference where its place is in a box. Over code of the copy
-  past the last read of the value it reads `not-live-here`, as any other local of a copy, and `optimized-out` where code still reads the value and nothing holds it, or where nothing holds it anywhere.
+  past the last read of the value it reads, where its address cannot be made again, `not-live-here`, as any other local of a copy, and `optimized-out` where code still reads the value and nothing holds it, or where nothing holds it anywhere.
 
 ## Coverage
 

@@ -1,0 +1,252 @@
+// Exercises debug info for records that a loop, a call or an arm of a match lends by their address, at stops past the last code that uses the
+// address, behind a store that a later read of the same field takes its value from: the debugger makes the address again from what it was
+// made of, as long as that is there, and shows nothing of a place that the loan no longer keeps.
+typealias Wide = int(-2000000000 to 2000000000)
+
+type Pair
+	export var n as Wide
+	export var m as Wide
+
+	static function make(n Wide, m Wide) returns Self
+		return Self{n: n, m: m}
+	end 'make'
+end 'Pair'
+
+// An array keeps a Named in a box of its own.
+type Named
+	export var name as String
+	export var pair as Pair
+
+	static function make(name String, n Wide) returns Self
+		return Self{name: name.clone(), pair: Pair.make(n, m: 0)}
+	end 'make'
+end 'Named'
+
+typealias Pairs = Array with Pair
+
+typealias Nameds = Array with Named
+
+type Holder
+	export var pairs as Pairs
+
+	static function make(consumes pairs Pairs) returns Self
+		return Self{pairs: pairs}
+	end 'make'
+end 'Holder'
+
+union Cell
+	full(one Pair, two Wide)
+	empty
+end 'Cell'
+
+function walked(mutates pairs Pairs, k Wide)
+	for mutates pair in pairs 'pairs'
+		pair.m = k
+		print("walked {pair.m}\n") // stop
+		print("walked on\n") // stop
+	end 'pairs'
+end 'walked'
+
+function boxed(mutates nameds Nameds, k Wide)
+	for mutates named in nameds 'nameds'
+		named.pair.m = k
+		print("boxed {named.pair.m}\n") // stop
+	end 'nameds'
+end 'boxed'
+
+// The code of store and of handed is copied to where they are called.
+function store(mutates pair Pair, k Wide)
+	pair.m = k
+	print("store {pair.m}\n") // stop
+end 'store'
+
+function stored(mutates pairs Pairs, mutates nameds Nameds, k Wide)
+	for mutates pair in pairs 'pairs'
+		store(pair, k: k)
+	end 'pairs'
+	for mutates named in nameds 'nameds'
+		store(named.pair, k: k)
+	end 'nameds'
+end 'stored'
+
+function handed(mutates n Wide, mutates pair Pair) returns Wide
+	n = n + 1 if n < 1000 else 0
+	pair.m = n
+	return n + 2 if n < 1000 else 0
+end 'handed'
+
+function handedOver(mutates pairs Pairs, k Wide)
+	var n = k
+	for mutates pair in pairs 'pairs'
+		let back = handed(n, pair: pair)
+		print("handed {pair.m} {back} {n}\n") // stop
+	end 'pairs'
+end 'handedOver'
+
+// An inner variable takes over the name of the one around it, which is not shown for it.
+function shadowed(nameds Nameds, pairs Pairs)
+	for one in nameds 'nameds'
+		print("outer {one.pair.m}\n") // stop
+		for one in pairs 'pairs'
+			print("inner {one.m}\n")
+			print("inner on\n") // stop
+		end 'pairs'
+		print("outer on\n") // stop
+	end 'nameds'
+end 'shadowed'
+
+// The caller passes the address of pair in a register that nothing keeps past the store, so it is nowhere then.
+function given(mutates pair Pair, depth Wide)
+	if depth > 0 'deeper'
+		given(pair, depth: depth - 1)
+		return
+	end 'deeper'
+	pair.m = depth + 7
+	print("given {pair.m}\n") // stop
+end 'given'
+
+// The loan of old ends with its last use, and the array may then keep another record there.
+function replaced(mutates pairs Pairs, at ElementIndex)
+	let old = try pairs.get(at) otherwise return
+	print("old {old.m}\n") // stop
+	try pairs.set(at, value: Pair.make(77, m: 78)) otherwise return
+	print("replaced\n") // stop
+end 'replaced'
+
+function bound(mutates cell Cell)
+	match cell 'cell'
+		full(mutates one, two) then store(one, k: two)
+		empty then return
+	end 'cell'
+end 'bound'
+
+// The holder is given another array between two loops, whose elements then move, and loose is another record after its call.
+function moved(k Wide)
+	var holder = Holder.make([Pair.make(1, m: 0), Pair.make(2, m: 0)])
+	for mutates pair in holder.pairs 'first'
+		store(pair, k: k)
+	end 'first'
+	holder.pairs = [Pair.make(3, m: 0)]
+	holder.pairs.push(Pair.make(4, m: 0))
+	for mutates pair in holder.pairs 'second'
+		store(pair, k: k)
+	end 'second'
+	var loose = Pair.make(5, m: 0)
+	store(loose, k: k)
+	loose = Pair.make(6, m: 6)
+	print("loose {loose.m}\n")
+end 'moved'
+
+// The values of the loop are more than the registers, so what the address is made of is in slots, which each turn writes.
+function pressed(mutates pairs Pairs, a Wide, b Wide, c Wide, d Wide)
+	var v1 = a mod 7
+	var v2 = b mod 7
+	var v3 = c mod 7
+	var v4 = d mod 7
+	var v5 = (a + 1) mod 7
+	var v6 = (b + 1) mod 7
+	var v7 = (c + 1) mod 7
+	var v8 = (d + 1) mod 7
+	for mutates pair in pairs 'pairs'
+		pair.m = v1
+		v1 = (v1 + v2) mod 7
+		v2 = (v2 + v3) mod 7
+		v3 = (v3 + v4) mod 7
+		v4 = (v4 + v5) mod 7
+		print("press {v1}\n") // stop
+		v5 = (v5 + v6) mod 7
+		v6 = (v6 + v7) mod 7
+		v7 = (v7 + v8) mod 7
+		v8 = (v8 + v1) mod 7
+		print("press {v2}{v3}{v4}{v5}{v6}{v7}{v8}\n") // stop
+	end 'pairs'
+end 'pressed'
+
+function main() returns ExitCode
+	var pairs = [Pair.make(1, m: 0), Pair.make(2, m: 0)] as Pairs
+	var nameds = [Named.make("a", n: 3), Named.make("b", n: 4)] as Nameds
+	walked(pairs, k: 10)
+	boxed(nameds, k: 11)
+	stored(pairs, nameds: nameds, k: 12)
+	handedOver(pairs, k: 20)
+	shadowed(nameds, pairs: pairs)
+	var pair = Pair.make(5, m: 6)
+	given(pair, depth: 1)
+	replaced(pairs, at: 0)
+	var cell = Cell.full(Pair.make(8, m: 0), two: 9)
+	bound(cell)
+	moved(30)
+	var presses = [Pair.make(1, m: 0), Pair.make(2, m: 0)] as Pairs
+	pressed(presses, a: 1, b: 2, c: 3, d: 4)
+	return 0
+end 'main'
+
+// What a debug session is asked at each stop, and what it shows (maxon-bin/dev/heldwidths.maxtest).
+//: print pair
+//= pair={…} n=1 m=10
+//: print pair
+//= pair={…} n=1 m=10
+//: print pair
+//= pair={…} n=2 m=10
+//: print pair
+//= pair={…} n=2 m=10
+//: print named
+//= named={…} name='a' (len=1) pair={…} n=3 m=11
+//: print named
+//= named={…} name='b' (len=1) pair={…} n=4 m=11
+//: print pair
+//= pair={…} n=1 m=12
+//: print pair
+//= pair={…} n=2 m=12
+//: print pair
+//= pair={…} n=3 m=12
+//: print pair
+//= pair={…} n=4 m=12
+//: print pair;print n
+//= pair={…} n=1 m=21
+//= n=21
+//: print pair;print n
+//= pair={…} n=2 m=22
+//= n=22
+//: print one
+//= one={…} name='a' (len=1) pair={…} n=3 m=12
+//: print one
+//= one={…} n=1 m=21
+//: print one
+//= one={…} n=2 m=22
+//: print one
+//= one=not-live-here
+//: print one
+//= one={…} name='b' (len=1) pair={…} n=4 m=12
+//: print one
+//= one={…} n=1 m=21
+//: print one
+//= one={…} n=2 m=22
+//: print one
+//= one=not-live-here
+//: print pair
+//= pair=optimized-out
+//: print old
+//= old={…} n=1 m=21
+//: print old
+//= old=not-live-here
+//: print pair
+//= pair={…} n=8 m=9
+//: print pair
+//= pair={…} n=1 m=30
+//: print pair
+//= pair={…} n=2 m=30
+//: print pair
+//= pair={…} n=3 m=30
+//: print pair
+//= pair={…} n=4 m=30
+//: print pair
+//= pair={…} n=5 m=30
+//: print pair
+//= pair={…} n=1 m=1
+//: print pair
+//= pair={…} n=1 m=1
+//: print pair
+//= pair={…} n=2 m=3
+//: print pair
+//= pair={…} n=2 m=3

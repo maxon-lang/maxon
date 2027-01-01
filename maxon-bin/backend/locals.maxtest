@@ -641,6 +641,98 @@ test 'a record says that it is of a parameter, and one of what a closure capture
 	if recordsOf(sel, name: "taken", kind: mxdbg.MxdbgLocKind.register).count() == 0 or recordsOf(sel, name: "given", kind: mxdbg.MxdbgLocKind.register).count() == 0 then panic("of {seen} records, one of the names has none in a register")
 end 'a record says that it is of a parameter, and one of what a closure captured where the environment holds it'
 
+// Nothing reads the address of an element past the store through it, while the array and the index are read on. The place is the binding's for its
+// whole scope, or only up to the last reader.
+test 'the address of a place lent for a scope is made again where nothing holds it, and no other is'
+	var p = ir.irProject()
+	(var b, let span) = spanningBuilder(p, name: "remade", params: 2)
+	let array = b.reg()
+	b.emit(ir.newLoadParam(array, param: 0))
+	let index = b.reg()
+	b.emit(ir.newLoadParam(index, param: 1))
+	let elements = b.reg()
+	b.emit(ir.newBuffer(elements, src: array))
+	let address = b.reg()
+	b.emit(ir.newElemAddrAt(address, data: elements, index: index, stride: 24, disp: 0, units: false))
+	for name in ["scoped", "borrowed"] 'bindings'
+		let binding = ir.declaredLocal(b.f, name: name, slot: ir.noBinding)
+		(try b.f.debug.get(binding) otherwise panic("no binding")).lentForScope = name == "scoped"
+		ir.holdIn(b.f, binding: binding, r: address, block: 0, offset: 4)
+	end 'bindings'
+	b.storeWord(address, offset: 8, src: index)
+	let first = b.loadWord(array, offset: 0)
+	b.storeWord(array, offset: 8, src: first)
+	b.storeWord(array, offset: 0, src: index)
+	spannedReturn(b, r: first, span: span)
+	let sel = harvested(p, f: b.f, symbol: "remade")
+	let held = spanOf(sel, name: "scoped", kind: mxdbg.MxdbgLocKind.register, absent: "the address is in no register up to its last reader")
+	let again = spanOf(sel, name: "scoped", kind: mxdbg.MxdbgLocKind.remade, absent: "the address of the element lent for the scope is nowhere")
+	if again.start < held.stop then panic("the address is made again where a register holds it")
+	if recordsOf(sel, name: "borrowed", kind: mxdbg.MxdbgLocKind.remade).count() > 0 then panic("the address of an element lent up to its last reader is made again")
+end 'the address of a place lent for a scope is made again where nothing holds it, and no other is'
+
+// heldOver is where the local name is from start up to stop, all of which one of its records holds.
+function heldOver(sel Selector, name String, start Count, stop Count) returns mxdbg.MxdbgWordPlace
+	for record in sel.u.debugLocals 'records'
+		if record.name == name and record.kind == mxdbg.MxdbgLocKind.register and record.start <= start and record.stop >= stop then return mxdbg.MxdbgWordPlace.make(record.kind, figure: record.value)
+	end 'records'
+	panic("an address is made of {name} from {start} up to {stop}, where nothing holds it all the way")
+end 'heldOver'
+
+// A turn of a loop makes the address of an element, and then the next index, past which nothing reads the turn's own and another value may
+// have its register. Nothing ends the scope of the element, which the next turn's takes the place of.
+test 'an address is made again only where each word that it is made of is held, and in no other turn of its loop'
+	var p = ir.irProject()
+	(var b, let decl, let span) = blocksBuilder(p, name: "turned", params: 2)
+	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: addedSpanOffset)
+	let entry = b.newBlock()
+	let head = b.newBlock()
+	let body = b.newBlock()
+	let overflow = b.newBlock()
+	let done = b.newBlock()
+	var bp = ir.BpFn.of(b, decl: decl)
+	let array = bp.loadedParam(entry, param: 0)
+	let limit = bp.loadedParam(entry, param: 1)
+	_ = bp.holdsNamed("array", r: array, block: entry, offset: 2)
+	bp.jumpTo(entry, target: head, args: ir.regs1(limit))
+	let index = bp.param(head)
+	_ = bp.holdsNamed("index", r: index, block: head, offset: 0)
+	bp.branchOn(head, op: ir.CmpOp.cmpLt, left: index, right: limit, ifTrue: body, ifFalse: done)
+	let elements = bp.b.f.newReg(ir.IrKind.kindScalar)
+	bp.b.emit(body, i: ir.newBuffer(elements, src: array))
+	let address = bp.b.f.newFormReg(ir.RegForm.address)
+	bp.b.emit(body, i: ir.newElemAddrAt(address, data: elements, index: index, stride: 24, disp: 0, units: false))
+	let element = bp.holdsNamed("element", r: address, block: body, offset: 2)
+	(try bp.b.f.debug.get(element) otherwise panic("no binding")).lentForScope = true
+	bp.b.emit(body, i: ir.newStoreField(address, offset: 8, src: limit, borrow: false, place: ir.rawAccess()))
+	bp.b.emit(body, i: ir.newStoreField(array, offset: 8, src: index, borrow: false, place: ir.rawAccess()))
+	bp.b.pos = addSpan
+	let next = bp.bin(body, op: ir.BinOp.binAdd, left: index, right: limit, fail: overflow)
+	bp.b.pos = span
+	bp.b.emit(body, i: ir.newStoreField(array, offset: 0, src: next, borrow: false, place: ir.rawAccess()))
+	bp.b.emit(body, i: ir.newStoreField(array, offset: 8, src: limit, borrow: false, place: ir.rawAccess()))
+	bp.jumpTo(body, target: head, args: ir.regs1(next))
+	bp.b.terminate(overflow, t: ir.newTrap())
+	bp.b.terminate(done, t: ir.newRet(index))
+	let f = bp.b.finish()
+	let sel = harvested(p, f: f, symbol: "turned")
+	let again = recordsOf(sel, name: "element", kind: mxdbg.MxdbgLocKind.remade)
+	let made = rangeOf(again, absent: "the address is not made again in its turn")
+	let bound = spanOf(sel, name: "element", kind: mxdbg.MxdbgLocKind.register, absent: "the address is in no register up to its last reader")
+	if made.start < bound.stop then panic("the address is made again where a register holds it, or ahead of its turn")
+	let advance = codeOf(sel, offset: addedSpanOffset).stop
+	if made.stop > advance then panic("the address is made again up to {made.stop}, past the next index, made at {advance}")
+	for record in again 'made'
+		let base = heldOver(sel, name: "array", start: record.start, stop: record.stop)
+		let place = heldOver(sel, name: "index", start: record.start, stop: record.stop)
+		let remade = mxdbg.MxdbgRemade.make(base, from: mxdbg.MxdbgRemadeFrom.memory(mxdbg.mxdbgWord(ast.arrayDataOffset)), index: mxdbg.MxdbgRemadeIndex.strides(place, stride: 24), displacement: 0, to: mxdbg.MxdbgRemadeTo.place)
+		for (i, word) in remade.words().enumerated() 'words'
+			let at = try record.value as Count + i as Count * wordBytes otherwise panic("the words of an address past memory")
+			if target.readLittle(sel.u.debugData.bytes, at: at, width: wordBytes) != word then panic("the address is not made of where the array and the index are")
+		end 'words'
+	end 'made'
+end 'an address is made again only where each word that it is made of is held, and in no other turn of its loop'
+
 // givenRecords are the records in a register of a variable declared with no value, which v is from the third instruction
 // (stores), or never.
 function givenRecords(stores bool) returns DebugLocalList
@@ -1088,9 +1180,8 @@ function constantSteps(n SharedNames) returns Count
 	var sum = v
 	for i in 0 upto n as Count 'adds'
 		let made = bp.konst(entry, value: i as ir.Word)
-		let binding = ir.declaredLocal(bp.b.f, name: "c{i}", slot: ir.noBinding)
 		let offset = bp.b.sizeOf(entry)
-		ir.holdIn(bp.b.f, binding: binding, r: made, block: ir.blockIndex(entry), offset: offset)
+		_ = bp.holdsNamed("c{i}", r: made, block: entry, offset: offset)
 		let fails = bp.block()
 		bp.b.terminate(fails, t: ir.newTrap())
 		sum = bp.bin(entry, op: ir.BinOp.binAdd, left: sum, right: v, fail: fails)

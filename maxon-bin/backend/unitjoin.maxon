@@ -216,6 +216,7 @@ union PieceAsk
 	text(slot Count)
 	counted(slot Count)
 	inline(slot Count)
+	run(slot Count)
 	word(slot Count)
 	vector(at Count)
 	depth(at Count)
@@ -235,6 +236,9 @@ function asksOf(data DataSection) returns PieceAsks
 	for slot in data.inlines.inTableOrder() 'inlines'
 		table.setItemAt(asks, at: containing(data.pieces, offset: data.inlines.valueAt(slot)), value: PieceAsk.inline(slot))
 	end 'inlines'
+	for slot in data.runs.inTableOrder() 'runs'
+		table.setItemAt(asks, at: containing(data.pieces, offset: data.runs.valueAt(slot)), value: PieceAsk.run(slot))
+	end 'runs'
 	for slot in data.words.inTableOrder() 'words'
 		table.setItemAt(asks, at: containing(data.pieces, offset: data.words.valueAt(slot)), value: PieceAsk.word(slot))
 	end 'words'
@@ -263,6 +267,7 @@ function appendData(mutates data DataSection, next DataSection, held HeldPieces)
 				text(at) gives data.textOffset(next.literals.keyAt(at))
 				counted(at) gives data.countedTextOffset(next.strings.keyAt(at))
 				inline(at) gives data.inlineOffset(next.inlines.keyAt(at), first: target.readLittle(next.bytes, at: start, width: wordBytes), second: target.readLittle(next.bytes, at: target.sum(start, b: wordBytes), width: wordBytes))
+				run gives data.runOffset(runAt(next, piece: piece))
 				word(at) gives data.wordOffset(next.words.keyAt(at))
 				vector(at) gives data.vectorOffset(table.itemAt(next.vectorLows, at: at), high: table.itemAt(next.vectorHighs, at: at))
 				depth(at) gives data.stackDepthOffset((try next.depths.get(at) otherwise panic("depths: index out of range")).symbol)
@@ -274,12 +279,28 @@ function appendData(mutates data DataSection, next DataSection, held HeldPieces)
 	return moves
 end 'appendData'
 
+// runAt are the words of a piece of data that is a run of them (DataSection.runOffset).
+function runAt(data DataSection, piece Count) returns mxdbg.MxdbgWordList
+	let finish = pieceEnd(data, piece: piece)
+	var run = mxdbg.MxdbgWordList.create(0)
+	var at = table.itemAt(data.pieces, at: piece)
+	while at < finish 'words'
+		run.push(target.readLittle(data.bytes, at: at, width: wordBytes))
+		at = target.sum(at, b: wordBytes)
+	end 'words'
+	return run
+end 'runAt'
+
+function pieceEnd(data DataSection, piece Count) returns Count
+	return table.itemAt(data.ends, at: piece) if piece < data.ends.count() else data.bytes.count()
+end 'pieceEnd'
+
 // appendPiece copies a piece of next that is its asker's own to the end of data, with its addresses of data and of code, and
 // gives where it starts.
 function appendPiece(mutates data DataSection, next DataSection, piece Count) returns Count
 	if next.wideAt(piece) then panic("backend: a piece on a vector's boundary that holds no vector constant")
 	let start = table.itemAt(next.pieces, at: piece)
-	let finish = table.itemAt(next.ends, at: piece) if piece < next.ends.count() else next.bytes.count()
+	let finish = pieceEnd(next, piece: piece)
 	let at = data.startPiece(next.readOnlyAt(piece))
 	appendRange(data.bytes, src: next.bytes, begin: start, finish: finish)
 	for i in firstPointer(next, offset: start) upto firstPointer(next, offset: finish) 'pointers'

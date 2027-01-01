@@ -1,0 +1,43 @@
+// remadeWriter is writerOfMain with one local that is made again as words say.
+function remadeWriter(words MxdbgWordList) returns MxdbgWriter
+	var w = writerOfMain()
+	for word in words 'words'
+		for high in [false, true] 'halves'
+			_ = w.addConstantWord(mxdbgHalfFigure(word, high: high))
+		end 'halves'
+	end 'words'
+	w.addLocal("pair", locKind: MxdbgLocKind.remade, locValue: 0, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagIndirect, site: MxdbgNoInlineSite)
+	return w
+end 'remadeWriter'
+
+// shapes are an address of each way to make one.
+function shapes() returns Array with MxdbgRemade
+	let register = MxdbgWordPlace.make(MxdbgLocKind.register, figure: 31)
+	let slot = MxdbgWordPlace.make(MxdbgLocKind.stackSlot, figure: -24)
+	return [MxdbgRemade.make(register.clone(), from: MxdbgRemadeFrom.word, index: MxdbgRemadeIndex.none, displacement: 8, to: MxdbgRemadeTo.place), MxdbgRemade.make(slot.clone(), from: MxdbgRemadeFrom.memory(0), index: MxdbgRemadeIndex.strides(register.clone(), stride: 24), displacement: 0xFFFFFFFFFFFFFFF8, to: MxdbgRemadeTo.place), MxdbgRemade.make(register, from: MxdbgRemadeFrom.memory(16), index: MxdbgRemadeIndex.strides(slot, stride: 8), displacement: 0, to: MxdbgRemadeTo.box(0))]
+end 'shapes'
+
+test 'how an address is made again is read back as it was written'
+	for shape in shapes() 'shapes'
+		var w = remadeWriter(shape.words())
+		let r = match consumes MxdbgReader.parse(built(w), targets: testTargets()) 'parsed'
+			read(reader) gives reader
+			refused(reason) gives panic("the sidecar was refused: {reason}")
+		end 'parsed'
+		if r.remadeLocal(0).words() != shape.words() then panic("an address is read back as another")
+	end 'shapes'
+end 'how an address is made again is read back as it was written'
+
+test 'an address made of a register the target does not have, of a place that holds no word or of words past the table is refused'
+	let none = "local 0 is made from constant words past the table or of places that hold no word"
+	let held = MxdbgWordPlace.make(MxdbgLocKind.register, figure: 3)
+	let strange = MxdbgWordPlace.make(MxdbgLocKind.register, figure: 40)
+	let constant = MxdbgWordPlace.make(MxdbgLocKind.constant, figure: 3)
+	for (base, index, want) in [(strange.clone(), held.clone(), "local 0 names register 40, which x64-linux does not have"), (held.clone(), strange, "local 0 names register 40, which x64-linux does not have"), (constant.clone(), held.clone(), none.clone()), (held.clone(), constant, none.clone())] 'places'
+		let remade = MxdbgRemade.make(base.clone(), from: MxdbgRemadeFrom.word, index: MxdbgRemadeIndex.strides(index.clone(), stride: 8), displacement: 0, to: MxdbgRemadeTo.place)
+		var w = remadeWriter(remade.words())
+		requireImageRefused(built(w), want: want)
+	end 'places'
+	var w = remadeWriter((try shapes().get(0) otherwise panic("no shape")).words())
+	requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocValue, value: 8, want: none)
+end 'an address made of a register the target does not have, of a place that holds no word or of words past the table is refused'
