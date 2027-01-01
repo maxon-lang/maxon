@@ -1,0 +1,110 @@
+// The turns of a compile on several processors (PathTurns): the order in which its tasks take them, and that a compile ends, and makes what one
+// of one task at a time does, on any number of processors, however its work is split and wherever it is stopped.
+
+// turnsGraph is the graph of a compile of modules of sizes, of which each names those that deps holds, from the lower to a link.
+function turnsGraph(sizes TaskIDs, deps ModuleDeps) returns TaskGraph
+	var graph = TaskGraph.new(ast.CompiledSet.from(0, count: sizes.count()))
+	var order = check.ModuleOrder.create(0)
+	for m in 0 upto sizes.count() 'modules'
+		order.push(try m as diag.ModuleID otherwise panic("turns: a module past the handles"))
+	end 'modules'
+	let tasked = Placed.filled(sizes.count(), value: true)
+	graph.sizes = sizes.clone()
+	graph.addProjectTask(Stage.order, also: TaskIDs.create(0))
+	var program = TaskIDs.create(0)
+	for stage in [Stage.lower, Stage.inline, Stage.emit] 'stages'
+		if stage == Stage.emit then program.push(graph.addSideTask(Stage.program, also: TaskIDs.create(0)))
+		graph.addModuleTasks(stage, order: order, deps: deps, tasked: tasked)
+	end 'stages'
+	graph.addProjectTask(Stage.link, also: program)
+	return graph
+end 'turnsGraph'
+
+// startsOf are the tasks of graph in the order in which they start with turns turns, where a task ends before any that started after it.
+function startsOf(graph TaskGraph, turns Count) returns String
+	let (dependents, _) = graph.dependents()
+	let paths = graph.paths()
+	var queue = TurnQueue.of(turns)
+	var starts = ast.StringList.create(0)
+	var running = TaskIDs.create(0)
+	var over = 0 as Count
+	running.push(0)
+	while over < running.count() 'tasks'
+		let ended = table.itemAt(running, at: over)
+		starts.push("{graph.taskAt(ended).stage}{graph.taskAt(ended).module}" if isModuleStage(graph.taskAt(ended).stage) else "{graph.taskAt(ended).stage}")
+		for d in table.itemAt(dependents, at: ended) 'dependents'
+			if not queue.inputEnded(d, inputs: graph.taskAt(d).inputCount) then continue 'dependents'
+			if graph.taskAt(d).takesTurn() 'waits'
+				queue.add(d, path: table.itemAt(paths, at: d))
+			end 'waits' else 'atOnce'
+				running.push(d)
+			end 'atOnce'
+		end 'dependents'
+		over = table.successor(over)
+		if graph.taskAt(ended).takesTurn() then queue.turnBack()
+		while true 'turns'
+			running.push(try queue.takeNext() otherwise break 'turns')
+		end 'turns'
+	end 'tasks'
+	return starts.joined(separator: " ")
+end 'startsOf'
+
+function noDeps() returns ModuleDeps
+	return ModuleDeps.filled(3, value: TaskIDs.create(0))
+end 'noDeps'
+
+test 'of the tasks that are ready the one with the longest path from it on starts first'
+	// None names another: the long one's come before any of the others', and are the last to be ready.
+	table.assertEqStr(startsOf(turnsGraph([20, 900, 40], deps: noDeps()), turns: 1), expected: "order lower1 inline1 emit1 lower2 inline2 lower0 emit2 inline0 program emit0 link", label: "the starts of three modules")
+	var deps = noDeps()
+	deps.set(1, value: TaskIDs from [0])
+	// Module 1 names 0, whose short tasks are thus on the longest path, and module 2 is alone.
+	table.assertEqStr(startsOf(turnsGraph([20, 900, 40], deps: deps), turns: 1), expected: "order lower1 lower0 inline0 inline1 emit1 lower2 inline2 program emit2 emit0 link", label: "the starts of a module that names another")
+end 'of the tasks that are ready the one with the longest path from it on starts first'
+
+// The program costs nothing and refuses the emits, which all have longer paths than it.
+test 'of ready tasks whose paths cost the same the one of the lower number starts first, and one that costs nothing waits for no turn'
+	table.assertEqStr(startsOf(turnsGraph([7, 7, 7], deps: noDeps()), turns: 1), expected: "order lower0 lower1 lower2 inline0 inline1 inline2 program emit0 emit1 emit2 link", label: "the starts of three modules of one size")
+end 'of ready tasks whose paths cost the same the one of the lower number starts first, and one that costs nothing waits for no turn'
+
+test 'no more tasks start than there are turns'
+	var queue = TurnQueue.of(2)
+	for task in 0 upto 4 'tasks'
+		queue.add(task, path: 1)
+	end 'tasks'
+	_ = try queue.takeNext() otherwise panic("turns: two are free")
+	_ = try queue.takeNext() otherwise panic("turns: one is free")
+	if let third = try queue.takeNext() 'third'
+		panic("turns: task {third} started with no turn free")
+	end 'third'
+	queue.turnBack()
+	if (try queue.takeNext() otherwise panic("turns: one was given back")) != 2 then panic("turns: the turn given back did not go to the task that waits next")
+end 'no more tasks start than there are turns'
+
+// requireSplitTurnsAlike builds the program with each run of work split whatever the processors do, and so with no cache, which has it compile the
+// runtime beside the program, and holds it to the build of one task at a time.
+function requireSplitTurnsAlike()
+	var program = TurnsProgram.make("split")
+	let whole = programParts(program, options: program.options(true), name: "whole")
+	var options = program.options(false, cached: false)
+	options.forcedSharing = SharePolicy.forced(table.ForcedSharing.always)
+	requireSameParts(whole, other: programParts(program, options: options, name: "split"), what: "turns: the builds with every run of work split")
+	program.ended()
+end 'requireSplitTurnsAlike'
+
+test 'a compile that splits its work and is never preempted makes the bytes of one of one task at a time on each number of processors'
+	var counts = ["1", "2", "4", "8"].clone()
+	parallel processors in counts 'counts'
+		onProcessors(processors, name: "split", work: requireSplitTurnsAlike, preempts: false)
+	end 'counts'
+end 'a compile that splits its work and is never preempted makes the bytes of one of one task at a time on each number of processors'
+
+function requireEndsStoppedAtOnce()
+	requireEndsStopped(false)
+end 'requireEndsStoppedAtOnce'
+
+test 'a check of the store whose tasks wait for their turns ends wherever it is stopped'
+	for processors in ["2", "4"] 'counts'
+		onProcessors(processors, name: "stopped at once", work: requireEndsStoppedAtOnce)
+	end 'counts'
+end 'a check of the store whose tasks wait for their turns ends wherever it is stopped'

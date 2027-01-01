@@ -1,0 +1,26 @@
+let LongestFirstCaseDirName = "cli-build-starts-the-longest-path-first"
+
+typealias FunctionCount = int(0 to 1000)
+
+// sizedModule is a module of count functions, which names no other.
+function sizedModule(name String, count FunctionCount) returns harness.TreeFile
+	var parts = ["export typealias Num = int(0 to 1000)\n"].clone()
+	for i in 0 upto count 'functions'
+		parts.push("\nexport function step{i}(n Num) returns Num\n\treturn (n * {i + 2} + {i}) mod 1000\nend 'step{i}'\n")
+	end 'functions'
+	return harness.TreeFile.make("{name}/{name}.maxon", content: harness.joined(parts, separator: ""))
+end 'sizedModule'
+
+test 'of the tasks that are ready at once a build starts the one with the longest path from it on first'
+	// The runtime's compile has one of the two turns until the process ends, so the program's tasks take the other one after another. None of the three
+	// modules names another, and neither the order of their names nor the reverse is that of their sizes.
+	let main = "function main() returns ExitCode\n\tprint(\"\{alpha.step0(1)\} \{beta.step0(1)\} \{gamma.step0(1)\}\\n\")\n\treturn 0\nend 'main'\n"
+	let files = [harness.TreeFile.make(harness.StagedProgramFileName, content: main), sizedModule("alpha", count: 5), sizedModule("beta", count: 300), sizedModule("gamma", count: 60)].clone()
+	let staged = harness.TreeCase.staged(LongestFirstCaseDirName, files: files)
+	let what = "the traced build of three modules of three sizes"
+	let ordered = try tracedUnderOrder(staged, hold: harness.TraceHoldRuntime, what: what, workers: TwoWorkers)
+	for stage in ["bodies", "verify", "lower", "inline", "emit"] 'stages'
+		try ordered.trace.expectStartsInOrder(["{stage} beta", "{stage} gamma", "{stage} alpha"].clone(), what: what)
+	end 'stages'
+	staged.discard()
+end 'of the tasks that are ready at once a build starts the one with the longest path from it on first'

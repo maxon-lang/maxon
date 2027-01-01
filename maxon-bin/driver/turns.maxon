@@ -1,17 +1,38 @@
 // The turn of a compile of services that runs one task at a time (Options.oneTaskAtATime). Every arrival of such a compile, which is what
 // starts a task, goes by one service, which sends on the next only once the service of the one before has returned from it.
 
-// ArrivalOrder is where the arrivals of a compile go: to the task's own service at once, or through the turns.
+// ArrivalOrder is where the arrivals of a compile go, and what starts a task: to the task's own service at once, where the last starts it; through
+// the turns; or to the task's service at once, where a turn starts it (PathTurns).
 union ArrivalOrder
 	atOnce
 	inTurn(turns Turns.handle)
+	byPath(turns PathTurns.handle)
 
-	function isInTurn() returns bool
+	function isByPath() returns bool
 		return match self 'order'
-			atOnce gives false
-			inTurn gives true
+			atOnce or
+			inTurn gives false
+			byPath gives true
 		end 'order'
-	end 'isInTurn'
+	end 'isByPath'
+
+	// begins starts the tasks of ctx that wait on nothing, whose services were sent the start of the compile.
+	function begins(ctx frozen with Context)
+		match self 'order'
+			byPath(turns) then try turns.begin(share(ctx)) otherwise panic("driver: the turns of the compile ended before it")
+			atOnce or
+			inTurn then return
+		end 'order'
+	end 'begins'
+
+	// turnBack gives back a turn that no end of a task does: that of a link that waits for the runtime's compile, or that compile's own.
+	function turnBack()
+		match self 'order'
+			byPath(turns) then try turns.turnBack() otherwise panic("driver: the turns of the compile ended before it")
+			atOnce or
+			inTurn then return
+		end 'order'
+	end 'turnBack'
 end 'ArrivalOrder'
 
 // WaitingArrival is an arrival that waits for its turn, and what it is sent on with.
@@ -71,11 +92,13 @@ end 'turnOver'
 union OwnedTurns
 	atOnce
 	inTurn(owner Turns.owner)
+	byPath(owner PathTurns.owner)
 
 	function order() returns ArrivalOrder
 		return match self 'turns'
 			atOnce gives ArrivalOrder.atOnce
 			inTurn(owner) gives ArrivalOrder.inTurn(owner.handle)
+			byPath(owner) gives ArrivalOrder.byPath(owner.handle)
 		end 'turns'
 	end 'order'
 
@@ -83,12 +106,16 @@ union OwnedTurns
 		match consumes self 'turns'
 			atOnce then return
 			inTurn(owner) then owner.stop()
+			byPath(owner) then owner.stop()
 		end 'turns'
 	end 'ended'
 end 'OwnedTurns'
 
-// turnsFor starts the turns of a compile of options that runs one task at a time.
-function turnsFor(options Options) returns OwnedTurns
-	if not options.oneTaskAtATime then return OwnedTurns.atOnce
-	return OwnedTurns.inTurn(spawn Turns.create())
+// turnsFor starts the turns of a compile of options, which waits for runtime. A runtime's compile beside it has a turn from the start: it began when
+// nothing else was ready, and gives it back as it ends.
+function turnsFor(options Options, runtime RuntimeWait) returns OwnedTurns
+	if options.oneTaskAtATime then return OwnedTurns.inTurn(spawn Turns.create())
+	let processors = Scheduler.processorCount() as Count
+	if processors == 1 then return OwnedTurns.atOnce
+	return OwnedTurns.byPath(spawn PathTurns.create(table.predecessor(processors) if runtime.arrival().isAwaited() else processors))
 end 'turnsFor'

@@ -172,10 +172,18 @@ type Task
 	// refused is, of a stage of one module after the order, whether the order decided that the module is broken or reaches a
 	// broken one (refusedModules). It stands here and not in the module's work, which a kept module has none of.
 	var refused as bool
+	// cost is about how many nanoseconds the task takes (TaskGraph.costOf).
+	var cost as Count
 
-	static function make(stage Stage, module Count, firstInput Count, inputCount Count, onStation bool, seat Count, refused bool) returns Task
-		return Task{stage: stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat, refused: refused}
+	static function make(stage Stage, module Count, firstInput Count, inputCount Count, onStation bool, seat Count, refused bool, cost Count) returns Task
+		return Task{stage: stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat, refused: refused, cost: cost}
 	end 'make'
+
+	// takesTurn is whether the task waits for a turn (PathTurns). One that costs nothing starts at once: it is over soon, and may be what the others wait
+	// for or are refused by, as the program is, or it is a parse, of a source that is unread, which may wait for the disk.
+	function takesTurn() returns bool
+		return cost > 0
+	end 'takesTurn'
 end 'Task'
 
 typealias Tasks = Array with Task
@@ -205,6 +213,8 @@ type TaskGraph
 	// seated is how many tasks each module's station runs, by module, and projectSeated the project station's.
 	var seated as TaskIDs
 	var projectSeated as Count
+	// sizes are, by module, the bytes of its source that the tasks added next work on (sizesOf, Ordered.sizes): none before its parse.
+	var sizes as TaskIDs
 
 	static function new(compiled ast.CompiledSet) returns TaskGraph
 		var stationed = Placed.create(0)
@@ -220,7 +230,8 @@ type TaskGraph
 			moduleTask.push(0)
 		end 'each'
 		let seated = moduleTask.clone()
-		return TaskGraph{tasks: Tasks.create(0), inputs: TaskIDs.create(0), group: TaskIDs.create(0), groupOfModules: false, moduleTask: moduleTask, stationed: stationed, refused: Placed.filled(compiled.moduleCount(), value: false), seated: seated, projectSeated: 0}
+		let sizes = moduleTask.clone()
+		return TaskGraph{tasks: Tasks.create(0), inputs: TaskIDs.create(0), group: TaskIDs.create(0), groupOfModules: false, moduleTask: moduleTask, stationed: stationed, refused: Placed.filled(compiled.moduleCount(), value: false), seated: seated, projectSeated: 0, sizes: sizes}
 	end 'of'
 
 	// addProjectTask adds a stage of the project that waits for every task of the stage added before it, and for the tasks
@@ -260,9 +271,39 @@ type TaskGraph
 			projectSeated = table.successor(seat)
 		end 'project'
 		let marked = isModuleStage(stage) and (try refused.get(module) otherwise panic("refused: index out of range"))
-		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat, refused: marked))
+		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat, refused: marked, cost: costOf(stage, module: module)))
 		return id
 	end 'placeTask'
+
+	// costOf is about what a task of stage of module costs: by the bytes of the module's source, or, for a stage of the project, of every module's.
+	function costOf(stage Stage, module Count) returns Count
+		var bytes = 0 as Count
+		if isModuleStage(stage) 'module'
+			bytes = try sizes.get(module) otherwise panic("sizes: index out of range")
+		end 'module' else 'project'
+			for size in sizes 'every'
+				bytes = target.sum(bytes, b: size)
+			end 'every'
+		end 'project'
+		return try bytes * nanosPerByte(stage) otherwise panic("driver: a task that costs more than a count holds")
+	end 'costOf'
+
+	// paths are, by task, what the longest path from it on costs: the task, and then of the tasks that wait on it the one with the longest.
+	function paths() returns TaskIDs
+		var paths = TaskIDs.filled(tasks.count(), value: 0)
+		// A task comes after each of its inputs, so what stands at it by now is the longest path of those that wait on it.
+		var t = tasks.count()
+		while t > 0 'tasks'
+			t = t - 1
+			let path = target.sum(self.taskAt(t).cost, b: table.itemAt(paths, at: t))
+			try paths.set(t, value: path) otherwise panic("paths: index out of range")
+			for k in 0 upto self.taskAt(t).inputCount 'inputs'
+				let input = inputAt(t, k: k)
+				try paths.set(input, value: max(table.itemAt(paths, at: input), path)) otherwise panic("paths: index out of range")
+			end 'inputs'
+		end 'tasks'
+		return paths
+	end 'paths'
 
 	// addStageTasks adds to added the task of stage of each module of order, in that order, each waiting for the tasks before
 	// and also.
@@ -411,6 +452,37 @@ end 'TaskGraph'
 
 // settledStages are the stages that check a module once it is settled, the lower last, which what the modules that name it wait on.
 let settledStages = [Stage.aliases, Stage.declare, Stage.constantOrder, Stage.constants, Stage.bodies, Stage.verify, Stage.lower]
+
+// nanosPerByte is about what a byte of source costs a task of stage, as one trace of the compiler's own build had it. The tasks that are ready
+// are ordered by it (TaskGraph.paths), so only how the stages compare matters.
+function nanosPerByte(stage Stage) returns Count
+	return match stage 's'
+		parse gives 50
+		resolve gives 30
+		aliases gives 2
+		declare gives 30
+		constantOrder gives 1
+		constants gives 10
+		bodies or
+		verify gives 120
+		lower gives 210
+		inline gives 330
+		emit gives 540
+		store gives 30
+		keep or
+		link gives 40
+		scan or
+		reach or
+		parsed or
+		resolveSet or
+		order or
+		settle or
+		entry or
+		endCheck or
+		program or
+		kept gives 0
+	end 's'
+end 'nanosPerByte'
 
 // readsNamedModules is whether a module's stage reads what the same stage made of the modules the module names.
 function readsNamedModules(stage Stage) returns bool

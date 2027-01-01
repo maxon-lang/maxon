@@ -1,0 +1,165 @@
+// The turns of a compile of services on several processors: a task whose inputs have all arrived runs once it is given a turn, of which there
+// are as many as processors, and of the tasks that wait for one the task whose longest path below it costs most goes first
+// (TaskGraph.paths). The scheduler would run them in the order they came and take the processor from each every few milliseconds, so that
+// the task that the rest of the compile waits for goes on only as fast as all the others that are ready.
+
+// ReadyTask is a task whose inputs have all ended, and what the longest path from it on costs.
+type ReadyTask
+	var task as Count
+	var path as Count
+
+	static function make(task Count, path Count) returns ReadyTask
+		return ReadyTask{task: task, path: path}
+	end 'make'
+
+	// startsBefore is whether it goes before other: that of the longer path, and of two alike that of the lower number, so that the order is
+	// the graph's alone.
+	function startsBefore(other ReadyTask) returns bool
+		if path != other.path then return path > other.path
+		return task < other.task
+	end 'startsBefore'
+end 'ReadyTask'
+
+// TurnQueue is the tasks that wait for a turn, and the turns that are free.
+type TurnQueue
+	// waiting are the tasks whose inputs have all ended, the next to start last.
+	var waiting as Array with ReadyTask
+	// ended is, by task, how many of its inputs have ended.
+	var ended as TaskIDs
+	var free as Count
+
+	static function of(free Count) returns TurnQueue
+		return TurnQueue{waiting: Array.create(0), ended: TaskIDs.create(0), free: free}
+	end 'of'
+
+	// add has task, whose inputs have all ended, wait for a turn.
+	function add(mutates self, task Count, path Count)
+		let ready = ReadyTask.make(task, path: path)
+		var low = 0 as Count
+		var past = waiting.count()
+		while low < past 'place'
+			let middle = low + (past - low) / 2
+			if ready.startsBefore(table.itemAt(waiting, at: middle)) 'after'
+				low = table.successor(middle)
+			end 'after' else 'before'
+				past = middle
+			end 'before'
+		end 'place'
+		waiting.insert(low, value: ready)
+	end 'add'
+
+	// inputEnded counts one of the inputs of task, which has inputs of them, and is whether that was the last.
+	function inputEnded(mutates self, task Count, inputs Count) returns bool
+		while ended.count() <= task 'room'
+			ended.push(0)
+		end 'room'
+		let count = table.successor(ended.get(task))
+		ended.set(task, value: count)
+		return count == inputs
+	end 'inputEnded'
+
+	function turnBack(mutates self)
+		free = table.successor(free)
+	end 'turnBack'
+
+	// takeNext gives a turn to the task that goes first, and is that task.
+	function takeNext(mutates self) returns Count throws Miss
+		if free == 0 then throw Miss.notFound
+		let next = try waiting.pop() otherwise throw Miss.notFound
+		free = table.predecessor(free)
+		return next.task
+	end 'takeNext'
+end 'TurnQueue'
+
+// TurnContext is the context that the tasks of a compile are started with, once it has begun: that of the task that ended last, since no other task
+// runs beside one that extends the graph.
+union TurnContext
+	unbegun
+	begun(ctx frozen with Context)
+end 'TurnContext'
+
+// PathTurns gives the turns. It is told of each task that ended, once the services of the tasks that wait on it have been sent what it gave them
+// (turnEnded), so it alone counts the inputs of a task, and the service that it sends the task's start to holds them by then. It awaits
+// nothing, and a task awaits no other task: a turn is given back whatever became of its task, so while a task waits one that runs will end.
+service PathTurns has stopPolicy Drain
+	var queue as TurnQueue
+	var context as TurnContext
+
+	static function create(free Count) returns Self
+		return Self{queue: TurnQueue.of(free), context: TurnContext.unbegun}
+	end 'create'
+
+	// begin starts the tasks that wait on nothing.
+	export function begin(mutates self, ctx frozen with Context)
+		for t in 0 upto ctx.graph.tasks.count() 'tasks'
+			if ctx.graph.taskAt(t).inputCount == 0 then self.ready(ctx, task: t)
+		end 'tasks'
+		context = TurnContext.begun(share(ctx))
+		self.give()
+	end 'begin'
+
+	// taskEnded gives back the turn of task, which ended with ctx.
+	export function taskEnded(mutates self, ctx frozen with Context, task Count)
+		for i in 0 upto ctx.dependentCount(task) 'dependents'
+			let d = ctx.dependentAt(task, i: i)
+			if queue.inputEnded(d, inputs: ctx.graph.taskAt(d).inputCount) then self.ready(ctx, task: d)
+		end 'dependents'
+		context = TurnContext.begun(share(ctx))
+		if ctx.graph.taskAt(task).takesTurn() then queue.turnBack()
+		self.give()
+	end 'taskEnded'
+
+	export function turnBack(mutates self)
+		queue.turnBack()
+		self.give()
+	end 'turnBack'
+
+	function ready(mutates self, ctx frozen with Context, task Count)
+		if ctx.graph.taskAt(task).takesTurn() 'waits'
+			queue.add(task, path: table.itemAt(ctx.paths, at: task))
+		end 'waits' else 'atOnce'
+			startTask(ctx, task: task)
+		end 'atOnce'
+	end 'ready'
+
+	// give starts tasks while there are turns. The service that is sent a message last runs next on this processor, so that is the task that
+	// goes first, and another processor has to wake for each other one.
+	function give(mutates self)
+		var given = TaskIDs.create(0)
+		while true 'turns'
+			given.push(try queue.takeNext() otherwise break 'turns')
+		end 'turns'
+		if given.isEmpty() then return
+		match context 'context'
+			begun(ctx) then startTasks(ctx, tasks: given)
+			unbegun then panic("driver: a task waits for a turn before its compile began")
+		end 'context'
+	end 'give'
+end 'PathTurns'
+
+// startTasks starts tasks, the last of them first.
+function startTasks(ctx frozen with Context, tasks TaskIDs)
+	var left = tasks.count()
+	while left > 0 'tasks'
+		left = left - 1
+		startTask(ctx, task: table.itemAt(tasks, at: left))
+	end 'tasks'
+end 'startTasks'
+
+function startTask(ctx frozen with Context, task Count)
+	if ctx.graph.taskAt(task).onStation 'ofModule'
+		try stationOf(ctx, task: task).run(share(ctx), task: task) otherwise panic("driver: a module's service ended before the compile")
+	end 'ofModule' else 'ofProject'
+		try ctx.project.run(share(ctx), task: task) otherwise panic("driver: the project's service ended before the compile")
+	end 'ofProject'
+end 'startTask'
+
+// turnEnded says that task ended, which gives back its turn, in a compile whose tasks take turns by their paths: the last act of the task's message, after it sent the
+// tasks that wait on it what it gave them.
+function turnEnded(ctx frozen with Context, task Count)
+	match ctx.turns 'turns'
+		byPath(turns) then try turns.taskEnded(share(ctx), task: task) otherwise panic("driver: the turns of the compile ended before it")
+		atOnce or
+		inTurn then return
+	end 'turns'
+end 'turnEnded'

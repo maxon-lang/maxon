@@ -18,16 +18,23 @@ let LaneNamePhase = "M"
 
 let SpanPhase = "X"
 
+let StartKey = "ts"
+
+typealias TraceMicros = float(0.0 to f64.max)
+
+let PastAnyTrace = 1.0e18 as TraceMicros
+
 typealias TaskNumbers = Array with Count
 
-// TracedTask is the span of one task of a `--trace=` file: its name, its stage and module, and the tasks it waited on.
+// TracedTask is the span of one task of a `--trace=` file: its name, its stage and module, the tasks it waited on, and when it started.
 type TracedTask
 	let name as String
 	let task as Count
 	let inputs as TaskNumbers
+	let from as TraceMicros
 
-	static function make(name String, task Count, inputs TaskNumbers) returns TracedTask
-		return Self{name: name.clone(), task: task, inputs: inputs.clone()}
+	static function make(name String, task Count, inputs TaskNumbers, from TraceMicros) returns TracedTask
+		return Self{name: name.clone(), task: task, inputs: inputs.clone(), from: from}
 	end 'make'
 end 'TracedTask'
 
@@ -71,7 +78,8 @@ public type Trace
 				inputs.push(try trunc(doc.get(input).numberValue) as Count otherwise panic("an input below zero"))
 			end 'inputs'
 			let task = try (try doc.getInt(arguments, key: TaskKey) otherwise panic("a task span of {path.path} has no number")) as Count otherwise panic("a task below zero")
-			tasks.push(TracedTask.make(try doc.getString(event, key: NameKey) otherwise panic("a span of {path.path} has no name"), task: task, inputs: inputs))
+			let started = try doc.getChild(event, key: StartKey) otherwise panic("a span of {path.path} has no start")
+			tasks.push(TracedTask.make(try doc.getString(event, key: NameKey) otherwise panic("a span of {path.path} has no name"), task: task, inputs: inputs, from: try doc.get(started).numberValue as TraceMicros otherwise panic("a span of {path.path} starts before its trace")))
 		end 'events'
 		return Self{lanesNamed: lanesNamed, highestLane: highestLane, tasks: tasks}
 	end 'read'
@@ -84,6 +92,26 @@ public type Trace
 		try Expect.fail("{what} traced no task named `{name}`")
 		return 0
 	end 'taskNamed'
+
+	// startOf is when the first span of the task named name starts.
+	function startOf(name String, what String) returns TraceMicros throws TestFailure
+		let task = try self.taskNamed(name, what: what)
+		var first = PastAnyTrace
+		for traced in self.tasks 'tasks'
+			if traced.task == task and traced.from < first then first = traced.from
+		end 'tasks'
+		return first
+	end 'startOf'
+
+	// expectStartsInOrder holds the tasks of names to having started one after another.
+	public function expectStartsInOrder(names StringArray, what String) throws TestFailure
+		var before = 0.0 as TraceMicros
+		for name in names 'names'
+			let from = try self.startOf(name, what: what)
+			try Expect.isTrue(from > before, message: "{what} traced `{name}` starting at {from} us, before one of {joined(names, separator: ", ")} that goes ahead of it, at {before} us")
+			before = from
+		end 'names'
+	end 'expectStartsInOrder'
 
 	// waitsOn is whether the task from waited, through the tasks it waited on, for the task to.
 	function waitsOn(from Count, to Count) returns bool

@@ -115,10 +115,15 @@ service Station has stopPolicy Drain
 		return Self{work: work, gates: Gates.create(0), stopped: false}
 	end 'create'
 
-	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
+	// arrive takes in what an input gave task, and runs the task once every input of it arrived, unless it waits for its turn (run).
 	export function arrive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival)
-		if receive(ctx, task: task, arrival: arrival) then runModule(ctx, task: task)
+		if receive(ctx, task: task, arrival: arrival) and not ctx.turns.isByPath() then runModule(ctx, task: task)
 	end 'arrive'
+
+	// run runs task, whose turn it is (PathTurns).
+	export function run(mutates self, ctx frozen with Context, task Count)
+		runModule(ctx, task: task)
+	end 'run'
 
 	// arriveInTurn is arrive of a compile that runs one task at a time (Turns).
 	export function arriveInTurn(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival, turns Turns.handle)
@@ -177,6 +182,7 @@ service Station has stopPolicy Drain
 			let payload = moduleGives(ctx, work: work, dependent: ctx.dependentAt(task, i: i))
 			passOn(ctx, task: task, i: i, outcome: outcome, payload: payload)
 		end 'dependents'
+		turnEnded(ctx, task: task)
 	end 'runModule'
 end 'Station'
 
@@ -297,8 +303,10 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	var statics as StaticLibraries
 	// runtime is whether the project knows how the runtime's compile beside this one ended, which its link and its end wait for.
 	var runtime as RuntimeArrival
+	// order is Context.turns, for the turn of the runtime's compile beside this one, whose end comes with no context.
+	var order as ArrivalOrder
 
-	static function create(consumes p ast.Project, consumes errs diag.ErrorList, consumes runtime RuntimeArrival, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Wakeup.handle, consumes timings Timings) returns Self
+	static function create(consumes p ast.Project, consumes errs diag.ErrorList, consumes runtime RuntimeArrival, order ArrivalOrder, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Wakeup.handle, consumes timings Timings) returns Self
 		var units = backend.UnitList.create(0)
 		for _ in 0 upto modules 'modules'
 			units.push(backend.CodeUnit.new())
@@ -308,19 +316,24 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		scannedTexts = Array.create(0)
 		var pendingRequests as Array with StationRequest
 		pendingRequests = Array.create(0)
-		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0)), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none(), runtime: runtime}
+		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0)), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none(), runtime: runtime, order: order.clone()}
 	end 'create'
 
-	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
+	// arrive takes in what an input gave task, and runs the task once every input of it arrived, unless it waits for its turn (run).
 	export function arrive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival)
-		if not receive(ctx, task: task, arrival: arrival) then return
+		if receive(ctx, task: task, arrival: arrival) and not ctx.turns.isByPath() then self.run(ctx, task: task)
+	end 'arrive'
+
+	// run runs task, whose turn it is, or holds a link that waits for the runtime's compile, whose turn the link then takes over.
+	export function run(mutates self, ctx frozen with Context, task Count)
 		if ctx.graph.taskAt(task).stage == Stage.link and runtime.isAwaited() 'held'
 			runtime = RuntimeArrival.linkHeld(share(ctx), task: task)
 			runtimeAwaited(ctx.compile.options)
+			if ctx.graph.taskAt(task).takesTurn() then ctx.turns.turnBack()
 			return
 		end 'held'
 		runProject(ctx, task: task)
-	end 'arrive'
+	end 'run'
 
 	// runtimeEnded takes in how the runtime's compile beside this one ended, and goes on with what waited for it: a link, which is
 	// skipped where the runtime is refused, or the end of a compile that links nothing.
@@ -335,7 +348,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 			placeRuntimeAnchors(p, units: ready.units)
 		end 'compiled'
 		match consumes exchange(runtime, value: next) 'waiting'
-			awaited then return
+			awaited then order.turnBack()
 			linkHeld(ctx, task) then runProject(ctx, task: task)
 			endHeld(ctx, known) then self.endCompile(ctx, known: known)
 			given or
@@ -394,6 +407,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		for i in 0 upto next.dependentCount(pausedStep.task) 'dependents'
 			passOn(next, task: pausedStep.task, i: i, outcome: pausedStep.outcome, payload: Payload.none)
 		end 'dependents'
+		turnEnded(next, task: pausedStep.task)
 	end 'resumeStations'
 
 	// answer keeps what the compile's caller does next, and tells it that the compile has ended by ending wake, which it waits
@@ -516,6 +530,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 			end 'home'
 			passOn(next, task: task, i: i, outcome: outcome, payload: payload)
 		end 'dependents'
+		turnEnded(next, task: task)
 	end 'runProject'
 
 	// endCompile ends the compile once its last task and the runtime's compile beside it have. A refused runtime ends it with nothing
@@ -817,6 +832,8 @@ type Context
 	var dependents as TaskIDLists
 	// seats are, beside each of dependents, the place of the task among that dependent's inputs.
 	var seats as TaskIDLists
+	// paths are the graph's (TaskGraph.paths) where the tasks take turns by them, and none otherwise.
+	var paths as TaskIDs
 	var memory as frozen with project.SourceFiles
 	var stations as StationSeats
 	var project as ProjectStation.handle
@@ -824,7 +841,8 @@ type Context
 
 	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations StationSeats, consumes project ProjectStation.handle, turns ArrivalOrder) returns Context
 		let (dependents, seats) = graph.dependents()
-		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, memory: memory, stations: stations, project: project, turns: turns.clone()}
+		let paths = graph.paths() if turns.isByPath() else TaskIDs.create(0)
+		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, paths: paths, memory: memory, stations: stations, project: project, turns: turns.clone()}
 	end 'make'
 
 	// extended is the context of the same compile with the graph longer, which extends this one's.
@@ -1044,7 +1062,8 @@ type PreparedCompile
 		if c.options.measuresCompile() then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: c.options.checkedKeptBefore)
 		let modules = c.compiled.count()
 		var signal = spawn Wakeup.create()
-		let project = spawn ProjectStation.create(p, errs: errs, runtime: runtime.arrival(), makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
+		let turns = turnsFor(c.options, runtime: runtime)
+		let project = spawn ProjectStation.create(p, errs: errs, runtime: runtime.arrival(), order: turns.order(), makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
 		match stop 'stop'
 			by(request) then request.notifyStopped(project.handle.post(ProjectStation.Message.stopAsked))
 			never then break 'stop'
@@ -1052,13 +1071,13 @@ type PreparedCompile
 		runtime.tellsEnd(project.handle)
 		let refusal = spawn projectfile.StopRequest.create()
 		c.refusal = StopAsk.by(refusal.handle.clone())
-		let turns = turnsFor(c.options)
 		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle, turns: turns.order()))
 		for t in 0 upto ctx.graph.tasks.count() 'tasks'
 			if ctx.graph.tasks.get(t).inputCount == 0 'first'
 				sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none, seat: 0))
 			end 'first'
 		end 'tasks'
+		ctx.turns.begins(ctx)
 		let answer = runCoordinator(signal, project: project.handle, owners: owners, onReachPause: onReachPause)
 		for slot in 0 upto owners.count() 'asked'
 			owners.get(slot).requestStop()
@@ -1162,12 +1181,13 @@ function stopOf(taker EndTaker) returns projectfile.StopRequest.handle throws Mi
 end 'stopOf'
 
 // sendArrival sends what task does when one of the tasks it waits on ended and gave it arrival to the service of the task's
-// module, or of the project, which holds the task's gate, and where the task runs once its last input arrived. No task starts any other
-// way, so a compile that runs one at a time holds each start back here (Turns).
+// module, or of the project, which holds the task's gate, and where the task runs once its last input arrived, or once its turn comes (PathTurns). No
+// task of a compile that runs one at a time starts any other way, so it holds each start back here (Turns).
 function sendArrival(ctx frozen with Context, task Count, consumes arrival Arrival)
 	match ctx.turns 'turns'
 		inTurn(turns) then try turns.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: the turns of the compile ended before it")
-		atOnce then sendAtOnce(ctx, task: task, arrival: arrival)
+		atOnce or
+		byPath then sendAtOnce(ctx, task: task, arrival: arrival)
 	end 'turns'
 end 'sendArrival'
 

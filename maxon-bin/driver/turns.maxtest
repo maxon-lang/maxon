@@ -26,11 +26,11 @@ function onEachProcessors(name String, work TurnsWork)
 end 'onEachProcessors'
 
 // onProcessors runs work, called name, on that many processors, in a child that runs the tests of this process again, of whose work
-// only this does anything.
-function onProcessors(processors String, name String, work TurnsWork)
+// only this does anything. With preempts false nothing takes the processor from a green thread there.
+function onProcessors(processors String, name String, work TurnsWork, preempts bool = true)
 	let asked = try Process.environmentVariable(turnsChildVariable) otherwise ""
 	if asked == "{name} {processors}" then inTurnsChild(work)
-	if asked == "" then runTurnsChild(name, processors: processors)
+	if asked == "" then runTurnsChild(name, processors: processors, preempts: preempts)
 end 'onProcessors'
 
 // inTurnsChild does work while a green thread is in a read of standard input, which ends once the parent was told of the work's end.
@@ -57,10 +57,11 @@ function respawnedTests(environment EnvMap, what String) returns StreamingSubpro
 	return child
 end 'respawnedTests'
 
-function runTurnsChild(name String, processors String)
+function runTurnsChild(name String, processors String, preempts bool)
 	var environment = EnvMap.create()
 	environment.upsert(turnsChildVariable.clone(), value: "{name} {processors}")
 	environment.upsert(ir.maxProcsVariable.clone(), value: processors.clone())
+	if not preempts then environment.upsert(ir.preemptVariable.clone(), value: "off")
 	var child = respawnedTests(environment, what: "turns: {name}")
 	var output = try child.takeStdout() otherwise panic("turns: the child's output cannot be taken")
 	let errors = async readWhole(try child.takeStderr() otherwise panic("turns: the child's errors cannot be taken"))
@@ -101,9 +102,11 @@ type TurnsProgram
 		writeTestFile(FilePath.joinedSpelling(directory, name: "Part.maxon"), text: text)
 	end 'writes'
 
-	// options are those of a build of it that answers its errors.
-	function options(inTurn bool) returns Options
-		var given = testBuildOptions(made.process.options(checkoutHome()))
+	// options are those of a build of it that answers its errors, with the build cache of the tests where it is cached.
+	function options(inTurn bool, cached bool = true) returns Options
+		var process = made.process.options(checkoutHome())
+		if not cached then process.cacheDir = ""
+		var given = testBuildOptions(process)
 		given.answersErrors = true
 		given.debugInfo = true
 		given.oneTaskAtATime = inTurn
@@ -233,17 +236,23 @@ function turnsBuild(program TurnsProgram, inTurn bool) returns (Array with ByteA
 	// Two parses are held until both are open, which no load on the host can then keep apart. A compile of one task at a time is
 	// never held, so one that runs as it may where it was asked for that has them open too.
 	options.traceHold = TraceStop.held(TraceHold.meet)
-	// An executable may hold its own file name, so the builds that are compared share one.
-	let exe = stagedExecutable(FilePath.joinedSpelling(program.made.path, name: "{inTurn}"), name: "built", target: options.target)
-	let built = settledBuild(program.root, output: exe, options: options)
-	requireClean(built.errors, what: "turns: the program ({inTurn})")
+	let parts = programParts(program, options: options, name: "{inTurn}")
 	let spans = openSpans(options.trace)
 	if spans.count() <= turnsModules then panic("turns: a compile of {turnsModules} modules traced {spans.count()} tasks")
+	return (parts, spans)
+end 'turnsBuild'
+
+// programParts is the executable of the build of program with options, which name tells from another, and its debug info.
+function programParts(program TurnsProgram, options Options, name String) returns Array with ByteArray
+	// An executable may hold its own file name, so the builds that are compared share one.
+	let exe = stagedExecutable(FilePath.joinedSpelling(program.made.path, name: name), name: "built", target: options.target)
+	let built = settledBuild(program.root, output: exe, options: options)
+	requireClean(built.errors, what: "turns: the program ({name})")
 	var parts = Array.create(0) as Array with ByteArray
 	parts.push(fileBytes(exe))
 	parts.push(fileBytes(mxdbg.sidecarPathOf(exe)))
-	return (parts, spans)
-end 'turnsBuild'
+	return parts
+end 'programParts'
 
 test 'a compile of one task at a time on one processor makes the bytes of any other, and never has two tasks open'
 	onProcessors("1", name: "built", work: requireBuiltAlike)
@@ -289,16 +298,21 @@ function stoppedAfter(request projectfile.StopRequest.handle, turns Count) retur
 	return true
 end 'stoppedAfter'
 
-function requireEndsStopped()
+function requireEndsStoppedInTurn()
+	requireEndsStopped(true)
+end 'requireEndsStoppedInTurn'
+
+// requireEndsStopped stops a check of the store at one place after another, one task at a time where inTurn.
+function requireEndsStopped(inTurn bool)
 	var process = TestProcess.start()
 	let atPause = spawn projectfile.StopRequest.create()
-	if not reachWorkChecked(process, inTurn: true, request: atPause.handle, onReachPause: stopOnReachPause).wasStopped then panic("turns: a check stopped while its reach waited for its stations did not end as stopped")
+	if not reachWorkChecked(process, inTurn: inTurn, request: atPause.handle, onReachPause: stopOnReachPause).wasStopped then panic("turns: a check stopped while its reach waited for its stations did not end as stopped")
 	atPause.stop()
 	var whole = 0 as Count
 	for turns in 0 upto turnsStops 'stops'
 		let request = spawn projectfile.StopRequest.create()
 		let stopping = async stoppedAfter(request.handle.clone(), turns: turns * turns)
-		let ended = reachWorkChecked(process, inTurn: true, request: request.handle, onReachPause: noReachPause)
+		let ended = reachWorkChecked(process, inTurn: inTurn, request: request.handle, onReachPause: noReachPause)
 		if not ended.wasStopped 'whole'
 			whole = table.successor(whole)
 			match ended.checked 'checked'
@@ -314,7 +328,7 @@ function requireEndsStopped()
 end 'requireEndsStopped'
 
 test 'a check of the store of one task at a time ends wherever it is stopped'
-	onEachProcessors("stopped", work: requireEndsStopped)
+	onEachProcessors("stopped", work: requireEndsStoppedInTurn)
 end 'a check of the store of one task at a time ends wherever it is stopped'
 
 test 'two spans of a trace that overlap are open at once, and two that touch are not'

@@ -1361,8 +1361,18 @@ function extendReachedGraph(c Compile, mutates graph TaskGraph, mutates p ast.Pr
 		try graph.stationed.set(m, value: true) otherwise panic("stationed: index out of range")
 	end 'library'
 	scannedTexts = Array.create(0)
+	graph.sizes = sizesOf(taskView(c, known: known, reader: "the reach", held: ast.HeldSlot.noModule, stage: Stage.reach))
 	graph.addReachedParseTasks(newlyReached, program: modulesMarked(independentOrder(c), marks: c.libraryLater, marked: false))
 end 'extendReachedGraph'
+
+// sizesOf are, by module of view, the bytes of the module's source, and none of a module that is not parsed.
+function sizesOf(view ast.Project) returns TaskIDs
+	var sizes = TaskIDs.create(0)
+	for m in 0 upto view.moduleCount() 'modules'
+		sizes.push(view.moduleAt(m).tree.text.byteLength())
+	end 'modules'
+	return sizes
+end 'sizesOf'
 
 // takeReachedWork takes the home of a newly reached compiled library module out of p, attaches any cold-scanned file texts,
 // and marks its homeOut slot true.
@@ -2409,6 +2419,8 @@ type Ordered
 	var reached as Placed
 	// refused is, by module, whether it is broken or reaches a broken one (refusedModules), which marks its tasks (Task.refused).
 	var refused as Placed
+	// sizes are, by module, the bytes of its source where the compile works them, and none of a module that is kept or that the build cache holds.
+	var sizes as TaskIDs
 
 	// ended is what an order that ends the compile at the kept modules stale, of a project of the count modules, decides: nothing else.
 	static function ended(consumes stale project.CountList, modules Count) returns Ordered
@@ -2418,7 +2430,7 @@ type Ordered
 	end 'ended'
 
 	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart, consumes orderParts OrderParts, consumes stale project.CountList, consumes reached Placed, consumes refused Placed) returns Ordered
-		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale, endsHere: false, reached: reached, refused: refused}
+		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale, endsHere: false, reached: reached, refused: refused, sizes: TaskIDs.create(0)}
 	end 'make'
 
 	function startAt(at Count) returns borrowed CheckStart
@@ -2484,6 +2496,7 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 	let reached = reachedModules(c, p: view)
 	var plans = planModules(c, p: view, order: order, known: known, reached: reached, orders: orders)
 	let tables = tablesReached(view)
+	var sizes = sizesOf(view)
 	var parts = OrderParts.create(0)
 	var stale = project.CountList.create(0)
 	for m in 0 upto view.moduleCount() 'modules'
@@ -2495,15 +2508,18 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 		let part = checkInputs.orderPart()
 		if not c.compiled.compiles(m) 'kept'
 			if not part.equals(c.keeping.checks.orderPartOf(m)) then stale.push(m)
+			try sizes.set(m, value: 0) otherwise panic("sizes: index out of range")
 		end 'kept' else 'compiled'
 			let slot = c.compiled.slotOf(m)
 			if slot >= plans.count() then panic("plans: index out of range")
+			if reach != Reach.whole and reach != Reach.taken then try sizes.set(m, value: 0) otherwise panic("sizes: index out of range")
 			starts.push(plannedStart(ast.moduleReads(orderView(c, known: known, module: view.moduleAt(m).id), m: m), inputs: checkInputs, plan: plans.get(slot)))
 		end 'compiled'
 		if reach == Reach.whole then try parts.set(m, value: part) otherwise panic("parts: index out of range")
 	end 'modules'
 	if not stale.isEmpty() then return Ordered.ended(stale, modules: view.moduleCount())
 	var ordered = Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(c, known: known), plan: plan, starts: starts, orderParts: parts, stale: stale, reached: reached, refused: refused)
+	ordered.sizes = sizes
 	match c.keeping.first 'first'
 		retained(first) then settleLater(ordered, c: c, first: first, view: view, known: known)
 		unheld then break
@@ -2701,6 +2717,7 @@ end 'moduleStageReads'
 // that ordered.reached marks (never for unreached library modules).
 function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
 	graph.refused = ordered.refused.clone()
+	graph.sizes = ordered.sizes.clone()
 	if c.keeping.first.isRetained() 'later'
 		if not endsAtProgram(c.goal) then panic("driver: a later target's check goes on past the program")
 		graph.addSettledTasks(ordered.order, deps: ordered.deps, tasked: c.tasked)

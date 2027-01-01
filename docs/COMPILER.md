@@ -3303,11 +3303,9 @@ module the compile compiles has a service whose state is its work and the gate o
 project has one whose state is the project, the gates of the tasks of the project and what became of every task; a service
 holds a gate for each of its own tasks only, at the task's seat (`Task.seat`, its place among its service's tasks, decided with the service when the graph adds the task: `Task.onStation`, false for a task of the project and of a kept module)
 (`ProjectStation`). A task that ends sends its state and errors to the project (`taskEnded`, whose handler only keeps them),
-then sends each task that waits on it its outcome (`Arrival`, with the module's home or unit where the task takes them) in a message to that task's service (`arrive`), which takes it in at the task's gate and runs the task there when
-its last input arrived; so a task's counter lives in its own service and the decision is ordered by the service, not by
-timing. No send is awaited: a message sent from a message runs next on the processor that sent it, and one that a station
-sends itself (its module's next stage) runs in the same turn on the same green thread, so a module's next stage stays on the
-core that has its data, and the report goes first so that the last send, the work, is what runs next. The messages read one
+then sends each task that waits on it its outcome (`Arrival`, with the module's home or unit where the task takes them) in a message to that task's service (`arrive`), which takes it in at the task's gate. On one processor
+the task runs there when its last input arrived: a message sent from a message runs next, so the module's next stage follows the last. On several
+the task runs once it is given a turn (`run`; "The order of the ready tasks" below). No send is awaited, and which task starts is decided by a service and the graph, not by timing. The messages read one
 frozen context (`Context`: the compile, the graph and who waits on each task, and the services' handles), which the order
 replaces by one of the graph it extended. The compile's caller owns the services (`PreparedCompile.start`), sends the first arrivals and waits. The last task of the graph, a task of the project, ends the compile
 (`finishCompile`), at once or, where its figures are read (`--timings`, `--metrics=`) and it writes the cache, once the cache's
@@ -3339,6 +3337,26 @@ figures are the process's. The program's compile reads the runtime's products fr
 program's own project, before it, for the reports of every function (`--emit-ir`, `--explain-inline`, `--emit-reach`), and for a program that names the runtime's
 declarations or its code (`readsRuntimeProducts`: a test of the runtime, an image for the machine model). A runtime that many programs
 share (`SharedRuntime`) and the compiles on one thread are prepared before any of them.
+
+**The order of the ready tasks.** The scheduler of the runtime runs what is ready in the order it came and takes the processor from each green thread every
+10 ms, so that with more tasks ready than processors the one that the rest of the compile waits for would go on no faster than all the others. On several processors a
+service of the compile, `PathTurns` (`maxon-bin/driver/pathturns.maxon`), therefore gives out as many turns as there are processors, and a task runs only
+with one. Of the tasks whose inputs have all ended, the one with the longest path from it on goes first, and of two alike the one that the graph added
+first: the path of a task is its cost and, of the tasks that wait on it, that of the longest path, up to the end of the compile (`TaskGraph.paths`, made anew with each
+extension of the graph). A task's cost is an estimate made when the graph adds it (`TaskGraph.costOf`): the bytes of the module's source times a weight of
+the stage (`nanosPerByte`, taken from one trace of a self build), nothing for a module that the build cache or an earlier compile holds, and for the link the bytes of
+all of them. No clock is read, so the order is the program's. It decides when a task runs and never what it makes. A task that costs nothing takes
+no turn and starts at once (`Task.takesTurn`): the short tasks of the project, among them `program`, which may refuse the emits that wait; the tasks of a module that is
+held already; and the parses, whose sources are unread, so that none is known to be the longer, and which may wait for the disk while another task has the processor.
+
+A task that ends says so to `PathTurns` as its last act (`turnEnded`), once it has sent what it gave to the services of the tasks that wait on it. `PathTurns` counts the
+inputs of each task by these messages alone, and starts a task by a message that comes to its service behind the last arrival. It awaits nothing, and a task waits inside for
+no other task: only for its own shares, which the task itself takes where no other processor does, and for services that take no turn. A task that is skipped, in a compile that is stopped or
+refused, has its turn and gives it back at once. So a turn that is out always comes back, and while a task waits for one, another runs. A runtime's compile beside the program
+has a turn from the start, since nothing else is ready when it begins, and gives it back as it ends (`ProjectStation.runtimeEnded`); a link that waits for it alone gives its own back and
+then takes over that one. But for tasks that cost nothing, no more run than there are processors, so a processor is idle only when no task is ready, which is when a run of work is split into shares
+(`table.Shares`), and the task that takes longest finds its helpers then. The helpers that take shares have no turn: a task that is
+given one while they work shares the processors with them, in the scheduler's order, until the run they help with ends.
 
 **One task at a time.** Where the options of a compile of services say so (`Options.oneTaskAtATime`, which the ask of a replay
 alone sets), a task
