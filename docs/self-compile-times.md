@@ -2534,6 +2534,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 09:07:26 | 99088805 | A call on macOS is sampled for what it used itself, by its own number and the thread's own clock | 511779 | 8876 | 7800 | 6605 | 22258688 | 1459.4 | 1478.6 | eric-pc x64-windows |  | 4337 | 128691 | 5.6 | 1.9 | 2.3 | 27526 | — | 236383036839 (index 87.306149, 7a0c4937) |
 | 2027-01-01 09:10:07 | 1a23d782 | A value that finds no register is read again from the place it was read from | 517977 | 9765 | 8023 | 6541 | 22542528 | 1469.7 | 1486.9 | eric-pc x64-windows | Lint +1.8% | 4345 | 128691 | 6.2 | 1.8 | 0.3 | 28304 | — | 239111884144 (index 88.072735, 7a0c4937) |
 | 2027-01-01 09:20:31 | 01b01540 | Two tests and the reach table know of typed addresses and of the newest files | 517977 | 8817 | 8349 | 6639 | 22542528 | 1481.0 | 1499.5 | eric-pc x64-windows | Lint +1.2% since 1a23d782 | 4360 | 128691 | 5.6 | 0.4 | 2.2 | 28124 | — | 239358935224 (index 87.812070, 7a0c4937) |
+| 2027-01-01 09:26:22 | 38f5ea54 | x64 reads a String or a pair of an array at its index, with no instruction for its address | 518553 | 8674 | 7771 | 6398 | 22544512 | 1494.0 | 1515.4 | eric-pc x64-windows | Lint +0.3% since 1a23d782 | 4405 | 128691 | 2.4 | 2.2 | 0.7 | 27912 | — | 241741500452 (index 87.706721, 7a0c4937) |
 
 ## Accepted rises
 
@@ -4268,6 +4269,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 09:07:26 | 99088805 | eric-pc x64-windows | 6 | 39498110 | 9683.0 | 16062 | 1113.6 | 1.995 | 2.30 | 1.82 | steps BENT: 414264, 1019906 and 2800873 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26139897 | 2.000 |
 | 2027-01-01 09:10:07 | 1a23d782 | eric-pc x64-windows | 6 | 39500003 | 9692.3 | 15953 | 1085.1 | 1.995 | 2.33 | 1.83 | steps BENT: 414264, 1019906 and 2800873 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26139902 | 2.000 |
 | 2027-01-01 09:20:31 | 01b01540 | eric-pc x64-windows | 6 | 39500003 | 9692.3 | 16000 | 1108.3 | 1.995 | 2.29 | 1.82 | steps BENT: 414264, 1019906 and 2800873 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26139902 | 2.000 |
+| 2027-01-01 09:26:22 | 38f5ea54 | eric-pc x64-windows | 6 | 39539478 | 9699.7 | 15718 | 1095.4 | 1.995 | 2.28 | 1.81 | steps BENT: 414263, 1019905 and 2800872 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26169581 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
