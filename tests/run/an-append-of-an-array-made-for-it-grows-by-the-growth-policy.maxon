@@ -1,0 +1,123 @@
+// An append of a clone, a slice or itself, of elements that each have a copy of their own, pushes them one at a time into
+// room made by the growth policy: an array appended to again and again moves a few times, not at every append, and ends with
+// the room that the same appends of an array made first give it.
+//> strings: 500 true true
+//> views: 500 true true
+//> owners: 500 true true, 499
+//> itself: 1024 true true, 0 511 1023
+typealias Parts = Array with String
+
+typealias Number = int(0 to 1000000)
+
+type Owner
+	export var name as String
+	export var number as Number
+
+	static function numbered(number Number) returns Self
+		return Self{name: "owner {number}", number: number}
+	end 'numbered'
+end 'Owner'
+
+typealias Owners = Array with Owner
+
+let appends = 500
+
+let doublings = 10
+
+let fewMoves = 20
+
+// Moves counts how often an array's room changed.
+type Moves
+	var room as ReportedCapacity
+	var count as Count
+
+	static function none() returns Self
+		return Self{room: 0, count: 0}
+	end 'none'
+
+	function note(mutates self, capacity ReportedCapacity)
+		if capacity == self.room then return
+		self.room = capacity
+		self.count = try self.count + 1 otherwise panic("moves")
+	end 'note'
+
+	function few() returns bool
+		return self.count < fewMoves
+	end 'few'
+end 'Moves'
+
+function strings()
+	let chunk = ["text"]
+	var fused = Parts.create(0)
+	var stated = Parts.create(0)
+	var moves = Moves.none()
+	for _ in 0 upto appends 'each'
+		fused.append(chunk.clone())
+		let made = chunk.clone()
+		stated.append(made)
+		moves.note(fused.capacity())
+	end 'each'
+	print("strings: {fused.count()} {moves.few()} {fused.capacity() == stated.capacity()}\n")
+end 'strings'
+
+function views()
+	let chunk = ["first", "second"]
+	var fused = Parts.create(0)
+	var stated = Parts.create(0)
+	var moves = Moves.none()
+	for _ in 0 upto appends 'each'
+		fused.append((try chunk.slice(1, endIndex: 2) otherwise panic("slice")).toArray())
+		let made = (try chunk.slice(1, endIndex: 2) otherwise panic("slice")).toArray()
+		stated.append(made)
+		moves.note(fused.capacity())
+	end 'each'
+	print("views: {fused.count()} {moves.few()} {fused.capacity() == stated.capacity()}\n")
+end 'views'
+
+function owners()
+	var fused = Owners.create(0)
+	var stated = Owners.create(0)
+	var moves = Moves.none()
+	for i in 0 upto appends 'each'
+		var chunk = Owners.create(0)
+		chunk.push(Owner.numbered(i as Number))
+		fused.append(chunk.clone())
+		let made = chunk.clone()
+		stated.append(made)
+		moves.note(fused.capacity())
+	end 'each'
+	let last = try fused.get(appends - 1) otherwise panic("owners: index out of range")
+	print("owners: {fused.count()} {moves.few()} {fused.capacity() == stated.capacity()}, {last.number}\n")
+end 'owners'
+
+function itself()
+	var fused = Owners.create(0)
+	var stated = Owners.create(0)
+	fused.push(Owner.numbered(0))
+	stated.push(Owner.numbered(0))
+	var moves = Moves.none()
+	for _ in 0 upto doublings 'each'
+		let length = fused.count()
+		fused.append(fused.clone())
+		for i in length upto fused.count() 'renumber'
+			var copy = fused.get(i).clone()
+			copy.number = try (copy.number as Count + length) as Number otherwise panic("itself: a number past its range")
+			fused.set(i, value: copy)
+		end 'renumber'
+		let made = stated.clone()
+		stated.append(made)
+		moves.note(fused.capacity())
+	end 'each'
+	let first = fused.get(0)
+	let middle = try fused.get(511) otherwise panic("itself: index out of range")
+	let last = try fused.get(1023) otherwise panic("itself: index out of range")
+	print("itself: {fused.count()} {moves.few()} {fused.capacity() == stated.capacity()}, {first.number} {middle.number} {last.number}\n")
+end 'itself'
+
+function main() returns ExitCode
+	strings()
+	views()
+	owners()
+	itself()
+	return 0
+end 'main'

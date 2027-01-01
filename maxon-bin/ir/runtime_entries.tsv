@@ -477,6 +477,7 @@ entry	ServiceEnding	rt.service.ending	Source	call	change	-	other	-	-	-	wasi	(han
 
 entry	ArrayNew	rt.array.new	Arrays	call	read	-	pure	fresh	-	-	-	() -> Array
 entry	ArrayNewWith	rt.array.newWith	Arrays	call	read	-	pure	fresh	-	-	-	(count, elementBytes) -> Array: an empty array with room for count elements of elementBytes each, its box and its buffer one allocation where the elements take at most arrayInlineBytes
+entry	ArrayNewZeroed	rt.array.newZeroed	Arrays	call	read	-	pure	fresh	-	-	-	(count, elementBytes) -> Array: an array whose length and capacity are count zero elements of elementBytes each, a scalar's, as rt.array.newWith and a fill of 0 make it; a buffer past largestSmallBytes is one that alloc zeroes, which writes no new page
 entry	ArrayRoom	rt.array.room	Arrays	internal	change	-	other	fresh	-	-	-	(length, elementBytes) -> Array: an array whose length and capacity are length elements of elementBytes each, its room not zeroed, as rt.array.newWith makes its box and its buffer; a copy routine's, which writes every element
 entry	ArrayOwn	rt.array.own	Arrays	internal	change	-	other	lent	-	-	-	(array) -> Array: the array, or a new empty one where it is rt.array.empty, before something writes the box; what the IR's Own, OwnSlot and OwnAt call where the capacity is 0
 entry	ArrayPush	rt.array.push	Arrays	internal	change	-	other	lent	-	-	-	(array, element) -> Array: rt.array.own of the array, with the element moved in at its end; what a push written in place calls where there is no room
@@ -489,6 +490,7 @@ entry	ArrayFill	rt.array.fill	Arrays	call	change	0	first	-	-	-	-	(array, count, 
 entry	ArrayCapacity	rt.array.capacity	Arrays	call	read	-	pure	-	-	-	-	(array or byte array) -> count: how many elements its buffer holds
 entry	BytesReserve	rt.bytes.reserve	Bytes	call	change	0 bytes	first	-	-	-	-	(ByteArray, count): makes the buffer hold count bytes, so as many inserts after it never grow it; the length and the bytes stay
 entry	ArrayReserve	rt.array.reserve	Arrays	call	change	0	first	-	-	-	-	(array, count): makes the buffer hold count elements, so as many inserts after it never grow it; the length and the elements stay
+entry	ArrayReserveGrown	rt.array.reserveGrown	Arrays	call	change	0 size=2	first	-	-	-	-	(array or byte array, count, bytes): makes the buffer hold count elements of bytes bytes each, grown by the growth policy as an append grows it: before a span is appended element by element
 # An array of strings holds two words to an element, a String's, which the code moves in and out with stores and loads of
 # the addresses these give: the runtime moves only bytes.
 entry	StrsElem	rt.strs.elem	Arrays	call	read	-	pure	lent	-	collection=0 index=1 requires=indexBelow access=elementAddress	-	(array of strings, index) -> address of the element
@@ -520,6 +522,7 @@ entry	Share	rt.share	Shared	call	change	-	other	lent	result	-	-	(frozen or cown)
 
 entry	BytesNew	rt.bytes.new	Bytes	call	read	-	pure	fresh	-	-	-	() -> ByteArray
 entry	BytesNewWith	rt.bytes.newWith	Bytes	call	read	-	pure	fresh	-	-	-	(count) -> ByteArray: an empty byte array with room for count bytes, as rt.array.newWith with an element of a byte
+entry	BytesNewZeroed	rt.bytes.newZeroed	Bytes	call	read	-	pure	fresh	-	-	-	(count) -> ByteArray: a byte array of count zero bytes, as rt.array.newZeroed with an element of a byte
 entry	BytesOwn	rt.bytes.own	Bytes	internal	change	-	other	lent	-	-	-	(array) -> ByteArray: rt.array.own of a byte array
 entry	BytesPush	rt.bytes.push	Bytes	internal	change	-	other	lent	-	-	-	(array, byte) -> ByteArray: rt.array.push of a byte array
 entry	BytesLen	rt.bytes.len	Bytes	call	read	-	pure	-	-	-	-	(ByteArray) -> count
@@ -540,7 +543,7 @@ entry	BytesCountByteSpan	rt.bytes.countByte	Bytes	call	read	-	pure	-	-	-	-	(byte
 entry	BytesFindSetsSpans	rt.bytes.findSets	Bytes	call	read	-	pure	-	-	-	-	(sets span, span of a ByteArray) -> the position in the span, plus 1, of the first place whose bytes lie in one bucket of the sets, 32 bytes for each of 1 to 3 places, or 0
 entry	BytesFindAlikeSpan	rt.bytes.findAlike	Bytes	call	read	-	pure	-	-	-	-	(two distances as BytesRarestSpan gives them, a word of bytes from the lowest on, the bits of it that count, span of a ByteArray) -> the position in the span, plus 1, of the first place whose bytes are the word's in those bits, or 0
 entry	BytesFindLinesSpans	rt.bytes.findLines	Bytes	call	write	-	first	-	-	-	-	(output ByteArray, needle span, span of a ByteArray, two places in the needle as BytesRarestSpan gives them, the byte that ends a line, whether lines are counted) -> how many lines the needle starts in were found, up to as many as the output has 24 bytes for: for each, in words, its start, its stop after the byte that ends it, and how many lines end before it, 0 where they are not counted
-entry	BytesFill	rt.bytes.fill	Bytes	call	change	0 bytes	first	-	-	-	-	(ByteArray, count, byte): appends count copies of a byte, making the room once and writing them in one pass, as as many inserts at the end would: what create(n), resize and filled of a byte array are
+entry	BytesFill	rt.bytes.fill	Bytes	call	change	0 bytes	first	-	-	-	-	(ByteArray, count, byte): appends count copies of a byte, making the room once and writing them in one pass, as as many inserts at the end would: what resize, filled and growFilled of a byte array are
 entry	BytesMoveWithin	rt.bytes.moveWithin	Source	call	write	-	first	-	-	-	-	(ByteArray, from, to, count): copies the count bytes from from over those from to on, as if through a copy, so the runs may overlap; the caller checked that both are inside the array
 entry	BytesRepeat	rt.bytes.repeat	Source	call	write	-	first	-	-	-	-	(ByteArray, at, distance, count): writes count bytes from at on, each the byte distance before it, so that a distance below the count repeats the bytes before at; the caller checked the run is inside the array and the distance is above 0 and not above at
 entry	BytesCopyIntoSpan	rt.bytes.copyInto	Source	call	write	-	first	-	-	-	-	(ByteArray, at, span of a ByteArray: array, from, count): copies the span over the bytes from at on, as if through a copy; the caller checked that they are inside the array
@@ -1316,6 +1319,7 @@ function	FrozenGet	frozenGet(frozen Count) Count
 function	Share	share(box Count) Count
 function	ArrayNew	arrayNew() Count
 function	ArrayNewWith	arrayNewWith(count Count, elementBytes Count) Count
+function	ArrayNewZeroed	arrayNewZeroed(count Count, elementBytes Count) Count
 function	ArrayRoom	arrayRoom(length Count, elementBytes Count) Count
 function	ArrayOwn	arrayOwn(box Count) Count
 function	ArrayPush	arrayPush(array Count, element Count) Count
@@ -1328,6 +1332,7 @@ function	ArrayFill	arrayFill(array Count, count Count, word Count)
 function	ArrayCapacity	arrayCapacity(array Count) Count
 function	BytesReserve	bytesReserve(array Count, count Count)
 function	ArrayReserve	arrayReserve(array Count, count Count)
+function	ArrayReserveGrown	arrayReserveGrown(array Count, count Count, elementBytes Count)
 function	StrsElem	stringsElem(array Count, index Count) Count
 function	StrsOpen	stringsOpen(array Count, index Count) Count
 function	StrsClose	stringsClose(array Count, index Count)
@@ -1355,6 +1360,7 @@ function	BytesRepeat	bytesRepeat(array Count, at Count, distance Count, count Co
 function	BytesCopyIntoSpan	bytesCopyIntoSpan(array Count, at Count, source Count, start Count, count Count)
 function	BytesNew	bytesNew() Count
 function	BytesNewWith	bytesNewWith(count Count) Count
+function	BytesNewZeroed	bytesNewZeroed(count Count) Count
 function	BytesOwn	bytesOwn(box Count) Count
 function	BytesPush	bytesPush(array Count, value Byte) Count
 function	BytesLen	bytesLength(array Count) Count

@@ -38,27 +38,47 @@ end 'arrayNewWith'
 
 // arrayRoom is a new array whose length and capacity are both length elements of elementBytes bytes each, for a caller
 // that writes every element before anything reads it: a copy, or a fill. Neither its box, whose words are all stored here, nor
-// its room is zeroed, as Go's makeslicecopy takes memory it writes whole (mallocgc, needzero false). One allocation of the box
+// its room is zeroed, as Go's makeslicecopy (slice.go) takes memory it writes whole (malloc.go mallocgc, needzero false). One allocation of the box
 // and the room where the room is at most arrayInlineBytes, and else a box and a buffer of the heap's; for none, arrayNew.
 function arrayRoom(length Count, elementBytes Count) returns Count
 	let bytes = collectionBytes(length, elementBytes: elementBytes)
 	if bytes == 0 then return arrayNew()
-	var box = noBox
-	var buffer = noBox
-	if bytes > arrayInlineBytes 'apart'
-		box = allocUnzeroed(arrayHeaderBytes)
-		buffer = allocUnzeroed(bytes)
-		sanitizeKind(buffer, kind: arrayBufferBoxKind)
-	end 'apart' else 'held'
-		box = allocUnzeroed(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
-		buffer = __Raw.wrappingAdd(box, right: arrayHeaderBytes)
-	end 'held'
+	if bytes > arrayInlineBytes then return arrayApart(length, bytes: bytes, zeroed: false)
+	let box = allocUnzeroed(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
+	return arrayOver(box, length: length, buffer: __Raw.wrappingAdd(box, right: arrayHeaderBytes))
+end 'arrayRoom'
+
+// arrayNewZeroed is a new array whose length and capacity are both count elements of elementBytes bytes each, every one 0;
+// for none, arrayNew. A buffer past largestSmallBytes is alloc's, which leaves unwritten the pages that are new from the
+// system, since they read zero (allocLarge), as Go's mallocgc (malloc.go) clears a large object only where its span needs it
+// (needzero).
+// A smaller room is arrayRoom's, filled: alloc would write the whole of its slot too (zeroSlot).
+function arrayNewZeroed(count Count, elementBytes Count) returns Count
+	let bytes = collectionBytes(count, elementBytes: elementBytes)
+	if bytes > largestSmallBytes then return arrayApart(count, bytes: bytes, zeroed: true)
+	let box = arrayRoom(count, elementBytes: elementBytes)
+	if bytes != 0 then fillBytes(collectionData(box), count: bytes, value: 0 as Byte)
+	return box
+end 'arrayNewZeroed'
+
+// arrayApart is arrayRoom of a box and a buffer of the heap's of its own, bytes long, which is zeroed where zeroed says. The
+// box is taken first, so that a chunk it starts lies below a buffer of pages: one right after the buffer would keep the freed
+// run, once a page is taken from its start, too short for the next buffer of the size, which would take new pages.
+function arrayApart(length Count, bytes Count, zeroed bool) returns Count
+	let box = allocUnzeroed(arrayHeaderBytes)
+	let buffer = alloc(bytes) if zeroed else allocUnzeroed(bytes)
+	sanitizeKind(buffer, kind: arrayBufferBoxKind)
+	return arrayOver(box, length: length, buffer: buffer)
+end 'arrayApart'
+
+// arrayOver stores the words of the box of an array whose length and capacity are both length, over buffer, and gives it.
+function arrayOver(box Count, length Count, buffer Count) returns Count
 	__Raw.storeWord(box, offset: arrayLengthOffset, value: length)
 	__Raw.storeWord(box, offset: arrayCapacityOffset, value: length)
 	__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
 	sanitizeKind(box, kind: arrayBoxKind)
 	return box
-end 'arrayRoom'
+end 'arrayOver'
 
 // heldInBox is whether buffer is the room of the box itself, which arrayRoom made.
 function heldInBox(box Count, buffer Count) returns bool
@@ -95,8 +115,8 @@ function arrayRemove(array Count, index Count) returns Count
 end 'arrayRemove'
 
 // arrayFill appends count copies of a word that needs no copy of its own, a scalar or the 0 of an empty slot, as as many
-// inserts at the end would, in one pass over the room (fillWords): create(n), resize and filled of an array of a scalar are
-// this one call.
+// inserts at the end would, in one pass over the room (fillWords): resize, filled and growFilled of an array of a scalar,
+// and a slot array's create(n), are this one call, as is the zeroing of an array of create(n) held in a frame.
 function arrayFill(array Count, count Count, word Count)
 	if count == 0 then return
 	let at = collectionExtend(array, count: count, elementBytes: wordBytes)
@@ -108,6 +128,13 @@ function arrayCapacity(array Count) returns Count
 	sanitizeRange("rt.arrayCapacity", address: array, count: arrayHeaderBytes)
 	return __Raw.loadWord(array, offset: arrayCapacityOffset)
 end 'arrayCapacity'
+
+// arrayReserveGrown makes the buffer of an array or a byte array hold a count of elements of elementBytes bytes each, grown
+// as an append grows it (collectionReserve), Go's growslice (slice.go): for code that appends to it a span at a time, element
+// by element. A buffer reserved exactly would move at every such append.
+function arrayReserveGrown(array Count, count Count, elementBytes Count)
+	collectionReserve(array, needed: count, elementBytes: elementBytes)
+end 'arrayReserveGrown'
 
 // arrayReserve makes the buffer of an array hold a count of elements, exactly, where it holds fewer: a caller that knows how
 // many it will insert pays for one buffer rather than for each doubling up to it.

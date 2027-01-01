@@ -1,0 +1,123 @@
+// An append of a clone, a slice or itself, of elements that each have a copy of their own, allocates no more bytes than the
+// same array made first and appended: its room grows by the growth policy.
+// native-only: heapCounts
+//> strings true
+//> views true
+//> owners true
+//> itself true
+typealias Parts = Array with String
+
+type Owner
+	export var name as String
+
+	static function named(consumes name String) returns Self
+		return Self{name: name}
+	end 'named'
+end 'Owner'
+
+typealias Owners = Array with Owner
+
+let appends = 2000
+
+let doublings = 10
+
+function bytesSince(before HeapBytes) returns HeapBytes
+	return try HeapStats.threadBytes() - before otherwise panic("the heap's count of bytes fell")
+end 'bytesSince'
+
+function fusedStrings(chunk Parts) returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Parts.create(0)
+	for _ in 0 upto appends 'each'
+		out.append(chunk.clone())
+	end 'each'
+	if out.count() != appends then panic("fused strings")
+	return bytesSince(before)
+end 'fusedStrings'
+
+function statedStrings(chunk Parts) returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Parts.create(0)
+	for _ in 0 upto appends 'each'
+		let made = chunk.clone()
+		out.append(made)
+	end 'each'
+	if out.count() != appends then panic("stated strings")
+	return bytesSince(before)
+end 'statedStrings'
+
+function fusedViews(chunk Parts) returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Parts.create(0)
+	for _ in 0 upto appends 'each'
+		out.append((try chunk.slice(0, endIndex: 1) otherwise panic("slice")).toArray())
+	end 'each'
+	if out.count() != appends then panic("fused views")
+	return bytesSince(before)
+end 'fusedViews'
+
+function statedViews(chunk Parts) returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Parts.create(0)
+	for _ in 0 upto appends 'each'
+		let made = (try chunk.slice(0, endIndex: 1) otherwise panic("slice")).toArray()
+		out.append(made)
+	end 'each'
+	if out.count() != appends then panic("stated views")
+	return bytesSince(before)
+end 'statedViews'
+
+function fusedOwners(chunk Owners) returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Owners.create(0)
+	for _ in 0 upto appends 'each'
+		out.append(chunk.clone())
+	end 'each'
+	if out.count() != appends then panic("fused owners")
+	return bytesSince(before)
+end 'fusedOwners'
+
+function statedOwners(chunk Owners) returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Owners.create(0)
+	for _ in 0 upto appends 'each'
+		let made = chunk.clone()
+		out.append(made)
+	end 'each'
+	if out.count() != appends then panic("stated owners")
+	return bytesSince(before)
+end 'statedOwners'
+
+function fusedItself() returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Owners.create(0)
+	out.push(Owner.named("one"))
+	for _ in 0 upto doublings 'each'
+		out.append(out.clone())
+	end 'each'
+	if out.count() != 1024 then panic("fused itself")
+	return bytesSince(before)
+end 'fusedItself'
+
+function statedItself() returns HeapBytes
+	let before = HeapStats.threadBytes()
+	var out = Owners.create(0)
+	out.push(Owner.named("one"))
+	for _ in 0 upto doublings 'each'
+		let made = out.clone()
+		out.append(made)
+	end 'each'
+	if out.count() != 1024 then panic("stated itself")
+	return bytesSince(before)
+end 'statedItself'
+
+function main() returns ExitCode
+	let chunk = ["text"]
+	print("strings {fusedStrings(chunk) <= statedStrings(chunk)}\n")
+	print("views {fusedViews(chunk) <= statedViews(chunk)}\n")
+	var owned = Owners.create(0)
+	owned.push(Owner.named("one"))
+	print("owners {fusedOwners(owned) <= statedOwners(owned)}\n")
+	print("itself {fusedItself() <= statedItself()}\n")
+	return 0
+end 'main'

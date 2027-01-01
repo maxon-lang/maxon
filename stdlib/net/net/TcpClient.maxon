@@ -16,6 +16,15 @@ export function deadlinePassed(from InstantMs, deadlineMs SocketDeadlineMs) retu
 	return deadlineMs != NoDeadlineMs and Clock.remainingMs(from, deadlineMs: deadlineMs as clock.DurationMs) == 0
 end 'deadlinePassed'
 
+// reserveForRead gives `buffer` room for `most` bytes past those it holds, at least doubling its capacity where it must
+// grow: a buffer read into a piece at a time is then not copied whole at each read.
+function reserveForRead(mutates buffer ByteArray, most stream.ReadCapacity)
+	let wanted = buffer.count() + (most as Count)
+	let capacity = try buffer.capacity() as Count otherwise 0
+	if wanted <= capacity then return
+	buffer.reserve(max(wanted, capacity + capacity) as ElementIndex)
+end 'reserveForRead'
+
 /// TCP networking errors
 public enum NetworkError implements Error
 	resolveFailed
@@ -91,8 +100,7 @@ public type TcpClient implements stream.ByteSource
 	// once the peer has ended its sending. The buffer grows to hold up to `most` more bytes where it must, and a read takes
 	// what its room holds. It is the library's, for TlsStream, which reads into its connection's own bytes.
 	export function readSomeInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns BytePos throws stream.StreamError
-		let wanted = buffer.count() + (most as Count)
-		buffer.reserve(wanted as ElementIndex)
+		reserveForRead(buffer, most: most)
 		let received = try socket.recv(buffer.managed, most: most as Count) otherwise throw self.readFailure()
 		return received
 	end 'readSomeInto'
@@ -271,8 +279,7 @@ public extension TcpClient
 	/// have, `ended` once the peer has ended its sending. The buffer grows to hold them where it must, and otherwise nothing is
 	/// allocated. Throws `timedOut` past the read deadline, whatever has come.
 	public function readAvailableInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns ReadInto throws stream.StreamError
-		let wanted = buffer.count() + (most as Count)
-		buffer.reserve(wanted as ElementIndex)
+		reserveForRead(buffer, most: most)
 		let received = try __Builtins.socketTryRead(socket.word, buffer.managed, most as Count) otherwise throw self.readFailure()
 		if received == wouldBlockWord then return ReadInto.wouldBlock
 		if received == 0 then return ReadInto.ended

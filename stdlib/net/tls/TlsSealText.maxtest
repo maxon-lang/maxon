@@ -1,0 +1,68 @@
+// sealText queues the records that seal queues for the text's bytes, whole: the same bytes, so the same record boundaries.
+
+// A connection past its handshake that seals under fixed keys.
+function connectionSealingUnder(consumes cipher TlsRecordCipher) returns TlsConnection
+	var session = TlsSession.create(TlsRole.server, firstRecordVersion: tlsRecordVersion)
+	session.writer.install(cipher)
+	session.input.established = true
+	return TlsConnection.over(TlsEstablishedEndpoint.holding(session))
+end 'connectionSealingUnder'
+
+function tls13Connection() returns TlsConnection
+	let keys = Tls13TrafficKeys.create(ByteArray.filled(16, value: 0x4B), iv: ByteArray.filled(12, value: 0x49))
+	return connectionSealingUnder(try TlsTls13Cipher.create(Tls13CipherSuite.aes128GcmSha256, keys: keys) otherwise panic("a suite's key and iv"))
+end 'tls13Connection'
+
+function tls12Connection() returns TlsConnection
+	return connectionSealingUnder(try TlsTls12Cipher.create(Tls12CipherSuite.ecdheRsaAes128GcmSha256, key: ByteArray.filled(16, value: 0x4B), iv: ByteArray.filled(4, value: 0x49)) otherwise panic("a suite's key and iv"))
+end 'tls12Connection'
+
+// A text of `length` bytes, no two records of which are alike. Its characters of two bytes begin at odd places, so that the
+// end of its second record parts one.
+function textOf(length Count) returns String
+	var bytes = ByteArray.create(0)
+	if length > 0 then bytes.appendString("x")
+	while bytes.count() + 2 <= length 'characters'
+		bytes.appendString("é" if bytes.count() mod 7 == 0 else "{bytes.count() mod 100:02}")
+	end 'characters'
+	if bytes.count() < length then bytes.appendString("x")
+	return String.from(bytes)
+end 'textOf'
+
+function records(mutates connection TlsConnection) returns ByteArray
+	var wire = ByteArray.create(0)
+	connection.takeRecords(wire)
+	return wire
+end 'records'
+
+// Seals texts of each length one after another on both connections, so a sequence number or a byte left from the record
+// before shows.
+function expectSameRecords(mutates whole TlsConnection, mutates inPieces TlsConnection)
+	for length in [0, 1, tlsMaxPlaintextBytes - 1, tlsMaxPlaintextBytes, tlsMaxPlaintextBytes + 1, tlsMaxPlaintextBytes * 3 + 5, 2] 'lengths'
+		let text = textOf(length)
+		if text.byteLength() != length then panic("a text of {text.byteLength()} bytes, not {length}")
+		try whole.seal(text.toByteArray()) otherwise panic("the whole is sealed")
+		try inPieces.sealText(text) otherwise panic("the text is sealed")
+		let want = records(whole)
+		let got = records(inPieces)
+		if want.isEmpty() or not got.equals(want) then panic("{length} bytes: {got.count()} bytes of records, not {want.count()}")
+	end 'lengths'
+end 'expectSameRecords'
+
+test 'The end of a record parts a character of the text'
+	let bytes = textOf(tlsMaxPlaintextBytes * 3).toByteArray()
+	let first = try bytes.get(tlsMaxPlaintextBytes * 2 - 1) otherwise panic("a text of three records")
+	if first != 0xC3 then panic("the second record ends with the byte {first}, not the first of a character's two")
+end 'The end of a record parts a character of the text'
+
+test 'A text is sealed into the TLS 1.3 records its bytes are sealed into'
+	var whole = tls13Connection()
+	var inPieces = tls13Connection()
+	expectSameRecords(whole, inPieces: inPieces)
+end 'A text is sealed into the TLS 1.3 records its bytes are sealed into'
+
+test 'A text is sealed into the TLS 1.2 records its bytes are sealed into'
+	var whole = tls12Connection()
+	var inPieces = tls12Connection()
+	expectSameRecords(whole, inPieces: inPieces)
+end 'A text is sealed into the TLS 1.2 records its bytes are sealed into'

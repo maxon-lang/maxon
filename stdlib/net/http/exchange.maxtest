@@ -7,6 +7,8 @@ let QuietMs = 200
 
 let SecondSendDeadlineMs = 5000
 
+let SecuredSendDeadlineMs = 30000
+
 let AfterwardsText = "after"
 
 // drained is what comes until nothing does for QuietMs, or the connection ends.
@@ -38,3 +40,75 @@ test 'A wire whose send failed writes nothing more'
 	if String.from(rest).endsWith(AfterwardsText) then panic("written after the failed send")
 	if outcome != Outcome.broken then panic("the wire is no longer broken")
 end 'A wire whose send failed writes nothing more'
+
+// The certificate is the one of the https run tests, and the time is inside its window.
+let SecuredCertificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let SecuredKeyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+let SecuredVerificationTime = 1798761600
+
+let SecuredHeadBytes = 4
+
+let SecuredBodyBytes = 16777216
+
+// The most bytes that may be allocated to answer the body: what its records and their list take, and not the body's length
+// over again.
+let MostSealingBytes = SecuredBodyBytes + SecuredBodyBytes / 8
+
+// Two answers, each the head and the body.
+let BothAnswersBytes = (SecuredHeadBytes + SecuredBodyBytes) * 2
+
+// readSecured reads plaintext from the server that listens at port, and gives whether `bytes` of it came.
+function readSecured(port NetworkPort, identity tls.TlsIdentity, bytes Count) returns bool
+	var options = tls.TlsClientOptions.create()
+	options.setVerificationTime(SecuredVerificationTime)
+	let root = (try identity.chain.get(0) otherwise panic("the identity has a certificate")).clone()
+	try options.setTrustedRoots(tls.RootCertificates from [root]) otherwise panic("the test's root")
+	try options.setServerName("localhost") otherwise panic("the test's server name")
+	var client = try tls.TlsClient.connect("127.0.0.1", port: port, options: options) otherwise panic("a session")
+	var got = 0 as Count
+	while got < bytes 'reading'
+		let piece = try client.readSome(65536) otherwise break 'reading'
+		if piece.isEmpty() then break 'reading'
+		got = try got + piece.count() otherwise panic("a count")
+	end 'reading'
+	client.close()
+	return got == bytes
+end 'readSecured'
+
+// shaken is the connection on socket once the server's handshake under `settings` has ended.
+function shaken(mutates socket net.TcpClient, settings tls.TlsAcceptSettings) returns tls.TlsConnection
+	var connection = try tls.TlsConnection.accepting(settings) otherwise panic("a server's connection")
+	while not connection.isEstablished() 'handshaking'
+		let came = try socket.readSome(65536) otherwise panic("the client's flight")
+		try connection.feed(came) otherwise panic("the handshake goes on")
+		var records = ByteArray.create(0)
+		connection.takeRecords(records)
+		if not records.isEmpty() then _ = try socket.sendAll(records) otherwise panic("the server's flight is sent")
+	end 'handshaking'
+	return connection
+end 'shaken'
+
+test 'A secure answer is sealed from its body, which is not copied whole'
+	let identity = try tls.TlsIdentity.fromPem(SecuredCertificatePem, key: SecuredKeyPem) otherwise panic("the test's identity")
+	let bound = try tls.TlsListener.bind("127.0.0.1", port: 0, options: tls.TlsServerOptions.create(identity.clone())) otherwise panic("a listener")
+	let port = bound.port()
+	var parts = bound.apart()
+	let body = String.from(ByteArray.filled(SecuredBodyBytes, value: 120 as Byte))
+	let reading = async readSecured(port, identity: identity, bytes: BothAnswersBytes)
+	var wire = Wire.over(try parts.listener.accept() otherwise panic("the accepted connection"), link: WireLink.plain)
+	wire.link = WireLink.secure(shaken(wire.client, settings: parts.settings))
+	wire.out = ByteArray.filled(SecuredHeadBytes, value: 104 as Byte)
+	// The first answer grows the buffers a wire keeps for the ones after it.
+	wire.send(body, keeps: true, writeDeadlineMs: SecuredSendDeadlineMs, dateAt: NoDateField)
+	let before = heap.HeapStats.threadBytes()
+	wire.send(body, keeps: true, writeDeadlineMs: SecuredSendDeadlineMs, dateAt: NoDateField)
+	let allocated = try heap.HeapStats.threadBytes() - before otherwise panic("a count only rises")
+	let outcome = wire.outcome
+	closeWire(wire, writeDeadlineMs: SecuredSendDeadlineMs)
+	try parts.listener.close() otherwise ignore
+	if not await reading then panic("the client did not read both answers")
+	if outcome != Outcome.kept then panic("the answers did not go out")
+	if allocated >= MostSealingBytes then panic("{allocated} bytes allocated to answer {body.byteLength()}")
+end 'A secure answer is sealed from its body, which is not copied whole'

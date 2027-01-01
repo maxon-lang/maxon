@@ -5,7 +5,8 @@
 // that the function made name it, and its count is a constant that it was made with or a reserve gave, the box and
 // its buffer are one frame area: the three words are written where the allocation was, with the buffer right after them,
 // and the drop and the reserve go. The fill that makes the elements stays, and finds the room it asks for, so it never
-// moves the buffer.
+// moves the buffer. An array that one call makes of zeros (rt.array.newZeroed, rt.bytes.newZeroed) is the area and such a
+// fill of it.
 //
 // The array may be held in a slot whose address the function lends to a call that stays (a local passed `mutates`): where the
 // slot is stored to once, with the array, and nothing but its loads, its address and its drop name it, a load of it is the
@@ -132,7 +133,7 @@ type ArrayFrames
 			filled.push(0)
 			elementBytes.push(elementBytesOf(symbol))
 			kept.push(false)
-			if symbol == ir.Rt.rtArrayNewWith or symbol == ir.Rt.rtBytesNewWith then self.useCount(f, x: x, a: a)
+			if symbol == ir.Rt.rtArrayNewWith or symbol == ir.Rt.rtBytesNewWith or isZeroed(symbol) then self.useCount(f, x: x, a: a)
 		end 'arrays'
 		return true
 	end 'findArrays'
@@ -143,7 +144,8 @@ type ArrayFrames
 		ir.instrReads(f, x: x, out: scratch)
 		let count = table.itemAt(scratch, at: 0)
 		var known = table.itemAt(isConst, at: ir.regIndex(count))
-		if ir.callRuntimeSymbol(x) == ir.Rt.rtArrayNewWith 'size'
+		let symbol = ir.callRuntimeSymbol(x)
+		if symbol == ir.Rt.rtArrayNewWith or symbol == ir.Rt.rtArrayNewZeroed 'size'
 			let size = ir.regIndex(table.itemAt(scratch, at: 1))
 			let bytes = table.itemAt(constOf, at: size)
 			known = known and table.itemAt(isConst, at: size) and bytes > 0 and bytes <= ir.wordBytes
@@ -153,7 +155,9 @@ type ArrayFrames
 			table.setItemAt(kept, at: a, value: true)
 			return
 		end 'unknown'
-		table.setItemAt(reserved, at: a, value: table.itemAt(constOf, at: ir.regIndex(count)))
+		let room = table.itemAt(constOf, at: ir.regIndex(count))
+		table.setItemAt(reserved, at: a, value: room)
+		if isZeroed(symbol) then table.setItemAt(filled, at: a, value: room)
 	end 'useCount'
 
 	// findSlots finds the slots of f that hold an array: each stored to once, with the box of an array f makes; and makes
@@ -438,7 +442,26 @@ type ArrayFrames
 		self.storeWord(f, p: p, tt: tt, k: k, dst: dst, part: ir.BoxPart.arrayCapacity, src: room, value: try count as ir.Word otherwise panic("opt: a frame array past a word"))
 		editor.replace(k, x: ir.newFieldAddr(buffer, obj: dst, offset: ast.arrayHeaderBytes, place: ir.rawArea()))
 		self.storePart(f, p: p, tt: tt, k: k, dst: dst, part: ir.BoxPart.arrayData, src: buffer)
+		if isZeroed(ir.callRuntimeSymbol(f.instrAt(k))) then self.fillZeros(f, k: k, dst: dst, bytes: table.itemAt(elementBytes, at: a))
 	end 'place'
+
+	// fillZeros writes in place of k, a call that makes an array of zeros of elements of bytes bytes, the fill that makes
+	// them in the frame area dst, of the count that the call was given.
+	function fillZeros(mutates self, mutates f ir.IrFunction, k Count, dst ir.Reg, bytes Count)
+		let x = f.instrAt(k).clone()
+		scratch.clear()
+		ir.instrReads(f, x: x, out: scratch)
+		let zero = f.newReg(ir.IrKind.kindScalar)
+		editor.replace(k, x: ir.newConst(zero, value: 0))
+		var fill = ir.Rt.rtBytesFill
+		if ir.callRuntimeSymbol(x) == ir.Rt.rtArrayNewZeroed then fill = ir.Rt.rtArrayFill if bytes == ir.wordBytes else ir.Rt.rtArrayFillSized
+		let start = f.args.count()
+		f.args.push(dst)
+		f.args.push(table.itemAt(scratch, at: 0))
+		f.args.push(zero)
+		if fill == ir.Rt.rtArrayFillSized then f.args.push(table.itemAt(scratch, at: 1))
+		editor.replace(k, x: ir.newCallRuntime(ir.noReg, symbol: fill, argsStart: ir.regOf(start), argsCount: ir.regOf(f.args.count() - start), routine: ir.noRoutine, proven: false, ownedResult: false))
+	end 'fillZeros'
 
 	// storeWord writes in place of k the constant value into src and src into the part part of the box dst.
 	function storeWord(mutates self, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, k Count, dst ir.Reg, part ir.BoxPart, src ir.Reg, value ir.Word)
@@ -452,10 +475,15 @@ type ArrayFrames
 	end 'storePart'
 end 'ArrayFrames'
 
-// isNew is whether the runtime entry symbol makes an array or a byte array, empty or with room for a count.
+// isNew is whether the runtime entry symbol makes an array or a byte array: empty, with room for a count, or of zeros.
 function isNew(symbol ir.Rt) returns bool
-	return symbol == ir.Rt.rtArrayNew or symbol == ir.Rt.rtBytesNew or symbol == ir.Rt.rtArrayNewWith or symbol == ir.Rt.rtBytesNewWith
+	return symbol == ir.Rt.rtArrayNew or symbol == ir.Rt.rtBytesNew or symbol == ir.Rt.rtArrayNewWith or symbol == ir.Rt.rtBytesNewWith or isZeroed(symbol)
 end 'isNew'
+
+// isZeroed is whether the runtime entry symbol makes an array or a byte array of a count of zeros.
+function isZeroed(symbol ir.Rt) returns bool
+	return symbol == ir.Rt.rtArrayNewZeroed or symbol == ir.Rt.rtBytesNewZeroed
+end 'isZeroed'
 
 // isReserve is whether the entry symbol makes room for the elements of an array or a byte array.
 function isReserve(symbol ir.Rt) returns bool
@@ -473,7 +501,7 @@ let sizedFillBytes = 3 as Count
 // elementBytesOf is how many bytes an element takes in what the entry symbol makes, reserves room in or fills, where it is told no
 // number of them: a word's of an array.
 function elementBytesOf(symbol ir.Rt) returns Count
-	let packed = symbol == ir.Rt.rtBytesNew or symbol == ir.Rt.rtBytesNewWith or symbol == ir.Rt.rtBytesReserve or symbol == ir.Rt.rtBytesFill
+	let packed = symbol == ir.Rt.rtBytesNew or symbol == ir.Rt.rtBytesNewWith or symbol == ir.Rt.rtBytesNewZeroed or symbol == ir.Rt.rtBytesReserve or symbol == ir.Rt.rtBytesFill
 	return (1 as Count) shl (ir.byteElementShift if packed else ir.wordElementShift)
 end 'elementBytesOf'
 

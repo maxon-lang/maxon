@@ -23,20 +23,16 @@ test 'A deadline that passes once the whole file has gone does not end its send,
 	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
 	let path = area.join("maxon_send_file_slices_{Process.id()}")
 	try File.writeText(path, content: content) otherwise panic("cannot write the file")
-	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
-	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("a connection to the listener")
-	var conn = try listener.accept() otherwise panic("the connection is accepted")
+	var pair = LoopbackPair.connected()
 	var source = try file.FileSource.open(path.path) otherwise panic("the file opens")
-	writeDeadlinePassed(conn)
-	let before = sliceSent(conn, source: source)
-	try conn.setWriteDeadline(0) otherwise panic("the connection is open")
-	let whole = sliceSent(conn, source: source)
-	writeDeadlinePassed(conn)
-	let after = sliceSent(conn, source: source)
+	writeDeadlinePassed(pair.conn)
+	let before = sliceSent(pair.conn, source: source)
+	try pair.conn.setWriteDeadline(0) otherwise panic("the connection is open")
+	let whole = sliceSent(pair.conn, source: source)
+	writeDeadlinePassed(pair.conn)
+	let after = sliceSent(pair.conn, source: source)
 	try source.close() otherwise ignore
-	try conn.close() otherwise ignore
-	try client.close() otherwise ignore
-	try listener.close() otherwise ignore
+	pair.close()
 	try File.delete(path) otherwise panic("cannot delete the file")
 	let slices = "{before}, {whole}, {after}"
 	if slices != "timedOut, 20 bytes, 0 bytes" then panic("past the deadline, with none, and at the end past it: {slices}")

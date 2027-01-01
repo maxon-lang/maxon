@@ -6503,12 +6503,13 @@ what a later pass such as reference counting or an optimization changes.
   (`Label.checked("abc")`, `tests/ir/a-record-a-caller-only-reads-has-no-box.maxon`) that reads the record allocates
   nothing, and a `for` over `text.bytes()` walks the String in place: the view and the iterator are such boxes.
 - **Arrays made frame areas** (`maxon-bin/opt/arrayframes.maxon`): after the boxes, each array or byte array that a function
-  makes (`rt.array.new`, `rt.bytes.new`) with a room of one constant count (the `reserve` that `create(n)` and a
-  `FixedArray`'s `create()` lower to) of at most `maxFrameArrayBytes` (1024) bytes of elements, that nothing but element
+  makes with a room of one constant count (that of `rt.array.newWith` or of a `reserve`, or the zeros of
+  `rt.array.newZeroed`, which `create(n)` and a `FixedArray`'s `create()` lower to; the byte array's entries alike) of at most
+  `maxFrameArrayBytes` (1024) bytes of elements, that nothing but element
   reads and writes, its length, a call of an entry that only reads, the one `fill` of at most the room and its drop name,
   and whose elements have nothing to drop, is a frame area (`framearea`) of its three words and its buffer: the words are
   written where the allocation was, the drop and the reserve go, and the fill, which finds its room, never moves the
-  buffer. An array that is passed to a call that stays (which may free it or replace it through the place it was lent),
+  buffer; the zeros of `rt.array.newZeroed` are the area and such a fill of it. An array that is passed to a call that stays (which may free it or replace it through the place it was lent),
   stored, returned, pushed to or passed on as a block's argument stays on the heap. A SHA-2 digest's message schedule, whose
   helpers are copied into `Digest.compress`, no longer allocates a box and a buffer for each compression
   (`tests/ir/a-fixed-array-that-only-its-elements-name-is-a-frame-area.maxon`). The exception is a call of a function
@@ -7515,7 +7516,7 @@ lowering gives as a constant. An array literal of such records is built where it
 An element whose copy is its bytes (`ir.plainElementBytes`: a byte, a word of nothing to drop, or such a record's words) is
 copied with the rest of its span in one copy of the bytes: a slice (`ir.appendSpan`) calls `rt.array.appendSpan`, which
 makes the room once, and the array's copy routine copies its buffer whole (`copyPlain`). Any other element, a String or a
-box, is copied one at a time, a slice's into room reserved for the span first. An append copies nothing: it consumes its
+box, is copied one at a time, a slice's into room that the growth policy makes for the span first (`rt.array.reserveGrown`). An append copies nothing: it consumes its
 argument, and `rt.array.appendMoved` moves every element in by one copy of the bytes, whatever the element, and leaves the
 argument with none, so that its drop frees its buffer and drops nothing (`ir.arrayAppendMove`).
 An append whose argument is the copy of a view made for it alone, `out.append(source.slice(a, endIndex: b).toArray())`, or
@@ -7956,25 +7957,33 @@ runtime each implement the entries. The element is always visible in the call:
 `bytes.maxon`, `os.maxon`, `subprocess.maxon`) that the program links like any other function. An array is a box of three
 words, the length, the capacity and the address of its elements, each of which takes the bytes of its type; `rt.array.insert` grows it by the growth policy
 (see "Text" in SUBSET.md) and shifts what follows, and frees the buffer it leaves (the elements moved to the new one, so only the buffer goes), and
-`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or an `Array`'s `refill` makes or grows, and the words of a buffer of groups (its units, by `rt.array.fillSized`, where they are no words), are that one call (a `FixedArray`'s `refill` grows nothing and writes each element where it lies, `ir.arrayPlaceMoving`), and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). A scalar held as a word in under a word's bytes, and a record held in place whose bytes are no whole words, are given room by the entries that take the element's bytes and write no byte beside it (`rt.array.insertSized`, `rt.array.fillSized`, `rt.recs.openSized`, `rt.recs.fillSized`), and are found, removed and reserved by `rt.recs.elem`, `rt.recs.close` and `rt.recs.reserve` (`ir.elementRoom`). Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
+`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `resize`, `filled`, `growFilled` or an `Array`'s `refill` makes or grows, and the words of a buffer of groups (its units, by `rt.array.fillSized`, where they are no words), are that one call (a `FixedArray`'s `refill` grows nothing and writes each element where it lies, `ir.arrayPlaceMoving`), and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). A scalar held as a word in under a word's bytes, and a record held in place whose bytes are no whole words, are given room by the entries that take the element's bytes and write no byte beside it (`rt.array.insertSized`, `rt.array.fillSized`, `rt.recs.openSized`, `rt.recs.fillSized`), and are found, removed and reserved by `rt.recs.elem`, `rt.recs.close` and `rt.recs.reserve` (`ir.elementRoom`). Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
 of one byte to an element; its copy and drop routines copy and free the buffer whole.
 
-**Co-allocated buffers.** An array or a byte array made for a count it is told, `create(n)`, `create(n, zeroed: false)`,
+**Arrays of zeros.** `create(n)` and a `FixedArray`'s `create` of scalars are `rt.array.newZeroed` (of bytes,
+`rt.bytes.newZeroed`), one call that gives an array whose length and capacity are the count (`arrayNewZeroed`): a buffer
+past `largestSmallBytes` (8192) bytes is one that `alloc` gives, which zeroes a run that the heap kept whole and a run of
+the page heap only where its pages were written before, so the new pages of a large array of zeros are written once, by
+what the program stores in them; a smaller one is the room of any array made for a
+count, filled. An array of Strings or of records held in place is that room and a fill (`rt.strs.fill`, `rt.recs.fill`),
+as is a slot array's `create(n)`.
+
+**Co-allocated buffers.** An array or a byte array made for a count it is told, `create(n, zeroed: false)`,
 `filled`, a literal, a slice, a buffer of groups, a String's bytes (`toByteArray`, `addressableBytes`, a byte string
 literal) or `Directory.list`'s, is `rt.array.newWith` (or `rt.bytes.newWith`) in place of a new array and its reserve,
 and a copy routine's copy of an array is `rt.array.room`, its length and its capacity the source's length. Both are the
-runtime's one constructor of array room (`arrayRoom`): where the elements take at most `arrayInlineBytes` (232) bytes
+runtime's one constructor of array room (`arrayRoom`), as is the room of a `create(n)` up to `largestSmallBytes`: where the elements take at most `arrayInlineBytes` (232) bytes
 the box and the buffer are one allocation, the buffer the address right after the box's three words (`heldInBox`), so
 the pair is at most 256 bytes, the last of the heap's word-sized classes, and is never rounded up to the next one; past
 that a box and a buffer of the heap's, and the shared empty array for none, which allocates nothing. The room is not
-zeroed (see "Native freeing", the heap). The address stays in the box's third word, so nothing that reads an element
+zeroed (see "Native freeing", the heap), and a `create(n)` fills it. The address stays in the box's third word, so nothing that reads an element
 changes. A buffer held in its box is never freed, grown in place or handed to the heap as a block: when the array
 outgrows it, its elements move to a buffer of the heap's (`collectionMove`) and the bytes stay in the box unused
 (poisoned in a build given `--sanitize`, "The sanitizer"), and a drop frees the buffer only when it is not the box's own
 (`freeBuffer`). An array made empty is the shared empty array until something is put in it, as is a copy of an empty one
 ("The shared empty array"): in a build of `maxon-bin/` three quarters of the arrays made empty are dropped empty. A
 function's own array of a constant count stays a frame area (`maxon-bin/opt/arrayframes.maxon` reads the count of
-`rt.array.newWith`), and the interpreter, whose objects stand for boxes whatever their buffers, counts one allocation
+`rt.array.newWith` and of `rt.array.newZeroed`), and the interpreter, whose objects stand for boxes whatever their buffers, counts one allocation
 for an array either way (`tests/run/an-array-made-for-a-small-count-is-one-allocation.maxon`).
 
 **The shared empty array.** `rt.array.empty` is one box of zeros, a box's three words in the executable's read-only data,
@@ -9171,11 +9180,12 @@ nothing.
   String's buffer, by the one growth policy) takes the free pages after its run where there are some (`growInPlace`), so it is
   neither copied nor faulted in again; else it moves to a new buffer. A buffer that grows, small or large, zeroes none of its
   room past the length (`grownBox`, `allocUnzeroed`): whatever lengthens an array writes each element it adds (a push, an
-  insert, an opened room, a fill, `create(n)`, `resize` and `setLength` by zeros, a read from a socket or a file by what came),
+  insert, an opened room, a fill, `resize` and `setLength` by zeros, a read from a socket or a file by what came),
   and a shrink or a pop leaves old bytes there anyway, as Go's growslice leaves the capacity of a slice of plain data
   uncleared; a reserve before a read (`readAvailableInto`'s 16 KiB) so costs the take of a box and nothing more.
   Whether new storage is zeroed is decided by the runtime's constructor of each kind, never by the code that asks for it.
-  Variable-length storage is not zeroed: an array's room (`arrayRoom`, which `rt.array.newWith` and a copy routine's
+  Variable-length storage is not zeroed, but for an array of zeros past `largestSmallBytes` (`rt.array.newZeroed`, whose
+  buffer is `alloc`'s): an array's room (`arrayRoom`, which `rt.array.newWith` and a copy routine's
   `rt.array.room` share) and a String's (`__Raw.stringRoom`, and a copy routine's `rt.allocUnzeroed`) are each written below
   their length before anything reads them, and nothing reads a byte at or past a length: a reader a word at a time masks what
   lies past it (`inlineOfRoom`). A copy's box is reachable from nothing a drop reaches until it is written, and a panic runs no
@@ -9257,7 +9267,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 
 - **An array's capacity.** An array and a byte array record the capacity of the native buffer they stand for, which
   `capacity()` answers and a read's room is judged by. It is set only by the constructors that mirror the runtime's writers: none
-  for a new one (`arrayNew`, `bytesNew`), exactly the room asked for by `newWith`, by every reserve and by a constant of the data
+  for a new one (`arrayNew`, `bytesNew`), exactly the room asked for by `newWith` and `newZeroed`, by every reserve and by a constant of the data
   that has room, the count of a copy (`arrayRoom`), and, for what grows it (an insert, a fill, an append), the one growth policy
   rounded up to what the box holds (`runtime/growth.maxon`, copied to `maxon-bin/dev/interp/growth_gen.maxon` like the text and hash code), which an entry that adds
   many elements applies once to the count it reaches, as the runtime reserves once. A read into a byte array (a file's

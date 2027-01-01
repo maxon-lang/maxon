@@ -148,22 +148,43 @@ function arrayNewWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if arrayPacked(p, ms: ms, box: box) then return entry(l, p: p, site: box.site, symbol: Rt.rtBytesNewWith, kind: IrKind.kindManaged, args: argsOf1(count))
 	var unrecorded = ast.TargetReads.none()
 	let bytes = bufferStride(p, ms: ms, box: box, targetReads: unrecorded)
-	return newArrayOf(l, p: p, site: box.site, count: count, bytes: bytes)
+	return newArrayOf(l, p: p, site: box.site, symbol: Rt.rtArrayNewWith, count: count, bytes: bytes)
 end 'arrayNewWith'
 
-// newArrayOf is a new empty array of the runtime's words, strings or records of bytes bytes each, with room for count of them.
-function newArrayOf(mutates l Lowerer, p ast.Project, site diag.Site, count Reg, bytes Word) returns Reg
+// newArrayOf is a new array of the runtime's words, strings or records of bytes bytes each that the entry symbol makes of
+// count of them: empty with room for them (rt.array.newWith), or of zeros (rt.array.newZeroed).
+function newArrayOf(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt, count Reg, bytes Word) returns Reg
 	let size = konst(l, value: bytes)
-	return entry(l, p: p, site: site, symbol: Rt.rtArrayNewWith, kind: IrKind.kindManaged, args: argsOf2(count, b: size))
+	return entry(l, p: p, site: site, symbol: symbol, kind: IrKind.kindManaged, args: argsOf2(count, b: size))
 end 'newArrayOf'
 
-// arrayReserve makes the buffer of an array hold count elements, where a lowering knows how many it is about to push: an
-// array of words reserves them, and an array of bytes grows as it is pushed to.
+// arrayNewZeroed is a new array of count zero elements. One of scalars, held as a byte or as a word or less, is one call
+// (rt.bytes.newZeroed, rt.array.newZeroed), which writes no new page of a large room. One of Strings or of records held in
+// place is its room and then a fill: the interpreter holds an element of each its own way, which an entry told only the bytes
+// of an element cannot choose.
+function arrayNewZeroed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, count Reg) returns Reg
+	var unrecorded = ast.TargetReads.none()
+	let stride = bufferStride(p, ms: ms, box: box, targetReads: unrecorded)
+	match roomOf(p, ms: ms, box: box) 'room'
+		byte then return entry(l, p: p, site: box.site, symbol: Rt.rtBytesNewZeroed, kind: IrKind.kindManaged, args: argsOf1(count))
+		word or
+		sizedWord then return newArrayOf(l, p: p, site: box.site, symbol: Rt.rtArrayNewZeroed, count: count, bytes: stride)
+		string or
+		record or
+		sizedRecord then break
+	end 'room'
+	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: count)
+	arrayFillZero(l, p: p, ms: ms, box: box, arr: out, count: count)
+	return out
+end 'arrayNewZeroed'
+
+// arrayReserve makes the buffer of an array hold count elements, exactly where it held fewer: the program's own reserve. A
+// lowering that appends takes the room that the growth policy makes (appendSpan).
 function arrayReserve(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, count Reg)
 	match roomOf(p, ms: ms, box: box) 'room'
 		record or
 		sizedRecord or
-		sizedWord then recordsCall(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsReserve, arr: arr, n: count)
+		sizedWord then strideEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsReserve, arr: arr, n: count)
 		string then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsReserve, args: argsOf2(arr, b: count))
 		word then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayReserve, args: argsOf2(arr, b: count))
 		byte then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesReserve, args: argsOf2(arr, b: count))
@@ -199,8 +220,8 @@ function arrayFillZero(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let zero = konst(l, value: 0 as Word)
 	match roomOf(p, ms: ms, box: box) 'room'
 		byte then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesFill, args: argsOf3(arr, b: count, c: zero))
-		record then recordsCall(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsFill, arr: arr, n: count)
-		sizedRecord then recordsCall(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsFillSized, arr: arr, n: count)
+		record then strideEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsFill, arr: arr, n: count)
+		sizedRecord then strideEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsFillSized, arr: arr, n: count)
 		string then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsFill, args: argsOf2(arr, b: count))
 		word then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: zero))
 		sizedWord then sizedEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtArrayFillSized, arr: arr, first: count, second: zero)
@@ -791,15 +812,14 @@ end 'lentBytePlace'
 // makes other's length 0, so that its drop frees its buffer and its box and drops no element. The checker refuses an append
 // of an array to itself, which it mutates and consumes at once.
 function arrayAppendMove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg)
-	let size = elementBytes(l, p: p, ms: ms, box: box)
-	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayAppendMoved, args: argsOf3(arr, b: other, c: size))
+	strideEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtArrayAppendMoved, arr: arr, n: other)
 	dropValue(l, p: p, ms: ms, v: other, t: box.ty)
 end 'arrayAppendMove'
 
 // appendSpan pushes a copy of each of the span elements of other from start, which lie in it, to arr, which may be other.
 // An element whose copy is its bytes (plainElementBytes) is copied with the rest of the span in one entry that makes the
-// room once; any other is copied one at a time, into room reserved for the span first. Every copy of a span of an array
-// goes through here, which is the one place that chooses.
+// room once; any other is copied one at a time, into room that the growth policy made for the span first
+// (rt.array.reserveGrown). Every copy of a span of an array goes through here, which is the one place that chooses.
 function appendSpan(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg, start Reg, span Reg)
 	let bytes = plainElementBytes(p, tt: ms.types, t: arrayElem(p, ms: ms, box: box))
 	if bytes > 0 and not slotsMayBeEmpty(p, ms: ms, box: box) 'plain'
@@ -810,7 +830,7 @@ function appendSpan(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let total = wrappingBin(l, op: BinOp.binAdd, a: length, b: span, unsigned: true)
 	let owned = ownArray(l, arr: arr, packed: arrayPacked(p, ms: ms, box: box))
-	arrayReserve(l, p: p, ms: ms, box: box, arr: owned, count: total)
+	strideEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtArrayReserveGrown, arr: owned, n: total)
 	let loop = countedLoopBegin(l, limit: span)
 	let offset = countedLoopIndex(l, loop: loop)
 	let index = wrappingBin(l, op: BinOp.binAdd, a: start, b: offset, unsigned: true)
@@ -928,7 +948,7 @@ end 'elementDrop'
 // shrinkWith is arrayShrinkTo with the drop of an element worked out.
 function shrinkWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
 	match drop.way 'way'
-		inPlace then recordsCall(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsShrink, arr: arr, n: keep)
+		inPlace then strideEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsShrink, arr: arr, n: keep)
 		packed or
 		text or
 		word or
@@ -1182,11 +1202,11 @@ function arrayEquals(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return load(l, slot: result)
 end 'arrayEquals'
 
-// recordsCall calls the rt.recs entry symbol that takes the array, a count n and the size of an element.
-function recordsCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, symbol Rt, arr Reg, n Reg)
+// strideEntry calls the entry symbol that takes the array, one operand n and then the bytes of an element.
+function strideEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, symbol Rt, arr Reg, n Reg)
 	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	entryVoid(l, p: p, site: box.site, symbol: symbol, args: argsOf3(arr, b: n, c: bytes))
-end 'recordsCall'
+end 'strideEntry'
 
 // insertWords copies the words at v into a new element at index of an array held in place, whose room the entry symbol
 // opens.

@@ -172,3 +172,44 @@ test 'A session asked twice for its close_notify writes one, and seals nothing a
 	if sealed then panic("data was sealed after the close_notify")
 	if first.isEmpty() or not second.isEmpty() then panic("the first wrote {first.count()} bytes and the second {second.count()}")
 end 'A session asked twice for its close_notify writes one, and seals nothing after it'
+
+// Records enough that a copy of the text made whole would show.
+let SentTextBytes = 1048576
+
+// hearAll reads until its client closes the session, and gives how many bytes came.
+function hearAll(mutates listener TlsListener) returns Count
+	var stream = try listener.accept() otherwise return 0
+	var heard = 0 as Count
+	while true 'reading'
+		let piece = try stream.readSome(65536) otherwise break 'reading'
+		if piece.isEmpty() then break 'reading'
+		heard = try heard + piece.count() otherwise panic("a count")
+	end 'reading'
+	stream.close()
+	return heard
+end 'hearAll'
+
+function allocatedBySince(before heap.HeapBytes) returns heap.HeapBytes
+	return try heap.HeapStats.threadBytes() - before otherwise panic("a count only rises")
+end 'allocatedBySince'
+
+test 'A text is sent with no copy of it made whole'
+	var listener = testListener()
+	let port = listener.port()
+	let hearing = async hearAll(listener)
+	var client = testClient(port)
+	let text = String.from(ByteArray.filled(SentTextBytes, value: 120 as Byte))
+	let bytes = text.toByteArray()
+	var before = heap.HeapStats.threadBytes()
+	_ = try client.sendBytes(bytes) otherwise panic("the bytes are sent")
+	let asBytes = allocatedBySince(before)
+	before = heap.HeapStats.threadBytes()
+	_ = try client.send(text) otherwise panic("the text is sent")
+	let asText = allocatedBySince(before)
+	client.close()
+	let heard = await hearing
+	listener.close()
+	if heard != SentTextBytes * 2 then panic("the server read {heard} bytes")
+	// A send of a text allocates what a send of its bytes does, and the one record's array it passes through.
+	if asText > asBytes + tlsMaxPlaintextBytes * 2 then panic("{asText} bytes allocated to send a text, {asBytes} to send its bytes")
+end 'A text is sent with no copy of it made whole'

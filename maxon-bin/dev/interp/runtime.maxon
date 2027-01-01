@@ -489,13 +489,42 @@ function entryArrayNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	giveRef(vm, x: x, o: made)
 end 'entryArrayNewWith'
 
-// entryBytesNewWith is an empty byte array that has room for the count at argument 0 of bytes: the runtime's bytesNewWith.
-function entryBytesNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+// bytesRoom is a byte array with room for the count at argument 0, and that count.
+function bytesRoom(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns (Count, Count) throws Halt
 	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
 	try requireRoom(vm, length: 0, count: count, elementBytes: byteElementBytes)
-	let made = newBytesRoom(vm, count: count)
+	return (newBytesRoom(vm, count: count), count)
+end 'bytesRoom'
+
+// entryBytesNewWith is an empty byte array that has room for the count at argument 0 of bytes: the runtime's bytesNewWith.
+function entryBytesNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let (made, _) = try bytesRoom(vm, f: f, x: x)
 	giveRef(vm, x: x, o: made)
 end 'entryBytesNewWith'
+
+// entryArrayNewZeroed is an array of the count at argument 0 of zeros, each of the bytes at argument 1: the runtime's
+// arrayNewZeroed.
+function entryArrayNewZeroed(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	let bytes = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	try requireRoom(vm, length: 0, count: count, elementBytes: bytes)
+	let made = newArrayRoom(vm, count: count)
+	try noteElementBytes(vm, a: made, bytes: bytes, what: "a new array")
+	try restructure(vm, o: made)
+	for _ in 0 upto count 'zeros'
+		let cell = elementPlace(vm, a: made)
+		pushCell(vm, a: made, c: cell)
+	end 'zeros'
+	giveRef(vm, x: x, o: made)
+end 'entryArrayNewZeroed'
+
+// entryBytesNewZeroed is a byte array of the count at argument 0 of zeros: the runtime's bytesNewZeroed.
+function entryBytesNewZeroed(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let (made, count) = try bytesRoom(vm, f: f, x: x)
+	try restructure(vm, o: made)
+	appendBytes(vm, b: made, more: ByteArray.filled(count, value: 0))
+	giveRef(vm, x: x, o: made)
+end 'entryBytesNewZeroed'
 
 // entryScratchBytes is a new byte array with room for scratchRoomBytes: the runtime's scratchBytes where its thread keeps none.
 // The interpreter keeps none (a kept array differs from a new one by the allocation it saves, which no count of the interpreter's
@@ -962,15 +991,29 @@ end 'entryArrayCapacity'
 function reserve(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, elementBytes Count) throws Halt
 	let o = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kind, what: "a reserve")
 	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	if (try reserveMoves(vm, o: o, count: count, elementBytes: elementBytes)) then vm.h.reserveExact(o, count: count)
+end 'reserve'
+
+// reserveMoves is whether a reserve of count elements of elementBytes bytes each moves the buffer of o, after refusing a
+// size that the runtime refuses. The runtime moves the elements to a larger buffer, so no address into the old one stands.
+function reserveMoves(mutates vm Vm, o Count, count Count, elementBytes Count) returns bool throws Halt
 	try requireRoom(vm, length: 0, count: count, elementBytes: elementBytes)
 	if vm.h.oCapacityAt(o) >= count 'held'
 		raceStructure(vm, o: o, write: false)
-		return
+		return false
 	end 'held'
-	// The runtime moves the elements to the larger buffer, so no address into the old one stands.
 	try restructure(vm, o: o)
-	vm.h.reserveExact(o, count: count)
-end 'reserve'
+	return true
+end 'reserveMoves'
+
+// entryArrayReserveGrown makes the buffer of the array or byte array at argument 0 hold the count at argument 1 of elements
+// of the bytes at argument 2, grown by the growth policy: the runtime's arrayReserveGrown.
+function entryArrayReserveGrown(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let (a, _) = try appendTarget(vm, f: f, x: x, what: "a reserve")
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	let bytes = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
+	if (try reserveMoves(vm, o: a, count: count, elementBytes: bytes)) then vm.h.reserveGrown(a, needed: count, elementBytes: bytes)
+end 'entryArrayReserveGrown'
 
 // reserveRecords is a reserve for an array of records held in place, whose element's bytes are argument 2.
 function reserveRecords(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt

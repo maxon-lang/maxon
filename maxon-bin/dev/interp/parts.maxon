@@ -196,11 +196,21 @@ function accessText(moved ir.AccessCode, writes bool) returns String
 	return "writes {movedText(moved)}" if writes else "reads {movedText(moved)}"
 end 'accessText'
 
+// makesNarrowZeros is whether x, a call of f of a runtime entry, makes an array of zeros of elements of under a word, whose
+// bytes are a constant argument. constants is f's ir.constantDefinitions, or empty until the first such call asks.
+function makesNarrowZeros(f ir.IrFunction, x ir.Instr, mutates constants project.CountList) returns bool
+	if ir.callRuntimeSymbol(x) != ir.Rt.rtArrayNewZeroed then return false
+	if constants.isEmpty() then ir.constantDefinitions(f, defAt: constants)
+	let at = table.itemAt(constants, at: ir.regIndex(ir.callRuntimeArg(f, x: x, i: 1)))
+	if at == ir.notConstant then panic("interp: the bytes of the elements of an array of zeros are no constant")
+	return ir.bitsOfWord(ir.constValue(f.constantAt(at))) < ir.wordBytes
+end 'makesNarrowZeros'
+
 // noteAccess notes in places how fine the access of the instruction x is, where it has one: a byte that a call is lent, which may be a
 // whole word's place (ir.lentInByte), says nothing of how narrow the program is.
-function noteAccess(mutates places PlaceMaps, x ir.Instr)
+function noteAccess(mutates places PlaceMaps, f ir.IrFunction, x ir.Instr, mutates constants project.CountList)
 	if x.op == ir.Opcode.opCallRuntime 'entry'
-		if takesElementBytes(ir.callRuntimeSymbol(x)) then places.narrow = true
+		if takesElementBytes(ir.callRuntimeSymbol(x)) or makesNarrowZeros(f, x: x, constants: constants) then places.narrow = true
 		return
 	end 'entry'
 	// Where an area ends, a part of it may too.
