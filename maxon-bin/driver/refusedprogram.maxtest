@@ -82,12 +82,15 @@ function pressedLoop() returns String
 	return "typealias Real = float(f64.min to f64.max)\n\nexport function spun(n Count) returns bool\n{values}\tfor _ in 0 upto n 'rounds'\n{steps}\tend 'rounds'\n\treturn {sum} > 0.0\nend 'spun'\n\n"
 end 'pressedLoop'
 
-// The emit of top starts once its own inline has ended, and the one of main later: whether it ends before the program refuses base is a matter
-// of time, and what is reported is not.
-test 'an emit that finds an error in a program that lowering refuses adds nothing to what is reported'
-	var made = TestDirectory.make("refused-program", of: "emit")
+// expectLoweringAlone builds the layered program with a loop past the registers in top, which its emit refuses, and then with a function in
+// base besides that lowering refuses, which is then all that is reported, whatever the emits came to. The builds split their work as policy says.
+function expectLoweringAlone(use String, policy SharePolicy, cached bool)
+	var made = TestDirectory.make("refused-program", of: use)
 	var options = linkOnlyOptions(made, name: "cache")
 	options.target = ast.Target.linuxX64()
+	options.forcedSharing = policy.clone()
+	// A compile told how to split its work names no build cache.
+	if not cached then options.cacheDir = ""
 	let program = LayeredProgram.make(made)
 	let base = program.sourceOf("base")
 	let top = program.sourceOf("top")
@@ -96,6 +99,16 @@ test 'an emit that finds an error in a program that lowering refuses adds nothin
 	program.write("base", text: "{refusedLent()}{base}")
 	let ofBoth = settledBuild(program.root.path, output: program.exe, options: options)
 	made.ended()
-	if ofEmit.errors.count() != 1 or not joinErrors(ofEmit.errors).contains("E5001") then panic("wanted E5001 alone of a loop past the registers, and the build reports: {joinErrors(ofEmit.errors)}")
-	if ofBoth.errors.count() != 1 or not joinErrors(ofBoth.errors).contains("E9000") then panic("wanted E9000 alone, and the build reports: {joinErrors(ofBoth.errors)}")
+	if ofEmit.errors.count() != 1 or not joinErrors(ofEmit.errors).contains("E5001") then panic("{use}: wanted E5001 alone of a loop past the registers, and the build reports: {joinErrors(ofEmit.errors)}")
+	if ofBoth.errors.count() != 1 or not joinErrors(ofBoth.errors).contains("E9000") then panic("{use}: wanted E9000 alone, and the build reports: {joinErrors(ofBoth.errors)}")
+end 'expectLoweringAlone'
+
+// The emit of top starts once its own inline has ended, and the one of main later: whether it ends before the program refuses base is a matter
+// of time, and what is reported is not.
+test 'an emit that finds an error in a program that lowering refuses adds nothing to what is reported'
+	expectLoweringAlone("emit", policy: SharePolicy.automatic, cached: true)
 end 'an emit that finds an error in a program that lowering refuses adds nothing to what is reported'
+
+test 'an emit split in shares adds nothing to what is reported of a program that lowering refuses'
+	expectLoweringAlone("split-emit", policy: SharePolicy.forced(table.ForcedSharing.always), cached: false)
+end 'an emit split in shares adds nothing to what is reported of a program that lowering refuses'

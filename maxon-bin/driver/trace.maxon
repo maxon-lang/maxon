@@ -232,16 +232,26 @@ function isLastInline(ctx frozen with Context, task Count) returns bool
 	return ctx.graph.taskAt(task).stage == Stage.inline and ctx.graph.taskAt(table.successor(task)).stage != Stage.inline
 end 'isLastInline'
 
-// holdsRefine is whether the tasks of the compile hold at TraceHold.refine. Those of one that runs one task at a time do not, as no inline
-// could end beside them.
+// RefineHold is whether a task holds at TraceHold.refine where it comes to the passes after inlining.
+union RefineHold
+	free
+	// held gives back turns' turn as it holds, which the inline that the hold waits for needs.
+	held(turns ArrivalOrder)
+end 'RefineHold'
+
+// holdsRefine is whether the emits of the compile hold at TraceHold.refine. Those of a compile that runs one task at a time do not, as no inline
+// could end beside them, nor those of one whose inlines run the passes after inlining (readsCode), where the last would hold before the hold is said.
 function holdsRefine(ctx frozen with Context) returns bool
-	return not ctx.compile.options.oneTaskAtATime and holdsAt(ctx.compile.options, hold: TraceHold.refine)
+	return not ctx.compile.options.oneTaskAtATime and not readsCode(ctx.compile) and holdsAt(ctx.compile.options, hold: TraceHold.refine)
 end 'holdsRefine'
 
 // holdRefine is where TraceHold.refine holds the passes after inlining, before a module's run. The hold is said once the last module's
 // inline has ended (answerHold).
 function holdRefine(options Options, timing TaskTiming)
-	if not timing.holdsRefine then return
+	match timing.refineHold 'hold'
+		free then return
+		held(turns) then turns.turnBack()
+	end 'hold'
 	scratch.OrderHold.of(options.trace).meet(false, waits: true)
 	holdForTest(options, hold: TraceHold.refine)
 end 'holdRefine'

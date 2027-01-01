@@ -724,20 +724,32 @@ end 'letsCodeGo'
 // link takes them in.
 function leaveCode(c Compile, mutates known Known, mutates stamps KnownStamps)
 	if not letsCodeGo(c) then return
-	let none = freeze(ir.IrFunctionList.create(0))
 	var products = KnownProducts.create(0)
 	products.reserve(known.count())
 	for slot in 0 upto known.count() 'modules'
-		var product = thaw(known.at(slot))
-		product.code = share(none)
-		product.inlineSource = share(none)
-		product.codeLeft = true
-		products.push(freeze(product))
+		products.push(withoutCode(known.at(slot)))
 	end 'modules'
 	let names = share(known.names)
 	known = Known.of(products, stamps: stamps)
 	known.names = names
 end 'leaveCode'
+
+// leaveEmitted is leaveCode of known, what the emit of the module at slot passes on, once it ran or was skipped: started, what the compile
+// began with, and of its own module the product without its IR. What it waited on of the other modules is no news to a task after it, each of
+// which waits on the program too, and passed on it would lie at the link's gate until the last emit ended.
+function leaveEmitted(c Compile, mutates known Known, started Known, slot Count, mutates stamps KnownStamps)
+	if not letsCodeGo(c) then return
+	known = known.alone(slot, over: started, product: withoutCode(known.at(slot)), stamps: stamps)
+end 'leaveEmitted'
+
+function withoutCode(product frozen with Product) returns frozen with Product
+	let none = freeze(ir.IrFunctionList.create(0))
+	var left = thaw(product)
+	left.code = share(none)
+	left.inlineSource = share(none)
+	left.codeLeft = true
+	return freeze(left)
+end 'withoutCode'
 
 // earliestFailure is the earliest phase a task failed in, of failedPhase, where it failed, and phase.
 function earliestFailure(failed bool, failedPhase Count, phase Count) returns Count
@@ -887,8 +899,8 @@ type TaskTiming
 	var bodiesChecked as Count
 	// shares splits the task's work and counts what it split.
 	var shares as table.Shares
-	// holdsRefine is whether the task holds the passes after inlining at TraceHold.refine (holdRefine).
-	var holdsRefine as bool
+	// refineHold is whether the task holds the passes after inlining at TraceHold.refine (holdRefine).
+	var refineHold as RefineHold
 	// marks is whether the task's stage is recorded (table.Mark), and plant where a test has the compiler die.
 	var marks as bool
 	var plant as StagePlant
@@ -899,9 +911,9 @@ type TaskTiming
 		let marks = options.records()
 		let plant = try StagePlant.planted(try plantOf(options)) otherwise StagePlant.clean
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), holdsRefine: false, marks: marks, plant: plant}
+			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), refineHold: RefineHold.free, marks: marks, plant: plant}
 		end 'on'
-		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), holdsRefine: false, marks: marks, plant: plant}
+		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false, parsed: false, resolved: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), refineHold: RefineHold.free, marks: marks, plant: plant}
 	end 'of'
 
 	// names is whether the door of a stage says what the task is of, for its mark or for a planted death: where neither asks,
@@ -2081,7 +2093,6 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	optimizer.lap(opt.OptPhase.summary)
 	work.inlineSource = freeze(fns)
 	if readsCode(c) 'code'
-		holdRefine(c.options, timing: timing)
 		work.code = freeze(opt.emittedCodeOfEach(optimizer, p: view, ms: ms, fns: work.inlineSource, sanitizes: ast.sanitizesModule(view, m: work.home.module)))
 	end 'code'
 	if view.moduleAt(m).tier.isRuntimeSource() then work.runtimeFacts = freeze(TakenFacts.taken(runtimeModuleFacts(view, ms: ms, m: m, code: share(work.code), system: c.options.target.system)))
@@ -2208,6 +2219,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isHit() and not c.cache.verifies 'kept'
 		takeFoundUnit(c, work: work, p: taskView(c, known: known, reader: reader, held: ast.HeldSlot.ofModule(work.home.module), stage: Stage.emit))
+		letModuleCodeGo(c, work: work)
 		if not work.entryFailed then throw Miss.notFound
 		return work.product(known.at(c.compiled.slotOf(m)).segments())
 	end 'kept'
@@ -2216,6 +2228,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 		if not work.entryName.isNone() then probeEntry(c, work: work)
 		if work.found.isHit() and not c.cache.verifies 'hit'
 			takeFoundUnit(c, work: work, p: view)
+			letModuleCodeGo(c, work: work)
 			return giveTask(work, ms: ms, stage: Stage.emit)
 		end 'hit'
 	end 'probe'
@@ -2238,13 +2251,16 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			work.left = LeftEntry.made
 		end 'write'
 	end 'keep'
-	// As leaveCode, of the module's own.
-	if letsCodeGo(c) 'linked'
-		work.code = freeze(ir.IrFunctionList.create(0))
-		work.inlineSource = share(work.code)
-	end 'linked'
+	letModuleCodeGo(c, work: work)
 	return giveTask(work, ms: ms, stage: Stage.emit)
 end 'emitModule'
+
+// letModuleCodeGo is leaveCode of what the module of work holds, once its unit is made or found.
+function letModuleCodeGo(c Compile, mutates work ModuleWork)
+	if not letsCodeGo(c) then return
+	work.code = freeze(ir.IrFunctionList.create(0))
+	work.inlineSource = share(work.code)
+end 'letModuleCodeGo'
 
 // takeFoundUnit sets the unit of the module of work, of p, to the one the entry found holds, or marks the entry failed where its
 // contents are not those it was written with (unitOf).
@@ -2333,7 +2349,7 @@ type RefinedCode implements backend.FunctionCode
 end 'RefinedCode'
 
 // Relowering is the source of the source forms of a module's functions that the lower of this compile optimized: each
-// lowered again where its emit asks for it (opt.sourceOf).
+// lowered again where its emit asks for it (opt.sourceOf), but beside the emit's own (beside), where it says that it was asked.
 type Relowering implements backend.SourceForms
 	var copies as ir.IrFunctionList
 	// inRuntime is whether the module is the runtime's, which each function is lowered again knowing (ir.lowerFunction).
@@ -2342,10 +2358,23 @@ type Relowering implements backend.SourceForms
 	var sanitized as bool
 	// refusal is the compile's (Compile.refusal).
 	var refusal as StopAsk
+	// isBeside is whether these are the forms of a share of the emit, and asked whether one was asked a source form.
+	var isBeside as bool
+	var asked as bool
 
 	static function new(consumes copies ir.IrFunctionList, inRuntime bool, consumes inlineSource frozen with ir.IrFunctionList, sanitized bool, refusal StopAsk) returns Relowering
-		return Relowering{copies: copies, inRuntime: inRuntime, inlineSource: inlineSource, sanitized: sanitized, refusal: refusal.clone()}
+		return Relowering{copies: copies, inRuntime: inRuntime, inlineSource: inlineSource, sanitized: sanitized, refusal: refusal.clone(), isBeside: false, asked: false}
 	end 'new'
+
+	function beside() returns Self
+		var share = Relowering.new(ir.IrFunctionList.create(0), inRuntime: inRuntime, inlineSource: share(inlineSource), sanitized: sanitized, refusal: refusal)
+		share.isBeside = true
+		return share
+	end 'beside'
+
+	function askedBeside() returns bool
+		return asked
+	end 'askedBeside'
 
 	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws backend.Miss
 		if not sanitized then throw backend.Miss.notFound
@@ -2353,10 +2382,14 @@ type Relowering implements backend.SourceForms
 	end 'uncheckedOf'
 
 	function stops() returns bool
-		return refusal.isAsked()
+		return asked or refusal.isAsked()
 	end 'stops'
 
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns backend.SourceForm
+		if isBeside 'share'
+			asked = true
+			return backend.SourceForm.compiled
+		end 'share'
 		let f = try opt.sourceOf(p, ms: ms, fns: fns, at: at, copies: copies, inRuntime: inRuntime) otherwise return backend.SourceForm.straight
 		return backend.SourceForm.lowered(f)
 	end 'sourceOf'

@@ -1640,3 +1640,66 @@ test 'the address of a slot that only an own reads costs no code'
 		if addressUnit.asm.code != slotUnit.asm.code then panic("{target.name()}: a push through the slot's address is {addressUnit.asm.code.count()} bytes of code, and through the slot {slotUnit.asm.code.count()}, not the same code")
 	end 'targets'
 end 'the address of a slot that only an own reads costs no code'
+
+// RefusedForms are the forms of an emit of a compile that is refused: what is made with them is thrown away.
+type RefusedForms implements SourceForms
+	static function new() returns RefusedForms
+		return RefusedForms{}
+	end 'new'
+
+	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns SourceForm
+		return SourceForm.compiled
+	end 'sourceOf'
+
+	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws Miss
+		throw Miss.notFound
+	end 'uncheckedOf'
+
+	function unroll(mutates form ir.IrFunction, arch ast.TargetArch) returns bool
+		panic("backend: a function that is compiled as it was lowered is asked for another form")
+	end 'unroll'
+
+	function stops() returns bool
+		return true
+	end 'stops'
+
+	function beside() returns Self
+		return RefusedForms.new()
+	end 'beside'
+
+	function askedBeside() returns bool
+		return false
+	end 'askedBeside'
+end 'RefusedForms'
+
+// refusedUnit is the unit that the emit of a refused compile makes of a module of count functions, split as sharing says.
+function refusedUnit(target ast.Target, count Count, sharing table.ForcedSharing) returns CodeUnit
+	var p = ir.irProject(target: target)
+	var fns = ir.IrFunctionList.create(0)
+	for i in 0 upto count 'functions'
+		var b = ir.FnBuilder.new(addFunction(p, name: "f{i}", errTy: ast.noType), name: "f{i}", paramCount: 0)
+		let zero = b.constant(0)
+		b.finish(ir.newRet(zero))
+		fns.push(b.f.clone())
+	end 'functions'
+	var errs = diag.ErrorList.create(0)
+	var ms = ast.lendProject(p)
+	var code = AsListed.new()
+	var forms = RefusedForms.new()
+	var clock = EmitClock.off()
+	var shares = table.Shares.make(sharing)
+	let unit = emitModule(p, ms: ms, fns: fns, code: code, forms: forms, verifies: true, shares: shares, clock: clock, errs: errs)
+	ast.giveBack(p, ms: ms)
+	return unit
+end 'refusedUnit'
+
+test 'the emit of a refused compile stops at its first function, and each share of a split one at its first'
+	let native = ast.Target.linuxX64()
+	let count = 40 as Count
+	let whole = refusedUnit(native, count: count, sharing: table.ForcedSharing.never).codeSymbols.count()
+	let split = refusedUnit(native, count: count, sharing: table.ForcedSharing.always).codeSymbols.count()
+	if whole != 1 then panic("the emit of a refused compile made the code of {whole} functions")
+	if split <= 1 or split >= count then panic("a split emit of a refused compile made the code of {split} of {count} functions")
+	let wasm = refusedUnit(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi), count: count, sharing: table.ForcedSharing.never)
+	if wasm.sections.count() != 1 then panic("the emit of WebAssembly of a refused compile made the code of {wasm.sections.count()} functions")
+end 'the emit of a refused compile stops at its first function, and each share of a split one at its first'

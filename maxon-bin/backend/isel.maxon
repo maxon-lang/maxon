@@ -2777,8 +2777,13 @@ export interface SourceForms
 	// unroll copies in full each loop of form, a function as the optimizer left it, that runs at most as often as a loop it
 	// copies, however long the loop is, and says whether there was one.
 	function unroll(mutates form ir.IrFunction, arch ast.TargetArch) returns bool
-	// stops is whether what is made with the forms is thrown away, so that the emit need go no further.
+	// stops is whether what is made with the forms is thrown away, or, of forms beside others, has to be made again, so that the emit need go
+	// no further.
 	function stops() returns bool
+	// beside gives forms for a share of the emit, whose worker holds no state of the module to lower a function again with: they stop where
+	// these do, and where they are asked for a source form, which askedBeside then says.
+	function beside() returns Self
+	function askedBeside() returns bool
 end 'SourceForms'
 
 // SourceForm is what a function's source form is to the emit.
@@ -2812,6 +2817,14 @@ type AsWritten implements SourceForms
 	function stops() returns bool
 		return false
 	end 'stops'
+
+	function beside() returns Self
+		return AsWritten.new()
+	end 'beside'
+
+	function askedBeside() returns bool
+		return false
+	end 'askedBeside'
 end 'AsWritten'
 
 // FunctionCode gives the emit of a module the code of each of its functions as it comes to it, so that what is made of a function only to
@@ -3185,9 +3198,9 @@ end 'unitOrigin'
 // source form of a function where a hot loop of it does not fit. With verifies, register allocation holds each function to
 // its invariants. shares says when the functions are made in shares, each by a worker of its own, which the unit does not show
 // (emitShares). clock is charged the time of each phase.
-export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms
+export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
 	var unrecorded = ast.TargetReads.none()
-	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns, code: code)
+	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns, code: code, forms: forms)
 	let weights = ir.functionWeights(fns)
 	var sel = moduleSelector(p, ms: ms, verifies: verifies)
 	beginClock(sel, clock: clock)
@@ -3220,7 +3233,7 @@ type EmitShare
 	var clock as EmitClock
 	// codeClock is what the share's code took to make (FunctionCode).
 	var codeClock as table.PhaseClock
-	// asked is whether the worker stopped at a function whose hot loops do not fit, which its source form decides on (NoForms).
+	// asked is whether the worker stopped at a function whose hot loops do not fit, which its source form decides on (SourceForms.beside).
 	var asked as bool
 
 	static function make(first Count, past Count, consumes clock EmitClock) returns EmitShare
@@ -3230,50 +3243,23 @@ end 'EmitShare'
 
 typealias EmitShares = Array with EmitShare
 
-// NoForms is the source forms that the worker of a share has: none, since a function is lowered again with the module's whole state, which
-// only the task that holds it may write. What the worker made of a share that asked for one is thrown away.
-type NoForms implements SourceForms
-	var asked as bool
-
-	static function new() returns NoForms
-		return NoForms{asked: false}
-	end 'new'
-
-	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns SourceForm
-		asked = true
-		return SourceForm.compiled
-	end 'sourceOf'
-
-	function uncheckedOf(p ast.Project, ms ast.ModuleState, at Count, arch ast.TargetArch) returns ir.IrFunction throws Miss
-		throw Miss.notFound
-	end 'uncheckedOf'
-
-	function unroll(mutates form ir.IrFunction, arch ast.TargetArch) returns bool
-		panic("backend: the worker of a share, which has no source form, is asked to unroll one")
-	end 'unroll'
-
-	function stops() returns bool
-		return asked
-	end 'stops'
-end 'NoForms'
-
 // emitShares adds to join the code of the functions, each share of them from one of starts to the next made by a worker of its own. The
 // joined unit does not tell how they were split: a share's functions are selected as in one run of them all, and the join gives what that run
 // gives. The task makes again, in its turn, a share that asked for a source form, with forms and the state that the shares before it left.
-function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms
+function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
 	var runs = EmitShares.create(0)
 	for i in 1 upto starts.count() 'shares'
 		runs.push(EmitShare.make(starts.get(i - 1), past: starts.get(i), clock: clock.another()))
 	end 'shares'
 	parallel share in runs 'shares'
 		var own = ast.stateBeside(ms)
-		var none = NoForms.new()
+		var ownForms = forms.beside()
 		// Made here and not with the share, so that there are no more of them at once than processors.
 		var ownCode = code.beside()
-		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, code: ownCode, forms: none, verifies: verifies, clock: share.clock, errs: share.errs)
+		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, code: ownCode, forms: ownForms, verifies: verifies, clock: share.clock, errs: share.errs)
 		share.codeClock = ownCode.takeClock()
 		share.made = ast.shapesBeside(own, ms: ms)
-		share.asked = none.asked
+		share.asked = ownForms.askedBeside()
 	end 'shares'
 	// The shares' clocks hold the time since the last lap.
 	clock.restart()

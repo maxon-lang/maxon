@@ -1104,11 +1104,14 @@ end 'chargeTask'
 // execute runs the tasks in order, the ones that a task adds as well, each when every task it waits on has run: a task is
 // skipped when its inputs say it must be (Outcome.opens). earlier are the errors found before the compile began.
 function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, earlier diag.ErrorList)
+	// reads are, by task, how many tasks yet to run read its outcome, once the order has added the graph's last tasks, and empty before.
+	var reads = TaskIDs.create(0)
 	var t = 0 as Count
 	while t < run.graph.tasks.count() 'tasks'
 		var stamps = KnownStamps.of(t)
 		var outcome = outcomeBefore(run, task: t, stamps: stamps)
-		let stage = run.graph.tasks.get(t).stage
+		letReadGo(run, task: t, reads: reads)
+		let stage = run.graph.taskAt(t).stage
 		var taskErrors = diag.ErrorList.create(0)
 		var state = TaskState.skipped
 		if outcome.opens(stage, refused: run.graph.taskAt(t).refused, stopped: stage == Stage.emit and run.codeRefused, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
@@ -1123,12 +1126,39 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 			state = outcome.ended(taskErrors, stage: stage)
 			run.codeRefused = run.codeRefused or refusesCode(stage, state: state)
 		end 'run'
+		if stage == Stage.emit then leaveEmitted(run.compile, known: outcome.known, started: run.started.known, slot: run.compile.compiled.slotOf(run.graph.taskAt(t).module), stamps: stamps)
 		run.states.push(state)
 		run.errors.push(taskErrors)
 		run.outcomes.push(outcome)
+		if stage == Stage.order then reads = readsAfter(run.graph, task: t)
 		t = t + 1
 	end 'tasks'
 end 'execute'
+
+// readsAfter is, by task of graph, how many of the tasks after task read its outcome.
+function readsAfter(graph TaskGraph, task Count) returns TaskIDs
+	var reads = TaskIDs.create(0)
+	for _ in 0 upto graph.tasks.count() 'tasks'
+		reads.push(0)
+	end 'tasks'
+	for t in table.successor(task) upto graph.tasks.count() 'later'
+		for k in 0 upto graph.taskAt(t).inputCount 'inputs'
+			table.countUp(reads, at: graph.inputAt(t, k: k))
+		end 'inputs'
+	end 'later'
+	return reads
+end 'readsAfter'
+
+// letReadGo lets go of the outcome of each input of task that no task after it reads, which holds the IR of the modules it knows.
+function letReadGo(mutates run Run, task Count, mutates reads TaskIDs)
+	if reads.isEmpty() then return
+	for k in 0 upto run.graph.taskAt(task).inputCount 'inputs'
+		let input = run.graph.inputAt(task, k: k)
+		let left = table.predecessor(table.itemAt(reads, at: input))
+		try reads.set(input, value: left) otherwise panic("driver: task {task} reads a task past the graph")
+		if left == 0 then try run.outcomes.set(input, value: Outcome.none()) otherwise panic("driver: task {task} reads a task that gave no outcome")
+	end 'inputs'
+end 'letReadGo'
 
 // runModuleDisplay is how the record names the module of task, "" for a task of the project.
 function runModuleDisplay(run Run, task Count) returns String

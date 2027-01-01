@@ -3316,7 +3316,7 @@ tests to run, or, where a module's inline refuted what the order took from the c
 (`Wakeup`), which is what the caller waits for, since the compiler's own source names no library module and so no
 `ReplyStopped` for a deferred reply to name. The caller then asks the project for that result, shuts every service down and
 waits for each. An error in a stage up to the program has the compile come to no link, so the emits that have not started are skipped and
-those under way stop at their next function (`Compile.refusal`, `backend.SourceForms.stops`): how far they came is a matter of time, so what they found is
+those under way stop at their next function (`Compile.refusal`, `backend.SourceForms.stops`), as the program's do where the runtime compiled beside it is refused: how far they came is a matter of time, so what they found is
 dropped (`dropRefusedEmits`), and nothing they made is in the build cache, whose `store` waits for the program. Which other tasks run depends only on their inputs, and every product only on the inputs of the task that made it, so
 `MAXON_MAX_PROCS=1` and every number of workers give the bytes and the diagnostics that `execute` gives.
 

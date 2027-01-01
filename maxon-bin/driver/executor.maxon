@@ -163,9 +163,7 @@ service Station has stopPolicy Drain
 		if runs then timing.begins(task, stage: stage, module: work.display, subject: "")
 		meetHeld(ctx, task: task, runs: runs)
 		holdInline(ctx, task: task)
-		timing.holdsRefine = holdsRefine(ctx)
-		// Each emit is held until the process exits, and the inline that the hold waits for needs a turn.
-		if timing.holdsRefine and stage == Stage.emit then ctx.turns.turnBack()
+		if holdsRefine(ctx) then timing.refineHold = RefineHold.held(ctx.turns.clone() if ctx.graph.taskAt(task).takesTurn() else ArrivalOrder.atOnce)
 		if runs 'run'
 			let slot = ctx.compile.compiled.slotOf(m)
 			if let given = try moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), memory: ctx.memory, timing: timing, errs: found) 'product'
@@ -173,6 +171,8 @@ service Station has stopPolicy Drain
 			end 'product'
 			timing.ends(task)
 			if work.cutsShort or endsAtRefusal(ctx.compile, found: found) then outcome.skipped = true
+			// An emit that the refusal cut short made no unit, so no task after it may keep its module.
+			if stage == Stage.emit and ctx.compile.refusal.isAsked() then outcome.skipped = true
 			// A module's aliases are the first tasks that the order adds.
 			if stage == Stage.aliases then answerHold(ctx.compile.options, hold: TraceHold.order)
 			state = outcome.ended(found, stage: stage)
@@ -181,6 +181,7 @@ service Station has stopPolicy Drain
 			if stage == Stage.emit then answerHold(ctx.compile.options, hold: TraceHold.inline)
 			if isLastInline(ctx, task: task) then answerHold(ctx.compile.options, hold: TraceHold.refine)
 		end 'run'
+		if stage == Stage.emit then leaveEmitted(ctx.compile, known: outcome.known, started: ctx.started, slot: ctx.compile.compiled.slotOf(m), stamps: stamps)
 		reportTask(ctx, task: task, state: state, found: found, timing: timing)
 		for i in 0 upto ctx.dependentCount(task) 'dependents'
 			let payload = moduleGives(ctx, work: work, dependent: ctx.dependentAt(task, i: i))
@@ -309,8 +310,10 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	var runtime as RuntimeArrival
 	// order is Context.turns, for the turn of the runtime's compile beside this one, whose end comes with no context.
 	var order as ArrivalOrder
+	// refusal is Compile.refusal, for a runtime that is refused, whose end comes with no context.
+	var refusal as StopAsk
 
-	static function create(consumes p ast.Project, consumes errs diag.ErrorList, consumes runtime RuntimeArrival, order ArrivalOrder, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Wakeup.handle, consumes timings Timings) returns Self
+	static function create(consumes p ast.Project, consumes errs diag.ErrorList, consumes runtime RuntimeArrival, order ArrivalOrder, refusal StopAsk, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Wakeup.handle, consumes timings Timings) returns Self
 		var units = backend.UnitList.create(0)
 		for _ in 0 upto modules 'modules'
 			units.push(backend.CodeUnit.new())
@@ -320,7 +323,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		scannedTexts = Array.create(0)
 		var pendingRequests as Array with StationRequest
 		pendingRequests = Array.create(0)
-		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0)), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none(), runtime: runtime, order: order.clone()}
+		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0)), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none(), runtime: runtime, order: order.clone(), refusal: refusal.clone()}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived, unless it waits for its turn (run).
@@ -345,7 +348,8 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		var next = RuntimeArrival.refused
 		match consumes told 'told'
 			compiled(ready) then next = RuntimeArrival.arrived(ready)
-			refused then break
+			// Only the runtime's errors are reported.
+			refused then refusal.ask()
 			uncompiled then panic("driver: a compile waits for a runtime that nothing compiles")
 		end 'told'
 		if let ready = try next.ready() 'compiled'
@@ -842,21 +846,23 @@ type Context
 	var stations as StationSeats
 	var project as ProjectStation.handle
 	var turns as ArrivalOrder
+	// started is what each module held when the compile began, which an emit passes on of the others (leaveEmitted).
+	var started as Known
 
-	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations StationSeats, consumes project ProjectStation.handle, turns ArrivalOrder) returns Context
+	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations StationSeats, consumes project ProjectStation.handle, turns ArrivalOrder, consumes started Known) returns Context
 		let (dependents, seats) = graph.dependents()
 		let paths = graph.paths() if turns.isByPath() else TaskIDs.create(0)
-		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, paths: paths, memory: memory, stations: stations, project: project, turns: turns.clone()}
+		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, paths: paths, memory: memory, stations: stations, project: project, turns: turns.clone(), started: started}
 	end 'make'
 
 	// extended is the context of the same compile with the graph longer, which extends this one's.
 	function extended(consumes longer TaskGraph) returns Context
-		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone(), turns: turns)
+		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone(), turns: turns, started: started.copy())
 	end 'extended'
 
 	// extendedWithStations is extended with additional Station handles installed for newly reached library modules.
 	function extendedWithStations(consumes longer TaskGraph, consumes nextStations StationSeats) returns Context
-		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: nextStations, project: project.clone(), turns: turns)
+		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: nextStations, project: project.clone(), turns: turns, started: started.copy())
 	end 'extendedWithStations'
 
 	function dependentCount(task Count) returns Count
@@ -1067,15 +1073,15 @@ type PreparedCompile
 		let modules = c.compiled.count()
 		var signal = spawn Wakeup.create()
 		let turns = turnsFor(c.options, runtime: runtime)
-		let project = spawn ProjectStation.create(p, errs: errs, runtime: runtime.arrival(), order: turns.order(), makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
+		let refusal = spawn projectfile.StopRequest.create()
+		c.refusal = StopAsk.by(refusal.handle.clone())
+		let project = spawn ProjectStation.create(p, errs: errs, runtime: runtime.arrival(), order: turns.order(), refusal: c.refusal.clone(), makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
 		match stop 'stop'
 			by(request) then request.notifyStopped(project.handle.post(ProjectStation.Message.stopAsked))
 			never then break 'stop'
 		end 'stop'
 		runtime.tellsEnd(project.handle)
-		let refusal = spawn projectfile.StopRequest.create()
-		c.refusal = StopAsk.by(refusal.handle.clone())
-		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle, turns: turns.order()))
+		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle, turns: turns.order(), started: started.known.copy()))
 		for t in 0 upto ctx.graph.tasks.count() 'tasks'
 			if ctx.graph.tasks.get(t).inputCount == 0 'first'
 				sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none, seat: 0))
