@@ -245,8 +245,27 @@ export type Converter
 			if not isWord(f, r: param, floats: floats) or not isWord(f, r: passedBy(f, way: plan.holds, i: i), floats: floats) or not isWord(f, r: passedBy(f, way: plan.fails, i: i), floats: floats) then return false
 		end 'positions'
 		if operations > maxSideOperations or choices == 0 or choices > maxChoices then return false
+		if not self.keepsItsValues(f, way: plan.holds) or not self.keepsItsValues(f, way: plan.fails) then return false
 		return self.guardsPass(f, plan: plan)
 	end 'allows'
+
+	// keepsItsValues is whether nothing outside way's side reads what the side defines but by the arguments it passes on. The
+	// failure block of a check of the side could, which the side dominates, and what the conversion moves defines new registers.
+	function keepsItsValues(mutates self, f ir.IrFunction, way Way) returns bool
+		let s = try way.side() otherwise return true
+		regs.clear()
+		ir.blockReads(f, b: s, out: regs)
+		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+			let r = f.instrAt(k).dst
+			if r == ir.noReg then continue 'instrs'
+			var inside = 0 as Count
+			for read in regs 'reads'
+				if read == r then inside = table.successor(inside)
+			end 'reads'
+			if table.itemAt(reads, at: ir.regIndex(r)) != inside then return false
+		end 'instrs'
+		return true
+	end 'keepsItsValues'
 
 	// changedAt is the places of the parameters of the block where the ways of plan meet that they pass unalike.
 	function changedAt(f ir.IrFunction, plan Conversion) returns Array with Count
