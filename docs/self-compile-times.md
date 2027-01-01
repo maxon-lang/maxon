@@ -2489,6 +2489,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 00:02:57 | a6b5fee2 | A debug file is known to be of its library, and dwz's supplementary files are read (#1251) | 494325 | 9219 | 8946 | 7629 | 21868992 | 1482.6 | 1518.5 | eric-pc x64-windows | Lint +1.3% since ac15cc8c | 5111 | 127801 | 1.9 | 1.1 | 0.2 | 29481 | — | 231682052479 (index 88.667215, f9abec09) |
 | 2027-01-01 00:17:54 | 1954db89 | safeffi check compares records with the library's own debug information (#1251) | 496663 | 8583 | 8112 | 6760 | 22187712 | 1492.5 | 1526.7 | eric-pc x64-windows | Instructions +1.02% | 4291 | 127801 | 5.8 | 2.0 | 0.9 | 28000 | — | 234144940137 (index 89.432538, f9abec09) |
 | 2027-01-01 00:26:24 | ffd49291 | `Rec.layoutInC` gives C's layout of a record that crosses to C (#1251) | 496820 | 8753 | 8110 | 7611 | 22194816 | 1501.8 | 1537.4 | eric-pc x64-windows | busy machine | 4219 | 127812 | 12.0 | 1.9 | 0.4 | 27500 | — | 234213833610 (index 89.434791, per 1000 lines) |
+| 2027-01-01 00:50:39 | 6b006e4d | The record of a resolve is named among the kinds of the cache, and a refused build of a warm cache compiles twice | 498796 | 8575 | 8734 | 6970 | 22262528 | 1504.6 | 1539.4 | eric-pc x64-windows | Peak MB +0.9% | 4230 | 127850 | 4.3 | 2.7 | 0.0 | 27206 | — | 235268949877 (index 89.548956, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2535,6 +2536,7 @@ its row by hand.
 | 2026-12-31 23:27:09 | 0867f890 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 23:34:16 | 5b7650c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2027-01-01 00:17:54 | 1954db89 | eric-pc x64-windows | Instructions | The inliner copies in shares since e8b23fa1: 0.8% more instructions for 11% less wall time of the self build |
+| 2027-01-01 00:50:39 | 6b006e4d | eric-pc x64-windows | C2, Cached, Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4170,6 +4172,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 00:02:57 | a6b5fee2 | eric-pc x64-windows | 6 | 50747239 | 9177.5 | 62796 | 1012.7 | 1.994 | 5.90 | 4.35 | — | 31387204 | 2.001 |
 | 2027-01-01 00:17:54 | 1954db89 | eric-pc x64-windows | 6 | 50785096 | 9181.2 | 63093 | 1007.5 | 1.994 | 5.80 | 4.28 | — | 31396890 | 2.001 |
 | 2027-01-01 00:26:24 | ffd49291 | eric-pc x64-windows | 6 | 50785133 | 9181.2 | 62640 | 1007.1 | 1.994 | 6.10 | 4.40 | — | 31396927 | 2.001 |
+| 2027-01-01 00:50:39 | 6b006e4d | eric-pc x64-windows | 6 | 50813491 | 9184.7 | 64187 | 1011.8 | 1.994 | 6.24 | 4.37 | — | 31412569 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
