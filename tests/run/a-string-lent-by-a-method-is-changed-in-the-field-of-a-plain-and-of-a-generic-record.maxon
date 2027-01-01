@@ -1,0 +1,234 @@
+// A method that returns 'borrowed' a String field lends its place, in a record that is generic and in one that is not: what
+// changes it, by a getter, a chain of lends, a call that is not inlined, an interface, a coroutine or an exchange, changes the
+// field. Each change takes text on the heap to text held in the String's own words or back, and the old text is freed once.
+typealias Depth = int(0 to 100)
+
+// Lends and Opens are met by both records.
+interface Lends uses E
+	function view() returns borrowed E
+end 'Lends'
+
+interface Opens uses E
+	function open(mutates self) returns borrowed E
+end 'Opens'
+
+type Plain implements Lends with String, Opens with String
+	export var held as String
+
+	static function make(consumes held String) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed String
+		return held
+	end 'view'
+
+	function again() returns borrowed String
+		return self.view()
+	end 'again'
+
+	function deep(n Depth) returns borrowed String
+		if n > 0 then return self.deep(n - 1)
+		return self.held
+	end 'deep'
+
+	function open(mutates self) returns borrowed String
+		return self.view()
+	end 'open'
+end 'Plain'
+
+type Box uses T implements Lends with T, Opens with T where T implements Droppable
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed T
+		return held
+	end 'view'
+
+	function again() returns borrowed T
+		return self.view()
+	end 'again'
+
+	function deep(n Depth) returns borrowed T
+		if n > 0 then return self.deep(n - 1)
+		return self.held
+	end 'deep'
+
+	function open(mutates self) returns borrowed T
+		return self.view()
+	end 'open'
+end 'Box'
+
+type Around
+	export var inside as Plain
+
+	static function make(consumes inside Plain) returns Self
+		return Self{inside: inside}
+	end 'make'
+
+	function box() returns borrowed Plain
+		return inside
+	end 'box'
+
+	function far() returns borrowed String
+		return inside.again()
+	end 'far'
+end 'Around'
+
+type Wrap uses T where T implements Droppable
+	export var inside as Box with T
+
+	static function make(consumes inside Box with T) returns Self
+		return Self{inside: inside}
+	end 'make'
+
+	function box() returns borrowed Box with T
+		return inside
+	end 'box'
+
+	function far() returns borrowed T
+		return inside.again()
+	end 'far'
+end 'Wrap'
+
+typealias Boxed = Box with String
+
+typealias Wrapped = Wrap with String
+
+typealias AnyLends = Lends with String
+
+typealias AnyOpens = Opens with String
+
+function change(mutates place String, consumes to String)
+	place = to
+end 'change'
+
+function shown(text String) returns String
+	return text.clone()
+end 'shown'
+
+function put(mutates place T, consumes value T) uses T where T implements Droppable
+	place = value
+end 'put'
+
+function throughBound(mutates from T, consumes value String) uses T where T implements Opens with String
+	change(from.open(), to: value)
+end 'throughBound'
+
+function throughValue(mutates from AnyOpens, consumes value String)
+	change(from.open(), to: value)
+end 'throughValue'
+
+function readThrough(from AnyLends) returns String
+	return shown(from.view())
+end 'readThrough'
+
+function inGeneric(mutates from Box with T, consumes value T) uses T where T implements Droppable
+	put(from.again(), value: value)
+end 'inGeneric'
+
+function plain()
+	var h = Plain.make("a in text of its own that lies on the heap {1}")
+	change(h.view(), to: "{1}b")
+	print("{shown(h.held)}|")
+	put(h.again(), value: "c in text of its own that lies on the heap {1}")
+	print("{shown(h.view())}|")
+	change(h.deep(3), to: "d")
+	print("{shown(h.deep(2))}|")
+	let old = exchange(h.view(), value: "e in text of its own that lies on the heap {1}")
+	print("{shown(old)} {shown(h.held)}|")
+	change(h.open(), to: "f{2}")
+	print("{shown(h.held)}|")
+	#if arch(wasm32)
+		change(h.view(), to: "g in text of its own that lies on the heap {1}")
+	#else
+		await async change(h.view(), to: "g in text of its own that lies on the heap {1}")
+	#endif
+	print("{shown(h.held)}|")
+	throughBound(h, value: "")
+	print("{shown(h.held)}|")
+	put(h.view(), value: "i in text of its own that lies on the heap {1}")
+	print("{shown(h.held)}|")
+	print("{readThrough(h.clone())}|")
+	var asValue = h.clone() as AnyOpens
+	throughValue(asValue, value: "{1}b")
+	print("{shown(asValue.open())} {shown(h.held)}|")
+	var w = Around.make(h)
+	change(w.box().view(), to: "j")
+	print("{shown(w.inside.held)}|")
+	change(w.far(), to: "{1}b")
+	print("{shown(w.inside.held)} {shown(w.far())}\n")
+	var grown = Plain.make("s")
+	for i in 0 upto 20 'grow'
+		append(grown.view(), part: "{i mod 10}")
+	end 'grow'
+	print("{grown.held}|")
+	for i in 0 upto 15 'cut'
+		cutFirst(grown.again())
+	end 'cut'
+	print("{grown.held} {grown.held.byteLength()}\n")
+end 'plain'
+
+function generic()
+	var h = Boxed.make("a in text of its own that lies on the heap {1}")
+	change(h.view(), to: "{1}b")
+	print("{shown(h.held)}|")
+	put(h.again(), value: "c in text of its own that lies on the heap {1}")
+	print("{shown(h.view())}|")
+	change(h.deep(3), to: "d")
+	print("{shown(h.deep(2))}|")
+	let old = exchange(h.view(), value: "e in text of its own that lies on the heap {1}")
+	print("{shown(old)} {shown(h.held)}|")
+	change(h.open(), to: "f{2}")
+	print("{shown(h.held)}|")
+	#if arch(wasm32)
+		change(h.view(), to: "g in text of its own that lies on the heap {1}")
+	#else
+		await async change(h.view(), to: "g in text of its own that lies on the heap {1}")
+	#endif
+	print("{shown(h.held)}|")
+	throughBound(h, value: "")
+	print("{shown(h.held)}|")
+	inGeneric(h, value: "i in text of its own that lies on the heap {1}")
+	print("{shown(h.held)}|")
+	print("{readThrough(h.clone())}|")
+	var asValue = h.clone() as AnyOpens
+	throughValue(asValue, value: "{1}b")
+	print("{shown(asValue.open())} {shown(h.held)}|")
+	var w = Wrapped.make(h)
+	change(w.box().view(), to: "j")
+	print("{shown(w.inside.held)}|")
+	change(w.far(), to: "{1}b")
+	print("{shown(w.inside.held)} {shown(w.far())}\n")
+	var grown = Boxed.make("s")
+	for i in 0 upto 20 'grow'
+		append(grown.view(), part: "{i mod 10}")
+	end 'grow'
+	print("{grown.held}|")
+	for i in 0 upto 15 'cut'
+		cutFirst(grown.again())
+	end 'cut'
+	print("{grown.held} {grown.held.byteLength()}\n")
+end 'generic'
+
+function append(mutates text String, part String)
+	text = "{text}{part}"
+end 'append'
+
+function cutFirst(mutates text String)
+	text = text.sliceBytes(1, endPos: text.byteLength()).clone()
+end 'cutFirst'
+
+function main() returns ExitCode
+	plain()
+	generic()
+	return 0
+end 'main'
+
+//> 1b|c in text of its own that lies on the heap 1|d|d e in text of its own that lies on the heap 1|f2|g in text of its own that lies on the heap 1||i in text of its own that lies on the heap 1|i in text of its own that lies on the heap 1|1b i in text of its own that lies on the heap 1|j|1b 1b
+//> s01234567890123456789|456789 6
+//> 1b|c in text of its own that lies on the heap 1|d|d e in text of its own that lies on the heap 1|f2|g in text of its own that lies on the heap 1||i in text of its own that lies on the heap 1|i in text of its own that lies on the heap 1|1b i in text of its own that lies on the heap 1|j|1b 1b
+//> s01234567890123456789|456789 6

@@ -1,0 +1,257 @@
+// A method that returns 'borrowed' a field that is a 64-bit number beside an empty case, held as two words, lends its place, in a
+// record that is generic and in one that is not: both words change where they lie, by a method, a 'match' that binds the
+// number 'mutates', a getter, a chain of lends, a call that is not inlined, an interface, a coroutine or an exchange.
+typealias Number = int(0 to u64.max)
+
+union Slot
+	filled(n Number)
+	vacant
+
+	function bump(mutates self)
+		match self 'kind'
+			filled(mutates n) then n = try n + 1 otherwise 0
+			vacant then break
+		end 'kind'
+	end 'bump'
+end 'Slot'
+
+typealias Depth = int(0 to 100)
+
+// Lends and Opens are met by both records.
+interface Lends uses E
+	function view() returns borrowed E
+end 'Lends'
+
+interface Opens uses E
+	function open(mutates self) returns borrowed E
+end 'Opens'
+
+type Plain implements Lends with Slot, Opens with Slot
+	export var held as Slot
+
+	static function make(consumes held Slot) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed Slot
+		return held
+	end 'view'
+
+	function again() returns borrowed Slot
+		return self.view()
+	end 'again'
+
+	function deep(n Depth) returns borrowed Slot
+		if n > 0 then return self.deep(n - 1)
+		return self.held
+	end 'deep'
+
+	function open(mutates self) returns borrowed Slot
+		return self.view()
+	end 'open'
+end 'Plain'
+
+type Box uses T implements Lends with T, Opens with T where T implements Droppable
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed T
+		return held
+	end 'view'
+
+	function again() returns borrowed T
+		return self.view()
+	end 'again'
+
+	function deep(n Depth) returns borrowed T
+		if n > 0 then return self.deep(n - 1)
+		return self.held
+	end 'deep'
+
+	function open(mutates self) returns borrowed T
+		return self.view()
+	end 'open'
+end 'Box'
+
+type Around
+	export var inside as Plain
+
+	static function make(consumes inside Plain) returns Self
+		return Self{inside: inside}
+	end 'make'
+
+	function box() returns borrowed Plain
+		return inside
+	end 'box'
+
+	function far() returns borrowed Slot
+		return inside.again()
+	end 'far'
+end 'Around'
+
+type Wrap uses T where T implements Droppable
+	export var inside as Box with T
+
+	static function make(consumes inside Box with T) returns Self
+		return Self{inside: inside}
+	end 'make'
+
+	function box() returns borrowed Box with T
+		return inside
+	end 'box'
+
+	function far() returns borrowed T
+		return inside.again()
+	end 'far'
+end 'Wrap'
+
+typealias Boxed = Box with Slot
+
+typealias Wrapped = Wrap with Slot
+
+typealias AnyLends = Lends with Slot
+
+typealias AnyOpens = Opens with Slot
+
+function change(mutates place Slot, consumes to Slot)
+	place = to
+end 'change'
+
+function shown(slot Slot) returns String
+	return match slot 'kind'
+		filled(n) gives "{n}"
+		vacant gives "vacant"
+	end 'kind'
+end 'shown'
+
+function put(mutates place T, consumes value T) uses T where T implements Droppable
+	place = value
+end 'put'
+
+function throughBound(mutates from T, consumes value Slot) uses T where T implements Opens with Slot
+	change(from.open(), to: value)
+end 'throughBound'
+
+function throughValue(mutates from AnyOpens, consumes value Slot)
+	change(from.open(), to: value)
+end 'throughValue'
+
+function readThrough(from AnyLends) returns String
+	return shown(from.view())
+end 'readThrough'
+
+function inGeneric(mutates from Box with T, consumes value T) uses T where T implements Droppable
+	put(from.again(), value: value)
+end 'inGeneric'
+
+function plain()
+	var h = Plain.make(Slot.filled(1))
+	change(h.view(), to: Slot.vacant)
+	print("{shown(h.held)}|")
+	put(h.again(), value: Slot.filled(18446744073709551615))
+	print("{shown(h.view())}|")
+	change(h.deep(3), to: Slot.filled(4))
+	print("{shown(h.deep(2))}|")
+	let old = exchange(h.view(), value: Slot.vacant)
+	print("{shown(old)} {shown(h.held)}|")
+	change(h.open(), to: Slot.filled(6))
+	print("{shown(h.held)}|")
+	#if arch(wasm32)
+		change(h.view(), to: Slot.filled(7))
+	#else
+		await async change(h.view(), to: Slot.filled(7))
+	#endif
+	print("{shown(h.held)}|")
+	throughBound(h, value: Slot.vacant)
+	print("{shown(h.held)}|")
+	put(h.view(), value: Slot.filled(9))
+	print("{shown(h.held)}|")
+	print("{readThrough(h.clone())}|")
+	var asValue = h.clone() as AnyOpens
+	throughValue(asValue, value: Slot.vacant)
+	print("{shown(asValue.open())} {shown(h.held)}|")
+	var w = Around.make(h)
+	change(w.box().view(), to: Slot.filled(10))
+	print("{shown(w.inside.held)}|")
+	change(w.far(), to: Slot.vacant)
+	print("{shown(w.inside.held)} {shown(w.far())}\n")
+	var bumped = Plain.make(Slot.filled(1))
+	bumped.view().bump()
+	bumped.again().bump()
+	bumped.open().bump()
+	print("{shown(bumped.held)}|")
+	match bumped.view() 'kind'
+		filled(mutates n) then n = 50
+		vacant then panic("vacant")
+	end 'kind'
+	match bumped.deep(4) 'kind'
+		filled(mutates n) then n = try n * 2 otherwise 0
+		vacant then panic("vacant")
+	end 'kind'
+	print("{shown(bumped.held)}|")
+	change(bumped.view(), to: Slot.vacant)
+	print("{shown(bumped.held)}\n")
+end 'plain'
+
+function generic()
+	var h = Boxed.make(Slot.filled(1))
+	change(h.view(), to: Slot.vacant)
+	print("{shown(h.held)}|")
+	put(h.again(), value: Slot.filled(18446744073709551615))
+	print("{shown(h.view())}|")
+	change(h.deep(3), to: Slot.filled(4))
+	print("{shown(h.deep(2))}|")
+	let old = exchange(h.view(), value: Slot.vacant)
+	print("{shown(old)} {shown(h.held)}|")
+	change(h.open(), to: Slot.filled(6))
+	print("{shown(h.held)}|")
+	#if arch(wasm32)
+		change(h.view(), to: Slot.filled(7))
+	#else
+		await async change(h.view(), to: Slot.filled(7))
+	#endif
+	print("{shown(h.held)}|")
+	throughBound(h, value: Slot.vacant)
+	print("{shown(h.held)}|")
+	inGeneric(h, value: Slot.filled(9))
+	print("{shown(h.held)}|")
+	print("{readThrough(h.clone())}|")
+	var asValue = h.clone() as AnyOpens
+	throughValue(asValue, value: Slot.vacant)
+	print("{shown(asValue.open())} {shown(h.held)}|")
+	var w = Wrapped.make(h)
+	change(w.box().view(), to: Slot.filled(10))
+	print("{shown(w.inside.held)}|")
+	change(w.far(), to: Slot.vacant)
+	print("{shown(w.inside.held)} {shown(w.far())}\n")
+	var bumped = Boxed.make(Slot.filled(1))
+	bumped.view().bump()
+	bumped.again().bump()
+	bumped.open().bump()
+	print("{shown(bumped.held)}|")
+	match bumped.view() 'kind'
+		filled(mutates n) then n = 50
+		vacant then panic("vacant")
+	end 'kind'
+	match bumped.deep(4) 'kind'
+		filled(mutates n) then n = try n * 2 otherwise 0
+		vacant then panic("vacant")
+	end 'kind'
+	print("{shown(bumped.held)}|")
+	change(bumped.view(), to: Slot.vacant)
+	print("{shown(bumped.held)}\n")
+end 'generic'
+
+function main() returns ExitCode
+	plain()
+	generic()
+	return 0
+end 'main'
+
+//> vacant|18446744073709551615|4|4 vacant|6|7|vacant|9|9|vacant 9|10|vacant vacant
+//> 4|100|vacant
+//> vacant|18446744073709551615|4|4 vacant|6|7|vacant|9|9|vacant 9|10|vacant vacant
+//> 4|100|vacant

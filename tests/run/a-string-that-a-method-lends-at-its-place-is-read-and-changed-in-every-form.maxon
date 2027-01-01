@@ -1,0 +1,169 @@
+// A String that a method lends at its place in the holder is read as a value by every form that reads one: an interpolation, a
+// toString, a bound, an interface value, a loop over a cursor, a comparison, a match, a coroutine, a part of a tuple. An element, an
+// item of a tuple, a Character and a cast that changes no representation are places of the holder too, and are changed there.
+typealias Num = int(0 to 1000)
+
+interface Said
+	function toString() returns borrowed String
+end 'Said'
+
+type Name implements Said
+	export var held as String
+
+	static function make(consumes held String) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function toString() returns borrowed String
+		return held
+	end 'toString'
+
+	function equals(other Self) returns bool
+		return self.held == other.held
+	end 'equals'
+
+	function view() returns borrowed String
+		return held
+	end 'view'
+end 'Name'
+
+type Walk implements Iterator with String
+	var at as Num
+	var now as String
+
+	static function make() returns Self
+		return Self{at: 0, now: "zero"}
+	end 'make'
+
+	function current() returns borrowed String
+		return now
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if at == 3 then throw IterationError.exhausted
+		at = try at + 1 otherwise 3
+		now = "step {at} in text of its own that lies on the heap"
+	end 'advance'
+end 'Walk'
+
+typealias Names = Array with Name
+
+typealias Index = Map with (String, Num)
+
+function text(of T) uses T returns String where T implements Said
+	return "{of}"
+end 'text'
+
+function textOf(of Said) returns String
+	return "<{of}>"
+end 'textOf'
+
+function both(a String, b String) returns String
+	return "{a}+{b}"
+end 'both'
+
+function late(text String) returns Num
+	sleep(1)
+	return try text.byteLength() as Num otherwise 0
+end 'late'
+
+function change(mutates s String)
+	s = "{s}!"
+end 'change'
+
+typealias Words = Array with String
+
+typealias Does = function() mutates captures
+
+function twice(mutates act Does)
+	act()
+	act()
+end 'twice'
+
+type Own
+	export var words as Words
+	export var pair as (String, Num)
+	export var mark as Character
+
+	static function make() returns Self
+		return Self{words: ["a", "b"] as Words, pair: ("p", 1), mark: 'c'}
+	end 'make'
+
+	function element() returns borrowed String
+		return try words.get(1) otherwise panic("none")
+	end 'element'
+
+	function item() returns borrowed String
+		return pair.0
+	end 'item'
+
+	function cast() returns borrowed String
+		return pair.0 as String
+	end 'cast'
+
+	function character() returns borrowed Character
+		return mark
+	end 'character'
+end 'Own'
+
+function setMark(mutates c Character)
+	c = 'd'
+end 'setMark'
+
+function own()
+	var o = Own.make()
+	change(o.element())
+	change(o.item())
+	change(o.cast())
+	setMark(o.character())
+	print("{o.words.count()} {o.element()} {o.pair.0} {o.mark}\n")
+	twice(function() gives change(o.element()))
+	print("{o.element()}\n")
+end 'own'
+
+function main() returns ExitCode
+	var n = Name.make("ann {1} with text of its own on the heap")
+	print("{n} {text(n)}\n")
+	print("{textOf(Name.make("bob"))}\n")
+	change(n.toString())
+	print("{n}\n")
+	for w in Walk.make() 'walk'
+		print("{w};")
+	end 'walk'
+	var names = [Name.make("x"), Name.make("y")] as Names
+	for mutates x in names 'each'
+		change(x.view())
+	end 'each'
+	if names.count() != 2 then panic("two")
+	print("{names.get(0)} {names.get(1).view()} {both(names.get(0).view(), b: names.get(1).view())}\n")
+	var m = Index.create()
+	m.upsert(n.view().clone(), value: 4)
+	print("{try m.get(n.view()) otherwise 0} {n.view() == names.get(0).view()} {n.view().hash() == n.held.hash()}\n")
+	#if arch(wasm32)
+		print("{late(n.view())}\n")
+	#else
+		let p = async late(n.view())
+		print("{await p}\n")
+	#endif
+	let kept = n.view().clone()
+	let seen = n.view()
+	let pair = (n.view().byteLength(), kept)
+	print("{seen.byteLength()} {pair.0} {pair.1}\n")
+	match n.view() 'text'
+		"q" then print("q\n")
+		default then print("other\n")
+	end 'text'
+	own()
+	return 0
+end 'main'
+
+//> ann 1 with text of its own on the heap ann 1 with text of its own on the heap
+//> <bob>
+//> ann 1 with text of its own on the heap!
+//> zero;step 1 in text of its own that lies on the heap;step 2 in text of its own that lies on the heap;step 3 in text of its own that lies on the heap;x! y! x!+y!
+//> 4 false true
+//> 39
+//> 39 39 ann 1 with text of its own on the heap!
+//> other
+//> 2 b! p!! d
+//> b!!!

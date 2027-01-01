@@ -1838,7 +1838,7 @@ error E3197: specs/readonly-element-types/error.a-for-mutates-walks-no-frozen-ar
 
 <!-- test: error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place -->
 ### A `mutates self` method lends nothing frozen out of a lent place
-`inside` returns a field of a frozen record, `element` an element of a frozen array, and `whole` a frozen field, each selected from the place `first` lends.
+`inside` returns a field of a frozen record and `element` an element of a frozen array, each selected from the place `first` lends. `whole` returns a frozen field itself, which is a place like any other: it may be replaced, and nothing in it changed.
 
 ```maxon
 typealias Num = int(0 to 1000)
@@ -1901,6 +1901,7 @@ function main() returns ExitCode
 	var h = Holder.create()
 	h.inside().at = 7
 	h.element().at = 7
+	_ = exchange(h.whole(), value: freeze(Outer.create()))
 	print("{h.item.varFz.word.at}\n")
 	return 0
 end 'main'
@@ -1908,5 +1909,4 @@ end 'main'
 ```maxoncstderr
 error E3926: specs/readonly-element-types/error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place.maxon:46:29: 'inside' lends a place to be changed, and 'self.first().varFz.word' is part of a frozen value, which nothing changes; return a place outside it
 error E3926: specs/readonly-element-types/error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place.maxon:50:27: 'element' lends a place to be changed, and 'self.first().words' is part of a frozen value, which nothing changes; return a place outside it
-error E3926: specs/readonly-element-types/error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place.maxon:54:23: 'whole' lends a place to be changed, and 'self.first().varFz' is part of a frozen value, which nothing changes; return a place outside it
 ```

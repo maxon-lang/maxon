@@ -211,8 +211,10 @@ Every `return` names a place rooted in a `let` or `mutates` parameter or in `sel
 depth, or the result of another such call. A place in a value that the function owns, one made in it or a `consumes`
 parameter itself, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent
 (below). A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may
-change only if the caller may change the receiver and no `return` of the method reaches its place through a `let` field; a
-`mutates self` method whose every `return` lies in `self` lends a place to be changed. A place in any other parameter is
+change only if the caller may change the receiver and no `return` of the method reaches its place through a `let` field. It
+lends a `String` field so as it lends any other, in a generic type and in one that is not: `change(h.name())` changes the
+field that `name()` returns. A frozen value in a `var` field is such a place too: it is replaced whole through a lend, and
+what lies inside it is never changed. A `mutates self` method whose every `return` lies in `self` lends a place to be changed. A place in any other parameter is
 lent only to be read, whatever the parameter's convention, so what lends a place to be changed is a method of the type that
 holds the place. A tuple literal over places of `self`, a cast of a function in `self` and a `try` that gives a value in
 `self` on a failure give what is only read, so a method that lends a place to be changed returns none of them (**E3926**).
@@ -441,8 +443,8 @@ named the place itself:
   returns only to be read, on whatever receiver it is called: a change through it is **E2013**. So does a `mutates self`
   method that lends only to be read, which may return such a place.
 
-The contents of a [frozen value](#frozen-values) selected from a lent place are frozen as well: a change of them is
-**E3197**, and a `mutates self` method that lends to be changed and returns them is **E3926**.
+The contents of a [frozen value](#frozen-values) selected from a lent place are frozen as well: a change of them, by a
+`mutates` binding of a `match` too, is **E3197**, and a `mutates self` method that lends to be changed and returns them is **E3926**.
 
 The caller's place borrows only what the function may return a place of, which the compiler reads from the function's
 body: `s.trim(chars)` borrows `s` and not `chars`, so `chars` may be a temporary, or change while the result is used.
@@ -902,7 +904,8 @@ through it, passing it `mutates` or `consumes`, or calling a `mutates self` or `
 whose message says to change a copy made by `thaw`. That holds where the frozen value is selected from a place that a
 call lends, and a `mutates self` method lends nothing out of its contents (**E3926**). The same holds for its elements,
 however they are reached: a `for mutates` over it, a change through a loop's variable, and a change of what `get`
-lends from it are **E3197**. A `T` where a `frozen with T` is wanted, or the reverse, is
+lends from it are **E3197**. The value itself is replaced like any other, by its name or through a lend, where the field or
+the variable that holds it is a `var`: its other owners keep the old one. A `T` where a `frozen with T` is wanted, or the reverse, is
 **E3005**, as is a conditional or match that joins frozen and fresh data. `clone()` of a frozen value is a `share`, not
 a new value.
 

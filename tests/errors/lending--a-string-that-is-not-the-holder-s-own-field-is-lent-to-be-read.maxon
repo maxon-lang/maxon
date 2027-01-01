@@ -1,0 +1,265 @@
+// A method lends the place of a String field of its own, and a change through it is a change of the holder. What it gives is only
+// read where it is no such field: a literal, a slice, a part of a frozen value, a 'let' field, a fallback, what a 'match' or a
+// loop binds, a parameter's field. So it is on a holder that may not change: a 'let', a constant, a temporary, a loop's
+// variable, a frozen value, a capture. A change while another borrow of the holder is used is refused, in a plain and a generic record.
+typealias Names = Array with String
+
+type Words
+	export var first as String
+
+	static function make(first String) returns Self
+		return Self{first: first.clone()}
+	end 'make'
+end 'Words'
+
+typealias Text = frozen with Words
+
+union Case
+	text(t String)
+	both(a String, b String)
+	nothing
+end 'Case'
+
+type Src
+	export var held as String
+	export let fixed as String
+	export var fz as Text
+	export var names as Names
+	export var of as Case
+
+	static function make() returns Self
+		return Self{held: "held", fixed: "fixed", fz: freeze(Words.make("frozen")), names: ["a", "b"] as Names, of: Case.text("t")}
+	end 'make'
+
+	function literal() returns borrowed String
+		return "lit"
+	end 'literal'
+
+	function slice() returns borrowed String
+		return held.sliceBytes(0, endPos: 1)
+	end 'slice'
+
+	function trim() returns borrowed String
+		return held.trim()
+	end 'trim'
+
+	function infrozen() returns borrowed String
+		return fz.first
+	end 'infrozen'
+
+	function letfield() returns borrowed String
+		return fixed
+	end 'letfield'
+
+	function branch() returns borrowed String
+		return held if names.count() > 0 else "lit"
+	end 'branch'
+
+	function trylit() returns borrowed String
+		return try names.get(0) otherwise "lit"
+	end 'trylit'
+
+	function binding() returns borrowed String
+		match of 'k'
+			text(t) then return t
+			default panic("none")
+		end 'k'
+	end 'binding'
+
+	function local() returns borrowed String
+		let s = self.own()
+		return s
+	end 'local'
+
+	function loopvar() returns borrowed String
+		for n in names 'n'
+			return n
+		end 'n'
+		panic("none")
+	end 'loopvar'
+
+	function sliceoflent() returns borrowed String
+		return self.own().trim()
+	end 'sliceoflent'
+
+	function infrozenlent() returns borrowed String
+		return self.fzview().first
+	end 'infrozenlent'
+
+	function chainlet() returns borrowed String
+		return self.letfield()
+	end 'chainlet'
+
+	function own() returns borrowed String
+		return held
+	end 'own'
+
+	function param(other Self) returns borrowed String
+		return other.held
+	end 'param'
+
+	function fzview() returns borrowed Text
+		return fz
+	end 'fzview'
+
+	function asText() returns borrowed Words
+		return fz
+	end 'asText'
+end 'Src'
+
+function change(mutates s String)
+	s = "changed"
+end 'change'
+
+type Box uses T
+	export var held as T
+	export let fixed as T
+
+	static function make(consumes held T, consumes fixed T) returns Self
+		return Self{held: held, fixed: fixed}
+	end 'make'
+
+	function own() returns borrowed T
+		return held
+	end 'own'
+
+	function letfield() returns borrowed T
+		return fixed
+	end 'letfield'
+end 'Box'
+
+typealias TextBox = Box with String
+
+typealias FrozenBox = Box with Text
+
+type Kept
+	export var text as String
+
+	static function create(consumes text String) returns Self
+		return Self{text: text}
+	end 'create'
+
+	function own() returns borrowed String
+		return text
+	end 'own'
+end 'Kept'
+
+let constant = Kept.create("kept")
+
+function swap(mutates t Text)
+	t = freeze(Words.make("y"))
+end 'swap'
+
+function held(s Src)
+	change(s.own())
+end 'held'
+
+function beside(text String, other String) returns String
+	return "{text}{other}"
+end 'beside'
+
+function swapped(mutates h Src) returns String
+	change(h.own())
+	return h.held.clone()
+end 'swapped'
+
+function readOnly(s TextBox)
+	change(s.own())
+end 'readOnly'
+
+function generic()
+	var h = TextBox.make("held", fixed: "fixed")
+	let still = TextBox.make("held", fixed: "fixed")
+	change(h.letfield())
+	change(still.own())
+	change(TextBox.make("held", fixed: "fixed").own())
+	let lends = h.own()
+	change(h.own())
+	print(lends)
+	var fz = FrozenBox.make(freeze(Words.make("a")), fixed: freeze(Words.make("b")))
+	fz.own().first = "x"
+	swap(fz.letfield())
+	let inside = fz.own()
+	swap(fz.own())
+	print(inside.first)
+	let f = function() gives change(h.own())
+	f()
+end 'generic'
+
+function main() returns ExitCode
+	var h = Src.make()
+	let still = Src.make()
+	var hs = [Src.make()]
+	change(h.literal())
+	change(h.slice())
+	change(h.trim())
+	change(h.infrozen())
+	change(h.letfield())
+	change(h.branch())
+	change(h.trylit())
+	change(h.binding())
+	change(h.local())
+	change(h.loopvar())
+	change(h.sliceoflent())
+	change(h.infrozenlent())
+	change(h.chainlet())
+	change(h.param(still))
+	change(still.own())
+	change(constant.own())
+	change(Src.make().own())
+	h.asText().first = "x"
+	h.fzview().first = "x"
+	for x in hs 'x'
+		change(x.own())
+	end 'x'
+	var frozen = freeze(Src.make())
+	change(frozen.own())
+	let lends = h.own()
+	change(h.own())
+	print(lends)
+	let inside = h.infrozenlent()
+	swap(h.fzview())
+	print(inside)
+	let beside = "{h.own()}{beside(h.own(), other: swapped(h))}"
+	print(beside)
+	let f = function() gives change(h.own())
+	f()
+	generic()
+	return 0
+end 'main'
+
+// expect-error: E2013 at 154:11 containing 'own' lends with the access its caller has to 's', which may only be read here, so what it gives cannot be
+// expect-error: E2013 at 167:11 containing 'own' lends with the access its caller has to 's', which may only be read here, so what it gives cannot be
+// expect-error: E2013 at 173:11 containing 'letfield' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 174:15 containing 'own' lends with the access its caller has to 'still', which may only be read here, so what it gives cannot
+// expect-error: E2013 at 175:46 containing 'own' lends with the access its caller has to 'TextBox.make("held", fixed: "fixed")', which may only be read
+// expect-error: E3186 at 177:11 containing 'h' is lent to 'lends', which is still used at line 178, so 'h' cannot be changed or moved here
+// expect-error: E3197 at 180:2 containing 'fz.own().first' is part of a frozen value, whose contents are immutable and shared with its other owners
+// expect-error: E2013 at 181:10 containing 'letfield' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E3186 at 183:10 containing 'fz' is lent to 'inside', which is still used at line 184, so 'fz' cannot be changed or moved here
+// expect-error: E3210 at 185:36 containing function value for 'fn()' writes data it captured, but 'fn()' does not declare `mutates captures`
+// expect-error: E2013 at 193:11 containing 'literal' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 194:11 containing 'slice' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'
+// expect-error: E2013 at 195:11 containing 'trim' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'
+// expect-error: E2013 at 196:11 containing 'infrozen' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 197:11 containing 'letfield' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 198:11 containing 'branch' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'
+// expect-error: E2013 at 199:11 containing 'trylit' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'
+// expect-error: E2013 at 200:11 containing 'binding' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 201:11 containing 'local' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'
+// expect-error: E2013 at 202:11 containing 'loopvar' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 203:11 containing 'sliceoflent' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates'
+// expect-error: E2013 at 204:11 containing 'infrozenlent' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates'
+// expect-error: E2013 at 205:11 containing 'chainlet' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 206:11 containing 'param' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'
+// expect-error: E2013 at 207:15 containing 'own' lends with the access its caller has to 'still', which may only be read here, so what it gives cannot
+// expect-error: E2013 at 208:18 containing 'own' lends with the access its caller has to 'constant', which may only be read here, so what it gives
+// expect-error: E2013 at 209:20 containing 'own' lends with the access its caller has to 'Src.make()', which may only be read here, so what it gives
+// expect-error: E2013 at 210:2 containing 'asText' returns a borrowed place to be read, so what it gives cannot be assigned
+// expect-error: E3197 at 211:2 containing 'h.fzview().first' is part of a frozen value, whose contents are immutable and shared with its other owners
+// expect-error: E2013 at 213:12 containing 'own' lends with the access its caller has to 'x', which may only be read here, so what it gives cannot be
+// expect-error: E3197 at 216:16 containing 'own' lends from 'frozen', whose contents are those of a frozen value, immutable and shared with its other
+// expect-error: E3186 at 218:11 containing 'h' is lent to 'lends', which is still used at line 219, so 'h' cannot be changed or moved here
+// expect-error: E3186 at 221:9 containing 'h' is lent to 'inside', which is still used at line 222, so 'h' cannot be changed or moved here
+// expect-error: E3186 at 223:57 containing 'h' is borrowed by the part 'h' of an enclosing string, which holds it until the string is joined after its
+// expect-error: E3210 at 225:36 containing function value for 'fn()' writes data it captured, but 'fn()' does not declare `mutates captures`

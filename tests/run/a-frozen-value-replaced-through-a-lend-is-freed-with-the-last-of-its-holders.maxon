@@ -1,0 +1,75 @@
+// A frozen value replaced through a lend ends with the last of its holders: after a hundred replacements the boxes that live are
+// those of the one value the record holds, and another holder's value is as it was.
+// native-only: heapCounts
+type Words
+	export var first as String
+
+	static function make(first String) returns Self
+		return Self{first: "{first} in text of its own that lies on the heap {1}"}
+	end 'make'
+end 'Words'
+
+typealias Text = frozen with Words
+
+type Plain
+	export var held as Text
+
+	static function make(consumes held Text) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed Text
+		return held
+	end 'view'
+end 'Plain'
+
+type Box uses T
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed T
+		return held
+	end 'view'
+end 'Box'
+
+typealias Boxed = Box with Text
+
+function change(mutates place Text, n Count)
+	place = freeze(Words.make("{n}"))
+end 'change'
+
+function replacedInPlain()
+	let other = freeze(Words.make("other"))
+	var h = Plain.make(freeze(Words.make("first")))
+	let before = HeapStats.allocationsLive()
+	change(h.view(), n: 100)
+	_ = exchange(h.view(), value: other.clone())
+	for i in 0 upto 100 'many'
+		change(h.view(), n: i)
+	end 'many'
+	print("{try HeapStats.allocationsLive() - before otherwise panic("fewer boxes than before")} more, {other.first}, {h.held.first}\n")
+end 'replacedInPlain'
+
+function replacedInBox()
+	let other = freeze(Words.make("other"))
+	var h = Boxed.make(freeze(Words.make("first")))
+	let before = HeapStats.allocationsLive()
+	change(h.view(), n: 100)
+	_ = exchange(h.view(), value: other.clone())
+	for i in 0 upto 100 'many'
+		change(h.view(), n: i)
+	end 'many'
+	print("{try HeapStats.allocationsLive() - before otherwise panic("fewer boxes than before")} more, {other.first}, {h.held.first}\n")
+end 'replacedInBox'
+
+function main() returns ExitCode
+	replacedInPlain()
+	replacedInBox()
+	return 0
+end 'main'
+
+//> 0 more, other in text of its own that lies on the heap 1, 99 in text of its own that lies on the heap 1
+//> 0 more, other in text of its own that lies on the heap 1, 99 in text of its own that lies on the heap 1

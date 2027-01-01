@@ -10252,7 +10252,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   changes, frees or moves what was lent, and reads through the borrow after it, printing a digest of every byte or element read, so that a stale native read shows in the
   output. The doors of a method that lends a place (`maxon-bin/dev/fuzz/lends.maxon`) compose a case from what is lent, where it
   lies (a `let` field on the way among them), how the caller reaches the method and how the method lends it, and then use it: read it,
-  write through it, change a `let` field or frozen contents selected from it, pass it
+  write through it, twice in turn for a `String` made long and short, a number beside an empty case and a frozen value, change a `let` field or frozen contents selected from it, pass it
   beside another argument, hold it across a change, give it to a coroutine or a closure, take it from the await of a coroutine
   whose function lends it, lend one of two by a `try`, walk it,
   change what a test or a push proved, or store a key into the record that owns its table, by its name or through a lend that hides it.

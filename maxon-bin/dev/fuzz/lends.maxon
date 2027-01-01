@@ -17,6 +17,9 @@ enum LentWord
 	real
 	flag
 	hue
+	// slot is a number of a word beside an empty case, held as two words, and fixed a frozen record, which is replaced whole alone.
+	slot
+	fixed
 	// position is an index of an array, and nodes a table, which the proven door alone lends.
 	position
 	nodes
@@ -150,7 +153,7 @@ type LentDraw
 	var recast as bool
 
 	static function draw(mutates rng Rand) returns LentDraw
-		let words = [LentWord.text, LentWord.pair, LentWord.tuple, LentWord.tag, LentWord.level, LentWord.spot, LentWord.real, LentWord.flag, LentWord.hue]
+		let words = [LentWord.text, LentWord.pair, LentWord.tuple, LentWord.tag, LentWord.level, LentWord.spot, LentWord.real, LentWord.flag, LentWord.hue, LentWord.slot, LentWord.fixed]
 		let word = try words.get(rng.pick(words.count())) otherwise panic("fuzz: a draw past the lent words")
 		let listed = rng.pick(lentOneIn) == 0
 		let places = LentPlace.allCases
@@ -247,12 +250,6 @@ type LentDraw
 		end 'seal'
 	end 'crossesLet'
 
-	// readOnlyText is whether what the caller's method gives is a String, which a method with a 'let' receiver gives as a view
-	// of its bytes.
-	function readOnlyText() returns bool
-		return word == LentWord.text and not listed and (not self.tailed() or seal == LentSeal.forwarded)
-	end 'readOnlyText'
-
 	// changes is whether the type that owns the place declares a change of it: a view's has none, and no method can assign a
 	// place through a let field.
 	function changes() returns bool
@@ -261,12 +258,11 @@ type LentDraw
 
 	// writable is whether the caller may change the place through the lend: the receiver may change, and the method lends the
 	// place itself, as its own type, through no let field. A requirement whose receiver is 'let' lends only to be read, whoever
-	// calls it, and so does a method with such a receiver whose result is a String, a view of its bytes: a generic type's is
-	// its parameter, at every instance.
+	// calls it.
 	function writable() returns bool
 		if fixed or converts > 0 or place == LentPlace.view or self.crossesLet() then return false
 		if mutating then return true
-		return not self.abstract() and reach != LentReach.boundRack and (not self.readOnlyText() or self.genericShelf())
+		return not self.abstract() and reach != LentReach.boundRack
 	end 'writable'
 
 	// settleSeal makes the draw one that its seal can be written for.
@@ -317,7 +313,7 @@ type LentDraw
 	function settleWritable(mutates self)
 		fixed = false
 		converts = 0
-		if place == LentPlace.view or (place == LentPlace.cursor and (self.abstract() or self.readOnlyText())) then place = LentPlace.element
+		if place == LentPlace.view or (place == LentPlace.cursor and self.abstract()) then place = LentPlace.element
 		self.settle()
 		if not self.writable() then mutating = true
 	end 'settleWritable'
@@ -331,11 +327,14 @@ function convertible(word LentWord) returns bool
 end 'convertible'
 
 function managedWord(word LentWord) returns bool
-	return word == LentWord.text or partWords.contains(word) or word == LentWord.nodes
+	return word == LentWord.text or word == LentWord.slot or word == LentWord.fixed or partWords.contains(word) or word == LentWord.nodes
 end 'managedWord'
 
-// partWords are the words whose value is a record or a tuple: a part of one is changed where it lies, and no string holds one.
+// partWords are the words whose value is a record or a tuple: a part of one is changed where it lies.
 let partWords = [LentWord.pair, LentWord.tuple]
+
+// unspokenWords are the words that no string holds.
+let unspokenWords = [LentWord.pair, LentWord.tuple, LentWord.slot, LentWord.fixed]
 
 // Lending is a case's lender: its draw, and the number that names what the case declares.
 type Lending
@@ -433,6 +432,8 @@ function wordType(word LentWord) returns String
 		real gives "Real"
 		flag gives "bool"
 		hue gives "Hue"
+		slot gives "Slot"
+		fixed gives "Fixed"
 		position gives "ElementIndex"
 		nodes gives "Nodes"
 	end 'word'
@@ -469,6 +470,8 @@ function wordValue(word LentWord, k Count) returns String
 		real gives "{k}.5"
 		flag gives kwTrue if k mod 2 == 0 else kwFalse
 		hue gives "Hue.{hueName(k mod 4)}"
+		slot gives "Slot.vacant" if k mod 4 == 0 else "Slot.of({k}000000000007)"
+		fixed gives "{kwFreeze}(Pair.make({k}))"
 		position gives "0"
 		nodes gives "nodesOf({k})"
 	end 'word'
@@ -510,7 +513,9 @@ end 'cellValues'
 function wordRead(word LentWord, e String) returns String
 	return match word 'word'
 		text gives "digestText({e})"
-		pair gives "digestText({e}.left)"
+		pair or
+		fixed gives "digestText({e}.left)"
+		slot gives "slotRead({e})"
 		tuple gives "duoRead({e})"
 		tag or
 		level or
@@ -956,19 +961,21 @@ function lentWrites(l Lending, place String, k Count, form Count) returns String
 	if form == 2 'exchanged'
 		let exchanged = "exchange({place}, value: {value})"
 		if l.d.managed() then return "_ = {exchanged}"
-		return printed(exchanged)
+		return printed(wordRead(l.d.word, e: exchanged))
 	end 'exchanged'
 	if form >= wholeWriteForms and l.d.listed 'listed'
 		if form != wholeWriteForms then return "{place}.clear()"
 		return "{place}.push({rowValue(l, k: k) if l.d.deep else wordValue(l.d.word, k: k)})"
 	end 'listed'
-	if form >= wholeWriteForms and partWords.contains(l.d.word) then return partWritten(l.d.word, place: place, k: k, form: form)
+	if writesPart(l.d.word, form: form) then return partWritten(l.d.word, place: place, k: k, form: form)
 	return "put({place}, to: {value})"
 end 'lentWrites'
 
-// partWritten is the statement that changes a part of the record or the tuple at place: its String, or a tuple's number.
+// partWritten is the statement that changes a part of the record or the tuple at place, its String or a tuple's number, or that
+// makes the String at place longer, or so short that its words hold it.
 function partWritten(word LentWord, place String, k Count, form Count) returns String
 	let first = form == wholeWriteForms
+	if word == LentWord.text then return "stretch({place})" if first else "shrink({place})"
 	if word == LentWord.tuple then return "{place}.0 = {made("left {k}")}" if first else "{place}.1 = {k}9"
 	return "{place}.left = {made("left {k}")}" if first else "grow({place}.left)"
 end 'partWritten'
@@ -1097,8 +1104,8 @@ end 'lendConvertedCase'
 
 // lendWrittenCase writes through a lend and reads the place back, through the lend and where it lies. It is E2013 where the
 // caller may only read the receiver, and where the method lends no place that the caller could write. Calmed, the receiver may
-// change and the method lends the place to be changed.
-function lendWrittenCase(lent LentDraw, number Count, calm bool) returns CaseText
+// change and the method lends the place to be changed. Where twice, a second write follows the first and its read.
+function lendWrittenCase(lent LentDraw, number Count, calm bool, twice bool = false) returns CaseText
 	var s = lent.clone()
 	s.converts = 0
 	s.settle()
@@ -1106,7 +1113,8 @@ function lendWrittenCase(lent LentDraw, number Count, calm bool) returns CaseTex
 	if ruled and calm then s.settleWritable()
 	let l = Lending.make(s, number: number)
 	let read = lentReads(l, e: lend(l, root: "s"))
-	let lines = joined(joined(read, after: writtenAndHeld(l, k: changedValue, form: s.write)), after: read)
+	var lines = joined(joined(read, after: writtenAndHeld(l, k: changedValue, form: s.write)), after: read)
+	if twice then lines = joined(joined(lines, after: [lentWrites(l, place: selection(l, root: "s"), k: laterValue, form: secondWrite(s.write))]), after: read)
 	return staged(l, use: LendUse.coded(lines, facts: "written through", ruled: ruled, breaks: false, code: diag.errAssignToImmutable))
 end 'lendWrittenCase'
 
@@ -1123,6 +1131,29 @@ function tupleDrawn(lent LentDraw) returns LentDraw
 	if reach mod 4 != 0 then s.reach = LentReach.generic if reach < 4 else LentReach.genericChain
 	return s
 end 'tupleDrawn'
+
+// secondWrite is the form of a second write after one of the form first: a String made short is made longer again, and one made
+// longer is made short.
+function secondWrite(first Count) returns Count
+	if first < wholeWriteForms then return lentWriteForms - 1
+	return wholeWriteForms if first > wholeWriteForms else lentWriteForms - 1
+end 'secondWrite'
+
+// textDrawn is lent as a draw of writes of what two words hold or what is replaced whole alone, a String mostly, lent mostly by a
+// let receiver that the caller names by its type: a place that such a method lends as it lends any other, which a place held as
+// two words or frozen must not differ in.
+function textDrawn(lent LentDraw) returns LentDraw
+	var s = lent.clone()
+	let kind = s.formOf(4)
+	s.word = LentWord.slot if kind == 0 else LentWord.fixed if kind == 1 else LentWord.text
+	s.listed = false
+	// Which of the reaches that name the type it is, where the draw names none, from the rest of the form.
+	let reach = s.formAfter(4, count: 9)
+	let named = [LentReach.direct, LentReach.declared, LentReach.extended, LentReach.innerFirst, LentReach.outerFirst, LentReach.rackAfter, LentReach.rackBefore, LentReach.generic, LentReach.genericChain]
+	if s.abstract() or s.reach == LentReach.boundRack then s.reach = try named.get(reach) otherwise panic("fuzz: a form past the named reaches")
+	if reach mod 3 != 0 then s.mutating = false
+	return s
+end 'textDrawn'
 
 // SealedUse is what a case does with what a seal makes read-only: writes it, writes an element of the array it is, assigns the
 // field selected from a lend, or only reads it.
@@ -1266,7 +1297,7 @@ function lendHeldCase(d CaseDraw, number Count, calm bool) returns CaseText
 	var s = d.lent.clone()
 	let holds = HeldBy.allCases
 	var by = try holds.get(s.formOf(holds.count())) otherwise panic("fuzz: a form past what holds a lend")
-	if by == HeldBy.part and (s.listed or partWords.contains(s.word)) then by = HeldBy.argument
+	if by == HeldBy.part and (s.listed or unspokenWords.contains(s.word)) then by = HeldBy.argument
 	if d.changes or by == HeldBy.argument or by == HeldBy.part then s.fixed = false
 	s.settle()
 	if s.place == LentPlace.view then return lendViewCase(Lending.make(s, number: number), d: d, calm: calm)
@@ -1722,13 +1753,19 @@ end 'lendWalkedCase'
 function elementWritten(d LentDraw) returns String
 	let value = wordValue(d.word, k: laterValue)
 	if d.write == 1 then return "put(x, to: {value})"
-	if writesPart(d) then return partWritten(d.word, place: "x", k: laterValue, form: d.write)
+	if writesPart(d.word, form: d.write) then return partWritten(d.word, place: "x", k: laterValue, form: d.write)
 	return "x = {value}"
 end 'elementWritten'
 
-function writesPart(d LentDraw) returns bool
-	return d.write >= wholeWriteForms and partWords.contains(d.word)
+// writesPart is whether a write of the form is one that partWritten writes, and changesPart whether the draw's write leaves the
+// rest of what the place holds.
+function writesPart(word LentWord, form Count) returns bool
+	return form >= wholeWriteForms and (word == LentWord.text or partWords.contains(word))
 end 'writesPart'
+
+function changesPart(d LentDraw) returns bool
+	return d.write >= wholeWriteForms and partWords.contains(d.word)
+end 'changesPart'
 
 function walkChanged(a WalkedArray, readsAfter bool, calm bool) returns LendUse
 	let change = a.l.d.change
@@ -1764,7 +1801,7 @@ function walkBesideLet(a WalkedArray, d CaseDraw, calm bool) returns LendUse
 	if d.changes then body.push(a.write.clone())
 	if d.readsAfter then body.push(held)
 	let ruled = managed and d.changes and d.readsAfter
-	return LendUse.held(a.loop(true, body: body), facts: "to be changed beside a let of the first{writtenText(d.changes, what: "change of the variable")}{writtenText(d.readsAfter, what: "read of the let after it")}", ruled: ruled, breaks: ruled and not writesPart(a.l.d))
+	return LendUse.held(a.loop(true, body: body), facts: "to be changed beside a let of the first{writtenText(d.changes, what: "change of the variable")}{writtenText(d.readsAfter, what: "read of the let after it")}", ruled: ruled, breaks: ruled and not changesPart(a.l.d))
 end 'walkBesideLet'
 
 // walkBesideCoroutine changes the variable before the await of a coroutine that reads the array: the field itself, which

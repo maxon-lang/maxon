@@ -4173,8 +4173,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-optional-number-of-a-word-lent-from-a-field-is-to-be-read -->
-A method with a `let` receiver that returns a `borrowed` union held as two words lends it to be read, as it lends a `String`: what it gives cannot be changed. The caller changes the field itself, or the method is declared `mutates self`.
+<!-- test: an-optional-number-of-a-word-lent-from-a-field-is-changed-there -->
+A method with a `let` receiver that returns a `borrowed` union held as two words lends its place, as it lends any other field: where the caller may change the holder, what it gives is changed in the field.
 ```maxon
 typealias Number = int(0 to u64.max)
 
@@ -4188,6 +4188,13 @@ union Slot
 			vacant then break
 		end 'kind'
 	end 'bump'
+
+	function text() returns String
+		return match self 'kind'
+			filled(n) gives "{n}"
+			vacant gives "vacant"
+		end 'kind'
+	end 'text'
 end 'Slot'
 
 type Holder
@@ -4205,21 +4212,32 @@ end 'Holder'
 function main() returns ExitCode
 	var h = Holder.make()
 	h.view().bump()
+	print("{h.slot.text()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2013: <fragment>:30:4: 'view' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'self'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = view(...).clone()'
+```stdout
+7
+```
+```exitcode
+0
 ```
 
-<!-- test: error.an-optional-number-of-a-word-lent-to-be-read-is-not-matched-to-be-changed -->
-A `match` that changes the payload changes what it matches, so what such a method gives is not matched with a `mutates` binding.
+<!-- test: an-optional-number-of-a-word-lent-from-a-field-is-matched-to-be-changed -->
+A `match` of what such a method gives lends the payload to a `mutates` binding.
 ```maxon
 typealias Number = int(0 to u64.max)
 
 union Slot
 	filled(n Number)
 	vacant
+
+	function text() returns String
+		return match self 'kind'
+			filled(n) gives "{n}"
+			vacant gives "vacant"
+		end 'kind'
+	end 'text'
 end 'Slot'
 
 type Holder
@@ -4240,14 +4258,18 @@ function main() returns ExitCode
 		filled(mutates n) then n = 7
 		vacant then break
 	end 'kind'
+	print("{h.slot.text()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2013: <fragment>:24:10: 'view' returns a borrowed place to be read, so what it gives cannot be lent to a 'mutates' binding, which changes its payload; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = view(...).clone()'
+```stdout
+7
+```
+```exitcode
+0
 ```
 
-<!-- test: error.an-optional-number-of-a-word-lent-through-a-lent-record-is-to-be-read -->
+<!-- test: an-optional-number-of-a-word-lent-through-a-lent-record-is-changed-there -->
 So it is where the record that lends it is itself lent by another.
 ```maxon
 typealias Number = int(0 to u64.max)
@@ -4255,6 +4277,13 @@ typealias Number = int(0 to u64.max)
 union Slot
 	filled(n Number)
 	vacant
+
+	function text() returns String
+		return match self 'kind'
+			filled(n) gives "{n}"
+			vacant gives "vacant"
+		end 'kind'
+	end 'text'
 end 'Slot'
 
 type Holder
@@ -4288,11 +4317,54 @@ end 'clear'
 function main() returns ExitCode
 	var outer = Outer.make()
 	clear(outer.holder().view())
+	print("{outer.inner.slot.text()}\n")
+	return 0
+end 'main'
+```
+```stdout
+vacant
+```
+```exitcode
+0
+```
+
+<!-- test: error.an-optional-number-of-a-word-lent-from-a-let-is-to-be-read -->
+What a `let` holder lends is only read.
+```maxon
+typealias Number = int(0 to u64.max)
+
+union Slot
+	filled(n Number)
+	vacant
+
+	function bump(mutates self)
+		match self 'kind'
+			filled(mutates n) then n = 7
+			vacant then break
+		end 'kind'
+	end 'bump'
+end 'Slot'
+
+type Holder
+	export var slot as Slot
+
+	static function make() returns Self
+		return Self{slot: Slot.filled(1)}
+	end 'make'
+
+	function view() returns borrowed Slot
+		return slot
+	end 'view'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = Holder.make()
+	h.view().bump()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:39:23: 'view' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'slot'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = view(...).clone()'
+error E2013: specs/union-unboxed/error.an-optional-number-of-a-word-lent-from-a-let-is-to-be-read.maxon:30:4: 'view' lends with the access its caller has to 'h', which may only be read here, so what it gives cannot be passed to the 'mutates' parameter 'self'; call it on a 'var' or a 'mutates' parameter to change what it lends
 ```
 
 <!-- test: an-optional-number-of-a-word-is-changed-in-its-field-or-lent-by-a-mutating-method -->

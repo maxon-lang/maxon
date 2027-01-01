@@ -1507,11 +1507,10 @@ end 'rootsInMarker'
 // refusedLentPlace refuses the return, to be changed, of the place text, which e names, or selects from what the call
 // lender lends (0: what no call lends), along path: a place that is part of a frozen value, reported at frozenSite, or lies
 // in a let field, reported at site. It says whether it did. A call's own result is judged where the called function returns
-// it, so only what is selected from it is judged here.
+// it, so only what is selected from it, or taken from it past a local, is judged here.
 function refusedLentPlace(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, path AccessPath, text String, lender ast.NodeID, site diag.U32, frozenSite diag.U32, walk LentWalk) returns bool
-	if path.steps.count() == 0 then return false
 	let unmarked = " and drop 'mutates'" if lendsThroughMarker(o, p: p, ms: ms, walk: walk, path: path, lender: lender) else ""
-	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) 'frozen'
+	if liesInFrozen(o, p: p, ms: ms, e: e, path: path, walk: walk) 'frozen'
 		let advice = ", or take 'self' as a let{unmarked} to lend it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: lender) else ""
 		refuseReturn(o, p: p, walk: walk, site: frozenSite, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it{advice}")
 		return true
@@ -1588,9 +1587,11 @@ function requireValueInPlace(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 	fail(o, p: p, site: site, code: diag.errUnsupported, msg: diag.selfLentToChange(fnName, typeName: nameOfType(p, ms: ms, t: root.ty)))
 end 'requireValueInPlace'
 
-// liesInFrozen is whether the place e, whose path is path, is a frozen value or lies in the contents of one.
-function liesInFrozen(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, path AccessPath) returns bool
-	return path.crossesFrozen() or ast.typeKind(ms.types, reads: p.types, t: ownType(o, node: e)) == ast.TypeKind.builtinFrozen
+// liesInFrozen is whether what the walk returns lies in the contents of a frozen value, e being the place, along path, that it
+// has come to. The value itself is a place like any other, so one that is returned whole does not. What a local past the
+// returned one stands for holds what is returned, in its contents where it is frozen.
+function liesInFrozen(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, path AccessPath, walk LentWalk) returns bool
+	return path.crossesFrozen() or walk.via.isThrough() and ast.typeKind(ms.types, reads: p.types, t: ownType(o, node: e)) == ast.TypeKind.builtinFrozen
 end 'liesInFrozen'
 
 // givesOutsideSelf is what a refusal says that a return of a method declared to lend to be changed does, which so lends only to be
@@ -2017,9 +2018,11 @@ end 'LendWords'
 // (changesProjection). The change is one made through the variable, so what holds the place is stale from there, and not
 // from here.
 function requireLendable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, words LendWords, e ast.NodeID, path AccessPath, site diag.U32, s OwnState)
-	// Before the lend's own verdict, which says nothing of the contents of the place it gives.
-	if lentCrossesFrozen(o, path: path) 'frozen'
-		let source = pathText(o, p: p, ms: ms, path: path) if path.isPlace() else exprText(ms.tree(), e: e)
+	// Before the lend's own verdict, which says nothing of the contents of the place it gives. A match gives the path of what the
+	// call lends from, which says nothing of them either.
+	let given = lendingPath(o, p: p, ms: ms, e: e)
+	if given.crossesFrozen() or lentCrossesFrozen(o, path: path) 'frozen'
+		let source = exprText(ms.tree(), e: e) if given.crossesFrozen() and not given.isPlace() else pathText(o, p: p, ms: ms, path: path)
 		fail(o, p: p, site: site, code: diag.errFrozenChange, msg: "{words.frozenBefore} '{source}' {words.frozenAfter}")
 		return
 	end 'frozen'

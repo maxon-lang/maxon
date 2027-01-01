@@ -70,13 +70,6 @@ release's version as its heading when the release is cut.
   as before, and what a program reads and writes with the library's calls has the same bytes: neither needs a change.
   A program that counts on a `sizeof` of 8 for a union of 16 bytes, or on the size of a record or an array that holds
   one, takes the size from `sizeof`.
-- A method that returns `borrowed` a field and does not say `mutates self` lends it to be read, also where the field is a
-  union of 16 bytes (a `float`, a `bits(64)` or an integer as wide as `int(0 to u64.max)` beside an empty case), as where it
-  is a `String`. 0.8.0 let a caller change such a union through the lent place; everything that changes what the method
-  gives is now `E2013`: a mutating method on it (`holder.view().bump()`), passing it to a `mutates` parameter
-  (`change(holder.view())`), a `match` of it with a `mutates` binding (`match holder.view()`), and the same where the
-  record is itself lent (`change(outer.holder().view())`).
-  Fix: change the field itself (`holder.slot.bump()`, `change(holder.slot)`), or write the method as `view(mutates self)`.
 
 #### Closures
 
@@ -481,6 +474,10 @@ a program can hold hundreds of thousands of them, and several faults that gave w
 
 #### Ownership and borrowing
 
+- A `match` of a frozen value that a call lends binds no payload `mutates`: it is `E3197`, as it is on a variable that holds
+  the value. With `view() returns borrowed T` in a generic type and an instance over `frozen with Shape`, 0.8.0 compiled
+  `match h.view()` with a `circle(mutates c)` binding, and the arm read and wrote other memory than the payload's.
+  Fix: change a copy, `var c = thaw(h.view())`, and put `freeze(c)` in its place.
 - A promise whose call is given an interface value that another call lends (`async show(petOf(dog))`) stays in its scope
   also where `dog` is a constant (`E3212`), where 0.7.0 allowed it to escape.
   Fix: pass a `.clone()` to hand the promise on.

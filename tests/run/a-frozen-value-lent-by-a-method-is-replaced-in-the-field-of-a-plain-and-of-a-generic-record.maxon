@@ -1,0 +1,242 @@
+// A frozen value in a 'var' field is a place like any other: a method lends it, in a record that is generic and in one that is
+// not, and what replaces it whole there replaces the field. Another holder of the old value still reads it, and it is freed once,
+// when the last of its holders ends.
+type Words
+	export var first as String
+
+	static function make(first String) returns Self
+		return Self{first: "{first} in text of its own that lies on the heap {1}"}
+	end 'make'
+end 'Words'
+
+typealias Text = frozen with Words
+
+typealias Depth = int(0 to 100)
+
+// Lends and Opens are met by both records.
+interface Lends uses E
+	function view() returns borrowed E
+end 'Lends'
+
+interface Opens uses E
+	function open(mutates self) returns borrowed E
+end 'Opens'
+
+type Plain implements Lends with Text, Opens with Text
+	export var held as Text
+
+	static function make(consumes held Text) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed Text
+		return held
+	end 'view'
+
+	function again() returns borrowed Text
+		return self.view()
+	end 'again'
+
+	function deep(n Depth) returns borrowed Text
+		if n > 0 then return self.deep(n - 1)
+		return self.held
+	end 'deep'
+
+	function open(mutates self) returns borrowed Text
+		return self.view()
+	end 'open'
+end 'Plain'
+
+type Box uses T implements Lends with T, Opens with T where T implements Droppable
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function view() returns borrowed T
+		return held
+	end 'view'
+
+	function again() returns borrowed T
+		return self.view()
+	end 'again'
+
+	function deep(n Depth) returns borrowed T
+		if n > 0 then return self.deep(n - 1)
+		return self.held
+	end 'deep'
+
+	function open(mutates self) returns borrowed T
+		return self.view()
+	end 'open'
+end 'Box'
+
+type Around
+	export var inside as Plain
+
+	static function make(consumes inside Plain) returns Self
+		return Self{inside: inside}
+	end 'make'
+
+	function box() returns borrowed Plain
+		return inside
+	end 'box'
+
+	function far() returns borrowed Text
+		return inside.again()
+	end 'far'
+end 'Around'
+
+type Wrap uses T where T implements Droppable
+	export var inside as Box with T
+
+	static function make(consumes inside Box with T) returns Self
+		return Self{inside: inside}
+	end 'make'
+
+	function box() returns borrowed Box with T
+		return inside
+	end 'box'
+
+	function far() returns borrowed T
+		return inside.again()
+	end 'far'
+end 'Wrap'
+
+typealias Boxed = Box with Text
+
+typealias Wrapped = Wrap with Text
+
+typealias AnyLends = Lends with Text
+
+typealias AnyOpens = Opens with Text
+
+function change(mutates place Text, consumes to Text)
+	place = to
+end 'change'
+
+function made(first String) returns Text
+	return freeze(Words.make(first))
+end 'made'
+
+function shown(text Text) returns String
+	return text.first.sliceBytes(0, endPos: 1).clone()
+end 'shown'
+
+function put(mutates place T, consumes value T) uses T where T implements Droppable
+	place = value
+end 'put'
+
+function throughBound(mutates from T, consumes value Text) uses T where T implements Opens with Text
+	change(from.open(), to: value)
+end 'throughBound'
+
+function throughValue(mutates from AnyOpens, consumes value Text)
+	change(from.open(), to: value)
+end 'throughValue'
+
+function readThrough(from AnyLends) returns String
+	return shown(from.view())
+end 'readThrough'
+
+function inGeneric(mutates from Box with T, consumes value T) uses T where T implements Droppable
+	put(from.again(), value: value)
+end 'inGeneric'
+
+function plain()
+	var h = Plain.make(made("a"))
+	change(h.view(), to: made("b"))
+	print("{shown(h.held)}|")
+	put(h.again(), value: made("c"))
+	print("{shown(h.view())}|")
+	change(h.deep(3), to: made("d"))
+	print("{shown(h.deep(2))}|")
+	let old = exchange(h.view(), value: made("e"))
+	print("{shown(old)} {shown(h.held)}|")
+	change(h.open(), to: made("f"))
+	print("{shown(h.held)}|")
+	#if arch(wasm32)
+		change(h.view(), to: made("g"))
+	#else
+		await async change(h.view(), to: made("g"))
+	#endif
+	print("{shown(h.held)}|")
+	throughBound(h, value: made("h"))
+	print("{shown(h.held)}|")
+	put(h.view(), value: made("i"))
+	print("{shown(h.held)}|")
+	print("{readThrough(h.clone())}|")
+	var asValue = h.clone() as AnyOpens
+	throughValue(asValue, value: made("b"))
+	print("{shown(asValue.open())} {shown(h.held)}|")
+	var w = Around.make(h)
+	change(w.box().view(), to: made("j"))
+	print("{shown(w.inside.held)}|")
+	change(w.far(), to: made("b"))
+	print("{shown(w.inside.held)} {shown(w.far())}\n")
+	let other = made("o")
+	var sharing = Plain.make(other.clone())
+	change(sharing.view(), to: made("n"))
+	print("{shown(other)} {shown(sharing.held)}|")
+	put(sharing.open(), value: other.clone())
+	print("{shown(other)} {shown(sharing.view())}|")
+	for i in 0 upto 100 'many'
+		change(sharing.view(), to: made("{i mod 10}"))
+	end 'many'
+	print("{shown(other)} {shown(sharing.view())}\n")
+end 'plain'
+
+function generic()
+	var h = Boxed.make(made("a"))
+	change(h.view(), to: made("b"))
+	print("{shown(h.held)}|")
+	put(h.again(), value: made("c"))
+	print("{shown(h.view())}|")
+	change(h.deep(3), to: made("d"))
+	print("{shown(h.deep(2))}|")
+	let old = exchange(h.view(), value: made("e"))
+	print("{shown(old)} {shown(h.held)}|")
+	change(h.open(), to: made("f"))
+	print("{shown(h.held)}|")
+	#if arch(wasm32)
+		change(h.view(), to: made("g"))
+	#else
+		await async change(h.view(), to: made("g"))
+	#endif
+	print("{shown(h.held)}|")
+	throughBound(h, value: made("h"))
+	print("{shown(h.held)}|")
+	inGeneric(h, value: made("i"))
+	print("{shown(h.held)}|")
+	print("{readThrough(h.clone())}|")
+	var asValue = h.clone() as AnyOpens
+	throughValue(asValue, value: made("b"))
+	print("{shown(asValue.open())} {shown(h.held)}|")
+	var w = Wrapped.make(h)
+	change(w.box().view(), to: made("j"))
+	print("{shown(w.inside.held)}|")
+	change(w.far(), to: made("b"))
+	print("{shown(w.inside.held)} {shown(w.far())}\n")
+	let other = made("o")
+	var sharing = Boxed.make(other.clone())
+	change(sharing.view(), to: made("n"))
+	print("{shown(other)} {shown(sharing.held)}|")
+	put(sharing.open(), value: other.clone())
+	print("{shown(other)} {shown(sharing.view())}|")
+	for i in 0 upto 100 'many'
+		change(sharing.view(), to: made("{i mod 10}"))
+	end 'many'
+	print("{shown(other)} {shown(sharing.view())}\n")
+end 'generic'
+
+function main() returns ExitCode
+	plain()
+	generic()
+	return 0
+end 'main'
+
+//> b|c|d|d e|f|g|h|i|i|b i|j|b b
+//> o n|o o|o 9
+//> b|c|d|d e|f|g|h|i|i|b i|j|b b
+//> o n|o o|o 9

@@ -1,0 +1,265 @@
+// A frozen value is lent whole, never in part: in a plain and in a generic record, what lies inside one that a method lends is not
+// changed, by a field, a method, a payload or an element, and a 'mutates self' method returns no part of one, past a 'match' or
+// a call that lends it too. One in a 'let' field, and one of a 'let' holder, is not replaced.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+type Words
+	export var first as String
+
+	static function make(first String) returns Self
+		return Self{first: first.clone()}
+	end 'make'
+end 'Words'
+
+union Shape
+	named(name String)
+	item(words Words)
+	pair(a Num, b Num)
+	none
+
+	function clear(mutates self)
+		match self 'kind'
+			named(mutates n) then n = ""
+			item(mutates w) then w.first = ""
+			pair(mutates a, _) then a = 0
+			none then break
+		end 'kind'
+	end 'clear'
+end 'Shape'
+
+typealias Fixed = frozen with Shape
+
+typealias FixedNums = frozen with Nums
+
+typealias All = Array with Words
+
+typealias FixedAll = frozen with All
+
+type Plain
+	export var held as Fixed
+	export let still as Fixed
+	export var nums as FixedNums
+	export var all as FixedAll
+
+	static function make() returns Self
+		return Self{held: freeze(Shape.named("a")), still: freeze(Shape.named("b")), nums: freeze([1, 2] as Nums), all: freeze([Words.make("w")] as All)}
+	end 'make'
+
+	function view() returns borrowed Fixed
+		return held
+	end 'view'
+
+	function open(mutates self) returns borrowed Fixed
+		return self.view()
+	end 'open'
+
+	function openStill(mutates self) returns borrowed Fixed
+		return still
+	end 'openStill'
+
+	function viewStill() returns borrowed Fixed
+		return still
+	end 'viewStill'
+
+	function opened(mutates self) returns borrowed Shape
+		return held
+	end 'opened'
+
+	function payload(mutates self) returns borrowed String
+		match held 'kind'
+			named(n) then return n
+			default panic("none")
+		end 'kind'
+	end 'payload'
+
+	function payloadOfLent(mutates self) returns borrowed String
+		match self.open() 'kind'
+			named(n) then return n
+			default panic("none")
+		end 'kind'
+	end 'payloadOfLent'
+
+	function part(mutates self) returns borrowed String
+		match held 'kind'
+			item(w) then return w.first
+			default panic("none")
+		end 'kind'
+	end 'part'
+
+	function partOfLent(mutates self) returns borrowed String
+		match self.open() 'kind'
+			item(w) then return w.first
+			default panic("none")
+		end 'kind'
+	end 'partOfLent'
+
+	function partMarked(mutates self) returns borrowed String
+		match self.open() 'kind'
+			item(mutates w) then return w.first
+			default panic("none")
+		end 'kind'
+	end 'partMarked'
+
+	function payloadMarked(mutates self) returns borrowed String
+		match held 'kind'
+			named(mutates n) then return n
+			default panic("none")
+		end 'kind'
+	end 'payloadMarked'
+
+	function element(mutates self) returns borrowed Num
+		return try nums.get(0) otherwise panic("none")
+	end 'element'
+
+	function walked(mutates self) returns borrowed String
+		for w in all 'each'
+			return w.first
+		end 'each'
+		panic("none")
+	end 'walked'
+
+	function named(mutates self) returns borrowed String
+		let whole = self.open()
+		return match whole 'kind'
+			item(w) gives w.first
+			default panic("none")
+		end 'kind'
+	end 'named'
+
+	function look() returns borrowed Num
+		return try nums.get(0) otherwise panic("none")
+	end 'look'
+
+	function numsView() returns borrowed FixedNums
+		return nums
+	end 'numsView'
+end 'Plain'
+
+type Box uses T where T implements Droppable
+	export var held as T
+	export let still as T
+
+	static function make(consumes held T, consumes still T) returns Self
+		return Self{held: held, still: still}
+	end 'make'
+
+	function view() returns borrowed T
+		return held
+	end 'view'
+
+	function open(mutates self) returns borrowed T
+		return self.view()
+	end 'open'
+
+	function viewStill() returns borrowed T
+		return still
+	end 'viewStill'
+end 'Box'
+
+typealias Boxed = Box with Fixed
+
+typealias BoxedNums = Box with FixedNums
+
+function swap(mutates place Fixed)
+	place = freeze(Shape.none)
+end 'swap'
+
+function setNum(mutates n Num)
+	n = 9
+end 'setNum'
+
+function callsInside(mutates h Plain, mutates b Boxed, mutates n BoxedNums)
+	h.view().clear()
+	h.open().clear()
+	h.numsView().push(1)
+	b.view().clear()
+	b.open().clear()
+	n.view().push(1)
+end 'callsInside'
+
+function plain()
+	var h = Plain.make()
+	let whole = Plain.make()
+	swap(h.viewStill())
+	swap(whole.view())
+	match h.view() 'kind'
+		named(mutates n) then n = ""
+		item(_) then break
+		pair(_, _) then break
+		none then break
+	end 'kind'
+	match h.open() 'kind'
+		named(mutates n) then n = ""
+		item(_) then break
+		pair(_, _) then break
+		none then break
+	end 'kind'
+	setNum(h.look())
+	setNum(try h.numsView().get(0) otherwise panic("none"))
+	for mutates n in h.numsView() 'each'
+		n = 1
+	end 'each'
+end 'plain'
+
+function generic()
+	var h = Boxed.make(freeze(Shape.named("a")), still: freeze(Shape.named("b")))
+	let whole = Boxed.make(freeze(Shape.named("a")), still: freeze(Shape.named("b")))
+	var nums = BoxedNums.make(freeze([1, 2] as Nums), still: freeze([1] as Nums))
+	swap(h.viewStill())
+	swap(whole.view())
+	match h.view() 'kind'
+		named(mutates n) then n = ""
+		item(_) then break
+		pair(_, _) then break
+		none then break
+	end 'kind'
+	match h.open() 'kind'
+		named(mutates n) then n = ""
+		item(_) then break
+		pair(_, _) then break
+		none then break
+	end 'kind'
+	setNum(try nums.open().get(0) otherwise panic("none"))
+	for mutates n in nums.view() 'each'
+		n = 1
+	end 'each'
+end 'generic'
+
+function main() returns ExitCode
+	plain()
+	generic()
+	return 0
+end 'main'
+
+// expect-error: E3926 at 59:10 containing 'openStill' lends a place to be changed, and 'self.still' lies in the let field 'still', which nothing may
+// expect-error: E3926 at 67:10 containing 'opened' lends a place to be changed, and this one is a 'frozen with Shape', not the 'Shape' declared, which
+// expect-error: E3926 at 72:25 containing 'payload' lends a place to be changed, and 'n' is the whole payload, of the type 'String', which is lent so
+// expect-error: E3926 at 79:25 containing 'payloadOfLent' lends a place to be changed, and 'n' is the whole payload, of the type 'String', which is
+// expect-error: E3926 at 86:26 containing 'w' is part of the subject of its 'match': 'part' lends a place to be changed, and 'self.held' is part of a
+// expect-error: E3926 at 93:26 containing 'w' is part of the subject of its 'match': 'partOfLent' lends a place to be changed, and 'self.open()' is part of a frozen value
+// expect-error: E3197 at 100:9 containing 'mutates' lends a payload of 'self.open()' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 107:10 containing 'mutates' lends a payload of 'self.held' to change, and it is the contents of a frozen value, which are
+// expect-error: E3926 at 113:14 containing 'element' lends a place to be changed, and 'self.nums' is part of a frozen value, which nothing changes
+// expect-error: E3926 at 118:13 containing 'walked' lends a place to be changed, which lies in 'self', and 'w.first' lies in 'w'
+// expect-error: E3926 at 126:20 containing 'w' is part of the subject of its 'match': 'named' lends a place to be changed, which lies in 'self', and
+// expect-error: E3197 at 174:11 containing 'clear' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it
+// expect-error: E3197 at 175:11 containing 'clear' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it
+// expect-error: E3197 at 176:15 containing 'push' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it
+// expect-error: E3197 at 177:11 containing 'clear' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it
+// expect-error: E3197 at 178:11 containing 'clear' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it
+// expect-error: E3197 at 179:11 containing 'push' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it
+// expect-error: E2013 at 185:9 containing 'viewStill' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 186:13 containing 'view' lends with the access its caller has to 'whole', which may only be read here, so what it gives cannot
+// expect-error: E3197 at 188:9 containing 'mutates' lends a payload of 'h.view()' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 194:9 containing 'mutates' lends a payload of 'h.open()' to change, and it is the contents of a frozen value, which are
+// expect-error: E2013 at 199:11 containing 'look' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'n'
+// expect-error: E3197 at 200:9 containing 'get' lends from 'h.numsView()', whose contents are those of a frozen value, immutable and shared with its
+// expect-error: E3197 at 201:21 containing a 'for mutates' changes the elements of the array it walks, and those of 'h.numsView()' are the contents of a
+// expect-error: E2013 at 210:9 containing 'viewStill' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter
+// expect-error: E2013 at 211:13 containing 'view' lends with the access its caller has to 'whole', which may only be read here, so what it gives cannot
+// expect-error: E3197 at 213:9 containing 'mutates' lends a payload of 'h.view()' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 219:9 containing 'mutates' lends a payload of 'h.open()' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 224:9 containing 'get' lends from 'nums.open()', whose contents are those of a frozen value, immutable and shared with its
+// expect-error: E3197 at 225:24 containing a 'for mutates' changes the elements of the array it walks, and those of 'nums.view()' are the contents of a

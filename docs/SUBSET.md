@@ -1027,11 +1027,14 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   called on a receiver the caller may only read (a `let`, a `let` parameter, a `let` receiver), the place is read-only
   and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
   where they lend: a method whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a
-  change through it is `E2013`, saying so), one whose declared result is a String (a view of bytes; a generic method's `T`
-  is not one, at any instance), a place reached through a `let` field, the contents of a frozen value, a place in a
-  parameter, a tuple written in a `return` (see "Tuples"), and a built-in that lends a view. A read through the address is
-  the load the value's read was. What a change selects from a place that a call lends is judged as the same selection from a variable
-  is: through a `let` field it is `E2013`, and in a frozen value's contents `E3197`, whatever the lend allows, and the
+  change through it is `E2013`, saying so), a place reached through a `let` field, the contents of a frozen value, a place in a
+  parameter, a String that lies in no place of `self` (a literal, a slice), a tuple written in a `return` (see "Tuples"), and
+  a built-in that lends a view. A String field is lent at its address as any other field is, in a record that is generic and in one
+  that is not, and so is a union held as two words. A frozen value in a `var` field is a place too: it is replaced whole
+  through a lend, and what lies inside it is never changed. A read through the address is the load the value's read was, which
+  takes the field's offset into its own address (`x64.rules`). What a change selects from a place that a call lends is judged as the same selection from a variable
+  is: through a `let` field it is `E2013`, and in a frozen value's contents `E3197`, a payload of one bound `mutates` among
+  them, whatever the lend allows, and the
   same holds where a further call of a chain takes such a selection as its receiver.
   A conformance, of the type's declaration or of an extension in any module, changes nothing of how the method lends: a
   call through a type parameter loads the value at the address where the requirement gives the value, and an interface
