@@ -74,6 +74,7 @@ end 'Keeping'
 // that this one answers otherwise (takenParse), and resolves the module again from it (resolvedAgain).
 type KeptParse
 	var home as ast.ModuleHome
+	var inactiveAcceptances as ast.Extents
 	var draft as ast.SurfaceDraft
 	var claims as DefineClaims
 	var lines as Count
@@ -81,7 +82,7 @@ type KeptParse
 
 	// of is what the parse of the module of work left, with the errors it found.
 	static function of(work ModuleWork, errs diag.ErrorList) returns KeptParse
-		return KeptParse{home: work.home.clone(), draft: work.draft.clone(), claims: work.claims.clone(), lines: work.lines, errors: errs.clone()}
+		return KeptParse{home: work.home.clone(), inactiveAcceptances: work.inactiveAcceptances.clone(), draft: work.draft.clone(), claims: work.claims.clone(), lines: work.lines, errors: errs.clone()}
 	end 'of'
 end 'KeptParse'
 
@@ -297,6 +298,7 @@ type ModuleWork
 	// earlySites are where the errors that the module's parse and resolve recovered from stand, which its check takes when it
 	// starts (check.Checker.errorSites).
 	var earlySites as ast.U32List
+	var inactiveAcceptances as ast.Extents
 	// claims are the top-level constants of a module of the program that the compile's defines name, which its parse bound
 	// (bindDefines) and the task `parsed` judges (reportDefines).
 	var claims as DefineClaims
@@ -323,7 +325,7 @@ type ModuleWork
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
 		let display = home.display()
-		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), refusals: freeze(ir.RefusalList.create(0)), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(TakenFacts.untaken), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.miss, left: LeftEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.untaken, checkedName: CacheName.none(), checkedFound: FoundChecked.miss, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.unparsed, inactive: freeze(check.UnbuiltUses.none()), settling: HeldSettling.undecided, remade: false, remadeReason: "", cutsShort: false, recalled: RecalledResolve.none}
+		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), refusals: freeze(ir.RefusalList.create(0)), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(TakenFacts.untaken), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.miss, left: LeftEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.untaken, checkedName: CacheName.none(), checkedFound: FoundChecked.miss, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), inactiveAcceptances: ast.Extents.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.unparsed, inactive: freeze(check.UnbuiltUses.none()), settling: HeldSettling.undecided, remade: false, remadeReason: "", cutsShort: false, recalled: RecalledResolve.none}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -334,6 +336,7 @@ type ModuleWork
 		let typing = home.startTyping()
 		checkState = check.startModule(home.module, typing: typing, role: held.inputs.order.role())
 		checkState.checker.errorSites = exchange(earlySites, value: ast.U32List.create(0))
+		checkState.checker.inactiveAcceptances = exchange(inactiveAcceptances, value: ast.Extents.create(0))
 		reach = held.inputs.reach
 		entryName = held.entryName
 		found = exchange(held.found, value: FoundEntry.miss)
@@ -1210,7 +1213,10 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	if makesSurface(c, tree: ms.parsed.tree) and not view.moduleAt(m).tier.isRuntime then work.draft = ast.SurfaceDraft.of(ms.parsed, resolves: true)
 	let keepsNames = makesSurface(c, tree: ms.parsed.tree)
 	if not keepsNames then ms.parsed.tree.nameUses = ast.NameUses.create(0)
-	ms.parsed.leftOut = ast.Extents.create(0)
+	// The check needs to distinguish inactive comments after the module has taken its parse.
+	if not ms.parsed.leftOut.isEmpty() and (c.options.cleansAcceptances or c.options.checksTier(diag.CodeTier.lint)) and ms.parsed.tree.text.contains(ast.lintPrefix) 'inactive'
+		work.inactiveAcceptances = exchange(ms.parsed.leftOut, value: ast.Extents.create(0))
+	end 'inactive'
 	if holdsToPublished(c) 'published'
 		if c.cache.enabled() then work.digests.outline = definedOutline(c, work: work, parsed: ms.parsed, holdsGenerics: false)
 		if c.taker.rechecks() then work.digests.wholeOutline = definedOutline(c, work: work, parsed: ms.parsed, holdsGenerics: true)
@@ -1243,6 +1249,7 @@ function takeParse(c Compile, mutates work ModuleWork, kept frozen with KeptPars
 	work.home = kept.home.clone()
 	work.home.setMadeFor(c.options.target)
 	work.draft = kept.draft.clone()
+	work.inactiveAcceptances = kept.inactiveAcceptances.clone()
 	work.claims = kept.claims.clone()
 	work.lines = kept.lines
 	work.parse = HeldParse.parsed(share(kept))
@@ -1887,6 +1894,7 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 	work.checkState.checker.typesPastHalt = c.options.typesPastHalt
 	work.checkState.checker.reversesSettling = c.options.reversesSettling
 	work.checkState.checker.lints = c.options.checksTier(diag.CodeTier.lint)
+	work.checkState.checker.cleansAcceptances = c.options.cleansAcceptances
 	match stage 's'
 		scan then panic("driver: the scan is no stage of the check")
 		parse then panic("driver: the parse is no stage of the check")
@@ -3231,8 +3239,9 @@ function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorList
 				if failedPhase == phaseOf(Stage.lower) or error.code != diag.errInstantiationTooDeep then searched.push(error.clone())
 				continue 'errors'
 			end 'searched'
-			let refusedAlready = diag.holdsSiteError(kept, code: error.code, message: error.message, module: error.site.module, offset: error.site.offset)
-			if not refusedAlready then kept.push(error.clone())
+			// Distinct collections at one declaration can carry identical warnings, each needing its own acceptance.
+			if not diag.isWarning(error.code) and diag.holdsSiteError(kept, code: error.code, message: error.message, module: error.site.module, offset: error.site.offset) then continue 'errors'
+			kept.push(error.clone())
 		end 'errors'
 	end 'tasks'
 	if searched.count() > 0 then kept.append(diag.rankedRefusals(searched))
@@ -3243,6 +3252,7 @@ end 'keepEarliestErrors'
 // code before it runs (Options.checksTier), so such an error is a fault of the compiler, never a finding to filter out.
 function requireCheckedTiers(found diag.ErrorList, options Options)
 	for error in found 'errors'
+		if options.cleansAcceptances and error.code == diag.errLintAcceptance and error.fix.isKind(diag.FixKind.removeAcceptance) then continue 'errors'
 		let tier = diag.codeTier(error.code)
 		if not options.checksTier(tier) then panic("driver: an error {error.code} of the {tier} tier reached a compile that does not check that tier: {error.message}")
 	end 'errors'

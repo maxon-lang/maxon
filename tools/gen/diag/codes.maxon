@@ -26,9 +26,13 @@ let lintTierWord = "lint"
 // unusedTierWord is a lint code whose findings say that nothing uses what stands at their place (saysUnused).
 let unusedTierWord = "unused"
 
-let constantPrefix = "Err"
+let errorPrefix = "Err"
 
-let codeLetter = "E"
+let warningPrefix = "Warn"
+
+let errorLetter = "E"
+
+let warningLetter = "W"
 
 let codeDigits = 4 as Count
 
@@ -87,8 +91,8 @@ export union CodeError implements Error
 		return match self 'error'
 			columns(line, found) gives "{codesPath}:{line}: want {codeColumns} tab-separated columns, found {found}"
 			cell(error) gives "{codesPath}:{error.text()}"
-			constant(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is not a constant name: it starts with Err and a capital"
-			code(line, text) gives "{codesPath}:{line}: {output.quoted(text)} is not a code: write E and four digits"
+			constant(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is not a constant name: write Err for E or Warn for W followed by a capital"
+			code(line, text) gives "{codesPath}:{line}: {output.quoted(text)} is not a code: write E or W and four digits"
 			maxonName(line, name) gives "{codesPath}:{line}: {output.quoted(name)} is neither a case name of maxon's registry nor {tsv.noneCell}"
 			noMeaning(line, constant) gives "{codesPath}:{line}: {constant} has no meaning"
 			twice(line, constant) gives "{codesPath}:{line}: {constant} is declared twice"
@@ -112,8 +116,8 @@ function parseCodes(src String) returns CodeRows throws CodeError
 		let tier = line.column(5)
 		if tier != buildTierWord and tier != lintTierWord and tier != unusedTierWord then throw CodeError.cell(line.notWord(5, words: [buildTierWord.clone(), lintTierWord.clone(), unusedTierWord.clone()]))
 		let r = CodeRow.make(line.column(0), code: line.column(1), maxon: MaxonName.named(line.column(2)) if line.writes(2) else MaxonName.unnamed, halts: halts, meaning: line.column(4), lint: tier != buildTierWord, unused: tier == unusedTierWord)
-		if not isConstantName(r.constant) then throw CodeError.constant(at, name: r.constant.clone())
 		if not isCode(r.code) then throw CodeError.code(at, text: r.code.clone())
+		if not isConstantName(r.constant, prefix: warningPrefix if r.code.startsWith(warningLetter) else errorPrefix) then throw CodeError.constant(at, name: r.constant.clone())
 		if r.maxon.isNamed() and not isLowerName(r.maxon.held()) then throw CodeError.maxonName(at, name: line.column(2))
 		if r.meaning == "" then throw CodeError.noMeaning(at, constant: r.constant.clone())
 		if constants.contains(r.constant) then throw CodeError.twice(at, constant: r.constant.clone())
@@ -128,16 +132,14 @@ function parseCodes(src String) returns CodeRows throws CodeError
 	return rows
 end 'parseCodes'
 
-// isConstantName is whether text is Err, a capital and ASCII letters and digits.
-function isConstantName(text String) returns bool
-	let after = constantPrefix.byteLength()
-	if not text.startsWith(constantPrefix) or text.byteLength() == after then return false
+function isConstantName(text String, prefix String) returns bool
+	let after = prefix.byteLength()
+	if not text.startsWith(prefix) or text.byteLength() == after then return false
 	return ascii.isUpper(text.byteAt(after)) and isAlphanumericFrom(text, start: after)
 end 'isConstantName'
 
-// isCode is whether text is E and four digits.
 function isCode(text String) returns bool
-	if text.byteLength() != codeDigits + 1 or not text.startsWith(codeLetter) then return false
+	if text.byteLength() != codeDigits + 1 or not (text.startsWith(errorLetter) or text.startsWith(warningLetter)) then return false
 	for i in 1 upto text.byteLength() 'digits'
 		if not ascii.isDigit(text.byteAt(i)) then return false
 	end 'digits'
@@ -175,10 +177,12 @@ function emitCodes(rows CodeRows) returns String
 	end 'rows'
 	var goesOn = StringArray.create(0)
 	var lints = StringArray.create(0)
+	var warnings = StringArray.create(0)
 	var unused = StringArray.create(0)
 	for r in rows 'rows'
 		if not r.halts then goesOn.push(output.lowerFirst(r.constant))
 		if r.lint then lints.push(output.lowerFirst(r.constant))
+		if r.code.startsWith(warningLetter) then warnings.push(output.lowerFirst(r.constant))
 		if r.unused then unused.push(output.lowerFirst(r.constant))
 	end 'rows'
 	b = "{b}\n// codeHalts is whether an error of code ends the check of the function body or the declaration it is in.\nfunction codeHalts(code String) returns bool\n\treturn "
@@ -192,9 +196,14 @@ function emitCodes(rows CodeRows) returns String
 	b = "{b}\nfunction codeTier(code String) returns CodeTier\n"
 	if lints.count() > 0 then b = "{b}\tif {comparisons(lints, operator: "==", joiner: " or ")} then return CodeTier.{lintTierWord}\n"
 	b = "{b}\treturn CodeTier.{buildTierWord}\nend 'codeTier'\n"
-	let says = comparisons(unused, operator: "==", joiner: " or ") if unused.count() > 0 else "false"
+	b = "{b}\nfunction isWarning(code String) returns bool\n\treturn {among(warnings)}\nend 'isWarning'\n"
+	let says = among(unused)
 	return "{b}\n// saysUnused is whether a finding of code says that nothing uses what stands at its place, which holds for a program\n// checked for several targets only where every one that compiles the place makes it.\nfunction saysUnused(code String) returns bool\n\treturn {says}\nend 'saysUnused'\n"
 end 'emitCodes'
+
+function among(constants StringArray) returns String
+	return comparisons(constants, operator: "==", joiner: " or ") if constants.count() > 0 else "false"
+end 'among'
 
 // comparisons is code compared by operator with each constant, joined by joiner.
 function comparisons(constants StringArray, operator String, joiner String) returns String

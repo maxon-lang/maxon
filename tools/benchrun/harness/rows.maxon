@@ -3,14 +3,16 @@
 //   clock <resolutionNanos>
 //   <workload> <bytesPerOp> <iterations> <repeats> <bestNanos> <digest>
 
+export typealias ClockTick = int(1 to u64.max) implements Count
+
 export union Resolution
 	ungated
-	timed(value Count)
+	timed(value ClockTick)
 
 	export function nanos() returns Count throws Miss
 		return match self 'state'
 			ungated throws Miss.notFound
-			timed(held) gives held.clone()
+			timed(held) gives held
 		end 'state'
 	end 'nanos'
 end 'Resolution'
@@ -48,14 +50,16 @@ end 'Row'
 
 export typealias Rows = Array with Row
 
-export typealias Counts = Array with Count
+typealias Counts = Array with Count
+
+export typealias ClockReadings = Array with ClockTick
 
 // ArmOutput is what one run of an arm printed.
 export type ArmOutput
 	export var rows as Rows
-	export var clocks as Counts
+	export var clocks as ClockReadings
 
-	static function make(consumes rows Rows, consumes clocks Counts) returns Self
+	static function make(consumes rows Rows, consumes clocks ClockReadings) returns Self
 		return Self{rows: rows, clocks: clocks}
 	end 'make'
 end 'ArmOutput'
@@ -84,16 +88,15 @@ export function wordsOf(text String) returns StringArray
 	return words
 end 'wordsOf'
 
-function parseClockLine(arm String, line String, digits String) returns Count throws Failure
+function parseClockLine(arm String, line String, digits String) returns ClockTick throws Failure
 	if not isDigits(digits) then throw Failure.verification("{arm} printed {line:q}, not '{clockLayout}' with a positive integer")
 	let resolution = try Count.fromString(digits) otherwise throw Failure.verification("{arm} printed {line:q}, whose resolution is past a number")
-	if resolution < 1 then throw Failure.verification("{arm} printed {line:q}, whose resolution is not positive")
-	return resolution
+	return try resolution as ClockTick otherwise throw Failure.verification("{arm} printed {line:q}, whose resolution is not positive")
 end 'parseClockLine'
 
 export function parseOutput(arm String, printed String) returns ArmOutput throws Failure
 	var rows = Rows.create(0)
-	var clocks = Counts.create(0)
+	var clocks = ClockReadings.create(0)
 	var workloads = StringArray.create(0)
 	for line in printed.lines() 'lines'
 		let fields = wordsOf(line)
@@ -208,7 +211,7 @@ export typealias Resolutions = Array with Resolution
 
 // armResolution is the clock resolution of one run. A Maxon program that prints no clock line has none; every other arm
 // prints exactly one.
-function armResolution(arm String, kind ArmKind, clocks Counts) returns Resolution throws Failure
+function armResolution(arm String, kind ArmKind, clocks ClockReadings) returns Resolution throws Failure
 	if kind == ArmKind.maxon and clocks.count() == 0 then return Resolution.ungated
 	if clocks.count() != 1 then throw Failure.verification("{arm} printed {clocks.count()} '{clockLayout}' lines, not one")
 	return Resolution.timed(clocks.get(0))
@@ -315,7 +318,7 @@ function resolutionOf(runnable Runnable, at Count, ran Counts, runs ArmOutputs) 
 		end 'first'
 		if let nanos = try clock.nanos() 'measured'
 			let previous = try largest.nanos() otherwise throw mixedClocks(runnable.name)
-			largest = Resolution.timed(max(previous, nanos))
+			if nanos > previous then largest = clock
 		end 'measured' else 'ungated'
 			if let previous = try largest.nanos() 'mixed'
 				throw mixedClocks(runnable.name)

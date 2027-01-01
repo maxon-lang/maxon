@@ -968,21 +968,28 @@ end 'isNicheUnion'
 function proposedWord(tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose, within TypeID = noType) returns StorageLayout
 	if not isNicheUnion(tt, reads: reads, t: t, within: within) then return narrowScalar(tt, reads: reads, t: t, target: target, purpose: purpose)
 	let carried = carriedPayload(tt, reads: reads, t: t, within: within)
-	var payload = widestPayloadBytes(tt, reads: reads, t: t, within: within)
 	if carried != noType 'sole'
 		let empties = emptyCaseCount(tt, reads: reads, t: t)
 		// Two patterns or more are those of the payload's bytes by its bounds over every system, so that they are the same
 		// words on every target.
 		let bounded = LayoutPurpose.proposedLanguage if empties > 1 else purpose
-		let narrow = narrowScalar(tt, reads: reads, t: carried, target: target, purpose: bounded)
-		if narrow.spareCount >= empties then return narrow
-		payload = narrow.bytes
+		return withEmptyCases(narrowScalar(tt, reads: reads, t: carried, target: target, purpose: bounded), empties: empties)
 	end 'sole'
-	let index = ordinalStorage(typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).cases.count())
+	let cases = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).cases.count()
+	return indexedNumber(cases, payload: widestPayloadBytes(tt, reads: reads, t: t, within: within))
+end 'proposedWord'
+
+function withEmptyCases(consumes payload StorageLayout, empties Count) returns StorageLayout
+	if payload.spareCount >= empties then return payload
+	return indexedNumber(table.successor(empties), payload: payload.bytes)
+end 'withEmptyCases'
+
+function indexedNumber(cases Count, payload Count) returns StorageLayout
+	let index = ordinalStorage(cases)
 	let unit = index.bytes if index.bytes > payload else payload
 	let room = try unit * 2 otherwise panic("ast: a union past memory")
 	return StorageLayout.held(StorageKind.cases, room: Room.make(room, alignment: unit, pointers: HeldPointers.none), indexBytes: index.bytes)
-end 'proposedWord'
+end 'indexedNumber'
 
 // real32Bytes is the bytes of a binary32. Its layout has no spare pattern: only the whole range fills them, and the patterns
 // outside a narrower one, NaN among them, go unused.

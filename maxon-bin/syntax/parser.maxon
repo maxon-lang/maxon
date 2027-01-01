@@ -13,7 +13,7 @@ let wordsToMintedName = 3 as Count
 // BlankRule says which blank lines may come before a line: parseProgram sets the rule between declarations, and a
 // function inside a declaration has its own.
 enum BlankRule
-	// noBlanks allows none: the line is inside a declaration.
+	// A blank after a lint comment keeps it detached even inside a declaration.
 	noBlanks
 	// firstInFile allows blank lines between comment paragraphs, but not before the first line of the file.
 	firstInFile
@@ -73,6 +73,14 @@ type GapScan
 		end 'kinds'
 		return false
 	end 'holdsDirective'
+
+	function afterLint(line Count) returns bool
+		if line == 0 then return false
+		let before = line - 1
+		if (try kinds.get(before) otherwise panic("a gap ends before the line")) != GapLine.comment then return false
+		let text = try texts.get(before) otherwise panic("a gap comment has no text")
+		return ast.isLintComment(text)
+	end 'afterLint'
 end 'GapScan'
 
 // GapReader gathers a gap's lines from its items, in order: held is whether the line being read holds something, and pending
@@ -81,9 +89,10 @@ type GapReader
 	var lines as GapScan
 	var pending as ast.StringList
 	var held as bool
+	var lineStart as Count
 
 	static function new() returns GapReader
-		return GapReader{lines: GapScan.new(), pending: ast.StringList.create(0), held: false}
+		return GapReader{lines: GapScan.new(), pending: ast.StringList.create(0), held: false, lineStart: 0 as Count}
 	end 'new'
 
 	// flush makes the pending comments a comment line.
@@ -99,6 +108,7 @@ type GapReader
 			lines.add(GapLine.blank, text: "")
 		end 'blank'
 		held = false
+		lineStart = lines.kinds.count()
 		return table.successor(newline)
 	end 'endLine'
 
@@ -123,8 +133,16 @@ type GapReader
 		held = true
 	end 'directive'
 
-	function finished(mutates self) returns GapScan
+	function finished(mutates self, mutates displaced ast.StringList) returns GapScan
 		self.flush()
+		// A comment hoisted from the declaration would separate it from its acceptance.
+		if lineStart < lines.kinds.count() and lines.afterLint(lineStart) 'attached'
+			for i in lineStart upto lines.texts.count() 'comments'
+				displaced.push(lines.texts.get(i).clone())
+			end 'comments'
+			lines.kinds.truncate(lineStart)
+			lines.texts.truncate(lineStart)
+		end 'attached'
 		return exchange(lines, value: GapScan.new())
 	end 'finished'
 end 'GapReader'
@@ -902,7 +920,9 @@ type Parser
 	// blankLines writes the blank lines and comment lines between the last line and the one that starts at lineStart, as the
 	// rule parseProgram set for it allows.
 	function blankLines(mutates self, lineStart Count)
-		if format.displaced.count() > 0 then panic("the formatter took comments out of a line that did not end")
+		if format.displaced.count() > 0 and prevKind != TokenKind.indent and prevKind != TokenKind.dedent 'unfinished'
+			panic("the formatter took comments out of a line that did not end")
+		end 'unfinished'
 		var rule = blanks
 		blanks = BlankRule.noBlanks
 		if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.startsFunction() 'function'
@@ -919,7 +939,7 @@ type Parser
 		var kept = 0 as Count
 		var lastBlank = false
 		for j in 0 upto gap.kinds.count() 'lines'
-			self.keepGapLine(rule, kept: kept, lastBlank: lastBlank, blank: gap.kinds.get(j) == GapLine.blank, text: try gap.texts.get(j) otherwise panic("texts: index out of range"), tabs: depth)
+			self.keepGapLine(rule, kept: kept, lastBlank: lastBlank, gap: gap, line: j, tabs: depth)
 		end 'lines'
 		self.endSegment(rule, kept: kept, lastBlank: lastBlank, atFileEnd: self.at(TokenKind.fileEnd))
 	end 'blankLines'
@@ -927,14 +947,15 @@ type Parser
 	// keepGapLine is the line of a gap, blank or the comment line text, that follows kept lines under rule, the last one blank or
 	// not as lastBlank says, and moves the two on past it: it writes the blank line the rule lacks before the line, leaves out a
 	// blank line the rule does not allow, and writes the line at tabs.
-	function keepGapLine(mutates self, rule BlankRule, mutates kept Count, mutates lastBlank bool, blank bool, text String, tabs Count)
+	function keepGapLine(mutates self, rule BlankRule, mutates kept Count, mutates lastBlank bool, gap GapScan, line Count, tabs Count)
+		let blank = (try gap.kinds.get(line) otherwise panic("a gap ends before the line")) == GapLine.blank
 		let fault = lineFault(rule, kept: kept, blank: blank, lastBlank: lastBlank)
-		if fault == BlankFault.extraBlank then return
+		if fault == BlankFault.extraBlank and not gap.afterLint(line) then return
 		if fault == BlankFault.missingBlank 'missing'
 			format.blankLine()
 			kept = table.successor(kept)
 		end 'missing'
-		format.gapLine(text, blank: blank, tabs: tabs)
+		format.gapLine(try gap.texts.get(line) otherwise panic("a gap line has no text"), blank: blank, tabs: tabs)
 		kept = table.successor(kept)
 		lastBlank = blank
 	end 'keepGapLine'
@@ -955,7 +976,7 @@ type Parser
 			end 'item'
 		end 'gap'
 		self.headerComments(reader)
-		return reader.finished()
+		return reader.finished(format.displaced)
 	end 'gapLines'
 
 	// hashLine reads into reader the line that the `#` at at opens, a shebang or a directive, and is where it ends.
@@ -1049,7 +1070,7 @@ type Parser
 			let kind = gap.kinds.get(j)
 			let lineTabs = try tabs.get(j) otherwise panic("tabs: index out of range")
 			if kind == GapLine.blank or kind == GapLine.comment 'plain'
-				self.keepGapLine(segment, kept: kept, lastBlank: lastBlank, blank: kind == GapLine.blank, text: try gap.texts.get(j) otherwise panic("texts: index out of range"), tabs: lineTabs)
+				self.keepGapLine(segment, kept: kept, lastBlank: lastBlank, gap: gap, line: j, tabs: lineTabs)
 				continue 'lines'
 			end 'plain'
 			self.endSegment(segment, kept: kept, lastBlank: lastBlank, atFileEnd: false)

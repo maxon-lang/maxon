@@ -2249,10 +2249,15 @@
   name (`E3012`) or typealias (`E3062`), a `var` that is never reassigned (`E3077`), a label naming the innermost block (`E2048`),
   an unneeded cast (`E3010`, so a cast to the type a value has is accepted), self-assignment (`E3067`, whose other half, a discard of a value that already exists, is checked, see "A discard takes a value something made"), a literal (an integer or a string) matched twice, where the first arm wins, or a one-value range pattern
   (`E2027`), all bindings discarded (`E3081`), a `contains` before a `get` of the same key (`E3087`) and a comparison of an
-  enum's accessor (`E3097`). A case or a Bool that a `match` names twice is refused, `E3006` (`case 'red' is matched twice`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`) are `lint`'s, as maxon's are, and so are two that maxon does not have: `E3923` (`bytes.append(text.toByteArray())` is `bytes.appendString(text)`) and
+  enum's accessor (`E3097`). A case or a Bool that a `match` names twice is refused, `E3006` (`case 'red' is matched twice`).
+  In addition to maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`), `lint` checks
+  `E3923` (`bytes.append(text.toByteArray())` is `bytes.appendString(text)`) and
   `E3229`, code that can never run after a call or a block that always leaves (maxon's `E3071` is for keywords alone). `build`,
   `check` and `fix` leave them out, and `lint`, the spec runner and the language server check them (their tier in
-  `maxon-bin/diag/codes.tsv`). A local `let` or `var` that nothing reads is `E3219` here, with a message of its own, where maxon
+  `maxon-bin/diag/codes.tsv`). They also warn when a union in an array or a map value could take half the bytes
+  (`W3001`) or avoid a box (`W3002`). A `// lint: accept W3001` or `// lint: accept W3002` comment accepts one
+  warning at the declaration. `E3230` reports an invalid or unused acceptance. `fix` removes a well-formed unused one.
+  A local `let` or `var` that nothing reads is `E3219` here, with a message of its own, where maxon
   reports it as the style rule `E3012`. Its repair is maxon's, chosen as a discard of the value is judged: `lint --fix` deletes the
   statement where the value runs no function (a method that an operator, an interpolation or a `from` calls counts) and takes over
   no value whose drop releases more than memory, or is a call free of effects, and else binds the value to `_` (`_ = e`) where dropping

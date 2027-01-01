@@ -1,7 +1,8 @@
-// What the checks of several targets say together of a finding that nothing uses what stands at its place (diag.saysUnused):
-// one target's check knows only what its own branches use, so the finding holds where every target that compiles the place
-// makes it. A target that is not checked, another's check answering every read of its as it would (answersAlike), says what
-// that check says.
+// One target can use a declaration or need an acceptance that another does not. A malformed acceptance has
+// the same code as a stale one, but is wrong on its own and has no removal.
+function needsAllTargets(e diag.CompileError) returns bool
+	return diag.saysUnused(e.code) or e.fix.isKind(diag.FixKind.removeAcceptance)
+end 'needsAllTargets'
 
 // heldToOneTarget is errs, what a check of p for one target alone found, in which no finding of that kind carries a repair
 // where p's own modules read what another target may answer otherwise: what that target compiles may use what the finding
@@ -16,7 +17,7 @@ function heldToOneTarget(errs diag.ErrorList, p ast.Project) returns diag.ErrorL
 	var held = diag.ErrorList.create(0)
 	for e in errs 'errors'
 		var finding = e.clone()
-		if diag.saysUnused(finding.code) then finding.fix = diag.Fix.none()
+		if needsAllTargets(finding) then finding.fix = diag.Fix.none()
 		held.push(finding)
 	end 'errors'
 	return held
@@ -30,7 +31,7 @@ type TargetClaims
 	static function of(done TargetCheck) returns TargetClaims
 		var repairs = table.StringMap.new() as table.StringMap with diag.Fix
 		for e in done.errs 'errors'
-			if diag.saysUnused(e.code) and not repairs.has(placeKey(e)) then repairs.insert(placeKey(e), value: e.fix.clone())
+			if needsAllTargets(e) and not repairs.has(placeKey(e)) then repairs.insert(placeKey(e), value: e.fix.clone())
 		end 'errors'
 		return TargetClaims{target: done.target.clone(), repairs: repairs}
 	end 'of'
@@ -102,7 +103,7 @@ function claimsThatHold(found diag.ErrorList, prog FixProgram, claimed TargetCla
 	var judged = table.StringMap.new() as table.StringMap with bool
 	var kept = diag.ErrorList.create(0)
 	for e in found 'errors'
-		if not diag.saysUnused(e.code) 'other'
+		if not needsAllTargets(e) 'other'
 			kept.push(e.clone())
 			continue 'errors'
 		end 'other'

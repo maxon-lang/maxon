@@ -355,15 +355,20 @@ function fieldsWithin(tt TypeSlot, reads TypeTable, t TypeID, depth Count, mutat
 	let origin = originOf(tt, reads: reads, t: t)
 	for fieldItem in typeEntry(tt, reads: reads, t: origin).fields 'fields'
 		let field = boundType(tt, reads: reads, owner: t, declared: fieldItem.ty)
-		if not holdsManaged(tt, reads: reads, t: field) then continue 'fields'
-		if depth == 0 then return false
-		let below = depth - 1
-		if isProven(proven, ty: field, depth: below) then continue 'fields'
-		if not inPlaceWithin(tt, reads: reads, t: field, depth: below, proven: proven) then return false
-		proven.push(ProvenDepth.make(field, depth: below))
+		if not fieldWithin(tt, reads: reads, field: field, depth: depth, proven: proven) then return false
 	end 'fields'
 	return true
 end 'fieldsWithin'
+
+function fieldWithin(tt TypeSlot, reads TypeTable, field TypeID, depth Count, mutates proven ProvenDepths) returns bool
+	if not holdsManaged(tt, reads: reads, t: field) then return true
+	if depth == 0 then return false
+	let below = depth - 1
+	if isProven(proven, ty: field, depth: below) then return true
+	if not inPlaceWithin(tt, reads: reads, t: field, depth: below, proven: proven) then return false
+	proven.push(ProvenDepth.make(field, depth: below))
+	return true
+end 'fieldWithin'
 
 // hasNativeDrop is whether t is a record of a type that the library declares with a native drop (libraryNativeDrop): its
 // drop routine releases what it holds by a runtime entry before it frees the box, so it is a box wherever it is held, never
@@ -463,6 +468,11 @@ type CaseShapes
 	static function none() returns CaseShapes
 		return CaseShapes{crowded: false, carriers: 0, empties: 0, first: 0, sole: noType, numbers: true, wide: noType, widest: 0}
 	end 'none'
+
+	// A union made of several such lists of cases also needs no box, whatever their widths.
+	function numericCases() returns bool
+		return not crowded and numbers
+	end 'numericCases'
 end 'CaseShapes'
 
 // UnionSummary is what a task keeps of a union that it asks about at each use of it (rememberUnion): its form and the
@@ -596,9 +606,11 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID, within TypeID 
 	if isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return UnionForm.unionBoxed
 	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
 	let shapes = caseShapes(tt, reads: reads, t: t, origin: origin, within: within)
+	if shapes.numericCases() 'numbers'
+		if shapes.carriers == 0 then return UnionForm.unionCases
+		return UnionForm.unionPair if heldAsNumberPair(tt, reads: reads, shapes: shapes) else UnionForm.unionNiche
+	end 'numbers'
 	if shapes.crowded then return UnionForm.unionBoxed
-	if shapes.carriers == 0 then return UnionForm.unionCases
-	if shapes.numbers then return UnionForm.unionPair if heldAsNumberPair(tt, reads: reads, shapes: shapes) else UnionForm.unionNiche
 	if cases > mostTaggedCases then return UnionForm.unionBoxed
 	if cases != nicheCases or shapes.sole == noType 'tagged'
 		return UnionForm.unionTagged if taggedPayloads(tt, reads: reads, t: t, origin: origin, within: within) else UnionForm.unionBoxed

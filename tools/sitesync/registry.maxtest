@@ -16,16 +16,26 @@ test 'a documentation parts paragraphs at empty lines and continues list items'
 	try Expect.equal(docToMarkdown([" One", "two. ", "", "- a", "b", "* c", "", "-d", "", "e", "- f"]), expected: "One two.\n\n- a b\n- c\n\n\\-d\n\ne\n\n- f")
 end 'a documentation parts paragraphs at empty lines and continues list items'
 
-test 'the page lists the codes by stage and code, each with its meaning, tier and messages'
+function fixtureCodes(codes StringArray, messages StringArray) returns String throws TestFailure
 	let root = fixtureRoot()
-	writeFixture(root, path: "maxon-bin/diag/codes.tsv", lines: ["# Codes.", "#   the stage digit is 1 lexer, 3 semantic, 5 back end", "ErrSecondThing\tE3002\t-\thalts\tsecond.\tlint", "ErrFirstThing\tE3001\tfirstCase\tgoes-on\tfirst.\tbuild", "ErrNewline\tE1001\t-\thalts\tnewline.\tbuild", "ErrIdleThing\tE3003\t-\tgoes-on\tidle.\tunused"])
-	writeFixture(root, path: "maxon-bin/diag/messages.tsv", lines: ["# Messages.", "first\tErrFirstThing\tnot `\{x\}`", "again\tErrFirstThing\tnor y"])
+	writeFixture(root, path: "maxon-bin/diag/codes.tsv", lines: codes)
+	writeFixture(root, path: "maxon-bin/diag/messages.tsv", lines: messages)
 	var problems = Problems.create(0)
 	let body = errorCodesBody(root, problems: problems)
 	removeFixture(root)
 	try Expect.equal(problems.count(), expected: 0)
+	return body
+end 'fixtureCodes'
+
+test 'the page lists the codes by stage and code, each with its meaning, tier and messages'
+	let body = try fixtureCodes(["# Codes.", "#   the stage digit is 1 lexer, 3 semantic, 5 back end", "ErrSecondThing\tE3002\t-\thalts\tsecond.\tlint", "ErrFirstThing\tE3001\tfirstCase\tgoes-on\tfirst.\tbuild", "ErrNewline\tE1001\t-\thalts\tnewline.\tbuild", "ErrIdleThing\tE3003\t-\tgoes-on\tidle.\tunused"], messages: ["# Messages.", "first\tErrFirstThing\tnot `\{x\}`", "again\tErrFirstThing\tnor y"])
 	try Expect.equal(body, expected: [errorCodesIntroduction, "## Lexer (E1xxx)", "### E1001 — `newline`\n\nnewline.", "## Semantic (E3xxx)", "### E3001 — `firstCase`\n\nfirst.\n\nThe compiler reports it as:\n\n- `not '\{x\}'`\n- `nor y`", "### E3002 — `secondThing`\n\nsecond.\n\nA lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.", "### E3003 — `idleThing`\n\nidle.\n\nA lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.\n\nWhere `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does."].joined(separator: "\n\n"))
 end 'the page lists the codes by stage and code, each with its meaning, tier and messages'
+
+test 'warnings have their own heading in the stage that reports them'
+	let body = try fixtureCodes(["# the stage digit is 3 semantic", "WarnElementBytes\tW3001\t-\tgoes-on\tsize.\tlint"], messages: ["# Messages."])
+	try Expect.equal(body, expected: "{errorCodesIntroduction}\n\n## Semantic (W3xxx)\n\n### W3001 — `elementBytes`\n\nsize.\n\n{lintTierNote}")
+end 'warnings have their own heading in the stage that reports them'
 
 test 'the faults of the tables of codes are named'
 	let root = fixtureRoot()

@@ -84,7 +84,7 @@ ends no call.
 | `outgoing_calls` | what the function, method or requirement there calls |
 | `implementations` | the types that conform to the interface there, or the methods that meet the requirement there |
 | `workspace_symbols` | the declarations of the project of `path` whose names contain `query` |
-| `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
+| `lookup_error_code` | what an error (`E3014` or `3014`) or warning (`W3001`) means, from the compiler's own table of codes |
 | `spec_search` | `maxon spec search`: the [Canra](https://canra.dev) specs that match `query`, 20 a `page`, each with its owner, name, version and whether it is quarantined |
 | `spec_add` | `maxon spec add`: saves `spec` (`<owner>/<name>`, the latest version or `version`) in the project of `path`, and answers where, its hash, its functions, its vector count and the line of each heading |
 | `spec_outdated` | `maxon spec outdated`: a row for each saved spec of the project of `path`, against what canra.dev has |

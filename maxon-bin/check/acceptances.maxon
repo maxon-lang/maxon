@@ -1,0 +1,135 @@
+let acceptanceWord = "accept"
+
+type Acceptance
+	var at as diag.U32
+	var code as String
+	var used as bool
+
+	static function make(at Count, consumes code String) returns Self
+		return Self{at: ast.textOffset(at), code: code, used: false}
+	end 'make'
+end 'Acceptance'
+
+typealias Acceptances = Array with Acceptance
+
+// Several parameters and a result may share a line. Each comment above it pays for just one finding of its code.
+type AcceptanceSites
+	var lint as bool
+	var comments as Acceptances
+	var first as table.IntMap with Count
+
+	static function make(lint bool) returns Self
+		return Self{lint: lint, comments: Acceptances.create(0), first: table.IntMap.new()}
+	end 'make'
+
+	function checks(t ast.Tree, at Count) returns bool
+		return lint or first.has(t.lineTable.startOf(at))
+	end 'checks'
+
+	function accepts(mutates self, t ast.Tree, warning diag.CompileError) returns bool
+		let line = t.lineTable.startOf(warning.site.offset as Count)
+		let from = try first.get(line) otherwise return false
+		for i in from upto comments.count() 'markers'
+			if comments.get(i).at as Count >= line then break
+			if comments.get(i).used or comments.get(i).code != warning.code then continue 'markers'
+			comments.get(i).used = true
+			return true
+		end 'markers'
+		return false
+	end 'accepts'
+
+	function note(mutates self, t ast.Tree, at Count, consumes code String)
+		let line = t.lineTable.startOf(at)
+		let next = t.lineTable.afterOf(at)
+		if next < t.text.byteLength() and not t.lineTable.isFirstOfFile(next) 'sameFile'
+			let start = first.getOr(line, fallback: comments.count())
+			first.insert(next, value: start)
+		end 'sameFile'
+		comments.push(Acceptance.make(at, code: code))
+	end 'note'
+
+	function reportUnused(t ast.Tree, mutates errs diag.ErrorList)
+		for marker in comments 'markers'
+			if marker.used then continue 'markers'
+			let at = marker.at as Count
+			let begin = ast.textOffset(acceptanceStart(t, at: at))
+			let until = ast.textOffset(t.lineTable.afterOf(at))
+			let fix = replaceFix(t, kind: diag.FixKind.removeAcceptance, begin: begin, until: until, text: "")
+			checkFailFixed(t.module, off: marker.at, code: diag.errLintAcceptance, msg: diag.unusedAcceptance(marker.code), fix: fix, errs: errs)
+		end 'markers'
+	end 'reportUnused'
+end 'AcceptanceSites'
+
+function acceptedCode(body String) returns String throws Miss
+	let verb = ast.pastLineBlanks(body, at: ast.lintPrefix.byteLength())
+	let past = ast.wordEnd(body, at: verb)
+	if body.sliceBytes(verb, endPos: past) != acceptanceWord then throw Miss.notFound
+	let start = ast.pastLineBlanks(body, at: past)
+	let finish = ast.wordEnd(body, at: start)
+	let code = body.sliceBytes(start, endPos: finish).clone()
+	if not diag.isWarning(code) then throw Miss.notFound
+	let rest = ast.pastLineBlanks(body, at: finish)
+	if rest < body.byteLength() 'reason'
+		if not body.sliceBytes(rest, endPos: body.byteLength()).startsWith(",") then throw Miss.notFound
+		if ast.pastLineBlanks(body, at: table.successor(rest)) == body.byteLength() then throw Miss.notFound
+	end 'reason'
+	return code
+end 'acceptedCode'
+
+function acceptanceStart(t ast.Tree, at Count) returns Count
+	let start = t.lineTable.startOf(at)
+	if not t.lineTable.isFirstOfFile(start) then return start
+	return ast.pastByteOrderMark(t.text, at: start, limit: at)
+end 'acceptanceStart'
+
+function readAcceptance(mutates sites AcceptanceSites, t ast.Tree, at Count, until Count, mutates errs diag.ErrorList)
+	let text = t.text.sliceBytes(table.successor(table.successor(at)), endPos: until).trim()
+	if not text.startsWith(ast.lintPrefix) then return
+	if ast.pastLineBlanks(t.text, at: acceptanceStart(t, at: at)) == at 'alone'
+		if let code = try acceptedCode(text.clone()) 'valid'
+			sites.note(t, at: at, code: code)
+			return
+		end 'valid'
+	end 'alone'
+	if sites.lint 'malformed'
+		checkFail(t.module, off: ast.textOffset(at), code: diag.errLintAcceptance, msg: diag.invalidAcceptance(), errs: errs)
+	end 'malformed'
+end 'readAcceptance'
+
+function readAcceptances(mutates sites AcceptanceSites, module ast.Module, t ast.Tree, inactive ast.Extents, mutates errs diag.ErrorList)
+	if not t.text.contains(ast.lintPrefix) then return
+	var skip = 0 as Count
+	for file in module.files 'files'
+		var at = file.start as Count
+		let endFile = file.endOff as Count
+		if reportsNothingAt(module, offset: file.start) or not t.text.sliceBytes(at, endPos: endFile).contains(ast.lintPrefix) then continue 'files'
+		while at < endFile 'tokens'
+			while skip < inactive.count() and inactive.get(skip).until as Count <= at 'before'
+				skip = table.successor(skip)
+			end 'before'
+			if skip < inactive.count() and inactive.get(skip).begin as Count <= at 'excluded'
+				at = inactive.get(skip).until as Count
+				continue 'tokens'
+			end 'excluded'
+			let past = ast.tokenEnd(t, at: at)
+			if ast.startsLineComment(t.text, at: at) then readAcceptance(sites, t: t, at: at, until: past, errs: errs)
+			at = past
+		end 'tokens'
+	end 'files'
+end 'readAcceptances'
+
+function judgeCollections(c Checker, p ast.Project, mutates ms ast.ModuleState, sound bool, mutates errs diag.ErrorList)
+	var sites = AcceptanceSites.make(c.lints)
+	readAcceptances(sites, module: p.moduleAt(c.modIdx), t: ms.tree(), inactive: c.inactiveAcceptances, errs: errs)
+	if sites.comments.isEmpty() 'unmarked'
+		if c.lints then collectionCosts(c, p: p, ms: ms, sites: sites, errs: errs)
+		return
+	end 'unmarked'
+	var warnings = diag.ErrorList.create(0)
+	collectionCosts(c, p: p, ms: ms, sites: sites, errs: warnings)
+	for warning in warnings 'warnings'
+		if not sites.accepts(ms.tree(), warning: warning) and c.lints then errs.push(warning.clone())
+	end 'warnings'
+	// An unresolved declaration can still need its comment once its type is known.
+	if sound and ms.tree().refusedBodies.isEmpty() and ms.tree().abandoned.isEmpty() then sites.reportUnused(ms.tree(), errs: errs)
+end 'judgeCollections'

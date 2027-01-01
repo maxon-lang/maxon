@@ -125,13 +125,14 @@ function errorsOfTargetsThatRun(prog FixProgram, checks TargetChecks, taken Take
 	let runs = runsOnSomeTarget(checks, taken: taken)
 	var all = diag.ErrorList.create(0)
 	var said = table.StringMap.new() as table.StringMap with bool
+	var held = SpokenErrors.new()
 	var claimed = TargetClaimsList.create(0)
 	// A target that reads a library as one of its own system says best what is wrong with it, so those go first.
 	for ofAnotherSystem in [false, true] 'order'
 		for done in checks 'checks'
 			if readsAnotherSystem(done) != ofAnotherSystem then continue 'checks'
 			if runs and not refusalsOf(done, taken: taken).isEmpty() then continue 'checks'
-			addTargetErrors(all, said: said, done: done)
+			addTargetErrors(all, said: said, held: held, done: done)
 			claimed.push(TargetClaims.of(done))
 		end 'checks'
 	end 'order'
@@ -142,9 +143,9 @@ end 'errorsOfTargetsThatRun'
 // its own way what to do about it, so errors of one code about one library at one clause are one, and said holds those, and each
 // library that has any. Where done finds a library to be another target's, its code hangs on how its own archives are read, and
 // its error adds nothing to what is said of the library already.
-function addTargetErrors(mutates all diag.ErrorList, mutates said table.StringMap with bool, done TargetCheck)
+function addTargetErrors(mutates all diag.ErrorList, mutates said table.StringMap with bool, mutates held SpokenErrors, done TargetCheck)
 	var saying = ast.StringList.create(0)
-	var held = spokenBy(all, key: errorKey)
+	var occurrences = table.StringMap.new() as table.StringMap with Count
 	for e in done.errs 'errors'
 		if let judged = try libraryAt(done, site: e.site) 'library'
 			let library = judged
@@ -154,8 +155,16 @@ function addTargetErrors(mutates all diag.ErrorList, mutates said table.StringMa
 			saying.push(fault)
 			saying.push(any)
 		end 'library'
-		if held.has(errorKey(e)) then continue 'errors'
-		held.insert(errorKey(e), value: true)
+		var key = errorKey(e)
+		// Two collections in a tuple can give the same warning at the declaration's name. Match each
+		// occurrence across targets without merging it with another at that name.
+		if diag.isWarning(e.code) 'warning'
+			let ordinal = table.successor(occurrences.getOr(key, fallback: 0))
+			occurrences.insert(key.clone(), value: ordinal)
+			key = "{ordinal} {key}"
+		end 'warning'
+		if held.has(key) then continue 'errors'
+		held.insert(key, value: true)
 		all.push(e.clone())
 	end 'errors'
 	for fault in saying 'saying'

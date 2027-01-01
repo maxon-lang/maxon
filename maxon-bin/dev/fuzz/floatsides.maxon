@@ -16,6 +16,8 @@ let sideBoundExtra = 32 as Count
 
 let sideMost = 40 as Count
 
+typealias SideQuarters = int(0 to 39)
+
 let sideNoNumbersExtra = 2 as Count
 
 // Where every loop starts, far enough above 0 that no update leaves a word, so a tally has the value of a word.
@@ -45,7 +47,7 @@ enum SideComparison
 	unequal = "!="
 
 	// ordered is what the comparison gives of two numbers.
-	function ordered(a Count, b Count) returns bool
+	function ordered(a SideQuarters, b SideQuarters) returns bool
 		return match self 'comparison'
 			less gives a < b
 			lessOrEqual gives a <= b
@@ -65,7 +67,7 @@ enum SideComparison
 		end 'left'
 	end 'holds'
 
-	function holdsAgainst(a Count, right SideValue) returns bool
+	function holdsAgainst(a SideQuarters, right SideValue) returns bool
 		let unordered = self == SideComparison.unequal
 		return match right 'right'
 			number(b) gives self.ordered(a, b: b)
@@ -124,8 +126,12 @@ typealias SideUpdates = Array with SideUpdate
 
 // SideValue is a value of the program: a number, in quarters, or none.
 union SideValue
-	number(value Count)
+	number(value SideQuarters)
 	noNumber
+
+	static function fromQuarters(value Count) returns SideValue
+		return SideValue.number(try value as SideQuarters otherwise panic("fuzz: {value} quarters outside the range of a side"))
+	end 'fromQuarters'
 
 	function isNoNumber() returns bool
 		return match self 'value'
@@ -136,7 +142,7 @@ union SideValue
 
 	function literal() returns String
 		return match self 'value'
-			number(value) gives quarterText(value)
+			number(value) gives quarterText(value as Count)
 			noNumber gives sideNoNumber.clone()
 		end 'value'
 	end 'literal'
@@ -199,9 +205,9 @@ typealias SideLoops = Array with SideLoop
 function sideElements(mutates rng Rand, bound Count) returns SideElements
 	let below = try bound - 1 - rng.pick(bound) otherwise panic("fuzz: a value below 0")
 	let above = try bound + 1 + rng.pick(sideBoundLeast) otherwise panic("fuzz: a value past the word")
-	var elements = [SideValue.number(below), SideValue.number(bound), SideValue.number(above)]
+	var elements = [SideValue.fromQuarters(below), SideValue.fromQuarters(bound), SideValue.fromQuarters(above)]
 	for _ in 0 upto rng.pick(sideDrawnExtra) 'drawn'
-		elements.push(SideValue.number(rng.pick(sideMost)))
+		elements.push(SideValue.fromQuarters(rng.pick(sideMost)))
 	end 'drawn'
 	for _ in 0 upto rng.atLeast(1, extra: sideNoNumbersExtra) 'none'
 		elements.insert(rng.pick(elements.count() + 1), value: SideValue.noNumber)
@@ -223,7 +229,7 @@ function sideLoopOf(mutates rng Rand, comparison SideComparison, turn Count) ret
 	left = left / sideAmounts
 	let quarters = rng.atLeast(sideBoundLeast, extra: sideBoundExtra)
 	let elements = sideElements(rng, bound: quarters)
-	let bound = SideValue.noNumber if left mod sideBoundlessIn == 1 else SideValue.number(quarters)
+	let bound = SideValue.noNumber if left mod sideBoundlessIn == 1 else SideValue.fromQuarters(quarters)
 	return SideLoop.make(comparison, update: update, amount: amount, mirrored: mirrored, named: named, elements: elements, bound: bound)
 end 'sideLoopOf'
 

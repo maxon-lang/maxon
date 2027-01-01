@@ -762,14 +762,16 @@ end 'SlotStore'
 
 typealias SlotStores = Array with SlotStore
 
+typealias InstructionPosition = int(0 upto i64.max)
+
 union AllocationRoot
 	unrooted
-	allocation(at Count)
+	allocation(at InstructionPosition)
 
 	function index() returns Count throws Miss
 		match self 'state'
 			unrooted then throw Miss.notFound
-			allocation(v) then return v
+			allocation(v) then return v as Count
 		end 'state'
 	end 'index'
 
@@ -820,14 +822,16 @@ function areaArgs(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns Ar
 	return areas
 end 'areaArgs'
 
+typealias ParameterPosition = int(0 to i64.max)
+
 union WordHolder
 	ordinary
-	parameter(index Count)
+	parameter(index ParameterPosition)
 
 	function param() returns Count throws Miss
 		match self 'state'
 			ordinary then throw Miss.notFound
-			parameter(v) then return v
+			parameter(v) then return v as Count
 		end 'state'
 	end 'param'
 
@@ -849,8 +853,10 @@ function wordHolders(f ir.IrFunction, defs Definitions) returns WordHolders
 	for x in f.instrs 'instrs'
 		if x.op != ir.Opcode.opGiveWord then continue 'instrs'
 		let def = try table.itemAt(defs, at: ir.regIndex(ir.giveWordSrc(x))).index() otherwise continue 'instrs'
-		let held = f.instrAt(def)
-		if held.op == ir.Opcode.opLoadSlot then table.setItemAt(holders, at: ir.loadSlotSlot(held), value: WordHolder.parameter(ir.giveWordParam(x)))
+		let held = f.instrAt(def as Count)
+		if held.op != ir.Opcode.opLoadSlot then continue 'instrs'
+		let param = try ir.giveWordParam(x) as ParameterPosition otherwise panic("opt: a parameter past an IR word")
+		table.setItemAt(holders, at: ir.loadSlotSlot(held), value: WordHolder.parameter(param))
 	end 'instrs'
 	return holders
 end 'wordHolders'
@@ -1244,9 +1250,9 @@ function rootsOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders W
 	return roots
 end 'rootsOf'
 
-function rootOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders WordHolders, r ir.Reg) returns Count throws Miss
+function rootOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders WordHolders, r ir.Reg) returns InstructionPosition throws Miss
 	let k = try table.itemAt(defs, at: ir.regIndex(r)).index()
-	let x = f.instrAt(k)
+	let x = f.instrAt(k as Count)
 	if x.op == ir.Opcode.opSlotAddr and table.itemAt(holders, at: ir.slotAddrSlot(x)).holdsParam() then throw Miss.notFound
 	if ir.makesOwn(x) then return k
 	if x.op == ir.Opcode.opFieldAddr then return try rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.fieldAddrObj(x))
@@ -1298,9 +1304,9 @@ end 'noteWrite'
 union Definition
 	unassigned
 	multiple
-	instruction(at Count)
+	instruction(at InstructionPosition)
 
-	function index() returns Count throws Miss
+	function index() returns InstructionPosition throws Miss
 		match self 'state'
 			unassigned or
 			multiple then throw Miss.notFound
@@ -1317,7 +1323,7 @@ function definitions(f ir.IrFunction) returns Definitions
 		if f.instrAt(k).dst == ir.noReg then continue 'instrs'
 		let r = ir.regIndex(f.instrAt(k).dst)
 		let state = match table.itemAt(defs, at: r) 'defined'
-			unassigned gives Definition.instruction(k)
+			unassigned gives Definition.instruction(k as InstructionPosition)
 			instruction(_) gives Definition.multiple
 			multiple gives Definition.multiple
 		end 'defined'
@@ -1371,12 +1377,12 @@ end 'noteInstr'
 // parameter param.
 function isTaken(f ir.IrFunction, r ir.Reg, defs Definitions) returns bool
 	let def = try table.itemAt(defs, at: ir.regIndex(r)).index() otherwise return false
-	return f.instrAt(def).op == ir.Opcode.opTakeWord
+	return f.instrAt(def as Count).op == ir.Opcode.opTakeWord
 end 'isTaken'
 
 function isGiven(f ir.IrFunction, r ir.Reg, param Count, defs Definitions) returns bool
 	let def = try table.itemAt(defs, at: ir.regIndex(r)).index() otherwise return false
-	let x = f.instrAt(def)
+	let x = f.instrAt(def as Count)
 	return x.op == ir.Opcode.opTakeWord or (x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == param)
 end 'isGiven'
 
@@ -1384,7 +1390,7 @@ end 'isGiven'
 // instruction giving it makes, through a slot that one store alone gives a value, or else what it reaches.
 function bindingOf(f ir.IrFunction, r ir.Reg, mutates reaches Reaches, defs Definitions, mutates refs EffectRefs) returns ArgBinding
 	if let def = try table.itemAt(defs, at: ir.regIndex(r)).index() 'given'
-		let x = f.instrAt(def)
+		let x = f.instrAt(def as Count)
 		if x.op == ir.Opcode.opClosure or x.op == ir.Opcode.opFrameClosure or x.op == ir.Opcode.opBodyValue then return ArgBinding.of(ArgKind.closure, at: ir.madeBody(f, x: x))
 		if x.op == ir.Opcode.opFuncValue then return ArgBinding.of(ArgKind.function, at: refs.funcRef(ir.funcValueCallee(f, x: x)))
 		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot 'slot'

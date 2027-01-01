@@ -1,0 +1,430 @@
+type CollectionSaving
+	var element as ast.TypeID
+	var saving as ast.ElementSaving
+
+	static function make(element ast.TypeID, consumes saving ast.ElementSaving) returns Self
+		return Self{element: element, saving: saving}
+	end 'make'
+end 'CollectionSaving'
+
+typealias CollectionSavings = Array with CollectionSaving
+
+// The range holds the instance's own costs. Arguments have their own ranges because an alias can hide
+// an argument at one declaration and leave it exposed at another.
+type CollectionRange
+	var first as Count
+	var past as Count
+	var nested as bool
+
+	static function make(first Count, past Count, nested bool) returns Self
+		return Self{first: first, past: past, nested: nested}
+	end 'make'
+end 'CollectionRange'
+
+type CollectionJudgments
+	var known as table.IntMap with CollectionRange
+	var savings as CollectionSavings
+
+	static function new() returns Self
+		return Self{known: table.IntMap.new(), savings: CollectionSavings.create(0)}
+	end 'new'
+
+	function judge(mutates self, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns (Count, Count, bool)
+		if let slot = try known.find(ty as Count) 'held'
+			let held = known.valueAt(slot)
+			return (held.first, held.past, held.nested)
+		end 'held'
+		var nested = false
+		let count = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count()
+		for i in 0 upto count 'args'
+			let arg = try nestedCollectionPart(p, ms: ms, ty: ty, index: i) otherwise continue 'args'
+			let (begin, until, deeper) = self.judge(p, ms: ms, ty: arg)
+			if begin != until or deeper 'costly'
+				nested = true
+				break 'args'
+			end 'costly'
+		end 'args'
+		let first = savings.count()
+		if count != 0 then collectionShape(p, ms: ms, ty: ty, savings: savings)
+		let past = savings.count()
+		known.insert(ty as Count, value: CollectionRange.make(first, past: past, nested: nested))
+		return (first, past, nested)
+	end 'judge'
+
+	function report(p ast.Project, ms ast.ModuleState, id ast.NodeID, name String, first Count, past Count, mutates errs diag.ErrorList)
+		for i in first upto past 'costs'
+			elementWarning(p, ms: ms, id: id, name: name, cost: try savings.get(i) otherwise panic("check: missing collection saving"), errs: errs)
+		end 'costs'
+	end 'report'
+end 'CollectionJudgments'
+
+// A collection belongs to the declaration that fixes its element type. Reading a value or naming an alias
+// of the collection must not repeat the warning at each use.
+function collectionCosts(c Checker, p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates errs diag.ErrorList)
+	var judgments = CollectionJudgments.new()
+	let module = p.moduleAt(c.modIdx)
+	for i in 0 upto module.decls.count() 'decls'
+		let ord = try i as ast.DeclOrdinal otherwise panic("check: too many declarations")
+		match module.declAt(i) 'decl'
+			aliasDecl(a) then aliasCollections(p, ms: ms, sites: sites, judgments: judgments, ordinal: ord, a: a, errs: errs)
+			constDecl(v) then constantCollections(c, p: p, ms: ms, sites: sites, judgments: judgments, ordinal: ord, v: v, errs: errs)
+			typeDecl(td) then fieldCollections(c, p: p, ms: ms, sites: sites, judgments: judgments, ordinal: ord, td: td, errs: errs)
+			unionDecl(ud) then caseCollections(p, ms: ms, sites: sites, judgments: judgments, ordinal: ord, ud: ud, errs: errs)
+			enumDecl(ed) then methodCollections(p, ms: ms, sites: sites, judgments: judgments, methods: ed.methods, errs: errs)
+			extensionDecl(xd) then methodCollections(p, ms: ms, sites: sites, judgments: judgments, methods: xd.methods, errs: errs)
+			funcDecl(f) then signatureCollections(p, ms: ms, sites: sites, judgments: judgments, id: f.id, name: f.name, params: f.params, result: f.returnsRef, errs: errs)
+			interfaceDecl(it) then interfaceCollections(p, ms: ms, sites: sites, judgments: judgments, it: it, errs: errs)
+		end 'decl'
+	end 'decls'
+	for slot in c.typing.closures.inKeyOrder() 'closures'
+		let node = try c.typing.closures.keyAt(slot) as ast.NodeID otherwise panic("check: a closure at no node")
+		closureCollections(p, ms: ms, sites: sites, judgments: judgments, node: node, fn: c.typing.closures.valueAt(slot).fn, errs: errs)
+	end 'closures'
+	// The hidden tuple and its projections are synthetic lets. The pattern alone names each new binding.
+	for slot in c.typing.expansions.inKeyOrder() 'patterns'
+		let id = try c.typing.expansions.keyAt(slot) as ast.NodeID otherwise panic("check: an expansion at no node")
+		let kind = ms.tree().kindOf(id)
+		if kind != ast.NodeKind.destructStmt and kind != ast.NodeKind.tupleAssignStmt then continue 'patterns'
+		let value = ast.destructStmtInit(ms.tree(), id: id) if kind == ast.NodeKind.destructStmt else ast.tupleAssignStmtValue(ms.tree(), id: id)
+		inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: "the tuple", init: value, ty: ast.nodeType(c.typing, node: value), errs: errs)
+	end 'patterns'
+	for local in c.typing.locals 'bindings'
+		if local.isParam or local.isCapture or local.deferredField or local.unshown or local.ty == ast.failedType then continue 'bindings'
+		let id = local.definedAt
+		if id == 0 or ms.tree().kindOf(id) != ast.NodeKind.letStmt then continue 'bindings'
+		let tr = ast.letStmtType(ms.tree(), id: id)
+		if tr != 0 'typed'
+			writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: id, name: local.name, tr: tr, ty: local.ty, errs: errs)
+		end 'typed' else 'inferred'
+			let init = ast.letStmtInit(ms.tree(), id: id)
+			inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: local.name, init: init, ty: local.ty, errs: errs)
+		end 'inferred'
+	end 'bindings'
+end 'collectionCosts'
+
+function collectionPartAt(p ast.Project, ms ast.ModuleState, ty ast.TypeID, index Count) returns ast.TypeID throws Miss
+	if index >= ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count() then throw Miss.notFound
+	return ast.typeArgAt(ms.types, reads: p.types, t: ty, index: index)
+end 'collectionPartAt'
+
+function nestedCollectionPart(p ast.Project, ms ast.ModuleState, ty ast.TypeID, index Count) returns ast.TypeID throws Miss
+	let arg = ast.typeArgAt(ms.types, reads: p.types, t: ty, index: index)
+	if arg == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.count() == 0 then throw Miss.notFound
+	return arg
+end 'nestedCollectionPart'
+
+function aliasCollections(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, ordinal ast.DeclOrdinal, a ast.AliasDecl, mutates errs diag.ErrorList)
+	if a.instance == 0 and a.fn == 0 then return
+	let ty = try ms.tables.declType(ordinal) otherwise return
+	if a.instance != 0 'instance'
+		writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: a.id, name: a.name, tr: a.instance, ty: ty, errs: errs)
+	end 'instance' else 'function'
+		let refs = funcTypeRefs(p, ms: ms, fn: a.fn)
+		for j in 0 upto refs.count() 'parts'
+			let part = try collectionPartAt(p, ms: ms, ty: ty, index: j) otherwise break 'parts'
+			writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: a.id, name: a.name, tr: refs.get(j), ty: part, errs: errs)
+		end 'parts'
+	end 'function'
+end 'aliasCollections'
+
+function constantCollections(c Checker, p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, ordinal ast.DeclOrdinal, v ast.ConstDecl, mutates errs diag.ErrorList)
+	let ty = (try ms.tables.lentConst(ordinal) otherwise return).ty
+	inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: v.id, name: v.name, init: v.value, ty: ty, errs: errs)
+end 'constantCollections'
+
+function fieldCollections(c Checker, p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, ordinal ast.DeclOrdinal, td ast.TypeDecl, mutates errs diag.ErrorList)
+	methodCollections(p, ms: ms, sites: sites, judgments: judgments, methods: td.methods, errs: errs)
+	let owner = try ms.tables.declType(ordinal) otherwise return
+	for field in td.fields 'fields'
+		if field.typeRef != 0 and isPlainTarget(ms, tr: field.typeRef) then continue 'fields'
+		let index = try ast.fieldIndexOf(ms.types, reads: p.types, t: owner, name: field.name) otherwise continue 'fields'
+		let ty = ast.fieldTypeIn(ms.types, reads: p.types, owner: owner, index: index)
+		if field.typeRef == 0 'inferred'
+			let init = ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(index).defaultExpr
+			inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: field.id, name: field.name, init: init, ty: ty, errs: errs)
+		end 'inferred' else 'typed'
+			writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: field.id, name: field.name, tr: field.typeRef, ty: ty, errs: errs)
+		end 'typed'
+	end 'fields'
+end 'fieldCollections'
+
+function caseCollections(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, ordinal ast.DeclOrdinal, ud ast.UnionDecl, mutates errs diag.ErrorList)
+	methodCollections(p, ms: ms, sites: sites, judgments: judgments, methods: ud.methods, errs: errs)
+	let owner = try ms.tables.declType(ordinal) otherwise return
+	for cs in ud.cases 'cases'
+		for j in 0 upto cs.fields.count() 'fields'
+			let field = cs.fieldAt(j)
+			if isPlainTarget(ms, tr: field.typeRef) then continue 'fields'
+			let index = try ast.typeEntry(ms.types, reads: p.types, t: owner).findCase(cs.name) otherwise continue 'cases'
+			if j >= ast.typeEntry(ms.types, reads: p.types, t: owner).caseAt(index).payload.count() then break 'fields'
+			let ty = ast.payloadTypeIn(ms.types, reads: p.types, owner: owner, caseIndex: index, index: j)
+			writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: cs.id, name: field.name, tr: field.typeRef, ty: ty, errs: errs)
+		end 'fields'
+	end 'cases'
+end 'caseCollections'
+
+function interfaceCollections(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, it ast.InterfaceDecl, mutates errs diag.ErrorList)
+	for f in it.methods 'signatures'
+		signatureCollections(p, ms: ms, sites: sites, judgments: judgments, id: f.id, name: f.name, params: f.params, result: f.returnsRef, errs: errs)
+	end 'signatures'
+end 'interfaceCollections'
+
+function methodCollections(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, methods ast.FuncDeclList, mutates errs diag.ErrorList)
+	for f in methods 'methods'
+		signatureCollections(p, ms: ms, sites: sites, judgments: judgments, id: f.id, name: f.name, params: f.params, result: f.returnsRef, errs: errs)
+	end 'methods'
+end 'methodCollections'
+
+function signatureCollections(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, id ast.NodeID, name String, params ast.ParamList, result ast.NodeID, mutates errs diag.ErrorList)
+	let fn = try ast.nodeFunc(p, ms: ms, module: ms.module, node: id) otherwise return
+	for i in 0 upto params.count() 'params'
+		let param = params.get(i)
+		parameterCollection(p, ms: ms, sites: sites, judgments: judgments, fn: fn, owner: id, index: i, id: param.id, name: param.name, tr: param.typeRef, errs: errs)
+	end 'params'
+	resultCollection(p, ms: ms, sites: sites, judgments: judgments, fn: fn, id: id, name: name, result: result, errs: errs)
+end 'signatureCollections'
+
+function resultCollection(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, fn ast.FuncID, id ast.NodeID, name String, result ast.NodeID, mutates errs diag.ErrorList)
+	if result == 0 then return
+	let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
+	writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, tr: result, ty: ty, errs: errs)
+end 'resultCollection'
+
+function parameterCollection(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, fn ast.FuncID, owner ast.NodeID, index Count, id ast.NodeID, name String, tr ast.NodeID, mutates errs diag.ErrorList)
+	if tr == 0 or isPlainTarget(ms, tr: tr) then return
+	if index >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() then return
+	let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramTypeAt(index)
+	let anchor = id if ms.tree().sameLine(ms.tree().startOf(owner), b: ms.tree().startOf(id)) else owner
+	writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: anchor, name: name, tr: tr, ty: ty, errs: errs)
+end 'parameterCollection'
+
+function closureCollections(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, node ast.NodeID, fn ast.FuncID, mutates errs diag.ErrorList)
+	if fn == ast.noFunc or ms.tree().kindOf(node) != ast.NodeKind.closureExpr then return
+	let params = ast.closureExprParamsRef(ms.tree(), id: node)
+	for i in 0 upto ms.tree().listLen(params) 'params'
+		let id = ms.tree().listAt(params, index: i) as ast.NodeID
+		let tr = ast.closureParamType(ms.tree(), id: id)
+		if tr == 0 then continue 'params'
+		let name = ast.closureParamName(ms.tree(), id: id).clone()
+		parameterCollection(p, ms: ms, sites: sites, judgments: judgments, fn: fn, owner: node, index: i, id: id, name: name, tr: tr, errs: errs)
+	end 'params'
+	let result = ast.closureExprReturns(ms.tree(), id: node)
+	resultCollection(p, ms: ms, sites: sites, judgments: judgments, fn: fn, id: node, name: "the closure result", result: result, errs: errs)
+end 'closureCollections'
+
+function inferredCollection(c Checker, p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, id ast.NodeID, name String, init ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
+	if init == 0 or ty == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count() == 0 then return
+	if not sites.lint and not collectionSite(p, ms: ms, sites: sites, id: id) then return
+	let (first, past, nested) = judgments.judge(p, ms: ms, ty: ty)
+	if first == past and not nested then return
+	let value = ast.through(ms.tree(), e: init)
+	let kind = ms.tree().kindOf(value)
+	if kind == ast.NodeKind.condExpr or kind == ast.NodeKind.matchExpr 'branches'
+		let from = errs.count()
+		for branch in ast.leafValues(ms.tree(), e: value) 'values'
+			collectionAlternative(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, value: branch, ty: ty, from: from, errs: errs)
+		end 'values'
+		return
+	end 'branches'
+	if kind == ast.NodeKind.castExpr 'cast'
+		let tr = ast.castExprTarget(ms.tree(), id: value)
+		writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, tr: tr, ty: ty, errs: errs)
+		return
+	end 'cast'
+	if kind == ast.NodeKind.callExpr 'factory'
+		let call = try c.typing.calls.find(value as Count) otherwise return
+		if c.typing.calls.valueAt(call).kind != ast.CallKind.callStatic or staticBaseBrand(p, ms: ms, call: value).isBranded() then return
+		let fn = c.typing.calls.valueAt(call).fn
+		if fn == ast.noFunc then return
+		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
+		if owner == ast.noType or ast.originOf(ms.types, reads: p.types, t: owner) != ast.originOf(ms.types, reads: p.types, t: ty) then return
+		writtenCollection(p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, tr: 0, ty: ty, errs: errs)
+		return
+	end 'factory'
+	if kind != ast.NodeKind.collectionLitExpr and kind != ast.NodeKind.tupleExpr then return
+	if not collectionSite(p, ms: ms, sites: sites, id: id) then return
+	if kind == ast.NodeKind.tupleExpr 'tuple'
+		tupleCollections(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, value: value, ty: ty, errs: errs)
+		return
+	end 'tuple'
+	judgments.report(p, ms: ms, id: id, name: name, first: first, past: past, errs: errs)
+	if not nested then return
+	let values = ast.collectionLitExprValuesRef(ms.tree(), id: value)
+	let items = ast.collectionLitExprElemsRef(ms.tree(), id: value)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count() 'parts'
+		let arg = try nestedCollectionPart(p, ms: ms, ty: ty, index: i) otherwise continue 'parts'
+		let elements = items if i == 0 else values
+		let from = errs.count()
+		for j in 0 upto ms.tree().listLen(elements) 'elements'
+			let element = ms.tree().listAt(elements, index: j) as ast.NodeID
+			collectionAlternative(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, value: element, ty: arg, from: from, errs: errs)
+		end 'elements'
+	end 'parts'
+end 'inferredCollection'
+
+// Branches and literal elements share one declared type. Identical costs in separate positions of a tuple still count separately.
+function collectionAlternative(c Checker, p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, id ast.NodeID, name String, value ast.NodeID, ty ast.TypeID, from Count, mutates errs diag.ErrorList)
+	if errs.count() == from 'first'
+		inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, init: value, ty: ty, errs: errs)
+		return
+	end 'first'
+	var found = diag.ErrorList.create(0)
+	inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, init: value, ty: ty, errs: found)
+	for i in 0 upto found.count() 'findings'
+		var rank = 0 as Count
+		for j in 0 upto i 'earlier'
+			if found.get(j).message == found.get(i).message then rank = table.successor(rank)
+		end 'earlier'
+		for j in from upto errs.count() 'seen'
+			if errs.get(j).message != found.get(i).message then continue 'seen'
+			if rank == 0 then continue 'findings'
+			rank = table.predecessor(rank)
+		end 'seen'
+		errs.push(found.get(i).clone())
+	end 'findings'
+end 'collectionAlternative'
+
+function tupleCollections(c Checker, p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, id ast.NodeID, name String, value ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
+	let parts = ast.tupleExprElemsRef(ms.tree(), id: value)
+	let kind = ms.tree().kindOf(id)
+	for i in 0 upto ms.tree().listLen(parts) 'parts'
+		let arg = try collectionPartAt(p, ms: ms, ty: ty, index: i) otherwise break 'parts'
+		let part = ms.tree().listAt(parts, index: i) as ast.NodeID
+		if kind == ast.NodeKind.destructStmt or kind == ast.NodeKind.tupleAssignStmt 'pattern'
+			let names = ast.destructStmtNamesRef(ms.tree(), id: id) if kind == ast.NodeKind.destructStmt else ast.tupleAssignStmtTargetsRef(ms.tree(), id: id)
+			if i >= ms.tree().listLen(names) then break 'parts'
+			let at = ms.tree().listAt(names, index: i) as ast.NodeID
+			if ms.tree().kindOf(at) == ast.NodeKind.nameExpr then continue 'parts'
+			let ref = ast.bindNameNameRef(ms.tree(), id: at) if kind == ast.NodeKind.destructStmt else ast.assignTargetNameRef(ms.tree(), id: at)
+			let bound = ms.tree().nameAt(ref).clone()
+			if bound == ast.discardName then continue 'parts'
+			inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: at, name: bound, init: part, ty: arg, errs: errs)
+		end 'pattern' else 'tuple'
+			inferredCollection(c, p: p, ms: ms, sites: sites, judgments: judgments, id: id, name: name, init: part, ty: arg, errs: errs)
+		end 'tuple'
+	end 'parts'
+end 'tupleCollections'
+
+function collectionSite(p ast.Project, ms ast.ModuleState, sites AcceptanceSites, id ast.NodeID) returns bool
+	let at = ms.tree().startOf(id)
+	return sites.checks(ms.tree(), at: at as Count) and not reportsNothingAt(p.moduleAt(ast.modIndex(ms.module)), offset: at)
+end 'collectionSite'
+
+function writtenCollection(p ast.Project, mutates ms ast.ModuleState, sites AcceptanceSites, mutates judgments CollectionJudgments, id ast.NodeID, name String, tr ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
+	if ty == ast.failedType or (tr != 0 and isPlainTarget(ms, tr: tr)) then return
+	if not collectionSite(p, ms: ms, sites: sites, id: id) then return
+	collectionParts(p, ms: ms, judgments: judgments, id: id, name: name, tr: tr, ty: ty, errs: errs)
+end 'writtenCollection'
+
+function collectionShape(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates savings CollectionSavings)
+	let count = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count()
+	let origin = ast.originOf(ms.types, reads: p.types, t: ty)
+	if origin == p.builtins.arrayOrigin or isLibraryMap(p, ms: ms, t: ty) 'collection'
+		let inArray = origin == p.builtins.arrayOrigin
+		let index = 0 as Count if inArray else 1 as Count
+		if index >= count then return
+		let element = ast.typeArgAt(ms.types, reads: p.types, t: ty, index: index)
+		elementCost(p, ms: ms, element: element, inArray: inArray, savings: savings)
+	end 'collection' else if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl 'instance'
+		var walked = ast.TypesWalked.new()
+		boundCollections(p, ms: ms, ty: ty, walked: walked, savings: savings)
+	end 'instance'
+end 'collectionShape'
+
+function collectionParts(p ast.Project, mutates ms ast.ModuleState, mutates judgments CollectionJudgments, id ast.NodeID, name String, tr ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
+	if ty == ast.failedType then return
+	let (first, past, nested) = judgments.judge(p, ms: ms, ty: ty)
+	judgments.report(p, ms: ms, id: id, name: name, first: first, past: past, errs: errs)
+	if not nested then return
+	let count = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count()
+	let parts = 0 as diag.U32 if tr == 0 else ast.typeRefElemsRef(ms.tree(), id: tr) if ast.typeRefIsTuple(ms.tree(), id: tr) else ast.typeRefTypeArgsRef(ms.tree(), id: tr)
+	for i in 0 upto count 'parts'
+		let arg = try nestedCollectionPart(p, ms: ms, ty: ty, index: i) otherwise continue 'parts'
+		var written = 0 as ast.NodeID
+		if tr != 0 'written'
+			if i >= ms.tree().listLen(parts) then break 'parts'
+			written = ms.tree().listAt(parts, index: i) as ast.NodeID
+			if isPlainTarget(ms, tr: written) then continue 'parts'
+		end 'written'
+		collectionParts(p, ms: ms, judgments: judgments, id: id, name: name, tr: written, ty: arg, errs: errs)
+	end 'parts'
+end 'collectionParts'
+
+// A field written as Array with T has no concrete element at the field. The declaration that binds T
+// owns its cost. Fields with a fixed element already had their own check.
+function boundCollections(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates walked ast.TypesWalked, mutates savings CollectionSavings)
+	let origin = ast.originOf(ms.types, reads: p.types, t: ty)
+	let key = origin if ast.typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise else ty
+	if not walked.enters(key) then return
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).fields.count() 'fields'
+		let declared = ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).ty
+		boundCollection(p, ms: ms, owner: ty, declared: declared, walked: walked, savings: savings)
+	end 'fields'
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'cases'
+		for j in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).payload.count() 'payloads'
+			let declared = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).payloadAt(j).ty
+			boundCollection(p, ms: ms, owner: ty, declared: declared, walked: walked, savings: savings)
+		end 'payloads'
+	end 'cases'
+end 'boundCollections'
+
+function boundCollection(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, declared ast.TypeID, mutates walked ast.TypesWalked, mutates savings CollectionSavings)
+	if declared == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() == 0 then return
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: declared) then return
+	let origin = ast.originOf(ms.types, reads: p.types, t: declared)
+	let inArray = origin == p.builtins.arrayOrigin
+	if inArray or isLibraryMap(p, ms: ms, t: declared) 'collection'
+		let index = 0 as Count if inArray else 1 as Count
+		if index < ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() 'element'
+			let element = ast.typeArgAt(ms.types, reads: p.types, t: declared, index: index)
+			if element != ast.failedType and ast.mentionsTypeParam(ms.types, reads: p.types, t: element) 'bind'
+				let bound = ast.atInstance(ms.types, reads: p.types, instance: owner, t: element)
+				elementCost(p, ms: ms, element: bound, inArray: inArray, savings: savings)
+			end 'bind'
+		end 'element'
+	end 'collection' else if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl 'nested'
+		let bound = ast.atInstance(ms.types, reads: p.types, instance: owner, t: declared)
+		boundCollections(p, ms: ms, ty: bound, walked: walked, savings: savings)
+	end 'nested'
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() 'args'
+		let arg = ast.typeArgAt(ms.types, reads: p.types, t: declared, index: i)
+		boundCollection(p, ms: ms, owner: owner, declared: arg, walked: walked, savings: savings)
+	end 'args'
+end 'boundCollection'
+
+function elementCost(p ast.Project, ms ast.ModuleState, element ast.TypeID, inArray bool, mutates savings CollectionSavings)
+	let saving = ast.elementSaving(ms.types, reads: p.types, t: element, inArray: inArray)
+	let useful = match saving 'cost'
+		none gives false
+		bytes(_, _, _, _) gives true
+		flatten or
+		record or
+		recordWithCase gives true
+	end 'cost'
+	if useful then savings.push(CollectionSaving.make(element, saving: saving))
+end 'elementCost'
+
+function elementWarning(p ast.Project, ms ast.ModuleState, id ast.NodeID, name String, cost CollectionSaving, mutates errs diag.ErrorList)
+	let element = cost.element
+	match cost.saving 'saving'
+		none panic("check: empty collection saving")
+		bytes(now, reduced, payload, empties) then diag.pushSiteError(errs, code: diag.warnElementBytes, message: sizeWarning(p, ms: ms, name: name, now: now, reduced: reduced, payload: payload, empties: empties), module: ms.module, offset: ms.tree().declNameStart(id))
+		flatten then boxWarning(p, ms: ms, id: id, name: name, element: element, alternative: "flatten the nested cases so each carries at most one number", errs: errs)
+		record then boxWarning(p, ms: ms, id: id, name: name, element: element, alternative: "use a record with the same fields", errs: errs)
+		recordWithCase then boxWarning(p, ms: ms, id: id, name: name, element: element, alternative: "use a record with a case enum and the same fields", errs: errs)
+	end 'saving'
+end 'elementWarning'
+
+function boxWarning(p ast.Project, ms ast.ModuleState, id ast.NodeID, name String, element ast.TypeID, alternative String, mutates errs diag.ErrorList)
+	let message = diag.elementBox(name, payload: ast.typeName(ms.types, reads: p.types, t: element), alternative: alternative)
+	diag.pushSiteError(errs, code: diag.warnElementBox, message: message, module: ms.module, offset: ms.tree().declNameStart(id))
+end 'boxWarning'
+
+function sizeWarning(p ast.Project, ms ast.ModuleState, name String, now Count, reduced Count, payload ast.TypeID, empties Count) returns String
+	let shortage = "no value to stand for the empty case" if empties == 1 else "too few values to stand for the empty cases"
+	return diag.elementBytes(name, size: elementSize(now), payload: ast.typeName(ms.types, reads: p.types, t: payload), shortage: shortage, reduced: elementSize(reduced))
+end 'sizeWarning'
+
+function elementSize(bytes Count) returns String
+	return "1 byte" if bytes == 1 else "{bytes} bytes"
+end 'elementSize'

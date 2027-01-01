@@ -1,0 +1,75 @@
+let HashesAcceptance = "// lint: accept W3001, a hash needs all 64 bits\n"
+
+let HashesWarning = "warning W3001: app/main.maxon:8:11: each element of Hashes takes 16 bytes, as the range of Hash leaves no value to stand for the empty case: if you can reduce the range, each will take 8 bytes; if not, accept it with // lint: accept W3001\n"
+
+let HashesFixes = [["fix", "app"], ["fix", "--choices", "app"]]
+
+function hashesTree(comments String, declaration String = "typealias Hashes = Array with MaybeHash") returns harness.TreeFileArray
+	let program = "typealias Hash = int(0 to u64.max)\n\nunion MaybeHash\n\tsome(value Hash)\n\tnone\nend 'MaybeHash'\n\n{comments}{declaration}\n\nfunction main() returns ExitCode\n\tlet hashes = Hashes.create(0)\n\tprint(\"\{hashes.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+	return [harness.TreeFile.make("app/main.maxon", content: program)]
+end 'hashesTree'
+
+test 'lint warns once at the alias and no command accepts the warning'
+	let files = hashesTree("")
+	let staged = harness.CommandCase.stagedIn("cli-lint-warning-alias", files: files)
+	try staged.expectBuilt(staged.run(["build", "app", "--output=hashes"]), output: "hashes", what: "build with an unaccepted warning")
+	try staged.expectRun(staged.run([harness.CheckCommandName, "app"]), exitCode: 0, stdout: "", stderr: "", what: "check with an unaccepted warning")
+	for command in HashesFixes 'fixes'
+		let ran = staged.run(command)
+		try Expect.isTrue(ran.succeeded() and ran.stderr.isEmpty() and not ran.stdout.contains("W3001"), message: "{command.joined(separator: " ")}: {ran.stdout}{ran.stderr}")
+		harness.expectTree(staged.tree, tree: files, what: "fix with an unaccepted warning")
+	end 'fixes'
+	for command in [["lint", "app"], ["lint", "--fix", "app"]] 'lint'
+		try staged.expectRun(staged.run(command), exitCode: 1, stdout: "", stderr: HashesWarning, what: command.joined(separator: " "))
+	end 'lint'
+	staged.discard()
+end 'lint warns once at the alias and no command accepts the warning'
+
+test 'fmt keeps an acceptance at the declaration and lint honors it'
+	let staged = harness.TreeCase.staged("cli-lint-warning-fmt", files: hashesTree(HashesAcceptance, declaration: "typealias Hashes=Array with MaybeHash"))
+	let files = hashesTree(HashesAcceptance)
+	staged.expectRun(["fmt", "app/main.maxon"], exitCode: 0, stdout: formattedOne("app/main.maxon"), stderr: "", left: files, what: "fmt with an accepted warning")
+	staged.expectRun(["lint", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "lint after fmt")
+	staged.discard()
+	let detached = harness.TreeCase.staged("cli-lint-warning-detached", files: hashesTree("{HashesAcceptance}\n", declaration: "typealias Hashes=Array with MaybeHash"))
+	let formatted = harness.spawnCompiler(["fmt", "app/main.maxon"], staged: detached.tree)
+	try Expect.isTrue(formatted.succeeded(), message: "{formatted.stdout}{formatted.stderr}")
+	let linted = harness.spawnCompiler(["lint", "app"], staged: detached.tree)
+	try Expect.isTrue(linted.status.description() == "exited with 1" and linted.stderr.contains("error E3230:") and linted.stderr.contains("warning W3001:"), message: "fmt must not attach a detached comment: {linted.stdout}{linted.stderr}")
+	detached.discard()
+end 'fmt keeps an acceptance at the declaration and lint honors it'
+
+test 'lint and fix delete only the stale acceptance'
+	let before = hashesTree("// lint: accept W3002, the box is intentional\n{HashesAcceptance}")
+	let after = hashesTree(HashesAcceptance)
+	for command in HashesFixes 'fixes'
+		let staged = harness.TreeCase.staged("cli-lint-warning-stale-fix", files: before)
+		let ran = harness.spawnCompiler(command, staged: staged.tree)
+		try Expect.isTrue(ran.succeeded(), message: "{ran.stdout}{ran.stderr}")
+		harness.expectTree(staged.tree, tree: after, what: command.joined(separator: " "))
+		staged.discard()
+	end 'fixes'
+	let staged = harness.TreeCase.staged("cli-lint-warning-stale-lint", files: before)
+	let ran = harness.spawnCompiler(["lint", "app"], staged: staged.tree)
+	try Expect.isTrue(ran.status.description() == "exited with 1" and ran.stderr.contains("error E3230:"), message: "{ran.stdout}{ran.stderr}")
+	staged.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: after, what: "lint --fix with a stale acceptance")
+	staged.discard()
+end 'lint and fix delete only the stale acceptance'
+
+test 'lint reports malformed and unknown acceptances and every command leaves their reasons'
+	let files = hashesTree("// lint: acept W3001, required by the file format\n// lint: accept W3999, needed on disk\n// lint: accept E3230, reviewed\n{HashesAcceptance}")
+	let staged = harness.TreeCase.staged("cli-lint-warning-malformed", files: files)
+	for command in HashesFixes 'fixes'
+		_ = harness.spawnCompiler(command, staged: staged.tree)
+		harness.expectTree(staged.tree, tree: files, what: command.joined(separator: " "))
+	end 'fixes'
+	for command in [["lint", "app"], ["lint", "--fix", "app"]] 'lint'
+		let ran = harness.spawnCompiler(command, staged: staged.tree)
+		try Expect.equal(ran.status.description(), expected: "exited with 1", message: "{ran.stdout}{ran.stderr}")
+		for line in [8, 9, 10] 'lines'
+			try Expect.isTrue(harness.normalizedOutput(ran.stderr, staged: staged.tree).contains("error E3230: app/main.maxon:{line}:"), message: "{ran.stderr}")
+		end 'lines'
+		harness.expectTree(staged.tree, tree: files, what: command.joined(separator: " "))
+	end 'lint'
+	staged.discard()
+end 'lint reports malformed and unknown acceptances and every command leaves their reasons'

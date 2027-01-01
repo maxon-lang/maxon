@@ -35,9 +35,15 @@ passes the session to `maxon-bin/.maxon/maxon lsp` and replays it whenever that 
 
 ## What it answers
 
-- **Diagnostics**, published for every document of a project after its check, with the code of the error (`E3005`), the place
-  `maxon lint` names, and quick fixes where the diagnostic names a fix: the one `maxon fix` makes, and one more action,
-  "Fix every problem of this file that has one repair", where a document has several that are each the only change.
+- **Diagnostics** show the code and location that `maxon lint` reports for each document. When several problems each
+  have one repair, "Fix every problem of this file that has one repair" applies them together.
+- **Collection warnings** flag an array element or map value that could take at most half the bytes (`W3001`) or
+  avoid an allocation (`W3002`). To keep the declaration, choose "Accept W3001 here" or "Accept W3002 here".
+  The quick fix inserts a comment such as `// lint: accept W3001` immediately above the declaration at its indentation.
+  You can append a comma and a reason. Each action accepts one warning. Fixing every problem together never accepts one.
+  If the warning no longer applies, `E3230` offers to remove the comment. When a program depends on the target,
+  the editor checks only one target and leaves the comment in place. Use `maxon lint --fix` to check all targets
+  before removal. Correct malformed comments and unknown codes by hand.
 - **Hover**, **go to definition**, **find references** and **rename** (throughout the program), **completion** after a `.`, **semantic tokens**,
   **document symbols**, **folding** and **linked editing** of a block's name and its `end` label, and **formatting** (one edit
   that lays the document out as `maxon fmt` does).

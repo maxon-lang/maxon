@@ -6,7 +6,7 @@ sidebar:
   order: 7
 ---
 
-Every diagnostic the compiler reports carries a code, as in `error E3014: path:line:column: message`. The leading digit names the compilation stage that raised it. This page lists every code the compiler defines, grouped by stage, with what it refuses and the messages it reports it with (maxon-bin/diag/codes.tsv and messages.tsv).
+An error starts with `error E3014:` and a warning with `warning W3001:`, for example. The leading digit names the compilation stage that raised it. This page groups the codes by stage and gives the meaning and messages of each code (maxon-bin/diag/codes.tsv and messages.tsv).
 
 ## Lexer (E1xxx)
 
@@ -1392,6 +1392,17 @@ The compiler reports it as:
 
 - `unreachable code after {what}`
 
+### E3230 — `lintAcceptance`
+
+A `lint:` comment is malformed, names an unknown warning or accepts nothing. Write `// lint: accept W3001` or `// lint: accept W3002` on the line above the declaration. A comma and a reason may follow the code. Remove any acceptance that no longer applies. Only a well-formed acceptance that matches no warning can be removed automatically.
+
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `this lint comment must name a warning: write // lint: accept W3001 or // lint: accept W3002, optionally followed by a comma and a reason`
+- `this comment accepts no {code} warning: remove the comment`
+
 ### E3900 — `moveOutOfBorrow`
 
 A borrowed value is moved somewhere that would own it.
@@ -1829,6 +1840,28 @@ A type that is no service implements `Ends`, or an interface that extends it, in
 ### E3999 — `entryLeavesKey`
 
 A runtime entry can leave key material behind: the function of an entry that maxon-bin/ir/runtime\_entries.tsv says wipes has a way back to its caller that does not end with the stack wipe of its own depth, or keeps something in its own frame (a vector, a slot, a frame area or buffer, a load or a store); or the function of an entry reaches one of the processor's cipher or hash instructions, or the crypto routines' refusal of a wrong size, and the table has neither a wipes nor an unwiped row of it. Only the runtime's source, or a test of the runtime, meets it: end every return, and the end of the body, with \_\_Raw.wipeStack(\_\_Raw.calleeStackDepth()), let the entry only compute in registers, call functions and wipe, or give the entry its row.
+
+## Semantic (W3xxx)
+
+### W3001 — `elementBytes`
+
+An array element or a map value takes at least twice the space its integer payload needs because the range leaves too few patterns for the empty cases. Reduce the range if possible. Otherwise write `// lint: accept W3001` above the declaration, optionally followed by a comma and a reason.
+
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `each element of {collection} takes {size}, as the range of {payload} leaves {shortage}: if you can reduce the range, each will take {reduced}; if not, accept it with // lint: accept W3001`
+
+### W3002 — `elementBox`
+
+Each case of a union stored in an array or as a map value needs a box. Use the declaration the warning suggests to hold the value in place, or write `// lint: accept W3002` above the declaration, optionally followed by a comma and a reason.
+
+A lint rule: `maxon lint`, `maxon-dev spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `each element of {collection} needs an allocation, as each case of {payload} is held in a box: if you can {alternative}, each element will be held in place; if not, accept it with // lint: accept W3002`
 
 ## IR (E4xxx)
 

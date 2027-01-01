@@ -1,0 +1,80 @@
+let AcceptanceUri = "file:///quick-fix-lint-acceptance.maxon"
+
+let AcceptanceMain = "function main() returns ExitCode\n"
+
+let AcceptanceTail = "\tprint(\"\{items.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let HashSource = "typealias Hash = int(0 to u64.max)\n\nunion MaybeHash\n\tsome(value Hash)\n\tnone\nend 'MaybeHash'\n\n"
+
+let HashItems = "\tlet items = [MaybeHash.none]\n"
+
+let SizeWarning = "W3001"
+
+let BoxWarning = "W3002"
+
+let BadAcceptance = "E3230"
+
+function expectAcceptance(types String, items String, code String) throws TestFailure
+	let head = "{types}{AcceptanceMain}\t// 📦\n"
+	let line = try (head.split("\n").count() - 1) as LspCoordinate otherwise panic("the declaration line is out of range")
+	let texts = ["{AcceptanceMain}\treturn 0\nend 'main'\n", "{head}{items}{AcceptanceTail}"]
+	let session = runQuickFixSession(AcceptanceUri, texts: texts, apply: QuickFixToApply.singleFixFor(code.clone(), line: line))
+	let note = "the unsaved array declaration should offer one choice for {code}"
+	let record = try quickFixRecordOf(session, note: note)
+	let asked = try askedFor(record, code: code, line: line, note: note)
+	try Expect.equal(asked.diagnostic.severity, expected: PublishedWarningSeverity, message: note)
+	try Expect.equal(asked.answer.count(), expected: 1, message: codeActionsRendering(asked.answer))
+	let result = try requiredApplied(record, note: note)
+	try Expect.equal(result.fix.title, expected: "Accept {code} here", message: note)
+	try Expect.isFalse(result.fix.isPreferred, message: note)
+	try Expect.equal(result.fixedText, expected: "{head}\t// lint: accept {code}\n{items}{AcceptanceTail}", message: note)
+	try Expect.isTrue(result.republished.isEmpty(), message: projectDiagnosticsRendering(result.republished))
+end 'expectAcceptance'
+
+test 'a quick fix accepts the size warning on an unsaved array at its indentation'
+	try expectAcceptance(HashSource, items: HashItems, code: SizeWarning)
+end 'a quick fix accepts the size warning on an unsaved array at its indentation'
+
+test 'a quick fix accepts the allocation warning on an unsaved array at its indentation'
+	let reading = "union Reading\n\tread(n MaybeHash)\n\tfallback(n Hash)\nend 'Reading'\n\n"
+	try expectAcceptance("{HashSource}{reading}", items: "\tlet items = [Reading.read(MaybeHash.none)]\n", code: BoxWarning)
+end 'a quick fix accepts the allocation warning on an unsaved array at its indentation'
+
+test 'fix all edits the dropped calls and leaves the array warning to the author'
+	let note = "function note() returns ExitCode\n\tprint(\"called\\n\")\n\treturn 0\nend 'note'\n\n"
+	let source = "{HashSource}{note}{AcceptanceMain}\tnote()\n{HashItems}\tnote()\n{AcceptanceTail}"
+	let fixableCalls = 2
+	let session = runQuickFixSession(AcceptanceUri, texts: quickFixTexts(source), apply: QuickFixToApply.fixAll(fixableCalls))
+	let why = "only the two calls have automatic repairs"
+	let record = try quickFixRecordOf(session, note: why)
+	let result = try requiredApplied(record, note: why)
+	try expectNoPublishedCode(result.republished, code: harness.DiscardedImpureResultCode, note: why)
+	try Expect.equal(result.republished.count(), expected: 1, message: projectDiagnosticsRendering(result.republished))
+	try Expect.equal(result.republished.get(0).code.describe(), expected: SizeWarning, message: why)
+end 'fix all edits the dropped calls and leaves the array warning to the author'
+
+test 'a quick fix removes a stale acceptance without taking its neighbouring comment'
+	let comment = "\t// the outer comment stays\n"
+	let stale = "\t// lint: accept W3001, retained by the old wire format\n"
+	let plain = "\tlet items = [1]\n{AcceptanceTail}"
+	let staleLine = 2
+	let source = "{AcceptanceMain}{comment}{stale}{plain}"
+	let session = runQuickFixSession(AcceptanceUri, texts: quickFixTexts(source), apply: QuickFixToApply.singleFixFor(BadAcceptance, line: staleLine))
+	let why = "only the line accepting nothing may go"
+	let record = try quickFixRecordOf(session, note: why)
+	let result = try requiredApplied(record, note: why)
+	try Expect.equal(result.fixedText, expected: "{AcceptanceMain}{comment}{plain}", message: why)
+	try Expect.isTrue(result.republished.isEmpty(), message: projectDiagnosticsRendering(result.republished))
+end 'a quick fix removes a stale acceptance without taking its neighbouring comment'
+
+test 'a malformed acceptance and an unknown warning have no deletion action'
+	let source = "{AcceptanceMain}\t// lint: accpet W3001, keep the reason\n\t// lint: accept W3999, keep this too\n\treturn 0\nend 'main'\n"
+	let session = runQuickFixSession(AcceptanceUri, texts: quickFixTexts(source), apply: QuickFixToApply.nothing)
+	let why = "a spelling mistake must not cost a comment"
+	let record = try quickFixRecordOf(session, note: why)
+	for line in [1, 2] 'comments'
+		let asked = try askedFor(record, code: BadAcceptance, line: line, note: why)
+		try Expect.equal(asked.diagnostic.severity, expected: PublishedErrorSeverity, message: why)
+		try Expect.isTrue(asked.answer.isEmpty(), message: codeActionsRendering(asked.answer))
+	end 'comments'
+end 'a malformed acceptance and an unknown warning have no deletion action'

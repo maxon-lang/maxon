@@ -223,13 +223,15 @@ an escape (`'\u0085'`).
 A block comment (`/* ... */`) is whitespace wherever it stands, an interpolation included; an unterminated one is
 **E1007**. `maxon fmt` writes it as `//` comment lines, one for each of its lines, and a comment between two tokens of a
 line after that line. It writes a comment after code one space after it, and a comment on its own line indented like the
-line after it.
+line after it. A block comment line that would become a lint directive keeps comment delimiters inside
+the line comment, as in `// /* lint: accept W3001 */`.
 
 ### Doc Comments
 
 A line starting with `///` is a **doc comment**. Consecutive `///` lines directly above a declaration
-document it; editors show them when hovering over the declaration or its uses, and `maxon fmt` preserves
-them.
+document it. Editors show them when hovering over the declaration or its uses, and `maxon fmt` preserves
+them. A `// lint:` directive between the documentation and the declaration leaves the documentation visible
+on hover. The directive itself is omitted.
 
 ```maxon
 typealias Size = int(0 to 100)
@@ -3666,7 +3668,38 @@ one with a case of two payloads, one whose payload is a `String` or a `Character
 whose payload is another union. A case with no payload of such a union is one shared value in the program's data, so
 making it allocates nothing (a service's message union excepted, whose box is the queued message). An
 instance of a generic union is judged by its type arguments. The forms behave alike: the same ownership, the
-same `match`, the same diagnostics.
+same `match` and the same checks on uses of the value.
+
+**Lint warnings for collections.** In an `Array` the cost of a union repeats for each element, and in a `Map` for
+each value. `maxon lint` reports a saving at the declaration that fixes the element or value type. That can be a
+typealias, a field, a parameter, a result, or a binding whose type is inferred from an array literal. A use of the
+alias gets no second warning. The rule reaches a collection inside another type once its element type is known.
+Map keys and individual union values are outside the rule.
+
+- **W3001** applies when one case carries an integer and the others carry nothing. If the range leaves too few
+  spare patterns, the case needs space of its own. The compiler computes the size again with the range reduced
+  to leave a pattern for each empty case. It reports both sizes if the second is at most half the first. For example,
+  `some(n int(0 to u8.max)) / none` takes 2 bytes. If the program can spare one value it can take 1 byte.
+  The bounds must be the same on every target. A `bits` type and a floating-point range get no such warning.
+- **W3002** applies when every case needs a box and a change to the declaration can avoid the allocation.
+  An outer case carrying another union can be split into that union's cases if each resulting case
+  carries at most one number. In an array, cases that all carry the same sequence of several numbers can instead
+  use a record with those fields, adding an enum field to distinguish several cases. A map holds a record by
+  address, so the record suggestion applies only to arrays.
+
+When a hash needs every bit, keep its range and accept the cost at the declaration. Here `MaybeHash` has
+one case carrying a full 64-bit hash and one empty case.
+
+```text
+// lint: accept W3001, a hash needs all 64 bits
+typealias Hashes = Array with MaybeHash
+```
+
+Write `// lint: accept W3001` or `// lint: accept W3002` on its own line immediately above the declaration.
+The comma and reason are optional. Each comment accepts one finding of that code. Where a signature has
+several, put their comments on consecutive lines. A blank line breaks the attachment. `maxon fmt` keeps
+that distinction. A malformed `lint:` comment, an unknown warning code or an acceptance with no matching
+finding is **E3230**. Only a well-formed acceptance that has no match can be removed automatically.
 
 ### Union Interface Conformance
 

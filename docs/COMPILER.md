@@ -3425,9 +3425,17 @@ where the ask does not allow the run. A language server's session goes on after 
 
 Each code of `maxon-bin/diag/codes.tsv` has a tier, `build` or `lint`, and a compile checks the tiers its `Options` name: `maxon lint`, the spec
 runner and the language server check both, `build`, `check` and `fix` the first. A rule asks `Options.checksTier` with its own code's tier
-before it runs, so a compile that leaves the tier out pays nothing for it, and an error of a tier the compile did not check is an internal error (a panic), never a
-finding filtered out. A row whose tier column says `unused` is a lint code whose finding says that nothing uses what stands at its place
+before it runs. `fix` also sets `Options.cleansAcceptances` to remove well-formed unused warning acceptances.
+This permits only `E3230` with the removal edit from the lint tier. Any other diagnostic of an unchecked tier
+is an internal error. A row whose tier column says `unused` is a lint code whose finding says that nothing uses what stands at its place
 (`diag.saysUnused`), which the checks of several targets join by a rule of their own (below). The gate lints each tree that one of its steps compiles in a step of its own, `lint <tree>` ("Tests").
+
+The collection warnings run in `check.moduleVerify` after typing. `check.collectionCosts` visits declarations
+that fix the element type of an array or the value type of a map. `ast.elementSaving` compares the union's size
+with the layout after freeing a pattern for each empty case (`W3001`), or checks that an alternative shape can
+avoid an allocation on every element (`W3002`). Each leading acceptance consumes one matching finding.
+In a `fix` run only marked sites need the layout check. An active comment that is malformed or names no warning
+gets `E3230` in the lint tier and has no edit.
 
 A compile that checks the lint tier has the goal `Goal.linted`. It lowers every module's bodies unoptimized only as far as the facts below, holds the runtime and makes no
 code. The rules of E3064 (a discarded pure result) and E3065 (an impure result dropped by a bare call) judge each discarded result from the

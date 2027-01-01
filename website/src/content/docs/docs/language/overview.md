@@ -217,13 +217,15 @@ an escape (`'\u0085'`).
 A block comment (`/* ... */`) is whitespace wherever it stands, an interpolation included; an unterminated one is
 **E1007**. `maxon fmt` writes it as `//` comment lines, one for each of its lines, and a comment between two tokens of a
 line after that line. It writes a comment after code one space after it, and a comment on its own line indented like the
-line after it.
+line after it. A block comment line that would become a lint directive keeps comment delimiters inside
+the line comment, as in `// /* lint: accept W3001 */`.
 
 ### Doc Comments
 
 A line starting with `///` is a **doc comment**. Consecutive `///` lines directly above a declaration
-document it; editors show them when hovering over the declaration or its uses, and `maxon fmt` preserves
-them.
+document it. Editors show them when hovering over the declaration or its uses, and `maxon fmt` preserves
+them. A `// lint:` directive between the documentation and the declaration leaves the documentation visible
+on hover. The directive itself is omitted.
 
 ```maxon
 typealias Size = int(0 to 100)

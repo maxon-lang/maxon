@@ -1,0 +1,104 @@
+function collectionFindings(text String, codes String, target ast.Target) returns diag.ErrorList
+	var process = TestProcess.start()
+	var prog = FixProgram.ofText("storage.maxon", text: text, given: process.options(checkoutHome()))
+	prog.checkedTier = diag.CodeTier.lint
+	prog.targets = ast.TargetList.create(0)
+	prog.targets.push(target.clone())
+	let checked = checkedAs(prog, libraries: noFixLibraries(), checks: Checks.first, lanes: CheckLanes.everyCore)
+	process.ended()
+	for e in checked.errs 'errors'
+		if e.code != "W3001" and e.code != "W3002" and e.code != "E3230" then panic("{joinErrors(checked.errs)}")
+	end 'errors'
+	expectCodes(target.name(), errs: checked.errs, codes: codes)
+	return checked.errs.clone()
+end 'collectionFindings'
+
+let hashCases = "typealias Hash = int(0 to u64.max)\nunion MaybeHash\n\tsome(n Hash)\n\tnone\nend 'MaybeHash'\n"
+
+function measuredCollections(types String, names String) returns String
+	var body = ""
+	for name in names.split(" ") 'names'
+		body = "{body}\tprint(\"\{sizeof({name})\}\\n\")\n"
+	end 'names'
+	return "{types}\n{lintFunction("main", header: "() returns ExitCode", body: "{body}\treturn 0\n")}"
+end 'measuredCollections'
+
+function requireWholeCosts(target ast.Target)
+	var types = "{hashCases}typealias Hashes = Array with MaybeHash\n"
+	var names = "Hashes"
+	var codes = "W3001"
+	let rows = [("Octet", "u8", "2 bytes", "1 byte"), ("Unit", "u16", "4 bytes", "2 bytes"), ("Index", "u32", "8 bytes", "4 bytes")]
+	for (name, width, _, _) in rows 'types'
+		types = "{types}typealias {name} = int(0 to {width}.max)\nunion Maybe{name}\n\tnone\n\tsome(n {name})\nend 'Maybe{name}'\ntypealias {name}s = Map with String, Maybe{name}\n"
+		names = "{names} {name}s"
+		codes = "{codes} W3001"
+	end 'types'
+	let source = measuredCollections(types, names: names)
+	let found = collectionFindings(source, codes: codes, target: target)
+	if found.count() == 0 then panic("no hash warning")
+	table.assertEqStr(found.get(0).message, expected: "each element of Hashes takes 16 bytes, as the range of Hash leaves no value to stand for the empty case: if you can reduce the range, each will take 8 bytes; if not, accept it with // lint: accept W3001", label: target.name())
+	var at = 1 as Count
+	for (name, _, current, smaller) in rows 'widths'
+		if at >= found.count() then panic("no warning for {name}")
+		let message = found.get(at).message.clone()
+		if not message.contains("takes {current},") or not message.contains("will take {smaller};") or not message.contains("// lint: accept W3001") then panic("{target.name()} {name}: {message}")
+		at = table.successor(at)
+	end 'widths'
+end 'requireWholeCosts'
+
+test 'a collection warning gives the measured size of an optional whole integer'
+	requireWholeCosts(hostTarget())
+end 'a collection warning gives the measured size of an optional whole integer'
+
+test 'the collection sizes and findings agree on wasm32-wasi'
+	requireWholeCosts(wasmTarget())
+end 'the collection sizes and findings agree on wasm32-wasi'
+
+test 'the range must leave a pattern per empty case and changing it must save storage'
+	let numbers = "typealias Almost = int(0 to 254)\ntypealias Enough = int(0 to 253)\ntypealias Wide = int(-3000000000 to 3000000000)\ntypealias Real = float(f64.min to f64.max)\ntypealias Small = float32(0.0 to 1.0)\n"
+	let cases = "union Reading uses T\n\tsome(n T)\n\tmissing\n\tunknown\nend 'Reading'\nunion Choice\n\tleft(n Almost)\n\tright(n Almost)\nend 'Choice'\n"
+	let lists = "typealias Short = Array with (Reading with Almost)\ntypealias Fits = Array with (Reading with Enough)\ntypealias Broad = Array with (Reading with Wide)\ntypealias Reals = Array with (Reading with Real)\ntypealias Singles = Array with (Reading with Small)\ntypealias Choices = Array with Choice\n"
+	let source = measuredCollections("{numbers}{cases}{lists}", names: "Short Fits Broad Reals Singles Choices")
+	let found = collectionFindings(source, codes: "W3001", target: hostTarget())
+	let message = found.get(0).message.clone()
+	if not message.contains("Short") or not message.contains("2 bytes") or not message.contains("1 byte;") then panic("{message}")
+end 'the range must leave a pattern per empty case and changing it must save storage'
+
+test 'a boxed element needs a concrete alternative that the collection holds in place'
+	let nested = "union Reading\n\tread(n MaybeHash)\n\tfallback(n Hash)\nend 'Reading'\nunion Static\n\tread(n MaybeHash)\n\tempty\nend 'Static'\n"
+	let points = "union Point\n\tcartesian(x Hash, y Hash)\n\tpolar(r Hash, angle Hash)\nend 'Point'\nunion Mixed\n\tinteger(n Hash)\n\ttext(value String)\nend 'Mixed'\n"
+	let arrays = "typealias Readings = Array with Reading\ntypealias Points = Array with Point\ntypealias Statics = Array with Static\ntypealias Mixtures = Array with Mixed\n"
+	let maps = "typealias ByName = Map with String, Reading\ntypealias Locations = Map with String, Point\n"
+	let source = measuredCollections("{hashCases}{nested}{points}{arrays}{maps}", names: "Readings Points Statics Mixtures ByName Locations")
+	let found = collectionFindings(source, codes: "W3002 W3002 W3002", target: hostTarget())
+	let remedies = [("Readings", "flatten"), ("Points", "record"), ("ByName", "flatten")]
+	for i in 0 upto remedies.count() 'remedies'
+		let (name, shape) = remedies.get(i)
+		let message = found.get(i).message.clone()
+		if not message.contains(name) or not message.contains(shape) or not message.contains("allocation") or not message.contains("// lint: accept W3002") then panic("{message}")
+	end 'remedies'
+end 'a boxed element needs a concrete alternative that the collection holds in place'
+
+test 'an alias owns the cost and every written or inferred collection has its own declaration'
+	let aliases = "typealias Hashes = Array with MaybeHash\ntypealias Rows = Array with (Array with MaybeHash)\ntypealias Row = (String, Array with MaybeHash)\n"
+	let types = "type Store uses T\n\tvar items as Array with T\nend 'Store'\ntypealias Shelf = Store with MaybeHash\ntype Box\n\tvar tags as Array with MaybeHash\n\tvar flag as MaybeHash\nend 'Box'\n"
+	let named = lintFunction("named", header: "(consumes xs Hashes) returns Hashes", body: "\treturn xs\n")
+	let direct = lintFunction("direct", header: "(consumes xs Array with MaybeHash) returns Array with MaybeHash", body: "\treturn xs\n")
+	let single = lintFunction("single", header: "(x MaybeHash) returns MaybeHash", body: "\treturn x.clone()\n")
+	let body = "\tlet one = single(MaybeHash.none)\n\tlet inferred = [one]\n\tlet values = direct(inferred)\n\tlet xs = named(Hashes.create(0))\n\tprint(\"\{sizeof(Rows)\} \{sizeof(Row)\} \{sizeof(Shelf)\} \{sizeof(Box)\} \{xs.count()\} \{values.count()\}\\n\")\n\treturn 0\n"
+	let entry = lintFunction("main", header: "() returns ExitCode", body: body)
+	let found = collectionFindings("{hashCases}{aliases}{types}{named}{direct}{single}{entry}", codes: "W3001 W3001 W3001 W3001 W3001 W3001 W3001 W3001", target: hostTarget())
+	var lines = StringArray.create(0)
+	for e in found 'findings'
+		lines.push("{e.line}")
+	end 'findings'
+	table.assertEqStr(lines.joined(separator: " "), expected: "6 7 8 12 14 20 20 28", label: "the declaration lines")
+end 'an alias owns the cost and every written or inferred collection has its own declaration'
+
+test 'each acceptance consumes one warning only at its adjacent declaration'
+	let twice = "// lint: accept W3001\n// lint: accept W3001, another hash\ntypealias Hashes = Array with MaybeHash\n"
+	let detached = "// lint: accept W3001\n\ntypealias More = Array with MaybeHash\n"
+	let accepted = "// lint: accept W3001, every hash can occur\ntypealias Values = Array with MaybeHash\n"
+	let source = measuredCollections("{hashCases}{twice}{detached}{accepted}", names: "Hashes More Values")
+	_ = collectionFindings(source, codes: "E3230 E3230 W3001", target: hostTarget())
+end 'each acceptance consumes one warning only at its adjacent declaration'

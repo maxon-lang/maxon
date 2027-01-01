@@ -1,0 +1,24 @@
+test 'a collection made on either branch has one inferred declaration'
+	let choices = "\tlet rows = [MaybeHash.none] if flag else [MaybeHash.some(1)]\n\tlet other = match flag 'choice'\n\t\ttrue gives [MaybeHash.none]\n\t\tfalse gives [MaybeHash.some(2)]\n\tend 'choice'\n"
+	let show = lintFunction("show", header: "(flag bool)", body: "{choices}\tprint(\"\{rows.count()\} \{other.count()\}\\n\")\n")
+	let main = lintFunction("main", header: "() returns ExitCode", body: "\tshow(true)\n\treturn 0\n")
+	_ = collectionFindings("{hashCases}{show}{main}", codes: "W3001 W3001", target: hostTarget())
+end 'a collection made on either branch has one inferred declaration'
+
+test 'the alias owns the inner collection of an inferred array or tuple'
+	let types = "{hashCases}// lint: accept W3001\ntypealias Hashes = Array with MaybeHash\n"
+	let body = "\tlet rows = [Hashes.create(0)]\n\tlet pair = (Hashes.create(0), true)\n\tlet copy = [pair.0.clone()]\n\tprint(\"\{rows.count()\} \{pair.1\} \{copy.count()\}\\n\")\n\treturn 0\n"
+	_ = collectionFindings("{types}{lintFunction("main", header: "() returns ExitCode", body: body)}", codes: "", target: hostTarget())
+end 'the alias owns the inner collection of an inferred array or tuple'
+
+test 'an inferred field and a closure parameter declare their collections'
+	let types = "{hashCases}type Box\n\tvar items = [MaybeHash.none] as Array with MaybeHash\nend 'Box'\n"
+	let body = "\tlet tally = function(xs Array with MaybeHash) gives xs.count()\n\tprint(\"\{sizeof(Box)\} \{tally([MaybeHash.none])\}\\n\")\n\treturn 0\n"
+	_ = collectionFindings("{types}{lintFunction("main", header: "() returns ExitCode", body: body)}", codes: "W3001 W3001", target: hostTarget())
+end 'an inferred field and a closure parameter declare their collections'
+
+test 'the warning on a destructuring names the binding of the array'
+	let body = "\tlet (xs, flag) = ([MaybeHash.none], true)\n\tprint(\"\{xs.count()\} \{flag\}\\n\")\n\treturn 0\n"
+	let found = collectionFindings("{hashCases}{lintFunction("main", header: "() returns ExitCode", body: body)}", codes: "W3001", target: hostTarget())
+	if not found.get(0).message.contains("each element of xs ") then panic("{found.get(0).message}")
+end 'the warning on a destructuring names the binding of the array'

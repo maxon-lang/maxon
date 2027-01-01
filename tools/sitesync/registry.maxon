@@ -20,9 +20,11 @@ let lintTierNote = "A lint rule: `maxon lint`, `maxon-dev spec-test` and the lan
 
 let unusedTierNote = "Where `maxon lint` checks a program for several targets, it reports this only where every target that compiles the place does."
 
-let errorCodesIntroduction = "Every diagnostic the compiler reports carries a code, as in `error E3014: path:line:column: message`. The leading digit names the compilation stage that raised it. This page lists every code the compiler defines, grouped by stage, with what it refuses and the messages it reports it with (maxon-bin/diag/codes.tsv and messages.tsv)."
+let errorCodesIntroduction = "An error starts with `error E3014:` and a warning with `warning W3001:`, for example. The leading digit names the compilation stage that raised it. This page groups the codes by stage and gives the meaning and messages of each code (maxon-bin/diag/codes.tsv and messages.tsv)."
 
-let upperEByte = 69 as Byte
+let errorLetter = "E"
+
+let warningLetter = "W"
 
 // The columns of messages.tsv that a row must have: function, constant and template.
 let messageColumns = 3
@@ -83,13 +85,16 @@ function errorCodesBody(root FilePath, mutates problems Problems) returns String
 	for digit in 0 upto stageDigits 'stages'
 		let stage = "{digit}"
 		let band = try bands.get(stage) otherwise continue 'stages'
-		var members = StringArray.create(0)
-		for entry in codes 'codes'
-			if entry.stageDigit() == stage then members.push("### {entry.code} — `{entry.name}`\n\n{docToMarkdown(entry.doc)}")
-		end 'codes'
-		if members.count() == 0 then continue 'stages'
-		sections.push("## {band} (E{stage}xxx)")
-		sections.append(members)
+		for letter in [errorLetter, warningLetter] 'letters'
+			let prefix = "{letter}{stage}"
+			var members = StringArray.create(0)
+			for entry in codes 'codes'
+				if entry.code.startsWith(prefix) then members.push("### {entry.code} — `{entry.name}`\n\n{docToMarkdown(entry.doc)}")
+			end 'codes'
+			if members.count() == 0 then continue 'letters'
+			sections.push("## {band} ({prefix}xxx)")
+			sections.append(members)
+		end 'letters'
 	end 'stages'
 	for entry in codes 'unbanded'
 		if not bands.contains(entry.stageDigit()) then problems.push("{errorCodeRegistry}:{entry.line}: {entry.code} has a leading digit no stage band in {errorCodeRegistry} names")
@@ -167,14 +172,13 @@ function codeEntries(registry String, messages String, mutates problems Problems
 	return codes
 end 'codeEntries'
 
-// isErrorCode is whether the text is `E` and four digits.
-function isErrorCode(code String) returns bool
-	if code.byteLength() != 5 or code.byteAt(0) != upperEByte then return false
+function isDiagnosticCode(code String) returns bool
+	if code.byteLength() != 5 or not (code.startsWith(errorLetter) or code.startsWith(warningLetter)) then return false
 	for at in 1 upto 5 'digits'
 		if not isDigit(code.byteAt(at)) then return false
 	end 'digits'
 	return true
-end 'isErrorCode'
+end 'isDiagnosticCode'
 
 enum CodeTier
 	build = "build"
@@ -183,15 +187,13 @@ enum CodeTier
 end 'CodeTier'
 
 function codeTier(row TsvRow) returns CodeTier throws Miss
-	if row.fields.count() < codeColumns or not isErrorCode(row.field(1)) then throw Miss.notFound
+	if row.fields.count() < codeColumns or not isDiagnosticCode(row.field(1)) then throw Miss.notFound
 	return try CodeTier.fromRawValue(row.field(5)) otherwise throw Miss.notFound
 end 'codeTier'
 
-// constantName is the name of a code that the registry's constant gives: without `Err`, its first letter in lower case.
 function constantName(constant String) returns String
-	var name = constant.clone()
-	if constant.startsWith("Err") then name = constant.sliceBytes(3, endPos: constant.byteLength()).clone()
-	if name.isEmpty() then return name
+	let name = try constant.cutPrefix("Err") otherwise try constant.cutPrefix("Warn") otherwise constant
+	if name.isEmpty() then return name.clone()
 	return "{name.sliceBytes(0, endPos: 1).toLower()}{name.sliceBytes(1, endPos: name.byteLength())}"
 end 'constantName'
 

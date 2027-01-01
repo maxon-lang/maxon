@@ -54,7 +54,12 @@ function commentLines(text String, at Count, stop Count) returns ast.StringList
 	if until > from and (try bodies.get(table.predecessor(until)) otherwise panic("bodies: index out of range")) == "" then until = table.predecessor(until)
 	for i in from upto until 'each'
 		let body = try bodies.get(i) otherwise panic("bodies: index out of range")
-		lines.push(emptyComment if body == "" else "{emptyComment} {body}")
+		// Turning an example in a block comment into a directive could silence a warning.
+		if body.trim().startsWith(ast.lintPrefix) 'example'
+			lines.push("{emptyComment} /* {body} */")
+		end 'example' else 'plain'
+			lines.push(emptyComment if body == "" else "{emptyComment} {body}")
+		end 'plain'
 	end 'each'
 	if lines.count() == 0 then lines.push(emptyComment)
 	return lines
@@ -329,9 +334,9 @@ end 'layoutParser'
 function normalizeLines(text String) returns String
 	let length = text.byteLength()
 	var bytes = ByteArray.create(0)
-	var first = 0 as Count
+	var first = ast.pastByteOrderMark(text, at: 0, limit: length)
 	// The lexer skips a mark that starts what it is given, so a second one stays behind the first, for it to refuse.
-	if startsWithByteOrderMark(text, at: 0 as Count, limit: length) and not startsWithByteOrderMark(text, at: byteOrderMarkLength, limit: length) then first = byteOrderMarkLength
+	if first > 0 and ast.pastByteOrderMark(text, at: first, limit: length) != first then first = 0
 	for at in first upto length 'bytes'
 		let c = text.byteAt(at)
 		if not (c == byteCR and table.successor(at) < length and text.byteAt(table.successor(at)) == ast.byteNewline) then bytes.push(c)

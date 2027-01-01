@@ -54,12 +54,15 @@ function pushActions(mutates session Session, asked Asked, start TextPosition, f
 	let findings = findingsOf(asked.snapshot, document: asked.document, places: session.places)
 	var whole = Findings.create(0)
 	for finding in findings 'findings'
-		if not finding.fix.isSome() then continue 'findings'
-		if not finding.fix.isChoice() then whole.push(finding.clone())
+		let accepts = finding.severity == WarningSeverity
+		if not accepts and not finding.fix.isSome() then continue 'findings'
+		let automatic = not accepts and not finding.fix.isChoice()
+		if automatic then whole.push(finding.clone())
 		if finding.until < begin or finding.begin > until then continue 'findings'
 		var one = Findings.create(0)
 		one.push(finding.clone())
-		into.push(actionNode(session, asked: asked, title: "{finding.code} `{fixSubject(asked, fix: finding.fix)}`: {finding.message}", findings: one, preferred: not finding.fix.isChoice(), doc: doc))
+		let title = "Accept {finding.code} here" if accepts else "{finding.code} `{fixSubject(asked, fix: finding.fix)}`: {finding.message}"
+		into.push(actionNode(session, asked: asked, title: title, findings: one, preferred: automatic, doc: doc))
 	end 'findings'
 	if whole.count() >= FixAllThreshold then into.push(actionNode(session, asked: asked, title: FixAllTitle, findings: whole, preferred: false, doc: doc))
 end 'pushActions'
@@ -88,6 +91,17 @@ type FileEdits
 	static function of(consumes path String, consumes uri String, consumes text String, consumes lines LineIndex) returns FileEdits
 		return FileEdits{path: path, uri: uri, text: text, lines: lines, edits: syntax.Edits.create(0)}
 	end 'of'
+
+	// An acceptance belongs only to the editor. A compiler fix would let a command accept every warning.
+	function accept(mutates self, finding Finding)
+		let line = lines.lineOf(finding.begin)
+		let start = ast.pastByteOrderMark(text, at: 0, limit: finding.begin) if line == 0 else lines.lineStart(line)
+		let finish = lines.lineEnd(line)
+		let indent = text.sliceBytes(start, endPos: ast.pastLineBlanks(text, at: start))
+		let crlf = text.sliceBytes(start, endPos: finish).endsWith("\r") or (finish == text.byteLength() and text.contains("\r\n"))
+		let newline = "\r\n" if crlf else "\n"
+		edits.push(syntax.Edit.make(start, until: start, replacement: "{indent}// {ast.lintPrefix} accept {finding.code}{newline}"))
+	end 'accept'
 end 'FileEdits'
 
 typealias FileEditsList = Array with FileEdits
@@ -98,6 +112,12 @@ function workspaceEditOf(session Session, asked Asked, findings Findings, mutate
 	var files = FileEditsList.create(0)
 	var taken = TakenSpans.create(0)
 	for finding in findings 'findings'
+		if finding.severity == WarningSeverity 'warning'
+			let at = fileEditsAt(session, asked: asked, path: asked.checkedPath, into: files)
+			if at >= files.count() then panic("workspaceEditOf: the warning's file was just found")
+			files.get(at).accept(finding)
+			continue 'findings'
+		end 'warning'
 		for edit in finding.fix.edits 'edits'
 			if overlapsTaken(taken, edit: edit) then continue 'edits'
 			taken.push(edit.clone())

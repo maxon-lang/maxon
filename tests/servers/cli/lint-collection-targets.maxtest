@@ -1,0 +1,25 @@
+let ConditionalHash = "#if os(Windows)\n\ttypealias Hash = int(0 to u64.max)\n#else\n\ttypealias Hash = int(0 to 254)\n#endif\n\nunion MaybeHash\n\tsome(value Hash)\n\tnone\nend 'MaybeHash'\n\n"
+
+test 'an acceptance needed by one system survives every repair'
+	let program = "{ConditionalHash}{HashesAcceptance}typealias Hashes = Array with MaybeHash\n\nfunction main() returns ExitCode\n\tlet hashes = Hashes.create(0)\n\tprint(\"\{hashes.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+	let files = [harness.TreeFile.make("app/main.maxon", content: program)]
+	let staged = harness.CommandCase.stagedIn("cli-lint-warning-conditional", files: files)
+	for command in [["lint", "app"], ["lint", "--fix", "app"], ["fix", "app"], ["fix", "--choices", "app"]] 'checks'
+		let ran = staged.run(command)
+		try Expect.isTrue(ran.succeeded() and ran.stderr.isEmpty(), message: "{command.joined(separator: " ")}: {ran.stdout}{ran.stderr}")
+		harness.expectTree(staged.tree, tree: files, what: command.joined(separator: " "))
+	end 'checks'
+	staged.discard()
+end 'an acceptance needed by one system survives every repair'
+
+test 'equal warnings in a tuple are counted separately across systems'
+	let body = "typealias Pair = (Array with MaybeHash, Array with MaybeHash)\n\nfunction first(pair Pair) returns Count\n\treturn pair.0.count()\nend 'first'\n\nfunction main() returns ExitCode\n\tprint(\"\{first(([MaybeHash.none], [MaybeHash.none]))\}\\n\")\n\treturn 0\nend 'main'\n"
+	for (i, comments) in ["", HashesAcceptance, "{HashesAcceptance}{HashesAcceptance}"].enumerated() 'cases'
+		let staged = harness.CommandCase.stagedIn("cli-lint-warning-tuple", files: [harness.TreeFile.make("app/main.maxon", content: "{ConditionalHash}{comments}{body}")])
+		let ran = staged.run(["lint", "app"])
+		let expected = 2 - i
+		try Expect.equal(ran.stderr.split("warning W3001:").count(), expected: expected + 1, message: "{ran.stdout}{ran.stderr}")
+		try Expect.equal(ran.succeeded(), expected: expected == 0, message: "{ran.stdout}{ran.stderr}")
+		staged.discard()
+	end 'cases'
+end 'equal warnings in a tuple are counted separately across systems'

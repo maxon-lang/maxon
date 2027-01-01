@@ -113,6 +113,7 @@ export enum FixKind
 	endLabel
 	sendError
 	appendString
+	removeAcceptance
 
 	export function word() returns String
 		return match self 'kind'
@@ -159,6 +160,7 @@ export enum FixKind
 			endLabel gives "end label"
 			sendError gives "SendError"
 			appendString gives "appendString"
+			removeAcceptance gives "remove lint acceptance"
 		end 'kind'
 	end 'word'
 
@@ -212,7 +214,8 @@ export enum FixKind
 			qualify or
 			endLabel or
 			sendError or
-			appendString gives FixRule.onlyChange
+			appendString or
+			removeAcceptance gives FixRule.onlyChange
 		end 'kind'
 	end 'rule'
 end 'FixKind'
@@ -457,9 +460,10 @@ export type CompileError
 
 	export function format() returns String
 		if uncoded then return "{uncodedLineHead}{message}"
-		if not placed then return "{codedLineHead}{code}{placeEnd}{message}"
-		if located then return "{codedLineHead}{code}{placeEnd}{file}:{line}:{col}{placeEnd}{message}"
-		return "{codedLineHead}{code}{placeEnd}{siteModuleWord}{site.module}{siteOffsetWord}{site.offset}{placeEnd}{message}"
+		let head = "{codedHead(code)}{code}{placeEnd}"
+		if not placed then return "{head}{message}"
+		if located then return "{head}{file}:{line}:{col}{placeEnd}{message}"
+		return "{head}{siteModuleWord}{site.module}{siteOffsetWord}{site.offset}{placeEnd}{message}"
 	end 'format'
 
 	// parsed is the error that format writes as text, a message of more than one line included, and throws Miss where text
@@ -468,7 +472,7 @@ export type CompileError
 	export static function parsed(text String) returns CompileError throws Miss
 		if text.startsWith(uncodedLineHead) then return CompileError.withoutCode((try text.cutPrefix(uncodedLineHead) otherwise panic("diag: a text begins with its prefix")).clone())
 		let code = try listedCode(text) otherwise throw Miss.notFound
-		let rest = (try text.cutPrefix("{codedLineHead}{code}{placeEnd}") otherwise throw Miss.notFound).clone()
+		let rest = (try text.cutPrefix("{codedHead(code)}{code}{placeEnd}") otherwise throw Miss.notFound).clone()
 		if let found = try locatedError(code.clone(), rest: rest) 'located'
 			return found
 		end 'located'
@@ -481,9 +485,9 @@ end 'CompileError'
 
 export typealias ErrorList = Array with CompileError
 
-// The words that format writes before an error's code, before the message of one with no code, and between a code or a
-// place and what follows it.
-export let codedLineHead = "error "
+let errorHead = "error "
+
+let warningHead = "warning "
 
 let uncodedLineHead = "error: "
 
@@ -496,11 +500,18 @@ let siteOffsetWord = " offset "
 // The length of a diagnostic code such as E3102.
 let codeWidth = 5 as Count
 
-// listedCode is the code of the error that line lists, where line begins as format writes an error of a code.
+export function codedHead(code String) returns String
+	return warningHead.clone() if isWarning(code) else errorHead.clone()
+end 'codedHead'
+
 export function listedCode(line String) returns String throws Miss
-	let codeEnd = codedLineHead.byteLength() + codeWidth
-	if not line.startsWith(codedLineHead) or line.byteLength() < codeEnd then throw Miss.notFound
-	return line.sliceBytes(codedLineHead.byteLength(), endPos: codeEnd).clone()
+	let warning = line.startsWith(warningHead)
+	if not warning and not line.startsWith(errorHead) then throw Miss.notFound
+	let at = warningHead.byteLength() if warning else errorHead.byteLength()
+	if line.byteLength() < at + codeWidth then throw Miss.notFound
+	let code = line.sliceBytes(at, endPos: at + codeWidth).clone()
+	if warning != isWarning(code) then throw Miss.notFound
+	return code
 end 'listedCode'
 
 // errorsSaid are the errors that text lists as format writes them, one after another, each ending in a newline; a line that
@@ -528,7 +539,7 @@ end 'errorsSaid'
 function beginsError(line String) returns bool
 	if line.startsWith(uncodedLineHead) then return true
 	let code = try listedCode(line) otherwise return false
-	return line.startsWith("{codedLineHead}{code}{placeEnd}")
+	return line.startsWith("{codedHead(code)}{code}{placeEnd}")
 end 'beginsError'
 
 // locatedError is the error of code whose text after its head is rest, where rest begins `<file>:<line>:<column>: `.
@@ -756,11 +767,11 @@ end 'orderBy'
 export function sortErrors(mutates errs ErrorList)
 	let n = errs.count()
 	errs.sortBy(function(a CompileError, b CompileError) gives orderBy(a, b: b, before: errorBefore))
-	// Two stages that refuse one name at one place say the same thing once: the order makes them neighbours.
+	// Two stages may refuse the same name. Equal warnings at a declaration can name distinct collections.
 	var kept = ErrorList.create(0)
-	for i in 0 upto n 'unique'
-		if kept.count() > 0 and not errorBefore(table.itemAt(kept, at: kept.count() - 1), b: table.itemAt(errs, at: i)) then continue 'unique'
-		kept.push(table.itemAt(errs, at: i).clone())
+	for e in errs 'unique'
+		if kept.count() > 0 and not isWarning(e.code) and not errorBefore(table.itemAt(kept, at: kept.count() - 1), b: e) then continue 'unique'
+		kept.push(e.clone())
 	end 'unique'
 	if kept.count() != n then errs = kept
 end 'sortErrors'

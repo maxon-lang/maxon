@@ -1,0 +1,83 @@
+export union ElementSaving
+	none
+	bytes(now Count, reduced Count, payload TypeID, empties Count)
+	flatten
+	record
+	recordWithCase
+end 'ElementSaving'
+
+export function elementSaving(tt TypeSlot, reads TypeTable, t TypeID, inArray bool) returns ElementSaving
+	if t == noType or typeKind(tt, reads: reads, t: t) != TypeKind.unionTy then return ElementSaving.none
+	if mentionsTypeParam(tt, reads: reads, t: t) or isOpenUnion(tt, reads: reads, t: t) then return ElementSaving.none
+	let origin = originOf(tt, reads: reads, t: t)
+	if isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return ElementSaving.none
+	let shapes = shapesOf(tt, reads: reads, t: t)
+	if shapes.numericCases() then return rangeSaving(tt, reads: reads, t: t, shapes: shapes)
+	// A payload-free case shares a static box, so the cost would not apply to each element.
+	if shapes.empties != 0 or not heldAsBox(tt, reads: reads, t: t) then return ElementSaving.none
+	if shapes.crowded 'several'
+		if not inArray then return ElementSaving.none
+		return recordSaving(tt, reads: reads, t: t, entry: typeEntry(tt, reads: reads, t: origin))
+	end 'several'
+	for case in typeEntry(tt, reads: reads, t: origin).cases 'cases'
+		let payload = boundType(tt, reads: reads, owner: t, declared: case.payloadAt(0).ty)
+		if isNumberPayload(tt, reads: reads, t: payload) then continue 'cases'
+		if typeKind(tt, reads: reads, t: payload) != TypeKind.unionTy then return ElementSaving.none
+		let nested = shapesOf(tt, reads: reads, t: payload, within: t)
+		if not nested.numericCases() then return ElementSaving.none
+	end 'cases'
+	return ElementSaving.flatten
+end 'elementSaving'
+
+function rangeSaving(tt TypeSlot, reads TypeTable, t TypeID, shapes CaseShapes) returns ElementSaving
+	let payload = shapes.sole
+	if shapes.empties == 0 or payload == noType then return ElementSaving.none
+	if typeKind(tt, reads: reads, t: payload) != TypeKind.intRange then return ElementSaving.none
+	if typeEntry(tt, reads: reads, t: payload).bitsWidth != 0 or typeEntry(tt, reads: reads, t: payload).boundsVary() then return ElementSaving.none
+	let layout = numberLayout(tt, reads: reads, t: payload)
+	if layout.spareCount >= shapes.empties then return ElementSaving.none
+	let narrowed = try leavingRoom(portableBounds(tt, reads: reads, t: payload), layout: layout, empties: shapes.empties) otherwise return ElementSaving.none
+	let next = withEmptyCases(narrowed, empties: shapes.empties)
+	if next.indexBytes != 0 then return ElementSaving.none
+	let now = measuredLayout(tt, reads: reads, t: t, holding: formKind(tt, reads: reads, t: t), target: Target.linuxX64(), purpose: LayoutPurpose.proposedLanguage)
+	if next.bytes > now.bytes / 2 then return ElementSaving.none
+	return ElementSaving.bytes(now.bytes, reduced: next.bytes, payload: payload, empties: shapes.empties)
+end 'rangeSaving'
+
+function leavingRoom(bounds IntBounds, layout StorageLayout, empties Count) returns StorageLayout throws Miss
+	if layout.spareCount >= empties then return layout.clone()
+	let need = I128.fromCount(empties - layout.spareCount)
+	// At the storage minimum the narrow spare run starts at the other end (spareBelow).
+	if bounds.lo.eq(storageBounds(layout.bytes, signed: layout.signed).lo) 'above'
+		let high = bounds.hi.sub(need)
+		if high.lt(bounds.lo) then throw Miss.notFound
+		return boundedStorage(StorageKind.integer, bounds: IntBounds.make(bounds.lo.clone(), hi: high))
+	end 'above'
+	let low = bounds.lo.add(need)
+	// Crossing zero changes the extension and can put the spare run above the values.
+	if bounds.lo.isNeg() and not low.isNeg() and not bounds.hi.isNeg() 'unsigned'
+		let positive = IntBounds.make(I128.zero(), hi: bounds.hi.clone())
+		return try leavingRoom(positive, layout: boundedStorage(StorageKind.integer, bounds: positive), empties: empties)
+	end 'unsigned'
+	if low.gt(bounds.hi) then throw Miss.notFound
+	return boundedStorage(StorageKind.integer, bounds: IntBounds.make(low, hi: bounds.hi.clone()))
+end 'leavingRoom'
+
+// A map holds a record by address. Only an array keeps its fields in the buffer.
+function recordSaving(tt TypeSlot, reads TypeTable, t TypeID, entry TypeEntry) returns ElementSaving
+	var proven = ProvenDepths.create(0)
+	let width = entry.caseAt(0).payload.count()
+	for (i, case) in entry.cases.enumerated() 'cases'
+		if case.payload.count() != width then return ElementSaving.none
+		for (j, field) in case.payload.enumerated() 'fields'
+			let ty = boundType(tt, reads: reads, owner: t, declared: field.ty)
+			if i != 0 'repeat'
+				if ty != boundType(tt, reads: reads, owner: t, declared: entry.caseAt(0).payloadAt(j as Count).ty) then return ElementSaving.none
+				continue 'fields'
+			end 'repeat'
+			if not isNumberPayload(tt, reads: reads, t: ty) then return ElementSaving.none
+			if not fieldWithin(tt, reads: reads, field: ty, depth: deepestInline, proven: proven) then return ElementSaving.none
+		end 'fields'
+	end 'cases'
+	return ElementSaving.record if entry.cases.count() == 1 else ElementSaving.recordWithCase
+end 'recordSaving'
