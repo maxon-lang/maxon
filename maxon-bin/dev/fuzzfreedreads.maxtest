@@ -1,0 +1,26 @@
+// The loops of the proof programs that read arrays behind checks and append to one of them (dev.fuzz.freedReadsProgram), and the
+// defect of loop-invariant code motion that they find, a read of a buffer moved past an append (driver.Plant.appendReadPlant).
+
+// The seeds of these loops that it takes to find the plant.
+let freedPlantSeeds = 1 as Count
+
+test 'the first seed of the loops that read and append finds a read of a buffer moved past an append, and is clean without it'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.lane = FuzzLane.proofs
+	let library = checkoutLibrary(options)
+	var made = driver.TestDirectory.make("freedreads", of: "plant")
+	let shared = driver.runtimeSanitizing(made, sanitizes: false)
+	let plant = driver.TestPlant.planted(driver.Plant.appendReadPlant)
+	for seed in 0 upto freedPlantSeeds 'seeds'
+		let source = dev.fuzz.freedReadsProgram(seed, library: library).onlyText()
+		_ = driver.plantedBuild(shared, made: made, name: "clean{seed}", source: source, plant: driver.TestPlant.clean, debugInfo: false, verifies: true)
+		let printed = driver.cleanRun(made, name: "clean{seed}")
+		if dev.fuzz.wantedLines(printed) == 0 or dev.fuzz.foldedDiffers(printed) then panic("fuzz: the loops of seed {seed} print {printed}")
+		_ = driver.plantedBuild(shared, made: made, name: "planted{seed}", source: source, plant: plant, debugInfo: false)
+		let planted = driver.builtRun(made, name: "planted{seed}")
+		if target.shellExitCodeOf(planted.status) == 0 and not dev.fuzz.foldedDiffers(planted.stdout) then panic("fuzz: the loops of seed {seed} do not find the plant")
+	end 'seeds'
+	made.ended()
+	process.ended()
+end 'the first seed of the loops that read and append finds a read of a buffer moved past an append, and is clean without it'

@@ -51,6 +51,9 @@ let maxFailPathSegments = 8 as Count
 // the check of what they read stays small where the failure goes on with the code after the loop.
 let maxFailReachSegments = 32 as Count
 
+// mostPlantSteps is the most values that the planted defect follows a box back through.
+let mostPlantSteps = 8 as Count
+
 // noTarget is an instruction's target when no loop moved it.
 let noTarget = 0 as Count
 
@@ -63,6 +66,8 @@ let arrayItself = 0 as Count
 export type Licm
 	// hoisted is how many instructions the pass moved out of a loop, over every function it was given, once for each loop.
 	export var hoisted as Count
+	// movesPastAppends is a planted defect (driver.Plant.appendReadPlant).
+	var movesPastAppends as bool
 	// carried is whether the last function keeps an array that a loop of it pushes to in a slot (findCarried), which SSA
 	// construction then makes registers.
 	var carried as bool
@@ -144,13 +149,14 @@ export type Licm
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Licm
-		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), failFirst: Array.create(0), failNext: Array.create(0), failLoop: Array.create(0), constants: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, runsFrom: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
+		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, movesPastAppends: false, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), failFirst: Array.create(0), failNext: Array.create(0), failLoop: Array.create(0), constants: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, runsFrom: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
 	end 'new'
 
 	// hoist moves what is invariant out of the loops of f and says whether anything moved. f is in SSA form and keeps the
 	// verifier's rules; analysis and facts describe it, and it has a loop.
 	export function hoist(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
 		self.start(f, analysis: analysis, facts: facts)
+		if movesPastAppends then self.readEnteringBoxes(f, analysis: analysis, facts: facts)
 		var l = facts.loops.loopCount()
 		while l > 0 'loops'
 			l = l - 1
@@ -383,7 +389,7 @@ export type Licm
 			pure gives true
 			divides gives inPrefix
 			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x), l: l, analysis: analysis, facts: facts))
-			read gives not facts.clobbersFor(l, f: f, defs: analysis.flow.defs, x: x) and (inPrefix or analysis.flow.graph.dominates(try runsAt.get(k) otherwise panic("runsAt: index out of range"), b: mustSeg) or self.witnessed(x, l: l) or x.op == ir.Opcode.opLoadSlot or readsLentPlace(f, defs: analysis.flow.defs, x: x))
+			read gives ((movesPastAppends and x.op == ir.Opcode.opBuffer and self.writesByAppends(f, l: l, analysis: analysis, facts: facts)) or not facts.clobbersFor(l, f: f, defs: analysis.flow.defs, x: x)) and (inPrefix or analysis.flow.graph.dominates(try runsAt.get(k) otherwise panic("runsAt: index out of range"), b: mustSeg) or self.witnessed(x, l: l) or x.op == ir.Opcode.opLoadSlot or readsLentPlace(f, defs: analysis.flow.defs, x: x))
 			sharedRead or
 			quiet or
 			counts or
@@ -419,6 +425,78 @@ export type Licm
 		end 'writes'
 		return true
 	end 'consider'
+
+	// The planted defect (driver.Plant.appendReadPlant) takes an append to leave its array's box and buffer where they are: in each
+	// loop that writes by appends, a read of a buffer names the box that the loop was entered with, and moves past them (consider).
+	// An append's box is a new value each turn (Own), so the clobber question alone would move no read of an array that grows.
+	function readEnteringBoxes(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
+		var blockOf = Array.create(0) as Array with Count
+		var placeOf = Array.create(0) as Array with Count
+		f.placeParams(blockOf, placeOf: placeOf)
+		for l in 0 upto facts.loops.loopCount() 'loops'
+			if not self.writesByAppends(f, l: l, analysis: analysis, facts: facts) then continue 'loops'
+			for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+				let s = facts.members.entryAt(m)
+				for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+					let x = f.instrAt(k).clone()
+					if x.op != ir.Opcode.opBuffer then continue 'instrs'
+					var box = ir.bufferSrc(x)
+					// A box is followed back through what owns it and the parameters that carry it round the loop.
+					for _ in 0 upto mostPlantSteps 'steps'
+						if not facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(box))) 'entered'
+							ir.putInstr(f, k: k, x: ir.newBuffer(x.dst, src: box))
+							break 'steps'
+						end 'entered'
+						let at = analysis.flow.defs.instrAt(ir.regIndex(box))
+						if at == ir.noDef 'param'
+							box = try self.passedIn(f, r: box, l: l, block: table.itemAt(blockOf, at: ir.regIndex(box)), place: table.itemAt(placeOf, at: ir.regIndex(box)), analysis: analysis, facts: facts) otherwise break 'steps'
+						end 'param' else if ir.makesOwned(f.instrAt(at as Count)) 'owned'
+							box = ir.ownedArray(f.instrAt(at as Count))
+						end 'owned' else 'other'
+							break 'steps'
+						end 'other'
+					end 'steps'
+				end 'instrs'
+			end 'members'
+		end 'loops'
+	end 'readEnteringBoxes'
+
+	// passedIn is an argument that an edge passes to the parameter r, at place of the block that blockOf says: for the header of
+	// loop l, the one of an edge from outside the loop.
+	function passedIn(f ir.IrFunction, r ir.Reg, l Count, block Count, place Count, analysis Analysis, facts LoopFacts) returns ir.Reg throws Miss
+		if block == 0 then throw Miss.notFound
+		let b = table.predecessor(block)
+		let s = analysis.flow.segBaseAt(b)
+		let heads = s == facts.loops.headerAt(l)
+		var edges = ir.SuccessorVisitor.new()
+		for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'preds'
+			let p = analysis.flow.graph.pred.entryAt(e)
+			if heads and facts.loops.holds(l, node: p) then continue 'preds'
+			edges.clear()
+			ir.visitTerm(edges, f: f, t: f.blockAt(analysis.flow.segBlockAt(p)).term)
+			for i in 0 upto edges.out.count() 'edges'
+				if ir.blockIndex(table.itemAt(edges.out, at: i)) != b then continue 'edges'
+				let given = f.argAt(try table.itemAt(edges.argsStart, at: i) + place otherwise panic("opt: an argument past its function's"))
+				if given != r then return given
+			end 'edges'
+		end 'preds'
+		throw Miss.notFound
+	end 'passedIn'
+
+	// writesByAppends is whether loop l appends, and writes by appends (boxGiver), the Owns before them and plain stores alone.
+	function writesByAppends(f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns bool
+		var appends = false
+		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+			let s = facts.members.entryAt(m)
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				let x = f.instrAt(k)
+				if motionOf(x) != Motion.clobber or x.op == ir.Opcode.opOwnAt or plainStore(x) then continue 'instrs'
+				_ = try boxGiver(f, defs: analysis.flow.defs, x: x) otherwise return false
+				appends = true
+			end 'instrs'
+		end 'members'
+		return appends
+	end 'writesByAppends'
 
 	// witnessed is whether x reads an array's buffer whose box a read that left loop l before it read.
 	function witnessed(x ir.Instr, l Count) returns bool

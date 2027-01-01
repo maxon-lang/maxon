@@ -10380,7 +10380,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   arrays, of texts and of fields, with arguments that leave a clause no room or a little. Each has a twin of the same body and no clause, whose
   result is the one it must give. Eight more functions (`maxon-bin/dev/fuzz/steppedloops.maxon`) run a loop from a number to two to four
   more, tested before the first turn or behind each, for numbers by both ends of the word that a clause, a test, a mask or nothing holds
-  below its last one, so that the sum that ends the loop cannot wrap, or can: each prints its turns beside those that the generator knows. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
+  below its last one, so that the sum that ends the loop cannot wrap, or can: each prints its turns beside those that the generator knows. Six more
+  functions (`maxon-bin/dev/fuzz/freedreads.maxon`) run a loop over two to eight arrays through a helper that checks its own index, which a `requires` clause
+  or a test before the loop proves, for 17 to 40 turns, for one and for none; in some the loop appends to one of its arrays, on every turn, on every third or in a
+  loop around the reading one, and writes and reads elements of it, through the helper or with no handler: each prints what it gives beside what the generator
+  computed. `maxon-bin/dev/fuzzfreedreads.maxtest` plants in them a read of an array's buffer moved past an append (`Plant.appendReadPlant`: loop-invariant
+  code motion takes a loop that appends to leave each box and its buffer where they are, and reads the buffer of the box that the loop was entered with before
+  it), which the loops of the first seed find and which they are clean without. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
   (`proven access out of range`), or an executable whose output is not the interpreter's, is a failure, which names the seed and
   keeps the program under `--keep=DIR` (the compiler's temporary directory, in `maxon-fuzz-proofs`, without it). The checker
   may refuse a program for what it knows of the code (a statically known index outside a `FixedArray`, a divisor that is 0), up to

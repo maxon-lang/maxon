@@ -1,0 +1,342 @@
+// The loops over two to eight arrays that every proof program runs, in `freedReads`, each reading its arrays through a helper that
+// checks its own index, which a `requires` clause or a test before the loop proves. Where the check goes, the read of the array's
+// buffer behind it may leave the loop, but not a loop that appends to that array, since the array's growth moves the buffer. So some
+// of the loops append to one of their arrays, some of them in a loop around the one that reads, and write elements of it, which a
+// read of the buffer it had before would lose. Some run no turn or one. The generator runs each loop itself and writes what it must
+// give (wantedLine).
+
+let freedName = "freedReads"
+
+// freedSeedOffset keeps the draws of these loops apart from those of the seed's other parts.
+let freedSeedOffset = 32452843 as Count
+
+let freedFunctions = 6 as Count
+
+let freedArraysLeast = 2 as Count
+
+let freedArraysExtra = 7 as Count
+
+// A loop that runs freedTurnsLeast turns is more than the unroller copies, and appends enough for the array's buffer to move.
+let freedTurnsLeast = 17 as Count
+
+let freedTurnsExtra = 24 as Count
+
+// An array has fewer than freedRoomExtra elements more than the longest loop over it reads.
+let freedRoomExtra = 3 as Count
+
+let freedSaltExtra = 50 as Count
+
+let freedAroundPercent = 35 as Count
+
+let freedRoundsLeast = 2 as Count
+
+let freedRoundsExtra = 2 as Count
+
+let freedClausePercent = 60 as Count
+
+let freedLentPercent = 30 as Count
+
+let freedBarePercent = 70 as Count
+
+let freedStorePercent = 40 as Count
+
+// freedSameArrayPercent is how often two parameters that a function only reads are given one array.
+let freedSameArrayPercent = 15 as Count
+
+// A loop that appends on some turns appends on each freedSomeTurns-th.
+let freedSomeTurns = 3 as Count
+
+// freedOutside is what a function gives where its test does not let the turns through, which no call has it do.
+let freedOutside = 99 as Count
+
+// FreedAppend is when a function appends to one of the arrays that it reads.
+enum FreedAppend
+	never
+	eachTurn
+	someTurns
+	// beforeEach appends in the loop around the reading one, before it, as many as it then reads.
+	beforeEach
+end 'FreedAppend'
+
+// FreedStep is one statement of a turn. The written array is the one that the function appends to, or stores into.
+union FreedStep
+	read(array Count)
+	readWritten(bare bool)
+	append
+	store
+end 'FreedStep'
+
+typealias FreedSteps = Array with FreedStep
+
+// FreedArray is an array that `fresh` makes.
+type FreedArray
+	var length as Count
+	var salt as Count
+
+	static function make(length Count, salt Count) returns FreedArray
+		return FreedArray{length: length, salt: salt}
+	end 'make'
+
+	function made() returns String
+		return "fresh({length}, salt: {salt})"
+	end 'made'
+
+	function words() returns project.CountList
+		var out = project.CountList.create(0)
+		for i in 0 upto length 'each'
+			out.push(try i * 7 + salt otherwise panic("fuzz: an element past a word"))
+		end 'each'
+		return out
+	end 'words'
+end 'FreedArray'
+
+typealias FreedArrays = Array with FreedArray
+
+// freedAdded is the sum of the words read so far with the next, in a word that wraps.
+function freedAdded(sum Count, word Count) returns Count
+	return wrapAdd(sum, b: sum) xor word
+end 'freedAdded'
+
+function freedTaking(word String) returns String
+	return "acc = (acc {kwShl} 1) {kwXor} ({word} {kwAs} FreedWord)"
+end 'freedTaking'
+
+// FreedLoop is one function: the arrays it reads, the one it writes where it writes one, and what a turn does.
+type FreedLoop
+	var name as String
+	var turns as Count
+	// arrays are the arrays that the callers make for the parameters that are only read, and given the one of each parameter.
+	var arrays as FreedArrays
+	var given as project.CountList
+	var append as FreedAppend
+	// written is the array that the function writes, which `writes` says it has: its own, or one that the caller lends it.
+	var written as FreedArray
+	var writes as bool
+	var lent as bool
+	var around as bool
+	var rounds as Count
+	var clause as bool
+	var steps as FreedSteps
+
+	static function new(consumes name String, turns Count) returns FreedLoop
+		return FreedLoop{name: name, turns: turns, arrays: FreedArrays.create(0), given: project.CountList.create(0), append: FreedAppend.never, written: FreedArray.make(0, salt: 0), writes: false, lent: false, around: false, rounds: 1, clause: false, steps: FreedSteps.create(0)}
+	end 'new'
+
+	function writtenName() returns String
+		return "stored" if append == FreedAppend.never else "grown"
+	end 'writtenName'
+
+	// proofs are what has to hold of each array that the caller gives, as a clause or a test says it.
+	function counted(kind String) returns StringList
+		var out = StringList.create(0)
+		for i in 0 upto given.count() 'read'
+			out.push("n {kind} a{i}.count()")
+		end 'read'
+		if writes and lent then out.push("n {kind} {self.writtenName()}.count()")
+		return out
+	end 'counted'
+
+	function stepLine(step FreedStep) returns String
+		return match step 'step'
+			read(array) gives freedTaking("freedRead(a{array}, i: i)")
+			readWritten(bare) gives freedTaking("{self.writtenName()}.get(i)" if bare else "freedRead({self.writtenName()}, i: i)")
+			append gives "{"{kwIf} i {kwMod} {freedSomeTurns} == 0 {kwThen} " if append == FreedAppend.someTurns else ""}{self.writtenName()}.push(acc {kwAs} Count)"
+			store gives "{self.writtenName()}.set(i, value: acc {kwAs} Count)"
+		end 'step'
+	end 'stepLine'
+
+	function loopLines() returns StringList
+		var body = StringList.create(0)
+		for step in steps 'steps'
+			body.push(self.stepLine(step))
+		end 'steps'
+		let loop = block("{kwFor} i {kwIn} 0 {kwUpto} n 'each'", label: "each", body: body)
+		if not around then return loop
+		var turn = StringList.create(0)
+		var counter = "_"
+		if append == FreedAppend.beforeEach 'filled'
+			counter = "r"
+			turn = block("{kwFor} _ {kwIn} 0 {kwUpto} n 'fill'", label: "fill", body: ["{self.writtenName()}.push(r)"] as StringList)
+		end 'filled'
+		turn.append(loop)
+		return block("{kwFor} {counter} {kwIn} 0 {kwUpto} rounds 'round'", label: "round", body: turn)
+	end 'loopLines'
+
+	function declare(mutates out StringList)
+		var params = ["n Count"] as StringList
+		for i in 0 upto given.count() 'read'
+			params.push("a{i} Counts")
+		end 'read'
+		if writes and lent then params.push("{kwMutates} {self.writtenName()} Counts")
+		if around then params.push("rounds Count")
+		out.push("{kwFunction} {name}({params.joined(separator: ", ")}) {kwReturns} Count")
+		if clause 'proved'
+			out.push("{tabs(1)}{kwRequires} {self.counted("<=").joined(separator: " {kwAnd} ")}")
+			out.push("")
+		end 'proved' else 'tested'
+			out.push("{tabs(1)}{kwIf} {self.counted(">").joined(separator: " {kwOr} ")} {kwThen} {kwReturn} {freedOutside}")
+		end 'tested'
+		if writes and not lent 'own'
+			out.push("{tabs(1)}{kwVar} {self.writtenName()} = {written.made()}")
+			out.push("{tabs(1)}{kwIf} n > {self.writtenName()}.count() {kwThen} {kwReturn} {freedOutside}")
+		end 'own'
+		out.push("{tabs(1)}{kwVar} acc = 1 {kwAs} FreedWord")
+		out.append(indented(self.loopLines()))
+		if writes 'back'
+			out.push("{tabs(1)}{kwFor} j {kwIn} 0 {kwUpto} {self.writtenName()}.count() 'back'")
+			out.push("{tabs(2)}{freedTaking("freedRead({self.writtenName()}, i: j)")}")
+			out.push("{tabs(1)}{kwEnd} 'back'")
+		end 'back'
+		out.push("{tabs(1)}{kwReturn} acc {kwAs} Count")
+		out.push("{kwEnd} '{name}'")
+		out.push("")
+	end 'declare'
+
+	function givenWords() returns Array with project.CountList
+		var out = Array.create(0) as Array with project.CountList
+		for at in given 'read'
+			out.push((try arrays.get(at) otherwise panic("fuzz: an array past the last")).words())
+		end 'read'
+		return out
+	end 'givenWords'
+
+	// appended appends word to kept on a turn that the function appends on.
+	function appended(mutates kept project.CountList, turn Count, word Count)
+		if append == FreedAppend.eachTurn or turn mod freedSomeTurns == 0 then kept.push(word)
+	end 'appended'
+
+	// gives is what the function gives of count turns.
+	function gives(count Count) returns Count
+		let read = self.givenWords()
+		var kept = written.words()
+		var acc = 1 as Count
+		for r in 0 upto rounds 'round'
+			if append == FreedAppend.beforeEach 'filled'
+				for _ in 0 upto count 'fill'
+					kept.push(r)
+				end 'fill'
+			end 'filled'
+			for i in 0 upto count 'each'
+				for step in steps 'steps'
+					match step 'step'
+						read(array) then acc = freedAdded(acc, word: try (try read.get(array) otherwise panic("fuzz: an array past the last")).get(i) otherwise panic("fuzz: a read past its array"))
+						readWritten(_) then acc = freedAdded(acc, word: try kept.get(i) otherwise panic("fuzz: a read past its array"))
+						append then self.appended(kept, turn: i, word: acc)
+						store then try kept.set(i, value: acc) otherwise panic("fuzz: a store past its array")
+					end 'step'
+				end 'steps'
+			end 'each'
+		end 'round'
+		if not writes then return acc
+		for word in kept 'back'
+			acc = freedAdded(acc, word: word)
+		end 'back'
+		return acc
+	end 'gives'
+
+	// calls writes the calls of the function with each of counts, read out of an array, so that no copy of it knows one.
+	function calls(counts project.CountList, mutates out StringList)
+		let list = "{name}Given"
+		var numbers = StringList.create(0)
+		for count in counts 'each'
+			numbers.push("{count}")
+		end 'each'
+		out.push("{tabs(1)}{kwLet} {list} = [{numbers.joined(separator: ", ")}] {kwAs} Counts")
+		for (i, array) in arrays.enumerated() 'arrays'
+			out.push("{tabs(1)}{kwLet} {name}a{i} = {array.made()}")
+		end 'arrays'
+		if around then out.push("{tabs(1)}{kwLet} {name}Rounds = idx({rounds})")
+		for (call, count) in counts.enumerated() 'each'
+			let n = "{name}n{call}"
+			out.push("{tabs(1)}{kwLet} {n} = {kwTry} {list}.get({call}) {kwOtherwise} 0")
+			var arguments = [n.clone()] as StringList
+			var met = StringList.create(0)
+			for (i, at) in given.enumerated() 'read'
+				arguments.push("a{i}: {name}a{at}")
+				let within = "{n} <= {name}a{at}.count()"
+				if not met.contains(within) then met.push(within)
+			end 'read'
+			if writes and lent 'lend'
+				let kept = "{name}w{call}"
+				out.push("{tabs(1)}{kwVar} {kept} = {written.made()}")
+				arguments.push("{self.writtenName()}: {kept}")
+				met.push("{n} <= {kept}.count()")
+			end 'lend'
+			if around then arguments.push("rounds: {name}Rounds")
+			let shown = "{name}({count})="
+			let result = "{name}r{call}"
+			out.push("{tabs(1)}{kwIf} {met.joined(separator: " {kwAnd} ")} 'met{call}'")
+			out.append(indented(indented(heldToLine("{shown}{self.gives(count)}", shown: ["{kwLet} {result} = {name}({arguments.joined(separator: ", ")})", printedText("{shown}{braced(result)}")]))))
+			out.push("{tabs(1)}{kwEnd} 'met{call}'")
+		end 'each'
+	end 'calls'
+end 'FreedLoop'
+
+function freedArray(mutates rng Rand, turns Count) returns FreedArray
+	return FreedArray.make(rng.atLeast(turns, extra: freedRoomExtra), salt: rng.pick(freedSaltExtra))
+end 'freedArray'
+
+// freedInserted puts step at a drawn place among steps.
+function freedInserted(mutates rng Rand, mutates steps FreedSteps, consumes step FreedStep)
+	steps.insert(rng.pick(steps.count() + 1), value: step)
+end 'freedInserted'
+
+function freedLoop(mutates rng Rand, number Count) returns FreedLoop
+	var loop = FreedLoop.new("freed{number}", turns: rng.atLeast(freedTurnsLeast, extra: freedTurnsExtra))
+	let turns = loop.turns
+	loop.append = chosen(rng, from: FreedAppend.allCases)
+	let appends = loop.append != FreedAppend.never
+	loop.writes = appends or rng.chance(freedStorePercent)
+	loop.lent = loop.writes and (not appends or rng.chance(freedLentPercent))
+	loop.around = loop.append == FreedAppend.beforeEach or rng.chance(freedAroundPercent)
+	if loop.around then loop.rounds = rng.atLeast(freedRoundsLeast, extra: freedRoundsExtra)
+	loop.clause = rng.chance(freedClausePercent)
+	let count = rng.atLeast(freedArraysLeast, extra: freedArraysExtra)
+	let read = try count - 1 if appends else count otherwise panic("fuzz: a loop of no arrays")
+	for i in 0 upto read 'arrays'
+		loop.arrays.push(freedArray(rng, turns: turns))
+		loop.given.push(rng.pick(i) if i > 0 and rng.chance(freedSameArrayPercent) else i)
+	end 'arrays'
+	if loop.writes then loop.written = freedArray(rng, turns: turns)
+	for at in rng.shuffled(read) 'reads'
+		loop.steps.push(FreedStep.read(at))
+	end 'reads'
+	if loop.writes then freedInserted(rng, steps: loop.steps, step: FreedStep.store)
+	if appends 'grows'
+		let bare = rng.chance(freedBarePercent)
+		freedInserted(rng, steps: loop.steps, step: FreedStep.readWritten(bare))
+		if loop.append != FreedAppend.beforeEach then freedInserted(rng, steps: loop.steps, step: FreedStep.append)
+	end 'grows'
+	return loop
+end 'freedLoop'
+
+// freedReadsText declares the functions of the seed's program and `freedReads`, which calls each with its turns, with one and with
+// none.
+function freedReadsText(seed Count) returns String
+	var rng = Rand.new((seed mod maxWord) + freedSeedOffset)
+	var out = ["{kwTypealias} FreedWord = bits(64)", ""] as StringList
+	out.push("{kwFunction} freedRead(xs Counts, i Count) {kwReturns} Count")
+	out.push("{tabs(1)}{kwReturn} {kwTry} xs.get(i) {kwOtherwise} panic(\"past\")")
+	out.push("{kwEnd} 'freedRead'")
+	out.push("")
+	var calls = StringList.create(0)
+	for number in 0 upto freedFunctions 'functions'
+		let loop = freedLoop(rng, number: number)
+		loop.declare(out)
+		var counts = [loop.turns] as project.CountList
+		counts.push(1)
+		counts.push(0)
+		loop.calls(counts, out: calls)
+	end 'functions'
+	out.push("{kwFunction} {freedName}()")
+	out.append(calls)
+	out.push("{kwEnd} '{freedName}'")
+	return out.joined(separator: "\n")
+end 'freedReadsText'
+
+// freedReadsProgram is the program of the loops of a seed alone, over the library of the proof programs, whose bare accesses the
+// checker proves with no fix.
+export function freedReadsProgram(seed Count, library String) returns GeneratedProgram
+	let main = "{kwFunction} main() {kwReturns} ExitCode\n\t{freedName}()\n\t{kwReturn} 0\n{kwEnd} 'main'"
+	return GeneratedProgram.oneFile(programText(textsLibrary(library, hasTexts: false), body: "{freedReadsText(seed)}\n\n{main}"))
+end 'freedReadsProgram'

@@ -1,5 +1,5 @@
-// Plant is a defect that a test has a program compiled with (Options.plant). counterPlant and rereadPlant are those that the
-// passes make. Every other is of --sanitize and written into the program's entry function as lowered, or for clauseFactPlant into a
+// Plant is a defect that a test has a program compiled with (Options.plant). counterPlant, rereadPlant and appendReadPlant are those
+// that the passes make. Every other is of --sanitize and written into the program's entry function as lowered, or for clauseFactPlant into a
 // function of the entry's module, before the optimizer and the interpreter's copy of the IR see it, so that a sanitized build and the
 // interpreter meet the same defect.
 export union Plant
@@ -14,6 +14,9 @@ export union Plant
 	// A wrong rule of the marks of the reads that register allocation may make again, which the optimizer writes into the code of
 	// every module of the program but the runtime's.
 	rereadPlant(kind opt.RereadPlant)
+	// appendReadPlant is a read of an array's buffer that loop-invariant code motion moves out of a loop that appends, which may move
+	// the buffer.
+	appendReadPlant
 end 'Plant'
 
 // ProofPlant is a wrong proof of an operation's operands, claimed of the first of the entry that can take the claim:
@@ -101,6 +104,7 @@ function rereadPlantOf(options Options, runtime bool) returns opt.RereadPlant
 			proofPlant(_) gives opt.RereadPlant.unplanted
 			clauseFactPlant gives opt.RereadPlant.unplanted
 			counterPlant(_) gives opt.RereadPlant.unplanted
+			appendReadPlant gives opt.RereadPlant.unplanted
 		end 'plant'
 	end 'test'
 end 'rereadPlantOf'
@@ -119,6 +123,7 @@ function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionLis
 			clauseFactPlant then narrowsFact = true
 			counterPlant(_) then break
 			rereadPlant(_) then break
+			appendReadPlant then break
 		end 'plant'
 	end 'functions'
 	if narrowsFact then clauseFactPlantIn(fns, entry: entry)
@@ -131,6 +136,7 @@ end 'isEntry'
 function plantInPasses(mutates optimizer opt.Optimizer, plant Plant)
 	match plant 'plant'
 		counterPlant(kind) then optimizer.plantCounterFault(kind)
+		appendReadPlant then optimizer.plantReadPastAppend()
 		accessPlant or
 		heapPlant or
 		freedReadPlant or
