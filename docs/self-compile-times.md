@@ -2567,6 +2567,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 13:08:03 | e3a88efb | A literal of another shape and a use of a failed type get their diagnostic (#1270) | 523367 | 8858 | 8240 | 6972 | 22700032 | 1497.3 | 1517.1 | eric-pc x64-windows | Lint +0.9% since 1a23d782, Instructions +1.11% since 2a3f7832 | 4441 | 128760 | 0.7 | 1.4 | 0.8 | 28300 | — | 245998722158 (index 88.436794, e9dc14e9) |
 | 2027-01-01 13:23:47 | ec64f84c | A literal at an interface is judged through its conformance, and the fuzzer draws failed types (#1270) | 523431 | 8989 | 8624 | 6591 | 22702528 | 1517.9 | 1538.6 | eric-pc x64-windows | Lint +0.6% since 1a23d782, Instructions +0.92% since 2a3f7832 | 4459 | 128760 | 0.9 | 1.4 | 2.1 | 28209 | — | 248368743050 (index 88.265582, e9dc14e9) |
 | 2027-01-01 13:33:46 | 935b83b7 | What a type holds is answered once for each declaration, so many generic types are checked in time by their number | 523656 | 8889 | 8672 | 6664 | 22713600 | 1513.4 | 1531.0 | eric-pc x64-windows | Instructions +1.51% since 2a3f7832 | 4472 | 128760 | 4.0 | 1.0 | 2.4 | 26335 | — | 249801659950 (index 88.779576, e9dc14e9) |
+| 2027-01-01 13:37:49 | b44d5d37 | The ownership check of coroutines that borrow takes time that grows with their number | 523786 | 8854 | 8185 | 6949 | 22723264 | 1510.7 | 1528.7 | eric-pc x64-windows | Instructions +2.44% | 4513 | 128760 | 6.6 | 0.8 | 2.0 | 26398 | — | 248136174741 (index 89.597480, e9dc14e9) |
 
 ## Accepted rises
 
@@ -2622,6 +2623,7 @@ its row by hand.
 | 2027-01-01 04:46:36 | 3a9635a6 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 | 2027-01-01 05:29:14 | c89566b8 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2027-01-01 11:18:03 | a46c233d | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
+| 2027-01-01 13:37:49 | b44d5d37 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4335,6 +4337,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 13:08:03 | e3a88efb | eric-pc x64-windows | 6 | 46013254 | 10543.3 | 18203 | 1273.4 | 1.996 | 2.39 | 1.88 | — | 30846447 | 1.999 |
 | 2027-01-01 13:23:47 | ec64f84c | eric-pc x64-windows | 6 | 46013254 | 10543.3 | 17984 | 1272.7 | 1.996 | 2.31 | 1.86 | — | 30846447 | 1.999 |
 | 2027-01-01 13:33:46 | 935b83b7 | eric-pc x64-windows | 6 | 52078126 | 10901.2 | 18468 | 1279.9 | 1.996 | 2.35 | 1.87 | — | 36618611 | 1.999 |
+| 2027-01-01 13:37:49 | b44d5d37 | eric-pc x64-windows | 6 | 51783987 | 10903.1 | 18328 | 1279.0 | 1.996 | 2.21 | 1.84 | — | 36343673 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
