@@ -2519,6 +2519,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 04:35:20 | 7acbd9ab | An emit passes on no IR, and a refusal stops a split or wasm emit | 506308 | 8680 | 7784 | 6622 | 22133952 | 1434.5 | 1451.3 | eric-pc x64-windows | Cached +4.0% | 4451 | 127957 | 6.0 | 1.4 | 2.0 | 27315 | — | 235775971334 (index 87.791499, fc936279) |
 | 2027-01-01 04:46:36 | 3a9635a6 | The debug adapter's endless test programs loop on a bound that the ranges do not decide | 506308 | 9259 | 7788 | 6768 | 22133952 | 1429.7 | 1449.9 | eric-pc x64-windows |  | 4429 | 127957 | 5.5 | 0.9 | 3.1 | 27362 | — | 237124809134 (index 87.697092, fc936279) |
 | 2027-01-01 04:55:50 | ea07503f | Autorelease pools and the cost of a crossing of the safe FFI, with cases and a benchmark (#995) | 506461 | 8840 | 8167 | 6819 | 22138432 | 1431.2 | 1448.5 | eric-pc x64-windows |  | 4433 | 127957 | 7.1 | 1.8 | 1.4 | 27256 | — | 234320527658 (index 87.786404, fc936279) |
+| 2027-01-01 05:05:42 | afc811be | What a message's precondition proved is not changed before its post | 506564 | 8886 | 7738 | 6652 | 22144064 | 1436.8 | 1455.4 | eric-pc x64-windows | Cached +7.4% since 7acbd9ab, Lint +0.7% | 4598 | 127957 | 3.9 | 1.2 | 2.5 | 27577 | — | 234367444796 (index 87.536604, fc936279) |
 
 ## Accepted rises
 
@@ -4237,6 +4238,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 04:35:20 | 7acbd9ab | eric-pc x64-windows | 6 | 37677179 | 8960.3 | 61468 | 1131.5 | 1.996 | 5.99 | 4.37 | — | 24845620 | 2.001 |
 | 2027-01-01 04:46:36 | 3a9635a6 | eric-pc x64-windows | 6 | 37677179 | 8960.3 | 61671 | 1130.8 | 1.996 | 5.68 | 4.26 | — | 24845620 | 2.001 |
 | 2027-01-01 04:55:50 | ea07503f | eric-pc x64-windows | 6 | 37677179 | 8960.3 | 64046 | 1129.1 | 1.996 | 6.56 | 4.43 | — | 24845620 | 2.001 |
+| 2027-01-01 05:05:42 | afc811be | eric-pc x64-windows | 6 | 37677985 | 8960.4 | 61593 | 1128.1 | 1.996 | 5.68 | 4.29 | — | 24845620 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
