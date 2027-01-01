@@ -26,7 +26,7 @@ let overflowLine = "overflow.maxon:3:2  (in export::down)"
 // function, the run to it, its locals, a step over a line, a field, the backtrace and a word that is no command.
 let conversationInput = "break named\nrun\nlocals\nnext\nprint pair.left\nbt\nbogus\n"
 
-let debugPrograms = ["overflow", "locals", "holdings", "params", "constants", "split", "elements", "selects", "stopped-local", "outer", "overwritten"]
+let debugPrograms = ["overflow", "locals", "holdings", "params", "constants", "split", "elements", "selects", "stopped-local", "outer", "overwritten", "search"]
 
 let debugProgramPrefix = "debug-info-"
 
@@ -1309,6 +1309,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try leafSessions(suite, root: root)
 			try motionSessions(suite, root: root)
 			try conditionSessions(suite, root: root)
+			try searchSessions(suite, root: root)
 			try pathSessions(suite, root: root)
 			try traceSessions(suite, root: root)
 			try threadSessions(suite, root: root)
@@ -3011,6 +3012,56 @@ function conditionSessions(suite Suite, root String) throws sys.Failure
 	end 'sessions'
 end 'conditionSessions'
 
+function searchHit(mutates steps SessionSteps, command String, line Count, file String, index String)
+	steps.push(stopAt(command, reason: "breakpoint", owner: "search", line: line, file: file))
+	steps.push(countOf("i", display: index))
+end 'searchHit'
+
+function searchSessions(suite Suite, root String) throws sys.Failure
+	let file = "search.maxon"
+	let source = try sys.readText(FilePath.joinedSpelling(root, name: file))
+	let exe = hostBuilt(suite, root: root, stem: "search")
+	let read = lineOf(source, marker: "let item = words.get(i)")
+	let compare = lineOf(source, marker: "if item == key")
+	var turns = SessionSteps.create(0)
+	turns.push(breakAt(read, owner: "search", file: file))
+	for (turn, index) in ["0", "1", "2", "3", "4", "0", "1"].enumerated() 'hits'
+		searchHit(turns, command: "run" if turn == 0 else "continue", line: read, file: file, index: index)
+		turns.push(stopAt("next", reason: "step", owner: "search", line: compare, file: file))
+		turns.push(countOf("i", display: index))
+		turns.push(countOf("item", display: "1{index}"))
+	end 'hits'
+	turns.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: turns)
+	var selected = SessionSteps.create(0)
+	selected.push(conditionSet(compare, condition: "item == 12", owner: "search", file: file))
+	selected.push(stopAt("run", reason: "breakpoint", owner: "search", line: compare, file: file))
+	selected.push(countOf("i", display: "2"))
+	selected.push(countOf("item", display: "12"))
+	selected.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: selected)
+	let advance = lineOf(source, marker: "i = i + 1")
+	let again = lineOf(source, marker: "continue 'scan'")
+	let head = lineOf(source, marker: "while i < n")
+	var jumps = SessionSteps.create(0)
+	var stepping = SessionSteps.create(0)
+	jumps.push(breakAt(again, owner: "search", file: file))
+	stepping.push(breakAt(advance, owner: "search", file: file))
+	for (turn, index) in ["1", "2", "3", "4", "1"].enumerated() 'advances'
+		let command = "run" if turn == 0 else "continue"
+		searchHit(jumps, command: command, line: again, file: file, index: index)
+		stepping.push(stopAt(command, reason: "breakpoint", owner: "search", line: advance, file: file))
+		stepping.push(stopAt("next", reason: "step", owner: "search", line: again, file: file))
+		stepping.push(countOf("i", display: index))
+		stepping.push(stopAt("next", reason: "step", owner: "search", line: head, file: file))
+		stepping.push(stopAt("next", reason: "step", owner: "search", line: read, file: file))
+	end 'advances'
+	jumps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	stepping.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: jumps)
+	try batchEvents(suite, session: exe, steps: stepping)
+end 'searchSessions'
+
 let noFileMatched = "\{\"event\":\"breakpoint\",\"action\":\"no-match\",\"file\":\"\",\"line\":0\}"
 
 // pathSessions name a file by its full path, in other cases than its own, and break in a file whose directory's name holds
@@ -3274,8 +3325,8 @@ function hitThenCleared(mutates steps SessionSteps, consumes stop SessionStep, l
 	steps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 end 'hitThenCleared'
 
-function conditionSet(line Count, condition String) returns SessionStep
-	return SessionStep.make("break {line} if {condition}", event: wholeLine(["{breakpointEvent("set", owner: "weighed", file: conditionsFile)}\"line\":{line},", ",\"condition\":\"{condition}\"\}"]))
+function conditionSet(line Count, condition String, owner String = "weighed", file String = conditionsFile) returns SessionStep
+	return SessionStep.make("break {line} if {condition}", event: wholeLine(["{breakpointEvent("set", owner: owner, file: file)}\"line\":{line},", ",\"condition\":\"{condition}\"\}"]))
 end 'conditionSet'
 
 function conditionRefused(line Count, condition String, action String, reason String) returns SessionStep

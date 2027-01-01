@@ -4575,3 +4575,44 @@ test `n != a.count()` now puts `n` below the count, whose register takes one of 
 
 The phase `ranges` in `check --codegen maxon-bin` with the build cache off, in milliseconds, 4 runs by turns: 826 to 996 at bf9acf1a and 870
 to 1,029 with the change, no difference that the runs show.
+
+### Result — 2027-01-01, four turns of a short search inside another loop (#1264)
+
+Making four copies in the optimizer made the compiler process the longer loop in every later phase. In the
+trial at `fda7362f` the self build took 246.85 billion instructions against 241.03 billion, up 2.4%. The native
+encoder can instead emit the allocated blocks four times. Every turn tests the bound before loading and
+can leave immediately on a match. Only the last jumps back.
+
+The comparison used three nested searches built with `--no-debug-info` against `cca7c6f4`. On Linux x64
+the median of three self builds at `4a14b053` went from 247.99 to 246.96 billion instructions, and with
+`--verify-ir` from 458.42 to 458.54 billion (+0.03%). Compiling the longer array search took 11,363 and
+11,369 million instructions cold and 170.0 and 170.2 million warm.
+
+Picoseconds per turn, base / trial. Zen 3 took the best of five runs under the machine lock at `4a14b053`,
+Apple M3 the best of three on the prototype at `eb716f1a`. All checksums agreed.
+
+| Processor | Turns | Array search (5) | Array comparison (5) | Array search (3) |
+|---|---:|---:|---:|---:|
+| Zen 3 | 4 | 553 / 451 | 768 / 774 | 398 / 362 |
+| Zen 3 | 16 | 463 / 361 | 503 / 491 | 264 / 265 |
+| Zen 3 | 1,000 | 438 / 375 | 436 / 391 | 226 / 230 |
+| Zen 3 | 1–7 | 544 / 453 | 781 / 771 | 414 / 364 |
+| Zen 3 | 8–24 | 462 / 359 | 540 / 524 | 297 / 262 |
+| M3 | 4 | 551 / 419 | 618 / 620 | 479 / 419 |
+| M3 | 16 | 352 / 330 | 435 / 447 | 320 / 304 |
+| M3 | 1,000 | 339 / 306 | 393 / 390 | 284 / 271 |
+| M3 | 1–7 | 612 / 526 | 628 / 628 | 525 / 506 |
+| M3 | 8–24 | 354 / 329 | 477 / 477 | 338 / 299 |
+
+The longer search gained at every length on both processors. The apparent loss at four turns of the
+array comparison on Zen 3 disappeared under the lock. The Windows x64 disassembly helps explain why that
+comparison gained less than with early copies. Four continuing turns took 48 instructions in the base,
+45 with late copies and 39 with early copies. The early copies kept both array pointers in registers,
+used offsets of 8, 16 and 24 bytes, formed each exit index independently and advanced the index by four.
+The late copies reuse the pointer registers for elements, taking 16 loads against 10 and four dependent
+increments. Keeping those pointers across turns would need extra live registers and proof that the
+pointers stay valid.
+
+With `--sanitize`, extra checks split blocks and add instructions. Most guarded user searches therefore
+keep a single body. A sanitized run alone would miss what the shipped loop executes. The generated
+searches run both plain and sanitized.

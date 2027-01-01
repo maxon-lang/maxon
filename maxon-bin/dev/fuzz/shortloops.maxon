@@ -180,6 +180,47 @@ function loopedAdd(index String, held LoopedHeld, place Count, byCall bool, one 
 	return "sum = sum * {loopedScale} + {byte}"
 end 'loopedAdd'
 
+let searchExtraTurns = 20 as Count
+
+let searchFirstChoices = 1024 as Count
+
+// The spare word makes an omitted bound test observable without an invalid load.
+function searchCalls(mutates rng Rand, mutates runs StringList, length Count)
+	var words = StringList.create(0)
+	var keys = StringList.create(0)
+	let first = rng.pick(searchFirstChoices)
+	var sum = 0 as Count
+	for i in 0 upto length 'hits'
+		let word = try first + i otherwise panic("fuzz: search word overflow")
+		words.push("{word}")
+		keys.push("{word}")
+		sum = try sum + i otherwise panic("fuzz: search sum overflow")
+	end 'hits'
+	let spare = try first + length otherwise panic("fuzz: spare word overflow")
+	let absent = table.successor(spare)
+	words.push("{spare}")
+	keys.push("{absent}")
+	sum = try sum + length otherwise panic("fuzz: search miss overflow")
+	let call = "loopedSearch([{words.joined(separator: ", ")}], keys: [{keys.joined(separator: ", ")}])"
+	runs.append(heldToLine("search{length}={sum}", shown: [printedText("search{length}={braced(call)}")]))
+end 'searchCalls'
+
+function loopedSearches(mutates rng Rand, mutates out StringList, mutates runs StringList)
+	out.push("{kwTypealias} SearchWords = Array {kwWith} Count")
+	out.push("")
+	var body = ["{kwIf} words.count() == 0 {kwThen} {kwReturn} 0", "{kwLet} n = words.count() - 1", "{kwVar} sum = 0 {kwAs} LoopedSum"] as StringList
+	var turn = ["{kwVar} i = 0 {kwAs} Count"] as StringList
+	turn.append(block("{kwWhile} i < n 'find'", label: "find", body: ["{kwIf} words.get(i) == key {kwThen} {kwBreak} 'find'", "i = i + 1"]))
+	turn.push("sum = sum + (i {kwAs} LoopedSum)")
+	body.append(block("{kwFor} key {kwIn} keys 'keys'", label: "keys", body: turn))
+	body.push("{kwReturn} sum")
+	out.append(block("{kwFunction} loopedSearch(words SearchWords, keys SearchWords) {kwReturns} LoopedSum", label: "loopedSearch", body: body))
+	out.push("")
+	searchCalls(rng, runs: runs, length: 1)
+	let length = rng.atLeast(5, extra: searchExtraTurns)
+	searchCalls(rng, runs: runs, length: length)
+end 'loopedSearches'
+
 // generateLooped is the program of short loops of a seed, on the seeds that take one: a function for each kind of text.
 export function generateLooped(seed Count) returns GeneratedProgram throws Miss
 	var rng = Rand.new((seed mod maxWord) + loopedSeedOffset)
@@ -190,6 +231,7 @@ export function generateLooped(seed Count) returns GeneratedProgram throws Miss
 		out.append(loopedFunctions(rng, held: held, number: number as Count))
 		runs.push("looped{number}()")
 	end 'kinds'
+	loopedSearches(rng, out: out, runs: runs)
 	runs.push("{kwReturn} 0")
 	out.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: runs))
 	return GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n")

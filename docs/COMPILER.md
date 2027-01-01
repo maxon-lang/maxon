@@ -5379,7 +5379,19 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the first of a chain of `if`s that a jump table answers, whose table goes straight to the answer, and one between a call or a
   store and a join of paths. A way threaded past a branch has no stop either where its last instruction calls or stores and runs
   straight into the join, or where it takes a far arm64 branch of two instructions; and a statement that one way runs twice, as
-  in unrolled copies, stops once there. An inlined call whose copy the unrolled rounds share has its call-entry row in the first alone.
+  in unrolled copies, stops once there. An inlined call whose copy the IR unroller's rounds share has its call-entry row in the first alone.
+
+  For a nested search repeated by the native encoder, `ReplayRows` records the byte boundaries of each turn while
+  the code is written. The statement and local walks see one turn, the last, which has the jump back. The encoder
+  maps its line and inline rows, statement places and ranges of locals and held values onto each turn by instruction
+  boundary. The turns can differ in length where a jump falls away or an arm64 branch needs a second word.
+  A place on one arm of a branch follows that arm even where the encoder reverses the test. Thus a breakpoint
+  on the body sees the index of each turn, and `next` can reach the following line in that turn.
+  When the jump back has a statement of its own, such as an explicit `continue`, a turn that falls through
+  gives it a `lineEntry` place at the next turn's first instruction. Only the continuing path reaches that
+  address. A breakpoint or a step reaches this place before the loop heading at the same address.
+  The final turn keeps the jump's line row.
+
   A statement may stop
   twice in one run: where a way into its code that has not stopped has no address for a place, where a place on one way stands
   on code that other runs take too, and on the first line of one written over several lines, where code of its other lines runs
@@ -5625,7 +5637,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   is the variable's address, which `byAddress` (this compiler's) says. `payload` (this compiler's) says of a union that its location has
   the payload of the case that carries one, as a call has it, from which the debugger makes the word (`carryingWord`). `parameter` (this compiler's) marks each record of a
   parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
-- **The sidecar** uses version 26 of maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`). It holds a 184-byte header (the target, the
+- **The sidecar** uses version 27 of maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`). It holds a 184-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -5654,8 +5666,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   of the `.mxcov` counters: the code offset of the first live row that carries its span, or 0 when none does, its file, line
   and column, its branch's line and column, its owner's name, and flags for its kind and for Eliminated; a row of the line
   table whose span is a point's has the `coverage` flag; see "Coverage"), the places of the statements that have no code (32-byte
-  records: the code offset, the file, line and column, the inline site, whether a stop there is at the statement always, only where
-  the branch there is taken or only where it is not, whether the held elements are unsettled, and the window of the unsettled
+  records holding the code offset, the file, line and column, the inline site, whether the statement precedes the instruction
+  there, follows it or holds on one way of a branch, whether a place before the instruction also ends a step (`--dump-info`
+  marks it `[line entry]`), whether the held elements are unsettled, and the window of the unsettled
   locals, each a 12-byte record of its name and inline site), the globals and the layout figures: `ImageTextRva` and `ImageTextBytes`, and the
   figures of the runtime's records that a debugger reads, each `const` row of `maxon-bin/backend/abi.tsv` whose files name
   `debugger`, under the row's name and in bytes (`mxdbg.contractFigures`, generated): a debugger reads them by name
@@ -6818,6 +6831,12 @@ what a later pass such as reference counting or an optimization changes.
     after the copy it fits on every edge, which a rule asks of a turn of 32 bits (`fitsLowWord`). That fact of a block
     parameter is the greatest set of parameters that every edge in gives a fitting value (`findLowWordParams`), sound over
     loops as an invariant: the first value of each fits, and each next one fits while the others do.
+
+    The unroller also tells the native encoder which blocks it can repeat in a nested search. A block needs both
+    flags on its terminator. `markOrigins` sets `Uncopied` on source blocks and the unroller grants `Repeatable` to
+    such blocks in an innermost loop. Proving the count clears both flags even where the copies would exceed the
+    budget. Splitting or peeling a loop clears them before copying. A join keeps only the flags common to its inputs,
+    and a machine block made to carry moves on an edge needs permission at both ends.
   - **Loop-invariant code motion** (`maxon-bin/opt/licm.maxon`, maxon's `LoopInvariantCodeMotion`) leaves in place a sum of a register and a constant that only the access right after it reads as its address, which selection makes the access's displacement, and moves to a loop's preheader
     (the block that enters it, or one made on the edges that enter its header) a pure operation whose operands do not
     change in the loop; a read, when the loop holds no clobber, or holds only stores of elements and the read reads no
@@ -10509,7 +10528,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   that the unroller writes out inside a loop that changes nothing they read: each reads one byte of each of two to four strings,
   slices or arrays of bytes, of a length on either side of the 15 bytes that a String holds in its words, at times the first one again
   beside each and at times by a call, and the program prints the sum beside what the generator computed. What a compiler reads of
-  one string for another shows with `--native`. It is written to be accepted and to end with no fault, and it is no program of the
+  one string for another shows with `--native`. The same program searches an array for each of a list of keys, with
+  a hit at each position and a miss. The generator computes the sum of the positions independently, counting the
+  search length for a miss. A spare element beyond the search length makes a missed end test visible in the sum
+  while keeping the read inside the array. It is written to be accepted and to end with no fault, and it is no program of the
   run's counts. `--keep` holds that of a failed seed as `seed<N>-looped.maxon`.
   One seed in four also has a program of its own (`maxon-bin/dev/fuzz/madeconstants.maxon`), drawn from a stream of its own, of
   constants of the module that a factory of a record makes, leaving a field to its default, which calls a factory of a generic
@@ -12729,6 +12751,20 @@ left out, and a conditional branch to it over a jump becomes one branch the othe
 that is taken to leave. Where the flags are dead after it, a constant 0 is the 32-bit `xor` of the register with itself, and a copy
 followed by the addition or subtraction of a constant to the copied register (the copy allocation makes of a two-address
 form's operand that lives on) is one `lea`.
+
+**Nested searches.** After register allocation, `repeatsSearch` looks for a straight run of blocks inside another
+loop on x64 and arm64. Each block must have permission from the IR unroller (see "Loop unrolling") and the same
+loop depth. At least two block ends must test a way out to a shallower depth, as when one checks the bound and
+another tests the element. A check in the middle of a block or a detour that rejoins the loop contributes no such
+test. The limit is 16 machine IR instructions including jumps and spills. Coverage counters cost nothing against
+the limit. A block that only counts coverage and jumps out stands with the exits. Calls, changes of frame and
+changes of stack area rule out repetition.
+
+Every continuing edge must be able to fall through to the next block, the last to the head. `encodeLaidOut`
+writes four turns in succession, binding labels and padding the head only on the first. Each turn uses the same
+registers and spill slots and keeps its own bounds checks, sanitizer checks and exits, so a match ends the search
+before the next read. All turns add to the same coverage counters. Only the last jumps back. The x64 pass that
+measures the loop and each arm64 pass that checks branch reach write the same four turns.
 
 Code is placed by its lines (`align.maxon`): x64 fetches code and caches its decoded operations by 64-byte lines, and code
 that runs through one more line than its length needs costs that line each time it runs (on a Zen 3 the same loop took 150

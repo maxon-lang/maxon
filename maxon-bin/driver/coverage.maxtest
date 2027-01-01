@@ -336,6 +336,30 @@ function pointCounts(exe String) returns String
 	return counts
 end 'pointCounts'
 
+function checkSearchTurns(made TestDirectory, name String, program String, coverage bool, sanitizes bool, turns Count) returns mxdbg.MxdbgReader
+	var switches = ast.RuntimeSwitches.none()
+	switches.sanitizes = sanitizes
+	let reader = sidecarBuildIn(made, source: program, of: name, target: ast.Target.host(), coverage: coverage, switches: switches)
+	let marker = "let item = words.get(i)"
+	let stops = stopPlaces(reader, of: name, line: programLine(program, marker: marker))
+	if stops != turns then panic("{name} has {stops} copies of {marker}, expected {turns}")
+	return reader
+end 'checkSearchTurns'
+
+test 'instrumented search counts each comparison and each match across repeated turns'
+	let program = readText("../../tests/check/debug-info-search.maxon")
+	var made = TestDirectory.make("coverage", of: "search")
+	_ = checkSearchTurns(made, name: "search", program: program, coverage: true, sanitizes: false, turns: 4)
+	table.assertEqStr(cleanRun(made, name: "search"), expected: "", label: "covered search")
+	let counts = pointCounts(stagedExecutable(made.path, name: "search", target: ast.Target.host()))
+	let read = programLine(program, marker: "let item = words.get(i)")
+	let compare = programLine(program, marker: "if item == key")
+	let advance = programLine(program, marker: "i = i + 1")
+	let expected = "{read}:statement=7 {compare}:statement=7 {compare}:then=2 {compare}:statement=2 {compare}:implicitElse=5 {advance}:statement=5 "
+	if not counts.contains(expected) then panic("search counts: {counts}")
+	made.ended()
+end 'instrumented search counts each comparison and each match across repeated turns'
+
 test 'an edge planted to lose the counters of the block it is threaded past leaves that block short'
 	expectPlantedCounts(flagJoinProgram, of: "joined", plant: opt.CounterPlant.threadedPast, printed: "big\n", kept: "2:statement=1 3:statement=1 4:statement=1 4:then=1 5:statement=1 4:implicitElse=0 7:statement=1 7:then=1 8:statement=1 7:implicitElse=0 10:statement=1 ", lost: "2:statement=1 3:statement=1 4:statement=1 4:then=0 5:statement=0 4:implicitElse=0 7:statement=0 7:then=1 8:statement=1 7:implicitElse=0 10:statement=1 ")
 end 'an edge planted to lose the counters of the block it is threaded past leaves that block short'

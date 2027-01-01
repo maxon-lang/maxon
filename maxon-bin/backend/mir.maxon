@@ -351,11 +351,12 @@ type MBlock
 	var paramCount as Count
 	var loopDepth as Count
 	var likelihood as Likelihood
+	var repeatable as bool
 	// origin is that of the IR block that selection wrote it for (ir.BlockOrigin).
 	var origin as ir.BlockOrigin
 
-	static function make(first Count, params Count, origin ir.BlockOrigin) returns MBlock
-		return MBlock{first: first, endAt: first, params: params, paramCount: 0, loopDepth: 0, likelihood: Likelihood.usual, origin: origin}
+	static function make(first Count, params Count, origin ir.BlockOrigin, repeatable bool = false) returns MBlock
+		return MBlock{first: first, endAt: first, params: params, paramCount: 0, loopDepth: 0, likelihood: Likelihood.usual, repeatable: repeatable, origin: origin}
 	end 'make'
 end 'MBlock'
 
@@ -603,9 +604,9 @@ type MirFunction
 	end 'slotsGiven'
 
 	// addBlock is a block that is not written yet, so that a branch can name it before it is.
-	function addBlock(mutates self) returns MBlockID
+	function addBlock(mutates self, repeatable bool = false) returns MBlockID
 		let id = try blocks.count() as MBlockID otherwise panic("backend: more blocks than a branch names")
-		blocks.push(MBlock.make(0, params: 0, origin: origin))
+		blocks.push(MBlock.make(0, params: 0, origin: origin, repeatable: repeatable))
 		return id
 	end 'addBlock'
 
@@ -737,6 +738,10 @@ type MirFunction
 	function blockDepth(b Count) returns Count
 		return try blocks.get(b).loopDepth otherwise panic("backend: a block past the function's")
 	end 'blockDepth'
+
+	function mayRepeatBlock(b Count) returns bool
+		return self.blockAt(b).repeatable
+	end 'mayRepeatBlock'
 
 	function blockLikelihood(b Count) returns Likelihood
 		return try blocks.get(b).likelihood otherwise panic("backend: a block past the function's")
@@ -1169,7 +1174,7 @@ end 'padSpans'
 // at on, and notes in lay where the code of each starts: the first at at, each after it where the one instruction ends, since
 // a local's record that starts or stops between two of them, after the first writes it or reads it last, does so there.
 function noteSpans(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, from Count, upTo Count, at Count)
-	let done = u.asm.pos()
+	let done = lay.replays.compact(u.asm.pos())
 	for j in from upto upTo 'each'
 		if j == from or not lay.leavesRow(fn, k: j) then u.noteSpan(fn.spanAt(j), at: at)
 		try lay.codeAt.set(j, value: at if j == from else done) otherwise panic("BlockLayout.codeAt: an index past the end")

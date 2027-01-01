@@ -109,9 +109,11 @@ type BlockLayout
 	var loopFrom as project.CountList
 	var loopTo as project.CountList
 	var encodingPos as Count
+	var replays as ReplayRows
+	var searchPlant as SearchPlant
 
 	static function new(system ast.TargetSystem) returns BlockLayout
-		return BlockLayout{areaEdges: AreaEdges.create(0), system: system, tableLabel: 0, tableEntries: Array.create(0), accessStores: BoolList.create(0), accessFrom: Array.create(0), accessTo: Array.create(0), accessPos: project.CountList.create(0), accessOf: project.CountList.create(0), accessPrior: project.CountList.create(0), accessNext: project.CountList.create(0), accessLast: project.CountList.create(0), loopFrom: project.CountList.create(0), loopTo: project.CountList.create(0), encodingPos: 0, order: MBlockIDList.create(0), resolved: MBlockIDList.create(0), forwards: BoolList.create(0), followed: project.CountList.create(0), jumpSteps: 0, exits: BoolList.create(0), leaves: BoolList.create(0), onward: project.CountList.create(0), length: project.CountList.create(0), edgesIn: project.CountList.create(0), sideOf: project.CountList.create(0), flagsLiveIn: BoolList.create(0), flagsLiveAfter: BoolList.create(0), flagsPass: BoolList.create(0), framed: true, entryMark: false, position: project.CountList.create(0), loopEnd: project.CountList.create(0), heads: false, passedBy: BoolList.create(0), starts: project.CountList.create(0), sites: project.CountList.create(0), relaxed: BoolList.create(0), site: 0, codeStart: 0, codeAt: project.CountList.create(0), codeEnd: project.CountList.create(0), firstSpans: ir.SpanList.create(0), entrySpans: ir.SpanList.create(0), otherEntries: BoolList.create(0), branched: BoolList.create(0), leads: ir.SpanList.create(0), codeSpans: table.IntMap.new(), codeSpansFound: false}
+		return BlockLayout{searchPlant: SearchPlant.unplanted, replays: ReplayRows.new(), areaEdges: AreaEdges.create(0), system: system, tableLabel: 0, tableEntries: Array.create(0), accessStores: BoolList.create(0), accessFrom: Array.create(0), accessTo: Array.create(0), accessPos: project.CountList.create(0), accessOf: project.CountList.create(0), accessPrior: project.CountList.create(0), accessNext: project.CountList.create(0), accessLast: project.CountList.create(0), loopFrom: project.CountList.create(0), loopTo: project.CountList.create(0), encodingPos: 0, order: MBlockIDList.create(0), resolved: MBlockIDList.create(0), forwards: BoolList.create(0), followed: project.CountList.create(0), jumpSteps: 0, exits: BoolList.create(0), leaves: BoolList.create(0), onward: project.CountList.create(0), length: project.CountList.create(0), edgesIn: project.CountList.create(0), sideOf: project.CountList.create(0), flagsLiveIn: BoolList.create(0), flagsLiveAfter: BoolList.create(0), flagsPass: BoolList.create(0), framed: true, entryMark: false, position: project.CountList.create(0), loopEnd: project.CountList.create(0), heads: false, passedBy: BoolList.create(0), starts: project.CountList.create(0), sites: project.CountList.create(0), relaxed: BoolList.create(0), site: 0, codeStart: 0, codeAt: project.CountList.create(0), codeEnd: project.CountList.create(0), firstSpans: ir.SpanList.create(0), entrySpans: ir.SpanList.create(0), otherEntries: BoolList.create(0), branched: BoolList.create(0), leads: ir.SpanList.create(0), codeSpans: table.IntMap.new(), codeSpansFound: false}
 	end 'new'
 
 	// startCode notes that the code of fn is written from at on, none of its instructions yet.
@@ -513,6 +515,14 @@ type BlockLayout
 			let other = self.targetAt(fn, k: second)
 			self.countEntry(taken)
 			self.countEntry(other)
+			if fn.mayRepeatBlock(b) and fn.blockDepth(b) >= nestedLoopDepth 'search'
+				let depth = fn.blockDepth(b)
+				if fn.blockDepth(taken) < depth and fn.blockDepth(other) == depth 'taken'
+					self.placeTallyExit(fn, b: taken)
+				end 'taken' else if fn.blockDepth(other) < depth and fn.blockDepth(taken) == depth 'other'
+					self.placeTallyExit(fn, b: other)
+				end 'other'
+			end 'search'
 			if not self.goesBack(fn, from: b, target: taken) and not self.goesBack(fn, from: b, target: other) 'sides'
 				try sideOf.set(taken, value: other) otherwise panic("backend: a block past the function's")
 				try sideOf.set(other, value: taken) otherwise panic("backend: a block past the function's")
@@ -526,6 +536,17 @@ type BlockLayout
 			try onward.set(b, value: self.targetAt(fn, k: at)) otherwise panic("backend: a block past the function's")
 		end 'jumps'
 	end 'noteBranches'
+
+	// A tally on the way out keeps its own label, but must not interrupt the continuing path.
+	function placeTallyExit(mutates self, fn MirFunction, b Count)
+		let last = try endingEdgeJump(fn, b: b) otherwise return
+		let first = fn.blockFirst(b)
+		if first == last then return
+		for k in first upto last 'tallies'
+			if fn.kindAt(k) != MKind.counter then return
+		end 'tallies'
+		table.setItemAt(exits, at: b, value: true)
+	end 'placeTallyExit'
 
 	// targetAt is the block that the branch k along an edge goes to: where its chain of jumps ends.
 	function targetAt(fn MirFunction, k Count) returns Count
@@ -542,10 +563,7 @@ type BlockLayout
 	// not after it in the order of the function, or to a block that only moves values and jumps there.
 	function goesBack(fn MirFunction, from Count, target Count) returns bool
 		if self.positionOf(target) <= self.positionOf(from) and fn.blockDepth(target) > 0 then return true
-		let stop = fn.blockEnd(target)
-		if stop == fn.blockFirst(target) then return false
-		let last = table.predecessor(stop)
-		if not isJumpAt(fn, k: last) or fn.refAt(last) != MRef.edge then return false
+		let last = try endingEdgeJump(fn, b: target) otherwise return false
 		let head = self.targetAt(fn, k: last)
 		return self.positionOf(head) <= self.positionOf(from) and fn.blockDepth(head) > 0
 	end 'goesBack'
@@ -604,6 +622,14 @@ function isEdgeJump(x MInstr) returns bool
 	return isUnconditionalJump(x) and x.ref == MRef.edge
 end 'isEdgeJump'
 
+function endingEdgeJump(fn MirFunction, b Count) returns Count throws Miss
+	let stop = fn.blockEnd(b)
+	if stop == fn.blockFirst(b) then throw Miss.notFound
+	let last = table.predecessor(stop)
+	if not isEdgeJump(fn.instrAt(last)) then throw Miss.notFound
+	return last
+end 'endingEdgeJump'
+
 // endsInTransfers is whether every block of fn that is written ends in an instruction that goes elsewhere, a jump, a
 // return or a trap, so none falls into the block written after it and the blocks may be laid out in any order.
 function endsInTransfers(fn MirFunction) returns bool
@@ -653,6 +679,78 @@ end 'chanceIn'
 // noNextBlock is the block after the last one laid out, which no branch goes to.
 let noNextBlock = -1 as ir.Index
 
+let nestedLoopDepth = 2
+
+let searchBodyLimit = 16
+
+let searchCopies = 4
+
+let searchExitTests = 2
+
+export enum SearchPlant
+	unplanted
+	lostMatch
+	missingBound
+
+	function stopsAt(fn MirFunction, b Count, head Count, pos Count, more Count) returns Count
+		let stop = fn.blockEnd(b)
+		if more != searchCopies - 2 then return stop
+		let omit = match self 'plant'
+			unplanted gives false
+			lostMatch gives pos == table.successor(head)
+			missingBound gives pos == head
+		end 'plant'
+		if not omit then return stop
+		let condition = try stop - 2 otherwise return stop
+		if condition < fn.blockFirst(b) then return stop
+		let x = fn.instrAt(condition)
+		return condition if isEdgeBranch(x) or arm64IsEdgeBranch(x) else stop
+	end 'stopsAt'
+end 'SearchPlant'
+
+// Only the first turn binds labels. Every edge inside the loop must therefore fall through,
+// either by dropping the last jump or by inverting the condition immediately before it.
+function repeatsSearch(fn MirFunction, lay BlockLayout, head Count, past Count) returns bool
+	let depth = fn.blockDepth(lay.orderAt(head) as Count)
+	if depth < nestedLoopDepth then return false
+	var size = 0 as Count
+	var tests = 0 as Count
+	for pos in head upto past 'blocks'
+		let b = lay.orderAt(pos) as Count
+		if fn.blockDepth(b) != depth or not fn.mayRepeatBlock(b) then return false
+		size = table.successor(size)
+		if size > searchBodyLimit then return false
+		let last = try endingEdgeJump(fn, b: b) otherwise return false
+		let onward = table.successor(pos) if table.successor(pos) < past else head
+		let destination = lay.targetAt(fn, k: last)
+		let jump = lay.positionOf(destination)
+		var falls = jump == onward
+		if not falls and jump >= head and jump < past then return false
+		for k in fn.blockFirst(b) upto last 'instructions'
+			let x = fn.instrAt(k)
+			if x.kind == MKind.counter then continue 'instructions'
+			size = table.successor(size)
+			if size > searchBodyLimit then return false
+			if x.kind == MKind.areaTake or x.kind == MKind.areaGive or x.kind == MKind.frameSetup or x.kind == MKind.frameTeardown then return false
+			if x.kind != MKind.target then continue 'instructions'
+			if isCall(x.form) or isKernelCall(x.form) or transfers(x) then return false
+			if x.ref != MRef.edge then continue 'instructions'
+			if not (isEdgeBranch(x) or arm64IsEdgeBranch(x)) then return false
+			let taken = lay.targetAt(fn, k: k)
+			let target = lay.positionOf(taken)
+			if target >= head and target < past 'internal'
+				if falls or target != onward or table.successor(k) != last then return false
+				falls = true
+			end 'internal'
+			// Neither a check in the middle nor a detour that rejoins the loop tests whether it ends.
+			let side = taken if jump == onward else destination
+			if table.successor(k) == last and fn.blockDepth(side) < depth then tests = table.successor(tests)
+		end 'instructions'
+		if not falls then return false
+	end 'blocks'
+	return tests >= searchExitTests
+end 'repeatsSearch'
+
 // encodeLaidOut writes the blocks of fn in the order of the layout, each instruction by arch's encoder. Measuring, it notes
 // where each block starts in lay.starts and pads nothing; otherwise it pads before the head of each loop as placeLoop says
 // where arch pads loop heads and the function is placed by its lines. Where the entry's last instruction wrote nothing and it falls into a block that another branch
@@ -662,6 +760,7 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 	lay.site = 0
 	lay.areaEdges.clear()
 	let notes = fn.keepsSpans and not measure
+	if fn.keepsSpans then lay.replays.reset()
 	if not measure then u.startRows()
 	if notes 'start'
 		lay.startCode(fn, at: u.sectionStart())
@@ -672,61 +771,93 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 	for _ in 0 upto fn.blocks.count() 'labels'
 		_ = u.asm.newLabel()
 	end 'labels'
-	for pos in 0 upto lay.order.count() 'blocks'
+	var head = 0 as Count
+	var past = 0 as Count
+	var more = 0 as Count
+	var pos = 0 as Count
+	var replay = false
+	while pos < lay.order.count() 'blocks'
 		let b = lay.orderAt(pos)
-		if measure 'note'
+		if pos >= past and lay.heads and lay.isLoopHead(pos) 'nested'
+			let endPos = lay.loopEndOf(pos)
+			if repeatsSearch(fn, lay: lay, head: pos, past: endPos) 'search'
+				head = pos
+				past = endPos
+				more = searchCopies - 1
+			end 'search'
+		end 'nested'
+		if not replay and measure 'note'
 			lay.starts.push(u.sectionOffset())
-		end 'note' else if padsLoopHeads(arch) and u.sectionPlacedByLines() and lay.isLoopHead(pos) 'pad'
+		end 'note' else if not replay and padsLoopHeads(arch) and u.sectionPlacedByLines() and lay.isLoopHead(pos) 'pad'
 			encodeNops(u.asm.code, bytes: placeLoop(u.sectionOffset(), bytes: lay.loopBytes(pos)))
 		end 'pad'
-		u.asm.bind(b as LabelID)
-		if notes 'entered'
+		if not replay then u.asm.bind(b as LabelID)
+		if notes and pos == head and pos < past then lay.replays.begin(u.asm.pos(), replay: replay, last: more == 0)
+		let describe = notes and more == 0
+		if describe 'entered'
 			if lay.entersFromOther(b as Count) then u.noteBlockStart()
 			if not fallsIn 'notFallen'
-				u.noteSpan(lay.entrySpan(b as Count), at: u.asm.pos(), continues: lay.entryContinues(b as Count))
-				u.noteLead(lay.leadOf(b as Count))
+				let entry = lay.replays.compact(u.asm.pos())
+				u.noteSpan(lay.entrySpan(b as Count), at: entry, continues: lay.entryContinues(b as Count))
+				u.noteLead(lay.leadOf(b as Count), at: entry)
 			end 'notFallen'
 		end 'entered'
 		lay.encodingPos = pos
-		let next = lay.nextOf(pos)
+		let repeat = table.successor(pos) == past and more > 0
+		let next = lay.orderAt(head) as ir.Index if repeat else lay.nextOf(pos)
 		let firstCall = u.asm.symbolFixups.count()
 		var k = fn.blockAt(b as Count).first
 		var lastAt = u.asm.pos()
 		// unspannedFrom is where the code at the block's end that no statement's instruction wrote starts, such as the copies
 		// ahead of its jump.
 		var unspannedFrom = u.asm.pos()
-		while k < fn.blockAt(b as Count).endAt 'instrs'
+		let stop = fn.blockEnd(b as Count) if lay.searchPlant == SearchPlant.unplanted else lay.searchPlant.stopsAt(fn, b: b as Count, head: head, pos: pos, more: more)
+		while k < stop 'instrs'
 			let at = u.asm.pos()
 			lastAt = at
 			let encoded = k
-			k = encodeLaidAt(u, fn: fn, lay: lay, arch: arch, k: k, stop: fn.blockAt(b as Count).endAt, next: next)
-			if notes 'row'
+			k = encodeLaidAt(u, fn: fn, lay: lay, arch: arch, k: k, stop: stop, next: next)
+			if notes and pos < past then lay.replays.emitted(fn, from: encoded, upTo: k, start: at, stop: u.asm.pos())
+			if describe 'row'
 				if isLeftOut(fn, lay: lay, k: encoded, next: next) 'leftOut'
 					// A statement with no code but its jump, such as a `break` that hands values round, keeps a stop on them.
 					let span = fn.spanAt(encoded)
-					if span != ir.noSpan and lay.instructionsOf(fn, span: span) == 0 then u.noteSpan(span, at: unspannedFrom)
+					if span != ir.noSpan and lay.instructionsOf(fn, span: span) == 0 'empty'
+						u.noteSpan(span, at: lay.replays.compact(unspannedFrom))
+					end 'empty'
 				end 'leftOut' else 'written'
 					for j in encoded upto k 'spanned'
 						if fn.spanAt(j) != ir.noSpan then unspannedFrom = u.asm.pos()
 					end 'spanned'
 				end 'written'
-				noteSpans(u, fn: fn, lay: lay, from: encoded, upTo: k, at: at)
-				if fn.kindAt(encoded) == MKind.frameSetup then u.noteLead(lay.leadOf(b as Count))
+				let offset = lay.replays.compact(at)
+				noteSpans(u, fn: fn, lay: lay, from: encoded, upTo: k, at: offset)
+				if fn.kindAt(encoded) == MKind.frameSetup then u.noteLead(lay.leadOf(b as Count), at: lay.replays.compact(u.asm.pos()))
 			end 'row'
 		end 'instrs'
 		if u.asm.symbolFixups.count() > firstCall 'calls'
 			u.asm.noteCallRun(firstCall, chance: chanceIn(fn.blockAt(b as Count), passedBy: lay.mayBePassed(pos)))
 		end 'calls'
 		if pos == 0 and lay.entryMark and u.asm.pos() == lastAt then encodeNop(u.asm.code, arch: arch)
-		if notes 'end'
-			if not lay.runsOnlyAfter(fn, b: b as Count, next: next) then u.noteBlockEnd()
-			try lay.codeEnd.set(b as Count, value: u.asm.pos()) otherwise panic("BlockLayout.codeEnd: an index past the end")
+		if describe 'end'
+			let done = lay.replays.compact(u.asm.pos())
+			if not lay.runsOnlyAfter(fn, b: b as Count, next: next) then u.noteBlockEnd(done)
+			try lay.codeEnd.set(b as Count, value: done) otherwise panic("BlockLayout.codeEnd: an index past the end")
+			fallsIn = fallsOut(fn, lay: lay, b: b as Count, next: next)
 		end 'end'
-		fallsIn = fallsOut(fn, lay: lay, b: b as Count, next: next)
+		pos = table.successor(pos)
+		if repeat 'again'
+			more = table.predecessor(more)
+			replay = true
+			pos = head
+		end 'again' else if pos == past 'finished'
+			if notes then lay.replays.finish(u.asm.pos())
+			replay = false
+		end 'finished'
 	end 'blocks'
 	if measure then lay.starts.push(u.sectionOffset())
 	if lay.areaEdges.count() == 0 then return
-	if notes then u.noteSpan(ir.noSpan, at: u.asm.pos())
+	if notes then u.noteSpan(ir.noSpan, at: lay.replays.compact(u.asm.pos()))
 	emitAreaEdges(u, fn: fn, lay: lay, arch: arch)
 end 'encodeLaidOut'
 
@@ -747,7 +878,7 @@ function encodeLaidAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayou
 	end 'arch'
 	if isTableJumpAt(fn, k: k) 'table'
 		u.writeTable(lay.tableLabel, entries: lay.tableEntries)
-		u.noteTableEnd()
+		if fn.keepsSpans then u.noteTableEnd(lay.replays.compact(u.asm.pos()))
 		lay.tableEntries.clear()
 	end 'table'
 	return after

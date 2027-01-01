@@ -522,10 +522,10 @@ type Walk
 	var callee as Count
 	var before as StepStart
 	var phase as WalkPhase
-	var landed as Count
+	var landed as StopView
 
 	static function make(mode WalkMode, consumes start Position, startDepth Count, startOffset Count, consumes frameReturn AwaitedReturn) returns Walk
-		return Walk{mode: mode, start: start, startDepth: startDepth, startOffset: startOffset, frameReturn: frameReturn, left: false, entering: false, callee: 0, before: StepStart.unread, phase: WalkPhase.stepping, landed: 0}
+		return Walk{mode: mode, start: start, startDepth: startDepth, startOffset: startOffset, frameReturn: frameReturn, left: false, entering: false, callee: 0, before: StepStart.unread, phase: WalkPhase.stepping, landed: StopView.hiding(0)}
 	end 'make'
 
 	function isRunningOver() returns bool
@@ -681,11 +681,18 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	var asked as AskedBranch
 	// holdsPlaced is whether a green thread was held since the holds were last lifted.
 	var holdsPlaced as bool
+	var lineEntries as table.IntMap with Count
 
 	static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let walk = FrameWalk.of(reader, imageBase: host.imageBase(), textRva: textRva)
 		let sources = SourceFiles.of(reader)
-		return Self{host: host, reader: reader, frameWalk: walk, sources: sources, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: LastStop.neverStopped, faultClass: StopFault.noFault, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Movement.idle, nearing: Nearing.new(), inFlight: FlightState.idle, owed: AwaitedReturn.notAwaited, owedAsk: AskedBranch.unasked, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, view: StopView.hiding(0), branched: StopShown.noStop, asked: AskedBranch.unasked}
+		var entries = table.IntMap.new() as table.IntMap with Count
+		for i in 0 upto reader.placeCount() 'places'
+			if reader.placeWhen(i) != mxdbg.MxdbgPlaceWhen.lineEntry then continue 'places'
+			let at = reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCodeOffset) as Count
+			if not entries.has(at) then entries.insert(at, value: i)
+		end 'places'
+		return Self{host: host, reader: reader, frameWalk: walk, sources: sources, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: LastStop.neverStopped, faultClass: StopFault.noFault, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Movement.idle, nearing: Nearing.new(), inFlight: FlightState.idle, owed: AwaitedReturn.notAwaited, owedAsk: AskedBranch.unasked, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, lineEntries: entries, view: StopView.hiding(0), branched: StopShown.noStop, asked: AskedBranch.unasked}
 	end 'make'
 
 	// waitLoader runs the launched program to its entry, the offset of its code where its image enters it, and parks it there,
@@ -1526,7 +1533,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		end 'arrived'
 		let offset = minus(self.programCounter(st), by: frameWalk.textBase)
 		return match motion 'motion'
-			walk(w) gives StopView.hiding(w.landed)
+			walk(w) gives w.landed.clone()
 			run gives StopView.hiding(callEntriesAt(reader, offset: offset))
 		end 'motion'
 	end 'landedView'
@@ -1956,7 +1963,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		if mode == WalkMode.into and hidden > 0 'hidden'
 			let exposed = try outerSite(reader, offset: startOffset, out: hidden - 1).site() otherwise panic("debugger: more inlined frames hidden than hold the code")
 			if not isRuntimeSite(reader, site: exposed) 'shown'
-				self.walkedNowhere(Walk.make(mode, start: Position.at(PositionFunc.outside), startDepth: 0, startOffset: startOffset, frameReturn: AwaitedReturn.notAwaited), hides: hidden - 1)
+				self.walkedNowhere(Walk.make(mode, start: Position.at(PositionFunc.outside), startDepth: 0, startOffset: startOffset, frameReturn: AwaitedReturn.notAwaited), show: StopView.hiding(hidden - 1))
 				return
 			end 'shown'
 			walkMode = WalkMode.over
@@ -1964,13 +1971,18 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let start = presentedBy(reader, offset: startOffset, view: view)
 		// The code at the place of a statement with none of its own is what runs next, whose line a walk may end at unmoved.
 		if let place = try view.placeShown() 'atPlace'
-			if view.when(reader) == mxdbg.MxdbgPlaceWhen.always 'ahead'
+			if not view.isPast(reader) 'ahead'
+				let allowed = minus(start.depth, by: framesOut)
+				if let entry = try self.entryBeforeCode(startOffset, mode: walkMode, start: start.position, left: false, allowed: allowed, after: SetOutFrom.shown(view.clone())) 'entry'
+					self.walkedNowhere(Walk.make(walkMode, start: start.position.clone(), startDepth: start.depth, startOffset: startOffset, frameReturn: AwaitedReturn.notAwaited), show: entry)
+					return
+				end 'entry'
 				let within = minus(siteDepth(reader, offset: startOffset), by: depthAround(reader, place: place, offset: startOffset))
 				let begun = callEntriesAt(reader, offset: startOffset)
 				let entries = begun if begun < within else within
 				let own = presentedAt(reader, offset: startOffset, hidden: entries)
-				if walkEnds(walkMode, here: own.position, start: start.position, left: false, entry: own.entry, depth: own.depth, startDepth: minus(start.depth, by: framesOut)) 'shown'
-					self.walkedNowhere(Walk.make(walkMode, start: start.position.clone(), startDepth: start.depth, startOffset: startOffset, frameReturn: AwaitedReturn.notAwaited), hides: entries)
+				if walkEnds(walkMode, here: own.position, start: start.position, left: false, entry: own.entry, depth: own.depth, startDepth: allowed) 'shown'
+					self.walkedNowhere(Walk.make(walkMode, start: start.position.clone(), startDepth: start.depth, startOffset: startOffset, frameReturn: AwaitedReturn.notAwaited), show: StopView.hiding(entries))
 					return
 				end 'shown'
 			end 'ahead'
@@ -1987,12 +1999,27 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		self.began(first)
 	end 'walk'
 
-	// walkedNowhere begins a walk that ends where its thread stands, with that many of the inlined frames that begin there hidden.
-	function walkedNowhere(mutates self, consumes walk Walk, hides Count)
+	function entryBeforeCode(offset Count, mode WalkMode, start Position, left bool, allowed Count, after SetOutFrom) returns StopView throws Miss
+		var i = try lineEntries.get(offset) otherwise throw Miss.notFound
+		while i < reader.placeCount() and reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCodeOffset) as Count == offset 'entries'
+			let place = i
+			i = table.successor(i)
+			if reader.placeWhen(place) != mxdbg.MxdbgPlaceWhen.lineEntry then continue 'entries'
+			let candidate = StopView.atPlace(place)
+			if let shown = try after.stop() 'after'
+				if not candidate.follows(shown, reader: reader, offset: offset) then continue 'entries'
+			end 'after'
+			let here = presentedPlace(reader, i: place, offset: offset)
+			if walkEnds(mode, here: here.position, start: start, left: left, entry: true, depth: here.depth, startDepth: allowed) then return candidate
+		end 'entries'
+		throw Miss.notFound
+	end 'entryBeforeCode'
+
+	function walkedNowhere(mutates self, consumes walk Walk, consumes show StopView)
 		var w = walk
-		w.landed = hides
+		let standing = Standing.make(self.standingAt(BegunIn.noStatement).after.clone(), upTo: EndsWith.stopping(show.clone()), within: BegunIn.noStatement)
+		w.landed = show
 		let motion = Motion.walk(w)
-		let standing = Standing.make(self.standingAt(BegunIn.noStatement).after.clone(), upTo: EndsWith.stopping(StopView.hiding(hides)), within: BegunIn.noStatement)
 		let landing = self.landing(motion, standing: standing)
 		self.began(Turn.settled(motion, outcome: landing))
 	end 'walkedNowhere'
@@ -2132,16 +2159,16 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			let copied = siteDepth(reader, offset: offset) > 0
 			let begun = callEntriesAt(reader, offset: offset)
 			w.entering = try (reader.functionAt(offset) == w.callee) otherwise false
-			if w.entering and copied then return self.landedIn(w, hides: 0 if begun == 0 else begun - 1)
+			if w.entering and copied then return self.landedIn(w, show: StopView.hiding(0 if begun == 0 else begun - 1))
 			if w.entering then return self.goOn(w)
 		end 'stub'
 		if w.entering 'entering'
 			let inBody = offset >= bodyStart(reader, f: w.callee) and offset < reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeEnd) as Count
-			if inBody then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
+			if inBody then return self.landedIn(w, show: StopView.hiding(callEntriesAt(reader, offset: offset)))
 			return self.goOn(w)
 		end 'entering'
 		if self.isReturned(w.frameReturn, offset: offset) 'returned'
-			if isAuthoredAt(reader, offset: offset) then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
+			if isAuthoredAt(reader, offset: offset) then return self.landedIn(w, show: StopView.hiding(callEntriesAt(reader, offset: offset)))
 			if let outer = try self.programReturn() 'outer'
 				w.frameReturn = AwaitedReturn.to(outer.clone())
 				return self.runBackTo(w, back: outer)
@@ -2163,10 +2190,14 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			shownHidden = depth - allowed
 			if shownHidden > entries then shownHidden = entries
 		end 'deeper'
+		let limit = w.startDepth if mode == WalkMode.out else allowed
+		if let entry = try self.entryBeforeCode(offset, mode: mode, start: w.start, left: w.left, allowed: limit, after: SetOutFrom.unshown) 'entry'
+			return self.landedIn(w, show: entry)
+		end 'entry'
 		let here = presentedAt(reader, offset: offset, hidden: shownHidden)
 		if here.depth <= allowed and (here.position.line != w.start.line or here.position.file != w.start.file) then w.left = true
-		let ends = walkEnds(mode, here: here.position, start: w.start, left: w.left, entry: here.entry, depth: here.depth, startDepth: w.startDepth if mode == WalkMode.out else allowed)
-		if ends then return self.landedIn(w, hides: shownHidden)
+		let ends = walkEnds(mode, here: here.position, start: w.start, left: w.left, entry: here.entry, depth: here.depth, startDepth: limit)
+		if ends then return self.landedIn(w, show: StopView.hiding(shownHidden))
 		return self.goOn(w)
 	end 'walkedTo'
 
@@ -2177,11 +2208,10 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return hasReturned(frameWalk.arch, back: back, offset: offset, place: stands)
 	end 'isReturned'
 
-	// landedIn settles a walk where its thread stands, its stop hiding that many of the inlined frames that begin there.
-	function landedIn(mutates self, consumes walk Walk, hides Count) returns Turn
+	function landedIn(mutates self, consumes walk Walk, consumes show StopView) returns Turn
 		var w = walk
-		w.landed = hides
-		let standing = self.arrivedAt(try BegunIn.statement(self.statementOf(w)) otherwise BegunIn.noStatement, upTo: EndsWith.stopping(StopView.hiding(hides)))
+		let standing = self.arrivedAt(try BegunIn.statement(self.statementOf(w)) otherwise BegunIn.noStatement, upTo: EndsWith.stopping(show.clone()))
+		w.landed = show
 		let motion = Motion.walk(w)
 		let landing = self.landing(motion, standing: standing)
 		return Turn.settled(motion, outcome: landing)

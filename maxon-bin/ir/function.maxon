@@ -166,6 +166,7 @@ export function markOrigins(mutates f IrFunction)
 	for b in 0 upto f.blocks.count() 'blocks'
 		let origin = originOfBlock(b)
 		f.blockAt(b).origin = origin
+		f.blockAt(b).term.flags = f.blockAt(b).term.flags or flagUncopied
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			f.instrAt(k).setOrigin(origin)
 		end 'instrs'
@@ -174,6 +175,26 @@ export function markOrigins(mutates f IrFunction)
 		markOrigins(f.bodies.get(i))
 	end 'bodies'
 end 'markOrigins'
+
+let repetitionFlags = flagUncopied or flagRepeatable
+
+// Only the unroller can grant permission. Its decisions must survive the inline cache
+// and a join must retain the restrictions of every block it absorbs.
+export function considerRepetition(mutates t Term)
+	if (t.flags and flagUncopied) != 0 then t.flags = t.flags or flagRepeatable
+end 'considerRepetition'
+
+export function barRepetition(mutates t Term)
+	t.flags = t.flags and not repetitionFlags
+end 'barRepetition'
+
+export function mayRepeat(t Term) returns bool
+	return (t.flags and repetitionFlags) == repetitionFlags
+end 'mayRepeat'
+
+export function joinRepetition(mutates t Term, other FlagBits)
+	t.flags = t.flags and (other or not repetitionFlags)
+end 'joinRepetition'
 
 // putInstr makes the instruction k of f x, which stands for it: it keeps the span and the origin of k.
 export function putInstr(mutates f IrFunction, k Count, consumes x Instr)

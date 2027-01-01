@@ -1,0 +1,202 @@
+let searchTurns = 4
+
+let searchLead = 20
+
+function searchNops(mutates fn MirFunction, count Count)
+	let form = mirForm(fn.arch, x64: X64Form.nop1, arm64: Arm64Form.nop)
+	for _ in 0 upto count 'fill'
+		fn.emit(newMachine(form, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	end 'fill'
+end 'searchNops'
+
+let searchGuardExit = 5
+
+function searchMir(arch ast.TargetArch, depth Count = 2, lead Count = 0, inside Count = 0, after Count = 0, spills bool = false, tally bool = false, guarded bool = false) returns MirFunction
+	var fn = MirFunction.new("search", canThrow: false, arch: arch)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	searchNops(fn, count: lead)
+	mirContinue(fn, target: 1)
+	if tally 'tally'
+		let symbol = fn.addSymbol("visits", addend: 0)
+		fn.emit(newCounter(symbol))
+	end 'tally'
+	searchNops(fn, count: inside)
+	mirSplit(fn, cond: MCond.aboveEqual, target: 4, args: none, other: 2)
+	if guarded 'guard'
+		let word = resultOfCall(arch)
+		mirCmpImm(fn, value: word, imm: 255)
+		mirBranch(fn, cond: MCond.above, target: searchGuardExit, args: none)
+		mirCmpImm(fn, value: word, imm: 1)
+	end 'guard'
+	if spills 'moves'
+		fn.spillSlots = 1
+		let reg = x64PhysReg(target.X64Register.rax)
+		fn.emit(newSlotMove(MKind.spill, reg: reg, slot: 0))
+		fn.emit(newSlotMove(MKind.reload, reg: reg, slot: 0))
+	end 'moves'
+	mirSplit(fn, cond: MCond.equal, target: 3, args: none, other: 1)
+	searchNops(fn, count: after)
+	let ret = mirForm(arch, x64: X64Form.ret, arm64: Arm64Form.ret)
+	fn.emit(newMachine(ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	_ = fn.startBlock()
+	fn.emit(newMachine(ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	if guarded 'guard'
+		if fn.startBlock() != searchGuardExit then panic("misplaced guard exit")
+		fn.emit(newMachine(ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+		markCold(fn, b: searchGuardExit)
+	end 'guard'
+	fn.endBlock()
+	for b in 1 upto 3 'loop'
+		fn.blockAt(b).loopDepth = depth
+		fn.blockAt(b).repeatable = true
+	end 'loop'
+	markCold(fn, b: 4)
+	return fn
+end 'searchMir'
+
+function encodedX64Search(fn MirFunction, mutates lay BlockLayout) returns CodeUnit
+	var u = CodeUnit.new()
+	encodeX64Function(u, fn: fn, instance: false, placement: CodePlacement.outsideRuntime(), lay: lay)
+	u.asm.endLabels()
+	return u
+end 'encodedX64Search'
+
+test 'search replay keeps spill slots and both exits at every turn and aligns the whole loop once'
+	let fn = searchMir(ast.TargetArch.x64, lead: searchLead, spills: true)
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	let u = encodedX64Search(fn, lay: lay)
+	var moves = ByteArray.create(0)
+	let slot = spillSlotOffset(0)
+	encodeStoreBaseDispReg(moves, base: target.X64Register.rbp, disp: slot, src: target.X64Register.rax)
+	encodeLoadRegBaseDisp(moves, dest: target.X64Register.rax, base: target.X64Register.rbp, disp: slot)
+	let branch = 6 as Count
+	let bytes = try searchTurns * (branch * 2 + moves.count()) otherwise panic("search loop too long")
+	if lay.loopBytes(1) != bytes then panic("the measured loop must include all turns")
+	let measured = table.itemAt(lay.starts, at: 1)
+	let head = try measured + placeLoop(measured, bytes: bytes) otherwise panic("head past the section")
+	if head == measured then panic("the test must exercise padding")
+	var expected = ByteArray.create(0)
+	for turn in 0 upto searchTurns 'copies'
+		let bound = try (bytes + 1 - expected.count() - branch) as Imm32 otherwise panic("search bound offset")
+		encodeJccRel32(expected, cond: MCond.aboveEqual, rel: bound)
+		expected.append(moves.clone())
+		if table.successor(turn) == searchTurns 'back'
+			encodeJccRel32(expected, cond: MCond.notEqual, rel: try (0 - (bytes as FullRangeInt)) as Imm32 otherwise panic("search head offset"))
+		end 'back' else 'match'
+			let hit = try (bytes - expected.count() - branch) as Imm32 otherwise panic("search match offset")
+			encodeJccRel32(expected, cond: MCond.equal, rel: hit)
+		end 'match'
+	end 'copies'
+	encodeRet(expected)
+	encodeRet(expected)
+	if u.asm.code.count() != head + expected.count() then panic("search has unexpected code size")
+	a64ExpectWords(u.asm.code, at: head, expected: expected, label: "search")
+end 'search replay keeps spill slots and both exits at every turn and aligns the whole loop once'
+
+function encodedArm64Search(fn MirFunction, mutates lay BlockLayout) returns CodeUnit
+	var u = CodeUnit.new()
+	encodeArm64Function(u, fn: fn, instance: false, placement: CodePlacement.outsideRuntime(), lay: lay)
+	return u
+end 'encodedArm64Search'
+
+test 'search replay takes the first arm64 bound alone past conditional reach'
+	let reach = arm64BranchReach(FixupKind.branch19)
+	let gap = try (reach - 2 * searchTurns) as Count otherwise panic("search past branch reach")
+	let fn = searchMir(ast.TargetArch.arm64, after: gap)
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	var u = encodedArm64Search(fn, lay: lay)
+	u.asm.endLabels()
+	if lay.site != searchTurns * 2 then panic("missing replayed branches")
+	for site in 0 upto lay.site 'branches'
+		if lay.relaxed.get(site) != (site == 0) then panic("wrong relaxed search branch {site}")
+	end 'branches'
+	var expected = ByteArray.create(0)
+	encodeArm64BCond(expected, cond: MCond.below, rel: 2 * arm64WordBytes)
+	encodeArm64B(expected, rel: (reach + 1) * arm64WordBytes)
+	a64ExpectWords(u.asm.code, at: table.itemAt(lay.sites, at: 0), expected: expected, label: "relaxed bound")
+end 'search replay takes the first arm64 bound alone past conditional reach'
+
+test 'search replay preserves the inline range guard and its failure target on every turn'
+	let fn = searchMir(ast.TargetArch.arm64, guarded: true)
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	var u = encodedArm64Search(fn, lay: lay)
+	let failure = (try u.asm.labels.get(searchGuardExit) otherwise panic("missing guard exit")).pos
+	u.asm.endLabels()
+	let testsPerTurn = 3
+	if lay.site != searchTurns * testsPerTurn then panic("missing search tests or guards")
+	for turn in 0 upto searchTurns 'turns'
+		let guard = table.itemAt(lay.sites, at: turn * testsPerTurn + 1)
+		let distance = try (failure - guard) as Imm32 otherwise panic("guard exit out of reach")
+		var expected = ByteArray.create(0)
+		encodeArm64BCond(expected, cond: MCond.above, rel: distance)
+		a64ExpectWords(u.asm.code, at: guard, expected: expected, label: "guard on turn {turn}")
+	end 'turns'
+end 'search replay preserves the inline range guard and its failure target on every turn'
+
+function searchChosen(fn MirFunction) returns bool
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	lay.plan(fn)
+	return repeatsSearch(fn, lay: lay, head: 1, past: lay.loopEndOf(1))
+end 'searchChosen'
+
+test 'search replay requires two tests and a nested straight run within the limit'
+	let room = 12
+	if not searchChosen(searchMir(x64Arch, inside: room)) then panic("rejected the largest search")
+	if searchChosen(searchMir(x64Arch, inside: room + 1)) then panic("accepted an oversized search")
+	if searchChosen(searchMir(x64Arch, depth: 1)) then panic("accepted a top level search")
+	var simple = searchMir(x64Arch, inside: 1)
+	let first = simple.blockFirst(1)
+	let testAt = table.successor(first)
+	simple.blockAt(2).repeatable = false
+	if searchChosen(simple) then panic("accepted an unmarked block")
+	simple.blockAt(2).repeatable = true
+	let branch = simple.instrAt(testAt).clone()
+	try simple.instrs.set(testAt, value: simple.instrAt(first).clone()) otherwise panic("missing search test")
+	if searchChosen(simple) then panic("accepted a single exit")
+	try simple.instrs.set(testAt, value: branch) otherwise panic("missing search test")
+	try simple.instrs.set(first, value: newFrameSetup()) otherwise panic("missing frame setup")
+	if searchChosen(simple) then panic("accepted a frame transition")
+	let second = simple.blockFirst(2)
+	try simple.instrs.set(first, value: simple.instrAt(second).clone()) otherwise panic("missing branch")
+	if not searchChosen(simple) then panic("rejected an inline guard")
+	let back = table.successor(second)
+	try simple.instrs.set(first, value: simple.instrAt(back).clone()) otherwise panic("missing back jump")
+	if searchChosen(simple) then panic("accepted an extra back edge")
+end 'search replay requires two tests and a nested straight run within the limit'
+
+test 'search replay does not charge tally instructions against the limit'
+	if not searchChosen(searchMir(x64Arch, inside: 12, tally: true)) then panic("a tally prevented replay")
+end 'search replay does not charge tally instructions against the limit'
+
+test 'search replay shares the match tally arm and increments the same visit tally on each turn'
+	var fn = MirFunction.new("covered", canThrow: false, arch: x64Arch)
+	let none = MRegList.create(0)
+	let visit = fn.addSymbol("hits", addend: 0)
+	let hit = fn.addSymbol("hits", addend: 8)
+	_ = fn.startBlock()
+	mirContinue(fn, target: 1)
+	fn.emit(newCounter(visit))
+	mirSplit(fn, cond: MCond.aboveEqual, target: 5, args: none, other: 2)
+	mirSplit(fn, cond: MCond.notEqual, target: 4, args: none, other: 3)
+	fn.emit(newCounter(hit))
+	mirContinue(fn, target: 5)
+	searchNops(fn, count: 1)
+	mirContinue(fn, target: 1)
+	mirOp(fn, form: X64Form.ret, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	fn.endBlock()
+	for b in 1 upto 5 'body'
+		if b == 3 then continue 'body'
+		fn.blockAt(b).loopDepth = 2
+		fn.blockAt(b).repeatable = true
+	end 'body'
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	let u = encodedX64Search(fn, lay: lay)
+	if lay.positionOf(3) < lay.loopEndOf(1) then panic("exit tally interrupts the loop")
+	if u.asm.symbolFixups.count() != searchTurns + 1 then panic("each turn must count visits")
+	for at in 0 upto u.asm.symbolFixups.count() 'tallies'
+		let fix = u.asm.symbolFixupAt(at)
+		let offset = 8 if at == searchTurns else 0
+		if fix.symbol != "hits" or fix.addend != offset then panic("counter changed at {at}")
+	end 'tallies'
+end 'search replay shares the match tally arm and increments the same visit tally on each turn'

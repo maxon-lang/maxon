@@ -2588,7 +2588,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.mir.fixedSlots = slotsOver(frameBoxStart(sel.slotPlaces, box: f.frameBoxes))
 	for b in 0 upto f.blocks.count() 'blocks'
 		sel.mir.origin = f.blockAt(b).origin
-		_ = sel.mir.addBlock()
+		_ = sel.mir.addBlock(ir.mayRepeat(f.blockAt(b).term))
 	end 'blocks'
 	sel.mir.origin = ir.originEntry
 	let prologue = sel.mir.addBlock()
@@ -2696,10 +2696,14 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	encodeFunction(sel, fn: mir, instance: instance)
 	if instance then sel.u.noteLowered(f)
 	if f.keepsSpans 'locals'
-		sel.harvest.harvest(sel.u, f: f, fn: mir, s: sel.allocator.spiller, c: sel.allocator.colourer, lay: sel.layout, functionEnd: sel.u.asm.pos())
+		let locals = sel.u.debugLocals.count()
+		let held = sel.u.debugHeld.count()
+		let places = sel.u.debugPlaces.count()
+		sel.harvest.harvest(sel.u, f: f, fn: mir, s: sel.allocator.spiller, c: sel.allocator.colourer, lay: sel.layout, functionEnd: sel.layout.replays.compact(sel.u.asm.pos()))
 		sel.harvest.areaCode.find(mir, held: sel.addressWalk.area, lay: sel.layout)
 		sel.harvest.finish(sel.u, f: f, fn: mir, lay: sel.layout, convs: sel.allocator.spiller.convs, system: sel.system, slots: sel.slotPlaces)
 		sel.statements.describe(sel.u, p: p, f: f, fn: mir, lay: sel.layout, reach: sel.harvest.reach)
+		sel.layout.replays.projectRows(sel.u, locals: locals, held: held, places: places, statements: sel.statements)
 		sel.allocator.spiller.clock.placeSteps = addCounts(sel.allocator.spiller.clock.placeSteps, b: sel.statements.takeSteps())
 	end 'locals'
 	sel.spareInstrs = exchange(mir.instrs, value: MInstrList.create(0))
@@ -3257,18 +3261,18 @@ end 'unitOrigin'
 // source form of a function where a hot loop of it does not fit. With verifies, register allocation holds each function to
 // its invariants. shares says when the functions are made in shares, each by a worker of its own, which the unit does not show
 // (emitShares). clock is charged the time of each phase.
-export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
+export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList, searchPlant SearchPlant = SearchPlant.unplanted) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
 	var unrecorded = ast.TargetReads.none()
 	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns, code: code, forms: forms)
 	let weights = ir.functionWeights(fns)
-	var sel = moduleSelector(p, ms: ms, verifies: verifies)
+	var sel = moduleSelector(p, ms: ms, verifies: verifies, searchPlant: searchPlant)
 	beginClock(sel, clock: clock)
 	var run = table.OrderedRun.of(table.SharedWork.emitting, leastShare: leastEmitShareInstrs)
 	for at in 0 upto fns.count() 'each'
 		if run.splitsAt(at, weights: weights, shares: shares) 'split'
 			var join = UnitJoin.empty()
 			if at > 0 then join.append(finishedUnit(sel, clock: clock))
-			emitShares(join, p: p, ms: ms, fns: fns, starts: run.starts, code: code, forms: forms, verifies: verifies, shares: shares, clock: clock, errs: errs)
+			emitShares(join, p: p, ms: ms, fns: fns, starts: run.starts, code: code, forms: forms, verifies: verifies, shares: shares, clock: clock, errs: errs, searchPlant: searchPlant)
 			return join.finish()
 		end 'split'
 		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, code: code, forms: forms, errs: errs)
@@ -3305,7 +3309,7 @@ typealias EmitShares = Array with EmitShare
 // emitShares adds to join the code of the functions, each share of them from one of starts to the next made by a worker of its own. The
 // joined unit does not tell how they were split: a share's functions are selected as in one run of them all, and the join gives what that run
 // gives. The task makes again, in its turn, a share that asked for a source form, with forms and the state that the shares before it left.
-function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
+function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList, searchPlant SearchPlant) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
 	var runs = EmitShares.create(0)
 	for i in 1 upto starts.count() 'shares'
 		runs.push(EmitShare.make(starts.get(i - 1), past: starts.get(i), clock: clock.another()))
@@ -3315,7 +3319,7 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 		var ownForms = forms.beside()
 		// Made here and not with the share, so that there are no more of them at once than processors.
 		var ownCode = code.beside()
-		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, code: ownCode, forms: ownForms, verifies: verifies, clock: share.clock, errs: share.errs)
+		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, code: ownCode, forms: ownForms, verifies: verifies, clock: share.clock, errs: share.errs, searchPlant: searchPlant)
 		share.codeClock = ownCode.takeClock()
 		share.made = ast.shapesBeside(own, ms: ms)
 		share.asked = ownForms.askedBeside()
@@ -3330,7 +3334,7 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 		if share.asked 'again'
 			shares.note(table.SharedWork.reEmitting)
 			clock.lap(EmitPhase.encoding)
-			unit = runUnit(p, ms: ms, fns: fns, first: share.first, past: share.past, code: code, forms: forms, verifies: verifies, clock: clock, errs: errs)
+			unit = runUnit(p, ms: ms, fns: fns, first: share.first, past: share.past, code: code, forms: forms, verifies: verifies, clock: clock, errs: errs, searchPlant: searchPlant)
 		end 'again' else 'made'
 			ast.giveShapes(ms, made: exchange(share.made, value: ast.ShapesMade.none()))
 			errs.append(exchange(share.errs, value: diag.ErrorList.create(0)))
@@ -3341,8 +3345,8 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 end 'emitShares'
 
 // runUnit is the unit of the functions from first up to past, or of some of them where forms stops the emit.
-function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, first Count, past Count, mutates code C, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms
-	var sel = moduleSelector(p, ms: ms, verifies: verifies)
+function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, first Count, past Count, mutates code C, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList, searchPlant SearchPlant) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms
+	var sel = moduleSelector(p, ms: ms, verifies: verifies, searchPlant: searchPlant)
 	beginClock(sel, clock: clock)
 	for at in first upto past 'each'
 		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, code: code, forms: forms, errs: errs)
@@ -3352,12 +3356,13 @@ function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionLis
 end 'runUnit'
 
 // moduleSelector is a selector of the functions of the module of ms, which holds none yet.
-function moduleSelector(p ast.Project, ms ast.ModuleState, verifies bool) returns Selector
+function moduleSelector(p ast.Project, ms ast.ModuleState, verifies bool, searchPlant SearchPlant) returns Selector
 	var unrecorded = ast.TargetReads.none()
 	var sel = Selector.new(verifies, target: p.targetReadBy(unrecorded))
 	sel.u.system = UnitSystem.targeted(p.targetReadBy(unrecorded).system)
 	sel.u.origin = unitOrigin(p, ms: ms)
 	sel.harvest = LocalHarvest.new(p.reportsReach)
+	sel.layout.searchPlant = searchPlant
 	return sel
 end 'moduleSelector'
 

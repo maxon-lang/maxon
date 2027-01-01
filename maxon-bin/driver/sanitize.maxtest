@@ -6,6 +6,24 @@ function expectRunsAsPlain(label String, source String, debugInfo bool = false)
 	made.ended()
 end 'expectRunsAsPlain'
 
+test 'instrumented search repeats the sanitizer option scans and keeps a guarded array walk single'
+	var made = TestDirectory.make("sanitize", of: "search")
+	let program = readText("../../tests/check/debug-info-search.maxon")
+	let reader = checkSearchTurns(made, name: "guarded", program: program, coverage: false, sanitizes: true, turns: 1)
+	// bytePlace is inlined for both the comma and the equals sign.
+	let runtime = readText("../../runtime/sanitize.maxon")
+	let scan = programLine(runtime, marker: "while at < until and __Raw.loadByteAt(buffer")
+	let entries = lineRowsMatching(reader, of: "runtime/sanitize", line: scan, entries: true)
+	if entries != 8 then panic("sanitizeReadOptions has {entries} scan entries, expected eight. If the loop changed shape, choose another eligible loop in the sanitizer and retain the four-copy check.")
+	let exe = stagedExecutable(made.path, name: "guarded", target: ast.Target.host())
+	let options = "{ir.sanitizeVariable}={ir.sanitizeFreesWord}=0,quarantine=4096"
+	let valid = ranProgram(exe, environment: [options.clone()], arguments: StringArray.create(0), what: "sanitizer scans")
+	if target.shellExitCodeOf(valid.status) != 0 or valid.stderr != "" then panic("sanitizer scans: {valid.stderr}")
+	let invalid = ranProgram(exe, environment: ["{options},quarantine"], arguments: StringArray.create(0), what: "incomplete option")
+	if target.shellExitCodeOf(invalid.status) == 0 or not invalid.stderr.contains("is not a list of sanitizer options") then panic("missing equals sign: {invalid.stderr}")
+	made.ended()
+end 'instrumented search repeats the sanitizer option scans and keeps a guarded array walk single'
+
 // liveFillSource clones and drops a String, a byte array, an array and a record whose first byte or word is the fill of a
 // freed box, so that their routines ask the read door, which returns, and go on with what they hold.
 let liveFillSource = "typealias Counts = Array with Count\n\ntype Marked\n\tvar mark as Count\n\tvar text as String\n\n\tstatic function make(mark Count, consumes text String) returns Marked\n\t\treturn Marked\{mark: mark, text: text\}\n\tend 'make'\nend 'Marked'\n\nfunction main() returns ExitCode\n\tlet text = \"????????????????????????????????????????\{1\}\"\n\tlet more = text.clone()\n\tvar bytes = text.toByteArray()\n\tbytes.push(63)\n\tlet kept = bytes.clone()\n\tvar counts = Counts.create(4)\n\tcounts.truncate(0)\n\tcounts.push(0x3F3F3F3F3F3F3F3F)\n\tcounts.push(7)\n\tlet copies = counts.clone()\n\tvar item = Marked.make(5, text: text.clone())\n\titem.mark = 0x3F3F3F3F3F3F3F3F\n\tlet other = item.clone()\n\tprint(\"\{more\}\\n\{kept.count()\} \{try kept.get(0) otherwise 0\}\\n\{try copies.get(0) otherwise 0\} \{try copies.get(1) otherwise 0\}\\n\{other.mark\} \{other.text\}\\n\")\n\treturn 0\nend 'main'\n"

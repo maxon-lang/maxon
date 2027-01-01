@@ -399,7 +399,7 @@ end 'MirGraph'
 
 // newEdgeBlock adds a block that only jumps along a new edge to target with the arguments of the edge `from`, and makes
 // `from` an edge to it with none.
-function newEdgeBlock(mutates fn MirFunction, from Count, likelihood Likelihood) returns MBlockID
+function newEdgeBlock(mutates fn MirFunction, from Count, source Count) returns MBlockID
 	let id = blockIdOf(fn.blocks.count())
 	let first = fn.instrs.count()
 	let target = fn.edgeAt(from).target
@@ -410,7 +410,8 @@ function newEdgeBlock(mutates fn MirFunction, from Count, likelihood Likelihood)
 	fn.emit(newMachineReferring(jumpForm(fn.arch), a: noMReg, ref: MRef.edge, aux: jump))
 	var block = MBlock.make(first, params: fn.blockParams.count(), origin: ir.originEdge)
 	block.endAt = fn.instrs.count()
-	block.likelihood = likelihood
+	block.likelihood = colder(fn.blockAt(source).likelihood, b: fn.blockAt(target as Count).likelihood)
+	block.repeatable = fn.mayRepeatBlock(source) and fn.mayRepeatBlock(target as Count)
 	fn.blocks.push(block)
 	try fn.edges.set(from, value: MEdge.make(id, args: 0, argCount: 0)) otherwise panic("MirFunction.edges: an index past the end")
 	return id
@@ -556,7 +557,7 @@ function splitEdges(mutates fn MirFunction, g MirGraph) returns bool
 			let edge = refIndex(fn.instrAt(k))
 			let target = fn.edgeAt(edge).target as Count
 			if g.graph.pred.rowLength(target) > 1 or fn.edgeAt(edge).argCount > 0 'critical'
-				_ = newEdgeBlock(fn, from: edge, likelihood: colder(fn.blockAt(b).likelihood, b: fn.blockAt(target).likelihood))
+				_ = newEdgeBlock(fn, from: edge, source: b)
 				any = true
 			end 'critical'
 		end 'instrs'

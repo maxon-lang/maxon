@@ -1,0 +1,152 @@
+function replayFixture(first Count, second Count, latch Count, endAt Count, reversed bool) returns ReplayTurn
+	var turn = ReplayTurn.new(first)
+	turn.record(second, branch: false, inverse: false)
+	turn.record(second, branch: false, inverse: false)
+	turn.record(latch, branch: true, inverse: reversed)
+	turn.record(endAt, branch: false, inverse: false)
+	return turn
+end 'replayFixture'
+
+function projectedSearch() returns ReplayRows
+	var run = ReplayRun.new(10)
+	run.turns.push(replayFixture(10, second: 14, latch: 20, endAt: 20, reversed: false))
+	run.turns.push(replayFixture(20, second: 28, latch: 34, endAt: 34, reversed: true))
+	run.turns.push(replayFixture(34, second: 38, latch: 44, endAt: 44, reversed: false))
+	run.turns.push(replayFixture(44, second: 48, latch: 54, endAt: 59, reversed: false))
+	run.shift = 34
+	var rows = ReplayRows.new()
+	rows.runs.push(run)
+	rows.skipped = 34
+	rows.finish(59)
+	return rows
+end 'projectedSearch'
+
+test 'repeated rows preserve line entries, conditional stops and unsettled names at actual instruction boundaries'
+	let rows = projectedSearch()
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.compiled)
+	for _ in 0 upto 64 'code'
+		u.asm.code.push(0)
+	end 'code'
+	u.pushRow(0, span: 1, continues: false)
+	u.pushRow(10, span: 2, continues: false)
+	u.markAt(10, s: 2, from: RowArrival.starts, arrival: RowArrival.enters)
+	u.pushRow(14, span: 3, continues: false)
+	u.resumeRow(2)
+	u.pushRow(20, span: 4, continues: true)
+	u.pushRow(25, span: 5, continues: false)
+	var place = DebugPlace.make(14, span: 3, when: mxdbg.MxdbgPlaceWhen.taken)
+	u.debugUnsettled.add("index", body: ir.ownBody)
+	place.unsettledCount = 1
+	place.elements = true
+	u.debugPlaces.push(place)
+	u.debugPlaces.push(DebugPlace.make(20, span: 4, when: mxdbg.MxdbgPlaceWhen.behind))
+	u.debugPlaces.push(DebugPlace.make(25, span: 5, when: mxdbg.MxdbgPlaceWhen.always))
+	removedRecord(u, name: "index", ty: 0, held: true, start: 14, stop: 20, value: 7)
+	let reg = LocalFold.make(mxdbg.MxdbgLocKind.register, value: 4, inData: false)
+	u.debugHeld.push(DebugHeld.make(6, stop: 14, offset: 0, bits: 1, base: reg.clone(), element: reg.clone(), index: HeldIndex.at(reg.clone())))
+	rows.projectRows(u, locals: 0, held: 0, places: 0, statements: StatementPlaces.new())
+	if not u.lineOffsets.equals([0, 10, 14, 20, 28, 34, 38, 44, 48, 54, 59]) then panic("wrong row offsets")
+	if not u.lineSpans.equals([1, 2, 3, 2, 3, 2, 3, 2, 3, 4, 5]) then panic("wrong repeated spans")
+	if u.debugLocals.count() != 4 or u.debugHeld.count() != 4 then panic("a turn is missing a location")
+	if u.debugPlaces.count() != 9 then panic("lost a statement place")
+	for i in 0 upto 4 'turns'
+		let row = 1 + i * 2
+		if u.lineArrivalAt(row) != RowArrival.enters or u.lineArrivalAt(row + 1) != RowArrival.resumes then panic("entry or continuation lost")
+		let local = table.itemAt(u.debugLocals, at: i)
+		let word = table.itemAt(u.debugHeld, at: i)
+		let testAt = table.itemAt(u.lineOffsets, at: row + 1)
+		let startsAt = 6 if i == 0 else table.itemAt(u.lineOffsets, at: row)
+		if word.start != startsAt or word.stop != testAt or not word.index.isKnown() then panic("held index lost")
+		if local.start != testAt or local.stop != table.itemAt(u.lineOffsets, at: row + 2) or local.value != 7 then panic("wrong register interval")
+		let branch = table.itemAt(u.debugPlaces, at: i * 2)
+		if branch.at != testAt or branch.unsettledCount != 1 or not branch.elements then panic("unsettled window lost")
+		let side = mxdbg.MxdbgPlaceWhen.fallen if i == 1 else mxdbg.MxdbgPlaceWhen.taken
+		if branch.when != side then panic("branch inversion lost")
+		let back = table.itemAt(u.debugPlaces, at: i * 2 + 1)
+		if i < 3 and (back.at != testAt or back.when == side) then panic("missing jump stopped on wrong path")
+	end 'turns'
+	if table.itemAt(u.debugPlaces, at: 8).at != 59 then panic("exit shifted twice")
+end 'repeated rows preserve line entries, conditional stops and unsettled names at actual instruction boundaries'
+
+test 'repeated rows split only ranges whose endpoints lie inside repeated code'
+	var rows = projectedSearch()
+	var pieces = ReplayRanges.new()
+	rows.ranges(pieces, start: 5, stop: 26)
+	if not pieces.starts.equals([5]) or not pieces.stops.equals([60]) then panic("a whole loop split a live range")
+	rows.ranges(pieces, start: 20, stop: 25)
+	if not pieces.starts.equals([54]) or not pieces.stops.equals([59]) then panic("empty jump interval")
+	rows.ranges(pieces, start: 14, stop: 26)
+	if not pieces.starts.equals([14, 28, 38, 48]) or not pieces.stops.equals([20, 34, 44, 60]) then panic("live past loop")
+	rows.reset()
+	if rows.compact(64) != 64 or rows.runs.count() != 0 then panic("stale offsets after relaxation")
+end 'repeated rows split only ranges whose endpoints lie inside repeated code'
+
+test 'repeated rows move a place at an omitted unconditional jump to the next turn'
+	var rows = projectedSearch()
+	for first in [64 as Count, 67, 70, 73] 'turns'
+		rows.begin(first, replay: first > 64, last: first == 73)
+		let t = table.predecessor(table.itemAt(rows.runs, at: 1).turns.count())
+		let stop = addCounts(first, b: 3)
+		(try rows.runs.get(1).turns.get(t) otherwise panic("missing turn")).record(stop, branch: false, inverse: false)
+		let endAt = 80 as Count if first == 73 else stop
+		(try rows.runs.get(1).turns.get(t) otherwise panic("missing turn")).record(endAt, branch: false, inverse: false)
+	end 'turns'
+	rows.finish(80)
+	let other = table.itemAt(rows.runs, at: 1)
+	let onJump = DebugPlace.make(33, span: 5, when: mxdbg.MxdbgPlaceWhen.behind)
+	let earlier = other.placed(table.itemAt(other.turns, at: 1), source: onJump)
+	if earlier.at != 70 or earlier.when != mxdbg.MxdbgPlaceWhen.always then panic("missing fallthrough stop")
+	let last = other.placed(other.last(), source: onJump)
+	if last.at != 76 or last.when != mxdbg.MxdbgPlaceWhen.behind then panic("wrong backedge stop")
+	var pieces = ReplayRanges.new()
+	rows.ranges(pieces, start: 14, stop: 33)
+	if not pieces.starts.equals([14, 28, 38, 48, 67, 70, 73]) then panic("lost range across repeated loops")
+	if not pieces.stops.equals([20, 34, 44, 67, 70, 73, 76]) then panic("wrong end across repeated loops")
+end 'repeated rows move a place at an omitted unconditional jump to the next turn'
+
+test 'repeated rows project resume places added out of address order'
+	let rows = projectedSearch()
+	var places = DebugPlaceList.create(0)
+	places.push(DebugPlace.make(14, span: 1, when: mxdbg.MxdbgPlaceWhen.always))
+	places.push(DebugPlace.make(25, span: 2, when: mxdbg.MxdbgPlaceWhen.always))
+	places.push(DebugPlace.make(5, span: 3, when: mxdbg.MxdbgPlaceWhen.taken))
+	places.push(DebugPlace.make(14, span: 4, when: mxdbg.MxdbgPlaceWhen.always))
+	var projected = DebugPlaceList.create(0)
+	rows.projectPlaces(places, first: 0, projected: projected)
+	var at = project.CountList.create(0)
+	var spans = ir.SpanList.create(0)
+	for entry in places 'places'
+		at.push(entry.at)
+		spans.push(entry.span)
+	end 'places'
+	if not at.equals([5, 14, 14, 28, 28, 38, 38, 48, 48, 59]) then panic("a resume place entered the wrong loop")
+	if not spans.equals([3, 1, 4, 1, 4, 1, 4, 1, 4, 2]) then panic("order changed at a shared address")
+end 'repeated rows project resume places added out of address order'
+
+test 'repeated rows preserve a statement on an omitted latch before the next turn'
+	var rows = projectedSearch()
+	try rows.runs.get(0).turns.get(2).branches.set(2, value: false) otherwise panic("missing latch test")
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.compiled)
+	for _ in 0 upto 60 'code'
+		u.asm.code.push(0)
+	end 'code'
+	u.pushRow(10, span: 1, continues: false)
+	u.pushRow(20, span: 2, continues: false)
+	u.debugPlaces.push(DebugPlace.make(10, span: 3, when: mxdbg.MxdbgPlaceWhen.always))
+	var statements = StatementPlaces.new()
+	statements.stopAt.push(20)
+	statements.stopKept.push(StopKept.row(1))
+	rows.projectRows(u, locals: 0, held: 0, places: 0, statements: statements)
+	var spans = ir.SpanList.create(0)
+	var at = project.CountList.create(0)
+	for place in u.debugPlaces 'places'
+		spans.push(place.span)
+		at.push(place.at)
+		if place.span == 2 and place.when != mxdbg.MxdbgPlaceWhen.lineEntry then panic("a step skips the jump")
+	end 'places'
+	if not spans.equals([3, 2, 3, 2, 3, 2, 3]) then panic("a stop is missing or out of order")
+	if not at.equals([10, 20, 20, 34, 34, 44, 44]) then panic("a stop is at the wrong instruction")
+	if not u.lineOffsets.equals([10, 20, 34, 44, 54]) then panic("a stop replaced an actual row")
+end 'repeated rows preserve a statement on an omitted latch before the next turn'

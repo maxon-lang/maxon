@@ -4,6 +4,16 @@
 // The seeds of these loops that it takes to find the plant.
 let freedPlantSeeds = 1 as Count
 
+function expectLoopOutput(shared driver.SharedRuntime, made driver.TestDirectory, name String, source String, plant driver.TestPlant)
+	let clean = match plant 'kind'
+		clean gives true
+		planted gives false
+	end 'kind'
+	_ = driver.plantedBuild(shared, made: made, name: name, source: source, plant: plant, debugInfo: false, verifies: clean)
+	let printed = driver.cleanRun(made, name: name)
+	if dev.fuzz.wantedLines(printed) == 0 or dev.fuzz.foldedDiffers(printed) == clean then panic("fuzz: {name} printed {printed}")
+end 'expectLoopOutput'
+
 test 'the first seed of the loops that read and append finds a read of a buffer moved past an append, and is clean without it'
 	var process = driver.TestProcess.start()
 	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
@@ -14,9 +24,7 @@ test 'the first seed of the loops that read and append finds a read of a buffer 
 	let plant = driver.TestPlant.planted(driver.Plant.appendReadPlant)
 	for seed in 0 upto freedPlantSeeds 'seeds'
 		let source = dev.fuzz.freedReadsProgram(seed, library: library).onlyText()
-		_ = driver.plantedBuild(shared, made: made, name: "clean{seed}", source: source, plant: driver.TestPlant.clean, debugInfo: false, verifies: true)
-		let printed = driver.cleanRun(made, name: "clean{seed}")
-		if dev.fuzz.wantedLines(printed) == 0 or dev.fuzz.foldedDiffers(printed) then panic("fuzz: the loops of seed {seed} print {printed}")
+		expectLoopOutput(shared, made: made, name: "clean{seed}", source: source, plant: driver.TestPlant.clean)
 		_ = driver.plantedBuild(shared, made: made, name: "planted{seed}", source: source, plant: plant, debugInfo: false)
 		let planted = driver.builtRun(made, name: "planted{seed}")
 		if target.shellExitCodeOf(planted.status) == 0 and not dev.fuzz.foldedDiffers(planted.stdout) then panic("fuzz: the loops of seed {seed} do not find the plant")

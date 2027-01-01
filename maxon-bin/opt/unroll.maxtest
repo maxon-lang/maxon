@@ -51,6 +51,36 @@ test 'a rotated while keeps a loop for an unknown start or too many trips'
 	end 'tooManyTrips'
 end 'a rotated while keeps a loop for an unknown start or too many trips'
 
+function repeatableHeader(f ir.IrFunction) returns bool
+	var analysis = Analysis.new()
+	analysis.dominators(f)
+	var facts = LoopFacts.new()
+	facts.find(f, flow: analysis.flow)
+	if facts.loops.loopCount() != 1 then panic("unroll: expected one surviving loop")
+	return ir.mayRepeat(f.blockAt(analysis.flow.segBlockAt(facts.loops.headerAt(0))).term)
+end 'repeatableHeader'
+
+test 'a proven trip count beyond the unroll budget bars later native repetition'
+	let bound = (maxUnrolledTrips as ir.Word) + 2
+	if not repeatableHeader(refinedWhile(bound, dynamicStart: true)) then panic("unroll: lost the dynamic loop")
+	if repeatableHeader(refinedWhile(bound)) then panic("unroll: native repetition of a counted loop")
+end 'a proven trip count beyond the unroll budget bars later native repetition'
+
+test 'a fresh block cannot acquire permission by threading a permitted branch into it'
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "threaded", paramCount: 1)
+	let cond = jumpToParamBranch(b)
+	b.finish(ir.newRet(cond))
+	b.finish(ir.newRet(cond))
+	ir.markOrigins(b.f)
+	ir.considerRepetition(b.f.blockAt(1).term)
+	b.f.blockAt(0).term = ir.newJump(1 as ir.BlockID)
+	let moved = b.f.blockAt(1).term.clone()
+	if not ir.mayRepeat(moved) then panic("thread: expected a permitted terminator")
+	ir.replaceTerm(b.f, b: 0, t: moved, edges: ir.TermEdges.byTarget, keepSpan: false)
+	ir.considerRepetition(b.f.blockAt(0).term)
+	if ir.mayRepeat(b.f.blockAt(0).term) then panic("thread: a moved term gives a new block permission")
+end 'a fresh block cannot acquire permission by threading a permitted branch into it'
+
 // unrolledDefs is what f's debug list says of binding in each block that says anything, in the order of the blocks.
 function unrolledDefs(f ir.IrFunction, binding Count) returns ast.StringList
 	var said = ast.StringList.create(0)

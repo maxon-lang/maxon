@@ -61,11 +61,14 @@ test 'each copy of an unrolled body is code of the body'
 	let body = ir.blockIndex(loop.body)
 	_ = countPlus(loop, right: loop.x)
 	let x = loop.x
-	let f = loop.unrolled()
+	var f = loop.unrolled()
 	let copies = addsOfRight(f, right: x)
 	if copies.count() < 2 then panic("unroll: {copies.count()} copies of the body, not one for each trip")
 	for added in copies 'copies'
 		expectCodeOf(f, r: added, from: body, label: "a copy of the body")
+		let (block, _) = definingPlace(f, r: added)
+		ir.considerRepetition(f.blockAt(block).term)
+		if ir.mayRepeat(f.blockAt(block).term) then panic("unroll: an unrolled body can be repeated again")
 	end 'copies'
 end 'each copy of an unrolled body is code of the body'
 
@@ -115,12 +118,17 @@ test 'two equal computations written in different blocks still merge into the fi
 	expectCodeOf(f, r: first, from: 0, label: "the sum that is left")
 end 'two equal computations written in different blocks still merge into the first, which keeps its origin'
 
+function jumpToParamBranch(mutates b ir.FnBuilder) returns ir.Reg
+	let cond = b.loadedParam(0)
+	b.finish(ir.newJump(1 as ir.BlockID))
+	b.finish(ir.newBranch(cond, ifTrue: 2 as ir.BlockID, ifFalse: 3 as ir.BlockID))
+	return cond
+end 'jumpToParamBranch'
+
 test 'an inlined callee is code of the call that holds it, and what follows the call keeps its own'
 	// The callee: an entry, the header of its loop, the body and the exit.
 	var callee = ir.FnBuilder.new(1 as ast.FuncID, name: "looping", paramCount: 1)
-	let param = callee.loadedParam(0)
-	callee.finish(ir.newJump(1 as ir.BlockID))
-	callee.finish(ir.newBranch(param, ifTrue: 2 as ir.BlockID, ifFalse: 3 as ir.BlockID))
+	let param = jumpToParamBranch(callee)
 	_ = callee.constant(9)
 	callee.finish(ir.newJump(1 as ir.BlockID))
 	callee.finish(ir.newRet(param))
@@ -165,9 +173,20 @@ test 'a run of blocks the fold merges keeps the origin of each instruction, and 
 	c.bp.b.terminate(c.block(2), t: ir.newRet(sum))
 	var f = c.found(3, result: param)
 	ir.markOrigins(f)
+	ir.considerRepetition(f.blockAt(1).term)
+	ir.considerRepetition(f.blockAt(2).term)
+	for veto in [1 as Count, 2 as Count] 'sides'
+		var barred = f.clone()
+		ir.barRepetition(barred.blockAt(veto).term)
+		foldFor(barred, arch: ast.TargetArch.x64)
+		let (joined, _) = definingPlace(barred, r: sum)
+		ir.considerRepetition(barred.blockAt(joined).term)
+		if ir.mayRepeat(barred.blockAt(joined).term) then panic("fold: lost the veto of block {veto}")
+	end 'sides'
 	foldFor(f, arch: ast.TargetArch.x64)
 	if f.blocks.count() != 3 then panic("fold: {f.blocks.count()} blocks, not the three of the merged run")
 	let (block, _) = definingPlace(f, r: sum)
+	if not ir.mayRepeat(f.blockAt(block).term) then panic("fold: lost permission on a permitted run")
 	expectCodeOf(f, r: early, from: 1, label: "what the first block wrote")
 	expectCodeOf(f, r: sum, from: 2, label: "what the last block wrote")
 	expectOrigin(f, block: block, from: 2, label: "the merged run's terminator")

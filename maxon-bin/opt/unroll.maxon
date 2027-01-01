@@ -266,7 +266,7 @@ export type Unroller
 	// decide finds whether loop l may be unrolled, and how many times it runs, or else whether its body is repeated in it
 	// (splits) or its first iteration is peeled (peels), which is one copy. A loop whose copies add more than what is left
 	// of the function's room for its kind of copy is left as it is, and a later one that adds less may still be copied.
-	function decide(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts, mutates ranges ValueRanges) returns bool
+	function decide(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts, mutates ranges ValueRanges) returns bool
 		let size = try self.shape(f, l: l, analysis: analysis, facts: facts) otherwise return false
 		chained = false
 		whole = false
@@ -276,6 +276,7 @@ export type Unroller
 			trips = counts
 			counted = self.assumedHold(f, analysis: analysis, ranges: ranges)
 		end 'constant'
+		if counted then self.barRepetition(f)
 		let few = counted and trips <= maxUnrolledTrips
 		let added = try size * trips otherwise table.successor(max(wholeLimit, fullRoom))
 		let fitsWhole = few and added <= wholeLimit
@@ -458,7 +459,7 @@ export type Unroller
 	// shape finds the region, header, latch, entering block and back edge of loop l, and gives the instructions of its
 	// region, where it is one that may be copied: innermost, with no switch, one edge in, one block going back by a branch
 	// whose other edge leaves, and no failure to a block that anything outside the region enters.
-	function shape(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns Count throws Miss
+	function shape(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns Count throws Miss
 		for j in 0 upto loopSpan 'unmark'
 			table.setItemAt(inLoop, at: table.itemAt(regionBlocks, at: j), value: false)
 		end 'unmark'
@@ -473,6 +474,7 @@ export type Unroller
 					throw Miss.notFound
 				end 'switch'
 				try inLoop.set(b, value: true) otherwise panic("inLoop: index out of range")
+				ir.considerRepetition(f.blockAt(b).term)
 				regionBlocks.push(b)
 			end 'new'
 		end 'members'
@@ -632,9 +634,16 @@ export type Unroller
 		return read
 	end 'noteOutside'
 
+	function barRepetition(mutates f ir.IrFunction)
+		for j in 0 upto loopSpan 'members'
+			ir.barRepetition(f.blockAt(table.itemAt(regionBlocks, at: j)).term)
+		end 'members'
+	end 'barRepetition'
+
 	// rewrite unrolls the loop decide found: its copies before it, the edge into it sent to the first, and the values code
 	// after it reads carried in slots.
 	function rewrite(mutates self, mutates f ir.IrFunction, defs ir.Defs)
+		self.barRepetition(f)
 		let regs = f.regs.count()
 		for i in 0 upto outside.count() 'slots'
 			let r = ir.regIndex(outside.get(i))

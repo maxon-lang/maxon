@@ -1,5 +1,5 @@
-// Plant is a defect that a test has a program compiled with (Options.plant). counterPlant, rereadPlant and appendReadPlant are those
-// that the passes make. Every other is of --sanitize and written into the program's entry function as lowered, or for clauseFactPlant into a
+// Plant is a defect that a test has a program compiled with (Options.plant). The optimizer makes counterPlant, rereadPlant and
+// appendReadPlant, the native encoder searchPlant. Every other is written into the entry as lowered, or for clauseFactPlant into a
 // function of the entry's module, before the optimizer and the interpreter's copy of the IR see it, so that a sanitized build and the
 // interpreter meet the same defect.
 export union Plant
@@ -17,6 +17,7 @@ export union Plant
 	// appendReadPlant is a read of an array's buffer that loop-invariant code motion moves out of a loop that appends, which may move
 	// the buffer.
 	appendReadPlant
+	searchPlant(kind backend.SearchPlant)
 end 'Plant'
 
 // ProofPlant is a wrong proof of an operation's operands, claimed of the first of the entry that can take the claim:
@@ -98,16 +99,34 @@ function rereadPlantOf(options Options, runtime bool) returns opt.RereadPlant
 		clean gives opt.RereadPlant.unplanted
 		planted(plant) gives match plant 'plant'
 			rereadPlant(kind) gives kind
-			accessPlant(_) gives opt.RereadPlant.unplanted
-			heapPlant(_) gives opt.RereadPlant.unplanted
-			freedReadPlant(_) gives opt.RereadPlant.unplanted
-			proofPlant(_) gives opt.RereadPlant.unplanted
-			clauseFactPlant gives opt.RereadPlant.unplanted
-			counterPlant(_) gives opt.RereadPlant.unplanted
+			accessPlant or
+			heapPlant or
+			freedReadPlant or
+			proofPlant or
+			clauseFactPlant or
+			counterPlant or
+			searchPlant or
 			appendReadPlant gives opt.RereadPlant.unplanted
 		end 'plant'
 	end 'test'
 end 'rereadPlantOf'
+
+function searchPlantOf(options Options) returns backend.SearchPlant
+	return match options.plant 'test'
+		clean gives backend.SearchPlant.unplanted
+		planted(plant) gives match plant 'plant'
+			searchPlant(kind) gives kind
+			accessPlant or
+			heapPlant or
+			freedReadPlant or
+			proofPlant or
+			clauseFactPlant or
+			counterPlant or
+			rereadPlant or
+			appendReadPlant gives backend.SearchPlant.unplanted
+		end 'plant'
+	end 'test'
+end 'searchPlantOf'
 
 // plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry, or for
 // clauseFactPlant into a function of that module.
@@ -121,8 +140,9 @@ function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionLis
 			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: f, entry: entry, plant: kind)
 			proofPlant(kind) then proofPlantIn(p, ms: ms, f: f, entry: entry, plant: kind)
 			clauseFactPlant then narrowsFact = true
-			counterPlant(_) then break
-			rereadPlant(_) then break
+			counterPlant or
+			rereadPlant or
+			searchPlant or
 			appendReadPlant then break
 		end 'plant'
 	end 'functions'
@@ -137,6 +157,7 @@ function plantInPasses(mutates optimizer opt.Optimizer, plant Plant)
 	match plant 'plant'
 		counterPlant(kind) then optimizer.plantCounterFault(kind)
 		appendReadPlant then optimizer.plantReadPastAppend()
+		searchPlant or
 		accessPlant or
 		heapPlant or
 		freedReadPlant or

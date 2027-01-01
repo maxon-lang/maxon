@@ -1,0 +1,334 @@
+// A turn holds a boundary for each MIR instruction, even when a pair shares one encoding.
+// A long arm64 branch tests the opposite condition to jump over its second word.
+type ReplayTurn
+	var pcs as project.CountList
+	var branches as BoolList
+	var reversed as BoolList
+
+	static function new(at Count) returns Self
+		return Self{pcs: project.CountList from [at], branches: BoolList.create(0), reversed: BoolList.create(0)}
+	end 'new'
+
+	function record(mutates self, stop Count, branch bool, inverse bool)
+		pcs.push(stop)
+		branches.push(branch)
+		reversed.push(inverse)
+	end 'record'
+
+	function emitted(mutates self, fn MirFunction, from Count, upTo Count, start Count, stop Count)
+		let x = fn.instrAt(from)
+		let branch = isEdgeBranch(x) or arm64IsEdgeBranch(x)
+		let long = fn.arch == ast.TargetArch.arm64 and stop > addCounts(start, b: arm64WordBytes)
+		let inverted = table.successor(from) < upTo
+		self.record(stop, branch: branch, inverse: branch and (long != inverted))
+		for _ in table.successor(from) upto upTo 'folded'
+			self.record(stop, branch: false, inverse: false)
+		end 'folded'
+	end 'emitted'
+
+	function pc(i Count) returns Count
+		return table.itemAt(pcs, at: i)
+	end 'pc'
+
+	function endPC() returns Count
+		return self.pc(table.predecessor(pcs.count()))
+	end 'endPC'
+end 'ReplayTurn'
+
+type ReplayRun
+	var start as Count
+	var shift as Count
+	var turns as Array with ReplayTurn
+
+	static function new(at Count) returns Self
+		return Self{start: at, shift: 0, turns: Array.create(0)}
+	end 'new'
+
+	function last() returns borrowed ReplayTurn
+		return table.itemAt(turns, at: table.predecessor(turns.count()))
+	end 'last'
+
+	function instruction(at Count) returns Count
+		let absolute = addCounts(at, b: shift)
+		let k = table.predecessor(table.countAtMost(self.last().pcs, at: absolute))
+		if self.last().pc(k) != absolute then panic("backend: a debug row inside a repeated instruction")
+		return k
+	end 'instruction'
+
+	function placed(turn ReplayTurn, source DebugPlace) returns DebugPlace
+		let k = self.instruction(source.at)
+		var copy = source.clone()
+		copy.at = turn.pc(k)
+		if copy.at == turn.endPC() 'omitted'
+			// Only the real backedge can land on the header from elsewhere. A place
+			// on its missing jump must follow the continuing path alone.
+			if k > 0 and table.itemAt(turn.branches, at: table.predecessor(k)) 'conditional'
+				let test = table.predecessor(k)
+				copy.at = turn.pc(test)
+				copy.when = mxdbg.MxdbgPlaceWhen.taken if table.itemAt(turn.reversed, at: test) else mxdbg.MxdbgPlaceWhen.fallen
+			end 'conditional' else 'unconditional'
+				copy.when = mxdbg.MxdbgPlaceWhen.always
+			end 'unconditional'
+		end 'omitted' else if table.itemAt(turn.reversed, at: k) != table.itemAt(self.last().reversed, at: k) 'inverted'
+			copy.when = match source.when 'side'
+				taken gives mxdbg.MxdbgPlaceWhen.fallen
+				fallen gives mxdbg.MxdbgPlaceWhen.taken
+				always or
+				lineEntry or
+				behind gives source.when
+			end 'side'
+		end 'inverted'
+		return copy
+	end 'placed'
+end 'ReplayRun'
+
+// The harvest and statement walk need one code address per instruction. The last turn
+// still has the back jump, so it is the one whose boundaries name all the others.
+type ReplayRows
+	var runs as Array with ReplayRun
+	var ends as project.CountList
+	var skipped as Count
+
+	static function new() returns Self
+		return Self{runs: Array.create(0), ends: project.CountList.create(0), skipped: 0}
+	end 'new'
+
+	function reset(mutates self)
+		runs.clear()
+		ends.clear()
+		skipped = 0
+	end 'reset'
+
+	function compact(at Count) returns Count
+		return try at - skipped otherwise panic("backend: an address before its repeated code")
+	end 'compact'
+
+	function begin(mutates self, at Count, replay bool, last bool)
+		if not replay 'first'
+			let start = self.compact(at)
+			runs.push(ReplayRun.new(start))
+		end 'first'
+		let r = table.predecessor(runs.count())
+		(try runs.get(r) otherwise panic("backend: no run for this turn")).turns.push(ReplayTurn.new(at))
+		if last 'canonical'
+			skipped = try at - table.itemAt(runs, at: r).start otherwise panic("backend: repeated code before its first turn")
+			(try runs.get(r) otherwise panic("backend: no run for this turn")).shift = skipped
+		end 'canonical'
+	end 'begin'
+
+	function emitted(mutates self, fn MirFunction, from Count, upTo Count, start Count, stop Count)
+		let r = table.predecessor(runs.count())
+		let t = table.predecessor(table.itemAt(runs, at: r).turns.count())
+		(try runs.get(r).turns.get(t) otherwise panic("backend: no turn at this instruction")).emitted(fn, from: from, upTo: upTo, start: start, stop: stop)
+	end 'emitted'
+
+	function finish(mutates self, at Count)
+		let stop = self.compact(at)
+		ends.push(stop)
+	end 'finish'
+
+	function shiftBefore(r Count) returns Count
+		return 0 if r == 0 else table.itemAt(runs, at: table.predecessor(r)).shift
+	end 'shiftBefore'
+
+	// Only a range beginning or ending inside a run needs splitting. A range
+	// covering the entire loop holds at every turn without a break.
+	function ranges(mutates out ReplayRanges, start Count, stop Count)
+		out.starts.clear()
+		out.stops.clear()
+		let first = table.countAtMost(ends, at: start)
+		let past = table.countAtMost(ends, at: stop)
+		var from = addCounts(start, b: self.shiftBefore(first))
+		if first < runs.count() and start > table.itemAt(runs, at: first).start 'inside'
+			let run = table.itemAt(runs, at: first)
+			let begin = run.instruction(start)
+			if first == past 'within'
+				let endAt = run.instruction(stop)
+				for turn in run.turns 'copies'
+					out.add(turn.pc(begin), stop: turn.pc(endAt))
+				end 'copies'
+				return
+			end 'within'
+			for t in 0 upto table.predecessor(run.turns.count()) 'tails'
+				let turn = table.itemAt(run.turns, at: t)
+				out.add(turn.pc(begin), stop: turn.endPC())
+			end 'tails'
+			from = run.last().pc(begin)
+		end 'inside'
+		if past < runs.count() and stop > table.itemAt(runs, at: past).start 'until'
+			let run = table.itemAt(runs, at: past)
+			let limit = run.instruction(stop)
+			for turn in run.turns 'heads'
+				out.add(from, stop: turn.pc(limit))
+				from = turn.endPC()
+			end 'heads'
+		end 'until' else 'outside'
+			out.add(from, stop: addCounts(stop, b: self.shiftBefore(past)))
+		end 'outside'
+	end 'ranges'
+
+	function projectRows(mutates u CodeUnit, locals Count, held Count, places Count, statements StatementPlaces)
+		if runs.count() == 0 then return
+		var pieces = ReplayRanges.new()
+		projectIntervals(u.debugLocals, first: locals, rows: self, pieces: pieces)
+		projectIntervals(u.debugHeld, first: held, rows: self, pieces: pieces)
+		var rows = ReplayEvents.new(u.firstRow)
+		var projected = DebugPlaceList.create(0)
+		for r in 0 upto runs.count() 'runs'
+			let run = table.itemAt(runs, at: r)
+			rows.before(u, stop: run.start, shift: self.shiftBefore(r))
+			rows.repeatRun(u, run: run, stop: table.itemAt(ends, at: r), statements: statements, projected: projected)
+		end 'runs'
+		rows.before(u, stop: table.successor(u.asm.pos()), shift: skipped)
+		u.lineOffsets.truncate(u.firstRow)
+		u.lineSpans.truncate(u.firstRow)
+		u.lineArrivals.truncate(u.firstRow)
+		u.lineOffsets.append(rows.offsets)
+		u.lineSpans.append(rows.spans)
+		u.lineArrivals.append(rows.arrivals)
+		self.projectPlaces(u.debugPlaces, first: places, projected: projected)
+	end 'projectRows'
+
+	// resumeStops adds places after the anchors have been ordered. Their PCs can
+	// go backwards; at a shared PC keep the statements in their original order.
+	function projectPlaces(mutates places DebugPlaceList, first Count, mutates projected DebugPlaceList)
+		if first == places.count() and projected.isEmpty() then return
+		for i in first upto places.count() 'places'
+			let source = places.get(i)
+			let r = table.countAtMost(ends, at: source.at)
+			if r < runs.count() and source.at >= table.itemAt(runs, at: r).start 'inside'
+				let run = table.itemAt(runs, at: r)
+				for turn in run.turns 'turns'
+					projected.push(run.placed(turn, source: source))
+				end 'turns'
+			end 'inside' else 'outside'
+				var shifted = source.clone()
+				shifted.at = addCounts(source.at, b: self.shiftBefore(r))
+				projected.push(shifted)
+			end 'outside'
+		end 'places'
+		places.truncate(first)
+		for i in placeOrderByAddress(projected) 'ordered'
+			places.push(table.itemAt(projected, at: i).clone())
+		end 'ordered'
+	end 'projectPlaces'
+end 'ReplayRows'
+
+function placeOrderByAddress(projected DebugPlaceList) returns project.CountList
+	var order = table.placesUpTo(projected.count())
+	order.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(table.itemAt(projected, at: a).at, b: table.itemAt(projected, at: b).at), a: a, b: b))
+	return order
+end 'placeOrderByAddress'
+
+interface ReplayInterval
+	function interval() returns (Count, Count)
+	function cover(mutates self, from Count, upTo Count)
+end 'ReplayInterval'
+
+extension DebugLocal implements ReplayInterval
+	function interval() returns (Count, Count)
+		return (start, stop)
+	end 'interval'
+
+	function cover(mutates self, from Count, upTo Count)
+		start = from
+		stop = upTo
+	end 'cover'
+end 'DebugLocal'
+
+extension DebugHeld implements ReplayInterval
+	function interval() returns (Count, Count)
+		return (start, stop)
+	end 'interval'
+
+	function cover(mutates self, from Count, upTo Count)
+		start = from
+		stop = upTo
+	end 'cover'
+end 'DebugHeld'
+
+function projectIntervals(mutates records Array with T, first Count, rows ReplayRows, mutates pieces ReplayRanges) uses T where T implements ReplayInterval and Cloneable
+	for i in first upto records.count() 'records'
+		let (start, stop) = table.itemAt(records, at: i).interval()
+		rows.ranges(pieces, start: start, stop: stop)
+		for n in 1 upto pieces.starts.count() 'copies'
+			var copy = table.itemAt(records, at: i).clone()
+			copy.cover(table.itemAt(pieces.starts, at: n), upTo: table.itemAt(pieces.stops, at: n))
+			records.push(copy)
+		end 'copies'
+		records.get(i).cover(table.itemAt(pieces.starts, at: 0), upTo: table.itemAt(pieces.stops, at: 0))
+	end 'records'
+end 'projectIntervals'
+
+type ReplayRanges
+	var starts as project.CountList
+	var stops as project.CountList
+
+	static function new() returns Self
+		return Self{starts: project.CountList.create(0), stops: project.CountList.create(0)}
+	end 'new'
+
+	function add(mutates self, start Count, stop Count)
+		if start == stop then return
+		if start > stop then panic("backend: a projected range ends before its start")
+		starts.push(start)
+		stops.push(stop)
+	end 'add'
+end 'ReplayRanges'
+
+type ReplayEvents
+	var row as Count
+	var offsets as project.CountList
+	var spans as ir.SpanList
+	var arrivals as RowArrivalList
+
+	static function new(row Count) returns Self
+		return Self{row: row, offsets: project.CountList.create(0), spans: ir.SpanList.create(0), arrivals: RowArrivalList.create(0)}
+	end 'new'
+
+	function line(mutates self, at Count, span ir.Word, arrival RowArrival)
+		offsets.push(at)
+		spans.push(span)
+		arrivals.push(arrival)
+	end 'line'
+
+	function before(mutates self, u CodeUnit, stop Count, shift Count)
+		while row < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: row) < stop 'rows'
+			self.line(addCounts(table.itemAt(u.lineOffsets, at: row), b: shift), span: u.lineSpanAt(row), arrival: u.lineArrivalAt(row))
+			row = table.successor(row)
+		end 'rows'
+	end 'before'
+
+	function repeatRun(mutates self, u CodeUnit, run ReplayRun, stop Count, statements StatementPlaces, mutates projected DebugPlaceList)
+		let first = row
+		for turn in run.turns 'turns'
+			row = first
+			if first > u.firstRow and (first == u.lineOffsets.count() or table.itemAt(u.lineOffsets, at: first) > run.start) 'continuation'
+				self.line(turn.pc(0), span: u.lineSpanAt(table.predecessor(first)), arrival: RowArrival.continues)
+			end 'continuation'
+			while row < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: row) < stop 'rows'
+				let address = table.itemAt(u.lineOffsets, at: row)
+				let at = turn.pc(run.instruction(address))
+				if at < turn.endPC() 'kept'
+					self.line(at, span: u.lineSpanAt(row), arrival: u.lineArrivalAt(row))
+				end 'kept' else 'omitted'
+					// A jump that alone held a statement loses its row. Its place precedes
+					// the next turn's own places and line entry at the shared address.
+					var n = table.firstPlace(statements.stopAt, key: address)
+					while n < statements.stopAt.count() and table.itemAt(statements.stopAt, at: n) == address 'stops'
+						let (span, resumes) = match table.itemAt(statements.stopKept, at: n) 'stop'
+							row(r) gives (u.lineSpanAt(r), u.lineArrivalAt(r) == RowArrival.resumes)
+							site(s) gives (u.siteCallAt(s), u.siteResumedAt(s))
+						end 'stop'
+						if not resumes 'entry'
+							// Only the continuing path reaches a copy's unlabelled head.
+							projected.push(DebugPlace.make(at, span: span, when: mxdbg.MxdbgPlaceWhen.lineEntry))
+						end 'entry'
+						n = table.successor(n)
+					end 'stops'
+				end 'omitted'
+				row = table.successor(row)
+			end 'rows'
+		end 'turns'
+	end 'repeatRun'
+end 'ReplayEvents'
