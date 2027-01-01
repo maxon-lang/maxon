@@ -2542,6 +2542,7 @@ its row by hand.
 | 2026-12-31 23:34:16 | 5b7650c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2027-01-01 00:17:54 | 1954db89 | eric-pc x64-windows | Instructions | The inliner copies in shares since e8b23fa1: 0.8% more instructions for 11% less wall time of the self build |
 | 2027-01-01 00:50:39 | 6b006e4d | eric-pc x64-windows | C2, Cached, Lint | a gain that 2 quiet rows in turn show |
+| 2027-01-01 01:14:52 | 9a6f79d9 | eric-pc x64-windows | Lint | About 1.2% since b839d932, whose first row this is, beside a library and a compiler that grew |
 | 2027-01-01 01:17:15 | 2e2e70e7 | eric-pc x64-windows | C2 | a gain that 2 quiet rows in turn show |
 
 ## Controls
