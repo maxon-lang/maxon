@@ -2581,6 +2581,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 16:47:21 | 4d1ffd61 | Restore narrow data, tuple growth and bare runtime checks | 523863 | 8917 | 8305 | 7075 | 22719872 | 1518.6 | 1539.0 | eric-pc x64-windows | busy machine | 4653 | 128758 | 4.0 | 7.1 | 1.3 | 27924 | — | 248231208170 (index 88.667030, e9dc14e9) |
 | 2027-01-01 17:33:51 | 5e3395a1 | Keep ranged integer unions in one word when the empty cases fit | 523846 | 9801 | 8934 | 6710 | 22718784 | 1518.5 | 1537.9 | eric-pc x64-windows | busy machine | 4851 | 128758 | 5.6 | 5.3 | 2.0 | 27407 | — | 250184540456 (index 88.454876, e9dc14e9) |
 | 2027-01-01 17:51:25 | 85a7e3e2 | The fuzzer builds some standard and proof programs with --sanitize too, and clauses name fields of fields | 523846 | 9432 | 8861 | 7081 | 22718784 | 1538.8 | 1559.2 | eric-pc x64-windows | busy machine | 4961 | 128758 | 6.4 | 1.1 | 0.8 | 27754 | — | 247879723482 (index 88.971465, e9dc14e9) |
+| 2027-01-01 17:57:43 | 7691c9ac | A return is lowered in time that no longer grows with the scopes open around it | 523995 | 9459 | 8531 | 8565 | 22723712 | 1500.5 | 1521.8 | eric-pc x64-windows | busy machine | 4609 | 128758 | 16.0 | 4.8 | 1.3 | 28026 | — | 250288056858 (index 89.011252, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4364,6 +4365,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 16:47:21 | 4d1ffd61 | eric-pc x64-windows | 6 | 51352023 | 10912.2 | 18484 | 1298.1 | 1.995 | 2.14 | 1.82 | — | 36043986 | 1.999 |
 | 2027-01-01 17:33:51 | 5e3395a1 | eric-pc x64-windows | 6 | 51352023 | 10911.9 | 19406 | 1300.0 | 1.995 | 2.14 | 1.83 | — | 36043986 | 1.999 |
 | 2027-01-01 17:51:25 | 85a7e3e2 | eric-pc x64-windows | 6 | 51352023 | 10911.9 | 29015 | 1295.9 | 1.995 | 6.91 | 2.17 | — | 36043986 | 1.999 |
+| 2027-01-01 17:57:43 | 7691c9ac | eric-pc x64-windows | 6 | 51371732 | 10930.1 | 19390 | 1301.7 | 1.995 | 2.49 | 1.89 | — | 36059489 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
