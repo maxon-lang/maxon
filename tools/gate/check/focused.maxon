@@ -2,9 +2,9 @@
 // and on its rebased tip over the paths the rebase calls for (rebasedPaths), where CI runs the full gate on main. It is the gate's
 // own steps (those of `gate check` before the suites, the suites' steps and the proof that the compiler reproduces itself) and its
 // case steps, which run the change's own cases (Selection). ruleOf says, for each step by its name, whether the focused gate always
-// runs it or only when a path that the run is over, or its generator change, is the step's subject: what the step tests, not
-// everything that could change its verdict, which CI's full gate holds. A step with no rule is CI's and named as such. A test holds
-// every name of the rules to a step, so a renamed step cannot leave a rule behind.
+// runs it or only when a path that the run is over, its generator change, or a path that the landing's own commits change is the
+// step's subject: what the step tests, not everything that could change its verdict, which CI's full gate holds. A step with no rule
+// is CI's and named as such. A test holds every name of the rules to a step, so a renamed step cannot leave a rule behind.
 
 let focusedFlag = "--focused"
 
@@ -79,7 +79,7 @@ function provesItself(root String, path String) returns bool
 		passedRows or
 		specFile gives true
 		libraryTest or
-		layersTest or
+		stepTest or
 		testFile or
 		plantTests or
 		noCase gives false
@@ -204,16 +204,18 @@ end 'generatorChange'
 // Rebased is what a landing's focused gate runs over on a tip it rebased onto a main that moved: the paths that both the landing and
 // main changed and those whose conflict a tool resolved, and the paths of either side that are a generator, one's input or a file one
 // writes, which call for the step `generators`. Of the shared paths, documentation (isDocumentation) is in documentPaths, which only
-// the steps that read documents are chosen by (Rule.readsDocuments). A tip whose sides share no path and change no generator is held
-// by the steps that always run.
+// the steps that read documents are chosen by (Rule.readsDocuments). ownPaths is every path that the landing changes, which a step
+// that main can fail by changing another path is chosen by (Rule.whenOwnChange). A tip whose sides share no path and change no
+// generator is held by the steps that always run and by those.
 export type Rebased
 	export var paths as StringArray
 	export var documentPaths as StringArray
 	export var generatorPaths as StringArray
+	export var ownPaths as StringArray
 	var resolved as bool
 
-	static function make(consumes paths StringArray, consumes documentPaths StringArray, consumes generatorPaths StringArray, resolved bool) returns Rebased
-		return Rebased{paths: paths, documentPaths: documentPaths, generatorPaths: generatorPaths, resolved: resolved}
+	static function make(consumes paths StringArray, consumes documentPaths StringArray, consumes generatorPaths StringArray, consumes ownPaths StringArray, resolved bool) returns Rebased
+		return Rebased{paths: paths, documentPaths: documentPaths, generatorPaths: generatorPaths, ownPaths: ownPaths, resolved: resolved}
 	end 'make'
 
 	// disjoint is whether the sides share no path and neither changes a generator.
@@ -240,8 +242,10 @@ export type Rebased
 		var all = self.clone()
 		for path in called 'called'
 			once(all.paths, path: path)
+			once(all.ownPaths, path: path)
 		end 'called'
 		all.paths.sort()
+		all.ownPaths.sort()
 		for path in generatorChange().matching(root, changed: called) 'generators'
 			once(all.generatorPaths, path: path)
 		end 'generators'
@@ -278,7 +282,7 @@ end 'Rebased'
 
 // rebasedPaths is what the rebase of a landing whose commits change own over main's commits that change over calls for, a tool having
 // resolved the conflicts of resolved: the paths that both sides change, by their exact paths, and those resolved, sorted, the
-// documentation among them apart, and the generator paths of either side, sorted.
+// documentation among them apart, the generator paths of either side, sorted, and own.
 export function rebasedPaths(root String, own StringArray, over StringArray, resolved StringArray) returns Rebased
 	var shared = StringArray.create(0)
 	for path in own 'own'
@@ -302,7 +306,7 @@ export function rebasedPaths(root String, own StringArray, over StringArray, res
 		once(generators, path: path)
 	end 'over'
 	generators.sort()
-	return Rebased.make(paths, documentPaths: documents, generatorPaths: generators, resolved: resolved.count() > 0)
+	return Rebased.make(paths, documentPaths: documents, generatorPaths: generators, ownPaths: own.clone(), resolved: resolved.count() > 0)
 end 'rebasedPaths'
 
 // waitsLedgerChange is a change to what the waits ledger holds: a source below tests/, a spec file, a file of tests of another tree, a
@@ -343,13 +347,16 @@ function downloadScriptsChange() returns Trigger
 end 'downloadScriptsChange'
 
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
-// change (Focused.generatorPaths), or never (no rule: CI runs it).
+// change (Focused.generatorPaths), when the landing's own commits change one of the trigger's, or never (no rule: CI runs it).
 union Rule
 	always
 	when(trigger Trigger)
 	// readsDocuments is a step that reads a document, which the documentation that both sides of a rebase changed
 	// (Focused.documentPaths) calls for too.
 	readsDocuments(trigger Trigger)
+	// whenOwnChange is a step that holds two places to each other, so that main can bring the half that the landing's half does not
+	// fit: a path that the landing changes (Focused.ownPaths) calls for it, on a rebased tip too, whether or not main changed it.
+	whenOwnChange(trigger Trigger)
 	onGeneratorChange
 	none
 end 'Rule'
@@ -376,9 +383,10 @@ end 'callsForChain'
 // What always runs is the compiler through C1, the layout and single-line ifs of the changed files,
 // and the change's own cases. By path run the proof that the compiler reproduces itself, the steps whose output the landing commits
 // and each step whose subject changed: a tree's lint, the compile of the library for every target, the tests of a module of the
-// library whose file of tests changed. The compiler's and the gate's tests are not steps of their own here: `test files` runs those
-// that the change edits (Selection). A step that takes from half a minute to minutes is CI's, the debug info step apart, whose
-// programs and source are tests themselves. A test holds every step that this leaves out or narrows to a lane of CI's.
+// library whose file of tests changed. `test files` runs the files of the compiler's and the gate's tests that the change edits
+// (Selection); those that read the compiler's sources are steps of their own. A step that takes from half a minute to minutes is
+// CI's, the debug info step apart, whose programs and source are tests themselves. A test holds every step that this leaves out or
+// narrows to a lane of CI's.
 function ruleOf(c Candidate) returns Rule
 	let name = c.name.clone()
 	for each in [compilerThroughC1Step, suites.layoutStep, suites.singleLineIfStep] 'always'
@@ -405,6 +413,9 @@ function ruleOf(c Candidate) returns Rule
 	// The test reads what each source and file of tests of maxon-bin/ names, as the compiler's walk lists them, the table of
 	// layers, and the document's table of the same.
 	if name == suites.layersStep then return Rule.readsDocuments(Trigger.within("a .maxon, .maxtest or .maxonignore file under maxon-bin/", prefixes: "maxon-bin/", suffixes: ".maxon .maxtest .maxonignore").plus(Trigger.under("maxon-bin/resolve/layers.tsv docs/COMPILER.md")))
+	// The tests hold the sources to a list or a table beside them: main may add a reserved constant where the landing drops its row,
+	// with no path that both change.
+	if name == suites.sourceTestsStep then return Rule.whenOwnChange(Trigger.under("maxon-bin/"))
 	if name == suites.cliLintStep then return Rule.when(Trigger.within("a source below stdlib/", prefixes: "stdlib/", suffixes: programExtension))
 	// The harness's tests read every source of the server tests, so one can fail on a case that the change edits and does not run.
 	if name == suites.serverHarnessStep then return Rule.when(Trigger.within("a source below tests/servers/", prefixes: "tests/servers/", suffixes: ".maxon .maxtest"))
@@ -448,6 +459,7 @@ function isLeftToCI(c Candidate) returns bool
 		always or
 		when or
 		readsDocuments or
+		whenOwnChange or
 		onGeneratorChange gives false
 	end 'rule'
 end 'isLeftToCI'
@@ -459,7 +471,7 @@ let debugInfoStep = "debug info"
 // projectWideSteps are the checks of a whole tree or more that every landing runs, an earlier one too, where the change
 // touches what they read.
 function projectWideSteps() returns StringArray
-	return [suites.compilerTree().lintStep(), suites.duplicationLedgerStep.clone(), suites.layersStep.clone(), suites.workflowsStep.clone()]
+	return [suites.compilerTree().lintStep(), suites.duplicationLedgerStep.clone(), suites.layersStep.clone(), suites.sourceTestsStep.clone(), suites.workflowsStep.clone()]
 end 'projectWideSteps'
 
 // turnOf is when the step runs. A project-wide check that needs the compiler runs beside the steps in turn, and one that reads
@@ -539,6 +551,9 @@ export type Focused implements StepRunner
 	// documentPaths is the documentation that both sides of a rebase changed, which no rule but readsDocuments is matched with. A run of
 	// a branch's own changes has none: they are all in changed.
 	var documentPaths as StringArray
+	// ownPaths are the paths that the landing changes, which only whenOwnChange is matched with: those of changed, but on a rebased
+	// tip, whose changed are the paths its rebase calls for.
+	var ownPaths as StringArray
 	// root is the root of the repository whose change the run is for.
 	var root as String
 	// skip is the step that the command line leaves out of the run, which the run proves nothing of: a run that skips one is no pass
@@ -574,7 +589,7 @@ export type Focused implements StepRunner
 		suite.checkedFiles = suites.CheckedFiles.only(present)
 		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = dupes.Scope.changed(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: StepChoice.unset, only: StepChoice.unset, passes: StepPasses.make(root), earlier: false}
+		return Focused{gate: Gate.make(root, host: host), suite: suite, ownPaths: changed.clone(), changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: StepChoice.unset, only: StepChoice.unset, passes: StepPasses.make(root), earlier: false}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -617,6 +632,7 @@ export type Focused implements StepRunner
 				always then run.push(Planned.make(c, why: "always{self.alwaysWhy(c)}"))
 				when(t) then choose(c, hit: t.matching(root, changed: changed), needs: t.about, run: run, notNeeded: notNeeded)
 				readsDocuments(t) then choose(c, hit: t.matching(root, changed: self.allPaths()), needs: t.about, run: run, notNeeded: notNeeded)
+				whenOwnChange(t) then choose(c, hit: t.matching(root, changed: ownPaths), needs: t.about, run: run, notNeeded: notNeeded)
 				onGeneratorChange then choose(c, hit: generatorPaths, needs: generatorChange().about, run: run, notNeeded: notNeeded)
 			end 'rule'
 		end 'candidates'
@@ -811,7 +827,9 @@ end 'changedRun'
 export function rebasedRun(root String, r Rebased, part Part, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
 	try resolveSince(root, since: since)
 	let held = Part.earlier if part.isEarlier() else Part.only
-	return try pathsRun(root, paths: r.paths.clone(), since: since, part: held, generatorPaths: r.generatorPaths, documentPaths: r.documentPaths, table: table)
+	var run = try pathsRun(root, paths: r.paths.clone(), since: since, part: held, generatorPaths: r.generatorPaths, documentPaths: r.documentPaths, table: table)
+	run.ownPaths = r.ownPaths.clone()
+	return run
 end 'rebasedRun'
 
 // pathsRun is the focused gate of the paths, the generator change and the documentation of a rebase, and the cases that the paths

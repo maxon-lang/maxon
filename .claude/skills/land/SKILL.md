@@ -102,7 +102,9 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a
       `*_gen.*` file. **Disjoint**, no shared path and no generator change: the focused gate runs over no path, so the compiler
-      through C1, `single-line ifs`, `layout`, and the case steps say they ran no case. **Overlap**: the
+      through C1, `single-line ifs`, `layout`, and the case steps say they ran no case; `source tests` runs besides where your own
+      commits change a file below `maxon-bin/`, since main may bring the other half of what its tests hold to each other (a
+      constant, where your commits remove its row). **Overlap**: the
       focused gate runs over that set alone, plus `generators` for a generator change. Of the set, documentation (a `.md`
       file outside `specs/` and `tests/`, or `releases_gen.maxon`, which holds the text of the release notes alone) is read
       by the checks of documents, `site pages`, `samples`, `canra specs` (a document below `.canra/`) and `layers`
@@ -190,9 +192,10 @@ Only its last landing is a substantial one:
 - **An earlier landing is `gate land --earlier`.** It runs the least that keeps main usable: the compiler is built from its own sources
   (`compiler through C1`), `single-line ifs` and `layout` run over the changed files, the cases that the diff changes pass (the case steps, and `stdlib's tests` and `debug info` for a changed
   test of theirs) and the support files that it changes are linted (`lint support files`), which no case step does for every
-  target, and `server harness` runs for a changed source of the server tests. Four checks of the project run too, as on every
+  target, and `server harness` runs for a changed source of the server tests. Five checks of the project run too, as on every
   landing, each where the change touches what it reads: `CI workflows`, before the compiler is built, then `lint maxon-bin` (with
-  its tests), `duplication ledger` and `layers` (`maxon-bin/resolve/layers.maxtest`), beside each other and beside the case steps.
+  its tests), `duplication ledger`, `layers` (`maxon-bin/resolve/layers.maxtest`) and `source tests` (the tests that read the
+  compiler's sources), beside each other and beside the case steps.
   It runs no other lint, no waits ledger, no page or other step, compares no self compile time, and gets
   no review. Its line says `an earlier landing of its task`: keep the commit it names.
 - **The last landing is `gate land --completes=<commit>,...`**, with every commit that the task's earlier landings put on main. Its
@@ -242,7 +245,7 @@ on four processors or more, and that step finds it made (`docs/COMPILER.md`, "Us
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), `maxon-bin/resolve/layers.maxtest` (held by `layers`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
+| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), `maxon-bin/resolve/layers.maxtest` (held by `layers`), the files of `source tests` (held by it) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
 | `maxon-bin/dev/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches, in a run of their own (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
@@ -281,6 +284,7 @@ step that selects nothing prints `ran no case` and why.
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/`, `tools/` or `apps/`, or `tools/dupes/` | `duplication ledger` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `maxon-bin/resolve/layers.tsv`, `docs/COMPILER.md` | `layers`: `test maxon-bin/resolve --filter=layers.maxtest`, which holds each module of `maxon-bin/` to its row of `layers.tsv`, and the document's table to the same |
+| a file below `maxon-bin/`; in a round that rebased, one that your own commits change | `source tests`: `maxon-bin/driver/kindtests.maxtest`, `driver/deeds.maxtest`, `resolve/wordsizes.maxtest` and `resolve/reserved.maxtest`, which read the compiler's sources and hold them to a list or a table beside them (`test maxon-bin/driver` and `test maxon-bin/resolve`, each filtered to its two) |
 | a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/`, `tools/` or `apps/`, `tools/waits/`, or the sources of the scan (`maxon-bin/dev/waitscan/`, `maxon-bin/dev/waitscan.maxon`), of the reader of spec files that it uses (`maxon-bin/driver/casefile.maxon`) or of the step (`tools/gate/waits/`) | `waits ledger` |
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files of tests declare no test (helpers its spec tests compile with) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another target compiles is met here |
@@ -306,7 +310,7 @@ package and `npm ci`, when its directory's `node_modules/` holds another version
 from before a pull that moved a dependency).
 
 **In a round that rebased** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
-none for a disjoint rebase, so the steps that always run and no other.
+none for a disjoint rebase, so the steps that always run, and `source tests` where your own commits change a file below `maxon-bin/`.
 
 **Left to CI**, named in one line: `selftest`, `maxon-dev compiles maxon` (a landing builds `maxon-dev` only where one of its
 own steps runs or builds it, and never compares the bytes the two compilers make), `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs

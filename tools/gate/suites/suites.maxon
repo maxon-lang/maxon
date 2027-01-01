@@ -410,9 +410,19 @@ function selfTestRuns() returns ProgramRuns
 	return [shared, development]
 end 'selfTestRuns'
 
-// programOfTests is the program that runs the file of tests at the path from the repository's root.
-function programOfTests(path String) returns compilers.Program
+// programOfFile is the program that runs the file of tests at the path from the repository's root.
+function programOfFile(path String) returns compilers.Program
 	return compilers.Program.maxonDev if runsInDevelopmentProgram(directoryOfFile(path)) else compilers.Program.maxon
+end 'programOfFile'
+
+// programOfTests is the program that runs the files of tests at the paths, which one step runs, so they are all of one program.
+function programOfTests(paths StringArray) returns compilers.Program
+	let first = try paths.get(0) otherwise panic("suites: a step of files of tests names one")
+	let program = programOfFile(first)
+	for path in paths 'paths'
+		if programOfFile(path) != program then panic("suites: {path} and {first} are run by different programs, so they are not of one step")
+	end 'paths'
+	return program
 end 'programOfTests'
 
 // programOfTree is maxon-dev for a tree whose tests are told of it, which the step that runs them builds.
@@ -441,8 +451,8 @@ union Work
 	lintsTree(tree Tree)
 	libraryTests
 	libraryTestsCompile
-	// fileOfTests runs the one file of tests, by its path from the repository's root.
-	fileOfTests(path String)
+	// filesOfTests runs the files of tests, each by its path from the repository's root.
+	filesOfTests(paths StringArray)
 	developmentBuild
 	cliLint
 	serverHarness
@@ -511,7 +521,7 @@ union Work
 			compilesTree or
 			libraryTests or
 			libraryTestsCompile or
-			fileOfTests or
+			filesOfTests or
 			developmentBuild or
 			cliLint or
 			serverHarness or
@@ -555,8 +565,8 @@ union Work
 			sameCompiler or
 			developmentBuild gives compilers.Program.maxonDev
 			compilesTree(tree) gives programOfTree(tree)
-			fileOfTests(path) gives programOfTests(path)
-			wasmRuns gives programOfTests(wasmRunTests)
+			filesOfTests(paths) gives programOfTests(paths)
+			wasmRuns gives programOfTests(words(wasmRunTests))
 			fuzzLane gives commands.programOf(compilers.fuzzCommand)
 			waitsLedger gives commands.programOf(compilers.waitscanCommand)
 			benchmarksCompile or
@@ -657,7 +667,7 @@ export type Step implements Phased
 			cliLint gives [Need.shell] if host.windows() else Needs.create(0)
 			libraryTests or
 			libraryTestsCompile or
-			fileOfTests or
+			filesOfTests or
 			serverHarness or
 			lintsSupportFiles or
 			unwritableOutput or
@@ -750,8 +760,10 @@ export type Suite
 		all.push(Step.make(libraryTestsStep, lane: checksLane, work: Work.libraryTests))
 		// CI's run of the step above builds this program on its way to running it.
 		all.push(Step.make(libraryTestsCompileStep, lane: focusedLane, work: Work.libraryTestsCompile))
-		all.push(Step.make(interpRootsStep, lane: focusedLane, work: Work.fileOfTests(interpRootsTest.clone())))
-		all.push(Step.make(layersStep, lane: focusedLane, work: Work.fileOfTests(layersTest.clone())))
+		all.push(Step.make(interpRootsStep, lane: focusedLane, work: Work.filesOfTests([interpRootsTest.clone()])))
+		all.push(Step.make(layersStep, lane: focusedLane, work: Work.filesOfTests([layersTest.clone()])))
+		// CI's `selftest` runs these files with the rest of the compiler's tests.
+		all.push(Step.make(sourceTestsStep, lane: focusedLane, work: Work.filesOfTests(sourceTests.clone())))
 		all.push(Step.make(cliLintStep, lane: focusedLane, work: Work.cliLint))
 		all.push(Step.make(serverHarnessStep, lane: focusedLane, work: Work.serverHarness))
 		// CI's run of the step of the tree tools/ci/ runs this file with the rest of its tests.
@@ -863,7 +875,7 @@ export type Suite
 			lintsTree(tree) then try self.lintTree(tree)
 			libraryTests then try self.testLibrary()
 			libraryTestsCompile then try self.compile(words("test {libraryUnit().root} --compile-only"))
-			fileOfTests(path) then try self.runTestFiles([path.clone()])
+			filesOfTests(paths) then try self.runTestFiles(paths)
 			developmentBuild then _ = try self.launcher().executable(work.program(commands))
 			cliLint then try self.compile(words("test tests/servers/cli --filter=lint-of-the-library-counts-a-staged-test-of-the-library-as-a-user-of-its-module-s-test-helpers.maxtest --filter=lint-reports-a-finding-in-a-branch-only-another-target-compiles.maxtest --filter=lint-an-error-of-one-target-silences-the-unused-declaration-audits-of-another.maxtest --filter=lint-fix-keeps-the-export-words-a-fixed-program-needs.maxtest"))
 			serverHarness then try self.compile(words("test {serverTestsSource} --filter={serverTestsSource}/harness/"))
