@@ -2590,6 +2590,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 19:30:57 | 081a4868 | The error type of a call misses where nothing is thrown | 525086 | 9484 | 9540 | 6820 | 22769024 | 1531.1 | 1551.1 | eric-pc x64-windows | Peak MB +3.4% since 5ce30500, Lint +2.4% since 562b0364, Instructions +1.34% since b44d5d37 | 4664 | 128758 | 1.0 | 33.9 | 1.7 | 27075 | — | 250036424661 (index 88.635122, e9dc14e9) |
 | 2027-01-01 19:43:40 | 38fac506 | Retry a refused build only for a missing binding and link lines only on request | 525080 | 8813 | 8750 | 7235 | 22769216 | 1516.7 | 1533.9 | eric-pc x64-windows | busy machine | 4708 | 128758 | 6.4 | 4.2 | 1.5 | 27554 | — | 249690938548 (index 88.720559, e9dc14e9) |
 | 2027-01-01 20:23:15 | cca7c6f4 | Share the storage warnings' type walks and consume each acceptance once | 525363 | 8906 | 8241 | 7133 | 22781120 | 1497.8 | 1517.5 | eric-pc x64-windows | Lint +2.3% since 562b0364, Instructions +2.05% since b44d5d37 | 4524 | 128758 | 0.8 | 1.1 | 0.6 | 27074 | — | 250236662716 (index 89.252640, e9dc14e9) |
+| 2027-01-01 20:30:30 | 4b21481f | Three tests state what two earlier changes made of the program | 525363 | 8938 | 8453 | 7073 | 22781120 | 1509.6 | 1528.3 | eric-pc x64-windows | Lint +1.6% since 562b0364, Instructions +1.93% since b44d5d37 | 4529 | 128758 | 3.9 | 2.2 | 0.2 | 26895 | — | 251408056464 (index 89.153665, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4382,6 +4383,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 19:30:57 | 081a4868 | eric-pc x64-windows | 6 | 51374404 | 10939.6 | 18234 | 1305.1 | 1.995 | 2.13 | 1.80 | lint BENT: g of the lint allocations made at the top rungs is 2.069, over 2.05: a stage grows faster than the program | 37777434 | 2.069 |
 | 2027-01-01 19:43:40 | 38fac506 | eric-pc x64-windows | 6 | 51374404 | 10939.6 | 18906 | 1306.1 | 1.995 | 2.11 | 1.80 | lint BENT: g of the lint allocations made at the top rungs is 2.069, over 2.05: a stage grows faster than the program | 37777434 | 2.069 |
 | 2027-01-01 20:23:15 | cca7c6f4 | eric-pc x64-windows | 6 | 51371352 | 10939.5 | 18156 | 1309.2 | 1.995 | 2.33 | 1.86 | — | 36063576 | 1.999 |
+| 2027-01-01 20:30:30 | 4b21481f | eric-pc x64-windows | 6 | 51371352 | 10939.5 | 18421 | 1302.7 | 1.995 | 2.66 | 1.89 | — | 36063576 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
