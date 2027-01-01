@@ -23,10 +23,10 @@
 // motion and common subexpression elimination, which then see the copies.
 
 // maxUnrolledTrips is the most iterations of a loop that are copied.
-let maxUnrolledTrips = 16 as Count
+export let maxUnrolledTrips = 16 as Count
 
 // maxUnrolledInstrs is the most instructions the copies of one loop may add.
-export let maxUnrolledInstrs = 384 as Count
+let maxUnrolledInstrs = 384 as Count
 
 // maxUnrolledFunctionInstrs is the most instructions the loops of one function that are unrolled in full may add in all: a
 // dispatch over every encoding, each case writing its bytes in a loop, has its later loops left as written.
@@ -93,6 +93,8 @@ export type Unroller
 	// splits and peels. Of the loop being decided: whether it is unrolled in full, and what its copies add.
 	var fullRoom as Count
 	var room as Count
+	// wholeLimit is how many instructions the copies of one loop that is unrolled in full may add.
+	var wholeLimit as Count
 	var whole as bool
 	var grown as Count
 	var editor as Editor
@@ -162,7 +164,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -217,9 +219,20 @@ export type Unroller
 
 	// beginFunction gives the next function its room for copies.
 	export function beginFunction(mutates self)
+		wholeLimit = maxUnrolledInstrs
 		fullRoom = maxUnrolledFunctionInstrs
 		room = maxRepeatedInstrs
 	end 'beginFunction'
+
+	// beginForm gives f, a form that is only asked for its registers and written by nobody, room for the copies of every
+	// innermost loop that runs at most maxUnrolledTrips times, however long the loops are, and for those of the loops around
+	// them as far as the function then grows no more than by that many times its size; and none for a split or a peel, which
+	// leaves a loop.
+	export function beginForm(mutates self, f ir.IrFunction)
+		fullRoom = try sum(f.instrs.count(), b: f.blocks.count()) * maxUnrolledTrips otherwise panic("opt: more instructions than memory")
+		wholeLimit = fullRoom
+		room = 0
+	end 'beginForm'
 
 	// beginRound starts the decisions of a round over f, nothing of it claimed yet.
 	function beginRound(mutates self, f ir.IrFunction)
@@ -249,7 +262,7 @@ export type Unroller
 			trips = counts
 			counted = true
 		end 'constant'
-		if counted and trips <= maxUnrolledTrips and (try size * trips otherwise maxUnrolledInstrs + 1) <= maxUnrolledInstrs 'unrolled'
+		if counted and trips <= maxUnrolledTrips and (try size * trips otherwise table.successor(wholeLimit)) <= wholeLimit 'unrolled'
 			whole = true
 			copies = trips
 		end 'unrolled' else if counted and self.splits(f, size: size) 'split'

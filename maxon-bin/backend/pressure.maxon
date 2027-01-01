@@ -656,6 +656,9 @@ type OverOrigins
 	end 'holds'
 end 'OverOrigins'
 
+// OverForms are the forms of a function that a loop has to be over in to be refused, each by the code that was over.
+typealias OverForms = Array with OverOrigins
+
 // HotVerdict is what the test of a function's hot loops found: the loops it refuses, and where the function was over. acrossArea is whether
 // the function was refused before that test, for a 256-bit vector that it holds across a take of its area (wideCrossesArea).
 type HotVerdict
@@ -684,19 +687,31 @@ function originOfSpan(span ir.Word) returns Count
 end 'originOfSpan'
 
 // judgedLoops is a flag for each loop and class, by classCount * loop + class: whether rule has refuseHotLoops count the
-// loop's points of the class. In a source form a loop is judged only where the optimized code was over in code of the loop
+// loop's points of the class. In a source form a loop is judged only where each other form was over in code of the loop
 // itself, so that a loop that fits there is not refused for what another loop needs (HotLoops.test).
 function judgedLoops(fn MirFunction, g MirGraph, rule HotLoops) returns BoolList
 	let slots = pointSlots(g.loops.loopCount())
 	return match rule 'rule'
 		refuse or
 		trace gives BoolList.filled(slots, value: true)
-		test(over) gives loopsOver(fn, g: g, over: over)
+		test(over) gives loopsOverInEach(fn, g: g, forms: over)
 		spill panic("backend: the hot loops of a function that is spilled as any other code are judged")
 	end 'rule'
 end 'judgedLoops'
 
-// loopsOver is judgedLoops of a source form: a flag for each loop and class that over names code of, a block whose
+// loopsOverInEach is judgedLoops of a source form: a flag for each loop and class that every one of forms names code of.
+function loopsOverInEach(fn MirFunction, g MirGraph, forms OverForms) returns BoolList
+	var judged = BoolList.filled(pointSlots(g.loops.loopCount()), value: true)
+	for over in forms 'forms'
+		let named = loopsOver(fn, g: g, over: over)
+		for i in 0 upto judged.count() 'slots'
+			judged.set(i, value: judged.get(i) and (try named.get(i) otherwise panic("named: index out of range")))
+		end 'slots'
+	end 'forms'
+	return judged
+end 'loopsOverInEach'
+
+// loopsOver is a flag for each loop and class of a source form that over names code of, a block whose
 // innermost loop it is having been written in a source block that over holds for the class.
 function loopsOver(fn MirFunction, g MirGraph, over OverOrigins) returns BoolList
 	var judged = BoolList.filled(pointSlots(g.loops.loopCount()), value: false)

@@ -388,6 +388,31 @@ function splitWordWrites(mutates o Optimizer, mutates f ir.IrFunction)
 	end 'bodies'
 end 'splitWordWrites'
 
+// unrollLoops copies the loops of f that the unroller, which has begun f, copies, where o.analysis and o.facts describe f, and leaves them
+// so.
+function unrollLoops(mutates o Optimizer, mutates f ir.IrFunction)
+	while o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
+		o.checked(f, phase: OptPhase.unrolling)
+		construct(o, f: f)
+		threadAndFold(o, f: f, raises: true)
+		reanalyze(o, f: f)
+	end 'unrolled'
+	o.lap(OptPhase.unrolling)
+end 'unrollLoops'
+
+// unrollForm copies in full each loop of f, a function as refine left it for arch, that runs no more often than the unroller copies, and
+// says whether there was one. refine left such a loop only for its size, which turns on the code that the passes before made of it, so the
+// loop is refused only where its copies are over too (backend.SourceForms). f is asked for its registers and written by nobody, so its size
+// is no reason to leave a loop here.
+export function unrollForm(mutates f ir.IrFunction, arch ast.TargetArch) returns bool
+	var o = Optimizer.new(false, arch: arch)
+	reanalyze(o, f: f)
+	o.unroller.beginForm(f)
+	unrollLoops(o, f: f)
+	backendOrder(o, f: f)
+	return o.unroller.unrolled > 0
+end 'unrollForm'
+
 // brokenRuleText says that a phase broke a rule that it alone is held to, which fault says.
 function brokenRuleText(o Optimizer, f ir.IrFunction, phase OptPhase, fault VerificationFault) returns String
 	return "opt: '{o.ownership.nameOf(f)}' after the phase {phase.name}: {fault.message()}"
@@ -427,13 +452,7 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 			reanalyze(o, f: f)
 		end 'rotated'
 		o.unroller.beginFunction()
-		while o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
-			o.checked(f, phase: OptPhase.unrolling)
-			construct(o, f: f)
-			threadAndFold(o, f: f, raises: true)
-			reanalyze(o, f: f)
-		end 'unrolled'
-		o.lap(OptPhase.unrolling)
+		unrollLoops(o, f: f)
 		if o.verifies then o.readGuards.learn(f, flow: o.analysis.flow)
 		let hoisted = o.licm.hoist(f, analysis: o.analysis, facts: o.facts)
 		o.lap(OptPhase.licm)

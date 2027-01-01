@@ -2767,6 +2767,9 @@ export interface SourceForms
 	// uncheckedOf is the function at place at as the optimizer left it, where the code the emit compiles has checks of
 	// --sanitize written into it.
 	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
+	// unroll copies in full each loop of form, a function as the optimizer left it, that runs at most as often as a loop it
+	// copies, however long the loop is, and says whether there was one.
+	function unroll(mutates form ir.IrFunction, arch ast.TargetArch) returns bool
 	// stops is whether what is made with the forms is thrown away, so that the emit need go no further.
 	function stops() returns bool
 end 'SourceForms'
@@ -2794,6 +2797,10 @@ type AsWritten implements SourceForms
 	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
 		throw Miss.notFound
 	end 'uncheckedOf'
+
+	function unroll(mutates form ir.IrFunction, arch ast.TargetArch) returns bool
+		panic("backend: a function that is compiled as it was lowered is asked for another form")
+	end 'unroll'
 
 	function stops() returns bool
 		return false
@@ -2842,7 +2849,7 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	var written = PressureRefusalList.create(0)
 	match source.found 'found'
 		compiled then written = optimized.refusals.clone()
-		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, unchecked: try CheckedForm.unchecked(forms.uncheckedOf(at)) otherwise CheckedForm.unchanged, form: form, path: path, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
+		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, unchecked: try CheckedForm.unchecked(forms.uncheckedOf(at)) otherwise CheckedForm.unchanged, form: form, path: path, forms: forms, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
 		straight then break
 	end 'found'
 	if written.count() > 0 'refused'
@@ -2856,8 +2863,10 @@ end 'selectOrRefuse'
 // refusalsAsWritten gives the hot loops of the source form that E5001 refuses, of the body f of the function that was over in
 // optimized loops: the optimized body, without the checks of --sanitize where unchecked gives the function so, is selected
 // once more to find where the code over its pools was written, and the same body of form is then tested for the loops that
-// hold that code. Where the unchecked body fits, there is none.
-function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, consumes unchecked CheckedForm, form ir.IrFunction, path project.CountList, optimized Count, symbol String, instance bool, closure bool) returns PressureRefusalList
+// hold that code. Where the unchecked body fits, there is none. Where a loop is refused, the optimized body with the loops of a
+// few rounds copied in full (SourceForms.unroll) is traced too, and a loop is then refused only where it holds code of both:
+// the optimizer leaves such a loop for its size, which is no property of the program.
+function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, consumes unchecked CheckedForm, form ir.IrFunction, path project.CountList, mutates forms F, optimized Count, symbol String, instance bool, closure bool) uses F returns PressureRefusalList where F implements SourceForms
 	let checked = unchecked.hasChecks()
 	var bare as ir.IrFunction
 	bare = match consumes unchecked 'unchecked'
@@ -2868,8 +2877,13 @@ function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.M
 	let traced = selectFunction(sel, p: p, ms: ms, f: bare, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.trace)
 	if not checked and traced.refusals.count() != optimized then panic("backend: the selection of '{symbol}' that traces refuses {traced.refusals.count()} loops, not {optimized}")
 	if traced.refusals.isEmpty() then return traced.refusals.clone()
-	let tested = selectFunction(sel, p: p, ms: ms, f: bodyAt(form, path: path, depth: 0), symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test(traced.over.clone()))
-	return tested.refusals.clone()
+	let written = bodyAt(form, path: path, depth: 0)
+	let tested = selectFunction(sel, p: p, ms: ms, f: written, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test([traced.over.clone()]))
+	if tested.refusals.isEmpty() then return tested.refusals.clone()
+	if not forms.unroll(bare, arch: sel.arch) then return tested.refusals.clone()
+	let copied = selectFunction(sel, p: p, ms: ms, f: bare, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.trace)
+	let both = selectFunction(sel, p: p, ms: ms, f: written, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test([traced.over.clone(), copied.over.clone()]))
+	return both.refusals.clone()
 end 'refusalsAsWritten'
 
 // bodyAt is the body of f that path names from depth on, f itself past its end.
@@ -3188,6 +3202,10 @@ type NoForms implements SourceForms
 	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
 		throw Miss.notFound
 	end 'uncheckedOf'
+
+	function unroll(mutates form ir.IrFunction, arch ast.TargetArch) returns bool
+		panic("backend: the worker of a share, which has no source form, is asked to unroll one")
+	end 'unroll'
 
 	function stops() returns bool
 		return asked

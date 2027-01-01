@@ -6796,7 +6796,15 @@ what a later pass such as reference counting or an optimization changes.
     and the other only as written, both compile. Another loop may still change what the optimizer makes of the function, and
     with it what a loop needs, so a loop added or removed can change the verdict on the rest. A loop whose own code is over
     optimized at one point and as written at another fits in neither form, and is refused.
-  - **A point counts only where the program does work** (`isProgramWork`), in both forms. A store, a reload or a restore that
+  - **The size of a loop decides no refusal.** A loop that runs a known number of times, at most `maxUnrolledTrips`, is in no loop
+    once it is copied in full, and may fit only so. Whether the optimizer copies it turns on the size of the code that the passes
+    before made of it: the bounds check and the address of each element, an inlined callee, a multiply for a division. So a
+    loop that both forms refuse is judged by a third one too: the optimized function with every such innermost loop copied
+    however long it is, and the loops around them as far as that makes the function at most `maxUnrolledTrips` times as large
+    (`SourceForms.unroll`, `opt.unrollForm`). It is refused only where its own code is over there as well, which it can be in
+    the copies inside another loop. That form is only asked and never written. Where it fits, the optimized function is
+    compiled with the loop spilled as any other code.
+  - **A point counts only where the program does work** (`isProgramWork`), in each form. A store, a reload or a restore that
     spilling put there, a copy, a constant, an unconditional jump and a coverage counter only keep or pass on values, and a
     value held at such a point that the program's code needs is held at the instruction that needs it, which counts. So an
     outer loop that carries more values round its inner loops than there are registers, and reads none of them itself, is
@@ -9748,6 +9756,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   which the program wrote its instruction. A shape of `turnedValues`, on one in ten of those others, is one or two functions
   of a loop that turns 15 to 31 integers or floats round, in one to three cycles, before or after a call or an inner loop
   that leaves them in memory, so it compiles only where storing and passing on the values of a turn is no work of the loop.
+  A shape of `shortLoops`, on one in ten of those others, is one or two functions of a loop of two to sixteen trips that reads
+  elements of one to four arrays, of records held in place or of integers, and makes more values of them than any target has
+  registers, so it compiles only where the copies of a loop of a few trips are judged, however long it is.
   A shape of `twoLoops` is functions of two hot loops one
   after the other, of integers or of floats, and the same two inside a third loop. Neither calls anything, each names about as
   many variables as the registers of the target's architecture let a loop name by itself, so that the shape is written once
@@ -12113,9 +12124,9 @@ into an x64 Linux executable and not run.
   a loop defines and reads after it is in a slot of its own and, if it is passed on to a memory parameter, in that one too.
 - **E5001** (`refuseHotLoops`, a `PressureRefusal` per loop nest and class, which the emit stage reports as a compile error
   at the function's declaration, since the IR keeps no place of a loop, and an instance's at its generic's): after tiers 1
-  to 6, a point of a loop's hot path over its class's whole pool where the program does work, in a loop that is over in both
-  forms of the function (see "E5001 and the optimizations"). The loops refused are grouped by outermost loop, since a value must leave the whole nest,
-  and the counts of values held and to be removed cover only loops that fit in neither form. The message names the function,
+  to 6, a point of a loop's hot path over its class's whole pool where the program does work, in a loop that is over in each
+  form of the function (see "E5001 and the optimizations"). The loops refused are grouped by outermost loop, since a value must leave the whole nest,
+  and the counts of values held and to be removed cover only loops that fit in no form. The message names the function,
   the target, the class's register count and the registers over at the worst point, which is also how many values it says
   to remove, at least: a value out of registers frees at most one register at a point. It asks for no more than that,
   since a variable the compiler keeps in memory is many values to it, one for each reload, so it cannot tell which of

@@ -19,6 +19,10 @@
 // The loops of `unrolledLoops` have an inner loop of constant trips, which the unroller copies, and each of their two loops
 // is over the registers in one form of the function alone.
 //
+// The loops of `shortLoops` run a few constant times over arrays of records held in place or of integers, with more values read
+// from the elements than any target has registers. Such a loop is refused only where its copies are over too, which are in no
+// loop, however long the code of its reads is.
+//
 // The loops of `turnedLoops` turn more values round than x64 has general registers, beside a call or an inner loop.
 //
 // `crowdCall` calls itself on a branch that no value takes, so it stays a call where the leaves are copied.
@@ -37,6 +41,7 @@ export enum PressureFamily
 	stackedArguments
 	unrolledInner
 	turnedValues
+	shortLoops
 end 'PressureFamily'
 
 // WidthTier is a tier of how many variables a class has: about the registers x64 has, past them, or past arm64's.
@@ -181,7 +186,7 @@ let innerPastExtra = 3 as Count
 
 let outerPastExtra = 4 as Count
 
-// The inner loop's trips are few enough that the unroller copies it in full.
+// The inner loop's trips are few enough that it is judged by its copies, whether or not the unroller makes them.
 let innerTripsLeast = 2 as Count
 
 let innerTripsExtra = 2 as Count
@@ -207,6 +212,36 @@ let cyclesExtra = 3 as Count
 let turnedLoopsLeast = 1 as Count
 
 let turnedLoopsExtra = 2 as Count
+
+// A short loop runs as often as the unroller copies a loop, at most.
+let shortTripsLeast = 2 as Count
+
+let shortTripsExtra = opt.maxUnrolledTrips - 1
+
+// Its values are past the registers of arm64, the most of any target, by one and more, and its records have one field and more.
+let shortPastLeast = 1 as Count
+
+let shortPastExtra = 6 as Count
+
+let shortArraysLeast = 1 as Count
+
+let shortArraysExtra = 4 as Count
+
+// Elements are read this many times and more in a round.
+let shortReadsLeast = 1 as Count
+
+let shortReadsExtra = 12 as Count
+
+let shortFieldsLeast = 1 as Count
+
+let shortFieldsExtra = 5 as Count
+
+let shortLoopsLeast = 1 as Count
+
+let shortLoopsExtra = 2 as Count
+
+// recordsChance is how often a short loop's array holds records, and not integers.
+let recordsChance = 75 as Count
 
 // registersOf is the registers of a class of an architecture, which are the same on every system, as the allocator has them.
 function registersOf(arch ast.TargetArch, isFloat bool) returns backend.ClassRegisters
@@ -235,19 +270,6 @@ function readAgainMost(arch ast.TargetArch, isFloat bool, count Count) returns C
 	let room = try registers.pool - registers.passed - roundRegisters otherwise panic("fuzz: a call whose arguments take every register")
 	return count if registers.kept <= room else room
 end 'readAgainMost'
-
-// The unroller counts copiedValueInstrs instructions for each value of an inner loop of constant trips (its constant, two that
-// combine it and the copy of its place in the sum), and no more than copiedLoopInstrs for the rest of the loop.
-let copiedValueInstrs = 4 as Count
-
-let copiedLoopInstrs = 16 as Count
-
-// copiedValuesMost is how many values such a loop may have for the unroller to copy it in full. A longer one is held to the
-// registers as written, which it is over.
-function copiedValuesMost(trips Count) returns Count
-	let instrs = try opt.maxUnrolledInstrs / trips - copiedLoopInstrs otherwise panic("fuzz: an inner loop of too many trips to copy")
-	return instrs / copiedValueInstrs
-end 'copiedValuesMost'
 
 // A hot loop holds its counter and its bound beside its variables.
 let loopOwnRegisters = 2 as Count
@@ -335,6 +357,29 @@ function statementWeight(kind StatementKind, family PressureFamily) returns Coun
 		calls gives 3 if turning else 7
 	end 'kind'
 end 'statementWeight'
+
+// ShortRow is an array that a short loop reads: its name, its type, what makes an element of an integer, and what follows an
+// element to read each of its values.
+type ShortRow
+	var name as String
+	var list as String
+	var made as String
+	var parts as StringList
+
+	static function ofIntegers(at Count) returns Self
+		return Self{name: "row{at}", list: "CrowdRow{at}", made: "", parts: [""]}
+	end 'ofIntegers'
+
+	static function ofRecords(at Count, element String, fields StringList) returns Self
+		var parts = StringList.create(0)
+		for field in fields 'fields'
+			parts.push(".{field}")
+		end 'fields'
+		return Self{name: "row{at}", list: "CrowdRow{at}", made: "{element}.make", parts: parts}
+	end 'ofRecords'
+end 'ShortRow'
+
+typealias ShortRows = Array with ShortRow
 
 typealias NameSet = table.StringMap with bool
 
@@ -515,7 +560,8 @@ type Pressure
 			twoLoops or
 			stackedArguments or
 			unrolledInner or
-			turnedValues gives false
+			turnedValues or
+			shortLoops gives false
 		end 'family'
 	end 'floatTurn'
 
@@ -1428,7 +1474,7 @@ type Pressure
 		let outerPast = self.rng.pick(outerPastExtra)
 		let outer = try registers + outerPast otherwise panic("fuzz: a loop of values past memory")
 		let trips = self.rng.atLeast(innerTripsLeast, extra: innerTripsExtra)
-		let inner = min(try registers + innerPast otherwise panic("fuzz: a loop of values past memory"), copiedValuesMost(trips))
+		let inner = try registers + innerPast otherwise panic("fuzz: a loop of values past memory")
 		let before = self.rng.chance(evenChance)
 		self.line("{kwFunction} {name}(s Count)")
 		indent = table.successor(indent)
@@ -1521,6 +1567,83 @@ type Pressure
 		out.push("")
 	end 'turnedLoop'
 
+	// shortRow writes the types of an array that a short loop reads, and gives how it is read.
+	function shortRow(mutates self) returns ShortRow
+		let at = self.number()
+		var element = "Count"
+		var row = ShortRow.ofIntegers(at)
+		if self.rng.chance(recordsChance) 'records'
+			element = "CrowdShort{at}"
+			var fields = StringList.create(0)
+			for f in 0 upto self.rng.atLeast(shortFieldsLeast, extra: shortFieldsExtra) 'fields'
+				fields.push("p{f}")
+			end 'fields'
+			self.heldRecord(element, fields: fields, isFloat: false)
+			row = ShortRow.ofRecords(at, element: element, fields: fields)
+		end 'records'
+		self.line("typealias {row.list} = Array with {element}")
+		out.push("")
+		return row
+	end 'shortRow'
+
+	// shortLoop writes a function of a loop of a few constant trips that reads elements of arrays and makes more values of them than
+	// there are registers, all wanted at once, and the types of the arrays.
+	function shortLoop(mutates self, name String)
+		let trips = self.rng.atLeast(shortTripsLeast, extra: shortTripsExtra)
+		let pool = registersOf(ast.TargetArch.arm64, isFloat: false).pool
+		let past = self.rng.atLeast(shortPastLeast, extra: shortPastExtra)
+		let count = try pool + past otherwise panic("fuzz: a loop of values past memory")
+		var rows = ShortRows.create(0)
+		for _ in 0 upto self.rng.atLeast(shortArraysLeast, extra: shortArraysExtra) 'types'
+			rows.push(self.shortRow())
+		end 'types'
+		self.line("{kwFunction} {name}(s Count)")
+		indent = table.successor(indent)
+		self.line("{kwVar} v = s")
+		for row in rows 'made'
+			self.line("{kwVar} {row.name} = {row.list}.create(0)")
+		end 'made'
+		let filling = self.open("{kwFor} k {kwIn} 0 {kwUpto} {trips}", letter: "l")
+		for row in rows 'filled'
+			self.line("{row.name}.push({row.made}(s {kwXor} k {kwXor} {self.rng.pick(initialBound)}))")
+		end 'filled'
+		self.close(filling)
+		let label = self.open("{kwFor} i {kwIn} 0 {kwUpto} {trips}", letter: "l")
+		var reads = StringList.create(0)
+		for i in 0 upto self.rng.atLeast(shortReadsLeast, extra: shortReadsExtra) 'reads'
+			let row = chosen(self.rng, from: rows)
+			self.line("{kwLet} e{i} = try {row.name}.get(i) otherwise panic(\"a row is short\")")
+			for part in row.parts 'parts'
+				reads.push("e{i}{part}")
+			end 'parts'
+		end 'reads'
+		// The values are made after the last read, since one is a call as written, which would have them in memory across it.
+		var joined = "x0"
+		for i in 0 upto count 'values'
+			self.line("{kwLet} x{i} = ({self.any(reads)} {kwXor} v) {kwAnd} {try initialBound + i * xoredStep otherwise panic("fuzz: a constant past memory")}")
+			if i > 0 then joined = "x{i} {kwXor} {joined}"
+		end 'values'
+		self.line("v = ({joined}) {kwAnd} {lowWord}")
+		self.close(label)
+		self.line(printed("v"))
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+	end 'shortLoop'
+
+	// shortLoops writes such functions, and gives their names.
+	function shortLoops(mutates self) returns StringList
+		var names = StringList.create(0)
+		indent = 0
+		for _ in 0 upto self.rng.atLeast(shortLoopsLeast, extra: shortLoopsExtra) 'each'
+			let name = "crowdShort{self.number()}"
+			self.shortLoop(name)
+			names.push(name.clone())
+		end 'each'
+		indent = 1
+		return names
+	end 'shortLoops'
+
 	// turnedLoops writes what such loops call and their functions, and gives the names of the functions.
 	function turnedLoops(mutates self) returns StringList
 		var names = StringList.create(0)
@@ -1563,6 +1686,7 @@ type Pressure
 			stackedArguments gives self.stackedLoops()
 			unrolledInner gives self.unrolledLoops()
 			turnedValues gives self.turnedLoops()
+			shortLoops gives self.shortLoops()
 			general or
 			floats or
 			mixed or
@@ -1592,7 +1716,8 @@ function intVariables(mutates rng Rand, family PressureFamily) returns Count
 		twoLoops or
 		stackedArguments or
 		unrolledInner or
-		turnedValues gives 0
+		turnedValues or
+		shortLoops gives 0
 		mixed or
 		divided gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
 		rotation gives rng.atLeast(wideVariables, extra: widestVariables + widestExtra - wideVariables)
@@ -1609,7 +1734,8 @@ function floatVariables(mutates rng Rand, family PressureFamily) returns Count
 		twoLoops or
 		stackedArguments or
 		unrolledInner or
-		turnedValues gives 0
+		turnedValues or
+		shortLoops gives 0
 	end 'family'
 end 'floatVariables'
 

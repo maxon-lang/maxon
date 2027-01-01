@@ -3747,3 +3747,18 @@ too few registers for (E5001). Picoseconds a turn, the smallest of three runs, w
 | 24 | 8188 | 11545 | 41% slower | 0, 0 | 24, 39 |
 
 The remedy, to read a value that found no register again from its own place, is maxon#1253.
+
+### Result — 2027-01-01, the size of a loop of a few rounds refuses no program (#1249)
+
+The expansion of `rt.recs.elem` at every stride (66e0e439) made a loop of three rounds that reads eleven elements of an array of records longer, from at most 128 instructions of the IR to 185: a bounds check, a buffer, an address and a failing block for each read, in place of a call. Past 128 the unroller leaves a loop of three rounds (`maxUnrolledInstrs`, 384 for all the copies), and this one fits x64's registers only unrolled, so a program that compiled was refused (`E5001`). The hoisted buffers were not the cause: they are `lengthened`, and the spiller reloads them in a loop that has no room. Every other expansion had the same weakness, and the same program over heap records was refused all along.
+
+A loop that both forms refuse is now judged by its copies too, whatever its size. Most words that a loop over K arrays of records held in place compiles with, each round reading one element of each, a round count that no compiler knows:
+
+| target | bytes of a record | K = 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| x64, before the expansion | 16 and 24 | 10 | 10 | 11 | 12 |
+| x64, with it | 16 and 24 | 11 | 10 | 11 | 12 |
+| arm64, before the expansion | 16 and 24 | 20 | 19 | 18 | 18 |
+| arm64, with it | 16 and 24 | 21 | 20 | 19 | 18 |
+
+The judgement of the copies changes none of these. Where a function with a loop of a few rounds is refused, its emit selects it twice more.
