@@ -3981,6 +3981,31 @@ arm64-macos, the best of 3, a load of 45 to 53:
 None of the 63 loops that the results above were surveyed by changes, nor any function of the compiler, as none has 17 such stores. The
 self compile takes 274.7 thousand million instructions against 274.8, and a function of 1,000 such loops 15.59 against 15.48.
 
+### Result — 2027-01-01, the passes after inlining run in a module's emit (#1244)
+
+A build from no cache waits for its longest chain of modules. The passes after inlining now run in a module's emit, for which no other module
+waits, where they ran in its inline, for which each importer waits. What an importer copies is therefore the form before those passes, and
+each function that took a copy with a loop of few rounds unrolled, folded and merged it again. A module's inline now unrolls such a loop
+once, in a function that calls nothing and that stays as small as its callers ask of the form as written.
+
+Instructions in G, by callgrind on x64-linux at one processor from no cache. The chains are 20 modules that each copy from the one before;
+the self build's figures are of three compilers that build one source.
+
+| Compile | Before | Passes in the emit | And the loop unrolled once |
+|---|---|---|---|
+| maxon-bin | 306.05 | 305.02 | 305.39 (0.998) |
+| chain, small | 25.07 | 26.77 | 26.05 (1.039) |
+| chain, large | 63.15 | 71.46 | 67.31 (1.066) |
+| tools/gate | 65.73 | | 65.96 (1.003) |
+
+The chains' programs run no more instructions than before: 328.83 M for 329.33 M, and 61.56 M for 61.65 M. The peak of a self build on
+x64-windows with 16 logical processors is 2,157 MB for 2,372 MB, the median of 4, measured before the loop was unrolled once. Its wall time
+there did not change by more than the runs differ. The large chain's 6.6% is taken: it is a constant share of a program made to be full of
+such loops. Most of it is thought to be the code motion and the merge that run between two rounds of unrolling, which was not measured apart.
+
+The size rule is the review's: a small function is copied at every call without a charge, so one that grew as it was unrolled made a caller
+of 100 calls 68.8 KB long, before this change too. It is 10.4 KB now.
+
 ### Result — 2027-01-01, a call writes its result into the place it is for (#1252)
 
 A call wrote a result held in place into an area of its caller's frame, and the caller copied it to where it belonged: its own caller's area (`return f()`) or a field of a record it was making (`Holder{block: f()}`). A chain of functions that each return the next one's result copied the value once in each. The call is now given the address of the place itself (`opt/handed`).
