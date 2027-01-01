@@ -2594,6 +2594,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 20:57:06 | 8cd3f218 | Switches, fixes of errors and statement places are found in time that no longer grows with the square of a function | 525699 | 9358 | 9512 | 7480 | 22798336 | 1504.1 | 1521.2 | eric-pc x64-windows | C2 +9.6%, Lint +2.8% since 562b0364, Instructions +1.62% since b44d5d37 | 4553 | 128758 | 3.3 | 1.5 | 0.6 | 27210 | — | 249277824116 (index 88.879104, e9dc14e9) |
 | 2027-01-01 21:11:36 | 3f425811 | A lint refuses a factory only for what a check refuses it for | 525783 | 9218 | 9304 | 7242 | 22799168 | 1510.9 | 1529.3 | eric-pc x64-windows | C2 +6.1% since 8cd3f218, Lint +3.6%, Instructions +2.14% since b44d5d37 | 4549 | 128758 | 2.8 | 1.7 | 0.8 | 27420 | — | 248930465499 (index 89.335517, e9dc14e9) |
 | 2027-01-01 21:33:45 | 7db6c76e | Emit four turns of short nested searches after register allocation | 526309 | 11112 | 10969 | 7670 | 22848320 | 1518.8 | 1539.2 | eric-pc x64-windows | C2 +12.3% since 8cd3f218, Lint +4.0% since 3f425811, Instructions +2.13% since b44d5d37 | 4539 | 128758 | 7.5 | 1.2 | 3.1 | 27554 | — | 250407804654 (index 89.321034, e9dc14e9) |
+| 2027-01-01 22:54:16 | 0a53bf7c | Distinguish missing registers from values in the optimizer | 526771 | 10135 | 9836 | 7390 | 22854784 | 1514.9 | 1532.6 | eric-pc x64-windows | Cached +5.9%, Lint +3.7% since 3f425811, Instructions +2.49% | 4684 | 128758 | 12.4 | 0.4 | 0.9 | 27499 | — | 251470468280 (index 89.635439, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4390,6 +4391,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 20:57:06 | 8cd3f218 | eric-pc x64-windows | 6 | 51387396 | 10942.6 | 20546 | 1302.2 | 1.995 | 1.23 | 1.63 | — | 36069735 | 1.999 |
 | 2027-01-01 21:11:36 | 3f425811 | eric-pc x64-windows | 6 | 51394058 | 10942.8 | 17984 | 1306.1 | 1.995 | 2.18 | 1.81 | — | 36075577 | 1.999 |
 | 2027-01-01 21:33:45 | 7db6c76e | eric-pc x64-windows | 6 | 51397363 | 10943.4 | 18468 | 1303.0 | 1.995 | 2.49 | 1.86 | — | 36075577 | 1.999 |
+| 2027-01-01 22:54:16 | 0a53bf7c | eric-pc x64-windows | 6 | 51619814 | 10947.9 | 18390 | 1305.4 | 1.995 | 2.20 | 1.84 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 8940420 and 8940425 allocations of 1201837124 and 1201837404 bytes; allocations differ in inline 862707 and 862710, emit 1458854 and 1458856 | 36086413 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
