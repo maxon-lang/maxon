@@ -6,7 +6,7 @@ Never landed: delete this file before landing. Base: 3eaa15c7. This branch holds
 
 - Survey of both parts: done (read from the code, nothing run), whole below.
 - Measurements: done on the base, whole at the end; the programs are in `handover-programs/` (never landed either).
-- The count of record-returning calls that stay: under way, no result yet.
+- The count of record-returning calls that stay: done on the base, section "Count" at the end.
 - The question of which part goes first is with the coordinator; not answered yet. Recommended: bodies first, records in registers last.
 - Handlers: no gap measured. Their part can be struck out.
 - The boxed closure (124 against 25 instructions) keeps a call of a factory that is no leaf, so it also needs the non-leaf inlining into bodies (open item 2), not the promotions alone. Read from the IR and `--explain-inline`, not tried.
@@ -443,3 +443,22 @@ Slot addresses inside a closure body (an expression closure declares no local, s
 1. Closures: partly out of date. Pre-inline slot and tuple-area promotion and straight-line record copies are clean; boxes, joined areas and non-leaf cheap calls are still not handled (a3: 5x instructions, 4x time).
    Handlers: out of date in practice (the handler's code is the method, a normal function).
 2. Two-word results: done for tuples of words, scalar + error, union with a number. Still true for records (a lent area), and a tuple that joins with an `otherwise` tuple goes back to memory.
+
+---
+
+# Count of calls that write their result into a lent area
+
+After optimization, static sites in everything lowered when building `maxon-bin/` at 3eaa15c7, inlined copies included. Counted with temporary lines after the post-inline passes, cache off; validated on a program of 18 known sites.
+
+| result | library and runtime (throwing, in a loop) | maxon-bin (throwing, in a loop) | by address |
+|---|---|---|---|
+| flat record, 2 one-word scalars | 8 (6, 1) | 1880 (708, 246) | 0 |
+| flat record, 3 to 4 | 18 (11, 4) | 710 (403, 181) | 0 |
+| 2 to 4 words with a float, counted field or String | 0 | 0 | - |
+| tuples still in the area | 6 (0, 2) | 0 | 0 |
+| more than 4 flat fields / not flat / 1 field | 35 / 15 / 1 | 775 / 1130 / 21 | 3 |
+| total | 83 | 4516 | 3 |
+
+Most sites, 2 words: Selector.edgeTo 145, spanWithin 86, I128.sub 80, siteOf 77, Hasher.digest 54. 3 to 4 words: Parser.expect 91, Parser.next 64, intTextRead 23.
+
+Limits: the library counts only what maxon-bin reaches; a record with a String or counted field is a heap box and never uses an area; the "not flat" records were not sized; tests are not included.
