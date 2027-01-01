@@ -2516,6 +2516,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 04:13:41 | fc936279 | A large array of zeros is zeroed once, and an HTTPS answer is sealed without a copy of its body | 505766 | 8584 | 7802 | 6458 | 22127296 | 1549.7 | 1583.8 | eric-pc x64-windows | Peak MB +2.8% since 440f6b71, Lint +0.2% since 4a75da2f | 4359 | 127957 | 1.1 | 1.5 | 0.2 | 27413 | — | 240452885959 (index 89.819344, per 1000 lines) |
 | 2027-01-01 04:18:48 | 6c5ae126 | A method lends the place of a String field, and of a whole frozen value, as it lends any other | 505841 | 8683 | 7895 | 6559 | 22128000 | 1548.9 | 1585.4 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +0.9% since 4a75da2f, Instructions +0.95% | 4339 | 127957 | 1.5 | 1.6 | 0.7 | 27594 | — | 241504892284 (index 90.370581, fc936279) |
 | 2027-01-01 04:31:17 | 45bdbda8 | A comparison that if-conversion makes is code of the branch's statement, so a breakpoint on an earlier line stops once | 506032 | 8890 | 7716 | 6463 | 22137856 | 1552.9 | 1588.5 | eric-pc x64-windows | Peak MB +3.0% since 440f6b71, Lint +0.3% since 4a75da2f | 4337 | 127957 | 0.1 | 1.3 | 0.8 | 27450 | — | 234258859915 (index 87.298890, fc936279) |
+| 2027-01-01 04:35:20 | 7acbd9ab | An emit passes on no IR, and a refusal stops a split or wasm emit | 506308 | 8680 | 7784 | 6622 | 22133952 | 1434.5 | 1451.3 | eric-pc x64-windows | Cached +4.0% | 4451 | 127957 | 6.0 | 1.4 | 2.0 | 27315 | — | 235775971334 (index 87.791499, fc936279) |
 
 ## Accepted rises
 
@@ -2567,6 +2568,7 @@ its row by hand.
 | 2027-01-01 01:17:15 | 2e2e70e7 | eric-pc x64-windows | C2 | a gain that 2 quiet rows in turn show |
 | 2027-01-01 01:35:53 | 9ed08292 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2027-01-01 02:45:12 | b75a3053 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2027-01-01 04:35:20 | 7acbd9ab | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4229,6 +4231,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 04:13:41 | fc936279 | eric-pc x64-windows | 6 | 36395217 | 8723.1 | 64484 | 1008.4 | 1.996 | 5.73 | 4.28 | — | 24847377 | 2.001 |
 | 2027-01-01 04:18:48 | 6c5ae126 | eric-pc x64-windows | 6 | 36395229 | 8723.1 | 65765 | 1007.7 | 1.996 | 5.77 | 4.33 | — | 24847389 | 2.001 |
 | 2027-01-01 04:31:17 | 45bdbda8 | eric-pc x64-windows | 6 | 36261153 | 8600.8 | 64875 | 1007.9 | 1.996 | 6.08 | 4.47 | — | 24847389 | 2.001 |
+| 2027-01-01 04:35:20 | 7acbd9ab | eric-pc x64-windows | 6 | 37677179 | 8960.3 | 61468 | 1131.5 | 1.996 | 5.99 | 4.37 | — | 24845620 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
