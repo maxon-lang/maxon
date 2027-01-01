@@ -4553,3 +4553,25 @@ opt/valueranges.maxtest.
 
 Of 149 random programs of guards, one has more compares left than before (17 against 9): a test that is always true is decided only when
 equal blocks are merged a second time, and that second merge runs only where a check went and a loop is left. The change empties the loop sooner.
+
+### Result — 2027-01-01, a test made again hides no bound that the first one gave (#1265)
+
+The program with more compares left (the last paragraph of the entry before) was not short of a merge. It tests `n <= m`, `n > a.count()`,
+`r.count() < m`, `n < m` and `m < a.count()`, each leaving the function. The fourth is never true, and what it says, `m <= n`, became the
+bound of `m` in place of `m < n`, so the fifth, never true either, stayed. The second merge only came after the first one had taken the
+fourth test out. Now a fact about two registers keeps the slack that the one before it about the same two gave, and a question looks again
+at a register that a longer way reaches with less left to prove ([COMPILER.md](COMPILER.md), the phase `ranges`). No pass runs again.
+
+Compares left in the same 149 programs, x64-linux:
+
+| | 517d3d56 | bf9acf1a | With the change |
+|---|---:|---:|---:|
+| All functions | 24,328 | 23,706 | 23,654 |
+| The function of the 17 | 9 | 17 | 8 |
+| Functions with more than at 517d3d56 | – | 1 | 0 |
+
+Two functions have one more than at bf9acf1a (40 against 39, and 24 against 23), and no more than at 517d3d56. In the one followed, a
+test `n != a.count()` now puts `n` below the count, whose register takes one of the 8 steps of a question that needed the last.
+
+The phase `ranges` in `check --codegen maxon-bin` with the build cache off, in milliseconds, 4 runs by turns: 826 to 996 at bf9acf1a and 870
+to 1,029 with the change, no difference that the runs show.

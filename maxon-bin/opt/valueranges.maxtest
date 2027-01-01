@@ -1328,16 +1328,6 @@ function restTested(mutates s FitStart, checked bool, index ir.Word)
 	returnFrom(s, block: read)
 end 'restTested'
 
-// apartTested reads at the index below the length where the two are not one word, past a test that the index is at most the
-// length where atMost says so.
-function apartTested(mutates s FitStart, atMost bool)
-	var apart = s.entry
-	if atMost then apart = pastTest(s, block: s.entry, op: ir.CmpOp.cmpLe, left: s.index, right: s.length)
-	let read = pastTest(s, block: apart, op: ir.CmpOp.cmpNe, left: s.index, right: s.length)
-	sumsBounds(s.b, block: read, index: s.index, length: s.length)
-	returnFrom(s, block: read)
-end 'apartTested'
-
 // lowOf is the low three bits of value.
 function lowOf(mutates s FitStart, value ir.Reg) returns ir.Reg
 	let seven = fitsKonst(s.b, block: s.entry, value: 7)
@@ -1415,8 +1405,8 @@ test 'a condition on a sum or a difference with a constant says something of the
 end 'a condition on a sum or a difference with a constant says something of the register only where it does not wrap'
 
 test 'a word at most another that is not that other is below it, and a counter that steps onto its end stays below it'
-	expectProofs("at most and apart", removed: 1, shape: function(mutates s FitStart) gives apartTested(s, atMost: true))
-	expectProofs("apart alone", removed: 0, shape: function(mutates s FitStart) gives apartTested(s, atMost: false))
+	expectPast("at most and apart", removed: 1, orders: [(0, ir.CmpOp.cmpLe, 1), (0, ir.CmpOp.cmpNe, 1)])
+	expectPast("apart alone", removed: 0, orders: [(0, ir.CmpOp.cmpNe, 1)])
 	expectProofs("by 1", removed: 1, shape: function(mutates s FitStart) gives countedTo(s, step: 1))
 	expectProofs("by 2", removed: 0, shape: function(mutates s FitStart) gives countedTo(s, step: 2))
 end 'a word at most another that is not that other is below it, and a counter that steps onto its end stays below it'
@@ -1769,3 +1759,117 @@ test 'a check that the ranges took still leads from its index to what its length
 	expectProofs("a longer length", removed: 4, shape: function(mutates s FitStart) gives readAtSteps(s, turned: false))
 	expectProofs("a shorter length", removed: 1, shape: function(mutates s FitStart) gives readAtSteps(s, turned: true))
 end 'a check that the ranges took still leads from its index to what its length is at most'
+
+// OrdersOfTwo is a run of tests, each of two words by their places: 0 is the index, 1 the length, and every other a parameter that
+// only the tests say something of.
+typealias OrdersOfTwo = Array with ((Count, ir.CmpOp, Count))
+
+// pastOrders is the block that the tests of orders lead to from the block from where each of them holds, and the words by their
+// places.
+function pastOrders(mutates s FitStart, from ir.BlockID, orders OrdersOfTwo) returns (ir.BlockID, ir.RegList)
+	var words = [s.index, s.length] as ir.RegList
+	for (one, _, other) in orders 'words'
+		while words.count() <= max(one, other) 'parameters'
+			let param = fitsParam(s.b, block: from, param: words.count())
+			words.push(param)
+		end 'parameters'
+	end 'words'
+	var at = from
+	for (one, op, other) in orders 'tests'
+		let left = table.itemAt(words, at: one)
+		let right = table.itemAt(words, at: other)
+		at = pastTest(s, block: at, op: op, left: left, right: right)
+	end 'tests'
+	return (at, words)
+end 'pastOrders'
+
+// readPastOrders reads at the index below the word at the place limit past the tests of orders, which begin in the block from, and
+// branchPastOrders branches past them on op of the index and the length, or of the two turned round.
+function readPastOrders(mutates s FitStart, from ir.BlockID, orders OrdersOfTwo, limit Count = 1)
+	let (read, words) = pastOrders(s, from: from, orders: orders)
+	let length = table.itemAt(words, at: limit)
+	sumsBounds(s.b, block: read, index: s.index, length: length)
+	returnFrom(s, block: read)
+end 'readPastOrders'
+
+function branchPastOrders(mutates s FitStart, orders OrdersOfTwo, op ir.CmpOp, turned bool)
+	let entry = s.entry
+	let (at, _) = pastOrders(s, from: entry, orders: orders)
+	let exit = pastTest(s, block: at, op: op, left: s.length if turned else s.index, right: s.index if turned else s.length)
+	returnFrom(s, block: exit)
+end 'branchPastOrders'
+
+// expectPast holds the checks that go of a read at the index below the length past the tests of orders to removed.
+function expectPast(label String, removed Count, orders OrdersOfTwo)
+	expectProofs(label, removed: removed, shape: function(mutates s FitStart) gives readPastOrders(s, from: s.entry, orders: orders))
+end 'expectPast'
+
+// belowBoundTwice puts the index below a bound that is at most the length, or only at most it where loose says so, then at most each
+// of others numbers, and then tests again that it is at most the bound.
+function belowBoundTwice(others Count, loose bool) returns OrdersOfTwo
+	var orders = [(2, ir.CmpOp.cmpLe, 1), (0, ir.CmpOp.cmpLe if loose else ir.CmpOp.cmpLt, 2)] as OrdersOfTwo
+	for i in 0 as Count upto others 'others'
+		orders.push((0, ir.CmpOp.cmpLe, sum(i, b: 3)))
+	end 'others'
+	orders.push((2, ir.CmpOp.cmpGe, 0))
+	return orders
+end 'belowBoundTwice'
+
+// atMostPastArm reads at the index below a word that the length is at most, where the index is at most the length, past the arm that
+// says it is below the length, or, where joined says so, past the join of that arm with the other.
+function atMostPastArm(mutates s FitStart, joined bool)
+	let (next, exit) = armJoined(s, joined: joined)
+	returnFrom(s, block: exit)
+	readPastOrders(s, from: next, orders: [(0, ir.CmpOp.cmpLe, 3), (0, ir.CmpOp.cmpLe, 1), (1, ir.CmpOp.cmpLe, 2)], limit: 2)
+end 'atMostPastArm'
+
+test 'a test that says less of two words than one before it hides nothing that the one before it said'
+	for others in [0, 1, maxBelowSteps * 2] as Array with Count 'others'
+		for loose in [false, true] 'loose'
+			expectPast("{others} numbers between, loose {loose}", removed: 0 if loose else 1, orders: belowBoundTwice(others, loose: loose))
+		end 'loose'
+	end 'others'
+	for op in ir.CmpOp.allCases 'ops'
+		for turned in [false, true] 'turned'
+			// The test of the bound made again is decided too. An index that may be the length is told only from one above it.
+			let said = mirroredCmp(op) if turned else op
+			let atMost = said == ir.CmpOp.cmpLe or said == ir.CmpOp.cmpGt
+			for loose in [false, true] 'loose'
+				let got = decidedIn(function(mutates s FitStart) gives branchPastOrders(s, orders: belowBoundTwice(1, loose: loose), op: op, turned: turned))
+				if got != (1 as Count if loose and not atMost else 2 as Count) then panic("{op.name}, turned {turned}, loose {loose}: {got} branches are decided")
+			end 'loose'
+		end 'turned'
+	end 'ops'
+	expectProofs("past the arm that says it is below", removed: 1, shape: function(mutates s FitStart) gives atMostPastArm(s, joined: false))
+	expectProofs("past the join of that arm", removed: 0, shape: function(mutates s FitStart) gives atMostPastArm(s, joined: true))
+	expectPast("apart from the bound past another number", removed: 1, orders: [(2, ir.CmpOp.cmpLe, 1), (0, ir.CmpOp.cmpLe, 2), (0, ir.CmpOp.cmpLe, 3), (0, ir.CmpOp.cmpNe, 2)])
+	expectPast("apart from another number", removed: 0, orders: [(2, ir.CmpOp.cmpLe, 1), (0, ir.CmpOp.cmpLe, 2), (0, ir.CmpOp.cmpLe, 3), (0, ir.CmpOp.cmpNe, 3)])
+end 'a test that says less of two words than one before it hides nothing that the one before it said'
+
+test 'a longer way to a bound that leaves less to prove is taken past a shorter one'
+	for (first, proven) in [(ir.CmpOp.cmpLt, 1), (ir.CmpOp.cmpLe, 0)] as Array with ((ir.CmpOp, Count)) 'orders'
+		expectPast("{first.name} a number at most the bound", removed: proven, orders: [(0, first, 3), (3, ir.CmpOp.cmpLe, 2), (0, ir.CmpOp.cmpLe, 2), (2, ir.CmpOp.cmpLe, 1)])
+	end 'orders'
+	expectPast("two that are each below the other", removed: 0, orders: [(0, ir.CmpOp.cmpLt, 2), (2, ir.CmpOp.cmpLt, 0)])
+end 'a longer way to a bound that leaves less to prove is taken past a shorter one'
+
+// readsPastRepeats is n reads at the index below the length, each past a number that the index is at most and the bound again.
+function readsPastRepeats(n ReadCount) returns ir.IrFunction
+	var s = FitStart.start("readsPastRepeats")
+	var orders = belowBoundTwice(0, loose: false)
+	for i in 0 as Count upto n as Count 'repeats'
+		orders.push((0, ir.CmpOp.cmpLe, sum(i, b: 3)))
+		orders.push((0, ir.CmpOp.cmpLe, 2))
+	end 'repeats'
+	let entry = s.entry
+	let (read, _) = pastOrders(s, from: entry, orders: orders)
+	for _ in 0 as Count upto n as Count 'reads'
+		sumsBounds(s.b, block: read, index: s.index, length: s.length)
+	end 'reads'
+	returnFrom(s, block: read)
+	return s.b.finish()
+end 'readsPastRepeats'
+
+test 'the steps of the analysis grow as the tests of one pair of words do'
+	expectLinear("tests made again", small: rangesOf(readsPastRepeats(64)), large: rangesOf(readsPastRepeats(256)), proven: 64)
+end 'the steps of the analysis grow as the tests of one pair of words do'

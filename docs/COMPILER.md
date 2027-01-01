@@ -6870,7 +6870,9 @@ what a later pass such as reference counting or an optimization changes.
     elimination worked with stay in use where it removed no block and no edge (`Editor.keepsShape`), with the segments and the
     definitions found again (`ir.Flow.renumber`), and `--verify-ir` holds that flow against one made anew.
     What a value can be is a signed and an unsigned interval of the word, each narrowed by the other, and at most one symbolic
-    bound, `value + slack <= other` for a register `other`, in unsigned words that do not wrap. A register has a value at its
+    bound, `value + slack <= other` for a register `other`, in unsigned words that do not wrap. The latest fact gives the bound, and one
+    about two registers keeps the slack that the one before it about the same two gave (`ValueRanges.keepTold`), whatever facts about
+    others came between: after `m < n` and `m <= x`, a test that `m <= n` says less than what makes it true. A register has a value at its
     definition and another from each place on where a fact narrows it: the segments that a branch alone enters or that follow a
     check, and the edge of a branch that passes an argument. The registers that the questions reach backwards are solved from
     nothing upwards. An end of an interval that moves a second time goes to the next rung of a fixed ladder (the lower ones 1, 0,
@@ -6882,7 +6884,8 @@ what a later pass such as reference counting or an optimization changes.
     binary search finds among the facts grouped by the two, so that a guard over many arrays proves the index of each without
     a walk past the counts of the others. A check that went leaves a fact about what its index is the sum of with a constant: a
     question goes past those facts first, and walks again through them only where it went past one and found nothing
-    (`isAtMostBy`), so that reads of many arrays at `k + 1` do not use up its steps. It reads
+    (`isAtMostBy`), so that reads of many arrays at `k + 1` do not use up its steps. A register that a longer way reaches with
+    less left to prove than a shorter one did is looked at again for that, in up to 8 steps more (`pend`). It reads
     past a sum with a constant on either side: a word below a limit by that much more has the sum below it, and a limit that
     is a register and a constant that cannot wrap is as far above the register.
     A condition on `x + c` (`c` a constant above 0) that puts the sum below another word says so of `x`, where the sum
