@@ -2584,6 +2584,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 17:57:43 | 7691c9ac | A return is lowered in time that no longer grows with the scopes open around it | 523995 | 9459 | 8531 | 8565 | 22723712 | 1500.5 | 1521.8 | eric-pc x64-windows | busy machine | 4609 | 128758 | 16.0 | 4.8 | 1.3 | 28026 | — | 250288056858 (index 89.011252, e9dc14e9) |
 | 2027-01-01 18:17:37 | 517d3d56 | The case of random bytes beside a serve goes on until each kind has made its serves | 523995 | 9110 | 8925 | 7104 | 22723712 | 1512.1 | 1530.7 | eric-pc x64-windows | busy machine | 4494 | 128758 | 13.3 | 2.0 | 1.5 | 27079 | — | 248614754641 (index 88.820472, e9dc14e9) |
 | 2027-01-01 18:19:13 | bf9acf1a | A guard over four or more arrays takes the tests of an index away, as one over three does | 524107 | 8987 | 8227 | 6761 | 22729984 | 1537.9 | 1558.9 | eric-pc x64-windows | Peak MB +4.0% since 5ce30500, Lint +1.1% since 562b0364, Instructions +1.06% since b44d5d37 | 4530 | 128758 | 1.6 | 0.7 | 2.6 | 26702 | — | 247217225003 (index 88.387791, e9dc14e9) |
+| 2027-01-01 18:41:19 | dc44a305 | SSA construction places a slot's parameters in time that no longer grows with its live range | 524263 | 9149 | 8097 | 6745 | 22736640 | 1544.2 | 1565.0 | eric-pc x64-windows | Peak MB +4.4% since 5ce30500, Lint +2.1% since 562b0364, Instructions +1.23% since b44d5d37 | 4520 | 128758 | 4.7 | 1.5 | 3.0 | 26973 | — | 250234577126 (index 88.534024, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4370,6 +4371,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 17:57:43 | 7691c9ac | eric-pc x64-windows | 6 | 51371732 | 10930.1 | 19390 | 1301.7 | 1.995 | 2.49 | 1.89 | — | 36059489 | 1.999 |
 | 2027-01-01 18:17:37 | 517d3d56 | eric-pc x64-windows | 6 | 51371732 | 10930.1 | 18406 | 1303.1 | 1.995 | 2.30 | 1.86 | — | 36059489 | 1.999 |
 | 2027-01-01 18:19:13 | bf9acf1a | eric-pc x64-windows | 6 | 51373246 | 10932.8 | 18625 | 1307.6 | 1.995 | 2.58 | 1.90 | — | 36059489 | 1.999 |
+| 2027-01-01 18:41:19 | dc44a305 | eric-pc x64-windows | 6 | 51373134 | 10939.6 | 17796 | 1307.2 | 1.995 | 2.27 | 1.83 | — | 36059489 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
