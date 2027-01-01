@@ -1164,7 +1164,99 @@ type AliasedRun
 	end 'writes'
 end 'AliasedRun'
 
-// writtenAliased is the program of a seed as it is written: a function for each holder, each called by main.
+// aliasedBytes is how many bytes the byte array has whose words are read: a word of any width fits from any start drawn.
+let aliasedBytes = 16 as Count
+
+let aliasedStarts = 8 as Count
+
+// aliasedByteValues keeps the top byte of a word low enough that the word is a number below the sign bit.
+let aliasedByteValues = 128 as Count
+
+let aliasedByteStride = 37 as Count
+
+// AliasedWidth is the bytes of a word that is read of a byte array.
+typealias AliasedWidth = int(2 to 8)
+
+// AliasedReach is which byte is stored between two reads of a word of a byte array: the word's first, another of it, or
+// none of it.
+enum AliasedReach
+	first
+	inside
+	outside
+end 'AliasedReach'
+
+function aliasedByte(n Count) returns Count
+	return (try n * aliasedByteStride otherwise panic("fuzz: a byte past its range")) mod aliasedByteValues
+end 'aliasedByte'
+
+// littleWord is the word of width bytes that bytes holds from start on, its least significant byte first.
+function littleWord(bytes project.CountList, start Count, width Count) returns Word64
+	var word = 0 as Word64
+	for at in 0 upto width 'bytes'
+		let byte = try bytes.get(try start + at otherwise panic("fuzz: a byte past memory")) otherwise panic("fuzz: a byte past the last")
+		word = word or ((byte as Word64) shl (at as Word64 * 8))
+	end 'bytes'
+	return word
+end 'littleWord'
+
+// writesWords adds the function that reads a word of a byte array, stores one byte and reads the word again: a store and a read of
+// one array that may share a byte though they start apart.
+function writesWords(mutates text AliasedText)
+	var bytes = project.CountList.create(0)
+	var initial = StringList.create(0)
+	for at in 0 upto aliasedBytes 'bytes'
+		bytes.push(aliasedByte(at))
+		initial.push("{aliasedByte(at)}")
+	end 'bytes'
+	let name = "aliasedWords"
+	var parameters = ["{kwMutates} a ByteArray"] as StringList
+	var passed = ["a"] as StringList
+	var arguments = ["aliasedText"] as StringList
+	var body = StringList.create(0)
+	var reads = StringList.create(0)
+	var wanted = StringList.create(0)
+	let widths = [2 as AliasedWidth, 4 as AliasedWidth, 8 as AliasedWidth]
+	for (episode, drawn) in text.rng.perm(AliasedReach.allCases.count()).enumerated() 'episodes'
+		let reach = try AliasedReach.allCases.get(drawn) otherwise panic("fuzz: a reach past the last")
+		let size = chosen(text.rng, from: widths)
+		let width = size as Count
+		let start = text.rng.pick(aliasedStarts)
+		let past = try start + width + text.rng.pick(aliasedBytes - width) otherwise panic("fuzz: a byte past its range")
+		let at = match reach 'reach'
+			first gives start
+			inside gives try start + text.rng.atLeast(1, extra: table.predecessor(width)) otherwise panic("fuzz: a byte past the word")
+			outside gives past mod aliasedBytes
+		end 'reach'
+		text.took("words {width}")
+		text.took("words {reach.name}")
+		let value = aliasedByte(try aliasedBytes + (episode as Count) otherwise panic("fuzz: a byte past its range"))
+		parameters.push("p{episode} Byte")
+		passed.push("p{episode}: p{episode}")
+		arguments.push("p{episode}: {value}")
+		for round in 0 upto 2 'rounds'
+			if round == 1 'stored'
+				body.push("{kwTry} a.set({at}, value: p{episode}) {kwOtherwise} panic(\"aliased\")")
+				try bytes.set(at, value: value) otherwise panic("fuzz: a byte past the last")
+			end 'stored'
+			let local = "g{reads.count()}"
+			body.push("{kwLet} {local} = {kwTry} a.readWord{size * 8}({start}) {kwOtherwise} panic(\"aliased\")")
+			reads.push(braced(local))
+			wanted.push("{littleWord(bytes, start: start, width: width)}")
+		end 'rounds'
+	end 'episodes'
+	parameters.push("depth AliasedDepth")
+	passed.push("depth: depth - 1")
+	arguments.push("depth: 0")
+	var lines = ["{kwIf} depth > 0 {kwThen} {name}({passed.joined(separator: ", ")})"] as StringList
+	lines.append(body)
+	lines.append(heldToLine(wanted.joined(separator: " "), shown: [printedText(reads.joined(separator: " "))]))
+	eitherDeclared(text.declarations, lines: block("{kwFunction} {name}({parameters.joined(separator: ", ")})", label: name, body: lines))
+	text.calls.push("{kwVar} aliasedText = [{initial.joined(separator: ", ")}] {kwAs} ByteArray")
+	text.calls.push("{name}({arguments.joined(separator: ", ")})")
+end 'writesWords'
+
+// writtenAliased is the program of a seed as it is written: a function for each holder, each called by main, and that of the
+// words of a byte array.
 function writtenAliased(seed Count) returns AliasedText throws Miss
 	if not seedTaken(seed, offset: aliasedTakenSeedOffset, among: aliasedSeedsIn) then throw Miss.notFound
 	var text = AliasedText.of(seed)
@@ -1173,6 +1265,7 @@ function writtenAliased(seed Count) returns AliasedText throws Miss
 		run.draws(text.rng)
 		run.writes(text)
 	end 'holders'
+	writesWords(text)
 	return text
 end 'writtenAliased'
 

@@ -1091,6 +1091,126 @@ test 'an edge threaded past a block takes the definitions anchored in it'
 	if carried.block != entry or carried.edge != 0 then panic("anchors: x's definition is not on the entry's true edge alone")
 end 'an edge threaded past a block takes the definitions anchored in it'
 
+// RowOfTests is a row of tests of one register, each of which a branch of its own enters, leaves the function where the register
+// is not 0, and goes on to the next where it is; past the last one is out. Each test holds the statement that it stands for.
+type RowOfTests
+	var f as ir.IrFunction
+	var first as ir.BlockID
+	var out as ir.BlockID
+
+	static function make(mutates p ast.Project, tests Count) returns RowOfTests
+		var b = ir.BpFn.new(p)
+		var entry = b.block()
+		var test = b.block()
+		let first = test
+		let x = b.loadedParam(entry, param: 0)
+		let y = b.loadedParam(entry, param: 1)
+		var testBlocks = Array.create(0) as Array with Count
+		for i in 0 upto tests 'tests'
+			let next = b.block()
+			let left = b.block()
+			let other = b.block()
+			let number = try i as ir.Word otherwise panic("row: a test past a word")
+			let asked = b.konst(entry, value: number)
+			b.branchOn(entry, op: ir.CmpOp.cmpEq, left: y, right: asked, ifTrue: test, ifFalse: other)
+			branchOnNonzero(b, block: test, x: x, ifTrue: left, ifFalse: next)
+			b.returnsConstant(left, value: number)
+			testBlocks.push(ir.blockIndex(test))
+			test = next
+			entry = other
+		end 'tests'
+		b.returnsConstant(test, value: 1)
+		b.returnsConstant(entry, value: 2)
+		var f = b.b.finish()
+		keepSpans(f)
+		for (i, block) in testBlocks.enumerated() 'statements'
+			let span = ir.ownSpan(f.origins, module: 0, anchor: 0, delta: try i as diag.U32 otherwise panic("row: a statement past an offset"))
+			f.debug.push(ir.DebugEntry.statement(span, block: block, offset: 0))
+		end 'statements'
+		return RowOfTests{f: f, first: first, out: test}
+	end 'make'
+end 'RowOfTests'
+
+// mostOnOneEdge is the most statements that the debug list of f says one edge alone runs.
+function mostOnOneEdge(f ir.IrFunction) returns Count
+	var most = 0 as Count
+	for block in 0 upto f.blocks.count() 'blocks'
+		for slot in [ir.trueSlot, ir.falseSlot] 'slots'
+			var held = 0 as Count
+			for entry in f.debug 'entries'
+				if entry.kind == ir.DebugKind.debugStatement and entry.block == block and entry.edge == slot then held = table.successor(held)
+			end 'entries'
+			most = max(most, held)
+		end 'slots'
+	end 'blocks'
+	return most
+end 'mostOnOneEdge'
+
+test 'an edge goes past mostPassed tests and enters the one after them'
+	var p = ir.irProject()
+	var whole = RowOfTests.make(p, tests: sum(mostPassed, b: 1))
+	if not threaded(whole.f) then panic("whole: nothing was threaded")
+	if not goesTo(whole.f, from: whole.first, to: whole.out) then panic("whole: the first test's edge does not go past the other {mostPassed}")
+	if mostOnOneEdge(whole.f) != mostPassed then panic("whole: an edge holds {mostOnOneEdge(whole.f)} statements, not {mostPassed}")
+	var longer = RowOfTests.make(p, tests: sum(mostPassed, b: 2))
+	if not threaded(longer.f) then panic("longer: nothing was threaded")
+	if goesTo(longer.f, from: longer.first, to: longer.out) then panic("longer: the first test's edge goes past more than {mostPassed}")
+end 'an edge goes past mostPassed tests and enters the one after them'
+
+// Each run threads the edges that the run before it left at a test: how far they came by then is kept through the fold.
+test 'the runs of the threading together take no edge past more than mostPassed tests'
+	var p = ir.irProject()
+	var row = RowOfTests.make(p, tests: sum(mostPassed, b: sum(mostPassed, b: mostPassed)))
+	for run in 1 to 3 'runs'
+		_ = threaded(row.f)
+		let held = mostOnOneEdge(row.f)
+		if held == 0 or held > mostPassed then panic("run {run}: an edge holds {held} statements, and may hold {mostPassed}")
+		foldedChecked(p, f: row.f, label: "run {run}")
+	end 'runs'
+	if mostOnOneEdge(row.f) > mostPassed then panic("the last fold left {mostOnOneEdge(row.f)} statements on an edge")
+end 'the runs of the threading together take no edge past more than mostPassed tests'
+
+// asksForZero ends block with the question whether x is 0, and gives the block that 0 goes to.
+function asksForZero(mutates b ir.BpFn, block ir.BlockID, x ir.Reg) returns ir.BlockID
+	let nothing = b.konst(block, value: 0)
+	return testsAndReturns(b, block: block, op: ir.CmpOp.cmpEq, left: x, right: nothing)
+end 'asksForZero'
+
+// testedTwice is a function that asks whether its parameter is 0 after the copy of a callee that asked it, where the exit that
+// the callee takes for 0 is past passed tests, threaded. It gives the block that the second test enters for 0 as well.
+function testedTwice(mutates p ast.Project, passed Count) returns (ir.IrFunction, ir.BlockID)
+	let inner = ir.interpFunction(p, name: "inner", convs: ir.ConvList from [ast.Convention.convLet])
+	var callee = ir.BpFn.started(inner, name: "inner", paramCount: 1)
+	let asks = callee.block()
+	let given = callee.loadedParam(asks, param: 0)
+	let zero = asksForZero(callee, block: asks, x: given)
+	var copied = callee.b.finish()
+	ir.notePassed(copied, b: ir.blockIndex(zero), passed: passed)
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let x = b.loadedParam(entry, param: 0)
+	emitCalls(b.b, block: entry, callees: [inner] as ast.FuncIDList, given: x)
+	let second = asksForZero(b, block: entry, x: x)
+	var f = b.b.finish()
+	spliceCalls(f, callee: copied)
+	if not threaded(f) then panic("{passed} passed: nothing was threaded")
+	return (f, second)
+end 'testedTwice'
+
+// The copy of a callee was threaded before it was copied, and how far its exits came then is kept in the jumps that they become.
+test 'an exit of an inlined function that is past mostPassed tests goes past none of its caller'
+	var p = ir.irProject()
+	for passed in [0 as Count, mostPassed] 'passed'
+		let (f, second) = testedTwice(p, passed: passed)
+		var entering = 0 as Count
+		for b in 0 upto f.blocks.count() 'blocks'
+			if goesTo(f, from: ir.blockOf(b), to: second) then entering = table.successor(entering)
+		end 'blocks'
+		// The caller's own test always enters it.
+		if (entering > 1) != (passed == 0) then panic("{passed} passed: {entering} blocks enter the side that the caller's test takes for 0")
+	end 'passed'
+end 'an exit of an inlined function that is past mostPassed tests goes past none of its caller'
+
 // saidAt is what the debug list of f says last at the start of block: end, or the constant a definition there gives its
 // local, or param or other for the register it gives.
 function saidAt(f ir.IrFunction, block Count, param ir.Reg) returns String

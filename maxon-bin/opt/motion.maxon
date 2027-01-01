@@ -726,30 +726,90 @@ let farthestHolder = 4 as Count
 // mostSelfStores is how many self stores of a function are looked at for each word: with more, no word is told apart from what it holds.
 let mostSelfStores = 16 as Count
 
+// mostNumberSources is how many registers, and edges into the block of each, are followed to tell a number from a word that may be an address.
+let mostNumberSources = 16 as Count
+
+// NumberSources follows a register to the words that it comes from, over the edges into the blocks whose parameters it meets.
+type NumberSources
+	var passed as EdgeArgs
+	var followed as ir.RegList
+	// listed is whether passed is that of the function asked of.
+	var listed as bool
+
+	static function new() returns NumberSources
+		return NumberSources{passed: EdgeArgs.new(), followed: ir.RegList.create(0), listed: false}
+	end 'new'
+
+	// isNumber is whether r is no address, whichever edges were taken: it comes from constants alone, by integer operations. What a load
+	// or a call gives or the caller passes may be an address, and so may a sum that one is part of.
+	function isNumber(mutates self, f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+		followed.clear()
+		followed.push(r)
+		var next = 0 as Count
+		while next < followed.count() 'sources'
+			if followed.count() > mostNumberSources then return false
+			let source = followed.get(next)
+			next = table.successor(next)
+			if hasDef(defs, r: source) 'made'
+				let x = f.instrAt(defOf(defs, r: source))
+				if x.op == ir.Opcode.opConst then continue 'sources'
+				if x.op != ir.Opcode.opBin then return false
+				self.follow(ir.binLeft(x))
+				self.follow(ir.binRight(x))
+				continue 'sources'
+			end 'made'
+			if not listed then passed.find(f)
+			listed = true
+			let (block, place) = try passed.parameterOf(source) otherwise return false
+			if passed.into.rowLength(block) > mostNumberSources then return false
+			for e in passed.into.rowStart(block) upto passed.into.rowEnd(block) 'edges'
+				self.follow(passed.given(f, edge: passed.into.entryAt(e), place: place))
+			end 'edges'
+		end 'sources'
+		return true
+	end 'isNumber'
+
+	function follow(mutates self, r ir.Reg)
+		if not followed.contains(r) then followed.push(r)
+	end 'follow'
+end 'NumberSources'
+
 // SelfStores is the plain stores of a function that write an address into the memory it is an address of, or a word that may be one: which
-// address a select or an edge chose is not followed (Spot.chosen). Lowering makes few of an address, all of words that lay out one area of
+// address a select or an edge chose is not followed (Spot.chosen), whether it is stored or stored at, but a number is none (NumberSources). Lowering makes few of an address, all of words that lay out one area of
 // the frame, and none of a word that a holding load reads: what a word there held would be no other object.
 type SelfStores
 	var stores as Array with Count
+	// anywhere is whether one of them stores at an address that a select or an edge chose, so that it may write into any word.
+	var anywhere as bool
+	var sources as NumberSources
 
 	static function new() returns SelfStores
-		return SelfStores{stores: Array.create(0)}
+		return SelfStores{stores: Array.create(0), anywhere: false, sources: NumberSources.new()}
 	end 'new'
 
 	function find(mutates self, f ir.IrFunction, defs ir.Defs)
 		stores.clear()
+		anywhere = false
+		sources.listed = false
 		for k in 0 upto f.instrs.count() 'instrs'
 			if not plainStore(f.instrAt(k)) then continue 'instrs'
 			let stored = storedValue(f.instrAt(k))
 			let written = try spotOf(f, defs: defs, x: f.instrAt(k)) otherwise continue 'instrs'
 			let address = Spot.of(f, defs: defs, address: stored, offset: 0, bytes: ir.wordBytes)
-			if written.onRootOf(f, defs: defs, other: address) or (written.bytes == ir.wordBytes and address.chosen(f, defs: defs)) then stores.push(k)
+			let onItself = written.onRootOf(f, defs: defs, other: address)
+			if onItself then stores.push(k)
+			if written.bytes != ir.wordBytes then continue 'instrs'
+			let atChosen = written.chosen(f, defs: defs) and f.kindAt(stored) == ir.IrKind.kindScalar
+			let ofChosen = address.chosen(f, defs: defs)
+			if not (atChosen or ofChosen) or sources.isNumber(f, defs: defs, r: stored) then continue 'instrs'
+			if atChosen then anywhere = true
+			if ofChosen and not onItself then stores.push(k)
 		end 'instrs'
 	end 'find'
 
 	// mayWrite is whether one of them may write into word.
 	function mayWrite(f ir.IrFunction, defs ir.Defs, word Spot) returns bool
-		if stores.count() > mostSelfStores then return true
+		if anywhere or stores.count() > mostSelfStores then return true
 		for k in stores 'stores'
 			let written = try spotOf(f, defs: defs, x: f.instrAt(k)) otherwise panic("opt: a plain store of no spot")
 			if not written.onRootOf(f, defs: defs, other: word) then continue 'stores'

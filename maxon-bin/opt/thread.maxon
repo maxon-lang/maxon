@@ -30,6 +30,11 @@ let joinEdges = 2 as Count
 // threaded through it: the instructions are dead on a threaded edge, so the bound only keeps the test of each block short.
 let maxForwarded = 8 as Count
 
+// mostPassed is the most tests that an edge is taken past, by every run of the pass together, before it enters one and runs
+// it: each test it goes past leaves a place of its statement on the edge, so that without a bound a row of tests of one
+// condition would leave as many places as it has pairs of tests.
+let mostPassed = 32 as Count
+
 // noDefinition is the instruction plus 1, and the block plus 1, of a register that no instruction defines.
 let noDefinition = 0 as Count
 
@@ -457,6 +462,7 @@ export type Threader
 			for e in 0 upto editor.edges.out.count() 'edges'
 				let t = ir.blockIndex(editor.edges.outAt(e))
 				if t == p or not (table.itemAt(shaped, at: t) or table.itemAt(repeats, at: t)) or not self.edgeCondition(f, t: t, e: e) then continue 'edges'
+				if passedPast(f, p: p, t: t) > mostPassed then continue 'edges'
 				if self.decideOnEdge(f, p: p, e: e, reloaded: ir.noReg) == Decided.unknown or not self.headerFree(f, b: t) then continue 'edges'
 				if not counted 'count'
 					ir.countReads(f, counts: reads, scratch: regs)
@@ -516,6 +522,8 @@ export type Threader
 		if f.blockAt(p).term.kind != ir.TermKind.termJump or ir.jumpArgsCount(f.blockAt(p).term) != 0 then return false
 		let u = ir.blockIndex(ir.jumpTarget(f.blockAt(p).term))
 		if u == p or not table.itemAt(tests, at: u) or not self.headerFree(f, b: u) then return false
+		let passedBoth = passedPast(f, p: p, t: u)
+		if passedBoth > mostPassed then return false
 		if table.itemAt(repeats, at: u) and (not untouched or self.decidesJump(f, p: p, u: u)) then return false
 		self.readyToEdit(f)
 		let ahead = self.endOf(f, b: p)
@@ -525,6 +533,7 @@ export type Threader
 			editor.appendCounters(f, from: u, into: p, copied: passedCopied)
 		end 'counted'
 		ir.replaceTerm(f, b: p, t: f.blockAt(u).term.clone(), edges: ir.TermEdges.byTarget, keepSpan: false)
+		ir.notePassed(f, b: p, passed: passedBoth)
 		if f.keepsSpans then anchors.carryWithTerm(f, past: u, block: p, offset: ahead, copied: passedCopied)
 		// The facts of p were found for its jump, and an edge threaded through p as a block that passes would take the
 		// branch's first target as its jump's. p is no block to thread through until the next round finds its facts again.
@@ -955,8 +964,11 @@ export type Threader
 	function threadEdges(mutates self, mutates f ir.IrFunction, p Count) returns bool
 		ir.visitBlock(editor.edges, f: f, b: p)
 		var changed = false
+		var furthest = 0 as Count
 		for e in 0 upto editor.edges.out.count() 'edges'
 			let t = ir.blockIndex(editor.edges.outAt(e))
+			var passing = passedPast(f, p: p, t: t)
+			if passing > mostPassed then continue 'edges'
 			// An edge threaded past a block that stores a parameter would run no store.
 			if slots.holdsStore(t) then continue 'edges'
 			// A block that holds only counters on the one edge of a block that has others is that edge's path already: an edge
@@ -974,6 +986,7 @@ export type Threader
 				table.setItemAt(editor.edges.argsCount, at: e, value: moved.count())
 				f.args.append(moved.clone())
 				let ahead = self.countAlong(f, p: p, e: e, t: t, side: ir.jumpTarget(f.blockAt(t).term), stores: false)
+				furthest = notePast(f, p: p, into: ahead.into, passing: passing, furthest: furthest)
 				self.carryAnchors(f, p: p, e: e, t: t, leftBy: ir.jumpSlot, side: ir.jumpTarget(f.blockAt(t).term), argsStart: enteredStart, argsCount: enteredCount, ahead: ahead)
 				changed = true
 				continue 'edges'
@@ -999,6 +1012,8 @@ export type Threader
 			if table.itemAt(madeEdge, at: ir.blockIndex(side)) 'made'
 				if slots.holdsStore(ir.blockIndex(side)) then continue 'edges'
 				let jump = f.blockAt(ir.blockIndex(side)).term.clone()
+				passing = sum(passing, b: jump.passed as Count)
+				if passing > mostPassed then continue 'edges'
 				target = ir.jumpTarget(jump)
 				start = ir.jumpArgsStart(jump)
 				count = ir.jumpArgsCount(jump)
@@ -1016,12 +1031,16 @@ export type Threader
 			table.setItemAt(editor.edges.argsCount, at: e, value: count)
 			let stores = self.hasReadOutside(f, t: t)
 			let ahead = self.countAlong(f, p: p, e: e, t: t, side: side, stores: stores)
+			furthest = notePast(f, p: p, into: ahead.into, passing: passing, furthest: furthest)
 			let leftBy = ir.trueSlot if decided == Decided.holds else ir.falseSlot
 			self.carryAnchors(f, p: p, e: e, t: t, leftBy: leftBy, side: side, argsStart: enteredStart, argsCount: enteredCount, ahead: ahead)
 			if stores then self.storeParams(f, t: t, into: ahead.into, argsStart: enteredStart)
 			changed = true
 		end 'edges'
-		if changed then editor.storeEdges(f, b: p)
+		if changed 'moved'
+			editor.storeEdges(f, b: p)
+			ir.notePassed(f, b: p, passed: furthest)
+		end 'moved'
 		return changed
 	end 'threadEdges'
 
@@ -1267,6 +1286,23 @@ function describeBranchOn(mutates c Condition, f ir.IrFunction, r ir.Reg, defAt 
 	c.truthOf(r)
 	c.settle(isConst, values: values)
 end 'describeBranchOn'
+
+// passedPast is how many tests an edge of block p of f is past once it is threaded past block t too: those that the terminators
+// of both say, and the one of t, where t does not just jump on.
+function passedPast(f ir.IrFunction, p Count, t Count) returns Count
+	let both = sum(f.blockAt(p).term.passed as Count, b: f.blockAt(t).term.passed as Count)
+	return both if f.blockAt(t).term.kind == ir.TermKind.termJump else table.successor(both)
+end 'passedPast'
+
+// notePast gives the most tests that an edge of block p is past, furthest or passing, where an edge that is past passing of
+// them runs through block into: a block added on the edge says so itself.
+function notePast(mutates f ir.IrFunction, p Count, into Count, passing Count, furthest Count) returns Count
+	if into != p 'added'
+		ir.notePassed(f, b: into, passed: passing)
+		return furthest
+	end 'added'
+	return max(passing, furthest)
+end 'notePast'
 
 // mayForward is whether a block of f holds nothing, or ends in a branch and holds no more than a forwarder may: f has no
 // block the pass threads through otherwise.

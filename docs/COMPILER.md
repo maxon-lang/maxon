@@ -6264,7 +6264,10 @@ what a later pass such as reference counting or an optimization changes.
   chain of them. What the code past the join read of its parameters each moved edge stores in a slot, which SSA
   construction makes registers again, with the debug info's bindings kept (`ParamSlots`). Such a test is not copied
   into a predecessor where the branches before decide it, and a join the pass leaves one edge into is threaded in the
-  rounds after, since no later pass takes its side.
+  rounds after, since no later pass takes its side. An edge goes past at most 32 tests (`mostPassed`), all the runs of the pass
+  together (`ir.Term.passed`), and runs the one after them: each test it goes past leaves the place of its statement on the edge (see
+  "Statements with no code"), so a row of n loops over one count, each of which a branch may leave past all the later ones, has
+  at most 32 n such places and not n² / 2.
 - The fold pass (`opt.Fold`, `maxon-bin/opt/fold.maxon`) runs next, on every function of a native build: one worklist that
   folds constants (by the IR's own meaning, `ir.evalBin` and the rest in `maxon-bin/ir/evaluate_gen.maxon`, which the interpreter
   runs too, but for a float operation whose result is a NaN in a build for arm64, whose bits are not x64's, and an unchecked `ftoi` past the word), makes what a literal String says a constant (`opt.Fold.foldLiteralLength` and `foldLiteralByte`, the one place
@@ -6621,7 +6624,11 @@ what a later pass such as reference counting or an optimization changes.
   - **Loop-invariant code motion** (`maxon-bin/opt/licm.maxon`, maxon's `LoopInvariantCodeMotion`) leaves in place a sum of a register and a constant that only the access right after it reads as its address, which selection makes the access's displacement, and moves to a loop's preheader
     (the block that enters it, or one made on the edges that enter its header) a pure operation whose operands do not
     change in the loop; a read, when the loop holds no clobber, or holds only stores of elements and the read reads no
-    element (a length, a buffer, a slot, a word of a box: `opt.readsBeyondElements`), and the first iteration runs it anyway (its segment
+    element (a length, a buffer, a slot, a word of a box: `opt.readsBeyondElements`), or writes by at most `mostLoopStores` (8) plain
+    stores alone, none of which may touch what the read reads (`LoopFacts.writesInto`, which asks `opt.mayTouch`, below, "Accesses and
+    places": the word that says where a record lies leaves a loop that stores into the record's fields, and so does a field that the loop
+    does not store; only common subexpression elimination tells that two reads of that word are one value, so it runs
+    once before the motion too in a function with such a loop), and the first iteration runs it anyway (its segment
     dominates every exit and every edge back), when a read of the same array's box moved before it, or when it reads one
     of the function's slots or the place a parameter lends, which are always there to read; the read of a place moves too
     from a loop whose only writes are pushes, inserts and reservations of room to the array of words or bytes that place holds
@@ -7581,7 +7588,7 @@ they name (two cases of a union may keep a payload at one offset); the read that
 ones. A place is therefore what is known of an access, and a raw access may reach whatever a typed one does.
 
 **Whether a store may change what a read gives** has one answer, `opt.mayTouch` (`maxon-bin/opt/motion.maxon`), which common subexpression
-elimination and the verifier of the takes out of places (`opt.TakenPlaces`) ask. Each access is a `Spot` whatever operation it is: a root,
+elimination, loop-invariant code motion and the verifier of the takes out of places (`opt.TakenPlaces`) ask. Each access is a `Spot` whatever operation it is: a root,
 which is a slot of the frame or the register left of the address without its constants, its fields and its element's offset, and the
 bytes from there on. Two spots are apart where they share a root and no byte (elements at two index registers may be one, and so may two at one
 register whose elements are of different bytes; an address that a `select` or a block parameter gives is a root of its own); where they are two
@@ -7589,7 +7596,10 @@ slots, or a slot and what lies in a box, an array or a place that a caller lent;
 and where one is the word that says where the other lies: the word that holds a box, the word of a variable whose value is held in place
 elsewhere, or a slot that holds an address. A word that holds a box is in neither that box nor anything the box owns, so a store of a
 field leaves the words that lead to its record as they were, at every level of boxes in boxes. A word that the function itself stores an
-address of the same memory in, or a number that a `select` or a block parameter gives and that may be one, says nothing (`opt.SelfStores`). A type tells no two accesses apart, since a
+address of the same memory in, or a word that a `select` or a block parameter gives and that may be one, says nothing, and no word does in a
+function that stores such a word at an address that a `select` or a block parameter gives, or that has more than 16 of these stores
+(`opt.SelfStores`). A word that comes from constants alone by integer operations, over every edge that passes it, is a number and no
+address, as a loop's counter and its sums are; at most 16 registers, and as many edges into a block, are followed to tell (`opt.NumberSources`). A type tells no two accesses apart, since a
 raw copy and the cases of a union reach one place under several. Everything else may touch.
 
 The elimination alone asks one thing more, of the stores that it looks back past (`maxon-bin/opt/ownareas.maxon`): a store into an area of the
@@ -10421,8 +10431,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and writes the spot on a flag, a throw that the caller catches before it prints every field, a store on one arm of an `if`, or a
   store of a whole record, of new values or of a literal that reads the record it replaces; a function may run its statements in a loop of a few turns. No two values stored at a spot are one
   value but at the ends of a narrow range, and each read prints the value that the generator says it has to give beside what it
-  gave, so a read that takes another store's value prints another line. It is written to be accepted, and runs as an executable
-  as the lane runs the others. `--keep` holds that of a failed seed as `seed<N>-aliased.maxon`.
+  gave, so a read that takes another store's value prints another line. One more function reads a word of two, four or eight
+  bytes of a byte array around a store of one byte: the word's first, another of it, or one outside it. It is written to be
+  accepted, and runs as an executable as the lane runs the others. `--keep` holds that of a failed seed as
+  `seed<N>-aliased.maxon`.
 
   One seed in eight also has a program of its own (`maxon-bin/dev/fuzz/consumedrecords.maxon`), drawn from a stream of its own, of
   a record held in place that a call consumes; the standard lane's seeds have it too. The record has from one to five fields, each

@@ -254,6 +254,67 @@ test 'arm64 branch relaxation'
 	if u.asm.code.count() != size then panic("the far function is {u.asm.code.count()} bytes, and {size} were expected")
 end 'arm64 branch relaxation'
 
+// HalfAccess is where a function has an access of half a word, of the other kind than the two words beside it that it reaches.
+enum HalfAccess
+	nowhere
+	blockBefore
+	before
+	after
+	blockAfter
+end 'HalfAccess'
+
+function a64Access(mutates fn MirFunction, form Arm64Form, register target.Arm64Register, aux Imm32)
+	fn.emit(newArm64Target(form, a: arm64PhysReg(register), b: arm64PhysReg(target.Arm64Register.x0), c: noMReg, aux: aux, imm: 0))
+end 'a64Access'
+
+// a64Pair is a function whose middle block, which a branch at its end repeats where repeats, loads two words or else stores them, with an
+// access of half a word at half.
+function a64Pair(loads bool, half HalfAccess, repeats bool) returns MirFunction
+	let word = Arm64Form.ldr64Off if loads else Arm64Form.str64Off
+	let other = Arm64Form.str32Off if loads else Arm64Form.ldr32Off
+	let x3 = target.Arm64Register.x3
+	var fn = MirFunction.new("a64.pair", canThrow: false, arch: ast.TargetArch.arm64)
+	_ = fn.startBlock()
+	if half == HalfAccess.blockBefore then a64Access(fn, form: other, register: x3, aux: arm64PairWordBytes)
+	let pair = 1 as MBlockID
+	mirJump(fn, target: pair, args: MRegList.create(0))
+	_ = fn.startBlock()
+	if half == HalfAccess.before then a64Access(fn, form: other, register: x3, aux: arm64PairWordBytes)
+	a64Access(fn, form: word, register: target.Arm64Register.x1, aux: 0)
+	a64Access(fn, form: word, register: target.Arm64Register.x2, aux: arm64PairWordBytes)
+	if half == HalfAccess.after then a64Access(fn, form: other, register: x3, aux: arm64PairWordBytes)
+	if repeats then mirBranch(fn, cond: MCond.equal, target: pair, args: MRegList.create(0))
+	mirJump(fn, target: 2 as MBlockID, args: MRegList.create(0))
+	_ = fn.startBlock()
+	if half == HalfAccess.blockAfter then a64Access(fn, form: other, register: x3, aux: arm64PairWordBytes)
+	fn.emit(newArm64Target(Arm64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	fn.endBlock()
+	if repeats then (try fn.blocks.get(pair as Count) otherwise panic("a64.pair: no middle block")).loopDepth = 1
+	return fn
+end 'a64Pair'
+
+// arm64AnyPair is the bits of an ldp or stp of words at an offset but for its load bit, and arm64AnyPairMask the bits that tell one.
+let arm64AnyPair = 0xA9000000 as Count
+
+let arm64AnyPairMask = 0xFFB00000 as Count
+
+test 'two words are one ldp or stp unless an access of part of them cannot be forwarded between, in their block or a loop around it'
+	for loads in [true, false] 'loads'
+		for half in HalfAccess.allCases 'half'
+			for repeats in [true, false] 'repeats'
+				var u = CodeUnit.new()
+				var lay = BlockLayout.new(ast.TargetSystem.linux)
+				encodeArm64Function(u, fn: a64Pair(loads, half: half, repeats: repeats), instance: false, placement: CodePlacement.outsideRuntime(), lay: lay)
+				u.asm.endLabels()
+				let between = half == HalfAccess.before if loads else half == HalfAccess.after
+				let parted = between or (repeats and (half == HalfAccess.before or half == HalfAccess.after))
+				let pairs = arm64InstructionsOf(u.asm.code, mask: arm64AnyPairMask, bits: arm64AnyPair)
+				if pairs != (0 if parted else 1) then panic("loads {loads}, half a word {half.name}, in a loop {repeats}: {pairs} pairs")
+			end 'repeats'
+		end 'half'
+	end 'loads'
+end 'two words are one ldp or stp unless an access of part of them cannot be forwarded between, in their block or a loop around it'
+
 // macosTrampolineWords are clang's words for the instructions of rt.sigreturn on macOS: a frame record, the ucontext and
 // the token kept below it, the handler (x0) called with the signal (x2), the siginfo (x3) and the ucontext (x4), then
 // __sigreturn of the ucontext and the token, read back from their slot, and UC_FLAVOR (30), through its slot of __got,

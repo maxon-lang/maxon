@@ -1,9 +1,10 @@
 // The facts about a function's loops that common subexpression elimination and loop-invariant code motion read, over the
 // segments of ir.Flow: the natural loops (ir.GraphLoops), the loop each segment heads, the members of each loop in
 // reverse postorder, where each segment's last instruction that may write memory is (motion.maxon), and whether each loop
-// holds one; and the same of the instructions that may write memory outside the elements of arrays, every one but a store
-// of an element (motion.maxon, storesElement). Where the drops of registers end reads (DropReach), such a drop counts as an instruction
-// that may write memory outside the elements of arrays. Every part is linear in the segments and the instructions, or in the sum of the loops' sizes for the members.
+// holds one; the same of the instructions that may write memory outside the elements of arrays, every one but a store
+// of an element (motion.maxon, storesElement); and the plain stores of a loop that writes by a few of them alone, which a read is held
+// against one by one (writesInto). Where the drops of registers end reads (DropReach), such a drop counts as an instruction that may write
+// memory outside the elements of arrays. Every part is linear in the segments and the instructions, or in the sum of the loops' sizes for the members.
 
 // noClobber is a segment's lastClobber when no instruction of it may write memory.
 let noClobber = 0 as Count
@@ -18,6 +19,9 @@ let oneBoxPlace = 1 as Count
 let oneTaggedPlace = 2 as Count
 
 let otherWrites = 3 as Count
+
+// mostLoopStores is how many plain stores of one loop a read is held against: a loop with more may write whatever a read reads.
+let mostLoopStores = 8 as Count
 
 export type LoopFacts
 	// reach is which reads the drops of the functions' registers end.
@@ -40,13 +44,23 @@ export type LoopFacts
 	var boxPlace as ir.RegList
 	// owns is whether each loop holds an OwnAt, which may store a new array in the place boxPlace says.
 	var owns as Array with bool
+	// untold is whether each loop holds a clobber other than a plain store, or more plain stores than mostLoopStores. Of any other loop,
+	// storeFirst is the link plus 1 of one of its plain stores, or noChain: storeAt is the store of a link, and storeNext the link plus 1
+	// after it.
+	var untold as Array with bool
+	var storeCount as Array with Count
+	var storeFirst as Array with Count
+	var storeNext as Array with Count
+	var storeAt as Array with Count
+	// The self stores of the function.
+	var own as SelfStores
 	// The members of each loop, in reverse postorder.
 	export var members as table.Csr
 	var pairFrom as Array with Count
 	var pairTo as Array with Count
 
 	export static function new(reach DropReach = DropReach.endsNone) returns LoopFacts
-		return LoopFacts{reach: reach, loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), calls: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
+		return LoopFacts{reach: reach, loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), calls: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), untold: Array.create(0), storeCount: Array.create(0), storeFirst: Array.create(0), storeNext: Array.create(0), storeAt: Array.create(0), own: SelfStores.new(), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
 	end 'new'
 
 	// find finds the facts of f, whose flow is built.
@@ -67,6 +81,12 @@ export type LoopFacts
 		ir.resetFlags(calls, n: loops.loopCount())
 		table.resetCounts(boxState, n: loops.loopCount())
 		ir.resetFlags(owns, n: loops.loopCount())
+		ir.resetFlags(untold, n: loops.loopCount())
+		table.resetCounts(storeCount, n: loops.loopCount())
+		table.resetCounts(storeFirst, n: loops.loopCount())
+		storeNext.clear()
+		storeAt.clear()
+		own.find(f, defs: flow.defs)
 		boxPlace.clear()
 		for _ in 0 upto loops.loopCount() 'places'
 			boxPlace.push(ir.noReg)
@@ -92,6 +112,7 @@ export type LoopFacts
 					let before = state
 					state = mergedWrites(f, defs: flow.defs, state: before, place: place, wrote: wrote, at: at)
 					if before == noBoxWrites then place = at
+					self.noteWrite(k, plain: plainStore(f.instrAt(k)), s: s)
 					try lastClobber.set(s, value: table.successor(k)) otherwise panic("lastClobber: index out of range")
 					if not storesElement(f, defs: flow.defs, x: f.instrAt(k)) then try lastOutside.set(s, value: table.successor(k)) otherwise panic("lastOutside: index out of range")
 				end 'clobber'
@@ -106,6 +127,26 @@ export type LoopFacts
 		end 'segs'
 		self.listMembers(flow)
 	end 'find'
+
+	// noteWrite adds the clobber k, which segment s holds, to what each loop that holds s writes.
+	function noteWrite(mutates self, k Count, plain bool, s Count)
+		var l = loops.loopOfAt(s)
+		while l != ir.noLoop 'up'
+			let at = l as Count
+			// The loops around an untold one are untold too.
+			if table.itemAt(untold, at: at) then return
+			let held = table.itemAt(storeCount, at: at)
+			if plain and held < mostLoopStores 'told'
+				storeNext.push(table.itemAt(storeFirst, at: at))
+				storeAt.push(k)
+				table.setItemAt(storeFirst, at: at, value: storeAt.count())
+				table.setItemAt(storeCount, at: at, value: table.successor(held))
+			end 'told' else 'untold'
+				table.setItemAt(untold, at: at, value: true)
+			end 'untold'
+			l = loops.parentAt(at)
+		end 'up'
+	end 'noteWrite'
 
 	function listMembers(mutates self, flow ir.Flow)
 		pairFrom.clear()
@@ -170,6 +211,14 @@ export type LoopFacts
 		return try lastClobber.get(s) otherwise panic("lastClobber: index out of range")
 	end 'clobberAt'
 
+	// writesByStores is whether a loop writes memory by a few plain stores alone, so that a read is held against each of them.
+	function writesByStores() returns bool
+		for l in 0 upto loops.loopCount() 'loops'
+			if not table.itemAt(untold, at: l) and table.itemAt(storeFirst, at: l) != noChain then return true
+		end 'loops'
+		return false
+	end 'writesByStores'
+
 	// clobbersFor is whether loop l holds an instruction that may write what x, a read of f, reads. defs is where f defines
 	// each register.
 	export function clobbersFor(l Count, f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool
@@ -177,9 +226,24 @@ export type LoopFacts
 		if x.op == ir.Opcode.opLoadAt and (state == oneBoxPlace or state == oneTaggedPlace) and not table.itemAt(owns, at: l) and samePlace(f, defs: defs, a: ir.loadAtAddr(x), b: table.itemAt(boxPlace, at: l)) 'place'
 			return false
 		end 'place'
-		if readsBeyondElements(f, defs: defs, x: x) then return try clobbersOutside.get(l) otherwise panic("clobbersOutside: index out of range")
-		return try clobbers.get(l) otherwise panic("clobbers: index out of range")
+		let writes = self.clobbersOutsideAt(l) if readsBeyondElements(f, defs: defs, x: x) else try clobbers.get(l) otherwise panic("clobbers: index out of range")
+		if not writes then return false
+		let read = try spotOf(f, defs: defs, x: x) otherwise return true
+		return self.writesInto(l, f: f, defs: defs, read: read)
 	end 'clobbersFor'
+
+	// writesInto is whether a write of loop l may touch the spot read of f (mayTouch).
+	function writesInto(l Count, f ir.IrFunction, defs ir.Defs, read Spot) returns bool
+		if table.itemAt(untold, at: l) then return true
+		var link = table.itemAt(storeFirst, at: l)
+		while link != noChain 'stores'
+			let i = table.predecessor(link)
+			let written = try spotOf(f, defs: defs, x: f.instrAt(table.itemAt(storeAt, at: i))) otherwise panic("opt: a plain store of no spot")
+			if mayTouch(f, defs: defs, own: own, write: written, read: read) then return true
+			link = table.itemAt(storeNext, at: i)
+		end 'stores'
+		return false
+	end 'writesInto'
 
 	// ownedPlaceOf is the place of what loop l pushes to, an array or, where tagged, a tagged word of one, where all that l
 	// writes is the arrays of that place and the place itself, by an OwnAt; or noReg.

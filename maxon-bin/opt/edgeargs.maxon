@@ -1,0 +1,49 @@
+// EdgeArgs is what the edges of a function's terminators give the parameters of the blocks that they enter.
+type EdgeArgs
+	// By register: the block plus 1 whose parameter it is, or noDefinition, and its place among them.
+	var blockOf as Array with Count
+	var placeOf as Array with Count
+	// By edge: the block it leaves, the one it enters, and where its arguments start in f.args.
+	var leaves as Array with Count
+	var enters as Array with Count
+	var starts as Array with Count
+	// into is the edges by the block entered.
+	export var into as table.Csr
+	var edges as ir.SuccessorVisitor
+
+	static function new() returns EdgeArgs
+		return EdgeArgs{blockOf: Array.create(0), placeOf: Array.create(0), leaves: Array.create(0), enters: Array.create(0), starts: Array.create(0), into: table.Csr.new(), edges: ir.SuccessorVisitor.new()}
+	end 'new'
+
+	function find(mutates self, f ir.IrFunction)
+		f.placeParams(blockOf, placeOf: placeOf)
+		leaves.clear()
+		enters.clear()
+		starts.clear()
+		for b in 0 upto f.blocks.count() 'blocks'
+			ir.visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				leaves.push(b)
+				enters.push(ir.blockIndex(edges.outAt(e)))
+				starts.push(edges.argsStartAt(e))
+			end 'edges'
+		end 'blocks'
+		into.buildIndexes(enters, nodes: f.blocks.count())
+	end 'find'
+
+	// parameterOf gives the block whose parameter r is, and its place there.
+	function parameterOf(r ir.Reg) returns (Count, Count) throws Miss
+		let at = table.itemAt(blockOf, at: ir.regIndex(r))
+		if at == noDefinition then throw Miss.notFound
+		return (table.predecessor(at), table.itemAt(placeOf, at: ir.regIndex(r)))
+	end 'parameterOf'
+
+	// given is the register that edge gives the parameter at place of the block that it enters.
+	function given(f ir.IrFunction, edge Count, place Count) returns ir.Reg
+		return f.argAt(sum(table.itemAt(starts, at: edge), b: place))
+	end 'given'
+
+	function leftBy(edge Count) returns Count
+		return table.itemAt(leaves, at: edge)
+	end 'leftBy'
+end 'EdgeArgs'

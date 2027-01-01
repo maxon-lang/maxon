@@ -297,9 +297,11 @@ fill it.
 ### Records of Words
 
 A `type` whose every field is a scalar (an integer, a float, a `bool`, a `bits(n)` pattern, a payload-free enum, or a
-union held as its number, `bool` or enum with no box, see [Representation](/docs/language/enums-unions/#representation)) or such a record, and which
-declares no destructor, is a **record of words**. It is held in place: as a local, a parameter, a result, a field or an
-array element it allocates nothing. The compiler infers it; there is no annotation.
+union held as its number, `bool` or enum with no box in at most 8 bytes, see [Representation](/docs/language/enums-unions/#representation)) or such a
+record, and which declares no destructor, is a **record of words**. It is held in place: as a local, a parameter, a
+result, a field or an array element it allocates nothing. The compiler infers it; there is no annotation. A union held in
+two words, such as one of a `float` and a case with no payload, is not such a field: a record that has one is not a record
+of words.
 
 ```maxon
 typealias Half = int(0 to u32.max)

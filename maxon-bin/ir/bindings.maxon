@@ -1381,10 +1381,12 @@ end 'TermEdges'
 
 // replaceTerm makes t the terminator of block b of f, at the span of the one it replaces where keepSpan says so. Every pass
 // that changes a terminator does it here, so that what happens on one of its edges alone (DebugEntry.edge) goes on naming
-// that edge by its slot among the new terminator's.
+// that edge by its slot among the new terminator's, and so that no pass forgets how far its edges were threaded.
 export function replaceTerm(mutates f IrFunction, b Count, consumes t Term, edges TermEdges, keepSpan bool)
+	let passed = f.blockAt(b).term.passed as Count
 	if not f.keepsSpans 'unkept'
 		f.blockAt(b).term = t
+		notePassed(f, b: b, passed: passed)
 		return
 	end 'unkept'
 	let span = f.blockAt(b).term.span if keepSpan else t.span
@@ -1395,7 +1397,13 @@ export function replaceTerm(mutates f IrFunction, b Count, consumes t Term, edge
 		byTarget then remapEdges(f, b: b, old: f.blockAt(b).term.clone(), new: t)
 	end 'edges'
 	f.blockAt(b).term = withSpan(t, span: span)
+	notePassed(f, b: b, passed: passed)
 end 'replaceTerm'
+
+// notePassed has the terminator of block b of f say that an edge of it was threaded past passed tests, or more.
+export function notePassed(mutates f IrFunction, b Count, passed Count)
+	if passed > f.blockAt(b).term.passed as Count then f.blockAt(b).term.passed = try passed as TestsPassed otherwise panic("ir: an edge past more tests than a terminator says")
+end 'notePassed'
 
 function renameEdgeSlots(mutates f IrFunction, b Count, joined bool)
 	for i in f.edgeEntries 'entries'

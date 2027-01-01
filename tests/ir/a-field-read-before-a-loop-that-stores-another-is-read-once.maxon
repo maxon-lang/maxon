@@ -1,0 +1,75 @@
+// A loop that stores into one field of a record changes neither the word that says where the record is nor any other field, so what was
+// read of them before the loop is not read again in it, at every level of records in records. The field that the loop stores is read in it.
+// expect-ir: climbs has 1 loadat
+// expect-ir: climbs has 2 field
+// expect-ir: climbsInside has 1 loadat
+// expect-ir: climbsInside has 3 field
+// expect-ir: grows has 2 field
+
+typealias Word = bits(64)
+
+type Rec
+	export var x as Word
+	export var step as Word
+	export var name as String
+
+	static function make(x Word, step Word, consumes name String) returns Rec
+		return Rec{x: x, step: step, name: name}
+	end 'make'
+end 'Rec'
+
+type Outer
+	export var tag as Word
+	export var inner as Rec
+
+	static function make(tag Word, consumes inner Rec) returns Outer
+		return Outer{tag: tag, inner: inner}
+	end 'make'
+end 'Outer'
+
+function climbs(mutates r Rec, n Count) returns Word
+	var sum = r.step
+	for _ in 0 upto n 'each'
+		r.x = r.x + r.step
+		sum = sum xor r.x
+	end 'each'
+	// A call of itself keeps the function from being copied into main.
+	if n == 0 then return climbs(r, n: 1)
+	return sum
+end 'climbs'
+
+function climbsInside(mutates o Outer, n Count) returns Word
+	var sum = o.inner.step
+	for _ in 0 upto n 'each'
+		o.inner.x = o.inner.x + o.inner.step
+		sum = sum xor o.inner.x
+	end 'each'
+	if n == 0 then return climbsInside(o, n: 1)
+	return sum
+end 'climbsInside'
+
+// grows stores the step too, so each turn reads what the one before it left.
+function grows(mutates r Rec, n Count) returns Word
+	var sum = r.step
+	for _ in 0 upto n 'each'
+		r.step = r.step + 1
+		sum = sum + r.step
+	end 'each'
+	if n == 0 then return grows(r, n: 1)
+	return sum
+end 'grows'
+
+function main() returns ExitCode
+	var r = Rec.make(1, step: 2, name: "a record")
+	var o = Outer.make(5, inner: Rec.make(10, step: 3, name: "inside"))
+	print("{climbs(r, n: 4)} {r.x} {r.step} {r.name}\n")
+	print("{climbs(r, n: 0)} {r.x}\n")
+	print("{climbsInside(o, n: 4)} {o.inner.x} {o.inner.step} {o.tag} {o.inner.name}\n")
+	print("{grows(r, n: 3)} {r.step} {r.x}\n")
+	return 0
+end 'main'
+
+//> 10 9 2 a record
+//> 9 11
+//> 27 22 3 5 inside
+//> 14 5 11

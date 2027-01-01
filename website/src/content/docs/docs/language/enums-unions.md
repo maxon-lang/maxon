@@ -737,11 +737,9 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 
 A union with no payload is its case's number, held as an enum is. A union of two cases, one that carries a value and
 one that carries nothing, holds the value itself, with no box, where the value is a record, an array, a `String`, an
-enum, a `bool`, a `float32` or an integer of at most 4 bytes, among others, so a number of 4 bytes or fewer beside a
-case with no payload is never in a box. An integer of 8 bytes is held the same way where its lower bound is from
--2147483647 to 2147483647 and its upper bound is at most `i64.max`, and is in a box otherwise, as one of
-`int(0 to u64.max)` or of `int(i64.min to i64.max)` is. A `float` is in a box. A range that differs by target, as
-`ExitCode`'s does, counts by its bounds over every target, so the form is the same on every target.
+enum, a `bool` or a number (an integer, a float or a `bits(n)` pattern), among others, so a number beside a case with no
+payload is never in a box. A range that differs by target, as `ExitCode`'s does, counts by its bounds over every target,
+so the form is the same on every target.
 
 A pattern that no value of the type has stands for the empty case, as in `NextTask` above, so a union over
 `int(i32.min to 0)` takes 4 bytes. Where the value's bytes have no such pattern (a range that fills them, such as
@@ -750,13 +748,20 @@ the value, in twice the value's bytes and at the value's alignment: 8 bytes at a
 Only the whole range of `float32` fills its bytes: one of a narrower range has patterns outside it, NaN among them, and
 the union does not use them.
 
+A number of 8 bytes is held in one word where it is an integer whose lower bound is from -2147483647 to 2147483647 and
+whose upper bound is at most `i64.max`. Any other, such as a `float`, a `bits(64)`, an `int(0 to u64.max)` or an
+`int(i64.min to i64.max)`, is held in two words, the number and the index of the union's case, in 16 bytes at a multiple
+of 8. This holds wherever the value is: a variable, a parameter, a result, an element, a field, a tuple, a capture, a
+message or a `Map` value. A thrown one is in a box while it is thrown.
+
 Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), is one machine word: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
 and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
 holds the case and its payload: for example one with eight or more cases, one with a case of two payloads, or
-one with a payload that is a number, a `bool`, an enum, a `String`, a `Character` or another union. A case
+one whose payload is a number, a `bool`, an enum, a `String` or a `Character` beside two or more other cases, or one
+whose payload is another union. A case
 with no payload of such a union is one shared value in the program's data, so making it allocates nothing
 (a service's message union excepted, whose box is the queued message). An
 instance of a generic union is judged by its type arguments. The forms behave alike: the same ownership, the

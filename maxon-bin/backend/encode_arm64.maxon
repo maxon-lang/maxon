@@ -123,23 +123,26 @@ let noAccessOffset = -9223372036854775807 as FullRangeInt
 
 let everyAccessByte = 9223372036854775807 as FullRangeInt
 
-// noAccess ends a list of accesses through one base.
+// noAccess ends a list of accesses through one base, and is the access of an instruction that is none.
 let noAccess = 18446744073709551615 as Count
 
 // arm64NoteAccesses keeps the loads and stores of fn through a base register for arm64PairForwards, with the blocks they are
 // in, and the outermost loop around the block at each position of the layout.
 function arm64NoteAccesses(fn MirFunction, mutates lay BlockLayout)
-	lay.accessBases.clear()
-	lay.accessHead.clear()
+	lay.accessLast.clear()
+	lay.accessPrior.clear()
 	lay.accessNext.clear()
 	for _ in 0 upto firstVirtual as Count 'registers'
-		lay.accessHead.push(noAccess)
+		lay.accessLast.push(noAccess)
 	end 'registers'
 	lay.accessStores.clear()
 	lay.accessFrom.clear()
 	lay.accessTo.clear()
 	lay.accessPos.clear()
-	lay.accessAt.clear()
+	lay.accessOf.clear()
+	for _ in 0 upto fn.instrs.count() 'none'
+		lay.accessOf.push(noAccess)
+	end 'none'
 	lay.loopFrom.clear()
 	lay.loopTo.clear()
 	let positions = lay.order.count()
@@ -159,44 +162,32 @@ function arm64NoteAccesses(fn MirFunction, mutates lay BlockLayout)
 			end 'wider'
 		end 'inside'
 	end 'loops'
-	// The instructions are read where they are, each with the position of its block, which the blocks' ranges give; a block
-	// the layout leaves out holds only its jump.
-	lay.positionAt.clear()
-	for _ in 0 upto fn.instrs.count() 'unplaced'
-		lay.positionAt.push(positions)
-	end 'unplaced'
 	for pos in 0 upto positions 'placed'
-		let id = lay.order.get(pos)
-		let range = try fn.blocks.get(id as Count) otherwise panic("backend: a block past the function's")
-		for at in range.first upto range.endAt 'instrs'
-			try lay.positionAt.set(at, value: pos) otherwise panic("backend: an instruction past the function's")
+		let b = lay.orderAt(pos) as Count
+		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+			let x = fn.instrAt(k)
+			if x.kind != MKind.target or x.ref != MRef.none then continue 'instrs'
+			let bytes = arm64AccessBytes(x)
+			if (bytes == 0 and not arm64AccessIndexed(x)) or not isPhysical(x.b) then continue 'instrs'
+			let register = physicalNumber(x.b) as Count
+			let index = lay.accessPos.count()
+			let prior = table.itemAt(lay.accessLast, at: register)
+			if prior != noAccess then table.setItemAt(lay.accessNext, at: prior, value: index)
+			table.setItemAt(lay.accessLast, at: register, value: index)
+			table.setItemAt(lay.accessOf, at: k, value: index)
+			lay.accessPrior.push(prior)
+			lay.accessNext.push(noAccess)
+			lay.accessStores.push(writesMemory(x.form))
+			lay.accessPos.push(pos)
+			if bytes > 0 'offset'
+				lay.accessFrom.push(x.aux as FullRangeInt)
+				lay.accessTo.push(try (x.aux as FullRangeInt) + (try bytes as FullRangeInt otherwise panic("backend: an access wider than a vector")) otherwise panic("backend: an access's offset past the words"))
+			end 'offset' else 'indexed'
+				lay.accessFrom.push(noAccessOffset)
+				lay.accessTo.push(everyAccessByte)
+			end 'indexed'
 		end 'instrs'
 	end 'placed'
-	var k = 0 as Count
-	for x in fn.instrs 'instrs'
-		let pos = try lay.positionAt.get(k) otherwise panic("backend: an instruction past the function's")
-		let at = k
-		k = table.successor(k)
-		if x.kind != MKind.target or x.ref != MRef.none or pos >= positions then continue 'instrs'
-		let bytes = arm64AccessBytes(x)
-		if bytes == 0 and not arm64AccessIndexed(x) then continue 'instrs'
-		if not isPhysical(x.b) then continue 'instrs'
-		let register = physicalNumber(x.b) as Count
-		let index = lay.accessBases.count()
-		lay.accessNext.push(try lay.accessHead.get(register) otherwise panic("backend: a register past the register file"))
-		try lay.accessHead.set(register, value: index) otherwise panic("backend: a register past the register file")
-		lay.accessBases.push(x.b)
-		lay.accessStores.push(writesMemory(x.form))
-		lay.accessPos.push(pos)
-		lay.accessAt.push(at)
-		if bytes > 0 'offset'
-			lay.accessFrom.push(x.aux as FullRangeInt)
-			lay.accessTo.push(try (x.aux as FullRangeInt) + (try bytes as FullRangeInt otherwise panic("backend: an access wider than a vector")) otherwise panic("backend: an access's offset past the words"))
-		end 'offset' else 'indexed'
-			lay.accessFrom.push(noAccessOffset)
-			lay.accessTo.push(everyAccessByte)
-		end 'indexed'
-	end 'instrs'
 end 'arm64NoteAccesses'
 
 // arm64PairForwards is whether two word loads or stores that arm64Pairs would make one ldp or stp, the first of them
@@ -209,29 +200,35 @@ end 'arm64NoteAccesses'
 // side of the pair, is not.
 function arm64PairForwards(lay BlockLayout, first MInstr, next MInstr, at Count) returns bool
 	let loads = arm64WordLoad(first)
-	let base = first.b
-	let low = (first.aux if first.aux < next.aux else next.aux) as FullRangeInt
-	let high = low + target.arm64PairBytes
+	if not isPhysical(first.b) then return true
+	let low = first.aux if first.aux < next.aux else next.aux
 	let here = lay.encodingPos
-	let from = try lay.loopFrom.get(here) otherwise panic("backend: a position past the layout")
-	let to = try lay.loopTo.get(here) otherwise panic("backend: a position past the layout")
-	if not isPhysical(base) then return true
-	var i = try lay.accessHead.get(physicalNumber(base) as Count) otherwise panic("backend: a register past the register file")
-	while i != noAccess 'accesses'
-		let this = i
-		i = try lay.accessNext.get(this) otherwise panic("backend: an access past its list")
-		// The other kind of access is the one that cannot forward to or from the pair: a store before an ldp, a load after an stp.
-		if (try lay.accessStores.get(this) otherwise panic("backend: an access past its list")) != loads then continue
-		let reachFrom = try lay.accessFrom.get(this) otherwise panic("backend: an access past its list")
-		let reachTo = try lay.accessTo.get(this) otherwise panic("backend: an access past its list")
-		if reachFrom >= high or reachTo <= low or (reachFrom == low and reachTo == high) then continue
-		let pos = try lay.accessPos.get(this) otherwise panic("backend: an access past its list")
-		let k = try lay.accessAt.get(this) otherwise panic("backend: an access past its list")
-		if pos == here and ((loads and k < at) or (not loads and k > table.successor(at))) then return false
-		if to > from and pos >= from and pos < to then return false
-	end 'accesses'
-	return true
+	let from = table.itemAt(lay.loopFrom, at: here)
+	let to = table.itemAt(lay.loopTo, at: here)
+	let repeats = to > from
+	let past = to if repeats else table.successor(here)
+	let own = table.itemAt(lay.accessOf, at: at)
+	// The other kind of access is the one that cannot forward to or from the pair: a store before an ldp, a load after an stp.
+	if (loads or repeats) and arm64Reached(lay, along: lay.accessPrior, own: own, from: from, past: past, stores: loads, low: low) then return false
+	return not ((not loads or repeats) and arm64Reached(lay, along: lay.accessNext, own: own, from: from, past: past, stores: loads, low: low))
 end 'arm64PairForwards'
+
+// arm64Reached is whether a store, or a load where not stores, that is no access of the pair's two words as one reaches one of them, which
+// are at low: of the accesses that follow own along a list of those through one base, as far as the positions from from up to past.
+function arm64Reached(lay BlockLayout, along project.CountList, own Count, from Count, past Count, stores bool, low Imm32) returns bool
+	let first = low as FullRangeInt
+	let high = first + target.arm64PairBytes
+	var i = table.itemAt(along, at: own)
+	while i != noAccess 'accesses'
+		let pos = table.itemAt(lay.accessPos, at: i)
+		if pos < from or pos >= past then return false
+		let reachFrom = try lay.accessFrom.get(i) otherwise panic("backend: an access past its list")
+		let reachTo = try lay.accessTo.get(i) otherwise panic("backend: an access past its list")
+		if table.itemAt(lay.accessStores, at: i) == stores and reachFrom < high and reachTo > first and not (reachFrom == first and reachTo == high) then return true
+		i = table.itemAt(along, at: i)
+	end 'accesses'
+	return false
+end 'arm64Reached'
 
 // arm64EncodePair writes the ldp or stp of x and next, which arm64Pairs holds to be one, with the register of the lower
 // word first.

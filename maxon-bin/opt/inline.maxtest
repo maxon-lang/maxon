@@ -53,6 +53,26 @@ function emitCalls(mutates b ir.Builder, block ir.BlockID, callees ast.FuncIDLis
 	end 'calls'
 end 'emitCalls'
 
+// spliceCalls puts a copy of callee in place of each call of f, which all call it.
+function spliceCalls(mutates f ir.IrFunction, callee ir.IrFunction)
+	var inliner = Inliner.new()
+	inliner.splicer.begin(f)
+	for b in 0 upto inliner.splicer.ownBlocks 'blocks'
+		let term = f.blockAt(b).term.clone()
+		inliner.splicer.startOwn(f, b: b)
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if f.instrAt(k).op != ir.Opcode.opCall 'kept'
+				inliner.splicer.push(f.instrAt(k).clone(), span: ir.noSpan)
+				continue 'instrs'
+			end 'kept'
+			let call = f.instrAt(k).clone()
+			inliner.splice(f, call: call, callee: callee, span: ir.noSpan)
+		end 'instrs'
+		inliner.splicer.endBlock(f, t: term)
+	end 'blocks'
+	inliner.splicer.finish(f)
+end 'spliceCalls'
+
 // branchingCaller is the function of handle decl whose branch leads to a block that calls each of callees and then, where
 // loops says so, goes back to the branch, a loop, and otherwise ends in a trap, as the exit door calls its hooks before the
 // end of the process.

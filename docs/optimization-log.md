@@ -3794,7 +3794,8 @@ too few registers for (E5001). Picoseconds a turn, the smallest of three runs, w
 | 18 | 6227 | 7287 | 17% slower | 0, 0 | 18, 27 |
 | 24 | 8188 | 11545 | 41% slower | 0, 0 | 24, 39 |
 
-The remedy, to read a value that found no register again from its own place, is maxon#1253.
+The result of the reads that leave a loop (below) takes this loss back from L = 12 up. The remedy for the rest, to read a value that found no register again from its own place,
+is maxon#1253.
 
 ### Result — 2027-01-01, the size of a loop of a few rounds refuses no program (#1249)
 
@@ -3861,3 +3862,121 @@ The division gains by its 32-bit form, which needs the proof (#1243). The two tw
 **In the IR of `maxon-bin/`.** The first landing removed 1,362 of 32,245 bounds tests. The landing of the other checks reads on one tree of sources, 76800f32 / with it: checked arithmetic 29,904 / 20,377, guards 20,541 / 15,326, bounds tests 41,274 / 41,534. (The message of ea46180f says 12,400 of 78,500 checked operations: that count took in other checks than arithmetic.) The last, which moved elimination's rules, reads likewise, ea46180f / with it: bounds tests 42,163 / 42,041, checked arithmetic 20,501 / 20,451, guards 15,210 / 15,209. 26 bounds tests more are in functions that now copy a callee grown small enough and 148 fewer in the others, and no function has more tests than its new copies bring. A count of bounds tests over the whole task on one tree says nothing: other changes in between expand calls into tests.
 
 **Cost.** The rise of a value is bounded, so the analysis is linear in the function, and it is not asked of a function with no question that it may answer. Building `apps/maxgrep` by callgrind, one thread and a pinned hash seed, takes 48.17 billion instructions, against 48.15 billion with the compiler before the last landing (ea46180f). Measured as the task went, with the work of others in the figures: 49.1 billion before 38f075a7, 47.4 billion at 76800f32, 47.2 billion once the rules had moved.
+
+### Result — 2027-01-01, a read leaves a loop that stores only what it does not read (#947)
+
+Loop-invariant code motion left every read of a box in a loop that stored into any. It now holds a read against each plain store of the loop,
+at most 8 of them, by the rule that common subexpression elimination looks back past a store by (`opt.mayTouch`): the word that says where a
+record lies, and each field that the loop does not store, is read once before the loop. The motion tells a store from a read by the registers
+that their addresses come from, so a function with such a loop has its common subexpressions merged once more, ahead of the motion.
+
+Cycles of the programs of the result of the loads that a store answers (above), after against before, on arm64-macos with a load of 16 to 21, the best of 3 pairs. Every
+program printed the same.
+
+| Loop | Record | Cycles | Instructions |
+|---|---|---|---|
+| a field stored twice | boxed, lent | 0.86 | 0.88 |
+| the same | of words, lent | 0.81 | 0.88 |
+| the same | of words, in the frame | 0.61 | 0.78 |
+| the same | boxed, held in a register | 0.58 | 0.78 |
+| x, y and x stored and read in a chain | boxed, lent | 0.83 | 0.92 |
+| the same | of words, lent | 0.87 | 0.92 |
+| the same | of words, in the frame | 0.75 | 0.85 |
+| the same | a record in another's field, boxed | 0.77 | 0.85 |
+| a field stored, read back, the turns independent | boxed, lent | 0.96 | 0.86 |
+| a field stored, read back, the next turn on it | boxed, lent | 1.00 | 0.88 |
+| the same | a record in another's field, boxed | 1.00 | 0.78 |
+| a store on one arm of a branch | boxed, lent | 1.00 | 0.87 |
+
+The store on one arm of a branch loses: in two rounds of seven pairs on a later base it took 1.11 to 1.17 times the cycles by the median. Its
+loop is the one before without two loads of the record's address, and it waits in each turn for the word that the store passes to the read
+behind it. Both loops in assembly on arm64-macos, cycles a turn, the best of 5 or 7:
+
+| The store | Before | After | After, a `nop` for each load that went | The stored word taken from its register |
+|---|---|---|---|---|
+| in every second turn | 4.3 | 5.0 | 4.3 | 3.0 |
+| in every turn | 7.6 | 8.3 | 7.0 | 3.0 |
+| in no turn | 2.0 | 2.0 | | 2.0 |
+| in a random half of the turns | 13.4 | 13.4 | | 13.5 |
+
+So the loads did nothing but keep the read two instructions further from the store, which this processor passes the word over faster. Where the
+loop lies is not the cause: with its head moved by 0 to 28 bytes the loop before takes 4.3 in seven places of eight and 4.9 in one, the
+loop after 5.0 in seven and 4.6 in one.
+
+A loop whose turns wait for each other through a stored field takes as long as that chain, so it loses instructions and no time. A function
+that stores the numbers its loops carry round, counters and sums, more than 16 times keeps the reads: a word that a block parameter gives may be
+an address, and no more such stores are looked at (`opt.SelfStores`). A later result (a loop's counter is no address) takes the counters out of them.
+
+**Loops with more live values than registers.** A read that moved holds a register for the whole loop, or a slot of the frame that is stored
+once before it and loaded in it. The loops that read L fields, store another and read the L again, holding 8 values of their own, take
+1.01 (L = 8), 0.98 (12), 0.96 (16) and 0.92 (24) times the cycles on arm64-macos, and with 16 values of their own and L = 16 0.97. On x64 the
+loop keeps no store to the frame. One turn, counted in the cross-compiled code of `run`, before and after:
+
+| L | Frame stores | Frame loads | Record loads | Instructions |
+|---|---|---|---|---|
+| 8 | 8, 0 | 8, 14 | 9, 0 | 68, 57 |
+| 12 | 12, 0 | 15, 23 | 13, 0 | 99, 78 |
+| 16 | 16, 0 | 23, 31 | 17, 0 | 131, 98 |
+| 24 | 24, 0 | 39, 47 | 25, 0 | 195, 138 |
+
+Timed on x64 Windows (Ryzen 7 5800X), picoseconds a turn, the best of 3, before the result of the loads that a store answers, with it, and with this one: from
+L = 12 up the loops are 2 to 5% faster than before both, and L = 8 stays 7% slower.
+
+| L | Before both | That result | This one |
+|---|---|---|---|
+| 8 | 3081 | 3817 | 3305 |
+| 12 | 4129 | 4581 | 4059 |
+| 16 | 5182 | 6375 | 4935 |
+| 18 | 5848 | 7252 | 5616 |
+| 24 | 8215 | 11877 | 7867 |
+
+**The self compile** (the same sources by the compiler before and after, 3 pairs, a load of 22): 0.4% more processor time and instructions, 0.7%
+more peak memory (within the noise). Most of it is the merge ahead of the motion.
+
+**A function of thousands of accesses on one root** (without debug info, thousand million instructions, start of the compiler included): n stores
+and n reads in one loop, for n of 1,000, 2,000, 4,000 and 8,000, cost 10.60, 10.93, 11.55 and 12.81 against 10.59, 10.91, 11.54 and 12.78
+before; in n / 8 loops of 8 each, 10.67, 11.07, 11.87 and 13.49 against 10.66, 11.03, 11.79 and 13.30. The reads that left such loops are loads
+of adjacent words, and the arm64 encoder held each pair of them against every access of the function through the same base. It now looks no
+further than the block of the pair and the outermost loop around it: 32,000 stores in 4,000 loops cost 23.6 thousand million instructions instead of
+50.3, with the same code.
+
+### Result — 2027-01-01, an edge is threaded past at most 32 tests (#947)
+
+In a row of loops over one count, the branch that leaves one loop knows that no later one runs a round, so jump threading took it past all
+of them, and each `for` it went past left the place of its statement on the edge for the debugger. The places grew with the square of
+the loops, up to the 256 tests that eight rounds of doubling reach. An edge now goes past 32 tests, in all runs of the pass together, and
+runs the one after them, whose own row a breakpoint stops on.
+
+n loops `for _ in 0 upto turns` in one function, with debug info, on arm64-macos; the instructions are of the whole compile, of which the start of the
+compiler is about 13.7 thousand million:
+
+| n | Lines and places of the program | | Sidecar, bytes | | Instructions, thousand million | |
+|---|---|---|---|---|---|---|
+| | before | after | before | after | before | after |
+| 250 | 32,597 | 8,727 | 2,083,808 | 1,033,528 | 15.59 | 14.49 |
+| 500 | 97,530 | 17,675 | 4,932,904 | 1,419,284 | 20.13 | 14.97 |
+| 1,000 | 226,530 | 34,675 | 10,566,906 | 2,125,286 | 29.10 | 15.74 |
+
+A run past such a row executes one test in 33 where it executed none. Of the 48,522 functions of the compiler 11 change, by a few tests
+in rows that lowered matches and inlined predicates leave; its executable keeps its size and its self compile its instructions within the
+noise (0.6% between runs).
+
+### Result — 2027-01-01, a loop's counter and its sums are no address (#947)
+
+A word that a block parameter gives was taken for a possible address, so each store of a loop's counter or sum was one of the 16 self stores
+of a function that are looked at, and a function with more kept every read of a holder in its loops. A word that comes from constants alone by
+integer operations, over every edge, is now a number (`opt.NumberSources`).
+
+n loops in one function, each storing its counter in one field and a sum in another and reading a third, 1.8 thousand million turns in all, on
+arm64-macos, the best of 3, a load of 45 to 53:
+
+| Record | n | Cycles, million | | Instructions, million | |
+|---|---|---|---|---|---|
+| | | before | after | before | after |
+| of words | 1 and 8 | 1,851, 1,847 | the same code | 9,063, 9,074 | the same code |
+| of words | 9 | 4,738 | 1,848 | 18,163 | 9,067 |
+| boxed | 1 and 8 | 1,846, 1,853 | the same code | 9,064, 9,059 | the same code |
+| boxed | 9 | 4,547 | 1,858 | 18,097 | 9,046 |
+
+None of the 63 loops that the results above were surveyed by changes, nor any function of the compiler, as none has 17 such stores. The
+self compile takes 274.7 thousand million instructions against 274.8, and a function of 1,000 such loops 15.59 against 15.48.

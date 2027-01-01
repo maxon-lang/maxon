@@ -99,7 +99,6 @@ export type Cse
 	var calm as Count
 	var calms as Count
 	var calmExit as Array with Count
-	var own as SelfStores
 	// The register each register is read as, and whether any is read as another.
 	var repl as ir.RegList
 	var replaced as bool
@@ -145,7 +144,7 @@ export type Cse
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Cse
-		return Cse{arch: arch, decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, parent: Array.create(0), madeBy: Array.create(0), calm: 0, calms: 0, calmExit: Array.create(0), own: SelfStores.new(), repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotCalm: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), writesKnown: false, knownTerms: Array.create(0), knownStarts: Array.create(0), knownRegs: ir.RegList.create(0), knownWords: ir.WordList.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp)}
+		return Cse{arch: arch, decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, parent: Array.create(0), madeBy: Array.create(0), calm: 0, calms: 0, calmExit: Array.create(0), repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotCalm: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), writesKnown: false, knownTerms: Array.create(0), knownStarts: Array.create(0), knownRegs: ir.RegList.create(0), knownWords: ir.WordList.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
@@ -153,7 +152,6 @@ export type Cse
 	export function eliminate(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts, writes bool)
 		writesKnown = writes
 		self.version(analysis, facts: facts)
-		own.find(f, defs: analysis.flow.defs)
 		self.startTable(f)
 		repl.clear()
 		for r in 0 upto f.regs.count() 'regs'
@@ -547,7 +545,7 @@ export type Cse
 					computation gives (false, false)
 					memory(spot, _) gives (true, spot.beyondElements(f, defs: analysis.flow.defs))
 				end 'reading'
-				let goes = byStore and self.storesBack(f, k: k, reading: reading, v: w if beyond else v, analysis: analysis)
+				let goes = byStore and self.storesBack(f, k: k, reading: reading, v: w if beyond else v, analysis: analysis, facts: facts)
 				let made = noStore if goes else table.successor(k)
 				let isLinked = byStore or opAt(f, k: k) == ir.Opcode.opDrop
 				let isLast = table.successor(k) == last
@@ -580,7 +578,7 @@ export type Cse
 				// A vector cannot cross a call (E5900), so tie it to the clobber version.
 				seen = v
 			end 'vectorVersion'
-			let earlier = self.lookup(f, x: f.instrAt(k), reading: reading, v: seen, analysis: analysis)
+			let earlier = self.lookup(f, x: f.instrAt(k), reading: reading, v: seen, analysis: analysis, facts: facts)
 			if earlier != noEntry 'redundant'
 				let from = table.predecessor(earlier)
 				let into = table.predecessor(table.itemAt(slotInstr, at: from))
@@ -779,7 +777,7 @@ export type Cse
 		probe.flags = x.flags
 		probe.a = x.b if swapped else x.a
 		probe.b = x.a if swapped else x.b
-		let earlier = self.lookup(f, x: probe, reading: Reading.computation, v: noVersion, analysis: analysis)
+		let earlier = self.lookupAt(f, x: probe, reading: Reading.computation, v: noVersion, analysis: analysis)
 		if earlier == noEntry then return Decided.unknown
 		let k = table.predecessor(table.itemAt(slotInstr, at: table.predecessor(earlier)))
 		let said = table.itemAt(known, at: ir.regIndex(f.instrAt(k).dst))
@@ -815,10 +813,10 @@ export type Cse
 	// storesBack is whether the instruction k, a plain store found by reading that changes memory at version v, stores the number that
 	// its spot holds: what a read of the spot gave, as a call gives back a word that it did not change (ir.WordPlan), or what was stored
 	// there. Atomic, release and raw stores are operations of their own, and stay.
-	function storesBack(f ir.IrFunction, k Count, reading Reading, v Count, analysis Analysis) returns bool
+	function storesBack(f ir.IrFunction, k Count, reading Reading, v Count, analysis Analysis, facts LoopFacts) returns bool
 		let stored = storedValue(f.instrAt(k))
 		if f.kindAt(stored) != ir.IrKind.kindScalar then return false
-		let found = self.lookup(f, x: f.instrAt(k), reading: reading, v: v, analysis: analysis)
+		let found = self.lookup(f, x: f.instrAt(k), reading: reading, v: v, analysis: analysis, facts: facts)
 		if found == noEntry then return false
 		let from = table.predecessor(found)
 		return table.itemAt(slotCalm, at: from) == calm and spotWord(f.instrAt(table.predecessor(table.itemAt(slotInstr, at: from)))) == stored
@@ -826,23 +824,23 @@ export type Cse
 
 	// lookup is the slot plus 1 of the table's instruction that gives what x, found by reading, gives of memory at version v, or noEntry:
 	// one that saw or made that version, or an earlier one that only stores and drops which leave the spot alone lie between.
-	function lookup(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis) returns Count
+	function lookup(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis, facts LoopFacts) returns Count
 		var at = v
 		for _ in 0 to farthestLook 'back'
 			let found = self.lookupAt(f, x: x, reading: reading, v: at, analysis: analysis)
-			if found != noEntry or not self.leaves(f, x: x, reading: reading, v: at, analysis: analysis) then return found
+			if found != noEntry or not self.leaves(f, x: x, reading: reading, v: at, analysis: analysis, facts: facts) then return found
 			at = table.itemAt(parent, at: at)
 		end 'back'
 		return noEntry
 	end 'lookup'
 
 	// leaves is whether what x, found by reading, reads of memory at version v is what it reads at the version's parent.
-	function leaves(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis) returns bool
+	function leaves(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis, facts LoopFacts) returns bool
 		if v == noVersion or table.itemAt(parent, at: v) == noVersion then return false
 		let made = table.itemAt(madeBy, at: v)
 		return match reading 'reading'
 			computation gives self.leavesBox(f, x: x, made: made, analysis: analysis)
-			memory(spot, _) gives self.madeApart(f, made: made, x: x, spot: spot, analysis: analysis)
+			memory(spot, _) gives self.madeApart(f, made: made, x: x, spot: spot, analysis: analysis, facts: facts)
 		end 'reading'
 	end 'leaves'
 
@@ -856,11 +854,11 @@ export type Cse
 	end 'leavesBox'
 
 	// madeApart is whether made, the store or the drop plus 1 that made a version, or noStore, leaves spot, which x reads or writes, alone.
-	function madeApart(f ir.IrFunction, made Count, x ir.Instr, spot Spot, analysis Analysis) returns bool
+	function madeApart(f ir.IrFunction, made Count, x ir.Instr, spot Spot, analysis Analysis, facts LoopFacts) returns bool
 		if made == noStore then return true
 		if isDrop(f, made: made) then return not mayBeFreed(f, defs: analysis.flow.defs, read: x, place: spot)
 		let written = self.writtenBy(f, made: made, analysis: analysis)
-		return not mayTouch(f, defs: analysis.flow.defs, own: own, write: written, read: spot) or apartInOwnArea(f, defs: analysis.flow.defs, write: written, read: spot)
+		return not mayTouch(f, defs: analysis.flow.defs, own: facts.own, write: written, read: spot) or apartInOwnArea(f, defs: analysis.flow.defs, write: written, read: spot)
 	end 'madeApart'
 
 	function writtenBy(f ir.IrFunction, made Count, analysis Analysis) returns Spot

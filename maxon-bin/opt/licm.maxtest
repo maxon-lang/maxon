@@ -764,15 +764,174 @@ test 'a division stays under the branch that proves its operands, and leaves its
 	end 'proofs'
 end 'a division stays under the branch that proves its operands, and leaves its loop only behind a guard that does'
 
+// The loop writes by the drop alone, or stores another field of the box before it.
 test 'a read of a box leaves a loop that drops the box only where drops end no reads'
 	for reach in DropReach.allCases 'reaches'
-		var p = ir.irProject()
-		var (c, box, _, i) = loopOverParams(p, form: ir.RegForm.managed, reach: reach)
-		let body = c.block(writesBody)
-		let read = c.bp.b.f.newReg(ir.IrKind.kindScalar)
-		c.bp.b.emit(body, i: ir.newLoadField(read, obj: box, offset: 8, place: ir.rawAccess()))
-		let ty = c.bp.b.typed(ir.partTypeNamed(p, name: "ref"))
-		c.bp.b.emit(body, i: ir.newDrop(box, ty: ty, shell: false))
-		_ = finishAndExpectInLoop(p, c: c, i: i, result: read, op: ir.Opcode.opLoadField, want: 1 if reach == DropReach.endsFreed else 0, label: reach.name)
+		for stores in [false, true] 'stores'
+			var p = ir.irProject()
+			var (c, box, _, i) = loopOverParams(p, form: ir.RegForm.managed, reach: reach)
+			let body = c.block(writesBody)
+			let read = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+			c.bp.b.emit(body, i: ir.newLoadField(read, obj: box, offset: 8, place: ir.rawAccess()))
+			if stores then c.bp.b.emit(body, i: ir.newStoreField(box, offset: 16, src: c.ten, borrow: false, place: ir.rawAccess()))
+			let ty = c.bp.b.typed(ir.partTypeNamed(p, name: "ref"))
+			c.bp.b.emit(body, i: ir.newDrop(box, ty: ty, shell: false))
+			_ = finishAndExpectInLoop(p, c: c, i: i, result: read, op: ir.Opcode.opLoadField, want: 1 if reach == DropReach.endsFreed else 0, label: "{reach.name}, a store {stores}")
+		end 'stores'
 	end 'reaches'
 end 'a read of a box leaves a loop that drops the box only where drops end no reads'
+
+// turning starts a loop: what follows in the entry of s is its header, which it gives.
+function turning(mutates s TwoWords) returns ir.BlockID
+	let turn = s.b.block()
+	s.b.jumpTo(s.entry, target: turn, args: ir.RegList.create(0))
+	s.entry = turn
+	return turn
+end 'turning'
+
+// turnsBack ends the entry of s in a branch back to the loop's header turn with args, or on to a new block, which is the entry of s from then on.
+function turnsBack(mutates s TwoWords, turn ir.BlockID, args ir.RegList = ir.RegList.create(0))
+	// A branch on s.y itself would say what it is behind the loop.
+	let more = fieldRead(s, offset: 16)
+	let after = s.b.block()
+	s.b.branchWith(s.entry, cond: more, ifTrue: turn, trueArgs: args, ifFalse: after, falseArgs: ir.RegList.create(0))
+	s.entry = after
+end 'turnsBack'
+
+// loopsHoisted ends s in a return and gives its function, whose loops the pass has run on.
+function loopsHoisted(consumes s TwoWords) returns ir.IrFunction
+	var ending = s
+	ending.b.b.terminate(ending.entry, t: ir.newRet(ending.y))
+	var (f, analysis, facts) = loopsFound(ending.b)
+	var licm = Licm.new(ast.TargetArch.x64)
+	_ = licm.hoist(f, analysis: analysis, facts: facts)
+	return f
+end 'loopsHoisted'
+
+// expectStays holds the read r of f to being in block at still, or to having left it.
+function expectStays(label String, f ir.IrFunction, r ir.Reg, at ir.BlockID, stays bool)
+	let (block, _) = definingPlace(f, r: r)
+	if (block == ir.blockIndex(at)) != stays then panic("{label}: the read is in block {block}, the loop's is {ir.blockIndex(at)}")
+end 'expectStays'
+
+// TurnWrite is what a loop writes besides reading the first field of the box s.x.
+enum TurnWrite
+	otherField
+	// otherFields is as many stores of other fields as a read is held against, and oneMore a further one.
+	otherFields
+	oneMore
+	sameField
+	// sameThenOther stores the field that is read before another one.
+	sameThenOther
+	otherAddress
+	rawOtherField
+	called
+end 'TurnWrite'
+
+// storesRawField stores s.y as raw memory offset bytes into the box s.x, in the entry of s.
+function storesRawField(mutates s TwoWords, offset Count)
+	let address = fieldAddress(s, block: s.entry, obj: s.x, offset: offset)
+	s.b.b.emit(s.entry, i: ir.newStoreRaw(address, src: s.y, width: ir.RawWidth.width64))
+end 'storesRawField'
+
+function sameFieldThenOther(mutates s TwoWords)
+	fieldWrite(s, offset: 0, src: s.y)
+	fieldWrite(s, offset: 8, src: s.y)
+end 'sameFieldThenOther'
+
+// writesInTurn writes in the entry of s, and is whether what it writes leaves the first field of s.x alone, as the pass can tell.
+function writesInTurn(mutates s TwoWords, write TurnWrite) returns bool
+	match write 'write'
+		otherField then fieldWrite(s, offset: 8, src: s.y)
+		otherFields then fieldsWrite(s, count: mostLoopStores, src: s.y)
+		oneMore then fieldsWrite(s, count: table.successor(mostLoopStores), src: s.y)
+		sameField then fieldWrite(s, offset: 0, src: s.y)
+		sameThenOther then sameFieldThenOther(s)
+		otherAddress then storesThrough(s, address: s.y, src: s.y)
+		rawOtherField then storesRawField(s, offset: 8)
+		called then emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(s.x))
+	end 'write'
+	return write == TurnWrite.otherField or write == TurnWrite.otherFields
+end 'writesInTurn'
+
+test 'a read leaves a loop whose stores all leave its bytes alone'
+	var p = ir.irProject()
+	for write in TurnWrite.allCases 'writes'
+		var s = TwoWords.start(p)
+		let turn = turning(s)
+		let read = fieldRead(s, offset: 0)
+		// Which word of the box a length is no access says.
+		let length = lengthRead(s)
+		let leaves = writesInTurn(s, write: write)
+		turnsBack(s, turn: turn)
+		let f = loopsHoisted(s)
+		expectStays(write.name, f: f, r: read, at: turn, stays: not leaves)
+		expectStays("{write.name}, a length", f: f, r: length, at: turn, stays: true)
+	end 'writes'
+end 'a read leaves a loop whose stores all leave its bytes alone'
+
+test 'a read stays in each loop that a store of an inner loop changes it in, and leaves the inner loop beside the store'
+	var p = ir.irProject()
+	for write in [TurnWrite.otherField, TurnWrite.sameField, TurnWrite.oneMore] 'writes'
+		for storesInside in [true, false] 'storesInside'
+			var s = TwoWords.start(p)
+			let outer = turning(s)
+			let before = fieldRead(s, offset: 0)
+			if not storesInside then _ = writesInTurn(s, write: write)
+			let inner = turning(s)
+			let within = fieldRead(s, offset: 0)
+			if storesInside then _ = writesInTurn(s, write: write)
+			turnsBack(s, turn: inner)
+			turnsBack(s, turn: outer)
+			let f = loopsHoisted(s)
+			let label = "{write.name}, in the inner loop {storesInside}"
+			let changes = write != TurnWrite.otherField
+			expectStays(label, f: f, r: before, at: outer, stays: changes)
+			expectStays(label, f: f, r: within, at: inner, stays: changes and storesInside)
+		end 'storesInside'
+	end 'writes'
+end 'a read stays in each loop that a store of an inner loop changes it in, and leaves the inner loop beside the store'
+
+test 'the word that says where a value lies is read before a loop that stores into the value, unless a word there may be its own address'
+	var p = ir.irProject()
+	for by in Holder.allCases 'by'
+		for ownAddress in [true, false] 'ownAddress'
+			var s = TwoWords.start(p)
+			let slot = lentSlot(s, by: by)
+			if ownAddress 'itself'
+				let own = slotAddress(s, slot: slot) if by == Holder.area or by == Holder.ownBox else s.x
+				storesThrough(s, address: own, src: own)
+			end 'itself'
+			let turn = turning(s)
+			let holder = readsHolder(s, p: p, by: by, slot: slot)
+			let other = loadsField(s, block: s.entry, obj: holder, offset: 0)
+			let stored = loadsField(s, block: s.entry, obj: holder, offset: 8)
+			storesField(s, block: s.entry, obj: holder, offset: 8, src: s.y)
+			turnsBack(s, turn: turn)
+			let f = loopsHoisted(s)
+			let label = "{by.name}, its own address {ownAddress}"
+			// A box is no slot, whatever a slot holds.
+			let stays = ownAddress and by != Holder.ownBox
+			expectStays(label, f: f, r: holder, at: turn, stays: stays)
+			expectStays(label, f: f, r: other, at: turn, stays: stays)
+			expectStays(label, f: f, r: stored, at: turn, stays: true)
+		end 'ownAddress'
+	end 'by'
+end 'the word that says where a value lies is read before a loop that stores into the value, unless a word there may be its own address'
+
+// A turn that goes the other way may be the only one, and then the read never ran.
+test 'a read of a box on one arm of a loop that stores beside it stays there'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let turn = turning(s)
+	fieldWrite(s, offset: 8, src: s.y)
+	let arm = s.b.block()
+	let latch = s.b.block()
+	s.b.branchWith(turn, cond: s.y, ifTrue: arm, trueArgs: ir.RegList.create(0), ifFalse: latch, falseArgs: ir.RegList.create(0))
+	let read = loadsField(s, block: arm, obj: s.x, offset: 0)
+	s.b.jumpTo(arm, target: latch, args: ir.RegList.create(0))
+	s.entry = latch
+	turnsBack(s, turn: turn)
+	let f = loopsHoisted(s)
+	expectStays("on an arm", f: f, r: read, at: arm, stays: true)
+end 'a read of a box on one arm of a loop that stores beside it stays there'

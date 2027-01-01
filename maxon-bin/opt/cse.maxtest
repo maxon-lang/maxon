@@ -668,16 +668,6 @@ function interposes(mutates s TwoWords, first ir.Reg, between Interposed)
 	s.b.b.emit(s.entry, i: other)
 end 'interposes'
 
-// writesFieldsPast stores count words in the box s.x past its first.
-function writesFieldsPast(mutates s TwoWords, count Count)
-	let word = s.y
-	var at = 0 as Count
-	for _ in 0 upto count 'stores'
-		at = sum(at, b: 8)
-		fieldWrite(s, offset: at, src: word)
-	end 'stores'
-end 'writesFieldsPast'
-
 // returnsReads ends block with the return of the sum of left and right, which it gives.
 function returnsReads(mutates s TwoWords, block ir.BlockID, left ir.Reg, right ir.Reg) returns ir.Reg
 	let sum = s.b.bin(block, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
@@ -717,6 +707,13 @@ function fieldWrite(mutates s TwoWords, offset Count, src ir.Reg, at ir.Placed =
 	let (entry, x) = (s.entry, s.x)
 	storesField(s, block: entry, obj: x, offset: offset, src: src, at: at)
 end 'fieldWrite'
+
+// fieldsWrite stores src in count fields of the box s.x, from the second on.
+function fieldsWrite(mutates s TwoWords, count Count, src ir.Reg)
+	for i in 0 upto count 'stores'
+		fieldWrite(s, offset: try table.successor(i) * ir.wordBytes otherwise panic("an offset past memory"), src: src)
+	end 'stores'
+end 'fieldsWrite'
 
 // storesThrough stores src at address in the entry of s.
 function storesThrough(mutates s TwoWords, address ir.Reg, src ir.Reg)
@@ -850,10 +847,13 @@ test 'a binding whose place is lent for its scope holds the equal address that i
 		var f = s.b.b.finish()
 		f.keepsSpans = true
 		f.spans = ir.SpanList.filled(f.instrs.count(), value: ir.spanAtOrigin(0, delta: 10))
-		_ = eliminated(f)
-		for held in f.debug 'definitions'
-			if held.definesRegisterValue() and held.reg != (first if lent else second) then panic("lent {lent}: the binding holds %{held.reg}, where the address read is %{first} and the other %{second}")
-		end 'definitions'
+		// The pass runs twice on a function whose loops write by plain stores.
+		for run in [1, 2] 'runs'
+			_ = eliminated(f)
+			for held in f.debug 'definitions'
+				if held.definesRegisterValue() and held.reg != (first if lent else second) then panic("lent {lent}, run {run}: the binding holds %{held.reg}, where the address read is %{first} and the other %{second}")
+			end 'definitions'
+		end 'runs'
 	end 'lent'
 end 'a binding whose place is lent for its scope holds the equal address that is read where its own is read no more'
 
@@ -1092,16 +1092,15 @@ test 'a word that holds an address of the memory it lies in is read again after 
 	var p = ir.irProject()
 	for by in Holder.allCases 'by'
 		for given in GivenAddress.allCases 'given'
-			var s = TwoWords.start(p)
-			let slot = lentSlot(s, by: by)
-			let own = slotAddress(s, slot: slot) if by == Holder.area or by == Holder.ownBox else s.x
-			let src = givenAddress(s, given: given, own: own)
-			storesThrough(s, address: own, src: src)
-			emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(s.x))
-			let (first, again) = readsAround(s, p: p, by: by, slot: slot, offset: 0)
-			// A box is no slot, whatever a slot holds.
-			let apart = by == Holder.ownBox
-			expectReadAs("{by.name}, {given.name}", s: s, first: first, second: again, wantFirst: first, wantSecond: first if apart else again)
+			for givenTarget in [true, false] 'givenTarget'
+				var s = TwoWords.start(p)
+				let slot = lentSlot(s, by: by)
+				let own = slotAddress(s, slot: slot) if by == Holder.area or by == Holder.ownBox else s.x
+				let word = givenAddress(s, given: given, own: own)
+				// A box is no slot, whatever a slot holds.
+				let apart = by == Holder.ownBox
+				expectHolderRead("{by.name}, {given.name}, the target {givenTarget}", s: s, p: p, by: by, slot: slot, target: word if givenTarget else own, word: own if givenTarget else word, once: apart)
+			end 'givenTarget'
 		end 'given'
 	end 'by'
 end 'a word that holds an address of the memory it lies in is read again after a store through it'
@@ -1131,13 +1130,147 @@ function givenAddress(mutates s TwoWords, given GivenAddress, own ir.Reg) return
 	end 'given'
 end 'givenAddress'
 
+// expectHolderRead stores word at the address target and holds the word of the holder, read around a store into the value that it says, to being
+// read once or twice.
+function expectHolderRead(label String, consumes s TwoWords, p ast.Project, by Holder, slot Count, target ir.Reg, word ir.Reg, once bool)
+	var ending = s
+	storesThrough(ending, address: target, src: word)
+	emitWordCall(ending.b, block: ending.entry, callee: writer, args: ir.regs1(ending.x))
+	let (first, again) = readsAround(ending, p: p, by: by, slot: slot, offset: 0)
+	expectReadAs(label, s: ending, first: first, second: again, wantFirst: first, wantSecond: first if once else again)
+end 'expectHolderRead'
+
+// CarriedWord is where the word comes from that a loop carries round in a parameter of its header.
+enum CarriedWord
+	counter
+	// sum adds the count of each turn to what it carries.
+	sum
+	callers
+	loaded
+	called
+	// addressAdded starts at a number and adds an address to it.
+	addressAdded
+	// longest is a number of as many sources as are followed, and tooLong one of a further one.
+	longest
+	tooLong
+
+	function isNumber() returns bool
+		return match self 'word'
+			counter or
+			sum or
+			longest gives true
+			callers or
+			loaded or
+			called or
+			addressAdded or
+			tooLong gives false
+		end 'word'
+	end 'isNumber'
+end 'CarriedWord'
+
+// carriedRound is the word that the header of a loop takes from the entry of s and from each turn. What follows the loop is the entry of s
+// from then on.
+function carriedRound(mutates s TwoWords, word CarriedWord) returns ir.Reg
+	let zero = s.b.konst(s.entry, value: 0)
+	let one = s.b.konst(s.entry, value: 1)
+	let (x, y) = (s.x, s.y)
+	let turn = s.b.block()
+	let count = s.b.param(turn)
+	let carried = s.b.param(turn)
+	s.b.jumpTo(s.entry, target: turn, args: [zero, y if word == CarriedWord.callers else zero])
+	s.entry = turn
+	// The parameter, the two constants and each sum are a source.
+	let sums = match word 'sums'
+		longest gives mostNumberSources - 3
+		tooLong gives mostNumberSources - 2
+		counter or
+		sum or
+		callers or
+		loaded or
+		called or
+		addressAdded gives 1
+	end 'sums'
+	let by = match word 'by'
+		sum gives count
+		addressAdded gives x
+		counter or
+		callers or
+		loaded or
+		called or
+		longest or
+		tooLong gives one
+	end 'by'
+	var next = carried
+	for _ in 0 upto sums 'sums'
+		next = s.b.bin(turn, op: ir.BinOp.binAdd, left: next, right: by, fail: ir.noBlock)
+	end 'sums'
+	if word == CarriedWord.loaded then next = loadsField(s, block: turn, obj: x, offset: 24)
+	if word == CarriedWord.called 'called'
+		next = s.b.b.f.newReg(ir.IrKind.kindScalar)
+		emitWordCall(s.b, block: turn, callee: writer, args: ir.regs1(y), result: next)
+	end 'called'
+	let counted = s.b.bin(turn, op: ir.BinOp.binAdd, left: count, right: one, fail: ir.noBlock)
+	turnsBack(s, turn: turn, args: [counted, next])
+	return carried
+end 'carriedRound'
+
+test 'a number that a loop carries round is no address of the memory it is stored in, and any other word may be one'
+	var p = ir.irProject()
+	for word in CarriedWord.allCases 'words'
+		for atChosen in [true, false] 'atChosen'
+			var s = TwoWords.start(p)
+			let carried = carriedRound(s, word: word)
+			let own = s.x
+			let target = passedOn(s, word: own) if atChosen else own
+			expectHolderRead("{word.name}, at a chosen address {atChosen}", s: s, p: p, by: Holder.words, slot: 0, target: target, word: carried, once: word.isNumber())
+		end 'atChosen'
+	end 'words'
+end 'a number that a loop carries round is no address of the memory it is stored in, and any other word may be one'
+
+test 'the numbers of a function are told by its own edges, whatever function was asked of before'
+	var p = ir.irProject()
+	var own = SelfStores.new()
+	for word in [CarriedWord.callers, CarriedWord.counter] 'words'
+		var s = TwoWords.start(p)
+		let y = s.y
+		let stored = passedOn(s, word: y) if word == CarriedWord.callers else carriedRound(s, word: word)
+		let x = s.x
+		storesThrough(s, address: x, src: stored)
+		s.b.b.terminate(s.entry, t: ir.newRet(x))
+		let f = s.b.b.finish()
+		var analysis = Analysis.new()
+		analysis.dominance(f)
+		own.find(f, defs: analysis.flow.defs)
+		let wanted = 0 as Count if word.isNumber() else 1
+		if own.stores.count() != wanted then panic("{word.name}: {own.stores.count()} self stores, not {wanted}")
+	end 'words'
+end 'the numbers of a function are told by its own edges, whatever function was asked of before'
+
+test 'a number that more edges pass than are followed may be an address'
+	var p = ir.irProject()
+	for edges in [mostNumberSources, table.successor(mostNumberSources)] 'edges'
+		var s = TwoWords.start(p)
+		let zero = s.b.konst(s.entry, value: 0)
+		let join = s.b.block()
+		let passed = s.b.param(join)
+		let (own, y) = (s.x, s.y)
+		for _ in 1 upto edges 'branches'
+			let next = s.b.block()
+			s.b.branchWith(s.entry, cond: y, ifTrue: join, trueArgs: ir.regs1(zero), ifFalse: next, falseArgs: ir.RegList.create(0))
+			s.entry = next
+		end 'branches'
+		s.b.jumpTo(s.entry, target: join, args: ir.regs1(zero))
+		s.entry = join
+		expectHolderRead("{edges} edges", s: s, p: p, by: Holder.words, slot: 0, target: own, word: passed, once: edges == mostNumberSources)
+	end 'edges'
+end 'a number that more edges pass than are followed may be an address'
+
 test 'a function of more self stores than are looked at tells no word apart from what it holds'
 	var p = ir.irProject()
 	for count in [mostSelfStores, table.successor(mostSelfStores)] 'count'
 		var s = TwoWords.start(p)
-		for i in 0 upto count 'stores'
-			fieldWrite(s, offset: (try i * 8 otherwise panic("an offset past memory")) + 8, src: s.x)
-		end 'stores'
+		let own = s.x
+		fieldsWrite(s, count: count, src: own)
 		let (first, again) = readsAround(s, p: p, by: Holder.words, slot: 0, offset: 0)
 		expectReadAs("{count} self stores", s: s, first: first, second: again, wantFirst: first, wantSecond: first if count == mostSelfStores else again)
 	end 'count'
@@ -1159,7 +1292,8 @@ test 'a read looks back past no more stores than its bound'
 	for between in [farthestLook, table.successor(farthestLook)] 'between'
 		var s = TwoWords.start(p)
 		let first = fieldRead(s, offset: 0)
-		writesFieldsPast(s, count: between)
+		let y = s.y
+		fieldsWrite(s, count: between, src: y)
 		let second = fieldRead(s, offset: 0)
 		expectReadAs("{between} stores", s: s, first: first, second: second, wantFirst: first, wantSecond: first if between == farthestLook else second)
 	end 'between'

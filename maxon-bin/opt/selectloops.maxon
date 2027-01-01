@@ -34,15 +34,7 @@ type ChoiceFacts
 	export var loops as ir.GraphLoops
 	// By instruction: its segment.
 	export var segOf as Array with Count
-	// The edges of the terminators: the block each leaves, the one it enters, and where its arguments start in f.args; into
-	// is the edges by the block entered.
-	export var edgeFrom as Array with Count
-	export var edgeTo as Array with Count
-	export var edgeStart as Array with Count
-	export var into as table.Csr
-	// By register: the block plus 1 whose parameter it is, or 0, and its place among them.
-	var paramBlock as Array with Count
-	var paramPlace as Array with Count
+	export var given as EdgeArgs
 	var edges as ir.SuccessorVisitor
 	var regs as ir.RegList
 	var written as ir.RegList
@@ -71,7 +63,7 @@ type ChoiceFacts
 	var work as Array with Count
 
 	static function new() returns ChoiceFacts
-		return ChoiceFacts{built: false, flow: ir.Flow.new(), loops: ir.GraphLoops.new(), segOf: Array.create(0), edgeFrom: Array.create(0), edgeTo: Array.create(0), edgeStart: Array.create(0), into: table.Csr.new(), paramBlock: Array.create(0), paramPlace: Array.create(0), edges: ir.SuccessorVisitor.new(), regs: ir.RegList.create(0), written: ir.RegList.create(0), graphed: false, flowFrom: Array.create(0), flowTo: Array.create(0), flowReadIn: Array.create(0), flowDefinedIn: Array.create(0), flowKind: Array.create(0), leaving: table.Csr.new(), conditions: Array.create(0), changed: table.Csr.new(), taken: Array.create(0), onCondition: table.Csr.new(), componentOf: Array.create(0), loading: Array.create(0), seen: Array.create(0), met: Array.create(0), work: Array.create(0)}
+		return ChoiceFacts{built: false, flow: ir.Flow.new(), loops: ir.GraphLoops.new(), segOf: Array.create(0), given: EdgeArgs.new(), edges: ir.SuccessorVisitor.new(), regs: ir.RegList.create(0), written: ir.RegList.create(0), graphed: false, flowFrom: Array.create(0), flowTo: Array.create(0), flowReadIn: Array.create(0), flowDefinedIn: Array.create(0), flowKind: Array.create(0), leaving: table.Csr.new(), conditions: Array.create(0), changed: table.Csr.new(), taken: Array.create(0), onCondition: table.Csr.new(), componentOf: Array.create(0), loading: Array.create(0), seen: Array.create(0), met: Array.create(0), work: Array.create(0)}
 	end 'new'
 
 	// forget drops the function it knew.
@@ -90,29 +82,7 @@ type ChoiceFacts
 		flow.build(f)
 		loops.find(flow.graph)
 		segmentsByInstr(flow, count: f.instrs.count(), segmentOf: segOf)
-		edgeFrom.clear()
-		edgeTo.clear()
-		edgeStart.clear()
-		table.resetCounts(paramBlock, n: f.regs.count())
-		table.resetCounts(paramPlace, n: f.regs.count())
-		for b in 0 upto f.blocks.count() 'blocks'
-			for i in 0 upto f.blockAt(b).paramCount 'params'
-				let param = ir.regIndex(f.blockParam(b, i: i))
-				table.setItemAt(paramBlock, at: param, value: table.successor(b))
-				table.setItemAt(paramPlace, at: param, value: i)
-			end 'params'
-			ir.visitBlock(edges, f: f, b: b)
-			for e in 0 upto edges.out.count() 'edges'
-				edgeFrom.push(b)
-				edgeTo.push(ir.blockIndex(edges.outAt(e)))
-				edgeStart.push(edges.argsStartAt(e))
-			end 'edges'
-		end 'blocks'
-		var entered = Array.create(0) as Array with Count
-		for e in 0 upto edgeTo.count() 'all'
-			entered.push(e)
-		end 'all'
-		into.build(edgeTo, targets: entered, nodes: f.blocks.count())
+		given.find(f)
 	end 'build'
 
 	// offer records a branch that may be converted, with its condition and the values it would choose.
@@ -137,13 +107,6 @@ type ChoiceFacts
 	function blockEnd(b Count) returns Count
 		return table.predecessor(flow.segBaseAt(table.successor(b)))
 	end 'blockEnd'
-
-	// parameterOf gives the block whose parameter r is, and its place there.
-	function parameterOf(r ir.Reg) returns (Count, Count) throws Miss
-		let at = table.itemAt(paramBlock, at: ir.regIndex(r))
-		if at == 0 then throw Miss.notFound
-		return (table.predecessor(at), table.itemAt(paramPlace, at: ir.regIndex(r)))
-	end 'parameterOf'
 
 	function inLoop(loop Count, b Count) returns bool
 		return loops.holds(loop, node: flow.segBaseAt(b))
@@ -287,7 +250,7 @@ type ChoiceFacts
 	// loop's header.
 	function comesBack(mutates self, loop Count, start Count) returns bool
 		let head = self.header(loop)
-		let (join, _) = try self.parameterOf(ir.regOf(start)) otherwise panic("opt: a choice that is no block's parameter")
+		let (join, _) = try given.parameterOf(ir.regOf(start)) otherwise panic("opt: a choice that is no block's parameter")
 		if not self.inLoop(loop, b: join) then return false
 		for node in met 'forget'
 			table.setItemAt(seen, at: node, value: 0)
@@ -316,7 +279,7 @@ type ChoiceFacts
 				if not self.isTaken(choice) then continue 'conditions'
 				for v in changed.rowStart(choice) upto changed.rowEnd(choice) 'values'
 					let value = changed.entryAt(v)
-					let (block, _) = try self.parameterOf(ir.regOf(value)) otherwise panic("opt: a choice that is no block's parameter")
+					let (block, _) = try given.parameterOf(ir.regOf(value)) otherwise panic("opt: a choice that is no block's parameter")
 					if self.step(loop, start: start, to: value, definedIn: block, state: state or pastHeader if block == head else state) then return true
 				end 'values'
 			end 'conditions'
@@ -365,7 +328,7 @@ extension ChoiceFacts
 		while next < holding.count() 'follow'
 			let r = holding.get(next)
 			next = table.successor(next)
-			let (block, _) = try self.parameterOf(r) otherwise panic("opt: an end that is no block's parameter")
+			let (block, _) = try given.parameterOf(r) otherwise panic("opt: an end that is no block's parameter")
 			if block == head 'header'
 				if carried != ir.noReg and carried != r then throw Miss.notFound
 				carried = r
@@ -393,9 +356,9 @@ extension ChoiceFacts
 			let one = asked.get(next)
 			next = table.successor(next)
 			if one == carried then continue 'back'
-			let (block, place) = try self.parameterOf(one) otherwise return false
-			for at in into.rowStart(block) upto into.rowEnd(block) 'edges'
-				let arg = f.argAt(sum(table.itemAt(edgeStart, at: into.entryAt(at)), b: place))
+			let (block, place) = try given.parameterOf(one) otherwise return false
+			for at in given.into.rowStart(block) upto given.into.rowEnd(block) 'edges'
+				let arg = given.given(f, edge: given.into.entryAt(at), place: place)
 				if not asked.contains(arg) then asked.push(arg)
 			end 'edges'
 		end 'back'
