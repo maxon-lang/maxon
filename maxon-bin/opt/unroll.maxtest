@@ -224,3 +224,37 @@ test 'a round solves the ranges once for all its loops, and not where each bound
 	let trusted = shortLoopSolves(shortLoops, checked: true)
 	if trusted != 0 then panic("unroll: a round of loops to checked sums solved the ranges {trusted} times")
 end 'a round solves the ranges once for all its loops, and not where each bound has a check'
+
+// sweptForShifts decides a function of loops loops, one after another, each of which shifts its counter right and runs a
+// count that is not known, and gives how many blocks the round swept to find which parameters fit in 32 bits.
+function sweptForShifts(loops ShortLoopCount) returns Count
+	var p = ir.irProject()
+	var bp = ir.BpFn.new(p)
+	var at = bp.block()
+	let given = bp.loadedParam(at, param: 0)
+	let one = bp.konst(at, value: 1)
+	for _ in 0 upto loops 'loops'
+		let body = bp.block()
+		let after = bp.block()
+		bp.jumpTo(at, target: body, args: ir.regs1(given))
+		let i = bp.param(body)
+		let halved = bp.b.f.newReg(ir.IrKind.kindScalar)
+		bp.b.emit(body, i: ir.newBin(halved, op: ir.BinOp.binShr, left: i, right: one, unsigned: true, fail: ir.noBlock))
+		let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		let more = bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: given)
+		bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: after, falseArgs: ir.RegList.create(0))
+		at = after
+	end 'loops'
+	bp.b.terminate(at, t: ir.newRet(given))
+	var (f, analysis, facts) = loopsFound(bp)
+	ir.markOrigins(f)
+	var unroller = Unroller.new()
+	unroller.beginFunction()
+	var ranges = ValueRanges.new()
+	if unroller.unroll(f, analysis: analysis, facts: facts, ranges: ranges) then panic("unroll: a loop of an unknown count was copied")
+	return unroller.swept
+end 'sweptForShifts'
+
+test 'a round sweeps the function once for all its loops that shift right'
+	table.expectLinear("finding the parameters that fit", small: sweptForShifts(shortLoops), large: sweptForShifts(shortLoops * 2))
+end 'a round sweeps the function once for all its loops that shift right'

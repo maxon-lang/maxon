@@ -90,6 +90,8 @@ end 'lends'
 export type Unroller
 	// unrolled is how many loops the pass unrolled, over every function it was given.
 	export var unrolled as Count
+	// swept is how many blocks the sweeps for fits went over, over every function it was given.
+	var swept as Count
 	// mergesCopies is whether the passes that take what copies share out of them may run between two rounds, as refine has them. holdsCopies
 	// is whether the rounds unrolled in full a loop that stands in another, whose copies hold what they share and what no trip of
 	// the loop around changes until the passes that take it out of them ran; leftAround is whether the last round left a loop undecided
@@ -151,8 +153,10 @@ export type Unroller
 	var opened as Array with Count
 	// taken marks, by place, the header's parameters that another one is given on the way back (shiftChains).
 	var taken as Array with bool
-	// fits is, by register, whether it is a block parameter that every edge gives a value below 2^32 (findLowWordParams).
+	// fits is, by register, whether it is a block parameter that every edge gives a value below 2^32 (findLowWordParams), and
+	// fitsFound whether the round found it: a sweep of the whole function, whose answer every decision of a round shares.
 	var fits as Array with bool
+	var fitsFound as bool
 	// The round: how many blocks f had when it began, by instruction and by block whether a loop the round copies reads or
 	// edits it (a block's terminator), the instructions and terminators outside the loop being decided that its rewrite
 	// edits, and the loops it copies, each with its region's blocks and its values that code after it reads.
@@ -166,7 +170,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, mergesCopies: false, holdsCopies: false, leftAround: false, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), asked: false, regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, swept: 0, mergesCopies: false, holdsCopies: false, leftAround: false, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), asked: false, regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), fitsFound: false, roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -255,6 +259,7 @@ export type Unroller
 		regionBlocks.clear()
 		loopSpan = 0
 		asked = false
+		fitsFound = false
 		counter.prepare(f)
 	end 'beginRound'
 
@@ -510,7 +515,8 @@ export type Unroller
 			end 'instrs'
 		end 'blocks'
 		if not shifts then return false
-		findLowWordParams(f, defs: defs, params: fits, edges: editor.edges)
+		if not fitsFound then swept = sum(swept, b: findLowWordParams(f, defs: defs, params: fits, edges: editor.edges))
+		fitsFound = true
 		let start = try soleEdge(editor.edges, f: f, from: entering, to: head) otherwise return false
 		let back = self.backStart(f)
 		for i in 0 upto f.blockAt(head).paramCount 'params'
