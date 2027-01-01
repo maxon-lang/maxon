@@ -1694,7 +1694,7 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'caught'
 	if result == ast.failedType then return ast.failedType
 	// What the call gives is one of the values that a fallback joins. It is read again where the join asks that, under the try.
-	var call = JoinedPart.make(guarded, ty: result, reading: FirstReading.unkept, settled: true, slot: 0 as Count, statedAt: statedAt(c, node: guarded))
+	var call = JoinedPart.make(guarded, own: GivenType.typed(result), reading: FirstReading.unkept, settled: true, slot: 0 as Count, statedAt: statedAt(c, node: guarded))
 	if joins and not failedSince(errs, mark: mark) then call = joinablePart(c, p: p, ms: ms, e: guarded, t: result, from: from, slot: 0 as Count)
 	call.stands = JoinStand.tried(names)
 	let unnamed = match failure 'unnamed'
@@ -1828,15 +1828,19 @@ function checkFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	return joinBranches(c, p: p, ms: ms, branches: branches, errs: errs)
 end 'checkFallback'
 
+// refusesFallbackOfNone refuses a value that the fallback of tried gives where the call gives none, and is whether it did.
+function refusesFallbackOfNone(c Checker, p ast.Project, ms ast.ModuleState, tried TriedCall, mutates errs diag.ErrorList) returns bool
+	if tried.result != p.builtins.voidTy then return false
+	failAt(c, p: p, ms: ms, node: tried.e, code: diag.errErrorTypeMismatch, msg: diag.voidTryFallback(), errs: errs)
+	return true
+end 'refusesFallbackOfNone'
+
 // fallbackGiven is the type of the value node, of type t, that a fallback of tried gives, which is never where it does not
-// come, or failedType: after it was refused beside the call's result, or where t is, since a value that waits is judged once
-// it is read, for what the values join at.
+// come, or failedType after it was refused beside the call's result.
 function fallbackGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tried TriedCall, node ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	// A call that never comes back gives no value, as a panic gives none, so it stands for a value of any type.
 	if t == p.builtins.neverTy or t == p.builtins.voidTy and callNeverReturns(c, p: p, ms: ms, call: node) then return p.builtins.neverTy
-	if tried.result == p.builtins.voidTy 'void'
-		return failWith(nodeError(c, p: p, ms: ms, node: tried.e, code: diag.errErrorTypeMismatch, msg: diag.voidTryFallback()), errs: errs)
-	end 'void'
+	if refusesFallbackOfNone(c, p: p, ms: ms, tried: tried, errs: errs) then return ast.failedType
 	// The call's value is made already, so a constant is built as that.
 	let given = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: tried.result, errs: errs)
 	if given == ast.failedType then return ast.failedType
@@ -1863,15 +1867,18 @@ end 'fallbackGiven'
 function refusesFallbackKind(mutates c Checker, p ast.Project, ms ast.ModuleState, branches BranchedValues, from Count, tried TriedCall, mutates errs diag.ErrorList) returns bool
 	let isFloat = ast.isAnyFloat(ms.types, reads: p.types, t: tried.result)
 	if not isFloat and not ast.isIntType(ms.types, reads: p.types, t: tried.result) then return false
-	var other = ast.noType
+	var others = ast.TypeIDList.create(0)
 	for i in from upto branches.partCount() 'values'
-		let t = branches.partType(i)
-		if t == ast.noType or not isNumberType(p, ms: ms, t: t) then continue 'values'
+		let t = try branches.partType(i) otherwise continue 'values'
+		if not isNumberType(p, ms: ms, t: t) then continue 'values'
 		if isFloat and (ast.isAnyFloat(ms.types, reads: p.types, t: t) or isConstInt(p, ms: ms, t: t)) then return false
 		if not isFloat and ast.isIntType(ms.types, reads: p.types, t: t) then continue 'values'
-		if other == ast.noType or joinedValueName(p, ms: ms, t: t).compare(joinedValueName(p, ms: ms, t: other)) == Ordering.lessThan then other = t
+		others.push(t)
 	end 'values'
-	if other == ast.noType then return false
+	var other = try others.get(0) otherwise return false
+	for t in others 'first'
+		if joinedValueName(p, ms: ms, t: t).compare(joinedValueName(p, ms: ms, t: other)) == Ordering.lessThan then other = t
+	end 'first'
 	failJoin(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: tried.e), clash: Clash.fallback, a: tried.result, b: other, errs: errs)
 	return true
 end 'refusesFallbackKind'

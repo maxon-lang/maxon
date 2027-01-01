@@ -7,14 +7,14 @@
 
 // isMessages is whether t is an instance of the message union of a generic service.
 function isMessages(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
+	if t == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
 	return isGenericMessages(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
 end 'isMessages'
 
 // holdsMessages is whether t is such an instance or names one in an argument, at any depth, what a function type takes and
 // gives among them.
 function holdsMessages(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
+	if t == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
 	if let slot = try ms.holdsMessagesCache.find(t as Count) 'held'
 		return ms.holdsMessagesCache.valueAt(slot)
 	end 'held'
@@ -34,7 +34,7 @@ end 'holdsMessages'
 // messagesIn are the instances of the message union of a generic service that t is or names in an argument, at any depth.
 function messagesIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeIDList
 	var found = ast.TypeIDList.create(0)
-	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return found
+	if t == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return found
 	if isMessages(p, ms: ms, t: t) then found.push(t)
 	for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
 		if part != t and isMessages(p, ms: ms, t: part) then found.push(part)
@@ -182,7 +182,7 @@ end 'joinPosition'
 // isOneShape is whether a and b are instances of one generic declaration, or function types that are called alike, which join
 // argument by argument.
 function isOneShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
-	if a == ast.noType or b == ast.noType then return false
+	if a == ast.failedType or b == ast.failedType then return false
 	let count = ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count()
 	if count == 0 or count != ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count() then return false
 	if isFunction(p, ms: ms, t: a) 'functions'
@@ -332,7 +332,7 @@ union PartRefusal
 	end 'isRefused'
 end 'PartRefusal'
 
-// JoinedPart is a value that joins others at one place. ty is the type its last reading gave and want, once every one is read,
+// JoinedPart is a value that joins others at one place. own is the type its last reading gave and want, once every one is read,
 // what the place joined them at. reading is its first reading where another may give it another type, settled is whether the
 // value is judged no further, as that reading reported an error, for which it is not made again, or the place took the value as
 // what it is not, an interface that boxes it say, and slot is the parameter the value is for, or its place in the order of the
@@ -345,7 +345,7 @@ end 'PartRefusal'
 // the place wants of it is only what it joined the others at, which admits no let above i64.max that it holds (withdrawHeld).
 type JoinedPart
 	var node as ast.NodeID
-	var ty as ast.TypeID
+	var own as GivenType
 	var want as Want
 	var reading as FirstReading
 	var stands as JoinStand
@@ -359,15 +359,20 @@ type JoinedPart
 	var refused as PartRefusal
 	var joined as bool
 
-	static function make(node ast.NodeID, ty ast.TypeID, consumes reading FirstReading, settled bool, slot Count, consumes statedAt Want = Want.anything) returns Self
-		return Self{node: node, ty: ty, want: Want.anything, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: PartWait.read, literal: false, refusedAlone: false, untyped: false, refused: PartRefusal.unrefused, joined: false}
+	static function make(node ast.NodeID, consumes own GivenType, consumes reading FirstReading, settled bool, slot Count, consumes statedAt Want = Want.anything) returns Self
+		return Self{node: node, own: own, want: Want.anything, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: PartWait.read, literal: false, refusedAlone: false, untyped: false, refused: PartRefusal.unrefused, joined: false}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
-		var part = Self.make(node, ty: ast.noType, reading: FirstReading.unkept, settled: true, slot: slot)
+		var part = Self.make(node, own: GivenType.untyped, reading: FirstReading.unkept, settled: true, slot: slot)
 		part.waits = PartWait.waits(stood)
 		return part
 	end 'waiting'
+
+	// ownType is the type of a value that was read.
+	function ownType() returns ast.TypeID
+		return try own.ty() otherwise panic("joins: a value that waits is asked for its type")
+	end 'ownType'
 
 	// movePast moves what the part says of the lists past what run, a reading put before it there, left.
 	function movePast(mutates self, run Reading)
@@ -438,7 +443,8 @@ function isOfBareLiteral(c Checker, p ast.Project, mutates ms ast.ModuleState, p
 	let t = try want.known() otherwise return false
 	if not holdsBareNumbers(p, ms: ms, t: t) then return false
 	for part in parts 'literals'
-		if part.ty == t and isWrittenForItsPlace(c, p: p, ms: ms, e: part.node) then return true
+		let own = try part.own.ty() otherwise continue 'literals'
+		if own == t and isWrittenForItsPlace(c, p: p, ms: ms, e: part.node) then return true
 	end 'literals'
 	return false
 end 'isOfBareLiteral'
@@ -469,7 +475,7 @@ function notePart(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates 
 			unkept then break
 		end 'begun'
 	end 'first'
-	parts.push(JoinedPart.make(node, ty: t, reading: reading, settled: erred, slot: slot, statedAt: statedAt(c, node: node)))
+	parts.push(JoinedPart.make(node, own: GivenType.typed(t), reading: reading, settled: erred, slot: slot, statedAt: statedAt(c, node: node)))
 end 'notePart'
 
 // placeWaiting puts what reading, the last one made, left where the one of parts that waits to be read there says, if one
@@ -567,7 +573,7 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let want = parts.get(i).want.clone()
 		let isStated = parts.get(i).statedAt.isKnown()
 		if isStated and parts.get(i).statedAt.tellsAlike(want) 'stated'
-			parts.get(i).ty = ast.nodeType(c.typing, node: parts.get(i).node)
+			parts.get(i).own = GivenType.typed(ast.nodeType(c.typing, node: parts.get(i).node))
 			if parts.get(i).joined then withdrawHeld(c, ms: ms, value: parts.get(i).node, from: 0)
 			continue 'waiting'
 		end 'stated'
@@ -575,8 +581,9 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if not isStated 'first'
 			if parts.get(i).settled then continue 'waiting'
 			let wanted = try want.known() otherwise continue 'waiting'
-			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: parts.get(i).ty, dst: wanted, targetReads: c.reads)
-			if not misfits and not waitsFor(p, ms: ms, t: parts.get(i).ty, want: wanted, targetReads: c.reads) then continue 'waiting'
+			let own = try parts.get(i).own.ty() otherwise continue 'waiting'
+			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: own, dst: wanted, targetReads: c.reads)
+			if not misfits and not waitsFor(p, ms: ms, t: own, want: wanted, targetReads: c.reads) then continue 'waiting'
 		end 'first'
 		let first = exchange(parts.get(i).reading, value: FirstReading.unkept)
 		match consumes first 'reading'
@@ -601,8 +608,8 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'again'
 		end 'refused'
 		errs.append(told)
-		c.partsStated.push(StatedPart.make(part.node, first: part.ty, want: part.want.clone()))
-		(try parts.get(i) otherwise panic("joins: a part past the last")).ty = t
+		c.partsStated.push(StatedPart.make(part.node, first: part.ownType(), want: part.want.clone()))
+		(try parts.get(i) otherwise panic("joins: a part past the last")).own = GivenType.typed(t)
 	end 'again'
 	placeReadings(c, readings: made, at: stood)
 end 'rereadParts'
@@ -666,13 +673,14 @@ end 'leaveArms'
 // failUnclosed refuses the join of parts for part, one of them, which is no value of want, what they join at: where that names an instance
 // and part holds messages of none, at the message that names it, and otherwise at part, by the two types.
 function failUnclosed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, part JoinedPart, want ast.TypeID, site JoinSite, mutates errs diag.ErrorList)
+	let own = part.ownType()
 	var source = part.node
 	var msg as String
-	if let apart = try messagesApart(p, ms: ms, a: want, b: part.ty, how: Apart.secondOpen, targetReads: c.reads) 'open'
+	if let apart = try messagesApart(p, ms: ms, a: want, b: own, how: Apart.secondOpen, targetReads: c.reads) 'open'
 		source = messageAmong(c, p: p, ms: ms, parts: parts, open: part, want: want, t: apart.first)
-		msg = openPlaceText(c, p: p, ms: ms, node: source, src: apart.first, place: holderWord(p, ms: ms, t: part.ty))
+		msg = openPlaceText(c, p: p, ms: ms, node: source, src: apart.first, place: holderWord(p, ms: ms, t: own))
 	end 'open' else 'closed'
-		let names = clashTypes(p, ms: ms, a: want, b: part.ty)
+		let names = clashTypes(p, ms: ms, a: want, b: own)
 		msg = diag.expectedGot(names.first, got: names.second)
 	end 'closed'
 	match site 'site'
@@ -726,7 +734,8 @@ function messageAmong(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		unwritten then break
 	end 'message'
 	for part in parts 'held'
-		if part.ty == want then return part.node
+		let own = try part.own.ty() otherwise continue 'held'
+		if own == want then return part.node
 	end 'held'
 	return open.node
 end 'messageAmong'
