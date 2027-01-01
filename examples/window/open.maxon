@@ -1,0 +1,44 @@
+// A window from its opening to its close. The file of each system declares the rest: `Window`, and the `callback` that C calls.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// C keeps the address of `callback` while the window is open, so what keeps the function for C lies here, beside the window.
+	type OpenWindow
+		export var window as Window
+		export let kept as Kept with Callback
+
+		static function of(consumes window Window, consumes kept Kept with Callback) returns Self
+			return Self{window: window, kept: kept}
+		end 'of'
+
+		// A library that has failed took the window and the function with it, so there is nothing to do about an error here.
+		function close(destructs self)
+			try self.window.shut() otherwise ignore
+			try self.window.release(self.kept) otherwise ignore
+			self.window.close()
+		end 'close'
+	end 'OpenWindow'
+
+	function openWindow(title String, width Number, height Number, quiet bool) returns OpenWindow throws WindowError
+		var window = try Window.open(Events.create()) otherwise (failure) 'unopened'
+			throw WindowError.unopened(whyUnopened(failure))
+		end 'unopened'
+		let kept = try window.keep(callback as Callback) otherwise (failure) 'unkept'
+			window.close()
+			throw WindowError.lost(failure)
+		end 'unkept'
+		var opened = OpenWindow.of(window, kept: kept)
+		try opened.window.show(title, width: width, height: height, quiet: quiet, callback: opened.kept.pointer()) otherwise (failure) 'failed'
+			opened.close()
+			throw WindowError.lost(failure)
+		end 'failed'
+		return opened
+	end 'openWindow'
+
+	extension Window
+		// Gives the next event, or `nothing` where none came within the time.
+		function nextEvent(mutates self, milliseconds Number) returns Event throws ForeignError
+			if self.events.isEmpty() then try self.turn(milliseconds)
+			return try self.events.removeFirst() otherwise Event.nothing
+		end 'nextEvent'
+	end 'Window'
+#endif

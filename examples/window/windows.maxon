@@ -1,0 +1,315 @@
+// The window on Windows: user32 has the window and its messages, gdi32 draws.
+
+#if os(Windows)
+	let windowLibraries = ["user32.dll", "gdi32.dll"]
+
+	// The messages that the window answers itself.
+	enum MessageKind
+		size = 0x0005
+		close = 0x0010
+		character = 0x0102
+		posted = 0x8000 // WM_APP, the first that is a program's own
+	end 'MessageKind'
+
+	// Windows calls it for each message of the window.
+	typealias Callback = function(mutates Window, ForeignPointer, CUint, CUint64, CInt64) returns CInt64
+
+	type WindowClass // WNDCLASSW
+		export let style as CUint
+		export let procedure as ForeignPointer
+		export let classExtra as CInt
+		export let windowExtra as CInt
+		export let instance as ForeignPointer
+		export let icon as ForeignPointer
+		export let cursor as ForeignPointer
+		export let background as ForeignPointer
+		export let menu as ForeignPointer
+		export let name as WideText
+
+		// With no background Windows paints nothing of its own between two frames, which would flicker.
+		static function of(procedure ForeignPointer, cursor ForeignPointer, name WideText) returns Self
+			return Self{style: 0, procedure: procedure.clone(), classExtra: 0, windowExtra: 0, instance: ForeignPointer.none, icon: ForeignPointer.none, cursor: cursor.clone(), background: ForeignPointer.none, menu: ForeignPointer.none, name: name.clone()}
+		end 'of'
+	end 'WindowClass'
+
+	type Message // MSG
+		export let window as ForeignPointer
+		export let kind as CUint
+		export let wide as CUint64
+		export let long as CInt64
+		export let time as CUint32
+		export let x as CLong
+		export let y as CLong
+
+		static function empty() returns Self
+			return Self{window: ForeignPointer.none, kind: 0, wide: 0, long: 0, time: 0, x: 0, y: 0}
+		end 'empty'
+	end 'Message'
+
+	type Rectangle // RECT
+		export let left as CLong
+		export let top as CLong
+		export let right as CLong
+		export let bottom as CLong
+
+		static function empty() returns Self
+			return Self{left: 0, top: 0, right: 0, bottom: 0}
+		end 'empty'
+	end 'Rectangle'
+
+	// BITMAPINFOHEADER. The colours that follow it in a BITMAPINFO are for pixels of fewer bits, so Windows reads none here.
+	type BitmapHeader
+		export let size as CUint32
+		export let width as CLong
+		export let height as CLong
+		export let planes as CUint16
+		export let bitsPerPixel as CUint16
+		export let compression as CUint32
+		export let imageBytes as CUint32
+		export let pixelsPerMetreAcross as CLong
+		export let pixelsPerMetreDown as CLong
+		export let coloursUsed as CUint32
+		export let coloursNeeded as CUint32
+
+		// A height below zero says that the top row comes first.
+		static function of(width Number, height Number) returns Self
+			return Self{size: try Self.layoutInC.size as CUint32 otherwise panic("the header has 40 bytes"), width: width as CLong, height: (0 - height) as CLong, planes: 1, bitsPerPixel: 32, compression: 0, imageBytes: 0, pixelsPerMetreAcross: 0, pixelsPerMetreDown: 0, coloursUsed: 0, coloursNeeded: 0}
+		end 'of'
+	end 'BitmapHeader'
+
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+	let sizesInPixels = ForeignPointer.constant(-4)
+
+	// IDC_ARROW
+	let arrowCursor = ForeignPointer.constant(32512)
+
+	// WS_OVERLAPPEDWINDOW: a title, a close button and edges to resize it by.
+	let ordinaryWindow = 0x00CF0000 as CUint32
+
+	// WS_EX_NOACTIVATE
+	let neverActive = 0x08000000 as CUint32
+
+	// CW_USEDEFAULT
+	let whereWindowsLikes = -2147483648 as CInt
+
+	// HWND_TOP and HWND_BOTTOM
+	let aboveAll = ForeignPointer.constant(0)
+
+	let belowAll = ForeignPointer.constant(1)
+
+	// The SWP_ flags of SetWindowPos.
+	let keepsSize = 0x0001 as CUint
+
+	let keepsPlace = 0x0002 as CUint
+
+	let keepsOrder = 0x0004 as CUint
+
+	let staysInactive = 0x0010 as CUint
+
+	let shows = 0x0040 as CUint
+
+	// QS_ALLINPUT, and MWMO_INPUTAVAILABLE: input that an earlier call has seen and left counts too.
+	let anyInput = 0x04FF as CUint32
+
+	let evenIfSeen = 0x0004 as CUint32
+
+	let waitFailed = 0xFFFFFFFF as CUint32
+
+	// PM_REMOVE
+	let takesMessage = 0x0001 as CUint
+
+	// SRCCOPY
+	let copies = 0x00CC0020 as CUint32
+
+	foreign type Window has library windowLibraries
+		export var events as Events
+		var opened = ForeignPointer.constant(0)
+		foreign function SetProcessDpiAwarenessContext(context ForeignPointer) returns CInt
+		foreign function LoadCursorW(instance ForeignPointer, name ForeignPointer) returns ForeignPointer
+		foreign function RegisterClassW(class WindowClass) returns CUint16
+		foreign function CreateWindowExW(extended CUint32, class WideText, title WideText, style CUint32, x CInt, y CInt, width CInt, height CInt, parent ForeignPointer, menu ForeignPointer, instance ForeignPointer, parameter ForeignPointer) returns ForeignPointer
+		foreign function DestroyWindow(window ForeignPointer) returns CInt
+		foreign function DefWindowProcW(window ForeignPointer, kind CUint, wide CUint64, long CInt64) returns CInt64
+		foreign function SetWindowPos(window ForeignPointer, after ForeignPointer, x CInt, y CInt, width CInt, height CInt, flags CUint) returns CInt
+		foreign function GetWindowRect(window ForeignPointer, mutates rectangle Rectangle) returns CInt
+		foreign function GetClientRect(window ForeignPointer, mutates rectangle Rectangle) returns CInt
+		foreign function IsIconic(window ForeignPointer) returns CInt
+		foreign function MsgWaitForMultipleObjectsEx(count CUint32, handles ForeignPointer, milliseconds CUint32, wakeMask CUint32, flags CUint32) returns CUint32
+		foreign function PeekMessageW(mutates message Message, window ForeignPointer, first CUint, last CUint, remove CUint) returns CInt
+		foreign function TranslateMessage(message Message) returns CInt
+		foreign function DispatchMessageW(message Message) returns CInt64
+		foreign function PostMessageW(window ForeignPointer, kind CUint, wide CUint64, long CInt64) returns CInt
+		foreign function GetDC(window ForeignPointer) returns ForeignPointer
+		foreign function ReleaseDC(window ForeignPointer, context ForeignPointer) returns CInt
+		foreign function SetDIBitsToDevice(context ForeignPointer, x CInt, y CInt, width CUint32, height CUint32, fromX CInt, fromY CInt, firstRow CUint, rows CUint, pixels Pixels, header BitmapHeader, colours CUint) returns CInt
+		// Only `window check` calls these.
+		foreign function CreateCompatibleDC(context ForeignPointer) returns ForeignPointer
+		foreign function DeleteDC(context ForeignPointer) returns CInt
+		foreign function CreateCompatibleBitmap(context ForeignPointer, width CInt, height CInt) returns ForeignPointer
+		foreign function DeleteObject(object ForeignPointer) returns CInt
+		foreign function SelectObject(context ForeignPointer, object ForeignPointer) returns ForeignPointer
+		foreign function BitBlt(to ForeignPointer, x CInt, y CInt, width CInt, height CInt, from ForeignPointer, fromX CInt, fromY CInt, operation CUint32) returns CInt
+		foreign function GetDIBits(context ForeignPointer, bitmap ForeignPointer, firstRow CUint, rows CUint, mutates pixels Pixels, mutates header BitmapHeader, colours CUint) returns CInt
+
+		// The window gets its size once it is there, by the width of the edges that Windows gave it.
+		function show(mutates self, title String, width Number, height Number, quiet bool, callback ForeignPointer) throws ForeignError
+			// Where the person has set how the program is scaled, Windows refuses this and keeps to that.
+			_ = try self.SetProcessDpiAwarenessContext(sizesInPixels)
+			let cursor = try self.LoadCursorW(ForeignPointer.none, name: arrowCursor)
+			if cursor == ForeignPointer.none 'noCursor'
+				self.refused("LoadCursorW")
+				return
+			end 'noCursor'
+			let name = WideText.from("Maxon window")
+			if (try self.RegisterClassW(WindowClass.of(callback, cursor: cursor, name: name))) == 0 'noClass'
+				self.refused("RegisterClassW")
+				return
+			end 'noClass'
+			self.opened = try self.CreateWindowExW(neverActive if quiet else 0, class: name, title: WideText.from(title), style: ordinaryWindow, x: whereWindowsLikes, y: 0, width: whereWindowsLikes, height: 0, parent: ForeignPointer.none, menu: ForeignPointer.none, instance: ForeignPointer.none, parameter: ForeignPointer.none)
+			if self.opened == ForeignPointer.none 'noWindow'
+				self.refused("CreateWindowExW")
+				return
+			end 'noWindow'
+			try self.resize(width, height: height)
+			if quiet 'behind'
+				try self.place(belowAll, width: 0, height: 0, flags: keepsSize + keepsPlace + staysInactive + shows)
+			end 'behind' else 'before'
+				try self.place(aboveAll, width: 0, height: 0, flags: keepsSize + keepsPlace + shows)
+			end 'before'
+			try self.reportSize(self.opened.clone())
+		end 'show'
+
+		// A minimised window has no pixels, and neither has one that was made as small as its title.
+		function draw(mutates self, picture Picture) throws ForeignError
+			if picture.pixels.isEmpty() or (try self.IsIconic(self.opened)) != 0 then return
+			let context = try self.GetDC(self.opened)
+			if context == ForeignPointer.none 'noContext'
+				self.refused("GetDC")
+				return
+			end 'noContext'
+			let rows = try self.SetDIBitsToDevice(context, x: 0, y: 0, width: picture.width as CUint32, height: picture.height as CUint32, fromX: 0, fromY: 0, firstRow: 0, rows: picture.height as CUint, pixels: picture.pixels, header: BitmapHeader.of(picture.width, height: picture.height), colours: 0)
+			if rows == 0 then self.refused("SetDIBitsToDevice")
+			_ = try self.ReleaseDC(self.opened, context: context)
+		end 'draw'
+
+		// `callback` runs in DispatchMessageW. While the person drags an edge, that call goes on until they let go.
+		function turn(mutates self, milliseconds Number) throws ForeignError
+			let woken = try self.MsgWaitForMultipleObjectsEx(0, handles: ForeignPointer.none, milliseconds: milliseconds as CUint32, wakeMask: anyInput, flags: evenIfSeen)
+			if woken == waitFailed then self.refused("MsgWaitForMultipleObjectsEx")
+			var message = Message.empty()
+			while (try self.PeekMessageW(message, window: ForeignPointer.none, first: 0, last: 0, remove: takesMessage)) != 0 'messages'
+				_ = try self.TranslateMessage(message)
+				_ = try self.DispatchMessageW(message)
+			end 'messages'
+		end 'turn'
+
+		function post(mutates self, number Number) throws ForeignError
+			try self.send(MessageKind.posted, wide: number as CUint64)
+		end 'post'
+
+		// The edges and the title are the difference between the two rectangles.
+		function resize(mutates self, width Number, height Number) throws ForeignError
+			var outer = Rectangle.empty()
+			var inner = Rectangle.empty()
+			if (try self.GetWindowRect(self.opened, rectangle: outer)) == 0 then self.refused("GetWindowRect")
+			if (try self.GetClientRect(self.opened, rectangle: inner)) == 0 then self.refused("GetClientRect")
+			let across = (outer.right - outer.left) - inner.right + width
+			let down = (outer.bottom - outer.top) - inner.bottom + height
+			try self.place(aboveAll, width: try across as CInt otherwise panic("a window is no wider than an int says"), height: try down as CInt otherwise panic("a window is no higher than an int says"), flags: keepsPlace + keepsOrder + staysInactive)
+		end 'resize'
+
+		// Does what a click on the close button does.
+		function askToClose(mutates self) throws ForeignError
+			try self.send(MessageKind.close, wide: 0)
+		end 'askToClose'
+
+		function shut(mutates self) throws ForeignError
+			if self.opened != ForeignPointer.none then _ = try self.DestroyWindow(self.opened)
+		end 'shut'
+
+		function place(mutates self, after ForeignPointer, width CInt, height CInt, flags CUint) throws ForeignError
+			if (try self.SetWindowPos(self.opened, after: after, x: 0, y: 0, width: width, height: height, flags: flags)) == 0 then self.refused("SetWindowPos")
+		end 'place'
+
+		function send(mutates self, kind MessageKind, wide CUint64) throws ForeignError
+			if (try self.PostMessageW(self.opened, kind: kind, wide: wide, long: 0)) == 0 then self.refused("PostMessageW")
+		end 'send'
+
+		// While CreateWindowExW runs, Windows sends messages to a window whose handle the program does not have yet.
+		function reportSize(mutates self, handle ForeignPointer) throws ForeignError
+			var inner = Rectangle.empty()
+			if (try self.GetClientRect(handle, rectangle: inner)) == 0 then self.refused("GetClientRect")
+			let width = try inner.right as Number otherwise panic("a client area starts at 0")
+			let height = try inner.bottom as Number otherwise panic("a client area starts at 0")
+			if (try self.IsIconic(handle)) == 0 then self.events.append(Event.resized(width, height: height))
+		end 'reportSize'
+
+		// Call it right after the function that failed: the next one may change Windows' last error.
+		function refused(mutates self, call String)
+			let code = self.lastError().windowsError
+			self.events.append(Event.failed("{call} failed with Windows error {code}"))
+		end 'refused'
+
+		function takes(mutates self, handle ForeignPointer, kind MessageKind, wide CUint64) throws ForeignError
+			match kind 'kind'
+				size then try self.reportSize(handle)
+				close then self.events.append(Event.closed)
+				character then self.events.append(Event.key(wide mod 65536))
+				posted then self.events.append(Event.posted(wide mod 2147483648))
+			end 'kind'
+		end 'takes'
+	end 'Window'
+
+	// Only `window check` calls these.
+	extension Window
+		// Gives what the window's own surface holds, which is whole where other windows cover it. What the desktop then makes of it is
+		// not covered.
+		function readBack(mutates self) returns Picture throws ForeignError
+			var inner = Rectangle.empty()
+			if (try self.GetClientRect(self.opened, rectangle: inner)) == 0 then self.refused("GetClientRect")
+			let width = try inner.right as Number otherwise panic("a client area starts at 0")
+			let height = try inner.bottom as Number otherwise panic("a client area starts at 0")
+			var shown = emptyPicture(width, height: height)
+			let context = try self.GetDC(self.opened)
+			if context == ForeignPointer.none then self.refused("GetDC")
+			let copy = try self.CreateCompatibleDC(context)
+			if copy == ForeignPointer.none then self.refused("CreateCompatibleDC")
+			let bitmap = try self.CreateCompatibleBitmap(context, width: width, height: height)
+			if bitmap == ForeignPointer.none then self.refused("CreateCompatibleBitmap")
+			try self.copyWindow(context, copy: copy, bitmap: bitmap, shown: shown)
+			_ = try self.DeleteObject(bitmap)
+			_ = try self.DeleteDC(copy)
+			_ = try self.ReleaseDC(self.opened, context: context)
+			return shown
+		end 'readBack'
+
+		// GetDIBits reads no bitmap that a context still has selected.
+		function copyWindow(mutates self, context ForeignPointer, copy ForeignPointer, bitmap ForeignPointer, mutates shown Picture) throws ForeignError
+			let before = try self.SelectObject(copy, object: bitmap)
+			if before == ForeignPointer.none then self.refused("SelectObject")
+			if (try self.BitBlt(copy, x: 0, y: 0, width: shown.width, height: shown.height, from: context, fromX: 0, fromY: 0, operation: copies)) == 0 then self.refused("BitBlt")
+			_ = try self.SelectObject(copy, object: before)
+			var header = BitmapHeader.of(shown.width, height: shown.height)
+			let rows = try self.GetDIBits(copy, bitmap: bitmap, firstRow: 0, rows: shown.height as CUint, pixels: shown.pixels, header: header, colours: 0)
+			if rows != shown.height then self.refused("GetDIBits")
+		end 'copyWindow'
+	end 'Window'
+
+	// DefWindowProcW answers every other message as Windows likes it: it says how small the window may be, and it takes a WM_PAINT
+	// as done, which would come again and again otherwise.
+	function callback(mutates window Window, handle ForeignPointer, kind CUint, wide CUint64, long CInt64) returns CInt64
+		let ours = try MessageKind.fromRawValue(kind) otherwise 'others'
+			return try window.DefWindowProcW(handle, kind: kind, wide: wide, long: long) otherwise 0
+		end 'others'
+		try window.takes(handle, kind: ours, wide: wide) otherwise ignore
+		return 0
+	end 'callback'
+
+	function whyUnopened(failure ForeignOpenError) returns String
+		return match failure 'failure'
+			libraryNotFound(name, reason) gives "{name} was not loaded: {reason}"
+			symbolNotFound(name) gives "Windows has no function {name}: the program needs Windows 10 of 2017 (1703) or later"
+			workerNotStarted(reason) gives reason.clone()
+		end 'failure'
+	end 'whyUnopened'
+#endif

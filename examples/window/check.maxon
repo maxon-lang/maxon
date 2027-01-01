@@ -1,6 +1,6 @@
 // `window check`: tries every call on a small window behind the others, and prints the same lines on every system.
 
-#if os(macOS)
+#if os(Windows) or os(Linux) or os(macOS)
 	let checkWidth = 640
 
 	let checkHeight = 400
@@ -13,6 +13,11 @@
 
 	let postedEvents = 3
 
+	let pixelBytes = 4
+
+	// Where a pixel's first byte lies in its picture.
+	typealias PixelPlace = int(0 to i32.max)
+
 	// The turns of `pause` milliseconds that an event has to arrive in.
 	let mostTurns = 300
 
@@ -23,6 +28,7 @@
 			try drawNext(picture, window: window)
 		end 'frames'
 		print("draw: {checkFrames} frames\n")
+		if not try showsWhatIsDrawn(window) then return 1
 		for number in 1 to postedEvents 'post'
 			try window.post(number)
 		end 'post'
@@ -36,6 +42,90 @@
 		return 0
 	end 'check'
 
+	// Draws a picture in which every mistake shows, and reads it back from the window.
+	function showsWhatIsDrawn(mutates window Window) returns bool throws ForeignError
+		let due = tellingPicture()
+		try window.draw(due)
+		let shown = try window.readBack()
+		while not window.events.isEmpty() 'refusals'
+			let event = try window.events.removeFirst() otherwise panic("an event waits")
+			if event.hasFailed() 'failed'
+				printError("window: read back: {event.text()}\n")
+				return false
+			end 'failed'
+		end 'refusals'
+		return isSame(shown, due: due)
+	end 'showsWhatIsDrawn'
+
+	// Any two rows, and any two columns, differ by 9 or more in one of the colours, and no two colours are laid out alike.
+	function tellingPicture() returns Picture
+		var picture = Picture.of(checkWidth, height: checkHeight)
+		for y in 0 upto checkHeight 'rows'
+			for x in 0 upto checkWidth 'columns'
+				picture.pixels.push((117 * x) mod 251)
+				picture.pixels.push((102 * y) mod 239)
+				picture.pixels.push((108 * x + 58 * y) mod 241)
+				picture.pixels.push(0)
+			end 'columns'
+		end 'rows'
+		return picture
+	end 'tellingPicture'
+
+	// A picture of black pixels, for C to write to.
+	function emptyPicture(width Number, height Number) returns Picture
+		var picture = Picture.of(width, height: height)
+		picture.pixels.resize(try width * height * pixelBytes otherwise panic("a window has fewer pixels"))
+		return picture
+	end 'emptyPicture'
+
+	// No colour is converted on the way, so each has to be exactly as drawn. The fourth byte of a pixel is not used.
+	function isSame(shown Picture, due Picture) returns bool
+		if shown.width != checkWidth or shown.height != checkHeight 'otherSize'
+			printError("window: read back: {shown.width}x{shown.height} pixels in place of {checkWidth}x{checkHeight}\n")
+			return false
+		end 'otherSize'
+		var wrong = 0 as Number
+		var first = ""
+		for y in 0 upto checkHeight 'rows'
+			for x in 0 upto checkWidth 'columns'
+				let at = (y * checkWidth + x) * pixelBytes
+				let found = Colour.at(at, picture: shown)
+				let wanted = Colour.at(at, picture: due)
+				if found == wanted then continue
+				if wrong == 0 then first = "column {x}, row {y} is {found.text()} in place of {wanted.text()}"
+				wrong = wrong + 1
+			end 'columns'
+		end 'rows'
+		if wrong > 0 'differs'
+			printError("window: read back: {wrong} of {checkWidth * checkHeight} pixels are wrong, the first at {first}\n")
+			return false
+		end 'differs'
+		print("read back: {checkWidth}x{checkHeight} pixels as drawn\n")
+		return true
+	end 'isSame'
+
+	type Colour implements Equatable
+		let blue as CUint8
+		let green as CUint8
+		let red as CUint8
+
+		static function at(place PixelPlace, picture Picture) returns Self
+			return Self{blue: byteAt(place as ElementIndex, picture: picture), green: byteAt((place as ElementIndex) + 1, picture: picture), red: byteAt((place as ElementIndex) + 2, picture: picture)}
+		end 'at'
+
+		function equals(other Self) returns bool
+			return self.blue == other.blue and self.green == other.green and self.red == other.red
+		end 'equals'
+
+		function text() returns String
+			return "red {self.red}, green {self.green}, blue {self.blue}"
+		end 'text'
+	end 'Colour'
+
+	function byteAt(place ElementIndex, picture Picture) returns CUint8
+		return try picture.pixels.get(place) otherwise panic("a picture has every pixel of its size")
+	end 'byteAt'
+
 	// Passes over other events, since the window is on somebody's screen and some may be theirs.
 	function arrives(wanted Event, after String, mutates window Window) returns bool throws ForeignError
 		var others = ""
@@ -46,6 +136,10 @@
 				print("{after}: {came}\n")
 				return true
 			end 'wanted'
+			if event.hasFailed() 'failed'
+				printError("window: {after}: {came}\n")
+				return false
+			end 'failed'
 			if came != Event.nothing.text() then others = "{others}, {came}"
 		end 'turns'
 		printError("window: {after}: '{wanted.text()}' did not come{others}\n")

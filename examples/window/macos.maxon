@@ -13,7 +13,7 @@
 		closed = 4
 	end 'EventKind'
 
-	typealias OnEvent = function(mutates Window, Number, Number, Number)
+	typealias Callback = function(mutates Window, Number, Number, Number)
 
 	foreign type Window has library windowLibrary
 		export var events as Events
@@ -24,6 +24,13 @@
 		foreign function window_resize(width Number, height Number)
 		foreign function window_ask_to_close()
 		foreign function window_close()
+		// Only `window check` calls these.
+		foreign function window_size(mutates width CInt, mutates height CInt)
+		foreign function window_read(mutates pixels Pixels, bytes CSize, width CInt, height CInt) returns bool
+
+		function show(mutates self, title String, width Number, height Number, quiet bool, callback ForeignPointer) throws ForeignError
+			try self.window_open(title, width: width, height: height, quiet: quiet, onEvent: callback)
+		end 'show'
 
 		function draw(mutates self, picture Picture) throws ForeignError
 			let bytes = picture.pixels.count() as CSize
@@ -31,11 +38,9 @@
 			if not drawn then panic("a picture with too few pixels")
 		end 'draw'
 
-		// Gives the next event, or `nothing` where none came within the time.
-		function nextEvent(mutates self, milliseconds Number) returns Event throws ForeignError
-			if self.events.isEmpty() then try self.window_turn(milliseconds)
-			return try self.events.removeFirst() otherwise Event.nothing
-		end 'nextEvent'
+		function turn(mutates self, milliseconds Number) throws ForeignError
+			try self.window_turn(milliseconds)
+		end 'turn'
 
 		function post(mutates self, number Number) throws ForeignError
 			try self.window_post(number)
@@ -48,10 +53,27 @@
 		function askToClose(mutates self) throws ForeignError
 			try self.window_ask_to_close()
 		end 'askToClose'
+
+		function shut(mutates self) throws ForeignError
+			try self.window_close()
+		end 'shut'
+	end 'Window'
+
+	// Only `window check` calls it.
+	extension Window
+		// Gives what the window's layer shows. What the window server then does with it is not covered.
+		function readBack(mutates self) returns Picture throws ForeignError
+			var width = 0 as CInt
+			var height = 0 as CInt
+			try self.window_size(width, height: height)
+			var shown = emptyPicture(try width as Number otherwise panic("a size is not below 0"), height: try height as Number otherwise panic("a size is not below 0"))
+			if not try self.window_read(shown.pixels, bytes: shown.pixels.count() as CSize, width: width, height: height) then self.events.append(Event.failed("no bitmap was made to read the window into"))
+			return shown
+		end 'readBack'
 	end 'Window'
 
 	// C calls it during a call of the program's, as `window_turn`. The event waits until `nextEvent` takes it.
-	function onEvent(mutates window Window, kind Number, first Number, second Number)
+	function callback(mutates window Window, kind Number, first Number, second Number)
 		let kindOfEvent = try EventKind.fromRawValue(kind) otherwise panic("window.m reports an event of kind {kind}")
 		window.events.append(match kindOfEvent 'kind'
 			key gives Event.key(first)
@@ -59,40 +81,7 @@
 			posted gives Event.posted(first)
 			closed gives Event.closed
 		end 'kind')
-	end 'onEvent'
-
-	// C keeps the address of `onEvent` while the window is open, so what keeps the function for C lies here, beside the window.
-	type OpenWindow
-		export var window as Window
-		export let kept as Kept with OnEvent
-
-		static function of(consumes window Window, consumes kept Kept with OnEvent) returns Self
-			return Self{window: window, kept: kept}
-		end 'of'
-
-		// A library that has failed took the window and the function with it, so there is nothing to do about an error here.
-		function close(destructs self)
-			try self.window.window_close() otherwise ignore
-			try self.window.release(self.kept) otherwise ignore
-			self.window.close()
-		end 'close'
-	end 'OpenWindow'
-
-	function openWindow(title String, width Number, height Number, quiet bool) returns OpenWindow throws WindowError
-		var window = try Window.open(Events.create()) otherwise (failure) 'unopened'
-			throw WindowError.unopened(whyUnopened(failure))
-		end 'unopened'
-		let kept = try window.keep(onEvent as OnEvent) otherwise (failure) 'unkept'
-			window.close()
-			throw WindowError.lost(failure)
-		end 'unkept'
-		var opened = OpenWindow.of(window, kept: kept)
-		try opened.window.window_open(title, width: width, height: height, quiet: quiet, onEvent: opened.kept.pointer()) otherwise (failure) 'failed'
-			opened.close()
-			throw WindowError.lost(failure)
-		end 'failed'
-		return opened
-	end 'openWindow'
+	end 'callback'
 
 	function whyUnopened(failure ForeignOpenError) returns String
 		return match failure 'failure'

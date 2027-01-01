@@ -142,3 +142,33 @@ void window_close(void) {
 		window = nil;
 	}
 }
+
+// Only `window check` calls the rest.
+
+void window_size(int32_t *width, int32_t *height) {
+	@autoreleasepool {
+		NSSize size = [window.contentView convertRectToBacking:window.contentView.bounds].size;
+		*width = (int32_t)size.width;
+		*height = (int32_t)size.height;
+	}
+}
+
+// Has Core Animation render the layer as it stands in the window, into pixels laid out as those of window_draw. They are in sRGB too, so
+// no colour is converted for the display. Gives false where no bitmap can be made.
+bool window_read(uint8_t *pixels, size_t bytes, int32_t width, int32_t height) {
+	size_t row = (size_t)width * 4;
+	if (bytes < row * (size_t)height) return false;
+
+	@autoreleasepool {
+		CGColorSpaceRef colors = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+		CGContextRef bitmap = CGBitmapContextCreate(pixels, width, height, 8, row, colors,
+			(CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+		CGColorSpaceRelease(colors);
+		if (!bitmap) return false;
+		CGFloat scale = window.backingScaleFactor;
+		CGContextScaleCTM(bitmap, scale, scale);
+		[window.contentView.layer renderInContext:bitmap];
+		CGContextRelease(bitmap);
+		return true;
+	}
+}

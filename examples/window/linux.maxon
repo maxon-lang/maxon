@@ -1,0 +1,412 @@
+// The window on Linux: an X server's, through libX11. On a Wayland desktop that server is Xwayland.
+
+#if os(Linux)
+	let windowLibraries = ["libX11.so.6", "libc.so.6"]
+
+	// Xlib calls it for each request that the X server refused.
+	typealias Callback = function(mutates Window, ForeignPointer, XErrorEvent) returns CInt
+
+	typealias Letters = Array with CUint8
+
+	typealias Half = int(0 to u32.max) implements CUint
+
+	typealias Side = int(0 to u16.max)
+
+	typealias EventLongs = FixedArray with 24 CUlong
+
+	typealias LongAt = int(0 to 23) implements ElementIndex
+
+	let half = 4294967296
+
+	// The types of event that the window asked for, or that a client sends.
+	enum EventType
+		keyPress = 2
+		mapNotify = 19
+		configureNotify = 22
+		clientMessage = 33
+	end 'EventType'
+
+	// C's union of every event, which is 24 longs. Two ints that follow each other share one, the first in its low half.
+	type XEvent
+		export var longs as EventLongs
+
+		static function empty() returns Self
+			return Self{longs: EventLongs.create()}
+		end 'empty'
+
+		// An XClientMessageEvent. Xlib fills in what it leaves out.
+		static function message(window CUlong, kind CUlong, data CUlong) returns Self
+			var event = Self.empty()
+			event.longs.set(0, value: EventType.clientMessage)
+			event.longs.set(4, value: window)
+			event.longs.set(5, value: kind)
+			event.longs.set(6, value: 32) // the bits of each number in the message
+			event.longs.set(7, value: data)
+			return event
+		end 'message'
+
+		function low(at LongAt) returns Half
+			return self.longs.get(at) mod half
+		end 'low'
+
+		function high(at LongAt) returns Half
+			return (self.longs.get(at) / half) as Half
+		end 'high'
+	end 'XEvent'
+
+	type XErrorEvent
+		export let kind as CInt
+		export let display as ForeignPointer
+		export let resource as CUlong
+		export let serial as CUlong
+		export let code as CUint8
+		export let request as CUint8
+		export let minor as CUint8
+	end 'XErrorEvent'
+
+	// An XImage up to the masks of its colours. Xlib makes and owns the whole.
+	type XImageHead
+		export let width as CInt
+		export let height as CInt
+		export let offset as CInt
+		export let format as CInt
+		export let data as ForeignPointer
+		export let byteOrder as CInt
+		export let bitmapUnit as CInt
+		export let bitmapBitOrder as CInt
+		export let bitmapPad as CInt
+		export let depth as CInt
+		export let bytesPerLine as CInt
+		export let bitsPerPixel as CInt
+		export let red as CUlong
+		export let green as CUlong
+		export let blue as CUlong
+
+		static function empty() returns Self
+			return Self{width: 0, height: 0, offset: 0, format: 0, data: ForeignPointer.none, byteOrder: 0, bitmapUnit: 0, bitmapBitOrder: 0, bitmapPad: 0, depth: 0, bytesPerLine: 0, bitsPerPixel: 0, red: 0, green: 0, blue: 0}
+		end 'empty'
+
+		// Whether the screen takes the pixels as a Picture has them.
+		function fitsPicture() returns bool
+			return self.depth == 24 and self.bitsPerPixel == 32 and self.byteOrder == 0 and self.red == 0xFF0000 and self.green == 0xFF00 and self.blue == 0xFF
+		end 'fitsPicture'
+	end 'XImageHead'
+
+	type XSetWindowAttributes
+		export let backgroundPixmap as CUlong
+		export let backgroundPixel as CUlong
+		export let borderPixmap as CUlong
+		export let borderPixel as CUlong
+		export let bitGravity as CInt
+		export let windowGravity as CInt
+		export let backingStore as CInt
+		export let backingPlanes as CUlong
+		export let backingPixel as CUlong
+		export let saveUnder as CInt
+		export let eventMask as CLong
+		export let eventsNotPassedOn as CLong
+		export let overrideRedirect as CInt
+		export let colormap as CUlong
+		export let cursor as CUlong
+
+		// Without a store the X server need not keep what other windows cover, and `readBack` would read anything there.
+		static function unmanagedAndStored() returns Self
+			return Self{backgroundPixmap: 0, backgroundPixel: 0, borderPixmap: 0, borderPixel: 0, bitGravity: 0, windowGravity: 0, backingStore: 1, backingPlanes: 0, backingPixel: 0, saveUnder: 0, eventMask: 0, eventsNotPassedOn: 0, overrideRedirect: 1, colormap: 0, cursor: 0}
+		end 'unmanagedAndStored'
+	end 'XSetWindowAttributes'
+
+	type PollFile // struct pollfd
+		export let file as CInt
+		export let events as CInt16
+		export let happened as CInt16
+
+		static function reading(file CInt) returns Self
+			return Self{file: file, events: 1, happened: 0} // POLLIN
+		end 'reading'
+	end 'PollFile'
+
+	// CWOverrideRedirect and CWBackingStore
+	let redirectAndStore = 0x240 as CUlong
+
+	// KeyPressMask and StructureNotifyMask
+	let keysAndSizes = 0x20001 as CLong
+
+	// ZPixmap: an image whose pixels lie whole, one after another.
+	let wholePixels = 2 as CInt
+
+	let pixelDepth = 24 as CUint
+
+	let pixelBits = 32 as CInt
+
+	let errorLetters = 80
+
+	// AllPlanes: every bit of each pixel.
+	let allBits = 0xFFFFFFFF as CUlong
+
+	foreign type Window has library windowLibraries
+		export var events as Events
+		var server = ForeignPointer.constant(0)
+		var screenContext = ForeignPointer.constant(0)
+		var screenVisual = ForeignPointer.constant(0)
+		var id = 0 as CUlong
+		var shownWidth = 0 as CUint
+		var shownHeight = 0 as CUint
+		var managerMessage = 0 as CUlong
+		var closeMessage = 0 as CUlong
+		var postedMessage = 0 as CUlong
+		foreign function XSetErrorHandler(handler ForeignPointer) returns ForeignPointer
+		foreign function XGetErrorText(display ForeignPointer, code CInt, mutates text Letters, size CInt) returns CInt
+		foreign function XDisplayName(name ForeignMaybeNull with String) returns String
+		foreign function XOpenDisplay(name ForeignMaybeNull with String) returns ForeignPointer
+		foreign function XCloseDisplay(display ForeignPointer) returns CInt
+		foreign function XDefaultScreen(display ForeignPointer) returns CInt
+		foreign function XDefaultRootWindow(display ForeignPointer) returns CUlong
+		foreign function XDefaultGC(display ForeignPointer, screen CInt) returns ForeignPointer
+		foreign function XDefaultVisual(display ForeignPointer, screen CInt) returns ForeignPointer
+		foreign function XDefaultDepth(display ForeignPointer, screen CInt) returns CInt
+		foreign function XCreateSimpleWindow(display ForeignPointer, parent CUlong, x CInt, y CInt, width CUint, height CUint, borderWidth CUint, border CUlong, background CUlong) returns CUlong
+		foreign function XDestroyWindow(display ForeignPointer, window CUlong) returns CInt
+		foreign function XChangeWindowAttributes(display ForeignPointer, window CUlong, mask CUlong, attributes XSetWindowAttributes) returns CInt
+		foreign function XStoreName(display ForeignPointer, window CUlong, title String) returns CInt
+		foreign function XSelectInput(display ForeignPointer, window CUlong, mask CLong) returns CInt
+		foreign function XInternAtom(display ForeignPointer, name String, onlyIfThere CInt) returns CUlong
+		foreign function XSetWMProtocols(display ForeignPointer, window CUlong, mutates protocols CUlong, count CInt) returns CInt
+		foreign function XMapWindow(display ForeignPointer, window CUlong) returns CInt
+		foreign function XLowerWindow(display ForeignPointer, window CUlong) returns CInt
+		foreign function XResizeWindow(display ForeignPointer, window CUlong, width CUint, height CUint) returns CInt
+		foreign function XGetGeometry(display ForeignPointer, drawable CUlong, mutates root CUlong, mutates x CInt, mutates y CInt, mutates width CUint, mutates height CUint, mutates border CUint, mutates depth CUint) returns CInt
+		foreign function XConnectionNumber(display ForeignPointer) returns CInt
+		foreign function XPending(display ForeignPointer) returns CInt
+		foreign function XNextEvent(display ForeignPointer, mutates event XEvent) returns CInt
+		foreign function XSendEvent(display ForeignPointer, window CUlong, propagate CInt, mask CLong, mutates event XEvent) returns CInt
+		foreign function XLookupString(mutates event XEvent, mutates letter CUint8, size CInt, symbol ForeignPointer, status ForeignPointer) returns CInt
+		foreign function XCreateImage(display ForeignPointer, visual ForeignPointer, depth CUint, format CInt, offset CInt, data ForeignPointer, width CUint, height CUint, rowPad CInt, rowBytes CInt) returns ForeignPointer
+		foreign function XPutImage(display ForeignPointer, drawable CUlong, context ForeignPointer, image ForeignPointer, fromX CInt, fromY CInt, x CInt, y CInt, width CUint, height CUint) returns CInt
+		foreign function XSync(display ForeignPointer, discard CInt) returns CInt
+		foreign function XFree(data ForeignPointer) returns CInt
+		foreign function poll(mutates file PollFile, count CUlong, milliseconds CInt) returns CInt
+
+		foreign function copyPixels(to ForeignPointer, pixels Pixels, bytes CSize) returns ForeignPointer
+			has symbol "memcpy"
+
+		foreign function readImage(mutates to XImageHead, image ForeignPointer, bytes CSize) returns ForeignPointer
+			has symbol "memmove"
+
+		// Only `window check` calls these.
+		foreign function XDefaultScreenOfDisplay(display ForeignPointer) returns ForeignPointer
+		foreign function XDoesBackingStore(screen ForeignPointer) returns CInt
+		foreign function XGetImage(display ForeignPointer, drawable CUlong, x CInt, y CInt, width CUint, height CUint, planes CUlong, format CInt) returns ForeignPointer
+		foreign function XDestroyImage(image ForeignPointer) returns CInt
+
+		function show(mutates self, title String, width Number, height Number, quiet bool, callback ForeignPointer) throws ForeignError
+			_ = try self.XSetErrorHandler(callback)
+			self.server = try self.XOpenDisplay(ForeignMaybeNull.null)
+			if self.server == ForeignPointer.none 'noServer'
+				let name = try self.XDisplayName(ForeignMaybeNull.null)
+				self.events.append(Event.failed("DISPLAY names no X server" if name.isEmpty() else "no X server answers at DISPLAY={name}"))
+				return
+			end 'noServer'
+			let screen = try self.XDefaultScreen(self.server)
+			self.screenContext = try self.XDefaultGC(self.server, screen: screen)
+			self.screenVisual = try self.XDefaultVisual(self.server, screen: screen)
+			if not try self.takesPictures(screen) then return
+			let root = try self.XDefaultRootWindow(self.server)
+			self.id = try self.XCreateSimpleWindow(self.server, parent: root, x: 0, y: 0, width: width as CUint, height: height as CUint, borderWidth: 0, border: 0, background: 0)
+			_ = try self.XStoreName(self.server, window: self.id, title: title)
+			_ = try self.XSelectInput(self.server, window: self.id, mask: keysAndSizes)
+			self.managerMessage = try self.XInternAtom(self.server, name: "WM_PROTOCOLS", onlyIfThere: 0)
+			self.closeMessage = try self.XInternAtom(self.server, name: "WM_DELETE_WINDOW", onlyIfThere: 0)
+			self.postedMessage = try self.XInternAtom(self.server, name: "MAXON_POSTED", onlyIfThere: 0)
+			var protocols = self.closeMessage
+			if (try self.XSetWMProtocols(self.server, window: self.id, protocols: protocols, count: 1)) == 0 then self.events.append(Event.failed("XSetWMProtocols failed"))
+			if quiet 'behind'
+				// The window manager leaves such a window alone: it gives it neither the keyboard nor another size.
+				_ = try self.XChangeWindowAttributes(self.server, window: self.id, mask: redirectAndStore, attributes: XSetWindowAttributes.unmanagedAndStored())
+				_ = try self.XLowerWindow(self.server, window: self.id)
+			end 'behind'
+			_ = try self.XMapWindow(self.server, window: self.id)
+		end 'show'
+
+		// C keeps the address of an image's pixels, so they lie in a block of C's until the image is gone.
+		function draw(mutates self, picture Picture) throws ForeignError
+			if picture.pixels.isEmpty() then return
+			let block = try self.allocate(picture.pixels.count())
+			try self.drawFrom(block.pointer(), picture: picture) otherwise (failure) 'failed'
+				try self.freeBlock(block) otherwise ignore
+				throw failure
+			end 'failed'
+			try self.freeBlock(block)
+		end 'draw'
+
+		// XSync waits until the server has the picture, so frames cannot pile up, and has the server's refusals handled here.
+		function drawFrom(mutates self, block ForeignPointer, picture Picture) throws ForeignError
+			_ = try self.copyPixels(block, pixels: picture.pixels, bytes: picture.pixels.count() as CSize)
+			let width = picture.width as CUint
+			let height = picture.height as CUint
+			let image = try self.XCreateImage(self.server, visual: self.screenVisual, depth: pixelDepth, format: wholePixels, offset: 0, data: block, width: width, height: height, rowPad: pixelBits, rowBytes: 0)
+			if image == ForeignPointer.none 'noImage'
+				self.events.append(Event.failed("XCreateImage failed"))
+				return
+			end 'noImage'
+			_ = try self.XPutImage(self.server, drawable: self.id, context: self.screenContext, image: image, fromX: 0, fromY: 0, x: 0, y: 0, width: width, height: height)
+			_ = try self.XFree(image)
+			_ = try self.XSync(self.server, discard: 0)
+		end 'drawFrom'
+
+		// Xlib has no wait with an end, so the C library waits at its connection. Whatever `poll` answers, XPending then reads what came,
+		// and ends the library where the server is gone.
+		function turn(mutates self, milliseconds Number) throws ForeignError
+			if (try self.XPending(self.server)) == 0 'wait'
+				var file = PollFile.reading(try self.XConnectionNumber(self.server))
+				_ = try self.poll(file, count: 1, milliseconds: milliseconds)
+			end 'wait'
+			while (try self.XPending(self.server)) > 0 'events'
+				var event = XEvent.empty()
+				_ = try self.XNextEvent(self.server, event: event)
+				try self.take(event)
+			end 'events'
+		end 'turn'
+
+		function post(mutates self, number Number) throws ForeignError
+			try self.send(self.postedMessage, data: number as CUlong)
+		end 'post'
+
+		function resize(mutates self, width Number, height Number) throws ForeignError
+			_ = try self.XResizeWindow(self.server, window: self.id, width: width as CUint, height: height as CUint)
+		end 'resize'
+
+		// Sends what the window manager sends for a click on the close button.
+		function askToClose(mutates self) throws ForeignError
+			try self.send(self.managerMessage, data: self.closeMessage)
+		end 'askToClose'
+
+		function shut(mutates self) throws ForeignError
+			if self.server == ForeignPointer.none then return
+			if self.id != 0 then _ = try self.XDestroyWindow(self.server, window: self.id)
+			_ = try self.XCloseDisplay(self.server)
+		end 'shut'
+
+		// With no mask the server gives the event to the client that made the window, which is this one.
+		function send(mutates self, kind CUlong, data CUlong) throws ForeignError
+			var event = XEvent.message(self.id, kind: kind, data: data)
+			if (try self.XSendEvent(self.server, window: self.id, propagate: 0, mask: 0, event: event)) == 0 then self.events.append(Event.failed("XSendEvent failed"))
+		end 'send'
+
+		function take(mutates self, mutates event XEvent) throws ForeignError
+			let kind = try EventType.fromRawValue(event.low(0)) otherwise return
+			match kind 'kind'
+				keyPress then try self.takeKey(event)
+				mapNotify then try self.reportSize()
+				configureNotify then self.sizeIs(event.low(7), height: event.high(7))
+				clientMessage then self.takeMessage(event)
+			end 'kind'
+		end 'take'
+
+		function takeKey(mutates self, mutates event XEvent) throws ForeignError
+			var letter = 0 as CUint8
+			let count = try self.XLookupString(event, letter: letter, size: 1, symbol: ForeignPointer.none, status: ForeignPointer.none)
+			if count == 1 then self.events.append(Event.key(letter as Number))
+		end 'takeKey'
+
+		function takeMessage(mutates self, event XEvent)
+			let kind = event.longs.get(5)
+			let data = event.longs.get(7)
+			if kind == self.postedMessage then self.events.append(Event.posted(data mod 2147483648))
+			if kind == self.managerMessage and data == self.closeMessage then self.events.append(Event.closed)
+		end 'takeMessage'
+
+		// Without a window manager nobody tells the window the size that it opens with.
+		function reportSize(mutates self) throws ForeignError
+			var root = 0 as CUlong
+			var x = 0 as CInt
+			var y = 0 as CInt
+			var width = 0 as CUint
+			var height = 0 as CUint
+			var border = 0 as CUint
+			var depth = 0 as CUint
+			if (try self.XGetGeometry(self.server, drawable: self.id, root: root, x: x, y: y, width: width, height: height, border: border, depth: depth)) == 0 'unknown'
+				self.events.append(Event.failed("XGetGeometry failed"))
+				return
+			end 'unknown'
+			self.sizeIs(width, height: height)
+		end 'reportSize'
+
+		// A window that is only moved is told its size too.
+		function sizeIs(mutates self, width CUint, height CUint)
+			if width == self.shownWidth and height == self.shownHeight then return
+			self.shownWidth = width
+			self.shownHeight = height
+			let across = try width as Number otherwise panic("X has sizes of 16 bits")
+			let down = try height as Number otherwise panic("X has sizes of 16 bits")
+			self.events.append(Event.resized(across, height: down))
+		end 'sizeIs'
+
+		// An image of one pixel tells how the screen has them.
+		function takesPictures(mutates self, screen CInt) returns bool throws ForeignError
+			let depth = try self.XDefaultDepth(self.server, screen: screen)
+			let image = try self.XCreateImage(self.server, visual: self.screenVisual, depth: try depth as CUint otherwise 0, format: wholePixels, offset: 0, data: ForeignPointer.none, width: 1, height: 1, rowPad: pixelBits, rowBytes: 0)
+			if image == ForeignPointer.none 'noImage'
+				self.events.append(Event.failed("XCreateImage failed for the screen's depth of {depth}"))
+				return false
+			end 'noImage'
+			var head = XImageHead.empty()
+			_ = try self.readImage(head, image: image, bytes: XImageHead.layoutInC.size as CSize)
+			_ = try self.XFree(image)
+			if head.fitsPicture() then return true
+			self.events.append(Event.failed("the screen's pixels are not 4 bytes of blue, green, red and one unused: depth {head.depth}, {head.bitsPerPixel} bits, byte order {head.byteOrder}, red {head.red}, green {head.green}, blue {head.blue}"))
+			return false
+		end 'takesPictures'
+	end 'Window'
+
+	// Only `window check` calls it.
+	extension Window
+		// Gives what the X server holds of the window, whether or not others cover it. What a compositor then makes of it is not covered.
+		function readBack(mutates self) returns Picture throws ForeignError
+			let width = try self.shownWidth as Side otherwise panic("X has sizes of 16 bits")
+			let height = try self.shownHeight as Side otherwise panic("X has sizes of 16 bits")
+			var shown = Picture.of(width as Number, height: height as Number)
+			let screen = try self.XDefaultScreenOfDisplay(self.server)
+			if (try self.XDoesBackingStore(screen)) == 0 'noStore'
+				self.events.append(Event.failed("the X server keeps no pixels of a covered window, so none are read"))
+				return shown
+			end 'noStore'
+			let image = try self.XGetImage(self.server, drawable: self.id, x: 0, y: 0, width: self.shownWidth, height: self.shownHeight, planes: allBits, format: wholePixels)
+			if image == ForeignPointer.none 'noImage'
+				self.events.append(Event.failed("XGetImage failed"))
+				return shown
+			end 'noImage'
+			var head = XImageHead.empty()
+			_ = try self.readImage(head, image: image, bytes: XImageHead.layoutInC.size as CSize)
+			if head.fitsPicture() and head.bytesPerLine == width * pixelBytes 'asDrawn'
+				for byte in try self.readMemory(head.data, count: width * height * pixelBytes) 'bytes'
+					shown.pixels.push(byte as CUint8)
+				end 'bytes'
+			end 'asDrawn' else 'otherwise'
+				self.events.append(Event.failed("XGetImage gave rows of {head.bytesPerLine} bytes, depth {head.depth}, {head.bitsPerPixel} bits a pixel"))
+			end 'otherwise'
+			_ = try self.XDestroyImage(image)
+			return shown
+		end 'readBack'
+	end 'Window'
+
+	// Xlib calls it during a later call, as the server answers late. Without it Xlib ends the library at the first refusal.
+	function callback(mutates window Window, display ForeignPointer, refusal XErrorEvent) returns CInt
+		var letters = Letters.create(errorLetters)
+		_ = try window.XGetErrorText(display, code: refusal.code as CInt, text: letters, size: errorLetters) otherwise 0
+		var text = ByteArray.create(0)
+		for letter in letters 'letters'
+			if letter == 0 then break
+			text.push(letter as Byte)
+		end 'letters'
+		window.events.append(Event.failed("the X server refused request {refusal.request}: {String.from(text)}"))
+		return 0
+	end 'callback'
+
+	function whyUnopened(failure ForeignOpenError) returns String
+		return match failure 'failure'
+			libraryNotFound(name, reason) gives "{name} was not loaded: {reason}\n\nlibX11 comes with every X desktop. Its package is libx11-6 on Debian and Ubuntu, and libX11 on Fedora."
+			symbolNotFound(name) gives "neither libX11 nor the C library has a function {name}"
+			workerNotStarted(reason) gives reason.clone()
+		end 'failure'
+	end 'whyUnopened'
+#endif
