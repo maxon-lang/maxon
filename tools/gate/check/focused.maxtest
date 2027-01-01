@@ -614,11 +614,11 @@ end 'a change of what ci workflows reads or is built from holds the workflows to
 // The rule takes seconds, and a workflow or a table that breaks it makes main red, so an earlier landing holds it too. It
 // reads files alone, so it runs before the compiler is built.
 test 'an earlier landing holds the workflows to their rule where its change touches what that reads'
-	for changed in [".github/workflows/ci.yml", "tools/scripts/targets/targets.tsv", ".github/actions/seed-tool/action.yml", "website/public/install.sh"] 'changes'
+	for (changed, others) in [(".github/workflows/ci.yml", withoutPages(landedSteps)), ("tools/scripts/targets/targets.tsv", landedSteps), (".github/actions/seed-tool/action.yml", withoutPages(landedSteps)), ("website/public/install.sh", landedSteps)] 'changes'
 		var run = focusedOn(changed)
 		run.earlier = true
 		let steps = plannedNames(run).joined(separator: ", ")
-		if steps != "{suites.workflowsStep}, {landedSteps}" then panic("an earlier landing of {changed} runs {steps}")
+		if steps != "{suites.workflowsStep}, {others}" then panic("an earlier landing of {changed} runs {steps}")
 	end 'changes'
 end 'an earlier landing holds the workflows to their rule where its change touches what that reads'
 
@@ -909,12 +909,17 @@ function committed(root String) returns String
 	return gitAt(root, args: ["rev-parse", "HEAD"])
 end 'committed'
 
-let landedSteps = "compiler through C1, layout, single-line ifs, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
+let landedSteps = "site pages, compiler through C1, layout, single-line ifs, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
 
 // landedWith are the steps of an earlier landing that runs the steps too, after the build and before the cases.
 function landedWith(steps String) returns String
 	return landedSteps.replace("{compilerThroughC1Step}, {suites.layoutStep}, {suites.singleLineIfStep}, ", with: "{compilerThroughC1Step}, {steps}, ")
 end 'landedWith'
+
+// withoutPages are the steps of a landing that changes nothing the site's pages read.
+function withoutPages(steps String) returns String
+	return steps.replace("{suites.sitePagesStep}, ", with: "")
+end 'withoutPages'
 
 // The task's first landing changes a source, a program and the row of a spec file that it leaves alone, another task's then changes a
 // program and a row, and the branch changes a document and a program of its own.
@@ -964,7 +969,7 @@ test 'a round of an earlier landing leaves out what the landing itself does'
 		let disjoint = rebasedPaths(repositoryRoot, own: changedOf(own), over: changedOf("runtime/sched.maxon"), resolved: StringArray.create(0))
 		let unshared = try rebasedRun(repositoryRoot, r: disjoint, part: Part.earlier, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
 		let unsharedSteps = plannedNames(unshared).joined(separator: ", ")
-		if unsharedSteps != want then panic("a disjoint round of an earlier landing of {own} runs {unsharedSteps}")
+		if unsharedSteps != withoutPages(want) then panic("a disjoint round of an earlier landing of {own} runs {unsharedSteps}")
 	end 'sides'
 end 'a round of an earlier landing leaves out what the landing itself does'
 

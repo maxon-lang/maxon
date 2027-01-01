@@ -192,11 +192,11 @@ Only its last landing is a substantial one:
 - **An earlier landing is `gate land --earlier`.** It runs the least that keeps main usable: the compiler is built from its own sources
   (`compiler through C1`), `single-line ifs` and `layout` run over the changed files, the cases that the diff changes pass (the case steps, and `stdlib's tests` and `debug info` for a changed
   test of theirs) and the support files that it changes are linted (`lint support files`), which no case step does for every
-  target, and `server harness` runs for a changed source of the server tests. Five checks of the project run too, as on every
-  landing, each where the change touches what it reads: `CI workflows`, before the compiler is built, then `lint maxon-bin` (with
+  target, and `server harness` runs for a changed source of the server tests. Six checks of the project run too, as on every
+  landing, each where the change touches what it reads: `site pages` and `CI workflows`, before the compiler is built, then `lint maxon-bin` (with
   its tests), `duplication ledger`, `layers` (`maxon-bin/resolve/layers.maxtest`) and `source tests` (the tests that read the
   compiler's sources), beside each other and beside the case steps.
-  It runs no other lint, no waits ledger, no page or other step, compares no self compile time, and gets
+  It runs no other lint, no waits ledger, no other step, compares no self compile time, and gets
   no review. Its line says `an earlier landing of its task`: keep the commit it names.
 - **The last landing is `gate land --completes=<commit>,...`**, with every commit that the task's earlier landings put on main. Its
   focused gate is over the paths that they and the branch change, and not over what only other work changed in between; the self

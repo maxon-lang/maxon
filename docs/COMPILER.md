@@ -1016,8 +1016,8 @@ The focused gate stops at the first step that fails, so it runs the quick steps 
 `debug info` and `maxon-dev builds`, the case steps, with `wasm cases` first, then `debug info`, `maxon-dev builds`, and
 `compiler reproduces itself` last.
 
-**Five project-wide checks** (`projectWideSteps` in `tools/gate/check/focused.maxon`) are of every landing, an earlier one of a task too, each where the change touches
-what it reads: `CI workflows`, `lint maxon-bin`, the duplication ledger, `layers` and `source tests`. `CI workflows` reads files alone and runs in its place, before the compiler is
+**Six project-wide checks** (`projectWideSteps` in `tools/gate/check/focused.maxon`) are of every landing, an earlier one of a task too, each where the change touches
+what it reads: `site pages`, `CI workflows`, `lint maxon-bin`, the duplication ledger, `layers` and `source tests`. The first two read files alone and run in their place, before the compiler is
 built. **The other four run beside the other steps**: they start once the compiler is built, run beside each other and beside the steps that follow, and are waited for
 before `debug info`, `maxon-dev builds` and `compiler reproduces itself`, or at the end. A failure of one stops no step that runs beside it: it is reported with those of the other steps, and
 stops the run before those two. Each prints its time when it ends, and the time of a landing's steps counts for it only what the gate waited for it once it had no other
