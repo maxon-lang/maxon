@@ -253,19 +253,19 @@ function constantGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 end 'constantGiven'
 
 // joinedConstants is the collection or the tuple that two constant lets, of types ta and tb, fit together where they meet
-// and nothing else names the type, of the range that each column of numbers spans in either, or noType where they are not of one
+// and nothing else names the type, of the range that each column of numbers spans in either. It misses where they are not of one
 // collection, or of one type already.
-function joinedConstants(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, ta ast.TypeID, tb ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if ta == tb or not sameCollection(p, ms: ms, a: ta, b: tb) then return ast.noType
+function joinedConstants(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, ta ast.TypeID, tb ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	if ta == tb or not sameCollection(p, ms: ms, a: ta, b: tb) then throw ast.Miss.notFound
 	let columns = ast.typeEntry(ms.types, reads: p.types, t: ta).typeArgs.count()
-	if ast.typeEntry(ms.types, reads: p.types, t: tb).typeArgs.count() != columns then return ast.noType
+	if ast.typeEntry(ms.types, reads: p.types, t: tb).typeArgs.count() != columns then throw ast.Miss.notFound
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto columns 'columns'
 		let x = ast.typeArgAt(ms.types, reads: p.types, t: ta, index: i)
 		let y = ast.typeArgAt(ms.types, reads: p.types, t: tb, index: i)
 		if not typeIsAnonInt(ms.types, reads: p.types, t: x) or not typeIsAnonInt(ms.types, reads: p.types, t: y) 'nested'
 			// Only flat columns of numbers join; nested ones keep their types.
-			return ast.noType
+			throw ast.Miss.notFound
 		end 'nested'
 		if not requireCommonWord(c, p: p, ms: ms, off: off, a: x, b: y, errs: errs) then return ast.failedType
 		args.push(spanningRange(p, ms: ms, a: x, b: y))
@@ -349,8 +349,8 @@ function joinedReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	// The argument is not typed yet: the let it names is.
 	let declared = (try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")).ty
 	let off = offsetOf(c, p: p, ms: ms, node: call)
-	let joined = joinedConstants(c, p: p, ms: ms, off: off, ta: receiver, tb: declared, errs: errs)
-	if joined == ast.noType then return receiver
+	let joined = try joinedConstants(c, p: p, ms: ms, off: off, ta: receiver, tb: declared, errs: errs) otherwise return receiver
+	if joined == ast.failedType then return ast.failedType
 	noteMet(c, ms: ms, node: obj)
 	noteMet(c, ms: ms, node: arg)
 	if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: joined, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
