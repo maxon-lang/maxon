@@ -2533,6 +2533,7 @@ its row by hand.
 | 2026-12-31 23:02:17 | 70e74ae6 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 | 2026-12-31 23:27:09 | 0867f890 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 23:34:16 | 5b7650c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2027-01-01 00:17:54 | 1954db89 | eric-pc x64-windows | Instructions | The inliner copies in shares since e8b23fa1: 0.8% more instructions for 11% less wall time of the self build |
 
 ## Controls
 
