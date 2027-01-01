@@ -304,6 +304,8 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	var delivered as BuildDelivery
 	// pending are the files the link made, which finishCompile places once the compile's measurements have ended.
 	var pending as backend.DeliveryState
+	// leavings are what the link worked on, held so that no stage waits for their drop, which a build that exits at once never makes.
+	var leavings as backend.LinkLeavings
 	// statics is what the program stage read of the static libraries that the program names, whose parts the link takes.
 	var statics as StaticLibraries
 	// runtime is whether the project knows how the runtime's compile beside this one ended, which its link and its end wait for.
@@ -323,7 +325,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		scannedTexts = Array.create(0)
 		var pendingRequests as Array with StationRequest
 		pendingRequests = Array.create(0)
-		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0)), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, statics: StaticLibraries.none(), runtime: runtime, order: order.clone(), refusal: refusal.clone()}
+		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: ReachPause.running, finishing: FinishPause.running, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: ReachedModules.all, ended: CompileEnd.of(PathBuild.ended(0)), answered: false, stopped: false, delivered: BuildDelivery.unplaced, pending: backend.DeliveryState.idle, leavings: backend.LinkLeavings.none(), statics: StaticLibraries.none(), runtime: runtime, order: order.clone(), refusal: refusal.clone()}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived, unless it waits for its turn (run).
@@ -643,6 +645,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		var (linked, placed) = linkUnits(c, p: p, units: made, ready: ready.units, known: known, reached: reached, statics: statics, errs: found)
 		self.delivered = placed
 		self.pending = exchange(linked.pending, value: backend.DeliveryState.idle)
+		self.leavings = exchange(linked.leavings, value: backend.LinkLeavings.none())
 		timings.addLink(linked)
 	end 'linkOrDrop'
 
