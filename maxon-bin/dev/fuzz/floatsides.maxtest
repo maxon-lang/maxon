@@ -1,4 +1,5 @@
 // Each comparison of the loops over floats is written in every way with every update, and meets a bound that is no number.
+// Each type of a handled side meets each handler, with an update that fails in some calls and not in others.
 
 // sideSeedsIn is how many seeds in turn take every cell of each comparison.
 let sideSeedsIn = 240 as Count
@@ -41,3 +42,56 @@ test 'the loops over floats take every comparison in every way, each with an ele
 	requireDrawn(seen, wanted: wanted, from: "{sideSeedsIn} seeds of float comparisons")
 	if seen.contains("a loop with no element that is no number") then panic("a loop over floats holds no element that is no number")
 end 'the loops over floats take every comparison in every way, each with an element that is no number'
+
+function handledSeen(side HandledSide, mutates seen StringList)
+	let handled = "{side.kind.rawValue} {side.handler.name}"
+	seen.push(handled.clone())
+	seen.push("{side.kind.rawValue} {side.updates.text()}")
+	seen.push("{side.kind.rawValue} by {side.amount.name}")
+	seen.push("{side.handler.name} {side.source.name}")
+	seen.push("{side.handler.name}, {"passed on" if side.passedOn else "read by the handler alone"}")
+	seen.push("{side.handler.name}, {"in a loop" if side.looped else "outside a loop"}")
+	seen.push("{side.handler.name}, else {side.otherSide.name}")
+end 'handledSeen'
+
+test 'the handled sides meet every handler with every type, and their updates fail in some calls and not in others'
+	var seen = StringList.create(0)
+	for seed in 0 upto sideSeedsIn 'seeds'
+		var rng = Rand.new(seed + handledSeedOffset)
+		for side in handledSides(rng, seed: seed) 'sides'
+			handledSeen(side, seen: seen)
+			for call in side.runs(rng) 'calls'
+				seen.push("{side.kind.rawValue} {side.handler.name}, {"an update that fails" if call.failed else "no update that fails"}")
+			end 'calls'
+		end 'sides'
+	end 'seeds'
+	var handlers = StringList.create(0)
+	for handler in HandledHandler.allCases 'handlers'
+		handlers.push(handler.name.clone())
+	end 'handlers'
+	var kinds = StringList.create(0)
+	for kind in HandledType.allCases 'types'
+		kinds.push(kind.rawValue.clone())
+	end 'types'
+	var ways = ["passed on", "read by the handler alone", "in a loop", "outside a loop"] as StringList
+	for otherSide in HandledElse.allCases 'others'
+		ways.push("else {otherSide.name}")
+	end 'others'
+	var amounts = StringList.create(0)
+	for amount in HandledAmount.allCases 'amounts'
+		amounts.push("by {amount.name}")
+	end 'amounts'
+	var sources = StringList.create(0)
+	for source in HandledSource.allCases 'sources'
+		sources.push(source.name.clone())
+	end 'sources'
+	let met = crossed(kinds, between: " ", rights: handlers)
+	var wanted = crossed(met, between: ", ", rights: ["no update that fails"])
+	// A call that would panic is calmed.
+	wanted.append(crossed(met.filter(function(each String) gives not each.endsWith(HandledHandler.panics.name)), between: ", ", rights: ["an update that fails"]))
+	wanted.append(crossed(handlers, between: " ", rights: sources))
+	wanted.append(crossed(handlers, between: ", ", rights: ways))
+	amounts.append(["+", "-"])
+	wanted.append(crossed(kinds, between: " ", rights: amounts))
+	requireDrawn(seen, wanted: wanted, from: "{sideSeedsIn} seeds of handled sides")
+end 'the handled sides meet every handler with every type, and their updates fail in some calls and not in others'

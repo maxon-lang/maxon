@@ -1,7 +1,8 @@
 // Loops over floats that update a word where a comparison fails, with a value that is no number among what is compared: a
 // comparison of order and its opposite both fail for it, so the elements that a comparison fails for are not those that its
 // opposite holds for. The six comparisons stand in every seed's loops. How each is written and what it updates by are taken
-// in turn by the seed. A program prints the line that the generator computed before the line of each loop (wantedLine).
+// in turn by the seed. A program prints the line that the generator computed before the line of each loop and each call
+// (wantedLine). The handled sides, over integers, run with them.
 
 let floatSidesName = "floatSides"
 
@@ -238,7 +239,421 @@ function sideLoops(seed Count) returns SideLoops
 	return loops
 end 'sideLoops'
 
-// floatSidesLines are the declarations of the loops of a seed's program and of floatSides, which runs them.
+// A handled side is a side of an `if` that makes what the handler of a checked update there reads: the handler's block is
+// outside the side, so a compiler that turns the branch into a choice has to keep what the side made, or leave the branch.
+
+// handledSeedOffset keeps the draws of the handled sides apart from those of the loops.
+let handledSeedOffset = 1873215539 as Count
+
+// handledCases is how many handled sides a program has. Their types and handlers are taken in turn by the seed, and handledCells is
+// how many there are of the two together.
+let handledCases = 6 as Count
+
+let handledCells = 16 as Count
+
+// handledRuns is how many times a program calls each handled side.
+let handledRuns = 5 as Count
+
+// A handled side runs where its condition is above handledThreshold, which is drawn about half the time.
+let handledThreshold = 5 as Count
+
+let handledConditionLeast = 3 as Count
+
+let handledConditionExtra = 6 as Count
+
+let handledPasses = 4 as Count
+
+// Every ranged type holds the constants of a handled side.
+let handledConstantLeast = 3 as Count
+
+let handledConstantExtra = 7 as Count
+
+let handledStepLeast = 2 as Count
+
+// handledMask keeps of a word what a ranged type holds, as handledLiftedLowest or'ed into it does too.
+let handledMask = 7 as Count
+
+let handledSmallHighest = 10 as Count
+
+let handledLiftedLowest = 3 as Count
+
+let handledLiftedHighest = 200 as Count
+
+// handledMiddle is a number of a word that no update of a handled side leaves the word from.
+let handledMiddle = 1000 as Count
+
+// HandledType is the type of the number that a handled side updates: a word, whose check is the sum's own, or a range, which is
+// checked after the sum.
+enum HandledType
+	word = "HandledWord"
+	signed = "HandledSigned"
+	small = "HandledSmall"
+	lifted = "HandledLifted"
+
+	function isRanged() returns bool
+		return match self 'type'
+			word or
+			signed gives false
+			small or
+			lifted gives true
+		end 'type'
+	end 'isRanged'
+
+	// wide is the kind of the values beside the number, which the functions return.
+	function wide() returns IntegerKind
+		return IntegerKind.whole if self == HandledType.signed else IntegerKind.natural
+	end 'wide'
+
+	function wideName() returns String
+		return HandledType.signed.rawValue if self == HandledType.signed else HandledType.word.rawValue
+	end 'wideName'
+
+	function lowest() returns ExactInteger
+		return match self 'type'
+			word gives IntegerKind.natural.lowest()
+			signed gives IntegerKind.whole.lowest()
+			small gives ExactInteger.counted(0)
+			lifted gives ExactInteger.counted(handledLiftedLowest)
+		end 'type'
+	end 'lowest'
+
+	function highest() returns ExactInteger
+		return match self 'type'
+			word gives IntegerKind.natural.highest()
+			signed gives IntegerKind.whole.highest()
+			small gives ExactInteger.counted(handledSmallHighest)
+			lifted gives ExactInteger.counted(handledLiftedHighest)
+		end 'type'
+	end 'highest'
+
+	function declared() returns String
+		if not self.isRanged() then return self.wide().range()
+		return "int({self.lowest().bare()} {kwTo} {self.highest().bare()})"
+	end 'declared'
+
+	// starts are the numbers that a run gives a handled side to update: at and beside the ends of the type, and one far from them.
+	function starts() returns ExactIntegers
+		return match self 'type'
+			word gives [self.lowest(), ExactInteger.counted(1), ExactInteger.counted(handledMiddle), ExactInteger.counted(maxCount - 1), self.highest()]
+			signed gives [ExactInteger.below(maxWord), ExactInteger.below(maxWord - 1), ExactInteger.below(handledMiddle), ExactInteger.counted(maxWord - 1), self.highest()]
+			small gives [self.lowest(), ExactInteger.counted(1), ExactInteger.counted(5), ExactInteger.counted(handledSmallHighest - 1), self.highest()]
+			lifted gives [self.lowest(), ExactInteger.counted(handledLiftedLowest + 1), ExactInteger.counted(handledLiftedHighest / 2), ExactInteger.counted(handledLiftedHighest - 1), self.highest()]
+		end 'type'
+	end 'starts'
+
+	// amounts are the numbers that a run gives a handled side to update by, where its amount is no constant.
+	function amounts() returns ExactIntegers
+		return match self 'type'
+			word gives [self.lowest(), ExactInteger.counted(1), ExactInteger.counted(2), ExactInteger.counted(handledMiddle), self.highest()]
+			signed gives [ExactInteger.below(handledMiddle), ExactInteger.below(1), ExactInteger.counted(0), ExactInteger.counted(2), ExactInteger.counted(handledMiddle)]
+			small gives [self.lowest(), ExactInteger.counted(1), ExactInteger.counted(2), self.highest()]
+			lifted gives [self.lowest(), ExactInteger.counted(handledLiftedLowest + 1), ExactInteger.counted(handledLiftedHighest / 2)]
+		end 'type'
+	end 'amounts'
+end 'HandledType'
+
+// HandledHandler is what the handler of the update does with what the side made.
+enum HandledHandler
+	returns
+	panics
+	assigns
+	gives
+end 'HandledHandler'
+
+// HandledSource is what the side makes: a constant, a value computed from an argument, or one computed from that.
+enum HandledSource
+	constant
+	computed
+	chained
+end 'HandledSource'
+
+enum HandledAmount
+	one
+	constant
+	variable
+end 'HandledAmount'
+
+// HandledElse is what the other side of the `if` is: none, an assignment, or a checked update with a value of its own.
+enum HandledElse
+	none
+	plain
+	updating
+end 'HandledElse'
+
+// HandledRun is the arguments of one call of a handled side.
+type HandledRun
+	export var start as ExactInteger
+	export var given as ExactInteger
+	export var condition as Count
+	export var amount as ExactInteger
+	export var passes as Count
+
+	static function make(consumes start ExactInteger, consumes given ExactInteger, condition Count, consumes amount ExactInteger, passes Count) returns HandledRun
+		return HandledRun{start: start, given: given, condition: condition, amount: amount, passes: passes}
+	end 'make'
+
+	// calmed is the run with a condition that no pass of a handled side holds for.
+	function calmed() returns HandledRun
+		return HandledRun.make(start.clone(), given: given.clone(), condition: 0, amount: amount.clone(), passes: passes)
+	end 'calmed'
+end 'HandledRun'
+
+// HandledCall is a call that a program makes of a handled side: what it returns, and whether an update of it failed.
+type HandledCall
+	export var run as HandledRun
+	export var wanted as ExactInteger
+	export var failed as bool
+
+	static function make(consumes run HandledRun, consumes wanted ExactInteger, failed bool) returns HandledCall
+		return HandledCall{run: run, wanted: wanted, failed: failed}
+	end 'make'
+end 'HandledCall'
+
+typealias HandledCalls = Array with HandledCall
+
+// HandledSide is one function of a handled side.
+type HandledSide
+	var kind as HandledType
+	var handler as HandledHandler
+	var source as HandledSource
+	var updates as IntegerOperator
+	// computes is the operator on bits that a computed value is made by.
+	var computes as IntegerOperator
+	var constant as Count
+	var amount as HandledAmount
+	var step as Count
+	// passedOn is whether what the side made is read past the `if` too.
+	var passedOn as bool
+	var looped as bool
+	var otherSide as HandledElse
+
+	static function make(kind HandledType, handler HandledHandler, source HandledSource, operator IntegerOperator, computes IntegerOperator, constant Count, amount HandledAmount, step Count, passedOn bool, looped bool, otherSide HandledElse) returns HandledSide
+		return HandledSide{kind: kind, handler: handler, source: source, updates: operator, computes: computes, constant: constant, amount: amount, step: step, passedOn: passedOn, looped: looped, otherSide: otherSide}
+	end 'make'
+
+	// holdsBeside is whether the function declares a second number before the `if`.
+	function holdsBeside() returns bool
+		return passedOn or handler == HandledHandler.assigns or otherSide == HandledElse.plain
+	end 'holdsBeside'
+
+	// isRangedValue is whether what the side made is of the number's range, since the handler gives it as the number.
+	function isRangedValue() returns bool
+		return handler == HandledHandler.gives and kind.isRanged()
+	end 'isRangedValue'
+
+	function read() returns String
+		return "b" if source == HandledSource.chained else "a"
+	end 'read'
+
+	function valueLines() returns StringList
+		let typed = kind.rawValue if self.isRangedValue() else kind.wideName()
+		var computed = "x {computes.text()} {constant}"
+		if self.isRangedValue() then computed = "((x {kwAnd} {handledMask}) {kwOr} {kind.lowest().bare()}) {kwAs} {typed}"
+		return match source 'source'
+			constant gives ["{kwLet} a = {constant} {kwAs} {typed}"]
+			computed gives ["{kwLet} a = {computed}"]
+			chained gives ["{kwLet} a = {computed}", "{kwLet} b = a {kwOr} {constant}"]
+		end 'source'
+	end 'valueLines'
+
+	// numberText is the number as a value of the type that the function returns.
+	function numberText() returns String
+		return "(n {kwAs} {kind.wideName()})" if kind.isRanged() else "n"
+	end 'numberText'
+
+	function returnedText() returns String
+		if not self.holdsBeside() then return self.numberText()
+		return "{self.numberText()} {kwXor} m"
+	end 'returnedText'
+
+	function updateLines() returns StringList
+		let by = "d" if amount == HandledAmount.variable else "{step}"
+		let update = "n = {kwTry} n {updates.text()} {by} {kwOtherwise}"
+		return match handler 'handler'
+			returns gives ["{update} {kwReturn} {self.read()}"]
+			panics gives ["{update} panic(\"made {braced(self.read())}\")"]
+			assigns gives labelled(update, label: "missed", body: ["m = {self.read()}", kwBreak.clone() if looped else "{kwReturn} {self.returnedText()}"])
+			gives gives ["{update} {self.read()}"]
+		end 'handler'
+	end 'updateLines'
+
+	function elseLines() returns StringList
+		return match otherSide 'other'
+			none gives StringList.create(0)
+			plain gives ["m = x {computes.text()} {constant}"]
+			updating gives ["{kwLet} e = x {kwOr} {constant}", "n = {kwTry} n {self.opposite().text()} 1 {kwOtherwise} {kwReturn} e"]
+		end 'other'
+	end 'elseLines'
+
+	function opposite() returns IntegerOperator
+		return IntegerOperator.minus if updates == IntegerOperator.plus else IntegerOperator.plus
+	end 'opposite'
+
+	function lines(name String) returns StringList
+		var side = self.valueLines()
+		if passedOn then side.push("m = {self.read()} {kwAs} {kind.wideName()}" if self.isRangedValue() else "m = {self.read()}")
+		side.append(self.updateLines())
+		let test = "(c {kwXor} i)" if looped else "c"
+		var branch = labelled("{kwIf} {test} > {handledThreshold}", label: "more", body: side)
+		if otherSide != HandledElse.none 'otherwise'
+			_ = try branch.pop() otherwise panic("fuzz: an `if` with no end")
+			branch.push("{kwEnd} 'more' {kwElse} 'less'")
+			branch.append(indented(self.elseLines()))
+			branch.push("{kwEnd} 'less'")
+		end 'otherwise'
+		var body = ["{kwVar} n = s"] as StringList
+		if self.holdsBeside() then body.push("{kwVar} m = {constant} {kwAs} {kind.wideName()}")
+		if looped 'passes'
+			body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} times", label: "each", body: branch))
+		end 'passes' else 'once'
+			body.append(branch)
+		end 'once'
+		body.push("{kwReturn} {self.returnedText()}")
+		let wide = kind.wideName()
+		return block("{kwFunction} {name}(s {kind.rawValue}, x {wide}, c HandledWord, d {kind.rawValue}, times HandledWord) {kwReturns} {wide}", label: name, body: body)
+	end 'lines'
+
+	// madeValue is what the side makes of the argument that it computes from.
+	function handledValue(given ExactInteger) returns ExactInteger
+		if source == HandledSource.constant then return ExactInteger.counted(constant)
+		var first = self.bits(given, applying: computes, by: constant)
+		if self.isRangedValue() then first = self.bits(self.bits(given, applying: IntegerOperator.both, by: handledMask), applying: IntegerOperator.either, by: kind.lowest().low)
+		if source == HandledSource.chained then return self.bits(first, applying: IntegerOperator.either, by: constant)
+		return first
+	end 'handledValue'
+
+	function bits(value ExactInteger, applying IntegerOperator, by Count) returns ExactInteger
+		return try applying.applied(kind.wide(), left: value, right: ExactInteger.counted(by)) otherwise panic("fuzz: an operator on bits that fails")
+	end 'bits'
+
+	// updated is what the number is after an update by a number, which throws where the sum leaves the type.
+	function updated(number ExactInteger, by ExactInteger, applying IntegerOperator) returns ExactInteger throws IntegerFault
+		let sum = try applying.applied(kind.wide(), left: number, right: by)
+		if not sum.isWithin(kind.lowest(), highest: kind.highest()) then throw IntegerFault.overflow
+		return sum
+	end 'updated'
+
+	function returned(number ExactInteger, beside ExactInteger) returns ExactInteger
+		if not self.holdsBeside() then return number.clone()
+		return try IntegerOperator.one.applied(kind.wide(), left: number, right: beside) otherwise panic("fuzz: an operator on bits that fails")
+	end 'returned'
+
+	// reckoned is what the call of the run returns, and whether an update of it failed. It throws where the call panics.
+	function reckoned(run HandledRun) returns (ExactInteger, bool) throws Miss
+		var number = run.start.clone()
+		var beside = ExactInteger.counted(constant)
+		var failed = false
+		let passes = run.passes if looped else 1 as Count
+		for pass in 0 upto passes 'passes'
+			let tested = (run.condition xor pass) if looped else run.condition
+			if tested > handledThreshold 'more'
+				let read = self.handledValue(run.given)
+				if passedOn then beside = read.clone()
+				let by = run.amount.clone() if amount == HandledAmount.variable else ExactInteger.counted(step)
+				if let sum = try self.updated(number, by: by, applying: updates) 'fits'
+					number = sum.clone()
+				end 'fits' else 'missed'
+					failed = true
+					match handler 'handler'
+						returns then return (read, true)
+						panics then throw Miss.notFound
+						gives then number = read.clone()
+						assigns then beside = read.clone()
+					end 'handler'
+					if handler == HandledHandler.assigns 'left'
+						if looped then break 'passes'
+						return (self.returned(number, beside: beside), true)
+					end 'left'
+				end 'missed'
+			end 'more' else 'less'
+				match otherSide 'other'
+					none then continue 'passes'
+					plain then beside = self.bits(run.given, applying: computes, by: constant)
+					updating then number = try self.updated(number, by: ExactInteger.counted(1), applying: self.opposite()) otherwise return (self.bits(run.given, applying: IntegerOperator.either, by: constant), true)
+				end 'other'
+			end 'less'
+		end 'passes'
+		return (self.returned(number, beside: beside), failed)
+	end 'reckoned'
+
+	// written is the run's call, each argument given by a function that calls itself, so that none is a constant in the side.
+	function written(name String, run HandledRun) returns String
+		let typed = "handledGiven{kind.rawValue}"
+		let wide = "handledGiven{kind.wideName()}"
+		let word = "handledGiven{HandledType.word.rawValue}"
+		return "{name}({typed}({run.start.bare()}, turns: 0), x: {wide}({run.given.bare()}, turns: 0), c: {word}({run.condition}, turns: 0), d: {typed}({run.amount.bare()}, turns: 0), times: {word}({run.passes}, turns: 0))"
+	end 'written'
+
+	// runs are the calls of the side. One that would panic is given a condition under which no pass updates.
+	function runs(mutates rng Rand) returns HandledCalls
+		let starts = kind.starts()
+		let amounts = kind.amounts()
+		let givens = [ExactInteger.counted(0), ExactInteger.counted(1), ExactInteger.counted(6), ExactInteger.counted(handledMiddle), kind.wide().highest()]
+		var out = HandledCalls.create(0)
+		for _ in 0 upto handledRuns 'calls'
+			let start = try starts.get(rng.pick(starts.count())) otherwise panic("fuzz: a start past the last")
+			let given = try givens.get(rng.pick(givens.count())) otherwise panic("fuzz: an argument past the last")
+			let condition = rng.atLeast(handledConditionLeast, extra: handledConditionExtra)
+			let by = try amounts.get(rng.pick(amounts.count())) otherwise panic("fuzz: an amount past the last")
+			let run = HandledRun.make(start.clone(), given: given.clone(), condition: condition, amount: by.clone(), passes: rng.pick(handledPasses))
+			out.push(try self.callOf(run) otherwise (try self.callOf(run.calmed()) otherwise panic("fuzz: a calmed call of a handled side panics")))
+		end 'calls'
+		return out
+	end 'runs'
+
+	function callOf(run HandledRun) returns HandledCall throws Miss
+		let (wanted, failed) = try self.reckoned(run)
+		return HandledCall.make(run.clone(), wanted: wanted, failed: failed)
+	end 'callOf'
+end 'HandledSide'
+
+typealias HandledSides = Array with HandledSide
+
+function handledSideOf(mutates rng Rand, turn Count) returns HandledSide
+	let kinds = HandledType.allCases
+	let handlers = HandledHandler.allCases
+	let kind = try kinds.get(try turn mod kinds.count() otherwise panic("fuzz: no type to take in turn")) otherwise panic("fuzz: a type past the last")
+	let handler = try handlers.get(try (try turn / kinds.count() otherwise panic("fuzz: no type to take in turn")) mod handlers.count() otherwise panic("fuzz: no handler to take in turn")) otherwise panic("fuzz: a handler past the last")
+	var source = chosen(rng, from: HandledSource.allCases)
+	if handler == HandledHandler.gives and kind.isRanged() and source == HandledSource.chained then source = HandledSource.computed
+	let operator = chosen(rng, from: [IntegerOperator.plus, IntegerOperator.minus])
+	let computes = chosen(rng, from: [IntegerOperator.both, IntegerOperator.either, IntegerOperator.one])
+	let constant = rng.atLeast(handledConstantLeast, extra: handledConstantExtra)
+	let amount = chosen(rng, from: HandledAmount.allCases)
+	let step = 1 as Count if amount == HandledAmount.one else rng.atLeast(handledStepLeast, extra: handledConstantExtra)
+	return HandledSide.make(kind, handler: handler, source: source, operator: operator, computes: computes, constant: constant, amount: amount, step: step, passedOn: rng.chance(halfTheTime), looped: rng.chance(halfTheTime), otherSide: chosen(rng, from: HandledElse.allCases))
+end 'handledSideOf'
+
+function handledSides(mutates rng Rand, seed Count) returns HandledSides
+	var out = HandledSides.create(0)
+	let first = (seed mod handledCells) * handledCases
+	for at in 0 upto handledCases 'cases'
+		out.push(handledSideOf(rng, turn: first + at))
+	end 'cases'
+	return out
+end 'handledSides'
+
+// handledLines adds the declarations of the handled sides of a seed's program to out, and their calls to body.
+function handledLines(seed Count, mutates out StringList, mutates body StringList)
+	var rng = Rand.new((seed mod maxWord) + handledSeedOffset)
+	for kind in HandledType.allCases 'types'
+		out.push("{kwTypealias} {kind.rawValue} = {kind.declared()}")
+	end 'types'
+	out.push("")
+	for kind in HandledType.allCases 'givers'
+		let name = "handledGiven{kind.rawValue}"
+		eitherDeclared(out, lines: block("{kwFunction} {name}(n {kind.rawValue}, turns HandledWord) {kwReturns} {kind.rawValue}", label: name, body: ["{kwIf} turns > 0 {kwThen} {kwReturn} {name}(n, turns: turns - 1)", "{kwReturn} n"]))
+	end 'givers'
+	for (at, side) in handledSides(rng, seed: seed).enumerated() 'sides'
+		let name = "handledSide{at}"
+		eitherDeclared(out, lines: side.lines(name))
+		for call in side.runs(rng) 'calls'
+			body.append(heldToLine("{call.wanted.bare()}", shown: [printed(side.written(name, run: call.run))]))
+		end 'calls'
+	end 'sides'
+end 'handledLines'
+
+// floatSidesLines are the declarations of the loops and the handled sides of a seed's program and of floatSides, which runs them.
 function floatSidesLines(seed Count) returns StringList
 	var out = StringList.create(0)
 	out.push("{kwTypealias} SideReal = float(f64.min {kwTo} f64.max)")
@@ -252,6 +667,7 @@ function floatSidesLines(seed Count) returns StringList
 		eitherDeclared(out, lines: side.lines(name))
 		body.append(heldToLine("{side.counted()}", shown: [printed(side.call(name))]))
 	end 'loops'
+	handledLines(seed, out: out, body: body)
 	eitherDeclared(out, lines: block("{kwFunction} {floatSidesName}()", label: floatSidesName, body: body))
 	return out
 end 'floatSidesLines'
