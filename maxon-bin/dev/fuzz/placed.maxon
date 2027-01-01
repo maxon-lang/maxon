@@ -2,9 +2,9 @@
 // element taken out of an array, a tuple literal or the literal of a factory that is copied into its caller, put in a record
 // that is returned, in a box or in a local record that another keeps, returned itself, or assigned to a field. A case writes
 // that once for each way the value is held between its making and its keeping, beside one thing that tells a place that is
-// written early from one written where the value is kept: a branch that reads or stores to it, a failure behind it or a loop
-// that reads the old value. Every word of every value is printed, so a word that lies elsewhere prints another line than the
-// interpreter's. The cells are taken in turn by the seeds, placedCellsEach by each.
+// written early from one written where the value is kept: a branch that reads or stores to it or that may keep a value of its
+// own there and leave, a failure behind it or a loop that reads the old value. Every word of every value is printed, so a
+// word that lies elsewhere prints another line than the interpreter's. The cells are taken in turn by the seeds, placedCellsEach by each.
 
 // PlacedSource is how a case makes the value that it keeps.
 enum PlacedSource
@@ -31,6 +31,7 @@ enum PlacedBeside
 	stored = "a branch beside it that stores to the place"
 	thrown = "a failure behind it"
 	loop = "a loop that assigns the variable from its old value"
+	leaves = "a branch beside it that makes a value of its own and may keep it and leave"
 
 	// fits is whether a value that keeper keeps has a place that a branch there can name.
 	function fits(keeper PlacedKeeper) returns bool
@@ -40,7 +41,8 @@ enum PlacedBeside
 			thrown or
 			loop gives true
 			read gives keeper == PlacedKeeper.assigned
-			stored gives keeper != PlacedKeeper.boxed
+			stored or
+			leaves gives keeper != PlacedKeeper.boxed
 		end 'beside'
 	end 'fits'
 
@@ -50,7 +52,8 @@ enum PlacedBeside
 			choice or
 			read or
 			stored or
-			loop gives true
+			loop or
+			leaves gives true
 			nothing or
 			thrown gives false
 		end 'beside'
@@ -123,8 +126,8 @@ let placedVariantStep = 100 as Count
 
 let placedTurnsOfLoop = 3 as Count
 
-// placedElements are how many elements a caller puts in the array that a method takes from, which takes at most two calls.
-let placedElements = 3 as Count
+// placedElements are how many elements a caller puts in the array that a method takes from, which takes at most three calls.
+let placedElements = 4 as Count
 
 // A failure is thrown for a number from placedLimit up.
 let placedLimit = 500 as Count
@@ -539,19 +542,30 @@ type PlacedText
 	// around is the statements before a keeping, with the branch that stands beside it before or behind them.
 	function around(mutates self, way PlacedHeld, before StringList, branch StringList) returns StringList
 		if branch.count() == 0 then return before.clone()
-		if way == PlacedHeld.direct or self.noted("a branch before the value is made", otherwise: "a branch before the value is kept") then return joined(branch, after: before)
-		return joined(before, after: branch)
+		let ahead = way == PlacedHeld.direct or (cell.beside != PlacedBeside.leaves and self.noted("a branch before the value is made", otherwise: "a branch before the value is kept"))
+		return joined(branch, after: before) if ahead else joined(before, after: branch)
 	end 'around'
+
+	// leaving is the branch that makes a value of its own, reads it and, on a second condition, keeps it by keeping, which
+	// leaves. Both values are for one place, and the way that does not leave has to find the first one there.
+	function leaving(mutates self, keeping StringList) returns StringList
+		let names = self.valueNames("own")
+		var arm = ["{kwLet} own = {self.ownValue()}", "{printCall}{names.read}{printClose}"] as StringList
+		arm.append(labelled("{kwIf} e", label: "leave", body: keeping))
+		return self.onFlag(arm)
+	end 'leaving'
+
+	function ownValue(mutates self) returns String
+		let n = self.shifted(placedOtherShift)
+		if self.noted("the branch's own value from a call", otherwise: "the branch's own value from a literal") then return "{helper}Fresh({n})"
+		return "{self.tupleOf(self.valuesOf(n))} {kwAs} {self.valueType()}" if tuple else self.made(n)
+	end 'ownValue'
 
 	// recordBody is the body of a method that returns a literal of the type Self, which is the keeper's.
 	function recordBody(mutates self, way PlacedHeld) returns StringList
 		var lead = "n"
 		var tail = self.shifted(placedGivenShift)
-		var otherLiteral = "Self{braced("lead: 0, inner: {self.other()}, tail: n")}"
-		if cell.keeper == PlacedKeeper.boxed 'box'
-			lead = quoted("b{braced("n")}")
-			otherLiteral = "Self{braced("name: {quoted("other")}, inner: {self.other()}, tail: n")}"
-		end 'box'
+		if cell.keeper == PlacedKeeper.boxed then lead = quoted("b{braced("n")}")
 		if cell.beside == PlacedBeside.thrown then tail = self.checkedTail()
 		if cell.beside == PlacedBeside.choice 'choice'
 			if cell.keeper == PlacedKeeper.boxed 'named'
@@ -571,7 +585,8 @@ type PlacedText
 			return self.looped(opening, next: next, shown: "x.text()", assigned: "x = Self{braced(again)}", returned: self.returning("x"))
 		end 'loop'
 		var branch = StringList.create(0)
-		if cell.beside == PlacedBeside.stored then branch = self.onFlag([self.returning(otherLiteral)])
+		if cell.beside == PlacedBeside.stored then branch = self.onFlag([self.returning("Self{braced("lead: 0, inner: {self.other()}, tail: n")}")])
+		if cell.beside == PlacedBeside.leaves then branch = self.leaving([self.returning("Self{braced("lead: 0, inner: own, tail: n")}")])
 		let kept = self.sourced(way)
 		var body = self.around(way, before: kept.setup, branch: branch)
 		body.push(self.returning("Self{braced("{leading}, inner: {kept.expression}, tail: {tail}")}"))
@@ -608,6 +623,7 @@ type PlacedText
 		let kept = self.held(way, value: record, names: self.keepNames())
 		var branch = StringList.create(0)
 		if cell.beside == PlacedBeside.stored then branch = self.onFlag(["{kwReturn} Self{braced("{named}p: {self.keepType()}.of(0, inner: {self.other()}), tail: n")}"])
+		if cell.beside == PlacedBeside.leaves then branch = self.leaving(["{kwReturn} Self{braced("{named}p: {self.keepType()}.of(0, inner: own), tail: n")}"])
 		var body = self.around(way, before: kept.setup, branch: branch)
 		body.push("{kwReturn} Self{braced("{named}p: {kept.expression}, tail: {tail}")}")
 		return body
@@ -626,6 +642,7 @@ type PlacedText
 		match cell.beside 'beside'
 			choice then branch = ["{kwLet} said = {self.chosenText()}", printed("said")]
 			stored then branch = self.onFlag(["{kwReturn} {self.other()}"])
+			leaves then branch = self.leaving(["{kwReturn} own"])
 			thrown then branch = ["{kwLet} passed = {self.checkedTail()}", printed("passed")]
 			nothing or
 			read or
@@ -656,6 +673,7 @@ type PlacedText
 			choice gives ["b.name = {self.chosenText()}" if holderBoxed else "b.lead = n {kwIf} c {kwElse} {placedPassing}"]
 			read gives self.onFlag([printed(self.textOf("b.inner"))])
 			stored gives self.onFlag([self.storing()])
+			leaves gives self.leaving(["b.inner = own", "{kwReturn} b"])
 			nothing or
 			thrown or
 			loop gives StringList.create(0)
@@ -734,6 +752,10 @@ type PlacedText
 			parameters.push("c bool")
 			again.push("c: c")
 		end 'flag'
+		if cell.beside == PlacedBeside.leaves 'second'
+			parameters.push("e bool")
+			again.push("e: e")
+		end 'second'
 		if cell.beside == PlacedBeside.thrown 'limit'
 			parameters.push("t {self.numberType()}")
 			again.push("t: t")
@@ -805,6 +827,7 @@ type PlacedText
 			out.push(guardedThrowing("{kwFunction} {self.checkedName()}({self.numberParameter()}) {kwReturns} {number} {kwThrows} {self.faultType()}", name: self.checkedName(), again: "{self.checkedName()}(n {kwMod} {placedLimit})", body: checks))
 		end 'fault'
 		out.push(self.lentDeclared("{helper}Lent", type: self.valueType(), shown: self.textOf("v")))
+		if cell.beside == PlacedBeside.leaves then out.push(guardedFunction("{kwFunction} {helper}Fresh({self.numberParameter()}) {kwReturns} {self.valueType()}", name: "{helper}Fresh", again: "{helper}Fresh(n {kwMod} {placedLimit})", body: ["{kwReturn} {self.made("n")}"]))
 		if keeps or cell.keeper == PlacedKeeper.returned 'keep'
 			var methods = [self.madeBy("{self.numberParameter()}, {kwConsumes} inner {self.valueType()}", values: "lead: n, inner: inner, tail: n {kwMod} {placedLimit}")] as Blocks
 			if cell.keeper == PlacedKeeper.returned then methods.append(ways.clone())
@@ -868,6 +891,7 @@ type PlacedText
 		var choices = [""] as StringList
 		if cell.beside.branches() then choices = ["c: {kwTrue}", "c: {kwFalse}"]
 		if cell.beside == PlacedBeside.thrown then choices = ["t: {placedPassing}", "t: {placedFailing}"]
+		if cell.beside == PlacedBeside.leaves then choices = ["c: {kwTrue}, e: {kwTrue}", "c: {kwTrue}, e: {kwFalse}", "c: {kwFalse}, e: {kwFalse}"]
 		for (turn, choice) in choices.enumerated() 'choices'
 			var arguments = ["{n}"] as StringList
 			if choice != "" then arguments.push(choice.clone())
