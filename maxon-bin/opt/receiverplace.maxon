@@ -59,17 +59,17 @@ type ReceiverPlaces
 	end 'keep'
 
 	// readOnce judges f, the function at place at in the module's list, where gated says it may be (takesGrowableReceiver),
-	// records the answer for its callers, and reads the place once where it keeps it. own are the places of the module's
-	// functions, fns, by handle. It gives whether it changed f.
-	function readOnce(mutates self, mutates f ir.IrFunction, at Count, gated bool, own Leaves, fns ir.IrFunctionList) returns bool
-		if not gated or f.blocks.count() == 0 or not self.keeps(f, own: own, fns: fns) then return false
+	// records the answer for its callers, and reads the place once where it keeps it. plan.calls has the places of the
+	// module's functions, fns, by handle. It gives whether it changed f.
+	function readOnce(mutates self, mutates f ir.IrFunction, at Count, gated bool, plan InlinePlan, fns ir.IrFunctionList) returns bool
+		if not gated or f.blocks.count() == 0 or not self.keeps(f, plan: plan, fns: fns) then return false
 		table.setItemAt(kept, at: at, value: true)
 		return self.readAtEntry(f)
 	end 'readOnce'
 
 	// keeps is whether f reads the address of its receiver's place only to load the place or to pass it to a method that
 	// keeps it.
-	function keeps(mutates self, f ir.IrFunction, own Leaves, fns ir.IrFunctionList) returns bool
+	function keeps(mutates self, f ir.IrFunction, plan InlinePlan, fns ir.IrFunctionList) returns bool
 		ir.resetFlags(addresses, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'params'
 			let x = f.instrAt(k)
@@ -81,7 +81,7 @@ type ReceiverPlaces
 			ir.instrReads(f, x: x, out: reads)
 			for i in 0 upto reads.count() 'reads'
 				if not self.isAddress(table.itemAt(reads, at: i)) then continue 'reads'
-				let allowed = x.op == ir.Opcode.opLoadAt or (i == receiverArgument and self.callsKeeper(f, x: x, own: own, fns: fns))
+				let allowed = x.op == ir.Opcode.opLoadAt or (i == receiverArgument and self.callsKeeper(f, x: x, plan: plan, fns: fns))
 				if not allowed then return false
 			end 'reads'
 		end 'instrs'
@@ -97,11 +97,13 @@ type ReceiverPlaces
 
 	// callsKeeper is whether x calls a function of the module that was judged to keep its receiver's place. One found by name
 	// may be one that a link replaces, running code that no pass saw.
-	function callsKeeper(f ir.IrFunction, x ir.Instr, own Leaves, fns ir.IrFunctionList) returns bool
+	function callsKeeper(f ir.IrFunction, x ir.Instr, plan InlinePlan, fns ir.IrFunctionList) returns bool
 		if x.op != ir.Opcode.opCall then return false
 		let callee = ir.callCallee(f, x: x)
-		if not own.holds(callee) then return false
-		let at = own.placeOf(callee)
+		if not plan.calls.indexOf.holds(callee) then return false
+		let at = plan.calls.indexOf.placeOf(callee)
+		// Before kept is asked, which of a function of the same level says what this share alone judged.
+		requireReadable(plan, fns: fns, place: at, callee: callee)
 		return table.itemAt(kept, at: at) and not (try fns.get(at) otherwise panic("opt: a callee past the module's functions")).foundByName
 	end 'callsKeeper'
 

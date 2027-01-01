@@ -186,3 +186,34 @@ test 'the functions that two workers of a task made are its own once each, by th
 	_ = stubsIn(task, p: shared, methods: second)
 	table.assertEqStr(functionsMade(task), expected: functionsMade(one), label: "the functions the task finds again")
 end 'the functions that two workers of a task made are its own once each, by the handles that one worker gives them'
+
+// These options have the test below take, in a second process of this executable, what a worker made that names a function it made
+// itself, which ends that process.
+let widensOwnOption = "widens-with-a-method-that-the-worker-made"
+
+let holdsOwnOption = "holds-a-default-of-a-function-that-the-worker-made"
+
+// takeNaming has a worker make a stub and then a function that names it, as a method of the table it widens to where widens says
+// so and as the declarer of the parameter whose default it is otherwise, and takes both.
+function takeNaming(widens bool)
+	var p = projectOfBuiltins()
+	var task = lendProject(p)
+	var worker = WorkBase.of(task).worker()
+	let base = WorkBase.of(task)
+	let stub = try stubsIn(worker, p: p, methods: ["push"]).get(0) otherwise panic("no stub was made")
+	var entry = funcEntry(worker.funcs, funcReads: p.funcs, f: stub).clone()
+	if widens 'widens'
+		entry.widenedMethods.push(stub)
+	end 'widens' else 'holds'
+		entry.holds = HeldValue.ofParameter(stub, place: 1)
+	end 'holds'
+	_ = allocFuncIn(worker.funcs, f: entry)
+	_ = takeWork(task, work: WorkMade.of(worker, base: base))
+end 'takeNaming'
+
+test 'a function that a worker made may name no function that it made, in a table it widens to or as whose default it is'
+	if table.startedWith(widensOwnOption) then takeNaming(true)
+	if table.startedWith(holdsOwnOption) then takeNaming(false)
+	table.expectPanicOfSecondRun(widensOwnOption, expected: "from a function that it made itself")
+	table.expectPanicOfSecondRun(holdsOwnOption, expected: "from a function that it made itself")
+end 'a function that a worker made may name no function that it made, in a table it widens to or as whose default it is'

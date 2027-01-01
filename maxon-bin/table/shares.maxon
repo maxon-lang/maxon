@@ -78,10 +78,15 @@ export type Shares
 
 	// starts is shareStarts of the items from first on, in as many shares of leastShare weight as are worthwhile.
 	export function starts(mutates self, work SharedWork, weights Array with Count, first Count, leastShare Count) returns Array with Count
-		let starts = shareStarts(weights, shares: self.wanted(weightFrom(weights, first: first), leastShare: leastShare), first: first)
+		return self.startsOf(work, weights: weights, first: first, weight: weightFrom(weights, first: first), leastShare: leastShare)
+	end 'starts'
+
+	// startsOf is starts for a caller that knows the weight of the items from first on.
+	function startsOf(mutates self, work SharedWork, weights Array with Count, first Count, weight Count, leastShare Count) returns Array with Count
+		let starts = shareStarts(weights, shares: self.wanted(weight, leastShare: leastShare), first: first)
 		self.noteStarts(work, starts: starts)
 		return starts
-	end 'starts'
+	end 'startsOf'
 
 	// evenStarts is starts of count items of one weight.
 	export function evenStarts(mutates self, work SharedWork, count Count, leastShare Count) returns Array with Count
@@ -134,24 +139,29 @@ export type OrderedRun
 	var work as SharedWork
 	var leastShare as Count
 	var unasked as Count
+	// ahead is the weight of the items from the one asked of on, kept so that an ask that splits nothing sums no items.
+	var ahead as Count
 	// starts is where each share of the items left begins, and then the count of all, once splitsAt gives true.
 	export var starts as Places
 
 	export static function of(work SharedWork, leastShare Count) returns Self
-		return Self{work: work, leastShare: leastShare, unasked: leastShare, starts: Places.create(0)}
+		return Self{work: work, leastShare: leastShare, unasked: leastShare, ahead: 0, starts: Places.create(0)}
 	end 'of'
 
 	// splitsAt is whether the items of the weights from the place at on, of which the caller does the one at at next, are to
 	// be split, in the shares that starts then says. A caller told that they are not does that one itself, and asks of the next.
 	export function splitsAt(mutates self, at Count, weights Array with Count, mutates shares Shares) returns bool
+		if at == 0 then ahead = weightFrom(weights, first: 0)
 		let late = shares.forced == ForcedSharing.onceUnderWay
-		if late and at == 0 then return false
-		if late or unasked >= leastShare 'ask'
+		let asks = at > 0 if late else unasked >= leastShare
+		if asks 'ask'
 			unasked = 0
-			starts = shares.starts(work, weights: weights, first: at, leastShare: leastShare)
+			starts = shares.startsOf(work, weights: weights, first: at, weight: ahead, leastShare: leastShare)
 			if starts.count() > 2 then return true
 		end 'ask'
-		unasked = try unasked + itemAt(weights, at: at) otherwise panic("table: work past a count")
+		let weight = itemAt(weights, at: at)
+		unasked = try unasked + weight otherwise panic("table: work past a count")
+		ahead = try ahead - weight otherwise panic("table: the items of a run are asked of out of their order")
 		return false
 	end 'splitsAt'
 end 'OrderedRun'

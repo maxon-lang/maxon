@@ -283,7 +283,7 @@ function levelsOfShapes() returns Array with Count
 	for i in 0 upto fns.count() 'bodies'
 		own.classify(fns.get(i), place: i, kind: InlineKind.body)
 	end 'bodies'
-	let order = calleesFirst(fns, slot: slot)
+	let order = calleesFirst(fns, indexOf: calls.indexOf)
 	let levels = try CopyLevels.of(fns, order: order, turnOf: turnsOf(order), indexOf: calls.indexOf, own: own) otherwise panic("a module of small cycles has no levels")
 	return levels.levelOf.clone()
 end 'levelsOfShapes'
@@ -294,6 +294,61 @@ test 'a function is copied into at a level past those of what its copies read, a
 		if table.itemAt(levels, at: before.ordinal) >= table.itemAt(levels, at: after.ordinal) then panic("{before.name} is of the level {table.itemAt(levels, at: before.ordinal)}, not before {after.name}'s, {table.itemAt(levels, at: after.ordinal)}")
 	end 'pairs'
 end 'a function is copied into at a level past those of what its copies read, and what only it may find unfinished past its own'
+
+// These options have the test below read, in a second process of this executable, what the copies into back may not, which ends
+// that process.
+let takenOutOption = "reads-a-function-that-is-taken-out"
+
+let sameLevelOption = "reads-a-function-of-its-own-level"
+
+let lateLoopsOption = "analyzes-the-loops-of-a-function-that-is-copied-into"
+
+// ReadBack is a module of the shapes as the copies into back read it: at the levels of the shapes, with back taken out, and
+// turns too where taken says so, and with turns at back's level where level says so.
+type ReadBack
+	export var plan as InlinePlan
+	export var fns as ir.IrFunctionList
+	export var turns as ast.FuncID
+
+	static function of(taken bool, level bool) returns Self
+		var p = ir.irProject()
+		let decls = declaredShapes(p)
+		var fns = ir.IrFunctionList.create(0)
+		for shape in Shape.allCases 'shapes'
+			fns.push(builtShape(decls, shape: shape))
+		end 'shapes'
+		var levels = levelsOfShapes()
+		if level then table.setItemAt(levels, at: Shape.turns.ordinal, value: table.itemAt(levels, at: Shape.back.ordinal))
+		let calls = ModuleCalls.of(fns, slot: ast.funcSlotOf(table.itemAt(decls, at: 0)))
+		var plan = InlinePlan.new()
+		plan.order = freeze(CopyOrder.of(turnsOf(calleesFirst(fns, indexOf: calls.indexOf)), levelOf: levels))
+		plan.intoDecl = declOf(decls, shape: Shape.back)
+		plan.looks.begin(Shape.back.ordinal, number: 1)
+		_ = takenOut(fns, place: Shape.back.ordinal)
+		if taken then _ = takenOut(fns, place: Shape.turns.ordinal)
+		return Self{plan: plan, fns: fns, turns: declOf(decls, shape: Shape.turns)}
+	end 'of'
+
+	function read(shape Shape)
+		requireReadable(plan, fns: fns, place: shape.ordinal, callee: turns)
+	end 'read'
+end 'ReadBack'
+
+test 'a copy that reads a function taken out by another share, or out of its level, ends the compile'
+	if table.startedWith(takenOutOption) then ReadBack.of(true, level: false).read(Shape.turns)
+	if table.startedWith(sameLevelOption) then ReadBack.of(false, level: true).read(Shape.turns)
+	if table.startedWith(lateLoopsOption) 'loops'
+		let module = ReadBack.of(false, level: false)
+		requireUncopied(module.plan, fns: module.fns, place: Shape.big.ordinal)
+	end 'loops'
+	// The reads that the levels hold: of the function copied into, and of one that the order puts before it, a level below.
+	let module = ReadBack.of(false, level: false)
+	module.read(Shape.back)
+	module.read(Shape.big)
+	table.expectPanicOfSecondRun(takenOutOption, expected: "which another share has taken out")
+	table.expectPanicOfSecondRun(sameLevelOption, expected: "against the order of their turns")
+	table.expectPanicOfSecondRun(lateLoopsOption, expected: "of a level that has been copied into")
+end 'a copy that reads a function taken out by another share, or out of its level, ends the compile'
 
 // requireLooks panics unless looks are of, in order.
 function requireLooks(looks Looks, of ast.FuncIDList)

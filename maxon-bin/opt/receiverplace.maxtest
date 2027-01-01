@@ -83,23 +83,22 @@ end 'callingMethod'
 // while it is judged, as inlineModule holds it.
 type Module
 	export var fns as ir.IrFunctionList
-	var own as Leaves
+	var plan as InlinePlan
 	var pass as ReceiverPlaces
 
 	static function of(consumes fns ir.IrFunctionList) returns Self
-		var own = Leaves.of(ast.funcSlotOf((try fns.get(0) otherwise panic("a module of no function")).decl))
-		for i in 0 upto fns.count() 'places'
-			own.add(fns.get(i).decl, place: i)
-		end 'places'
+		var plan = InlinePlan.new()
+		plan.calls = freeze(ModuleCalls.of(fns, slot: ast.funcSlotOf((try fns.get(0) otherwise panic("a module of no function")).decl)))
 		var pass = ReceiverPlaces.new()
 		pass.begin(fns.count())
-		return Self{fns: fns, own: own, pass: pass}
+		return Self{fns: fns, plan: plan, pass: pass}
 	end 'of'
 
 	// judge gives the pass the function at place at, which gated says it may judge, and whether the pass changed it.
 	export function judge(mutates self, at Count, gated bool) returns bool
-		var f = exchange(try fns.get(at) otherwise panic("a module's function"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
-		let changed = pass.readOnce(f, at: at, gated: gated, own: own, fns: fns)
+		plan.looks.begin(at, number: table.successor(at))
+		var f = takenOut(fns, place: at)
+		let changed = pass.readOnce(f, at: at, gated: gated, plan: plan, fns: fns)
 		try fns.set(at, value: f) otherwise panic("a module's function")
 		return changed
 	end 'judge'

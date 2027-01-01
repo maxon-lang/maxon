@@ -24,8 +24,8 @@
 // their messages and the places in them, are the callee's own, copied. A function that returns a borrowed place returns
 // the word its `let` borrow is passed as, which the caller only reads, as it did the call's.
 //
-// A module's lower task waits for the lower of each module it names (docs/COMPILER.md, "The modules phase"), and that task optimizes
-// the module and finds its leaves, so a call of a leaf of a named module is replaced as one of the module's own; an
+// A module's inline task waits for the inline of each module it names (docs/COMPILER.md, "The modules phase"), which finds that
+// module's leaves, so a call of a leaf of a named module is replaced as one of the module's own; an
 // instance a module needs is in its own list. After the copies, the fold runs again on each function that got one, so a
 // constant argument folds into the body.
 //
@@ -356,7 +356,7 @@ export type Preemptible
 	end 'holds'
 end 'Preemptible'
 
-// LoweredLists are the functions of the modules a compile lowers, by module, each frozen once its lower ended.
+// LoweredLists are the functions of the modules a compile lowers, by module, each frozen once its inline ended.
 export typealias LoweredLists = Array with frozen with ir.IrFunctionList
 
 // NamedModules are the functions and leaves of the modules a module may read, the ones it names, directly or through others,
@@ -466,15 +466,11 @@ function sizedVerdict(f ir.IrFunction, hot Count, cold Count, calls bool) return
 	panic("opt: a body of {ir.panicName(f)} is of a leaf's size")
 end 'sizedVerdict'
 
-// calleesFirst is the order to inline into the functions fns, of the module of the slot slot, in: each after the ones of
+// calleesFirst is the order to inline into the functions fns of a module, whose places indexOf gives, in: each after the ones of
 // the module it calls, so that a function whose calls were all of leaves is a leaf by the time its callers are copied
 // into. A call back into a function on the way is not followed, and the walk starts from each function in the module's
 // order, so the order is the same on every compile.
-function calleesFirst(fns ir.IrFunctionList, slot Count) returns Array with Count
-	var index = Leaves.of(slot)
-	for i in 0 upto fns.count() 'index'
-		if ast.funcSlotOf(fns.get(i).decl) == slot then index.add(fns.get(i).decl, place: i)
-	end 'index'
+function calleesFirst(fns ir.IrFunctionList, indexOf Leaves) returns Array with Count
 	var order as Array with Count
 	order = Array.create(0)
 	var state as Array with Count
@@ -499,8 +495,8 @@ function calleesFirst(fns ir.IrFunctionList, slot Count) returns Array with Coun
 			while k < (try fns.get(i) otherwise panic("fns: index out of range")).instrs.count() and next == noPlace 'calls'
 				if (try fns.get(i) otherwise panic("fns: index out of range")).instrAt(k).op == ir.Opcode.opCall 'call'
 					let callee = ir.callCallee(try fns.get(i) otherwise panic("fns: index out of range"), x: (try fns.get(i) otherwise panic("fns: index out of range")).instrAt(k))
-					if index.holds(callee) 'own'
-						let j = index.placeOf(callee)
+					if indexOf.holds(callee) 'own'
+						let j = indexOf.placeOf(callee)
 						if (try state.get(j) otherwise panic("state: index out of range")) == unseenFunction then next = table.successor(j)
 					end 'own'
 				end 'call'
@@ -748,7 +744,7 @@ export type Inliner
 	// rebuild lays f out again with every call that plan copies replaced by a copy of its callee: the block of the call
 	// ends there with a jump to the copy, whose returns and throws jump to a block added after it that holds the rest. The
 	// function's own blocks keep their numbers; the added ones come after them.
-	function rebuild(mutates self, mutates f ir.IrFunction, copies Marks, mutates looks Looks, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
+	function rebuild(mutates self, mutates f ir.IrFunction, mutates plan InlinePlan, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
 		splicer.begin(f)
 		ignored.clear()
 		for b in 0 upto splicer.ownBlocks 'blocks'
@@ -759,13 +755,14 @@ export type Inliner
 			splicer.startOwn(f, b: b)
 			var k = start
 			while k < stop 'instrs'
-				if (try copies.get(k) otherwise panic("InlinePlan.copies: an index past the end")) 'copy'
+				if plan.copyAt(k) 'copy'
 					let call = f.instrAt(k).clone()
 					let span = ir.spanAt(f, k: k)
-					let (_, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: looks)
-					looks.noteCopy(ir.callCallee(f, x: call))
+					let (_, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: plan.looks)
+					let target = ir.callCallee(f, x: call)
+					plan.looks.noteCopy(target)
 					splicer.takes(f, k: k)
-					self.splice(f, call: call, callee: inlineeOf(ownFns, named: named, list: list, place: place), span: span)
+					self.splice(f, call: call, callee: inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: target), span: span)
 					sites = table.successor(sites)
 					k = splicer.skipTaken(k)
 				end 'copy' else 'kept'
@@ -847,10 +844,11 @@ end 'Inliner'
 // the modules it named come after it, in their order.
 let ownList = 0 as Count
 
-// inlineeOf is the IR of the function that findInlinee found where list and place say.
-function inlineeOf(ownFns ir.IrFunctionList, named NamedModules, list Count, place Count) returns borrowed ir.IrFunction
-	if list == ownList then return try ownFns.get(place) otherwise panic("opt: a function past the module's")
-	return try (try named.lowered.get(table.predecessor(list)) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
+// inlineeOf is the IR of the function callee, which findInlinee found where list and place say.
+function inlineeOf(plan InlinePlan, ownFns ir.IrFunctionList, named NamedModules, list Count, place Count, callee ast.FuncID) returns borrowed ir.IrFunction
+	if list != ownList then return try (try named.lowered.get(table.predecessor(list)) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
+	requireReadable(plan, fns: ownFns, place: place, callee: callee)
+	return try ownFns.get(place) otherwise panic("opt: a function past the module's")
 end 'inlineeOf'
 
 // findInlinee is which x calls, a leaf or a body that f may copy, its module's own or one of a module it named that this
@@ -955,14 +953,19 @@ type InlinePlan
 	// noPassed is the sums whose checks pass on the way into a loop of a copy, of which the plan, which has no dominators of
 	// the tree it walks, knows none: a loop the copy bounds only by a sum that such a check covers is a level of the nest.
 	var noPassed as PassedSums
+	// order is what the reads of the copies are held to (requireReadable), and intoDecl the declaration of the function being
+	// copied into, which a read that breaks it names.
+	var order as frozen with CopyOrder
+	var intoDecl as ast.FuncID
 
 	static function new() returns InlinePlan
-		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, calls: freeze(ModuleCalls.of(ir.IrFunctionList.create(0), slot: 0)), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
+		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, calls: freeze(ModuleCalls.of(ir.IrFunctionList.create(0), slot: 0)), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new(), order: freeze(CopyOrder.none()), intoDecl: ast.noFunc}
 	end 'new'
 
 	// beside readies the plan for some functions of the module that other plans the copies of, with what other found of its loops.
 	function beside(mutates self, other InlinePlan)
 		calls = share(other.calls)
+		order = share(other.order)
 		loopAnalyzed = other.loopAnalyzed.clone()
 		loopCalled = other.loopCalled.clone()
 		reachDecided = other.reachDecided.clone()
@@ -1071,7 +1074,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth and usesDepth(f, depth: f.instrAt(k).dst) then return false
 			let (kind, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks)
-			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(ownFns, named: named, list: list, place: place))) then continue 'instrs'
+			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(o.plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: f.instrAt(k))))) then continue 'instrs'
 			if kind == InlineKind.leaf 'leaf'
 				try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
 				any = true
@@ -1091,7 +1094,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			let (kind, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks)
 			if kind == InlineKind.body 'body'
-				let callee = inlineeOf(ownFns, named: named, list: list, place: place)
+				let callee = inlineeOf(o.plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: f.instrAt(k)))
 				if not looped and chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named, depth: depth) 'straight'
 					any = true
 					continue 'instrs'
@@ -1385,7 +1388,7 @@ function makesFresh(mutates plan InlinePlan, f ir.IrFunction, x ir.Instr, own Le
 	if x.dst == ir.noReg then return false
 	let (kind, list, place) = findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
 	if kind == InlineKind.neither then return false
-	return returnsFresh(inlineeOf(ownFns, named: named, list: list, place: place))
+	return returnsFresh(inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: x)))
 end 'makesFresh'
 
 // readAs records that the register r is read as how, and so is the box whose field's address it is.
@@ -1599,7 +1602,7 @@ end 'loopOfBlock'
 function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index) returns (Count, Count) throws Miss
 	let (kind, list, place) = findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
 	if kind == InlineKind.neither or depth == 0 or ir.callCallee(f, x: x) == current then throw Miss.notFound
-	let g = inlineeOf(ownFns, named: named, list: list, place: place)
+	let g = inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: x))
 	let (cost, loopDepth) = try treeCost(plan, g: g, call: x, caller: f, callerBase: callerBase, current: current, own: own, ownFns: ownFns, named: named, depth: depth, region: region)
 	if kind != InlineKind.leaf and not bringsLoopOnce(plan, g: g, region: region, loopDepth: loopDepth) then throw Miss.notFound
 	return (cost, loopDepth)
@@ -1808,7 +1811,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			walked = true
 			if not table.itemAt(plan.reached, at: b) then continue 'blocks'
 			walked = false
-			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(ownFns, named: named, list: list, place: place)) then return true
+			if dispatchesForCall(plan, caller: callee, k: k, callee: inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(callee, x: inner))) then return true
 		end 'instrs'
 	end 'blocks'
 	return false
@@ -1926,7 +1929,7 @@ end 'inlineLeavesIntoBodies'
 // inlineRound copies into f the calls that a plan of the round chooses (planInlining), and gives whether it chose any.
 function inlineRound(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
 	if not planInlining(o, f: f, own: own, ownFns: ownFns, named: named, bodies: bodies, round: round, copied: copied) then return false
-	o.inliner.rebuild(f, copies: o.plan.copies, looks: o.plan.looks, own: own, ownFns: ownFns, named: named)
+	o.inliner.rebuild(f, plan: o.plan, own: own, ownFns: ownFns, named: named)
 	return true
 end 'inlineRound'
 
@@ -1950,12 +1953,13 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	o.receivers.begin(fns.count())
 	var shares = InlineShares.create(0)
 	expandEach(o, shares: shares, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts, p: p, ms: ms)
-	let order = calleesFirst(fns, slot: own.slot)
-	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	findCallers(o, ownFns: fns, slot: own.slot)
+	let order = calleesFirst(fns, indexOf: o.plan.calls.indexOf)
+	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	let turnOf = turnsOf(order)
 	let weights = copyWeights(fns)
 	if let levels = try levelsOf(o, fns: fns, order: order, turnOf: turnOf, weights: weights, own: own) 'levels'
+		o.plan.order = freeze(CopyOrder.of(turnOf.clone(), levelOf: levels.levelOf.clone()))
 		takeEarlyLoops(o, ownFns: fns, rankOf: levels.levelOf)
 		o.lap(OptPhase.inlining)
 		for level in 0 upto levels.count 'each'
@@ -2062,6 +2066,11 @@ function takenOut(mutates fns ir.IrFunctionList, place Count) returns ir.IrFunct
 	return exchange(try fns.get(place) otherwise panic("opt: a function past the module's"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
 end 'takenOut'
 
+// isTakenOut is whether takenOut's stand-in is at place.
+function isTakenOut(fns ir.IrFunctionList, place Count) returns bool
+	return (try fns.get(place) otherwise panic("opt: a function past the module's")).decl == ast.noFunc
+end 'isTakenOut'
+
 // InlineShare is some of a module's functions, out of its list, and the passes that run on them alone, with what they find.
 type InlineShare
 	// places are those of fns in the module's list.
@@ -2127,6 +2136,7 @@ function copyInto(mutates o Optimizer, mutates f ir.IrFunction, place Count, tur
 	ast.functionBegins(p, ms: ms, f: f.decl)
 	var changed as bool
 	o.plan.looks.begin(place, number: turn)
+	o.plan.intoDecl = f.decl
 	if preemptible.all() or not preemptible.holds(place) 'every'
 		changed = inlineInto(o, f: f, own: own, ownFns: fns, named: named)
 	end 'every' else 'preemptibleOnly'
@@ -2136,7 +2146,7 @@ function copyInto(mutates o Optimizer, mutates f ir.IrFunction, place Count, tur
 	o.lap(OptPhase.inlining)
 	// The place is judged and read once only now, after the last copy into f, since a copy may bring a write of it. No
 	// pass after this one brings f a write through an address, or a call that writes one, that it does not hold here.
-	if f.refusals.count() == 0 and o.receivers.readOnce(f, at: place, gated: takesGrowableReceiver(f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs), own: o.plan.calls.indexOf, fns: fns) 'receiver'
+	if f.refusals.count() == 0 and o.receivers.readOnce(f, at: place, gated: takesGrowableReceiver(f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs), plan: o.plan, fns: fns) 'receiver'
 		o.checked(f, phase: OptPhase.receiverPlace)
 		// The fold removes the reads of the address that only the loads that went read.
 		threadAndFold(o, f: f, raises: true)
@@ -2195,6 +2205,7 @@ function loopWithin(mutates o Optimizer, at Count, levels Count, ownFns ir.IrFun
 		o.plan.loopWalkSteps = table.successor(o.plan.loopWalkSteps)
 		let caller = table.itemAt(o.plan.calls.callerOf, at: edge - 1)
 		edge = table.itemAt(o.plan.calls.callerNext, at: edge - 1)
+		if not table.itemAt(o.plan.loopAnalyzed, at: caller) then requireUncopied(o.plan, fns: ownFns, place: caller)
 		analyzeLoops(o, at: caller, ownFns: ownFns)
 		if levels > 1 and loopWithin(o, at: caller, levels: levels - 1, ownFns: ownFns) 'above'
 			table.setItemAt(o.plan.reaches, at: key, value: true)
@@ -2212,6 +2223,7 @@ end 'loopWithin'
 function findCallers(mutates o Optimizer, ownFns ir.IrFunctionList, slot Count)
 	let n = ownFns.count()
 	o.plan.calls = freeze(ModuleCalls.of(ownFns, slot: slot))
+	o.plan.order = freeze(CopyOrder.none())
 	ir.resetFlags(o.plan.loopAnalyzed, n: n)
 	ir.resetFlags(o.plan.loopCalled, n: n)
 	let keys = n * maxLoopCallerDepth

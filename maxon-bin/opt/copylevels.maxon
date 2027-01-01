@@ -73,6 +73,54 @@ type CopyLevels
 	end 'at'
 end 'CopyLevels'
 
+// CopyOrder is by place the turn and the level of each function of a module whose copies are made level by level, and empty
+// where they are made in one run.
+type CopyOrder
+	var turnOf as Array with Count
+	var levelOf as Array with Count
+
+	static function of(consumes turnOf Array with Count, consumes levelOf Array with Count) returns Self
+		return Self{turnOf: turnOf, levelOf: levelOf}
+	end 'of'
+
+	static function none() returns Self
+		return Self{turnOf: Array.create(0), levelOf: Array.create(0)}
+	end 'none'
+
+	function isEmpty() returns bool
+		return levelOf.count() == 0
+	end 'isEmpty'
+end 'CopyOrder'
+
+// The copies read the module's functions where findInlinee, callsKeeper and loopWithin decide, and ReachWalk foretells those
+// reads for the levels. One that it does not foretell would find another IR by how a level is split into shares, and so make
+// another program without failing, so each read is held here. The function copied into is out of the list in every split.
+
+// requireReadable panics unless the copies into the function at plan.looks.current may read the function at place of the
+// module's list fns, which callee names: one that no share has taken out (takenOut) and, by levels, one of a level below
+// where its turn is earlier and above where it is later.
+function requireReadable(plan InlinePlan, fns ir.IrFunctionList, place Count, callee ast.FuncID)
+	let into = plan.looks.current
+	if place == into then return
+	if isTakenOut(fns, place: place) then panic("opt: the copies into declaration ID {plan.intoDecl} read declaration ID {callee}, which another share has taken out")
+	if plan.order.isEmpty() then return
+	let level = table.itemAt(plan.order.levelOf, at: place)
+	let intoLevel = table.itemAt(plan.order.levelOf, at: into)
+	let earlier = table.itemAt(plan.order.turnOf, at: place) < table.itemAt(plan.order.turnOf, at: into)
+	let held = level < intoLevel if earlier else level > intoLevel
+	if not held then panic("opt: the copies into declaration ID {plan.intoDecl}, of level {intoLevel}, read declaration ID {callee}, of level {level}, against the order of their turns")
+end 'requireReadable'
+
+// requireUncopied is requireReadable of a function whose loops are to be analyzed, which by levels is one not copied into
+// yet, whatever its turn: takeEarlyLoops analyzed the others.
+function requireUncopied(plan InlinePlan, fns ir.IrFunctionList, place Count)
+	let into = plan.looks.current
+	if place == into then return
+	if isTakenOut(fns, place: place) then panic("opt: the copies into declaration ID {plan.intoDecl} analyze the loops of the function at place {place}, which another share has taken out")
+	if plan.order.isEmpty() then return
+	if table.itemAt(plan.order.levelOf, at: place) <= table.itemAt(plan.order.levelOf, at: into) then panic("opt: the copies into declaration ID {plan.intoDecl} analyze the loops of the function at place {place}, of a level that has been copied into")
+end 'requireUncopied'
+
 // turnsOf is by place the number, from 1, of each function in order.
 function turnsOf(order Array with Count) returns Array with Count
 	var turnOf = table.zeroed(order.count())
@@ -116,7 +164,7 @@ type ReachWalk
 		for size in sizes 'alone'
 			alone.push(size <= 1)
 		end 'alone'
-		return Self{calls: calls, cycleOf: cycleOf, alone: alone, copyable: copyable, seenBy: table.zeroed(n), steps: 0, most: try edges * reachedPerCall otherwise edges}
+		return Self{calls: calls, cycleOf: cycleOf, alone: alone, copyable: copyable, seenBy: table.zeroed(n), steps: 0, most: try edges * reachedPerCall otherwise panic("opt: more calls in a module than a count holds")}
 	end 'of'
 
 	// addReached adds to into what the function at place calls and, where it is on a cycle, what those lead to. It goes on past one

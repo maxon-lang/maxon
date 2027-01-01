@@ -101,6 +101,13 @@ function firstLaterList(slot Count) returns Count
 	return segmentList(firstLaterSegment(slot), kind: nominalTypes)
 end 'firstLaterList'
 
+// BarredFunctions are the functions that no value a HeldPlaces judges may name: none, or those of a list of its slot, as the
+// workers beside a task number theirs.
+union BarredFunctions
+	nothing
+	workers(list Count)
+end 'BarredFunctions'
+
 // HeldPlaces judges the places that the stores of one module's state write (storeFuncPlace, storeTypePlace, storeBrandPlace,
 // storePlace), and holds what it finds against them. shapes is where the module finds each structural type it reads. A type that only
 // the later lists of a module it reads hold (later) is one that an edit of that module's bodies may leave out: a state that takes
@@ -118,6 +125,7 @@ export type HeldPlaces
 	var whose as PlacesOf
 	// origin is the slot of the module of the entry that a fault of a place written now names.
 	var origin as Count
+	var barred as BarredFunctions
 	export var faults as PlaceFaults
 
 	// of judges a value of the module of home, as its slot of the types is now.
@@ -154,8 +162,16 @@ export type HeldPlaces
 		return HeldPlaces.make(moduleSlot(module), shapes: ShapeIndex.empty(), reads: SlotList.create(0))
 	end 'untyped'
 
+	// barring judges only that a value names no function by the handle a worker gave it, which taken tells apart, and panics
+	// where one does. What it is given to is a writer that lays out nothing (CacheWriter.judging).
+	export static function barring(taken FuncsTaken) returns HeldPlaces
+		var held = HeldPlaces.make(taken.slot, shapes: ShapeIndex.empty(), reads: SlotList.create(0))
+		held.barred = BarredFunctions.workers(taken.list)
+		return held
+	end 'barring'
+
 	static function make(slot Count, consumes shapes ShapeIndex, consumes reads SlotList) returns HeldPlaces
-		return HeldPlaces{slot: slot, shapes: shapes, reads: reads, takes: false, takesOwn: false, later: LaterShapesList.create(0), adopted: TypeEntryList.create(0), whose: PlacesOf.own, origin: sharedSlot, faults: PlaceFaults.create(0)}
+		return HeldPlaces{slot: slot, shapes: shapes, reads: reads, takes: false, takesOwn: false, later: LaterShapesList.create(0), adopted: TypeEntryList.create(0), whose: PlacesOf.own, origin: sharedSlot, barred: BarredFunctions.nothing, faults: PlaceFaults.create(0)}
 	end 'make'
 
 	// enter has the places written from now be of next, and is what they were, which leave gives back.
@@ -202,11 +218,26 @@ export type HeldPlaces
 	end 'fault'
 
 	function judgeFunc(mutates self, h Count, field String)
-		let of = handleSlot(h)
-		if of != slot and handleList(h) >= firstLaterSegment(of) then self.fault(field, kind: PlaceFaultKind.laterFunction, of: FaultSlot.holding(of))
+		match barred 'judge'
+			nothing then self.judgeLaterFunc(h, field: field)
+			workers(list) then requireRenamed(h, slot: slot, list: list, field: field)
+		end 'judge'
 	end 'judgeFunc'
 
+	function judgeLaterFunc(mutates self, h Count, field String)
+		let of = handleSlot(h)
+		if of != slot and handleList(h) >= firstLaterSegment(of) then self.fault(field, kind: PlaceFaultKind.laterFunction, of: FaultSlot.holding(of))
+	end 'judgeLaterFunc'
+
+	function judgesPlaces() returns bool
+		return match barred 'judge'
+			nothing gives true
+			workers(_) gives false
+		end 'judge'
+	end 'judgesPlaces'
+
 	function judgeType(mutates self, t TypeID, field String)
+		if not self.judgesPlaces() then return
 		let h = t as Count
 		if (h and structuralBit) == 0 'nominal'
 			if handleSlot(h) != slot and handleList(h) >= firstLaterList(handleSlot(h)) then self.fault(field, kind: PlaceFaultKind.laterType, of: FaultSlot.holding(handleSlot(h)))
@@ -249,7 +280,7 @@ export type HeldPlaces
 
 	function judgeBrand(mutates self, b Brand, field String)
 		let viewed = viewedBrand(b)
-		if not isPartsBrand(viewed) then return
+		if not self.judgesPlaces() or not isPartsBrand(viewed) then return
 		let of = moduleSlot(partsBrandModule(viewed))
 		if of == slot then return
 		if let number = try composedIndex(partsBrandNode(viewed)) 'composed'
@@ -259,6 +290,11 @@ export type HeldPlaces
 		end 'node'
 	end 'judgeBrand'
 end 'HeldPlaces'
+
+// requireRenamed panics where h, which the field field holds, is of the list that a worker numbers its functions in.
+function requireRenamed(h Count, slot Count, list Count, field String)
+	if h != noFunc as Count and handleSlot(h) == slot and handleList(h) == list then panic("ast: {field} names a function by the handle that a worker gave it")
+end 'requireRenamed'
 
 // storeAdopted stores the entries of the types that the state written before it takes of the later lists of other modules, and
 // those of the types that these name in turn: a state writes it last. loadAdopted reads them back, for ModuleHome.holdShapes.
