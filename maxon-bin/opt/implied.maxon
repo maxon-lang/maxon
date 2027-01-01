@@ -29,21 +29,35 @@ type Condition
 		return Condition{op: ir.CmpOp.cmpNe, unsigned: false, left: ir.noReg, right: ir.noReg, leftKnown: false, rightKnown: false, leftValue: 0, rightValue: 0, offset: 0}
 	end 'new'
 
-	// compares makes this `left op right` of two registers, which setLeft and setRight then say constants give where they do.
-	function compares(mutates self, how ir.CmpOp, isUnsigned bool, a ir.Reg, b ir.Reg)
+	function begin(mutates self, how ir.CmpOp, isUnsigned bool)
 		op = how
 		unsigned = isUnsigned
+		offset = 0
+	end 'begin'
+
+	function compares(mutates self, how ir.CmpOp, isUnsigned bool, a ir.Reg, b ir.Reg)
+		self.begin(how, isUnsigned: isUnsigned)
 		left = a
 		right = b
 		leftKnown = false
 		rightKnown = false
-		offset = 0
 	end 'compares'
 
-	// truthOf makes this the condition of a branch on register r, `r != 0`.
+	function comparesWord(mutates self, how ir.CmpOp, isUnsigned bool, r ir.Reg, word ir.Word, registerOnRight bool = false)
+		self.begin(how, isUnsigned: isUnsigned)
+		if registerOnRight 'right'
+			right = r
+			rightKnown = false
+			self.setLeft(word)
+		end 'right' else 'left'
+			left = r
+			leftKnown = false
+			self.setRight(word)
+		end 'left'
+	end 'comparesWord'
+
 	function truthOf(mutates self, r ir.Reg)
-		self.compares(ir.CmpOp.cmpNe, isUnsigned: false, a: r, b: ir.noReg)
-		self.setRight(0)
+		self.comparesWord(ir.CmpOp.cmpNe, isUnsigned: false, r: r, word: 0)
 	end 'truthOf'
 
 	// describe makes this the comparison x, each operand that isConst says a constant gives as its number in values.
@@ -81,17 +95,17 @@ function implied(cond Condition, fact Condition, holds bool) returns Decided
 	let own = decide(cond)
 	if own != Decided.unknown then return own
 	let op = fact.op if holds else negatedCmp(fact.op)
-	if sameOperand(cond, aRight: false, b: fact, bRight: false) and sameOperand(cond, aRight: true, b: fact, bRight: true) then return comparedAs(cond, op: op, unsigned: fact.unsigned)
-	if sameOperand(cond, aRight: false, b: fact, bRight: true) and sameOperand(cond, aRight: true, b: fact, bRight: false) then return comparedAs(cond, op: mirroredCmp(op), unsigned: fact.unsigned)
+	if sameOperand(cond, aRight: false, b: fact, bRight: false) and sameOperand(cond, aRight: true, b: fact, bRight: true) then return comparedAs(cond.op, asksUnsigned: cond.unsigned, op: op, unsigned: fact.unsigned)
+	if sameOperand(cond, aRight: false, b: fact, bRight: true) and sameOperand(cond, aRight: true, b: fact, bRight: false) then return comparedAs(cond.op, asksUnsigned: cond.unsigned, op: mirroredCmp(op), unsigned: fact.unsigned)
 	return Decided.unknown
 end 'implied'
 
-// comparedAs is what cond is known to be where `op` holds of its own operands in its own order: an order says nothing of
+// comparedAs is what the asked comparison is known to be where `op` holds of its own operands in its own order: an order says nothing of
 // one that compares as the other sign does.
-function comparedAs(cond Condition, op ir.CmpOp, unsigned bool) returns Decided
-	if isOrder(cond.op) and cond.unsigned != unsigned then return Decided.unknown
-	if cond.op == op then return Decided.holds
-	if cond.op == negatedCmp(op) then return Decided.fails
+function comparedAs(asked ir.CmpOp, asksUnsigned bool, op ir.CmpOp, unsigned bool) returns Decided
+	if isOrder(asked) and asksUnsigned != unsigned then return Decided.unknown
+	if asked == op then return Decided.holds
+	if asked == negatedCmp(op) then return Decided.fails
 	return Decided.unknown
 end 'comparedAs'
 
@@ -100,10 +114,8 @@ end 'comparedAs'
 // then one that the other lets through.
 function guardImplies(had ir.GuardKind, hadBound ir.Word, kind ir.GuardKind, bound ir.Word) returns bool
 	let (op, unsigned) = guardedOrder(kind)
-	var asked = Condition.new()
-	asked.compares(op, isUnsigned: unsigned, a: ir.noReg, b: ir.noReg)
 	let (hadOp, hadUnsigned) = guardedOrder(had)
-	return comparedAs(asked, op: hadOp, unsigned: hadUnsigned) == Decided.holds and (not isOrder(op) or ir.evalGuard(kind, a: hadBound, bound: bound))
+	return comparedAs(op, asksUnsigned: unsigned, op: hadOp, unsigned: hadUnsigned) == Decided.holds and (not isOrder(op) or ir.evalGuard(kind, a: hadBound, bound: bound))
 end 'guardImplies'
 
 // resetDecided makes a n unknowns long, in the room it has: unknown is the first of Decided, whose ordinal is 0.

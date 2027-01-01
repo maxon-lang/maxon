@@ -2,23 +2,36 @@
 // instruction that defines each register (ir.Defs, of the function's ir.Flow), and what an instruction is rewritten to.
 
 // RewriteKind is what a rule rewrites an instruction to.
-enum RewriteKind
+union RewriteKind
 	// rewriteToReg: the instruction's register is the register reg, which every use of it can read instead.
-	rewriteToReg
+	rewriteToReg(reg ir.Reg)
 	// rewriteToInstr: the instruction is instr, after the instructions pre, each of which defines a new register of the
 	// function.
 	rewriteToInstr
+
+	function isInstruction() returns bool
+		return match self 'kind'
+			rewriteToReg gives false
+			rewriteToInstr gives true
+		end 'kind'
+	end 'isInstruction'
+
+	function replacement() returns ir.Reg throws Miss
+		return match self 'kind'
+			rewriteToReg(reg) gives reg
+			rewriteToInstr throws Miss.notFound
+		end 'kind'
+	end 'replacement'
 end 'RewriteKind'
 
 // Rewrite is what a rule rewrites an instruction to. One is reused for every instruction, so its pre keeps its capacity.
 type Rewrite
 	var kind as RewriteKind
-	var reg as ir.Reg
 	var instr as ir.Instr
 	var pre as ir.InstrList
 
 	static function new() returns Rewrite
-		return Rewrite{kind: RewriteKind.rewriteToReg, reg: ir.noReg, instr: ir.Instr.make(ir.Opcode.opNone), pre: ir.InstrList.create(0)}
+		return Rewrite{kind: RewriteKind.rewriteToInstr, instr: ir.Instr.make(ir.Opcode.opNone), pre: ir.InstrList.create(0)}
 	end 'new'
 
 	function preAt(at Count) returns borrowed ir.Instr
@@ -33,8 +46,7 @@ function rewriteCompareTest(fn ir.IrFunction, at Count, defs ir.Defs, mutates ou
 	let tested = try truthTest(fn, defs: defs, x: fn.instrAt(at)) otherwise return false
 	let truth = tested.truth
 	if not tested.negated 'same'
-		out.reg = truth
-		out.kind = RewriteKind.rewriteToReg
+		out.kind = RewriteKind.rewriteToReg(truth)
 		return true
 	end 'same'
 	if not hasDef(defs, r: truth) or not invertsExactly(fn.instrAt(defOf(defs, r: truth))) then return false

@@ -54,7 +54,7 @@ type SiteFunction
 		let block = b.block()
 		let collection = b.loadedParam(block, param: 0, form: ir.RegForm.string if string else ir.RegForm.managed)
 		let index = b.loadedParam(block, param: 1)
-		var data = ir.noReg
+		var data as ir.Reg
 		if string 'string'
 			data = b.stringBytes(block, src: collection)
 		end 'string' else 'array'
@@ -496,8 +496,8 @@ function testedOp(read Read) returns ir.Opcode
 end 'testedOp'
 
 // callIn ends block's instructions in a call of the runtime entry symbol on args, which gives dst.
-function callIn(mutates b ir.BpFn, block ir.BlockID, dst ir.Reg, symbol ir.Rt, args ir.RegList)
-	let call = b.b.callRuntime(dst, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
+function callIn(mutates b ir.BpFn, block ir.BlockID, dst CallReceiver, symbol ir.Rt, args ir.RegList)
+	let call = b.b.callRuntime(try dst.received() otherwise ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
 	b.b.emit(block, i: call)
 end 'callIn'
 
@@ -534,7 +534,7 @@ function readBuilt(read Read) returns ReadBuilt
 	let data = b.b.f.newAddress()
 	b.b.emit(block, i: ir.newBuffer(data, src: box))
 	let value = b.b.f.newAddress() if read == Read.recordAddress else b.b.f.newReg(kindRead(read))
-	var result = value
+	var result = CallReceiver.register(value)
 	var address = ExpectedAddress.register(at)
 	if read == Read.field or read == Read.stringField or read == Read.taggedField 'field'
 		b.b.emit(block, i: ir.newLoadField(value, obj: box, offset: 8, place: ir.rawWordAccessOf(kindRead(read))))
@@ -562,7 +562,7 @@ function readBuilt(read Read) returns ReadBuilt
 		b.b.emit(block, i: ir.newLength(value, src: box, of: ir.Collection.collectionArray))
 		address = ExpectedAddress.field(box, offset: ast.arrayLengthOffset)
 	end 'length' else if read == Read.buffer 'buffer'
-		result = data
+		result = CallReceiver.register(data)
 		address = ExpectedAddress.field(box, offset: ast.arrayDataOffset)
 	end 'buffer' else if read == Read.element or read == Read.stringElement 'element'
 		let shift = ir.wordElementShift if read == Read.element else ir.stringElementShift
@@ -577,12 +577,12 @@ function readBuilt(read Read) returns ReadBuilt
 		b.b.emit(block, i: ir.newWordAt(value, data: data, index: index, width: widthRead(read), disp: ir.noDisplacement))
 		address = ExpectedAddress.element(data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement)
 	end 'words' else if read == Read.frozen 'frozen'
-		callIn(b, block: block, dst: value, symbol: ir.Rt.rtFrozenGet, args: [box])
+		callIn(b, block: block, dst: result, symbol: ir.Rt.rtFrozenGet, args: [box])
 		address = ExpectedAddress.field(box, offset: ast.frozenValueOffset)
 	end 'frozen' else if read == Read.droppedPlace 'dropped'
 		let ty = stringTypeIn(b.b.f, p: p)
 		b.b.emit(block, i: ir.newDropAt(at, ty: ty))
-		result = ir.noReg
+		result = CallReceiver.omitted
 	end 'dropped' else if read == Read.calledValue 'closure'
 		let sig = ir.signatureAsMade(b.b.f, holder: box, args: noArgs(), dst: value)
 		let call = b.b.callValueInstr(value, target: box, args: noArgs(), sig: sig, owns: table.noArgs)
@@ -599,20 +599,19 @@ function readBuilt(read Read) returns ReadBuilt
 		address = ExpectedAddress.field(box, offset: 0)
 	end 'typeTest' else if read == Read.recordAddress 'record'
 		let bytes = b.konst(block, value: 16)
-		callIn(b, block: block, dst: value, symbol: ir.Rt.rtRecsElem, args: [box, index, bytes])
+		callIn(b, block: block, dst: result, symbol: ir.Rt.rtRecsElem, args: [box, index, bytes])
 		address = ExpectedAddress.field(box, offset: ast.arrayLengthOffset)
 	end 'record' else if read == Read.byteWrite 'write'
-		callIn(b, block: block, dst: ir.noReg, symbol: ir.Rt.rtBytesInsert, args: [box, index, at])
+		result = CallReceiver.omitted
+		callIn(b, block: block, dst: result, symbol: ir.Rt.rtBytesInsert, args: [box, index, at])
 		address = ExpectedAddress.field(box, offset: ast.arrayLengthOffset)
-		result = ir.noReg
 	end 'write' else 'none'
 		panic("no function makes the read {read.name}")
 	end 'none'
-	if result == ir.noReg 'none'
-		b.returnsConstant(block, value: 0)
-	end 'none' else 'used'
-		used(b, block: block, r: result)
-	end 'used'
+	match result 'result'
+		omitted then b.returnsConstant(block, value: 0)
+		register(r) then used(b, block: block, r: r)
+	end 'result'
 	let f = sanitizedOf(b, p: p, label: read.name)
 	// An operation whose code loads a word itself is preceded by a load of it.
 	let load = accessAt(f, op: testedOp(read), label: read.name)

@@ -1,6 +1,10 @@
+union PassedCandidate
+	unseen
+	first(value ir.Reg)
+end 'PassedCandidate'
+
 // PassedValues is what edges pass for the parameters of the blocks that jump threading moved edges past, the edges it
 // moved and those that still enter, by which it settles the definitions of debug that the moves left straying (ir.strays).
-
 type PassedValues
 	// What pass was told: each parameter, beside the value an edge passes for it, the block the edge leaves and the block it
 	// enters.
@@ -52,7 +56,7 @@ type PassedValues
 	// pass one value (ir.sameValue): an edge leads there where it enters r's block, or a block that reaches at by another way.
 	function oneValueAt(mutates self, f ir.IrFunction, r ir.Reg, at Count) returns ir.Reg throws Miss
 		let home = flow.segBlockAt(flow.defs.segAt(ir.regIndex(r)))
-		var one = ir.noReg
+		var one = PassedCandidate.unseen
 		for i in 0 upto params.count() 'passed'
 			let v = table.itemAt(values, at: i)
 			if table.itemAt(params, at: i) != r or v == r then continue 'passed'
@@ -61,14 +65,17 @@ type PassedValues
 			// of a path whose block a later move left out.
 			if into == home and not flow.graph.reachedAt(flow.segBaseAt(table.itemAt(left, at: i))) then continue 'passed'
 			if into != home and not self.leads(f, from: into, to: at, around: home) then continue 'passed'
-			if one == ir.noReg 'first'
-				one = v
-			end 'first' else if not ir.sameValue(f, defs: flow.defs, x: one, y: v) 'unalike'
-				throw Miss.notFound
-			end 'unalike'
+			var same = true
+			match one 'candidate'
+				unseen then one = PassedCandidate.first(v)
+				first(value) then same = ir.sameValue(f, defs: flow.defs, x: value, y: v)
+			end 'candidate'
+			if not same then throw Miss.notFound
 		end 'passed'
-		if one == ir.noReg then throw Miss.notFound
-		return one
+		match one 'answer'
+			unseen then throw Miss.notFound
+			first(value) then return value
+		end 'answer'
 	end 'oneValueAt'
 
 	// leads is whether a path of f goes from block from to block to without running on past block around.

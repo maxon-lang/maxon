@@ -164,6 +164,11 @@ function declOf(decls ast.FuncIDList, shape Shape) returns ast.FuncID
 	return table.itemAt(decls, at: shape.ordinal)
 end 'declOf'
 
+function receiverLength(mutates m Method) returns ir.Reg
+	let box = m.read(m.entry, filled: false)
+	return m.lengthOf(m.entry, box: box)
+end 'receiverLength'
+
 // builtMethod is passer or keeper, which reads the box of its receiver's place twice, passer once keeper was given the place.
 function builtMethod(decls ast.FuncIDList, shape Shape) returns ir.IrFunction
 	let decl = declOf(decls, shape: shape)
@@ -171,14 +176,16 @@ function builtMethod(decls ast.FuncIDList, shape Shape) returns ir.IrFunction
 	if shape == Shape.passer 'passes'
 		let address = m.bp.loadedParam(m.entry, param: 0)
 		emitWordCall(m.bp, block: m.entry, callee: declOf(decls, shape: Shape.keeper), args: ir.regs1(address))
+		for _ in 0 upto 2 'reads'
+			_ = receiverLength(m)
+		end 'reads'
+		return m.returned(m.entry)
 	end 'passes'
-	var result = ir.noReg
-	for _ in 0 upto 2 'reads'
-		let box = m.read(m.entry, filled: false)
-		let length = m.lengthOf(m.entry, box: box)
-		if shape == Shape.keeper then result = worked(m.bp, block: m.entry, from: length, steps: 30)
-	end 'reads'
-	if shape == Shape.passer then return m.returned(m.entry)
+	if shape != Shape.keeper then panic("{shape.name} is not a method")
+	let first = receiverLength(m)
+	_ = worked(m.bp, block: m.entry, from: first, steps: 30)
+	let second = receiverLength(m)
+	let result = worked(m.bp, block: m.entry, from: second, steps: 30)
 	m.bp.b.terminate(m.entry, t: ir.newRet(result))
 	return m.bp.b.clone().finish()
 end 'builtMethod'

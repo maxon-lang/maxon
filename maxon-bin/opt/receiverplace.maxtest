@@ -6,8 +6,6 @@
 type Method
 	export var bp as ir.BpFn
 	export var entry as ir.BlockID
-	export var address as ir.Reg
-	export var first as ir.Reg
 
 	// bare is a method whose entry reads nothing yet.
 	static function bare(mutates p ast.Project) returns Self
@@ -17,16 +15,19 @@ type Method
 	static function of(consumes bp ir.BpFn) returns Self
 		var method = bp
 		let entry = method.block()
-		return Self{bp: method, entry: entry, address: ir.noReg, first: ir.noReg}
+		return Self{bp: method, entry: entry}
 	end 'of'
 
 	static function open(mutates p ast.Project) returns Self
 		var method = Self.bare(p)
-		let first = method.read(method.entry, filled: false)
-		method.first = first
-		method.address = ir.loadAtAddr(method.bp.b.f.instrAt(1))
+		_ = method.read(method.entry, filled: false)
 		return method
 	end 'open'
+
+	function entryRead() returns (ir.Reg, ir.Reg)
+		let load = bp.b.f.instrAt(1)
+		return (ir.loadAtAddr(load), load.dst)
+	end 'entryRead'
 
 	// read loads the address of the receiver's place in block, and the box there.
 	export function read(mutates self, block ir.BlockID, filled bool) returns ir.Reg
@@ -74,7 +75,8 @@ end 'growingMethod'
 
 // callingMethod is a method that passes the address of its place to callee and reads the place again.
 function callingMethod(mutates m Method, callee ast.FuncID) returns ir.IrFunction
-	emitWordCall(m.bp, block: m.entry, callee: callee, args: ir.regs1(m.address))
+	let (address, _) = m.entryRead()
+	emitWordCall(m.bp, block: m.entry, callee: callee, args: ir.regs1(address))
 	_ = m.read(m.entry, filled: false)
 	return m.returned(m.entry)
 end 'callingMethod'
@@ -155,17 +157,28 @@ function declaredVariable(mutates f ir.IrFunction, name String, param Count, byR
 	return variable
 end 'declaredVariable'
 
-// expectVariable holds the variable at variable of f to being by reference where byRef says so, and every definition of
-// it, of which there are definitions, to naming r.
-function expectVariable(label String, f ir.IrFunction, variable Count, byRef bool, definitions Count, r ir.Reg)
+union ExpectedDefinition
+	absent
+	names(r ir.Reg)
+end 'ExpectedDefinition'
+
+function expectVariable(label String, f ir.IrFunction, variable Count, byRef bool, definition ExpectedDefinition)
 	if f.debugAt(variable).byRef != byRef then panic("{label}: by reference is {f.debugAt(variable).byRef}")
 	var found = 0 as Count
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
 		if e.kind != ir.DebugKind.debugValue or e.binding != variable then continue 'entries'
-		if e.reg != r then panic("{label}: a definition names %{e.reg}, not %{r}")
+		let expected = match definition 'register'
+			absent panic("{label}: unexpected definition naming %{e.reg}")
+			names(r) gives r
+		end 'register'
+		if e.reg != expected then panic("{label}: a definition names %{e.reg}, not %{expected}")
 		found = table.successor(found)
 	end 'entries'
+	let definitions = match definition 'count'
+		absent gives 0 as Count
+		names gives 1 as Count
+	end 'count'
 	if found != definitions then panic("{label}: {found} definitions, not {definitions}")
 end 'expectVariable'
 
@@ -173,7 +186,7 @@ test 'a method that only reads its place loads it once, at its entry, and the de
 	var p = ir.irProject()
 	var m = Method.open(p)
 	let second = m.bp.block()
-	_ = m.lengthOf(m.entry, box: m.first)
+	_ = m.lengthOf(m.entry, box: m.entryRead().1)
 	m.bp.jumpTo(m.entry, target: second, args: ir.RegList.create(0))
 	let other = m.bp.loadedParam(second, param: 1, form: ir.RegForm.managed)
 	let again = m.read(second, filled: false)
@@ -202,15 +215,15 @@ test 'a method that only reads its place loads it once, at its entry, and the de
 	let (box, filled) = soleLoad("only reads", f: f)
 	if filled then panic("only reads: the load is filled")
 	expectLengthsOf("only reads", f: f, box: box, count: 2)
-	expectVariable("the method's own self", f: f, variable: receiver, byRef: true, definitions: 0, r: ir.noReg)
+	expectVariable("the method's own self", f: f, variable: receiver, byRef: true, definition: ExpectedDefinition.absent)
 	// The variables pushed past those declared, and the one definition, are the second self.
 	if f.debug.count() != declared + 2 then panic("only reads: {f.debug.count()} entries, not {declared + 2}")
-	expectVariable("self by value", f: f, variable: declared, byRef: false, definitions: 1, r: box)
+	expectVariable("self by value", f: f, variable: declared, byRef: false, definition: ExpectedDefinition.names(box))
 	if f.debugAt(declared).param != ir.noBinding or f.debugAt(declared).name != "self" then panic("only reads: the second self is a parameter")
 	if f.debugAt(declared + 1).block != 0 or f.debugAt(declared + 1).offset != 2 then panic("only reads: self by value is not defined past the load")
-	expectVariable("a copy's self", f: f, variable: copied, byRef: false, definitions: 1, r: box)
-	expectVariable("another address", f: f, variable: elsewhere, byRef: true, definitions: 1, r: other)
-	expectVariable("a value", f: f, variable: held, byRef: false, definitions: 1, r: box)
+	expectVariable("a copy's self", f: f, variable: copied, byRef: false, definition: ExpectedDefinition.names(box))
+	expectVariable("another address", f: f, variable: elsewhere, byRef: true, definition: ExpectedDefinition.names(other))
+	expectVariable("a value", f: f, variable: held, byRef: false, definition: ExpectedDefinition.names(box))
 	ir.expectVerified("only reads", p: p, f: f, optimized: false)
 end 'a method that only reads its place loads it once, at its entry, and the debugger is given that load for self'
 
@@ -233,7 +246,7 @@ test 'a method that only passes its place on reads nothing and keeps self by ref
 	if module.judge(1, gated: true) then panic("a method with no load is changed")
 	let f = module.fns.get(1)
 	if f.debug.count() != 1 then panic("a method with no load: {f.debug.count()} entries, not 1")
-	expectVariable("self", f: f, variable: receiver, byRef: true, definitions: 0, r: ir.noReg)
+	expectVariable("self", f: f, variable: receiver, byRef: true, definition: ExpectedDefinition.absent)
 end 'a method that only passes its place on reads nothing and keeps self by reference'
 
 test 'the load at the entry is filled only where every load was'
@@ -280,19 +293,19 @@ end 'AddressUse'
 // useAddress writes use in m's entry; keeper is a method that keeps its place.
 function useAddress(mutates m Method, use AddressUse, keeper ast.FuncID)
 	let entry = m.entry
-	let address = m.address
+	let (address, _) = m.entryRead()
 	let other = m.bp.konst(entry, value: 0)
 	match use 'use'
 		ownsThere then ownThere(m)
 		storesThere then m.bp.b.emit(entry, i: ir.newStoreAt(address, src: other, place: ir.rawAccess()))
-		storesToSlot then _ = slotOf(m.bp.b, block: m.entry, src: m.address)
+		storesToSlot then _ = slotOf(m.bp.b, block: m.entry, src: address)
 		passesToValue then callValue(m, target: other, args: ir.regs1(address))
 		callsThrough then callValue(m, target: address, args: ir.RegList.create(0))
 		passesToWitness then callWitness(m, recv: address)
 		passesToGrowingEntry then callEntry(m, symbol: ir.Rt.rtArrayInsert, args: [address, other, other] as ir.RegList)
 		passesToReadingEntry then callEntry(m, symbol: ir.Rt.rtArrayLen, args: ir.regs1(address))
 		captures then capture(m, captured: address)
-		addsOffset then addOffset(m)
+		addsOffset then addOffset(m, address: address)
 		passesSecond then emitWordCall(m.bp, block: entry, callee: keeper, args: ir.regs2(other, b: address))
 		passesTwice then emitWordCall(m.bp, block: entry, callee: keeper, args: ir.regs2(address, b: address))
 	end 'use'
@@ -300,12 +313,13 @@ end 'useAddress'
 
 function ownThere(mutates m Method)
 	let owned = m.register(ir.IrKind.kindManaged)
-	m.bp.b.emit(m.entry, i: ir.newOwnAt(owned, base: m.address, offset: 0, src: m.first, packed: false, key: 0, place: ir.rawWordAccessOf(ir.IrKind.kindManaged)))
+	let (address, first) = m.entryRead()
+	m.bp.b.emit(m.entry, i: ir.newOwnAt(owned, base: address, offset: 0, src: first, packed: false, key: 0, place: ir.rawWordAccessOf(ir.IrKind.kindManaged)))
 end 'ownThere'
 
-function addOffset(mutates m Method)
+function addOffset(mutates m Method, address ir.Reg)
 	let past = m.register(ir.IrKind.kindScalar)
-	m.bp.b.emit(m.entry, i: ir.newFieldAddr(past, obj: m.address, offset: 0, place: ir.rawArea()))
+	m.bp.b.emit(m.entry, i: ir.newFieldAddr(past, obj: address, offset: 0, place: ir.rawArea()))
 end 'addOffset'
 
 function callValue(mutates m Method, target ir.Reg, args ir.RegList)
@@ -349,13 +363,15 @@ test 'a block argument or a return of the address leaves the method as it is'
 	var passing = Method.open(p)
 	let next = passing.bp.block()
 	_ = passing.bp.param(next)
-	passing.bp.jumpTo(passing.entry, target: next, args: ir.regs1(passing.address))
+	let (passed, _) = passing.entryRead()
+	passing.bp.jumpTo(passing.entry, target: next, args: ir.regs1(passed))
 	_ = passing.read(next, filled: false)
 	var none = ir.IrFunctionList.create(0)
 	if changes(none, f: passing.returned(next)) then panic("an argument of a block: the place is read once")
 	var returning = Method.open(p)
 	_ = returning.read(returning.entry, filled: false)
-	returning.bp.b.terminate(returning.entry, t: ir.newRet(returning.address))
+	let (returned, _) = returning.entryRead()
+	returning.bp.b.terminate(returning.entry, t: ir.newRet(returned))
 	var alone = ir.IrFunctionList.create(0)
 	if changes(alone, f: returning.bp.b.finish()) then panic("a return: the place is read once")
 end 'a block argument or a return of the address leaves the method as it is'
@@ -409,7 +425,7 @@ test 'an entry that an edge enters again is left as it is'
 	var p = ir.irProject()
 	var m = Method.open(p)
 	let out = m.bp.block()
-	let count = m.lengthOf(m.entry, box: m.first)
+	let count = m.lengthOf(m.entry, box: m.entryRead().1)
 	let ten = m.bp.konst(m.entry, value: 10)
 	m.bp.branchOn(m.entry, op: ir.CmpOp.cmpLt, left: count, right: ten, ifTrue: m.entry, ifFalse: out)
 	var none = ir.IrFunctionList.create(0)

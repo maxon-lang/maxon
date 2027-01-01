@@ -21,8 +21,17 @@
 // noArea is what areaOfReg holds for a register that is no frame area's address.
 let noArea = 0 as Count
 
-// noCall is what filledBy holds for an area whose address no call is given.
-let noCall = 0 as Count
+union AreaFill
+	local
+	byCall(at Count, address ir.Reg)
+
+	function source() returns (Count, ir.Reg) throws Miss
+		match self 'fill'
+			local then throw Miss.notFound
+			byCall(k, r) then return (k, r)
+		end 'fill'
+	end 'source'
+end 'AreaFill'
 
 typealias Placements = Array with ir.Placed
 
@@ -31,10 +40,7 @@ type FrameAreas
 	var areaBox as Array with Count
 	var areaBytes as Array with Count
 	var kept as Array with bool
-	// By area: the call that is given its address, as its place among the instructions plus 1, or noCall; and the register
-	// it is given it in, or noReg.
-	var filledBy as Array with Count
-	var givenIn as ir.RegList
+	var filledBy as Array with AreaFill
 	// By register: the area, plus 1, whose address it is, or noArea.
 	var areaOfReg as Array with Count
 	// By register: whether an instruction or a terminator reads it.
@@ -52,7 +58,7 @@ type FrameAreas
 	var edit as Editor
 
 	static function new() returns FrameAreas
-		return FrameAreas{areaBox: Array.create(0), areaBytes: Array.create(0), kept: Array.create(0), filledBy: Array.create(0), givenIn: ir.RegList.create(0), areaOfReg: Array.create(0), isRead: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), parts: Parts.new(), partPlaced: Placements.create(0), segmentOf: Array.create(0), reads: ir.RegList.create(0), edit: Editor.new()}
+		return FrameAreas{areaBox: Array.create(0), areaBytes: Array.create(0), kept: Array.create(0), filledBy: Array.create(0), areaOfReg: Array.create(0), isRead: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), parts: Parts.new(), partPlaced: Placements.create(0), segmentOf: Array.create(0), reads: ir.RegList.create(0), edit: Editor.new()}
 	end 'new'
 
 	// promote makes slots of the parts of each frame area of f that nothing names but their reads and writes, and at most one
@@ -97,18 +103,17 @@ type FrameAreas
 	function fill(mutates self, mutates f ir.IrFunction)
 		edit.begin(f)
 		for a in 0 upto areaBox.count() 'areas'
-			let call = table.itemAt(filledBy, at: a)
-			if call == noCall or table.itemAt(kept, at: a) then continue 'areas'
+			if table.itemAt(kept, at: a) then continue 'areas'
+			let (call, address) = try table.itemAt(filledBy, at: a).source() otherwise continue 'areas'
 			// A local of the result, which nothing but the debug info reads, is read through memory. Its value is ended, as
 			// keeping the area would have the debug info choose the code.
-			let result = f.instrAt(call - 1).dst
-			if result != ir.noReg then endValuesOf(f, r: result)
+			if ir.hasResult(f.instrAt(call)) then endValuesOf(f, r: f.instrAt(call).dst)
 			var next = parts.startOf(a)
 			while next != noPart 'parts'
 				let part = next - 1
 				let word = f.newFormReg(parts.formAt(part))
-				edit.follow(f, k: call - 1, x: ir.newLoadField(word, obj: table.itemAt(givenIn, at: a), offset: parts.offsetAt(part), place: table.itemAt(partPlaced, at: part)))
-				edit.follow(f, k: call - 1, x: ir.newStoreSlot(parts.slotAt(part), src: word, borrow: true))
+				edit.follow(f, k: call, x: ir.newLoadField(word, obj: address, offset: parts.offsetAt(part), place: table.itemAt(partPlaced, at: part)))
+				edit.follow(f, k: call, x: ir.newStoreSlot(parts.slotAt(part), src: word, borrow: true))
 				next = parts.nextOf(part)
 			end 'parts'
 		end 'areas'
@@ -120,10 +125,10 @@ type FrameAreas
 	function keepUnfillable(mutates self, f ir.IrFunction, mutates analysis Analysis)
 		var anyFilled = false
 		for a in 0 upto areaBox.count() 'areas'
-			let call = table.itemAt(filledBy, at: a)
-			if call == noCall or table.itemAt(kept, at: a) then continue 'areas'
-			let result = f.instrAt(call - 1).dst
-			if parts.startOf(a) == noPart or result != ir.noReg and table.itemAt(isRead, at: ir.regIndex(result)) 'whole'
+			if table.itemAt(kept, at: a) then continue 'areas'
+			let (call, _) = try table.itemAt(filledBy, at: a).source() otherwise continue 'areas'
+			let x = f.instrAt(call)
+			if parts.startOf(a) == noPart or ir.hasResult(x) and table.itemAt(isRead, at: ir.regIndex(x.dst)) 'whole'
 				table.setItemAt(kept, at: a, value: true)
 				continue 'areas'
 			end 'whole'
@@ -137,8 +142,8 @@ type FrameAreas
 			if not isFieldAccess(x) then continue 'accesses'
 			let (obj, _, _) = fieldAccess(x)
 			let a = try self.promotedArea(obj) otherwise continue 'accesses'
-			let call = table.itemAt(filledBy, at: a)
-			if call != noCall and not self.runsBehind(analysis.flow, call: call - 1, k: k) then table.setItemAt(kept, at: a, value: true)
+			let (call, _) = try table.itemAt(filledBy, at: a).source() otherwise continue 'accesses'
+			if not self.runsBehind(analysis.flow, call: call, k: k) then table.setItemAt(kept, at: a, value: true)
 		end 'accesses'
 	end 'keepUnfillable'
 
@@ -164,7 +169,6 @@ type FrameAreas
 		areaBytes.clear()
 		kept.clear()
 		filledBy.clear()
-		givenIn.clear()
 		areaOfReg.clear()
 		isRead.clear()
 		boxArea.clear()
@@ -219,8 +223,7 @@ type FrameAreas
 		areaBox.push(box)
 		areaBytes.push(bytes)
 		kept.push(false)
-		filledBy.push(noCall)
-		givenIn.push(ir.noReg)
+		filledBy.push(AreaFill.local)
 		return areaBox.count() - 1
 	end 'areaOf'
 
@@ -263,8 +266,9 @@ type FrameAreas
 			if not inside or not parts.addAccess(a, f: f, x: x) then table.setItemAt(kept, at: a, value: true)
 			if parts.count() > partPlaced.count() then partPlaced.push(x.placed())
 		end 'area'
-		let given = fieldSource(x)
-		if given != ir.noReg then self.keepRead(given)
+		if let given = try fieldSource(x) 'store'
+			self.keepRead(given)
+		end 'store'
 	end 'useAccess'
 
 	// noteFilled records the call k as the one that is given each area whose address is in reads, and keeps an area that
@@ -275,12 +279,10 @@ type FrameAreas
 			let area = table.itemAt(areaOfReg, at: ir.regIndex(r))
 			if area == noArea then continue 'reads'
 			let a = area - 1
-			if table.itemAt(filledBy, at: a) == noCall 'first'
-				table.setItemAt(filledBy, at: a, value: table.successor(k))
-				table.setItemAt(givenIn, at: a, value: r)
-			end 'first' else 'again'
-				table.setItemAt(kept, at: a, value: true)
-			end 'again'
+			match table.itemAt(filledBy, at: a) 'claim'
+				local then table.setItemAt(filledBy, at: a, value: AreaFill.byCall(k, address: r))
+				byCall then table.setItemAt(kept, at: a, value: true)
+			end 'claim'
 		end 'reads'
 	end 'noteFilled'
 

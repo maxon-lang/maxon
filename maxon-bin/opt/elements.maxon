@@ -21,6 +21,18 @@
 // accesses cost no more than the spills of so many registers.
 let maxPromotedElements = 32 as Count
 
+union ElementBuffer
+	unseen
+	found(reg ir.Reg)
+
+	function register() returns ir.Reg
+		return match self 'buffer'
+			unseen panic("opt: a promoted element without a buffer")
+			found(r) gives r
+		end 'buffer'
+	end 'register'
+end 'ElementBuffer'
+
 export type ElementSlots
 	// promoted is how many elements the pass kept in slots, over every function it was given.
 	export var promoted as Count
@@ -33,7 +45,7 @@ export type ElementSlots
 	var readsFilled as Array with bool
 	var mustRun as Array with bool
 	// The buffer and the stride of the loop's elements, whether they are read with their sign, and the block that alone enters the loop.
-	var data as ir.Reg
+	var data as ElementBuffer
 	var stride as Count
 	var signed as bool
 	var preheader as Count
@@ -51,7 +63,7 @@ export type ElementSlots
 	var noMoves as Array with Count
 
 	export static function new() returns ElementSlots
-		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, stride: 0, signed: false, preheader: 0, place: ir.rawAccess(), named: ir.rawPlace, accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
+		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ElementBuffer.unseen, stride: 0, signed: false, preheader: 0, place: ir.rawAccess(), named: ir.rawPlace, accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
 	end 'new'
 
 	// promote keeps the elements of the loops of f in slots where it may, and gives whether it did. f is in SSA form and
@@ -78,7 +90,7 @@ export type ElementSlots
 		readsFilled.clear()
 		mustRun.clear()
 		accesses.clear()
-		data = ir.noReg
+		data = ElementBuffer.unseen
 		stride = 0
 		signed = false
 		named = ir.rawPlace
@@ -137,11 +149,11 @@ export type ElementSlots
 		if facts.loops.holds(l, node: analysis.flow.defs.segAt(ir.regIndex(at))) or definingOp(f, defs: analysis.flow.defs, r: i) != ir.Opcode.opConst or f.regAt(ir.regIndex(value)) != ir.IrKind.kindScalar 'odd'
 			return false
 		end 'odd'
-		if data == ir.noReg 'first'
-			data = at
+		if index.isEmpty() 'first'
+			data = ElementBuffer.found(at)
 			stride = bytes
 			signed = extends
-		end 'first' else if data != at or stride != bytes or signed != extends 'another'
+		end 'first' else if data.register() != at or stride != bytes or signed != extends 'another'
 			return false
 		end 'another'
 		let def = try analysis.flow.defs.instrAt(ir.regIndex(i)) as Count otherwise panic("opt: a constant with no definition")
@@ -188,7 +200,7 @@ export type ElementSlots
 		enterFrom(f, preheader: preheader, header: hb)
 		for i in 0 upto index.count() 'reads'
 			let v = self.elementAt(f, b: preheader, e: i, address: false)
-			if i == 0 and f.keepsSpans then ir.holdIn(f, binding: heldBase, r: data, block: preheader, offset: editor.appendedEnd(f, b: preheader))
+			if i == 0 and f.keepsSpans then ir.holdIn(f, binding: heldBase, r: data.register(), block: preheader, offset: editor.appendedEnd(f, b: preheader))
 			editor.append(preheader, x: ir.newStoreSlot(try slot.get(i) otherwise panic("slot: index out of range"), src: v, borrow: false), span: ir.noSpan)
 		end 'reads'
 		for a in 0 upto accesses.count() 'accesses'
@@ -256,7 +268,8 @@ export type ElementSlots
 	function elementAt(mutates self, mutates f ir.IrFunction, b Count, e Count, address bool) returns ir.Reg
 		let at = editor.appendConst(f, b: b, v: try index.get(e) otherwise panic("index: index out of range"))
 		let r = f.newAddress() if address else f.newReg(ir.IrKind.kindScalar)
-		editor.append(b, x: ir.newElemAddrAt(r, data: data, index: at, stride: stride, disp: ir.noDisplacement, units: false) if address else ir.newElemAt(r, data: data, index: at, shift: ir.elementShiftOf(stride), disp: ir.noDisplacement, filled: try readsFilled.get(e) otherwise panic("readsFilled: index out of range"), signed: signed, place: named), span: ir.noSpan)
+		let buffer = data.register()
+		editor.append(b, x: ir.newElemAddrAt(r, data: buffer, index: at, stride: stride, disp: ir.noDisplacement, units: false) if address else ir.newElemAt(r, data: buffer, index: at, shift: ir.elementShiftOf(stride), disp: ir.noDisplacement, filled: try readsFilled.get(e) otherwise panic("readsFilled: index out of range"), signed: signed, place: named), span: ir.noSpan)
 		return r
 	end 'elementAt'
 end 'ElementSlots'

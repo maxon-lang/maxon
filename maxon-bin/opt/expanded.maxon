@@ -57,9 +57,9 @@ end 'copiedCallee'
 type LazyEntry
 	var entry as ir.BlockID
 	var exit as ir.BlockID
-	var value as ir.Reg
+	var value as CopyName
 
-	static function make(entry ir.BlockID, exit ir.BlockID, value ir.Reg) returns LazyEntry
+	static function make(entry ir.BlockID, exit ir.BlockID, consumes value CopyName) returns LazyEntry
 		return LazyEntry{entry: entry, exit: exit, value: value}
 	end 'make'
 end 'LazyEntry'
@@ -250,11 +250,10 @@ type CallExpander
 			let param = lazyUseParam(callee.instrAt(k))
 			var r = self.regionOfParam(f, call: call, param: param)
 			if params.contains(param) then r = self.copyRegion(f, r: r)
-			let entry = f.lazyRegionAt(r).entry
-			let exit = f.lazyRegionAt(r).exit
-			let value = f.lazyRegionAt(r).value
-			entries.insert(k, value: LazyEntry.make(entry, exit: exit, value: value))
-			live.reach(entry)
+			let region = f.lazyRegionAt(r)
+			let value = CopyName.given(region.value) if region.hasValue() else CopyName.fresh
+			entries.insert(k, value: LazyEntry.make(region.entry, exit: region.exit, value: value))
+			live.reach(region.entry)
 			self.claimReleases(callee, read: k, number: regions.count(), readOf: readOf, p: p, ms: ms)
 			params.push(param)
 			regions.push(r)
@@ -272,7 +271,7 @@ type CallExpander
 				(entry, exit) = self.copyRelease(f, r: r)
 			end 'again'
 			table.setItemAt(released, at: read, value: true)
-			entries.insert(k, value: LazyEntry.make(entry, exit: exit, value: ir.noReg))
+			entries.insert(k, value: LazyEntry.make(entry, exit: exit, value: CopyName.fresh))
 			live.reach(entry)
 		end 'releases'
 		return entries
@@ -320,9 +319,9 @@ type CallExpander
 		copyBlocks(f, found: walk.found, anchors: anchors, map: copyMap)
 		let first = f.lazyRegions.count()
 		for i in 0 upto regions.count() 'regions'
-			let region = f.lazyRegionAt(table.itemAt(regions, at: i)).clone()
-			let value = region.value if region.value == ir.noReg else ir.renamedReg(copyMap.at.names, r: region.value)
-			f.lazyRegions.push(ir.LazyRegion.make(movedBlock(copyMap.at, b: region.entry), exit: movedBlock(copyMap.at, b: region.exit), value: value, release: movedBlock(copyMap.at, b: region.release), releaseExit: movedBlock(copyMap.at, b: region.releaseExit)))
+			var region = f.lazyRegionAt(table.itemAt(regions, at: i)).clone()
+			region.remapValue(copyMap.at.names)
+			f.lazyRegions.push(ir.LazyRegion.make(movedBlock(copyMap.at, b: region.entry), exit: movedBlock(copyMap.at, b: region.exit), value: region.value, release: movedBlock(copyMap.at, b: region.release), releaseExit: movedBlock(copyMap.at, b: region.releaseExit)))
 		end 'regions'
 		regionOf.resize(f.regs.count())
 		for i in 0 upto args.count() 'args'
@@ -408,12 +407,12 @@ type CallExpander
 	// entered gives it, whose end comes back to a block of its own that goes on with the copy. span is the call's, whose site
 	// the copy is, and at the call's place among f's instructions.
 	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word, at Count, entered CallEntries)
-		var names = splicer.open(f, call: call, callee: callee, span: span)
+		splicer.open(f, call: call, callee: callee, span: span)
 		// Where the copy reads a lazy parameter, it reads what the argument's code gives.
 		for k in 0 upto callee.instrs.count() 'reads'
 			if callee.instrAt(k).op != ir.Opcode.opLazyRead then continue 'reads'
-			let value = entered.expect(at, what: "the call of a lazy read").expect(k, what: "a lazy read").value
-			try names.set(ir.regIndex(callee.instrAt(k).dst), value: value) otherwise panic("names: index out of range")
+			let value = entered.expect(at, what: "the call of a lazy read").expect(k, what: "a lazy read").value.clone()
+			table.setItemAt(splicer.names, at: ir.regIndex(callee.instrAt(k).dst), value: value)
 		end 'reads'
 		// Each block of the callee is copied as a run of blocks, one more for each read and release in it.
 		var firstOf as Array with Count
@@ -426,13 +425,13 @@ type CallExpander
 				if isLazyUse(callee.instrAt(k).op) then pieces = table.successor(pieces)
 			end 'splits'
 		end 'layout'
-		let entry = splicer.enterCopy(f, callee: callee, names: names, pieces: pieces, span: span)
+		let (entry, names) = splicer.enterCopy(f, call: call, callee: callee, pieces: pieces, span: span)
 		var blocks = ir.BlockIDList.create(0)
 		for j in 0 upto callee.blocks.count() 'blocks'
 			blocks.push(ir.blockOf(try entry + (try firstOf.get(j) otherwise panic("firstOf: index out of range")) otherwise panic("opt: a function with more blocks than memory")))
 		end 'blocks'
 		let base = splicer.added.count()
-		let moved = splicer.relocate(f, callee: callee, names: names, blocks: blocks)
+		let moved = splicer.relocate(f, callee: callee, registers: names, blocks: blocks)
 		for j in 0 upto callee.blocks.count() 'copy'
 			var piece = try base + (try firstOf.get(j) otherwise panic("firstOf: index out of range")) otherwise panic("opt: a function with more blocks than memory")
 			splicer.startCopied(f, callee: callee, j: j, at: moved, index: piece)

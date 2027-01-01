@@ -63,6 +63,23 @@ let noMove = 0 as Count
 // arrayItself is the key of a carried place that holds the array itself: every case's key is above it.
 let arrayItself = 0 as Count
 
+union TagSource
+	unavailable
+	place(address ir.Reg)
+end 'TagSource'
+
+union PreheaderWord
+	pending
+	loaded(word ir.Reg)
+
+	function read() returns ir.Reg throws Miss
+		match self 'word'
+			pending then throw Miss.notFound
+			loaded(r) then return r
+		end 'word'
+	end 'read'
+end 'PreheaderWord'
+
 export type Licm
 	// hoisted is how many instructions the pass moved out of a loop, over every function it was given, once for each loop.
 	export var hoisted as Count
@@ -79,10 +96,8 @@ export type Licm
 	var carryOwn as Array with Count
 	var carryOwnSlot as Array with Count
 	var carryDead as Array with Count
-	// The place of the tagged word of the loop being decided whose load may go with a wordtag (carriablePlace), or noReg.
-	var keyPlace as ir.Reg
-	// By loop: the register that its preheader chain loads the tagged word of its place into, or noReg before it does.
-	var loopWord as ir.RegList
+	var keyPlace as TagSource
+	var loopWord as Array with PreheaderWord
 	var editor as Editor
 	var joinNames as ir.JoinNames
 	// By register: the segment where it is defined as far as the loops are concerned; for a value moved out of a loop, the
@@ -149,7 +164,7 @@ export type Licm
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Licm
-		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, movesPastAppends: false, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), failFirst: Array.create(0), failNext: Array.create(0), failLoop: Array.create(0), constants: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, runsFrom: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
+		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, movesPastAppends: false, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: TagSource.unavailable, loopWord: Array.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), failFirst: Array.create(0), failNext: Array.create(0), failLoop: Array.create(0), constants: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, runsFrom: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
 	end 'new'
 
 	// hoist moves what is invariant out of the loops of f and says whether anything moved. f is in SSA form and keeps the
@@ -208,7 +223,7 @@ export type Licm
 		chain = 0
 		loopWord.clear()
 		for _ in 0 upto facts.loops.loopCount() 'words'
-			loopWord.push(ir.noReg)
+			loopWord.push(PreheaderWord.pending)
 		end 'words'
 		ir.countReads(f, counts: readCount, scratch: regs)
 	end 'start'
@@ -221,7 +236,7 @@ export type Licm
 		runsFrom = head
 		try guardFirst.set(l, value: guardBlock.count()) otherwise panic("guardFirst: index out of range")
 		chain = 0
-		keyPlace = self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts)
+		self.findTagSource(f, l: l, analysis: analysis, facts: facts)
 		// The prefix first, from the header's block on.
 		var b = analysis.flow.segBlockAt(head)
 		var prefix = true
@@ -257,7 +272,7 @@ export type Licm
 		if (try guardCount.get(l) otherwise panic("guardCount: index out of range")) > 0 'guarded'
 			try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
 			self.findMustSeg(l, analysis: analysis, facts: facts)
-			keyPlace = self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts)
+			self.findTagSource(f, l: l, analysis: analysis, facts: facts)
 		end 'guarded'
 		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
 			let s = facts.members.entryAt(m)
@@ -396,7 +411,7 @@ export type Licm
 			clobber gives false
 		end 'motion'
 		// A vector cannot cross a call (E5900), so never hoist one out of a loop that calls.
-		if x.dst != ir.noReg and ir.isVectorKind(f.kindAt(x.dst)) and table.itemAt(facts.calls, at: l) then return false
+		if ir.hasResult(x) and ir.isVectorKind(f.kindAt(x.dst)) and table.itemAt(facts.calls, at: l) then return false
 		if not movable or foldsIntoAccess(f, flow: analysis.flow, reads: readCount, k: k, arch: arch) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
 			return false
 		end 'stays'
@@ -415,13 +430,14 @@ export type Licm
 		try lastAt.set(k, value: order.count()) otherwise panic("lastAt: index out of range")
 		try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
 		hoisted = table.successor(hoisted)
-		let box = boxRead(x)
-		if box != ir.noReg then try witness.set(ir.regIndex(box), value: mark) otherwise panic("witness: index out of range")
+		if let box = try boxRead(x) 'header'
+			table.setItemAt(witness, at: ir.regIndex(box), value: mark)
+		end 'header'
 		regs.clear()
 		ir.instrWrites(x, out: regs)
 		let outside = analysis.flow.graph.idomAt(facts.loops.headerAt(l))
 		for i in 0 upto regs.count() 'writes'
-			if regs.get(i) != ir.noReg then try home.set(ir.regIndex(regs.get(i)), value: outside) otherwise panic("home: index out of range")
+			table.setItemAt(home, at: ir.regIndex(regs.get(i)), value: outside)
 		end 'writes'
 		return true
 	end 'consider'
@@ -512,15 +528,29 @@ export type Licm
 		ir.instrReads(f, x: x, out: regs)
 		for i in 0 upto regs.count() 'reads'
 			let r = regs.get(i)
-			if x.op == ir.Opcode.opWordTag and self.loadsPlace(f, r: r, l: l, place: keyPlace, analysis: analysis, facts: facts) then continue 'reads'
+			if x.op == ir.Opcode.opWordTag 'tag'
+				let available = match keyPlace 'source'
+					place(at) gives self.loadsPlace(f, r: r, l: l, place: at, analysis: analysis, facts: facts)
+					unavailable gives false
+				end 'source'
+				if available then continue 'reads'
+			end 'tag'
 			if not self.travels(f, r: r, l: l, analysis: analysis, facts: facts) then return false
 		end 'reads'
 		return true
 	end 'invariant'
 
-	// loadsPlace is whether an instruction of loop l loads r, a tagged word, from place; never where place is noReg.
+	function findTagSource(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts)
+		if let address = try self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts) 'available'
+			keyPlace = TagSource.place(address)
+		end 'available' else 'other'
+			keyPlace = TagSource.unavailable
+		end 'other'
+	end 'findTagSource'
+
+	// loadsPlace is whether an instruction of loop l loads r, a tagged word, from place.
 	function loadsPlace(f ir.IrFunction, r ir.Reg, l Count, place ir.Reg, analysis Analysis, facts LoopFacts) returns bool
-		if place == ir.noReg or not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) then return false
+		if not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) then return false
 		return definingOp(f, defs: analysis.flow.defs, r: r) == ir.Opcode.opLoadAt and samePlace(f, defs: analysis.flow.defs, a: ir.loadAtAddr(f.instrAt(defOf(analysis.flow.defs, r: r))), b: place)
 	end 'loadsPlace'
 
@@ -657,23 +687,26 @@ export type Licm
 		for l in 0 upto facts.loops.loopCount() 'loops'
 			if self.isInCarried(l, facts: facts) then continue 'loops'
 			self.findMustSeg(l, analysis: analysis, facts: facts)
-			let array = self.carriablePlace(f, l: l, tagged: false, analysis: analysis, facts: facts)
-			if array != ir.noReg then self.carryArray(f, l: l, place: array, analysis: analysis, facts: facts)
-			let word = self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts)
-			if word != ir.noReg then self.carryPayloads(f, l: l, place: word, analysis: analysis, facts: facts)
+			if let array = try self.carriablePlace(f, l: l, tagged: false, analysis: analysis, facts: facts) 'array'
+				self.carryArray(f, l: l, place: array, analysis: analysis, facts: facts)
+			end 'array'
+			if let word = try self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts) 'word'
+				self.carryPayloads(f, l: l, place: word, analysis: analysis, facts: facts)
+			end 'word'
 		end 'loops'
 		return carryLoop.count() > 0
 	end 'findCarried'
 
 	// carriablePlace is the place that loop l may carry (LoopFacts.ownedPlaceOf), of an array or, where tagged, of a tagged
 	// word, where it may be loaded before l: its address is known there (knownBefore), and a parameter lends it or the first
-	// iteration loads it (readsPlaceFirst). Or noReg. mustSeg is that of l.
-	function carriablePlace(f ir.IrFunction, l Count, tagged bool, analysis Analysis, facts LoopFacts) returns ir.Reg
-		let place = facts.ownedPlaceOf(l, tagged: tagged)
-		if place == ir.noReg or not self.knownBefore(f, r: place, l: l, tagged: tagged, analysis: analysis, facts: facts) then return ir.noReg
+	// iteration loads it (readsPlaceFirst). mustSeg is that of l.
+	function carriablePlace(f ir.IrFunction, l Count, tagged bool, analysis Analysis, facts LoopFacts) returns ir.Reg throws Miss
+		let place = try facts.ownedPlaceOf(l, tagged: tagged)
+		if not self.knownBefore(f, r: place, l: l, tagged: tagged, analysis: analysis, facts: facts) then throw Miss.notFound
 		// A run before this one may have carried the array, and left no load of the place for a slot to answer.
-		if not tagged and not self.loadsPlaceIn(f, l: l, place: place, runsFirst: false, analysis: analysis, facts: facts) then return ir.noReg
-		return place if self.readsPlaceFirst(f, l: l, place: place, analysis: analysis, facts: facts) else ir.noReg
+		if not tagged and not self.loadsPlaceIn(f, l: l, place: place, runsFirst: false, analysis: analysis, facts: facts) then throw Miss.notFound
+		if not self.readsPlaceFirst(f, l: l, place: place, analysis: analysis, facts: facts) then throw Miss.notFound
+		return place
 	end 'carriablePlace'
 
 	// knownBefore is whether the address r is known before loop l, by what it is and not by what has left l so far: it is
@@ -807,9 +840,11 @@ export type Licm
 			let l = table.itemAt(carryLoop, at: i)
 			let key = table.itemAt(carryKey, at: i)
 			let into = table.itemAt(chainBlock, at: sum(table.itemAt(chainStart, at: l), b: table.itemAt(guardCount, at: l)))
-			let place = facts.ownedPlaceOf(l, tagged: key != arrayItself)
-			var loaded = table.itemAt(loopWord, at: l)
-			if key == arrayItself or loaded == ir.noReg 'load'
+			var loaded as ir.Reg
+			if let word = try self.loadedWord(l, reuse: key != arrayItself) 'cached'
+				loaded = word
+			end 'cached' else 'load'
+				let place = try facts.ownedPlaceOf(l, tagged: key != arrayItself) otherwise panic("opt: a carried loop without its place")
 				loaded = f.newReg(ir.IrKind.kindManaged if key == arrayItself else ir.IrKind.kindTagged)
 				names.push(loaded)
 				let of = ownedBy(f, l: l, analysis: analysis, facts: facts)
@@ -817,7 +852,7 @@ export type Licm
 			end 'load'
 			var held = loaded
 			if key != arrayItself 'payload'
-				table.setItemAt(loopWord, at: l, value: loaded)
+				table.setItemAt(loopWord, at: l, value: PreheaderWord.loaded(loaded))
 				held = f.newReg(ir.IrKind.kindManaged)
 				names.push(held)
 				editor.append(into, x: ir.newUntagWord(held, word: loaded, key: key), span: ir.noSpan)
@@ -872,7 +907,7 @@ export type Licm
 		regs.clear()
 		ir.instrWrites(f.instrAt(k), out: regs)
 		for i in 0 upto regs.count() 'writes'
-			if regs.get(i) != ir.noReg then f.lengthen(regs.get(i))
+			f.lengthen(regs.get(i))
 		end 'writes'
 		let into = try chainBlock.get(sum(try chainStart.get(l) otherwise panic("chainStart: index out of range"), b: try chainOf.get(k) otherwise panic("chainOf: index out of range"))) otherwise panic("chainBlock: index out of range")
 		self.appendToPreheader(f, x: f.instrAt(k).clone(), span: ir.spanAt(f, k: k), l: l, into: into, analysis: analysis, facts: facts)
@@ -900,6 +935,11 @@ export type Licm
 		editor.append(into, x: moved, span: ir.aheadSpan(span))
 	end 'appendToPreheader'
 
+	function loadedWord(l Count, reuse bool) returns ir.Reg throws Miss
+		if not reuse then throw Miss.notFound
+		return try table.itemAt(loopWord, at: l).read()
+	end 'loadedWord'
+
 	// copyAlong writes in the block into a copy of the definition of r where a reader leaving loop l reads r from inside it,
 	// which invariant says it may, after copies of what that definition reads from inside l; r is named by its copy until
 	// appendToPreheader has written the reader. The definition itself stays in the loop for its other readers. A load is of
@@ -912,8 +952,10 @@ export type Licm
 		let def = try analysis.flow.defs.instrAt(ir.regIndex(r)) as Count otherwise panic("opt: a value that travels with no definition")
 		var c = f.instrAt(def).clone()
 		let loads = c.op == ir.Opcode.opLoadAt
-		var copy = table.itemAt(loopWord, at: l) if loads else ir.noReg
-		if copy == ir.noReg 'first'
+		var copy as ir.Reg
+		if let word = try self.loadedWord(l, reuse: loads) 'cached'
+			copy = word
+		end 'cached' else 'first'
 			if c.op == ir.Opcode.opElemAddrAt 'element'
 				self.copyAlong(f, r: ir.elemAddrAtData(c), l: l, into: into, analysis: analysis, facts: facts)
 				self.copyAlong(f, r: ir.elemAddrAtIndex(c), l: l, into: into, analysis: analysis, facts: facts)
@@ -927,7 +969,7 @@ export type Licm
 			names.push(copy)
 			c.dst = copy
 			editor.append(into, x: c, span: ir.aheadSpan(ir.spanAt(f, k: def)))
-			if loads then table.setItemAt(loopWord, at: l, value: copy)
+			if loads then table.setItemAt(loopWord, at: l, value: PreheaderWord.loaded(copy))
 		end 'first'
 		try names.set(ir.regIndex(r), value: copy) otherwise panic("names: index out of range")
 		params.push(r)
@@ -1001,11 +1043,11 @@ function enterFrom(mutates f ir.IrFunction, preheader Count, header Count)
 	f.blockAt(preheader).origin = origin
 end 'enterFrom'
 
-// boxRead is the array whose box x reads the header of, or ir.noReg.
-function boxRead(x ir.Instr) returns ir.Reg
+// boxRead is the array whose box x reads the header of.
+function boxRead(x ir.Instr) returns ir.Reg throws Miss
 	if x.op == ir.Opcode.opBuffer then return ir.bufferSrc(x)
 	if x.op == ir.Opcode.opLength and ir.lengthOf(x) == ir.Collection.collectionArray then return ir.lengthSrc(x)
-	return ir.noReg
+	throw Miss.notFound
 end 'boxRead'
 
 // ownedBy is the place that the OwnAts of loop l go to, one that ownedPlaceOf gives the address of.

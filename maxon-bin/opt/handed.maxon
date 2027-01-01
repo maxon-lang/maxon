@@ -60,6 +60,20 @@ end 'Handed'
 
 typealias HandedList = Array with Handed
 
+union SourceAddress
+	unmade
+	made(place ir.Reg)
+
+	function required() returns ir.Reg
+		return match self 'address'
+			unmade gives panic("opt: the address of a source is needed before it is made")
+			made(place) gives place
+		end 'address'
+	end 'required'
+end 'SourceAddress'
+
+typealias SourceAddresses = Array with SourceAddress
+
 // noMark ends the marks of a cell, which are linked by their places plus 1; otherMark is what a mark says that is of none of the sources found,
 // which number themselves from 1.
 let noMark = 0 as Count
@@ -200,7 +214,7 @@ type HandOver
 	var pastOf as PlaceList
 	var storedAs as PlaceList
 	var aheadOf as PlaceList
-	var address as ir.RegList
+	var address as SourceAddresses
 	// By user, whether it goes, and whether it is an access of the destination in place of one of the area.
 	var isGone as Array with bool
 	var isMoved as Array with bool
@@ -221,7 +235,7 @@ type HandOver
 	var editor as Editor
 
 	static function new() returns HandOver
-		return HandOver{ways: Ways.new(), usersOf: table.Csr.new(), readAt: PlaceList.create(0), userAt: PlaceList.create(0), reads: ir.RegList.create(0), isArea: Array.create(0), isCarried: Array.create(0), boxNames: PlaceList.create(0), holdsOwn: Array.create(0), own: 0, ownIsUsed: false, ownStoresTo: PlaceList.create(0), isStrayed: Array.create(0), work: PlaceList.create(0), sourceOf: PlaceList.create(0), givenTo: PlaceList.create(0), bytesAt: PlaceList.create(0), readBy: PlaceList.create(0), copiedBy: PlaceList.create(0), writtenBy: PlaceList.create(0), isCalled: Array.create(0), isDropped: Array.create(0), isDropping: false, isIdle: Array.create(0), users: PlaceList.create(0), readers: PlaceList.create(0), loads: PlaceList.create(0), stores: PlaceList.create(0), usesSeen: 0, inPlace: ir.PartsInPlace.new(), handed: HandedList.create(0), handedOf: PlaceList.create(0), beginsAt: PlaceList.create(0), partOf: PlaceList.create(0), endsAt: PlaceList.create(0), inTurn: PlaceList.create(0), homeOf: PlaceList.create(0), cellOf: PlaceList.create(0), heldBytes: PlaceList.create(0), cells: 0, written: PlaceList.create(0), marks: WayMarks.new(), firstFrom: PlaceList.create(0), lastFrom: PlaceList.create(0), nextFrom: PlaceList.create(0), topOf: PlaceList.create(0), pastOf: PlaceList.create(0), storedAs: PlaceList.create(0), aheadOf: PlaceList.create(0), address: ir.RegList.create(0), isGone: Array.create(0), isMoved: Array.create(0), addressOf: PlaceList.create(0), isLost: Array.create(0), changesAt: table.Csr.new(), changedAt: PlaceList.create(0), changes: PlaceList.create(0), lastGiven: PlaceList.create(0), givenBefore: PlaceList.create(0), timesGiven: PlaceList.create(0), givenBy: PlaceList.create(0), isElsewhere: Array.create(0), editor: Editor.new()}
+		return HandOver{ways: Ways.new(), usersOf: table.Csr.new(), readAt: PlaceList.create(0), userAt: PlaceList.create(0), reads: ir.RegList.create(0), isArea: Array.create(0), isCarried: Array.create(0), boxNames: PlaceList.create(0), holdsOwn: Array.create(0), own: 0, ownIsUsed: false, ownStoresTo: PlaceList.create(0), isStrayed: Array.create(0), work: PlaceList.create(0), sourceOf: PlaceList.create(0), givenTo: PlaceList.create(0), bytesAt: PlaceList.create(0), readBy: PlaceList.create(0), copiedBy: PlaceList.create(0), writtenBy: PlaceList.create(0), isCalled: Array.create(0), isDropped: Array.create(0), isDropping: false, isIdle: Array.create(0), users: PlaceList.create(0), readers: PlaceList.create(0), loads: PlaceList.create(0), stores: PlaceList.create(0), usesSeen: 0, inPlace: ir.PartsInPlace.new(), handed: HandedList.create(0), handedOf: PlaceList.create(0), beginsAt: PlaceList.create(0), partOf: PlaceList.create(0), endsAt: PlaceList.create(0), inTurn: PlaceList.create(0), homeOf: PlaceList.create(0), cellOf: PlaceList.create(0), heldBytes: PlaceList.create(0), cells: 0, written: PlaceList.create(0), marks: WayMarks.new(), firstFrom: PlaceList.create(0), lastFrom: PlaceList.create(0), nextFrom: PlaceList.create(0), topOf: PlaceList.create(0), pastOf: PlaceList.create(0), storedAs: PlaceList.create(0), aheadOf: PlaceList.create(0), address: Array.create(0), isGone: Array.create(0), isMoved: Array.create(0), addressOf: PlaceList.create(0), isLost: Array.create(0), changesAt: table.Csr.new(), changedAt: PlaceList.create(0), changes: PlaceList.create(0), lastGiven: PlaceList.create(0), givenBefore: PlaceList.create(0), timesGiven: PlaceList.create(0), givenBy: PlaceList.create(0), isElsewhere: Array.create(0), editor: Editor.new()}
 	end 'new'
 
 	// find finds the sources of f, and of none of the bodies in it, and is whether there is anything to change.
@@ -322,9 +336,9 @@ type HandOver
 			let area = ir.regIndex(x.dst)
 			if not self.isFilled(f, area: area, bytes: ir.frameAreaBytes(x), p: p, ms: ms) then continue 'areas'
 			table.setItemAt(sourceOf, at: area, value: table.successor(area))
-			let call = table.itemAt(givenTo, at: area)
-			let result = ir.noReg if call == 0 else f.instrAt(table.predecessor(call)).dst
-			if result != ir.noReg then table.setItemAt(sourceOf, at: ir.regIndex(result), value: table.successor(area))
+			if let result = try self.callResult(f, area: area) 'result'
+				table.setItemAt(sourceOf, at: ir.regIndex(result), value: table.successor(area))
+			end 'result'
 			table.setItemAt(bytesAt, at: area, value: bytes)
 			bytes = sum(bytes, b: ir.frameAreaBytes(x))
 		end 'areas'
@@ -359,14 +373,21 @@ type HandOver
 		for u in usersOf.rowStart(area) upto usersOf.rowEnd(area) 'ahead'
 			if not ways.runsAhead(call, b: usersOf.entryAt(u)) then return false
 		end 'ahead'
-		let result = f.instrAt(call).dst
-		if result == ir.noReg then return true
+		let result = try self.callResult(f, area: area) otherwise return true
 		for u in usersOf.rowStart(ir.regIndex(result)) upto usersOf.rowEnd(ir.regIndex(result)) 'results'
 			usesSeen = table.successor(usesSeen)
 			if not table.itemAt(isDropped, at: usersOf.entryAt(u)) and not movesWord(f, user: usersOf.entryAt(u), r: result, bytes: bytes) then return false
 		end 'results'
 		return true
 	end 'isFilled'
+
+	function callResult(f ir.IrFunction, area Count) returns ir.Reg throws Miss
+		let call = table.itemAt(givenTo, at: area)
+		if call == 0 then throw Miss.notFound
+		let x = f.instrAt(table.predecessor(call))
+		if not ir.hasResult(x) then throw Miss.notFound
+		return x.dst
+	end 'callResult'
 
 	// sourceBytes is the cells of the bytes of a source that the instruction k loads or stores.
 	function sourceBytes(f ir.IrFunction, k Count) returns (Count, Count) throws Miss
@@ -524,8 +545,7 @@ type HandOver
 		for u in usersOf.rowStart(area) upto usersOf.rowEnd(area) 'uses'
 			if table.successor(usersOf.entryAt(u)) != call then self.addUser(f, user: usersOf.entryAt(u))
 		end 'uses'
-		let result = ir.noReg if call == 0 else f.instrAt(table.predecessor(call)).dst
-		if result == ir.noReg then return
+		let result = try self.callResult(f, area: area) otherwise return
 		for u in usersOf.rowStart(ir.regIndex(result)) upto usersOf.rowEnd(ir.regIndex(result)) 'results'
 			self.addUser(f, user: usersOf.entryAt(u))
 		end 'results'
@@ -938,7 +958,7 @@ type HandOver
 		if f.debug.count() > 0 then self.describe(f)
 		for (i, found) in handed.enumerated() 'arguments'
 			let last = try lastArgument(f.instrAt(found.first)) otherwise continue 'arguments'
-			if found.stands then table.setItemAt(f.args, at: last, value: table.itemAt(address, at: i as Count))
+			if found.stands then table.setItemAt(f.args, at: last, value: table.itemAt(address, at: i as Count).required())
 		end 'arguments'
 		editor.finish(f)
 	end 'give'
@@ -994,7 +1014,7 @@ type HandOver
 	// that a call writes, or that a local of the program lies in. The debugger alone asks for the latter, which no code is selected for.
 	function makeAddresses(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState)
 		table.resetCounts(aheadOf, n: f.regs.count())
-		address = ir.RegList.filled(handed.count(), value: ir.noReg)
+		address = SourceAddresses.filled(handed.count(), value: SourceAddress.unmade)
 		for i in 0 upto ways.downwards.count() 'users'
 			let user = table.itemAt(ways.downwards, at: i)
 			var number = table.itemAt(firstFrom, at: user)
@@ -1010,7 +1030,7 @@ type HandOver
 					place = f.newAddress()
 					editor.replace(user, x: ir.newFieldAddr(place, obj: of, offset: past, place: ir.rawArea()))
 				end 'part'
-				table.setItemAt(address, at: table.predecessor(number), value: place)
+				table.setItemAt(address, at: table.predecessor(number), value: SourceAddress.made(place))
 				if isGiven and editor.isRemoved(user) then editor.replace(user, x: f.instrAt(user).clone())
 				number = table.itemAt(nextFrom, at: table.predecessor(number))
 			end 'begins'
@@ -1236,7 +1256,7 @@ type HandOver
 			if not isHeld then continue 'changes'
 			// What starts where the destination does is known by its address, which the function goes on using.
 			let isStart = table.itemAt(pastOf, at: table.predecessor(number)) == 0
-			(try f.debug.get(e) otherwise panic("opt: a definition past the debug list")).reg = self.placeAt(number, user: user) if isStart else table.itemAt(address, at: table.predecessor(number))
+			(try f.debug.get(e) otherwise panic("opt: a definition past the debug list")).reg = self.placeAt(number, user: user) if isStart else table.itemAt(address, at: table.predecessor(number)).required()
 		end 'changes'
 	end 'follow'
 
@@ -1368,7 +1388,7 @@ end 'saysOfBinding'
 
 // keepsReference is whether x stores an address, which a load may then give again.
 function keepsReference(x ir.Instr) returns bool
-	return x.op == ir.Opcode.opStoreSlot or (ir.hasPlace(x.op) and x.dst == ir.noReg and ir.movesReference(x.placed()))
+	return x.op == ir.Opcode.opStoreSlot or (ir.hasPlace(x.op) and not ir.hasResult(x) and ir.movesReference(x.placed()))
 end 'keepsReference'
 
 // movesWord is whether user loads a scalar from a field of the bytes bytes at r, or stores one there.

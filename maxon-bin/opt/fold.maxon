@@ -935,11 +935,11 @@ export type Fold
 			self.removeCheck(f, k: k)
 			checksDecided = table.successor(checksDecided)
 		end 'checked'
-		let dst = f.instrAt(k).dst
-		if dst == ir.noReg 'unread'
+		if not ir.hasResult(f.instrAt(k)) 'unread'
 			try dead.set(k, value: true) otherwise panic("dead: index out of range")
 			return true
 		end 'unread'
+		let dst = f.instrAt(k).dst
 		ir.putInstr(f, k: k, x: ir.newConst(dst, value: v))
 		self.learn(dst, v: v)
 		return true
@@ -1009,13 +1009,12 @@ export type Fold
 		self.growRegs(f)
 		let oldFail = ir.failTarget(f.instrAt(k))
 		let dst = f.instrAt(k).dst
-		if rewrite.kind == RewriteKind.rewriteToReg 'reg'
+		if let operand = try rewrite.kind.replacement() 'reg'
 			try dead.set(k, value: true) otherwise panic("dead: index out of range")
 			if oldFail != ir.noBlock 'checked'
 				self.dropEdge(f, target: oldFail)
 				checksDecided = table.successor(checksDecided)
 			end 'checked'
-			let operand = rewrite.reg
 			self.copyOf(dst, v: operand)
 			return
 		end 'reg'
@@ -1389,29 +1388,22 @@ export type Fold
 		if (try paramGone.get(e) otherwise panic("paramGone: index out of range")) or (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then return
 		let p = f.blockParamAt(e)
 		let i = try e - f.blockAt(b).params otherwise panic("opt: a parameter before its block's")
-		var one = ir.noReg
-		var same = true
-		var constant = true
-		var c = 0 as ir.Word
 		var fromBefore = self.edgesInto(f, b: b)
 		if not fromBefore and asLaidOut 'laid'
 			self.findOrder()
 			fromBefore = self.edgesInto(f, b: b)
 		end 'laid'
 		if not fromBefore then return
-		for edge in 0 upto into.count() 'edges'
-			let arg = self.find(f.argAt(sum(try into.get(edge) otherwise panic("into: index out of range"), b: i)))
-			if arg == p then continue 'edges'
-			if one == ir.noReg 'first'
-				one = arg
-				constant = self.isKnown(arg)
-				if constant then c = self.valueOf(arg)
-			end 'first' else if arg != one 'another'
-				same = false
-				if not self.isKnown(arg) or self.valueOf(arg) != c then constant = false
-			end 'another'
+		let (first, one) = try self.firstArgument(f, p: p, i: i) otherwise return
+		var same = true
+		var constant = self.isKnown(one)
+		let c = self.valueOf(one) if constant else 0 as ir.Word
+		for edge in table.successor(first) upto into.count() 'edges'
+			let arg = self.find(f.argAt(sum(table.itemAt(into, at: edge), b: i)))
+			if arg == p or arg == one then continue 'edges'
+			same = false
+			if not self.isKnown(arg) or self.valueOf(arg) != c then constant = false
 		end 'edges'
-		if one == ir.noReg then return
 		if same 'trivial'
 			try paramGone.set(e, value: true) otherwise panic("paramGone: index out of range")
 			paramsRemoved = table.successor(paramsRemoved)
@@ -1426,6 +1418,14 @@ export type Fold
 		_ = self.insert(f, x: ir.newConst(p, value: c), b: b, anchor: b, span: ir.noSpan, origin: starts)
 		self.learn(p, v: c)
 	end 'visitParam'
+
+	function firstArgument(mutates self, f ir.IrFunction, p ir.Reg, i Count) returns (Count, ir.Reg) throws Miss
+		for edge in 0 upto into.count() 'edges'
+			let arg = self.find(f.argAt(sum(table.itemAt(into, at: edge), b: i)))
+			if arg != p then return (edge, arg)
+		end 'edges'
+		throw Miss.notFound
+	end 'firstArgument'
 
 	// edgesInto lists in into where the arguments start of each edge into block b from a block that is not dead, and gives
 	// whether one of them comes from a block before b (rank).

@@ -303,9 +303,8 @@ export type Cse
 		end 'instrs'
 	end 'findFolded'
 
-	// isConstant is whether a constant gives the register of an operand field, which may hold no register.
 	function isConstant(r ir.Reg) returns bool
-		return r != ir.noReg and ir.regIndex(r) < constant.count() and (try constant.get(ir.regIndex(r)) otherwise panic("constant: index out of range"))
+		return ir.regIndex(r) < constant.count() and (try constant.get(ir.regIndex(r)) otherwise panic("constant: index out of range"))
 	end 'isConstant'
 
 	// sameOperand is whether two operand fields name one value: one register, or two that constants give the same number.
@@ -325,10 +324,8 @@ export type Cse
 		return regPart(r)
 	end 'operandPart'
 
-	// isFolded is whether an instruction that folds into its access gives the register of an operand field, which may hold no
-	// register.
 	function isFolded(r ir.Reg) returns bool
-		return r != ir.noReg and ir.regIndex(r) < foldedAt.count() and table.itemAt(foldedAt, at: ir.regIndex(r)) != noEntry
+		return ir.regIndex(r) < foldedAt.count() and table.itemAt(foldedAt, at: ir.regIndex(r)) != noEntry
 	end 'isFolded'
 
 	// sameKeyOperand is whether two operand fields of f are one operand of a key: sameOperand, or two addresses that fold into
@@ -348,7 +345,7 @@ export type Cse
 	// operands are compared there.
 	function sameComputation(f ir.IrFunction, a ir.Instr, b ir.Instr) returns bool
 		if a.op != b.op or keySub(a) != keySub(b) or ir.computingFlags(a) != ir.computingFlags(b) or a.imm != b.imm or keyStride(a) != keyStride(b) then return false
-		if a.dst != ir.noReg and b.dst != ir.noReg and f.holdsAt(a.dst) != f.holdsAt(b.dst) then return false
+		if ir.hasResult(a) and ir.hasResult(b) and f.holdsAt(a.dst) != f.holdsAt(b.dst) then return false
 		let (aStart, aCount) = try ir.instrPool(a) otherwise 'fields'
 			if let third = try ir.instrThirdRead(a) 'third'
 				let other = try ir.instrThirdRead(b) otherwise panic("opt: two instructions of one operation, one of which reads no third register")
@@ -592,7 +589,7 @@ export type Cse
 				continue 'instrs'
 			end 'clobber'
 			if not standsAside(m) then self.stir()
-			if not keyed(m) or self.isFolded(f.instrAt(k).dst) 'unmerged'
+			if not keyed(m) or (ir.hasResult(f.instrAt(k)) and self.isFolded(f.instrAt(k).dst)) 'unmerged'
 				if not mayStandBetween(m) then overwritable.clear()
 				continue 'instrs'
 			end 'unmerged'
@@ -604,7 +601,7 @@ export type Cse
 					memory(spot, _) gives spot.beyondElements(f, defs: analysis.flow.defs)
 				end 'reading'
 				seen = w if beyond else v
-			end 'readVersion' else if f.instrAt(k).dst != ir.noReg and ir.isVectorKind(f.kindAt(f.instrAt(k).dst)) 'vectorVersion'
+			end 'readVersion' else if ir.hasResult(f.instrAt(k)) and ir.isVectorKind(f.kindAt(f.instrAt(k).dst)) 'vectorVersion'
 				// A vector cannot cross a call (E5900), so tie it to the clobber version.
 				seen = v
 			end 'vectorVersion'
@@ -619,8 +616,8 @@ export type Cse
 				joinPlaces(f, into: into, k: k)
 				editor.remove(k)
 				merged = table.successor(merged)
-				let dst = f.instrAt(k).dst
-				if dst != ir.noReg 'value'
+				if ir.hasResult(f.instrAt(k)) 'value'
+					let dst = f.instrAt(k).dst
 					let kept = spotWord(f.instrAt(into))
 					try repl.set(ir.regIndex(dst), value: kept) otherwise panic("repl: index out of range")
 					f.lengthen(kept)
@@ -797,24 +794,29 @@ export type Cse
 	// writeEdges makes the arguments of block b's edges read the registers as repl names them, and a branch's condition that
 	// an edge of it passes, where the path does not know it, as the number of the edge's side.
 	function writeEdges(mutates self, mutates f ir.IrFunction, b Count, analysis Analysis)
-		var cond = ir.noReg
-		if f.blockAt(b).term.kind == ir.TermKind.termBranch 'branch'
-			let c = ir.branchCond(f.blockAt(b).term)
-			if self.canon(c) == c and f.regAt(ir.regIndex(c)) == ir.IrKind.kindScalar then cond = c
-		end 'branch'
 		ir.visitBlock(editor.edges, f: f, b: b)
 		var renamed = false
 		for e in 0 upto editor.edges.out.count() 'edges'
-			// A branch's edges are the true one and then the false one.
-			if cond != ir.noReg and editor.passes(f, i: e, r: cond) and (e > 0 or self.isTruth(f, r: cond, analysis: analysis)) 'own'
+			if let cond = try self.edgeCondition(f, b: b, e: e, analysis: analysis) 'own'
+				// A branch's edges are the true one and then the false one.
 				let side = 1 as ir.Word if e == 0 else 0 as ir.Word
 				self.name(cond, to: editor.appendConst(f, b: b, v: side))
-			end 'own'
-			if editor.renameEdge(f, i: e, names: repl) then renamed = true
-			if cond != ir.noReg then self.name(cond, to: cond)
+				if editor.renameEdge(f, i: e, names: repl) then renamed = true
+				self.name(cond, to: cond)
+			end 'own' else if editor.renameEdge(f, i: e, names: repl) 'changed'
+				renamed = true
+			end 'changed'
 		end 'edges'
 		if renamed then editor.storeEdges(f, b: b)
 	end 'writeEdges'
+
+	function edgeCondition(f ir.IrFunction, b Count, e Count, analysis Analysis) returns ir.Reg throws Miss
+		if f.blockAt(b).term.kind != ir.TermKind.termBranch then throw Miss.notFound
+		let c = ir.branchCond(f.blockAt(b).term)
+		if self.canon(c) != c or f.regAt(ir.regIndex(c)) != ir.IrKind.kindScalar then throw Miss.notFound
+		if not editor.passes(f, i: e, r: c) or (e == 0 and not self.isTruth(f, r: c, analysis: analysis)) then throw Miss.notFound
+		return c
+	end 'edgeCondition'
 
 	// learnBranch records what the branch into the segment s says of its condition, where s starts a block that the branch
 	// alone enters: the condition holds on its true side and not on its false one, everywhere that s dominates.
@@ -979,8 +981,14 @@ end 'Cse'
 
 // foldSpot folds into h what tells one spot, and the bits moved there, from another.
 function foldSpot(spot Spot, moved ir.AccessCode, mutates h table.WordHash)
-	h.add(spot.slot if spot.inSlot else regPart(spot.root))
-	h.add(regPart(spot.index))
+	match spot.root 'root'
+		slot(id) then h.add(id)
+		address(reg) then h.add(regPart(reg))
+	end 'root'
+	match spot.index 'index'
+		none then h.add(cseLow32Mask)
+		inRegister(reg) then h.add(regPart(reg))
+	end 'index'
 	h.add(ir.bitsOfWord(spot.offset as ir.Word))
 	h.add(moved as Count)
 end 'foldSpot'
@@ -1093,7 +1101,6 @@ function agreedVersion(s Count, exits Array with Count, loopWrites bool, analysi
 	return v
 end 'agreedVersion'
 
-// regPart is the bits of a register field, which an operand that is not there holds as 0 or ir.noReg.
 function regPart(r ir.Reg) returns Count
 	return ir.bitsOfWord(r as ir.Word) and cseLow32Mask
 end 'regPart'

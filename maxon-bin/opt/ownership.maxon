@@ -51,7 +51,7 @@ end 'givenBy'
 // resultOwner is who owns the value that the instruction x of f gives in its result register, where calls answers for a
 // call. Its error register is not asked here: what a call throws, its caller owns.
 function resultOwner(f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns ResultOwner
-	if x.dst == ir.noReg then return ResultOwner.none
+	if not ir.hasResult(x) then return ResultOwner.none
 	let defined = try ir.instrDef(x) otherwise return ResultOwner.none
 	if not ir.owning(f.kindAt(defined)) then return ResultOwner.none
 	return match x.op 'op'
@@ -810,8 +810,14 @@ type OwnershipVerifier
 		for bl in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(bl).first upto f.blockAt(bl).endAt 'instrs'
 				let x = f.instrAt(k)
-				if not receives(f, r: x.dst, given: calls.given(f, x: x)) then findings.push(Finding.make(f, made: Made.result(k), place: atInstr(f, k: k), block: bl, fault: Fault.unreceived))
-				if not receives(f, r: errorReg(x), given: calls.thrown(f, x: x)) then findings.push(Finding.make(f, made: Made.error(k), place: atInstr(f, k: k), block: bl, fault: Fault.unreceived))
+				let given = calls.given(f, x: x)
+				if given != ir.Given.nothing and not receives(f, x: x, made: Made.result(k), given: given) 'result'
+					findings.push(Finding.make(f, made: Made.result(k), place: atInstr(f, k: k), block: bl, fault: Fault.unreceived))
+				end 'result'
+				let thrown = calls.thrown(f, x: x)
+				if thrown != ir.Given.nothing and not receives(f, x: x, made: Made.error(k), given: thrown) 'error'
+					findings.push(Finding.make(f, made: Made.error(k), place: atInstr(f, k: k), block: bl, fault: Fault.unreceived))
+				end 'error'
 			end 'instrs'
 		end 'blocks'
 	end 'findUnreceived'
@@ -936,10 +942,8 @@ type OwnershipVerifier
 
 	// storesSomewhere is whether x, no store of a whole slot, stores at an address that may be an owning slot's.
 	function storesSomewhere(f ir.IrFunction, x ir.Instr) returns bool
-		var address = ir.noReg
-		if x.op == ir.Opcode.opStoreAt then address = ir.storeAtAddr(x)
-		if x.op == ir.Opcode.opStoreField then address = ir.storeFieldObj(x)
-		if address == ir.noReg then return false
+		if x.op != ir.Opcode.opStoreAt and x.op != ir.Opcode.opStoreField then return false
+		let address = ir.storeAtAddr(x) if x.op == ir.Opcode.opStoreAt else ir.storeFieldObj(x)
 		for s in 0 upto f.slots.count() 'slots'
 			if ir.owning(f.slotAt(s)) and addresses.mayBe(address, slot: s) then return true
 		end 'slots'
@@ -2120,7 +2124,7 @@ function slotNode(f ir.IrFunction, slot Count) returns Count
 	return try f.regs.count() + slot otherwise panic("opt: a slot past memory")
 end 'slotNode'
 
-// accessAddress is the address that x reads or writes a whole value at.noReg for any other instruction.
+// accessAddress is the address that x reads or writes a whole value at.
 function accessAddress(x ir.Instr) returns ir.Reg throws Miss
 	if x.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(x)
 	if x.op == ir.Opcode.opStoreAt then return ir.storeAtAddr(x)
@@ -2157,20 +2161,27 @@ function nodeCount(f ir.IrFunction) returns Count
 	return paramNode(f, word: f.paramCount)
 end 'nodeCount'
 
-// receives is whether r, a register of f or ir.noReg, can hold what a call gives it.
-function receives(f ir.IrFunction, r ir.Reg, given ir.Given) returns bool
-	return match given 'given'
-		nothing gives true
-		word gives r != ir.noReg
-		owned gives r != ir.noReg and ir.owning(f.kindAt(r))
+function receives(f ir.IrFunction, x ir.Instr, made Made, given ir.Given) returns bool
+	var owned as bool
+	match given 'given'
+		nothing then return true
+		word then owned = false
+		owned then owned = true
 	end 'given'
+	var r as ir.Reg
+	match made 'receiver'
+		result then return ir.hasResult(x) and (not owned or ir.owning(f.kindAt(x.dst)))
+		error then r = try errorReg(x) otherwise return false
+		param or
+		inSlot then panic("opt: a call receives a result or an error")
+	end 'receiver'
+	return not owned or ir.owning(f.kindAt(r))
 end 'receives'
 
-// errorReg is the register that x gives its error in, or ir.noReg.
-function errorReg(x ir.Instr) returns ir.Reg
-	if x.op == ir.Opcode.opCall and ir.callHasErrReg(x) then return try ir.callErrReg(x) otherwise panic("opt: a call that has an error register names none")
-	if x.op == ir.Opcode.opCallWitness and ir.callWitnessHasErrReg(x) then return try ir.callWitnessErrReg(x) otherwise panic("opt: a witness call that has an error register names none")
-	return ir.noReg
+function errorReg(x ir.Instr) returns ir.Reg throws Miss
+	if x.op == ir.Opcode.opCall then return try ir.callErrReg(x) otherwise throw Miss.notFound
+	if x.op == ir.Opcode.opCallWitness then return try ir.callWitnessErrReg(x) otherwise throw Miss.notFound
+	throw Miss.notFound
 end 'errorReg'
 
 function atInstr(f ir.IrFunction, k Count) returns Place
@@ -2181,10 +2192,9 @@ end 'atInstr'
 // lend it, or the error it throws.
 function handedOn(f ir.IrFunction, b Count) returns Count throws Miss
 	let block = f.blockAt(b)
-	var r = ir.noReg
-	if block.term.kind == ir.TermKind.termRet and not f.lendsResult then r = ir.retValue(block.term)
-	if block.term.kind == ir.TermKind.termThrow then r = ir.throwErr(block.term)
-	if r == ir.noReg or not ir.owning(f.kindAt(r)) then throw Miss.notFound
+	if block.term.kind != ir.TermKind.termThrow and (block.term.kind != ir.TermKind.termRet or f.lendsResult) then throw Miss.notFound
+	let r = ir.throwErr(block.term) if block.term.kind == ir.TermKind.termThrow else ir.retValue(block.term)
+	if not ir.owning(f.kindAt(r)) then throw Miss.notFound
 	return ir.regIndex(r)
 end 'handedOn'
 

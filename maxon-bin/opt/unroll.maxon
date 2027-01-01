@@ -87,6 +87,18 @@ function lends(x ir.Instr, borrowed table.IntMap with bool) returns bool
 	return x.op == ir.Opcode.opLoadField and borrowed.has(ir.regIndex(x.dst))
 end 'lends'
 
+union OutsideLoad
+	unread
+	loaded(block Count, reg ir.Reg)
+
+	function last() returns (Count, ir.Reg) throws Miss
+		match self 'load'
+			unread then throw Miss.notFound
+			loaded(at, r) then return (at, r)
+		end 'load'
+	end 'last'
+end 'OutsideLoad'
+
 export type Unroller
 	// unrolled is how many loops the pass unrolled, over every function it was given.
 	export var unrolled as Count
@@ -141,9 +153,7 @@ export type Unroller
 	var slotOf as Array with Count
 	// outside is the registers the loop defines that code after it reads.
 	var outside as ir.RegList
-	// By register, of a function that keeps spans: the block plus 1 that last loaded its slot, and the register it did into.
-	var loadedIn as Array with Count
-	var loadOf as ir.RegList
+	var loadOf as Array with OutsideLoad
 	var reads as ir.RegList
 	var names as ir.RegList
 	// copyMap says where the copy being made puts the registers and blocks of the loop.
@@ -170,7 +180,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, swept: 0, mergesCopies: false, holdsCopies: false, leftAround: false, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), asked: false, regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), fitsFound: false, roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, swept: 0, mergesCopies: false, holdsCopies: false, leftAround: false, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), asked: false, regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadOf: Array.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), fitsFound: false, roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -782,8 +792,10 @@ export type Unroller
 			names.push(ir.regOf(r))
 		end 'names'
 		if f.keepsSpans 'debug'
-			table.resetCounts(loadedIn, n: regs)
-			loadOf = ir.RegList.filled(regs, value: ir.noReg)
+			loadOf.clear()
+			for _ in 0 upto regs 'loads'
+				loadOf.push(OutsideLoad.unread)
+			end 'loads'
 		end 'debug'
 		for b in 0 upto roundBlocks 'blocks'
 			if table.itemAt(inRegion, at: b) then continue 'blocks'
@@ -820,7 +832,14 @@ export type Unroller
 			if table.itemAt(definedIn, at: r) != definedStamp then continue 'entries'
 			let def = defs.instrAt(r)
 			if def != ir.noDef and motionOf(f.instrAt(def as Count)) == Motion.constant then continue 'entries'
-			ir.renameDefinition(f, i: i, to: table.itemAt(loadOf, at: r) if table.itemAt(loadedIn, at: r) == table.successor(b) else ir.noReg)
+			if let pair = try table.itemAt(loadOf, at: r).last() 'named'
+				let (at, loaded) = pair
+				if at == b 'here'
+					ir.renameDefinition(f, i: i, to: loaded)
+					continue 'entries'
+				end 'here'
+			end 'named'
+			ir.endValue(f, i: i)
 		end 'entries'
 	end 'nameOutside'
 
@@ -839,10 +858,7 @@ export type Unroller
 					editor.replace(k, x: load)
 				end 'instr'
 				try names.set(r, value: v) otherwise panic("names: index out of range")
-				if f.keepsSpans 'debug'
-					table.setItemAt(loadedIn, at: r, value: table.successor(b))
-					table.setItemAt(loadOf, at: r, value: v)
-				end 'debug'
+				if f.keepsSpans then table.setItemAt(loadOf, at: r, value: OutsideLoad.loaded(b, reg: v))
 				any = true
 			end 'carried'
 		end 'reads'
@@ -968,6 +984,47 @@ type KnownWords
 	end 'truncate'
 end 'KnownWords'
 
+union RelativeBase implements Cloneable
+	constant
+	register(r ir.Reg)
+
+	function isConstant() returns bool
+		return match self 'base'
+			constant gives true
+			register(_) gives false
+		end 'base'
+	end 'isConstant'
+
+	function same(other RelativeBase) returns bool
+		return match self 'base'
+			constant gives other.isConstant()
+			register(a) gives match other 'other'
+				constant gives false
+				register(b) gives a == b
+			end 'other'
+		end 'base'
+	end 'same'
+end 'RelativeBase'
+
+union ParamRead
+	unread
+	first(reg ir.Reg)
+
+	function seen() returns bool
+		return match self 'read'
+			unread gives false
+			first(_) gives true
+		end 'read'
+	end 'seen'
+
+	function base() returns RelativeBase
+		return match self 'read'
+			unread gives panic("opt: a parameter load missing from the trip counter")
+			first(r) gives RelativeBase.register(r)
+		end 'read'
+	end 'base'
+end 'ParamRead'
+
 // TripCounter counts how many times a loop runs its body (count), for the unroller and for the inliner's measure of the loop
 // nest that a copy brings: one counter, so that a loop the inliner takes for one the unroller copies in full is one. Its
 // arrays are scratch, kept from one loop to the next.
@@ -980,13 +1037,12 @@ type TripCounter
 	// The loop being counted: its header, and where the registers of the function start in the KnownWords it was given.
 	var header as Count
 	var givenBase as Count
-	// The values of the header's parameters while the test is run, by their place: whether each is known, the register it
-	// is relative to (ir.noReg for a constant) and the word.
+	// A parallel step must read every old parameter before changing any of them.
 	var known as Array with bool
-	var bases as ir.RegList
+	var bases as Array with RelativeBase
 	var values as ir.WordList
 	var nextKnown as Array with bool
-	var nextBases as ir.RegList
+	var nextBases as Array with RelativeBase
 	var nextValues as ir.WordList
 	// loopDefined is, by register, the stamp of the last count whose loop defines it (stamp is the count's): one it does not
 	// define holds one value while the loop runs.
@@ -994,7 +1050,7 @@ type TripCounter
 	var stamp as Count
 	// paramReads is, by parameter of the function, the register that stands for its reads (findParamReads); prepared is
 	// whether prepare found them for the function being counted, where count finds them for each loop otherwise.
-	var paramReads as ir.RegList
+	var paramReads as Array with ParamRead
 	var prepared as bool
 	// members is the blocks of the loop being counted, which scopeTo gives where the caller has them, and count collects from
 	// inLoop where not (scoped).
@@ -1005,7 +1061,7 @@ type TripCounter
 	var assumed as Array with Count
 
 	static function new() returns TripCounter
-		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), bases: ir.RegList.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextBases: ir.RegList.create(0), nextValues: ir.WordList.create(0), loopDefined: Array.create(0), stamp: 0, paramReads: ir.RegList.create(0), prepared: false, members: Array.create(0), scoped: false, defined: ir.RegList.create(0), edges: ir.SuccessorVisitor.new(), assumed: Array.create(0)}
+		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), bases: Array.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextBases: Array.create(0), nextValues: ir.WordList.create(0), loopDefined: Array.create(0), stamp: 0, paramReads: Array.create(0), prepared: false, members: Array.create(0), scoped: false, defined: ir.RegList.create(0), edges: ir.SuccessorVisitor.new(), assumed: Array.create(0)}
 	end 'new'
 
 	// prepare finds what the counts of f's loops share, once for them all: the registers that stand for f's parameters. A
@@ -1049,8 +1105,8 @@ type TripCounter
 		bases.clear()
 		nextBases.clear()
 		for _ in 0 upto pc 'bases'
-			bases.push(ir.noReg)
-			nextBases.push(ir.noReg)
+			bases.push(RelativeBase.constant)
+			nextBases.push(RelativeBase.constant)
 		end 'bases'
 		self.step(f, defOf: defOf, given: given, from: start)
 		// A test at the latch follows the body, so the run whose test leaves has run the body; one at the header leaves first.
@@ -1058,7 +1114,7 @@ type TripCounter
 		if atLatch then trips = 1
 		while true 'runs'
 			let (relative, c) = try self.evaluate(f, defOf: defOf, given: given, r: cond, depth: 0)
-			if relative != ir.noReg then throw Miss.notFound
+			if not relative.isConstant() then throw Miss.notFound
 			if (c != 0) != staysOnTrue then return trips
 			trips = table.successor(trips)
 			if trips > limit then throw Miss.notFound
@@ -1085,12 +1141,14 @@ type TripCounter
 	function findParamReads(mutates self, f ir.IrFunction)
 		paramReads.clear()
 		for _ in 0 upto f.paramCount 'params'
-			paramReads.push(ir.noReg)
+			paramReads.push(ParamRead.unread)
 		end 'params'
 		for k in 0 upto f.instrs.count() 'instrs'
 			if f.instrs.get(k).op != ir.Opcode.opLoadParam then continue 'instrs'
 			let p = ir.loadParamParam(f.instrs.get(k))
-			if table.itemAt(paramReads, at: p) == ir.noReg then table.setItemAt(paramReads, at: p, value: f.instrs.get(k).dst)
+			if not table.itemAt(paramReads, at: p).seen() 'first'
+				table.setItemAt(paramReads, at: p, value: ParamRead.first(f.instrs.get(k).dst))
+			end 'first'
 		end 'instrs'
 	end 'findParamReads'
 
@@ -1108,28 +1166,27 @@ type TripCounter
 		end 'next'
 		for i in 0 upto pc 'params'
 			table.setItemAt(known, at: i, value: table.itemAt(nextKnown, at: i))
-			table.setItemAt(bases, at: i, value: table.itemAt(nextBases, at: i))
+			table.setItemAt(bases, at: i, value: table.itemAt(nextBases, at: i).clone())
 			table.setItemAt(values, at: i, value: table.itemAt(nextValues, at: i))
 		end 'params'
 	end 'step'
 
-	// evaluate is what r holds when the header's parameters hold theirs, where that is known: the register given first plus
-	// the word, or the constant word where the register is ir.noReg.
-	function evaluate(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, r ir.Reg, depth Count) returns (ir.Reg, ir.Word) throws Miss
+	// evaluate gives the base and offset of r when the header's parameters hold their current values.
+	function evaluate(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, r ir.Reg, depth Count) returns (RelativeBase, ir.Word) throws Miss
 		if depth > maxCounterDepth then throw Miss.notFound
 		for i in 0 upto f.blockAt(header).paramCount 'params'
 			if f.blockParam(header, i: i) == r 'param'
 				if not table.itemAt(known, at: i) then throw Miss.notFound
-				return (table.itemAt(bases, at: i), table.itemAt(values, at: i))
+				return (table.itemAt(bases, at: i).clone(), table.itemAt(values, at: i))
 			end 'param'
 		end 'params'
 		if let held = try given.valueAt(sum(givenBase, b: ir.regIndex(r))) 'given'
-			return (ir.noReg, held)
+			return (RelativeBase.constant, held)
 		end 'given'
 		let at = table.itemAt(defOf, at: ir.regIndex(r))
 		if at != ir.noDef 'defined'
 			let x = f.instrAt(at as Count)
-			if x.op == ir.Opcode.opConst then return (ir.noReg, ir.constValue(x))
+			if x.op == ir.Opcode.opConst then return (RelativeBase.constant, ir.constValue(x))
 			if x.op == ir.Opcode.opBin or x.op == ir.Opcode.opCmp 'op'
 				let (base, value) = try self.evaluateOp(f, defOf: defOf, given: given, x: x, depth: depth) otherwise 'unknown'
 					return try self.heldThroughout(r)
@@ -1138,66 +1195,66 @@ type TripCounter
 			end 'op'
 			// The reads of one of f's parameters are one value, which common subexpression elimination, after the
 			// unroller, merges.
-			if x.op == ir.Opcode.opLoadParam then return (table.itemAt(paramReads, at: ir.loadParamParam(x)), 0)
+			if x.op == ir.Opcode.opLoadParam then return (table.itemAt(paramReads, at: ir.loadParamParam(x)).base(), 0)
 		end 'defined'
 		return try self.heldThroughout(r)
 	end 'evaluate'
 
 	// heldThroughout is r as the register itself, plus 0, where the loop does not define it, so that it holds one value
 	// while the loop runs.
-	function heldThroughout(r ir.Reg) returns (ir.Reg, ir.Word) throws Miss
+	function heldThroughout(r ir.Reg) returns (RelativeBase, ir.Word) throws Miss
 		if table.itemAt(loopDefined, at: ir.regIndex(r)) == stamp then throw Miss.notFound
-		return (r, 0)
+		return (RelativeBase.register(r), 0)
 	end 'heldThroughout'
 
 	// evaluateOp is what x, an arithmetic operation or a comparison, gives (evaluate), where that is known. A sum with a
 	// constant moves a register's word by the word's arithmetic: whether the register plus the word wrapped is asked where
 	// two of them are compared (cannotWrap).
-	function evaluateOp(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, x ir.Instr, depth Count) returns (ir.Reg, ir.Word) throws Miss
+	function evaluateOp(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, x ir.Instr, depth Count) returns (RelativeBase, ir.Word) throws Miss
 		let bin = x.op == ir.Opcode.opBin
 		let left = ir.binLeft(x) if bin else ir.cmpLeft(x)
 		let right = ir.binRight(x) if bin else ir.cmpRight(x)
 		let (leftBase, a, rightBase, b) = try self.evaluatePair(f, defOf: defOf, given: given, left: left, right: right, depth: depth)
 		if not bin 'cmp'
-			if leftBase != rightBase then throw Miss.notFound
+			if not leftBase.same(rightBase) then throw Miss.notFound
 			let unsigned = ir.cmpUnsigned(x)
-			if leftBase == ir.noReg then return (ir.noReg, 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: unsigned) else 0)
+			if leftBase.isConstant() then return (RelativeBase.constant, 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: unsigned) else 0)
 			let leftAtMost = ir.evalCmp(ir.CmpOp.cmpLe, a: a, b: b, unsigned: unsigned)
 			if not ir.evalCmp(ir.CmpOp.cmpGe, a: a if leftAtMost else b, b: 0, unsigned: unsigned) then throw Miss.notFound
 			let rightHolds = leftAtMost and self.cannotWrap(f, defOf: defOf, given: given, r: right, base: leftBase, by: b, unsigned: unsigned, depth: depth)
 			let ordered = rightHolds or ((a == b or not leftAtMost) and self.cannotWrap(f, defOf: defOf, given: given, r: left, base: leftBase, by: a, unsigned: unsigned, depth: depth))
 			if not ordered then throw Miss.notFound
 			let holds = ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: unsigned)
-			return (ir.noReg, 1 if holds else 0)
+			return (RelativeBase.constant, 1 if holds else 0)
 		end 'cmp'
 		let op = ir.binOp(x)
-		if leftBase == ir.noReg and rightBase == ir.noReg 'constants'
+		if leftBase.isConstant() and rightBase.isConstant() 'constants'
 			let value = try ir.evalBin(op, a: a, b: b, unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x)) otherwise throw Miss.notFound
-			return (ir.noReg, value)
+			return (RelativeBase.constant, value)
 		end 'constants'
-		let moves = op == ir.BinOp.binAdd or (op == ir.BinOp.binSub and rightBase == ir.noReg)
-		if not moves or (leftBase != ir.noReg and rightBase != ir.noReg) then throw Miss.notFound
+		let moves = op == ir.BinOp.binAdd or (op == ir.BinOp.binSub and rightBase.isConstant())
+		if not moves or (not leftBase.isConstant() and not rightBase.isConstant()) then throw Miss.notFound
 		let value = try ir.evalBin(op, a: a, b: b, unsigned: true, checked: false) otherwise throw Miss.notFound
-		return (rightBase if leftBase == ir.noReg else leftBase, value)
+		return (rightBase if leftBase.isConstant() else leftBase, value)
 	end 'evaluateOp'
 
 	// cannotWrap is whether r adds by to base, of the signedness unsigned says, with a sum that cannot wrap: a checked one,
 	// whose value the loop reads only past its check, or any other, which it puts into assumed for the caller of count to hold.
-	function cannotWrap(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, r ir.Reg, base ir.Reg, by ir.Word, unsigned bool, depth Count) returns bool
+	function cannotWrap(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, r ir.Reg, base RelativeBase, by ir.Word, unsigned bool, depth Count) returns bool
 		let at = table.itemAt(defOf, at: ir.regIndex(r))
 		if at == ir.noDef then return false
 		let x = f.instrAt(at as Count)
 		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binUnsigned(x) != unsigned then return false
 		let (leftBase, a, rightBase, b) = try self.evaluatePair(f, defOf: defOf, given: given, left: ir.binLeft(x), right: ir.binRight(x), depth: depth) otherwise return false
-		let addsRight = rightBase == ir.noReg and b == by and leftBase == base and a == 0
-		let addsLeft = leftBase == ir.noReg and a == by and rightBase == base and b == 0
+		let addsRight = rightBase.isConstant() and b == by and leftBase.same(base) and a == 0
+		let addsLeft = leftBase.isConstant() and a == by and rightBase.same(base) and b == 0
 		if not addsRight and not addsLeft then return false
 		if not ir.binHasFail(x) and not assumed.contains(at as Count) then assumed.push(at as Count)
 		return true
 	end 'cannotWrap'
 
 	// evaluatePair is left and right evaluated a level below depth (evaluate), where both are known.
-	function evaluatePair(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, left ir.Reg, right ir.Reg, depth Count) returns (ir.Reg, ir.Word, ir.Reg, ir.Word) throws Miss
+	function evaluatePair(mutates self, f ir.IrFunction, defOf Array with ir.Index, given KnownWords, left ir.Reg, right ir.Reg, depth Count) returns (RelativeBase, ir.Word, RelativeBase, ir.Word) throws Miss
 		let (leftBase, a) = try self.evaluate(f, defOf: defOf, given: given, r: left, depth: table.successor(depth))
 		let (rightBase, b) = try self.evaluate(f, defOf: defOf, given: given, r: right, depth: table.successor(depth))
 		return (leftBase, a, rightBase, b)
@@ -1211,8 +1268,8 @@ function findDefs(f ir.IrFunction, mutates defOf Array with ir.Index)
 		defOf.push(ir.noDef)
 	end 'regs'
 	for k in 0 upto f.instrs.count() 'instrs'
-		let dst = f.instrs.get(k).dst
-		if dst != ir.noReg then table.setItemAt(defOf, at: ir.regIndex(dst), value: ir.indexOf(k))
+		let x = f.instrAt(k)
+		if ir.hasResult(x) then table.setItemAt(defOf, at: ir.regIndex(x.dst), value: ir.indexOf(k))
 	end 'instrs'
 end 'findDefs'
 

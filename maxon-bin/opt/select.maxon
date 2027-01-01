@@ -95,6 +95,25 @@ end 'Conversion'
 
 typealias Conversions = Array with Conversion
 
+union UpdateAmount implements Cloneable
+	pending
+	chosen(reg ir.Reg)
+
+	function isPending() returns bool
+		return match self 'amount'
+			pending gives true
+			chosen gives false
+		end 'amount'
+	end 'isPending'
+
+	function register() returns ir.Reg
+		return match self 'amount'
+			pending panic("opt: an update without its chosen amount")
+			chosen(r) gives r
+		end 'amount'
+	end 'register'
+end 'UpdateAmount'
+
 // Converter is the state of the pass, kept from one function to the next.
 export type Converter
 	// converted is how many branches the pass converted, over every function it was given.
@@ -111,7 +130,7 @@ export type Converter
 	// By instruction of a side being looked at, or converted.
 	var nodes as Array with SideNode
 	// By update: the register of the amount it is made with.
-	var amounts as ir.RegList
+	var amounts as Array with UpdateAmount
 	var passed as ir.RegList
 	// The registers that the instructions a conversion moved defined, and beside each the one it defines where it went: what a
 	// block gains defines registers that nothing else names (KeptFailures).
@@ -133,7 +152,7 @@ export type Converter
 	var compared as ir.RegList
 
 	export static function new() returns Converter
-		return Converter{converted: 0, losesCounters: false, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), reads: Array.create(0), regs: ir.RegList.create(0), nodes: Array.create(0), amounts: ir.RegList.create(0), passed: ir.RegList.create(0), movedFrom: ir.RegList.create(0), movedTo: ir.RegList.create(0), renames: ir.RegList.create(0), facts: ChoiceFacts.new(), proofs: GuardProofs.new(), anchors: ir.PastAnchors.new(), defs: ir.Defs.new(), differing: ir.RegList.create(0), refused: 0, plans: Conversions.create(0), compared: ir.RegList.create(0)}
+		return Converter{converted: 0, losesCounters: false, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), reads: Array.create(0), regs: ir.RegList.create(0), nodes: Array.create(0), amounts: Array.create(0), passed: ir.RegList.create(0), movedFrom: ir.RegList.create(0), movedTo: ir.RegList.create(0), renames: ir.RegList.create(0), facts: ChoiceFacts.new(), proofs: GuardProofs.new(), anchors: ir.PastAnchors.new(), defs: ir.Defs.new(), differing: ir.RegList.create(0), refused: 0, plans: Conversions.create(0), compared: ir.RegList.create(0)}
 	end 'new'
 
 	// convert converts the branches of f that may be, and gives whether it converted any. floats is what ir.floatRegisters
@@ -210,11 +229,11 @@ export type Converter
 		proofs.reset()
 		for _ in nodes.count() upto f.instrs.count() 'instrs'
 			nodes.push(SideNode.constant)
-			amounts.push(ir.noReg)
+			amounts.push(UpdateAmount.pending)
 		end 'instrs'
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'own'
-				if f.instrAt(k).dst != ir.noReg then table.setItemAt(definedAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
+				if ir.hasResult(f.instrAt(k)) then table.setItemAt(definedAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
 			end 'own'
 		end 'blocks'
 	end 'survey'
@@ -261,8 +280,8 @@ export type Converter
 		regs.clear()
 		ir.blockReads(f, b: s, out: regs)
 		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+			if not ir.hasResult(f.instrAt(k)) then continue 'instrs'
 			let r = f.instrAt(k).dst
-			if r == ir.noReg then continue 'instrs'
 			var inside = 0 as Count
 			for read in regs 'reads'
 				if read == r then inside = table.successor(inside)
@@ -483,10 +502,9 @@ export type Converter
 		end 'ways'
 		var choosing = 0 as Count
 		var updating = false
-		var whereHeld = ir.noReg
-		var whereFailed = ir.noReg
 		for holds in bothWays 'masks'
 			let s = try plan.way(holds).side() otherwise continue 'masks'
+			var mask = UpdateAmount.pending
 			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
 				if table.itemAt(nodes, at: k) != SideNode.update then continue 'instrs'
 				updating = true
@@ -494,14 +512,9 @@ export type Converter
 					choosing = table.successor(choosing)
 					continue 'instrs'
 				end 'amount'
-				var mask = whereHeld if holds else whereFailed
-				if mask == ir.noReg 'made'
-					mask = self.maskOf(f, p: p, holds: holds)
-					if holds then whereHeld = mask
-					if not holds then whereFailed = mask
-					parted = true
-				end 'made'
-				try amounts.set(k, value: mask) otherwise panic("amounts: index out of range")
+				if mask.isPending() then mask = UpdateAmount.chosen(self.maskOf(f, p: p, holds: holds))
+				parted = true
+				try amounts.set(k, value: mask.clone()) otherwise panic("amounts: index out of range")
 			end 'instrs'
 		end 'masks'
 		for i in 0 upto f.blockAt(plan.join).paramCount 'choices'
@@ -517,7 +530,7 @@ export type Converter
 				let zero = editor.appendConst(f, b: p, v: 0 as ir.Word)
 				let chosen = f.newReg(ir.IrKind.kindScalar)
 				editor.append(p, x: ir.newSelect(chosen, kind: ir.SelectKind.selectWord, cond: chooser, ifTrue: amount if holds else zero, ifFalse: zero if holds else amount), span: span)
-				try amounts.set(k, value: chosen) otherwise panic("amounts: index out of range")
+				try amounts.set(k, value: UpdateAmount.chosen(chosen)) otherwise panic("amounts: index out of range")
 			end 'instrs'
 		end 'amounts'
 		passed.clear()
@@ -539,7 +552,7 @@ export type Converter
 				if node == SideNode.update 'update'
 					// The update runs on both ways now, so it is the branch's statement, not the side's.
 					let result = self.movedResult(f, r: x.dst)
-					editor.append(p, x: ir.newBin(result, op: ir.binOp(x), left: ir.binLeft(x), right: try amounts.get(k) otherwise panic("amounts: index out of range"), unsigned: ir.binUnsigned(x), fail: ir.failTarget(x)), span: span)
+					editor.append(p, x: ir.newBin(result, op: ir.binOp(x), left: ir.binLeft(x), right: table.itemAt(amounts, at: k).register(), unsigned: ir.binUnsigned(x), fail: ir.failTarget(x)), span: span)
 				end 'update' else 'guard'
 					editor.append(p, x: x, span: span)
 				end 'guard'

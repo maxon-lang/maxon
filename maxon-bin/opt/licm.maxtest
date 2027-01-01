@@ -186,6 +186,18 @@ enum KeyedShape
 	otherCasesFail
 end 'KeyedShape'
 
+union KeyedRead
+	pending
+	loaded(place ir.Reg, word ir.Reg)
+
+	function registers() returns (ir.Reg, ir.Reg)
+		match self 'read'
+			pending then panic("the loop must read its subject before building the arms")
+			loaded(address, value) then return (address, value)
+		end 'read'
+	end 'registers'
+end 'KeyedRead'
+
 // KeyedPushes is a loop being built around the match of a tagged union of two cases that carry an array, as a helper that
 // pushes to either is inlined into it. The union is in a local slot, whose address each match takes in the loop, or in a
 // place that a parameter lends, which each match loads there.
@@ -195,8 +207,7 @@ type KeyedPushes
 	var shape as KeyedShape
 	var subject as Count
 	var slot as Count
-	var place as ir.Reg
-	var word as ir.Reg
+	var subjectRead as KeyedRead
 	var i as ir.Reg
 
 	// open builds the entry, and the loop's blocks up to the arms of the match that pushes, the block of which is subject.
@@ -207,7 +218,7 @@ type KeyedPushes
 		let header = c.block(keyedHeader)
 		let i = c.bp.param(header)
 		let subject = keyedSubject if shape == KeyedShape.afterAMatchThatReads else keyedHeader
-		var made = Self{built: c, lent: lent, shape: shape, subject: subject, slot: slot, place: ir.noReg, word: ir.noReg, i: i}
+		var made = Self{built: c, lent: lent, shape: shape, subject: subject, slot: slot, subjectRead: KeyedRead.pending, i: i}
 		if shape == KeyedShape.afterAMatchThatReads then made.readsOnly()
 		made.readsAndTests()
 		return made
@@ -220,24 +231,24 @@ type KeyedPushes
 		return built.bp.loadedParam(into, param: 0, form: ir.RegForm.address)
 	end 'placeIn'
 
+	function testFirst(mutates self, at Count, arm Count, other Count) returns (ir.Reg, ir.Reg)
+		let from = self.placeIn(at)
+		let read = self.read(at, from: from)
+		let tag = self.tagOf(at, of: read)
+		self.test(at, tag: tag, key: firstKey, arm: arm, other: other)
+		return (from, read)
+	end 'testFirst'
+
 	// readsOnly is the match in the header that reads the length of the first case's array.
 	function readsOnly(mutates self)
-		let from = self.placeIn(keyedHeader)
-		let read = self.read(keyedHeader, from: from)
-		let tag = self.tagOf(keyedHeader, of: read)
-		self.test(keyedHeader, tag: tag, key: firstKey, arm: keyedReadArm, other: keyedSubject)
+		let (_, read) = self.testFirst(keyedHeader, arm: keyedReadArm, other: keyedSubject)
 		_ = self.payload(keyedReadArm, of: read, key: firstKey)
 		built.jump(keyedReadArm, to: keyedSubject, args: ir.RegList.create(0))
 	end 'readsOnly'
 
 	function readsAndTests(mutates self)
-		let at = subject
-		let from = self.placeIn(at)
-		place = from
-		let read = self.read(at, from: from)
-		word = read
-		let first = self.tagOf(at, of: read)
-		self.test(at, tag: first, key: firstKey, arm: keyedFirst, other: keyedTest)
+		let (from, read) = self.testFirst(subject, arm: keyedFirst, other: keyedTest)
+		subjectRead = KeyedRead.loaded(from, word: read)
 		if shape == KeyedShape.otherCasesFail 'fails'
 			self.trap(keyedTest)
 			self.trap(keyedSecond)
@@ -299,7 +310,7 @@ type KeyedPushes
 	// pushes is the arm in the block at at that pushes the count to the array of the case of key, through the place at
 	// through, which its OwnAt stores to with ownKey.
 	function pushes(mutates self, at Count, key Count, through ir.Reg, ownKey Count)
-		let read = word
+		let (_, read) = subjectRead.registers()
 		let (array, length) = self.payload(at, of: read, key: key)
 		let into = built.block(at)
 		pushesThrough(built, into: into, growing: Growing.make(through, array: array, packed: false, key: ownKey), symbol: ir.Rt.rtArrayInsert, at: length, value: i)
@@ -308,7 +319,7 @@ type KeyedPushes
 	// pushesWith is the two arms that push: the first through the union's place with its case's key, and the second
 	// through the address second with secondOwnKey.
 	function pushesWith(mutates self, second ir.Reg, secondOwnKey Count)
-		let first = place
+		let (first, _) = subjectRead.registers()
 		self.pushes(keyedFirst, key: firstKey, through: first, ownKey: firstKey)
 		self.pushes(keyedSecond, key: secondKey, through: second, ownKey: secondOwnKey)
 	end 'pushesWith'
@@ -319,16 +330,15 @@ type KeyedPushes
 	end 'pushesThroughTwoAddresses'
 
 	function pushesAndStores(mutates self)
-		let second = place
+		let (second, _) = subjectRead.registers()
 		self.pushesWith(second, secondOwnKey: secondKey)
 		self.stores()
 	end 'pushesAndStores'
 
 	// pushesAndReads is the first arm that pushes, and a second that only reads its array's length.
 	function pushesAndReads(mutates self)
-		let first = place
+		let (first, read) = subjectRead.registers()
 		self.pushes(keyedFirst, key: firstKey, through: first, ownKey: firstKey)
-		let read = word
 		_ = self.payload(keyedSecond, of: read, key: secondKey)
 	end 'pushesAndReads'
 
@@ -338,6 +348,7 @@ type KeyedPushes
 		let whole = built.bp.b.f.newReg(ir.IrKind.kindTagged)
 		let box = self.emptyBox(keyedLatch)
 		built.bp.b.emit(into, i: ir.newTagWord(whole, payload: box, key: secondKey))
+		let (place, _) = subjectRead.registers()
 		built.bp.b.emit(into, i: ir.newStoreAt(place, src: whole, place: ir.rawWordAccessOf(ir.IrKind.kindTagged)))
 	end 'stores'
 
@@ -409,7 +420,7 @@ end 'onlyOf'
 function expectKeyed(arms KeyedArms, lent bool, shape KeyedShape) returns ir.IrFunction
 	var p = ir.irProject()
 	var loop = KeyedPushes.open(p, lent: lent, shape: shape)
-	let first = loop.place
+	let (first, _) = loop.subjectRead.registers()
 	match arms 'arms'
 		bothPush then loop.pushesWith(first, secondOwnKey: secondKey)
 		secondThroughItsOwnAddress then loop.pushesThroughTwoAddresses()
@@ -471,7 +482,7 @@ test 'the word is loaded once, before a guard on its key and the payload that fo
 	for lent in [true, false] 'places'
 		var p = ir.irProject()
 		var loop = KeyedPushes.open(p, lent: lent, shape: KeyedShape.otherCasesFail)
-		let through = loop.place
+		let (through, _) = loop.subjectRead.registers()
 		loop.pushes(keyedFirst, key: firstKey, through: through, ownKey: firstKey)
 		var f = loop.finish(p)
 		let label = "a guard, lent: {lent}"

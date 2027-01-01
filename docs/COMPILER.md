@@ -2955,8 +2955,9 @@ operations). It writes `maxon-bin/opt/rewrite_gen.maxon`: `rewriteInstr(fn, at, 
 function per operation that has rules, which tries those of the instruction's case (a `bin`'s operator, a `cmp`'s) and those
 that name none, in the order of the file, each a function of flat `if`s that returns at the first thing that does not match. It reads the operands in place through the generated getters and the
 defining instruction of a register from `defs` (the `ir.Defs` of the function's `ir.Flow`), allocates nothing until a rule fires, and leaves the result
-in a reused `opt.Rewrite`; the fold pass (`opt.Fold`) applies it to each instruction it visits. A test of the compiler runs it on instructions built by
-hand (`maxon-bin/opt/opt.maxtest`).
+in a reused `opt.Rewrite`. The fold pass (`opt.Fold`) reads the replacement register from `rewriteToReg` and
+uses the saved instruction and its preceding instructions only for `rewriteToInstr`. A test of the compiler runs
+the rules on instructions built by hand (`maxon-bin/opt/opt.maxtest`).
 
 It writes, for each instruction set (x64's and arm64's), `maxon-bin/backend/lower_<isa>_gen.maxon` from `<isa>.rules`
 (`lower_x64_gen.maxon` from `x64.rules`), every name of it after the instruction set's, so that two share the module:
@@ -7411,9 +7412,10 @@ what a later pass such as reference counting or an optimization changes.
   the calls are read once for a module. CLI_REFERENCE.md, `--verify-ir`, lists what it does not see. `maxon-bin/opt/ownership.maxtest` holds it to
   shapes built by hand, each beside a twin that keeps the rule, and `maxon-bin/driver/sanitize.maxtest` to the plants of `--sanitize`'s tests.
   It also holds each `takeat` to its rule (`TakenPlaces`, `maxon-bin/opt/takenplaces.maxon`).
-- What an analysis asks of every operation is generated from the IR table: the registers it reads (`instrReads`, `termReads`,
-  the edges' arguments included) and writes (`instrWrites`, a call's error register included). `SuccessorVisitor` gives a
-  terminator's edges with their arguments.
+- The functions generated from the IR table list the registers an operation reads (`instrReads`, `termReads`, including
+  edge arguments) and writes (`instrWrites`, including a call's error register). `ir.hasResult` asks only whether
+  the instruction writes its primary result. A call can still write an error when its caller discards the result.
+  `SuccessorVisitor` gives a terminator's edges with their arguments.
 - What an instruction does to one of its operands is `ir.operandUse` (`maxon-bin/ir/uses.maxon`), the one answer that the passes
   which remove, merge or move a value ask (copy elision, SSA construction, the slot addresses made slots, the slots a copy may
   keep, the arrays made frame areas, the parameters that leave an array where it is, the verifier's rule of the datums). It is one

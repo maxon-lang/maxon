@@ -1,3 +1,30 @@
+union ResumeWord
+	ignored
+	received(dst ir.Reg)
+	paired(dst ir.Reg, zero ir.Reg)
+
+	function pushed(mutates words ir.RegList)
+		match self 'param'
+			ignored then return
+			received(dst) then words.push(dst)
+			paired(dst, _) then words.push(dst)
+		end 'param'
+	end 'pushed'
+
+	function pass(mutates edge ir.RegList, value ir.Reg, present bool)
+		match self 'argument'
+			ignored then return
+			received then edge.push(value if present else panic("opt: resume missing its only word"))
+			paired(_, zero) then edge.push(value if present else zero)
+		end 'argument'
+	end 'pass'
+end 'ResumeWord'
+
+union CopyName
+	fresh
+	given(reg ir.Reg)
+end 'CopyName'
+
 // Splicer lays a function out again with calls replaced by copies of their callees, for the inliner and the expansion of
 // calls of expanded functions: the instructions of the function's own blocks (head) and of the blocks the copies add after
 // them (tail), the blocks added, and the block being written, one of the function's own or of those added. It is kept from
@@ -40,19 +67,18 @@ type Splicer
 	var copy as ir.InlineCopy
 	// The arguments of the call being copied, by parameter, where the function keeps spans.
 	var arguments as ir.RegList
-	var dst as ir.Reg
-	var err as ir.Reg
+	var dst as ResumeWord
+	var err as ResumeWord
+	var names as Array with CopyName
 	var taken as ir.RegList
 	// lent are the variables of the source whose words the call takes back, by the entries (ir.DebugEntry.lent) that lentAt lists of
 	// the function's own.
 	var lent as ir.LentWords
 	var lentAt as Places
-	var noValue as ir.Reg
-	var noError as ir.Reg
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownOrigin: ir.originUnmarked, callOrigin: ir.originUnmarked, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownFirst: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, taken: ir.RegList.create(0), lent: ir.LentWords.create(0), lentAt: Places.create(0), noValue: ir.noReg, noError: ir.noReg, resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownOrigin: ir.originUnmarked, callOrigin: ir.originUnmarked, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownFirst: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ResumeWord.ignored, err: ResumeWord.ignored, names: Array.create(0), taken: ir.RegList.create(0), lent: ir.LentWords.create(0), lentAt: Places.create(0), resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -182,13 +208,12 @@ type Splicer
 		return try k + taken.count() otherwise panic("opt: a function with more instructions than memory")
 	end 'skipTaken'
 
-	// open starts the copy of callee in place of call, whose span is span, and gives the names in f of the registers of
-	// callee that read its parameters (paramNames).
-	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word) returns ir.RegList
+	// open starts the copy of callee in place of call, whose span is span, and names the registers of
+	// callee that read its parameters.
+	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
 		self.skipOwn()
 		copying = true
 		callOrigin = call.origin()
-		dst = call.dst
 		copy = ir.InlineCopy.make(0, site: ir.ownBody)
 		if keepsSpans 'spans'
 			copy = ir.inlineInto(f, callee: callee, call: span)
@@ -197,14 +222,19 @@ type Splicer
 				arguments.push(callArg(f, call: call, at: p))
 			end 'arguments'
 		end 'spans'
-		err = ir.noReg
-		if ir.callHasErrReg(call) then err = try ir.callErrReg(call) otherwise panic("opt: a call that has an error register names none")
-		return paramNames(f, call: call, callee: callee)
+		while names.count() < callee.regs.count() 'grow'
+			names.push(CopyName.fresh)
+		end 'grow'
+		for k in 0 upto callee.instrs.count() 'params'
+			let x = callee.instrAt(k)
+			if x.op != ir.Opcode.opLoadParam then continue 'params'
+			table.setItemAt(names, at: ir.regIndex(x.dst), value: CopyName.given(paramArg(f, call: call, callee: callee, k: k)))
+		end 'params'
 	end 'open'
 
 	// enterCopy ends the block being written with a jump to the copy of callee, of pieces blocks from the next one added on,
-	// and names in names each register of callee it does not name yet. It gives the copy's first block.
-	function enterCopy(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, mutates names ir.RegList, pieces Count, span ir.Word) returns Count
+	// and gives its first block and the names in f of its registers.
+	function enterCopy(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, pieces Count, span ir.Word) returns (Count, ir.RegList)
 		let entry = self.nextBlock()
 		resume = try entry + pieces otherwise panic("opt: a function with more blocks than memory")
 		var anyRet = false
@@ -213,30 +243,46 @@ type Splicer
 			anyRet = anyRet or callee.blockAt(j).term.kind == ir.TermKind.termRet
 			anyThrow = anyThrow or callee.blockAt(j).term.kind == ir.TermKind.termThrow
 		end 'exits'
-		if anyThrow and err == ir.noReg then panic("opt: a function that throws is called with no register for its error")
-		noValue = self.zeroFor(f, r: dst, wanted: anyThrow, span: span)
-		noError = self.zeroFor(f, r: err, wanted: anyRet, span: span)
+		dst = self.receiver(f, r: call.dst, paired: anyThrow, span: span) if ir.hasResult(call) else ResumeWord.ignored
+		if let r = try ir.callErrReg(call) 'error'
+			err = self.receiver(f, r: r, paired: anyRet, span: span)
+		end 'error' else 'noError'
+			if anyThrow then panic("opt: a function that throws is called with no register for its error")
+			err = ResumeWord.ignored
+		end 'noError'
 		self.endBlock(f, t: ir.withSpan(ir.newJump(ir.blockOf(entry)), span: span))
-		freshNames(f, callee: callee, names: names)
-		return entry
+		var registers = ir.RegList.create(0)
+		registers.reserve(callee.regs.count())
+		for i in 0 upto callee.regs.count() 'fresh'
+			let name = table.itemAt(names, at: i)
+			match name 'copied'
+				fresh then registers.push(f.newFormReg(callee.formAt(ir.regOf(i))))
+				given(r) then self.takeGiven(registers, at: i, r: r)
+			end 'copied'
+		end 'fresh'
+		return (entry, registers)
 	end 'enterCopy'
 
-	// zeroFor is a new register of f made as r is that holds 0, which no path reads, where wanted and r is a register; noReg
-	// otherwise.
-	function zeroFor(mutates self, mutates f ir.IrFunction, r ir.Reg, wanted bool, span ir.Word) returns ir.Reg
-		if not wanted or r == ir.noReg then return ir.noReg
+	function takeGiven(mutates self, mutates registers ir.RegList, at Count, r ir.Reg)
+		registers.push(r)
+		table.setItemAt(names, at: at, value: CopyName.fresh)
+	end 'takeGiven'
+
+	// A return passes zero for the unused error, and a throw for the unused result.
+	function receiver(mutates self, mutates f ir.IrFunction, r ir.Reg, paired bool, span ir.Word) returns ResumeWord
+		if not paired then return ResumeWord.received(r)
 		let zero = f.newRegLike(r)
 		var made = ir.newConst(zero, value: 0)
 		made.setOrigin(callOrigin)
 		self.push(made, span: span)
-		return zero
-	end 'zeroFor'
+		return ResumeWord.paired(r, zero: zero)
+	end 'receiver'
 
-	// relocate appends callee's pools to f's for the copy, whose registers names and blocks blocks name in f, and gives the
+	// relocate appends callee's pools to f's for the copy, whose registers and blocks name their counterparts in f, and gives the
 	// relocation that moves callee's operations into it.
-	function relocate(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, consumes names ir.RegList, consumes blocks ir.BlockIDList) returns ir.Relocation
+	function relocate(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, consumes registers ir.RegList, consumes blocks ir.BlockIDList) returns ir.Relocation
 		if keepsSpans then copied.begin(callee)
-		return ir.relocationInto(f, from: callee, names: names, blocks: blocks)
+		return ir.relocationInto(f, from: callee, names: registers, blocks: blocks)
 	end 'relocate'
 
 	// startCopied makes the added block at index, the copy of callee's block j by the relocation at, the block being written,
@@ -279,21 +325,19 @@ type Splicer
 	function endCopied(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, j Count, at ir.Relocation)
 		var t = callee.blockAt(j).term.clone()
 		ir.relocateTerm(t, at: at)
-		if t.kind == ir.TermKind.termRet 'ret'
-			t = ir.inPlaceOf(self.resumeEdge(f, value: ir.retValue(t), error: noError, callee: callee, j: j, at: at), old: t)
-		end 'ret' else if t.kind == ir.TermKind.termThrow 'throw'
-			t = ir.inPlaceOf(self.resumeEdge(f, value: noValue, error: ir.throwErr(t), callee: callee, j: j, at: at), old: t)
-		end 'throw'
+		if t.kind == ir.TermKind.termRet or t.kind == ir.TermKind.termThrow 'exit'
+			t = ir.inPlaceOf(self.resumeEdge(f, t: t, callee: callee, j: j, at: at), old: t)
+		end 'exit'
 		if keepsSpans then copied.close(j, block: self.writingBlock(), to: self.writingOffset())
 		self.endBlock(f, t: ir.withSpan(t, span: ir.movedSpan(ir.termSpanAt(callee, b: j), base: copy.origins)))
 	end 'endCopied'
 
-	// resumeEdge is the jump from the copy of callee's exit j, relocated by at, to the block after the copy, which passes value to
-	// the call's result and error to its error, each where the call has one, and the words that callee gives back there.
-	function resumeEdge(mutates self, mutates f ir.IrFunction, value ir.Reg, error ir.Reg, callee ir.IrFunction, j Count, at ir.Relocation) returns ir.Term
+	function resumeEdge(mutates self, mutates f ir.IrFunction, t ir.Term, callee ir.IrFunction, j Count, at ir.Relocation) returns ir.Term
 		edge.clear()
-		if dst != ir.noReg then edge.push(value)
-		if err != ir.noReg then edge.push(error)
+		let returnsValue = t.kind == ir.TermKind.termRet
+		let value = ir.retValue(t) if returnsValue else ir.throwErr(t)
+		dst.pass(edge, value: value, present: returnsValue)
+		err.pass(edge, value: value, present: not returnsValue)
 		if taken.count() > 0 then self.passWords(callee, j: j, at: at)
 		let start = f.args.count()
 		f.args.append(edge.clone())
@@ -317,12 +361,12 @@ type Splicer
 		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments, lent: lent, places: copied)
 		copying = false
 		let params = f.blockParams.count()
-		if dst != ir.noReg then f.blockParams.push(dst)
-		if err != ir.noReg then f.blockParams.push(err)
+		dst.pushed(f.blockParams)
+		err.pushed(f.blockParams)
 		for r in taken 'words'
 			f.blockParams.push(r)
 		end 'words'
-		self.startAdded(try resume - ownBlocks otherwise panic("opt: a block before the function's own"), params: params, count: f.blockParams.count() - params)
+		self.startAdded(try resume - ownBlocks otherwise panic("opt: a block before the function's own"), params: params, count: try f.blockParams.count() - params otherwise panic("opt: lost resume parameters"))
 	end 'startResume'
 
 	// finish makes what was laid out since begin f's instructions, blocks and spans.
@@ -344,16 +388,6 @@ type Splicer
 	end 'finish'
 end 'Splicer'
 
-// paramNames are the names in f of the registers of callee that read its parameters, the arguments that call passes,
-// and noReg for every other register.
-function paramNames(f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns ir.RegList
-	var names = ir.RegList.filled(callee.regs.count(), value: ir.noReg)
-	for k in 0 upto callee.instrs.count() 'params'
-		if callee.instrs.get(k).op == ir.Opcode.opLoadParam then try names.set(ir.regIndex(callee.instrs.get(k).dst), value: paramArg(f, call: call, callee: callee, k: k)) otherwise panic("names: index out of range")
-	end 'params'
-	return names
-end 'paramNames'
-
 // paramArg is the argument that call, in f, passes for the parameter that callee's LoadParam k reads.
 function paramArg(f ir.IrFunction, call ir.Instr, callee ir.IrFunction, k Count) returns ir.Reg
 	let p = ir.loadParamParam(callee.instrAt(k))
@@ -361,10 +395,3 @@ function paramArg(f ir.IrFunction, call ir.Instr, callee ir.IrFunction, k Count)
 	if p >= argsCount then panic("opt: a call passes {argsCount} arguments to a function that reads parameter {p}")
 	return callArg(f, call: call, at: p)
 end 'paramArg'
-
-// freshNames gives each register of callee that names does not name yet a new register of f made as it is.
-function freshNames(mutates f ir.IrFunction, callee ir.IrFunction, mutates names ir.RegList)
-	for r in 0 upto callee.regs.count() 'fresh'
-		if (try names.get(r) otherwise panic("names: index out of range")) == ir.noReg then try names.set(r, value: f.newFormReg(callee.formAt(ir.regOf(r)))) otherwise panic("names: index out of range")
-	end 'fresh'
-end 'freshNames'

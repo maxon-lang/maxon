@@ -989,7 +989,7 @@ type Reaches
 		if ir.opEffectOf(x) == ir.OpEffect.place or x.op == ir.Opcode.opSlotAddr then return false
 		if x.op == ir.Opcode.opStoreSlot or x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot then return false
 		if table.itemAt(areas, at: k).hasArea() then return false
-		if x.dst == ir.noReg or numberAt(numbers, r: x.dst) then return true
+		if not ir.hasResult(x) or numberAt(numbers, r: x.dst) then return true
 		if ir.makesOwn(x) or x.op == ir.Opcode.opLoadParam or ir.opEffectOf(x) == ir.OpEffect.effect then return true
 		if x.op == ir.Opcode.opLoadGlobal or x.op == ir.Opcode.opGlobalAddr then return true
 		return x.op == ir.Opcode.opCall and table.itemAt(callPlaces, at: k) < trackedCalls
@@ -1110,7 +1110,7 @@ type Reaches
 			grew = self.widenStored(area) or grew
 		end 'area'
 		if x.op == ir.Opcode.opStoreSlot then return self.slots.unionRows(ir.storeSlotSlot(x), source: self.regs, sourceRow: ir.regIndex(ir.storeSlotSrc(x)), count: 1) or grew
-		if x.dst == ir.noReg or numberAt(numbers, r: x.dst) then return grew
+		if not ir.hasResult(x) or numberAt(numbers, r: x.dst) then return grew
 		self.computeGiven(f, k: k, x: x, reads: reads)
 		return self.regs.unionRows(ir.regIndex(x.dst), source: self.given, sourceRow: 0, count: 1) or grew
 	end 'sweep'
@@ -1275,11 +1275,8 @@ function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunct
 	for b in f.blocks 'blocks'
 		if b.term.kind == ir.TermKind.termRet 'ret'
 			ends = true
-			let value = ir.retValue(b.term)
-			if value != ir.noReg 'value'
-				reaches.levelsInto(value, deepest: MaxReachDepth)
-				_ = facts.returned.unionRows(0, source: reaches.held, sourceRow: 0, count: ReachDepths)
-			end 'value'
+			reaches.levelsInto(ir.retValue(b.term), deepest: MaxReachDepth)
+			_ = facts.returned.unionRows(0, source: reaches.held, sourceRow: 0, count: ReachDepths)
 		end 'ret'
 		if b.term.kind == ir.TermKind.termTrap then facts.fails = true
 	end 'blocks'
@@ -1320,7 +1317,7 @@ typealias Definitions = Array with Definition
 function definitions(f ir.IrFunction) returns Definitions
 	var defs = Definitions.filled(f.regs.count(), value: Definition.unassigned)
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrAt(k).dst == ir.noReg then continue 'instrs'
+		if not ir.hasResult(f.instrAt(k)) then continue 'instrs'
 		let r = ir.regIndex(f.instrAt(k).dst)
 		let state = match table.itemAt(defs, at: r) 'defined'
 			unassigned gives Definition.instruction(k as InstructionPosition)

@@ -17,19 +17,28 @@ end 'ClaimedSet'
 
 typealias ClaimedSets = Array with ClaimedSet
 
+union ClaimScope
+	always
+	edge(condition ir.Reg, holds bool)
+
+	function conditional() returns bool
+		return match self 'scope'
+			always gives false
+			edge gives true
+		end 'scope'
+	end 'conditional'
+end 'ClaimScope'
+
 type ClaimTest
 	var reg as ir.Reg
 	var set as ClaimedSet
-	// cond is the condition of the branch whose edge the claim is of, or noReg, and holds whether that edge is the one taken
-	// where it holds.
-	var cond as ir.Reg
-	var holds as bool
+	var scope as ClaimScope
 	var span as ir.Word
 	// subject says in the report where the claim is from.
 	var subject as String
 
-	static function make(reg ir.Reg, consumes set ClaimedSet, cond ir.Reg, holds bool, span ir.Word, consumes subject String) returns ClaimTest
-		return ClaimTest{reg: reg, set: set, cond: cond, holds: holds, span: span, subject: subject}
+	static function make(reg ir.Reg, consumes set ClaimedSet, consumes scope ClaimScope, span ir.Word, consumes subject String) returns ClaimTest
+		return ClaimTest{reg: reg, set: set, scope: scope, span: span, subject: subject}
 	end 'make'
 end 'ClaimTest'
 
@@ -99,17 +108,16 @@ type ClaimTests
 		var sets = setsOf(f, claim: claim)
 		if sets.count() == 0 then return
 		let start = startOf(f, flow: flow, claim: claim)
-		let cond = start.cond
 		let position = start.position.clone()
 		for set in sets.drain() 'sets'
 			let spot = match set 'set'
-				below(other, _) gives whereBoth(f, flow: flow, position: position, other: other, conditional: cond != ir.noReg)
+				below(other, _) gives whereBoth(f, flow: flow, position: position, other: other, conditional: start.scope.conditional())
 				signedRange or
 				unsignedRange or
 				null or
 				nothing gives position.clone()
 			end 'set'
-			self.put(f, position: spot, test: ClaimTest.make(claim.reg, set: set.clone(), cond: cond, holds: start.holds, span: start.span, subject: start.subject.clone()))
+			self.put(f, position: spot, test: ClaimTest.make(claim.reg, set: set.clone(), scope: start.scope.clone(), span: start.span, subject: start.subject.clone()))
 		end 'sets'
 	end 'add'
 
@@ -129,19 +137,18 @@ end 'ClaimTests'
 // ClaimTest holds it, and what the report says of the place.
 type ClaimStart
 	var position as ClaimPosition
-	var cond as ir.Reg
-	var holds as bool
+	var scope as ClaimScope
 	var span as ir.Word
 	var subject as String
 
-	static function make(consumes position ClaimPosition, cond ir.Reg, holds bool, span ir.Word, consumes subject String) returns ClaimStart
-		return ClaimStart{position: position, cond: cond, holds: holds, span: span, subject: subject}
+	static function make(consumes position ClaimPosition, consumes scope ClaimScope, span ir.Word, consumes subject String) returns ClaimStart
+		return ClaimStart{position: position, scope: scope, span: span, subject: subject}
 	end 'make'
 
 	// at is a start that holds wherever its test is, whose report names the statement of the instruction there.
 	static function at(f ir.IrFunction, consumes position ClaimPosition, consumes subject String) returns ClaimStart
 		let span = spanBefore(f, position: position)
-		return ClaimStart{position: position, cond: ir.noReg, holds: false, span: span, subject: subject}
+		return ClaimStart{position: position, scope: ClaimScope.always, span: span, subject: subject}
 	end 'at'
 end 'ClaimStart'
 
@@ -150,20 +157,20 @@ function startOf(f ir.IrFunction, flow ir.Flow, claim Claim) returns ClaimStart
 		parameter(block) gives ClaimStart.at(f, position: ClaimPosition.make(block, at: f.blockAt(block).first, seg: flow.segBaseAt(block)), subject: "of a block's parameter")
 		result(at) gives resultStart(f, flow: flow, reg: claim.reg, at: at)
 		segment(s) gives ClaimStart.at(f, position: ClaimPosition.make(flow.segBlockAt(s), at: flow.segFirstAt(s), seg: s), subject: "past a check or a branch")
-		behind(at, s) gives ClaimStart.make(ClaimPosition.make(flow.segBlockAt(s), at: table.successor(at), seg: s), cond: ir.noReg, holds: false, span: ir.spanAt(f, k: at), subject: "behind a read of a parameter or of what a clause names, or where an operation is read past a fact about its operands")
+		behind(at, s) gives ClaimStart.make(ClaimPosition.make(flow.segBlockAt(s), at: table.successor(at), seg: s), scope: ClaimScope.always, span: ir.spanAt(f, k: at), subject: "behind a read of a parameter or of what a clause names, or where an operation is read past a fact about its operands")
 		edge(s, holds) gives edgeStart(f, flow: flow, s: s, holds: holds)
 	end 'place'
 end 'startOf'
 
 function resultStart(f ir.IrFunction, flow ir.Flow, reg ir.Reg, at Count) returns ClaimStart
 	let seg = flow.defs.segAt(ir.regIndex(reg))
-	return ClaimStart.make(ClaimPosition.make(flow.segBlockAt(seg), at: table.successor(at), seg: seg), cond: ir.noReg, holds: false, span: ir.spanAt(f, k: at), subject: "of the result of {ir.opcodeName(f.instrAt(at).op)}")
+	return ClaimStart.make(ClaimPosition.make(flow.segBlockAt(seg), at: table.successor(at), seg: seg), scope: ClaimScope.always, span: ir.spanAt(f, k: at), subject: "of the result of {ir.opcodeName(f.instrAt(at).op)}")
 end 'resultStart'
 
 // edgeStart is the start of a claim of an edge: the end of the branch's block, ahead of the words its way out gives back.
 function edgeStart(f ir.IrFunction, flow ir.Flow, s Count, holds bool) returns ClaimStart
 	let block = flow.segBlockAt(s)
-	return ClaimStart.make(ClaimPosition.make(block, at: ir.firstGiven(f, b: block), seg: s), cond: ir.branchCond(f.blockAt(block).term), holds: holds, span: f.blockAt(block).term.span, subject: "on an edge of a branch")
+	return ClaimStart.make(ClaimPosition.make(block, at: ir.firstGiven(f, b: block), seg: s), scope: ClaimScope.edge(ir.branchCond(f.blockAt(block).term), holds: holds), span: f.blockAt(block).term.span, subject: "on an edge of a branch")
 end 'edgeStart'
 
 // ClaimableAs is what a test can ask of the word of a register.
@@ -210,7 +217,7 @@ function setsOf(f ir.IrFunction, claim Claim) returns ClaimedSets
 	// A set that lies on one side of the sign bit is the same words read either way, which one test holds.
 	let same = (low < 0) == (high < 0) and least == ir.bitsOfWord(low) and most == ir.bitsOfWord(high)
 	if (least > 0 or most < ir.allBits) and not same then sets.push(ClaimedSet.unsignedRange(least, last: most))
-	if claim.bound.stands and claimableAs(f.formAt(claim.bound.other)) == ClaimableAs.number then sets.push(ClaimedSet.below(claim.bound.other, slack: ir.bitsOfWord(claim.bound.slack)))
+	if claim.bound.stands() and claimableAs(f.formAt(claim.bound.other())) == ClaimableAs.number then sets.push(ClaimedSet.below(claim.bound.other(), slack: ir.bitsOfWord(claim.bound.slack)))
 	return sets
 end 'setsOf'
 

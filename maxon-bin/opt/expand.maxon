@@ -160,27 +160,29 @@ type Rewriting
 	end 'finish'
 end 'Rewriting'
 
+union PendingAddress
+	idle
+	waiting(dst ir.Reg)
+end 'PendingAddress'
+
 // Expander is the state of the expansion, kept from one function to the next so that its arrays keep their capacity: how
 // many times each register is read, the operands of one operation, and the rewrite.
 export type Expander
 	var reads as Array with Count
 	var operands as ir.RegList
 	var rw as Rewriting
-	// pending is whether the address of an element waits for the instruction after it in its block, which may read it
-	// (expandOne): the address that the old instruction pendingAt, a call of the entry pendingSymbol whose arguments start
-	// at pendingArgs, gives to pendingDst.
-	var pending as bool
+	// A pending address can fuse only with the next instruction in its own block.
+	var pending as PendingAddress
 	var pendingAt as Count
 	var pendingSymbol as ir.Rt
 	var pendingStride as Count
 	var pendingArgs as Count
-	var pendingDst as ir.Reg
 	// elementBytes is, by register of a function that finds an element by its bytes, what a constant says they are, and 0 for any other
 	// register.
 	var elementBytes as Array with Count
 
 	export static function new() returns Expander
-		return Expander{reads: Array.create(0), operands: ir.RegList.create(0), rw: Rewriting.new(), pending: false, pendingAt: 0, pendingSymbol: ir.Rt.rtArrayElem, pendingStride: 0, pendingArgs: 0, pendingDst: ir.noReg, elementBytes: Array.create(0)}
+		return Expander{reads: Array.create(0), operands: ir.RegList.create(0), rw: Rewriting.new(), pending: PendingAddress.idle, pendingAt: 0, pendingSymbol: ir.Rt.rtArrayElem, pendingStride: 0, pendingArgs: 0, elementBytes: Array.create(0)}
 	end 'new'
 
 	// expandFunction expands the calls of f and of the bodies of its closures and behaviours, and says whether there was one.
@@ -196,7 +198,7 @@ export type Expander
 		for x in old.drain() 'instrs'
 			if rw.walk.endsAt(f, k: rw.k) then self.flush(f)
 			if let read = try self.fused(f, next: x) 'read'
-				pending = false
+				pending = PendingAddress.idle
 				rw.reach(f, x: x)
 				f.instrs.push(read)
 				let at = pendingAt
@@ -245,12 +247,11 @@ export type Expander
 		rw.spanned(f, at: k)
 		let stride = self.strideOf(f, x: x)
 		if not last and (try reads.get(ir.regIndex(x.dst)) otherwise panic("reads: index out of range")) == 1 'wait'
-			pending = true
+			pending = PendingAddress.waiting(x.dst)
 			pendingAt = k
 			pendingSymbol = symbol
 			pendingStride = stride
 			pendingArgs = start
-			pendingDst = x.dst
 			return false
 		end 'wait'
 		f.instrs.push(elementAddress(f, symbol: symbol, stride: stride, start: start, dst: x.dst))
@@ -272,7 +273,11 @@ export type Expander
 
 	// fused is the read of the element whose address waits, where next is the load of it.
 	function fused(f ir.IrFunction, next ir.Instr) returns ir.Instr throws Miss
-		if not pending then throw Miss.notFound
+		var pendingDst as ir.Reg
+		match pending 'address'
+			idle then throw Miss.notFound
+			waiting(dst) then pendingDst = dst
+		end 'address'
 		let symbol = pendingSymbol
 		let src = f.argAt(pendingArgs)
 		let index = f.argAt(table.successor(pendingArgs))
@@ -289,9 +294,11 @@ export type Expander
 
 	// flush writes the address of an element that waits for an instruction its block does not have.
 	function flush(mutates self, mutates f ir.IrFunction)
-		if not pending then return
-		pending = false
-		f.instrs.push(elementAddress(f, symbol: pendingSymbol, stride: pendingStride, start: pendingArgs, dst: pendingDst))
+		match pending 'address'
+			idle then return
+			waiting(dst) then f.instrs.push(elementAddress(f, symbol: pendingSymbol, stride: pendingStride, start: pendingArgs, dst: dst))
+		end 'address'
+		pending = PendingAddress.idle
 		let at = pendingAt
 		rw.spanned(f, at: at)
 	end 'flush'
@@ -323,7 +330,7 @@ export type Expander
 	// expandable is whether x is a call of f that the expansion replaces: of an entry that reads a length, or an element whose value
 	// the call gives. A call whose value nothing reads, as a trap block's, stays.
 	function expandable(f ir.IrFunction, x ir.Instr) returns bool
-		if x.op != ir.Opcode.opCallRuntime or x.dst == ir.noReg then return false
+		if x.op != ir.Opcode.opCallRuntime or not ir.hasResult(x) then return false
 		let symbol = ir.callRuntimeSymbol(x)
 		return readsLength(symbol) or readsElement(symbol) or self.bytesFound(f, x: x) != 0
 	end 'expandable'

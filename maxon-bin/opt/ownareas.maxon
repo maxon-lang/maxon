@@ -16,26 +16,23 @@
 
 // inOwnArea is whether spot lies in an area of f's own.
 function inOwnArea(f ir.IrFunction, defs ir.Defs, spot Spot) returns bool
-	if spot.inSlot then return false
-	return definedBy(f, defs: defs, r: spot.root, op: ir.Opcode.opFrameArea) or inResultArea(f, defs: defs, spot: spot)
-end 'inOwnArea'
-
-// inResultArea is whether spot lies in the area that the caller of f passes for its result, which a function that lends its
-// result may have been given before.
-function inResultArea(f ir.IrFunction, defs ir.Defs, spot Spot) returns bool
-	if f.lendsResult or not definedBy(f, defs: defs, r: spot.root, op: ir.Opcode.opLoadParam) then return false
+	let root = try spot.root.register() otherwise return false
+	if definedBy(f, defs: defs, r: root, op: ir.Opcode.opFrameArea) then return true
+	// A function that lends its result may have been given the caller's area before.
+	if f.lendsResult or not definedBy(f, defs: defs, r: root, op: ir.Opcode.opLoadParam) then return false
 	let word = try f.resultArea() otherwise return false
-	return ir.loadParamParam(f.instrAt(defOf(defs, r: spot.root))) == word
-end 'inResultArea'
+	return ir.loadParamParam(f.instrAt(defOf(defs, r: root))) == word
+end 'inOwnArea'
 
 // outsideArea is whether other, a spot or what lies at the address that it says, is outside the area of f's own that area lies in.
 function outsideArea(f ir.IrFunction, defs ir.Defs, area Spot, other Spot) returns bool
-	if other.inSlot then return true
+	let root = try other.root.register() otherwise return true
 	if area.onRootOf(f, defs: defs, other: other) then return false
-	let op = definingOp(f, defs: defs, r: other.root)
+	let op = definingOp(f, defs: defs, r: root)
 	if op == ir.Opcode.opLoadParam or op == ir.Opcode.opAlloc then return true
 	if op != ir.Opcode.opFrameArea then return false
-	return not definedBy(f, defs: defs, r: area.root, op: op) or not shareFrameBox(f.instrAt(defOf(defs, r: area.root)), b: f.instrAt(defOf(defs, r: other.root)))
+	let base = try area.root.register() otherwise panic("opt: a frame area in a slot")
+	return not definedBy(f, defs: defs, r: base, op: op) or not shareFrameBox(f.instrAt(defOf(defs, r: base)), b: f.instrAt(defOf(defs, r: root)))
 end 'outsideArea'
 
 // shareFrameBox is whether a and b, two FrameAreas, lie over one frame box, as those of one variable do.

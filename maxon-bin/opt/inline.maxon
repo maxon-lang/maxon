@@ -638,7 +638,7 @@ function lendsBuffer(f ir.IrFunction) returns bool
 		reads.clear()
 		ir.instrReads(f, x: x, out: reads)
 		for r in reads 'reads'
-			if r != ir.noReg and table.itemAt(areas, at: ir.regIndex(r)) then return true
+			if table.itemAt(areas, at: ir.regIndex(r)) then return true
 		end 'reads'
 	end 'instrs'
 	return false
@@ -796,8 +796,8 @@ export type Inliner
 		ir.countReads(f, counts: reads, scratch: scratch)
 		table.resetCounts(defAt, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'defs'
-			let dst = f.instrAt(k).dst
-			if dst != ir.noReg then table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
+			let x = f.instrAt(k)
+			if ir.hasResult(x) then table.setItemAt(defAt, at: ir.regIndex(x.dst), value: table.successor(k))
 		end 'defs'
 		editor.begin(f)
 		var next = 0 as Count
@@ -825,14 +825,14 @@ export type Inliner
 	// is the only way in. span is the call's, whose site the copy is.
 	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
 		self.noteIgnored(f, call: call, callee: callee)
-		var names = splicer.open(f, call: call, callee: callee, span: span)
-		let entry = splicer.enterCopy(f, callee: callee, names: names, pieces: callee.blocks.count(), span: span)
+		splicer.open(f, call: call, callee: callee, span: span)
+		let (entry, names) = splicer.enterCopy(f, call: call, callee: callee, pieces: callee.blocks.count(), span: span)
 		var blocks = ir.BlockIDList.create(0)
 		for j in 0 upto callee.blocks.count() 'blocks'
 			blocks.push(ir.blockOf(try entry + j otherwise panic("opt: a function with more blocks than memory")))
 		end 'blocks'
 		let base = splicer.added.count()
-		let at = splicer.relocate(f, callee: callee, names: names, blocks: blocks)
+		let at = splicer.relocate(f, callee: callee, registers: names, blocks: blocks)
 		for j in 0 upto callee.blocks.count() 'copy'
 			splicer.startCopied(f, callee: callee, j: j, at: at, index: base + j)
 			splicer.copyBlock(callee, j: j, at: at)
@@ -1203,7 +1203,7 @@ function returnsCallResult(f ir.IrFunction, b Count, call Count) returns bool
 	for k in table.successor(call) upto block.endAt 'rest'
 		if opAt(f, k: k) != ir.Opcode.opConst then return false
 	end 'rest'
-	return x.dst == ir.noReg or ir.retValue(block.term) == x.dst
+	return not ir.hasResult(x) or ir.retValue(block.term) == x.dst
 end 'returnsCallResult'
 
 // loopsInside is whether a cycle of blocks of f is real: a function that mayLoop may only have a join numbered before its arms.
@@ -1292,10 +1292,10 @@ end 'callArg'
 // BoxSlots holds it to, so that the copy is made only where the slots follow: every definition in it is fresh (an
 // allocation, or a call of a callee that returnsFresh, which a copy makes one), and it does not interfere.
 function unboxesResult(mutates plan InlinePlan, mutates joins BoxJoins, f ir.IrFunction, k Count, callee ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
-	let result = f.instrAt(k).dst
-	if result == ir.noReg or not returnsFresh(callee) then return false
+	let call = f.instrAt(k)
+	if not ir.hasResult(call) or not returnsFresh(callee) then return false
 	if not plan.readsFound then findResultReads(plan, joins: joins, f: f, own: own, ownFns: ownFns, named: named)
-	let c = joins.classOf(ir.regIndex(result))
+	let c = joins.classOf(ir.regIndex(call.dst))
 	if not joins.allFresh(c) or joins.interferes(c) then return false
 	let state = table.itemAt(plan.classState, at: c)
 	if state == readByCopy then plan.unboxesNext = true
@@ -1387,7 +1387,7 @@ end 'findResultReads'
 
 // makesFresh is whether x, an instruction of f, is a call of a function that returnsFresh, which a copy makes an allocation.
 function makesFresh(mutates plan InlinePlan, f ir.IrFunction, x ir.Instr, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
-	if x.dst == ir.noReg then return false
+	if not ir.hasResult(x) then return false
 	let (kind, list, place) = findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
 	if kind == InlineKind.neither then return false
 	return returnsFresh(inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: x)))

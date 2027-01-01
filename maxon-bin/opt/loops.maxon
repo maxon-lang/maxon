@@ -9,16 +9,39 @@
 // noClobber is a segment's lastClobber when no instruction of it may write memory.
 let noClobber = 0 as Count
 
-// What a loop's clobbers are, for the reads of the place of a box (motion.maxon, boxWritePlace): none, only writes of the
-// box held at one place and of that place by an OwnAt, the place holding the array itself or a tagged word of it, or any
-// others. A place written both ways counts as any others.
-let noBoxWrites = 0 as Count
+// A place written both directly and through a tagged word counts as mixed.
+union BoxWrites implements Cloneable
+	none
+	atPlace(place ir.Reg, tagged bool)
+	mixed
 
-let oneBoxPlace = 1 as Count
+	static function write(f ir.IrFunction, defs ir.Defs, k Count, own bool) returns Self
+		let reached = try (k if own else boxGiver(f, defs: defs, x: f.instrAt(k))) otherwise return Self.mixed
+		let through = f.instrAt(reached)
+		let r = try reachedPlace(through) otherwise return Self.mixed
+		return Self.atPlace(r, tagged: reachesTaggedWord(through))
+	end 'write'
 
-let oneTaggedPlace = 2 as Count
+	function single() returns (ir.Reg, bool) throws Miss
+		match self 'place'
+			none or
+			mixed then throw Miss.notFound
+			atPlace(place, tagged) then return (place, tagged)
+		end 'place'
+	end 'single'
 
-let otherWrites = 3 as Count
+	function widened(f ir.IrFunction, defs ir.Defs, more BoxWrites) returns Self throws Miss
+		match self 'before'
+			none then return more.clone()
+			mixed then throw Miss.notFound
+			atPlace(_, _) then break
+		end 'before'
+		let (place, tagged) = try self.single() otherwise panic("opt: expected a single box write")
+		let (at, form) = try more.single() otherwise return Self.mixed
+		if tagged == form and samePlace(f, defs: defs, a: place, b: at) then throw Miss.notFound
+		return Self.mixed
+	end 'widened'
+end 'BoxWrites'
 
 // mostLoopStores is how many plain stores of one loop a read is held against: a loop with more may write whatever a read reads.
 let mostLoopStores = 8 as Count
@@ -39,10 +62,8 @@ export type LoopFacts
 	export var lastOutside as Array with Count
 	// calls is whether each loop holds an instruction that makes a call.
 	export var calls as Array with bool
-	// By loop: whether its clobbers are none, all box writes through one place (boxPlace) of one form, or any others.
-	var boxState as Array with Count
-	var boxPlace as ir.RegList
-	// owns is whether each loop holds an OwnAt, which may store a new array in the place boxPlace says.
+	var boxWrites as Array with BoxWrites
+	// An OwnAt may replace the array held at the place.
 	var owns as Array with bool
 	// untold is whether each loop holds a clobber other than a plain store, or more plain stores than mostLoopStores. Of any other loop,
 	// storeFirst is the link plus 1 of one of its plain stores, or noChain: storeAt is the store of a link, and storeNext the link plus 1
@@ -60,7 +81,7 @@ export type LoopFacts
 	var pairTo as Array with Count
 
 	export static function new(reach DropReach = DropReach.endsNone) returns LoopFacts
-		return LoopFacts{reach: reach, loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), calls: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), untold: Array.create(0), storeCount: Array.create(0), storeFirst: Array.create(0), storeNext: Array.create(0), storeAt: Array.create(0), own: SelfStores.new(), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
+		return LoopFacts{reach: reach, loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), calls: Array.create(0), boxWrites: Array.create(0), owns: Array.create(0), untold: Array.create(0), storeCount: Array.create(0), storeFirst: Array.create(0), storeNext: Array.create(0), storeAt: Array.create(0), own: SelfStores.new(), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
 	end 'new'
 
 	// find finds the facts of f, whose flow is built.
@@ -79,7 +100,6 @@ export type LoopFacts
 		table.resetCounts(lastOutside, n: segs)
 		ir.resetFlags(clobbersOutside, n: loops.loopCount())
 		ir.resetFlags(calls, n: loops.loopCount())
-		table.resetCounts(boxState, n: loops.loopCount())
 		ir.resetFlags(owns, n: loops.loopCount())
 		ir.resetFlags(untold, n: loops.loopCount())
 		table.resetCounts(storeCount, n: loops.loopCount())
@@ -87,13 +107,12 @@ export type LoopFacts
 		storeNext.clear()
 		storeAt.clear()
 		own.find(f, defs: flow.defs)
-		boxPlace.clear()
+		boxWrites.clear()
 		for _ in 0 upto loops.loopCount() 'places'
-			boxPlace.push(ir.noReg)
+			boxWrites.push(BoxWrites.none)
 		end 'places'
 		for s in 0 upto segs 'segs'
-			var state = noBoxWrites
-			var place = ir.noReg
+			var state = BoxWrites.none
 			var owned = false
 			var hasCall = false
 			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
@@ -101,28 +120,23 @@ export type LoopFacts
 				if changesReads(f.instrAt(k), reach: reach) 'clobber'
 					let isOwn = f.instrAt(k).op == ir.Opcode.opOwnAt
 					if isOwn then owned = true
-					// reached is the instruction that says how x reaches its array: itself, or what gave it its box.
-					var at = ir.noReg
-					var wrote = otherWrites
-					if let reached = try (k if isOwn else boxGiver(f, defs: flow.defs, x: f.instrAt(k))) 'box'
-						let through = f.instrAt(reached)
-						at = reachedPlace(through)
-						if at != ir.noReg then wrote = oneTaggedPlace if reachesTaggedWord(through) else oneBoxPlace
-					end 'box'
-					let before = state
-					state = mergedWrites(f, defs: flow.defs, state: before, place: place, wrote: wrote, at: at)
-					if before == noBoxWrites then place = at
+					let wrote = BoxWrites.write(f, defs: flow.defs, k: k, own: isOwn)
+					if let wider = try state.widened(f, defs: flow.defs, more: wrote) 'change'
+						state = wider
+					end 'change'
 					self.noteWrite(k, plain: plainStore(f.instrAt(k)), s: s)
 					try lastClobber.set(s, value: table.successor(k)) otherwise panic("lastClobber: index out of range")
 					if not storesElement(f, defs: flow.defs, x: f.instrAt(k)) then try lastOutside.set(s, value: table.successor(k)) otherwise panic("lastOutside: index out of range")
 				end 'clobber'
 			end 'instrs'
 			if flow.graph.reachedAt(s) 'marks'
-				if (try lastClobber.get(s) otherwise panic("lastClobber: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbers)
+				if table.itemAt(lastClobber, at: s) != noClobber 'writes'
+					markLoops(loops, s: s, marks: clobbers)
+					self.markPlaces(f, defs: flow.defs, s: s, state: state)
+				end 'writes'
 				if (try lastOutside.get(s) otherwise panic("lastOutside: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbersOutside)
 				if hasCall then markLoops(loops, s: s, marks: calls)
 				if owned then markLoops(loops, s: s, marks: owns)
-				if state != noBoxWrites then self.markPlaces(f, defs: flow.defs, s: s, state: state, place: place)
 			end 'marks'
 		end 'segs'
 		self.listMembers(flow)
@@ -164,17 +178,13 @@ export type LoopFacts
 		members.build(pairFrom, targets: pairTo, nodes: loops.loopCount())
 	end 'listMembers'
 
-	// markPlaces merges what segment s writes, state and the place of the box it writes, into each loop that holds it.
-	function markPlaces(mutates self, f ir.IrFunction, defs ir.Defs, s Count, state Count, place ir.Reg)
+	function markPlaces(mutates self, f ir.IrFunction, defs ir.Defs, s Count, state BoxWrites)
 		var l = loops.loopOfAt(s)
 		while l != ir.noLoop 'up'
 			let at = l as Count
-			let before = table.itemAt(boxState, at: at)
-			let merged = mergedWrites(f, defs: defs, state: before, place: table.itemAt(boxPlace, at: at), wrote: state, at: place)
 			// The enclosing loops already include every write represented by this state.
-			if merged == before then return
-			table.setItemAt(boxState, at: at, value: merged)
-			if before == noBoxWrites then try boxPlace.set(at, value: place) otherwise panic("boxPlace: index out of range")
+			let wider = try table.itemAt(boxWrites, at: at).widened(f, defs: defs, more: state) otherwise return
+			table.setItemAt(boxWrites, at: at, value: wider)
 			l = loops.parentAt(at)
 		end 'up'
 	end 'markPlaces'
@@ -222,9 +232,13 @@ export type LoopFacts
 	// clobbersFor is whether loop l holds an instruction that may write what x, a read of f, reads. defs is where f defines
 	// each register.
 	export function clobbersFor(l Count, f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool
-		let state = table.itemAt(boxState, at: l)
-		if x.op == ir.Opcode.opLoadAt and (state == oneBoxPlace or state == oneTaggedPlace) and not table.itemAt(owns, at: l) and samePlace(f, defs: defs, a: ir.loadAtAddr(x), b: table.itemAt(boxPlace, at: l)) 'place'
-			return false
+		if x.op == ir.Opcode.opLoadAt and not table.itemAt(owns, at: l) 'place'
+			let same = match table.itemAt(boxWrites, at: l) 'writes'
+				atPlace(place, _) gives samePlace(f, defs: defs, a: ir.loadAtAddr(x), b: place)
+				none or
+				mixed gives false
+			end 'writes'
+			if same then return false
 		end 'place'
 		let writes = self.clobbersOutsideAt(l) if readsBeyondElements(f, defs: defs, x: x) else try clobbers.get(l) otherwise panic("clobbers: index out of range")
 		if not writes then return false
@@ -245,12 +259,11 @@ export type LoopFacts
 		return false
 	end 'writesInto'
 
-	// ownedPlaceOf is the place of what loop l pushes to, an array or, where tagged, a tagged word of one, where all that l
-	// writes is the arrays of that place and the place itself, by an OwnAt; or noReg.
-	function ownedPlaceOf(l Count, tagged bool) returns ir.Reg
-		let wanted = oneTaggedPlace if tagged else oneBoxPlace
-		if not table.itemAt(owns, at: l) or table.itemAt(boxState, at: l) != wanted then return ir.noReg
-		return table.itemAt(boxPlace, at: l)
+	function ownedPlaceOf(l Count, tagged bool) returns ir.Reg throws Miss
+		if not table.itemAt(owns, at: l) then throw Miss.notFound
+		let (place, form) = try table.itemAt(boxWrites, at: l).single()
+		if form != tagged then throw Miss.notFound
+		return place
 	end 'ownedPlaceOf'
 
 	function clobbersOutsideAt(at Count) returns borrowed bool
@@ -265,13 +278,6 @@ export type LoopFacts
 		return try lastOutside.get(at) otherwise panic("LoopFacts.lastOutside: an index past the end")
 	end 'lastOutsideAt'
 end 'LoopFacts'
-
-// mergedWrites is what writes of the state at place, and then of the state wrote at at, are together.
-function mergedWrites(f ir.IrFunction, defs ir.Defs, state Count, place ir.Reg, wrote Count, at ir.Reg) returns Count
-	if state == noBoxWrites then return wrote
-	if state != wrote or state == otherWrites or not samePlace(f, defs: defs, a: place, b: at) then return otherWrites
-	return state
-end 'mergedWrites'
 
 // markLoops marks in marks every loop of loops that holds the segment s. Marking a loop marks the loops around it, so the
 // walk up stops at the first loop marked already.

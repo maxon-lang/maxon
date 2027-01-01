@@ -329,6 +329,11 @@ type IntervalEnd
 	end 'make'
 end 'IntervalEnd'
 
+union CarryingParameter
+	unseen
+	found(r ir.Reg)
+end 'CarryingParameter'
+
 extension ChoiceFacts
 	// intervalEnd follows chosen, a parameter of a block of loop, by the edges of the loop to the one parameter of its header
 	// that takes it. It reads the graph that waitsForItself built.
@@ -336,15 +341,18 @@ extension ChoiceFacts
 		let head = self.header(loop)
 		var holding = ir.RegList.create(0)
 		holding.push(chosen)
-		var carried = ir.noReg
+		var carried = CarryingParameter.unseen
 		var next = 0 as Count
 		while next < holding.count() 'follow'
 			let r = holding.get(next)
 			next = table.successor(next)
 			let (block, _) = try given.parameterOf(r) otherwise panic("opt: an end that is no block's parameter")
 			if block == head 'header'
-				if carried != ir.noReg and carried != r then throw Miss.notFound
-				carried = r
+				// A parameter enters holding only once, so a second header parameter is distinct.
+				match carried 'unique'
+					unseen then carried = CarryingParameter.found(r)
+					found(_) then throw Miss.notFound
+				end 'unique'
 				continue 'follow'
 			end 'header'
 			let node = ir.regIndex(r)
@@ -355,8 +363,10 @@ extension ChoiceFacts
 				if not holding.contains(param) then holding.push(param)
 			end 'ways'
 		end 'follow'
-		if carried == ir.noReg then throw Miss.notFound
-		return IntervalEnd.make(carried, holding: holding)
+		match carried 'seen'
+			unseen then throw Miss.notFound
+			found(r) then return IntervalEnd.make(r, holding: holding)
+		end 'seen'
 	end 'intervalEnd'
 
 	// keeps is whether r holds what carried, a parameter of a loop's header, holds in the same iteration: carried itself, or a

@@ -69,7 +69,7 @@ type ReadChecks
 	function findOutsideHeap(mutates self, f ir.IrFunction)
 		ir.resetFlags(outsideHeap, n: f.regs.count())
 		for x in f.instrs 'instrs'
-			if x.dst == ir.noReg then continue 'instrs'
+			if not ir.hasResult(x) then continue 'instrs'
 			let outside = x.op == ir.Opcode.opSlotAddr or x.op == ir.Opcode.opFrameArea or x.op == ir.Opcode.opFrameBox or x.op == ir.Opcode.opFrameCopy or x.op == ir.Opcode.opFrameClosure or x.op == ir.Opcode.opGlobalAddr or x.op == ir.Opcode.opDatum or x.op == ir.Opcode.opFuncValue or x.op == ir.Opcode.opBodyValue or x.op == ir.Opcode.opStr or (x.op == ir.Opcode.opFieldAddr and self.isOutsideHeap(ir.fieldAddrObj(x))) or (x.op == ir.Opcode.opElemAddrAt and self.isOutsideHeap(ir.elemAddrAtData(x))) or (x.op == ir.Opcode.opStrBytes and self.isOutsideHeap(ir.strBytesSrc(x)))
 			if outside then table.setItemAt(outsideHeap, at: ir.regIndex(x.dst), value: true)
 		end 'instrs'
@@ -93,19 +93,20 @@ type ReadChecks
 	// testedRead is what x reads of memory that may be the heap's: none where its address is one of no heap.
 	function testedRead(f ir.IrFunction, x ir.Instr) returns HeapRead
 		let read = heapRead(f, x: x)
-		let base = match read 'read'
-			none gives ir.noReg
-			loaded(address, _) gives addressBase(address)
-			ahead(address, _) gives addressBase(address)
+		var base as ir.Reg
+		match read 'read'
+			none then return HeapRead.none
+			loaded(address, _) then base = addressBase(address)
+			ahead(address, _) then base = addressBase(address)
 		end 'read'
-		if base == ir.noReg or self.isOutsideHeap(base) then return HeapRead.none
+		if self.isOutsideHeap(base) then return HeapRead.none
 		return read
 	end 'testedRead'
 
 	// testResult writes x, an instruction whose result holds what it read at address, and the check of it.
 	function testResult(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, address ReadAddress, width ir.RawWidth, consumes place String)
+		if not ir.hasResult(x) then panic("opt: in {ir.panicName(f)}, a read that the sanitizer tests gives its value to no register")
 		let value = x.dst
-		if value == ir.noReg then panic("opt: in {ir.panicName(f)}, a read that the sanitizer tests gives its value to no register")
 		f.instrs.push(x)
 		self.testValue(f, value: value, address: address, width: width, place: place)
 	end 'testResult'
@@ -393,7 +394,7 @@ end 'heapRead'
 // entry that reads an element and keeps none is a call of its unit.
 function runtimeRead(f ir.IrFunction, x ir.Instr) returns HeapRead
 	let symbol = ir.callRuntimeSymbol(x)
-	let kept = x.dst != ir.noReg
+	let kept = ir.hasResult(x)
 	let element = ir.readsElementInPlace(symbol)
 	// A call that keeps no element is not written in place: it is a call of the entry's routine.
 	if not ir.writtenInPlace(symbol) or symbol == ir.Rt.rtStrLen or (element and not kept) then return HeapRead.none

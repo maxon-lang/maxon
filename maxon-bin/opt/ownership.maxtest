@@ -12,14 +12,11 @@ let secondParam = 2 as table.ArgSet
 type OwnedFn
 	var fn as ir.BpFn
 	var ty as ir.Index
-	// lent is the box whose field reading read, and old what it read.
-	var lent as ir.Reg
-	var old as ir.Reg
 
 	static function of(consumes fn ir.BpFn) returns OwnedFn
 		var built = fn
 		let ty = built.b.typed(ast.noType)
-		return OwnedFn{fn: built, ty: ty, lent: ir.noReg, old: ir.noReg}
+		return OwnedFn{fn: built, ty: ty}
 	end 'of'
 
 	static function main(mutates p ast.Project) returns OwnedFn
@@ -36,13 +33,11 @@ type OwnedFn
 		return OwnedFn.of(ir.BpFn.of(b, decl: decl))
 	end 'taking'
 
-	// owning is a function of one parameter, which it owns and whose first block loads it, of kind, into old.
-	static function owning(mutates p ast.Project, kind ir.IrKind) returns OwnedFn
+	static function owning(mutates p ast.Project, kind ir.IrKind) returns (OwnedFn, ir.Reg)
 		var b = OwnedFn.taking(p, conv: ast.Convention.convConsumes)
 		let start = b.block()
 		let given = b.loaded(start, kind: kind)
-		b.old = given
-		return b
+		return (b, given)
 	end 'owning'
 
 	// body is a body of the function decl with a name of its own.
@@ -51,14 +46,12 @@ type OwnedFn
 	end 'body'
 
 	// reading is a function whose first block reads the field of the box lent to it, as fieldOf does.
-	static function reading(mutates p ast.Project, moved bool) returns OwnedFn
+	static function reading(mutates p ast.Project, moved bool) returns (OwnedFn, ir.Reg, ir.Reg)
 		var b = OwnedFn.taking(p, conv: ast.Convention.convMutates)
 		let start = b.block()
 		let holder = b.loaded(start, kind: ir.IrKind.kindManaged)
 		let read = b.fieldOf(start, holder: holder, moved: moved)
-		b.lent = holder
-		b.old = read
-		return b
+		return (b, holder, read)
 	end 'reading'
 
 	function block(mutates self) returns ir.BlockID
@@ -164,20 +157,18 @@ type OwnedFn
 	end 'slotLoop'
 
 	// fillLent stores a new value in the field that reading read.
-	function fillLent(mutates self, block ir.BlockID)
+	function fillLent(mutates self, block ir.BlockID, lent ir.Reg)
 		let next = self.made(block)
 		self.emit(block, x: ir.newStoreField(lent, offset: 0, src: next, borrow: false, place: managedAt()))
 	end 'fillLent'
 
-	// call is a call of target with args, whose result is dst and whose error is err, ir.noReg for either it has not.
-	function call(mutates self, block ir.BlockID, target ast.FuncID, args ir.RegList, dst ir.Reg = ir.noReg, err ir.Reg = ir.noReg)
-		let x = fn.b.call(dst, target: target, args: args, area: ir.noReg, err: err, sig: ir.FloatSignature.words())
+	function call(mutates self, block ir.BlockID, target ast.FuncID, args ir.RegList, dst CallReceiver = CallReceiver.omitted, err CallReceiver = CallReceiver.omitted)
+		let x = fn.b.call(try dst.received() otherwise ir.noReg, target: target, args: args, area: ir.noReg, err: try err.received() otherwise ir.noReg, sig: ir.FloatSignature.words())
 		self.emit(block, x: x)
 	end 'call'
 
-	// entry is a call of the runtime's entry symbol with args, whose result is dst, or ir.noReg for none.
-	function entry(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, dst ir.Reg = ir.noReg)
-		let x = fn.b.callRuntime(dst, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
+	function entry(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, dst CallReceiver = CallReceiver.omitted)
+		let x = fn.b.callRuntime(try dst.received() otherwise ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
 		self.emit(block, x: x)
 	end 'entry'
 
@@ -254,17 +245,17 @@ type OwnedFn
 	// got is what a call of a runtime entry gives, held as kind.
 	function got(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, kind ir.IrKind) returns ir.Reg
 		let result = self.reg(kind)
-		self.entry(block, symbol: symbol, args: args, dst: result)
+		self.entry(block, symbol: symbol, args: args, dst: CallReceiver.register(result))
 		return result
 	end 'got'
 
 	// parts ends the first block of a function that owns a String (owning) in a branch on asked, a test of that String: the
 	// false way is b1, where the String is dropped if drops, and the true way b2, and both return.
-	function parts(mutates self, asked ir.Reg, drops bool)
+	function parts(mutates self, asked ir.Reg, old ir.Reg, drops bool)
 		let other = self.block()
 		let told = self.block()
 		self.fn.b.terminate(ir.blockOf(0), t: ir.newBranch(asked, ifTrue: told, ifFalse: other))
-		if drops then self.drop(other, r: self.old)
+		if drops then self.drop(other, r: old)
 		self.ret(other)
 		self.ret(told)
 	end 'parts'
@@ -472,47 +463,49 @@ type Straight
 		var b = OwnedFn.taking(p, conv: conv)
 		let block = b.block()
 		let slot = b.slot()
-		var held = ir.noReg
-		var made = ir.noReg
-		var at = ir.noReg
+		var held = TakingWord.unset
+		var made = TakingWord.unset
+		var at = TakingWord.unset
 		for i in 0 upto steps.count() 'steps'
 			let step = stepNamed(steps.get(i))
-			var given = self.given(b, step: step)
-			if step == Step.make then made = given
+			let given = self.given(b, step: step)
+			if step == Step.make then made = TakingWord.defined(given.read())
 			match step 'step'
-				make then b.emit(block, x: ir.newAlloc(given, bytes: boxBytes, ty: b.ty, drop: 0))
-				param then given = b.loaded(block, kind: ir.IrKind.kindManaged)
-				call then b.call(block, target: makes, args: noArgs(), dst: given)
-				part then b.call(block, target: lends, args: ir.regs1(held), dst: given)
-				nothing then b.emit(block, x: ir.newConst(given, value: 0))
-				tag then b.emit(block, x: ir.newTagWord(given, payload: held, key: 2))
-				area then b.area(block, dst: given)
-				drop then b.drop(block, r: held)
-				dropMade then b.drop(block, r: made)
-				store then b.store(block, slot: slot, src: held, borrow: false)
-				lend then b.store(block, slot: slot, src: held, borrow: true)
-				load then b.emit(block, x: ir.newLoadSlot(given, slot: slot))
-				move then b.emit(block, x: ir.newMoveSlot(given, slot: slot, vacant: false))
+				make then b.emit(block, x: ir.newAlloc(given.read(), bytes: boxBytes, ty: b.ty, drop: 0))
+				param then held = TakingWord.defined(b.loaded(block, kind: ir.IrKind.kindManaged))
+				call then b.call(block, target: makes, args: noArgs(), dst: CallReceiver.register(given.read()))
+				part then b.call(block, target: lends, args: ir.regs1(held.read()), dst: CallReceiver.register(given.read()))
+				nothing then b.emit(block, x: ir.newConst(given.read(), value: 0))
+				tag then b.emit(block, x: ir.newTagWord(given.read(), payload: held.read(), key: 2))
+				area then b.area(block, dst: given.read())
+				drop then b.drop(block, r: held.read())
+				dropMade then b.drop(block, r: made.read())
+				store or
+				lend then b.store(block, slot: slot, src: held.read(), borrow: step == Step.lend)
+				load then b.emit(block, x: ir.newLoadSlot(given.read(), slot: slot))
+				move then b.emit(block, x: ir.newMoveSlot(given.read(), slot: slot, vacant: false))
 				dropSlot then b.dropSlot(block, slot: slot)
-				address then at = b.address(block, slot: slot)
-				storeAt then b.emit(block, x: ir.newStoreAt(at, src: held, place: managedAt()))
-				loadAt then b.emit(block, x: ir.newLoadAt(given, addr: at, filled: false, place: managedAt()))
-				moveAt then b.emit(block, x: ir.newMoveAt(given, addr: at, place: managedAt()))
-				dropAt then b.emit(block, x: ir.newDropAt(at, ty: b.ty))
-				take then b.call(block, target: takes, args: ir.regs1(held))
-				look then b.call(block, target: looks, args: ir.regs1(held))
-				change then b.call(block, target: changes, args: ir.regs1(held))
-				lookAt then b.call(block, target: looks, args: ir.regs1(at))
-				changeAt then b.call(block, target: changes, args: ir.regs1(at))
+				address then at = TakingWord.defined(b.address(block, slot: slot))
+				storeAt then b.emit(block, x: ir.newStoreAt(at.read(), src: held.read(), place: managedAt()))
+				loadAt then b.emit(block, x: ir.newLoadAt(given.read(), addr: at.read(), filled: false, place: managedAt()))
+				moveAt then b.emit(block, x: ir.newMoveAt(given.read(), addr: at.read(), place: managedAt()))
+				dropAt then b.emit(block, x: ir.newDropAt(at.read(), ty: b.ty))
+				take then b.call(block, target: takes, args: ir.regs1(held.read()))
+				look or
+				lookAt then b.call(block, target: looks, args: ir.regs1(held.read() if step == Step.look else at.read()))
+				change or
+				changeAt then b.call(block, target: changes, args: ir.regs1(held.read() if step == Step.change else at.read()))
 			end 'step'
-			if given != ir.noReg then held = given
+			match given 'replace'
+				unset then break
+				defined(r) then held = TakingWord.defined(r)
+			end 'replace'
 		end 'steps'
 		b.ret(block)
 		b.breaks(p, label: label, want: want)
 	end 'build'
 
-	// given is a new register for what the step puts at hand, or ir.noReg where it leaves there what is.
-	function given(mutates b OwnedFn, step Step) returns ir.Reg
+	function given(mutates b OwnedFn, step Step) returns TakingWord
 		return match step 'step'
 			make or
 			call or
@@ -521,9 +514,9 @@ type Straight
 			load or
 			move or
 			loadAt or
-			moveAt gives b.reg(ir.IrKind.kindManaged)
-			tag gives b.reg(ir.IrKind.kindTagged)
-			area gives b.fn.b.f.newAddress()
+			moveAt gives TakingWord.defined(b.reg(ir.IrKind.kindManaged))
+			tag gives TakingWord.defined(b.reg(ir.IrKind.kindTagged))
+			area gives TakingWord.defined(b.fn.b.f.newAddress())
 			param or
 			drop or
 			dropMade or
@@ -537,7 +530,7 @@ type Straight
 			look or
 			change or
 			lookAt or
-			changeAt gives ir.noReg
+			changeAt gives TakingWord.unset
 		end 'step'
 	end 'given'
 end 'Straight'
@@ -916,7 +909,7 @@ function throwing(mutates p ast.Project, kind ir.IrKind, result bool, error bool
 	let ok = b.block()
 	let v = b.reg(ir.IrKind.kindManaged)
 	let err = b.reg(kind)
-	b.call(start, target: make, args: noArgs(), dst: v, err: err)
+	b.call(start, target: make, args: noArgs(), dst: CallReceiver.register(v), err: CallReceiver.register(err))
 	var made = ir.InstrList.create(0)
 	let word = ir.emptySlotWord(b.fn.b.f, made: made, element: err)
 	for x in made.drain() 'test'
@@ -1047,13 +1040,13 @@ end 'switched'
 test 'a niche tells the empty case of a String from the one it holds'
 	var p = ir.irProject()
 	for lost in 0 upto 2 'shapes'
-		var b = OwnedFn.owning(p, kind: ir.IrKind.kindString)
+		var (b, old) = OwnedFn.owning(p, kind: ir.IrKind.kindString)
 		let isEmpty = b.reg(ir.IrKind.kindScalar)
 		// The test of the niche has the shape of a negation, whose maker this module may call.
-		var asks = ir.newNot(isEmpty, src: b.old)
+		var asks = ir.newNot(isEmpty, src: old)
 		asks.op = ir.Opcode.opIsStrNiche
 		b.emit(ir.blockOf(0), x: asks)
-		b.parts(isEmpty, drops: lost == 0)
+		b.parts(isEmpty, old: old, drops: lost == 0)
 		if lost == 0 'kept'
 			b.keeps(p, label: "a niche")
 		end 'kept' else 'broken'
@@ -1067,14 +1060,14 @@ test 'the second word of a String, where it is one that owns nothing, tells what
 	// 8 is the word of a union held as a number and its first case, and 9 that of a String of one byte that it owns.
 	for (word, owns) in [(8 as ir.Word, false), (9 as ir.Word, true)] 'words'
 		for dropped in [true, false] 'arms'
-			var b = OwnedFn.owning(p, kind: ir.IrKind.kindString)
+			var (b, old) = OwnedFn.owning(p, kind: ir.IrKind.kindString)
 			let start = ir.blockOf(0)
 			let read = b.reg(ir.IrKind.kindScalar)
-			b.emit(start, x: ir.newStrWord(read, src: b.old))
+			b.emit(start, x: ir.newStrWord(read, src: old))
 			let marker = b.fn.konst(start, value: word)
 			let isTold = b.reg(ir.IrKind.kindScalar)
 			b.emit(start, x: ir.newCmp(isTold, op: ir.CmpOp.cmpEq, left: read, right: marker, unsigned: false))
-			b.parts(isTold, drops: dropped)
+			b.parts(isTold, old: old, drops: dropped)
 			let label = "word {word}, dropped {dropped}"
 			if dropped and not owns 'kept'
 				b.keeps(p, label: label)
@@ -1150,12 +1143,11 @@ end 'a field moved out of a box is a value of its own'
 // then stores a new value in the field. The value read is dropped after the store, and by the failing path of a checked
 // addition before it.
 function replacedField(mutates p ast.Project, moved bool) returns OwnedFn
-	var b = OwnedFn.reading(p, moved: moved)
+	var (b, holder, old) = OwnedFn.reading(p, moved: moved)
 	let start = ir.block(0)
-	let old = b.old
 	let failed = b.block()
 	b.checked(start, failed: failed)
-	b.fillLent(start)
+	b.fillLent(start, lent: holder)
 	b.drop(start, r: old)
 	b.ret(start)
 	b.drop(failed, r: old)
@@ -1174,12 +1166,11 @@ end 'the path of a check that fails before a field is replaced drops what was mo
 // droppedEarly reads the field of a box lent to the function as replacedField does, borrows an element of what it read, drops
 // that before it stores a new value in the field, and reads the element after.
 function droppedEarly(mutates p ast.Project, moved bool) returns OwnedFn
-	var b = OwnedFn.reading(p, moved: moved)
+	var (b, holder, old) = OwnedFn.reading(p, moved: moved)
 	let start = ir.block(0)
-	let old = b.old
 	let element = b.element(start, array: old, p: p)
 	b.drop(start, r: old)
-	b.fillLent(start)
+	b.fillLent(start, lent: holder)
 	let word = b.reg(ir.IrKind.kindScalar)
 	b.emit(start, x: ir.newLoadField(word, obj: element, offset: 0, place: ir.rawAccess()))
 	b.ret(start)
@@ -1276,16 +1267,17 @@ end 'Awaited'
 
 // awaiting waits for the promise it is given and takes what it gives, as an await does, before it asks whether it failed.
 function awaiting(mutates p ast.Project, does Awaited) returns OwnedFn
-	var b = OwnedFn.owning(p, kind: ir.IrKind.kindManaged)
+	var (b, promise) = OwnedFn.owning(p, kind: ir.IrKind.kindManaged)
 	let start = ir.blockOf(0)
 	let fails = b.block()
 	let returned = b.block()
-	let promise = b.old
 	b.entry(start, symbol: ir.Rt.rtAsyncWait, args: ir.regs1(promise))
 	let err = b.reg(ir.IrKind.kindScalar)
-	if does != Awaited.unread then b.entry(start, symbol: ir.Rt.rtAsyncError, args: ir.regs1(promise), dst: err)
+	if does != Awaited.unread 'readError'
+		b.entry(start, symbol: ir.Rt.rtAsyncError, args: ir.regs1(promise), dst: CallReceiver.register(err))
+	end 'readError'
 	let value = b.reg(ir.IrKind.kindManaged)
-	b.entry(start, symbol: ir.Rt.rtAsyncTake, args: ir.regs1(promise), dst: value)
+	b.entry(start, symbol: ir.Rt.rtAsyncTake, args: ir.regs1(promise), dst: CallReceiver.register(value))
 	if does == Awaited.unread 'unread'
 		b.drop(start, r: value)
 		b.jump(start, target: returned)
@@ -1320,7 +1312,7 @@ function readsText(mutates p ast.Project, dropped bool, asked bool) returns Owne
 	let path = b.nothing(start, kind: ir.IrKind.kindString)
 	let at = b.address(start, slot: error)
 	let text = b.reg(ir.IrKind.kindString)
-	b.entry(start, symbol: ir.Rt.rtOsReadText, args: ir.regs2(path, b: at), dst: text)
+	b.entry(start, symbol: ir.Rt.rtOsReadText, args: ir.regs2(path, b: at), dst: CallReceiver.register(text))
 	let returned = b.succeeded(start, slot: error) if asked else start
 	if dropped then b.drop(returned, r: text)
 	b.ret(returned)
@@ -1357,7 +1349,7 @@ function runsChild(mutates p ast.Project, count Count, filled bool = false) retu
 		args.push(b.address(start, slot: slot))
 	end 'slots'
 	let code = b.reg(ir.IrKind.kindScalar)
-	b.entry(start, symbol: ir.Rt.rtOsRunCommandLine, args: args, dst: code)
+	b.entry(start, symbol: ir.Rt.rtOsRunCommandLine, args: args, dst: CallReceiver.register(code))
 	let returned = b.succeeded(start, slot: error)
 	for slot in [stdout, stderr] 'written'
 		if slot < count then b.dropSlot(returned, slot: slot)
@@ -1395,7 +1387,7 @@ function changing(mutates p ast.Project, does Threw) returns OwnedFn
 	let held = b.filledSlot(start)
 	let at = b.address(start, slot: held)
 	let err = b.reg(ir.IrKind.kindScalar)
-	b.call(start, target: change, args: ir.regs1(at), err: err)
+	b.call(start, target: change, args: ir.regs1(at), err: CallReceiver.register(err))
 	b.tested(start, r: err, full: failed, empty: returned)
 	if does == Threw.dropped then b.dropSlot(failed, slot: held)
 	if does == Threw.movedTwice 'moved'
@@ -1432,10 +1424,10 @@ union ReceiverForm
 	omitted
 	destination(kind ir.IrKind)
 
-	function allocate(mutates b OwnedFn) returns ir.Reg
+	function allocate(mutates b OwnedFn) returns CallReceiver
 		return match self 'receiver'
-			omitted gives ir.noReg
-			destination(kind) gives b.reg(kind)
+			omitted gives CallReceiver.omitted
+			destination(kind) gives CallReceiver.register(b.reg(kind))
 		end 'receiver'
 	end 'allocate'
 end 'ReceiverForm'
@@ -1451,17 +1443,24 @@ function receiving(mutates p ast.Project, value ReceiverForm, error ReceiverForm
 	let v = value.allocate(b)
 	let err = error.allocate(b)
 	b.call(start, target: target, args: noArgs(), dst: v, err: err)
-	if err == ir.noReg 'unasked'
-		if v != ir.noReg then b.drop(start, r: v)
+	let failure = try err.received() otherwise 'unasked'
+		match v 'drop'
+			omitted then break
+			register(r) then b.drop(start, r: r)
+		end 'drop'
 		b.ret(start)
 		b.fn.b.terminate(failed, t: ir.newTrap())
 		b.fn.b.terminate(returned, t: ir.newTrap())
 		return b
 	end 'unasked'
-	b.tested(start, r: err, full: failed, empty: returned)
-	if ir.owning(b.fn.b.f.kindAt(err)) then b.drop(failed, r: err)
+	b.tested(start, r: failure, full: failed, empty: returned)
+	if ir.owning(b.fn.b.f.kindAt(failure)) then b.drop(failed, r: failure)
 	b.ret(failed)
-	if v != ir.noReg and ir.owning(b.fn.b.f.kindAt(v)) then b.drop(returned, r: v)
+	let result = try v.received() otherwise 'omitted'
+		b.ret(returned)
+		return b
+	end 'omitted'
+	if ir.owning(b.fn.b.f.kindAt(result)) then b.drop(returned, r: result)
 	b.ret(returned)
 	return b
 end 'receiving'

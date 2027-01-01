@@ -9,15 +9,19 @@
 // share one: a copy of a block names it for the String of the copy, and here that String gets a box of its own, whichever pass made
 // the copy.
 
+union BoxString implements Cloneable
+	unclaimed
+	first(text ir.Reg)
+end 'BoxString'
+
 type FrameLayout
 	var boxes as table.KeptPlaces
-	// By frame box: the first String whose bytes it was given for, as the register that stands for it (ir.sameStrings), or ir.noReg.
-	var stringIn as ir.RegList
+	var stringIn as Array with BoxString
 	// The box of every other String that an instruction names it for, by that String's register and the box.
 	var parted as table.IntMap with Count
 
 	static function new() returns FrameLayout
-		return FrameLayout{boxes: table.KeptPlaces.new(), stringIn: ir.RegList.create(0), parted: table.IntMap.new()}
+		return FrameLayout{boxes: table.KeptPlaces.new(), stringIn: Array.create(0), parted: table.IntMap.new()}
 	end 'new'
 
 	// lay keeps the frame boxes of f that its instructions name, no two Strings' bytes in one.
@@ -35,23 +39,25 @@ type FrameLayout
 	function partStrings(mutates self, mutates f ir.IrFunction)
 		if not holdsOp(f, op: ir.Opcode.opStrBytes) then return
 		let same = ir.sameStrings(f)
-		stringIn = ir.RegList.filled(f.frameBoxes, value: ir.noReg)
+		stringIn = Array.filled(f.frameBoxes, value: BoxString.unclaimed)
 		parted = table.IntMap.new()
 		for k in 0 upto f.instrs.count() 'strings'
 			if f.instrAt(k).op != ir.Opcode.opStrBytes then continue 'strings'
 			let text = try same.get(ir.regIndex(ir.strBytesSrc(f.instrAt(k)))) otherwise panic("opt: a register past the function's")
 			let box = ir.strBytesBox(f.instrAt(k))
-			let first = try stringIn.get(box) otherwise panic("opt: a frame box past the frame's")
-			if first == text then continue 'strings'
-			if first == ir.noReg 'free'
-				try stringIn.set(box, value: text) otherwise panic("opt: a frame box past the frame's")
-				continue 'strings'
-			end 'free'
-			let key = table.pairKey(ir.regIndex(text), value: box)
-			if not parted.has(key) then parted.insert(key, value: f.newFrameBox())
-			ir.setInstrFrameBox(f.instrAt(k), first: parted.expect(key, what: "opt: a String with no frame box"))
+			match table.itemAt(stringIn, at: box) 'claim'
+				unclaimed then table.setItemAt(stringIn, at: box, value: BoxString.first(text))
+				first(other) then self.part(f, k: k, box: box, first: other, text: text)
+			end 'claim'
 		end 'strings'
 	end 'partStrings'
+
+	function part(mutates self, mutates f ir.IrFunction, k Count, box Count, first ir.Reg, text ir.Reg)
+		if first == text then return
+		let key = table.pairKey(ir.regIndex(text), value: box)
+		if not parted.has(key) then parted.insert(key, value: f.newFrameBox())
+		ir.setInstrFrameBox(f.instrAt(k), first: parted.expect(key, what: "opt: a String with no frame box"))
+	end 'part'
 
 	// place has the places say where the boxes that each instruction names are.
 	function place(mutates self, mutates f ir.IrFunction)

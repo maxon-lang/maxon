@@ -25,8 +25,16 @@
 // proof. A division faults on a divisor of 0, so no pass runs one above what guards it, and its test here also meets a
 // proof that a pass made false.
 
-// noSource is the source of a register that no Buffer or StrBytes defines.
-let noSource = ir.noReg
+union AccessSource
+	other
+	switchTable
+	collection(src ir.Reg, of ir.Collection)
+end 'AccessSource'
+
+union ClaimGuard
+	always
+	taken(flag ir.Reg)
+end 'ClaimGuard'
 
 // ByteStore is what a store through the address of a byte writes: nothing where no store goes through it, one byte, or a
 // word of so many bytes from it on.
@@ -37,12 +45,7 @@ union ByteStore
 end 'ByteStore'
 
 export type Sanitizer
-	// By register: the collection whose elements the Buffer or StrBytes that defines it addresses, or noSource, and of
-	// which kind.
-	var source as ir.RegList
-	var sourceOf as Array with ir.Collection
-	// By register: whether a Datum defines it, the elements of a switch's table.
-	var tables as Array with bool
+	var source as Array with AccessSource
 	// By register: what a store through the address it holds writes.
 	var stored as Array with ByteStore
 	// By register: whether a constant below 64 gives it, a shift count that needs no test.
@@ -57,7 +60,7 @@ export type Sanitizer
 	var claimsFloats as bool
 
 	export static function new() returns Sanitizer
-		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), stored: Array.create(0), shortCounts: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: "", reads: ReadChecks.new(), claimed: ClaimTests.new(), claimsFloats: false}
+		return Sanitizer{source: Array.create(0), stored: Array.create(0), shortCounts: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: "", reads: ReadChecks.new(), claimed: ClaimTests.new(), claimsFloats: false}
 	end 'new'
 
 	// sanitize writes the checks of f, a function of the module of p that ms holds, and says whether it had a place for one.
@@ -137,11 +140,10 @@ export type Sanitizer
 	end 'writeClaims'
 
 	function testClaim(mutates self, mutates f ir.IrFunction, test ClaimTest)
-		var taken = ir.noReg
-		if test.cond != ir.noReg 'edge'
-			let zero = constReg(f, value: 0)
-			taken = unsignedComparison(f, op: ir.CmpOp.cmpNe if test.holds else ir.CmpOp.cmpEq, left: test.cond, right: zero)
-		end 'edge'
+		let taken = match test.scope 'scope'
+			always gives ClaimGuard.always
+			edge(condition, holds) gives edgeGuard(f, condition: condition, holds: holds)
+		end 'scope'
 		match test.set 'set'
 			signedRange(first, last) then self.testRange(f, value: test.reg, first: first, last: last, unsigned: false, taken: taken, what: "the signed range {test.subject}")
 			unsignedRange(first, last) then self.testRange(f, value: test.reg, first: ir.wordOfBits(first), last: ir.wordOfBits(last), unsigned: true, taken: taken, what: "the unsigned range {test.subject}")
@@ -152,13 +154,13 @@ export type Sanitizer
 	end 'testClaim'
 
 	// testNoValue writes the test that no run comes here: 0 below 0.
-	function testNoValue(mutates self, mutates f ir.IrFunction, taken ir.Reg, what String)
+	function testNoValue(mutates self, mutates f ir.IrFunction, taken ClaimGuard, what String)
 		let zero = constReg(f, value: 0)
 		self.testClaimed(f, value: zero, limit: zero, taken: taken, symbol: ir.Rt.rtSanitizeNoValue, what: what, details: Array.create(0))
 	end 'testNoValue'
 
 	// testNull writes the test that value is the null word of its form.
-	function testNull(mutates self, mutates f ir.IrFunction, value ir.Reg, taken ir.Reg, what String)
+	function testNull(mutates self, mutates f ir.IrFunction, value ir.Reg, taken ClaimGuard, what String)
 		let none = f.newRegLike(value)
 		f.instrs.push(ir.newConst(none, value: 0))
 		let other = unsignedComparison(f, op: ir.CmpOp.cmpNe, left: value, right: none)
@@ -179,7 +181,7 @@ export type Sanitizer
 
 	// testRange writes the test that value lies from first to last, read as unsigned says: less first, which wraps, it is
 	// then below the number of words from first to last.
-	function testRange(mutates self, mutates f ir.IrFunction, value ir.Reg, first ir.Word, last ir.Word, unsigned bool, taken ir.Reg, what String)
+	function testRange(mutates self, mutates f ir.IrFunction, value ir.Reg, first ir.Word, last ir.Word, unsigned bool, taken ClaimGuard, what String)
 		let tested = numberOf(f, r: value)
 		var offset = self.orderedNumberOf(f, r: tested)
 		if first != 0 'offset'
@@ -191,14 +193,14 @@ export type Sanitizer
 		self.testClaimedRange(f, value: offset, limit: limit, taken: taken, what: what, of: tested, first: first, last: last, unsigned: unsigned)
 	end 'testRange'
 
-	function testClaimedRange(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, what String, of ir.Reg, first ir.Word, last ir.Word, unsigned bool)
+	function testClaimedRange(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ClaimGuard, what String, of ir.Reg, first ir.Word, last ir.Word, unsigned bool)
 		let details = [of, self.trapWord(f, value: first), self.trapWord(f, value: last), self.trapWord(f, value: 1 if unsigned else 0)]
 		self.testClaimed(f, value: value, limit: limit, taken: taken, symbol: ir.Rt.rtSanitizeValueRange, what: what, details: details)
 	end 'testClaimedRange'
 
 	// testSymbolicBound writes the test that value plus slack is at most other, as two tests that no sum wraps in: other at
 	// least slack, and then value at most other less slack.
-	function testSymbolicBound(mutates self, mutates f ir.IrFunction, value ir.Reg, other ir.Reg, slack Count, taken ir.Reg, what String)
+	function testSymbolicBound(mutates self, mutates f ir.IrFunction, value ir.Reg, other ir.Reg, slack Count, taken ClaimGuard, what String)
 		let tested = numberOf(f, r: value)
 		let bound = numberOf(f, r: other)
 		let number = self.orderedNumberOf(f, r: tested)
@@ -216,22 +218,24 @@ export type Sanitizer
 		self.testClaimedBound(f, value: number, limit: limit, taken: taken, what: what, of: tested, slack: slack, other: bound)
 	end 'testSymbolicBound'
 
-	function testClaimedBound(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, what String, of ir.Reg, slack Count, other ir.Reg)
+	function testClaimedBound(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ClaimGuard, what String, of ir.Reg, slack Count, other ir.Reg)
 		let details = [of, self.trapWord(f, value: ir.wordOfBits(slack)), other]
 		self.testClaimed(f, value: value, limit: limit, taken: taken, symbol: ir.Rt.rtSanitizeValueBound, what: what, details: details)
 	end 'testClaimedBound'
 
-	// testClaimed is testBelow, asked only of the runs where taken is 1 where it is a register.
-	function testClaimed(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ir.Reg, symbol ir.Rt, what String, details Array with ir.Reg)
-		if taken == ir.noReg 'always'
-			self.testBelow(f, value: value, limit: limit, symbol: symbol, what: what, details: details)
-			return
-		end 'always'
+	function testClaimed(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, taken ClaimGuard, symbol ir.Rt, what String, details Array with ir.Reg)
+		match taken 'guard'
+			always then self.testBelow(f, value: value, limit: limit, symbol: symbol, what: what, details: details)
+			taken(flag) then self.testOnEdge(f, value: value, limit: limit, flag: flag, symbol: symbol, what: what, details: details)
+		end 'guard'
+	end 'testClaimed'
+
+	function testOnEdge(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, flag ir.Reg, symbol ir.Rt, what String, details Array with ir.Reg)
 		let past = unsignedComparison(f, op: ir.CmpOp.cmpGe, left: value, right: limit)
-		let failed = uncheckedOp(f, op: ir.BinOp.binAnd, left: past, right: taken)
+		let failed = uncheckedOp(f, op: ir.BinOp.binAnd, left: past, right: flag)
 		let one = constReg(f, value: 1)
 		self.testBelow(f, value: failed, limit: one, symbol: symbol, what: what, details: details)
-	end 'testClaimed'
+	end 'testOnEdge'
 
 	// trapWord is a register of value that the next trap block makes.
 	function trapWord(mutates self, mutates f ir.IrFunction, value ir.Word) returns ir.Reg
@@ -292,14 +296,17 @@ export type Sanitizer
 			self.testIndex(f, x: x)
 			self.testProven(f, x: x)
 			self.testDivision(f, x: x)
-			let filled = x.op == ir.Opcode.opElemAt and ir.elemAtFilled(x)
 			let dst = x.dst
-			let index = ir.elemAtIndex(x) if filled else ir.noReg
-			let disp = ir.elemAtDisp(x) if filled else 0 as ir.Word
-			let throughAddress = filledThroughAddress(x)
-			f.instrs.push(x)
-			if filled then self.testFilled(f, element: dst, index: index, disp: disp)
-			if throughAddress then self.testNotEmpty(f, element: dst, symbol: ir.Rt.rtSanitizeEmptyAddress, access: ir.AccessKind.elementReadThroughAddress, details: Array.create(0))
+			if x.op == ir.Opcode.opElemAt and ir.elemAtFilled(x) 'filled'
+				let index = ir.elemAtIndex(x)
+				let disp = ir.elemAtDisp(x)
+				f.instrs.push(x)
+				self.testFilled(f, element: dst, index: index, disp: disp)
+			end 'filled' else 'other'
+				let throughAddress = filledThroughAddress(x)
+				f.instrs.push(x)
+				if throughAddress then self.testNotEmpty(f, element: dst, symbol: ir.Rt.rtSanitizeEmptyAddress, access: ir.AccessKind.elementReadThroughAddress, details: Array.create(0))
+			end 'other'
 			rw.next(f)
 		end 'instrs'
 		rw.finish(f, old: old)
@@ -345,26 +352,21 @@ export type Sanitizer
 	function findSources(mutates self, f ir.IrFunction)
 		let n = f.regs.count()
 		source.clear()
-		sourceOf.clear()
-		tables.clear()
 		stored.clear()
 		for _ in 0 upto n 'regs'
-			source.push(noSource)
-			sourceOf.push(ir.Collection.collectionArray)
-			tables.push(false)
+			source.push(AccessSource.other)
 			stored.push(ByteStore.none)
 		end 'regs'
 		for x in f.instrs 'instrs'
 			self.findStore(f, x: x)
-			if x.dst == ir.noReg then continue 'instrs'
+			if not ir.hasResult(x) then continue 'instrs'
 			let r = ir.regIndex(x.dst)
 			if x.op == ir.Opcode.opBuffer 'buffer'
-				try source.set(r, value: ir.bufferSrc(x)) otherwise panic("opt: a register past the function's")
+				table.setItemAt(source, at: r, value: AccessSource.collection(ir.bufferSrc(x), of: ir.Collection.collectionArray))
 			end 'buffer' else if x.op == ir.Opcode.opStrBytes 'bytes'
-				try source.set(r, value: ir.strBytesSrc(x)) otherwise panic("opt: a register past the function's")
-				try sourceOf.set(r, value: ir.Collection.collectionString) otherwise panic("opt: a register past the function's")
+				table.setItemAt(source, at: r, value: AccessSource.collection(ir.strBytesSrc(x), of: ir.Collection.collectionString))
 			end 'bytes' else if x.op == ir.Opcode.opDatum 'table'
-				try tables.set(r, value: true) otherwise panic("opt: a register past the function's")
+				table.setItemAt(source, at: r, value: AccessSource.switchTable)
 			end 'table'
 		end 'instrs'
 	end 'findSources'
@@ -418,7 +420,11 @@ export type Sanitizer
 
 	// byteRead is a read of a byte of the elements data addresses, by the kind of its collection.
 	function byteRead(data ir.Reg) returns ir.AccessKind
-		return ir.AccessKind.stringByteRead if table.itemAt(sourceOf, at: ir.regIndex(data)) == ir.Collection.collectionString else ir.AccessKind.byteRead
+		return match table.itemAt(source, at: ir.regIndex(data)) 'source'
+			collection(_, of) gives ir.AccessKind.stringByteRead if of == ir.Collection.collectionString else ir.AccessKind.byteRead
+			switchTable gives ir.AccessKind.byteRead
+			other gives panic("opt: an indexed byte read with no source")
+		end 'source'
 	end 'byteRead'
 
 	// testAt writes the test that index plus disp plus last is below the length of the collection whose elements data
@@ -426,14 +432,12 @@ export type Sanitizer
 	// collection's: the elements of a switch's table (a Datum) have no length and need no test, since the switch tested its
 	// index.
 	function testAt(mutates self, mutates f ir.IrFunction, data ir.Reg, index ir.Reg, disp ir.Word, last Count, access ir.AccessKind, store ByteStore = ByteStore.none)
-		let src = table.itemAt(source, at: ir.regIndex(data))
-		if src == noSource 'noCollection'
-			if table.itemAt(tables, at: ir.regIndex(data)) then return
-			panic("opt: an access in {ir.panicName(f)} of elements that no Buffer, StrBytes or Datum gives")
-		end 'noCollection'
-		let of = table.itemAt(sourceOf, at: ir.regIndex(data))
-		let length = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newLength(length, src: src, of: of))
+		var length as ir.Reg
+		match table.itemAt(source, at: ir.regIndex(data)) 'source'
+			switchTable then return
+			other then panic("opt: an access in {ir.panicName(f)} of elements that no Buffer, StrBytes or Datum gives")
+			collection(src, of) then length = accessLength(f, src: src, of: of)
+		end 'source'
 		let offset = try disp + (last as ir.Word) otherwise panic("opt: a displacement past a word")
 		let at = indexPlus(f, out: made, index: index, disp: offset)
 		self.writeMade(f)
@@ -454,8 +458,8 @@ export type Sanitizer
 	function testProven(mutates self, mutates f ir.IrFunction, x ir.Instr)
 		if not ir.isProvenCall(x) then return
 		let proof = ir.provenAccessOf(x)
-		let length = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newLength(length, src: ir.callRuntimeArg(f, x: x, i: proof.collection), of: ir.Collection.collectionArray))
+		let collection = ir.callRuntimeArg(f, x: x, i: proof.collection)
+		let length = accessLength(f, src: collection, of: ir.Collection.collectionArray)
 		match proof.requirement 'requirement'
 			indexBelow(index) then self.testOutside(f, value: ir.callRuntimeArg(f, x: x, i: index), limit: length, access: proof.access, index: ir.callRuntimeArg(f, x: x, i: index), length: length)
 			nonEmpty then self.testNonEmpty(f, length: length, access: proof.access)
@@ -567,6 +571,18 @@ function uncheckedOp(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir
 	f.instrs.push(ir.newBin(r, op: op, left: left, right: right, unsigned: true, fail: ir.noBlock))
 	return r
 end 'uncheckedOp'
+
+function accessLength(mutates f ir.IrFunction, src ir.Reg, of ir.Collection) returns ir.Reg
+	let length = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newLength(length, src: src, of: of))
+	return length
+end 'accessLength'
+
+function edgeGuard(mutates f ir.IrFunction, condition ir.Reg, holds bool) returns ClaimGuard
+	let zero = constReg(f, value: 0)
+	let flag = unsignedComparison(f, op: ir.CmpOp.cmpNe if holds else ir.CmpOp.cmpEq, left: condition, right: zero)
+	return ClaimGuard.taken(flag)
+end 'edgeGuard'
 
 // unsignedComparison is the register of an unsigned comparison of left and right, which f's instructions then end in.
 function unsignedComparison(mutates f ir.IrFunction, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.Reg
