@@ -1,6 +1,7 @@
 // The cases of the ownership generator (ownership.maxon) on a value in flight, one computed for a call, a literal or a message
 // that has not run, while a failure of what is computed after it is handled. A value is a Ticket, which cannot be dropped and
-// counts its end, or an array of Strings, which can, and whose early drop the interpreter's oracles see. Each case's truth is
+// counts its end, an array of Strings, which can, and whose early drop the interpreter's oracles see, or the receiver of a
+// method that consumes it, whose box those oracles see leak or drop twice. Each case's truth is
 // the values that some way out of its handler drops. What takes the values, a call or a literal, does so once it has all of
 // them, so a later one may read what an earlier one lent.
 
@@ -69,6 +70,19 @@ enum FlightValue
 	absent = "no value"
 	ticket = "a ticket"
 	words = "an array"
+	chit = "a consuming receiver held in place"
+	pouch = "a consuming receiver in a box"
+
+	// localName is the name of the local that a case keeps the value in.
+	function localName() returns String
+		return match self 'value'
+			ticket gives "t"
+			words gives "w"
+			chit gives "c"
+			pouch gives "u"
+			absent gives panic("fuzz: no value to name")
+		end 'value'
+	end 'localName'
 end 'FlightValue'
 
 // FlightExtra is a failure the handler takes and goes on after, before it leaves.
@@ -186,7 +200,7 @@ type FlightPlan
 	var takesOperand as bool
 
 	static function draw(mutates rng Rand) returns FlightPlan
-		var p = FlightPlan{taker: chosen(rng, from: FlightTaker.allCases), catching: chosen(rng, from: FlightCatch.allCases), exit: chosen(rng, from: FlightExit.allCases), at: chosen(rng, from: FlightAt.allCases), frame: chosen(rng, from: FlightFrame.allCases), read: chosen(rng, from: FlightRead.allCases), held: chosen(rng, from: [FlightValue.ticket, FlightValue.words]), inside: chosen(rng, from: FlightValue.allCases), handlers: chosen(rng, from: [FlightValue.ticket, FlightValue.words]), extras: FlightExtras.create(0), lendsInside: rng.chance(halfTheTime), fails: rng.chance(writtenPercent), again: rng.chance(writtenPercent), named: rng.chance(halfTheTime), oneLine: rng.chance(halfTheTime), takesOperand: rng.chance(halfTheTime)}
+		var p = FlightPlan{taker: chosen(rng, from: FlightTaker.allCases), catching: chosen(rng, from: FlightCatch.allCases), exit: chosen(rng, from: FlightExit.allCases), at: chosen(rng, from: FlightAt.allCases), frame: chosen(rng, from: FlightFrame.allCases), read: chosen(rng, from: FlightRead.allCases), held: chosen(rng, from: madeValues), inside: chosen(rng, from: FlightValue.allCases), handlers: chosen(rng, from: madeValues), extras: FlightExtras.create(0), lendsInside: rng.chance(halfTheTime), fails: rng.chance(writtenPercent), again: rng.chance(writtenPercent), named: rng.chance(halfTheTime), oneLine: rng.chance(halfTheTime), takesOperand: rng.chance(halfTheTime)}
 		for extra in FlightExtra.allCases 'extras'
 			if rng.chance(extraPercent) then p.extras.push(extra)
 		end 'extras'
@@ -205,7 +219,11 @@ type FlightPlan
 			if at == FlightAt.direct or at == FlightAt.onPath then at = FlightAt.inHandler
 			if at == FlightAt.inBlock then at = FlightAt.inArgument
 		end 'inner'
-		if taker == FlightTaker.list or taker == FlightTaker.coroutine or taker == FlightTaker.message then held = FlightValue.words
+		// A call and an async call take a receiver by calling its method, and a coroutine owns nothing that cannot be dropped.
+		let receiver = held == FlightValue.chit or held == FlightValue.pouch
+		let callsReceiver = receiver and (taker == FlightTaker.call or taker == FlightTaker.coroutine)
+		let movesValue = taker == FlightTaker.list or taker == FlightTaker.message or taker == FlightTaker.coroutine
+		if (receiver or movesValue) and not callsReceiver then held = FlightValue.words
 		// A try block or the caller takes something only where the handler throws, and the try around a message's send is the
 		// innermost one for a throw that no other try takes.
 		let throwsAtAll = exit == FlightExit.throws or at != FlightAt.direct
@@ -464,7 +482,7 @@ type FlightPlan
 	// statement is the taker over its values and the number, and what it does with them.
 	function statement() returns StringList
 		var value = newValue(held, stub: heldStub)
-		if named or (read != FlightRead.nothing and not lendsInside) then value = "w" if held == FlightValue.words else "t"
+		if named or (read != FlightRead.nothing and not lendsInside) then value = held.localName()
 		let ticket = held == FlightValue.ticket
 		let number = self.computed()
 		let failing = self.failingTry()
@@ -474,7 +492,7 @@ type FlightPlan
 			tuple gives joined(FlightSlot.make("{kwLet} (taken, count) = ({value}, ", after: ")").around(number).filled(failing), after: [takenBy(held)])
 			carton gives joined(FlightSlot.make("{kwLet} carton = {"TicketCarton" if ticket else "WordsCarton"}.full({value}, n: ", after: ")").around(number).filled(failing), after: ["{kwMatch} {kwConsumes} carton 'carton'", "\tfull(taken, count) {kwThen} {takenBy(held)}", "\tempty {kwThen} {printedText("empty")}", "{kwEnd} 'carton'"])
 			list gives joined(FlightSlot.make("{kwLet} lists = [{value}, textsOf(", after: ")] {kwAs} WordRows").around(number).filled(failing), after: labelled("{kwFor} one {kwIn} lists", label: "each", body: ["showWords(one, n: 1)"]))
-			coroutine gives joined(FlightSlot.make("{kwLet} pending = {kwAsync} eatWords({value}, n: ", after: ")").around(number).filled(failing), after: ["{kwLet} count = {kwAwait} pending", printed("count")])
+			coroutine gives joined(FlightSlot.make("{kwLet} pending = {kwAsync} ", after: "").around(taking(held, expression: value)).around(number).filled(failing), after: ["{kwLet} count = {kwAwait} pending", printed("count")])
 			message gives joined(FlightSlot.make("{kwLet} count = {kwTry} {kwAwait} depot.keep({value}, n: ", after: ") {kwOtherwise} {panicking("refused")}").around(number).filled(failing), after: [printed("count")])
 		end 'taker'
 	end 'statement'
@@ -483,7 +501,7 @@ type FlightPlan
 	function body(calm bool) returns StringList
 		var lines = StringList.create(0)
 		let lends = read != FlightRead.nothing
-		if (lends and not lendsInside) or named then lines.push("{kwLet} {"w = textsOf(pick)" if held == FlightValue.words else "t = Ticket.make({heldStub})"}")
+		if (lends and not lendsInside) or named then lines.push("{kwLet} {held.localName()} = {newValue(held, stub: heldStub)}")
 		if lends and lendsInside then lines.push("{kwLet} w2 = textsOf(pick)")
 		if lends then lines.push("{kwLet} first = {copiedIf(tried("{"w2" if lendsInside else "w"}.get(0)", fallback: panicking("first")), calm: calm)}")
 		lines.append(self.statement())
@@ -496,6 +514,9 @@ end 'FlightPlan'
 
 let throwBoom = "throw Boom.bang"
 
+// madeValues are the values that a case makes where it must have one.
+let madeValues = [FlightValue.ticket, FlightValue.words, FlightValue.chit, FlightValue.pouch]
+
 // extraPercent is how often a handler holds each failure that it takes and goes on after.
 let extraPercent = 15 as Count
 
@@ -504,6 +525,8 @@ function newValue(value FlightValue, stub Count) returns String
 	return match value 'value'
 		ticket gives "Ticket.make({stub})"
 		words gives "textsOf(pick)"
+		chit gives "Chit.make({stub})"
+		pouch gives "Pouch.make(textsOf(pick))"
 		absent gives panic("fuzz: no value to make")
 	end 'value'
 end 'newValue'
@@ -513,6 +536,8 @@ function taking(value FlightValue, expression String) returns FlightSlot
 	return match value 'value'
 		ticket gives FlightSlot.make("punchTake({expression}, n: ", after: ", ended: ended)")
 		words gives FlightSlot.make("eatWords({expression}, n: ", after: ")")
+		chit or
+		pouch gives FlightSlot.make("{expression}.eat(", after: ")")
 		absent gives panic("fuzz: no value is taken by a call")
 	end 'value'
 end 'taking'

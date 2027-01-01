@@ -1,0 +1,254 @@
+// A method that takes 'consumes self' is given a receiver held in place in a box of its own, made before the arguments. An
+// argument that leaves, however it leaves, drops the box once, and a call that is made gives it to the method, which ends it.
+// Each method calls itself so that it is not copied into its callers, but 'later', whose lazy parameter always is.
+//> value 7
+//> propagates 1
+//> returns 1
+//> jumps 0
+//> temporary 1
+//> tried 1
+//> chained 1 1
+//> lazy 1
+//> boxed 1
+//> bounded 1
+//> started 1
+//> walked 0
+//> awaits 1
+//> cancelled 0
+//> value 8
+//> propagates 8
+//> returns 8
+//> jumps 26
+//> temporary 8
+//> tried 8
+//> chained 11 11
+//> lazy 7
+//> boxed 2
+//> bounded 8
+//> started 8
+//> walked 6
+//> awaits 8
+//> cancelled 0
+typealias Num = int(0 to 1000000)
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+interface Takes
+	function take(consumes self, n Num) returns Num
+end 'Takes'
+
+type Held implements Takes
+	let a as Num
+	let b as Num
+
+	static function make(a Num) returns Held
+		return Held{a: a, b: 1}
+	end 'make'
+
+	function take(consumes self, n Num) returns Num
+		if n > 1000 then return self.take(n mod 1000)
+		return (self.a + self.b + n) mod 10000
+	end 'take'
+
+	function bump(consumes self, n Num) returns Held
+		if n > 1000 then return self.bump(n mod 1000)
+		return Held{a: (self.a + n) mod 10000, b: self.b}
+	end 'bump'
+
+	function later(consumes self, lazy n Num, wanted bool) returns Num
+		if wanted then return (self.a + n) mod 10000
+		return self.b
+	end 'later'
+end 'Held'
+
+type Named
+	let name as String
+
+	static function make(a Num) returns Named
+		return Named{name: "the name of {a}"}
+	end 'make'
+
+	function take(consumes self, n Num) returns Num
+		if n > 1000 then return self.take(n mod 1000)
+		return n if not self.name.isEmpty() else 0
+	end 'take'
+end 'Named'
+
+type Runner uses T where T implements Takes and Droppable
+	let unused as Num
+
+	static function run(consumes t T, n Num, fail bool) returns Num
+		return t.take(try may(n, fail: fail) otherwise return 1)
+	end 'run'
+end 'Runner'
+
+typealias HeldRunner = Runner with Held
+
+type Countdown
+	let from as Num
+
+	static function make(from Num) returns Countdown
+		return Countdown{from: from}
+	end 'make'
+
+	function createIterator(consumes self) returns Steps throws IterationError
+		if self.from == 0 then throw IterationError.exhausted
+		return Steps.make(self.from)
+	end 'createIterator'
+end 'Countdown'
+
+type Steps
+	var left as Num
+
+	static function make(left Num) returns Steps
+		return Steps{left: left}
+	end 'make'
+
+	function current() returns Num
+		return self.left
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.left <= 1 then throw IterationError.exhausted
+		self.left = self.left - 1
+	end 'advance'
+end 'Steps'
+
+function may(n Num, fail bool) returns Num throws Oops
+	if fail then throw Oops.bad
+	return n
+end 'may'
+
+function build(n Num, fail bool) returns Held throws Oops
+	if fail then throw Oops.bad
+	return Held.make(n)
+end 'build'
+
+function slow(n Num) returns Num
+	sleep(3600000)
+	return n
+end 'slow'
+
+function givesValue(fail bool) returns Num
+	let r = Held.make(5)
+	return try r.take(try may(2, fail: fail) otherwise throw Oops.bad) otherwise 7
+end 'givesValue'
+
+function propagates(fail bool) returns Num throws Oops
+	let r = Held.make(5)
+	return r.take(try may(2, fail: fail))
+end 'propagates'
+
+function returns_(fail bool) returns Num
+	let r = Held.make(5)
+	return r.take(try may(2, fail: fail) otherwise return 1)
+end 'returns_'
+
+function jumps(fail bool) returns Num
+	var got = 0 as Num
+	for i in 0 upto 2 'twice'
+		let r = Held.make(5)
+		got = (got + r.take(try may(i as Num, fail: fail) otherwise continue)) mod 10000
+	end 'twice'
+	for i in 0 upto 2 'once'
+		let r = Held.make(5)
+		got = (got + r.take(try may(i as Num, fail: fail) otherwise break)) mod 10000
+	end 'once'
+	return got
+end 'jumps'
+
+function temporary(fail bool) returns Num
+	return Held.make(5).take(try may(2, fail: fail) otherwise return 1)
+end 'temporary'
+
+function tried(fail bool) returns Num
+	return (try build(5, fail: false) otherwise return 3).take(try may(2, fail: fail) otherwise return 1)
+end 'tried'
+
+function chained(fail bool) returns Num
+	let r = Held.make(5)
+	return r.bump(3).take(try may(2, fail: fail) otherwise return 1)
+end 'chained'
+
+function chainedFirst(fail bool) returns Num
+	let r = Held.make(5)
+	return r.bump(try may(3, fail: fail) otherwise return 1).take(2)
+end 'chainedFirst'
+
+function lazyThenLeaves(fail bool) returns Num
+	let r = Held.make(5)
+	return r.later(2, wanted: try may(1, fail: fail) == 1 otherwise return 1)
+end 'lazyThenLeaves'
+
+function boxedAlready(fail bool) returns Num
+	let r = Named.make(5)
+	return r.take(try may(2, fail: fail) otherwise return 1)
+end 'boxedAlready'
+
+function bounded(fail bool) returns Num
+	return HeldRunner.run(Held.make(5), n: 2, fail: fail)
+end 'bounded'
+
+function started(fail bool) returns Num
+	let r = Held.make(5)
+	let p = async r.take(try may(2, fail: fail) otherwise return 1)
+	return await p
+end 'started'
+
+function walked(fail bool) returns Num
+	var sum = 0 as Num
+	for x in Countdown.make(0 if fail else 3) 'each'
+		sum = (sum + x) mod 10000
+	end 'each'
+	return sum
+end 'walked'
+
+function awaits(fail bool) returns Num
+	let r = Held.make(5)
+	let p = async child(2, fail: fail)
+	return r.take(try await p otherwise return 1)
+end 'awaits'
+
+function child(n Num, fail bool) returns Num throws Oops
+	return try may(n, fail: fail)
+end 'child'
+
+function waits(fail bool) returns Num
+	let r = Held.make(5)
+	let p = async slow(2)
+	return r.take(try may(await p, fail: fail) otherwise return 1)
+end 'waits'
+
+function cancelled(fail bool) returns Num
+	let p = async waits(fail)
+	Scheduler.yield()
+	p.cancel()
+	return 0
+end 'cancelled'
+
+function run(fail bool)
+	print("value {givesValue(fail)}\n")
+	print("propagates {try propagates(fail) otherwise 1}\n")
+	print("returns {returns_(fail)}\n")
+	print("jumps {jumps(fail)}\n")
+	print("temporary {temporary(fail)}\n")
+	print("tried {tried(fail)}\n")
+	print("chained {chained(fail)} {chainedFirst(fail)}\n")
+	print("lazy {lazyThenLeaves(fail)}\n")
+	print("boxed {boxedAlready(fail)}\n")
+	print("bounded {bounded(fail)}\n")
+	print("started {started(fail)}\n")
+	print("walked {walked(fail)}\n")
+	print("awaits {awaits(fail)}\n")
+	print("cancelled {cancelled(fail)}\n")
+end 'run'
+
+function main() returns ExitCode
+	run(true)
+	run(false)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

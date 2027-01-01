@@ -10051,8 +10051,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   list longer or replace it (`maxon-bin/dev/fuzz/rangelends.maxon`): the array of a list that is made at its length, and that no call grows or
   replaces, lies in the frame, its slot borrows it, and `--verify-ir` finds that at each call by going back through the blocks before it.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
-  cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
-  from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/dev/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/dev/fuzz/carried.maxon`): the
+  cannot be dropped, an array or the receiver of a method that consumes it, held in place or in a box, while a failure after
+  it is handled, and leaves the handler each way, from a handler inside it and from the arguments of a call in it too, or
+  keeps a borrow of the value past the handler (`maxon-bin/dev/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/dev/fuzz/carried.maxon`): the
   generator runs the case as it writes it, and the program panics where a read is not what that run gave. One door sorts an array
   of boxed records, each with a String or a union, from two of them to about a hundred and mostly more than are sorted by
   insertion, by each of the four sorts (`maxon-bin/dev/fuzz/sorted.maxon`), whose comparator orders them by a key that many share, by

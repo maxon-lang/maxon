@@ -1236,11 +1236,11 @@ function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 end 'lowerBuiltinWitness'
 
 // givenReceiver is the receiver recv, the value of e (0 for none), as a method that takes it as conv gets it: a method that consumes it
-// drops it, so a value held in place is given in a box of its own. iface is the interface of a receiver whose method its table
-// names, which holds a box already, or none. A start body is given the box.
+// drops it, so a value held in place is given in a box of its own, in flight until the call takes it. iface is the interface of a
+// receiver whose method its table names, which holds a box already, or none. A start body is given the box.
 function givenReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, recv Reg, e ast.NodeID, conv ast.Convention, iface ast.TypeID) returns Reg
 	if e == 0 or conv != ast.Convention.convConsumes or iface != ast.noType or recv == l.given.subject then return recv
-	return boxed(l, p: p, ms: ms, v: recv, t: exprType(p, module: l.module, node: e))
+	return boxedInFlight(l, p: p, ms: ms, v: recv, t: exprType(p, module: l.module, node: e))
 end 'givenReceiver'
 
 // callOn lowers the call c on the receiver held (holdReceiver). mark and places are the pending drops and the write-backs
@@ -1696,15 +1696,7 @@ function argValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let v = convertedArgument(l, p: p, ms: ms, c: c, index: index, v: lowered)
 	let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.info(p).orderedAt(index)))
 	if c.info(p).paramSpecAt(index).conv != ast.Convention.convConsumes then return v
-	return match held(l, p: p, ms: ms, t: t) 'holding'
-		address gives consumedBox(l, p: p, ms: ms, v: v, t: t)
-		word or
-		text or
-		box or
-		tagged gives v
-		inPlace or
-		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-	end 'holding'
+	return boxedInFlight(l, p: p, ms: ms, v: v, t: t)
 end 'argValue'
 
 // convertedArgument is v, the value of the argument at index of the call c, as its parameter's type takes it.
@@ -1733,15 +1725,6 @@ function takesSelfThroughBound(p ast.Project, ms ast.ModuleState, c CallSite, in
 	let selfParam = ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: sig)
 	return selfParam != ast.noType and entry.paramAt(index).ty == selfParam
 end 'takesSelfThroughBound'
-
-// consumedBox is a box of the words words at v, a value of the type t held in place that a callee consumes.
-function consumedBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
-	let ty = dropType(l, p: p, ms: ms, t: t)
-	let box = boxOfWords(l, p: p, ms: ms, v: v, t: ty)
-	// The box is in flight until the call takes it, as a consumed value is (lowerExpr).
-	l.pending.push(PendingDrop.ofReg(box, ty: ty))
-	return box
-end 'consumedBox'
 
 // callResult is the register a call gives its value in, or noReg for a call that returns nothing.
 function callResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns Reg
