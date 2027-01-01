@@ -22,6 +22,13 @@ function weakAddressSaid() returns String
 	return "added 1 function of rows.h to `Total` in decls.maxon, for x64-linux:\n    total_weak\nadded to decls_calls.maxtest a test of the added function for you to finish, where each `decide` name stands\n{UndeclaredAssumed}    total_weak(v)\nleft out:\n- names `union value`, which is a union\n    total_of_every_row\n{OtherTarget}"
 end 'weakAddressSaid'
 
+// expectBothAgree holds `safeffi check` to taking the two functions that the two runs declared.
+function expectBothAgree(generating SafeffiCase) throws TestFailure
+	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, ".", "--header=rows.h", "--library=../libtotal-elf-x64.so", LinuxFlag], staged: generating.treeCase.tree)
+	try Expect.isTrue(harness.withoutCarriageReturns(checked.stdout).contains("\n2 agree\n"), message: "`maxon safeffi check` said: {checked.stdout}{checked.stderr}")
+	try Expect.isTrue(checked.status.exitedWith(0), message: "the check {checked.status.description()}: {checked.stderr}")
+end 'expectBothAgree'
+
 test 'safeffi generate declares an optional pointer to a union as an address, in a second run too, and safeffi check takes it'
 	let generating = SafeffiCase.stagedAlone(OptionalCaseDirName, files: [harness.TreeFile.make("rows.h", content: OptionalHeader)], libraries: ["libtotal-elf-x64.so"])
 	var flags = OptionalFlags.clone()
@@ -36,8 +43,25 @@ test 'safeffi generate declares an optional pointer to a union as an address, in
 	try Expect.isTrue(second.status.exitedWith(0), message: "the second run {second.status.description()}: {second.stderr}")
 	try Expect.equal(harness.fileText(generating.treeCase.tree.join("decls.maxon")), expected: TotalOnly.replace("end 'Total'\n", with: "{AddedWeak}end 'Total'\n"))
 	try Expect.contains(harness.fileText(generating.treeCase.tree.join("decls_calls.maxtest")), needle: WeakCall)
-	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, ".", "--header=rows.h", "--library=../libtotal-elf-x64.so", LinuxFlag], staged: generating.treeCase.tree)
-	try Expect.isTrue(harness.withoutCarriageReturns(checked.stdout).contains("\n2 agree\n"), message: "`maxon safeffi check` said: {checked.stdout}{checked.stderr}")
-	try Expect.isTrue(checked.status.exitedWith(0), message: "the check {checked.status.description()}: {checked.stderr}")
+	try expectBothAgree(generating)
 	generating.discard()
 end 'safeffi generate declares an optional pointer to a union as an address, in a second run too, and safeffi check takes it'
+
+let ArrayHeader = "#define _In_opt_\nint total(_In_opt_ const int pair[2]);\nint total_weak(_In_opt_ const int again[2]);\n"
+
+test 'safeffi generate declares an optional array of a written size as a record or null, in a second run too, and safeffi check takes it'
+	let generating = SafeffiCase.stagedAlone("{OptionalCaseDirName}-arrays", files: [harness.TreeFile.make("rows.h", content: ArrayHeader)], libraries: ["libtotal-elf-x64.so"])
+	var flags = OptionalFlags.clone()
+	flags.push("--only=total")
+	let first = generating.generate("rows.h", flags: flags, target: LinuxFlag)
+	try Expect.isTrue(first.status.exitedWith(0), message: "the first run {first.status.description()}: {first.stdout}{first.stderr}")
+	let second = generating.generate("rows.h", flags: OptionalFlags, target: LinuxFlag)
+	try Expect.isTrue(second.status.exitedWith(0), message: "the second run {second.status.description()}: {second.stdout}{second.stderr}")
+	let declarations = harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+	for written in ["foreign function total(pair ForeignMaybeNull with total_pair) returns CInt", "foreign function total_weak(again ForeignMaybeNull with total_weak_again) returns CInt", "type total_weak_again"] 'written'
+		try Expect.contains(declarations, needle: written)
+	end 'written'
+	try Expect.contains(harness.fileText(generating.treeCase.tree.join("decls_calls.maxtest")), needle: "try lib.total_weak(decideAgain)")
+	try expectBothAgree(generating)
+	generating.discard()
+end 'safeffi generate declares an optional array of a written size as a record or null, in a second run too, and safeffi check takes it'

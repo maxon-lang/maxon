@@ -201,6 +201,16 @@ type Said
 		return try self.countOf(writtenCountWords)
 	end 'writtenCount'
 
+	// ofOneRecord are the words as they speak of the one record that holds an array of a written size: a count there counts
+	// the array's elements, and no records.
+	function ofOneRecord() returns Said
+		var uncounted = cheader.CAnnotations.create(0)
+		for held in words 'words'
+			uncounted.push(held.uncounted())
+		end 'words'
+		return Said.of(uncounted)
+	end 'ofOneRecord'
+
 	function countOf(counted AnnotationWords) returns Counted throws Miss
 		for word in counted 'counted'
 			let held = try self.find(word) otherwise continue 'counted'
@@ -851,7 +861,7 @@ extension Shapes
 			return address.clone()
 		end 'unwritable'
 		if d.types.isArray(parameter.written) 'array'
-			match try self.sizedArray(parameter, key: ItemKey.of(ItemKind.arrayRecord, number: id, at: at), made: made, reach: reach) 'sized'
+			match try self.sizedArray(parameter, key: ItemKey.of(ItemKind.arrayRecord, number: id, at: at), made: made, said: said, nulls: nulls, reach: reach) 'sized'
 				asRecord(part) then return part.clone()
 				asPointer then break
 			end 'sized'
@@ -894,7 +904,7 @@ extension Shapes
 
 	// sizedArray is how an array parameter whose length the header writes is passed: a record that holds as many, since C does not
 	// say where a shorter one ends, unless a pointer says as much.
-	function sizedArray(parameter cheader.CParameter, consumes key ItemKey, made MadeName, mutates reach Reach) returns ArrayParameter throws LeftOut
+	function sizedArray(parameter cheader.CParameter, consumes key ItemKey, made MadeName, said Said, nulls NullForm, mutates reach Reach) returns ArrayParameter throws LeftOut
 		try self.requireHeldArray(parameter.written) otherwise return ArrayParameter.asPointer
 		let elements = self.elementsOf(parameter.written)
 		try self.requirePointee(parameter.written, reach: reach)
@@ -903,11 +913,14 @@ extension Shapes
 		end 'counted'
 		_ = try self.fieldForm(parameter.written, made: made, reach: reach)
 		let name = self.asked(key, name: "", made: made, place: parameter.place, reach: reach)
-		let element = try d.types.elementOf(parameter.written) otherwise panic("safeffigen: CTypes.elementOf found nothing")
-		let outer = exactLength(try d.types.arrayLengthOf(parameter.written) otherwise panic("safeffigen: CTypes.arrayLengthOf found nothing"))
-		let many = arrayText((try self.fieldForm(element, made: made, reach: reach)).text())
-		let assumption = "C declares `{d.types.textOf(parameter.written)}`: exactly {outer} elements; where C takes another number, write `{many}`"
 		let isConst = d.types.isConst(parameter.written)
+		let element = try d.types.elementOf(parameter.written) otherwise panic("safeffigen: CTypes.elementOf found nothing")
+		let each = (try self.fieldForm(element, made: made, reach: reach)).text()
+		// One that may be null is written as a pointer to any record of the file's is, but many of them are many elements.
+		if said.saysNullElsewhere() then return ArrayParameter.asRecord(recordPointerPart(name, element: each, isConst: isConst, said: said.ofOneRecord(), nulls: nulls))
+		let outer = exactLength(try d.types.arrayLengthOf(parameter.written) otherwise panic("safeffigen: CTypes.arrayLengthOf found nothing"))
+		let many = arrayText(each)
+		let assumption = "C declares `{d.types.textOf(parameter.written)}`: exactly {outer} elements; where C takes another number, write `{many}`"
 		return ArrayParameter.asRecord(ForeignPart.assumed(ast.Convention.convLet if isConst else ast.Convention.convMutates, typeText: name, assumption: assumption, instead: [ForeignChoice.of(ChoiceForm.many if isConst else ChoiceForm.filled, typeText: many)]))
 	end 'sizedArray'
 
@@ -1030,27 +1043,7 @@ extension Shapes
 			return ForeignPart.assumed(ast.Convention.convLet, typeText: name, assumption: "lent: write `consumes` where C ends it (E3919 asks){orNull}", instead: instead)
 		end 'foreign'
 		let name = try self.recordValue(id, made: made, reach: reach)
-		if isConst 'read'
-			if let counted = try readArray(name, said: said) 'counted'
-				return counted
-			end 'counted'
-			if said.has(cheader.CAnnotationWord.salIn) or said.has(cheader.CAnnotationWord.salInZ) then return ForeignPart.plain(name)
-			if said.has(cheader.CAnnotationWord.salInOpt) then return nullablePart(name, assumption: "lent for the call", nulls: nulls)
-			var read = lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls)
-			read.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
-			read.push(yourPointer())
-			// `ForeignMaybeNull with` the record takes the null, so no header's word of one is said of the address.
-			return markedPointer(read, said: Said.nothing() if nulls == NullForm.maybeNull else said.clone())
-		end 'read'
-		if let settled = try settledPlace(name, said: said) 'settled'
-			return settled
-		end 'settled'
-		var choices = [ForeignChoice.of(ChoiceForm.changed, typeText: name.clone())]
-		choices.append(lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls))
-		choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)))
-		choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
-		choices.push(yourPointer())
-		return markedPointer(choices, said: said)
+		return recordPointerPart(name, element: name, isConst: isConst, said: said, nulls: nulls)
 	end 'recordPart'
 
 	function numberPart(unit String, isByte bool, isConst bool, said Said) returns ForeignPart
@@ -1099,6 +1092,32 @@ extension Shapes
 		return self.isForeign(record)
 	end 'isForeignPointee'
 end 'Shapes'
+
+// recordPointerPart is a parameter that points at a record of the file's, which the file calls name. Where C takes many,
+// each is an element.
+function recordPointerPart(name String, element String, isConst bool, said Said, nulls NullForm) returns ForeignPart
+	if isConst 'read'
+		if let counted = try readArray(element, said: said) 'counted'
+			return counted
+		end 'counted'
+		if said.has(cheader.CAnnotationWord.salIn) or said.has(cheader.CAnnotationWord.salInZ) then return ForeignPart.plain(name.clone())
+		if said.has(cheader.CAnnotationWord.salInOpt) then return nullablePart(name, assumption: "lent for the call", nulls: nulls)
+		var read = lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls)
+		read.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(element)))
+		read.push(yourPointer())
+		// `ForeignMaybeNull with` the record takes the null, so no header's word of one is said of the address.
+		return markedPointer(read, said: Said.nothing() if nulls == NullForm.maybeNull else said.clone())
+	end 'read'
+	if let settled = try settledPlace(name, said: said) 'settled'
+		return settled
+	end 'settled'
+	var choices = [ForeignChoice.of(ChoiceForm.changed, typeText: name.clone())]
+	choices.append(lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls))
+	choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(element)))
+	choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(element)))
+	choices.push(yourPointer())
+	return markedPointer(choices, said: said)
+end 'recordPointerPart'
 
 // markedPointer is a pointer, or what is of no type, that the user decides: the one maker of such a mark. Each offers the address
 // as it is, since every other choice gives C a copy whose address is good for the call alone.

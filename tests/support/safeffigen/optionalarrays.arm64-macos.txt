@@ -1,0 +1,182 @@
+// optionalarrays.h as liblib.dylib gives it on arm64-macos, written by Maxon.
+//
+// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in
+// the comment above it gives, which `|` separates. The file does not compile before.
+//
+// What a choice means, where `T` stands for a type:
+// - `T`: one, lent for the call
+// - `ForeignMaybeNull with T`: the same, or null
+// - `mutates T`: one that C writes, and may read
+// - `Array with T`: many that C reads
+// - `mutates Array with T`: many that C writes, of the size that C may write
+// - `ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you
+// - `<foreign pointer>`: a `foreign pointer` of yours, the address that C made; `consumes` it where C ends it
+//
+// Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the
+// call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what
+// the type holds, choose `ForeignPointer` and give it memory of C's.
+
+let libLibrary = "/usr/lib/liblib.dylib"
+
+// struct point, 8 bytes
+type point
+	var x as CInt
+	var y as CInt
+
+	static function create() returns Self
+		return Self{x: 0, y: 0}
+	end 'create'
+end 'point'
+
+// const int first[2] of looks, 8 bytes
+type looks_first
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'looks_first'
+
+// const pair_t second of looks, 8 bytes
+type looks_second
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'looks_second'
+
+// const int third[2] of looks, 8 bytes
+type looks_third
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'looks_third'
+
+// const struct point corners[4] of looks, 32 bytes
+type looks_corners
+	var values as FixedArray with 4 point
+
+	static function create() returns Self
+		return Self{values: FixedArray.create(value: point.create())}
+	end 'create'
+end 'looks_corners'
+
+// const int grid[2][3] of looks, 24 bytes
+type looks_grid
+	var values as FixedArray with 2 FixedArray with 3 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create(value: FixedArray.create())}
+	end 'create'
+end 'looks_grid'
+
+// int out[2] of fills, 8 bytes
+type fills_out
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'fills_out'
+
+// int both[2] of fills, 8 bytes
+type fills_both
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'fills_both'
+
+// int filled[2] of fills, 8 bytes
+type fills_filled
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'fills_filled'
+
+// int open[2] of fills, 8 bytes
+type fills_open
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'fills_open'
+
+// int rows[2][3] of fills, 24 bytes
+type fills_rows
+	var values as FixedArray with 2 FixedArray with 3 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create(value: FixedArray.create())}
+	end 'create'
+end 'fills_rows'
+
+// struct point ends[2] of fills, 16 bytes
+type fills_ends
+	var values as FixedArray with 2 point
+
+	static function create() returns Self
+		return Self{values: FixedArray.create(value: point.create())}
+	end 'create'
+end 'fills_ends'
+
+// const int need[2] of required, 8 bytes
+type required_need
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'required_need'
+
+// const int told[2] of required, 8 bytes
+type required_told
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'required_told'
+
+// int room[2] of required, 8 bytes
+type required_room
+	var values as FixedArray with 2 CInt
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'required_room'
+
+foreign type Lib has library libLibrary
+	// void looks(const int first[2], const pair_t second, const int third[2], const struct point corners[4], const int grid[2][3]);
+	foreign function looks(first ForeignMaybeNull with looks_first, second ForeignMaybeNull with looks_second, third ForeignMaybeNull with looks_third, corners ForeignMaybeNull with looks_corners, grid ForeignMaybeNull with looks_grid)
+	// void fills(int out[2], int both[2], int filled[2], int open[2], int rows[2][3], struct point ends[2]);
+	// out: mutates fills_out | fills_out | ForeignMaybeNull with fills_out | mutates Array with CInt | Array with CInt |
+	//   <foreign pointer> | ForeignPointer
+	// both: mutates fills_both | fills_both | ForeignMaybeNull with fills_both | mutates Array with CInt | Array with CInt |
+	//   <foreign pointer> | ForeignPointer
+	// filled: mutates fills_filled | fills_filled | ForeignMaybeNull with fills_filled | mutates Array with CInt |
+	//   Array with CInt | <foreign pointer> | ForeignPointer
+	// open: mutates fills_open | fills_open | ForeignMaybeNull with fills_open | mutates Array with CInt | Array with CInt |
+	//   <foreign pointer> | ForeignPointer
+	// rows: mutates fills_rows | fills_rows | ForeignMaybeNull with fills_rows | mutates Array with FixedArray with 3 CInt |
+	//   Array with FixedArray with 3 CInt | <foreign pointer> | ForeignPointer
+	// ends: mutates fills_ends | fills_ends | ForeignMaybeNull with fills_ends | mutates Array with point | Array with point |
+	//   <foreign pointer> | ForeignPointer
+	foreign function fills(out DecidePointer, both DecidePointer, filled DecidePointer, open DecidePointer, rows DecidePointer, ends DecidePointer)
+	// void points(const struct point *one, struct point *two, struct point *three);
+	// two: mutates point | point | ForeignMaybeNull with point | mutates Array with point | Array with point |
+	//   <foreign pointer> | ForeignPointer
+	// three: mutates point | point | ForeignMaybeNull with point | mutates Array with point | Array with point |
+	//   <foreign pointer> | ForeignPointer
+	foreign function points(one ForeignMaybeNull with point, two DecidePointer, three DecidePointer)
+	// void required(const int need[2], const int told[2], int room[2]);
+	foreign function required(need required_need, told required_told, mutates room required_room)
+end 'Lib'

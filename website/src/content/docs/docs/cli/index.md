@@ -1268,6 +1268,15 @@ CUint8` of that length. A `String` reaches C in UTF-8. A function that reads its
 `fopen` and zlib's `gzopen` do on Windows, gets another name for a text that is not ASCII: call its wide counterpart
 with a `WideText` (`gzopen_w`).
 
+### An array of a written size
+
+An array parameter whose length the header writes, `const int pair[2]`, is a record of one `FixedArray` field, since C
+does not say where a shorter one ends. Where no word of the header says that null is allowed, the report's assumption
+gives the `Array` to write where C takes another number. Where one does, the record is passed as a pointer to any other
+record is: as `ForeignMaybeNull with` it where the array is `const`, and otherwise by a mark, whose choices of one are the record
+and whose choices of many are `Array`s of the elements. A count that such a word gives, as `_In_reads_opt_(2)` does,
+counts elements, so it makes no `Array` of records.
+
 ### A pointer to a record that no `type` can be
 
 Some records of a library's headers have no `type` in Maxon, a union and a struct with bit fields or with packed fields
