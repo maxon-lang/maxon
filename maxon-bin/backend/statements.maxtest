@@ -62,32 +62,82 @@ test 'the places over many locals and one that each statement stores take a few 
 	heldToFewSteps(DeadLocals.both)
 end 'the places over many locals and one that each statement stores take a few steps each'
 
-// copiedSteps is what the walks of a function read whose count blocks, each of which jumps to the next, are each anchored in
-// by a statement of one line, as a pass that copies a statement leaves it.
-function copiedSteps(count Count) returns Count
-	var p = ir.irProject()
+// addingChain is the function name of count blocks, each of which adds its parameter to the sum of the one before and jumps
+// to the next, the last returning the sum, with that code on the line codeLine. It gives the parameter too, and the span of
+// the function's own line.
+function addingChain(mutates p ast.Project, name String, count Count, codeLine diag.U32) returns (ir.IrFunction, ir.Reg, ir.Word)
 	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
-	(var b, _, let span) = blocksBuilder(p, name: "copied", params: 1)
+	(var b, _, let span) = blocksBuilder(p, name: name, params: 1)
 	var blocks = ir.BlockIDList.create(0)
 	for _ in 0 upto count 'blocks'
 		blocks.push(b.newBlock())
 	end 'blocks'
-	let head = table.itemAt(blocks, at: 0)
 	let param = b.f.newReg(ir.IrKind.kindScalar)
-	b.emit(head, i: ir.newLoadParam(param, param: 0))
+	b.emit(table.itemAt(blocks, at: 0), i: ir.newLoadParam(param, param: 0))
+	b.pos = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: codeLine)
 	var total = param
-	let line = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 1)
 	for i in 0 upto count 'chain'
 		let block = table.itemAt(blocks, at: i)
 		let sum = b.f.newReg(ir.IrKind.kindScalar)
 		b.emit(block, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: total, right: param, unsigned: false, fail: ir.noBlock))
 		total = sum
-		b.f.debug.push(ir.DebugEntry.statement(line, block: i, offset: 0))
 		if table.successor(i) < count then b.terminate(block, t: ir.newJump(table.itemAt(blocks, at: table.successor(i))))
 	end 'chain'
 	b.terminate(table.itemAt(blocks, at: table.predecessor(count)), t: ir.newRet(total))
 	var f = b.finish()
 	ir.spanEach(f, span: span)
+	return (f, param, span)
+end 'addingChain'
+
+// scopedSteps is what the walks of a function read whose count blocks each hold a statement with no code of its own, which
+// gives a local that the end of scopes there ends and one that it does not a value, and that end: every place names all
+// the count locals that the end ends and the one. The blocks' code is one statement of another line, at which each walk
+// back from a statement stops.
+function scopedSteps(count Count) returns Count
+	var p = ir.irProject()
+	let codeLine = 1 as diag.U32
+	(var f, let param, _) = addingChain(p, name: "scoped", count: count, codeLine: codeLine)
+	let kept = ir.declaredLocal(f, name: "kept", slot: ir.noBinding)
+	var ended = project.CountList.create(0)
+	for i in 0 upto count 'locals'
+		ended.push(scopedLocal(f, name: "scoped{i}"))
+	end 'locals'
+	f.debug.push(ir.DebugEntry.statement(ir.ownSpan(f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: codeLine), block: 0, offset: 0))
+	for i in 0 upto count 'chain'
+		let delta = try (i + 2) as diag.U32 otherwise panic("a statement past a span")
+		f.debug.push(ir.DebugEntry.statement(ir.ownSpan(f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta), block: i, offset: 0))
+		ir.holdIn(f, binding: kept, r: param, block: i, offset: 0)
+		ir.holdIn(f, binding: table.itemAt(ended, at: 0), r: param, block: i, offset: 0)
+		f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: i, offset: 0))
+	end 'chain'
+	let sel = harvested(p, f: f, symbol: "scoped")
+	let places = sel.u.debugPlaces.count()
+	if places + 1 < count then panic("{count} statements with no code have {places} places")
+	for place in sel.u.debugPlaces 'places'
+		if place.unsettledCount != count + 1 then panic("a place of {count} ended locals and one more names {place.unsettledCount}")
+	end 'places'
+	return sel.allocator.spiller.clock.placeSteps
+end 'scopedSteps'
+
+// endedSteps bounds what a place of scopedSteps reads, on the walk to its block and in what it takes.
+let endedSteps = 20
+
+test 'the places over ends of scopes of many locals take a few steps each'
+	for count in [deadSize, deadSize * 2] 'sizes'
+		let steps = scopedSteps(count)
+		if steps > count * endedSteps then panic("{count} ends of the scopes of {count} locals took {steps} steps: more than {endedSteps} each")
+	end 'sizes'
+end 'the places over ends of scopes of many locals take a few steps each'
+
+// copiedSteps is what the walks of a function read whose count blocks, each of which jumps to the next, are each anchored in
+// by a statement of one line, as a pass that copies a statement leaves it.
+function copiedSteps(count Count) returns Count
+	var p = ir.irProject()
+	(var f, _, _) = addingChain(p, name: "copied", count: count, codeLine: 0)
+	let line = ir.ownSpan(f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 1)
+	for i in 0 upto count 'chain'
+		f.debug.push(ir.DebugEntry.statement(line, block: i, offset: 0))
+	end 'chain'
 	let sel = harvested(p, f: f, symbol: "copied")
 	return sel.allocator.spiller.clock.placeSteps
 end 'copiedSteps'
