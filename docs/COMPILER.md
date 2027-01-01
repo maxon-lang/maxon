@@ -1301,7 +1301,7 @@ in the table. The build runs at the gate's own priority, the one the gate was st
 
 **The compile grows linearly with the program.** `scale` (`.\tools\gate.ps1 scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>]`, `tools/gate/scale/`) builds a ladder of generated programs
 and fails when the compile's cost grows faster than the program. The generator has one table of shapes of growth, the knobs (functions, files, long chains of `if`, call chains, loops under
-register pressure, structs, strings, generics, interfaces, and the width of one struct, enum, union case, interface or tuple, whose every member the program names, stores that nothing reads, a match whose every arm binds a payload, and more), each with a base size; rung r doubles every knob, so each rung is twice the program below it, and `--knob=<name>` grows
+register pressure, structs, strings, generics, interfaces, and the width of one struct, enum, union case, interface, tuple or parameter list, whose every member the program names, writes, takes apart or lends, and more), each with a base size; rung r doubles every knob, so each rung is twice the program below it, and `--knob=<name>` grows
 that one knob alone, which finds the shape whose cost bends. The ladder has 6 rungs by default and `--rungs` takes 3 to 10 (the verdict reads three). `--compiler` names the compiler under test
 (the day-to-day compiler by default). Every rung is built twice with `maxon build --timings` (the one `--timings` report that `tools/gate/timings` reads), with the build cache off,
 `MAXON_MAX_PROCS=1` and `MAXON_PREEMPT=off`; `gate scale` runs them in a fresh copy of the compiler, as `selftime` builds, one after another once the machine is quiet, and the step and the recording's own measurement run them at once (below); the program's executable runs, and must print the witness that
@@ -7412,7 +7412,8 @@ contents and `ast.emittedStride` of the distance from one value to the next. No 
 they are aligned to, whether a read extends a sign, the spare pattern, the bytes of a case index, and whether the addresses among
 them are the holder's to drop. The word that a register holds for the value that a type spares is `ast.emittedSpareWord`: what a read of
 the pattern gives, so that it goes to a place and comes back as it is. A holder that may not write the slot asks for a distance by
-`ast.emittedStrideRead`. `ast.partOffset`, `ast.payloadOffsetIn` and `ast.caseBytesIn` place the parts, and stop the
+`ast.emittedStrideRead`, and one that asks many times, as the verifier does, keeps an `ast.LayoutMemo` of its own, which lays each
+type out once. `ast.partOffset`, `ast.payloadOffsetIn` and `ast.caseBytesIn` place the parts, and stop the
 compile on a part that the type has not. The boxes of the runtime's that a type names (an
 array's, a view's, a cursor's, an interface value's, a frozen value's) keep their parts where `maxon-bin/backend/abi.tsv` says. `ast.valueSize` is what `sizeof` gives. A place of `maxon-bin/`
 that keeps a number of its own for such a size has a row of `maxon-bin/resolve/wordsizes.tsv`, with what removes it, which

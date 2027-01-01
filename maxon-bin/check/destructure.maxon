@@ -38,7 +38,7 @@ function declareHidden(mutates c Checker, name String, t ast.TypeID, definedAt a
 end 'declareHidden'
 
 // writtenText is the text the program writes for e on one line: the name of a local the compiler made for e (declareHidden,
-// ownership's keepValue), which messages and the debug info give.
+// ownership's keepValue), which messages give, and the debug info where the local is not unshown.
 function writtenText(tree ast.Tree, e ast.NodeID) returns String
 	let x = try ast.innerExtent(tree, e: e) otherwise return placeText(tree, e: e)
 	return ast.oneLineText(tree, begin: x.begin as Count, until: x.until as Count)
@@ -74,6 +74,14 @@ function patternText(tree ast.Tree, s ast.NodeID) returns String
 	end 'each'
 	return "({text})"
 end 'patternText'
+
+// declarePatternLocal makes the local that holds what the statement s takes apart, named by its pattern for the messages. The
+// program writes no name for it and names each of its elements, so the debug info leaves it out.
+function declarePatternLocal(mutates c Checker, tree ast.Tree, s ast.NodeID, t ast.TypeID, definedAt ast.NodeID, brand ast.Branding) returns ast.LocalID
+	let local = declareHidden(c, name: patternText(tree, s: s), t: t, definedAt: definedAt, brand: brand)
+	c.typing.localAt(local as Count).unshown = true
+	return local
+end 'declarePatternLocal'
 
 // elementRead makes the expression that reads the element at index of the tuple an expression of the type ownerTy gives, at
 // a binding whose name the message about it uses.
@@ -151,7 +159,7 @@ function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let hold = ast.newLetStmt(ms.ownTree, start: ms.tree().startOf(s))
 	ast.setLetStmtNameRef(ms.ownTree, id: hold, ref: nameRefAt(ms.tree().startOf(s)))
 	ast.setLetStmtInit(ms.ownTree, id: hold, value: value)
-	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: t, definedAt: hold, brand: brandOf(c, p: p, ms: ms, e: value))
+	let local = declarePatternLocal(c, tree: ms.tree(), s: s, t: t, definedAt: hold, brand: brandOf(c, p: p, ms: ms, e: value))
 	let lends = lendsResult(c, tree: ms.tree(), e: value)
 	c.typing.localAt(local as Count).projected = lends
 	c.typing.nodeLocals.insert(hold as Count, value: local)
@@ -311,7 +319,7 @@ function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.M
 	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
 	let count = ms.tree().listLen(namesRef)
 	if not requireTupleOf(c, p: p, ms: ms, s: s, t: varType, names: count, site: DestructureSite.looped, errs: errs) then throw Reported.refused
-	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: varType, definedAt: s, brand: brand)
+	let local = declarePatternLocal(c, tree: ms.tree(), s: s, t: varType, definedAt: s, brand: brand)
 	let name = localNameExpr(c, ms: ms, start: ms.tree().startOf(s), refAt: ms.tree().startOf(s), local: local, t: varType)
 	let source = TupleSource.make(name, ty: varType, lends: lends)
 	bindNamedElements(c, p: p, ms: ms, source: source, namesRef: namesRef, isVar: false, syn: bound, errs: errs)

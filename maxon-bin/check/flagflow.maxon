@@ -53,16 +53,25 @@ type FlagSubject
 		end 'lends'
 		throw Miss.notFound
 	end 'lentBy'
+
+	// payloadLentBy is the place of the subject that the arm at the node by lends the name payload, which binds one of them.
+	function payloadLentBy(by ast.NodeID, payload String) returns SubjectPlace throws Miss
+		for lend in lends 'lends'
+			if lend.by == by and lend.payloads.has(payload) then return lend.place.clone()
+		end 'lends'
+		throw Miss.notFound
+	end 'payloadLentBy'
 end 'FlagSubject'
 
 // BodyLend is a loop or a match arm that lends its variables a place of a subject to be changed: an element of the collection
-// the loop walks, or a payload of what the arm's match is on.
+// the loop walks, or a payload of what the arm's match is on. payloads are the names that the arm binds to one, none for a loop.
 type BodyLend
 	export var by as ast.NodeID
 	export var place as SubjectPlace
+	export var payloads as ast.NameSet
 
-	static function make(by ast.NodeID, consumes place SubjectPlace) returns BodyLend
-		return BodyLend{by: by, place: place}
+	static function make(by ast.NodeID, consumes place SubjectPlace, consumes payloads ast.NameSet) returns BodyLend
+		return BodyLend{by: by, place: place, payloads: payloads}
 	end 'make'
 end 'BodyLend'
 
@@ -217,7 +226,7 @@ function noteElements(c Checker, p ast.Project, ms ast.ModuleState, mutates subj
 	let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: walkedCollection(ms.tree(), s: loop))
 	if not walked.found then return false
 	let element = lentByName(c, p: p, ms: ms, holder: walked, name: elementMethod)
-	subject.lends.push(BodyLend.make(loop, place: SubjectPlace.at(element.ty.clone(), depth: elementDepth)))
+	subject.lends.push(BodyLend.make(loop, place: SubjectPlace.at(element.ty.clone(), depth: elementDepth), payloads: ast.NameSet.new()))
 	return true
 end 'noteElements'
 
@@ -232,7 +241,7 @@ function notePayloads(c Checker, p ast.Project, ms ast.ModuleState, mutates subj
 		if ast.mutatesBindings(ms.tree(), arm: arm).count() == 0 or subject.isLentBy(arm) then continue 'arms'
 		let held = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.matchCoreSubject(ms.tree(), id: core))
 		if not held.found then return found
-		subject.lends.push(BodyLend.make(arm, place: held.clone()))
+		subject.lends.push(BodyLend.make(arm, place: held.clone(), payloads: ast.lentNames(ms.tree(), arm: arm)))
 		found = true
 	end 'arms'
 	return found
@@ -409,9 +418,7 @@ function namedPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, at a
 			return element
 		end 'element'
 		if ms.tree().kindOf(declared) == ast.NodeKind.matchArm 'payload'
-			let held = try subject.lentBy(declared) otherwise return SubjectPlace.none()
-			if not ast.lendsName(ms.tree(), arm: declared, name: name) then return SubjectPlace.none()
-			return held
+			return try subject.payloadLentBy(declared, payload: name) otherwise SubjectPlace.none()
 		end 'payload'
 		if receiver or ms.tree().kindOf(declared) != ast.NodeKind.param then return SubjectPlace.none()
 	end 'bound'

@@ -8,13 +8,13 @@
 
 // placeFaults adds to problems what f, the function name, breaks of them. captured is where the closure that f's code reads captures of
 // holds them.
-function placeFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction, defs Defs, captured ast.GivenBox, mutates problems ast.StringList)
+function placeFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, name String, f IrFunction, defs Defs, captured ast.GivenBox, mutates problems ast.StringList)
 	var laid = LaidPlaces.of(f)
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			let op = f.instrAt(k).op
 			if op == Opcode.opElemLoad or op == Opcode.opElemAt 'element'
-				try holdElement(p, tt: tt, f: f, defs: defs, x: f.instrAt(k), laid: laid) otherwise (fault) 'broken'
+				try holdElement(p, tt: tt, memo: memo, f: f, defs: defs, x: f.instrAt(k), laid: laid) otherwise (fault) 'broken'
 					problems.push("{name}: {opcodeName(op)}, instruction {k} of b{b}, {fault.words()}")
 				end 'broken'
 				continue 'instrs'
@@ -372,7 +372,7 @@ end 'requirePlace'
 // holdElement holds x, a read of an element of f, to the layout of the place that it names: its bytes, which are also how far the elements
 // are apart, and its extension. Only a table that the optimizer lays out in the data has elements of no type: it is read by its own address, and
 // a constant of the program's, an array, by that of its buffer. A read of any other names no place where a pass lost it.
-function holdElement(p ast.Project, tt ast.TypeSlot, f IrFunction, defs Defs, x Instr, mutates laid LaidPlaces) throws PlaceFault
+function holdElement(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, f IrFunction, defs Defs, x Instr, mutates laid LaidPlaces) throws PlaceFault
 	if x.place() == rawPlace 'raw'
 		if x.op == Opcode.opElemAt 'split'
 			let made = defs.instrAt(regIndex(elemAtData(x)))
@@ -383,7 +383,7 @@ function holdElement(p ast.Project, tt ast.TypeSlot, f IrFunction, defs Defs, x 
 	try requirePlace(f, number: x.place())
 	let place = f.placeAt(x.place())
 	let read = elementRead(x)
-	let stride = try laidStride(p, tt: tt, place: place) otherwise throw PlaceFault.broken("reads as an element {placeWords(p, tt: tt, place: place)}, which is none")
+	let stride = try laidStride(p, tt: tt, memo: memo, place: place) otherwise throw PlaceFault.broken("reads as an element {placeWords(p, tt: tt, place: place)}, which is none")
 	if accessBytes(read) != stride then throw PlaceFault.broken("finds {placeWords(p, tt: tt, place: place)} in elements of {accessBytes(read)} bytes, of which one takes {stride}")
 	let (kept, _) = laid.access(p, tt: tt, f: f, number: x.place())
 	if read != movedBits(kept) then throw PlaceFault.broken("reads {placeWords(p, tt: tt, place: place)} as {extensionText(read)}, which its layout keeps as {accessWords(kept)}")

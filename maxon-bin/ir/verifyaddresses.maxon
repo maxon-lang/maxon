@@ -92,23 +92,23 @@ let disputed = 4294967294 as Count
 let inUnits = 4294967293 as Count
 
 // addressFaults adds to problems what f, the function name, breaks of them, lies being what the addresses in its registers say.
-function addressFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction, lies Lies, mutates problems ast.StringList)
+function addressFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, name String, f IrFunction, lies Lies, mutates problems ast.StringList)
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			let x = f.instrAt(k)
 			if x.op == Opcode.opDropAt 'dropped'
 				let ty = dropAtTy(f, x: x)
-				let dropped = nothingLent() if ty == ast.noType else lentWhole(p, tt: tt, t: ty, holding: ast.formKind(tt, reads: p.types, t: ty))
+				let dropped = nothingLent() if ty == ast.noType else lentWhole(p, tt: tt, memo: memo, t: ty, holding: ast.formKind(tt, reads: p.types, t: ty))
 				try requireLent(lies, r: dropAtAddr(x), wanted: dropped) otherwise (fault) 'broken'
 					problems.push("{name}: {opcodeName(x.op)}, instruction {k} of b{b}, goes through an address that {fault.words()}")
 				end 'broken'
 				continue 'instrs'
 			end 'dropped'
 			let address = try accessAddress(x) otherwise continue 'instrs'
-			try holdMoved(p, tt: tt, f: f, x: x, said: lies.of(address, kind: LieKind.moved)) otherwise (fault) 'moved'
+			try holdMoved(p, tt: tt, memo: memo, f: f, x: x, said: lies.of(address, kind: LieKind.moved)) otherwise (fault) 'moved'
 				problems.push("{name}: {opcodeName(x.op)}, instruction {k} of b{b}, {fault.words()}")
 			end 'moved'
-			try holdStride(p, tt: tt, f: f, x: x, said: lies.of(address, kind: LieKind.stride)) otherwise (fault) 'stride'
+			try holdStride(p, tt: tt, memo: memo, f: f, x: x, said: lies.of(address, kind: LieKind.stride)) otherwise (fault) 'stride'
 				problems.push("{name}: {opcodeName(x.op)}, instruction {k} of b{b}, {fault.words()}")
 			end 'stride'
 		end 'instrs'
@@ -118,7 +118,7 @@ end 'addressFaults'
 // liesOf is what the addresses in the registers of f say: those that an instruction makes by themselves, a block's parameters what is
 // passed to them says, and a select's result what both of its words say. received is what those in the box that f is given its values in
 // say, by their place there, and captured those in the box that its captures lie in.
-function liesOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, received Lies, captured Lies) returns Lies
+function liesOf(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, received Lies, captured Lies) returns Lies
 	var lies = Lies.new(f.regs.count())
 	var constants = Array.create(0) as Array with Count
 	constantDefinitions(f, defAt: constants)
@@ -137,7 +137,7 @@ function liesOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.F
 			if place.kind == StoragePlaceKind.environment and place.caseIndex == 0 then lies.take(received, place: place.index, r: x.dst)
 			continue 'made'
 		end 'given'
-		let (moved, stride) = lentBy(p, tt: tt, ft: ft, funcReads: funcReads, f: f, defs: defs, x: x, constants: constants, own: own)
+		let (moved, stride) = lentBy(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, f: f, defs: defs, x: x, constants: constants, own: own)
 		if moved != untold then lies.put(regIndex(x.dst), kind: LieKind.moved, said: moved)
 		if stride != untold then lies.put(regIndex(x.dst), kind: LieKind.stride, said: stride)
 	end 'made'
@@ -166,9 +166,9 @@ function liesOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.F
 end 'liesOf'
 
 // lentBy is what the instruction x of f says of the address that it makes, reads or is given.
-function lentBy(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, x Instr, constants Array with Count, own WordPlan) returns Lent
+function lentBy(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, x Instr, constants Array with Count, own WordPlan) returns Lent
 	let op = x.op
-	if op == Opcode.opFieldAddr then return lentField(p, tt: tt, f: f, x: x)
+	if op == Opcode.opFieldAddr then return lentField(p, tt: tt, memo: memo, f: f, x: x)
 	if op == Opcode.opSlotAddr then return (slotMoved(f, slot: slotAddrSlot(x), addressBytes: ast.emittedAddressBytes(p)), untold)
 	if op == Opcode.opElemAddr or op == Opcode.opElemAddrAt then return (untold, strideOf(f, x: x, constants: constants))
 	if op == Opcode.opCallRuntime 'entry'
@@ -177,12 +177,12 @@ function lentBy(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.F
 	end 'entry'
 	if op == Opcode.opLoadParam 'param'
 		let declared = try f.ownParams() otherwise return nothingLent()
-		return nothingLent() if own.holds(loadParamParam(x)) else lentParam(p, tt: tt, ft: ft, funcReads: funcReads, called: declared, word: loadParamParam(x))
+		return nothingLent() if own.holds(loadParamParam(x)) else lentParam(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, called: declared, word: loadParamParam(x))
 	end 'param'
-	if op == Opcode.opCall or op == Opcode.opCallValue or op == Opcode.opCallWitness or op == Opcode.opCallRuntime then return lentByCall(p, tt: tt, ft: ft, funcReads: funcReads, f: f, defs: defs, x: x)
+	if op == Opcode.opCall or op == Opcode.opCallValue or op == Opcode.opCallWitness or op == Opcode.opCallRuntime then return lentByCall(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, f: f, defs: defs, x: x)
 	if op == Opcode.opLoadAt and x.place() != rawPlace 'words'
 		let place = f.placeAt(x.place())
-		if place.holding == ast.HoldingKind.address and place.kind == StoragePlaceKind.whole then return lentWords(p, tt: tt, t: place.owner)
+		if place.holding == ast.HoldingKind.address and place.kind == StoragePlaceKind.whole then return lentWords(p, tt: tt, memo: memo, t: place.owner)
 	end 'words'
 	return nothingLent()
 end 'lentBy'
@@ -195,10 +195,10 @@ export function isPairNumberAddress(f IrFunction, x Instr) returns bool
 end 'isPairNumberAddress'
 
 // lentField is what the address of a field that x makes says: how the field is moved, or how many bytes one that is held in place takes.
-function lentField(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) returns Lent
+function lentField(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, f IrFunction, x Instr) returns Lent
 	if x.place() == rawPlace then return nothingLent()
 	if placedBytes(x.placed()) != wideBytes then return (bitsMoved(x.placed()) as Count, untold)
-	return (untold, ast.emittedStrideRead(p, tt: tt, t: placedType(p, tt: tt, place: f.placeAt(x.place())), holding: ast.HoldingKind.inPlace))
+	return (untold, memo.stride(p, tt: tt, t: placedType(p, tt: tt, place: f.placeAt(x.place())), holding: ast.HoldingKind.inPlace))
 end 'lentField'
 
 // slotMoved is how what lies in a slot of f is moved, a reference in addressBytes. A vector is moved by operations of its own.
@@ -228,13 +228,13 @@ export let elementBytesOperand = 2 as Count
 
 // holdMoved holds the access x of f to said, what the address it goes through says of what lies there. An access of raw memory moves a part
 // of it, so it only stays inside.
-function holdMoved(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, said Count) throws PlaceFault
+function holdMoved(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, f IrFunction, x Instr, said Count) throws PlaceFault
 	if said == untold then return
 	if said == disputed then throw PlaceFault.broken("goes through an address that is one of places read in two ways")
 	let there = try said as AccessCode otherwise panic("ir: an address that says no access")
 	let offset = try accessOffset(x) otherwise 0 as Count
 	let past = try offset + placedBytes(x.placed()) otherwise panic("ir: an access past memory")
-	if accessBytes(there) == wordBytes and movesLentByte(p, tt: tt, f: f, x: x) then return
+	if accessBytes(there) == wordBytes and movesLentByte(p, tt: tt, memo: memo, f: f, x: x) then return
 	let fits = past <= accessBytes(there) if x.place() == rawPlace or isPairNumberAddress(f, x: x) else offset == 0 and bitsMoved(x.placed()) == there
 	if not fits then throw PlaceFault.broken("moves {extensionText(bitsMoved(x.placed()))} at {offset} of an address of {extensionText(there)}")
 end 'holdMoved'
@@ -242,20 +242,20 @@ end 'holdMoved'
 // movesLentByte is whether x reads or writes the one byte of what a call lent whose type is lent in a byte (lentInByte), and the layout keeps
 // a variable or a field of that type in a word: such a place may be the low byte of one. Its values are 0 to 255, so the bytes above it
 // stay 0. LoadByteAt and StoreByteAt move the byte at the address itself.
-function movesLentByte(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) returns bool
+function movesLentByte(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, f IrFunction, x Instr) returns bool
 	if (x.op != Opcode.opLoadByteAt and x.op != Opcode.opStoreByteAt) or x.place() == rawPlace then return false
 	let place = f.placeAt(x.place()).clone()
 	if place.kind != StoragePlaceKind.whole or place.holding != ast.HoldingKind.packed then return false
-	return isLentByte(p, tt: tt, t: place.owner) and keepsByteInWord(p, tt: tt, t: place.owner)
+	return isLentByte(p, tt: tt, t: place.owner) and keepsByteInWord(p, tt: tt, memo: memo, t: place.owner)
 end 'movesLentByte'
 
 // keepsByteInWord is whether the layout keeps a variable of the type t, which is lent in a byte, in a word.
-function keepsByteInWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns bool
-	return ast.emittedStrideRead(p, tt: tt, t: t, holding: ast.HoldingKind.word) == wordBytes
+function keepsByteInWord(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, t ast.TypeID) returns bool
+	return memo.stride(p, tt: tt, t: t, holding: ast.HoldingKind.word) == wordBytes
 end 'keepsByteInWord'
 
 // holdStride holds the access x of f to said, how many bytes the address it goes through steps from one element to the next.
-function holdStride(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, said Count) throws PlaceFault
+function holdStride(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, f IrFunction, x Instr, said Count) throws PlaceFault
 	if said == untold then return
 	if said == disputed then throw PlaceFault.broken("goes through an address that is one of elements of two sizes")
 	let step = wordBytes if said == inUnits else said
@@ -268,17 +268,17 @@ function holdStride(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, said 
 		return
 	end 'raw'
 	let place = f.placeAt(x.place()).clone()
-	let laid = try laidStride(p, tt: tt, place: place) otherwise return
+	let laid = try laidStride(p, tt: tt, memo: memo, place: place) otherwise return
 	if step == laid or (said == inUnits and place.kind == StoragePlaceKind.whole) then return
 	throw PlaceFault.broken("goes through the address of an element of {step} bytes to {placeWords(p, tt: tt, place: place)}, of which one takes {laid}")
 end 'holdStride'
 
 // laidStride is how far apart the layout has the elements of an array that hold place at their start.
-function laidStride(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns Count throws Miss
+function laidStride(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, place StoragePlace) returns Count throws Miss
 	return match place.kind 'kind'
-		whole gives ast.emittedStrideRead(p, tt: tt, t: place.owner, holding: place.holding)
-		part gives ast.emittedStrideRead(p, tt: tt, t: place.owner, holding: ast.HoldingKind.inPlace)
-		nested gives ast.emittedStrideRead(p, tt: tt, t: place.around, holding: ast.HoldingKind.inPlace)
+		whole gives memo.stride(p, tt: tt, t: place.owner, holding: place.holding)
+		part gives memo.stride(p, tt: tt, t: place.owner, holding: ast.HoldingKind.inPlace)
+		nested gives memo.stride(p, tt: tt, t: place.around, holding: ast.HoldingKind.inPlace)
 		payload or
 		caseTag or
 		capture or

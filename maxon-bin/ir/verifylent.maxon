@@ -13,50 +13,51 @@ function nothingLent() returns Lent
 end 'nothingLent'
 
 // lentWhole is the address of a value of the type t that is kept as holding, and lentVariable that of a variable of the type.
-function lentWhole(p ast.Project, tt ast.TypeSlot, t ast.TypeID, holding ast.HoldingKind) returns Lent
+function lentWhole(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, t ast.TypeID, holding ast.HoldingKind) returns Lent
 	let place = StoragePlace.make(StoragePlaceKind.whole, owner: t, holding: holding)
-	return (movedBits(laidAccess(p, tt: tt, place: place)) as Count, ast.emittedStrideRead(p, tt: tt, t: t, holding: holding))
+	return (movedBits(laidAccess(p, tt: tt, place: place)) as Count, memo.stride(p, tt: tt, t: t, holding: holding))
 end 'lentWhole'
 
-function lentVariable(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Lent
-	return lentWhole(p, tt: tt, t: t, holding: ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inVariable))
+function lentVariable(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, t ast.TypeID) returns Lent
+	let holding = ast.variableKind(tt, reads: p.types, t: t, inPlace: memo.isHeldInPlace(tt, reads: p.types, t: t))
+	return lentWhole(p, tt: tt, memo: memo, t: t, holding: holding)
 end 'lentVariable'
 
 // lentWords is what a register that holds a value of the type t holds the address of, where the type is held in place: its words.
-function lentWords(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Lent
-	if not ast.heldInPlace(tt, reads: p.types, t: t) then return nothingLent()
-	return (untold, ast.emittedStrideRead(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace))
+function lentWords(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, t ast.TypeID) returns Lent
+	if not memo.isHeldInPlace(tt, reads: p.types, t: t) then return nothingLent()
+	return (untold, memo.stride(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace))
 end 'lentWords'
 
 // lentParam is what the parameter word word of the function called is given the address of, where the caller passes the address of
 // each place that the function changes. Of a value in a box that the function owns (givenBox) nothing is said.
-function lentParam(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID, word Count) returns Lent
+function lentParam(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID, word Count) returns Lent
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: called)
 	let leading = ast.leadingParams(entry)
 	if givenBox(tt, reads: p.types, entry: entry, word: word) then return nothingLent()
 	if word < leading 'leading'
 		if not entry.hasReceiver then return nothingLent()
-		if takesSelfByAddressOf(tt, reads: p.types, b: p.builtins, ft: ft, funcReads: funcReads, f: called) then return lentVariable(p, tt: tt, t: entry.ownerTy)
-		return lentWords(p, tt: tt, t: entry.ownerTy)
+		if takesSelfByAddressOf(tt, reads: p.types, b: p.builtins, ft: ft, funcReads: funcReads, f: called) then return lentVariable(p, tt: tt, memo: memo, t: entry.ownerTy)
+		return lentWords(p, tt: tt, memo: memo, t: entry.ownerTy)
 	end 'leading'
 	let declared = word - leading
 	if declared >= entry.params.count() 'area'
 		// The area of a lent result keeps borrows of its parts, and not the parts.
 		if declared > entry.params.count() or entry.result == ast.ResultConv.resultBorrowed or not ast.takesResultArea(tt, reads: p.types, result: entry.result, t: entry.retTy) then return nothingLent()
-		return lentWords(p, tt: tt, t: entry.retTy)
+		return lentWords(p, tt: tt, memo: memo, t: entry.retTy)
 	end 'area'
 	let conv = entry.paramAt(declared).conv
-	if ast.isByAddress(conv) then return lentVariable(p, tt: tt, t: entry.paramTypeAt(declared))
-	return lentWords(p, tt: tt, t: entry.paramTypeAt(declared))
+	if ast.isByAddress(conv) then return lentVariable(p, tt: tt, memo: memo, t: entry.paramTypeAt(declared))
+	return lentWords(p, tt: tt, memo: memo, t: entry.paramTypeAt(declared))
 end 'lentParam'
 
 // lentResult is what the function called gives the address of, where it lends a place by address.
-function lentResult(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID) returns Lent
+function lentResult(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID) returns Lent
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: called)
 	if entry.result != ast.ResultConv.resultBorrowed or not lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: called) then return nothingLent()
-	if ast.heldInPlace(tt, reads: p.types, t: entry.retTy) then return lentWords(p, tt: tt, t: entry.retTy)
+	if memo.isHeldInPlace(tt, reads: p.types, t: entry.retTy) then return lentWords(p, tt: tt, memo: memo, t: entry.retTy)
 	if isLentByte(p, tt: tt, t: entry.retTy) then return (movedAs(1, signed: false) as Count, untold)
-	return lentVariable(p, tt: tt, t: entry.retTy)
+	return lentVariable(p, tt: tt, memo: memo, t: entry.retTy)
 end 'lentResult'
 
 // isLentByte is whether a call that lends a place of the type t lends one byte wherever it lies (lentInByte).
@@ -94,7 +95,7 @@ function reachedCode(f IrFunction, defs Defs, x Instr) returns ReachedCode
 end 'reachedCode'
 
 // lentFaults adds to problems what f, the function name, breaks of the rules, lies being what the addresses in its registers say.
-function lentFaults(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, defs Defs, lies Lies, mutates problems ast.StringList)
+function lentFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, defs Defs, lies Lies, mutates problems ast.StringList)
 	var plan = WordPlan.new()
 	for (k, x) in f.instrs.enumerated() 'calls'
 		let (first, count) = try passedWords(x) otherwise continue 'calls'
@@ -107,20 +108,20 @@ function lentFaults(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads a
 			let r = f.argAt(try first + i otherwise panic("ir: an argument past the pool"))
 			let word = i - from
 			if not lies.tells(r) or plan.holds(word) then continue 'words'
-			try requireLent(lies, r: r, wanted: lentParam(p, tt: tt, ft: ft, funcReads: funcReads, called: called, word: word)) otherwise (fault) 'broken'
+			try requireLent(lies, r: r, wanted: lentParam(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, called: called, word: word)) otherwise (fault) 'broken'
 				problems.push("{name}: {opcodeName(x.op)}, instruction {k}, gives parameter word {word} of '{ast.funcEntry(ft, funcReads: funcReads, f: called).name}' an address that {fault.words()}")
 			end 'broken'
 		end 'words'
 	end 'calls'
 	let own = try f.ownParams() otherwise return
-	let wanted = lentResult(p, tt: tt, ft: ft, funcReads: funcReads, called: own)
+	let wanted = lentResult(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, called: own)
 	let (moved, stride) = wanted
 	if moved == untold and stride == untold then return
 	for (b, block) in f.blocks.enumerated() 'returns'
 		if block.term.kind != TermKind.termRet or not lies.tells(retValue(block.term)) then continue 'returns'
 		let r = retValue(block.term)
 		// The byte of a type that a call lends in a byte may be the low one of the word that a variable takes (movesLentByte).
-		if moved == movedAs(1, signed: false) as Count and lies.of(r, kind: LieKind.moved) == movedAs(wordBytes, signed: false) as Count and keepsByteInWord(p, tt: tt, t: ast.funcEntry(ft, funcReads: funcReads, f: own).retTy) then continue 'returns'
+		if moved == movedAs(1, signed: false) as Count and lies.of(r, kind: LieKind.moved) == movedAs(wordBytes, signed: false) as Count and keepsByteInWord(p, tt: tt, memo: memo, t: ast.funcEntry(ft, funcReads: funcReads, f: own).retTy) then continue 'returns'
 		try requireLent(lies, r: r, wanted: wanted) otherwise (fault) 'broken'
 			problems.push("{name}: b{b} lends its caller an address that {fault.words()}")
 		end 'broken'
@@ -147,26 +148,26 @@ end 'calledFunction'
 
 // lentByCall is what x, an instruction of f, gives the address of where it is a call that lends a place by address, or the await of an async one:
 // what the code that it runs declares to lend, as far as f shows that code.
-function lentByCall(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, x Instr) returns Lent
+function lentByCall(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, x Instr) returns Lent
 	var call = x.clone()
 	if x.op == Opcode.opCallRuntime 'await'
 		if callRuntimeSymbol(x) != Rt.rtAsyncAwait and callRuntimeSymbol(x) != Rt.rtAsyncTake then return nothingLent()
 		let made = defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0)))
 		if made == noDef then return nothingLent()
 		call = f.instrAt(made as Count).clone()
-		if call.op == Opcode.opStart then return lentByBody(p, tt: tt, ft: ft, funcReads: funcReads, body: f.bodyAt(startBody(f, x: call)))
+		if call.op == Opcode.opStart then return lentByBody(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, body: f.bodyAt(startBody(f, x: call)))
 	end 'await'
 	let (called, _) = try calledFunction(f, code: reachedCode(f, defs: defs, x: call)) otherwise return nothingLent()
-	return lentResult(p, tt: tt, ft: ft, funcReads: funcReads, called: called)
+	return lentResult(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, called: called)
 end 'lentByCall'
 
 // lentByBody is what the start body body gives the address of, which has no declaration to say it: what the function lends whose call, by its name,
 // gives what the body returns.
-function lentByBody(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, body IrFunction) returns Lent
+function lentByBody(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, ft ast.FuncSlot, funcReads ast.FuncTable, body IrFunction) returns Lent
 	for block in body.blocks 'returns'
 		if block.term.kind != TermKind.termRet then continue 'returns'
 		for x in body.instrs 'calls'
-			if x.op == Opcode.opCall and x.dst == retValue(block.term) then return lentResult(p, tt: tt, ft: ft, funcReads: funcReads, called: callCallee(body, x: x))
+			if x.op == Opcode.opCall and x.dst == retValue(block.term) then return lentResult(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, called: callCallee(body, x: x))
 		end 'calls'
 	end 'returns'
 	return nothingLent()

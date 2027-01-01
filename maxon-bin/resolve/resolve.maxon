@@ -45,18 +45,51 @@ type LocalScopes
 end 'LocalScopes'
 
 // Binder is a binding in scope whose name does not tell what it names by itself (ast.Resolution.localBinders): node declares it,
-// in the innermost of depth scopes.
+// in the innermost of depth scopes. hidden declares the binder of the same name that it hides, 0 where it hides none.
 type Binder
 	export var name as String
 	export var node as ast.NodeID
 	export var depth as Count
+	export var hidden as ast.NodeID
 
-	static function make(consumes name String, node ast.NodeID, depth Count) returns Binder
-		return Binder{name: name, node: node, depth: depth}
+	static function make(consumes name String, node ast.NodeID, depth Count, hidden ast.NodeID) returns Binder
+		return Binder{name: name, node: node, depth: depth, hidden: hidden}
 	end 'make'
 end 'Binder'
 
 typealias BinderStack = Array with Binder
+
+typealias DeclarerMap = table.StringMap with ast.NodeID
+
+// Binders are the binders in scope, innermost last, and by name the node that declares the innermost of it, since every name
+// that is read asks for that.
+type Binders
+	var stack as BinderStack
+	var innermost as DeclarerMap
+
+	static function new() returns Binders
+		return Binders{stack: BinderStack.create(0), innermost: DeclarerMap.new()}
+	end 'new'
+
+	function push(mutates self, consumes name String, node ast.NodeID, depth Count)
+		let hidden = self.declarer(name)
+		innermost.insert(name.clone(), value: node)
+		stack.push(Binder.make(name, node: node, depth: depth, hidden: hidden))
+	end 'push'
+
+	// declarer is the node that declares the innermost binder of name, 0 where no binder in scope has it.
+	function declarer(name String) returns ast.NodeID
+		return innermost.getOr(name, fallback: 0 as ast.NodeID)
+	end 'declarer'
+
+	// leave drops the binders of the scopes that are deeper than depth.
+	function leave(mutates self, depth Count)
+		while not stack.isEmpty() and stack.last().depth > depth 'left'
+			let left = stack.pop()
+			innermost.insert(left.name.clone(), value: left.hidden)
+		end 'left'
+	end 'leave'
+end 'Binders'
 
 typealias TypeParamMap = table.StringMap with Count
 
@@ -143,7 +176,7 @@ type Resolver
 	export var res as ast.Resolution
 	var locals as LocalScopes
 	// binders are the bindings in scope that ast.Resolution.localBinders records the uses of, innermost last.
-	export var binders as BinderStack
+	var binders as Binders
 	export var fields as BoolStrMap
 	export var typeParams as TypeParamMap
 	// members are the typealiases the body being resolved declares, or, in an extension, the ones its type's body and the
@@ -206,7 +239,7 @@ type Resolver
 	export var declMembers as ast.DeclMembersByDecl
 
 	static function make(p ast.Project, modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, locals: LocalScopes.new(), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, compilerWritten: false, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, collisions: ast.TestsCollisions.create(0), closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new(), foreignCalls: false}
+		return Resolver{modID: modID, tree: tree, res: res, locals: LocalScopes.new(), binders: Binders.new(), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, compilerWritten: false, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, collisions: ast.TestsCollisions.create(0), closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new(), foreignCalls: false}
 	end 'make'
 end 'Resolver'
 
@@ -1051,29 +1084,39 @@ function pushScopeList(mutates r Resolver, names ast.StringList, binder ast.Node
 	end 'each'
 end 'pushScopeList'
 
+// pushArmScope opens a scope of the names that bindings, those of the patterns of the match arm arm, bind, each of which says
+// whether it lends. A name that two of the patterns bind is a binder by the second in any case, as one that is bound already.
+function pushArmScope(mutates r Resolver, bindings ast.NodeIDList, arm ast.NodeID)
+	pushScope(r)
+	for binding in bindings 'each'
+		let name = ast.patternBindingName(r.tree, id: binding).clone()
+		bindName(r, name: name, binder: arm, lends: ast.patternBindingIsMutates(r.tree, id: binding))
+	end 'each'
+end 'pushArmScope'
+
 function popScope(mutates r Resolver)
 	r.locals.close()
-	while not r.binders.isEmpty() and r.binders.last().depth > r.locals.depth() 'left'
-		_ = r.binders.pop()
-	end 'left'
+	r.binders.leave(r.locals.depth())
 end 'popScope'
 
-// bindLocalName binds a name that the node binder declares in the innermost scope.
+// bindLocalName binds a name that the node binder, which is no match arm, declares in the innermost scope.
 function bindLocalName(mutates r Resolver, consumes name String, binder ast.NodeID)
 	let kind = r.tree.kindOf(binder)
-	// The analyses of a body follow a change through a name that is lent a place to what lends it, by the node that lends it.
-	let lends = (kind == ast.NodeKind.forStmt and ast.lendsElementWritably(r.tree, st: binder)) or (kind == ast.NodeKind.matchArm and ast.lendsName(r.tree, arm: binder, name: name)) or (kind == ast.NodeKind.letStmt and ast.startsCoroutine(r.tree, st: binder))
-	if name != ast.discardName and (lends or isNameBound(r, name: name)) then r.binders.push(Binder.make(name.clone(), node: binder, depth: r.locals.depth()))
-	r.locals.bind(name)
+	let lends = (kind == ast.NodeKind.forStmt and ast.lendsElementWritably(r.tree, st: binder)) or (kind == ast.NodeKind.letStmt and ast.startsCoroutine(r.tree, st: binder))
+	bindName(r, name: name, binder: binder, lends: lends)
 end 'bindLocalName'
 
+// bindName binds name in the innermost scope. lends is whether binder lends the name a place: the analyses of a body follow a
+// change through such a name to what lends it, by the node that lends it.
+function bindName(mutates r Resolver, consumes name String, binder ast.NodeID, lends bool)
+	if name != ast.discardName and (lends or isNameBound(r, name: name)) then r.binders.push(name.clone(), node: binder, depth: r.locals.depth())
+	r.locals.bind(name)
+end 'bindName'
+
 // noteBinder records what declares the local that name names at node, where the name alone does not tell: any later binding of
-// the name hides this one, so it is a binder too, and the last of the name is the one in scope.
+// the name hides this one, so it is a binder too, and the innermost of the name is the one in scope.
 function noteBinder(mutates r Resolver, node ast.NodeID, name String)
-	var declared = 0 as ast.NodeID
-	for binder in r.binders 'binders'
-		if binder.name == name then declared = binder.node
-	end 'binders'
+	let declared = r.binders.declarer(name)
 	if declared != 0 then r.res.localBinders.insert(node as Count, value: declared)
 end 'noteBinder'
 
@@ -1309,16 +1352,16 @@ function resolveMatchCore(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 		let arm = r.tree.listAt(armsRef, index: i) as ast.NodeID
 		let patsRef = ast.matchArmPatternsRef(r.tree, id: arm)
 		let patCount = r.tree.listLen(patsRef)
-		var bNames = ast.StringList.create(0)
+		var bindings = ast.NodeIDList.create(0)
 		for pi in 0 upto patCount 'eachPat'
 			let pat = r.tree.listAt(patsRef, index: pi) as ast.NodeID
 			let bRef = ast.patternBindingsRef(r.tree, id: pat)
 			let bCount = r.tree.listLen(bRef)
 			for bi in 0 upto bCount 'eachB'
-				bNames.push(ast.patternBindingName(r.tree, id: r.tree.listAt(bRef, index: bi) as ast.NodeID).clone())
+				bindings.push(r.tree.listAt(bRef, index: bi) as ast.NodeID)
 			end 'eachB'
 		end 'eachPat'
-		pushScopeList(r, names: bNames, binder: arm)
+		pushArmScope(r, bindings: bindings, arm: arm)
 		let act = ast.matchArmAction(r.tree, id: arm)
 		if act != 0 then resolveStmt(r, p: p, ms: ms, id: act, errs: errs)
 		let val = ast.matchArmValue(r.tree, id: arm)
@@ -1791,7 +1834,6 @@ end 'resolveFuncDecl'
 // the scope of its parameters, and of 'self' and the fields fieldNames where it has a receiver: with none it sees no field.
 function resolveBodyOf(mutates r Resolver, p ast.Project, ms ast.ModuleState, params ast.ParamList, fieldNames BoolStrMap, hasReceiver bool, clauses diag.U32, body diag.U32, mutates errs diag.ErrorList)
 	r.locals = LocalScopes.new()
-	r.binders = BinderStack.create(0)
 	pushScope(r)
 	r.fields = fieldNames.clone() if hasReceiver else BoolStrMap.new()
 	for i in 0 upto params.count() 'pNames'
@@ -1871,7 +1913,6 @@ end 'holdClosureTypes'
 // names no local and no field.
 function resolveStandaloneExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
 	r.locals = LocalScopes.new()
-	r.binders = BinderStack.create(0)
 	pushScope(r)
 	r.fields = BoolStrMap.new()
 	r.standsAlone = true

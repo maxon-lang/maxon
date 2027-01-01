@@ -159,13 +159,31 @@ function paramNamed(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name St
 	throw ast.Miss.notFound
 end 'paramNamed'
 
-// repeatsEarlier is whether the name at index is one of the names before it.
-function repeatsEarlier(names ast.StringList, index Count) returns bool
-	for j in 0 upto index 'prev'
-		if (try names.get(j) otherwise panic("names: index out of range")) == (try names.get(index) otherwise panic("names: index out of range")) then return true
-	end 'prev'
-	return false
-end 'repeatsEarlier'
+typealias RepeatFlags = Array with bool
+
+// A list of no more names than this is walked from its start for each of them, which costs less than a set of them.
+let walkedNames = 16 as Count
+
+// repeatedNames says by index whether each of the names is one of the names before it.
+function repeatedNames(names ast.StringList) returns RepeatFlags
+	var repeated = RepeatFlags.create(0)
+	if names.count() <= walkedNames 'few'
+		for i in 0 upto names.count() 'each'
+			var found = false
+			for j in 0 upto i 'prev'
+				if names.get(j) == names.get(i) then found = true
+			end 'prev'
+			repeated.push(found)
+		end 'each'
+		return repeated
+	end 'few'
+	var met = ast.NameSet.new()
+	for name in names 'many'
+		repeated.push(met.has(name))
+		met.insert(name.clone(), value: true)
+	end 'many'
+	return repeated
+end 'repeatedNames'
 
 // whereBounds resolves the bounds of a 'where' list into bounds, each over the parameter its constraint bounds, in the order
 // they are written. It stops at the first bound it refuses, which it has reported and bounds does not hold, and is false
@@ -455,8 +473,10 @@ function allocFunctionTypeParams(mutates c Checker, p ast.Project, mutates ms as
 	for i in 0 upto params.count() 'names'
 		names.push(params.get(i).name.clone())
 	end 'names'
+	let repeated = repeatedNames(names)
 	for i in 0 upto params.count() 'each'
-		if repeatsEarlier(names, index: i) 'dup'
+		let repeats = try repeated.get(i) otherwise panic("repeated: index out of range")
+		if repeats 'dup'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: params.get(i).id), code: diag.errDuplicateDefinition, msg: "type parameter '{params.get(i).name}' is declared twice", errs: errs)
 			return false
 		end 'dup'
@@ -732,12 +752,14 @@ function paramSpecs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	for i in 0 upto params.count() 'names'
 		names.push(params.get(i).name.clone())
 	end 'names'
+	let repeated = repeatedNames(names)
 	var rest = diag.ErrorList.create(0)
 	for i in 0 upto params.count() 'each'
+		let repeats = try repeated.get(i) otherwise panic("repeated: index out of range")
 		if failedSince(errs, mark: mark) 'after'
-			specs.push(paramSpec(c, p: p, ms: ms, prm: params.get(i), index: i, names: names, selfTy: selfTy, errs: rest))
+			specs.push(paramSpec(c, p: p, ms: ms, prm: params.get(i), repeats: repeats, selfTy: selfTy, errs: rest))
 		end 'after' else 'first'
-			specs.push(paramSpec(c, p: p, ms: ms, prm: params.get(i), index: i, names: names, selfTy: selfTy, errs: errs))
+			specs.push(paramSpec(c, p: p, ms: ms, prm: params.get(i), repeats: repeats, selfTy: selfTy, errs: errs))
 		end 'first'
 	end 'each'
 	keepHidden(p, rest: rest, errs: errs)
@@ -752,13 +774,13 @@ function keepHidden(p ast.Project, rest diag.ErrorList, mutates errs diag.ErrorL
 	end 'kept'
 end 'keepHidden'
 
-// paramSpec resolves the parameter prm, the one at index of a list whose names are names, or gives a refused spec where it
-// meets a fault.
-function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, prm ast.Param, index Count, names ast.StringList, selfTy WithinType, mutates errs diag.ErrorList) returns ast.ParamSpec
+// paramSpec resolves the parameter prm, which repeats is the name of an earlier one of its list, or gives a refused spec
+// where it meets a fault.
+function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, prm ast.Param, repeats bool, selfTy WithinType, mutates errs diag.ErrorList) returns ast.ParamSpec
 	let mark = errs.count()
 	let conv = ast.parseConvention(prm.convention)
 	let off = offsetOf(c, p: p, ms: ms, node: prm.id)
-	if prm.name != "_" and repeatsEarlier(names, index: index) 'dup'
+	if prm.name != "_" and repeats 'dup'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "parameter '{prm.name}' is declared twice", errs: errs)
 		return refusedSpec(prm, conv: conv)
 	end 'dup'

@@ -1,0 +1,182 @@
+// What a RangeState knows of the places that are not locals (RangeState.fields), kept sorted by place (factOrder), so that a
+// fact is found by halving, two states are joined in one walk of both, and a change reaches only the facts it may falsify.
+// A function that narrows very many fields would otherwise look at every fact for each.
+
+// PlaceSpan is what is known of a field.
+type PlaceSpan
+	export var at as Place
+	export var span as Span
+
+	static function make(consumes at Place, consumes span Span) returns PlaceSpan
+		return PlaceSpan{at: at, span: span}
+	end 'make'
+end 'PlaceSpan'
+
+typealias PlaceSpanList = Array with PlaceSpan
+
+// FactGroup is which of the two runs of the list a fact is in: first those whose path takes an element at the index that a
+// local holds, which a write of that local falsifies whatever local the fact is of, then the rest.
+enum FactGroup
+	byIndex
+	fixed
+end 'FactGroup'
+
+function factGroup(p Place) returns FactGroup
+	let byIndex = (p.depth >= 1 and p.firstStep == PlaceStep.element) or (p.depth == 2 and p.secondStep == PlaceStep.element)
+	return FactGroup.byIndex if byIndex else FactGroup.fixed
+end 'factGroup'
+
+// HeadClass is what the first step of a place takes, which the facts of one local are sorted by: none, a field or an element.
+// A write reaches no fact of another first step, and any element may be any other (Place.holds).
+enum HeadClass
+	none
+	field
+	element
+end 'HeadClass'
+
+function headClass(p Place) returns HeadClass
+	if p.depth == 0 then return HeadClass.none
+	return HeadClass.field if p.firstStep == PlaceStep.field else HeadClass.element
+end 'headClass'
+
+// headOrder orders the place p against those of the group, the local, the class of the first step and its number given:
+// what factOrder orders first, so that the facts of each such run lie together.
+function headOrder(p Place, group FactGroup, root Count, head HeadClass, first Count) returns Ordering
+	var order = table.countOrder(factGroup(p).ordinal as Count, b: group.ordinal as Count)
+	order = table.countOrderAfter(order, a: p.root, b: root)
+	order = table.countOrderAfter(order, a: headClass(p).ordinal as Count, b: head.ordinal as Count)
+	return table.countOrderAfter(order, a: p.first, b: first)
+end 'headOrder'
+
+// factOrder orders two places: by their heads (headOrder), then by the rest. Two are equal where they are the same place
+// (Place.same).
+function factOrder(a Place, b Place) returns Ordering
+	var order = headOrder(a, group: factGroup(b), root: b.root, head: headClass(b), first: b.first)
+	order = table.countOrderAfter(order, a: a.firstStep.ordinal as Count, b: b.firstStep.ordinal as Count)
+	order = table.countOrderAfter(order, a: a.depth as Count, b: b.depth as Count)
+	order = table.countOrderAfter(order, a: a.secondStep.ordinal as Count, b: b.secondStep.ordinal as Count)
+	order = table.countOrderAfter(order, a: a.second, b: b.second)
+	return table.countOrderAfter(order, a: 1 if a.counted else 0, b: 1 if b.counted else 0)
+end 'factOrder'
+
+function factAt(facts PlaceSpanList, i Count) returns borrowed PlaceSpan
+	return try facts.get(i) otherwise panic("RangeState.fields: an index past the end")
+end 'factAt'
+
+// The list's own binary search takes a function, which would capture what is looked for and be allocated at each question,
+// so factsBefore and headStart halve the list themselves.
+function middleOf(low Count, high Count) returns Count
+	return try (low + high) / 2 otherwise panic("ranges: the middle of two indexes of a list lies inside it")
+end 'middleOf'
+
+// factsBefore is how many of facts come before the place p in factOrder: where its fact is held, or would go.
+function factsBefore(facts PlaceSpanList, p Place) returns Count
+	var low = 0 as Count
+	var high = facts.count()
+	while low < high 'narrow'
+		let middle = middleOf(low, high: high)
+		if factOrder(factAt(facts, i: middle).at, b: p) == Ordering.lessThan 'before'
+			low = table.successor(middle)
+		end 'before' else 'notBefore'
+			high = middle
+		end 'notBefore'
+	end 'narrow'
+	return low
+end 'factsBefore'
+
+// headStart is how many of facts come before every place of the head given (headOrder).
+function headStart(facts PlaceSpanList, group FactGroup, root Count, head HeadClass, first Count) returns Count
+	var low = 0 as Count
+	var high = facts.count()
+	while low < high 'narrow'
+		let middle = middleOf(low, high: high)
+		if headOrder(factAt(facts, i: middle).at, group: group, root: root, head: head, first: first) == Ordering.lessThan 'before'
+			low = table.successor(middle)
+		end 'before' else 'notBefore'
+			high = middle
+		end 'notBefore'
+	end 'narrow'
+	return low
+end 'headStart'
+
+// holdsFactAt is whether the fact at at, where factsBefore puts that of p, is that of p.
+function holdsFactAt(facts PlaceSpanList, at Count, p Place) returns bool
+	return at < facts.count() and factAt(facts, i: at).at.same(p)
+end 'holdsFactAt'
+
+// findFact is where facts holds what is known of the place p.
+function findFact(facts PlaceSpanList, p Place) returns Count throws ast.Miss
+	let at = factsBefore(facts, p: p)
+	if not holdsFactAt(facts, at: at, p: p) then throw ast.Miss.notFound
+	return at
+end 'findFact'
+
+function hasFact(facts PlaceSpanList, p Place) returns bool
+	return holdsFactAt(facts, at: factsBefore(facts, p: p), p: p)
+end 'hasFact'
+
+// putFact records that the place p lies in v.
+function putFact(mutates facts PlaceSpanList, p Place, v Span)
+	let at = factsBefore(facts, p: p)
+	if holdsFactAt(facts, at: at, p: p) 'known'
+		setFactSpan(facts, i: at, v: v)
+		return
+	end 'known'
+	facts.insert(at, value: PlaceSpan.make(p.clone(), span: v.clone()))
+end 'putFact'
+
+function setFactSpan(mutates facts PlaceSpanList, i Count, v Span)
+	(try facts.get(i) otherwise panic("ranges: no field span at its own index")).span = v.clone()
+end 'setFactSpan'
+
+function removeFact(mutates facts PlaceSpanList, i Count)
+	_ = try facts.remove(i) otherwise panic("ranges: no field at its own index")
+end 'removeFact'
+
+// dropFacts forgets the fact of each place that gone says is gone. Only a place that the changed one overlaps is, or, where
+// that is a local, one whose path takes an element at the index it holds.
+function dropFacts(mutates facts PlaceSpanList, gone Gone)
+	if facts.isEmpty() then return
+	dropGroupFacts(facts, gone: gone, group: FactGroup.byIndex)
+	dropGroupFacts(facts, gone: gone, group: FactGroup.fixed)
+end 'dropFacts'
+
+// dropGroupFacts is dropFacts of the facts of one group.
+function dropGroupFacts(mutates facts PlaceSpanList, gone Gone, group FactGroup)
+	let changed = gone.place()
+	let head = headClass(changed)
+	let named = head == HeadClass.field
+	var from = 0 as Count
+	var past = 0 as Count
+	if group == FactGroup.byIndex and changed.isLocal() 'index'
+		past = headStart(facts, group: FactGroup.fixed, root: 0, head: HeadClass.none, first: 0)
+	end 'index' else 'root'
+		// A field's run ends before that of the next field, and any other run with the local's facts.
+		from = headStart(facts, group: group, root: changed.root, head: head, first: changed.first if named else 0)
+		let pastRoot = changed.root if named else table.successor(changed.root)
+		let pastHead = head if named else HeadClass.none
+		past = headStart(facts, group: group, root: pastRoot, head: pastHead, first: table.successor(changed.first) if named else 0)
+	end 'root'
+	var i = from
+	while i < past 'facts'
+		if gone.isGone(factAt(facts, i: i).at) 'goes'
+			removeFact(facts, i: i)
+			past = table.predecessor(past)
+		end 'goes' else 'stays'
+			i = table.successor(i)
+		end 'stays'
+	end 'facts'
+end 'dropGroupFacts'
+
+// joinFacts adds to out, which holds none, what both a and b know, each place in the union of what the two say of it.
+function joinFacts(mutates out PlaceSpanList, a PlaceSpanList, b PlaceSpanList)
+	var j = 0 as Count
+	for i in 0 upto a.count() 'facts'
+		while j < b.count() and factOrder(factAt(b, i: j).at, b: factAt(a, i: i).at) == Ordering.lessThan 'before'
+			j = table.successor(j)
+		end 'before'
+		if j >= b.count() then break 'facts'
+		if not factAt(b, i: j).at.same(factAt(a, i: i).at) then continue 'facts'
+		out.push(PlaceSpan.make(factAt(a, i: i).at.clone(), span: factAt(a, i: i).span.unionWith(factAt(b, i: j).span)))
+	end 'facts'
+end 'joinFacts'

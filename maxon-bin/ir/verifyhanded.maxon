@@ -122,7 +122,7 @@ end 'AreaPart'
 
 // areaPartAt is where the address in r lies, where that is in an object whose size f says, through any field addresses. The
 // size of the function's own area is that of the result it declares, where that is held in place.
-function areaPartAt(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, r Reg) returns AreaPart throws Miss
+function areaPartAt(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, r Reg) returns AreaPart throws Miss
 	var made = defs.instrAt(regIndex(r))
 	var offset = 0 as Count
 	while made != noDef and f.instrAt(made as Count).op == Opcode.opFieldAddr 'fields'
@@ -139,7 +139,7 @@ function areaPartAt(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.
 	let own = try f.ownParams() otherwise throw Miss.notFound
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: own)
 	if not ast.resultInPlace(tt, reads: reads, result: entry.result, t: entry.retTy) then throw Miss.notFound
-	return AreaPart.make(object, offset: offset, bytes: ast.emittedStrideRead(p, tt: tt, t: entry.retTy, holding: ast.HoldingKind.inPlace))
+	return AreaPart.make(object, offset: offset, bytes: memo.stride(p, tt: tt, t: entry.retTy, holding: ast.HoldingKind.inPlace))
 end 'areaPartAt'
 
 // AddressOrigins finds, in one function, the objects that an address may lie in. Registers are held as numbers.
@@ -244,7 +244,7 @@ end 'pushFrameObject'
 
 // handedFaults adds to problems what f, the function name as optimized, breaks of the rules of the areas that its calls are
 // given for their results.
-function handedFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, defs Defs, mutates problems ast.StringList)
+function handedFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, defs Defs, mutates problems ast.StringList)
 	var calls = AreaCalls.create(0)
 	for (k, x) in f.instrs.enumerated() 'instrs'
 		calls.push(try areaCall(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: defs, k: k as Count, x: x) otherwise continue 'instrs')
@@ -259,7 +259,7 @@ function handedFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft as
 			if not isWholeArea(f, defs: defs, r: area) then problems.push("{says}, which lends its result, an area that is neither a frame area nor the whole area of the function's own result")
 			continue 'calls'
 		end 'lent'
-		fitFaults(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: defs, call: call, says: says, problems: problems)
+		fitFaults(p, tt: tt, memo: memo, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: defs, call: call, says: says, problems: problems)
 		let into = origins.objectsOf(f, defs: defs, r: area)
 		if into.isEmpty() then continue 'calls'
 		for i in 0 upto call.count 'args'
@@ -273,9 +273,9 @@ end 'handedFaults'
 
 // fitFaults adds to problems that the result of call, a call of f that gives an owned one, ends past the object that its
 // area is an address in. says names the call.
-function fitFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, call AreaCall, says String, mutates problems ast.StringList)
-	let part = try areaPartAt(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: defs, r: call.argument(f, i: call.word)) otherwise return
-	let size = ast.emittedStrideRead(p, tt: tt, t: ast.funcEntry(ft, funcReads: funcReads, f: call.called).retTy, holding: ast.HoldingKind.inPlace)
+function fitFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, call AreaCall, says String, mutates problems ast.StringList)
+	let part = try areaPartAt(p, tt: tt, memo: memo, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: defs, r: call.argument(f, i: call.word)) otherwise return
+	let size = memo.stride(p, tt: tt, t: ast.funcEntry(ft, funcReads: funcReads, f: call.called).retTy, holding: ast.HoldingKind.inPlace)
 	let past = try part.offset + size otherwise panic("ir: a result that ends past memory")
 	if past > part.bytes then problems.push("{says} an area {part.offset} bytes into {part.object.words()}, of {part.bytes} bytes, where the result takes {size}")
 end 'fitFaults'

@@ -410,10 +410,43 @@ end 'emittedWordStride'
 
 // emittedStrideRead is emittedStride for a holder that may not write the slot, as emittedPlaces is, however the value is held.
 export function emittedStrideRead(p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns Count
-	if holding != HoldingKind.inPlace then return emittedWordStride(p, tt: tt, t: t, holding: holding)
 	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: p.layoutPurpose())
-	return contentsIn(view, tt: tt, reads: p.types, t: t).room().stride()
+	return strideIn(view, p: p, tt: tt, t: t, holding: holding)
 end 'emittedStrideRead'
+
+// strideIn is emittedStrideRead of a holder that lays out in view what it has to.
+function strideIn(mutates view LayoutView, p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns Count
+	if holding != HoldingKind.inPlace then return emittedWordStride(p, tt: tt, t: t, holding: holding)
+	return contentsIn(view, tt: tt, reads: p.types, t: t).room().stride()
+end 'strideIn'
+
+// LayoutMemo is what a holder that may not write a slot has asked of it and laid out for itself, which it keeps for its next
+// question of that slot: a walk over a function asks of the same record at each access of it. It answers in the code that it was
+// made for.
+export type LayoutMemo
+	var view as LayoutView
+	// held is ast.heldInPlace of the types asked about, which walks a record's fields.
+	var held as table.IntMap with bool
+
+	export static function of(p Project) returns Self
+		return Self{view: LayoutView.make(0, target: p.layoutTarget(), purpose: p.layoutPurpose()), held: table.IntMap.new()}
+	end 'of'
+
+	// isHeldInPlace is ast.heldInPlace.
+	export function isHeldInPlace(mutates self, tt TypeSlot, reads TypeTable, t TypeID) returns bool
+		if let slot = try held.find(t as Count) 'asked'
+			return held.valueAt(slot)
+		end 'asked'
+		let answer = heldInPlace(tt, reads: reads, t: t)
+		held.insert(t as Count, value: answer)
+		return answer
+	end 'isHeldInPlace'
+
+	// stride is emittedStride, however the value is held.
+	export function stride(mutates self, p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns Count
+		return strideIn(view, p: p, tt: tt, t: t, holding: holding)
+	end 'stride'
+end 'LayoutMemo'
 
 // groupPairs is the number of pairs of a group of a table's slots: one for each byte of its control word.
 export let groupPairs = 8 as Count

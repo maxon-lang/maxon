@@ -180,16 +180,6 @@ function placeCount(p Place) returns Place
 	return out
 end 'placeCount'
 
-// PlaceSpan is what is known of a field.
-type PlaceSpan
-	export var at as Place
-	export var span as Span
-
-	static function make(consumes at Place, consumes span Span) returns PlaceSpan
-		return PlaceSpan{at: at, span: span}
-	end 'make'
-end 'PlaceSpan'
-
 // SidePlace is the place that a side of a comparison moves, where it is no constant.
 union SidePlace
 	constant
@@ -257,13 +247,13 @@ union Gone
 	sparing(place Place, tables PlaceList)
 
 	// place is the place that changed.
-	function place() returns Place
+	function place() returns borrowed Place
 		return match self 'rule'
-			overlapping(q) gives q.clone()
-			within(q, _) gives q.clone()
-			besides(q) gives q.clone()
-			apart(q) gives q.clone()
-			sparing(q, _) gives q.clone()
+			overlapping(q) gives q
+			within(q, _) gives q
+			besides(q) gives q
+			apart(q) gives q
+			sparing(q, _) gives q
 		end 'rule'
 	end 'place'
 
@@ -312,7 +302,7 @@ type RangeState
 	export var kept as bool
 
 	static function make(root Count, slots Count, chunkFloor Count, nodeFloor Count, past Count, typed Count, kept bool) returns RangeState
-		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: Array.create(0), compared: Comparisons.none(), past: past, typed: typed, ended: false, kept: kept}
+		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: PlaceSpanList.create(0), compared: Comparisons.none(), past: past, typed: typed, ended: false, kept: kept}
 	end 'make'
 
 	// passNone makes the state one past a point that no path passes.
@@ -321,44 +311,29 @@ type RangeState
 		ended = false
 	end 'passNone'
 
-	// fieldIndex is where fields holds what is known of the place p.
-	function fieldIndex(p Place) returns Count throws ast.Miss
-		for i in 0 upto fields.count() 'each'
-			if fields.get(i).at.same(p) then return i
-		end 'each'
-		throw ast.Miss.notFound
-	end 'fieldIndex'
-
 	// fieldSpan is what is known of an integer place that is not a local, beyond its type.
 	function fieldSpan(p Place) returns Span throws ast.Miss
 		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
-		let i = try self.fieldIndex(p)
-		return (try fields.get(i) otherwise panic("ranges: no field span at its own index")).span.clone()
+		let i = try findFact(fields, p: p)
+		return factAt(fields, i: i).span.clone()
 	end 'fieldSpan'
 
 	// hasFieldSpan is whether fieldSpan knows anything of the place.
 	function hasFieldSpan(p Place) returns bool
 		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
-		for i in 0 upto fields.count() 'each'
-			if fields.get(i).at.same(p) then return true
-		end 'each'
-		return false
+		return hasFact(fields, p: p)
 	end 'hasFieldSpan'
 
 	// refineField records what is known of an integer place that is not a local.
 	function refineField(mutates self, p Place, v Span)
 		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
-		if let i = try self.fieldIndex(p) 'found'
-			(try fields.get(i) otherwise panic("ranges: no field span at its own index")).span = v.clone()
-			return
-		end 'found'
-		fields.push(PlaceSpan.make(p.clone(), span: v.clone()))
+		putFact(fields, p: p, v: v)
 	end 'refineField'
 
 	// forgetField takes out what is known of an integer place that is not a local, beyond its type.
 	function forgetField(mutates self, p Place)
-		let at = try self.fieldIndex(p) otherwise return
-		_ = try fields.remove(at) otherwise panic("ranges: no field at its own index")
+		let at = try findFact(fields, p: p) otherwise return
+		removeFact(fields, i: at)
 	end 'forgetField'
 
 	// relate records that hi - lo >= gap.
@@ -383,16 +358,7 @@ type RangeState
 	// drop forgets the fields and the comparisons of each place that gone says is gone. A local's own span stays: whoever changed
 	// it sets the new one.
 	function drop(mutates self, gone Gone)
-		var keptFields = 0 as Count
-		for i in 0 upto fields.count() 'fields'
-			if not gone.isGone(fields.get(i).at) 'stays'
-				if keptFields != i 'shift'
-					try fields.set(keptFields, value: fields.get(i).clone()) otherwise panic("ranges: no element {keptFields} in fields")
-				end 'shift'
-				keptFields = keptFields + 1
-			end 'stays'
-		end 'fields'
-		fields.truncate(keptFields)
+		dropFacts(fields, gone: gone)
 		compared.drop(gone)
 	end 'drop'
 
@@ -427,34 +393,30 @@ type RangeState
 	function widenCount(mutates self, holder Place, grows bool)
 		self.drop(Gone.besides(holder.clone()))
 		let measure = placeCount(holder)
-		for i in 0 upto fields.count() 'fields'
-			if fields.get(i).at.same(measure) 'count'
-				var moved = Span.make(ast.I128.zero(), hi: fields.get(i).span.hi.clone())
-				if grows then moved = Span.make(fields.get(i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
-				fields.get(i).span = moved
-			end 'count'
-		end 'fields'
+		if let i = try findFact(fields, p: measure) 'count'
+			var moved = Span.make(ast.I128.zero(), hi: factAt(fields, i: i).span.hi.clone())
+			if grows then moved = Span.make(factAt(fields, i: i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
+			setFactSpan(fields, i: i, v: moved)
+		end 'count'
 		compared.loosen(measure, rises: grows)
 	end 'widenCount'
 
 	// keepFactsThrough is keepThrough (States) on the fields and the comparisons of the state.
 	function keepFactsThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray)
-		var keptFields = 0 as Count
-		for i in 0 upto fields.count() 'fields'
-			let moves = scans.effectOn(loop, q: fields.get(i).at, mutable: mutable)
-			if moves != ast.CountEffect.countChange 'stays'
-				if moves == ast.CountEffect.countGrow 'grows'
-					fields.get(i).span = Span.make(fields.get(i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
-				end 'grows' else if moves == ast.CountEffect.countShrink 'shrinks'
-					fields.get(i).span = Span.make(ast.I128.zero(), hi: fields.get(i).span.hi.clone())
-				end 'shrinks'
-				if keptFields != i 'shift'
-					try fields.set(keptFields, value: fields.get(i).clone()) otherwise panic("ranges: no element {keptFields} in fields")
-				end 'shift'
-				keptFields = keptFields + 1
-			end 'stays'
+		var i = 0 as Count
+		while i < fields.count() 'fields'
+			let moves = scans.effectOn(loop, q: factAt(fields, i: i).at, mutable: mutable)
+			if moves == ast.CountEffect.countChange 'goes'
+				removeFact(fields, i: i)
+				continue 'fields'
+			end 'goes'
+			if moves == ast.CountEffect.countGrow 'grows'
+				setFactSpan(fields, i: i, v: Span.make(factAt(fields, i: i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount)))
+			end 'grows' else if moves == ast.CountEffect.countShrink 'shrinks'
+				setFactSpan(fields, i: i, v: Span.make(ast.I128.zero(), hi: factAt(fields, i: i).span.hi.clone()))
+			end 'shrinks'
+			i = table.successor(i)
 		end 'fields'
-		fields.truncate(keptFields)
 		compared.keepThrough(scans, loop: loop, mutable: mutable)
 	end 'keepFactsThrough'
 
@@ -472,14 +434,12 @@ type RangeState
 		self.drop(Gone.besides(holder.clone()))
 		let measure = placeCount(holder)
 		var never = false
-		for i in 0 upto fields.count() 'fields'
-			if fields.get(i).at.same(measure) 'count'
-				let lo = ast.maxI128(fields.get(i).span.lo.add(by), b: ast.I128.zero())
-				let hi = ast.minI128(fields.get(i).span.hi.add(by), b: ast.I128.fromCount(ast.maxElementCount))
-				never = lo.gt(hi)
-				fields.get(i).span = Span.make(lo, hi: hi)
-			end 'count'
-		end 'fields'
+		if let i = try findFact(fields, p: measure) 'count'
+			let lo = ast.maxI128(factAt(fields, i: i).span.lo.add(by), b: ast.I128.zero())
+			let hi = ast.minI128(factAt(fields, i: i).span.hi.add(by), b: ast.I128.fromCount(ast.maxElementCount))
+			never = lo.gt(hi)
+			setFactSpan(fields, i: i, v: Span.make(lo, hi: hi))
+		end 'count'
 		if never 'never'
 			self.passNone()
 			self.drop(Gone.overlapping(measure))
@@ -489,7 +449,7 @@ type RangeState
 	end 'shiftCount'
 
 	function fieldAt(at Count) returns borrowed PlaceSpan
-		return try fields.get(at) otherwise panic("RangeState.fields: an index past the end")
+		return factAt(fields, i: at)
 	end 'fieldAt'
 end 'RangeState'
 
@@ -1148,12 +1108,8 @@ type States
 		let ended = self.listAt(a).ended and self.listAt(b).ended
 		var made = RangeState.make(root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, past: past, typed: typed, kept: false)
 		made.ended = ended
+		joinFacts(made.fields, a: self.listAt(a).fields, b: self.listAt(b).fields)
 		list.push(made)
-		for i in 0 upto self.listAt(a).fields.count() 'fields'
-			if let other = try self.listAt(b).fieldSpan(self.listAt(a).fieldAt(i).at) 'other'
-				joinField(list, out: out, a: a, i: i, other: other)
-			end 'other'
-		end 'fields'
 		let number = self.newFork()
 		let compared = Comparisons.joined(self.listAt(a).compared, b: self.listAt(b).compared, number: number, tabling: tabling)
 		(try list.get(out) otherwise panic("ranges: a state past the arena's")).compared = compared
@@ -1177,13 +1133,5 @@ function cutBeside(mutates out Span, known Span, apart ast.I128, above GroupGaps
 		if lo.gt(out.lo) then out.lo = lo
 	end 'below'
 end 'cutBeside'
-
-// joinField gives the joined state out the field i of a, with the span both a and the other state know of it.
-function joinField(mutates list RangeStateList, out Count, a Count, i Count, other Span)
-	let both = PlaceSpan.make((try list.get(a) otherwise panic("list: index out of range")).fieldAt(i).at.clone(), span: (try list.get(a) otherwise panic("list: index out of range")).fieldAt(i).span.unionWith(other))
-	(try list.get(out) otherwise panic("list: index out of range")).fields.push(both)
-end 'joinField'
-
-typealias PlaceSpanList = Array with PlaceSpan
 
 typealias RangeStateList = Array with RangeState
