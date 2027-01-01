@@ -190,8 +190,8 @@ rebase over rows alone is tier `none`, and a conflict in the table is resolved b
 Only its last landing is a substantial one:
 
 - **An earlier landing is `gate land --earlier`.** It runs the least that keeps main usable: the compiler is built from its own sources
-  (`compiler through C1`), `single-line ifs` and `layout` run over the changed files, the cases that the diff changes pass (the case steps, and `stdlib's tests` and `debug info` for a changed
-  test of theirs) and the support files that it changes are linted (`lint support files`), which no case step does for every
+  (`compiler through C1`), `single-line ifs` and `layout` run over the changed files, the cases that the diff changes pass (the case steps, `stdlib's tests` for a changed
+  test of theirs, and `debug info` for a changed program of that step or a changed file that checks under `--verify-ir`) and the support files that it changes are linted (`lint support files`), which no case step does for every
   target, and `server harness` runs for a changed source of the server tests. Six checks of the project run too, as on every
   landing, each where the change touches what it reads: `site pages` and `CI workflows`, before the compiler is built, then `lint maxon-bin` (with
   its tests), `duplication ledger`, `layers` (`maxon-bin/resolve/layers.maxtest`) and `source tests` (the tests that read the
@@ -280,6 +280,7 @@ step that selects nothing prints `ran no case` and why.
 |---|---|
 | a compiler build input under `maxon-bin/` but `maxon-bin/dev/` (its marker apart), `runtime/` or `stdlib/` (source, project or ignore file, table or generator input), or the seed pin `tools/scripts/seed-tag` | the chain, `compiler reproduces itself`: C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3 |
 | such an input below `maxon-bin/dev/`, a file of tests apart | `maxon-dev builds`: `maxon-dev` built from the sources as they are, once, whatever step needs it first |
+| a file whose main job is to check under `--verify-ir`: `maxon-bin/ir/verify*.maxon`, `maxon-bin/ir/framedclosures.maxon`, `maxon-bin/ir/stringboxes.maxon`, `maxon-bin/opt/ownership*.maxon`, `maxon-bin/opt/takenplaces.maxon`, `maxon-bin/opt/readguards.maxon`, `maxon-bin/opt/keptfailures.maxon`, `maxon-bin/backend/*_check.maxon`, `maxon-bin/backend/rolereach.maxon` | `debug info`, whose `build maxon-bin --program=dev --verify-ir` holds the compiler's own sources to the changed check |
 | a generator change: `tools/gen/`, a generator's input or a `*_gen.*` file | `generators`, which fail on a stale generated file, and `generators' tests` |
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/`, `tools/` or `apps/`, or `tools/dupes/` | `duplication ledger` |
@@ -316,7 +317,7 @@ none for a disjoint rebase, so the steps that always run, and `source tests` whe
 own steps runs or builds it, and never compares the bytes the two compilers make), `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs
 runs through `test files`), `real git tests` (likewise), the corpus but the cases the change touches, both spec steps (the whole run with
 `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info
-outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of tests the
+for any other change, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of tests the
 change does not touch, `generators' tests` but for a generator change, `CI tool's tests`, `release tool's tests` but for a change of the installers or of the seed's fetch, the converter, `driver tasks`, `examples and benchmarks`,
 `lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench and nightly runners,
 `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache and `cache after a rerun`, `stdlib compiles for

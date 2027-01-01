@@ -346,6 +346,13 @@ function downloadScriptsChange() returns Trigger
 	return Trigger.under("website/public/install. tools/scripts/fetch-seed. tools/scripts/lib/")
 end 'downloadScriptsChange'
 
+// verifyIrCheckChange is a change to a file whose main job is to check under --verify-ir. Only a compile of the compiler's own sources
+// with the flag shows a rule that they break, and the debug info step's build of maxon-dev is one.
+function verifyIrCheckChange() returns Trigger
+	let named = Trigger.within("a file that checks under {compilers.verifyIrFlag}", prefixes: "maxon-bin/ir/verify maxon-bin/ir/framedclosures.maxon maxon-bin/ir/stringboxes.maxon maxon-bin/opt/ownership maxon-bin/opt/takenplaces.maxon maxon-bin/opt/readguards.maxon maxon-bin/opt/keptfailures.maxon maxon-bin/backend/rolereach.maxon", suffixes: programExtension)
+	return named.plus(Trigger.within("maxon-bin/backend/*_check.maxon", prefixes: "maxon-bin/backend/", suffixes: "_check{programExtension}"))
+end 'verifyIrCheckChange'
+
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
 // change (Focused.generatorPaths), when the landing's own commits change one of the trigger's, or never (no rule: CI runs it).
 union Rule
@@ -385,8 +392,8 @@ end 'callsForChain'
 // and each step whose subject changed: a tree's lint, the compile of the library for every target, the tests of a module of the
 // library whose file of tests changed. `test files` runs the files of the compiler's and the gate's tests that the change edits
 // (Selection); those that read the compiler's sources are steps of their own. A step that takes from half a minute to minutes is
-// CI's, the debug info step apart, whose programs and source are tests themselves. A test holds every step that this leaves out or
-// narrows to a lane of CI's.
+// CI's, the debug info step apart, whose programs and source are tests themselves and whose build of maxon-dev holds the compiler's
+// sources to a changed check. A test holds every step that this leaves out or narrows to a lane of CI's.
 function ruleOf(c Candidate) returns Rule
 	let name = c.name.clone()
 	for each in [compilerThroughC1Step, suites.layoutStep, suites.singleLineIfStep] 'always'
@@ -446,7 +453,7 @@ function ruleOf(c Candidate) returns Rule
 	if name == suites.samplesStep then return Rule.readsDocuments(Trigger.of("a checked document", kind: Match.checkedDocument))
 	// A saved spec is a document to a rebase, and the step holds its text.
 	if name == suites.canraSpecsStep then return Rule.readsDocuments(Trigger.under(".canra/ tools/gate/suites/canraspecs.maxon"))
-	if name == debugInfoStep then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)))
+	if name == debugInfoStep then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)).plus(verifyIrCheckChange()))
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
 	return Rule.none
