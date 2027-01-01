@@ -1,0 +1,137 @@
+// A checked update that if-conversion (select.maxon) makes on both ways adds 0 where the branch did not take it, so a guard
+// of its result then tests the value before the update. The IR keeps no types, so the pass knows that value to pass only
+// where the code shows it: a constant that passes, a value that a guard at least as strict passed on every way here, a
+// choice between two such, or a block parameter that every edge into its block gives one.
+
+// PassedGuard is a guard of the function, and the segment it is in.
+type PassedGuard
+	export var instr as Count
+	export var seg as Count
+
+	static function make(instr Count, seg Count) returns PassedGuard
+		return PassedGuard{instr: instr, seg: seg}
+	end 'make'
+end 'PassedGuard'
+
+typealias PassedGuards = Array with PassedGuard
+
+// GuardProofs answers whether a value passes a guard where the pass would run it.
+type GuardProofs
+	var built as bool
+	var guards as PassedGuards
+	// The guards by the register they test.
+	var tested as table.Csr
+	var testedReg as Array with Count
+	var testedBy as Array with Count
+	// The registers asked about, which a parameter of a cycle of blocks meets again and takes for passing: each value it can
+	// hold reaches it from outside the cycle, which is asked.
+	var asked as ir.RegList
+	var askedAt as Array with Count
+
+	static function new() returns GuardProofs
+		return GuardProofs{built: false, guards: PassedGuards.create(0), tested: table.Csr.new(), testedReg: Array.create(0), testedBy: Array.create(0), asked: ir.RegList.create(0), askedAt: Array.create(0)}
+	end 'new'
+
+	// reset forgets the function it knew.
+	function reset(mutates self)
+		built = false
+	end 'reset'
+
+	function build(mutates self, f ir.IrFunction, facts ChoiceFacts)
+		if built then return
+		built = true
+		guards.clear()
+		testedReg.clear()
+		testedBy.clear()
+		for k in 0 upto f.instrs.count() 'instrs'
+			if f.instrAt(k).op != ir.Opcode.opGuard then continue 'instrs'
+			testedReg.push(ir.regIndex(ir.guardSrc(f.instrAt(k))))
+			testedBy.push(guards.count())
+			guards.push(PassedGuard.make(k, seg: table.itemAt(facts.segOf, at: k)))
+		end 'instrs'
+		tested.build(testedReg, targets: testedBy, nodes: f.regs.count())
+	end 'build'
+
+	// passes is whether r, at the end of segment seg, passes a guard of the kind and the bound. definedAt is, by register, the
+	// instruction plus 1 that defines it.
+	function passes(mutates self, f ir.IrFunction, facts ChoiceFacts, definedAt Array with Count, r ir.Reg, kind ir.GuardKind, bound ir.Word, seg Count) returns bool
+		self.build(f, facts: facts)
+		asked.clear()
+		askedAt.clear()
+		asked.push(r)
+		askedAt.push(seg)
+		var next = 0 as Count
+		while next < asked.count() 'ask'
+			let one = asked.get(next)
+			let at = table.itemAt(askedAt, at: next)
+			next = table.successor(next)
+			if self.guarded(f, facts: facts, r: one, kind: kind, bound: bound, seg: at) then continue 'ask'
+			let made = table.itemAt(definedAt, at: ir.regIndex(one))
+			if made != 0 'instr'
+				let x = f.instrAt(table.predecessor(made))
+				if x.op == ir.Opcode.opConst 'constant'
+					if not ir.evalGuard(kind, a: ir.constValue(x), bound: bound) then return false
+					continue 'ask'
+				end 'constant'
+				if x.op != ir.Opcode.opSelect then return false
+				self.ask(ir.selectIfTrue(x), seg: at)
+				self.ask(ir.selectIfFalse(x), seg: at)
+				continue 'ask'
+			end 'instr'
+			let (block, place) = try facts.parameterOf(one) otherwise return false
+			for e in facts.into.rowStart(block) upto facts.into.rowEnd(block) 'edges'
+				let edge = facts.into.entryAt(e)
+				self.ask(f.argAt(sum(table.itemAt(facts.edgeStart, at: edge), b: place)), seg: facts.blockEnd(table.itemAt(facts.edgeFrom, at: edge)))
+			end 'edges'
+		end 'ask'
+		return true
+	end 'passes'
+
+	// ask adds r at the end of seg to what passes has to show, once for each place it is asked about.
+	function ask(mutates self, r ir.Reg, seg Count)
+		for i in 0 upto asked.count() 'asked'
+			if asked.get(i) == r and table.itemAt(askedAt, at: i) == seg then return
+		end 'asked'
+		asked.push(r)
+		askedAt.push(seg)
+	end 'ask'
+
+	// guarded is whether a guard of r at least as strict as the kind and the bound passed on every way to the end of seg.
+	function guarded(f ir.IrFunction, facts ChoiceFacts, r ir.Reg, kind ir.GuardKind, bound ir.Word, seg Count) returns bool
+		let row = ir.regIndex(r)
+		for at in tested.rowStart(row) upto tested.rowEnd(row) 'guards'
+			let guard = try guards.get(tested.entryAt(at)) otherwise panic("opt: a guard past the list")
+			let x = f.instrAt(guard.instr)
+			if implies(ir.guardKind(x), hadBound: ir.guardBound(x), kind: kind, bound: bound) and facts.flow.graph.dominates(table.successor(guard.seg), b: seg) then return true
+		end 'guards'
+		return false
+	end 'guarded'
+end 'GuardProofs'
+
+// GuardSide is which words a guard lets through: those from its bound up or those up to it, read as signed or as unsigned,
+// or those that are not 0.
+enum GuardSide
+	signedFrom
+	signedUpTo
+	unsignedFrom
+	unsignedUpTo
+	nonZero
+end 'GuardSide'
+
+function sideOf(kind ir.GuardKind) returns GuardSide
+	return match kind 'kind'
+		guardNonNegative or
+		guardSignedAtLeast gives GuardSide.signedFrom
+		guardSignedAtMost gives GuardSide.signedUpTo
+		guardUnsignedAtLeast gives GuardSide.unsignedFrom
+		guardUnsignedAtMost gives GuardSide.unsignedUpTo
+		guardNonZero gives GuardSide.nonZero
+	end 'kind'
+end 'sideOf'
+
+// implies is whether every word that passes a guard of the kind had and the bound hadBound passes one of the kind and the
+// bound: a bound of the same side that is itself let through.
+function implies(had ir.GuardKind, hadBound ir.Word, kind ir.GuardKind, bound ir.Word) returns bool
+	if sideOf(had) != sideOf(kind) then return false
+	return sideOf(kind) == GuardSide.nonZero or ir.evalGuard(kind, a: hadBound, bound: bound)
+end 'implies'

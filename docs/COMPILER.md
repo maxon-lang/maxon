@@ -4387,10 +4387,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   its declarations, layouts, constants and the bodies its surface keeps, and, folded in, what those depend on. It holds no IR and no
   generic body, so an edit of a body that the surface leaves out changes the module's own keys, and its surface digest only where the edit changes
   its facts or moves a line that the surface holds.
-- **The function table** of a module (`FunctionTable`, which `ModuleFunctions.of` makes of what the inline left, and its entry
+- **The function table** of a module (`FunctionTable`, which `ModuleFunctions.of` makes of its inline source, and its entry
   holds) is, for each of its functions that gives a module that looks at it something, the digest of the function's link name
   beside the digest of what it gives: whether another module may copy it as a leaf and whether as a body (`opt.Leaves`), the
-  parameters at which it leaves an array where it is (`Leaves.framedArgs`) and, for such a leaf or body, its IR (`addCopied`:
+  parameters at which it leaves an array where it is (`Leaves.framedArgs`) and, for such a leaf or body, the IR that another
+  module copies (`opt.InlineSource`, `addCopied`:
   `ir.addFunction` hashes the instructions, blocks, nested bodies, pools and calling convention directly, with each list's length,
   each function's link name and each type's identity) and the signature of each hidden function it names, a third module's among
   them, which a call in the copy is made by. In a build that keeps spans it also holds the debug information copied with the
@@ -4620,8 +4621,9 @@ or changes a record without naming the store's layout. None of the four makes a 
 - **The checked state** of a module (a record of kind `checked`) is what its stages after its constants made, as its inline left
   them (`ast.ModuleLater`): the segments of its slots of the type and function tables from the bodies' on, with the shells
   the bodies and later stages left, the parts of its `ModuleTables` from the bodies'
-  on, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves with their IR (a function
-  of its code that is no leaf is kept as its handle, since what reads the code of a module it names reads its leaves alone,
+  on, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves and bodies with the IR that
+  another module copies (`opt.InlineSource`; a function that no other module copies is kept as its handle, since what reads
+  the code of a module it names reads those alone,
   and a stored function leaves out its lazy regions, which every stored function holds empty), with no part that no later
   compile reads. `ModuleLater` keeps the sealed and open lists and table parts in separate fields, with the phase of each
   slot and of the tables. The cache omits the functions and callers of the check, the typing's discards, the index of
@@ -5159,7 +5161,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the line of the one that stays, which dominates it, and a rotated test is the header's line, as maxon's observing emitter
   reports them; `--verify-ir` holds the column to the instructions' count. What loop-invariant code motion moves, its
   copies and guards too, runs where its statement does not, and its span is marked as moved (`ir.aheadSpan`), which no
-  stop is on (see Rows). The update that if-conversion makes runs on both ways of its branch and takes the branch's span.
+  stop is on (see Rows). What if-conversion makes runs on both ways of its branch and takes the branch's span.
 - **Inline sites.** Leaf inlining makes the copy of a callee a site of the caller (`ir.inlineInto`): the callee and the
   span of the call, whose origin's site is the site the call is in. The copy's instructions keep the callee's spans, its
   origins appended to the caller's with their sites moved after it, so nested copies keep their chain, maxon's inline-site table: a row in a copy names the callee's line, and the
@@ -6505,15 +6507,6 @@ what a later pass such as reference counting or an optimization changes.
   reads, such as `rt.streq`, which is quiet: a `mutates` argument is
   the address of the caller's place and a push or an insert is a runtime call that changes its array's length and buffer,
   and the IR keeps no types or conventions to say which box a call may change, so a call ends every read).
-  - **If-conversion of conditional updates** (`maxon-bin/opt/select.maxon`) turns a branch one side of which only adds,
-    subtracts, ors or xors constants into values it passes on to the block the other side goes to (`if c 'x' n = n + 1
-    end 'x'`) into the updates made on both ways with an amount of the constant where the condition holds and 0 where
-    it does not (the comparison's 0 or 1 itself for a constant of 1, else the constant and'ed with its negation), and a
-    jump. A branch on data the processor cannot predict costs mispredictions and a taken branch per iteration; on
-    arm64 the scan of `tests/bench/array-indexing.maxon` went from twice Go's time to Go's. A checked update keeps its
-    check, which an amount of 0 cannot fail, so it fails exactly when the side it came from would have. A side that counts
-    (a `tally`, see "Coverage") keeps its branch, to a block that holds its counters alone, since a count runs only where the
-    side ran; the updates are made on both ways as above.
   - **The split of the element accesses** (`maxon-bin/opt/buffers.maxon`) makes each element read, element address, byte
     read and word read of a byte array the read of the array's buffer (`buffer`) and the access at the index of it (`elemat`,
     `elemaddrat`, `byteat`, `wordat`, each with a displacement in elements, which a rule of `generic.rules` (`displaces`: as far as x64's 32-bit field holds it, and never of a sum that is itself a sum of a constant, so that a rule rewrites an access once) makes of the
@@ -6665,7 +6658,7 @@ what a later pass such as reference counting or an optimization changes.
     that the block or the loop makes anew. A `select` is joined as a block's parameter is, of its two sides, each as its
     condition leaves it where it is the one given, so that a minimum or a clamp keeps its bound: by one register that both
     sides are at most, one with a bound of its own where the sides have a choice. A length lies below `ast.maxElementCount`.
-  - **Jump threading again** (`opt.Threader.hasDecidedJoin`), with the fold, runs after the if-conversion and right after common
+  - **Jump threading again** (`opt.Threader.hasDecidedJoin`), with the fold, runs before the accesses are split and right after common
     subexpression elimination in a function where a join, no loop's header, has an edge that gives its branch a constant condition,
     or one that the branch the edge leaves decides, and that jump threading can move there. The first run has an inlined
     `a and b` that a branch tests lead to that branch's sides by its own two branches, so that the passes after it see what each
@@ -6780,6 +6773,55 @@ what a later pass such as reference counting or an optimization changes.
     indexed jump. `tools/gen/ir`'s own dispatches (`instrDef`, `instrReads` and the others) stay the tree of halves of c9c3c3e9: as flat
     chains the pass makes each one indexed jump, and a self-build (`selfab --full`, 21 runs) is 1.036 times as long (pairs
     1.013-1.068) as with the tree.
+
+  - **If-conversion** (`maxon-bin/opt/select.maxon`) runs after switch lowering, so that the range analysis and every
+    other pass that reads a branch for what it proves have run, and no chain of tests loses a branch of its own. It makes
+    a branch whose two ways meet again at once, each the branch's own edge or a block that only it enters, into the
+    operations of those blocks made on both ways and a `select` of what the ways pass to the block where they meet. A
+    branch on data the processor cannot predict costs a misprediction on every few passes, a choice an operation or two:
+    a minimum is a compare and a `cmov` or `csel`. Whether a choice is right depends on the loop it stands in, so a function
+    that another module may copy is copied as it was before this pass (`opt.InlineSource`) and judged again where the copy
+    goes. A branch is converted where all of these hold:
+    - The two blocks together hold at most 4 operations of one cycle that cannot fail (`add`, `sub`, `and`, `or`, `xor`,
+      a shift by a constant, `neg`, `not`, `complement`, an integer `cmp`), their constants, parameters and counters aside.
+      A load, a store, a call, a multiplication, a division, a `select` and anything that can fail keep the branch, but for
+      a checked update (below).
+    - At most 2 values are chosen, each a word that owns nothing and is no float, as many as go by the flags of one compare.
+    - In no loop around it would a choice wait for itself through a load (`selectloops.maxon`). Each loop takes the
+      function as if this branch, and those already accepted in this turn, were `select`s: the branch stays where a value
+      it chooses or updates comes back to itself, past the loop's header and through at least one load, a later pass's
+      choice then waiting for that load. The way goes through operations, the parameters of the loop's blocks, `select`s
+      (their conditions too), a store to a slot and the reads of that slot, and the condition of each of those branches to
+      all that it chooses. A load is an operation that reads memory with the value (an element's address reads its array;
+      its index is arithmetic) or a call that gives a result. No way goes through a store to anything but a slot, a call
+      without a result, or a branch that stays, a loop's exit among them, which the processor predicts. So a walk down a
+      list or a tree stays a branch, as does one whose step depends on a word it loaded; a load off that way, one that
+      is only summed or that decides only the exit, holds nothing back, and of two choices that feed each other the first
+      is made, the other's branch cutting the cycle. A known limit: a word stored to memory and loaded again is not
+      followed, since what a load aliases is unknown, and following it would keep a partition that swaps its elements as it
+      counts in a branch. The one exception is a search interval: the loop carries two values, one way of the branch
+      changes only the first and the other only the second, and a test that leaves the loop compares the two, as in a binary
+      search or a search from both ends. A branch is walked only where a value it chooses shares a strongly connected
+      component with a load, found once a turn with every candidate taken for a `select`, so the walks cost each candidate
+      at most its component's ways in the loop: linear in the function but for many candidates inside one such component,
+      where it is their number times the component's size, for each loop around them.
+
+    A value that one way updates (`n = n op x`, `op` of `+ - or xor`) and the other passes on is made on both ways with
+    an amount that is `x` where the branch took that way and 0 where it did not, chosen by a `select`, or, for an amount of
+    1, the compare's truth itself, so that a value a loop carries is one operation long a trip. A checked update keeps its
+    check and its failure block, which an amount of 0 cannot reach, and the updates keep their order, so it fails exactly
+    where the branch did. A check of the type's range after the update tests the value before it where the amount is 0:
+    the branch stays where the IR does not show that value to pass (`selectranges.maxon`), which it does for a constant,
+    a value that a guard at least as strict passed on every way there, a `select` of two such and a block parameter that
+    every edge into its block gives one.
+
+    The selects stand right after their compare, which is written again there when anything but constants would be
+    between them, so two of them and the block's branch share its flags. A branch around a converted one meets the rule
+    once the fold has merged the jump that the inner conversion left, so the pass and the fold take turns until none
+    converts, and a jump threading and a fold follow in a function that changed. A side that counts (a `tally`, see
+    "Coverage") stays, holding its counters alone, with the branch to it, since a count runs only where the side ran; what
+    it computed is made on both ways as above. A line whose code all became part of a choice has no code of its own, so
+    a breakpoint on it does not bind.
 
   They share one analysis, found again only after a pass that changed the function, and an edit that only removes
   instructions moves the rest down in place. On `maxon-bin` they rotate 598 loops, move 13,032 operations out of loops (once
@@ -11671,7 +11713,8 @@ into a frame that has ended, whether the value lay there as a local or as a resu
 interpreter, which marks what lies in a frame freed as the frame returns, is what judges such a read.
 
 - **Where the checks are written.** The checks are no pass of the optimizer. `opt.refine` ends each module's code as it does in a plain
-  build, and that list is the module's inline source: what the inline of every module reads, what the function table digests and the checked state holds,
+  build, and that list, but for the functions that another module may copy and if-conversion changed, which stand as they were before it, is the
+  module's inline source (`opt.InlineSource`): what the inline of every module reads, what the function table digests and the checked state holds,
   what the cache keeps. Then, in a module that `ast.sanitizesModule` accepts (under the switch, and outside the runtime's tier, which the
   report door is in), `opt.sanitizedCode` takes a copy of each function that `refine` refined, the bodies of its closures and behaviours
   too, writes the checks into the copy (`Sanitizer.sanitize`, `maxon-bin/opt/sanitize.maxon`), and gives each function that got a check the

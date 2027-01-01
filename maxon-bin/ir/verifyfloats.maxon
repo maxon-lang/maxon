@@ -745,11 +745,29 @@ function isFloatPlace(p ast.Project, tt ast.TypeSlot, place StoragePlace) return
 	return true
 end 'isFloatPlace'
 
+// followedChecker is a checker that has followed what the definitions of f show to the end.
+function followedChecker(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, isStrict bool) returns FloatChecker
+	var checker = FloatChecker.of(f, isStrict: isStrict)
+	checker.find(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
+	return checker
+end 'followedChecker'
+
+// floatRegisters flags in shown each register of f, a function of optimized IR, whose definitions show it to hold a float, and
+// leaves shown empty where f has none. A pass that would move a word through general registers alone asks it.
+export function floatRegisters(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, mutates shown Array with bool)
+	shown.clear()
+	if not movesFloats(p, tt: tt, f: f) then return
+	let checker = followedChecker(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, isStrict: false)
+	for i in 0 upto f.regs.count() 'registers'
+		let held = checker.evidenceOf(regOf(i))
+		shown.push(held == FloatEvidence.double or held == FloatEvidence.single or held == FloatEvidence.mixed)
+	end 'registers'
+end 'floatRegisters'
+
 // floatFaults adds to problems what f, the function name, breaks of the rules. isStrict is whether f is as lowered.
 function floatFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, isStrict bool, mutates problems ast.StringList)
 	if not movesFloats(p, tt: tt, f: f) then return
-	var checker = FloatChecker.of(f, isStrict: isStrict)
-	checker.find(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
+	var checker = followedChecker(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, isStrict: isStrict)
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			let x = f.instrAt(k)

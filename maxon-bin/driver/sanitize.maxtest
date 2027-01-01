@@ -151,11 +151,20 @@ function workOf(staged StagedProgram, name String) returns borrowed ModuleWork
 end 'workOf'
 
 function workWithSymbol(staged StagedProgram, work ModuleWork, name String) returns borrowed ModuleWork throws Miss
-	for f in work.inlineSource 'functions'
+	for f in work.inlineSource.code 'functions'
 		if symbolOf(staged, f: f) == name then return work
 	end 'functions'
 	throw Miss.notFound
 end 'workWithSymbol'
+
+// copiedFunctions are the functions of source as another module copies them.
+function copiedFunctions(source opt.InlineSource) returns ir.IrFunctionList
+	var copied = ir.IrFunctionList.create(0)
+	for place in 0 upto source.code.count() 'functions'
+		copied.push(source.at(place).clone())
+	end 'functions'
+	return copied
+end 'copiedFunctions'
 
 // functionIn is the function of fns, functions of staged, whose symbol is name.
 function functionIn(staged StagedProgram, fns ir.IrFunctionList, name String) returns ir.IrFunction
@@ -177,7 +186,7 @@ end 'moduleText'
 // calleeTableDigest is the digest of the function table of the callee's module in staged, which the keys of the modules that look
 // at its functions are made of.
 function calleeTableDigest(staged StagedProgram, work ModuleWork) returns table.Digest
-	return ModuleFunctions.of(staged.p, ms: ast.ModuleState.idle(work.home.module), fns: work.inlineSource, leaves: work.leaves, surface: ast.Surface.whole()).whole()
+	return ModuleFunctions.of(staged.p, ms: ast.ModuleState.idle(work.home.module), source: work.inlineSource, leaves: work.leaves, surface: ast.Surface.whole()).whole()
 end 'calleeTableDigest'
 
 // stagedPrograms are the program of two modules staged in made without --sanitize and with it.
@@ -249,14 +258,14 @@ test 'the marks of the reads to make again are those of the code that each emit 
 	let checkedUnmarked = expectFreshMarks("the checked code", staged: sanitized, fns: checked.code) == 0
 	// Every register of what it is made of is marked, so that a mark kept from there shows.
 	var stale = ir.IrFunctionList.create(0)
-	for f in checked.inlineSource 'functions'
+	for f in checked.inlineSource.code 'functions'
 		var marked = f.clone()
 		marked.rereads = Array.filled(f.regs.count(), value: true)
 		stale.push(marked)
 	end 'functions'
 	let forms = Relowering.new(ir.IrFunctionList.create(0), inRuntime: false, unchecked: freeze(stale), sanitized: true, refusal: StopAsk.never, arch: hostTarget().arch)
 	var bare = ir.IrFunctionList.create(0)
-	for i in 0 upto checked.inlineSource.count() 'unchecked'
+	for i in 0 upto checked.inlineSource.code.count() 'unchecked'
 		bare.push(try forms.uncheckedOf(i) otherwise panic("sanitize: a sanitized module has no unchecked form"))
 	end 'unchecked'
 	let bareUnmarked = expectFreshMarks("the unchecked code", staged: sanitized, fns: bare) == 0
@@ -269,10 +278,10 @@ test 'a leaf that a caller of another module inlines is the same inline source a
 	made.ended()
 	let plainCallee = workOf(plain, name: calleeFunction)
 	let sanitizedCallee = workOf(sanitized, name: calleeFunction)
-	let leaf = functionIn(sanitized, fns: sanitizedCallee.inlineSource, name: calleeFunction)
+	let leaf = functionIn(sanitized, fns: copiedFunctions(sanitizedCallee.inlineSource), name: calleeFunction)
 	if not sanitizedCallee.leaves.holds(leaf.decl) then panic("sanitize: {calleeFunction} is no leaf, so no caller inlines its read")
-	if moduleText(sanitized, fns: sanitizedCallee.code) == moduleText(sanitized, fns: sanitizedCallee.inlineSource) then panic("sanitize: the code of {calleeModule} has no check under --sanitize")
-	table.assertEqStr(moduleText(sanitized, fns: sanitizedCallee.inlineSource), expected: moduleText(plain, fns: plainCallee.inlineSource), label: "the inline source of {calleeModule} under --sanitize")
+	if moduleText(sanitized, fns: sanitizedCallee.code) == moduleText(sanitized, fns: copiedFunctions(sanitizedCallee.inlineSource)) then panic("sanitize: the code of {calleeModule} has no check under --sanitize")
+	table.assertEqStr(moduleText(sanitized, fns: copiedFunctions(sanitizedCallee.inlineSource)), expected: moduleText(plain, fns: copiedFunctions(plainCallee.inlineSource)), label: "the inline source of {calleeModule} under --sanitize")
 	if not calleeTableDigest(sanitized, work: sanitizedCallee).equals(calleeTableDigest(plain, work: plainCallee)) then panic("sanitize: the function table of {calleeModule} differs under --sanitize")
 	let (plainChecks, plainBounds) = boundsTests(functionIn(plain, fns: workOf(plain, name: plantedFunction).code, name: plantedFunction))
 	let (checks, bounds) = boundsTests(functionIn(sanitized, fns: workOf(sanitized, name: plantedFunction).code, name: plantedFunction))

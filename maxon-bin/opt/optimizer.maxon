@@ -13,17 +13,18 @@
 // folds again each function that got a copy; after the copies into a function, the one read of the place of a receiver
 // that its method cannot grow (receiverplace.maxon); the boxes a function makes only to read and drop made slots
 // (boxes.maxon), and the arrays it makes only to read and write the elements of, frame areas (arrayframes.maxon);
-// then on each function the if-conversion of conditional updates (select.maxon), jump threading where a copy left a join
-// that an edge decides, the split of its element accesses into the read of the array's buffer and the access at the index
-// (buffers.maxon), loop rotation (rotate.maxon), the unrolling of loops that run a constant number of times (unroll.maxon),
-// loop-invariant code motion (licm.maxon), which finds a preheader on the guard that rotation leaves, common subexpression
-// elimination (cse.maxon), which merges what moved out of a loop with what was computed before it, the removal of the bounds
-// checks that the ranges of the values decide (valueranges.maxon), which needs one register for each length, jump threading
-// and the fold again where a join is left with an edge that gives its branch a constant condition, the elements of arrays
-// kept in slots across loops (elements.maxon), which needs the one buffer and the addresses that the two before leave,
-// switch lowering (switches.maxon), which needs the loads that the tests of a chain make merged into one register, copy
-// elision (copies.maxon), which needs the reads of one place merged to see that a copy of it is a move, and last the sinking
-// of comparisons to the branches that read them (compares.maxon), which undoes for them what motion and elimination did, and
+// then on each function jump threading where a copy left a join that an edge decides, the split of its element accesses into
+// the read of the array's buffer and the access at the index (buffers.maxon), loop rotation (rotate.maxon), the unrolling of
+// loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader
+// on the guard that rotation leaves, common subexpression elimination (cse.maxon), which merges what moved out of a loop with
+// what was computed before it, the removal of the bounds checks that the ranges of the values decide (valueranges.maxon),
+// which needs one register for each length, jump threading and the fold again where a join is left with an edge that gives
+// its branch a constant condition, the elements of arrays kept in slots across loops (elements.maxon), which needs the one
+// buffer and the addresses that the two before leave, switch lowering (switches.maxon), which needs the loads that the tests
+// of a chain make merged into one register, if-conversion (select.maxon), which makes choices of branches that every pass
+// before it reads for what they prove, copy elision (copies.maxon), which needs the reads of one place merged to see that a
+// copy of it is a move, and last the sinking of comparisons to the branches that read them (compares.maxon), which undoes
+// for them what motion and elimination did, and
 // runs after every pass that would merge the copies again. Code motion, elimination and the sinking record each value they
 // make live where the program did not hold it (ir.IrFunction.lengthened), which register allocation reloads in a loop that
 // has no room for it.
@@ -50,7 +51,7 @@ export enum OptPhase
 	receiverPlace
 	// switches is the chains of tests of one register and the switches lowered (switches.maxon).
 	switches
-	// conversion is the if-conversion of conditional updates (select.maxon).
+	// conversion is the if-conversion of branches (select.maxon).
 	conversion
 	// buffers is the split of the element accesses (buffers.maxon).
 	buffers
@@ -131,6 +132,8 @@ export type Optimizer
 	var trim as ir.BodyTrim
 	export var threader as Threader
 	export var converter as Converter
+	// earlier keeps the functions that the passes of this Optimizer are about to change the compiled form of alone.
+	export var earlier as EarlierForms
 	export var switches as Switches
 	export var buffers as BufferSplit
 	var lone as ir.LoneJumps
@@ -147,6 +150,8 @@ export type Optimizer
 	var readGuards as ReadGuards
 	// keptFailures holds the conversion of branches to the failures of the program under --verify-ir.
 	var keptFailures as KeptFailures
+	// floats flags, for the conversion, the registers of its function that hold floats.
+	var floats as Array with bool
 	// clock times the passes for --timings.
 	export var clock as table.PhaseClock
 	// shares splits a module's functions among passes of their own (onEachFunction).
@@ -154,7 +159,7 @@ export type Optimizer
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile), earlier: EarlierForms.none(), floats: Array.create(0)}
 	end 'new'
 
 	export function plantCounterFault(mutates self, fault CounterPlant)
@@ -226,9 +231,11 @@ let leastPassShareInstrs = 10000 as Count
 type OptimizerShare
 	var fns as ir.IrFunctionList
 	var clock as table.PhaseClock
+	// earlier is what the passes that ran on fns kept.
+	var earlier as EarlierForms
 
 	static function make(consumes clock table.PhaseClock) returns OptimizerShare
-		return OptimizerShare{fns: ir.IrFunctionList.create(0), clock: clock}
+		return OptimizerShare{fns: ir.IrFunctionList.create(0), clock: clock, earlier: EarlierForms.none()}
 	end 'make'
 end 'OptimizerShare'
 
@@ -284,11 +291,13 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 			passOver(own, f: f, p: p, ms: ms, pass: pass)
 		end 'each'
 		share.clock = exchange(own.clock, value: table.PhaseClock.off())
+		share.earlier = exchange(own.earlier, value: EarlierForms.none())
 	end 'shares'
 	fns.append(done)
 	for mutates share in shares 'take'
 		o.clock.add(share.clock)
 		fns.append(exchange(share.fns, value: ir.IrFunctionList.create(0)))
+		o.earlier.take(exchange(share.earlier, value: EarlierForms.none()))
 	end 'take'
 	// The shares' clocks hold the time since the last lap.
 	o.clock.restart()
@@ -452,24 +461,40 @@ function brokenRuleText(o Optimizer, f ir.IrFunction, phase OptPhase, fault Veri
 	return "opt: '{o.ownership.nameOf(f)}' after the phase {phase.name}: {fault.message()}"
 end 'brokenRuleText'
 
-// refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function
-// with a refusal is never compiled, so it is left as it is.
-function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
-	if f.refusals.count() > 0 then return
-	for i in 0 upto f.bodies.count() 'bodies'
-		refine(o, f: f.bodies.get(i), tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
-	end 'bodies'
-	if f.blocks.count() == 0 then return
-	if o.verifies then o.keptFailures.learn(f)
-	if o.converter.convert(f) 'converted'
+// convertBranches makes choices of the branches of f whose sides are cheap (select.maxon). Under --verify-ir it holds the
+// pass to keeping every operation that can fail. A branch around a converted one meets the rule only once the fold has
+// merged the jump that the inner conversion left, so the two take turns. The fold threads no edge, so each turn leaves
+// fewer branches than it found, and the threading that forwards the blocks a turn emptied waits for the last one.
+function convertBranches(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, leaves Leaves)
+	var converted = false
+	while true 'turns'
+		ir.floatRegisters(p, tt: tt, reads: p.types, ft: ft, funcReads: funcReads, f: f, shown: o.floats)
+		if o.verifies then o.keptFailures.learn(f)
+		if not o.converter.plan(f, floats: o.floats) then break 'turns'
+		o.earlier.keep(f, leaves: leaves)
+		o.converter.convertPlanned(f)
+		converted = true
 		o.checked(f, phase: OptPhase.conversion)
 		if o.verifies 'failures'
 			try o.keptFailures.passed(f) otherwise (fault) 'broken'
 				panic("{brokenRuleText(o, f: f, phase: OptPhase.conversion, fault: fault)}")
 			end 'broken'
 		end 'failures'
-	end 'converted'
+		o.fold.foldFunction(f, raises: true)
+		o.checked(f, phase: OptPhase.fold)
+	end 'turns'
 	o.lap(OptPhase.conversion)
+	if converted then threadAndFold(o, f: f, raises: true)
+end 'convertBranches'
+
+// refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function
+// with a refusal is never compiled, so it is left as it is. leaves are those of f's module.
+function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, leaves Leaves)
+	if f.refusals.count() > 0 then return
+	for i in 0 upto f.bodies.count() 'bodies'
+		refine(o, f: f.bodies.get(i), p: p, tt: tt, ft: ft, funcReads: funcReads, leaves: leaves)
+	end 'bodies'
+	if f.blocks.count() == 0 then return
 	// An inlined `a and b` that a branch tests is a join until its edges are threaded, and what b says or computes dominates nothing
 	// behind the test: no length read there would be the one that elimination and the ranges find in b.
 	if o.threader.hasDecidedJoin(f) then threadAndFold(o, f: f, raises: true, keepsPreheaders: true)
@@ -524,12 +549,15 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 	end 'elements'
 	o.switches.lower(f)
 	o.checked(f, phase: OptPhase.switches)
+	// After every pass that reads a branch for what it proves, which a choice says nothing of, and after the switches are
+	// lowered, so that no chain of tests loses one of its own.
+	convertBranches(o, f: f, p: p, tt: tt, ft: ft, funcReads: funcReads, leaves: leaves)
 	// Conversion, rotation, licm, the branches that cse decides and the lowering of switches can each leave a block that
 	// only a jump enters, which the fold merges into the block it follows. What comes after edits no terminator, so the IR
 	// leaves with no such block. A fold of every function here would be about a third of the build's folding, so only one
 	// with such a block is folded.
 	if o.lone.any(f) then threadAndFold(o, f: f, raises: true)
-	if o.copies.elide(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads) then o.checked(f, phase: OptPhase.copies)
+	if o.copies.elide(f, tt: tt, types: p.types, b: p.builtins, ft: ft, funcReads: funcReads) then o.checked(f, phase: OptPhase.copies)
 	o.lap(OptPhase.copies)
 	if o.compares.sink(f) then o.checked(f, phase: OptPhase.compares)
 	o.lap(OptPhase.compares)

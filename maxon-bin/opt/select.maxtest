@@ -14,13 +14,32 @@ let updateExit = 5 as Count
 
 let updateBlocks = 6 as Count
 
-// conditionalUpdate is a loop whose body adds one to its count where that is one, which if-conversion turns into one update
-// on both ways: n is the count in the loop and more what the side makes of it.
-function conditionalUpdate(mutates p ast.Project) returns (ir.IrFunction, ir.Reg, ir.Reg)
+// Tested is what the body of a conditionalUpdate tests: whether the count is one, or whether the address of an element is
+// below ten, with the count as the index of that address or else as its array.
+enum Tested
+	countIsOne
+	addressByIndex
+	addressByArray
+end 'Tested'
+
+// belowTen is whether the address of the element at index of arr, made in the block branch, is below ten.
+function belowTen(mutates c Counting, branch ir.BlockID, arr ir.Reg, index ir.Reg) returns ir.Reg
+	let address = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+	c.bp.b.emit(branch, i: ir.newElemAddr(address, arr: arr, index: index, stride: 8, inPlace: false, units: false))
+	return c.bp.cmp(branch, op: ir.CmpOp.cmpLt, left: address, right: c.ten)
+end 'belowTen'
+
+// conditionalUpdate is a loop whose body adds one to its count where its test holds, which if-conversion turns into one
+// update on both ways: n is the count in the loop and more what the side makes of it.
+function conditionalUpdate(mutates p ast.Project, tested Tested) returns (ir.IrFunction, ir.Reg, ir.Reg)
 	var c = Counting.open(p, count: updateBlocks)
 	let n = c.loop(updateEntry, header: updateHeader, body: updateBody, exit: updateExit, start: c.zero)
 	let branch = c.block(updateBody)
-	let holds = c.bp.cmp(branch, op: ir.CmpOp.cmpEq, left: n, right: c.one)
+	let holds = match tested 'tested'
+		countIsOne gives c.bp.cmp(branch, op: ir.CmpOp.cmpEq, left: n, right: c.one)
+		addressByIndex gives belowTen(c, branch: branch, arr: c.one, index: n)
+		addressByArray gives belowTen(c, branch: branch, arr: n, index: c.one)
+	end 'tested'
 	c.bp.branchWith(branch, cond: holds, ifTrue: c.block(updateSide), trueArgs: ir.RegList.create(0), ifFalse: c.block(updateJoin), falseArgs: ir.regs1(n))
 	let more = c.added(updateSide, left: n, right: c.one)
 	c.jump(updateSide, to: updateJoin, args: ir.regs1(more))
@@ -32,7 +51,7 @@ end 'conditionalUpdate'
 // converted is f with its conditional update made on both ways.
 function converted(p ast.Project, mutates f ir.IrFunction)
 	var converter = Converter.new()
-	if not converter.convert(f) then panic("select: the conditional update is not converted")
+	if not converter.convert(f, floats: Array.create(0)) then panic("select: the conditional update is not converted")
 	ir.expectVerified("converted", p: p, f: f, optimized: false)
 end 'converted'
 
@@ -40,7 +59,7 @@ end 'converted'
 // known on the way that did not take it, so it ends what is known of its local, while a slot holds on every path.
 test 'the definitions of a side that if-conversion removes go to the branch, ending what a register held'
 	var p = ir.irProject()
-	var (f, n, more) = conditionalUpdate(p)
+	var (f, n, more) = conditionalUpdate(p, tested: Tested.countIsOne)
 	let slot = ir.declaredLocal(f, name: "slot", slot: ir.noBinding)
 	f.debug.push(ir.DebugEntry.value(slot, reg: ir.noReg, block: updateSide, offset: 1))
 	let updated = declaredAt(f, name: "updated", r: more, block: updateSide, offset: 1)
@@ -57,9 +76,200 @@ end 'the definitions of a side that if-conversion removes go to the branch, endi
 // What the edge past a conditional update did alone is not known once the update happens on both ways along it.
 test 'if-conversion ends what only the edge past its side gave'
 	var p = ir.irProject()
-	var (f, n, _) = conditionalUpdate(p)
+	var (f, n, _) = conditionalUpdate(p, tested: Tested.countIsOne)
 	let passed = ir.declaredLocal(f, name: "passed", slot: ir.noBinding)
 	definedOnEdge(f, binding: passed, r: n, block: updateBody, slot: ir.falseSlot)
 	converted(p, f: f)
 	expectEntries(f, binding: passed, block: updateBody, want: "%{n}@1;end@1;", label: "a local the direct edge gave")
 end 'if-conversion ends what only the edge past its side gave'
+
+// Aside is main of two words x and y whose entry branches on x < y to its side, which jumps to the join, or past it.
+type Aside
+	export var b as ir.BpFn
+	export var entry as ir.BlockID
+	export var side as ir.BlockID
+	export var join as ir.BlockID
+	export var x as ir.Reg
+	export var y as ir.Reg
+
+	static function make(mutates p ast.Project) returns Aside
+		var b = ir.BpFn.ofTwoWords(p)
+		let entry = b.block()
+		let side = b.block()
+		let join = b.block()
+		let x = b.loadedParam(entry, param: 0)
+		let y = b.loadedParam(entry, param: 1)
+		return Aside{b: b, entry: entry, side: side, join: join, x: x, y: y}
+	end 'make'
+
+	// branch ends the entry, on whose other way other is entered with passes.
+	function branch(mutates self, other ir.BlockID, passes ir.RegList)
+		let below = b.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+		b.branchWith(entry, cond: below, ifTrue: side, trueArgs: ir.RegList.create(0), ifFalse: other, falseArgs: passes)
+	end 'branch'
+
+	// finish ends the side in a jump that passes taken to the join, which returns it.
+	function finish(mutates self, taken ir.Reg) returns ir.IrFunction
+		b.jumpTo(side, target: join, args: ir.regs1(taken))
+		_ = b.returnsParam(join)
+		return b.b.clone().finish()
+	end 'finish'
+end 'Aside'
+
+// UpdatedValue is where the value that a guarded update changes comes from, which says whether it is shown to pass the
+// guard of the sum.
+enum UpdatedValue
+	passingConstant
+	failingConstant
+	parameter
+	stricterGuard
+	looserGuard
+	otherSideGuard
+end 'UpdatedValue'
+
+let guardedMost = 10 as ir.Word
+
+let stricterMost = 5 as ir.Word
+
+let looserMost = 20 as ir.Word
+
+// guardedUpdate is a function whose side adds 1 to n and checks that the sum is at most guardedMost, where the other way
+// passes n.
+function guardedUpdate(mutates p ast.Project, value UpdatedValue) returns ir.IrFunction
+	var a = Aside.make(p)
+	let outOfRange = a.b.block()
+	let n = match value 'from'
+		passingConstant gives a.b.konst(a.entry, value: 3)
+		failingConstant gives a.b.konst(a.entry, value: 30)
+		parameter or
+		stricterGuard or
+		looserGuard or
+		otherSideGuard gives a.x
+	end 'from'
+	match value 'guarded'
+		stricterGuard then a.b.b.emit(a.entry, i: ir.newGuard(n, kind: ir.GuardKind.guardSignedAtMost, bound: stricterMost, fail: outOfRange))
+		looserGuard then a.b.b.emit(a.entry, i: ir.newGuard(n, kind: ir.GuardKind.guardSignedAtMost, bound: looserMost, fail: outOfRange))
+		otherSideGuard then a.b.b.emit(a.entry, i: ir.newGuard(n, kind: ir.GuardKind.guardSignedAtLeast, bound: stricterMost, fail: outOfRange))
+		passingConstant or
+		failingConstant or
+		parameter then break 'guarded'
+	end 'guarded'
+	a.branch(a.join, passes: ir.regs1(n))
+	let one = a.b.konst(a.side, value: 1)
+	let more = a.b.bin(a.side, op: ir.BinOp.binAdd, left: n, right: one, fail: ir.noBlock)
+	a.b.b.emit(a.side, i: ir.newGuard(more, kind: ir.GuardKind.guardSignedAtMost, bound: guardedMost, fail: outOfRange))
+	a.b.returnsConstant(outOfRange, value: 0)
+	var f = a.finish(more)
+	ir.expectVerified(value.name, p: p, f: f, optimized: false)
+	return f
+end 'guardedUpdate'
+
+// The value on the way that does not update is what the guard of the sum tests where the amount is 0, so the branch is
+// converted only where the IR shows that value to pass.
+test 'a guarded update converts only where the value it changes is shown to pass the guard'
+	for value in [UpdatedValue.passingConstant, UpdatedValue.failingConstant, UpdatedValue.parameter, UpdatedValue.stricterGuard, UpdatedValue.looserGuard, UpdatedValue.otherSideGuard] 'values'
+		var p = ir.irProject()
+		var f = guardedUpdate(p, value: value)
+		var converter = Converter.new()
+		let shown = value == UpdatedValue.passingConstant or value == UpdatedValue.stricterGuard
+		if converter.convert(f, floats: Array.create(0)) != shown then panic("select: {value.name} is converted where it is not, or not where it is")
+		ir.expectVerified(value.name, p: p, f: f, optimized: false)
+	end 'values'
+end 'a guarded update converts only where the value it changes is shown to pass the guard'
+
+// expectLast holds the last instructions of block b of f to being of the operations of ops, in their order.
+function expectLast(f ir.IrFunction, b Count, ops Array with ir.Opcode, label String)
+	let endAt = f.blockAt(b).endAt
+	for i in 0 upto ops.count() 'last'
+		let want = ops.get(i)
+		let got = f.instrAt(try endAt - ops.count() + i otherwise panic("select: a block shorter than its last operations")).op
+		if got != want then panic("{label}: {ir.opcodeName(got)} where {ir.opcodeName(want)} is wanted")
+	end 'last'
+end 'expectLast'
+
+// choice is a function whose side passes x + 1 to the join, or x itself where it makes nothing, and whose other way passes
+// y.
+function choice(mutates p ast.Project, adds bool) returns ir.IrFunction
+	var a = Aside.make(p)
+	a.branch(a.join, passes: ir.regs1(a.y))
+	var taken = a.x
+	if adds 'sum'
+		let one = a.b.konst(a.side, value: 1)
+		taken = a.b.bin(a.side, op: ir.BinOp.binAdd, left: a.x, right: one, fail: ir.noBlock)
+	end 'sum'
+	return a.finish(taken)
+end 'choice'
+
+// The flags of a comparison serve the choices that stand right after it, so one that an operation of a side stands behind
+// is written again there, and one that nothing does is not.
+test 'a comparison stands right before the choices that read it'
+	for adds in [false, true] 'sides'
+		var p = ir.irProject()
+		var f = choice(p, adds: adds)
+		var converter = Converter.new()
+		if not converter.convert(f, floats: Array.create(0)) then panic("select: a choice of two words is not converted")
+		expectLast(f, b: 0, ops: [ir.Opcode.opCmp, ir.Opcode.opSelect], label: "adds {adds}")
+		if not adds then expectOps(f, op: ir.Opcode.opCmp, count: 1, label: "nothing between")
+		ir.expectVerified("adds {adds}", p: p, f: f, optimized: false)
+	end 'sides'
+end 'a comparison stands right before the choices that read it'
+
+// A side that counts stays for its counters alone, and so does each of two that both count, while what they computed is
+// made on both ways.
+test 'two counted sides stay with their counters alone'
+	var p = ir.irProject()
+	var a = Aside.make(p)
+	let entry = a.entry
+	let taken = a.side
+	let join = a.join
+	let other = a.b.block()
+	let x = a.x
+	let y = a.y
+	a.b.branchOn(entry, op: ir.CmpOp.cmpLt, left: x, right: y, ifTrue: taken, ifFalse: other)
+	a.b.tally(taken, name: "cov.test.f", index: 0)
+	let more = a.b.konst(taken, value: 1)
+	let up = a.b.bin(taken, op: ir.BinOp.binAdd, left: x, right: more, fail: ir.noBlock)
+	a.b.jumpTo(taken, target: join, args: ir.regs2(up, b: y))
+	a.b.tally(other, name: "cov.test.f", index: 1)
+	let less = a.b.konst(other, value: 1)
+	let down = a.b.bin(other, op: ir.BinOp.binSub, left: y, right: less, fail: ir.noBlock)
+	a.b.jumpTo(other, target: join, args: ir.regs2(x, b: down))
+	let first = a.b.param(join)
+	_ = a.b.param(join)
+	a.b.b.terminate(join, t: ir.newRet(first))
+	var f = a.b.b.finish()
+	var converter = Converter.new()
+	if not converter.convert(f, floats: Array.create(0)) then panic("select: two counted sides are not converted")
+	ir.expectVerified("counted", p: p, f: f, optimized: false)
+	if f.blockAt(ir.blockIndex(entry)).term.kind != ir.TermKind.termBranch then panic("counted: the entry no longer goes to its sides")
+	for side in [taken, other] 'sides'
+		let at = ir.blockIndex(side)
+		if f.blockAt(at).endAt != f.blockAt(at).first + 1 or not ir.isCounter(f.instrAt(f.blockAt(at).first)) then panic("counted: a side holds more than its counter")
+	end 'sides'
+	if converter.convert(f, floats: Array.create(0)) then panic("counted: sides that hold counters alone are converted again")
+end 'two counted sides stay with their counters alone'
+
+// What the check of a side's operation proved does not hold where it runs on both ways.
+test 'a proof of an operation of a side is gone where it runs on both ways'
+	var p = ir.irProject()
+	var a = Aside.make(p)
+	a.branch(a.join, passes: ir.regs1(a.y))
+	let sum = a.b.b.f.newReg(ir.IrKind.kindScalar)
+	a.b.b.emit(a.side, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: a.x, right: a.y, unsigned: false, fail: ir.noBlock, proven: true))
+	var f = a.finish(sum)
+	var converter = Converter.new()
+	if not converter.convert(f, floats: Array.create(0)) then panic("select: a proven sum is not made on both ways")
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opBin and ir.binProven(f.instrAt(k)) then panic("select: a sum made on both ways is still proven")
+	end 'instrs'
+end 'a proof of an operation of a side is gone where it runs on both ways'
+
+// The index of an element's address is arithmetic, which no choice waits for, and its array is read to make the address.
+test 'a choice that is the index of an element address is made, and one that is its array stays a branch'
+	for tested in [Tested.addressByIndex, Tested.addressByArray] 'sides'
+		var p = ir.irProject()
+		var (f, _, _) = conditionalUpdate(p, tested: tested)
+		var converter = Converter.new()
+		if converter.convert(f, floats: Array.create(0)) != (tested == Tested.addressByIndex) then panic("select: {tested.name}: the choice is made where it is not, or not where it is")
+	end 'sides'
+end 'a choice that is the index of an element address is made, and one that is its array stays a branch'

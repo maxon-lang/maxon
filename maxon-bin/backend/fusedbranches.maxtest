@@ -1,6 +1,7 @@
 // A branch on a comparison is the compare and the conditional branch, with no truth made in a register (setcc on x64, cset on
 // arm64), where the comparison is read only by branches, passed on along its own branch, or made apart from the branch that
 // reads it (opt/cse.maxon, opt/compares.maxon), and two branches that one comparison decides alike are one (opt/thread.maxon).
+// Each side of these branches holds a store, which keeps it a branch (opt/select.maxon).
 
 // x64's setcc is 0F and 90 to 9F.
 let x64SetccFirst = 0x90 as Count
@@ -62,6 +63,10 @@ function shapeFunction(mutates p ast.Project, shape Shape) returns ir.IrFunction
 	return built.b.finish()
 end 'shapeFunction'
 
+function stores(mutates built ir.BpFn, block ir.BlockID, address ir.Reg, word ir.Reg)
+	built.b.emit(block, i: ir.newStoreRaw(address, src: word, width: ir.RawWidth.width64))
+end 'stores'
+
 function shapePassedOn(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg)
 	let upper = built.block()
 	let done = built.block()
@@ -69,6 +74,7 @@ function shapePassedOn(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg)
 	let atLeast = built.cmp(entry, op: ir.CmpOp.cmpGe, left: x, right: zero)
 	built.branchWith(entry, cond: atLeast, ifTrue: upper, trueArgs: ir.RegList.create(0), ifFalse: done, falseArgs: ir.regs1(atLeast))
 	let nine = built.konst(upper, value: 57)
+	stores(built, block: upper, address: x, word: x)
 	let atMost = built.cmp(upper, op: ir.CmpOp.cmpLe, left: x, right: nine)
 	built.jumpTo(upper, target: done, args: ir.regs1(atMost))
 	_ = built.returnsParam(done)
@@ -99,14 +105,14 @@ function shapeReadAgain(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.
 	end 'equal'
 	let read = built.cmp(entry, op: op, left: x, right: against)
 	built.branchWith(entry, cond: read, ifTrue: writes, trueArgs: ir.RegList.create(0), ifFalse: skips, falseArgs: ir.RegList.create(0))
-	built.b.emit(writes, i: ir.newStoreRaw(y, src: x, width: ir.RawWidth.width64))
+	stores(built, block: writes, address: y, word: x)
 	built.jumpTo(writes, target: met, args: ir.RegList.create(0))
 	built.jumpTo(skips, target: met, args: ir.RegList.create(0))
 	if ending == Ending.returned 'kept'
 		built.b.terminate(met, t: ir.newRet(read))
 		return
 	end 'kept'
-	built.b.emit(met, i: ir.newStoreRaw(x, src: y, width: ir.RawWidth.width64))
+	stores(built, block: met, address: x, word: y)
 	let yes = built.block()
 	let no = built.block()
 	built.branchWith(met, cond: read, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
@@ -141,6 +147,7 @@ function shapeRepeated(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.R
 		var cond = below
 		if target.sum(n, b: 1) == ifs and last != ir.CmpOp.cmpLt then cond = built.cmp(at, op: last, left: x, right: y)
 		built.branchWith(at, cond: cond, ifTrue: taken, trueArgs: ir.RegList.create(0), ifFalse: join, falseArgs: ir.regs1(value))
+		stores(built, block: taken, address: y, word: x)
 		let changed = built.bin(taken, op: ir.BinOp.binXor, left: value, right: x, fail: ir.noBlock)
 		built.jumpTo(taken, target: join, args: ir.regs1(changed))
 		value = built.param(join)

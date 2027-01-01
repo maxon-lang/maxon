@@ -1,0 +1,60 @@
+// A function that another module copies is copied as it was before its own branches were made choices, so each of them is
+// judged where the copy goes: the choice that a walk carries into its next load stays a branch, though the function alone
+// makes one of it; a partition's count is made on both ways in the loop it lands in; and a chain of tests over a copied
+// `or` lowers as it does where both are in one module.
+// expect-ir: toward has 1 select
+// expect-ir: toward has no branch
+// expect-ir: walked has no select
+// expect-ir: walked has 3 branch
+// expect-ir: partitioned has no select
+// expect-ir: partitioned has 2 branch
+// expect-ir: classified has no select
+// expect-ir: classified has 3 branch
+
+typealias Nums = Array with step.Key
+
+typealias Places = Array with step.Place
+
+typealias Walk = function(Nums, Places, Places, step.Key) returns step.Place
+
+typealias Class = int(0 to 3)
+
+function walked(keys Nums, lefts Places, rights Places, key step.Key) returns step.Place
+	var at = 0 as step.Place
+	for _ in 0 upto keys.count() 'walk'
+		let here = try keys.get(at as ElementIndex) otherwise panic("key")
+		let left = try lefts.get(at as ElementIndex) otherwise panic("left")
+		let right = try rights.get(at as ElementIndex) otherwise panic("right")
+		at = step.toward(key, here: here, left: left, right: right)
+	end 'walk'
+	return at
+end 'walked'
+
+function partitioned(mutates xs Nums, pivot step.Key) returns step.Kept
+	var kept = 0 as step.Kept
+	var i = 0 as Count
+	while i < xs.count() 'scan'
+		let v = xs.get(i)
+		try xs.set(kept as ElementIndex, value: v) otherwise panic("kept")
+		kept = step.counted(kept, v: v, pivot: pivot)
+		i = i + 1
+	end 'scan'
+	return kept
+end 'partitioned'
+
+function classified(c step.Key) returns Class
+	if step.isSeparator(c) then return 1
+	if c == 58 then return 2
+	return 0
+end 'classified'
+
+function main() returns ExitCode
+	let walk = walked as Walk
+	var xs = [1, 8, 3, 9, 4] as Nums
+	let kept = partitioned(xs, pivot: 5)
+	print("{walk([4, 2, 6] as Nums, [1, 1, 2] as Places, [2, 1, 2] as Places, 5)} {kept} ")
+	print("{classified(44)}{classified(59)}{classified(58)}{classified(1)}\n")
+	return 0
+end 'main'
+
+//> 2 3 1120

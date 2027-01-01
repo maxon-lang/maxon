@@ -91,17 +91,21 @@ end 'editFile'
 
 // expectSteps builds the program of modules, and again after each of steps, on the cache that the builds before filled. It holds each
 // build to lowering the modules that the step says and to leaving what a build that keeps nothing leaves, and then holds what the
-// cache has under a key of the compile to what the compile makes (--verify-cache).
-function expectSteps(use String, modules BesideModules, steps KeptSteps, others BesideFiles = BesideFiles.create(0))
+// cache has under a key of the compile to what the compile makes (--verify-cache). The builds keep debug info where debugInfo
+// says, and are --sanitize builds where sanitizes says.
+function expectSteps(use String, modules BesideModules, steps KeptSteps, others BesideFiles = BesideFiles.create(0), debugInfo bool = true, sanitizes bool = false)
 	var made = TestDirectory.make(use, of: "layered")
 	let program = LayeredProgram.of(made, modules: modules)
 	for other in others 'others'
 		try File.writeText(FilePath.init(FilePath.joinedSpelling(program.root.path, name: "{other.module}/{other.name}.maxon")), content: other.text) otherwise panic("{other.name} cannot be written")
 	end 'others'
 	var anew = uncachedOptions(made)
+	anew.runtimeSwitches.sanitizes = sanitizes
 	let runtime = editRuntime(anew)
-	anew.debugInfo = true
-	let options = spanOptions(made)
+	anew.debugInfo = debugInfo
+	var options = spanOptions(made)
+	options.debugInfo = debugInfo
+	options.runtimeSwitches.sanitizes = sanitizes
 	var verifying = options.clone()
 	verifying.verifiesCache = true
 	let cold = buildCacheEdit(program, runtime: runtime, options: options)
@@ -127,7 +131,7 @@ function expectSteps(use String, modules BesideModules, steps KeptSteps, others 
 			continue 'steps'
 		end 'refusal'
 		let (warm, warmBytes) = storedAnswer(program, runtime: runtime, options: program.measured(options))
-		let warmSidecar = readText(mxdbg.sidecarPathOf(program.exe))
+		let warmSidecar = sidecarOf(program, debugInfo: debugInfo)
 		let lowered = loweredIn(program.metrics)
 		let byCompile = compilesText(program.metrics)
 		let compiles = compilesIn(program.metrics)
@@ -136,13 +140,18 @@ function expectSteps(use String, modules BesideModules, steps KeptSteps, others 
 		if step.runsOnce and compiles != 1 then faults.push("after {step.what}, the build ran {compiles} compiles, not one")
 		if warm != clean then faults.push("after {step.what}, the program built from the cache answers\n{warm}\nand one built from nothing\n{clean}")
 		if warmBytes != cleanBytes then faults.push("after {step.what}, the executable built from the cache differs from one built from nothing")
-		if warmSidecar != readText(mxdbg.sidecarPathOf(program.exe)) then faults.push("after {step.what}, the sidecar built from the cache differs from one built from nothing")
+		if warmSidecar != sidecarOf(program, debugInfo: debugInfo) then faults.push("after {step.what}, the sidecar built from the cache differs from one built from nothing")
 		let verified = buildCacheEdit(program, runtime: runtime, options: verifying)
 		if not verified.errors.isEmpty() then faults.push("after {step.what}, the build that verifies the cache reports {joinErrors(verified.errors)}")
 	end 'steps'
 	made.ended()
 	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
 end 'expectSteps'
+
+// sidecarOf is the text of the sidecar that a build of program leaves, or nothing for a build without debug info, which leaves none.
+function sidecarOf(program LayeredProgram, debugInfo bool) returns String
+	return readText(mxdbg.sidecarPathOf(program.exe)) if debugInfo else ""
+end 'sidecarOf'
 
 // low.firstOf, which mid copies, calls an instance of low.pick that the bodies of low number, and low.again copies one of low.same: edited,
 // asks for one more before them.
@@ -715,3 +724,15 @@ test 'a build that holds its reads refuses a value left over whose type has an u
 	modules.push(BesideModule.make("user", text: "export function left(n Count)\n\tlet b = low.Box.of(n)\n\tb.commit()\nend 'left'\n"))
 	expectSteps("met-left", modules: modules, steps: [KeptStep.refusing("the Box is left over", module: "user", before: "\tb.commit()\n", after: "\tprint(\"\{b.held\}\\n\")\n", code: "E3919")])
 end 'a build that holds its reads refuses a value left over whose type has an unexported static function called dropEmpty'
+
+// toward's two bodies are the same code where its branch is a choice, and copies of them differ: a name of main's unit made from
+// toward's code would link the unit made from the old copy, which a build that keeps nothing does not make.
+test 'a build after an edit that changes only the form of a function that another module copies makes that module\'s unit again'
+	let modules = [BesideModule.make("step", text: "export typealias Key = int(i64.min to i64.max)\n\nexport typealias Place = int(0 to 7)\n\nexport function toward(flag bool, left Place, right Place) returns Place\n\tvar at = right\n\tif not flag 'pick'\n\t\tat = right and 6\n\tend 'pick' else 'other'\n\t\tat = left and 5\n\tend 'other'\n\treturn at\nend 'toward'\n"), BesideModule.make(layeredMain, text: "typealias Nums = Array with step.Key\n\ntypealias Places = Array with step.Place\n\ntypealias Walk = function(Nums, Places, Places, step.Key) returns step.Place\n\nfunction walked(keys Nums, lefts Places, rights Places, key step.Key) returns step.Place\n\tvar at = 0 as step.Place\n\tfor _ in 0 upto keys.count() 'walk'\n\t\tlet here = try keys.get(at as ElementIndex) otherwise panic(\"key\")\n\t\tlet left = try lefts.get(at as ElementIndex) otherwise panic(\"left\")\n\t\tlet right = try rights.get(at as ElementIndex) otherwise panic(\"right\")\n\t\tat = step.toward(key < here, left: left, right: right)\n\tend 'walk'\n\treturn at\nend 'walked'\n\nfunction main() returns ExitCode\n\tlet walk = walked as Walk\n\tprint(\"\{walk([4, 2, 6] as Nums, [1, 1, 2] as Places, [2, 1, 2] as Places, 5)\}\\n\")\n\treturn 0\nend 'main'\n")]
+	let steps = [KeptStep.make("no edit", module: layeredMain, before: "return 0", after: "return 0", lowers: 0), KeptStep.make("an edit of the caller alone", module: layeredMain, before: "5)", after: "3)", lowers: 1), KeptStep.make("an edit that changes the copied form alone", module: "step", before: "\tif not flag 'pick'\n\t\tat = right and 6\n\tend 'pick' else 'other'\n\t\tat = left and 5\n\tend 'other'\n", after: "\tif flag 'pick'\n\t\tat = at\n\t\tat = left and 5\n\tend 'pick' else 'other'\n\t\tat = right and 6\n\tend 'other'\n", lowers: 2)]
+	for debugInfo in [true, false] 'spans'
+		for sanitizes in [false, true] 'checks'
+			expectSteps("copied-form", modules: modules, steps: steps, debugInfo: debugInfo, sanitizes: sanitizes)
+		end 'checks'
+	end 'spans'
+end 'a build after an edit that changes only the form of a function that another module copies makes that module\'s unit again'

@@ -1,0 +1,421 @@
+// What if-conversion (select.maxon) asks of a whole function: whether a choice would wait for itself through a load, and
+// whether the two values of a choice are the ends of a search interval. A branch lets the processor go on before its test is
+// decided and a choice does not, so where the word that a load reads decides or is the next choice, and the choice before it
+// made the address of that load, each pass of the loop waits for the one before: a list, a tree, a walk whose step depends
+// on what it read. A load off that chain does not lengthen it. A search interval is the exception: its two ends close in on
+// each other until they meet, and a choice of each costs less than the branch that no processor predicts.
+
+// What a walk knows of a way to a value, as bits: that it went through a load, and that it passed the header of the loop
+// asked about into a later iteration.
+let throughLoad = 1 as Count
+
+let pastHeader = 2 as Count
+
+let bothBits = 3 as Count
+
+let walkStates = 4 as Count
+
+// FlowKind is how a value gets to a register or a slot that is made of it.
+enum FlowKind
+	// operation is arithmetic, or a read of a slot.
+	operation
+	// load reads memory with the value, or gives it to a call.
+	load
+	// argument passes it to a parameter of a block.
+	argument
+	// stored puts it in a slot, which may be read in a later iteration.
+	stored
+end 'FlowKind'
+
+// ChoiceFacts is what the pass knows of a function that it asks about loops and guards, found the first time it asks.
+type ChoiceFacts
+	export var built as bool
+	export var flow as ir.Flow
+	export var loops as ir.GraphLoops
+	// By instruction: its segment.
+	export var segOf as Array with Count
+	// The edges of the terminators: the block each leaves, the one it enters, and where its arguments start in f.args; into
+	// is the edges by the block entered.
+	export var edgeFrom as Array with Count
+	export var edgeTo as Array with Count
+	export var edgeStart as Array with Count
+	export var into as table.Csr
+	// By register: the block plus 1 whose parameter it is, or 0, and its place among them.
+	var paramBlock as Array with Count
+	var paramPlace as Array with Count
+	var edges as ir.SuccessorVisitor
+	var regs as ir.RegList
+	var written as ir.RegList
+	// Where the values of the function go, over a node for each register and after those one for each slot: each way, the
+	// block that reads the value and the block that defines what is made of it; leaving is the ways by the node left.
+	var graphed as bool
+	var flowFrom as Array with Count
+	var flowTo as Array with Count
+	var flowReadIn as Array with Count
+	var flowDefinedIn as Array with Count
+	var flowKind as Array with FlowKind
+	var leaving as table.Csr
+	// The branches that may be converted, in the order that they are asked about: the condition of each and the values it
+	// would choose. taken flags those converted, and the one being asked about; onCondition is the branches by condition.
+	var conditions as Array with Count
+	var changed as table.Csr
+	var taken as Array with bool
+	var onCondition as table.Csr
+	// By node, its strongly connected component with every one of those branches converted, and by component whether a
+	// load lies within it.
+	var componentOf as table.Places
+	var loading as Array with bool
+	// By node, the states that the walk met it in, a bit for each, of those in met.
+	var seen as Array with Count
+	var met as Array with Count
+	var work as Array with Count
+
+	static function new() returns ChoiceFacts
+		return ChoiceFacts{built: false, flow: ir.Flow.new(), loops: ir.GraphLoops.new(), segOf: Array.create(0), edgeFrom: Array.create(0), edgeTo: Array.create(0), edgeStart: Array.create(0), into: table.Csr.new(), paramBlock: Array.create(0), paramPlace: Array.create(0), edges: ir.SuccessorVisitor.new(), regs: ir.RegList.create(0), written: ir.RegList.create(0), graphed: false, flowFrom: Array.create(0), flowTo: Array.create(0), flowReadIn: Array.create(0), flowDefinedIn: Array.create(0), flowKind: Array.create(0), leaving: table.Csr.new(), conditions: Array.create(0), changed: table.Csr.new(), taken: Array.create(0), onCondition: table.Csr.new(), componentOf: Array.create(0), loading: Array.create(0), seen: Array.create(0), met: Array.create(0), work: Array.create(0)}
+	end 'new'
+
+	// forget drops the function it knew.
+	function forget(mutates self)
+		built = false
+		graphed = false
+		conditions.clear()
+		changed.openRows()
+		taken.clear()
+	end 'forget'
+
+	// build finds the facts of f, which nothing has edited, unless it has them.
+	function build(mutates self, f ir.IrFunction)
+		if built then return
+		built = true
+		flow.build(f)
+		loops.find(flow.graph)
+		segmentsByInstr(flow, count: f.instrs.count(), segmentOf: segOf)
+		edgeFrom.clear()
+		edgeTo.clear()
+		edgeStart.clear()
+		table.resetCounts(paramBlock, n: f.regs.count())
+		table.resetCounts(paramPlace, n: f.regs.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			for i in 0 upto f.blockAt(b).paramCount 'params'
+				let param = ir.regIndex(f.blockParam(b, i: i))
+				table.setItemAt(paramBlock, at: param, value: table.successor(b))
+				table.setItemAt(paramPlace, at: param, value: i)
+			end 'params'
+			ir.visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				edgeFrom.push(b)
+				edgeTo.push(ir.blockIndex(edges.outAt(e)))
+				edgeStart.push(edges.argsStartAt(e))
+			end 'edges'
+		end 'blocks'
+		var entered = Array.create(0) as Array with Count
+		for e in 0 upto edgeTo.count() 'all'
+			entered.push(e)
+		end 'all'
+		into.build(edgeTo, targets: entered, nodes: f.blocks.count())
+	end 'build'
+
+	// offer records a branch that may be converted, with its condition and the values it would choose.
+	function offer(mutates self, cond ir.Reg, values ir.RegList)
+		conditions.push(ir.regIndex(cond))
+		for value in values 'values'
+			changed.push(ir.regIndex(value))
+		end 'values'
+		changed.closeRow()
+		taken.push(false)
+	end 'offer'
+
+	function take(mutates self, choice Count)
+		table.setItemAt(taken, at: choice, value: true)
+	end 'take'
+
+	function isTaken(choice Count) returns bool
+		return table.itemAt(taken, at: choice)
+	end 'isTaken'
+
+	// blockEnd is the segment that block b ends with.
+	function blockEnd(b Count) returns Count
+		return table.predecessor(flow.segBaseAt(table.successor(b)))
+	end 'blockEnd'
+
+	// parameterOf gives the block whose parameter r is, and its place there.
+	function parameterOf(r ir.Reg) returns (Count, Count) throws Miss
+		let at = table.itemAt(paramBlock, at: ir.regIndex(r))
+		if at == 0 then throw Miss.notFound
+		return (table.predecessor(at), table.itemAt(paramPlace, at: ir.regIndex(r)))
+	end 'parameterOf'
+
+	function inLoop(loop Count, b Count) returns bool
+		return loops.holds(loop, node: flow.segBaseAt(b))
+	end 'inLoop'
+
+	// header is the block that the back edges of the loop enter.
+	function header(loop Count) returns Count
+		return flow.segBlockAt(loops.headerAt(loop))
+	end 'header'
+
+	// innermostLoop is the innermost loop that holds block b.
+	function innermostLoop(b Count) returns Count throws Miss
+		let l = loops.loopOfAt(flow.segBaseAt(b))
+		if l == ir.noLoop then throw Miss.notFound
+		return l as Count
+	end 'innermostLoop'
+
+	function outerLoop(loop Count) returns Count throws Miss
+		let l = loops.parentAt(loop)
+		if l == ir.noLoop then throw Miss.notFound
+		return l as Count
+	end 'outerLoop'
+
+	// graph finds where the values of f go, and the components that hold them, unless it has them.
+	function graph(mutates self, f ir.IrFunction)
+		if graphed then return
+		graphed = true
+		self.build(f)
+		flowFrom.clear()
+		flowTo.clear()
+		flowReadIn.clear()
+		flowDefinedIn.clear()
+		flowKind.clear()
+		let nodes = sum(f.regs.count(), b: f.slots.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				self.addInstrFlows(f, b: b, k: k)
+			end 'instrs'
+			ir.visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = ir.blockIndex(edges.outAt(e))
+				for i in 0 upto edges.argsCountAt(e) 'args'
+					self.addFlow(ir.regIndex(f.argAt(sum(edges.argsStartAt(e), b: i))), to: ir.regIndex(f.blockParam(target, i: i)), readIn: b, definedIn: target, kind: FlowKind.argument)
+				end 'args'
+			end 'edges'
+		end 'blocks'
+		leaving.buildIndexes(flowFrom, nodes: nodes)
+		onCondition.buildIndexes(conditions, nodes: nodes)
+		table.resetCounts(seen, n: nodes)
+		met.clear()
+		self.condense(nodes)
+	end 'graph'
+
+	// addInstrFlows adds the ways from what instruction k of block b reads to what is made of it. A call makes its results and
+	// the words that the takes behind it read.
+	function addInstrFlows(mutates self, f ir.IrFunction, b Count, k Count)
+		let x = f.instrAt(k)
+		let slots = f.regs.count()
+		if x.op == ir.Opcode.opStoreSlot 'store'
+			self.addFlow(ir.regIndex(ir.storeSlotSrc(x)), to: sum(slots, b: ir.instrSlot(x)), readIn: b, definedIn: b, kind: FlowKind.stored)
+			return
+		end 'store'
+		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot 'read'
+			self.addFlow(sum(slots, b: ir.instrSlot(x)), to: ir.regIndex(x.dst), readIn: b, definedIn: b, kind: FlowKind.operation)
+			return
+		end 'read'
+		regs.clear()
+		ir.instrReads(f, x: x, out: regs)
+		if regs.count() == 0 then return
+		written.clear()
+		ir.instrWrites(x, out: written)
+		let effects = ir.opEffects(x.op)
+		let calls = (effects and ir.effectCalls) != 0
+		if calls 'call'
+			var next = table.successor(k)
+			while next < f.blockAt(b).endAt and (f.instrAt(next).op == ir.Opcode.opTakeWord or f.instrAt(next).op == ir.Opcode.opTakeElement) 'takes'
+				ir.instrWrites(f.instrAt(next), out: written)
+				next = table.successor(next)
+			end 'takes'
+		end 'call'
+		for i in 0 upto regs.count() 'reads'
+			let r = try regs.get(i) otherwise panic("opt: a read past the list")
+			// The index of an element's address is arithmetic, and only its array is an address.
+			let reads = (effects and ir.effectReads) != 0 and (x.op != ir.Opcode.opElemAddr or r == ir.elemAddrArr(x))
+			for j in 0 upto written.count() 'written'
+				self.addFlow(ir.regIndex(r), to: ir.regIndex(try written.get(j) otherwise panic("opt: a result past the list")), readIn: b, definedIn: b, kind: FlowKind.load if calls or reads else FlowKind.operation)
+			end 'written'
+		end 'reads'
+	end 'addInstrFlows'
+
+	function addFlow(mutates self, from Count, to Count, readIn Count, definedIn Count, kind FlowKind)
+		flowFrom.push(from)
+		flowTo.push(to)
+		flowReadIn.push(readIn)
+		flowDefinedIn.push(definedIn)
+		flowKind.push(kind)
+	end 'addFlow'
+
+	// condense finds the components with every branch that may be converted taken for a choice. A way that leaves a node and
+	// comes back to it, with whichever of them are taken, stays in its component, so only a value whose component holds a load
+	// is walked: a function of many choices whose values are not on such a cycle is walked for none of them.
+	function condense(mutates self, nodes Count)
+		var from = flowFrom.clone()
+		var to = flowTo.clone()
+		for choice in 0 upto conditions.count() 'choices'
+			for at in changed.rowStart(choice) upto changed.rowEnd(choice) 'values'
+				from.push(table.itemAt(conditions, at: choice))
+				to.push(changed.entryAt(at))
+			end 'values'
+		end 'choices'
+		var whole = table.Csr.new()
+		whole.build(from, targets: to, nodes: nodes)
+		let components = whole.components()
+		componentOf = components.rowsOf(nodes)
+		ir.resetFlags(loading, n: components.rowCount())
+		for e in 0 upto flowFrom.count() 'ways'
+			if table.itemAt(flowKind, at: e) != FlowKind.load then continue 'ways'
+			let component = table.itemAt(componentOf, at: table.itemAt(flowFrom, at: e))
+			if component == table.itemAt(componentOf, at: table.itemAt(flowTo, at: e)) then table.setItemAt(loading, at: component, value: true)
+		end 'ways'
+	end 'condense'
+
+	// waitsForItself is whether a value that choice would choose comes back to itself round loop through a load, were choice
+	// and the branches taken choices.
+	function waitsForItself(mutates self, f ir.IrFunction, loop Count, choice Count) returns bool
+		self.graph(f)
+		table.setItemAt(taken, at: choice, value: true)
+		var waits = false
+		for at in changed.rowStart(choice) upto changed.rowEnd(choice) 'values'
+			let value = changed.entryAt(at)
+			if table.itemAt(loading, at: table.itemAt(componentOf, at: value)) and self.comesBack(loop, start: value) 'back'
+				waits = true
+				break 'values'
+			end 'back'
+		end 'values'
+		table.setItemAt(taken, at: choice, value: false)
+		return waits
+	end 'waitsForItself'
+
+	// comesBack is whether a way inside loop leads from start, a parameter of a block, back to it through a load and past the
+	// loop's header.
+	function comesBack(mutates self, loop Count, start Count) returns bool
+		let head = self.header(loop)
+		let (join, _) = try self.parameterOf(ir.regOf(start)) otherwise panic("opt: a choice that is no block's parameter")
+		if not self.inLoop(loop, b: join) then return false
+		for node in met 'forget'
+			table.setItemAt(seen, at: node, value: 0)
+		end 'forget'
+		met.clear()
+		work.clear()
+		self.reach(start, state: 0)
+		while work.count() > 0 'walk'
+			let item = work.pop()
+			let node = item / walkStates
+			let state = item mod walkStates
+			for at in leaving.rowStart(node) upto leaving.rowEnd(node) 'ways'
+				let e = leaving.entryAt(at)
+				if not self.inLoop(loop, b: table.itemAt(flowReadIn, at: e)) then continue 'ways'
+				let definedIn = table.itemAt(flowDefinedIn, at: e)
+				let next = match table.itemAt(flowKind, at: e) 'kind'
+					operation gives state
+					load gives state or throughLoad
+					argument gives state or pastHeader if definedIn == head else state
+					stored gives state or pastHeader
+				end 'kind'
+				if self.step(loop, start: start, to: table.itemAt(flowTo, at: e), definedIn: definedIn, state: next) then return true
+			end 'ways'
+			for at in onCondition.rowStart(node) upto onCondition.rowEnd(node) 'conditions'
+				let choice = onCondition.entryAt(at)
+				if not self.isTaken(choice) then continue 'conditions'
+				for v in changed.rowStart(choice) upto changed.rowEnd(choice) 'values'
+					let value = changed.entryAt(v)
+					let (block, _) = try self.parameterOf(ir.regOf(value)) otherwise panic("opt: a choice that is no block's parameter")
+					if self.step(loop, start: start, to: value, definedIn: block, state: state or pastHeader if block == head else state) then return true
+				end 'values'
+			end 'conditions'
+		end 'walk'
+		return false
+	end 'comesBack'
+
+	// step goes to the node to, defined in the block definedIn, and is whether that closes the way asked for.
+	function step(mutates self, loop Count, start Count, to Count, definedIn Count, state Count) returns bool
+		if table.itemAt(componentOf, at: to) != table.itemAt(componentOf, at: start) or not self.inLoop(loop, b: definedIn) then return false
+		if to == start and state == bothBits then return true
+		self.reach(to, state: state)
+		return false
+	end 'step'
+
+	function reach(mutates self, node Count, state Count)
+		let bit = try (1 as Count) shl state otherwise panic("opt: a state of a walk past a word")
+		let had = table.itemAt(seen, at: node)
+		if (had and bit) != 0 then return
+		if had == 0 then met.push(node)
+		table.setItemAt(seen, at: node, value: had or bit)
+		work.push(try node * walkStates + state otherwise panic("opt: a node past memory"))
+	end 'reach'
+end 'ChoiceFacts'
+
+// IntervalEnd is one end of a search interval: the parameter of the loop's header that carries it, and the registers that
+// hold what was chosen for it on its way there.
+type IntervalEnd
+	export var carried as ir.Reg
+	export var holding as ir.RegList
+
+	static function make(carried ir.Reg, consumes holding ir.RegList) returns IntervalEnd
+		return IntervalEnd{carried: carried, holding: holding}
+	end 'make'
+end 'IntervalEnd'
+
+extension ChoiceFacts
+	// intervalEnd follows chosen, a parameter of a block of loop, by the edges of the loop to the one parameter of its header
+	// that takes it. It reads the graph that waitsForItself built.
+	function intervalEnd(loop Count, chosen ir.Reg) returns IntervalEnd throws Miss
+		let head = self.header(loop)
+		var holding = ir.RegList.create(0)
+		holding.push(chosen)
+		var carried = ir.noReg
+		var next = 0 as Count
+		while next < holding.count() 'follow'
+			let r = holding.get(next)
+			next = table.successor(next)
+			let (block, _) = try self.parameterOf(r) otherwise panic("opt: an end that is no block's parameter")
+			if block == head 'header'
+				if carried != ir.noReg and carried != r then throw Miss.notFound
+				carried = r
+				continue 'follow'
+			end 'header'
+			let node = ir.regIndex(r)
+			for at in leaving.rowStart(node) upto leaving.rowEnd(node) 'ways'
+				let e = leaving.entryAt(at)
+				if table.itemAt(flowKind, at: e) != FlowKind.argument or not self.inLoop(loop, b: table.itemAt(flowDefinedIn, at: e)) then continue 'ways'
+				let param = ir.regOf(table.itemAt(flowTo, at: e))
+				if not holding.contains(param) then holding.push(param)
+			end 'ways'
+		end 'follow'
+		if carried == ir.noReg then throw Miss.notFound
+		return IntervalEnd.make(carried, holding: holding)
+	end 'intervalEnd'
+
+	// keeps is whether r holds what carried, a parameter of a loop's header, holds in the same iteration: carried itself, or a
+	// parameter that every edge into its block gives such a register.
+	function keeps(f ir.IrFunction, r ir.Reg, carried ir.Reg) returns bool
+		var asked = ir.RegList.create(0)
+		asked.push(r)
+		var next = 0 as Count
+		while next < asked.count() 'back'
+			let one = asked.get(next)
+			next = table.successor(next)
+			if one == carried then continue 'back'
+			let (block, place) = try self.parameterOf(one) otherwise return false
+			for at in into.rowStart(block) upto into.rowEnd(block) 'edges'
+				let arg = f.argAt(sum(table.itemAt(edgeStart, at: into.entryAt(at)), b: place))
+				if not asked.contains(arg) then asked.push(arg)
+			end 'edges'
+		end 'back'
+		return true
+	end 'keeps'
+
+	// goesOnWhile is whether a branch that leaves loop compares one register of a with one of b.
+	function goesOnWhile(f ir.IrFunction, loop Count, a IntervalEnd, b IntervalEnd, definedAt Array with Count) returns bool
+		for block in 0 upto f.blocks.count() 'blocks'
+			if f.blockAt(block).term.kind != ir.TermKind.termBranch or not self.inLoop(loop, b: block) then continue 'blocks'
+			let term = f.blockAt(block).term.clone()
+			if self.inLoop(loop, b: ir.blockIndex(ir.branchIfTrue(term))) and self.inLoop(loop, b: ir.blockIndex(ir.branchIfFalse(term))) then continue 'blocks'
+			let at = table.itemAt(definedAt, at: ir.regIndex(ir.branchCond(term)))
+			if at == 0 then continue 'blocks'
+			let x = f.instrAt(table.predecessor(at))
+			if x.op != ir.Opcode.opCmp then continue 'blocks'
+			let left = ir.cmpLeft(x)
+			let right = ir.cmpRight(x)
+			if (a.holding.contains(left) and b.holding.contains(right)) or (b.holding.contains(left) and a.holding.contains(right)) then return true
+		end 'blocks'
+		return false
+	end 'goesOnWhile'
+end 'ChoiceFacts'

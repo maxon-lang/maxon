@@ -1,0 +1,225 @@
+// A choice that would wait for itself through a load stays a branch, which lets the load start before the test is decided:
+// a walk down a linked list with a skip, one down a tree, an index that goes to one of two places, and one that steps where
+// an element matches. A call counts as a load, whether it takes a loaded word, loads by the index itself or gives its answer
+// as a second result, and the way goes on through a loaded word that a later pass reads, from a register or from a slot.
+// A search interval is the one exception, so each near miss of one is a branch: a loop that does not go on by a comparison
+// of its two ends, a way that moves both ends, and two ways that move one end.
+// expect-ir: judged has 1 callvalue
+// expect-ir: judged has no select
+// expect-ir: judged has 3 branch
+// expect-ir: asked has 1 callvalue
+// expect-ir: asked has no select
+// expect-ir: asked has 3 branch
+// expect-ir: second calls ranked
+// expect-ir: second has no select
+// expect-ir: second has 3 branch
+// expect-ir: lagged has no select
+// expect-ir: lagged has 2 branch
+// expect-ir: slotted has 2 store
+// expect-ir: slotted has no select
+// expect-ir: slotted has 2 branch
+// expect-ir: listed has no select
+// expect-ir: listed has some branch
+// expect-ir: listed has 3 branch
+// expect-ir: descended has no select
+// expect-ir: descended has 3 branch
+// expect-ir: heaped has no select
+// expect-ir: heaped has 3 branch
+// expect-ir: stepped has no select
+// expect-ir: stepped has 3 branch
+// expect-ir: widths has no select
+// expect-ir: widths has 3 branch
+// expect-ir: bothEnds has no select
+// expect-ir: bothEnds has 3 branch
+// expect-ir: oneEnd has no select
+// expect-ir: oneEnd has 3 branch
+
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Place = int(0 to 1000000)
+
+typealias Places = Array with Place
+
+function placeAt(places Places, at Place) returns Place
+	return try places.get(at as ElementIndex) otherwise panic("a place outside the list")
+end 'placeAt'
+
+function listed(nexts Places, skips Places, keys Nums, key Num) returns Place
+	var at = 0 as Place
+	while (at as Count) < nexts.count() 'walk'
+		let k = try keys.get(at as ElementIndex) otherwise panic("a key outside the list")
+		let near = placeAt(nexts, at: at)
+		let far = placeAt(skips, at: at)
+		at = far if k < key else near
+	end 'walk'
+	return at
+end 'listed'
+
+function descended(lefts Places, rights Places, keys Nums, key Num) returns Place
+	var at = 0 as Place
+	while (at as Count) < keys.count() 'down'
+		let k = try keys.get(at as ElementIndex) otherwise panic("a key outside the tree")
+		let left = placeAt(lefts, at: at)
+		let right = placeAt(rights, at: at)
+		at = left if key < k else right
+	end 'down'
+	return at
+end 'descended'
+
+function heaped(keys Nums, key Num) returns Place
+	var at = 0 as Place
+	while (at as Count) < keys.count() and at < 100000 'down'
+		let k = try keys.get(at as ElementIndex) otherwise panic("a key outside the heap")
+		at = at * 2 + 1 if key < k else at * 2 + 2
+	end 'down'
+	return at
+end 'heaped'
+
+function stepped(keys Nums, key Num) returns Count
+	var at = 0 as Count
+	var steps = 0 as Count
+	while at < keys.count() and steps < 100 'walk'
+		steps = steps + 1
+		let k = keys.get(at)
+		if k < key then at = at + 1
+	end 'walk'
+	return at
+end 'stepped'
+
+function widths(keys Nums, key Num) returns Count
+	var lo = 0 as Count
+	var hi = keys.count()
+	while lo / 2 < hi / 2 'narrow'
+		let mid = (lo shr 1) + (hi shr 1)
+		let k = try keys.get(mid) otherwise panic("mid")
+		if key < k 'left'
+			hi = mid
+		end 'left' else 'right'
+			lo = mid
+		end 'right'
+	end 'narrow'
+	return lo
+end 'widths'
+
+function bothEnds(keys Nums, key Num) returns Count
+	var lo = 0 as Count
+	var hi = keys.count()
+	while lo < hi 'narrow'
+		let mid = lo + (hi - lo) / 2
+		let k = try keys.get(mid) otherwise panic("mid")
+		if k < key 'right'
+			lo = mid + 1
+			hi = hi - 1
+		end 'right' else 'left'
+			lo = lo + 1
+			hi = mid
+		end 'left'
+	end 'narrow'
+	return lo
+end 'bothEnds'
+
+function oneEnd(keys Nums, key Num) returns Count
+	var lo = 0 as Count
+	let hi = keys.count()
+	while lo < hi 'narrow'
+		let mid = lo + (hi - lo) / 2
+		let k = keys.get(mid)
+		if k < key 'right'
+			lo = mid + 1
+		end 'right' else 'left'
+			lo = lo + 2
+		end 'left'
+	end 'narrow'
+	return lo
+end 'oneEnd'
+
+typealias Test = function(Num, Num) returns bool
+
+typealias Probe = function(Nums, Place, Num) returns bool
+
+typealias Reset = function(mutates Num)
+
+function below(a Num, b Num) returns bool
+	return a < b
+end 'below'
+
+function belowAt(keys Nums, at Place, key Num) returns bool
+	return (try keys.get(at as ElementIndex) otherwise panic("a key outside the list")) < key
+end 'belowAt'
+
+// Calls itself, so its call stays a call, which gives two results.
+function ranked(a Num, b Num) returns (Num, bool)
+	if a > b then return ranked(b, b: a)
+	return (a, a < b)
+end 'ranked'
+
+function judged(keys Nums, key Num, less Test) returns Place
+	var at = 0 as Place
+	while (at as Count) < keys.count() 'down'
+		let k = try keys.get(at as ElementIndex) otherwise panic("a key outside the tree")
+		at = (at + 1) and 1023 if less(k, key) else (at + 3) and 1023
+	end 'down'
+	return at
+end 'judged'
+
+function asked(keys Nums, key Num, less Probe) returns Place
+	var at = 0 as Place
+	while (at as Count) < keys.count() 'down'
+		at = (at + 1) and 1023 if less(keys, at, key) else (at + 3) and 1023
+	end 'down'
+	return at
+end 'asked'
+
+function second(keys Nums, key Num) returns Place
+	var at = 0 as Place
+	while (at as Count) < keys.count() 'down'
+		let k = try keys.get(at as ElementIndex) otherwise panic("a key outside the tree")
+		let (_, less) = ranked(k, b: key)
+		at = (at + 1) and 1023 if less else (at + 3) and 1023
+	end 'down'
+	return at
+end 'second'
+
+function lagged(keys Nums, key Num) returns Place
+	var at = 0 as Place
+	var word = 0 as Num
+	var steps = 0 as Place
+	while steps < 100 'walk'
+		at = (at + 1) and 3 if word < key else (at + 3) and 3
+		let k = try keys.get(at as ElementIndex) otherwise panic("a key outside the list")
+		word = k xor 5
+		steps = steps + 1
+	end 'walk'
+	return at
+end 'lagged'
+
+function zero(mutates word Num)
+	word = 0
+end 'zero'
+
+// The address of word is taken, so it stays in a slot.
+function slotted(keys Nums, key Num, reset Reset) returns Place
+	var at = 0 as Place
+	var word = 1 as Num
+	reset(word)
+	var steps = 0 as Place
+	while steps < 100 'walk'
+		at = (at + 1) and 3 if word < key else (at + 3) and 3
+		let k = try keys.get(at as ElementIndex) otherwise panic("a key outside the list")
+		word = k xor 5
+		steps = steps + 1
+	end 'walk'
+	return at
+end 'slotted'
+
+function main() returns ExitCode
+	let keys = [1, 3, 5, 7, 9] as Nums
+	let places = [1, 2, 3, 4, 5] as Places
+	print("{listed(places, skips: places, keys: keys, key: 4)} {descended(places, rights: places, keys: keys, key: 4)}\n")
+	print("{heaped(keys, key: 4)} {stepped(keys, key: 4)} {widths(keys, key: 4)} {bothEnds(keys, key: 4)} {oneEnd(keys, key: 4)}\n")
+	print("{judged(keys, key: 4, less: below)} {asked(keys, key: 4, less: belowAt)} {second(keys, key: 4)} ")
+	print("{lagged(keys, key: 4)} {slotted(keys, key: 4, reset: zero)}\n")
+	return 0
+end 'main'

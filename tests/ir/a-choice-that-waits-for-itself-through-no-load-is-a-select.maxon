@@ -1,0 +1,100 @@
+// A choice stays a branch only where it would wait for itself through a load. The count of a partition that swaps is made on
+// both ways, though it indexes the loads and stores of each pass: what a load reads there is stored, and memory is not
+// followed. So are an index that another word's test chooses, whose load is only summed, an index whose load decides only the
+// exit, and the ends of a binary search inside an outer loop. Of two choices that feed each other's test, the first is made
+// and the second stays a branch, which cuts the cycle.
+// expect-ir: partitioned has 1 guard
+// expect-ir: partitioned has no select
+// expect-ir: partitioned has 2 branch
+// expect-ir: sampled has 1 select
+// expect-ir: sampled has 2 branch
+// expect-ir: exits has 1 select
+// expect-ir: exits has 3 branch
+// expect-ir: searched has 2 select
+// expect-ir: searched has 5 branch
+// expect-ir: paired has 1 select
+// expect-ir: paired has 2 branch
+
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Word = int(0 to 4294967295)
+
+typealias Words = Array with Word
+
+typealias Place = int(0 to 1000000)
+
+function partitioned(mutates work Words, pivot Word) returns Word
+	var kept = 0 as Word
+	for i in 0 upto work.count() 'each'
+		let v = work.get(i)
+		work.set(i, value: try work.get(kept as Count) otherwise panic("range"))
+		try work.set(kept as Count, value: v) otherwise panic("range")
+		if v < pivot then kept = try kept + 1 otherwise panic("overflow")
+	end 'each'
+	return kept
+end 'partitioned'
+
+function sampled(table Nums, keys Nums, pivot Num) returns Num
+	var at = 0 as Place
+	var sum = 0 as Num
+	for k in keys 'keys'
+		at = (at + 1) and 3 if k < pivot else (at + 3) and 3
+		sum = sum xor (try table.get(at as ElementIndex) otherwise panic("at"))
+	end 'keys'
+	return sum
+end 'sampled'
+
+function exits(xs Nums, key Num) returns Place
+	var at = 0 as Place
+	var found = 0 as Place
+	while found < 100 'walk'
+		let v = try xs.get(at as ElementIndex) otherwise break 'walk'
+		if v == key then break 'walk'
+		at = (at + 1) and 1023 if found < 3 else (at + 2) and 1023
+		found = found + 1
+	end 'walk'
+	return at
+end 'exits'
+
+function searched(xs Nums, keys Nums) returns Num
+	var total = 0 as Num
+	for key in keys 'keys'
+		var lo = 0 as Count
+		var hi = xs.count()
+		while lo < hi 'halve'
+			let mid = lo + (hi - lo) / 2
+			let v = try xs.get(mid) otherwise panic("mid")
+			if v < key 'right'
+				lo = mid + 1
+			end 'right' else 'left'
+				hi = mid
+			end 'left'
+		end 'halve'
+		total = total xor (try xs.get(lo) otherwise 0)
+	end 'keys'
+	return total
+end 'searched'
+
+function paired(xs Nums, key Num) returns Num
+	var a = 0 as Place
+	var b = 0 as Place
+	var steps = 0 as Place
+	while steps < 100 'walk'
+		let first = try xs.get((b and 3) as ElementIndex) otherwise panic("b")
+		if first < key then a = (a + 3) and 1023
+		let second = try xs.get((a and 3) as ElementIndex) otherwise panic("a")
+		if second < key then b = (b + 5) and 1023
+		steps = steps + 1
+	end 'walk'
+	return (a as Num) xor (b as Num)
+end 'paired'
+
+function main() returns ExitCode
+	let xs = [1, 3, 5, 7, 9] as Nums
+	var words = [9, 1, 8, 2, 7, 3] as Words
+	print("{partitioned(words, pivot: 5)} {sampled(xs, keys: xs, pivot: 4)} {exits(xs, key: 7)} ")
+	print("{searched(xs, keys: xs)} {paired(xs, key: 4)}\n")
+	return 0
+end 'main'

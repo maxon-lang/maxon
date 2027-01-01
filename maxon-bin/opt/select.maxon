@@ -1,271 +1,673 @@
-// If-conversion of a conditional update: a branch one side of which only adds, subtracts, ors or xors a constant into
-// values that it then passes to the block the other side goes to, as `if c 'x' n = n + 1 end 'x'` is lowered, becomes the
-// update computed on both ways with an amount of the constant where c holds and 0 where it does not, and a jump. A branch
-// on data the processor cannot predict (a scan that counts the bytes above a digit) costs a misprediction on every few
-// iterations and a taken branch on every other; the update costs one or two operations. A checked update keeps its check
-// and its failure block, though the side may pass its value nowhere, and the updates keep their order: with an amount of 0
-// none can fail, so the first to fail is the one that would have on the side. A
-// counter of the side (ir.isCounter) neither refuses the conversion nor runs on the other way: the side keeps its counters
-// alone, and the branch to it.
+// If-conversion: a branch whose two ways meet again at once, through sides of a few cheap operations, becomes those
+// operations made on both ways and a choice (select) of the values that the ways pass to the block where they meet. A
+// branch on data the processor cannot predict costs a misprediction on every few passes; a choice costs an operation or two.
+//
+// The sides hold at most maxSideOperations operations of one cycle that cannot fail, and at most maxChoices values are
+// chosen, which is as many as go by the flags of one comparison (backend.Selector.selectsByFlags). A value updated by one
+// way (`n = n op x`) is made on both ways from a chosen amount, x or 0, so a value that a loop carries stays one operation
+// long; an amount of 1 is the comparison's truth itself. A checked update keeps its check and its failure block, which 0
+// cannot reach, so it fails exactly where the branch did, and the updates keep their order: the first to fail is the one
+// that would have. A check of the type's range after the update tests the value before it where the amount is 0, so the
+// branch stays where the IR does not show that value to pass it (selectranges.maxon). A choice that would wait for itself
+// through a load stays a branch (selectloops.maxon).
+//
+// A counter of a side (ir.isCounter) neither refuses the conversion nor runs on the other way: the sides stay, with their
+// counters alone, and the branch to them.
+
+// maxSideOperations is the most operations that the sides of a converted branch hold together, their constants, counters
+// and the guards of their checked updates aside.
+let maxSideOperations = 4 as Count
+
+// maxChoices is the most values that a converted branch chooses: each update of a value, and each other value that the
+// ways pass unalike.
+let maxChoices = 2 as Count
+
+// bothWays is the way a branch takes where its condition holds, then the one where it does not.
+let bothWays = [true, false]
+
+// oneValue is the amount of an update that adds a comparison's truth as it is.
+let oneValue = 1 as ir.Word
 
 // SideNode is what an instruction of a side is to its conversion.
 enum SideNode
-	// constant is read by the updates, which take its value, so it is not made again.
+	// constant is a number or a parameter of the function, made on both ways at no cost.
 	constant
 	// counter stays in the side, with the branch to it.
 	counter
-	// update cannot fail: it is made on both ways where the side passes its result on, and else nothing needs it.
+	// operation cannot fail, and is made on both ways.
+	operation
+	// update is of a value that the other way passes on as it is, made on both ways with an amount of 0 where this side is
+	// not taken.
 	update
-	// check is an update that can fail: it is made on both ways, whoever reads its result, as its failure is the program's.
-	check
-	// other runs only on its side, so the side stays one.
-	other
+	// guard checks the result of an update, and goes with it.
+	guard
 end 'SideNode'
+
+// Position is what the two ways of a branch pass for one parameter of the block where they meet.
+enum Position
+	alike
+	chosen
+	updated
+end 'Position'
+
+// Way is how one side of a branch reaches the block where the two meet: by the branch's own edge, or through a block that
+// its jump leaves. start is where the arguments it passes there start in f.args.
+union Way
+	straight(start Count)
+	through(block Count, start Count)
+
+	function start() returns Count
+		return match self 'way'
+			straight(at) gives at
+			through(_, at) gives at
+		end 'way'
+	end 'start'
+
+	function side() returns Count throws Miss
+		return match self 'way'
+			straight(_) throws Miss.notFound
+			through(block, _) gives block
+		end 'way'
+	end 'side'
+end 'Way'
+
+// Conversion is a branch to convert: the block it ends, the block where its ways meet, and the way it takes where its
+// condition holds and the one where it does not.
+type Conversion
+	export var p as Count
+	export var join as Count
+	export var holds as Way
+	export var fails as Way
+
+	static function make(p Count, join Count, consumes holds Way, consumes fails Way) returns Conversion
+		return Conversion{p: p, join: join, holds: holds, fails: fails}
+	end 'make'
+
+	// way is the one taken where the condition holds, or else the one where it does not.
+	function way(whereHeld bool) returns Way
+		return holds.clone() if whereHeld else fails.clone()
+	end 'way'
+end 'Conversion'
+
+typealias Conversions = Array with Conversion
 
 // Converter is the state of the pass, kept from one function to the next.
 export type Converter
-	// converted is how many branches the pass turned into updates, over every function it was given.
+	// converted is how many branches the pass converted, over every function it was given.
 	export var converted as Count
 	// losesCounters is a planted defect (CounterPlant.convertedSide).
 	export var losesCounters as bool
 	var editor as Editor
 	// By block: how many edges enter it, the terminators' and the failure edges of instructions.
 	var entries as Array with Count
-	// By register: the instruction plus 1 that defines it, or 0 for a parameter.
+	// By register: the instruction plus 1 that defines it, or 0 for a parameter; and how many times it is read.
 	var definedAt as Array with Count
-	// By block: whether a conversion changed it, whose instructions, registers and terminator the facts no longer
-	// describe until the editor has applied the edits.
-	var rewritten as Array with bool
-	// The updates of the side being looked at, by the place of the edge argument each gives: the instruction plus 1, or
-	// 0 where the side passes what the other side passes.
-	var updates as Array with Count
-	var passed as ir.RegList
-	// By instruction of that side: the register that holds its update on both ways, or noReg.
-	var made as ir.RegList
-	// By register: how many reads of it are left to find, once countedReads says that the function's were counted.
 	var reads as Array with Count
-	var countedReads as bool
 	var regs as ir.RegList
+	// By instruction of a side being looked at, or converted.
+	var nodes as Array with SideNode
+	// By update: the register of the amount it is made with.
+	var amounts as ir.RegList
+	var passed as ir.RegList
+	// The registers that the instructions a conversion moved defined, and beside each the one it defines where it went: what a
+	// block gains defines registers that nothing else names (KeptFailures).
+	var movedFrom as ir.RegList
+	var movedTo as ir.RegList
+	var renames as ir.RegList
+	var facts as ChoiceFacts
+	var proofs as GuardProofs
 	var anchors as ir.PastAnchors
 	// What anchors.joinPaths is given of a function whose registers are read as themselves, and what it gives back.
 	var names as ir.RegList
 	var defs as ir.Defs
 	var differing as ir.RegList
+	// The conversions that plan found.
+	var plans as Conversions
 
 	export static function new() returns Converter
-		return Converter{converted: 0, losesCounters: false, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), rewritten: Array.create(0), updates: Array.create(0), passed: ir.RegList.create(0), made: ir.RegList.create(0), reads: Array.create(0), countedReads: false, regs: ir.RegList.create(0), anchors: ir.PastAnchors.new(), names: ir.RegList.create(0), defs: ir.Defs.new(), differing: ir.RegList.create(0)}
+		return Converter{converted: 0, losesCounters: false, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), reads: Array.create(0), regs: ir.RegList.create(0), nodes: Array.create(0), amounts: ir.RegList.create(0), passed: ir.RegList.create(0), movedFrom: ir.RegList.create(0), movedTo: ir.RegList.create(0), renames: ir.RegList.create(0), facts: ChoiceFacts.new(), proofs: GuardProofs.new(), anchors: ir.PastAnchors.new(), names: ir.RegList.create(0), defs: ir.Defs.new(), differing: ir.RegList.create(0), plans: Conversions.create(0)}
 	end 'new'
 
-	// convert turns the conditional updates of f into unconditional ones, and gives whether it turned any. f is in SSA
-	// form.
-	export function convert(mutates self, mutates f ir.IrFunction) returns bool
-		self.facts(f)
-		editor.begin(f)
-		if f.keepsSpans then anchors.begin(f)
-		var changed = false
-		for p in 0 upto f.blocks.count() 'blocks'
-			if f.blockAt(p).term.kind != ir.TermKind.termBranch then continue 'blocks'
-			let term = f.blockAt(p).term.clone()
-			if self.convertSide(f, p: p, side: ir.branchIfTrue(term), other: ir.branchIfFalse(term), otherStart: ir.branchFalseArgsStart(term), otherCount: ir.branchFalseArgsCount(term), holds: true) 'trueSide'
-				changed = true
-				continue 'blocks'
-			end 'trueSide'
-			if self.convertSide(f, p: p, side: ir.branchIfFalse(term), other: ir.branchIfTrue(term), otherStart: ir.branchTrueArgsStart(term), otherCount: ir.branchTrueArgsCount(term), holds: false) 'falseSide'
-				changed = true
-			end 'falseSide'
-		end 'blocks'
-		editor.finish(f)
-		return changed
+	// convert converts the branches of f that may be, and gives whether it converted any. floats flags the registers that
+	// hold floats, which no choice is made of (ir.floatRegisters); one past its end holds none. f is in SSA form.
+	export function convert(mutates self, mutates f ir.IrFunction, floats Array with bool) returns bool
+		if not self.plan(f, floats: floats) then return false
+		self.convertPlanned(f)
+		return true
 	end 'convert'
 
-	// facts counts the edges into each block of f and finds the instruction that defines each register.
-	function facts(mutates self, f ir.IrFunction)
+	// plan finds the branches of f that convertPlanned converts, as convert does, and gives whether there is one. f stays as it
+	// is, so that a caller can keep it as it was before it converts.
+	export function plan(mutates self, f ir.IrFunction, floats Array with bool) returns bool
+		self.survey(f)
+		plans.clear()
+		for p in 0 upto f.blocks.count() 'blocks'
+			if f.blockAt(p).term.kind != ir.TermKind.termBranch then continue 'blocks'
+			let plan = try self.shapeOf(f, p: p) otherwise continue 'blocks'
+			if not self.allows(f, plan: plan, floats: floats) then continue 'blocks'
+			facts.offer(ir.branchCond(f.blockAt(p).term), values: self.chosenBy(f, plan: plan))
+			plans.push(plan)
+		end 'blocks'
+		// Every one is offered before the first is asked about, since a loop is asked about them all taken together.
+		var offered = exchange(plans, value: Conversions.create(0))
+		var choice = 0 as Count
+		for plan in offered.drain() 'asked'
+			if self.loopsAllow(f, plan: plan, choice: choice) 'take'
+				facts.take(choice)
+				plans.push(plan)
+			end 'take'
+			choice = table.successor(choice)
+		end 'asked'
+		return not plans.isEmpty()
+	end 'plan'
+
+	// convertPlanned converts the branches that the last plan, of f as it still is, found.
+	export function convertPlanned(mutates self, mutates f ir.IrFunction)
+		editor.begin(f)
+		if f.keepsSpans then anchors.begin(f)
+		for plan in exchange(plans, value: Conversions.create(0)) 'converted'
+			_ = self.classify(f, plan: plan)
+			self.apply(f, plan: plan)
+			converted = table.successor(converted)
+		end 'converted'
+		editor.finish(f)
+	end 'convertPlanned'
+
+	// survey counts the edges into each block of f and the reads of each register, and finds what defines each.
+	function survey(mutates self, f ir.IrFunction)
 		table.resetCounts(entries, n: f.blocks.count())
 		table.resetCounts(definedAt, n: f.regs.count())
-		ir.resetFlags(rewritten, n: f.blocks.count())
-		countedReads = false
+		ir.countReads(f, counts: reads, scratch: regs)
+		facts.forget()
+		proofs.reset()
+		nodes.clear()
+		amounts.clear()
+		for _ in 0 upto f.instrs.count() 'instrs'
+			nodes.push(SideNode.constant)
+			amounts.push(ir.noReg)
+		end 'instrs'
+		var edges = ir.SuccessorVisitor.new()
 		for b in 0 upto f.blocks.count() 'blocks'
-			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'own'
 				let fail = ir.failTarget(f.instrAt(k))
 				if fail != ir.noBlock then table.countUp(entries, at: ir.blockIndex(fail))
-				if f.instrAt(k).dst != ir.noReg then try definedAt.set(ir.regIndex(f.instrAt(k).dst), value: table.successor(k)) otherwise panic("definedAt: index out of range")
-			end 'instrs'
-			ir.visitBlock(editor.edges, f: f, b: b)
-			for e in 0 upto editor.edges.out.count() 'edges'
-				let target = ir.blockIndex(editor.edges.outAt(e))
-				table.countUp(entries, at: target)
+				if f.instrAt(k).dst != ir.noReg then table.setItemAt(definedAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
+			end 'own'
+			ir.visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				table.countUp(entries, at: ir.blockIndex(edges.outAt(e)))
 			end 'edges'
 		end 'blocks'
-	end 'facts'
+	end 'survey'
 
-	// convertSide converts the branch that ends block p when its side to block side, the one it takes where its condition
-	// is holds, only updates values that it passes to other, where the branch's other edge goes with the otherCount
-	// arguments from otherStart of f.args.
-	function convertSide(mutates self, mutates f ir.IrFunction, p Count, side ir.BlockID, other ir.BlockID, otherStart Count, otherCount Count, holds bool) returns bool
-		let s = ir.blockIndex(side)
-		if s == p or side == other or (try rewritten.get(s) otherwise panic("rewritten: index out of range")) or (try entries.get(s) otherwise panic("entries: index out of range")) != 1 or f.blockAt(s).paramCount != 0 then return false
-		let jump = f.blockAt(s).term.clone()
-		if jump.kind != ir.TermKind.termJump or ir.jumpTarget(jump) != other or ir.jumpArgsCount(jump) != otherCount 'joins'
-			return false
-		end 'joins'
-		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
-			if self.sideNode(f, k: k, s: s) == SideNode.other then return false
-		end 'instrs'
-		table.resetCounts(updates, n: otherCount)
-		var any = false
-		for i in 0 upto otherCount 'args'
-			let here = f.argAt(sum(ir.jumpArgsStart(jump), b: i))
-			let there = f.argAt(sum(otherStart, b: i))
-			if here == there then continue 'args'
-			let at = try definedAt.get(ir.regIndex(here)) otherwise panic("definedAt: index out of range")
-			if at == 0 or not self.inBlock(f, k: at - 1, b: s) or f.instrAt(at - 1).op != ir.Opcode.opBin or ir.binLeft(f.instrAt(at - 1)) != there 'notUpdate'
-				return false
-			end 'notUpdate'
-			try updates.set(i, value: at) otherwise panic("updates: index out of range")
-			any = true
-		end 'args'
-		if not any or not self.keepsItsValues(f, s: s) then return false
-		let mask = self.maskOf(f, p: p, holds: holds)
-		made.clear()
-		let first = f.blockAt(s).first
-		for k in first upto f.blockAt(s).endAt 'updates'
-			let runs = match self.sideNode(f, k: k, s: s) 'node'
-				constant or
-				counter gives false
-				update gives updates.contains(table.successor(k))
-				check gives true
-				other gives panic("opt: a side is converted with an instruction that is no update")
-			end 'node'
-			if not runs 'unneeded'
-				made.push(ir.noReg)
-				continue 'updates'
-			end 'unneeded'
-			let update = f.instrAt(k).clone()
-			let amount = self.amountOf(f, p: p, k: k, mask: mask)
-			let result = f.newRegLike(update.dst)
-			// The update runs on both ways now, so it is the branch's statement, not the side's.
-			editor.append(p, x: ir.newBin(result, op: ir.binOp(update), left: ir.binLeft(update), right: amount, unsigned: ir.binUnsigned(update), fail: ir.failTarget(update)), span: ir.termSpanAt(f, b: p))
-			made.push(result)
-		end 'updates'
-		passed.clear()
-		for i in 0 upto otherCount 'passes'
-			let at = try updates.get(i) otherwise panic("updates: index out of range")
-			if at == 0 'same'
-				passed.push(f.argAt(sum(otherStart, b: i)))
-				continue 'passes'
-			end 'same'
-			passed.push(try made.get(try at - 1 - first otherwise panic("opt: an update before its block")) otherwise panic("made: index out of range"))
-		end 'passes'
-		let start = f.args.count()
-		f.args.append(passed.clone())
-		let n = ir.indexOf(passed.count())
-		if editor.holdsCounter(f, b: s) and not losesCounters 'counted'
-			// The side's counters still count the way the branch took it: the side keeps them alone, and passes on the updates
-			// that p now makes on both ways.
+	// shapeOf is the conversion of the branch that ends block p, where its ways meet at once: each side a block that only
+	// it enters, which jumps to the other side's target or to where the other side's block jumps.
+	function shapeOf(f ir.IrFunction, p Count) returns Conversion throws Miss
+		let t = f.blockAt(p).term.clone()
+		let taken = ir.blockIndex(ir.branchIfTrue(t))
+		let other = ir.blockIndex(ir.branchIfFalse(t))
+		if taken == other then throw Miss.notFound
+		let takenSide = self.isSide(f, p: p, b: taken)
+		let otherSide = self.isSide(f, p: p, b: other)
+		if takenSide and otherSide and jumpsTo(f, b: taken) == jumpsTo(f, b: other) 'diamond'
+			return Conversion.make(p, join: jumpsTo(f, b: taken), holds: throughSide(f, b: taken), fails: throughSide(f, b: other))
+		end 'diamond'
+		if takenSide and jumpsTo(f, b: taken) == other 'takenOnly'
+			return Conversion.make(p, join: other, holds: throughSide(f, b: taken), fails: Way.straight(ir.branchFalseArgsStart(t)))
+		end 'takenOnly'
+		if otherSide and jumpsTo(f, b: other) == taken 'otherOnly'
+			return Conversion.make(p, join: taken, holds: Way.straight(ir.branchTrueArgsStart(t)), fails: throughSide(f, b: other))
+		end 'otherOnly'
+		throw Miss.notFound
+	end 'shapeOf'
+
+	function isSide(f ir.IrFunction, p Count, b Count) returns bool
+		return b != p and table.itemAt(entries, at: b) == 1 and f.blockAt(b).paramCount == 0 and f.blockAt(b).term.kind == ir.TermKind.termJump
+	end 'isSide'
+
+	// allows is whether the branch of plan may be converted, whatever loops hold it.
+	function allows(mutates self, f ir.IrFunction, plan Conversion, floats Array with bool) returns bool
+		if not self.classify(f, plan: plan) then return false
+		var operations = 0 as Count
+		var choices = 0 as Count
+		for whereHeld in bothWays 'ways'
+			let s = try plan.way(whereHeld).side() otherwise continue 'ways'
 			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
-				if not ir.isCounter(f.instrAt(k)) then editor.remove(k)
+				let node = table.itemAt(nodes, at: k)
+				if node == SideNode.operation or node == SideNode.update then operations = table.successor(operations)
+				if node == SideNode.update then choices = table.successor(choices)
 			end 'instrs'
-			editor.retarget(f, b: s, t: ir.newJumpWith(other, argsStart: ir.indexOf(start), argsCount: n))
-			let cond = ir.branchCond(f.blockAt(p).term)
-			if holds 'trueSide'
-				editor.retarget(f, b: p, t: ir.newBranchWith(cond, ifTrue: side, trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(0), ifFalse: other, falseArgsCount: n))
-			end 'trueSide' else 'falseSide'
-				editor.retarget(f, b: p, t: ir.newBranchWith(cond, ifTrue: other, trueArgsStart: ir.indexOf(start), trueArgsCount: n, ifFalse: side, falseArgsCount: ir.indexOf(0)))
-			end 'falseSide'
-		end 'counted' else 'plain'
-			// The side's updates now happen on both ways, so what either way alone said of a local is not known past p. The
-			// parameters of other take what p computes, right on both.
-			if f.keepsSpans 'debug'
-				anchors.joinPaths(f, b: p, kept: ir.falseSlot if holds else ir.trueSlot, lands: ir.blockIndex(other), names: names, defs: defs, differing: differing)
-			end 'debug'
-			editor.retarget(f, b: p, t: ir.newJumpWith(other, argsStart: ir.indexOf(start), argsCount: n))
-		end 'plain'
-		try rewritten.set(p, value: true) otherwise panic("rewritten: index out of range")
-		try rewritten.set(s, value: true) otherwise panic("rewritten: index out of range")
-		converted = table.successor(converted)
-		return true
-	end 'convertSide'
+		end 'ways'
+		for i in 0 upto f.blockAt(plan.join).paramCount 'positions'
+			if self.positionOf(f, plan: plan, i: i) != Position.chosen then continue 'positions'
+			choices = table.successor(choices)
+			let param = f.blockParam(plan.join, i: i)
+			if not isWord(f, r: param, floats: floats) or not isWord(f, r: passedBy(f, way: plan.holds, i: i), floats: floats) or not isWord(f, r: passedBy(f, way: plan.fails, i: i), floats: floats) then return false
+		end 'positions'
+		if operations > maxSideOperations or choices == 0 or choices > maxChoices then return false
+		return self.guardsPass(f, plan: plan)
+	end 'allows'
 
-	// keepsItsValues is whether nothing outside block s reads what s defines but by the arguments it passes on. Only the
-	// failure block of an instruction of s could.
-	function keepsItsValues(mutates self, f ir.IrFunction, s Count) returns bool
-		var checks = false
+	// changedAt is the places of the parameters of the block where the ways of plan meet that they pass unalike.
+	function changedAt(f ir.IrFunction, plan Conversion) returns Array with Count
+		var places = Array.create(0) as Array with Count
+		for i in 0 upto f.blockAt(plan.join).paramCount 'positions'
+			if self.positionOf(f, plan: plan, i: i) != Position.alike then places.push(i)
+		end 'positions'
+		return places
+	end 'changedAt'
+
+	// chosenBy is the parameters that converting plan would choose or update.
+	function chosenBy(f ir.IrFunction, plan Conversion) returns ir.RegList
+		var values = ir.RegList.create(0)
+		for i in self.changedAt(f, plan: plan) 'changed'
+			values.push(f.blockParam(plan.join, i: i))
+		end 'changed'
+		return values
+	end 'chosenBy'
+
+	// classify sets the node of each instruction of the sides of plan, and gives whether each is one that the sides of a
+	// converted branch may hold.
+	function classify(mutates self, f ir.IrFunction, plan Conversion) returns bool
+		return self.classifySide(f, plan: plan, way: plan.holds, other: plan.fails) and self.classifySide(f, plan: plan, way: plan.fails, other: plan.holds)
+	end 'classify'
+
+	function classifySide(mutates self, f ir.IrFunction, plan Conversion, way Way, other Way) returns bool
+		let s = try way.side() otherwise return true
 		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
-			if self.sideNode(f, k: k, s: s) == SideNode.check then checks = true
+			let x = f.instrAt(k)
+			var node = SideNode.operation
+			if x.op == ir.Opcode.opConst or x.op == ir.Opcode.opLoadParam 'constant'
+				node = SideNode.constant
+			end 'constant' else if ir.isCounter(x) 'counter'
+				node = SideNode.counter
+			end 'counter' else if x.op == ir.Opcode.opGuard 'guard'
+				node = SideNode.guard
+			end 'guard' else if self.isUpdate(f, plan: plan, k: k, way: way, other: other) 'update'
+				node = SideNode.update
+			end 'update' else if not self.isCheap(f, x: x) 'other'
+				return false
+			end 'other'
+			table.setItemAt(nodes, at: k, value: node)
 		end 'instrs'
-		if not checks then return true
-		if not countedReads 'count'
-			ir.countReads(f, counts: reads, scratch: regs)
-			countedReads = true
-		end 'count'
-		regs.clear()
-		ir.blockReads(f, b: s, out: regs)
-		for r in regs 'inside'
-			let at = table.itemAt(definedAt, at: ir.regIndex(r))
-			if at != 0 and self.inBlock(f, k: at - 1, b: s) then table.setItemAt(reads, at: ir.regIndex(r), value: table.predecessor(table.itemAt(reads, at: ir.regIndex(r))))
-		end 'inside'
-		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'outside'
-			let r = f.instrAt(k).dst
-			if r != ir.noReg and table.itemAt(reads, at: ir.regIndex(r)) > 0 then return false
-		end 'outside'
+		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'guards'
+			if table.itemAt(nodes, at: k) != SideNode.guard then continue 'guards'
+			let at = table.itemAt(definedAt, at: ir.regIndex(ir.guardSrc(f.instrAt(k))))
+			if at == 0 or not inBlock(f, k: table.predecessor(at), b: s) or table.itemAt(nodes, at: table.predecessor(at)) != SideNode.update then return false
+		end 'guards'
 		return true
-	end 'keepsItsValues'
+	end 'classifySide'
 
-	function sideNode(f ir.IrFunction, k Count, s Count) returns SideNode
+	// isUpdate is whether instruction k of way's side adds, subtracts, ors or xors into a value from outside the side that
+	// the other way passes wherever this one passes the result, which nothing else but guards of it reads: with an amount
+	// of 0 it then gives what the other way passes. An update that can fail takes its amount from outside the side too.
+	function isUpdate(f ir.IrFunction, plan Conversion, k Count, way Way, other Way) returns bool
 		let x = f.instrAt(k)
-		if x.op == ir.Opcode.opConst then return SideNode.constant
-		if ir.isCounter(x) then return SideNode.counter
-		if not self.isUpdate(f, k: k, s: s) then return SideNode.other
-		return SideNode.update if ir.failTarget(x) == ir.noBlock else SideNode.check
-	end 'sideNode'
-
-	// isUpdate is whether instruction k of block s adds, subtracts, ors or xors a constant into a value defined outside
-	// s: an operation of which 0 is the identity on the right, so an amount of 0 leaves the value as it is.
-	function isUpdate(f ir.IrFunction, k Count, s Count) returns bool
-		if f.instrAt(k).op != ir.Opcode.opBin then return false
-		let op = ir.binOp(f.instrAt(k))
-		if op != ir.BinOp.binAdd and op != ir.BinOp.binSub and op != ir.BinOp.binOr and op != ir.BinOp.binXor 'notIdentity'
-			return false
-		end 'notIdentity'
-		let left = try definedAt.get(ir.regIndex(ir.binLeft(f.instrAt(k)))) otherwise panic("definedAt: index out of range")
-		if left != 0 and self.inBlock(f, k: left - 1, b: s) then return false
-		let right = try definedAt.get(ir.regIndex(ir.binRight(f.instrAt(k)))) otherwise panic("definedAt: index out of range")
-		return right != 0 and f.instrAt(right - 1).op == ir.Opcode.opConst
+		if x.op != ir.Opcode.opBin then return false
+		let op = ir.binOp(x)
+		if op != ir.BinOp.binAdd and op != ir.BinOp.binSub and op != ir.BinOp.binOr and op != ir.BinOp.binXor then return false
+		let s = try way.side() otherwise panic("opt: an update on the edge of a branch")
+		let left = ir.binLeft(x)
+		if self.isDefinedIn(f, r: left, b: s) then return false
+		var guards = 0 as Count
+		for g in table.successor(k) upto f.blockAt(s).endAt 'after'
+			if f.instrAt(g).op == ir.Opcode.opGuard and ir.guardSrc(f.instrAt(g)) == x.dst then guards = table.successor(guards)
+		end 'after'
+		var positions = 0 as Count
+		for i in 0 upto f.blockAt(plan.join).paramCount 'positions'
+			if passedBy(f, way: way, i: i) != x.dst then continue 'positions'
+			if passedBy(f, way: other, i: i) != left then return false
+			positions = table.successor(positions)
+		end 'positions'
+		if table.itemAt(reads, at: ir.regIndex(x.dst)) != sum(positions, b: guards) then return false
+		if guards == 0 and not ir.instrCanFail(x) then return positions > 0
+		let amount = ir.binRight(x)
+		return not self.isDefinedIn(f, r: amount, b: s) or self.isMadeAnywhere(f, r: amount)
 	end 'isUpdate'
 
-	function inBlock(f ir.IrFunction, k Count, b Count) returns bool
-		return k >= f.blockAt(b).first and k < f.blockAt(b).endAt
-	end 'inBlock'
+	function isDefinedIn(f ir.IrFunction, r ir.Reg, b Count) returns bool
+		let at = table.itemAt(definedAt, at: ir.regIndex(r))
+		return at != 0 and inBlock(f, k: table.predecessor(at), b: b)
+	end 'isDefinedIn'
+
+	// isMadeAnywhere is whether r is a constant or a parameter of the function, which may be made wherever it is asked for.
+	function isMadeAnywhere(f ir.IrFunction, r ir.Reg) returns bool
+		let at = table.itemAt(definedAt, at: ir.regIndex(r))
+		if at == 0 then return false
+		let op = f.instrAt(table.predecessor(at)).op
+		return op == ir.Opcode.opConst or op == ir.Opcode.opLoadParam
+	end 'isMadeAnywhere'
+
+	// isCheap is whether x cannot fail and takes one cycle.
+	function isCheap(f ir.IrFunction, x ir.Instr) returns bool
+		if ir.instrCanFail(x) then return false
+		if x.op == ir.Opcode.opNeg or x.op == ir.Opcode.opNot or x.op == ir.Opcode.opComplement or x.op == ir.Opcode.opCmp then return true
+		if x.op != ir.Opcode.opBin then return false
+		return match ir.binOp(x) 'op'
+			binAdd or
+			binSub or
+			binAnd or
+			binOr or
+			binXor gives true
+			binShl or
+			binShr gives self.isConstant(f, r: ir.binRight(x))
+			binMul or
+			binDiv or
+			binMod or
+			binMulHi gives false
+		end 'op'
+	end 'isCheap'
+
+	function isConstant(f ir.IrFunction, r ir.Reg) returns bool
+		let at = table.itemAt(definedAt, at: ir.regIndex(r))
+		return at != 0 and f.instrAt(table.predecessor(at)).op == ir.Opcode.opConst
+	end 'isConstant'
+
+	function isOne(f ir.IrFunction, r ir.Reg) returns bool
+		return self.isConstant(f, r: r) and ir.constValue(f.instrAt(table.predecessor(table.itemAt(definedAt, at: ir.regIndex(r))))) == oneValue
+	end 'isOne'
+
+	function positionOf(f ir.IrFunction, plan Conversion, i Count) returns Position
+		let held = passedBy(f, way: plan.holds, i: i)
+		let failed = passedBy(f, way: plan.fails, i: i)
+		if held == failed then return Position.alike
+		if self.isConstant(f, r: held) and self.isConstant(f, r: failed) and ir.constValue(f.instrAt(table.predecessor(table.itemAt(definedAt, at: ir.regIndex(held))))) == ir.constValue(f.instrAt(table.predecessor(table.itemAt(definedAt, at: ir.regIndex(failed))))) then return Position.alike
+		if self.isUpdateOf(f, way: plan.holds, r: held) or self.isUpdateOf(f, way: plan.fails, r: failed) then return Position.updated
+		return Position.chosen
+	end 'positionOf'
+
+	// isUpdateOf is whether an update of way's side gives r.
+	function isUpdateOf(f ir.IrFunction, way Way, r ir.Reg) returns bool
+		let s = try way.side() otherwise return false
+		return self.isDefinedIn(f, r: r, b: s) and table.itemAt(nodes, at: table.predecessor(table.itemAt(definedAt, at: ir.regIndex(r)))) == SideNode.update
+	end 'isUpdateOf'
+
+	// guardsPass is whether each value that an update of plan changes passes the guards of the update's result.
+	function guardsPass(mutates self, f ir.IrFunction, plan Conversion) returns bool
+		for whereHeld in bothWays 'ways'
+			let s = try plan.way(whereHeld).side() otherwise continue 'ways'
+			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'guards'
+				if table.itemAt(nodes, at: k) != SideNode.guard then continue 'guards'
+				let x = f.instrAt(k).clone()
+				let update = table.predecessor(table.itemAt(definedAt, at: ir.regIndex(ir.guardSrc(x))))
+				facts.build(f)
+				if not proofs.passes(f, facts: facts, definedAt: definedAt, r: ir.binLeft(f.instrAt(update)), kind: ir.guardKind(x), bound: ir.guardBound(x), seg: facts.blockEnd(plan.p)) then return false
+			end 'guards'
+		end 'ways'
+		return true
+	end 'guardsPass'
+
+	// loopsAllow is whether, in no loop around plan, a value that it would choose would wait for itself through a load, or
+	// the loop where one would is one whose search interval the branch narrows. choice is plan's place among those offered.
+	function loopsAllow(mutates self, f ir.IrFunction, plan Conversion, choice Count) returns bool
+		facts.build(f)
+		var loop = try facts.innermostLoop(plan.p) otherwise return true
+		while true 'loops'
+			if facts.waitsForItself(f, loop: loop, choice: choice) and not self.narrowsInterval(f, plan: plan, loop: loop) then return false
+			loop = try facts.outerLoop(loop) otherwise break 'loops'
+		end 'loops'
+		return true
+	end 'loopsAllow'
+
+	// narrowsInterval is whether plan chooses the two ends of a search interval of loop: each way changes one of them and
+	// passes the other as it is, and the loop goes on by a comparison of the two.
+	function narrowsInterval(f ir.IrFunction, plan Conversion, loop Count) returns bool
+		let at = self.changedAt(f, plan: plan)
+		if at.count() != 2 then return false
+		let i = table.itemAt(at, at: 0)
+		let j = table.itemAt(at, at: 1)
+		let first = try facts.intervalEnd(loop, chosen: f.blockParam(plan.join, i: i)) otherwise return false
+		let second = try facts.intervalEnd(loop, chosen: f.blockParam(plan.join, i: j)) otherwise return false
+		if first.carried == second.carried then return false
+		let heldFirst = facts.keeps(f, r: passedBy(f, way: plan.holds, i: i), carried: first.carried)
+		let heldSecond = facts.keeps(f, r: passedBy(f, way: plan.holds, i: j), carried: second.carried)
+		let failedFirst = facts.keeps(f, r: passedBy(f, way: plan.fails, i: i), carried: first.carried)
+		let failedSecond = facts.keeps(f, r: passedBy(f, way: plan.fails, i: j), carried: second.carried)
+		if heldFirst == heldSecond or failedFirst == failedSecond or heldFirst == failedFirst then return false
+		return facts.goesOnWhile(f, loop: loop, a: first, b: second, definedAt: definedAt)
+	end 'narrowsInterval'
+
+	// apply converts the branch of plan, whose nodes classify set. The block takes what the sides made on both ways, then
+	// the choices, which a comparison right before them serves by its flags, then the updates with their guards, which
+	// write the flags.
+	function apply(mutates self, mutates f ir.IrFunction, plan Conversion)
+		let p = plan.p
+		let span = ir.termSpanAt(f, b: p)
+		let cond = ir.branchCond(f.blockAt(p).term)
+		var parted = false
+		var counted = false
+		movedFrom.clear()
+		movedTo.clear()
+		for whereHeld in bothWays 'ways'
+			let s = try plan.way(whereHeld).side() otherwise continue 'ways'
+			counted = counted or (editor.holdsCounter(f, b: s) and not losesCounters)
+			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+				let node = table.itemAt(nodes, at: k)
+				if node != SideNode.constant and node != SideNode.operation then continue 'instrs'
+				var x = unproven(f.instrAt(k))
+				if not ir.passedOver(x) then parted = true
+				x.dst = self.movedResult(f, r: x.dst)
+				if node == SideNode.operation then f.lengthen(x.dst)
+				editor.append(p, x: x, span: span)
+				editor.remove(k)
+			end 'instrs'
+		end 'ways'
+		var choosing = 0 as Count
+		var updating = false
+		var whereHeld = ir.noReg
+		var whereFailed = ir.noReg
+		for holds in bothWays 'masks'
+			let s = try plan.way(holds).side() otherwise continue 'masks'
+			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+				if table.itemAt(nodes, at: k) != SideNode.update then continue 'instrs'
+				updating = true
+				if not self.isOne(f, r: ir.binRight(f.instrAt(k))) 'amount'
+					choosing = table.successor(choosing)
+					continue 'instrs'
+				end 'amount'
+				var mask = whereHeld if holds else whereFailed
+				if mask == ir.noReg 'made'
+					mask = self.maskOf(f, p: p, holds: holds)
+					if holds then whereHeld = mask
+					if not holds then whereFailed = mask
+					parted = true
+				end 'made'
+				try amounts.set(k, value: mask) otherwise panic("amounts: index out of range")
+			end 'instrs'
+		end 'masks'
+		for i in 0 upto f.blockAt(plan.join).paramCount 'choices'
+			if self.positionOf(f, plan: plan, i: i) == Position.chosen then choosing = table.successor(choosing)
+		end 'choices'
+		var chooser = cond
+		if choosing > 0 then chooser = self.chooserOf(f, p: p, cond: cond, parted: parted)
+		for holds in bothWays 'amounts'
+			let s = try plan.way(holds).side() otherwise continue 'amounts'
+			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+				if table.itemAt(nodes, at: k) != SideNode.update or self.isOne(f, r: ir.binRight(f.instrAt(k))) then continue 'instrs'
+				let amount = ir.binRight(f.instrAt(k))
+				let zero = editor.appendConst(f, b: p, v: 0 as ir.Word)
+				let chosen = f.newReg(ir.IrKind.kindScalar)
+				editor.append(p, x: ir.newSelect(chosen, cond: chooser, ifTrue: amount if holds else zero, ifFalse: zero if holds else amount), span: span)
+				try amounts.set(k, value: chosen) otherwise panic("amounts: index out of range")
+			end 'instrs'
+		end 'amounts'
+		passed.clear()
+		for i in 0 upto f.blockAt(plan.join).paramCount 'passes'
+			let held = passedBy(f, way: plan.holds, i: i)
+			let failed = passedBy(f, way: plan.fails, i: i)
+			match self.positionOf(f, plan: plan, i: i) 'position'
+				alike then passed.push(failed)
+				updated then passed.push(held if self.isUpdateOf(f, way: plan.holds, r: held) else failed)
+				chosen then self.pushChoice(f, p: p, param: f.blockParam(plan.join, i: i), cond: chooser, held: held, failed: failed, span: span)
+			end 'position'
+		end 'passes'
+		for whereHeld in bothWays 'updates'
+			let s = try plan.way(whereHeld).side() otherwise continue 'updates'
+			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+				let node = table.itemAt(nodes, at: k)
+				if node != SideNode.update and node != SideNode.guard then continue 'instrs'
+				let x = f.instrAt(k).clone()
+				if node == SideNode.update 'update'
+					// The update runs on both ways now, so it is the branch's statement, not the side's.
+					let result = self.movedResult(f, r: x.dst)
+					editor.append(p, x: ir.newBin(result, op: ir.binOp(x), left: ir.binLeft(x), right: try amounts.get(k) otherwise panic("amounts: index out of range"), unsigned: ir.binUnsigned(x), fail: ir.failTarget(x)), span: span)
+				end 'update' else 'guard'
+					editor.append(p, x: x, span: span)
+				end 'guard'
+				editor.remove(k)
+			end 'instrs'
+		end 'updates'
+		self.nameMoved(f, p: p)
+		let start = ir.indexOf(f.args.count())
+		for r in passed 'moved'
+			f.args.push(ir.renamedReg(renames, r: r))
+		end 'moved'
+		let n = ir.indexOf(passed.count())
+		let join = ir.blockOf(plan.join)
+		if counted 'counted'
+			// The counters still count the way the branch took: the sides keep them alone, and pass on what p now makes. An
+			// update writes the flags after the choices, so the branch then compares for itself.
+			if f.keepsSpans then self.renameDefinitions(f)
+			self.branchToCounters(f, plan: plan, cond: cond if updating else chooser, start: start, n: n)
+			return
+		end 'counted'
+		if f.keepsSpans 'debug'
+			// The sides' instructions now happen on both ways, so what either way alone said of a local is not known past p.
+			let kept = match plan.holds 'holds'
+				straight(_) gives ir.trueSlot
+				through(_, _) gives match plan.fails 'fails'
+					straight(_) gives ir.falseSlot
+					through(_, _) gives ir.trueSlot
+				end 'fails'
+			end 'holds'
+			anchors.joinPaths(f, b: p, kept: kept, lands: plan.join, names: names, defs: defs, differing: differing)
+		end 'debug'
+		editor.retarget(f, b: p, t: ir.newJumpWith(join, argsStart: start, argsCount: n))
+	end 'apply'
+
+	// pushChoice appends to block p the choice for the parameter param, of held where cond holds and else of failed, and
+	// passes its result.
+	function pushChoice(mutates self, mutates f ir.IrFunction, p Count, param ir.Reg, cond ir.Reg, held ir.Reg, failed ir.Reg, span ir.Word)
+		let result = f.newRegLike(param)
+		editor.append(p, x: ir.newSelect(result, cond: cond, ifTrue: held, ifFalse: failed), span: span)
+		passed.push(result)
+	end 'pushChoice'
+
+	// movedResult is the register that an instruction defining r defines where a conversion moves it.
+	function movedResult(mutates self, mutates f ir.IrFunction, r ir.Reg) returns ir.Reg
+		let result = f.newRegLike(r)
+		movedFrom.push(r)
+		movedTo.push(result)
+		return result
+	end 'movedResult'
+
+	// nameMoved makes what a conversion appended to block p read the registers of what it moved where they are now.
+	function nameMoved(mutates self, mutates f ir.IrFunction, p Count)
+		renames.clear()
+		for i in 0 upto f.regs.count() 'registers'
+			renames.push(ir.regOf(i))
+		end 'registers'
+		for i in 0 upto movedFrom.count() 'moved'
+			try renames.set(ir.regIndex(movedFrom.get(i)), value: try movedTo.get(i) otherwise panic("movedTo: index out of range")) otherwise panic("renames: index out of range")
+		end 'moved'
+		editor.renameAppended(f, b: p, names: renames)
+	end 'nameMoved'
+
+	// renameDefinitions names, in the debug list of f, the registers of what a conversion moved where they are now, for the
+	// sides that stay with their definitions.
+	function renameDefinitions(mutates f ir.IrFunction)
+		for i in 0 upto f.debug.count() 'entries'
+			if not f.debugAt(i).definesRegisterValue() then continue 'entries'
+			f.debug.get(i).reg = ir.renamedReg(renames, r: f.debugAt(i).reg)
+		end 'entries'
+	end 'renameDefinitions'
+
+	// branchToCounters ends each side of plan in a jump that passes the n arguments from start of f.args to the block where
+	// the ways meet, and the block in a branch on cond to the sides, or past them where a way has none.
+	function branchToCounters(mutates self, mutates f ir.IrFunction, plan Conversion, cond ir.Reg, start ir.Index, n ir.Index)
+		let join = ir.blockOf(plan.join)
+		var targets = ir.BlockIDList.create(0)
+		var counts = Array.create(0) as Array with ir.Index
+		for whereHeld in bothWays 'ways'
+			let s = try plan.way(whereHeld).side() otherwise 'past'
+				targets.push(join)
+				counts.push(n)
+				continue 'ways'
+			end 'past'
+			editor.retarget(f, b: s, t: ir.newJumpWith(join, argsStart: start, argsCount: n))
+			targets.push(ir.blockOf(s))
+			counts.push(ir.indexOf(0))
+		end 'ways'
+		let ifTrue = try targets.get(0) otherwise panic("opt: a branch of no way")
+		let ifFalse = try targets.get(1) otherwise panic("opt: a branch of one way")
+		editor.retarget(f, b: plan.p, t: ir.newBranchWith(cond, ifTrue: ifTrue, trueArgsStart: start, trueArgsCount: table.itemAt(counts, at: 0), ifFalse: ifFalse, falseArgsCount: table.itemAt(counts, at: 1)))
+	end 'branchToCounters'
+
+	// chooserOf is the condition that the choices appended to block p read: cond, or a comparison of the same operands
+	// written again, where cond is a comparison that would not stand right before them, alone with them and the branch.
+	// parted says that something but constants was appended to p.
+	function chooserOf(mutates self, mutates f ir.IrFunction, p Count, cond ir.Reg, parted bool) returns ir.Reg
+		let at = table.itemAt(definedAt, at: ir.regIndex(cond))
+		if at == 0 then return cond
+		let k = table.predecessor(at)
+		let x = f.instrAt(k).clone()
+		if x.op != ir.Opcode.opCmp then return cond
+		let left = ir.cmpLeft(x)
+		let right = ir.cmpRight(x)
+		// A managed value may be dropped or moved between the comparison and here.
+		if f.regAt(ir.regIndex(left)) != ir.IrKind.kindScalar or f.regAt(ir.regIndex(right)) != ir.IrKind.kindScalar then return cond
+		if not parted and inBlock(f, k: k, b: p) and table.itemAt(reads, at: ir.regIndex(cond)) == 1 and ir.allPassedOver(f, first: at, endAt: f.blockAt(p).endAt) then return cond
+		let copy = f.newReg(ir.IrKind.kindScalar)
+		f.lengthen(left)
+		f.lengthen(right)
+		editor.append(p, x: ir.newCmp(copy, op: ir.cmpOp(x), left: left, right: right, unsigned: ir.cmpUnsigned(x)), span: ir.spanAt(f, k: k))
+		return copy
+	end 'chooserOf'
 
 	// maskOf is a register that holds 1 where the branch that ends block p goes the way holds says and 0 where it does
 	// not, made by instructions appended to p where its condition is not such a register already: a comparison gives 0 or
 	// 1, its opposite where it has an exact one, and a branch tests any other word for 0.
 	function maskOf(mutates self, mutates f ir.IrFunction, p Count, holds bool) returns ir.Reg
 		let cond = ir.branchCond(f.blockAt(p).term)
-		let at = try definedAt.get(ir.regIndex(cond)) otherwise panic("definedAt: index out of range")
-		if at != 0 and isComparison(f.instrAt(at - 1).op) 'comparison'
+		let at = table.itemAt(definedAt, at: ir.regIndex(cond))
+		if at != 0 and isComparison(f.instrAt(table.predecessor(at)).op) 'comparison'
 			if holds then return cond
-			if invertsExactly(f.instrAt(at - 1)) 'opposite'
+			if invertsExactly(f.instrAt(table.predecessor(at))) 'opposite'
 				let mask = f.newReg(ir.IrKind.kindScalar)
-				return editor.appendDef(p, x: invertedCompare(f.instrAt(at - 1), dst: mask))
+				return editor.appendDef(p, x: invertedCompare(f.instrAt(table.predecessor(at)), dst: mask))
 			end 'opposite'
 		end 'comparison'
 		var op = ir.CmpOp.cmpNe
 		if not holds then op = ir.CmpOp.cmpEq
 		return editor.appendCmpConst(f, b: p, op: op, left: cond, v: 0, unsigned: true)
 	end 'maskOf'
-
-	// amountOf is a register that holds the constant that update k applies where mask is 1 and 0 where it is 0, made by
-	// instructions appended to block p: the mask itself for a constant of 1, else the constant and'ed with the mask's
-	// negation, all ones or none.
-	function amountOf(mutates self, mutates f ir.IrFunction, p Count, k Count, mask ir.Reg) returns ir.Reg
-		let value = ir.constValue(f.instrAt(table.predecessor(try definedAt.get(ir.regIndex(ir.binRight(f.instrAt(k)))) otherwise panic("definedAt: index out of range"))))
-		if value == oneValue then return mask
-		let ones = f.newReg(ir.IrKind.kindScalar)
-		editor.append(p, x: ir.newNeg(ones, src: mask, fail: ir.noBlock), span: ir.noSpan)
-		return editor.appendBinConst(f, b: p, op: ir.BinOp.binAnd, left: ones, v: value, unsigned: true)
-	end 'amountOf'
 end 'Converter'
 
-// oneValue is the constant an update that adds a mask as it is applies.
-let oneValue = 1 as ir.Word
+function jumpsTo(f ir.IrFunction, b Count) returns Count
+	return ir.blockIndex(ir.jumpTarget(f.blockAt(b).term))
+end 'jumpsTo'
+
+function throughSide(f ir.IrFunction, b Count) returns Way
+	return Way.through(b, start: ir.jumpArgsStart(f.blockAt(b).term))
+end 'throughSide'
+
+// passedBy is what way passes for parameter i of the block where the ways meet.
+function passedBy(f ir.IrFunction, way Way, i Count) returns ir.Reg
+	return f.argAt(sum(way.start(), b: i))
+end 'passedBy'
+
+function inBlock(f ir.IrFunction, k Count, b Count) returns bool
+	return k >= f.blockAt(b).first and k < f.blockAt(b).endAt
+end 'inBlock'
+
+// isWord is whether r holds a word that owns nothing and is no float, which a choice may be of.
+function isWord(f ir.IrFunction, r ir.Reg, floats Array with bool) returns bool
+	let i = ir.regIndex(r)
+	return f.regAt(i) == ir.IrKind.kindScalar and (i >= floats.count() or not table.itemAt(floats, at: i))
+end 'isWord'
+
+// unproven is x without what its place in a side proves of it, which does not hold where it runs on both ways.
+function unproven(x ir.Instr) returns ir.Instr
+	if x.op != ir.Opcode.opBin or ir.binOp(x) == ir.BinOp.binShl or ir.binOp(x) == ir.BinOp.binShr then return x.clone()
+	return ir.newBin(x.dst, op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: ir.binUnsigned(x), fail: ir.noBlock)
+end 'unproven'

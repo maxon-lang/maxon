@@ -359,15 +359,78 @@ end 'Preemptible'
 // LoweredLists are the functions of the modules a compile lowers, by module, each frozen once its lower ended.
 export typealias LoweredLists = Array with frozen with ir.IrFunctionList
 
+// EarlierForms are the functions of a module that another module may copy and whose compiled form alone a pass after inlining
+// changed, each as it was before the first such pass, which is how another module copies it. A pass whose change is right only
+// where it makes it, as a choice in place of a branch is right for the loop it stands in, keeps the function first (keep).
+export type EarlierForms
+	// forms are the functions as they were, in no order that anything reads.
+	export var forms as ir.IrFunctionList
+	// By declaration: the place of the function's form in forms.
+	var placeOf as table.IntMap with Count
+
+	export static function none() returns EarlierForms
+		return EarlierForms{forms: ir.IrFunctionList.create(0), placeOf: table.IntMap.new()}
+	end 'none'
+
+	// keep is called before a pass changes f: it keeps f as it is, where another module may copy it (leaves) and no form of it
+	// is kept.
+	export function keep(mutates self, f ir.IrFunction, leaves Leaves)
+		if leaves.isCopied(f.decl) and not placeOf.has(f.decl as Count) then self.add(f.clone())
+	end 'keep'
+
+	// take adds the forms that later, the passes of some of the module's functions, kept of those that have none here.
+	function take(mutates self, consumes later EarlierForms)
+		var taken = later
+		for f in taken.forms.drain() 'forms'
+			if not placeOf.has(f.decl as Count) then self.add(f)
+		end 'forms'
+	end 'take'
+
+	function add(mutates self, consumes f ir.IrFunction)
+		placeOf.insert(f.decl as Count, value: forms.count())
+		forms.push(f)
+	end 'add'
+
+	// at is the function at place of code, a module's functions, as another module copies it.
+	function at(code ir.IrFunctionList, place Count) returns borrowed ir.IrFunction
+		let decl = (try code.get(place) otherwise panic("opt: a function past the module's")).decl
+		if placeOf.has(decl as Count) then return try forms.get(placeOf.expect(decl as Count, what: "an earlier form")) otherwise panic("opt: a form past the list")
+		return try code.get(place) otherwise panic("opt: a function past the module's")
+	end 'at'
+end 'EarlierForms'
+
+// InlineSource is the functions of a module as another module copies them: each as code holds it, which is as the module's emit
+// compiles it but for the checks of --sanitize, or as it was before where earlier keeps a form of it.
+export type InlineSource
+	export var code as frozen with ir.IrFunctionList
+	var earlier as frozen with EarlierForms
+
+	export static function of(consumes code frozen with ir.IrFunctionList, consumes earlier frozen with EarlierForms) returns frozen with InlineSource
+		return freeze(InlineSource{code: code, earlier: earlier})
+	end 'of'
+
+	// whole is the source of a code that holds each function as another module copies it.
+	export static function whole(consumes code frozen with ir.IrFunctionList) returns frozen with InlineSource
+		return InlineSource.of(code, earlier: freeze(EarlierForms.none()))
+	end 'whole'
+
+	// at is the function at place as another module copies it.
+	export function at(place Count) returns borrowed ir.IrFunction
+		return earlier.at(code, place: place)
+	end 'at'
+end 'InlineSource'
+
+export typealias InlineSources = Array with frozen with InlineSource
+
 // NamedModules are the functions and leaves of the modules a module may read, the ones it names, directly or through others,
 // whose lower its own waited for, at their places (places): never the module's own, and none of a module it does not reach.
 export type NamedModules
-	var lowered as LoweredLists
+	var sources as InlineSources
 	var leaves as LeavesList
 	var places as ast.ModulePlaces
 
-	export static function make(consumes lowered LoweredLists, consumes leaves LeavesList, consumes places ast.ModulePlaces) returns NamedModules
-		return NamedModules{lowered: lowered, leaves: leaves, places: places}
+	export static function make(consumes sources InlineSources, consumes leaves LeavesList, consumes places ast.ModulePlaces) returns NamedModules
+		return NamedModules{sources: sources, leaves: leaves, places: places}
 	end 'make'
 
 	// readsAt is the place of the module of callee, where the module may read it.
@@ -850,7 +913,7 @@ let ownList = 0 as Count
 // inlineeOf is the IR of the function that findInlinee found where list and place say.
 function inlineeOf(ownFns ir.IrFunctionList, named NamedModules, list Count, place Count) returns borrowed ir.IrFunction
 	if list == ownList then return try ownFns.get(place) otherwise panic("opt: a function past the module's")
-	return try (try named.lowered.get(table.predecessor(list)) otherwise panic("opt: a module past the lowered ones")).get(place) otherwise panic("opt: a function past the module's")
+	return (try named.sources.get(table.predecessor(list)) otherwise panic("opt: a module past the lowered ones")).at(place)
 end 'inlineeOf'
 
 // findInlinee is which x calls, a leaf or a body that f may copy, its module's own or one of a module it named that this
@@ -1974,7 +2037,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		copyIntoEach(o, fns: fns, places: order, turnOf: turnOf, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, named: named, verdicts: verdicts, p: p, ms: ms)
 	end 'one'
 	shares.clear()
-	onEachFunction(o, fns: fns, p: p, ms: ms, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives refine(own, f: f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs))
+	onEachFunction(o, fns: fns, p: p, ms: ms, pass: function(mutates passes Optimizer, mutates f ir.IrFunction) gives refine(passes, f: f, p: p, tt: ms.types, ft: ms.funcs, funcReads: p.funcs, leaves: own))
 end 'inlineModule'
 
 // levelsOf are the levels to copy into fns by, where they may be split; it fails where one run of order is what there is to do.
