@@ -1,6 +1,7 @@
 // A quotient or a remainder of words by the flags of its Bin: Unsigned, Proven (both operands lie in 32 bits), Fits (the pair
 // whose quotient overflows never meets it) and a failure block (checked). Each is selected on x64 and arm64 to its forms, and
-// run on the host over the edges of the operands its flags allow, against the evaluator.
+// run on the host over the edges of the operands its flags allow, against the evaluator, as on a processor that divides 64 bits
+// slowly and as on one that does not.
 
 enum DivisionKind
 	unsignedDiv
@@ -23,96 +24,87 @@ function allDivisions() returns DivisionKinds
 	return DivisionKinds from [DivisionKind.unsignedDiv, DivisionKind.unsignedMod, DivisionKind.provenUnsignedDiv, DivisionKind.provenUnsignedMod, DivisionKind.fitsDiv, DivisionKind.fitsMod, DivisionKind.provenDiv, DivisionKind.provenMod, DivisionKind.provenFitsDiv, DivisionKind.provenFitsMod, DivisionKind.wideMod, DivisionKind.checkedDiv]
 end 'allDivisions'
 
-function divisionOp(kind DivisionKind) returns ir.BinOp
-	return match kind 'kind'
-		unsignedDiv or
-		provenUnsignedDiv or
-		fitsDiv or
-		provenDiv or
-		provenFitsDiv or
-		checkedDiv gives ir.BinOp.binDiv
-		unsignedMod or
-		provenUnsignedMod or
-		fitsMod or
-		provenMod or
-		provenFitsMod or
-		wideMod gives ir.BinOp.binMod
-	end 'kind'
-end 'divisionOp'
+type DivisionBin
+	var op as ir.BinOp
+	var unsigned as bool
+	var proven as bool
+	var fits as bool
 
-function divisionUnsigned(kind DivisionKind) returns bool
-	return match kind 'kind'
-		unsignedDiv or
-		unsignedMod or
-		provenUnsignedDiv or
-		provenUnsignedMod gives true
-		fitsDiv or
-		fitsMod or
-		provenDiv or
-		provenMod or
-		provenFitsDiv or
-		provenFitsMod or
-		wideMod or
-		checkedDiv gives false
-	end 'kind'
-end 'divisionUnsigned'
+	static function make(op ir.BinOp, unsigned bool, proven bool, fits bool) returns DivisionBin
+		return DivisionBin{op: op, unsigned: unsigned, proven: proven, fits: fits}
+	end 'make'
+end 'DivisionBin'
 
-function divisionProven(kind DivisionKind) returns bool
+function divisionBin(kind DivisionKind) returns DivisionBin
 	return match kind 'kind'
-		provenUnsignedDiv or
-		provenUnsignedMod or
-		provenDiv or
-		provenMod or
-		provenFitsDiv or
-		provenFitsMod gives true
-		unsignedDiv or
-		unsignedMod or
-		fitsDiv or
-		fitsMod or
-		wideMod or
-		checkedDiv gives false
+		unsignedDiv gives DivisionBin.make(ir.BinOp.binDiv, unsigned: true, proven: false, fits: false)
+		unsignedMod gives DivisionBin.make(ir.BinOp.binMod, unsigned: true, proven: false, fits: false)
+		provenUnsignedDiv gives DivisionBin.make(ir.BinOp.binDiv, unsigned: true, proven: true, fits: false)
+		provenUnsignedMod gives DivisionBin.make(ir.BinOp.binMod, unsigned: true, proven: true, fits: false)
+		fitsDiv gives DivisionBin.make(ir.BinOp.binDiv, unsigned: false, proven: false, fits: true)
+		fitsMod gives DivisionBin.make(ir.BinOp.binMod, unsigned: false, proven: false, fits: true)
+		provenDiv gives DivisionBin.make(ir.BinOp.binDiv, unsigned: false, proven: true, fits: false)
+		provenMod gives DivisionBin.make(ir.BinOp.binMod, unsigned: false, proven: true, fits: false)
+		provenFitsDiv gives DivisionBin.make(ir.BinOp.binDiv, unsigned: false, proven: true, fits: true)
+		provenFitsMod gives DivisionBin.make(ir.BinOp.binMod, unsigned: false, proven: true, fits: true)
+		wideMod gives DivisionBin.make(ir.BinOp.binMod, unsigned: false, proven: false, fits: false)
+		checkedDiv gives DivisionBin.make(ir.BinOp.binDiv, unsigned: false, proven: false, fits: false)
 	end 'kind'
-end 'divisionProven'
-
-function divisionFits(kind DivisionKind) returns bool
-	return match kind 'kind'
-		fitsDiv or
-		fitsMod or
-		provenFitsDiv or
-		provenFitsMod gives true
-		unsignedDiv or
-		unsignedMod or
-		provenUnsignedDiv or
-		provenUnsignedMod or
-		provenDiv or
-		provenMod or
-		wideMod or
-		checkedDiv gives false
-	end 'kind'
-end 'divisionFits'
+end 'divisionBin'
 
 // emitDivision is the Bin of kind on left and right, at the end of block, with fail as a checked one's failure block.
 function emitDivision(mutates built ir.BpFn, block ir.BlockID, kind DivisionKind, left ir.Reg, right ir.Reg, fail ir.BlockID) returns ir.Reg
 	let r = built.b.f.newReg(ir.IrKind.kindScalar)
-	built.b.emit(block, i: ir.newBin(r, op: divisionOp(kind), left: left, right: right, unsigned: divisionUnsigned(kind), fail: fail, proven: divisionProven(kind), fits: divisionFits(kind)))
+	let bin = divisionBin(kind)
+	built.b.emit(block, i: ir.newBin(r, op: bin.op, left: left, right: right, unsigned: bin.unsigned, fail: fail, proven: bin.proven, fits: bin.fits))
 	return r
 end 'emitDivision'
 
-// dividingFunction is main of p, which divides its first parameter by its second as kind says.
-function dividingFunction(mutates p ast.Project, kind DivisionKind) returns ir.IrFunction
+// DivisionShape is what a division whose code is read has for operands, where they are not both parameters, and where it stands.
+union DivisionShape
+	ofParameters
+	ofConstant(dividend ir.Word)
+	byConstant(divisor ir.Word)
+	beforeTrap
+end 'DivisionShape'
+
+// dividingFunction is main of p, which divides its first parameter by its second as kind says, but for what shape says.
+function dividingFunction(mutates p ast.Project, kind DivisionKind, shape DivisionShape) returns ir.IrFunction
 	var built = ir.BpFn.ofTwoWords(p)
 	let entry = built.block()
-	let x = built.loadedParam(entry, param: 0)
-	let y = built.loadedParam(entry, param: 1)
+	var x = built.loadedParam(entry, param: 0)
+	var y = built.loadedParam(entry, param: 1)
+	match shape 'operands'
+		ofConstant(dividend) then x = built.konst(entry, value: dividend)
+		byConstant(divisor) then y = built.konst(entry, value: divisor)
+		ofParameters or
+		beforeTrap then break 'operands'
+	end 'operands'
 	var fail = ir.noBlock
 	if kind == DivisionKind.checkedDiv 'checked'
 		fail = built.block()
 		built.returnsConstant(fail, value: 1)
 	end 'checked'
 	let r = emitDivision(built, block: entry, kind: kind, left: x, right: y, fail: fail)
-	built.b.terminate(entry, t: ir.newRet(r))
+	match shape 'end'
+		beforeTrap then storeAndTrap(built, block: entry, value: r)
+		ofParameters or
+		ofConstant or
+		byConstant then built.b.terminate(entry, t: ir.newRet(r))
+	end 'end'
 	return built.b.finish()
 end 'dividingFunction'
+
+function storeAndTrap(mutates built ir.BpFn, block ir.BlockID, value ir.Reg)
+	storeGlobal(built, block: block, symbol: ir.Rt.rtExitCode, value: value)
+	built.b.terminate(block, t: ir.newTrap())
+end 'storeAndTrap'
+
+function storeGlobal(mutates built ir.BpFn, block ir.BlockID, symbol ir.Rt, value ir.Reg)
+	let address = built.b.f.newReg(ir.IrKind.kindScalar)
+	built.b.emit(block, i: ir.newGlobalAddr(address, symbol: symbol))
+	built.b.emit(block, i: ir.newStoreRaw(address, src: value, width: ir.RawWidth.width64))
+end 'storeGlobal'
 
 // The bytes of x64's divisions and of the instructions beside them.
 let x64Group3 = 0xF7 as Count
@@ -133,26 +125,45 @@ let x64GroupDiv = 6 as Count
 
 let x64GroupIdiv = 7 as Count
 
-// x64IsWide is whether the byte before at is a REX prefix with its W bit, of an instruction of 64 bits.
-function x64IsWide(code ByteArray, at Count) returns bool
-	if at == 0 then return false
-	let rex = codeByte(code, at: at - 1)
-	return rex >= x64RexFirst and rex <= x64RexLast and (rex and x64RexMask) == x64RexWide
-end 'x64IsWide'
+let x64Or = 0x09 as Count
+
+let x64Compare = 0x39 as Count
+
+let x64ShiftGroup = 0xC1 as Count
+
+let x64GroupShr = 5 as Count
+
+let x64HalfWord = 32 as Count
+
+// The test of the byte at a displacement of 32 bits from rip, whose immediate follows it.
+let x64ByteGroup3 = 0xF6 as Count
+
+let x64TestAtRip = 0x05 as Count
+
+let x64TestedMaskAt = 6 as Count
 
 function x64RegisterOperands(modrm Count) returns bool
 	return modrm shr x64ModeShift == x64RegisterMode
 end 'x64RegisterOperands'
 
-// x64FormAt is the division, or the instruction of its operands or of its test for -1, whose opcode is at, and "" where
-// there is none.
-function x64FormAt(code ByteArray, at Count) returns String
-	let opcode = codeByte(code, at: at)
-	let wide = x64IsWide(code, at: at)
+function x64HoldsByte(code ByteArray, at Count, offset Count, value Count) returns bool
+	let place = target.sum(at, b: offset)
+	return place < code.count() and codeByte(code, at: place) == value
+end 'x64HoldsByte'
+
+// x64FormAt is the name of the instruction that starts at at, where it is a division or one of its operands or of a test
+// before it (cpu is the processor's), and throws Miss for any other.
+function x64FormAt(code ByteArray, at Count) returns String throws Miss
+	let first = codeByte(code, at: at)
+	let prefixed = first >= x64RexFirst and first <= x64RexLast
+	let wide = prefixed and (first and x64RexMask) == x64RexWide
+	let opcodeAt = target.sum(at, b: 1) if prefixed else at
+	let opcode = codeByte(code, at: opcodeAt)
 	if opcode == x64Cqo then return "cqo" if wide else "cdq"
-	if target.sum(at, b: 1) >= code.count() then return ""
-	let modrm = codeByte(code, at: target.sum(at, b: 1))
-	if not x64RegisterOperands(modrm) then return ""
+	if target.sum(opcodeAt, b: 1) >= code.count() then throw Miss.notFound
+	let modrm = codeByte(code, at: target.sum(opcodeAt, b: 1))
+	if opcode == x64ByteGroup3 and modrm == x64TestAtRip and x64HoldsByte(code, at: opcodeAt, offset: x64TestedMaskAt, value: cpuDividesWideSlowly) then return "cpu"
+	if not x64RegisterOperands(modrm) then throw Miss.notFound
 	let digit = (modrm shr x64RegShift) and x64RmField
 	let bits = "64" if wide else "32"
 	if opcode == x64Group3 and digit == x64GroupDiv then return "div{bits}"
@@ -160,8 +171,11 @@ function x64FormAt(code ByteArray, at Count) returns String
 	if opcode == x64Group3 and digit == x64GroupNeg and wide then return "neg"
 	if opcode == x64Movsxd and wide then return "movsxd"
 	if opcode == x64Xor and digit == (modrm and x64RmField) then return "xor"
-	if opcode == x64Group1Imm8 and modrm >= x64CompareRegisters and target.sum(at, b: 2) < code.count() and codeByte(code, at: target.sum(at, b: 2)) == x64AllOnes then return "cmp-1"
-	return ""
+	if opcode == x64Or and wide then return "or"
+	if opcode == x64Compare and wide then return "cmp"
+	if opcode == x64ShiftGroup and digit == x64GroupShr and wide and x64HoldsByte(code, at: opcodeAt, offset: 2, value: x64HalfWord) then return "shr32"
+	if opcode == x64Group1Imm8 and modrm >= x64CompareRegisters and x64HoldsByte(code, at: opcodeAt, offset: 2, value: x64AllOnes) then return "cmp-1"
+	throw Miss.notFound
 end 'x64FormAt'
 
 // Arm64Pattern is the bits under mask that name the instruction name.
@@ -193,9 +207,9 @@ function arm64DivisionPatterns() returns Arm64Patterns
 end 'arm64DivisionPatterns'
 
 // divisionCode is the names of the instructions of a division in the code of kind on machine, in their order.
-function divisionCode(kind DivisionKind, machine ast.Target) returns String
+function divisionCode(kind DivisionKind, shape DivisionShape, machine ast.Target) returns String
 	var p = ir.irProject(target: machine.clone())
-	let dividing = dividingFunction(p, kind: kind)
+	let dividing = dividingFunction(p, kind: kind, shape: shape)
 	let code = bodyCode(unitOf(p, f: dividing))
 	var names = StringArray.create(0)
 	match machine.arch 'arch'
@@ -207,10 +221,14 @@ function divisionCode(kind DivisionKind, machine ast.Target) returns String
 end 'divisionCode'
 
 function x64Divisions(code ByteArray, mutates names StringArray)
-	for at in 0 upto code.count() 'bytes'
-		let name = x64FormAt(code, at: at)
-		if name != "" then names.push(name)
-	end 'bytes'
+	var next = 0 as Count
+	while next < code.count() 'instructions'
+		let at = next
+		let length = try target.x64Length(code, at: at) otherwise panic("backend: no instruction at byte {at} of the code of a division")
+		next = target.sum(at, b: length)
+		let name = try x64FormAt(code, at: at) otherwise continue 'instructions'
+		names.push(name)
+	end 'instructions'
 end 'x64Divisions'
 
 function arm64Divisions(code ByteArray, mutates names StringArray)
@@ -224,47 +242,84 @@ function arm64Divisions(code ByteArray, mutates names StringArray)
 end 'arm64Divisions'
 
 function expectForms(kind DivisionKind, x64 String, arm64 String, mutates wrong StringArray)
-	let onX64 = divisionCode(kind, machine: ast.Target.linuxX64())
-	if onX64 != x64 then wrong.push("{kind.name} on x64 is \"{onX64}\", not \"{x64}\"")
-	let onArm64 = divisionCode(kind, machine: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
+	expectX64Forms(kind, shape: DivisionShape.ofParameters, x64: x64, wrong: wrong)
+	let onArm64 = divisionCode(kind, shape: DivisionShape.ofParameters, machine: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
 	if onArm64 != arm64 then wrong.push("{kind.name} on arm64 is \"{onArm64}\", not \"{arm64}\"")
 end 'expectForms'
 
+function expectX64Forms(kind DivisionKind, shape DivisionShape, x64 String, mutates wrong StringArray)
+	let onX64 = divisionCode(kind, shape: shape, machine: ast.Target.linuxX64())
+	if onX64 != x64 then wrong.push("{kind.name} on x64 is \"{onX64}\", not \"{x64}\"")
+end 'expectX64Forms'
+
+// The 32-bit paths of a division that tests the processor, which lie after the function's other code: of operands with no sign,
+// and of signed ones, whose test for -1 stands there where none stands before.
+let x64NarrowUnsigned = "or shr32 xor div32"
+
+let x64NarrowSigned = "movsxd cmp movsxd cmp cdq idiv32 movsxd"
+
 // A division of operands in 32 bits divides in 32 bits, where arm64's signed one also needs Fits: its sdiv of 32 bits gives
-// -2147483648 for that by -1. Only a signed one that may meet its pair tests the divisor for -1 on x64.
+// -2147483648 for that by -1. Only a signed one that may meet its pair tests the divisor for -1 on x64, where one of operands
+// that may be wide tests the processor.
 test 'a division is selected to the forms that its flags allow'
 	var wrong = StringArray.create(0)
-	expectForms(DivisionKind.unsignedDiv, x64: "xor div64", arm64: "udiv", wrong: wrong)
-	expectForms(DivisionKind.unsignedMod, x64: "xor div64", arm64: "udiv mul sub", wrong: wrong)
+	expectForms(DivisionKind.unsignedDiv, x64: "cpu xor div64 {x64NarrowUnsigned}", arm64: "udiv", wrong: wrong)
+	expectForms(DivisionKind.unsignedMod, x64: "cpu xor div64 {x64NarrowUnsigned}", arm64: "udiv mul sub", wrong: wrong)
 	expectForms(DivisionKind.provenUnsignedDiv, x64: "xor div32", arm64: "udivw", wrong: wrong)
 	expectForms(DivisionKind.provenUnsignedMod, x64: "xor div32", arm64: "udivw mul sub", wrong: wrong)
-	expectForms(DivisionKind.fitsDiv, x64: "cqo idiv64", arm64: "sdiv", wrong: wrong)
-	expectForms(DivisionKind.fitsMod, x64: "cqo idiv64", arm64: "sdiv mul sub", wrong: wrong)
+	expectForms(DivisionKind.fitsDiv, x64: "cpu cqo idiv64 cmp-1 {x64NarrowSigned}", arm64: "sdiv", wrong: wrong)
+	expectForms(DivisionKind.fitsMod, x64: "cpu cqo idiv64 cmp-1 {x64NarrowSigned}", arm64: "sdiv mul sub", wrong: wrong)
 	expectForms(DivisionKind.provenDiv, x64: "cmp-1 neg cdq idiv32 movsxd", arm64: "sdiv", wrong: wrong)
 	expectForms(DivisionKind.provenMod, x64: "cmp-1 xor cdq idiv32 movsxd", arm64: "sdiv mul sub", wrong: wrong)
 	expectForms(DivisionKind.provenFitsDiv, x64: "cdq idiv32 movsxd", arm64: "sdivw sxtw", wrong: wrong)
 	expectForms(DivisionKind.provenFitsMod, x64: "cdq idiv32 movsxd", arm64: "sdivw sxtw mul sub", wrong: wrong)
-	expectForms(DivisionKind.wideMod, x64: "cmp-1 xor cqo idiv64", arm64: "sdiv mul sub", wrong: wrong)
-	expectForms(DivisionKind.checkedDiv, x64: "cmp-1 neg cqo idiv64", arm64: "negs sdiv", wrong: wrong)
+	expectForms(DivisionKind.wideMod, x64: "cmp-1 xor cpu cqo idiv64 {x64NarrowSigned}", arm64: "sdiv mul sub", wrong: wrong)
+	expectForms(DivisionKind.checkedDiv, x64: "cmp-1 neg cpu cqo idiv64 {x64NarrowSigned}", arm64: "negs sdiv", wrong: wrong)
 	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
 end 'a division is selected to the forms that its flags allow'
+
+// The least word past the 32 bits of an unsigned division and of a signed one, which is one of the unsigned.
+let pastUnsigned32 = 4294967296 as ir.Word
+
+let pastSigned32 = 2147483648 as ir.Word
+
+// A constant within 32 bits is not tested, but for -1, which 32 bits may not divide by.
+test 'a division tests no operand that a constant answers for, nor the processor where it can never take 32 bits or runs once'
+	var wrong = StringArray.create(0)
+	expectX64Forms(DivisionKind.unsignedDiv, shape: DivisionShape.ofConstant(pastUnsigned32), x64: "xor div64", wrong: wrong)
+	expectX64Forms(DivisionKind.unsignedDiv, shape: DivisionShape.byConstant(pastUnsigned32), x64: "xor div64", wrong: wrong)
+	expectX64Forms(DivisionKind.unsignedDiv, shape: DivisionShape.byConstant(-1), x64: "xor div64", wrong: wrong)
+	expectX64Forms(DivisionKind.unsignedDiv, shape: DivisionShape.ofConstant(pastSigned32), x64: "cpu xor div64 shr32 xor div32", wrong: wrong)
+	expectX64Forms(DivisionKind.unsignedDiv, shape: DivisionShape.byConstant(pastSigned32), x64: "cpu xor div64 shr32 xor div32", wrong: wrong)
+	expectX64Forms(DivisionKind.fitsDiv, shape: DivisionShape.ofConstant(pastSigned32), x64: "cqo idiv64", wrong: wrong)
+	expectX64Forms(DivisionKind.fitsDiv, shape: DivisionShape.byConstant(pastSigned32), x64: "cqo idiv64", wrong: wrong)
+	expectX64Forms(DivisionKind.fitsDiv, shape: DivisionShape.ofConstant(-pastSigned32), x64: "cpu cqo idiv64 cmp-1 movsxd cmp cdq idiv32 movsxd", wrong: wrong)
+	expectX64Forms(DivisionKind.fitsDiv, shape: DivisionShape.byConstant(-pastSigned32), x64: "cpu cqo idiv64 movsxd cmp cdq idiv32 movsxd", wrong: wrong)
+	expectX64Forms(DivisionKind.fitsDiv, shape: DivisionShape.byConstant(-1), x64: "cpu cqo idiv64 cmp-1 movsxd cmp cdq idiv32 movsxd", wrong: wrong)
+	expectX64Forms(DivisionKind.wideMod, shape: DivisionShape.byConstant(pastSigned32), x64: "cmp-1 xor cqo idiv64", wrong: wrong)
+	expectX64Forms(DivisionKind.unsignedMod, shape: DivisionShape.beforeTrap, x64: "xor div64", wrong: wrong)
+	expectX64Forms(DivisionKind.fitsDiv, shape: DivisionShape.beforeTrap, x64: "cqo idiv64", wrong: wrong)
+	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+end 'a division tests no operand that a constant answers for, nor the processor where it can never take 32 bits or runs once'
 
 typealias DivisionOperands = Array with ir.Word
 
 // divisionOperands is the edges of the operands that the flags of kind allow: of 32 bits without sign, of 32 bits signed, or of
 // the word.
 function divisionOperands(kind DivisionKind) returns DivisionOperands
-	if divisionUnsigned(kind) and divisionProven(kind) then return DivisionOperands from [0, 1, 7, 2147483647, 2147483648, 4294967295]
-	if divisionUnsigned(kind) then return DivisionOperands from [0, 1, 7, 4294967295, 4294967296, 9223372036854775807, -9223372036854775808, -1]
-	if divisionProven(kind) then return DivisionOperands from [-2147483648, -2147483647, -7, -1, 0, 1, 7, 2147483647]
+	let bin = divisionBin(kind)
+	if bin.unsigned and bin.proven then return DivisionOperands from [0, 1, 7, 2147483647, 2147483648, 4294967295]
+	if bin.unsigned then return DivisionOperands from [0, 1, 7, 4294967295, 4294967296, 9223372036854775807, -9223372036854775808, -1]
+	if bin.proven then return DivisionOperands from [-2147483648, -2147483647, -7, -1, 0, 1, 7, 2147483647]
 	return DivisionOperands from [-9223372036854775808, -4294967296, -2147483649, -2147483648, -7, -1, 0, 1, 7, 2147483648, 4294967296, 9223372036854775807]
 end 'divisionOperands'
 
 // meetsNoPair is whether left and right are operands that a Bin of kind may meet: a Fits one never meets the pair that
 // overflows its width.
 function meetsNoPair(kind DivisionKind, left ir.Word, right ir.Word) returns bool
-	if not divisionFits(kind) or right != -1 then return true
-	if divisionProven(kind) then return left != -2147483648
+	let bin = divisionBin(kind)
+	if not bin.fits or right != -1 then return true
+	if bin.proven then return left != -2147483648
 	return left != -9223372036854775808
 end 'meetsNoPair'
 
@@ -275,7 +330,8 @@ union DivisionResult
 end 'DivisionResult'
 
 function evaluated(kind DivisionKind, left ir.Word, right ir.Word) returns DivisionResult
-	let word = try ir.evalBin(divisionOp(kind), a: left, b: right, unsigned: divisionUnsigned(kind), checked: kind == DivisionKind.checkedDiv) otherwise (outcome) 'thrown'
+	let bin = divisionBin(kind)
+	let word = try ir.evalBin(bin.op, a: left, b: right, unsigned: bin.unsigned, checked: kind == DivisionKind.checkedDiv) otherwise (outcome) 'thrown'
 		match outcome 'outcome'
 			outcomeFails then return DivisionResult.fails
 			outcomeDividesByZero or
@@ -285,21 +341,39 @@ function evaluated(kind DivisionKind, left ir.Word, right ir.Word) returns Divis
 	return DivisionResult.word(word)
 end 'evaluated'
 
-// addCase divides left by right in current and goes on to next where the result is the evaluator's, and otherwise returns
-// place from the function.
+// addCase divides left by right in current, each as a constant and as a word that the selection knows nothing of, and goes on
+// to next where all four results are the evaluator's, and otherwise returns place from the function.
 function addCase(mutates built ir.BpFn, current ir.BlockID, next ir.BlockID, kind DivisionKind, left ir.Word, right ir.Word, place ir.Word)
 	let wrong = built.block()
 	built.returnsConstant(wrong, value: place)
+	var at = current
+	for knowsLeft in [true, false] 'lefts'
+		for knowsRight in [true, false] 'rights'
+			let divides = built.block()
+			let givenX = built.konst(at, value: left)
+			let givenY = built.konst(at, value: right)
+			built.jumpTo(at, target: divides, args: ir.RegList from [givenX, givenY])
+			var x = built.param(divides)
+			var y = built.param(divides)
+			if knowsLeft then x = built.konst(divides, value: left)
+			if knowsRight then y = built.konst(divides, value: right)
+			at = built.block()
+			addDivision(built, current: divides, next: at, wrong: wrong, kind: kind, x: x, y: y, expected: evaluated(kind, left: left, right: right))
+		end 'rights'
+	end 'lefts'
+	built.jumpTo(at, target: next, args: ir.RegList.create(0))
+end 'addCase'
+
+// addDivision divides x by y in current and goes on to next where the result is expected, and to wrong otherwise.
+function addDivision(mutates built ir.BpFn, current ir.BlockID, next ir.BlockID, wrong ir.BlockID, kind DivisionKind, x ir.Reg, y ir.Reg, expected DivisionResult)
 	var fail = ir.noBlock
 	if kind == DivisionKind.checkedDiv then fail = built.block()
-	let x = built.konst(current, value: left)
-	let y = built.konst(current, value: right)
 	let r = emitDivision(built, block: current, kind: kind, left: x, right: y, fail: fail)
-	match evaluated(kind, left: left, right: right) 'expected'
+	match expected 'expected'
 		word(value) then expectQuotient(built, current: current, next: next, wrong: wrong, r: r, value: value, fail: fail)
 		fails then expectDivisionFails(built, current: current, next: next, wrong: wrong, fail: fail)
 	end 'expected'
-end 'addCase'
+end 'addDivision'
 
 function expectQuotient(mutates built ir.BpFn, current ir.BlockID, next ir.BlockID, wrong ir.BlockID, r ir.Reg, value ir.Word, fail ir.BlockID)
 	let want = built.konst(current, value: value)
@@ -312,11 +386,13 @@ function expectDivisionFails(mutates built ir.BpFn, current ir.BlockID, next ir.
 	built.jumpTo(fail, target: next, args: ir.RegList.create(0))
 end 'expectDivisionFails'
 
-// casesFunction is main of p, which runs kind on each pair of its operands and returns the place of the first case, from 1,
-// whose result is not the evaluator's, and 0 where there is none.
-function casesFunction(mutates p ast.Project, kind DivisionKind) returns ir.IrFunction
+// casesFunction is main of p, which stores features as the word of the processor's, runs kind on each pair of its operands and
+// returns the place of the first case, from 1, whose result is not the evaluator's, and 0 where there is none.
+function casesFunction(mutates p ast.Project, kind DivisionKind, features Count) returns ir.IrFunction
 	var built = ir.BpFn.new(p)
 	var current = built.block()
+	let word = built.konst(current, value: try features as ir.Word otherwise panic("backend: a word of features past the word"))
+	storeGlobal(built, block: current, symbol: ir.Rt.rtCpuFeatures, value: word)
 	var place = 0 as ir.Word
 	for left in divisionOperands(kind) 'lefts'
 		for right in divisionOperands(kind) 'rights'
@@ -332,10 +408,12 @@ function casesFunction(mutates p ast.Project, kind DivisionKind) returns ir.IrFu
 end 'casesFunction'
 
 test 'a division gives what the evaluator gives at the edges of the operands its flags allow'
-	for kind in allDivisions() 'kinds'
-		var p = ir.irProject()
-		let f = casesFunction(p, kind: kind)
-		let main = f.decl
-		runIr(p, fns: ir.oneFunction(f), entry: main, count: false, name: "maxon_division_{kind.name}.exe", expectedCode: 0, expectedOutput: "")
-	end 'kinds'
+	for features in [0, cpuDividesWideSlowly] as project.CountList 'processors'
+		for kind in allDivisions() 'kinds'
+			var p = ir.irProject()
+			let f = casesFunction(p, kind: kind, features: features)
+			let main = f.decl
+			runIr(p, fns: ir.oneFunction(f), entry: main, count: false, name: "maxon_division_{kind.name}_{features}.exe", expectedCode: 0, expectedOutput: "")
+		end 'kinds'
+	end 'processors'
 end 'a division gives what the evaluator gives at the edges of the operands its flags allow'

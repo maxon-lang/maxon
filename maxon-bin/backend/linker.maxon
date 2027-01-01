@@ -1837,7 +1837,8 @@ let stackDepthFound = 2 as Count
 // linkPatch makes the field of a kind at pos of the code, which sits at textRva, reach target, an address of the image.
 function linkPatch(mutates code ByteArray, kind FixupKind, pos Count, textRva Count, target Count)
 	match kind 'kind'
-		rel32 then patchLinkRel32(code, pos: pos, textRva: textRva, target: target)
+		rel32 or
+		rel32BeforeByte then patchLinkRel32(code, pos: pos, textRva: textRva, target: target, following: x64BytesAfterField(kind))
 		branch26 or
 		branch19 then arm64PatchBranch(code, kind: kind, at: pos, distance: linkDistance(pos, textRva: textRva, target: target))
 		page21 then arm64PatchPages(code, at: pos, place: try textRva + pos otherwise panic("link: an address past the image"), target: target)
@@ -1858,9 +1859,10 @@ function linkDistance(pos Count, textRva Count, target Count) returns FullRangeI
 	return try (target as FullRangeInt) - (place as FullRangeInt) otherwise panic("link: a reference past the range of the image")
 end 'linkDistance'
 
-// patchLinkRel32 makes the 32-bit field at pos, which counts from its own end, reach target.
-function patchLinkRel32(mutates code ByteArray, pos Count, textRva Count, target Count)
-	let after = try textRva + pos + linkFieldBytes otherwise panic("link: an address past the image")
+// patchLinkRel32 makes the 32-bit field at pos, which counts from the end of its instruction, following bytes past the
+// field, reach target.
+function patchLinkRel32(mutates code ByteArray, pos Count, textRva Count, target Count, following Count)
+	let after = try textRva + pos + linkFieldBytes + following otherwise panic("link: an address past the image")
 	let relative = try (target as FullRangeInt) - (after as FullRangeInt) otherwise panic("link: a reference past the range of the image")
 	patch32(code, at: pos, value: try relative as Imm32 otherwise panic("link: a reference past 2 GiB"))
 end 'patchLinkRel32'

@@ -1632,6 +1632,69 @@ test 'a sweep holds no register for a value that a split has taken past its bloc
 	expectCount("past", what: "constants made again", got: result.remats, want: 0)
 end 'a sweep holds no register for a value that a split has taken past its block'
 
+// seldomAccs is how many accumulators the loop of the test of seldom blocks carries beside its counter, its bound, a dividend
+// and a divisor: together one more than a division, which takes rax and rdx, leaves registers for.
+let seldomAccs = 9
+
+// The blocks of that loop, in order: its header, which sends some rounds to the first of two seldom blocks and the rest to
+// the usual one; the seldom ones, of which the first goes to the second or to the usual one, so that both come before it; the
+// usual one; the block where the two that divide meet; and the one after the loop.
+let seldomHeader = 1
+
+let seldomChooses = 2
+
+let seldomDivides = 3
+
+let usualDivides = 4
+
+let seldomJoin = 5
+
+let seldomExit = 6
+
+// laterBit is the bit of the counter that the first seldom block reads.
+let laterBit = 2
+
+// mirDividesIn divides in the block being written and goes on to the join with the quotient.
+function mirDividesIn(mutates fn MirFunction, dividend MReg, divisor MReg)
+	mirDivide(fn, dividend: dividend, divisor: divisor)
+	let quotient = mirCopyOut(fn, src: target.X64Register.rax)
+	mirJump(fn, target: seldomJoin as MBlockID, args: MRegList from [quotient])
+	_ = fn.startBlock()
+end 'mirDividesIn'
+
+test 'a loop keeps in registers what its usual path reads next, though its seldom blocks are laid out before that path'
+	var fn = newTestMir("seldom", arch: ast.TargetArch.x64)
+	let dividend = mirValue(fn, n: idleStart(0))
+	let divisor = mirValue(fn, n: idleStart(1))
+	let bound = mirValue(fn, n: spillIterations as FullRangeInt)
+	let starts = mirCountedStart(fn, accs: seldomAccs)
+	let entered = CountedEntry.enter(fn, target: seldomHeader as MBlockID, args: starts)
+	let bit = mirColdBit(fn, counter: entered.counter)
+	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: seldomChooses as MBlockID, other: usualDivides as MBlockID)
+	let later = mirDef(fn, form: chooseAndRegImm(laterBit), b: entered.counter, c: noMReg, imm: laterBit as FullRangeInt)
+	mirSplitOnImm(fn, value: later, imm: 0, cond: MCond.notEqual, target: usualDivides as MBlockID, other: seldomDivides as MBlockID)
+	fn.blockAt(seldomChooses).likelihood = Likelihood.seldom
+	fn.blockAt(seldomDivides).likelihood = Likelihood.seldom
+	mirDividesIn(fn, dividend: dividend, divisor: divisor)
+	mirDividesIn(fn, dividend: dividend, divisor: divisor)
+	let quotient = fn.addParam(RegClass.gpr)
+	var carried = MRegList.create(0)
+	for acc in entered.accs 'update'
+		carried.push(mirAdd(fn, left: acc, right: quotient))
+	end 'update'
+	let step = mirAddImm(fn, left: entered.counter, imm: 1)
+	mirOp(fn, form: X64Form.cmpRegReg, a: step, b: bound, c: noMReg, imm: 0)
+	mirSplit(fn, cond: MCond.less, target: seldomHeader as MBlockID, args: mirListFrom(MRegList from [step], rest: carried, start: 0), other: seldomExit as MBlockID)
+	let total = mirSum(fn, first: step, values: carried)
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	_ = spillOf("seldom", fn: fn)
+	for k in fn.blockFirst(seldomJoin) upto fn.blockEnd(seldomJoin) 'join'
+		if isSpillCode(fn.instrAt(k)) then panic("a value that the join reads is out of its register, and the dividend, which is next read a round later, is in one")
+	end 'join'
+	expectSpillCode("seldom", fn: fn, spills: 1, reloads: 2, hotSpills: 0, hotReloads: 2, restores: 0)
+end 'a loop keeps in registers what its usual path reads next, though its seldom blocks are laid out before that path'
+
 // A panic's message in a cold block, built of interpolated calls while the strings of the earlier ones are live, panicked
 // the x64 register allocator (59d43678: a dead bracket left a value in a register no pressure counted, "has no home";
 // a two-address definition refused the register of the dying operand it reuses, "has no free register"). arm64, with

@@ -12,6 +12,9 @@ let zeroInlineSlots = 6
 // paramBase is where the arguments a call pushes start: the words above the return address and the saved frame pointer.
 let paramBase = 16
 
+// halfWordBits is the width a word divides in where both operands lie in it.
+let halfWordBits = 32 as FullRangeInt
+
 extension Selector
 	// x64ContextInto reads the running thread's context into dst: on Linux the word at fs:0, and on Windows the slot of the TEB,
 	// which gs points at, at the offset in rt.tlsOffset, as TlsGetValue reads a slot below 64, which the entry made sure the
@@ -143,7 +146,7 @@ extension Selector
 		mir.emit(newConditional(X64Form.jccRel32, cond: cond, a: noMReg, ref: MRef.edge, aux: edge))
 		let next = mir.addBlock()
 		self.jumpTo(next)
-		mir.writeBlock(next)
+		mir.writeNext(next)
 	end 'x64BranchTo'
 
 	function x64FailTo(mutates self, cond MCond, block ir.BlockID)
@@ -295,42 +298,148 @@ extension Selector
 	end 'x64TableJump'
 end 'Selector'
 
-// emitSignedDivide divides by a divisor that is not 0, into the quotient or the remainder, in 32 bits where the operands
-// are proven to lie in them. The least value of that width by -1 is what the processor faults on, so a division by -1 is
-// branched around: the quotient is then the word's negation, which holds what 32 bits do not and which a checked division
-// fails on for i64.min, and the remainder is 0.
-function emitSignedDivide(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let narrow = ir.isProvenNarrowDivision(ins)
-	let remainder = ir.binOp(ins) == ir.BinOp.binMod
-	let x = vregOf(ir.binLeft(ins))
-	let y = vregOf(ir.binRight(ins))
-	let divide = sel.mir.addBlock()
+// emitDivide divides by a divisor that is not 0, into the quotient or the remainder. On a processor that divides 64 bits
+// much slower than 32, which the runtime finds as the process starts (cpuDividesWideSlowly), the operands of a division that
+// may be wide are tested, and divide in 32 bits where both lie in them (emitNarrowPath).
+function emitDivide(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let tests = testsWidth(sel, fn: fn, ins: ins)
+	if not tests and ir.isProvenOverflowFree(ins) 'alone'
+		let given = sel.resultOf(ins.dst)
+		sel.divideInto(given, ins: ins, narrow: ir.isProvenNarrowDivision(ins))
+		return
+	end 'alone'
 	let done = sel.mir.addBlock()
-	sel.target(chooseCmpRegImm(-1), a: y, b: noMReg, c: noMReg, aux: 0, imm: -1)
+	if not ir.isProvenOverflowFree(ins) then emitDivideByMinusOne(sel, fn: fn, ins: ins, done: done)
+	if tests then emitNarrowPath(sel, fn: fn, ins: ins, done: done)
+	let result = sel.newTemp()
+	sel.divideInto(result, ins: ins, narrow: ir.isProvenNarrowDivision(ins))
+	sel.jumpWith(done, value: result)
+	sel.join(done, r: ins.dst)
+end 'emitDivide'
+
+// testsWidth is whether a division tests the processor, and there the widths of its operands. One proven narrow divides in
+// 32 bits everywhere, one with a constant past 32 bits nowhere, and one in a block that ends in a trap runs at most once.
+function testsWidth(sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
+	if ir.isProvenNarrowDivision(ins) or fn.blockAt(sel.irBlock).term.kind == ir.TermKind.termTrap then return false
+	return not sel.isWideConstant(fn, r: ir.binLeft(ins), unsigned: ir.binUnsigned(ins)) and not sel.isWideConstant(fn, r: ir.binRight(ins), unsigned: ir.binUnsigned(ins))
+end 'testsWidth'
+
+// emitDivideByMinusOne goes to done with the answer of a signed division by -1, whose pair with the least value of the
+// width the processor faults on, and otherwise goes on: the quotient is the word's negation, which holds what 32 bits do
+// not and which a checked division fails on for i64.min, and the remainder is 0.
+function emitDivideByMinusOne(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, done MBlockID)
+	let divide = sel.mir.addBlock()
+	sel.compareWithMinusOne(vregOf(ir.binRight(ins)))
 	sel.branchTo(MCond.notEqual, block: divide)
-	if remainder 'zero'
+	if ir.binOp(ins) == ir.BinOp.binMod 'zero'
 		let zero = sel.constant(0)
 		sel.jumpWith(done, value: zero)
 	end 'zero' else 'negate'
-		let negated = sel.define(X64Form.negReg, b: x, c: noMReg, aux: 0, imm: 0)
+		let negated = sel.define(X64Form.negReg, b: vregOf(ir.binLeft(ins)), c: noMReg, aux: 0, imm: 0)
 		if ir.binHasFail(ins) then sel.failTo(MCond.overflow, block: try ir.binFail(ins) otherwise panic("backend: a checked operation has no failure block"))
 		sel.jumpWith(done, value: negated)
 	end 'negate'
 	sel.mir.writeBlock(divide)
-	sel.copy(x64PhysReg(rax), src: x)
-	sel.target(X64Form.cdq if narrow else X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
-	sel.target(X64Form.idiv32Reg if narrow else X64Form.idivReg, a: y, b: noMReg, c: noMReg, aux: 0, imm: 0)
-	let given = x64PhysReg(rdx if remainder else rax)
-	var result as MReg
-	if narrow 'extended'
-		result = sel.define(X64Form.movsxdRegReg, b: given, c: noMReg, aux: 0, imm: 0)
-	end 'extended' else 'word'
-		result = sel.newTemp()
-		sel.copy(result, src: given)
-	end 'word'
+end 'emitDivideByMinusOne'
+
+// emitNarrowPath tests the processor, and where it divides 64 bits slowly goes to a path that divides in 32 bits, with the
+// result to done, the operands that both lie in 32 bits. It goes on for the others and on any other processor.
+//
+// The choice needs no register that the division does not (noteChoice): it holds both operands and writes rdx, where the
+// division has the dividend in rax, the divisor in a register, and rdx besides.
+function emitNarrowPath(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, done MBlockID)
+	let narrow = sel.mir.addBlock()
+	let wide = sel.mir.addBlock()
+	let choice = sel.mir.instrs.count()
+	var processor = newReferring(X64Form.testByteRipImm8, a: noMReg, ref: MRef.symbol, aux: sel.mir.addSymbol(ir.rtSymbol(ir.Rt.rtCpuFeatures), addend: 0))
+	processor.imm = cpuDividesWideSlowly as FullRangeInt
+	sel.emit(processor)
+	sel.branchTo(MCond.notEqual, block: narrow)
+	sel.jumpBare(wide)
+	sel.mir.writeBlock(narrow)
+	sel.mir.blockAt(narrow as Count).likelihood = Likelihood.seldom
+	if ir.binUnsigned(ins) 'unsigned'
+		sel.leaveUnlessUnsigned32(fn, ins: ins, wide: wide)
+	end 'unsigned' else 'signed'
+		sel.leaveUnlessSigned32(fn, ins: ins, wide: wide)
+	end 'signed'
+	sel.mir.noteChoice(choice)
+	let result = sel.newTemp()
+	sel.divideInto(result, ins: ins, narrow: true)
 	sel.jumpWith(done, value: result)
-	sel.join(done, r: ins.dst)
-end 'emitSignedDivide'
+	sel.mir.writeBlock(wide)
+end 'emitNarrowPath'
+
+extension Selector
+	// isWideConstant is whether r is a constant that is no value of 32 bits as a division reads it.
+	function isWideConstant(f ir.IrFunction, r ir.Reg, unsigned bool) returns bool
+		return self.definedBy(f, r: r, op: ir.Opcode.opConst) and ir.isPast32Bits(ir.constValue(f.instrAt(self.defOf(r))), unsigned: unsigned)
+	end 'isWideConstant'
+
+	function compareWithMinusOne(mutates self, r MReg)
+		self.target(chooseCmpRegImm(-1), a: r, b: noMReg, c: noMReg, aux: 0, imm: -1)
+	end 'compareWithMinusOne'
+
+	// leaveUnlessUnsigned32 and leaveUnlessSigned32 go to wide unless both operands of a division that tests its widths are
+	// values of 32 bits, as every constant of one is. They work in rdx alone, which the division writes (emitNarrowPath).
+	function leaveUnlessUnsigned32(mutates self, f ir.IrFunction, ins ir.Instr, wide MBlockID)
+		let high = x64PhysReg(rdx)
+		var taken = false
+		for r in [ir.binLeft(ins), ir.binRight(ins)] as ir.RegList 'operands'
+			if self.definedBy(f, r: r, op: ir.Opcode.opConst) then continue
+			if taken 'both'
+				self.target(X64Form.orRegReg, a: high, b: high, c: vregOf(r), aux: 0, imm: 0)
+			end 'both' else 'first'
+				self.copy(high, src: vregOf(r))
+				taken = true
+			end 'first'
+		end 'operands'
+		if not taken then return
+		self.target(X64Form.shrRegImm8, a: high, b: high, c: noMReg, aux: 0, imm: halfWordBits)
+		self.branchTo(MCond.notEqual, block: wide)
+	end 'leaveUnlessUnsigned32'
+
+	// A division that is proven never to meet a word's pair may meet that of 32 bits, -2147483648 over -1, on which the 32-bit
+	// idiv faults, so it leaves every division by -1 to the word; one with no such proof has answered it before.
+	function leaveUnlessSigned32(mutates self, f ir.IrFunction, ins ir.Instr, wide MBlockID)
+		let divisor = ir.binRight(ins)
+		let known = self.definedBy(f, r: divisor, op: ir.Opcode.opConst) and ir.constValue(f.instrAt(self.defOf(divisor))) != -1
+		if ir.isProvenOverflowFree(ins) and not known 'mayMeetPair'
+			self.compareWithMinusOne(vregOf(divisor))
+			self.branchTo(MCond.equal, block: wide)
+		end 'mayMeetPair'
+		let low = x64PhysReg(rdx)
+		for r in [ir.binLeft(ins), divisor] as ir.RegList 'operands'
+			if self.definedBy(f, r: r, op: ir.Opcode.opConst) then continue
+			self.target(X64Form.movsxdRegReg, a: low, b: vregOf(r), c: noMReg, aux: 0, imm: 0)
+			self.x64Compare(low, b: vregOf(r))
+			self.branchTo(MCond.notEqual, block: wide)
+		end 'operands'
+	end 'leaveUnlessSigned32'
+
+	// divideInto divides in 32 bits or in 64 with no test, and dst is the quotient or the remainder as a word.
+	function divideInto(mutates self, dst MReg, ins ir.Instr, narrow bool)
+		let given = x64PhysReg(rdx if ir.binOp(ins) == ir.BinOp.binMod else rax)
+		self.copy(x64PhysReg(rax), src: vregOf(ir.binLeft(ins)))
+		if ir.binUnsigned(ins) 'unsigned'
+			self.x64ZeroInto(x64PhysReg(rdx), float: false)
+			self.divideBy(X64Form.div32Reg if narrow else X64Form.divReg, ins: ins)
+			self.copy(dst, src: given)
+			return
+		end 'unsigned'
+		self.target(X64Form.cdq if narrow else X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.divideBy(X64Form.idiv32Reg if narrow else X64Form.idivReg, ins: ins)
+		if narrow 'extended'
+			self.target(X64Form.movsxdRegReg, a: dst, b: given, c: noMReg, aux: 0, imm: 0)
+		end 'extended' else 'word'
+			self.copy(dst, src: given)
+		end 'word'
+	end 'divideInto'
+
+	function divideBy(mutates self, form X64Form, ins ir.Instr)
+		self.target(form, a: vregOf(ir.binRight(ins)), b: noMReg, c: noMReg, aux: 0, imm: 0)
+	end 'divideBy'
+end 'Selector'
 
 // emitMulPair multiplies two words of no sign once into both words of their product, mul's rdx:rax: the low word into the
 // product's result, and the high word into the result of the mulhi.u of the same operands later in the block

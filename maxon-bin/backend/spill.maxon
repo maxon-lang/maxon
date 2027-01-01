@@ -850,7 +850,7 @@ type Spiller
 	// split takes the register r out of registers from a cut on: from the instruction at cutPos of block cutBlock on, or,
 	// with a loop, for that loop's hot path. Every use of r that the cut reaches reads a reload, or a constant made again,
 	// instead; a value that keeps no use and is a constant loses its definition. scanning is the block a sweep is in,
-	// whose later reloads it is told of; a reload in another block after it in the layout makes that block wait.
+	// whose later reloads it is told of; a reload in another block makes that one wait, if the round has still to sweep it.
 	function split(mutates self, mutates fn MirFunction, r MReg, cutBlock Count, cutPos Count, region ir.Index, scanning ir.Index)
 		let v = vregIndex(r)
 		let rootReg = try root.get(v) otherwise panic("root: index out of range")
@@ -937,7 +937,7 @@ type Spiller
 				var cursor = lv.usesOf.rowEnd(owner)
 				if (try anchorEntry.get(a) otherwise panic("anchorEntry: index out of range")) != noDef then cursor = countOfIndex(try anchorEntry.get(a) otherwise panic("anchorEntry: index out of range"))
 				self.pend(pos, r: piece, owner: owner, cursor: cursor, out: hoisted)
-			end 'later' else if scanning != noBlock and graph.graph.rpoAt(b) > graph.graph.rpoAt(countOfIndex(scanning)) 'wait'
+			end 'later' else if scanning != noBlock and b != countOfIndex(scanning) 'wait'
 				try dirty.set(b, value: true) otherwise panic("dirty: index out of range")
 			end 'wait'
 		end 'pieces'
@@ -957,7 +957,7 @@ type Spiller
 			touchValue(touched, v: v)
 			let b = graph.blockAtAt(at)
 			self.editBlock(b)
-			if scanning != noBlock and b != countOfIndex(scanning) and graph.graph.rpoAt(b) > graph.graph.rpoAt(countOfIndex(scanning)) 'wait'
+			if scanning != noBlock and b != countOfIndex(scanning) 'wait'
 				try dirty.set(b, value: true) otherwise panic("dirty: index out of range")
 			end 'wait'
 		end 'rename'
@@ -1730,28 +1730,35 @@ function sweepRounds(mutates fn MirFunction, mutates s Spiller, relief Relief)
 	while true 'rounds'
 		s.analyze(fn)
 		if relief == Relief.all then s.countEntries(fn)
-		for o in 0 upto fn.order.count() 'blocks'
-			let b = fn.orderAt(o) as Count
-			if s.dirtyAt(b) then continue 'blocks'
-			// A block that comes back and has a value live into it that the round has split waits for the next round's
-			// liveness, since a bracket of it there would read a value that the split took out of its register.
-			if relief == Relief.all and s.graph.comesBackAt(b) and s.liveTouched(b) then continue 'blocks'
-			let needs = match relief 'relief'
-				constants or
-				lengthened or
-				stacked or
-				round gives s.graph.isHot(b) and s.overPool(b)
-				calls gives s.graph.isHot(b) and not s.blockFitAt(b)
-				all gives not s.blockFitAt(b)
-			end 'relief'
-			if needs then relieveBlock(fn, s: s, b: b, relief: relief)
-		end 'blocks'
+		sweepBlocks(fn, s: s, relief: relief, seldom: false)
+		sweepBlocks(fn, s: s, relief: relief, seldom: true)
 		if not s.changed then return
 		rounds = table.successor(rounds)
 		if rounds >= limit then panic("backend: spilling '{fn.symbol}' has not settled after {rounds} rounds of one sweep, which its size bounds at {limit}")
 		s.apply(fn)
 	end 'rounds'
 end 'sweepRounds'
+
+// sweepBlocks sweeps the blocks that run seldom, or the others. The others come first, so that where a seldom block needs
+// registers too, the values that leave them are the ones farthest from their next use on the path that runs.
+function sweepBlocks(mutates fn MirFunction, mutates s Spiller, relief Relief, seldom bool)
+	for o in 0 upto fn.order.count() 'blocks'
+		let b = fn.orderAt(o) as Count
+		if (fn.blockLikelihood(b) == Likelihood.seldom) != seldom or s.dirtyAt(b) then continue 'blocks'
+		// A block that comes back and has a value live into it that the round has split waits for the next round's
+		// liveness, since a bracket of it there would read a value that the split took out of its register.
+		if relief == Relief.all and s.graph.comesBackAt(b) and s.liveTouched(b) then continue 'blocks'
+		let needs = match relief 'relief'
+			constants or
+			lengthened or
+			stacked or
+			round gives s.graph.isHot(b) and s.overPool(b)
+			calls gives s.graph.isHot(b) and not s.blockFitAt(b)
+			all gives not s.blockFitAt(b)
+		end 'relief'
+		if needs then relieveBlock(fn, s: s, b: b, relief: relief)
+	end 'blocks'
+end 'sweepBlocks'
 
 // roundLimit is how many rounds one sweep of a function may take. A round sweeps every block that no split earlier in
 // it made wait, so a sweep that settles takes few (at most four that change something on maxon-bin/ for any target): one per

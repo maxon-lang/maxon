@@ -1,0 +1,43 @@
+// A test of a byte at a symbol, linked: its immediate follows the field that the link fills in, so the processor counts the
+// field from one byte past it.
+
+// The words of the data: the one the symbol names, whose first byte differs from its second and from the last byte of the
+// word before it, so that a read one byte off on either side gives another byte.
+let wordBeforeTested = 0x1111111111111111 as Count
+
+let testedWord = 0x3333333333333322 as Count
+
+let testedMask = 1 as FullRangeInt
+
+let testedSymbol = "tested"
+
+// F6 05, the displacement, the immediate.
+let testByteOpcodeBytes = 2 as Count
+
+let testByteInstructionBytes = 7 as Count
+
+test 'a test of the byte at a symbol reads that byte, past the immediate that follows its field'
+	var fn = MirFunction.new("ripbyte", canThrow: false, arch: ast.TargetArch.x64)
+	var tested = newReferring(X64Form.testByteRipImm8, a: noMReg, ref: MRef.symbol, aux: fn.addSymbol(testedSymbol, addend: 0))
+	tested.imm = testedMask
+	var u = CodeUnit.new()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	encodeTargetInstr(u, fn: fn, lay: lay, x: tested)
+	let before = u.data.wordOffset(wordBeforeTested)
+	u.asm.leaData(rax, dataOffset: before)
+	let named = u.data.wordOffset(testedWord)
+	u.defineDataAt(testedSymbol, offset: named)
+	u.asm.ret()
+	u.asm.endLabels()
+	let linked = linkedAlone(u, platform: ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux))
+	let code = linked.image.codeOffset
+	let written = try linked.image.file.slice(code, endIndex: target.sum(code, b: testByteInstructionBytes)) otherwise panic("the image holds no test of a byte")
+	let instruction = Hex.encode(written.toArray())
+	if not instruction.startsWith("f605") or not instruction.endsWith("01") then panic("not a test of a byte at rip: {instruction}")
+	let displacement = target.readLittle(linked.image.file, at: target.sum(code, b: testByteOpcodeBytes), width: linkFieldBytes)
+	// rip is the address of the next instruction.
+	let next = target.sum(linked.image.base, b: target.sum(linked.image.textRva, b: testByteInstructionBytes))
+	let around = linked.fileBytes(table.predecessor(target.sum(next, b: displacement)), count: 3)
+	table.assertEqStr(Hex.encode(around), expected: "112233", label: "the byte read and those beside it")
+end 'a test of the byte at a symbol reads that byte, past the immediate that follows its field'

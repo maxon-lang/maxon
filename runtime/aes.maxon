@@ -7,7 +7,8 @@
 // words. The processor's features are probed once, as the process starts (cpuAtStart), as Go's runtime does in its init, so
 // every reader is a plain load of the word.
 
-// The words of the probe: that AES and the carry-less product can run, and that SHA-256 can.
+// The words of the probe: that AES and the carry-less product can run, and that SHA-256 can. The word's lowest bit
+// is cpuDividesWideSlowly, of the ABI table: that the processor divides 64 bits much slower than 32 (dividesWideSlowly).
 let featureAes = 2 as Count
 
 let featureSha = 4 as Count
@@ -52,6 +53,41 @@ let featureCrc32 = 1024 as Count
 	let xcr0VectorState = 6 as Count
 
 	let cpuidAvx2Bits = 0x128 as Count
+
+	// Leaf 0's ebx of an Intel processor, "Genu".
+	let cpuidIntelVendor = 0x756E6547 as Count
+
+	// Leaf 1's eax, the processor's signature: its family in the bits 8 to 11, and its model in the bits 4 to 7 with the bits
+	// 16 to 19 above them.
+	let cpuidFamilyShift = 8 as Count
+
+	let cpuidModelShift = 4 as Count
+
+	let cpuidExtendedModelShift = 12 as Count
+
+	let cpuidNibbleMask = 0xF as Count
+
+	let cpuidExtendedModelMask = 0xF0 as Count
+
+	let intelFamilySix = 6 as Count
+
+	// The models of Intel's family 6 that decide whether a 64-bit division is slow: the ones below Cannon Lake's, and the
+	// later numbers that keep the slow divider. Neither Goldmont's 64-bit division is much slower than its 32-bit one.
+	let goldmontModel = 0x5C as Count
+
+	let goldmontDenvertonModel = 0x5F as Count
+
+	let cannonLakeModel = 0x66 as Count
+
+	let airmontLightningMountainModel = 0x75 as Count
+
+	let kabyLakeMobileModel = 0x8E as Count
+
+	let kabyLakeModel = 0x9E as Count
+
+	let cometLakeModel = 0xA5 as Count
+
+	let cometLakeMobileModel = 0xA6 as Count
 #else
 	// Linux gives the processor's features as the auxiliary vector's AT_HWCAP: AES and PMULL together, SHA2, and SHA512
 	// (HWCAP_SHA512, bit 21).
@@ -212,6 +248,11 @@ end 'cpuHasAvx2'
 		if (ecx and cpuidAesBits) == cpuidAesBits then found = found or featureAes
 		if (ecx and cpuidVectorBaseline) == cpuidVectorBaseline then found = found or featureVectors
 		if (ecx and cpuidCrc32Bits) == cpuidCrc32Bits then found = found or featureCrc32
+		let signature = __Raw.cpuid(cpuidFeatureLeaf, subleaf: 0, register: 0)
+		// The vendor is asked for family 6 alone: a cpuid leaves a virtual machine.
+		if processorFamily(signature) == intelFamilySix 'familySix'
+			if dividesWideSlowly(__Raw.cpuid(0, subleaf: 0, register: 1), signature: signature) then found = found or cpuDividesWideSlowly
+		end 'familySix'
 		if highest >= cpuidStructuredLeaf 'structured'
 			let ebx = __Raw.cpuid(cpuidStructuredLeaf, subleaf: 0, register: 1)
 			if (ecx and cpuidVectorBaseline) == cpuidVectorBaseline and (ebx and cpuidShaBit) != 0 then found = found or featureSha
@@ -221,6 +262,22 @@ end 'cpuHasAvx2'
 		end 'structured'
 		return found
 	end 'probeCpu'
+
+	function processorFamily(signature Count) returns Count
+		return (signature shr cpuidFamilyShift) and cpuidNibbleMask
+	end 'processorFamily'
+
+	// dividesWideSlowly is whether the processor of a vendor (leaf 0's ebx) and a signature (leaf 1's eax) divides 64 bits
+	// much slower than 32: of Intel's family 6 alone.
+	function dividesWideSlowly(vendor Count, signature Count) returns bool
+		if vendor != cpuidIntelVendor or processorFamily(signature) != intelFamilySix then return false
+		let model = ((signature shr cpuidModelShift) and cpuidNibbleMask) or ((signature shr cpuidExtendedModelShift) and cpuidExtendedModelMask)
+		if model == goldmontModel or model == goldmontDenvertonModel then return false
+		if model == airmontLightningMountainModel then return true
+		if model == kabyLakeMobileModel or model == kabyLakeModel then return true
+		if model == cometLakeModel or model == cometLakeMobileModel then return true
+		return model < cannonLakeModel
+	end 'dividesWideSlowly'
 #elseif os(Linux)
 	function probeCpu() returns Count
 		// NEON is part of every arm64 processor.

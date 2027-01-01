@@ -3651,7 +3651,55 @@ On the Ryzen the gain is throughput alone: latency is unchanged unsigned, and 0.
 
 The digit loop is no change: its radix was a constant once inlined, so it held no division. The nine kernels of the same shapes over 64-bit ranges, which keep their 64-bit divisions, read 0.99 to 1.03. The benchmark `tests/bench/integer-division.maxon` is these loops, over 65,536 pairs, with a radix no compiler knows, beside kernels over 64-bit ranges whose values are small, large and mixed.
 
-Operands that only an analysis of the optimized IR would prove, after inlining and folding, keep their 64-bit divisions; that analysis is maxon-lang/maxon#1247.
+Operands that only an analysis of the optimized IR would prove, after inlining and folding, have no proof, so their divisions are 64-bit ones, which on an x64 processor that divides 64 bits slowly test their operands as the next entry says; that analysis is maxon-lang/maxon#1247.
+
+### Result — 2026-12-31, an x64 processor that divides 64 bits slowly divides words in 32 where both operands fit (#1243)
+
+On an Intel processor with a slow 64-bit divider, a division of words whose operands fit 32 bits runs in 32, with nothing declared: on an i7-8700 the instructions, timed on their own, have 18 to 32% less latency and 2.2 to 2.3 times the throughput. There a division of operands past 32 bits loses throughput (9 to 24% more cycles), and divisions whose operand sizes change at random from one to the next lose both (14 to 30% more latency, 19 to 38% more cycles between independent ones). Both losses are accepted for the gain with small operands. A declared range within 32 bits takes the 32-bit form with no test, on every processor. Every other x64 processor keeps the 64-bit form, behind a test that costs a Ryzen 7 5800X nothing where divisions are independent; a chain through a division moves by up to a cycle there, and two kernels of the benchmark take 4 to 6% longer.
+
+**Which processors.** Intel's of family 6 alone: those whose model number lies below Cannon Lake's (Core 2 through Skylake and Cascade Lake among them), Kaby, Coffee and Comet Lake and Lightning Mountain, but neither Goldmont. Every other processor, AMD's and Ice Lake's among them, counts as one that divides 64 bits fast. The start of a program asks `cpuid` and keeps the answer in a bit of the word of the processor's features.
+
+**Which divisions.** Every x64 quotient and remainder whose operands are not proven to fit 32 bits tests that bit, a checked one too. Three kinds have no test: a division proven narrow, which divides in 32 bits everywhere; one with a constant operand past 32 bits; and one in a block that ends in a trap. arm64 and wasm32 have none.
+
+**What is emitted.** In line, `test byte [rip + g.cpuFeatures], 1` and a branch, 13 bytes, then the 64-bit form as before. Out of line, on a processor with the bit set: the operands' high halves are tested (unsigned), or each operand is compared with its own low half sign-extended (signed), and where both fit, the 32-bit `div` or `idiv` runs; else the path goes back to the 64-bit form.
+
+**Cycles a division on the i7-8700, the bit set**, from a program that runs each sequence as machine code over 65,536 operand pairs (latency: each result feeds the next dividend, with about 2 cycles of the loop's own; throughput: independent divisions), median of three runs. Each cell is for quotients of 1 to 7 and then for large ones, but in the rows of negative operands, whose two figures are of the two mixes of signs; "no test" is the 64-bit form alone.
+
+| quotient, latency | unsigned, no test | unsigned, tested | signed, no test | signed, tested |
+|---|---:|---:|---:|---:|
+| operands within 32 bits | 36.3, 36.2 | 28.1, 28.2 | 44.0, 43.9 | 30.1, 30.1 |
+| operands past 32 bits | 36.2, 36.3 | 36.2, 36.2 | 43.9, 44.0 | 44.4, 44.3 |
+| one or the other, at random | 36.3, 36.3 | 45.8, 45.7 | 43.9, 44.0 | 50.9, 50.0 |
+| within 32 bits, a negative one in every pair, then in one pair in two | | | 44.0, 44.1 | 30.2, 30.1 |
+
+| quotient, throughput | unsigned, no test | unsigned, tested | signed, no test | signed, tested |
+|---|---:|---:|---:|---:|
+| operands within 32 bits | 22.3, 22.1 | 10.0, 10.0 | 27.6, 27.7 | 11.9, 11.9 |
+| operands past 32 bits | 22.2, 22.1 | 27.6, 27.5 | 27.6, 27.7 | 30.5, 30.5 |
+| one or the other, at random | 22.1, 22.3 | 30.6, 30.5 | 27.7, 27.7 | 33.3, 33.2 |
+| within 32 bits, a negative one in every pair, then in one pair in two | | | 27.7, 27.7 | 12.1, 12.1 |
+
+| remainder, latency | unsigned, no test | unsigned, tested | signed, no test | signed, tested |
+|---|---:|---:|---:|---:|
+| operands within 32 bits | 35.4, 35.4 | 29.1, 29.0 | 43.5, 43.3 | 30.9, 30.9 |
+| operands past 32 bits | 35.3, 35.3 | 35.5, 35.4 | 43.4, 43.4 | 43.9, 43.7 |
+| one or the other, at random | 35.3, 35.3 | 45.9, 45.7 | 43.5, 43.5 | 50.6, 50.0 |
+| within 32 bits, a negative one in every pair, then in one pair in two | | | 43.5, 43.7 | 31.0, 31.0 |
+
+A remainder's throughput is the quotient's within 0.5 cycle. The loss with sizes at random is the branch on the operands' size, which the processor does not predict.
+
+The timed sequences are not quite what the compiler emits. They read their flag with `cmp byte [rip + flag], 0`, of the same length as the `test`; the compiler's 32-bit path of a signed division that is proven never to overflow a word first sends a divisor of -1 back to the 64-bit form, a compare that was not timed; and the timed loops keep every jump off a 32-byte boundary, where this processor's family slows one, which the compiler does not do. What the compiler emits for this has not run on an i7-8700.
+
+**The Ryzen 7 5800X, the bit clear.** Where divisions are independent the test costs nothing. In a chain through a division, where each waits for the last, the 13 bytes move a given loop by up to about a cycle either way, as 13 bytes of no-operations do: over some hundred variants of a loop (orders of its instructions and further ones beside them, at four places each) the mean with the test lies within 0.2 cycle a division of the mean of the loop without it. That loop spreads as much by itself: the two fed loops of `tests/bench/integer-division.maxon` (the dividend computed from the quotient before), patched into 8 orders that all mean the same, take 110.3 to 117.4 ms unsigned (6.4%) and 109.2 to 118.6 ms signed (8.6%) without the test. In the order the compiler writes them the test is unlucky, and those two kernels take 4 to 6% longer than without it. The benchmark's other kernels over 64-bit ranges lie within 2.5% of what they are without it.
+
+No Intel processor that keeps the bit clear was timed. The i7-8700's loops with the bit held clear, a state that no i7-8700 is in, cost independent divisions 1 to 5 cycles more than the 64-bit form alone.
+
+**Tried and left out.**
+- *The bit in a register across a loop.* At its division it is no better; it gains 0.1 to 0.2 cycle where the test also moves ahead of the instructions that make the dividend, and it is a value of the loop's own to E5001, which could then refuse a loop that compiles.
+- *Two copies of an innermost loop,* one for each answer: the only way to the code without the test, at the price of a pass of its own and several times the code that the test adds, and a division outside such a loop would test still.
+- *Other places for the test.* Behind the copy of the dividend to `rax`, or as a `movzx` and a test of a register, among others, it lies within 0.2 cycle of where it is. Last before the division it costs a signed one 2 cycles (a jump between `cqo` and `idiv`). Ahead of the instructions that make the dividend it is free in the benchmark's loop and costs up to a cycle in others.
+
+**The compiler** grows by 20,672 bytes of `.text` (0.09%): 253 of its 259 64-bit divisions have the test.
 
 ### Result — 2026-12-31, a local takes the area its first value was made in (#623)
 

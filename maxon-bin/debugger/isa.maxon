@@ -41,7 +41,7 @@ end 'instructionStartAt'
 // instruction.
 function instructionLengthAt(arch ast.TargetArch, code ByteArray, at Count) returns Count throws Miss
 	return match arch 'arch'
-		x64 gives try x64Length(code, at: at)
+		x64 gives try target.x64Length(code, at: at) otherwise throw Miss.notFound
 		arm64 gives arm64InstructionBytes
 		wasm32 gives panic("debugger: wasm32 has no instructionLengthAt")
 	end 'arch'
@@ -140,7 +140,7 @@ function x64CallReturn(before Stepped, after RegisterFile, place StackPlace, mem
 	let sp = after.stackPointer()
 	let pushed = try memory.readWord(sp)
 	let ret = try originalReturn(pushed, changed: changed)
-	if ret <= before.pc or ret > plus(before.pc, by: longestX64Instruction) then throw Miss.notFound
+	if ret <= before.pc or ret > plus(before.pc, by: target.longestX64Instruction) then throw Miss.notFound
 	return Return.make(ret, sp: plus(sp, by: wordBytes), fp: after.framePointer())
 end 'x64CallReturn'
 
@@ -473,34 +473,34 @@ type X64Store
 		var vector = false
 		var opcodeAt = plus(start, by: 1)
 		var highBase = false
-		if first == vexTwoBytes 'vex'
+		if first == target.vexTwoBytes 'vex'
 			let low = word(code, at: opcodeAt, width: 1)
 			if low != vexLowVector and low != vexHighVector then throw Miss.notFound
 			high = low == vexHighVector
 			vector = true
 			opcodeAt = plus(opcodeAt, by: 1)
 		end 'vex' else 'legacy'
-			let hasRex = first >= firstRex and first <= lastRex
+			let hasRex = first >= target.firstRex and first <= target.lastRex
 			if hasRex 'rex'
 				high = (first and rexReg) != 0
 				highBase = (first and rexBase) != 0
 			end 'rex' else 'none'
 				opcodeAt = start
 			end 'none'
-			vector = word(code, at: opcodeAt, width: 1) == twoByteEscape
+			vector = word(code, at: opcodeAt, width: 1) == target.twoByteEscape
 			if vector then opcodeAt = plus(opcodeAt, by: 1)
-			if not vector and (not hasRex or (first and rexWide) == 0) then throw Miss.notFound
+			if not vector and (not hasRex or (first and target.rexWide) == 0) then throw Miss.notFound
 		end 'legacy'
 		let opcode = word(code, at: opcodeAt, width: 1)
 		let stores = opcode == (vectorStoreOpcode if vector else wordStoreOpcode)
 		if not stores and opcode != (vectorLoadOpcode if vector else wordLoadOpcode) then throw Miss.notFound
 		let modrm = word(code, at: plus(opcodeAt, by: 1), width: 1)
-		let mode = modrm / modRmModUnit
+		let mode = modrm / target.modRmModUnit
 		let low = modrm mod highRegisters
-		if mode == modRmRegisterMod or low == sibRm or (mode == 0 and low == noBaseRm) then throw Miss.notFound
+		if mode == target.modRmRegisterMod or low == target.sibRm or (mode == 0 and low == target.noBaseRm) then throw Miss.notFound
 		let dispAt = plus(opcodeAt, by: 2)
 		let past = dispAt if mode == 0 else plus(dispAt, by: 1 if mode == modRmByteMod else wideRoomBytes)
-		var number = modrm / modRmRegUnit mod highRegisters
+		var number = modrm / target.modRmRegUnit mod highRegisters
 		if high then number = plus(number, by: highRegisters)
 		if vector then number = plus(number, by: target.x64FirstVector)
 		return X64Store{number: number, base: plus(low, by: highRegisters) if highBase else low, disp: signedWord(code, from: dispAt, to: past), length: minus(past, by: start), stores: stores}

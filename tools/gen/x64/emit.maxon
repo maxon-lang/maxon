@@ -326,12 +326,14 @@ function emitFormEnum(consumes b String, t Table) returns String
 end 'emitFormEnum'
 
 // emitAlloc writes what the backend's x64 code asks of the forms and the registers by number: the FormID of a form, the
-// general register of a number, the form a choice picks, and the encoder of a machine instruction.
+// general register of a number, the form a choice picks, the kind of a form's fixup, and the encoder of a machine
+// instruction.
 function emitAlloc(consumes b String, t Table) returns String throws insn.Problem
 	var w = "{b}// x64FormID is the FormID of a form: x64's forms are the first FormIDs.\nfunction x64FormID(form X64Form) returns FormID\n\treturn try form.rawValue as FormID otherwise panic(\"backend: an x64 form past the FormIDs\")\nend 'x64FormID'\n\n"
 	for c in t.choices 'choices'
 		w = try emitChooser(w, t: t, c: c)
 	end 'choices'
+	w = emitFixupKind(w, t: t)
 	w = "{w}// encodeMachineForm encodes a form from the fields of a machine instruction: a defines, a reused register is\n// the same as a, and the registers a form does not have are not read.\n"
 	w = "{w}function encodeMachineForm(mutates code ByteArray, form FormID, a target.X64Register, b target.X64Register, c target.X64Register, aux Imm32, imm FullRangeInt, cond MCond)\n\tmatch form 'form'\n"
 	for (i, f) in t.forms.enumerated() 'forms'
@@ -339,6 +341,21 @@ function emitAlloc(consumes b String, t Table) returns String throws insn.Proble
 	end 'forms'
 	return "{w}\t\tdefault then panic(\"backend: a machine instruction of a form of no x64 form\")\n\tend 'form'\nend 'encodeMachineForm'\n"
 end 'emitAlloc'
+
+// emitFixupKind writes the kind of the fixup of the field that a reference patches of a form (hasByteAfterPatchField).
+function emitFixupKind(consumes b String, t Table) returns String
+	var beforeByte = StringArray.create(0)
+	for (i, f) in t.forms.enumerated() 'forms'
+		if hasByteAfterPatchField(f) then beforeByte.push("{i}")
+	end 'forms'
+	var w = "{b}// x64FixupKindOf is the kind of the fixup of the field that a reference patches of a form: rel32BeforeByte where an\n// immediate byte follows the field.\nfunction x64FixupKindOf(form FormID) returns FixupKind\n"
+	if beforeByte.count() == 0 'none'
+		w = "{w}\treturn FixupKind.rel32\n"
+	end 'none' else 'some'
+		w = "{w}\treturn match form 'form'\n\t\t{beforeByte.joined(separator: " or\n\t\t")} gives FixupKind.rel32BeforeByte\n\t\tdefault gives FixupKind.rel32\n\tend 'form'\n"
+	end 'some'
+	return "{w}end 'x64FixupKindOf'\n\n"
+end 'emitFixupKind'
 
 // emitChooser writes the form a choice encodes for an immediate, for instruction selection to put in a machine instruction.
 function emitChooser(consumes b String, t Table, c Choice) returns String throws insn.Problem

@@ -157,12 +157,14 @@ end 'MRef'
 
 // MInstr is one machine instruction, a fixed-size record as the IR's Instr is: 32 bytes when its fields are packed.
 // aux is the displacement of a memory operand, or the index or offset a reference or a pseudo-instruction names; imm is
-// the immediate, or the number of copies of a parallel copy.
+// the immediate, or the number of copies of a parallel copy. choosesForm is whether it is of a test that selection added to
+// choose, as the program runs, between two forms of one instruction of the IR (MirFunction.noteChoice).
 type MInstr
 	var kind as MKind
 	var ref as MRef
 	var form as FormID
 	var cond as MCond
+	var choosesForm as bool
 	var a as MReg
 	var b as MReg
 	var c as MReg
@@ -170,7 +172,7 @@ type MInstr
 	var imm as FullRangeInt
 
 	static function make(kind MKind, form FormID, a MReg, b MReg, c MReg) returns MInstr
-		return MInstr{kind: kind, ref: MRef.none, form: form, cond: noCond, a: a, b: b, c: c, aux: 0, imm: 0}
+		return MInstr{kind: kind, ref: MRef.none, form: form, cond: noCond, choosesForm: false, a: a, b: b, c: c, aux: 0, imm: 0}
 	end 'make'
 end 'MInstr'
 
@@ -309,9 +311,10 @@ end 'maskHas'
 // Likelihood is how often a block runs compared with its function, which block layout, spill placement and colouring read.
 enum Likelihood
 	usual
-	// seldom is a block that calls and goes on, which runs far less often than its function: a push that has no room. It is
-	// laid out last and its copies weigh least, but spilling treats it as any other, so that E5001 refuses a loop as it does
-	// one whose call is usual.
+	// seldom is a block that the code goes on from and that runs far less often than its function, the call of a push that has
+	// no room, or on few processors, the 32-bit path of a division (emitDivide). It is laid out last and its copies weigh
+	// least. Spilling comes to it last (sweepBlocks) and else treats it as any other: E5001 refuses a loop as it does one whose
+	// call is usual, and a processor that takes the path at every division finds no reload in it that the loop was spared.
 	seldom
 	// cold blocks are the ones a check fails into: they are laid out last, and a spill prefers them.
 	cold
@@ -569,6 +572,12 @@ type MirFunction
 		order.push(id)
 	end 'writeBlock'
 
+	// writeNext starts writing the block id, where the block being written goes on, so that it runs as often as that one.
+	function writeNext(mutates self, id MBlockID)
+		self.blockAt(id as Count).likelihood = self.blockLikelihood(self.writing())
+		self.writeBlock(id)
+	end 'writeNext'
+
 	// startBlock ends the block being written, if any, and starts the next one, which comes next in the order.
 	function startBlock(mutates self) returns MBlockID
 		let id = self.addBlock()
@@ -635,6 +644,15 @@ type MirFunction
 		instrs.push(x)
 		if keepsSpans then spans.push(pos)
 	end 'emit'
+
+	// noteChoice says that the instructions from first on choose between two forms of one instruction, which E5001 then counts
+	// nothing for (isProgramWork). Selection may ask for it only where the choice never needs more registers than the forms
+	// do, those that they fix among them, so that a loop is spilled no more for it.
+	function noteChoice(mutates self, first Count)
+		for k in first upto instrs.count() 'instrs'
+			instrs.get(k).choosesForm = true
+		end 'instrs'
+	end 'noteChoice'
 
 	// instrAt lends instruction k where it lies.
 	function instrAt(k Count) returns borrowed MInstr

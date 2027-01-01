@@ -1,6 +1,6 @@
 // x64's assembler: the methods of Asm that write x64's instructions by the encoder (x64_gen.maxon), and note the 32-bit
-// fields relative to their end that a label, a symbol, data or an import slot fills in, and the names of x64's registers
-// that the routines and the entry stub write them with.
+// fields relative to their instruction's end that a label, a symbol, data or an import slot fills in, and the names of
+// x64's registers that the routines and the entry stub write them with.
 
 let rax = target.X64Register.rax
 
@@ -27,6 +27,31 @@ let r10 = target.X64Register.r10
 let r11 = target.X64Register.r11
 
 let r12 = target.X64Register.r12
+
+// x64BytesAfterField is how many bytes of its instruction follow the 32-bit field of a fixup of an x64 kind, from whose end
+// the field's offset counts.
+function x64BytesAfterField(kind FixupKind) returns Count
+	return match kind 'kind'
+		rel32 gives 0
+		rel32BeforeByte gives 1
+		branch26 or
+		branch19 or
+		page21 or
+		pageOffset12 or
+		pageOffset12Word or
+		pageOffset12Single or
+		pageOffset12Vector or
+		adr21 or
+		tableOffset or
+		wasmIndex or
+		wasmAddress gives panic("backend: a fixup of kind {kind.name} is no field of an x64 instruction")
+	end 'kind'
+end 'x64BytesAfterField'
+
+// x64FieldAt is where the 32-bit field of a fixup of a kind starts in the instruction written last.
+function x64FieldAt(code ByteArray, kind FixupKind) returns Count
+	return try lastField32(code) - x64BytesAfterField(kind) otherwise panic("no instruction is encoded")
+end 'x64FieldAt'
 
 extension Asm
 	function mov(mutates self, dst target.X64Register, src target.X64Register)
@@ -185,14 +210,6 @@ extension Asm
 		encodeMulReg(code, reg: reg)
 	end 'mulRax'
 
-	function div(mutates self, reg target.X64Register)
-		encodeDivReg(code, reg: reg)
-	end 'div'
-
-	function idiv(mutates self, reg target.X64Register)
-		encodeIdivReg(code, reg: reg)
-	end 'idiv'
-
 	function cqo(mutates self)
 		encodeCqo(code)
 	end 'cqo'
@@ -333,18 +350,18 @@ extension Asm
 		self.noteDataFixup(dataOffset)
 	end 'leaData'
 
-	// noteDataFixup, noteSymbolFixup and noteImportFixup note the 32-bit field the last instruction ended with as a
-	// reference to data, a symbol or an import slot, relative to the field's end.
-	function noteDataFixup(mutates self, dataOffset Count)
-		self.addDataFixup(FixupKind.rel32, at: lastField32(code), dataOffset: dataOffset)
+	// noteDataFixup, noteSymbolFixup and noteImportFixup note the 32-bit field of the last instruction as a reference to
+	// data, a symbol or an import slot, of the kind that says where the field is (x64FieldAt).
+	function noteDataFixup(mutates self, dataOffset Count, kind FixupKind = FixupKind.rel32)
+		self.addDataFixup(kind, at: x64FieldAt(code, kind: kind), dataOffset: dataOffset)
 	end 'noteDataFixup'
 
-	function noteSymbolFixup(mutates self, symbol String, addend Count)
-		self.addSymbolFixup(FixupKind.rel32, at: lastField32(code), symbol: symbol, addend: addend)
+	function noteSymbolFixup(mutates self, symbol String, addend Count, kind FixupKind = FixupKind.rel32)
+		self.addSymbolFixup(kind, at: x64FieldAt(code, kind: kind), symbol: symbol, addend: addend)
 	end 'noteSymbolFixup'
 
-	function noteImportFixup(mutates self, name String)
-		self.addImportFixup(FixupKind.rel32, at: lastField32(code), name: name)
+	function noteImportFixup(mutates self, name String, kind FixupKind = FixupKind.rel32)
+		self.addImportFixup(kind, at: x64FieldAt(code, kind: kind), name: name)
 	end 'noteImportFixup'
 
 	function loadSymbol(mutates self, dst target.X64Register, symbol String)

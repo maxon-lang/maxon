@@ -68,6 +68,19 @@ test 'a form that is given one register twice encodes it in both fields, and its
 	Expect.contains(fixture.outputCode(outs, path: goldenPath), needle: "\tout.push(\"XorpsReg VxorpsReg merges\")\n")
 end 'a form that is given one register twice encodes it in both fields, and its twin in vvvv too'
 
+// byteAfterRipForm is a form whose immediate byte follows the field that a reference patches.
+let byteAfterRipForm = "form\tTestByteRipImm8\ttest\t-\tF6\t/0\t-\t-\tsetsFlags readsMemory\t-\t-\t-\tnone\noperand\tTestByteRipImm8\tdisp\trip\trm\t-\t-\noperand\tTestByteRipImm8\timm\timm8\t-\t-\t-\n"
+
+test 'a form with a byte after the field a reference patches has its own fixup kind, and a wider immediate there is refused'
+	let table = withRows(byteAfterRipForm)
+	let outs = generatedFrom(table)
+	let code = fixture.outputCode(outs, path: outputPath)
+	Expect.contains(code, needle: "\tcode.push(0xF6)\n\twriteModRmRip(code, regBits: 0)\n\twriteImm32(code, value: disp)\n\twriteImm8(code, value: imm)\n")
+	Expect.contains(code, needle: "function x64FixupKindOf(form FormID) returns FixupKind\n\treturn match form 'form'\n\t\t7 gives FixupKind.rel32BeforeByte\n\t\tdefault gives FixupKind.rel32\n")
+	Expect.contains(fixture.outputCode(generatedFrom(smallTable()), path: outputPath), needle: "function x64FixupKindOf(form FormID) returns FixupKind\n\treturn FixupKind.rel32\n")
+	Expect.equal(tableProblem(fixture.replacedOnce(table, old: "TestByteRipImm8\timm\timm8", new: "TestByteRipImm8\timm\timm32")), expected: "maxon-bin/backend/x64.tsv:36: TestByteRipImm8 has an immediate wider than a byte after the field a reference patches, which no fixup kind spans")
+end 'a form with a byte after the field a reference patches has its own fixup kind, and a wider immediate there is refused'
+
 // selfXorForm is a form whose flag leaves REX.W out where its two registers are one.
 let selfXorForm = "form\tXorRegReg\txor\t-\t31\t/r\t-\trexW narrowsSelf\tsetsFlags\t-\t-\t-\tmixes\noperand\tXorRegReg\tdest\treg\trm\treadWrite\t-\noperand\tXorRegReg\tsrc\treg\treg\tread\t-\n"
 

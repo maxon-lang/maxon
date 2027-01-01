@@ -1,0 +1,172 @@
+// A division whose operands may take more than 32 bits gives the same on a processor that divides 64 bits slowly, where its
+// operands are tested and divide in 32 bits when both lie in them, and on one that does not: over the edges of 32 bits and of
+// the word, the quotient and the remainder, with no sign, checked, and proven never to overflow the word, which a pair that
+// overflows 32 bits still reaches. The word that says which processor it is is stored before each of the two runs. No pass
+// knows that a division reads it, so the operands come from memory, and the claims hold each division to stand in the loop.
+// expect-ir: checkUnsigned has 1 div
+// expect-ir: checkUnsigned has 1 mod
+// expect-ir: checkSigned has 1 div
+// expect-ir: checkSigned has 1 mod
+// expect-ir: checkNeverOverflowing has 1 div
+// expect-ir: checkNeverOverflowing has 1 mod
+//> a processor that divides 64 bits as fast
+//> a processor that divides 64 bits slowly
+
+typealias WholeWord = int(0 to u64.max)
+
+typealias WholeDivisor = int(1 to u64.max)
+
+typealias SignedWord = int(i64.min to i64.max)
+
+typealias AboveLeast = int(-9223372036854775807 to i64.max)
+
+typealias BelowZero = int(i64.min to -1)
+
+type UnsignedCase
+	var dividend as WholeWord
+	var divisor as WholeDivisor
+	var quotient as WholeWord
+	var remainder as WholeWord
+
+	static function make(dividend WholeWord, divisor WholeDivisor, quotient WholeWord, remainder WholeWord) returns UnsignedCase
+		return UnsignedCase{dividend: dividend, divisor: divisor, quotient: quotient, remainder: remainder}
+	end 'make'
+end 'UnsignedCase'
+
+typealias UnsignedCases = Array with UnsignedCase
+
+type SignedCase
+	var dividend as SignedWord
+	var divisor as SignedWord
+	var quotient as SignedWord
+	var remainder as SignedWord
+
+	static function make(dividend SignedWord, divisor SignedWord, quotient SignedWord, remainder SignedWord) returns SignedCase
+		return SignedCase{dividend: dividend, divisor: divisor, quotient: quotient, remainder: remainder}
+	end 'make'
+end 'SignedCase'
+
+typealias SignedCases = Array with SignedCase
+
+function unsignedCases() returns UnsignedCases
+	var cases = UnsignedCases.create(0)
+	cases.push(UnsignedCase.make(0, divisor: 1, quotient: 0, remainder: 0))
+	cases.push(UnsignedCase.make(7, divisor: 2, quotient: 3, remainder: 1))
+	cases.push(UnsignedCase.make(7, divisor: 4294967295, quotient: 0, remainder: 7))
+	cases.push(UnsignedCase.make(2147483648, divisor: 3, quotient: 715827882, remainder: 2))
+	cases.push(UnsignedCase.make(4294967295, divisor: 1, quotient: 4294967295, remainder: 0))
+	cases.push(UnsignedCase.make(4294967295, divisor: 2147483648, quotient: 1, remainder: 2147483647))
+	cases.push(UnsignedCase.make(4294967295, divisor: 4294967295, quotient: 1, remainder: 0))
+	cases.push(UnsignedCase.make(4294967295, divisor: 4294967296, quotient: 0, remainder: 4294967295))
+	cases.push(UnsignedCase.make(4294967296, divisor: 1, quotient: 4294967296, remainder: 0))
+	cases.push(UnsignedCase.make(4294967296, divisor: 7, quotient: 613566756, remainder: 4))
+	cases.push(UnsignedCase.make(4294967296, divisor: 4294967295, quotient: 1, remainder: 1))
+	cases.push(UnsignedCase.make(4294967296, divisor: 4294967296, quotient: 1, remainder: 0))
+	cases.push(UnsignedCase.make(3, divisor: 4294967298, quotient: 0, remainder: 3))
+	cases.push(UnsignedCase.make(9223372036854775808, divisor: 4294967296, quotient: 2147483648, remainder: 0))
+	cases.push(UnsignedCase.make(u64.max, divisor: 1, quotient: u64.max, remainder: 0))
+	cases.push(UnsignedCase.make(u64.max, divisor: 4294967295, quotient: 4294967297, remainder: 0))
+	cases.push(UnsignedCase.make(u64.max, divisor: 9223372036854775808, quotient: 1, remainder: 9223372036854775807))
+	cases.push(UnsignedCase.make(1, divisor: u64.max, quotient: 0, remainder: 1))
+	return cases
+end 'unsignedCases'
+
+// signedCases have a divisor above 0, but for i64.min over itself.
+function signedCases() returns SignedCases
+	var cases = SignedCases.create(0)
+	cases.push(SignedCase.make(0, divisor: 1, quotient: 0, remainder: 0))
+	cases.push(SignedCase.make(7, divisor: 2, quotient: 3, remainder: 1))
+	cases.push(SignedCase.make(-7, divisor: 2, quotient: -3, remainder: -1))
+	cases.push(SignedCase.make(2147483647, divisor: 2147483647, quotient: 1, remainder: 0))
+	cases.push(SignedCase.make(-2147483648, divisor: 1, quotient: -2147483648, remainder: 0))
+	cases.push(SignedCase.make(-2147483648, divisor: 2147483647, quotient: -1, remainder: -1))
+	cases.push(SignedCase.make(-2147483648, divisor: 2147483648, quotient: -1, remainder: 0))
+	cases.push(SignedCase.make(2147483648, divisor: 2147483647, quotient: 1, remainder: 1))
+	cases.push(SignedCase.make(4294967295, divisor: 2, quotient: 2147483647, remainder: 1))
+	cases.push(SignedCase.make(4294967296, divisor: 7, quotient: 613566756, remainder: 4))
+	cases.push(SignedCase.make(3, divisor: 4294967298, quotient: 0, remainder: 3))
+	cases.push(SignedCase.make(i64.min, divisor: 1, quotient: i64.min, remainder: 0))
+	cases.push(SignedCase.make(i64.min, divisor: i64.min, quotient: 1, remainder: 0))
+	cases.push(SignedCase.make(i64.max, divisor: 2, quotient: 4611686018427387903, remainder: 1))
+	return cases
+end 'signedCases'
+
+// negativeCases are divisions by a divisor below 0 whose dividend is not i64.min.
+function negativeCases() returns SignedCases
+	var cases = SignedCases.create(0)
+	cases.push(SignedCase.make(-2147483648, divisor: -1, quotient: 2147483648, remainder: 0))
+	cases.push(SignedCase.make(-2147483647, divisor: -1, quotient: 2147483647, remainder: 0))
+	cases.push(SignedCase.make(2147483647, divisor: -1, quotient: -2147483647, remainder: 0))
+	cases.push(SignedCase.make(-9223372036854775807, divisor: -1, quotient: 9223372036854775807, remainder: 0))
+	cases.push(SignedCase.make(0, divisor: -1, quotient: 0, remainder: 0))
+	cases.push(SignedCase.make(7, divisor: -2, quotient: -3, remainder: 1))
+	cases.push(SignedCase.make(-7, divisor: -2, quotient: 3, remainder: -1))
+	cases.push(SignedCase.make(-2147483648, divisor: -2, quotient: 1073741824, remainder: 0))
+	cases.push(SignedCase.make(-2147483648, divisor: -2147483648, quotient: 1, remainder: 0))
+	cases.push(SignedCase.make(2147483647, divisor: -2147483648, quotient: 0, remainder: 2147483647))
+	cases.push(SignedCase.make(-2147483649, divisor: -2147483648, quotient: 1, remainder: -1))
+	cases.push(SignedCase.make(-2147483649, divisor: -1, quotient: 2147483649, remainder: 0))
+	cases.push(SignedCase.make(2147483648, divisor: -2147483648, quotient: -1, remainder: 0))
+	cases.push(SignedCase.make(-2147483648, divisor: -2147483649, quotient: 0, remainder: -2147483648))
+	cases.push(SignedCase.make(4294967295, divisor: -4294967296, quotient: 0, remainder: 4294967295))
+	cases.push(SignedCase.make(i64.max, divisor: i64.min, quotient: 0, remainder: i64.max))
+	return cases
+end 'negativeCases'
+
+function main() returns ExitCode
+	let found = cpuFeatures()
+	checkBothKinds()
+	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: found)
+	return 0
+end 'main'
+
+function checkBothKinds()
+	let whole = unsignedCases()
+	let signed = signedCases()
+	let negative = negativeCases()
+	for slowly in [false, true] 'processors'
+		let features = cpuDividesWideSlowly if slowly else 0
+		__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: features)
+		checkUnsigned(whole)
+		checkSigned(signed)
+		checkSigned(negative)
+		checkOverflow([i64.min] as SignedWords, divisor: -1)
+		checkNeverOverflowing(negative)
+		write(standardOutputStream, text: "a processor that divides 64 bits {"slowly" if slowly else "as fast"}\n")
+	end 'processors'
+end 'checkBothKinds'
+
+typealias SignedWords = Array with SignedWord
+
+function checkUnsigned(cases UnsignedCases)
+	for one in cases 'cases'
+		let quotient = one.dividend / (one.divisor as WholeWord)
+		let remainder = one.dividend mod (one.divisor as WholeWord)
+		if quotient != one.quotient or remainder != one.remainder then panic("{one.dividend} over {one.divisor} is {quotient} and {remainder}")
+	end 'cases'
+end 'checkUnsigned'
+
+function checkSigned(cases SignedCases)
+	for one in cases 'cases'
+		let quotient = try one.dividend / one.divisor otherwise panic("{one.dividend} over {one.divisor} fails")
+		let remainder = try one.dividend mod one.divisor otherwise panic("{one.dividend} mod {one.divisor} fails")
+		if quotient != one.quotient or remainder != one.remainder then panic("{one.dividend} over {one.divisor} is {quotient} and {remainder}")
+	end 'cases'
+end 'checkSigned'
+
+function checkOverflow(dividends SignedWords, divisor SignedWord)
+	for dividend in dividends 'dividends'
+		let quotient = try dividend / divisor otherwise continue
+		panic("{dividend} over {divisor} is {quotient}")
+	end 'dividends'
+end 'checkOverflow'
+
+function checkNeverOverflowing(cases SignedCases)
+	for one in cases 'cases'
+		let dividend = try one.dividend as AboveLeast otherwise panic("the least word is no dividend here")
+		let divisor = try one.divisor as BelowZero otherwise panic("a divisor that is not below 0")
+		let quotient = (dividend as SignedWord) / (divisor as SignedWord)
+		let remainder = (dividend as SignedWord) mod (divisor as SignedWord)
+		if quotient != one.quotient or remainder != one.remainder then panic("{one.dividend} over {one.divisor} is {quotient} and {remainder}")
+	end 'cases'
+end 'checkNeverOverflowing'

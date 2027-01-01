@@ -1,18 +1,6 @@
 // The expressions. A module-level constant is checked outside any function, where no call is made and no local is
 // declared, so the same expressions serve a constant, a field's default and the body of a function.
 
-function isLogicalOp(op String) returns bool
-	return op == "and" or op == "or" or op == "xor"
-end 'isLogicalOp'
-
-function isShift(op String) returns bool
-	return op == "shl" or op == "shr"
-end 'isShift'
-
-function isDivision(op String) returns bool
-	return op == "/" or op == "mod"
-end 'isDivision'
-
 function kindOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeKind
 	return ast.typeKind(ms.types, reads: p.types, t: t)
 end 'kindOfType'
@@ -567,7 +555,7 @@ function foldOp(c Checker, off diag.U32, rightOff diag.U32, op String, a ast.I12
 		r = a.sub(b)
 	end 'sub' else if op == "*" 'mul'
 		r = ast.mulWide(a, b: b)
-	end 'mul' else if isDivision(op) 'div'
+	end 'mul' else if ast.isDivisionOp(op) 'div'
 		if b.isZero() 'zero'
 			checkFail(c.modID, off: off, code: diag.errDivisionByZero, msg: diag.divisionByProvableZero(op), errs: errs)
 			throw Reported.refused
@@ -583,7 +571,7 @@ function foldOp(c Checker, off diag.U32, rightOff diag.U32, op String, a ast.I12
 		r = ast.bitwise(ast.BitsOp.bitOr, a: a, b: b)
 	end 'or' else if op == "xor" 'xor'
 		r = ast.bitwise(ast.BitsOp.bitXor, a: a, b: b)
-	end 'xor' else if isShift(op) 'shift'
+	end 'xor' else if ast.isShiftOp(op) 'shift'
 		if b.isNeg() 'negative'
 			checkFail(c.modID, off: rightOff, code: diag.errShiftCountNegative, msg: diag.shiftCountNegative(b.toString()), errs: errs)
 			throw Reported.refused
@@ -680,14 +668,14 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if refusesOperandBrands(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs) then return ast.failedType
 	if ast.isAnyFloat(ms.types, reads: p.types, t: l) or ast.isAnyFloat(ms.types, reads: p.types, t: r) 'floats'
 		if ast.isComparisonOp(op) then return checkFloatComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
-		if ast.isArithmetic(op) or isLogicalOp(op) 'arithmetic'
+		if ast.isArithmetic(op) or ast.isLogicalOp(op) 'arithmetic'
 			return checkFloatOp(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
 		end 'arithmetic'
 	end 'floats'
-	if ast.isArithmetic(op) or (isLogicalOp(op) and ast.isIntType(ms.types, reads: p.types, t: l)) 'integers'
+	if ast.isArithmetic(op) or (ast.isLogicalOp(op) and ast.isIntType(ms.types, reads: p.types, t: l)) 'integers'
 		return checkIntegerOp(c, p: p, ms: ms, e: e, op: op, l: l, r: r, want: want, errs: errs)
 	end 'integers'
-	if isLogicalOp(op) 'logical'
+	if ast.isLogicalOp(op) 'logical'
 		if l != p.builtins.boolTy or r != p.builtins.boolTy 'notBool'
 			return refuseOperands(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
 		end 'notBool'
@@ -787,7 +775,7 @@ end 'textRead'
 // same enum but for == and !=, which ask which case a value is and compare the cases, as a match does, or in an arithmetic
 // with a value of another enum that has a number behind it (`Row.y * Col.COUNT + col`).
 function readsNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, other ast.TypeID, op String) returns bool
-	if not ast.isArithmetic(op) and not ast.isComparisonOp(op) and not isLogicalOp(op) then return false
+	if not ast.isArithmetic(op) and not ast.isComparisonOp(op) and not ast.isLogicalOp(op) then return false
 	if not enumNumber(p, ms: ms, t: t).isNumber() then return false
 	if ast.typeKind(ms.types, reads: p.types, t: other) == ast.TypeKind.enumTy 'enums'
 		if ast.sameType(ms.types, reads: p.types, a: t, b: other) then return op != "==" and op != "!="
@@ -897,7 +885,7 @@ end 'caseOwner'
 // isWordOp is whether an operator works on the bits of its operands, which must then be two bools or two integers. A shift is
 // not one: as maxon's (wordOperator), it takes two numbers, so a bool beside it is a non-numeric operand.
 function isWordOp(op String) returns bool
-	return isLogicalOp(op)
+	return ast.isLogicalOp(op)
 end 'isWordOp'
 
 // refuseOperands reports operands, of the types l and r, that the operator e has no meaning for, in the words maxon gives each
@@ -968,10 +956,10 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		setOperand(c, node: e, operand: p.builtins.anon64Ty)
 		return foldedType(c, p: p, ms: ms, off: off, rightOff: exprOffset(c, p: p, ms: ms, node: ast.binaryExprR(ms.tree(), id: e)), op: op, l: l, r: r, errs: errs)
 	end 'folded'
-	if isDivision(op) and rConst and heldLo(ms.types, reads: p.types, t: r).isZero() 'byZero'
+	if ast.isDivisionOp(op) and rConst and heldLo(ms.types, reads: p.types, t: r).isZero() 'byZero'
 		return failWith(diag.siteError(diag.errDivisionByZero, message: diag.divisionByProvableZero(op), module: c.modID, offset: off), errs: errs)
 	end 'byZero'
-	if isShift(op) 'shift'
+	if ast.isShiftOp(op) 'shift'
 		var shifted = l
 		if lConst 'constLeft'
 			if not literalIsSigned(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l, errs: errs) then return ast.failedType
@@ -990,7 +978,7 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			end 'fits'
 		end 'bounded'
 	end 'masked'
-	if isLogicalOp(op) and (anonymousInt(p, ms: ms, t: l) and anonymousInt(p, ms: ms, t: r)) 'anonymousBitwise'
+	if ast.isLogicalOp(op) and (anonymousInt(p, ms: ms, t: l) and anonymousInt(p, ms: ms, t: r)) 'anonymousBitwise'
 		// With no alias to keep, the result is the span its operands' bits give, as any other operator's is.
 		return exactWordResult(c, p: p, ms: ms, off: off, e: e, op: op, l: l, r: r, wordRight: r, errs: errs)
 	end 'anonymousBitwise'
@@ -999,7 +987,7 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		// the operands' bits give (`b xor -1` of an `int(0 to 100)` is negative).
 		return exactWordResult(c, p: p, ms: ms, off: off, e: e, op: op, l: l, r: r, wordRight: r, errs: errs)
 	end 'unnamed'
-	if isLogicalOp(op) 'bitwise'
+	if ast.isLogicalOp(op) 'bitwise'
 		let t = unifyInts(c, p: p, ms: ms, off: off, clash: Clash.operator(op.clone()), l: l, r: r, errs: errs)
 		if t != ast.failedType then setOperand(c, node: e, operand: t)
 		return t

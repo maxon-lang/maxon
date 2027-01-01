@@ -1,0 +1,53 @@
+// Which x64 processors divide 64 bits much slower than 32 (dividesWideSlowly, from cpuid's vendor in leaf 0's ebx and
+// signature in leaf 1's eax): Intel's of family 6 whose model is below Cannon Lake's or is one of the later ones that keep
+// the slow divider, neither Goldmont, and no other vendor's. The start's probe stores this processor's answer in the word of
+// its features (cpuDividesWideSlowly).
+// unsupported-targets: arm64-macos, arm64-linux, wasm32-wasi
+//> the processors divide as listed
+//> the word says what this processor's cpuid gives
+
+// Leaf 0's ebx: "Genu", "Auth" and Zhaoxin's "  Sh".
+let testIntel = 0x756E6547 as Count
+
+let testAmd = 0x68747541 as Count
+
+let testZhaoxin = 0x68532020 as Count
+
+function main() returns ExitCode
+	testDivides("Haswell", vendor: testIntel, signature: 0x000306C3, slowly: true)
+	testDivides("Skylake", vendor: testIntel, signature: 0x000506E3, slowly: true)
+	testDivides("Knights Landing", vendor: testIntel, signature: 0x00050671, slowly: true)
+	testDivides("the model below Cannon Lake's", vendor: testIntel, signature: 0x00060650, slowly: true)
+	testDivides("Cannon Lake", vendor: testIntel, signature: 0x00060663, slowly: false)
+	testDivides("Lightning Mountain", vendor: testIntel, signature: 0x00070650, slowly: true)
+	testDivides("Ice Lake", vendor: testIntel, signature: 0x000706E5, slowly: false)
+	testDivides("Kaby Lake mobile", vendor: testIntel, signature: 0x000806EA, slowly: true)
+	testDivides("Coffee Lake", vendor: testIntel, signature: 0x000906EA, slowly: true)
+	testDivides("Comet Lake", vendor: testIntel, signature: 0x000A0655, slowly: true)
+	testDivides("Comet Lake mobile", vendor: testIntel, signature: 0x000A0660, slowly: true)
+	testDivides("Goldmont", vendor: testIntel, signature: 0x000506C9, slowly: false)
+	testDivides("Goldmont of a server", vendor: testIntel, signature: 0x000506F1, slowly: false)
+	testDivides("an Intel of family 15", vendor: testIntel, signature: 0x00030FC3, slowly: false)
+	testDivides("an AMD of family 6", vendor: testAmd, signature: 0x00000662, slowly: false)
+	testDivides("an AMD of family 25", vendor: testAmd, signature: 0x00A60F12, slowly: false)
+	testDivides("a Zhaoxin", vendor: testZhaoxin, signature: 0x000307B0, slowly: false)
+	testDivides("a zero word", vendor: 0, signature: 0, slowly: false)
+	testWrite("the processors divide as listed\n")
+	let vendor = __Raw.cpuid(0, subleaf: 0, register: 1)
+	let signature = __Raw.cpuid(1, subleaf: 0, register: 0)
+	let stored = (cpuFeatures() and cpuDividesWideSlowly) != 0
+	if stored == dividesWideSlowly(vendor, signature: signature) 'agrees'
+		testWrite("the word says what this processor's cpuid gives\n")
+	end 'agrees' else 'differs'
+		testWrite("the word differs from what this processor's cpuid gives\n")
+	end 'differs'
+	return 0
+end 'main'
+
+function testDivides(name String, vendor Count, signature Count, slowly bool)
+	if dividesWideSlowly(vendor, signature: signature) != slowly then panic("{name} is judged the other way")
+end 'testDivides'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

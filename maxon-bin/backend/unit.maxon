@@ -55,8 +55,9 @@ end 'Label'
 
 typealias LabelList = Array with Label
 
-// FixupKind is what a field that the link or a label fills in holds: on x64 a 32-bit offset from the field's end to
-// the target (rel32), in a branch, a call or a rip-relative operand; on arm64 a field of the instruction word at the
+// FixupKind is what a field that the link or a label fills in holds: on x64 a 32-bit offset to the target from the end of
+// its instruction, which is the field's end in a branch, a call or a rip-relative operand (rel32), and one byte past it
+// where an immediate byte follows the field (rel32BeforeByte); on arm64 a field of the instruction word at the
 // fixup, which holds the distance from the instruction in words, of b and bl (branch26) or of b.cond, cbz and cbnz
 // (branch19), the distance in pages of adrp (page21), or the low 12 bits of the target's address, as they are for an
 // add (pageOffset12), in words for the load or the store of a word (pageOffset12Word), in 4 bytes for the load of a
@@ -65,6 +66,7 @@ typealias LabelList = Array with Label
 // negated place of the table's start in until the label is bound (tableOffset).
 export enum FixupKind
 	rel32
+	rel32BeforeByte
 	branch26
 	branch19
 	page21
@@ -401,13 +403,14 @@ function patchLabelField(mutates code ByteArray, kind FixupKind, at Count, targe
 		branch19 then arm64PatchBranch(code, kind: kind, at: at, distance: distanceOf(at, target: target))
 		adr21 then arm64PatchAdr(code, at: at, distance: distanceOf(at, target: target))
 		tableOffset then patchTableOffset(code, at: at, target: target)
+		rel32BeforeByte or
 		page21 or
 		pageOffset12 or
 		pageOffset12Word or
 		pageOffset12Single or
 		pageOffset12Vector or
 		wasmIndex or
-		wasmAddress then panic("backend: a label of the code is the target of an address's page or its low bits, which only the link fills in")
+		wasmAddress then panic("backend: a label of the code is the target of a fixup of kind {kind.name}, which only the link fills in")
 	end 'kind'
 end 'patchLabelField'
 
