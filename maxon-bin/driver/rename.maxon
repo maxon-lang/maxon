@@ -83,16 +83,9 @@ type Cut
 	end 'make'
 end 'Cut'
 
-// indexOfText is where needle first stands in text from the byte from on.
-function indexOfText(text String, needle String, from Count) returns Count throws Miss
-	for at in from upto text.byteLength() 'scan'
-		if matchesAt(text, at: at, needle: needle) then return at
-	end 'scan'
-	throw Miss.notFound
-end 'indexOfText'
-
 function cutText(text String, separator String) returns Cut throws Miss
-	let at = try indexOfText(text, needle: separator, from: 0)
+	let found = try text.findFirst(separator) otherwise throw Miss.notFound
+	let at = found.bytePos() as Count
 	let tailStart = try at + separator.byteLength() otherwise panic("rename: a rule longer than memory")
 	return Cut.make(text.sliceBytes(0, endPos: at).clone(), tail: text.sliceBytes(tailStart, endPos: text.byteLength()).clone())
 end 'cutText'
@@ -426,7 +419,7 @@ end 'trimSpan'
 // splitArgs are the spans of the comma-separated arguments in src from begin until until.
 function splitArgs(src String, begin Count, until Count) returns SpanList
 	var out = SpanList.create(0)
-	if trimSpace(src.sliceBytes(begin, endPos: until)) == "" then return out
+	if table.blankTrimmed(src.sliceBytes(begin, endPos: until), fromStart: true, fromEnd: true) == "" then return out
 	var from = begin
 	var at = begin
 	while at < until 'scan'
@@ -1042,8 +1035,8 @@ function splitCases(text String) returns SpanList
 	var at = 0 as Count
 	while at < text.byteLength() 'lines'
 		if matchesAt(text, at: at, needle: caseMarker) then starts.push(at)
-		let next = try indexOfText(text, needle: "\n", from: at) otherwise break 'lines'
-		at = table.successor(next)
+		let next = try text.sliceBytes(at, endPos: text.byteLength()).findFirst("\n") otherwise break 'lines'
+		at = table.successor(try at + next.bytePos() otherwise panic("rename: a line past memory"))
 	end 'lines'
 	var cases = SpanList.create(0)
 	if starts.count() == 0 'whole'
@@ -1138,7 +1131,7 @@ function renameCaseName(path String, text String, piece ArgSpan) returns String
 	while stop < piece.until and text.byteAt(stop) != newlineByte 'line'
 		stop = table.successor(stop)
 	end 'line'
-	return "{path}: {trimSpace(text.sliceBytes(start, endPos: stop))}"
+	return "{path}: {table.blankTrimmed(text.sliceBytes(start, endPos: stop), fromStart: true, fromEnd: true)}"
 end 'renameCaseName'
 
 // RenameWalk is rename as a walk: a unit is a program, or a case of a file of cases. The edits of each are kept in renamer and
@@ -1309,7 +1302,7 @@ function readRuleFile(path String, mutates ruleTexts ast.StringList) returns boo
 	end 'unreadable'
 	let lines = text.split(newlineText)
 	for i in 0 upto lines.count() 'lines'
-		let line = trimSpace(lines.get(i))
+		let line = table.blankTrimmed(lines.get(i), fromStart: true, fromEnd: true)
 		if line != "" then ruleTexts.push(line.clone())
 	end 'lines'
 	return true

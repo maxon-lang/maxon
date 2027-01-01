@@ -79,7 +79,7 @@ type TcpSending
 	// next takes the bytes of the next segment, and throws where none waits or the peer has no room.
 	function next(mutates self) returns ByteArray throws Miss
 		let room = try limit - sent otherwise panic("model: a socket sent more than its peer has room for")
-		let count = smaller(smaller(room, b: waitingBytes), b: segmentBytes)
+		let count = min(min(room, waitingBytes), segmentBytes)
 		if count == 0 then throw Miss.notFound
 		var bytes = ByteArray.create(0)
 		while bytes.count() < count and not waiting.isEmpty() 'chunks'
@@ -413,7 +413,7 @@ type TcpSocket implements FileObject
 		if state != TcpState.joined then return 0
 		let hadEnd = sending.peerHasEnd()
 		sending.acknowledged = arrived
-		sending.limit = larger(sending.limit, b: limit)
+		sending.limit = max(sending.limit, limit)
 		self.pumps()
 		if self.finishes() or (sending.peerHasEnd() and not hadEnd) then return reportableEvents()
 		if not lacksRoom or ended.has(sendingEnded) or not sending.isWritable() then return 0
@@ -511,7 +511,7 @@ type TcpSocket implements FileObject
 		var moved = 0 as Count
 		var faulted = false
 		while moved < request.bytes and sending.held() < sending.buffer 'pieces'
-			let count = smaller(ir.wrapSub(request.bytes, b: moved), b: tcpPieceBytes)
+			let count = min(ir.wrapSub(request.bytes, b: moved), tcpPieceBytes)
 			let bytes = try request.bytesFrom(memory, at: moved, count: count) otherwise 'fault'
 				faulted = true
 				break 'pieces'

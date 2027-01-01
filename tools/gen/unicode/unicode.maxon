@@ -96,7 +96,7 @@ export union Problem implements Error
 			notCodePoints(file, line, text) gives "{file}:{line}: {output.quoted(text)} is no code point or range of them"
 			unknownCategory(file, line, name) gives "{file}:{line}: unknown category {output.quoted(name)}"
 			unknownScript(name) gives "{ucdDir}{valueAliasesFile} names no script {output.quoted(name)}"
-			hangul(codePoint) gives "U+{hex4(codePoint)} is not the Hangul syllable class that its position gives"
+			hangul(codePoint) gives "U+{codePoint:04X} is not the Hangul syllable class that its position gives"
 			categoryTooWide gives "a category is not one character of the BMP table"
 			suppTooWide(digits) gives "a supplementary entry does not fit {digits} digits"
 			noRows(kind) gives "{tablePath} has no {kind} row"
@@ -145,14 +145,6 @@ type Table
 		end 'classes'
 		throw Miss.notFound
 	end 'classOf'
-
-	// categoryOf is the number of a General_Category value, a miss for a value of no category.
-	function categoryOf(name String) returns Count throws Miss
-		for (i, c) in categories.enumerated() 'categories'
-			if c == name then return i as Count
-		end 'categories'
-		throw Miss.notFound
-	end 'categoryOf'
 end 'Table'
 
 // run is every output of the repository at root: the grapheme table's files, then the category tables'.
@@ -401,8 +393,8 @@ function ucdText(root String, table Table) returns String throws Problem
 	let path = "{ucdDir}{generalCategoryFile}"
 	var category = ByteArray.create(codePointCount)
 	for d in try dataFile(root, path: path) 'lines'
-		let n = try table.categoryOf(d.value) otherwise throw Problem.unknownCategory(path.clone(), line: d.line, name: d.value.clone())
-		try fillLine(category, path: path, d: d, v: n)
+		let n = try table.categories.findFirst(d.value) otherwise throw Problem.unknownCategory(path.clone(), line: d.line, name: d.value.clone())
+		try fillLine(category, path: path, d: d, v: n as Count)
 	end 'lines'
 	if digit(try table.categories.count() - 1 otherwise panic("unicode: a table of no categories")) as Count >= digitEscape then throw Problem.categoryTooWide
 	var bmp = ByteArray.create(0)
@@ -436,8 +428,3 @@ function ucdText(root String, table Table) returns String throws Problem
 	b = "{b}// strUcdSuppTable is maxon's ucd_supp.bin: the ranges of code points of one assigned category above the BMP, in order.\n"
 	return "{b}let strUcdSuppTable = \"{String.from(supp)}\"\n"
 end 'ucdText'
-
-// hex4 is a code point in upper-case hexadecimal of at least four digits, as Go's %04X.
-function hex4(v Count) returns String
-	return "{v:04X}"
-end 'hex4'

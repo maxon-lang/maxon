@@ -124,8 +124,8 @@ function tracedCalls(lines StringArray, after Count) returns ast.StringList
 		end 'header'
 		if not traced then continue 'lines'
 		// The calls follow the thread's name, which holds its address.
-		let named = try driver.findText(line, needle: ": ") otherwise continue 'lines'
-		for word in line.sliceBytes(named, endPos: line.byteLength()).split(driver.spaceText) 'words'
+		let named = try line.findFirst(": ") otherwise continue 'lines'
+		for word in line.sliceBytes(named.bytePos() as Count, endPos: line.byteLength()).split(driver.spaceText) 'words'
 			// A call that is only likely has a mark behind it, which is no part of where it is.
 			if word.startsWith(callStart) then calls.push((try word.cutSuffix(likelyCallMark) otherwise word.clone()).clone())
 		end 'words'
@@ -198,7 +198,8 @@ end 'panicAtSecondProbe'
 
 // panicIdentity is the identity of a panic line without its opening, the line numbered at of lines, before its calls.
 function panicIdentity(located String, lines StringArray, at Count) returns String
-	let placed = try driver.findText(located, needle: ": ") otherwise return "{panicAtStart}{located}"
+	let found = try located.findFirst(": ") otherwise return "{panicAtStart}{located}"
+	let placed = found.bytePos() as Count
 	let start = try placed + 2 otherwise panic("fuzz: a line longer than memory")
 	let message = withoutNamesAndNumbers(located.sliceBytes(start, endPos: located.byteLength()).clone())
 	let said = "{panicAtStart}{located.sliceBytes(0, endPos: placed)}: {message}"
@@ -215,8 +216,8 @@ function brokenRule(line String) returns String
 	var rule = table.blankTrimmed(line, fromStart: true, fromEnd: true).clone()
 	var named = true
 	while named 'functions'
-		let colon = try driver.findText(rule, needle: ": ") otherwise break 'functions'
-		let start = try colon + 2 otherwise panic("fuzz: a line longer than memory")
+		let colon = try rule.findFirst(": ") otherwise break 'functions'
+		let start = try colon.bytePos() + 2 otherwise panic("fuzz: a line longer than memory")
 		rule = rule.sliceBytes(start, endPos: rule.byteLength()).clone()
 		named = rule.startsWith(ruleFunctionStart)
 	end 'functions'
@@ -227,8 +228,8 @@ end 'brokenRule'
 // failed; an overflow of the stack has staged in place of calls.
 function faultIdentity(opening String, said String, consumes calls String, staged String) returns String
 	var words = said.clone()
-	if let address = try driver.findText(said, needle: driver.faultAddressMarker) 'addressed'
-		words = said.sliceBytes(0, endPos: address).clone()
+	if let address = try said.findFirst(driver.faultAddressMarker) 'addressed'
+		words = said.sliceBytes(0, endPos: address.bytePos() as Count).clone()
 	end 'addressed'
 	// Which of the calls of a recursion is past the stack's end is chance.
 	if words == target.Fault.stackOverflow.words() then return "{words}{staged}"

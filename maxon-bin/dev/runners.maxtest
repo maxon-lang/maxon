@@ -853,8 +853,8 @@ end 'interpretedFailure'
 
 // printedOf is what the failed interpreted run printed, from its detail.
 function printedOf(result TestResult) returns String
-	let at = try driver.findText(result.detail, needle: actualMarker) otherwise panic("runners: the failure names no actual output: {result.detail}")
-	return result.detail.sliceBytes(try at + actualMarker.byteLength() otherwise panic("runners: a detail past a word"), endPos: result.detail.byteLength()).clone()
+	let at = try result.detail.findFirst(actualMarker) otherwise panic("runners: the failure names no actual output: {result.detail}")
+	return result.detail.sliceBytes(try at.bytePos() + actualMarker.byteLength() otherwise panic("runners: a detail past a word"), endPos: result.detail.byteLength()).clone()
 end 'printedOf'
 
 // Check the entire note before replaying its words. A quoted path need not be a single space-delimited word.
@@ -953,9 +953,10 @@ end 'compilerStdout'
 function rerunNoteIn(stdout String) returns String
 	for line in stdout.split("\n") 'lines'
 		if not line.contains(rerunMarker) then continue 'lines'
-		let start = try driver.findText(line, needle: " (") otherwise panic("runners: a line that names a rerun has no ` (` before it: {line}")
-		let finish = try ((try driver.findText(line, needle: "): ") otherwise panic("runners: a line that names a rerun has no `): ` after it: {line}")) + 1) otherwise panic("runners: a note past a word")
-		return line.sliceBytes(start, endPos: finish).clone()
+		let start = try line.findFirst(" (") otherwise panic("runners: a line that names a rerun has no ` (` before it: {line}")
+		let closing = try line.findFirst("): ") otherwise panic("runners: a line that names a rerun has no `): ` after it: {line}")
+		let finish = try closing.bytePos() + 1 otherwise panic("runners: a note past a word")
+		return line.sliceBytes(start.bytePos() as Count, endPos: finish).clone()
 	end 'lines'
 	panic("runners: no line names a rerun:\n{stdout}")
 end 'rerunNoteIn'
@@ -1353,7 +1354,7 @@ test 'the report of a failed program keeps the beginning of a stream, where a pa
 	end 'wanted'
 	if long.contains("  at frame 250\n") then panic("runners: the report of a long stream is not cut: {long}")
 	let short = deepReport(message, frames: 30)
-	if driver.streamsNote("", stderr: short) != "; stderr: {driver.trimSpace(short)}" then panic("runners: the report of a short stream is cut: {driver.streamsNote("", stderr: short)}")
+	if driver.streamsNote("", stderr: short) != "; stderr: {table.blankTrimmed(short, fromStart: true, fromEnd: true)}" then panic("runners: the report of a short stream is cut: {driver.streamsNote("", stderr: short)}")
 	let dumped = driver.streamsNote("", stderr: "{deepReport(message, frames: 500)}{driver.dumpFirstLine}{deepReport("state", frames: 500)}")
 	for wanted in ["; stderr: {message}\n", "\n{driver.dumpFirstLine}state\n  at frame 0\n", "\n  at frame 250\n"] 'dumped'
 		if not dumped.contains(wanted) then panic("runners: the report of a stream that ends with a dump holds no `{wanted}`: {dumped}")

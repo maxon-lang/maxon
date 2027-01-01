@@ -229,7 +229,7 @@ end 'isFenceKind'
 
 function fenceKindOf(base String) returns FenceKind throws Miss
 	for kind in FenceKind.allCases 'kinds'
-		if lowerText(kind.name()) == base then return kind
+		if kind.name().toLower() == base then return kind
 	end 'kinds'
 	throw Miss.notFound
 end 'fenceKindOf'
@@ -580,7 +580,7 @@ function checkResultFence(test SpecTest, block FencedBlock) throws SpecFault
 	let target = fenceTarget(block.tag)
 	if not target.isEmpty() and not ast.hasTargetNamed(target) then throw SpecFault.refused(block.line, reason: "the block ```{block.tag} names no target of the compiler: {ast.targetRoster()}")
 	for fence in test.fences 'fences'
-		if lowerText(fence.name) == lowerText(block.tag) then throw SpecFault.refused(block.line, reason: "a second ```{block.tag} block: a case holds one")
+		if fence.name.toLower() == block.tag.toLower() then throw SpecFault.refused(block.line, reason: "a second ```{block.tag} block: a case holds one")
 	end 'fences'
 end 'checkResultFence'
 
@@ -676,7 +676,7 @@ end 'onlyValueFault'
 function targetList(list String) returns ast.StringList
 	var names = ast.StringList.create(0)
 	for name in list.split(",") 'names'
-		let trimmed = trimSpace(name)
+		let trimmed = table.blankTrimmed(name, fromStart: true, fromEnd: true)
 		if not trimmed.isEmpty() then names.push(trimmed.clone())
 	end 'names'
 	return names
@@ -1013,13 +1013,13 @@ end 'isStdinAnchor'
 
 // fenceBase is the name of a result fence without its target, in small letters; fenceTarget is the target or nothing.
 export function fenceBase(name String) returns String
-	let split = try findText(name, needle: targetSeparator) otherwise return lowerText(name)
-	return lowerText(name.sliceBytes(0, endPos: split))
+	let split = try name.findFirst(targetSeparator) otherwise return name.toLower()
+	return name.sliceBytes(0, endPos: split.bytePos() as Count).toLower()
 end 'fenceBase'
 
 export function fenceTarget(name String) returns borrowed String
-	let split = try findText(name, needle: targetSeparator) otherwise return name.sliceBytes(0, endPos: 0)
-	return name.sliceBytes(offsetBy(split, by: 1), endPos: name.byteLength())
+	let split = try name.findFirst(targetSeparator) otherwise return name.sliceBytes(0, endPos: 0)
+	return name.sliceBytes(offsetBy(split.bytePos() as Count, by: 1), endPos: name.byteLength())
 end 'fenceTarget'
 
 // targetSkip throws why the test does not run for a target: its directive excludes the target, or its source names a type of the
@@ -1106,8 +1106,8 @@ end 'SourceSection'
 // sectionOf is the section of the block that is the text from start until finish, trimmed.
 function sectionOf(kind SectionKind, name String, source String, start Count, finish Count, lineOffset Count) returns SourceSection
 	let raw = source.sliceBytes(start, endPos: finish)
-	let leading = try raw.byteLength() - trimLeft(raw).byteLength() otherwise panic("spec: a section longer once trimmed")
-	return SourceSection.make(kind, name: name.clone(), text: trimSpace(raw).clone(), start: offsetBy(start, by: leading), lineOffset: lineOffset)
+	let leading = try raw.byteLength() - table.blankTrimmed(raw, fromStart: true, fromEnd: false).byteLength() otherwise panic("spec: a section longer once trimmed")
+	return SourceSection.make(kind, name: name.clone(), text: table.blankTrimmed(raw, fromStart: true, fromEnd: true).clone(), start: offsetBy(start, by: leading), lineOffset: lineOffset)
 end 'sectionOf'
 
 export typealias SourceSections = Array with SourceSection
@@ -1154,7 +1154,7 @@ export function markedSections(source String) returns SourceSections
 			end 'flush'
 			haveMarker = true
 			kind = marked
-			name = trimSpace(source.sliceBytes(offsetBy(at, by: markerPrefix(kind).byteLength()), endPos: lineEnd)).clone()
+			name = table.blankTrimmed(source.sliceBytes(offsetBy(at, by: markerPrefix(kind).byteLength()), endPos: lineEnd), fromStart: true, fromEnd: true).clone()
 			bodyStart = offsetBy(lineEnd, by: 1)
 			offset = offsetBy(line, by: 2)
 		end 'marker'
@@ -1162,7 +1162,7 @@ export function markedSections(source String) returns SourceSections
 		at = offsetBy(lineEnd, by: 1)
 	end 'lines'
 	if haveMarker 'last'
-		sections.push(sectionOf(kind, name: name, source: source, start: backend.minCount(bodyStart, b: n), finish: n, lineOffset: offset))
+		sections.push(sectionOf(kind, name: name, source: source, start: min(bodyStart, n), finish: n, lineOffset: offset))
 	end 'last'
 	return sections
 end 'markedSections'
@@ -1238,7 +1238,7 @@ end 'withoutProject'
 
 // endsNamedPath is whether c ends a path that a message names.
 function endsNamedPath(c Byte) returns bool
-	return c == apostropheByte or c == quoteByte or isSpaceByte(c)
+	return c == apostropheByte or c == quoteByte or table.isBlankByte(c)
 end 'endsNamedPath'
 
 // projectPrefix begins the path of each file of a multi-file test.
@@ -1361,7 +1361,7 @@ end 'unqualifiedHas'
 
 // blockText is the text of a result block, trimmed.
 export function blockText(text String, fence SpecFence) returns String
-	return trimSpace(text.sliceBytes(fence.start, endPos: fence.finish)).clone()
+	return table.blankTrimmed(text.sliceBytes(fence.start, endPos: fence.finish), fromStart: true, fromEnd: true).clone()
 end 'blockText'
 
 // repeatsUnqualified is whether a block qualified for a target has the text of the unqualified block of its kind, which holds on

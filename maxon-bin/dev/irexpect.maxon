@@ -78,17 +78,17 @@ end 'firstClaimWord'
 
 // parseIrClaim reads what an expect-ir directive says after its marker.
 function parseIrClaim(text String) returns IrClaimParse
-	let body = driver.trimSpace(text)
+	let body = table.blankTrimmed(text, fromStart: true, fromEnd: true)
 	let at = try firstClaimWord(body) otherwise 'noWord'
 		return IrClaimParse.malformed("write `<function> has no <op>`, `has some <op>`, `has <N> <op>`, `calls <symbol>` or `does not call <symbol>`")
 	end 'noWord'
-	let subject = driver.trimSpace(body.sliceBytes(0, endPos: at))
+	let subject = table.blankTrimmed(body.sliceBytes(0, endPos: at), fromStart: true, fromEnd: true)
 	if driver.matchesAt(body, at: at, needle: doesNotCallWord) 'doesNotCall'
 		return symbolClaim(subject, kind: IrClaimKind.doesNotCall, name: afterWord(body, at: at, word: doesNotCallWord))
 	end 'doesNotCall' else if driver.matchesAt(body, at: at, needle: callsWord) 'calls'
 		return symbolClaim(subject, kind: IrClaimKind.calls, name: afterWord(body, at: at, word: callsWord))
 	end 'calls'
-	return countClaim(subject, rest: driver.trimSpace(afterWord(body, at: at, word: hasWord)))
+	return countClaim(subject, rest: table.blankTrimmed(afterWord(body, at: at, word: hasWord), fromStart: true, fromEnd: true))
 end 'parseIrClaim'
 
 // afterWord is the text after the word of a claim that stands at at.
@@ -98,7 +98,7 @@ function afterWord(text String, at Count, word String) returns borrowed String
 end 'afterWord'
 
 function symbolClaim(subject String, kind IrClaimKind, name String) returns IrClaimParse
-	let symbol = driver.trimSpace(name)
+	let symbol = table.blankTrimmed(name, fromStart: true, fromEnd: true)
 	if symbol.byteLength() == 0 'empty'
 		return IrClaimParse.malformed("name the symbol that {subject} does or does not call")
 	end 'empty'
@@ -113,15 +113,16 @@ function countClaim(subject String, rest String) returns IrClaimParse
 	if rest.startsWith(hasSomeWord) 'some'
 		return opClaim(subject, kind: IrClaimKind.present, times: 0, op: try rest.cutPrefix(hasSomeWord) otherwise panic("test: a claim of presence begins with its word"))
 	end 'some'
-	let split = try driver.findText(rest, needle: " ") otherwise 'noOp'
+	let space = try rest.findFirst(" ") otherwise 'noOp'
 		return IrClaimParse.malformed("write `has no <op>`, `has some <op>` or `has <N> <op>` after {subject}")
 	end 'noOp'
+	let split = space.bytePos() as Count
 	let n = try Count.fromString(rest.sliceBytes(0, endPos: split)) otherwise return IrClaimParse.malformed("`{rest.sliceBytes(0, endPos: split)}` is neither `no`, `some` nor a number of operations")
 	return opClaim(subject, kind: IrClaimKind.counted, times: n, op: rest.sliceBytes(split, endPos: rest.byteLength()))
 end 'countClaim'
 
 function opClaim(subject String, kind IrClaimKind, times Count, op String) returns IrClaimParse
-	let name = driver.trimSpace(op)
+	let name = table.blankTrimmed(op, fromStart: true, fromEnd: true)
 	if name == frameBoxesWord 'frameBoxes'
 		if kind == IrClaimKind.present then return IrClaimParse.malformed("write `has no {frameBoxesWord}` or `has <N> {frameBoxesWord}` after {subject}")
 		return IrClaimParse.parsed(IrClaim.make(subject.clone(), kind: IrClaimKind.frameBoxes, times: times, name: name.clone()))

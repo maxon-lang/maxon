@@ -133,7 +133,8 @@ function assignedValue(assignment String) returns String
 end 'assignedValue'
 
 function assignmentSplit(assignment String) returns Count
-	return try findText(assignment, needle: assignedValueSeparator) otherwise panic("test: the assignment {assignment} of a program's environment names no variable")
+	let found = try assignment.findFirst(assignedValueSeparator) otherwise panic("test: the assignment {assignment} of a program's environment names no variable")
+	return found.bytePos() as Count
 end 'assignmentSplit'
 
 // trackingTokenOwner starts every tracking token of this run's programs: a frame whose token starts with it is this run's.
@@ -237,10 +238,11 @@ function withoutOwnFrames(text String, mutates frames ast.StringList) returns St
 			first = false
 			continue 'pieces'
 		end 'beforeTheFirstFrame'
-		let cut = try findText(piece, needle: descendantsFrameTokenSeparator) otherwise 'noToken'
+		let separator = try piece.findFirst(descendantsFrameTokenSeparator) otherwise 'noToken'
 			kept = "{kept}{descendantsFramePrefix}{piece}"
 			continue 'pieces'
 		end 'noToken'
+		let cut = separator.bytePos() as Count
 		let token = piece.sliceBytes(table.successor(cut), endPos: piece.byteLength()).trim()
 		if not token.startsWith(trackingTokenOwner()) 'someoneElses'
 			kept = "{kept}{descendantsFramePrefix}{piece}"
@@ -844,19 +846,19 @@ export function shownStream(text String) returns String
 	let stop = try dumpStart(text) otherwise text.byteLength()
 	let before = shownPrefix(text.sliceBytes(0, endPos: stop))
 	if stop == text.byteLength() then return before
-	let whole = trimSpace(text.sliceBytes(stop, endPos: text.byteLength()))
+	let whole = table.blankTrimmed(text.sliceBytes(stop, endPos: text.byteLength()), fromStart: true, fromEnd: true)
 	return whole.clone() if before.byteLength() == 0 else "{before}\n{whole}"
 end 'shownStream'
 
 function shownPrefix(text String) returns String
-	return withoutMiddle(trimSpace(text), partLines: streamPartLines, partBytes: streamPartBytes, mark: "\n...\n")
+	return withoutMiddle(table.blankTrimmed(text, fromStart: true, fromEnd: true), partLines: streamPartLines, partBytes: streamPartBytes, mark: "\n...\n")
 end 'shownPrefix'
 
 // dumpStart is where a stream's dump of the runtime's state starts: its first line, at the start of a line.
 function dumpStart(text String) returns Count throws Miss
 	if text.startsWith(dumpFirstLine) then return 0
-	let found = try findText(text, needle: "\n{dumpFirstLine}")
-	return try found + 1 otherwise panic("test: a dump past the end of its output")
+	let found = try text.findFirst("\n{dumpFirstLine}") otherwise throw Miss.notFound
+	return try found.bytePos() + 1 otherwise panic("test: a dump past the end of its output")
 end 'dumpStart'
 
 // withoutMiddle is the one cut of what a program wrote for a verdict: text whole where its beginning and its end, each of at most
@@ -882,7 +884,7 @@ export function withoutMiddle(text String, partLines Count, partBytes Count, mar
 		tail = tail - 1
 	end 'tail'
 	if tail == head then return text.clone()
-	return "{trimSpace(text.sliceBytes(0, endPos: head))}{mark}{trimSpace(text.sliceBytes(tail, endPos: length))}"
+	return "{table.blankTrimmed(text.sliceBytes(0, endPos: head), fromStart: true, fromEnd: true)}{mark}{table.blankTrimmed(text.sliceBytes(tail, endPos: length), fromStart: true, fromEnd: true)}"
 end 'withoutMiddle'
 
 // workerCountText says what worker count the executables the runner starts run with.

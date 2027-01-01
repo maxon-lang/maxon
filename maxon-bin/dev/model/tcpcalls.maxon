@@ -69,7 +69,7 @@ function nameStored(mutates memory Memory, address Count, lengthAt Count, host C
 	try name.writeWord16(0, value: family) otherwise panic("model: a name past its size")
 	try name.writeWord16(linuxSockaddrPortOffset, value: number.byteSwapped()) otherwise panic("model: a name past its size")
 	try name.writeWord32(linuxSockaddrIn4AddressOffset, value: word) otherwise panic("model: a name past its size")
-	let part = (try name.slice(0, endIndex: smaller(room, b: linuxSockaddrIn4Bytes)) otherwise panic("model: a part of a name")).toArray() as ByteArray
+	let part = (try name.slice(0, endIndex: min(room, linuxSockaddrIn4Bytes)) otherwise panic("model: a part of a name")).toArray() as ByteArray
 	try memory.writeBytes(address, bytes: part) otherwise return failure(linuxEfault)
 	try memory.storeWord(lengthAt, value: linuxSockaddrIn4Bytes, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 	return SyscallOutcome.returned(0)
@@ -129,7 +129,7 @@ extension Machine
 	function listenCall(mutates self, args Words) returns SyscallOutcome
 		return match consumes self.connectionNamed(argumentAt(args, at: 0), call: SystemCall.listen, args: args) 'fd'
 			refused(outcome) gives outcome
-			file(at) gives self.listensAt(system.files.objectOf(at), backlog: smaller(argumentAt(args, at: 1) and intArgumentMask, b: largestBacklog))
+			file(at) gives self.listensAt(system.files.objectOf(at), backlog: min(argumentAt(args, at: 1) and intArgumentMask, largestBacklog))
 		end 'fd'
 	end 'listenCall'
 
@@ -335,7 +335,7 @@ extension Machine
 		var word = ByteArray.filled(intBytes, value: 0 as Byte)
 		let stored = try value as Word32 otherwise panic("model: an option past its word")
 		try word.writeWord32(0, value: stored) otherwise panic("model: an int past its size")
-		let count = smaller(room, b: intBytes)
+		let count = min(room, intBytes)
 		let part = (try word.slice(0, endIndex: count) otherwise panic("model: a part of an int")).toArray() as ByteArray
 		try memory.writeBytes(argumentAt(args, at: 3), bytes: part) otherwise return failure(linuxEfault)
 		try memory.storeWord(lengthAt, value: count, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
@@ -514,7 +514,7 @@ function piecesAt(mutates memory Memory, message Count) returns Message
 		let length = table.itemAt(named, at: ir.wrapAdd(first, b: linuxIovecLengthOffset / bytesPerWord))
 		if length > longestPiece then return Message.refused(failure(linuxEinval))
 		pieces.push(Piece.make(table.itemAt(named, at: first), bytes: length))
-		bytes = smaller(ir.wrapAdd(bytes, b: length), b: mostTransferBytes)
+		bytes = min(ir.wrapAdd(bytes, b: length), mostTransferBytes)
 	end 'pieces'
 	for piece in pieces 'rooms'
 		if not isOfUser(piece.address, bytes: piece.bytes) then return Message.refused(failure(linuxEfault))

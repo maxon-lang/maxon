@@ -153,14 +153,9 @@ end 'anyLine'
 
 // indexFrom is where the needle is first in the text at or after from.
 function indexFrom(text String, needle String, from Count) returns Count throws Miss
-	if needle.byteLength() > text.byteLength() then throw Miss.notFound
-	let last = text.byteLength() - needle.byteLength()
-	var at = from
-	while at <= last 'search'
-		if text.sliceBytes(at, endPos: text.byteLength()).startsWith(needle) then return at
-		at = at + 1
-	end 'search'
-	throw Miss.notFound
+	if from > text.byteLength() then throw Miss.notFound
+	let found = try text.sliceBytes(from, endPos: text.byteLength()).findFirst(needle) otherwise throw Miss.notFound
+	return try from + found.bytePos() otherwise panic("gate: an offset past memory")
 end 'indexFrom'
 
 // pausedInLine is whether the line is a pause's stop whose first frame in the file is the owner's, or one that stood in no
@@ -694,16 +689,16 @@ function localsStops(suite Suite, exe String, lines LocalsLines, t String) throw
 	if t == x64LinuxTarget or t == arm64LinuxTarget 'linux'
 		let fault = lineRange(try functionLineIn(dump, name: "rt.fault", what: what), indent: functionIndent, what: "function")
 		let restorer = lineRange(try functionLineIn(dump, name: "rt.sigreturn", what: what), indent: functionIndent, what: "function")
-		if fault.hi != restorer.lo or restorer.lo >= restorer.hi then throw sys.fail("debug info: rt.fault ends at {hexText(fault.hi)} in {what}, rt.sigreturn spans [{hexText(restorer.lo)}, {hexText(restorer.hi)})")
+		if fault.hi != restorer.lo or restorer.lo >= restorer.hi then throw sys.fail("debug info: rt.fault ends at 0x{fault.hi:x} in {what}, rt.sigreturn spans [0x{restorer.lo:x}, 0x{restorer.hi:x})")
 	end 'linux'
 	let namedLine = try functionLineIn(dump, name: "export::named", what: what)
 	let named = lineRange(namedLine, indent: functionIndent, what: "function")
 	let breakpoint = functionBreakpoint(namedLine, range: named)
-	let place = try placeAt(rows, at: breakpoint, range: named) otherwise throw sys.fail("debug info: a breakpoint on named in {what} stops at {hexText(breakpoint)}, outside its code and line rows [{hexText(named.lo)}, {hexText(named.hi)})")
-	if not onLine(place, line: lines.named) then throw sys.fail("debug info: a breakpoint on named in {what} stops at {hexText(breakpoint)}, on {place}, not on its first statement's line {lines.named}")
+	let place = try placeAt(rows, at: breakpoint, range: named) otherwise throw sys.fail("debug info: a breakpoint on named in {what} stops at 0x{breakpoint:x}, outside its code and line rows [0x{named.lo:x}, 0x{named.hi:x})")
+	if not onLine(place, line: lines.named) then throw sys.fail("debug info: a breakpoint on named in {what} stops at 0x{breakpoint:x}, on {place}, not on its first statement's line {lines.named}")
 	let across = lineRange(try functionLineIn(dump, name: "export::across", what: what), indent: functionIndent, what: "function")
 	let enters = try lineEntryIn(rows, line: lines.across, range: across) otherwise throw sys.fail("debug info: control enters no line {lines.across} of across in {what}")
-	if not holdsAt(dump.lines(), owner: "across", name: "a", at: enters, byValue: false) then throw sys.fail("debug info: no record of a in across holds at {hexText(enters)}, where control enters line {lines.across} and the session prints a, in {what}")
+	if not holdsAt(dump.lines(), owner: "across", name: "a", at: enters, byValue: false) then throw sys.fail("debug info: no record of a in across holds at 0x{enters:x}, where control enters line {lines.across} and the session prints a, in {what}")
 end 'localsStops'
 
 // sessionSteps drive the batch session of the locals program: a breakpoint on a bare line and one on a function, the
@@ -1248,21 +1243,6 @@ function nestedHeld(suite Suite, root String, t String) throws sys.Failure
 	try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "{name}.exe"), expected: expected, what: "the held elements of the nested program built for {t}")
 end 'nestedHeld'
 
-let hexDigits = "0123456789abcdef"
-
-// hexText is the number as 0x and its lowercase hexadecimal digits.
-function hexText(n Count) returns String
-	if n == 0 then return "0x0"
-	var digits = ""
-	var rest = n
-	while rest > 0 'digits'
-		let d = rest mod 16
-		digits = "{hexDigits.sliceBytes(d, endPos: d + 1)}{digits}"
-		rest = rest / 16
-	end 'digits'
-	return "0x{digits}"
-end 'hexText'
-
 type DebugInfoCheck implements sys.DirectoryWork
 	var suite as Suite
 
@@ -1483,7 +1463,7 @@ type ParamCheck
 
 	function checkWord(mutates self, name String, second bool)
 		if self.describedAt(name, second: second) then return
-		let word = "{owner} at {hexText(breakpoint)}: {name} ({"second" if second else "first"} word)"
+		let word = "{owner} at 0x{breakpoint:x}: {name} ({"second" if second else "first"} word)"
 		for w in words 'words'
 			if held and w.changed and w.out and w.name == name and w.lo <= breakpoint and breakpoint < w.hi 'unset'
 				unset.push(word)
@@ -1786,7 +1766,7 @@ function arm64EntryOnly(code ByteArray, rva Count, range CodeRange, breakpoint C
 		let offset = try imageOffset(rva, code: at, what: what)
 		let word = (try code.readWord32(offset) otherwise throw sys.fail("debug info: the code of {what} is past the image")) as Count
 		let returnsToStop = try (arm64BranchTarget(word, at: at) == breakpoint) otherwise false
-		if returnsToStop then throw sys.fail("debug info: the branch at {hexText(at)} of {what} goes to where a breakpoint on it stops, {hexText(breakpoint)}, so the breakpoint stops each time it is taken and not once per call")
+		if returnsToStop then throw sys.fail("debug info: the branch at 0x{at:x} of {what} goes to where a breakpoint on it stops, 0x{breakpoint:x}, so the breakpoint stops each time it is taken and not once per call")
 		at = try at + arm64WordBytes otherwise throw sys.fail("debug info: the code of {what} is past the image")
 	end 'words'
 end 'arm64EntryOnly'
@@ -1898,24 +1878,11 @@ function afterMark(text String, mark String, from Count) returns Count throws Mi
 	return try found + mark.byteLength() otherwise panic("gate: an offset past memory")
 end 'afterMark'
 
-// hexValue is the number the lowercase hexadecimal digits of the text from from up to to spell. It throws where another byte
-// is among them or there is none.
+// hexValue is the number the hexadecimal digits of the text from from up to to spell. It throws where another byte is among
+// them or there is none.
 function hexValue(text String, from Count, to Count) returns Count throws Miss
 	if from >= to then throw Miss.notFound
-	var value = 0 as Count
-	for at in from upto to 'digits'
-		let c = text.byteAt(at) as Count
-		var digit = 0 as Count
-		if isDigit(text.byteAt(at)) 'decimal'
-			digit = try c - lowestDigit as Count otherwise panic("gate: a digit below 0")
-		end 'decimal' else if c >= lowestLetter as Count and c < lowestLetter as Count + 6 'letter'
-			digit = try c - lowestLetter as Count + 10 otherwise panic("gate: a digit below a")
-		end 'letter' else 'other'
-			throw Miss.notFound
-		end 'other'
-		value = try value * 16 + digit otherwise panic("gate: an offset past memory")
-	end 'digits'
-	return value
+	return try Count.fromDigits(text.sliceBytes(from, endPos: to), base: 16) otherwise throw Miss.notFound
 end 'hexValue'
 
 // FaultAddresses are a fault line's two addresses as it spells them, `0x<hex>`: the faulting instruction's and the code
@@ -2559,7 +2526,7 @@ function downSessions(suite Suite, root String) throws sys.Failure
 	let setFrame = try start + openingInstructionBytes(suite.host.target) otherwise panic("gate: an offset past memory")
 	let inside = try setFrame + 1 otherwise panic("gate: an offset past memory")
 	var refused = SessionSteps.create(0)
-	refused.push(SessionStep.make("break *{hexText(inside)}", event: wholeLine(["\{\"event\":\"breakpoint\",\"action\":\"refused\",\"function\":\"export::down\",\"file\":\"down.maxon\",", "\"offset\":\"{hexText(inside)}\",\"reason\":\"not-an-instruction-start\",\"instructionStart\":\"{hexText(setFrame)}\"\}"])))
+	refused.push(SessionStep.make("break *0x{inside:x}", event: wholeLine(["\{\"event\":\"breakpoint\",\"action\":\"refused\",\"function\":\"export::down\",\"file\":\"down.maxon\",", "\"offset\":\"0x{inside:x}\",\"reason\":\"not-an-instruction-start\",\"instructionStart\":\"0x{setFrame:x}\"\}"])))
 	refused.push(SessionStep.make("run", event: wholeLine([exitEvent])))
 	try batchEvents(suite, session: exe, steps: refused)
 	let out = try batchRan(suite, session: exe, commands: commandsArgument(refused))
@@ -2642,8 +2609,8 @@ end 'openingInstructionBytes'
 // backtrace: the walk goes on from a frame that has not yet stored where it returns.
 function firstInstructionSession(suite Suite, exe String, start Count) throws sys.Failure
 	var steps = SessionSteps.create(0)
-	steps.push(SessionStep.make("break *{hexText(start)}", event: startsLine([breakpointEvent("set", owner: "down", file: "down.maxon"), "\"offset\":\"{hexText(start)}\"\}"])))
-	let atStart = startsLine([stopped("breakpoint", owner: "down"), "\"offset\":\"{hexText(start)}\","])
+	steps.push(SessionStep.make("break *0x{start:x}", event: startsLine([breakpointEvent("set", owner: "down", file: "down.maxon"), "\"offset\":\"0x{start:x}\"\}"])))
+	let atStart = startsLine([stopped("breakpoint", owner: "down"), "\"offset\":\"0x{start:x}\","])
 	steps.push(SessionStep.make("run", event: atStart.clone()))
 	steps.push(frameSelected(1, owner: "main", file: "down.maxon", line: 9))
 	steps.push(pastTheLastFrame(2))
@@ -2681,14 +2648,14 @@ function leafSessions(suite Suite, root String) throws sys.Failure
 	let backtrace = startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::mix\"", "\{\"frame\":1,\"function\":\"export::main\",\"file\":\"leaf.maxon\",\"line\":{lineOf(leafProgram, marker: "print(\"\{mix(k,")},"])
 	var steps = SessionSteps.create(0)
 	for at in [first, pushed] 'set'
-		steps.push(SessionStep.make("break *{hexText(at)}", event: startsLine([breakpointEvent("set", owner: "mix", file: "leaf.maxon"), "\"offset\":\"{hexText(at)}\"\}"])))
+		steps.push(SessionStep.make("break *0x{at:x}", event: startsLine([breakpointEvent("set", owner: "mix", file: "leaf.maxon"), "\"offset\":\"0x{at:x}\"\}"])))
 	end 'set'
 	for (i, at) in [first, pushed].enumerated() 'stops'
-		steps.push(SessionStep.make("run" if i == 0 else "continue", event: startsLine([stopped("breakpoint", owner: "mix"), "\"offset\":\"{hexText(at)}\","])))
+		steps.push(SessionStep.make("run" if i == 0 else "continue", event: startsLine([stopped("breakpoint", owner: "mix"), "\"offset\":\"0x{at:x}\","])))
 		steps.push(SessionStep.make("backtrace", event: backtrace.clone()))
 	end 'stops'
 	for at in [first, pushed] 'cleared'
-		steps.push(SessionStep.make("clear *{hexText(at)}", event: startsLine([breakpointEvent("cleared", owner: "mix", file: "leaf.maxon"), "\"offset\":\"{hexText(at)}\"\}"])))
+		steps.push(SessionStep.make("clear *0x{at:x}", event: startsLine([breakpointEvent("cleared", owner: "mix", file: "leaf.maxon"), "\"offset\":\"0x{at:x}\"\}"])))
 	end 'cleared'
 	steps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	try batchEvents(suite, session: exe, steps: steps)
@@ -3500,9 +3467,10 @@ end 'faultRunner'
 function imageOffsetsSymbolize(suite Suite, exe String) throws sys.Failure
 	let rva = try imageTextRva(suite, exe: exe)
 	let offset = 16 as Count
-	let bare = try debugRan(suite, rest: ["--symbolize", exe.clone(), hexText(offset)], input: "")
-	if not bare.succeeded then throw sys.fail("debug info: {hexText(offset)} of {exe} does not symbolize: {bare.output}")
-	let image = "image={hexText(try imageOffset(rva, code: offset, what: exe))}"
+	let bare = try debugRan(suite, rest: ["--symbolize", exe.clone(), "0x{offset:x}"], input: "")
+	if not bare.succeeded then throw sys.fail("debug info: 0x{offset:x} of {exe} does not symbolize: {bare.output}")
+	let fromImage = try imageOffset(rva, code: offset, what: exe)
+	let image = "image=0x{fromImage:x}"
 	let named = try debugRan(suite, rest: ["--symbolize", exe.clone(), image.clone()], input: "")
 	if not named.succeeded or named.output != bare.output then throw sys.fail("debug info: {image} of {exe} symbolizes to \"{named.output}\", not \"{bare.output}\"")
 end 'imageOffsetsSymbolize'

@@ -180,7 +180,7 @@ type OwnText implements FileObject
 		var moved = 0 as Count
 		while moved < most and held.left() > 0 'pages'
 			let at = ir.wrapAdd(address, b: moved)
-			moved = ir.wrapAdd(moved, b: try held.readTo(memory, address: at, most: smaller(ir.wrapSub(most, b: moved), b: bytesToPageEnd(at))) otherwise return moved)
+			moved = ir.wrapAdd(moved, b: try held.readTo(memory, address: at, most: min(ir.wrapSub(most, b: moved), bytesToPageEnd(at))) otherwise return moved)
 		end 'pages'
 		return moved
 	end 'takes'
@@ -221,7 +221,7 @@ extension Memory
 			var mapping = Mapping.make(mapped.lowerAt(range), past: mapped.upperAt(range), word: mapped.valueAt(range), backing: self.backingAt(range))
 			if not mapping.isOf(areaOfStack) then return mapping
 			if mapping.past <= stackLow then continue 'ranges'
-			mapping.start = larger(mapping.start, b: stackLow)
+			mapping.start = max(mapping.start, stackLow)
 			return mapping
 		end 'ranges'
 		throw Miss.notFound
@@ -284,8 +284,8 @@ extension Memory
 		var count = 0 as Count
 		for at in seen.reached.firstPast(low) upto seen.reached.count() 'ranges'
 			if seen.reached.lowerAt(at) >= high then break 'ranges'
-			let start = larger(low, b: seen.reached.lowerAt(at))
-			let endPage = smaller(high, b: seen.reached.upperAt(at))
+			let start = max(low, seen.reached.lowerAt(at))
+			let endPage = min(high, seen.reached.upperAt(at))
 			count = ir.wrapAdd(count, b: ir.wrapSub(endPage, b: start))
 			if not seen.isPrivate then continue 'ranges'
 			for page in start upto endPage 'copies'
@@ -394,8 +394,7 @@ extension Machine
 		end 'stack'
 		let line = "{mapping.start:08x}-{mapping.past:08x} {bits} {self.placeMapped(mapping):08x} {deviceMajor(device):02x}:{deviceMinor(device):02x} {inode} "
 		if name == "" then return "{line}\n"
-		let padding = " ".repeated(ir.wrapSub(mappingNameAt, b: line.byteLength())) if line.byteLength() < mappingNameAt else ""
-		return "{line}{padding}{name}\n"
+		return "{line.padEnd(mappingNameAt)}{name}\n"
 	end 'mappingLine'
 
 	// entryMapped is the entry of the file that a mapping is of, and throws for one that is of no file in the tree.
@@ -560,7 +559,7 @@ extension Machine
 			end 'entries'
 			items.sortBy(function(a ListedItem, b ListedItem) gives table.countOrder(a.place, b: b.place))
 			let past = processIdOffset + processIdLimit if listing == Listing.ofProcesses else pastEveryName
-			items.push(ListedItem.make(larger(from, b: past), inode: 0, kind: 0, name: ""))
+			items.push(ListedItem.make(max(from, past), inode: 0, kind: 0, name: ""))
 			return items
 		end 'placed'
 		let past = ir.wrapSub(from, b: firstListedPlace) if from > firstListedPlace else 0
@@ -569,11 +568,11 @@ extension Machine
 				let number = (try system.tree.descriptorAt(at) otherwise panic("model: a name in a directory of fds that is no link of one")).number
 				if number >= past then items.push(ListedItem.make(ir.wrapAdd(number, b: firstListedPlace), inode: system.tree.nodeAt(at).inode, kind: self.entryKind(at), name: system.tree.entry(at).name.clone()))
 			end 'links'
-			let room = larger(descriptorRoomOf(process.fds.slots.count()), b: past)
+			let room = max(descriptorRoomOf(process.fds.slots.count()), past)
 			items.push(ListedItem.make(ir.wrapAdd(room, b: firstListedPlace), inode: 0, kind: 0, name: ""))
 			return items
 		end 'descriptors'
-		var place = larger(from, b: firstListedPlace)
+		var place = max(from, firstListedPlace)
 		for at in self.placeListed(names, past: past, next: next) upto names.count() as Count 'threads'
 			let entry = table.itemAt(names, at: at)
 			items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: self.entryKind(entry), name: system.tree.entry(entry).name.clone()))

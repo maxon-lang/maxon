@@ -263,7 +263,7 @@ function frontMatterField(text String, key String) returns String throws driver.
 		end 'fence' else if not opened 'noFrontMatter'
 			throw driver.Miss.notFound
 		end 'noFrontMatter' else if line.startsWith(prefix) 'field'
-			return driver.trimSpace(try line.cutPrefix(prefix) otherwise panic("spec: the line begins with the field")).clone()
+			return table.blankTrimmed(try line.cutPrefix(prefix) otherwise panic("spec: the line begins with the field"), fromStart: true, fromEnd: true).clone()
 		end 'field'
 		lineStart = driver.offsetBy(lineEnd, by: 1)
 	end 'lines'
@@ -432,7 +432,7 @@ end 'oneLine'
 function firstDifference(expected String, actual String) returns String
 	let wanted = expected.split(driver.newlineText)
 	let got = actual.split(driver.newlineText)
-	let shared = backend.minCount(wanted.count(), b: got.count())
+	let shared = min(wanted.count(), got.count())
 	for i in 0 upto shared 'lines'
 		if (try wanted.get(i) otherwise panic("wanted: index out of range")) != (try got.get(i) otherwise panic("got: index out of range")) 'differs'
 			return "line {i + 1}: expected `{oneLine(try wanted.get(i) otherwise panic("wanted: index out of range"), limit: shownLineLimit)}`, got `{oneLine(try got.get(i) otherwise panic("got: index out of range"), limit: shownLineLimit)}`"
@@ -954,7 +954,7 @@ end 'printSummary'
 // skipsBefore is whether the reason a stands before the reason b: it has more tests, or as many and the lesser name.
 function skipsBefore(tally SpecRun, a Count, b Count) returns bool
 	if tally.countAt(a) != tally.countAt(b) then return tally.countAt(a) > tally.countAt(b)
-	return diag.stringLess(tally.reasonAt(a), b: tally.reasonAt(b))
+	return tally.reasonAt(a) < tally.reasonAt(b)
 end 'skipsBefore'
 
 // refusedList is the end of a run whose list of the tests that pass has a row that is none: the run holds nothing to a list it
@@ -1372,7 +1372,8 @@ let byteValues = 256 as Count
 
 // parseShard is the part that a value of commandline.shardFlag names, `K/N`, and throws for a value that names none.
 function parseShard(value String) returns SuiteShard throws driver.Miss
-	let at = try driver.findText(value, needle: shardSeparator)
+	let separator = try value.findFirst(shardSeparator) otherwise throw driver.Miss.notFound
+	let at = separator.bytePos() as Count
 	let k = try Count.fromString(value.sliceBytes(0, endPos: at)) otherwise throw driver.Miss.notFound
 	let n = try Count.fromString(value.sliceBytes(driver.offsetBy(at, by: 1), endPos: value.byteLength())) otherwise throw driver.Miss.notFound
 	if k < 1 or n > mostShards or k > n then throw driver.Miss.notFound
@@ -1706,7 +1707,7 @@ end 'expectsCompileError'
 // listedCodes is the codes of the errors that a block of diagnostics lists, in order.
 function listedCodes(block String) returns ast.StringList
 	var codes = ast.StringList.create(0)
-	let lines = driver.trimSpace(block).split(driver.newlineText)
+	let lines = table.blankTrimmed(block, fromStart: true, fromEnd: true).split(driver.newlineText)
 	for i in 0 upto lines.count() 'lines'
 		codes.push(try diag.listedCode(lines.get(i).clone()) otherwise continue 'lines')
 	end 'lines'
@@ -1779,12 +1780,12 @@ end 'checkSpecTest'
 function checkSpecError(test driver.SpecTest, text String, stem String, target ast.Target, mutates errs diag.ErrorList, sections driver.SourceSections) returns TestResult
 	let fence = try driver.resultFence(test, base: driver.compilerErrorFence, target: target) otherwise panic("spec: {test.name} has no {driver.compilerErrorFence} block for {target.name()}")
 	let expected = text.sliceBytes(fence.start, endPos: fence.finish)
-	if errs.count() == 0 then return TestResult.failed("compiled, but expected {oneLine(driver.trimSpace(expected), limit: detailLimit)}")
-	let actual = driver.trimSpace(driver.diagnosticsText(errs, sections: sections)).clone()
-	let wanted = driver.trimSpace(driver.replaceText(expected, needle: "specs/{stem}/{test.name}.maxon", replacement: driver.fragmentToken)).clone()
+	if errs.count() == 0 then return TestResult.failed("compiled, but expected {oneLine(table.blankTrimmed(expected, fromStart: true, fromEnd: true), limit: detailLimit)}")
+	let actual = table.blankTrimmed(driver.diagnosticsText(errs, sections: sections), fromStart: true, fromEnd: true).clone()
+	let wanted = table.blankTrimmed(expected.replace("specs/{stem}/{test.name}.maxon", with: driver.fragmentToken), fromStart: true, fromEnd: true).clone()
 	if wanted == actual then return TestResult.of(TestOutcome.testPassed)
 	var result = TestResult.failed("wrong compile error: {firstDifference(wanted, actual: actual)}")
-	result.mint = errorsMint(test, text: text, fence: fence, wanted: wanted, actual: driver.replaceText(actual, needle: driver.fragmentToken, replacement: "specs/{stem}/{test.name}.maxon"))
+	result.mint = errorsMint(test, text: text, fence: fence, wanted: wanted, actual: actual.replace(driver.fragmentToken, with: "specs/{stem}/{test.name}.maxon"))
 	return result
 end 'checkSpecError'
 
@@ -1958,7 +1959,7 @@ end 'specInput'
 // expectsLeakExit is whether the test's exitcode block is the leak exit, which its sanitized run then ends as a report of a leak.
 function expectsLeakExit(test driver.SpecTest, text String, target ast.Target) returns bool
 	let exitText = try fenceText(test, text: text, base: driver.exitFence, target: target) otherwise return false
-	let want = try Count.fromString(driver.trimSpace(exitText)) otherwise return false
+	let want = try Count.fromString(table.blankTrimmed(exitText, fromStart: true, fromEnd: true)) otherwise return false
 	return want == backend.leakExitCode
 end 'expectsLeakExit'
 
@@ -1982,7 +1983,7 @@ end 'exitsAsStated'
 // with no such block refuses no code.
 function exitFault(test driver.SpecTest, text String, code ExitCode, compiledFor ast.Target) throws driver.RunFault
 	let exitText = try fenceText(test, text: text, base: driver.exitFence, target: compiledFor) otherwise return
-	let want = try Count.fromString(driver.trimSpace(exitText)) otherwise throw driver.RunFault.failed("the exitcode block is not a number")
+	let want = try Count.fromString(table.blankTrimmed(exitText, fromStart: true, fromEnd: true)) otherwise throw driver.RunFault.failed("the exitcode block is not a number")
 	if want == (code as Count) then return
 	let how = "crash: exit" if target.isException(code as Count) else "wrong exit code:"
 	throw driver.RunFault.failed("{how} {target.exitCodeText(code as Count)}, expected {want}")
@@ -2011,10 +2012,10 @@ function checkPartedStderr(test driver.SpecTest, text String, target ast.Target,
 	let own = programFileNames(test, text: text)
 	var renamed = ""
 	if let block = try fenceText(test, text: text, base: driver.stderrFence, target: target) 'stated'
-		renamed = driver.replaceText(block, needle: "{test.name}{fragmentExtension}:", replacement: "{driver.fragmentToken}:")
+		renamed = block.replace("{test.name}{fragmentExtension}:", with: "{driver.fragmentToken}:")
 	end 'stated'
 	let stated = driver.statedStderrOf(renamed)
-	let wanted = withoutLibraryPanicLines(driver.trimSpace(stated.text), own: own)
+	let wanted = withoutLibraryPanicLines(table.blankTrimmed(stated.text, fromStart: true, fromEnd: true), own: own)
 	if not target.isWasm() and traces.count() == 0 and (code as Count) == backend.fatalExitCode and saysDeath(wanted) then return TestResult.failed("wrong {driver.stderrFence}: the program died and wrote no trace of its calls")
 	let compared = compareStream(driver.stderrFence, wanted: wanted, actual: withoutLibraryPanicLines(withoutFaultAddress(rest), own: own))
 	if compared.outcome == TestOutcome.testFailed or target.isWasm() then return compared
@@ -2041,7 +2042,7 @@ function checkNamedCalls(stated driver.NameBlocks, traces driver.CallTraces, cod
 	for calls in stated 'blocks'
 		if calls.count() == 0 then return TestResult.failed("wrong {driver.stderrFence}: a `{driver.backtraceHeader}` line of the block has no call under it")
 	end 'blocks'
-	for i in 0 upto driver.maxCount(stated.count(), b: own.count()) 'listed'
+	for i in 0 upto max(stated.count(), own.count()) 'listed'
 		var wanted = StringArray.create(0)
 		if i < stated.count() then wanted = stated.get(i).clone()
 		var named = StringArray.create(0)
@@ -2096,7 +2097,7 @@ function withoutLibraryPanicLines(text String, own ast.StringList) returns Strin
 		while lineEnd < n and text.byteAt(lineEnd) != driver.newlineByte 'scan'
 			lineEnd = driver.offsetBy(lineEnd, by: 1)
 		end 'scan'
-		let next = backend.minCount(driver.offsetBy(lineEnd, by: 1), b: n)
+		let next = min(driver.offsetBy(lineEnd, by: 1), n)
 		let digits = libraryPanicLineDigits(text, start: at, lineEnd: lineEnd, own: own)
 		out.appendString(text.sliceBytes(at, endPos: digits.start))
 		out.appendString(text.sliceBytes(digits.finish, endPos: next))
@@ -2157,7 +2158,7 @@ function withoutFaultAddress(text String) returns String
 		end 'marker'
 		out.appendString(text.sliceBytes(at, endPos: cut))
 		if lineEnd < n then out.push(driver.newlineByte)
-		at = backend.minCount(driver.offsetBy(lineEnd, by: 1), b: n)
+		at = min(driver.offsetBy(lineEnd, by: 1), n)
 	end 'lines'
 	return String.from(out)
 end 'withoutFaultAddress'
@@ -2167,13 +2168,13 @@ end 'withoutFaultAddress'
 function checkStream(test driver.SpecTest, text String, base String, target ast.Target, actual String) returns TestResult
 	var wanted = ""
 	if let block = try fenceText(test, text: text, base: base, target: target) 'stated'
-		wanted = driver.trimSpace(block).clone()
+		wanted = table.blankTrimmed(block, fromStart: true, fromEnd: true).clone()
 	end 'stated'
 	return compareStream(base, wanted: wanted, actual: actual)
 end 'checkStream'
 
 function compareStream(base String, wanted String, actual String) returns TestResult
-	let got = driver.trimSpace(actual)
+	let got = table.blankTrimmed(actual, fromStart: true, fromEnd: true)
 	if got == wanted then return TestResult.of(TestOutcome.testPassed)
 	return TestResult.failed("wrong {base}: {firstDifference(wanted, actual: got)}")
 end 'compareStream'

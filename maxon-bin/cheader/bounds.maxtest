@@ -1,16 +1,6 @@
 // Each bound of a reading, just within it and just past it, and texts that would exhaust the stack or the memory of a reader that
 // did not count.
 
-// repeated is text count times.
-function repeated(text String, count Count) returns String
-	var bytes = ByteArray.create(0)
-	let one = text.toByteArray()
-	for _ in 0 upto count 'times'
-		bytes.append(one.clone())
-	end 'times'
-	return String.from(bytes)
-end 'repeated'
-
 // HugeFiles has one file of any size at each path but main.c's.
 type HugeFiles implements HeaderFiles
 	var main as ByteArray
@@ -41,7 +31,7 @@ test 'a file has at most 16 MB, and the files of a unit 64 MB in all'
 	expectHuge("#include \"a.h\"\nx", size: 16777217, gives: "refused: main.c:1:10: 'a.h': the file has more than 16777216 bytes")
 	expectHuge("\n#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n#include \"d.h\"\nx", size: 16777216, gives: "refused: main.c:5:10: more than 67108864 bytes of headers in all")
 	// A header that is read again counts again.
-	expectHuge(repeated("#include \"a.h\"\n", count: 80), size: 1000000, gives: "refused: main.c:68:10: more than 67108864 bytes of headers in all")
+	expectHuge("#include \"a.h\"\n".repeated(80), size: 1000000, gives: "refused: main.c:68:10: more than 67108864 bytes of headers in all")
 end 'a file has at most 16 MB, and the files of a unit 64 MB in all'
 
 // SteppedFiles are main.c and a file for each number, `1` and on, that includes the next up to a last one.
@@ -75,8 +65,8 @@ test 'headers include each other at most 200 deep'
 end 'headers include each other at most 200 deep'
 
 test 'at most 20000 headers are looked for and read'
-	filesEverywhere(["main.c", "{repeated("#include \"a.h\"\n", count: 19997)}x", "a.h", ""], gives: "x")
-	filesEverywhere(["main.c", repeated("#include \"a.h\"\n", count: 20001), "a.h", ""], gives: "refused: main.c:19998:10: more than 20000 headers looked for and read")
+	filesEverywhere(["main.c", "{"#include \"a.h\"\n".repeated(19997)}x", "a.h", ""], gives: "x")
+	filesEverywhere(["main.c", "#include \"a.h\"\n".repeated(20001), "a.h", ""], gives: "refused: main.c:19998:10: more than 20000 headers looked for and read")
 end 'at most 20000 headers are looked for and read'
 
 // doubling defines macros D0 to Dn, each twice the one before, so that Dn makes 2 to the power n tokens.
@@ -99,7 +89,7 @@ test 'one use of a macro makes at most a million tokens'
 	if within.tokens.count() != 65536 then panic("D16 makes {within.tokens.count()} tokens: {outcome(within)}")
 	expectRefusalOf("{doubling(20)}y D20", gives: "22:3: a macro that makes more than 1000000 tokens")
 	expectRefusalOf("{doubling(63)}D63", gives: "65:1: a macro that makes more than 1000000 tokens")
-	expectRefusalOf("#define F(x) x x\n{repeated("F(", count: 40)}1{repeated(")", count: 40)}", gives: "2:1: a macro that makes more than 1000000 tokens")
+	expectRefusalOf("#define F(x) x x\n{"F(".repeated(40)}1{")".repeated(40)}", gives: "2:1: a macro that makes more than 1000000 tokens")
 end 'one use of a macro makes at most a million tokens'
 
 test 'a text that macros double by pasting and by quoting counts as the tokens it is as long as'
@@ -114,31 +104,31 @@ test 'a text that macros double by pasting and by quoting counts as the tokens i
 end 'a text that macros double by pasting and by quoting counts as the tokens it is as long as'
 
 test 'a unit has at most 4 million tokens'
-	expectRefusalOf("{doubling(17)}{repeated("D17\n", count: 31)}", gives: "49:1: more than 4000000 tokens in all")
+	expectRefusalOf("{doubling(17)}{"D17\n".repeated(31)}", gives: "49:1: more than 4000000 tokens in all")
 end 'a unit has at most 4 million tokens'
 
 test 'macros make at most 32 million tokens in all'
-	expectRefusalOf("{doubling(17)}#define S(x)\n#define E(x) S(x)\n{repeated("E(D17)\n", count: 400)}", gives: "55:1: macros that make more than 32000000 tokens in all")
+	expectRefusalOf("{doubling(17)}#define S(x)\n#define E(x) S(x)\n{"E(D17)\n".repeated(400)}", gives: "55:1: macros that make more than 32000000 tokens in all")
 end 'macros make at most 32 million tokens in all'
 
 test 'conditionals are at most 256 deep, those of text that is left out too'
-	everywhere("{repeated("#if 1\n", count: 256)}x\n{repeated("#endif\n", count: 256)}", gives: "x")
-	everywhere("{repeated("#if 1\n", count: 257)}", gives: "refused: main.c:257:2: conditionals more than 256 deep")
-	everywhere("{repeated("#if 0\n", count: 300)}", gives: "refused: main.c:257:2: conditionals more than 256 deep")
+	everywhere("{"#if 1\n".repeated(256)}x\n{"#endif\n".repeated(256)}", gives: "x")
+	everywhere("{"#if 1\n".repeated(257)}", gives: "refused: main.c:257:2: conditionals more than 256 deep")
+	everywhere("{"#if 0\n".repeated(300)}", gives: "refused: main.c:257:2: conditionals more than 256 deep")
 end 'conditionals are at most 256 deep, those of text that is left out too'
 
 test 'calls stand in the arguments of calls at most 256 deep'
-	everywhere("#define F(x) x\n{repeated("F(", count: 256)}1{repeated(")", count: 256)}", gives: "1")
-	everywhere("#define F(x) x\n{repeated("F(", count: 257)}1{repeated(")", count: 257)}", gives: "refused: main.c:2:1: macro calls more than 256 deep inside the arguments of macros")
-	everywhere("#define F(x) x\n{repeated("F(", count: 500)}1{repeated(")", count: 500)}", gives: "refused: main.c:2:1: macro calls more than 256 deep inside the arguments of macros")
+	everywhere("#define F(x) x\n{"F(".repeated(256)}1{")".repeated(256)}", gives: "1")
+	everywhere("#define F(x) x\n{"F(".repeated(257)}1{")".repeated(257)}", gives: "refused: main.c:2:1: macro calls more than 256 deep inside the arguments of macros")
+	everywhere("#define F(x) x\n{"F(".repeated(500)}1{")".repeated(500)}", gives: "refused: main.c:2:1: macro calls more than 256 deep inside the arguments of macros")
 end 'calls stand in the arguments of calls at most 256 deep'
 
 test 'a constant is at most 256 operators and parentheses deep'
-	everywhere("#if {repeated("(", count: 256)}1{repeated(")", count: 256)}\nx\n#endif", gives: "x")
-	everywhere("#if {repeated("(", count: 257)}1{repeated(")", count: 257)}\nx\n#endif", gives: "refused: main.c:1:261: a constant more than 256 operators and parentheses deep")
-	everywhere("#if {repeated("!", count: 100000)}1\nx\n#endif", gives: "refused: main.c:1:261: a constant more than 256 operators and parentheses deep")
-	everywhere("#if {repeated("1 ? (", count: 100000)}1\nx\n#endif", gives: "refused: main.c:1:647: a constant more than 256 operators and parentheses deep")
-	everywhere("#if {repeated("1 + ", count: 100000)}1 == 100001\nx\n#endif", gives: "x")
+	everywhere("#if {"(".repeated(256)}1{")".repeated(256)}\nx\n#endif", gives: "x")
+	everywhere("#if {"(".repeated(257)}1{")".repeated(257)}\nx\n#endif", gives: "refused: main.c:1:261: a constant more than 256 operators and parentheses deep")
+	everywhere("#if {"!".repeated(100000)}1\nx\n#endif", gives: "refused: main.c:1:261: a constant more than 256 operators and parentheses deep")
+	everywhere("#if {"1 ? (".repeated(100000)}1\nx\n#endif", gives: "refused: main.c:1:647: a constant more than 256 operators and parentheses deep")
+	everywhere("#if {"1 + ".repeated(100000)}1 == 100001\nx\n#endif", gives: "x")
 end 'a constant is at most 256 operators and parentheses deep'
 
 test 'a chain of macros that name each other takes no stack'
@@ -151,7 +141,7 @@ test 'a chain of macros that name each other takes no stack'
 	for i in 0 upto 100000 'macros'
 		calls.push("#define G{i}() G{i + 1}\n")
 	end 'macros'
-	everywhere("{calls.joined(separator: "")}G0{repeated("()", count: 100000)}", gives: "G100000")
+	everywhere("{calls.joined(separator: "")}G0{"()".repeated(100000)}", gives: "G100000")
 end 'a chain of macros that name each other takes no stack'
 
 // nests are the ways by which the grammar of declarations comes back to itself: a name, what stands before all levels, what opens a

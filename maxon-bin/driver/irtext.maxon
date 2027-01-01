@@ -56,26 +56,26 @@ end 'irFunctionTexts'
 // headerName is the name of the function a header line of the IR text starts: what stands between `function` and `params`.
 function headerName(line String) returns borrowed String
 	let start = functionHeaderWord.byteLength()
-	let stop = try findText(line, needle: paramsWord) otherwise panic("test: the IR text has a function header with no params: {line}")
-	return line.sliceBytes(start, endPos: stop)
+	let stop = try line.findFirst(paramsWord) otherwise panic("test: the IR text has a function header with no params: {line}")
+	return line.sliceBytes(start, endPos: stop.bytePos() as Count)
 end 'headerName'
 
 // headerFrameBoxes is the count of frame boxes a header line of the IR text gives, which it leaves out when it is 0.
 function headerFrameBoxes(line String) returns Count
-	let found = try findText(line, needle: headerFrameBoxesWord) otherwise return 0
-	let start = try found + headerFrameBoxesWord.byteLength() otherwise panic("test: a line of the IR text is too long")
+	let found = try line.findFirst(headerFrameBoxesWord) otherwise return 0
+	let start = try found.bytePos() + headerFrameBoxesWord.byteLength() otherwise panic("test: a line of the IR text is too long")
 	return try Count.fromString(line.sliceBytes(start, endPos: wordEnd(line, start: start))) otherwise panic("test: the IR text has a header whose frame boxes are no count: {line}")
 end 'headerFrameBoxes'
 
 // opStart is where the operation of an instruction's line starts: after the register that holds its value, when it has one.
 function opStart(line String) returns Count
 	var at = 0 as Count
-	while at < line.byteLength() and isSpaceByte(line.byteAt(at)) 'indent'
+	while at < line.byteLength() and table.isBlankByte(line.byteAt(at)) 'indent'
 		at = at + 1
 	end 'indent'
 	if at < line.byteLength() and line.byteAt(at) == percentByte 'result'
-		if let equals = try findText(line, needle: resultWord) 'assigned'
-			return try equals + resultWord.byteLength() otherwise panic("test: a line of the IR text is too long")
+		if let equals = try line.findFirst(resultWord) 'assigned'
+			return try equals.bytePos() + resultWord.byteLength() otherwise panic("test: a line of the IR text is too long")
 		end 'assigned'
 	end 'result'
 	return at
@@ -84,7 +84,7 @@ end 'opStart'
 // wordEnd is where the word of line that starts at start ends: at a space or at the bracket of an argument list.
 function wordEnd(line String, start Count) returns Count
 	var at = start
-	while at < line.byteLength() and not isSpaceByte(line.byteAt(at)) and line.byteAt(at) != openParenByte 'word'
+	while at < line.byteLength() and not table.isBlankByte(line.byteAt(at)) and line.byteAt(at) != openParenByte 'word'
 		at = at + 1
 	end 'word'
 	return at
@@ -117,7 +117,7 @@ end 'countOps'
 function calleeWord(line String) returns borrowed String
 	let opEnd = wordEnd(line, start: opStart(line))
 	var start = opEnd
-	while start < line.byteLength() and isSpaceByte(line.byteAt(start)) 'space'
+	while start < line.byteLength() and table.isBlankByte(line.byteAt(start)) 'space'
 		start = start + 1
 	end 'space'
 	var stop = start

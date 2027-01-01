@@ -9,6 +9,8 @@ let embeddedEscapeWarning = "the Maxon source in this string holds an escape the
 
 let embeddedCarriageReturnWarning = "the Maxon source in this string holds a carriage return, which the current language refuses in source: it is left as written, for the case to keep or drop by hand"
 
+let lineFeedCharacters = CharacterSet.from(CharSet from ['\n'])
+
 // EmbeddedNote is a warning about a converted literal, which goes on the line that holds the literal's converted text.
 type EmbeddedNote
 	export var literal as String
@@ -183,24 +185,11 @@ end 'convertEmbeddedLiteral'
 // withEndsOf is a fragment's converted text with the line breaks that the fragment started and ended with, where it meets
 // the pieces joined to it.
 function withEndsOf(original String, converted String) returns String
-	var leading = ""
-	var i = 0 as Count
-	while i < original.byteLength() and original.byteAt(i) == newlineByte 'leading'
-		leading = "{leading}\n"
-		i = i + 1
-	end 'leading'
-	var text = "{leading}{trimLeadingNewlines(converted)}"
+	let leading = try original.byteLength() - original.trimStart(lineFeedCharacters).byteLength() otherwise panic("convert: a text trimmed past its length")
+	var text = "{original.sliceBytes(0, endPos: leading)}{converted.trimStart(lineFeedCharacters)}"
 	if not original.endsWith("\n") then text = (try text.cutSuffix("\n") otherwise text).clone()
 	return text
 end 'withEndsOf'
-
-function trimLeadingNewlines(text String) returns String
-	var i = 0 as Count
-	while i < text.byteLength() and text.byteAt(i) == newlineByte 'leading'
-		i = i + 1
-	end 'leading'
-	return bytesFrom(text, start: i)
-end 'trimLeadingNewlines'
 
 function firstLineOf(text String) returns String
 	return (try text.split("\n").get(0) otherwise panic("a split gave no piece")).trim().clone()
@@ -331,6 +320,7 @@ function movedPositionNotes(before String, converted String) returns StringArray
 	return notes
 end 'movedPositionNotes'
 
+// Not String.trimStart, which keeps a space that a combining mark after it takes into its cluster.
 function trimLeftBlanks(text String) returns String
 	var i = 0 as Count
 	while i < text.byteLength() and (text.byteAt(i) == spaceByte or text.byteAt(i) == tabByte) 'blanks'

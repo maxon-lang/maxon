@@ -415,7 +415,7 @@ end 'CommandParse'
 // parseCommand is a command line's command: its first word, a command's spelling or alias, and the rest its argument.
 function parseCommand(line String) returns CommandParse
 	let trimmed = table.blankTrimmed(line, fromStart: true, fromEnd: true)
-	let split = lengthBefore(trimmed, byte: spaceByte)
+	let split = lengthBefore(trimmed, needle: " ")
 	let word = trimmed.sliceBytes(0, endPos: split)
 	let argument = table.blankTrimmed(trimmed.sliceBytes(split, endPos: trimmed.byteLength()), fromStart: true, fromEnd: true)
 	if word == "" then return CommandParse.blank
@@ -424,12 +424,10 @@ function parseCommand(line String) returns CommandParse
 	return CommandParse.command(command)
 end 'parseCommand'
 
-// lengthBefore is the length of the text before its first byte equal to byte, the whole text when it has none.
-function lengthBefore(text String, byte Byte) returns Count
-	for i in 0 upto text.byteLength() 'bytes'
-		if text.byteAt(i) == byte then return i
-	end 'bytes'
-	return text.byteLength()
+// lengthBefore is the length of the text before its first needle, the whole text when it has none.
+function lengthBefore(text String, needle String) returns Count
+	let found = try text.findFirst(needle) otherwise return text.byteLength()
+	return found.bytePos() as Count
 end 'lengthBefore'
 
 // misshapenText is the refusal of a command line whose argument its command's shape does not take, which for a target
@@ -1369,50 +1367,12 @@ let openParenByte = 40 as Byte
 
 let closeParenByte = 41 as Byte
 
-let hexRadix = 16 as Count
+let hexRadix = 16 as Radix
 
 let digitZero = 48 as Byte
 
-let digitNine = 57 as Byte
-
-let lowerA = 97 as Byte
-
-let lowerF = 102 as Byte
-
-let upperA = 65 as Byte
-
-let upperF = 70 as Byte
-
 // parseNumber is a decimal or 0x-prefixed hexadecimal number.
 export function parseNumber(spelled String) returns Count throws Miss
-	if spelled.startsWith("0x") then return try digitsValue(spelled, from: 2, radix: hexRadix)
-	return try parseDecimal(spelled)
+	if spelled.startsWith("0x") then return try Count.fromDigits(spelled.sliceBytes(2, endPos: spelled.byteLength()), base: hexRadix) otherwise throw Miss.notFound
+	return try Count.fromDigits(spelled) otherwise throw Miss.notFound
 end 'parseNumber'
-
-// parseDecimal is the number that decimal digits alone write. A leading `-` is the sign of the stdlib reader, which
-// would take `-0` for a number.
-function parseDecimal(spelled String) returns Count throws Miss
-	if spelled.startsWith("-") then throw Miss.notFound
-	return try Count.fromString(spelled) otherwise throw Miss.notFound
-end 'parseDecimal'
-
-// digitsValue is the number the digits of a radix from an offset of a spelling to its end write. It misses where there are
-// none, one is no digit of the radix, or the number passes a word.
-function digitsValue(spelled String, from Count, radix Count) returns Count throws Miss
-	if from >= spelled.byteLength() then throw Miss.notFound
-	var value = 0 as Count
-	for i in from upto spelled.byteLength() 'digits'
-		let c = spelled.byteAt(i)
-		var digit = radix
-		if c >= digitZero and c <= digitNine 'decimal'
-			digit = (c - digitZero) as Count
-		end 'decimal' else if c >= lowerA and c <= lowerF 'lower'
-			digit = (c - lowerA) as Count + 10
-		end 'lower' else if c >= upperA and c <= upperF 'upper'
-			digit = (c - upperA) as Count + 10
-		end 'upper'
-		if digit >= radix then throw Miss.notFound
-		value = try value * radix + digit otherwise throw Miss.notFound
-	end 'digits'
-	return value
-end 'digitsValue'

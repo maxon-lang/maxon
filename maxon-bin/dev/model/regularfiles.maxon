@@ -26,11 +26,11 @@ type RegularFile implements FileObject
 			at(place) gives place
 			atPosition gives file.position
 		end 'place'
-		let asked = smaller(request.bytes, b: bytesPast(from, length: memory.contentsAt(contents).length))
+		let asked = min(request.bytes, bytesPast(from, length: memory.contentsAt(contents).length))
 		var moved = 0 as Count
 		while moved < asked 'pages'
 			let address = ir.wrapAdd(request.address, b: moved)
-			let part = smaller(ir.wrapSub(asked, b: moved), b: bytesToPageEnd(address))
+			let part = min(ir.wrapSub(asked, b: moved), bytesToPageEnd(address))
 			let bytes = memory.bytesOf(contents, from: ir.wrapAdd(from, b: moved), count: part)
 			try memory.writeBytes(address, bytes: bytes) otherwise 'fault'
 				if moved == 0 then return Transfer.refused(failure(linuxEfault))
@@ -48,7 +48,7 @@ type RegularFile implements FileObject
 		var moved = 0 as Count
 		while moved < request.bytes 'pages'
 			let address = ir.wrapAdd(request.address, b: moved)
-			let part = try memory.readBytes(address, count: smaller(ir.wrapSub(request.bytes, b: moved), b: bytesToPageEnd(address))) otherwise 'fault'
+			let part = try memory.readBytes(address, count: min(ir.wrapSub(request.bytes, b: moved), bytesToPageEnd(address))) otherwise 'fault'
 				if moved == 0 then return Transfer.refused(failure(linuxEfault))
 				break 'pages'
 			end 'fault'
@@ -123,7 +123,7 @@ extension Machine
 		let from = system.files.file(file).writesAt(contents.length)
 		let most = table.itemAt(process.limits, at: limitsOfFileSize)
 		if from >= most then return Room.refused(self.tooLong())
-		let count = smaller(asked, b: ir.wrapSub(most, b: from))
+		let count = min(asked, ir.wrapSub(most, b: from))
 		let past = ir.wrapAdd(from, b: count)
 		if self.passesDisks(file, length: past) then return Room.refused(longGap())
 		if past > contents.length and self.showsStores(file) then return Room.refused(shownGap())
@@ -233,7 +233,7 @@ extension Machine
 		try self.requireRoom(file, direction: Direction.reads, place: place, args: args) otherwise (refusalOfRoom) 'refused'
 			return refusalOfRoom
 		end 'refused'
-		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
+		let asked = min(argumentAt(args, at: 2), mostTransferBytes)
 		return self.transfers(SystemCall.pread64, direction: Direction.reads, fd: fd, file: file, whole: Request.placed(argumentAt(args, at: 1), bytes: asked, place: place))
 	end 'readAt'
 
@@ -253,7 +253,7 @@ extension Machine
 		if asked > mostFileBytes then return failure(linuxEinval)
 		return match consumes self.fileNamed(argumentAt(args, at: 0) and intArgumentMask, call: SystemCall.sendfile, args: args) 'out'
 			refused(outcome) gives outcome
-			file(at) gives self.sentTo(at, from: from, asked: smaller(asked, b: mostTransferBytes))
+			file(at) gives self.sentTo(at, from: from, asked: min(asked, mostTransferBytes))
 		end 'out'
 	end 'sentFrom'
 
@@ -264,10 +264,10 @@ extension Machine
 		if system.files.object(out).kind() != ObjectKind.connection or system.files.file(to).waits() then return gapOf(casewords.GapKind.files, what: "sendfile to a file that is no TCP socket or that waits")
 		let contents = self.contentsOf(from)
 		let start = system.files.file(from).position
-		let whole = smaller(asked, b: bytesPast(start, length: memory.contentsAt(contents).length))
+		let whole = min(asked, bytesPast(start, length: memory.contentsAt(contents).length))
 		var sent = 0 as Count
 		while sent < whole 'fills'
-			let part = smaller(ir.wrapSub(whole, b: sent), b: splicedBytes)
+			let part = min(ir.wrapSub(whole, b: sent), splicedBytes)
 			let fill = memory.bytesOf(contents, from: ir.wrapAdd(start, b: sent), count: part)
 			let transfer = system.files.transfer(Direction.writes, at: to, memory: memory, request: Request.given(fill))
 			let before = sent

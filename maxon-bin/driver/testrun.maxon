@@ -1815,12 +1815,6 @@ export function wrappedRecordOf(text String, token String) returns WrappedRecord
 	return WrappedRecord.make(record, before: text.sliceBytes(0, endPos: before).clone())
 end 'wrappedRecordOf'
 
-// withoutReturn is a line without the CR before its line break, where it has one.
-export function withoutReturn(line String) returns String
-	if not line.endsWith("\r") then return line.clone()
-	return line.sliceBytes(0, endPos: line.byteLength() - 1).clone()
-end 'withoutReturn'
-
 // StreamWalk walks one launch's standard error, maxon's TestStreamWalk: a begin closes what was running, an end closes the
 // test that began, a threw report belongs to the running test, and any other line is the running test's output or stray.
 type StreamWalk
@@ -1852,7 +1846,7 @@ type StreamWalk
 	// line takes in a line and is what of it is output, and throws where all of it is the runner's. A record ends the line it is on,
 	// after what the program wrote there with no line break of its own.
 	function line(mutates self, raw String) returns String throws Miss
-		let text = withoutReturn(raw)
+		let text = try raw.cutSuffix("\r") otherwise raw
 		if let found = try wrappedRecordOf(text, token: token) 'found'
 			if not self.misplaces(found.clone().record) 'record'
 				let wrapped = found
@@ -2123,7 +2117,7 @@ function timedOutResult(group TestGroup, index Count, launch Launch) returns Uni
 	var killed = "{killedByDeadlineText}{launch.survivors()}"
 	if let at = try dumpStart(launch.stderr) 'dumped'
 		written.stderr = launch.stderr.sliceBytes(0, endPos: at).clone()
-		killed = "{killed}\n{trimSpace(launch.stderr.sliceBytes(at, endPos: launch.stderr.byteLength()))}"
+		killed = "{killed}\n{table.blankTrimmed(launch.stderr.sliceBytes(at, endPos: launch.stderr.byteLength()), fromStart: true, fromEnd: true)}"
 	end 'dumped'
 	var result = untoldResult(group, index: index, launch: written, outcome: UnitOutcome.timedOut)
 	result.adds(killed)
@@ -2399,13 +2393,13 @@ function testFileBlock(file UnitResultFile, color bool, showTiming bool) returns
 	var block = "{painted(file.display, code: sgrBold, color: color)}:\n"
 	for result in file.results 'results'
 		let mark = painted(passMark, code: sgrGreen, color: color) if result.outcome == UnitOutcome.passed else painted(failMark, code: sgrRed, color: color)
-		var name = "{result.name} " if result.name.byteLength() >= testNameColumnWidth else padRight(result.name, width: testNameColumnWidth)
+		var name = "{result.name} " if result.name.count() >= testNameColumnWidth else result.name.padEnd(testNameColumnWidth)
 		var status = ""
 		if not measuredItsOwnDuration(result.outcome) 'verdict'
 			let code = sgrYellow if result.outcome == UnitOutcome.didNotRun else sgrRed
-			status = painted(padLeft(outcomeLabel(result.outcome), width: testStatusColumnWidth), code: code, color: color)
+			status = painted(outcomeLabel(result.outcome).padStart(testStatusColumnWidth), code: code, color: color)
 		end 'verdict' else if showTiming 'timed'
-			status = painted(padLeft(durationText(result.nanos), width: testStatusColumnWidth), code: sgrDim, color: color)
+			status = painted(durationText(result.nanos).padStart(testStatusColumnWidth), code: sgrDim, color: color)
 		end 'timed'
 		let line = "{reportIndent}{mark} {name}{status}"
 		block = "{block}{line.trimEnd()}\n"

@@ -48,49 +48,14 @@ enum EscapeKind
 	commentName
 end 'EscapeKind'
 
-let hexUpper = "0123456789ABCDEF"
-
-// hexDigitsOf is value in hexadecimal, at least width digits, in the digits given.
-function hexDigitsOf(value Codepoint, width Count, digits String) returns String
-	var out = ""
-	var rest = value
-	while rest > 0 or out.byteLength() < width 'digits'
-		let d = (rest mod 16) as Count
-		out = "{digits.sliceBytes(d, endPos: d + 1)}{out}"
-		rest = rest / 16
-	end 'digits'
-	return out
-end 'hexDigitsOf'
-
 // escapeOf is how a refused character is written in a token of a kind.
 function escapeOf(r Codepoint, kind EscapeKind) returns String
 	return match kind 'kind'
-		stringEscape gives "\\u{hexDigitsOf(r, width: 4, digits: hexDigits)}"
-		byteEscape gives "\\x{hexDigitsOf(r, width: 2, digits: hexDigits)}" if r <= maxByte else codepointText(r)
-		commentName gives "U+{hexDigitsOf(r, width: 4, digits: hexUpper)}"
+		stringEscape gives "\\u{r:04x}"
+		byteEscape gives "\\x{r:02x}" if r <= maxByte else "{Character.fromCodepoint(r)}"
+		commentName gives "U+{r:04X}"
 	end 'kind'
 end 'escapeOf'
-
-// codepointText is the UTF-8 of a character.
-function codepointText(r Codepoint) returns String
-	var bytes = ByteArray.create(0)
-	if r < 128 'one'
-		bytes.push(r as Byte)
-	end 'one' else if r < 2048 'two'
-		bytes.push((192 + r / 64) as Byte)
-		bytes.push((128 + r mod 64) as Byte)
-	end 'two' else if r < 65536 'three'
-		bytes.push((224 + r / 4096) as Byte)
-		bytes.push((128 + (r / 64) mod 64) as Byte)
-		bytes.push((128 + r mod 64) as Byte)
-	end 'three' else 'four'
-		bytes.push((240 + r / 262144) as Byte)
-		bytes.push((128 + (r / 4096) mod 64) as Byte)
-		bytes.push((128 + (r / 64) mod 64) as Byte)
-		bytes.push((128 + r mod 64) as Byte)
-	end 'four'
-	return String.from(bytes)
-end 'codepointText'
 
 // mapRefused writes each refused character of text by escape, and keeps every other byte, malformed UTF-8 too; validated
 // also writes each malformed byte as U+FFFD, as Go's strings.ToValidUTF8 does after it (a run of them as one).
@@ -103,7 +68,7 @@ function mapRefused(text String, kind EscapeKind, validated bool) returns String
 		let valid = utf8SequenceWidth(text, pos: at) > 0
 		let size = utf8ByteLengthAt(text, pos: at) as Count
 		if not valid and validated 'bad'
-			if not inBad then out = "{out}{codepointText(runeError)}"
+			if not inBad then out = "{out}{Character.fromCodepoint(runeError)}"
 			inBad = true
 		end 'bad' else if valid and isRefusedCharacter(utf8DecodeAt(text, pos: at)) 'refused'
 			out = "{out}{escapeOf(utf8DecodeAt(text, pos: at), kind: kind)}"

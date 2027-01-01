@@ -1587,20 +1587,10 @@ end 'skip'
 // secondsText is a span as the gate's lines of times write it: seconds with a tenth, seven wide, then ` s`.
 function secondsText(d sys.Nanos) returns String
 	let tenths = sys.roundedTo(d, unit: sys.tenthOfASecond) / sys.tenthOfASecond
-	return "{gapped("{tenths / 10}.{tenths mod 10}", width: secondsWidth)} s"
+	return "{"{tenths / 10}.{tenths mod 10}".padStart(secondsWidth)} s"
 end 'secondsText'
 
 let secondsWidth = 7
-
-// gap is the spaces that make the text width bytes wide.
-function gap(text String, width Count) returns String
-	return " ".repeated(try width - text.byteLength() otherwise 0)
-end 'gap'
-
-// gapped is the text with spaces before it up to the width.
-function gapped(text String, width Count) returns String
-	return "{gap(text, width: width)}{text}"
-end 'gapped'
 
 // minutesText is a span in minutes with a tenth, as the summary of a focused gate writes it.
 function minutesText(d sys.Nanos) returns String
@@ -1655,15 +1645,10 @@ typealias Indices = Array with Count
 // longestFirst are the indices of the spans, the longest first and spans of equal time in the order they came.
 function longestFirst(spans Spans) returns Indices
 	var order = Indices.create(0)
-	for (i, span) in spans.enumerated() 'order'
-		var at = order.count()
-		while at > 0 'place'
-			let before = try order.get(at - 1) otherwise 0
-			if (try spans.get(before) otherwise 0) >= span then break 'place'
-			at = at - 1
-		end 'place'
-		order.insert(at, value: i as Count)
+	for i in 0 upto spans.count() 'order'
+		order.push(i)
 	end 'order'
+	order.sortBy(function(a, b) gives (try spans.get(b) otherwise panic("gate: an order past the spans")).compare(try spans.get(a) otherwise panic("gate: an order past the spans")))
 	return order
 end 'longestFirst'
 
@@ -1688,7 +1673,7 @@ end 'useText'
 
 // useCell is a step's processor use as the lines of times write it.
 function useCell(busy CpuTimeReading, wall sys.Nanos) returns String
-	return "{gapped(useText(busy, wall: wall), width: useWidth)} cpu"
+	return "{useText(busy, wall: wall).padStart(useWidth)} cpu"
 end 'useCell'
 
 // phaseBound is the least that a concurrent run of a phase takes: the larger of its longest lane's wall time and its busy time over the
@@ -1705,7 +1690,7 @@ end 'busyShare'
 
 // secondsOrNotAvailable is a time as secondsText writes it, or n/a as wide.
 function secondsOrNotAvailable(time CpuTimeReading) returns String
-	let elapsed = try time.duration() otherwise return gapped(notAvailable, width: secondsWidth + 2)
+	let elapsed = try time.duration() otherwise return notAvailable.padStart(secondsWidth + 2)
 	return secondsText(elapsed)
 end 'secondsOrNotAvailable'
 
@@ -1962,7 +1947,7 @@ export type Times
 				let t = self.tally(phase, lane: lane)
 				inPhase.add(t)
 				if t.wall > longest then longest = t.wall
-				laneLines.push("    {lane}{gap(lane, width: laneWidth)}  wall {secondsText(t.wall)}  busy {secondsOrNotAvailable(t.busy)}")
+				laneLines.push("    {lane.padEnd(laneWidth)}  wall {secondsText(t.wall)}  busy {secondsOrNotAvailable(t.busy)}")
 			end 'lanes'
 			var bound = CpuTimeReading.unavailable
 			if let duration = try phaseBound(longest, busy: inPhase.busy, processors: processors) 'duration'
