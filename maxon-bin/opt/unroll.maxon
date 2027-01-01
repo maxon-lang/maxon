@@ -20,7 +20,8 @@
 // they go on to is shared. A loop that fails to a block that anything else enters is not copied.
 //
 // It runs after loop rotation, which leaves a loop's test in the block that goes back, and before loop-invariant code
-// motion and common subexpression elimination, which then see the copies.
+// motion and common subexpression elimination, which then see the copies, and which run between two rounds too, before a loop
+// around one that was unrolled is measured.
 
 // maxUnrolledTrips is the most iterations of a loop that are copied.
 export let maxUnrolledTrips = 16 as Count
@@ -89,6 +90,13 @@ end 'lends'
 export type Unroller
 	// unrolled is how many loops the pass unrolled, over every function it was given.
 	export var unrolled as Count
+	// mergesCopies is whether the passes that take what copies share out of them may run between two rounds, as refine has them. holdsCopies
+	// is whether the rounds unrolled in full a loop that stands in another, whose copies hold what they share and what no trip of
+	// the loop around changes until the passes that take it out of them ran; leftAround is whether the last round left a loop undecided
+	// for that, which runs few enough times to be unrolled: its size, and what it takes of the function's room, is without it.
+	var mergesCopies as bool
+	var holdsCopies as bool
+	var leftAround as bool
 	// The function being optimized: how many more instructions the copies of its full unrolls may add, and those of its
 	// splits and peels. Of the loop being decided: whether it is unrolled in full, and what its copies add.
 	var fullRoom as Count
@@ -164,7 +172,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, mergesCopies: false, holdsCopies: false, leftAround: false, fullRoom: 0, room: 0, wholeLimit: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -178,15 +186,19 @@ export type Unroller
 		plans.clear()
 		planBlocks.clear()
 		planOutside.clear()
+		leftAround = false
+		var nested = false
 		for l in 0 upto facts.loops.loopCount() 'loops'
 			if self.decide(f, l: l, analysis: analysis, facts: facts) and self.claim(f) 'copied'
 				if whole then fullRoom = try fullRoom - grown otherwise panic("opt: an unroll past the function's room")
+				if whole and facts.loops.parentAt(l) != ir.noLoop then nested = true
 				if not whole then room = try room - grown otherwise panic("opt: a copy past the function's room")
 				plans.push(UnrollPlan.make(head, latch: latch, entering: entering, backOnTrue: backOnTrue, copies: copies, whole: whole, chained: chained, loopSpan: loopSpan, blocksAt: planBlocks.count(), blockCount: regionBlocks.count(), outsideAt: planOutside.count(), outsideCount: outside.count()))
 				planBlocks.append(regionBlocks.clone())
 				planOutside.append(outside.clone())
 			end 'copied'
 		end 'loops'
+		if nested and mergesCopies then holdsCopies = true
 		if plans.count() == 0 then return false
 		editor.begin(f)
 		for p in 0 upto plans.count() 'rewrites'
@@ -219,6 +231,8 @@ export type Unroller
 
 	// beginFunction gives the next function its room for copies.
 	export function beginFunction(mutates self)
+		mergesCopies = true
+		holdsCopies = false
 		wholeLimit = maxUnrolledInstrs
 		fullRoom = maxUnrolledFunctionInstrs
 		room = maxRepeatedInstrs
@@ -232,6 +246,8 @@ export type Unroller
 		fullRoom = try sum(f.instrs.count(), b: f.blocks.count()) * maxUnrolledTrips otherwise panic("opt: more instructions than memory")
 		wholeLimit = fullRoom
 		room = 0
+		mergesCopies = false
+		holdsCopies = false
 	end 'beginForm'
 
 	// beginRound starts the decisions of a round over f, nothing of it claimed yet.
@@ -262,7 +278,12 @@ export type Unroller
 			trips = counts
 			counted = true
 		end 'constant'
-		if counted and trips <= maxUnrolledTrips and (try size * trips otherwise table.successor(wholeLimit)) <= wholeLimit 'unrolled'
+		let few = counted and trips <= maxUnrolledTrips
+		if few and holdsCopies 'around'
+			leftAround = true
+			return false
+		end 'around'
+		if few and (try size * trips otherwise table.successor(wholeLimit)) <= wholeLimit 'unrolled'
 			whole = true
 			copies = trips
 		end 'unrolled' else if counted and self.splits(f, size: size) 'split'

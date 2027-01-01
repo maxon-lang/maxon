@@ -6606,7 +6606,10 @@ what a later pass such as reference counting or an optimization changes.
     every innermost loop against one analysis of the function, in the order of the loops, and copies those it takes in one edit of
     the function, after which SSA construction, the fold and the analyses run once; a loop whose rewrite would read or edit what the
     rewrite of a loop the round already copies edits waits for the next round, and the rounds stop at one that copies nothing, so
-    their number goes with how deeply the loops nest. The loops of a function that are unrolled in full add at most
+    their number goes with how deeply the loops nest. A loop that runs few enough times, in a function where a round
+    unrolled in full a loop that stands in another, waits until no other loop is left to copy; then loop-invariant code motion and common
+    subexpression elimination run on the function and the rounds go on, so the loop is measured without what the copies in it share and
+    what does not change in it. The loops of a function that are unrolled in full add at most
     `maxUnrolledFunctionInstrs` (1536, four times `maxUnrolledInstrs`) operations in all, and those that are split or peeled (below)
     at most `maxRepeatedInstrs` (2048), whatever their number: a loop whose copies would pass what is left is left as it is and a
     later one that adds less is still copied. (A cap of 4 on the loops of any kind left the round loops of SHA-1 as written in `hashBlocks`, where the other hash functions' loops, inlined beside them, had used it up: SHA-1 went from 104, 254 and 287 MB/s at 64 B, 1 KiB and 64 KiB to 121, 307 and 347 on an i7-8700, where Go's portable code runs 181, 369 and 395.)

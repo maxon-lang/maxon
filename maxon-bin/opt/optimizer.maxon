@@ -437,12 +437,21 @@ end 'splitWordWrites'
 // unrollLoops copies the loops of f that the unroller, which has begun f, copies, where o.analysis and o.facts describe f, and leaves them
 // so.
 function unrollLoops(mutates o Optimizer, mutates f ir.IrFunction)
-	while o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
-		o.checked(f, phase: OptPhase.unrolling)
-		construct(o, f: f)
-		threadAndFold(o, f: f, raises: true)
+	while true 'rounds'
+		if o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
+			o.checked(f, phase: OptPhase.unrolling)
+			construct(o, f: f)
+			threadAndFold(o, f: f, raises: true)
+			reanalyze(o, f: f)
+			continue 'rounds'
+		end 'unrolled'
+		if not o.unroller.leftAround then break 'rounds'
+		// What the copies of a loop share, and what no trip of the loop around it changes, is not to count in the size of that loop.
+		o.unroller.holdsCopies = false
+		hoistInvariants(o, f: f)
+		mergeCommon(o, f: f, writes: false)
 		reanalyze(o, f: f)
-	end 'unrolled'
+	end 'rounds'
 	o.lap(OptPhase.unrolling)
 end 'unrollLoops'
 
@@ -530,20 +539,7 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt 
 			mergeCommon(o, f: f, writes: true)
 			reanalyze(o, f: f)
 		end 'named'
-		if o.verifies then o.readGuards.learn(f, flow: o.analysis.flow)
-		let hoisted = o.licm.hoist(f, analysis: o.analysis, facts: o.facts)
-		o.lap(OptPhase.licm)
-		if hoisted 'hoisted'
-			o.checked(f, phase: OptPhase.licm)
-			if o.verifies 'guards'
-				o.debugFlow.build(f)
-				try o.readGuards.passed(f, flow: o.debugFlow) otherwise (fault) 'broken'
-					panic("{brokenRuleText(o, f: f, phase: OptPhase.licm, fault: fault)}")
-				end 'broken'
-			end 'guards'
-			if o.licm.carried then construct(o, f: f)
-			reanalyze(o, f: f)
-		end 'hoisted'
+		hoistInvariants(o, f: f)
 	end 'loops'
 	mergeCommon(o, f: f, writes: true)
 	// After the merge, which writes known conditions on edges, and after the folds before it, which can merge a join that
@@ -581,6 +577,24 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt 
 	o.lap(OptPhase.compares)
 	backendOrder(o, f: f)
 end 'refine'
+
+// hoistInvariants moves what does not change in a loop of f ahead of it (licm.maxon), and leaves o.analysis and o.facts, which describe f,
+// describing it.
+function hoistInvariants(mutates o Optimizer, mutates f ir.IrFunction)
+	if o.verifies then o.readGuards.learn(f, flow: o.analysis.flow)
+	let hoisted = o.licm.hoist(f, analysis: o.analysis, facts: o.facts)
+	o.lap(OptPhase.licm)
+	if not hoisted then return
+	o.checked(f, phase: OptPhase.licm)
+	if o.verifies 'guards'
+		o.debugFlow.build(f)
+		try o.readGuards.passed(f, flow: o.debugFlow) otherwise (fault) 'broken'
+			panic("{brokenRuleText(o, f: f, phase: OptPhase.licm, fault: fault)}")
+		end 'broken'
+	end 'guards'
+	if o.licm.carried then construct(o, f: f)
+	reanalyze(o, f: f)
+end 'hoistInvariants'
 
 // backendOrder puts the carry pairs of f in the backend's order and lays out its frame boxes again. It ends refine, and runs
 // again on refine's output once sanitizedCode wrote checks into it, which may stand between the two of a pair: each of its
