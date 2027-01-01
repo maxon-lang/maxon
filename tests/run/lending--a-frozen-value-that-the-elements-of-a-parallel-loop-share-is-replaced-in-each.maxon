@@ -1,0 +1,77 @@
+// Four hundred holders share one frozen value, and a parallel loop over them replaces it through a lend in each, with one of the
+// element's own and then with the shared one again, fifty times over, beside Strings that it changes through lends: each value is freed
+// once, by whichever holder ends it last.
+type In
+	export var first as String
+
+	static function make(t String) returns Self
+		return Self{first: t.clone()}
+	end 'make'
+end 'In'
+
+typealias Shared = frozen with In
+
+type Holder
+	export var shared as Shared
+	export var count as String
+	export var text as String
+
+	static function make(n Count) returns Self
+		return Self{shared: freeze(In.make("own")), count: "{n}", text: "t"}
+	end 'make'
+
+	function sharedOf() returns borrowed Shared
+		return shared
+	end 'sharedOf'
+
+	function countOf() returns borrowed String
+		return count
+	end 'countOf'
+
+	function textOf() returns borrowed String
+		return text
+	end 'textOf'
+end 'Holder'
+
+typealias Holders = Array with Holder
+
+function change(mutates s String)
+	s = "{s}!"
+end 'change'
+
+function put(mutates place T, consumes to T) uses T where T implements Droppable
+	place = to
+end 'put'
+
+function lengthOf(shared Shared) returns Count
+	sleep(1)
+	return shared.first.byteLength()
+end 'lengthOf'
+
+function main() returns ExitCode
+	let one = freeze(In.make("shared by every element, and long enough for the heap {1}"))
+	var holders = Holders.create(0)
+	for i in 0 upto 400 'fill'
+		var h = Holder.make(i)
+		put(h.sharedOf(), to: one.clone())
+		holders.push(h)
+	end 'fill'
+	for _ in 0 upto 50 'rounds'
+		parallel h in holders 'each'
+			put(h.sharedOf(), to: freeze(In.make("of this element alone {h.countOf().byteLength()}")))
+			change(h.countOf())
+			_ = exchange(h.sharedOf(), value: one.clone())
+			change(h.textOf())
+			put(h.textOf(), to: "text on the heap of {h.countOf()}")
+		end 'each'
+	end 'rounds'
+	let seventh = try holders.get(7) otherwise panic("no seventh")
+	#if arch(wasm32)
+		print("{seventh.count.byteLength()} {seventh.text.byteLength()} {lengthOf(seventh.shared)} {lengthOf(one)}\n")
+	#else
+		print("{seventh.count.byteLength()} {seventh.text.byteLength()} {await async lengthOf(seventh.shared)} {await async lengthOf(one)}\n")
+	#endif
+	return 0
+end 'main'
+
+//> 51 71 55 55

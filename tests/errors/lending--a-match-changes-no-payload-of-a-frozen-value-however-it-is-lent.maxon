@@ -1,0 +1,165 @@
+// A payload of a frozen value is bound 'mutates' by no match, whatever lends the value: a try, a lend of a lend, an
+// element, a part of a frozen record, the variable of a loop over what a lend gives, or a let bound to one.
+enum Bad implements Error
+	bad
+end 'Bad'
+
+type In
+	export var first as String
+
+	static function make(t String) returns Self
+		return Self{first: t.clone()}
+	end 'make'
+end 'In'
+
+union U
+	one(s String)
+	two(r In)
+	none
+
+	function clear(mutates self)
+		match self 'k'
+			one(mutates s) then s = ""
+			two(_) then break
+			none then break
+		end 'k'
+	end 'clear'
+end 'U'
+
+typealias FU = frozen with U
+
+typealias FUs = Array with FU
+
+typealias Us = Array with U
+
+typealias FUsF = frozen with Us
+
+type Box uses T where T implements Droppable
+	export var held as T
+
+	static function make(consumes t T) returns Self
+		return Self{held: t}
+	end 'make'
+
+	function one() returns borrowed T
+		return held
+	end 'one'
+end 'Box'
+
+typealias BF = Box with FU
+
+typealias BU = Box with U
+
+typealias FBU = frozen with BU
+
+type H
+	export var f as FU
+	export var fs as FUs
+	export var af as FUsF
+	export var b as BF
+	export var fb as FBU
+
+	static function make() returns Self
+		return Self{f: freeze(U.one("x")), fs: [freeze(U.one("y"))] as FUs, af: freeze([U.one("z")] as Us), b: BF.make(freeze(U.one("w"))), fb: freeze(BU.make(U.one("v")))}
+	end 'make'
+
+	function fv() returns borrowed FU
+		return f
+	end 'fv'
+
+	function checked(ok bool) returns borrowed FU throws Bad
+		if not ok then throw Bad.bad
+		return f
+	end 'checked'
+
+	function bv() returns borrowed BF
+		return b
+	end 'bv'
+
+	function afv() returns borrowed FUsF
+		return af
+	end 'afv'
+
+	function fbv() returns borrowed FBU
+		return fb
+	end 'fbv'
+
+	function fsv() returns borrowed FUs
+		return fs
+	end 'fsv'
+end 'H'
+
+typealias Hs = Array with H
+
+function main() returns ExitCode
+	var h = H.make()
+	var hs = [H.make()] as Hs
+	match try h.checked(true) otherwise panic("x") 'k'
+		one(mutates s) then s = ""
+		two(_) then break
+		none then break
+	end 'k'
+	match h.bv().one() 'k'
+		one(mutates s) then s = ""
+		two(mutates r) then r.first = ""
+		none then break
+	end 'k'
+	match try h.fsv().get(0) otherwise panic("x") 'k'
+		one(mutates s) then s = ""
+		two(_) then break
+		none then break
+	end 'k'
+	match try h.afv().get(0) otherwise panic("x") 'k'
+		one(mutates s) then s = ""
+		two(_) then break
+		none then break
+	end 'k'
+	match h.fbv().one() 'k'
+		one(mutates s) then s = ""
+		two(_) then break
+		none then break
+	end 'k'
+	match h.fbv().held 'k'
+		one(mutates s) then s = ""
+		two(_) then break
+		none then break
+	end 'k'
+	for mutates x in hs 'x'
+		match x.fv() 'k'
+			one(mutates s) then s = ""
+			two(_) then break
+			none then break
+		end 'k'
+	end 'x'
+	for mutates x in h.fsv() 'x'
+		match x 'k'
+			one(mutates s) then s = ""
+			two(_) then break
+			none then break
+		end 'k'
+	end 'x'
+	for mutates x in h.afv() 'x'
+		x.clear()
+	end 'x'
+	let v = h.fv()
+	match v 'k'
+		one(mutates s) then s = ""
+		two(_) then break
+		none then break
+	end 'k'
+	return 0
+end 'main'
+
+// expect-error: E3197 at 98:7 containing 'mutates' lends a payload of 'try h.checked(true) otherwise panic("x")' to change, and it is the contents of
+// expect-error: E3197 at 103:7 containing 'mutates' lends a payload of 'h.bv().one()' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 104:7 containing 'mutates' lends a payload of 'h.bv().one()' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 108:7 containing 'mutates' lends a payload of 'try h.fsv().get(0) otherwise panic("x")' to change, and it is the contents of a
+// expect-error: E3197 at 113:7 containing 'get' lends from 'h.afv()', whose contents are those of a frozen value, immutable and shared with its other
+// expect-error: E3197 at 118:7 containing 'one' lends from 'h.fbv()', whose contents are those of a frozen value, immutable and shared with its other
+// expect-error: E3197 at 123:7 containing 'mutates' lends a payload of 'h.fbv().held' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 129:8 containing 'mutates' lends a payload of 'x.fv()' to change, and it is the contents of a frozen value, which are
+// expect-error: E3197 at 136:8 containing 'mutates' lends a payload of 'x' to change, and it is the contents of a frozen value, which are immutable and
+// expect-error: E3197 at 136:24 containing 's' is part of a frozen value, whose contents are immutable and shared with its other owners
+// expect-error: E3197 at 141:21 containing a 'for mutates' changes the elements of the array it walks, and those of 'h.afv()' are the contents of a
+// expect-error: E3197 at 146:7 containing 'mutates' lends a payload of 'v' to change, and it is the contents of a frozen value, which are immutable and
+// expect-error: E3197 at 146:23 containing 's' is part of a frozen value, whose contents are immutable and shared with its other owners

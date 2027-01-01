@@ -1,0 +1,218 @@
+// A 'mutates self' method returns a whole frozen value from a field, an element, a payload, a branch or another lend, and nothing that
+// lies in one: a field of it, what a method of it lends, and either past a call, a match, a loop or a let.
+typealias Num = int(0 to 100000)
+
+type In
+	export var first as String
+	export var second as Sub
+
+	static function make(t String) returns Self
+		return Self{first: "{t} first on the heap as text {1}", second: Sub.make(t)}
+	end 'make'
+
+	function name() returns borrowed String
+		return first
+	end 'name'
+
+	function sub() returns borrowed Sub
+		return second
+	end 'sub'
+
+	function open(mutates self) returns borrowed String
+		return first
+	end 'open'
+end 'In'
+
+type Sub
+	export var deep as String
+
+	static function make(t String) returns Self
+		return Self{deep: "{t} deep on the heap as text {1}"}
+	end 'make'
+
+	function text() returns borrowed String
+		return deep
+	end 'text'
+end 'Sub'
+
+typealias FIn = frozen with In
+
+typealias FF = frozen with FIn
+
+typealias FIns = Array with FIn
+
+typealias FSub = frozen with Sub
+
+union U
+	one(f FIn)
+	two(r Holds, n Num)
+	none
+end 'U'
+
+typealias FU = frozen with U
+
+type Holds
+	export var f as FIn
+
+	static function make(t String) returns Self
+		return Self{f: freeze(In.make(t))}
+	end 'make'
+
+	function view() returns borrowed FIn
+		return f
+	end 'view'
+
+	function open(mutates self) returns borrowed FIn
+		return f
+	end 'open'
+end 'Holds'
+
+typealias HoldsList = Array with Holds
+
+type H
+	export var f as FIn
+	export var us as U
+	export var fu as FU
+	export var fins as FIns
+	export var hs as HoldsList
+	export var h as Holds
+
+	static function make() returns Self
+		return Self{f: freeze(In.make("f")), us: U.two(Holds.make("u"), n: 1), fu: freeze(U.one(freeze(In.make("fu")))), fins: [freeze(In.make("fins"))] as FIns, hs: [Holds.make("hs")] as HoldsList, h: Holds.make("h")}
+	end 'make'
+
+	function view() returns borrowed FIn
+		return f
+	end 'view'
+
+	function methodOfField(mutates self) returns borrowed String
+		return f.name()
+	end 'methodOfField'
+
+	function methodOfLend(mutates self) returns borrowed String
+		return self.view().name()
+	end 'methodOfLend'
+
+	function methodOfPartOfLend(mutates self) returns borrowed String
+		return self.view().second.text()
+	end 'methodOfPartOfLend'
+
+	function methodOfMethod(mutates self) returns borrowed String
+		return self.f.sub().text()
+	end 'methodOfMethod'
+
+	function fieldPastTwoLends(mutates self) returns borrowed String
+		return self.h.view().sub().deep
+	end 'fieldPastTwoLends'
+
+	function fieldOfOpened(mutates self) returns borrowed String
+		return self.h.open().first
+	end 'fieldOfOpened'
+
+	function methodOfLet(mutates self) returns borrowed String
+		let x = self.view()
+		return x.name()
+	end 'methodOfLet'
+
+	function fieldOfPayload(mutates self) returns borrowed FIn
+		match us 'k'
+			one(mutates whole) then return whole
+			two(mutates r, _) then return r.f
+			none then panic("none")
+		end 'k'
+	end 'fieldOfPayload'
+
+	function lendOfPayload(mutates self) returns borrowed FIn
+		match us 'k'
+			two(mutates r, _) then return r.view()
+			default panic("none")
+		end 'k'
+	end 'lendOfPayload'
+
+	function partOfFrozenSubject(mutates self) returns borrowed FIn
+		match fu 'k'
+			two(r, _) then return r.f
+			default panic("none")
+		end 'k'
+	end 'partOfFrozenSubject'
+
+	function lendOfFrozenSubject(mutates self) returns borrowed FIn
+		match fu 'k'
+			two(r, _) then return r.view()
+			default panic("none")
+		end 'k'
+	end 'lendOfFrozenSubject'
+
+	function fieldOfVariable(mutates self) returns borrowed FIn
+		for mutates x in hs 'x'
+			return x.f
+		end 'x'
+		panic("none")
+	end 'fieldOfVariable'
+
+	function element(mutates self) returns borrowed FIn
+		return try fins.get(0) otherwise panic("none")
+	end 'element'
+
+	function fieldOfElement(mutates self) returns borrowed String
+		return (try fins.get(0) otherwise panic("none")).first
+	end 'fieldOfElement'
+
+	function methodOfElement(mutates self) returns borrowed String
+		return (try fins.get(0) otherwise panic("none")).name()
+	end 'methodOfElement'
+
+	function branch(mutates self) returns borrowed FIn
+		return f if fins.count() > 0 else h.f
+	end 'branch'
+
+	function methodPastPayload(mutates self) returns borrowed String
+		match us 'k'
+			two(mutates r, _) then return r.view().name()
+			default panic("none")
+		end 'k'
+	end 'methodPastPayload'
+
+	function fieldPastPayload(mutates self) returns borrowed String
+		match us 'k'
+			two(mutates r, _) then return r.f.first
+			default panic("none")
+		end 'k'
+	end 'fieldPastPayload'
+
+	function lendOfVariable(mutates self) returns borrowed FIn
+		for mutates x in hs 'x'
+			return x.open()
+		end 'x'
+		panic("none")
+	end 'lendOfVariable'
+
+	function wholeOfLet(mutates self) returns borrowed FIn
+		let x = self.view()
+		return x
+	end 'wholeOfLet'
+end 'H'
+
+function main() returns ExitCode
+	var h = H.make()
+	print(h.methodOfField())
+	return 0
+end 'main'
+
+// expect-error: E3926 at 89:10 containing 'methodOfField' lends a place to be changed, and 'self.f' is part of a frozen value, which nothing changes
+// expect-error: E3926 at 93:15 containing 'methodOfLend' lends a place to be changed, and 'self.view()' is part of a frozen value, which nothing changes
+// expect-error: E3926 at 97:22 containing 'methodOfPartOfLend' lends a place to be changed, and 'self.view().second' is part of a frozen value, which
+// expect-error: E3926 at 101:15 containing 'methodOfMethod' lends a place to be changed, and 'self.f' is part of a frozen value, which nothing changes
+// expect-error: E3926 at 105:17 containing 'fieldPastTwoLends' lends a place to be changed, and 'self.h.view()' is part of a frozen value, which nothing
+// expect-error: E3926 at 109:24 containing 'fieldOfOpened' lends a place to be changed, and 'self.h.open().first' is part of a frozen value, which
+// expect-error: E3926 at 114:10 containing 'methodOfLet' lends a place to be changed, and 'x' is part of a frozen value, which nothing changes
+// expect-error: E3926 at 119:35 containing 'fieldOfPayload' lends a place to be changed, and 'whole' is the whole payload, of the type 'frozen with In',
+// expect-error: E3926 at 134:28 containing 'r' is part of the subject of its 'match': 'partOfFrozenSubject' lends a place to be changed, and 'self.fu'
+// expect-error: E3926 at 141:28 containing 'r' is part of the subject of its 'match': 'lendOfFrozenSubject' lends a place to be changed, and 'self.fu'
+// expect-error: E3926 at 148:13 containing 'fieldOfVariable' lends a place to be changed, which lies in 'self', and 'x.f' lies in 'x'
+// expect-error: E3926 at 158:52 containing 'fieldOfElement' lends a place to be changed, and '(try fins.get(0) otherwise panic("none")).first' is part
+// expect-error: E3926 at 162:11 containing 'methodOfElement' lends a place to be changed, and 'try fins.get(0) otherwise panic("none")' is part of a
+// expect-error: E3926 at 171:36 containing 'methodPastPayload' lends a place to be changed, and 'r.view()' is part of a frozen value, which nothing
+// expect-error: E3926 at 178:38 containing 'fieldPastPayload' lends a place to be changed, and 'r.f.first' is part of a frozen value, which nothing
+// expect-error: E3926 at 185:11 containing 'lendOfVariable' lends a place to be changed, which lies in 'self', and 'x' lies in 'x'
+// expect-error: E3926 at 192:10 containing 'wholeOfLet' lends a place to be changed, which lies in 'self', and 'x' lies in 'x'

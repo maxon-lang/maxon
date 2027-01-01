@@ -1,0 +1,113 @@
+// Two methods that call each other lend a String field each, and what changes the String that they give changes the field that
+// the last call returned. Two others of which one returns a literal lend their String only to be read, and so read right. A cast
+// of a String to its own type lends the field too.
+typealias Num = int(0 to 100)
+
+typealias Long = int(0 to u64.max)
+
+union Opt uses T
+	some(v T)
+	none
+end 'Opt'
+
+typealias OL = Opt with Long
+
+typealias OS = Opt with String
+
+type H
+	export var s as String
+	export var l as String
+	export var o as OL
+	export var os as OS
+
+	static function make() returns Self
+		return Self{s: "s text on the heap {1}", l: "l text on the heap {1}", o: OL.some(3), os: OS.some("os text on the heap {1}")}
+	end 'make'
+
+	function a1(n Num) returns borrowed String
+		if n == 0 then return "literal"
+		return self.b1(n - 1)
+	end 'a1'
+
+	function b1(n Num) returns borrowed String
+		if n == 0 then return s
+		return self.a1(n - 1)
+	end 'b1'
+
+	function a2(n Num) returns borrowed String
+		if n == 0 then return l
+		return self.b2(n - 1)
+	end 'a2'
+
+	function b2(n Num) returns borrowed String
+		if n == 0 then return s
+		return self.a2(n - 1)
+	end 'b2'
+
+	function casted() returns borrowed String
+		return s as String
+	end 'casted'
+
+	function back() returns borrowed String
+		return self.casted() as String
+	end 'back'
+
+	function ov() returns borrowed OL
+		return o
+	end 'ov'
+
+	function osv() returns borrowed OS
+		return os
+	end 'osv'
+end 'H'
+
+function change(mutates s String)
+	s = "{s}!"
+end 'change'
+
+function put(mutates place T, consumes to T) uses T where T implements Droppable
+	place = to
+end 'put'
+
+function show(h H) returns String
+	let o = match h.ov() 'k'
+		some(v) gives "{v}"
+		none gives "-"
+	end 'k'
+	let t = match h.osv() 'k'
+		some(v) gives v.clone()
+		none gives "-"
+	end 'k'
+	return "{h.a1(0)} {h.a1(1)} {h.b1(0)} {h.b1(1)} {h.a2(0)} {h.b2(0)} {h.casted()} {h.back()} {o} [{t}]\n"
+end 'show'
+
+function main() returns ExitCode
+	var h = H.make()
+	print(show(h))
+	change(h.a2(0))
+	change(h.a2(1))
+	change(h.b2(3))
+	change(h.casted())
+	change(h.back())
+	match h.ov() 'k'
+		some(mutates v) then v = u64.max
+		none then break
+	end 'k'
+	match h.osv() 'k'
+		some(mutates v) then change(v)
+		none then break
+	end 'k'
+	print(show(h))
+	put(h.ov(), to: OL.none)
+	put(h.osv(), to: OS.none)
+	print(show(h))
+	put(h.ov(), to: OL.some(0))
+	put(h.osv(), to: OS.some(""))
+	print(show(h))
+	return 0
+end 'main'
+
+//> literal s text on the heap 1 s text on the heap 1 literal l text on the heap 1 s text on the heap 1 s text on the heap 1 s text on the heap 1 3 [os text on the heap 1]
+//> literal s text on the heap 1!!! s text on the heap 1!!! literal l text on the heap 1!! s text on the heap 1!!! s text on the heap 1!!! s text on the heap 1!!! 18446744073709551615 [os text on the heap 1!]
+//> literal s text on the heap 1!!! s text on the heap 1!!! literal l text on the heap 1!! s text on the heap 1!!! s text on the heap 1!!! s text on the heap 1!!! - [-]
+//> literal s text on the heap 1!!! s text on the heap 1!!! literal l text on the heap 1!! s text on the heap 1!!! s text on the heap 1!!! s text on the heap 1!!! 0 []

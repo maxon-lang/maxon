@@ -1,0 +1,170 @@
+// A generic type lends a 'frozen with T', at a record, a union, a frozen value and a record of its own kind, and what it lends is
+// replaced whole: by its caller, by a method of its own, as an item of a tuple, as a frozen value of a frozen value and as the payload
+// that an arm binds 'mutates'. Whoever held the old value still reads it.
+typealias Long = int(0 to u64.max)
+
+union Slot
+	filled(n Long)
+	vacant
+end 'Slot'
+
+typealias FS = frozen with Slot
+
+type In
+	export var first as String
+
+	static function make(t String) returns Self
+		return Self{first: "{t} text on the heap {1}"}
+	end 'make'
+
+	function name() returns borrowed String
+		return first
+	end 'name'
+end 'In'
+
+typealias FIn = frozen with In
+
+typealias FFIn = frozen with FIn
+
+type Fz uses T where T implements Droppable
+	export var held as frozen with T
+	export var plain as T
+
+	static function make(consumes t T, consumes u T) returns Self
+		return Self{held: freeze(t), plain: u}
+	end 'make'
+
+	function view() returns borrowed frozen with T
+		return held
+	end 'view'
+
+	function open(mutates self) returns borrowed frozen with T
+		return self.view()
+	end 'open'
+
+	function bare() returns borrowed T
+		return plain
+	end 'bare'
+
+	function renew(mutates self, consumes t T)
+		put(self.view(), to: freeze(t))
+	end 'renew'
+end 'Fz'
+
+typealias FzIn = Fz with In
+
+typealias FzSlot = Fz with Slot
+
+typealias FzF = Fz with FIn
+
+typealias FzFz = Fz with FzIn
+
+type Deep
+	export var ff as FFIn
+	export var t as (FIn, String)
+
+	static function make() returns Self
+		return Self{ff: freeze(freeze(In.make("ff"))), t: (freeze(In.make("t")), "tt")}
+	end 'make'
+
+	function ffv() returns borrowed FFIn
+		return ff
+	end 'ffv'
+
+	function tv() returns borrowed FIn
+		return t.0
+	end 'tv'
+
+	function topen(mutates self) returns borrowed FIn
+		return t.0
+	end 'topen'
+
+	function done(consumes self) returns String
+		return t.1.clone()
+	end 'done'
+end 'Deep'
+
+function put(mutates place T, consumes to T) uses T where T implements Droppable
+	place = to
+end 'put'
+
+union Kept
+	one(f FIn)
+	two(s String)
+end 'Kept'
+
+type Keeper
+	export var kept as Kept
+
+	static function make(consumes f FIn) returns Self
+		return Self{kept: Kept.one(f)}
+	end 'make'
+
+	function replace(mutates self, consumes to FIn)
+		match kept 'kept'
+			one(mutates f) then put(f, to: to)
+			two(_) then panic("two")
+		end 'kept'
+	end 'replace'
+
+	function shown() returns String
+		return match kept 'kept'
+			one(f) gives f.first.clone()
+			two(s) gives s.clone()
+		end 'kept'
+	end 'shown'
+end 'Keeper'
+
+function shown(s Slot) returns String
+	return match s 'k'
+		filled(n) gives "{n}"
+		vacant gives "-"
+	end 'k'
+end 'shown'
+
+function main() returns ExitCode
+	var a = FzIn.make(In.make("a"), u: In.make("b"))
+	let was = a.view().clone()
+	put(a.view(), to: freeze(In.make("new")))
+	put(a.bare(), to: In.make("bare"))
+	print("{was.first}|{a.view().first}|{a.held.name()}|{a.bare().first}\n")
+	a.renew(In.make("renewed"))
+	print("{a.open().first}|{was.first}\n")
+	var s = FzSlot.make(Slot.filled(4), u: Slot.vacant)
+	let sWas = s.view().clone()
+	put(s.view(), to: freeze(Slot.vacant))
+	put(s.bare(), to: Slot.filled(8))
+	s.renew(Slot.filled(u64.max))
+	print("{shown(s.view())}|{shown(s.plain)}|{shown(sWas)}\n")
+	var f = FzF.make(freeze(In.make("f")), u: freeze(In.make("g")))
+	put(f.bare(), to: was.clone())
+	put(f.view(), to: freeze(was.clone()))
+	print("{f.bare().first}|{f.view().first}\n")
+	f.renew(freeze(In.make("last")))
+	print("{f.bare().first}|{f.view().first}|{was.first}\n")
+	var n = FzFz.make(FzIn.make(In.make("n1"), u: In.make("n2")), u: FzIn.make(In.make("n3"), u: In.make("n4")))
+	put(n.bare().view(), to: freeze(In.make("n5")))
+	print("{n.view().held.first}|{n.view().view().first}|{n.bare().view().first}|{n.bare().bare().first}\n")
+	var d = Deep.make()
+	put(d.ffv(), to: freeze(was.clone()))
+	put(d.tv(), to: was.clone())
+	print("{d.ff.first}|{d.t.0.first}|{d.t.1}\n")
+	put(d.topen(), to: freeze(In.make("topen")))
+	print("{d.tv().first}|{was.first}\n")
+	print("{d.done()}\n")
+	var k = Keeper.make(was.clone())
+	k.replace(freeze(In.make("payload")))
+	print("{k.shown()}|{was.first}\n")
+	return 0
+end 'main'
+
+//> a text on the heap 1|new text on the heap 1|new text on the heap 1|bare text on the heap 1
+//> renewed text on the heap 1|a text on the heap 1
+//> 18446744073709551615|8|4
+//> a text on the heap 1|a text on the heap 1
+//> a text on the heap 1|last text on the heap 1|a text on the heap 1
+//> n1 text on the heap 1|n1 text on the heap 1|n5 text on the heap 1|n4 text on the heap 1
+//> a text on the heap 1|a text on the heap 1|tt
+//> topen text on the heap 1|a text on the heap 1
+//> tt
+//> payload text on the heap 1|a text on the heap 1

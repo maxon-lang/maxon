@@ -1571,12 +1571,13 @@ function requireValueInPlace(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 	if bound 'payload'
 		if (inPlace and not generic) or o.refusedLends.has(path.rootLocal() as Count) then return
 		let unmarked = " and drop 'mutates'" if ast.isMutatesBinding(ms.tree(), v: root) else ""
-		let advice = ", or take 'self' as a let{unmarked} to lend it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: 0 as ast.NodeID) else ""
-		// Nothing in a frozen payload is lent to be changed, so no part of it is one to return.
+		let asLet = "take 'self' as a let{unmarked} to lend it to be read, or " if letSelfCompiles(o, p: p, ms: ms, lender: 0 as ast.NodeID) else ""
+		// A frozen payload may be replaced, and nothing in it changed, so no part of it is one to return.
 		let frozen = ast.typeKind(ms.types, reads: p.types, t: root.ty) == ast.TypeKind.builtinFrozen
-		let why = "which nothing changes; return a place outside it" if frozen else "which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one"
-		let value = "declare 'returns T' and return a copy, 'thaw({root.name})'" if frozen else "declare 'returns T' to give a value"
-		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{root.name}' is the whole payload, of the type '{nameOfType(p, ms: ms, t: root.ty)}', {why}{advice}, or {value}")
+		let held = nameOfType(p, ms: ms, t: root.ty)
+		let part = "" if frozen else "lend a field or an element of it, where it has one, or "
+		let value = "declare 'returns {held}' and return a copy, '{root.name}.clone()'" if frozen else "declare 'returns T' to give a value"
+		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{root.name}' is the whole payload, of the type '{held}', which is lent so only where that type is held in place and names no type parameter; {part}{asLet}{value}")
 		return
 	end 'payload'
 	if ast.isForeignLibrary(p, ms: ms, t: root.ty) 'library'

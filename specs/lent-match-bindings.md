@@ -1227,7 +1227,7 @@ error E2013: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-c
 
 <!-- test: error.a-frozen-payload-itself-is-lent-to-be-changed -->
 ### A frozen payload itself, lent to be changed
-Nothing changes a frozen value, so nothing of it is lent to be changed.
+A frozen value is not held in place, so the whole payload is not lent to be changed, and no part of it is, since nothing changes what lies in one. The arm that binds it `mutates` may replace it.
 
 ```maxon
 type Rec
@@ -1265,7 +1265,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-frozen-payload-itself-is-lent-to-be-changed.maxon:24:32: 'lent' lends a place to be changed, and 'r' is the whole payload, of the type 'frozen with Rec', which nothing changes; return a place outside it, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' and return a copy, 'thaw(r)'
+error E3926: specs/lent-match-bindings/error.a-frozen-payload-itself-is-lent-to-be-changed.maxon:24:32: 'lent' lends a place to be changed, and 'r' is the whole payload, of the type 'frozen with Rec', which is lent so only where that type is held in place and names no type parameter; take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns frozen with Rec' and return a copy, 'r.clone()'
 ```
 
 <!-- test: error.the-subject-is-a-let-bound-to-a-borrowed-result -->
