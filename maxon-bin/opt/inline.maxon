@@ -473,23 +473,23 @@ function sizedVerdict(f ir.IrFunction, hot Count, cold Count, calls bool) return
 	panic("opt: a body of {ir.panicName(f)} is of a leaf's size")
 end 'sizedVerdict'
 
-// calleesFirst is the order to inline into the functions fns of a module, whose places indexOf gives, in: each after the ones of
-// the module it calls, so that a function whose calls were all of leaves is a leaf by the time its callers are copied
-// into. A call back into a function on the way is not followed, and the walk starts from each function in the module's
+// calleesFirst is the order to inline into the functions of a module, whose calls of each other calls holds (moduleCalls), in: each after the ones of
+// the module it calls, in the bodies of its closures and behaviours too, so that a function whose calls were all of leaves is a
+// leaf by the time its callers are copied into. A call back into a function on the way is not followed, and the walk starts from each function in the module's
 // order, so the order is the same on every compile.
-function calleesFirst(fns ir.IrFunctionList, indexOf Leaves) returns Array with Count
+function calleesFirst(calls table.NodeEdges) returns Array with Count
 	var order as Array with Count
 	order = Array.create(0)
 	var state as Array with Count
 	state = Array.create(0)
-	for _ in 0 upto fns.count() 'unseen'
+	for _ in 0 upto calls.count() 'unseen'
 		state.push(unseenFunction)
 	end 'unseen'
 	var stack as Array with Count
 	stack = Array.create(0)
 	var cursor as Array with Count
 	cursor = Array.create(0)
-	for root in 0 upto fns.count() 'roots'
+	for root in 0 upto calls.count() 'roots'
 		if (try state.get(root) otherwise panic("state: index out of range")) != unseenFunction then continue 'roots'
 		try state.set(root, value: openFunction) otherwise panic("state: index out of range")
 		stack.push(root)
@@ -499,14 +499,9 @@ function calleesFirst(fns ir.IrFunctionList, indexOf Leaves) returns Array with 
 			let i = stack.get(top)
 			var next = noPlace
 			var k = try cursor.get(top) otherwise panic("cursor: index out of range")
-			while k < (try fns.get(i) otherwise panic("fns: index out of range")).instrs.count() and next == noPlace 'calls'
-				if (try fns.get(i) otherwise panic("fns: index out of range")).instrAt(k).op == ir.Opcode.opCall 'call'
-					let callee = ir.callCallee(try fns.get(i) otherwise panic("fns: index out of range"), x: (try fns.get(i) otherwise panic("fns: index out of range")).instrAt(k))
-					if indexOf.holds(callee) 'own'
-						let j = indexOf.placeOf(callee)
-						if (try state.get(j) otherwise panic("state: index out of range")) == unseenFunction then next = table.successor(j)
-					end 'own'
-				end 'call'
+			while k < table.itemAt(calls, at: i).count() and next == noPlace 'calls'
+				let j = table.itemAt(table.itemAt(calls, at: i), at: k)
+				if table.itemAt(state, at: j) == unseenFunction then next = table.successor(j)
 				k = k + 1
 			end 'calls'
 			try cursor.set(top, value: k) otherwise panic("cursor: index out of range")
@@ -1065,12 +1060,11 @@ function usesDepth(f ir.IrFunction, depth ir.Reg) returns bool
 end 'usesDepth'
 
 // planInlining makes o.plan the copies into f in the round of that number: every call of a leaf outside a cold block, of one
-// that does nothing inside one too, and
-// where bodies, the calls of bodies that the call makes cheap (see the top of this file) while copied, what the copies of
-// bodies added to f so far, stays within maxCopiedOps. It gives whether the plan copies anything. Nothing is copied into a
+// that does nothing inside one too, and the calls of bodies that the call makes cheap (see the top of this file) while copied,
+// what the copies of bodies added to f so far, stays within maxCopiedOps. It gives whether the plan copies anything. Nothing is copied into a
 // function that uses the depth of the stack its calls take (usesDepth): it clears what they left below its own frame, and a copy
 // would keep a callee's values in that frame.
-function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
+function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, round Count, mutates copied Count) returns bool
 	ir.resetFlags(o.plan.copies, n: f.instrs.count())
 	o.plan.copiesCalls = false
 	o.plan.unboxesNext = false
@@ -1091,7 +1085,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 			end 'body'
 		end 'instrs'
 	end 'leaves'
-	if not bodies or not bodyCalls then return any
+	if not bodyCalls then return any
 	let depth = try maxInlineRounds - round otherwise panic("opt: a round past the last")
 	findPlanFacts(o, f: f, own: own, ownFns: ownFns, named: named, depth: depth, first: round == 0)
 	for b in 0 upto f.blocks.count() 'bodies'
@@ -1970,32 +1964,39 @@ function pushSuccessor(mutates plan InlinePlan, to Count)
 	plan.work.push(to)
 end 'pushSuccessor'
 
-// inlineInto replaces the calls of leaves in f and in the bodies of its closures and behaviours, and the calls of bodies in
-// f that the call makes cheap, round after round as the copies bring calls, folding f after each, and gives whether it
-// replaced any.
+// inlineInto replaces calls in f and in the bodies of its closures and behaviours by copies (inlineRounds), makes slots of what the
+// copies left, and gives whether it replaced any.
 function inlineInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
-	var changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, named: named)
-	if f.refusals.count() > 0 then return changed
+	if not inlineRounds(o, f: f, own: own, ownFns: ownFns, named: named) then return false
+	if slotsOfCopies(o, f: f) then threadAndFold(o, f: f, raises: true)
+	return true
+end 'inlineInto'
+
+// inlineRounds replaces the calls of leaves in f, and the calls of bodies in f that the call makes cheap, round after round as the
+// copies bring calls, folding f after each, and gives whether it replaced any. It does the same in each body of f's closures and
+// behaviours first, whose rounds and budget are its own.
+function inlineRounds(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
+	if f.refusals.count() > 0 then return false
+	var changed = false
+	for i in 0 upto f.bodies.count() 'bodies'
+		if inlineRounds(o, f: f.bodies.get(i), own: own, ownFns: ownFns, named: named) then changed = true
+	end 'bodies'
 	var copied = 0 as Count
-	var folded = false
 	o.plan.straight = false
 	o.plan.forgetLoopBodies(0)
 	for round in 0 upto maxInlineRounds 'rounds'
-		if not inlineRound(o, f: f, own: own, ownFns: ownFns, named: named, bodies: true, round: round, copied: copied) then break 'rounds'
+		if not inlineRound(o, f: f, own: own, ownFns: ownFns, named: named, round: round, copied: copied) then break 'rounds'
 		o.checked(f, phase: OptPhase.inlining)
 		changed = true
-		threadAndFold(o, f: f, raises: true)
-		folded = true
+		// The bodies were folded in their own rounds, so a nest of them is folded once at each depth.
+		if o.threader.threadAlone(f) then o.checked(f, phase: OptPhase.threading)
+		o.lap(OptPhase.threading)
+		o.fold.foldAlone(f, raises: true)
+		o.checked(f, phase: OptPhase.fold)
 		if not o.plan.copiesCalls and not o.plan.unboxesNext then break 'rounds'
 	end 'rounds'
-	// Only the copies into its bodies changed f, which its rounds have not checked.
-	if changed and not folded 'bodies'
-		o.checked(f, phase: OptPhase.inlining)
-		threadAndFold(o, f: f, raises: true)
-	end 'bodies'
-	if changed and slotsOfCopies(o, f: f) then threadAndFold(o, f: f, raises: true)
 	return changed
-end 'inlineInto'
+end 'inlineRounds'
 
 // slotsOfCopies makes slots of what the copies into f, and into the bodies of its closures and behaviours, left to each of them alone:
 // the frame areas that the copies of functions that return a tuple in place filled, and the locals whose address only the reads and
@@ -2016,7 +2017,7 @@ function slotsOfCopies(mutates o Optimizer, mutates f ir.IrFunction) returns boo
 		o.checked(f, phase: OptPhase.slotAddresses)
 		made = true
 	end 'addresses'
-	if made then construct(o, f: f)
+	if made then constructAlone(o, f: f)
 	return made or madeInBodies
 end 'slotsOfCopies'
 
@@ -2032,7 +2033,7 @@ function slotsOfBoxes(mutates o Optimizer, mutates f ir.IrFunction, p ast.Projec
 	if o.verifies then o.checkedSharing(f)
 	o.boxes.promote(f, split: o.splitDebug, ssa: o.ssa, p: p, tt: tt)
 	o.checked(f, phase: OptPhase.boxes)
-	construct(o, f: f)
+	constructAlone(o, f: f)
 	return true
 end 'slotsOfBoxes'
 
@@ -2049,28 +2050,9 @@ function areasOfArrays(mutates o Optimizer, mutates f ir.IrFunction, p ast.Proje
 	return true
 end 'areasOfArrays'
 
-// inlineLeavesInto replaces the calls of leaves in f, the body of a closure or a behaviour, and in the bodies of its own,
-// and gives whether it replaced any.
-function inlineLeavesInto(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
-	let changed = inlineLeavesIntoBodies(o, f: f, own: own, ownFns: ownFns, named: named)
-	if f.refusals.count() > 0 then return changed
-	var copied = 0 as Count
-	return inlineRound(o, f: f, own: own, ownFns: ownFns, named: named, bodies: false, round: 0, copied: copied) or changed
-end 'inlineLeavesInto'
-
-// inlineLeavesIntoBodies replaces the calls of leaves in the bodies of f's closures and behaviours (inlineLeavesInto), and
-// gives whether it replaced any.
-function inlineLeavesIntoBodies(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
-	var changed = false
-	for i in 0 upto f.bodies.count() 'bodies'
-		if inlineLeavesInto(o, f: f.bodies.get(i), own: own, ownFns: ownFns, named: named) then changed = true
-	end 'bodies'
-	return changed
-end 'inlineLeavesIntoBodies'
-
 // inlineRound copies into f the calls that a plan of the round chooses (planInlining), and gives whether it chose any.
-function inlineRound(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
-	if not planInlining(o, f: f, own: own, ownFns: ownFns, named: named, bodies: bodies, round: round, copied: copied) then return false
+function inlineRound(mutates o Optimizer, mutates f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, round Count, mutates copied Count) returns bool
+	if not planInlining(o, f: f, own: own, ownFns: ownFns, named: named, round: round, copied: copied) then return false
 	o.inliner.rebuild(f, plan: o.plan, own: own, ownFns: ownFns, named: named)
 	return true
 end 'inlineRound'
@@ -2097,11 +2079,12 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	var shares = InlineShares.create(0)
 	expandEach(o, shares: shares, fns: fns, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts, p: p, ms: ms)
 	findCallers(o, ownFns: fns, slot: own.slot)
-	let order = calleesFirst(fns, indexOf: o.plan.calls.indexOf)
+	let calls = moduleCalls(fns, indexOf: o.plan.calls.indexOf)
+	let order = calleesFirst(calls)
 	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	let turnOf = turnsOf(order)
 	let weights = copyWeights(fns)
-	if let levels = try levelsOf(o, fns: fns, order: order, turnOf: turnOf, weights: weights, own: own) 'levels'
+	if let levels = try levelsOf(o, fns: fns, calls: calls, order: order, turnOf: turnOf, weights: weights, own: own) 'levels'
 		o.plan.order = freeze(CopyOrder.of(turnOf.clone(), levelOf: levels.levelOf.clone()))
 		takeEarlyLoops(o, ownFns: fns, rankOf: levels.levelOf)
 		o.lap(OptPhase.inlining)
@@ -2150,9 +2133,9 @@ function fitsAs(unrolled (Count, Count, bool, bool), written (Count, Count, bool
 end 'fitsAs'
 
 // levelsOf are the levels to copy into fns by, where they may be split; it fails where one run of order is what there is to do.
-function levelsOf(o Optimizer, fns ir.IrFunctionList, order Array with Count, turnOf Array with Count, weights Array with Count, own Leaves) returns CopyLevels throws Miss
+function levelsOf(o Optimizer, fns ir.IrFunctionList, consumes calls table.NodeEdges, order Array with Count, turnOf Array with Count, weights Array with Count, own Leaves) returns CopyLevels throws Miss
 	if o.verifies or not o.shares.maySplit(table.weightFrom(weights, first: 0), leastShare: leastCopyShareInstrs) then throw Miss.notFound
-	return try CopyLevels.of(fns, order: order, turnOf: turnOf, indexOf: o.plan.calls.indexOf, own: own)
+	return try CopyLevels.of(fns, calls: calls, order: order, turnOf: turnOf, own: own)
 end 'levelsOf'
 
 // leastCopyShareInstrs is how many instructions of the IR a share of the copies into the functions of a level holds at least.
@@ -2349,7 +2332,8 @@ end 'copyInto'
 // within those levels above f and no others, since that analysis is the cost, each function once per module. Each function
 // above f is analyzed as it was before any copy into it, so its loops hold the calls they hold in the source: calleesFirst
 // puts a function's callers after it, and takeEarlyLoops analyzes the others. The analyses it runs leave o.analysis and o.facts for
-// another function.
+// another function. Of a part of a function (IrFunction.declIsEnclosing) it answers for the function around it, and the body of a closure or
+// a behaviour, which no call names, is none that a loop calls.
 function isCalledFromLoop(mutates o Optimizer, f ir.IrFunction, ownFns ir.IrFunctionList) returns bool
 	if not o.plan.calls.indexOf.holds(f.decl) then return false
 	return loopWithin(o, at: o.plan.calls.indexOf.placeOf(f.decl), levels: maxLoopCallerDepth, ownFns: ownFns)

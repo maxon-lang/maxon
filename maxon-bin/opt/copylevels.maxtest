@@ -17,7 +17,7 @@ enum Shape
 	odd
 	even
 	ring
-	// opens and closes call inc in the body of a closure alone. The order, which follows no such call, puts opens before inc.
+	// opens and closes call inc in the body of a closure alone, which the order follows as any call: it puts inc before both.
 	opens
 	// passer lends its receiver's place to keeper, which is no copy in it, and reads it again.
 	passer
@@ -283,14 +283,15 @@ function levelsOfShapes() returns Array with Count
 	for i in 0 upto fns.count() 'bodies'
 		own.classify(fns.get(i), place: i, kind: InlineKind.body)
 	end 'bodies'
-	let order = calleesFirst(fns, indexOf: calls.indexOf)
-	let levels = try CopyLevels.of(fns, order: order, turnOf: turnsOf(order), indexOf: calls.indexOf, own: own) otherwise panic("a module of small cycles has no levels")
+	let called = moduleCalls(fns, indexOf: calls.indexOf)
+	let order = calleesFirst(called)
+	let levels = try CopyLevels.of(fns, calls: called, order: order, turnOf: turnsOf(order), own: own) otherwise panic("a module of small cycles has no levels")
 	return levels.levelOf.clone()
 end 'levelsOfShapes'
 
 test 'a function is copied into at a level past those of what its copies read, and what only it may find unfinished past its own'
 	let levels = levelsOfShapes()
-	for (before, after) in [(Shape.inc, Shape.twice), (Shape.big, Shape.straight), (Shape.straight, Shape.mid), (Shape.mid, Shape.looper), (Shape.keeper, Shape.passer), (Shape.big, Shape.spins), (Shape.spins, Shape.turns), (Shape.turns, Shape.back), (Shape.even, Shape.odd), (Shape.odd, Shape.ring), (Shape.opens, Shape.inc), (Shape.inc, Shape.closes)] 'pairs'
+	for (before, after) in [(Shape.inc, Shape.twice), (Shape.big, Shape.straight), (Shape.straight, Shape.mid), (Shape.mid, Shape.looper), (Shape.keeper, Shape.passer), (Shape.big, Shape.spins), (Shape.spins, Shape.turns), (Shape.turns, Shape.back), (Shape.even, Shape.odd), (Shape.odd, Shape.ring), (Shape.inc, Shape.opens), (Shape.inc, Shape.closes)] 'pairs'
 		if table.itemAt(levels, at: before.ordinal) >= table.itemAt(levels, at: after.ordinal) then panic("{before.name} is of the level {table.itemAt(levels, at: before.ordinal)}, not before {after.name}'s, {table.itemAt(levels, at: after.ordinal)}")
 	end 'pairs'
 end 'a function is copied into at a level past those of what its copies read, and what only it may find unfinished past its own'
@@ -321,7 +322,7 @@ type ReadBack
 		if level then table.setItemAt(levels, at: Shape.turns.ordinal, value: table.itemAt(levels, at: Shape.back.ordinal))
 		let calls = ModuleCalls.of(fns, slot: ast.funcSlotOf(table.itemAt(decls, at: 0)))
 		var plan = InlinePlan.new()
-		plan.order = freeze(CopyOrder.of(turnsOf(calleesFirst(fns, indexOf: calls.indexOf)), levelOf: levels))
+		plan.order = freeze(CopyOrder.of(turnsOf(calleesFirst(moduleCalls(fns, indexOf: calls.indexOf))), levelOf: levels))
 		plan.intoDecl = declOf(decls, shape: Shape.back)
 		plan.looks.begin(Shape.back.ordinal, number: 1)
 		_ = takenOut(fns, place: Shape.back.ordinal)
