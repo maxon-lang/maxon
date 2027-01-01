@@ -1,0 +1,208 @@
+// SlotHomes says which registers are parameters of joins that have a slot (ParamSlots), and which blocks end in a store of one.
+type SlotHomes
+	// By register: the slot plus 1, and the block whose parameter it is.
+	var slotOf as Array with Count
+	var homeOf as Array with Count
+	// By block, up to the last that ends in such a store: whether it does, so that an edge may not be threaded past it.
+	var holds as Array with bool
+
+	static function new() returns SlotHomes
+		return SlotHomes{slotOf: Array.create(0), homeOf: Array.create(0), holds: Array.create(0)}
+	end 'new'
+
+	function hasSlot(r ir.Reg) returns bool
+		let at = ir.regIndex(r)
+		return at < slotOf.count() and table.itemAt(slotOf, at: at) != noDefinition
+	end 'hasSlot'
+
+	function slotFor(r ir.Reg) returns Count throws Miss
+		if not self.hasSlot(r) then throw Miss.notFound
+		return table.predecessor(table.itemAt(slotOf, at: ir.regIndex(r)))
+	end 'slotFor'
+
+	// isHome is whether block b is the one whose parameter r, which has a slot, is.
+	function isHome(b Count, r ir.Reg) returns bool
+		return table.itemAt(homeOf, at: ir.regIndex(r)) == b
+	end 'isHome'
+
+	function holdsStore(b Count) returns bool
+		return b < holds.count() and table.itemAt(holds, at: b)
+	end 'holdsStore'
+end 'SlotHomes'
+
+// SlotReads says of the parameters of joins that ParamSlots holds in slots where code still reads each past its join, and so
+// whether a binding that holds one takes another value ahead of such a read. The blocks are indexed once, and each
+// parameter walks those alone from which a read of it is still ahead.
+type SlotReads
+	// By slot, the blocks that read its parameter, its own left out.
+	var readers as table.Csr
+	// By block, those that go on to it: each that can fail into it, and each whose terminator has an edge to it, but for the
+	// blocks that end in a store, past which the slot holds what the edge passed.
+	var into as table.Csr
+	// By block, the entries of the debug list that change what a binding holds there.
+	var changes as table.Csr
+	// By block, the walk that last found a read of its parameter ahead, and the one that last came to it from the join.
+	var ahead as Array with Count
+	var met as Array with Count
+	var walk as Count
+	var pending as Array with Count
+	var next as Array with Count
+	var sources as Array with Count
+	var targets as Array with Count
+	var edges as ir.SuccessorVisitor
+	var reads as ir.RegList
+	// steps counts the blocks and the entries that the walks read, so that a test can hold them to linear.
+	var steps as Count
+
+	static function new() returns SlotReads
+		return SlotReads{readers: table.Csr.new(), into: table.Csr.new(), changes: table.Csr.new(), ahead: Array.create(0), met: Array.create(0), walk: 0, pending: Array.create(0), next: Array.create(0), sources: Array.create(0), targets: Array.create(0), edges: ir.SuccessorVisitor.new(), reads: ir.RegList.create(0), steps: 0}
+	end 'new'
+
+	// index readies the walks over f as the moved edges left it.
+	function index(mutates self, f ir.IrFunction, homed SlotHomes)
+		let blocks = f.blocks.count()
+		walk = 0
+		table.resetCounts(ahead, n: blocks)
+		table.resetCounts(met, n: blocks)
+		self.indexReaders(f, homed: homed)
+		sources.clear()
+		targets.clear()
+		for b in 0 upto blocks 'edges'
+			self.listNext(f, b: b, homed: homed)
+			for to in next 'next'
+				sources.push(to)
+				targets.push(b)
+			end 'next'
+		end 'edges'
+		into.build(sources, targets: targets, nodes: blocks)
+		sources.clear()
+		targets.clear()
+		for i in 0 upto f.debug.count() 'entries'
+			// A joined definition gives the binding no value: it names what every way in already gave it.
+			if not f.debugAt(i).changesBinding() or f.debugAt(i).joined or f.debugAt(i).block == ir.noAnchor then continue 'entries'
+			sources.push(f.debugAt(i).block)
+			targets.push(i)
+		end 'entries'
+		changes.build(sources, targets: targets, nodes: blocks)
+	end 'index'
+
+	function indexReaders(mutates self, f ir.IrFunction, homed SlotHomes)
+		sources.clear()
+		targets.clear()
+		var rows = 0 as Count
+		for b in 0 upto f.blocks.count() 'blocks'
+			ir.blockReads(f, b: b, out: reads)
+			for i in 0 upto reads.count() 'reads'
+				let slot = try homed.slotFor(reads.get(i)) otherwise continue 'reads'
+				if homed.isHome(b, r: reads.get(i)) then continue 'reads'
+				sources.push(slot)
+				targets.push(b)
+				rows = max(rows, table.successor(slot))
+			end 'reads'
+		end 'blocks'
+		readers.build(sources, targets: targets, nodes: rows)
+	end 'indexReaders'
+
+	// listNext makes next the blocks that b goes on to with what the slots hold at its start.
+	function listNext(mutates self, f ir.IrFunction, b Count, homed SlotHomes)
+		if homed.holdsStore(b) 'stored'
+			next.clear()
+		end 'stored' else 'through'
+			self.listEdges(f, b: b)
+		end 'through'
+		ir.addFailures(f, b: b, out: next)
+	end 'listNext'
+
+	// listEdges makes next the blocks that b's terminator has an edge to.
+	function listEdges(mutates self, f ir.IrFunction, b Count)
+		next.clear()
+		ir.visitBlock(edges, f: f, b: b)
+		for e in 0 upto edges.out.count() 'edges'
+			next.push(ir.blockIndex(edges.outAt(e)))
+		end 'edges'
+	end 'listEdges'
+
+	// boundAgain is whether binding takes another value, or goes out of scope, between a store of param, a parameter of
+	// block home, and a read of param that the store reaches: past there the binding is not param's value. A way back into home
+	// gives the binding param again, and a way into a block that ends in a store ends there.
+	function boundAgain(mutates self, f ir.IrFunction, binding Count, param ir.Reg, home Count, homed SlotHomes) returns bool
+		self.findAhead(try homed.slotFor(param) otherwise panic("opt: a parameter without a slot"), home: home)
+		if self.changesAhead(f, b: home, binding: binding, param: param) then return true
+		pending.clear()
+		self.listEdges(f, b: home)
+		self.meetNext()
+		while pending.count() > 0 'blocks'
+			let b = pending.pop()
+			if not homed.holdsStore(b) and self.changesAhead(f, b: b, binding: binding, param: param) then return true
+			self.listNext(f, b: b, homed: homed)
+			self.meetNext()
+		end 'blocks'
+		return false
+	end 'boundAgain'
+
+	// meetNext has the walk from the join go on to each block of next, once, where a read is still ahead.
+	function meetNext(mutates self)
+		for b in next 'next'
+			if table.itemAt(ahead, at: b) != walk or table.itemAt(met, at: b) == walk then continue 'next'
+			table.setItemAt(met, at: b, value: walk)
+			pending.push(b)
+		end 'next'
+	end 'meetNext'
+
+	// findAhead begins a walk, which marks each block but home that reads the parameter of slot or goes on to one that does.
+	function findAhead(mutates self, slot Count, home Count)
+		walk = table.successor(walk)
+		pending.clear()
+		if slot >= readers.rowCount() then return
+		for x in readers.rowStart(slot) upto readers.rowEnd(slot) 'readers'
+			self.markAhead(readers.entryAt(x))
+		end 'readers'
+		while pending.count() > 0 'blocks'
+			let b = pending.pop()
+			for x in into.rowStart(b) upto into.rowEnd(b) 'into'
+				if into.entryAt(x) != home then self.markAhead(into.entryAt(x))
+			end 'into'
+		end 'blocks'
+	end 'findAhead'
+
+	function markAhead(mutates self, b Count)
+		steps = table.successor(steps)
+		if table.itemAt(ahead, at: b) == walk then return
+		table.setItemAt(ahead, at: b, value: walk)
+		pending.push(b)
+	end 'markAhead'
+
+	// changesAhead is whether block b changes what binding holds ahead of a read of param. A definition that gives it param leaves
+	// it param's.
+	function changesAhead(mutates self, f ir.IrFunction, b Count, binding Count, param ir.Reg) returns bool
+		for x in changes.rowStart(b) upto changes.rowEnd(b) 'changes'
+			steps = table.successor(steps)
+			let i = changes.entryAt(x)
+			if f.debugAt(i).definesRegisterValue() and f.debugAt(i).reg == param then continue 'changes'
+			if f.debugAt(i).binding != binding and not (f.debugAt(i).endsScopes() and f.debugAt(i).endsScopeOf(f.debugAt(binding))) then continue 'changes'
+			// What the block reads ahead of the change reads the value the binding still has.
+			let behind = f.debugAt(i).offset if f.debugAt(i).edge == ir.noAnchor else ir.ownCount(f, b: b)
+			if self.leavesForRead(f, b: b) or self.readsPast(f, b: b, from: behind, param: param) then return true
+		end 'changes'
+		return false
+	end 'changesAhead'
+
+	// leavesForRead is whether an edge of block b's terminator goes to a block with a read still ahead.
+	function leavesForRead(mutates self, f ir.IrFunction, b Count) returns bool
+		self.listEdges(f, b: b)
+		for to in next 'next'
+			if table.itemAt(ahead, at: to) == walk then return true
+		end 'next'
+		return false
+	end 'leavesForRead'
+
+	// readsPast is whether block b reads param past the first from of its instructions.
+	function readsPast(mutates self, f ir.IrFunction, b Count, from Count, param ir.Reg) returns bool
+		reads.clear()
+		for k in sum(f.blockAt(b).first, b: from) upto f.blockAt(b).endAt 'instrs'
+			ir.instrReads(f, x: f.instrAt(k), out: reads)
+		end 'instrs'
+		ir.termReads(f, t: f.blockAt(b).term, out: reads)
+		return reads.contains(param)
+	end 'readsPast'
+end 'SlotReads'

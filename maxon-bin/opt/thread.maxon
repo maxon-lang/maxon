@@ -37,21 +37,8 @@ let maxForwarded = 8 as Count
 // condition would leave as many places as it has pairs of tests.
 let mostPassed = 32 as Count
 
-// maxSlotBlocks is the most blocks of a function whose joins that test their own parameter are given slots: for each such parameter the
-// debug info walks the function for where its value is still read (ParamSlots.boundAgain), which is quadratic. A build without
-// debug info is held to it too, so that it makes the same code.
-let maxSlotBlocks = 1000 as Count
-
 // noDefinition is the instruction plus 1, and the block plus 1, of a register that no instruction defines.
 let noDefinition = 0 as Count
-
-// definitionOf is a definition of f's debug list that gives binding the register r.
-function definitionOf(f ir.IrFunction, binding Count, r ir.Reg) returns Count
-	for i in 0 upto f.debug.count() 'entries'
-		if f.debugAt(i).holdsRegister() and f.debugAt(i).binding == binding and f.debugAt(i).reg == r then return i
-	end 'entries'
-	panic("opt: a binding that no definition gives its parameter")
-end 'definitionOf'
 
 // CountersAlong is the block that an edge threaded past another runs through, and where in it the counters of the block it
 // was threaded past start, and those of the side it entered.
@@ -69,9 +56,7 @@ end 'CountersAlong'
 // a slot until SSA construction makes registers of it again: a moved edge stores what it passed, the join stores its
 // parameter for the edges that still enter it, and every other block loads it where it read it.
 type ParamSlots
-	// By register: the slot plus 1, and the block whose parameter it is.
-	var slotOf as Array with Count
-	var homeOf as Array with Count
+	var homed as SlotHomes
 	var params as ir.RegList
 	// The blocks of params, in the same order.
 	var homes as Array with Count
@@ -79,8 +64,6 @@ type ParamSlots
 	var storeBlocks as Array with Count
 	var storeSlots as Array with Count
 	var stored as ir.RegList
-	// By block, up to the last that ends in such a store: whether it does, so that an edge may not be threaded past it.
-	var holds as Array with bool
 	var homesByBlock as table.Csr
 	var storesByBlock as table.Csr
 	var names as ir.RegList
@@ -89,16 +72,21 @@ type ParamSlots
 	var ahead as ir.InstrList
 	var ssa as Ssa
 	var walk as Reach
+	var ways as SlotReads
 	// The bindings the debug info kept past a join (nameInDebug), each with the parameter it holds there.
 	var heldBindings as Array with Count
 	var heldParams as ir.RegList
-	var changes as Array with Count
+	// The places in heldBindings by slot, and by register the entries of the debug list that give a binding a held parameter.
+	var heldBySlot as table.Csr
+	var givenBy as table.Csr
+	var keys as Array with Count
+	var entries as Array with Count
 	var anchors as ir.PastAnchors
 	var inForce as Array with Count
 	var joined as ir.RegList
 
 	static function new() returns ParamSlots
-		return ParamSlots{slotOf: Array.create(0), homeOf: Array.create(0), walk: Reach.new(), heldBindings: Array.create(0), heldParams: ir.RegList.create(0), changes: Array.create(0), anchors: ir.PastAnchors.new(), inForce: Array.create(0), joined: ir.RegList.create(0), params: ir.RegList.create(0), homes: Array.create(0), storeBlocks: Array.create(0), storeSlots: Array.create(0), stored: ir.RegList.create(0), holds: Array.create(0), homesByBlock: table.Csr.new(), storesByBlock: table.Csr.new(), names: ir.RegList.create(0), reads: ir.RegList.create(0), loaded: ir.RegList.create(0), ahead: ir.InstrList.create(0), ssa: Ssa.new()}
+		return ParamSlots{homed: SlotHomes.new(), walk: Reach.new(), ways: SlotReads.new(), heldBindings: Array.create(0), heldParams: ir.RegList.create(0), heldBySlot: table.Csr.new(), givenBy: table.Csr.new(), keys: Array.create(0), entries: Array.create(0), anchors: ir.PastAnchors.new(), inForce: Array.create(0), joined: ir.RegList.create(0), params: ir.RegList.create(0), homes: Array.create(0), storeBlocks: Array.create(0), storeSlots: Array.create(0), stored: ir.RegList.create(0), homesByBlock: table.Csr.new(), storesByBlock: table.Csr.new(), names: ir.RegList.create(0), reads: ir.RegList.create(0), loaded: ir.RegList.create(0), ahead: ir.InstrList.create(0), ssa: Ssa.new()}
 	end 'new'
 
 	function begin(mutates self)
@@ -107,36 +95,32 @@ type ParamSlots
 		storeBlocks.clear()
 		storeSlots.clear()
 		stored.clear()
-		holds.clear()
+		homed.holds.clear()
 	end 'begin'
 
 	function any() returns bool
 		return params.count() > 0
 	end 'any'
 
-	function holdsStore(b Count) returns bool
-		return b < holds.count() and table.itemAt(holds, at: b)
-	end 'holdsStore'
-
 	// store has block into store value in the slot of param, a parameter of block home.
 	function store(mutates self, mutates f ir.IrFunction, param ir.Reg, home Count, into Count, value ir.Reg)
 		// The lists by register are made at the first store: most functions have none.
 		if not self.any() 'none'
-			table.resetCounts(slotOf, n: f.regs.count())
-			table.resetCounts(homeOf, n: f.regs.count())
+			table.resetCounts(homed.slotOf, n: f.regs.count())
+			table.resetCounts(homed.homeOf, n: f.regs.count())
 		end 'none'
 		let at = ir.regIndex(param)
-		if table.itemAt(slotOf, at: at) == noDefinition 'first'
-			table.setItemAt(slotOf, at: at, value: table.successor(f.newFormSlot(f.formAt(param))))
+		if table.itemAt(homed.slotOf, at: at) == noDefinition 'first'
+			table.setItemAt(homed.slotOf, at: at, value: table.successor(f.newFormSlot(f.formAt(param))))
 			params.push(param)
 			homes.push(home)
-			table.setItemAt(homeOf, at: at, value: home)
+			table.setItemAt(homed.homeOf, at: at, value: home)
 		end 'first'
 		storeBlocks.push(into)
-		storeSlots.push(table.predecessor(table.itemAt(slotOf, at: at)))
+		storeSlots.push(table.predecessor(table.itemAt(homed.slotOf, at: at)))
 		stored.push(value)
-		if into >= holds.count() then holds.resize(table.successor(into))
-		table.setItemAt(holds, at: into, value: true)
+		if into >= homed.holds.count() then homed.holds.resize(table.successor(into))
+		table.setItemAt(homed.holds, at: into, value: true)
 	end 'store'
 
 	// nameInDebug has each definition of the debug info outside a parameter's join that names it take its slot's value, and
@@ -145,11 +129,12 @@ type ParamSlots
 	function nameInDebug(mutates self, mutates f ir.IrFunction)
 		heldBindings.clear()
 		heldParams.clear()
+		ways.index(f, homed: homed)
 		for i in 0 upto f.debug.count() 'joined'
 			if not f.debugAt(i).definesRegisterValue() or f.debugAt(i).edge != ir.noAnchor or f.debugAt(i).offset != 0 then continue 'joined'
-			let at = ir.regIndex(f.debugAt(i).reg)
-			if at >= slotOf.count() or table.itemAt(slotOf, at: at) == noDefinition or f.debugAt(i).block != table.itemAt(homeOf, at: at) then continue 'joined'
-			if not self.boundAgain(f, binding: f.debugAt(i).binding, param: f.debugAt(i).reg, home: f.debugAt(i).block) 'kept'
+			if not homed.hasSlot(f.debugAt(i).reg) then continue 'joined'
+			if not homed.isHome(f.debugAt(i).block, r: f.debugAt(i).reg) then continue 'joined'
+			if not ways.boundAgain(f, binding: f.debugAt(i).binding, param: f.debugAt(i).reg, home: f.debugAt(i).block, homed: homed) 'kept'
 				heldBindings.push(f.debugAt(i).binding)
 				heldParams.push(f.debugAt(i).reg)
 			end 'kept'
@@ -159,83 +144,64 @@ type ParamSlots
 		walk.takeRest(f)
 		for i in 0 upto f.debug.count() 'entries'
 			if not f.debugAt(i).definesRegisterValue() then continue 'entries'
-			let at = ir.regIndex(f.debugAt(i).reg)
-			if at >= slotOf.count() or table.itemAt(slotOf, at: at) == noDefinition then continue 'entries'
+			let slot = try homed.slotFor(f.debugAt(i).reg) otherwise continue 'entries'
 			let block = f.debugAt(i).block
 			// A block no path reaches goes with what it says, and takes no slot.
-			if block == table.itemAt(homeOf, at: at) or not walk.reached(block) then continue 'entries'
-			f.debug.get(i).slot = table.predecessor(table.itemAt(slotOf, at: at))
+			if homed.isHome(block, r: f.debugAt(i).reg) or not walk.reached(block) then continue 'entries'
+			f.debug.get(i).slot = slot
 			f.debug.get(i).reg = ir.noReg
 		end 'entries'
 	end 'nameInDebug'
-
-	// boundAgain is whether binding takes another value, or goes out of scope, between a store of param, a parameter of
-	// block home, and a read of param that the store reaches: past there the binding is not param's value.
-	function boundAgain(mutates self, f ir.IrFunction, binding Count, param ir.Reg, home Count) returns bool
-		self.walkPastStores(f, from: home)
-		changes.clear()
-		for i in 0 upto f.debug.count() 'entries'
-			let block = f.debugAt(i).block
-			// A joined definition gives the binding no value: it names what every way in already gave it. One that gives it param
-			// leaves it param's.
-			if not f.debugAt(i).changesBinding() or f.debugAt(i).joined or block == ir.noAnchor then continue 'entries'
-			if f.debugAt(i).definesRegisterValue() and f.debugAt(i).reg == param then continue 'entries'
-			if block != home and (not walk.reached(block) or self.holdsStore(block)) then continue 'entries'
-			if f.debugAt(i).binding == binding or (f.debugAt(i).endsScopes() and f.debugAt(i).endsScopeOf(f.debugAt(binding))) then changes.push(i)
-		end 'entries'
-		for i in 0 upto changes.count() 'changes'
-			let entry = table.itemAt(changes, at: i)
-			let changed = f.debugAt(entry).block
-			// What the block reads ahead of the change reads the value the binding still has.
-			let behind = f.debugAt(entry).offset if f.debugAt(entry).edge == ir.noAnchor else ir.ownCount(f, b: changed)
-			if self.readsParam(f, b: changed, from: behind, param: param) then return true
-			self.walkPastStores(f, from: changed)
-			for j in 0 upto walk.found.count() 'past'
-				let at = table.itemAt(walk.found, at: j)
-				if at != home and self.readsParam(f, b: at, from: 0, param: param) then return true
-			end 'past'
-		end 'changes'
-		return false
-	end 'boundAgain'
-
-	// walkPastStores walks the blocks that block from goes to, up to its home and to the blocks that end in a store.
-	function walkPastStores(mutates self, f ir.IrFunction, from Count)
-		walk.start()
-		walk.reachFrom(f, b: from, from: f.blockAt(from).endAt)
-		for i in 0 upto storeBlocks.count() 'stores'
-			walk.stopAt(ir.blockOf(table.itemAt(storeBlocks, at: i)))
-		end 'stores'
-		walk.takeRest(f)
-	end 'walkPastStores'
-
-	// readsParam is whether block b reads param past the first from of its instructions.
-	function readsParam(mutates self, f ir.IrFunction, b Count, from Count, param ir.Reg) returns bool
-		reads.clear()
-		for k in sum(f.blockAt(b).first, b: from) upto f.blockAt(b).endAt 'instrs'
-			ir.instrReads(f, x: f.instrAt(k), out: reads)
-		end 'instrs'
-		ir.termReads(f, t: f.blockAt(b).term, out: reads)
-		return reads.contains(param)
-	end 'readsParam'
 
 	// nameParams defines, at each block that construction gave a parameter for a slot, the bindings that held the parameter
 	// the slot is for, as that parameter.
 	function nameParams(mutates self, mutates f ir.IrFunction)
 		if heldBindings.count() == 0 then return
 		anchors.begin(f)
+		self.indexHeld(f)
 		for k in 0 upto ssa.paramReg.count() 'params'
-			let slot = table.successor(table.itemAt(ssa.paramSlot, at: k))
+			let slot = table.itemAt(ssa.paramSlot, at: k)
 			inForce.clear()
 			joined.clear()
-			for i in 0 upto heldBindings.count() 'held'
-				let held = try heldParams.get(i) otherwise panic("opt: a held binding past its parameters")
-				if table.itemAt(slotOf, at: ir.regIndex(held)) != slot then continue 'held'
-				inForce.push(definitionOf(f, binding: table.itemAt(heldBindings, at: i), r: held))
-				joined.push(ssa.paramReg.get(k))
-			end 'held'
+			if slot < heldBySlot.rowCount() 'slot'
+				for x in heldBySlot.rowStart(slot) upto heldBySlot.rowEnd(slot) 'held'
+					inForce.push(self.definitionOf(f, held: heldBySlot.entryAt(x)))
+					joined.push(ssa.paramReg.get(k))
+				end 'held'
+			end 'slot'
 			if inForce.count() > 0 then anchors.joinAt(f, inForce: inForce, params: joined, block: table.itemAt(ssa.paramBlock, at: k))
 		end 'params'
 	end 'nameParams'
+
+	// indexHeld lists the held bindings by slot, and the definitions that give a binding a held parameter by its register.
+	function indexHeld(mutates self, f ir.IrFunction)
+		keys.clear()
+		var rows = 0 as Count
+		for i in 0 upto heldParams.count() 'held'
+			let slot = try homed.slotFor(heldParams.get(i)) otherwise panic("opt: a held parameter without a slot")
+			keys.push(slot)
+			rows = max(rows, table.successor(slot))
+		end 'held'
+		heldBySlot.buildIndexes(keys, nodes: rows)
+		keys.clear()
+		entries.clear()
+		for i in 0 upto f.debug.count() 'entries'
+			if not f.debugAt(i).holdsRegister() then continue 'entries'
+			if not homed.hasSlot(f.debugAt(i).reg) then continue 'entries'
+			keys.push(ir.regIndex(f.debugAt(i).reg))
+			entries.push(i)
+		end 'entries'
+		givenBy.build(keys, targets: entries, nodes: homed.slotOf.count())
+	end 'indexHeld'
+
+	// definitionOf is the definition of f's debug list that gives the binding at held its parameter.
+	function definitionOf(f ir.IrFunction, held Count) returns Count
+		let row = ir.regIndex(try heldParams.get(held) otherwise panic("opt: a held binding past its parameters"))
+		for x in givenBy.rowStart(row) upto givenBy.rowEnd(row) 'given'
+			if f.debugAt(givenBy.entryAt(x)).binding == table.itemAt(heldBindings, at: held) then return givenBy.entryAt(x)
+		end 'given'
+		panic("opt: a binding that no definition gives its parameter")
+	end 'definitionOf'
 
 	// construct lays out the loads and stores with the edits of editor, which leaves out the blocks no path reaches, and puts
 	// f in SSA form again. The slots stay in registers, as a parameter may own what it holds, which no slot in memory does.
@@ -251,7 +217,7 @@ type ParamSlots
 		end 'blocks'
 		editor.finish(f)
 		for i in 0 upto params.count() 'pinned'
-			ssa.keepPart(table.predecessor(table.itemAt(slotOf, at: ir.regIndex(params.get(i)))))
+			ssa.keepPart(table.predecessor(table.itemAt(homed.slotOf, at: ir.regIndex(params.get(i)))))
 		end 'pinned'
 		ssa.construct(f)
 		if f.keepsSpans then self.nameParams(f)
@@ -264,7 +230,7 @@ type ParamSlots
 		loaded.clear()
 		for e in homesByBlock.rowStart(b) upto homesByBlock.rowEnd(b) 'homes'
 			let param = try params.get(homesByBlock.entryAt(e)) otherwise panic("opt: a slot past its list")
-			ahead.push(ir.newStoreSlot(table.predecessor(table.itemAt(slotOf, at: ir.regIndex(param))), src: param, borrow: false))
+			ahead.push(ir.newStoreSlot(table.predecessor(table.itemAt(homed.slotOf, at: ir.regIndex(param))), src: param, borrow: false))
 		end 'homes'
 		ir.blockReads(f, b: b, out: reads)
 		for e in storesByBlock.rowStart(b) upto storesByBlock.rowEnd(b) 'stores'
@@ -273,13 +239,13 @@ type ParamSlots
 		for i in 0 upto reads.count() 'reads'
 			let r = reads.get(i)
 			let at = ir.regIndex(r)
-			if at >= slotOf.count() or table.itemAt(slotOf, at: at) == noDefinition or ir.renamedReg(names, r: r) != r then continue 'reads'
-			if table.itemAt(homeOf, at: at) == b then continue 'reads'
+			if not homed.hasSlot(r) or ir.renamedReg(names, r: r) != r then continue 'reads'
+			if homed.isHome(b, r: r) then continue 'reads'
 			let value = f.newRegLike(r)
 			names.push(value)
 			try names.set(at, value: value) otherwise panic("opt: a register past the names")
 			loaded.push(r)
-			ahead.push(ir.newLoadSlot(value, slot: table.predecessor(table.itemAt(slotOf, at: at))))
+			ahead.push(ir.newLoadSlot(value, slot: table.predecessor(table.itemAt(homed.slotOf, at: at))))
 		end 'reads'
 		let first = f.blockAt(b).first
 		let endAt = f.blockAt(b).endAt
@@ -926,7 +892,7 @@ export type Threader
 		for i in 0 upto f.blockAt(b).paramCount 'params'
 			let param = f.blockParam(b, i: i)
 			if self.readHereOnly(param) then continue 'params'
-			if not repeat and (f.blocks.count() > maxSlotBlocks or not self.decidedByEach(f, b: b)) then return false
+			if not repeat and not self.decidedByEach(f, b: b) then return false
 			table.setItemAt(readOutside, at: ir.regIndex(param), value: true)
 		end 'params'
 		return true
@@ -1012,7 +978,7 @@ export type Threader
 			var passing = passedPast(f, p: p, t: t)
 			if passing > mostPassed then continue 'edges'
 			// An edge threaded past a block that stores a parameter would run no store.
-			if slots.holdsStore(t) then continue 'edges'
+			if slots.homed.holdsStore(t) then continue 'edges'
 			// A block that holds only counters on the one edge of a block that has others is that edge's path already: an edge
 			// threaded past it would only get a copy of it.
 			if t != p and table.itemAt(passes, at: t) and not (editor.edges.out.count() > 1 and self.countsEdge(f, b: t)) and self.headerFree(f, b: t) and not self.shared(f, e: e, target: ir.jumpTarget(f.blockAt(t).term), start: ir.jumpArgsStart(f.blockAt(t).term), count: ir.jumpArgsCount(f.blockAt(t).term)) 'passes'
@@ -1052,7 +1018,7 @@ export type Threader
 			// step.
 			let side = target
 			if table.itemAt(madeEdge, at: ir.blockIndex(side)) 'made'
-				if slots.holdsStore(ir.blockIndex(side)) then continue 'edges'
+				if slots.homed.holdsStore(ir.blockIndex(side)) then continue 'edges'
 				let jump = f.blockAt(ir.blockIndex(side)).term.clone()
 				passing = sum(passing, b: jump.passed as Count)
 				if passing > mostPassed then continue 'edges'

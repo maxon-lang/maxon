@@ -6294,10 +6294,12 @@ what a later pass such as reference counting or an optimization changes.
   two `if`s on one condition, or on its negation, with nothing between them are one compare and one branch, and so is a
   chain of them. What the code past the join read of its parameters each moved edge stores in a slot, which SSA
   construction makes registers again, with the debug info's bindings kept (`ParamSlots`). A join whose branch tests its own
-  parameter has that too where every edge into it decides the branch (`decidedByEach`) and the function has at most
-  `maxSlotBlocks` (1000) blocks, as in the join of the returns and the throws of a copied function, whose error each edge
+  parameter has that too where every edge into it decides the branch (`decidedByEach`), as in the join of the returns and
+  the throws of a copied function, whose error each edge
   passes as a constant: the join goes with its test, though the value is read past it. Where one edge leaves
-  the branch undecided, or in a larger function, such a join is threaded only if nothing outside it reads its parameters. A repeated test is not copied
+  the branch undecided, such a join is threaded only if nothing outside it reads its parameters. A binding keeps the
+  parameter past the join unless it takes another value ahead of a read of it, which `SlotReads` looks for only in the blocks
+  with such a read ahead: the work grows with where the parameters live, not with their number times the function. A repeated test is not copied
   into a predecessor where the branches before decide it, and a join the pass leaves one edge into is threaded in the
   rounds after, since no later pass takes its side. An edge goes past at most 32 tests (`mostPassed`), all the runs of the pass
   together (`ir.Term.passed`), and runs the one after them: each test it goes past leaves the place of its statement on the edge (see
