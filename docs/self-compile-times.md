@@ -2551,6 +2551,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 11:37:00 | d972bf68 | A conformance whose clause failed has the failed type for a head | 520017 | 8832 | 8197 | 6616 | 22607168 | 1491.6 | 1510.3 | eric-pc x64-windows | Lint +1.1% since 1a23d782 | 4418 | 128757 | 1.4 | 2.1 | 1.0 | 28204 | — | 246307249994 (index 87.619686, 8c3f0e00) |
 | 2027-01-01 11:41:20 | 289f6c93 | What a type lacks is found in time that its parts bound, and a bound is advised only where it helps | 520145 | 9051 | 8211 | 6671 | 22613952 | 1491.0 | 1509.8 | eric-pc x64-windows | Lint +1.3% since 1a23d782, Instructions +0.77% since 316b8f5c | 4439 | 128757 | 0.5 | 1.9 | 1.6 | 28265 | — | 244198320441 (index 88.132285, 8c3f0e00) |
 | 2027-01-01 11:46:15 | 0196880f | A union of numbers of any count of cases, one of them wider than 4 bytes, is held as the number and its case | 520395 | 8932 | 8014 | 6666 | 22633408 | 1500.1 | 1521.5 | eric-pc x64-windows | Lint +0.8% since 1a23d782, Instructions +0.59% since 316b8f5c | 4443 | 128757 | 2.4 | 0.9 | 2.2 | 28146 | — | 242353491782 (index 87.974268, 8c3f0e00) |
+| 2027-01-01 11:46:50 | 26352794 | A value made in the frame is written where it is kept (#1261) | 521020 | 8834 | 8436 | 6595 | 22657920 | 1493.2 | 1510.6 | eric-pc x64-windows | Lint +1.1% since 1a23d782, Instructions +0.73% since 316b8f5c | 4466 | 128757 | 1.9 | 1.8 | 0.6 | 28254 | — | 245127907779 (index 88.103438, 8c3f0e00) |
 
 ## Accepted rises
 
@@ -4303,6 +4304,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 11:37:00 | d972bf68 | eric-pc x64-windows | 6 | 40305809 | 9226.1 | 15953 | 1082.9 | 1.995 | 2.29 | 1.79 | — | 26785901 | 2.001 |
 | 2027-01-01 11:41:20 | 289f6c93 | eric-pc x64-windows | 6 | 40516184 | 9229.7 | 16000 | 1081.9 | 1.995 | 2.37 | 1.81 | — | 26986402 | 2.001 |
 | 2027-01-01 11:46:15 | 0196880f | eric-pc x64-windows | 6 | 40107795 | 9208.6 | 15828 | 1081.4 | 1.996 | 2.22 | 1.79 | — | 25900455 | 2.001 |
+| 2027-01-01 11:46:50 | 26352794 | eric-pc x64-windows | 6 | 40087431 | 9219.0 | 16015 | 1090.3 | 1.996 | 2.50 | 1.82 | — | 25900455 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
