@@ -12,11 +12,11 @@ The steps are in the gate's part `fuzz`, in this order.
 
 | Lane | Step | Command | Processes | Hosts |
 |---|---|---|---|---|
-| standard | `fuzz` | `fuzz --seed=1 --count=300` | one each processor | every host whose gate runs the part `fuzz` |
+| standard | `fuzz` | `fuzz --covered=32 --seed=1 --count=300` | one each processor | every host whose gate runs the part `fuzz` |
 | proofs | `fuzz proofs` | `fuzz --proofs --native --seed=1 --count=180` | one each processor | every host whose gate runs the part `fuzz` |
 | services | `fuzz services` | `fuzz --services --count=200` | one | every host whose gate runs the part `fuzz` |
 | waits | `fuzz waits` | `fuzz --waits --seed=1 --count=200` | one each processor | every host whose gate runs the part `fuzz` |
-| ownership | `fuzz ownership` | `fuzz --ownership --native --sanitize --awaited=8 --branched=32 --seed=1 --count=200` | one each processor | every host whose gate runs the part `fuzz` |
+| ownership | `fuzz ownership` | `fuzz --ownership --native --sanitize --awaited=8 --branched=32 --covered=16 --seed=1 --count=200` | one each processor | every host whose gate runs the part `fuzz` |
 | modules | `fuzz modules` | `fuzz --modules --native --seed=1 --count=100` | one each processor | every host whose gate runs the part `fuzz` |
 | splits | `fuzz splits` | `fuzz --splits --seed=398433 --count=8` | one | every host whose gate runs the part `fuzz` |
 | brands | `fuzz brands` | `fuzz --brands --seed=1 --count=200` | one each processor | every host whose gate runs the part `fuzz` |
@@ -38,10 +38,10 @@ No night runs `proofs`.
 
 | Lane | Job | Command | Seeds | Processes | Hosts | Job, step (minutes) | Artifact of a failure |
 |---|---|---|---|---|---|---|---|
-| standard | `fuzz` | `fuzz --native` | 17000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-failures-<target>` |
+| standard | `fuzz` | `fuzz --native --covered=16` | 17000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-failures-<target>` |
 | services | `fuzz-services` | `fuzz --services` | none | one | the services runner | 60, 45 | `fuzz-services-failures` |
 | waits | `fuzz-waits` | `fuzz --waits` | 20000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-waits-failures-<target>` |
-| ownership | `fuzz-ownership` | `fuzz --ownership --native --sanitize --awaited=2 --branched=16` | 20000 | one each processor | each of the role `nightly-fuzz` | 240, 225 | `fuzz-ownership-failures-<target>` |
+| ownership | `fuzz-ownership` | `fuzz --ownership --native --sanitize --awaited=2 --branched=16 --covered=16` | 20000 | one each processor | each of the role `nightly-fuzz` | 240, 225 | `fuzz-ownership-failures-<target>` |
 | modules | `fuzz-modules` | `fuzz --modules --native` | 5000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-modules-failures-<target>` |
 | splits | `fuzz-splits` | `fuzz --splits` | 20000 | one each processor, `MAXON_MAX_PROCS=1` | each of the role `nightly-fuzz` | 180, 165 | `fuzz-splits-failures-<target>` |
 | brands | `fuzz-brands` | `fuzz --brands` | 20000 | one each processor | the services runner | 60, 45 | `fuzz-brands-failures` |

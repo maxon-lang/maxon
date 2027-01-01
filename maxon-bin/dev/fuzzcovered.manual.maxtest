@@ -1,0 +1,124 @@
+// --covered finds a pass that loses a counter, shown by the defects that the passes are planted with (driver.Plant.counterPlant),
+// in the standard lane and in the ownership one. Manual: the coverage builds share a runtime that takes seconds to make.
+
+// coveringOptions are the options of a run of lane that covers every seed, its coverage builds compiled with plant.
+function coveringOptions(mutates process driver.TestProcess, found SharedDifferences.handle, lane FuzzLane, plant driver.TestPlant) returns FuzzOptions
+	var options = checkingOptions(process, lane: lane, found: found)
+	options.covering.seeds = CoveredSeeds.dividedBy(1)
+	options.covering.plant = plant.clone()
+	options.covering.runtime = coveringRuntime(options)
+	return options
+end 'coveringOptions'
+
+// requireKeptAsNamed panics unless keep holds, as files, the covered program that fault names and its tallied form.
+function requireKeptAsNamed(fault String, seed Count, keep String)
+	let opened = fault.split("(seed{seed}")
+	if opened.count() < 2 then panic("fuzz: the fault names no kept file: {fault}")
+	let named = opened.get(1).split(".maxon)")
+	if named.count() < 2 then panic("fuzz: the fault names no kept file: {fault}")
+	let stem = "seed{seed}{named.get(0)}"
+	for file in ["{stem}.maxon", "{stem}{talliedMark}.maxon"] 'files'
+		if not project.isReadableFile(FilePath.joinedSpelling(keep, name: file)) then panic("fuzz: {file}, which the fault names or is its tallied form, is not kept")
+	end 'files'
+end 'requireKeptAsNamed'
+
+// coveredSeedFaults are the messages that the judge of lane fails seed with, the seed covered and its coverage builds
+// compiled with plant.
+function coveredSeedFaults(lane FuzzLane, plant driver.TestPlant, seed Count) returns ast.StringList
+	var process = driver.TestProcess.start()
+	let differences = spawn SharedDifferences.create()
+	var options = coveringOptions(process, found: differences.handle, lane: lane, plant: plant)
+	options.keep = recordDirectory("covered-{lane.name}")
+	let library = checkoutLibrary(options)
+	let libraries = workerLibraries(options)
+	let native = driver.SharedRuntime.none(options.base.scratches)
+	let written = writtenAndRecorded(options, seed: seed, library: library, counted: FuzzTally.new(), handed: dev.fuzzwalk.SeedSet.empty())
+	var one = FuzzTally.ofSeed(0)
+	if lane == FuzzLane.ownership 'ownership'
+		try judgeOwnership(options, seed: seed, library: library, shared: native, tally: one) otherwise panic("fuzz: seed {seed} cannot be written out")
+	end 'ownership' else 'standard'
+		try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: native, tally: one) otherwise panic("fuzz: seed {seed} cannot be written out")
+		try judgeBesides(options, seed: seed, others: written.others, libraries: libraries, shared: native, tally: one) otherwise panic("fuzz: seed {seed} cannot be written out")
+	end 'standard'
+	if one.failures == 0 and one.coveredPrograms == 0 and one.uncoveredPrograms == 0 and one.accepted > 0 then panic("fuzz: seed {seed} is accepted and none of its programs is covered")
+	for fault in one.failedWith 'faults'
+		if fault.contains(countedOtherwise) then requireKeptAsNamed(fault, seed: seed, keep: options.keep)
+	end 'faults'
+	differences.stop()
+	removeKept(options.record)
+	removeKept(options.keep)
+	process.ended()
+	return one.failedWith.clone()
+end 'coveredSeedFaults'
+
+let countedOtherwise = "counts otherwise than it runs"
+
+// expectPlantFound fails unless the judge of lane fails seed by its counts with the passes planted with plant, and passes it
+// without.
+function expectPlantFound(lane FuzzLane, plant opt.CounterPlant, seed Count)
+	let clean = coveredSeedFaults(lane, plant: driver.TestPlant.clean, seed: seed)
+	if not clean.isEmpty() then panic("fuzz: seed {seed} of the {lane.name} lane fails with nothing planted: {clean.joined(separator: driver.newlineText)}")
+	let planted = coveredSeedFaults(lane, plant: driver.TestPlant.planted(driver.Plant.counterPlant(plant)), seed: seed)
+	let said = planted.joined(separator: driver.newlineText)
+	if not said.contains(countedOtherwise) then panic("fuzz: seed {seed} of the {lane.name} lane with {plant.name} planted is not failed by its counts: {said}")
+end 'expectPlantFound'
+
+// coveredCounts holds what coveredFaults makes of program, whose run written is: the fault that begins as said, none where
+// said is "", and the programs counted as covered and as not.
+function coveredCounts(options FuzzOptions, program dev.fuzz.GeneratedProgram, written GeneratedRun, said String, covered Count, uncovered Count)
+	var tally = FuzzTally.new()
+	let faults = try coveredFaults(options, seed: 1, program: program, written: written, told: writtenTold, tally: tally) otherwise panic("fuzz: no place for an executable")
+	let first = try faults.get(0) otherwise ""
+	if not first.startsWith(said) or (said == "" and first != "") then panic("fuzz: the faults are: {faults.joined(separator: driver.newlineText)}")
+	if tally.coveredPrograms != covered or tally.uncoveredPrograms != uncovered then panic("fuzz: {tally.coveredPrograms} programs are covered and {tally.uncoveredPrograms} not, of {covered} and {uncovered}")
+end 'coveredCounts'
+
+function writtenRun(options FuzzOptions, program dev.fuzz.GeneratedProgram) returns GeneratedRun
+	let written = runRecorded(options, program: program, stem: "{recordedStem}", everySchedule: false, runs: true)
+	if written.rejected then panic("fuzz: the program is refused: {written.rejectedText}")
+	return written
+end 'writtenRun'
+
+test 'a program that no user may build is not covered, and any other refusal and a program that ends otherwise are faults'
+	var process = driver.TestProcess.start()
+	let differences = spawn SharedDifferences.create()
+	let options = coveringOptions(process, found: differences.handle, lane: FuzzLane.standard, plant: driver.TestPlant.clean)
+	let raw = mainProgram(["\tlet h = __Builtins.hashText(\"abc\", 7)", "\tprint(\"\{h > 0\}\\n\")"])
+	coveredCounts(options, program: raw, written: writtenRun(options, program: raw), said: "", covered: 0, uncovered: 1)
+	let trapped = dev.fuzz.GeneratedProgram.oneFile(trappedProgram.clone())
+	coveredCounts(options, program: trapped, written: writtenRun(options, program: trapped), said: "", covered: 1, uncovered: 0)
+	let kept = recordedPrograms(options.record)
+	if kept.count() != 2 or not kept.last().isTallied() or listedPrograms(kept).count() != 1 then panic("fuzz: the record holds {kept.count()} programs, the program and its tallied form, which is kept and not listed")
+	// The same trap beside a behaviour cuts main off where the schedule has it.
+	var scheduled = writtenRun(options, program: trapped)
+	scheduled.behaviours = 1
+	coveredCounts(options, program: trapped, written: scheduled, said: "", covered: 0, uncovered: 1)
+	let unbuilt = mainProgram(["\tlet a = missing"])
+	var unrun = GeneratedRun.new()
+	unrun.recordedAs = "{recordedStem}"
+	coveredCounts(options, program: unbuilt, written: unrun, said: "the coverage build of the program as written (seed1.maxon) is refused: ", covered: 0, uncovered: 0)
+	let branches = dev.fuzz.GeneratedProgram.oneFile(branchesProgram.clone())
+	var other = writtenRun(options, program: branches)
+	other.stdout = "other"
+	coveredCounts(options, program: branches, written: other, said: "the coverage build of the program as written (seed1.maxon) runs otherwise than the program: ", covered: 0, uncovered: 0)
+	// A tallied form that ends otherwise than the program is a fault, whatever its counts.
+	let data = try mxdbg.MxcovData.parse(mxdbg.mxcovHeader(0)) otherwise panic("fuzz: a count file of no points does not read")
+	var faults = ast.StringList.create(0)
+	var tally = FuzzTally.new()
+	pushTallyFaults(options, source: branchesProgram, written: other, subject: writtenTold, data: data, faults: faults, tally: tally)
+	let first = try faults.get(0) otherwise ""
+	if not first.startsWith("the tallied form of the program as written runs otherwise than it: ") or tally.coveredPrograms != 0 then panic("fuzz: a tallied form that prints otherwise is answered: {first}")
+	differences.stop()
+	removeKept(options.record)
+	process.ended()
+end 'a program that no user may build is not covered, and any other refusal and a program that ends otherwise are faults'
+
+test 'an edge threaded past a block with its counters lost fails a seed of the standard lane and one of the ownership lane'
+	expectPlantFound(FuzzLane.standard, plant: opt.CounterPlant.threadedPast, seed: 1)
+	expectPlantFound(FuzzLane.ownership, plant: opt.CounterPlant.threadedPast, seed: 1)
+end 'an edge threaded past a block with its counters lost fails a seed of the standard lane and one of the ownership lane'
+
+// Seed 4 has a program of integer expressions beside its own, whose conditional update calls a function of one statement.
+test 'a converted side with its counters lost fails a seed of the standard lane'
+	expectPlantFound(FuzzLane.standard, plant: opt.CounterPlant.convertedSide, seed: 4)
+end 'a converted side with its counters lost fails a seed of the standard lane'

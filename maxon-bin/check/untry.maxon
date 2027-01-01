@@ -112,7 +112,7 @@ function scopeEndStays(t ast.Tree, site ast.NodeID, body diag.U32) returns bool
 	if ast.blockEnds(t, s: t.listAt(body, index: table.predecessor(t.listLen(body))) as ast.NodeID) then return true
 	var finish as Count
 	if t.kindOf(site) == ast.NodeKind.ifTryStmt 'conditional'
-		finish = branchEnd(t, s: site)
+		finish = ast.branchEnd(t, s: site)
 	end 'conditional' else 'block'
 		finish = ast.blockStop(t, closer: ast.tryStmtCloser(t, id: site), endLabel: ast.tryStmtEnd(t, id: site))
 		if ast.tryStmtHasOtherwise(t, id: site) then finish = try handlerEnd(t, site: site) otherwise return false
@@ -236,7 +236,7 @@ function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast
 	let ifAt = t.startOf(site) as Count
 	let headerBegin = t.lineTable.startOf(ifAt)
 	if not nested and not ast.isIndent(t.text, begin: headerBegin, until: ifAt) then return diag.Fix.none()
-	let finish = branchEnd(t, s: site)
+	let finish = ast.branchEnd(t, s: site)
 	let tailUntil = t.lineTable.afterOf(table.predecessor(finish))
 	let bodyBegin = lineAfterLabel(t, labelRef: ast.ifTryStmtLabelRef(t, id: site))
 	let name = ast.ifTryStmtName(t, id: site)
@@ -270,7 +270,7 @@ function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast
 	if scoped and not nested 'kept'
 		let labelRef = ast.ifTryStmtLabelRef(t, id: site)
 		var opened = "{alwaysRuns} {labelText(t, labelRef: labelRef)}\n"
-		if value != "" then opened = "{opened}{indentOf(t, at: ifAt)}\t{value}\n"
+		if value != "" then opened = "{opened}{ast.indentOf(t, at: ifAt)}\t{value}\n"
 		let header = diag.FixEdit.make(t.module, begin: ast.textOffset(ifAt), until: ast.textOffset(bodyBegin), text: opened)
 		return scopedFix(t, site: site, header: header, labelRef: labelRef, blockUntil: ast.blockStop(t, closer: closer, endLabel: ast.ifTryStmtEnd(t, id: site)), finish: finish)
 	end 'kept'
@@ -278,11 +278,11 @@ function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast
 	if nested 'elsePart'
 		let labelAt = t.labelStart(ast.ifTryStmtLabelRef(t, id: site)) as Count
 		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(ifAt), until: ast.textOffset(labelAt), text: ""))
-		if value != "" then edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(bodyBegin), text: "{indentOf(t, at: tailAt)}\t{value}\n"))
+		if value != "" then edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(bodyBegin), text: "{ast.indentOf(t, at: tailAt)}\t{value}\n"))
 		let blockUntil = ast.blockStop(t, closer: closer, endLabel: ast.ifTryStmtEnd(t, id: site))
 		if finish > blockUntil then edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(blockUntil), until: ast.textOffset(finish), text: ""))
 	end 'elsePart' else 'statement'
-		let header = "" if value == "" else "{indentOf(t, at: ifAt)}{value}\n"
+		let header = "" if value == "" else "{ast.indentOf(t, at: ifAt)}{value}\n"
 		edits = splicedEdits(t, headerBegin: headerBegin, bodyBegin: bodyBegin, header: header, tailBegin: tailBegin, tailUntil: tailUntil)
 		for edit in renamed 'respelled'
 			edits.push(edit.clone())
@@ -296,7 +296,7 @@ end 'untryIfFix'
 // that never runs. With no 'else' the range analysis and the ownership checks would meet the path where the block never ran.
 function scopedFix(t ast.Tree, site ast.NodeID, consumes header diag.FixEdit, labelRef diag.U32, blockUntil Count, finish Count) returns diag.Fix
 	let label = labelText(t, labelRef: labelRef)
-	let indent = indentOf(t, at: t.startOf(site) as Count)
+	let indent = ast.indentOf(t, at: t.startOf(site) as Count)
 	let never = " else {label}\n{indent}\tpanic(\"{neverRunsText}\")\n{indent}end {label}"
 	return pairFix(diag.FixKind.untry, first: header, second: diag.FixEdit.make(t.module, begin: ast.textOffset(blockUntil), until: ast.textOffset(finish), text: never))
 end 'scopedFix'
@@ -587,7 +587,7 @@ function statementEnd(t ast.Tree, s ast.NodeID) returns Count throws ast.Miss
 	let kind = t.kindOf(s)
 	if kind == ast.NodeKind.discardStmt then return try writtenEnd(t, e: ast.discardStmtValue(t, id: s))
 	if kind == ast.NodeKind.exprStmt then return try writtenEnd(t, e: ast.exprStmtE(t, id: s))
-	if kind == ast.NodeKind.ifStmt or kind == ast.NodeKind.ifTryStmt then return branchEnd(t, s: s)
+	if kind == ast.NodeKind.ifStmt or kind == ast.NodeKind.ifTryStmt then return ast.branchEnd(t, s: s)
 	panic("untry: the removal of a {kind.name}")
 end 'statementEnd'
 
@@ -605,19 +605,6 @@ function deletionFix(t ast.Tree, s ast.NodeID, kind diag.FixKind) returns diag.F
 	return replaceFix(t, kind: kind, begin: ast.textOffset(ast.logicalLineBegin(t, at: begin)), until: ast.textOffset(ast.logicalLineAfter(t, at: until)), text: "")
 end 'deletionFix'
 
-// branchEnd is past the 'if' or the 'if try' s, its 'else' and the chain that follows that one with it.
-function branchEnd(t ast.Tree, s ast.NodeID) returns Count
-	if t.kindOf(s) == ast.NodeKind.ifStmt 'if'
-		if ast.ifStmtIsLine(t, id: s) then return ast.logicalLineEnd(t, at: t.startOf(s) as Count)
-		if not ast.ifStmtHasElse(t, id: s) then return ast.blockStop(t, closer: ast.ifStmtCloser(t, id: s), endLabel: ast.ifStmtEnd(t, id: s))
-		if ast.ifStmtElseLabelRef(t, id: s) != 0 then return ast.blockStop(t, closer: ast.ifStmtElseCloser(t, id: s), endLabel: ast.ifStmtElseEnd(t, id: s))
-		return branchEnd(t, s: t.listAt(ast.ifStmtElseRef(t, id: s), index: 0) as ast.NodeID)
-	end 'if'
-	if not ast.ifTryStmtHasElse(t, id: s) then return ast.blockStop(t, closer: ast.ifTryStmtCloser(t, id: s), endLabel: ast.ifTryStmtEnd(t, id: s))
-	if ast.ifTryStmtElseLabelRef(t, id: s) != 0 then return ast.blockStop(t, closer: ast.ifTryStmtElseCloser(t, id: s), endLabel: ast.ifTryStmtElseEnd(t, id: s))
-	return branchEnd(t, s: t.listAt(ast.ifTryStmtElseRef(t, id: s), index: 0) as ast.NodeID)
-end 'branchEnd'
-
 // isElseIf is whether the 'if' or 'if try' s is written after the 'else' of another, with no block of its own around it.
 function isElseIf(t ast.Tree, s ast.NodeID) returns bool
 	let held = holdingOf(t, s: s)
@@ -631,12 +618,6 @@ function isElseIf(t ast.Tree, s ast.NodeID) returns bool
 		matchArm gives false
 	end 'holder'
 end 'isElseIf'
-
-// indentOf is the tabs that start the line that holds at.
-function indentOf(t ast.Tree, at Count) returns String
-	let begin = ast.logicalLineBegin(t, at: at)
-	return t.text.sliceBytes(begin, endPos: offsetPast(begin, by: tabCount(t.text, at: begin))).clone()
-end 'indentOf'
 
 // labelText is the label of labelRef as it is written, its quotes with it.
 function labelText(t ast.Tree, labelRef diag.U32) returns String
@@ -652,7 +633,7 @@ function droppedElseFix(t ast.Tree, branch ast.NodeID, kind diag.FixKind) return
 	end 'if' else 'ifTry'
 		thenUntil = ast.blockStop(t, closer: ast.ifTryStmtCloser(t, id: branch), endLabel: ast.ifTryStmtEnd(t, id: branch))
 	end 'ifTry'
-	return replaceFix(t, kind: kind, begin: ast.textOffset(thenUntil), until: ast.textOffset(branchEnd(t, s: branch)), text: "")
+	return replaceFix(t, kind: kind, begin: ast.textOffset(thenUntil), until: ast.textOffset(ast.branchEnd(t, s: branch)), text: "")
 end 'droppedElseFix'
 
 // emptiedBranchFix is removalFix of the one statement of the block of branch, which runs when its condition or its call
@@ -674,11 +655,11 @@ function inPlaceFix(t ast.Tree, branch ast.NodeID, labelRef diag.U32, statement 
 	let begin = t.startOf(branch) as Count
 	var text = statement.clone()
 	if isElseIf(t, s: branch) 'elsePart'
-		let indent = indentOf(t, at: begin)
+		let indent = ast.indentOf(t, at: begin)
 		let label = labelText(t, labelRef: labelRef)
 		text = "{label}\n{indent}\t{statement}\n{indent}end {label}"
 	end 'elsePart'
-	return replaceFix(t, kind: kind, begin: ast.textOffset(begin), until: ast.textOffset(branchEnd(t, s: branch)), text: text)
+	return replaceFix(t, kind: kind, begin: ast.textOffset(begin), until: ast.textOffset(ast.branchEnd(t, s: branch)), text: text)
 end 'inPlaceFix'
 
 // negatedBranchFix writes an 'if' whose block does nothing as the 'if' of the opposite condition over the block of its 'else'.
@@ -730,10 +711,10 @@ end 'triedBranchFix'
 // wrapChain writes the 'else if' chain that follows the block of branch as the one statement of a block labelled label: what
 // stands from from until the chain is replaced by lead and the line the chain then starts.
 function wrapChain(t ast.Tree, branch ast.NodeID, chain ast.NodeID, from Count, lead String, label String, mutates edits diag.FixEdits)
-	let indent = indentOf(t, at: t.startOf(branch) as Count)
+	let indent = ast.indentOf(t, at: t.startOf(branch) as Count)
 	let chainAt = t.startOf(chain) as Count
 	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(from), until: ast.textOffset(chainAt), text: "{lead}\n{indent}\t"))
-	let finish = branchEnd(t, s: branch)
+	let finish = ast.branchEnd(t, s: branch)
 	var line = t.lineTable.afterOf(chainAt)
 	while line < finish 'chained'
 		if t.text.byteAt(line) == tabByte then edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(line), text: "\t"))

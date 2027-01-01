@@ -17,7 +17,7 @@ function write(root String, path String)
 end 'write'
 
 test 'a kept name says how its seed ended, in each form a program is kept in'
-	for name in ["seed7.maxon", "seed7", "seed7-joined.maxon", "seed7-edited1", "seed7-edited2", "seed7-reversed", "seed7-reversed.maxon", "seed7-placement4", "seed7-placement4.maxon", "seed7-variant1.maxon", "seed7-variant12.maxon"] 'failed'
+	for name in ["seed7.maxon", "seed7", "seed7-joined.maxon", "seed7-edited1", "seed7-edited2", "seed7-reversed", "seed7-reversed.maxon", "seed7-placement4", "seed7-placement4.maxon", "seed7-variant1.maxon", "seed7-variant12.maxon", "seed7-branched-awaited.maxon", "seed7-branched-tallied.maxon", "seed7-variant3-tallied.maxon", "seed7-emptied-fixed.maxon"] 'failed'
 		let got = described(keptOf(name))
 		if got != "failed 7" then panic("{name} is {got}")
 	end 'failed'
@@ -25,7 +25,7 @@ test 'a kept name says how its seed ended, in each form a program is kept in'
 		let got = described(keptOf(name))
 		if got != "timed out" then panic("{name} is {got}")
 	end 'timedOut'
-	for name in ["seed", "seed.maxon", "seed7.txt", "seed7-", "seed7-joined.txt", "seed7-edited1-joined", "seed-variant1.maxon", "shard7.log"] 'unknown'
+	for name in ["seed", "seed.maxon", "seed7.txt", "seed7-", "seed7-joined.txt", "seed7--tallied", "seed-variant1.maxon", "shard7.log"] 'unknown'
 		let got = described(keptOf(name))
 		if got != "unknown" then panic("{name} is {got}")
 	end 'unknown'
@@ -941,3 +941,42 @@ test 'a shard ended after its last chunk has judged every seed, and loses no fin
 	refused.saysEach(["fuzzshards: shard 1 broke a rule over shares: the checker refused 9 of 20 programs for what it knows of their code; it is not judged, as the run was cut"])
 	refused.remove()
 end 'a shard ended after its last chunk has judged every seed, and loses no finding'
+
+// CoveringRunner passes every shard, each of which says that it covered no program, but the first, which says covered.
+type CoveringRunner implements ShardRunner
+	var covered as Count
+
+	static function of(covered Count) returns Self
+		return Self{covered: covered}
+	end 'of'
+
+	function run(consumes job ShardJob) returns ShardEnd
+		var line = walk.TallyLine.empty()
+		line.count(walk.TallyField.uncoveredPrograms, more: 2)
+		if argumentOf(job, flag: "--seed=") == 1 'first'
+			line.count(walk.TallyField.coveredPrograms, more: covered)
+			line.count(walk.TallyField.comparedCounts, more: covered)
+		end 'first'
+		writeAt(job.log, text: "{countsLine(argumentOf(job, flag: "--count="))}{line.coveredWords(16)}\n")
+		writeAt(job.errors, text: "")
+		return exitedWith(0)
+	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
+end 'CoveringRunner'
+
+test 'a run says what --covered came to over its range, and fails where five seeds that it takes or more covered no program'
+	let none = ranOver(CoveringRunner.of(0), flags: ["--covered=16"], count: 80, shards: 2, budget: budgetOf(3600), exits: exitFailed)
+	none.saysEach(["fuzzshards: over the range, 0 programs of the seeds that 16 divides had the counts of their coverage builds held to the tallies of their runs, 0 counts in all, and 4 could not be covered", "fuzzshards: FAILED: --covered=16 takes 5 seeds of the range, and no program of them was covered; reproduce with: ", "--covered=16 --seed=1 --count=80"])
+	if not none.summary.contains("**FAILED**: --covered=16 takes 5 seeds") then panic("the summary is {none.summary}")
+	none.remove()
+	let some = ranOver(CoveringRunner.of(3), flags: ["--covered=16"], count: 80, shards: 2, budget: budgetOf(3600), exits: exitPassed)
+	some.saysEach(["fuzzshards: over the range, 3 programs of the seeds that 16 divides", "3 counts in all, and 4 could not be covered", "fuzzshards: every seed judged, every shard passed"])
+	some.remove()
+	// The seeds from 1 to 79 hold four that 16 divides.
+	let few = ranOver(CoveringRunner.of(0), flags: ["--covered=16"], count: 79, shards: 2, budget: budgetOf(3600), exits: exitPassed)
+	few.saysEach(["fuzzshards: over the range, 0 programs", "fuzzshards: every seed judged, every shard passed"])
+	few.remove()
+end 'a run says what --covered came to over its range, and fails where five seeds that it takes or more covered no program'

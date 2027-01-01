@@ -23,6 +23,15 @@ export let acceptedMark = " accepted and clean"
 
 export let failedMark = " failed"
 
+// The marks of the line that a run with coveredFlag says of the programs it took (coveredWords).
+let coveredSeedsMark = " programs of the seeds that "
+
+let coveredDivisorMark = " divides had the counts of their coverage builds held to the tallies of their runs, "
+
+let comparedCountsMark = " counts in all, and "
+
+let uncoveredMark = " could not be covered"
+
 // TallyField is a number of the line.
 export enum TallyField
 	accepted
@@ -44,6 +53,9 @@ export enum TallyField
 	debugTwins
 	takenStatements
 	takenDeclarations
+	coveredPrograms
+	uncoveredPrograms
+	comparedCounts
 end 'TallyField'
 
 // TallyCounts are the numbers of a line, or of its codes.
@@ -161,4 +173,28 @@ export type TallyLine
 		end 'sorted'
 		return "{self.number(TallyField.accepted)}{acceptedMark} ({self.number(TallyField.trapped)} of them with a nonzero exit code, {self.number(TallyField.timedOut)} ran out of steps), {total} rejected by the checker [{named.joined(separator: wordMark)}], {self.number(TallyField.failures)}{failedMark}"
 	end 'countsWords'
+
+	// coveredWords are what a run says of the programs of the seeds that divisor divides.
+	export function coveredWords(divisor Count) returns String
+		return "{self.number(TallyField.coveredPrograms)}{coveredSeedsMark}{divisor}{coveredDivisorMark}{self.number(TallyField.comparedCounts)}{comparedCountsMark}{self.number(TallyField.uncoveredPrograms)}{uncoveredMark}"
+	end 'coveredWords'
+
+	// parsedCovered reads the counts of a line that coveredWords writes, and misses in another line.
+	export static function parsedCovered(text String) returns TallyLine throws Miss
+		let seeds = text.split(coveredSeedsMark)
+		if seeds.count() != 2 then throw Miss.notFound
+		let divided = seeds.get(1).split(coveredDivisorMark)
+		if divided.count() != 2 then throw Miss.notFound
+		let counted = divided.get(1).split(comparedCountsMark)
+		if counted.count() != 2 then throw Miss.notFound
+		let left = try counted.get(1).cutSuffix(uncoveredMark) otherwise throw Miss.notFound
+		var line = TallyLine.empty()
+		let covered = try Count.fromDigits(seeds.get(0)) otherwise throw Miss.notFound
+		line.count(TallyField.coveredPrograms, more: covered)
+		let compared = try Count.fromDigits(counted.get(0)) otherwise throw Miss.notFound
+		line.count(TallyField.comparedCounts, more: compared)
+		let uncovered = try Count.fromDigits(left) otherwise throw Miss.notFound
+		line.count(TallyField.uncoveredPrograms, more: uncovered)
+		return line
+	end 'parsedCovered'
 end 'TallyLine'

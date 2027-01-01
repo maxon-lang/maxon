@@ -1,0 +1,188 @@
+// A seed that --covered takes has each of its programs that the check accepted and that ran clean built natively with
+// coverage, as a user's program, and run once, and the tallied form of that program (dev.fuzz.talliedProgram) checked and
+// interpreted. The tallied program counts by running, with no counter of the compiler's, so a counter that differs from its
+// point's tally was counted other than as often as the point ran.
+
+// CoveredSeeds is which seeds of a run are covered.
+union CoveredSeeds
+	none
+	dividedBy(divisor DivisorCount)
+
+	function takes(seed Count) returns bool
+		return match self 'seeds'
+			none gives false
+			dividedBy(divisor) gives seed mod (divisor as Count) == 0
+		end 'seeds'
+	end 'takes'
+
+	function divisor() returns DivisorCount throws driver.Miss
+		return match self 'seeds'
+			none throws driver.Miss.notFound
+			dividedBy(divisor) gives divisor
+		end 'seeds'
+	end 'divisor'
+
+	function isGiven() returns bool
+		return match self 'seeds'
+			none gives false
+			dividedBy(_) gives true
+		end 'seeds'
+	end 'isGiven'
+end 'CoveredSeeds'
+
+// Covering is how the programs of a run are held to the counts of coverage builds.
+type Covering
+	var seeds as CoveredSeeds
+	// runtime is what the coverage builds link with, which a worker readies before its first seed.
+	var runtime as driver.SharedRuntime
+	// plant is a defect that a test has the coverage builds compiled with.
+	var plant as driver.TestPlant
+
+	static function none(scratches scratch.Registry.handle) returns Covering
+		return Covering{seeds: CoveredSeeds.none, runtime: driver.SharedRuntime.none(scratches), plant: driver.TestPlant.clean}
+	end 'none'
+end 'Covering'
+
+// writtenTold and branchedTold are what a fault calls the covered programs of a seed that are no program beside it.
+let writtenTold = "the program as written"
+
+let branchedTold = "the branched form"
+
+// CountFile is the counts that a run of a coverage build left beside its executable.
+union CountFile
+	read(data mxdbg.MxcovData)
+	unreadable(why String)
+end 'CountFile'
+
+// CoverageOutcome is what a coverage build of a program, and one run of it where it was made, came to. rawSurface is a build
+// refused for the raw surface alone, which no user's program names.
+union CoverageOutcome
+	rawSurface
+	refused(errors String)
+	ran(execution GeneratedExecution, counts CountFile)
+end 'CoverageOutcome'
+
+// coveredRun builds program with coverage, as a user's program, and runs it once.
+function coveredRun(options FuzzOptions, program dev.fuzz.GeneratedProgram, mutates tally FuzzTally) returns CoverageOutcome throws ast.OutputRefusal
+	var build = nativeOptions(options.covering.runtime, lane: options.lane)
+	build.stagesInLibrary = false
+	build.plant = options.covering.plant.clone()
+	let built = try builtTemporarily(options.covering.runtime, program: program, options: build)
+	if let errors = try built.build.errors() 'unbuilt'
+		built.remove()
+		return CoverageOutcome.rawSurface if built.build.isRefusedOnlyWith(diag.errRawSurfaceOutsideLibrary) else CoverageOutcome.refused(errors)
+	end 'unbuilt'
+	// An empty value of the variable leaves the counts beside the executable, whatever the run of fuzz has in its own.
+	let execution = executedGenerated(built.exe, pins: options.pins, serial: 0, environment: ["{ir.coverageDirVariable}="], tally: tally)
+	let counts = countsLeft(built.exe)
+	built.remove()
+	return CoverageOutcome.ran(execution, counts: counts)
+end 'coveredRun'
+
+function countsLeft(exe String) returns CountFile
+	let path = mxdbg.mxcovPathOf(exe)
+	let file = try FilePath.from(path) otherwise panic("fuzz: the counts of {exe} have no path")
+	let image = try File.readBinary(file) otherwise ByteArray.create(0)
+	let data = try mxdbg.MxcovData.parse(image) otherwise (e) 'unread'
+		return CountFile.unreadable(driver.mxcovRefusal(path, error: e))
+	end 'unread'
+	return CountFile.read(data)
+end 'countsLeft'
+
+// coveredFaults are why program, of a seed that --covered takes, whose run written is, fails the seed by its counts: none
+// where they agree, where the seed is not covered, and where the program is of several files. A program that a user's build
+// may not be made of, for the raw surface it names, is counted as not covered. told is what a fault calls the program.
+function coveredFaults(options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, written GeneratedRun, told String, mutates tally FuzzTally) returns ast.StringList throws ast.OutputRefusal
+	var faults = ast.StringList.create(0)
+	if not options.covering.seeds.takes(seed) or program.files.count() != 1 then return faults
+	// A trap beside a behaviour cuts main off where its schedule has it, so what ran before it is the schedule's.
+	if written.behaviours > 0 and written.exitCode != 0 'scheduled'
+		tally.countUncovered()
+		return faults
+	end 'scheduled'
+	let kept = try written.recordedAs.cutPrefix(recordedStem) otherwise panic("fuzz: a covered program that no record holds")
+	let subject = "{told} (seed{seed}{kept}.maxon)"
+	var outcome = try coveredRun(options, program: program, tally: tally)
+	match consumes outcome 'build'
+		rawSurface then tally.countUncovered()
+		refused(errors) then faults.push("the coverage build of {subject} is refused: {errors}")
+		ran(execution, counts) then pushRunFaults(options, source: program.onlyText(), written: written, subject: subject, execution: execution, counts: counts, faults: faults, tally: tally)
+	end 'build'
+	return faults
+end 'coveredFaults'
+
+// pushRunFaults adds to faults why the run of the coverage build of source, whose run written is, fails its seed.
+function pushRunFaults(options FuzzOptions, source String, written GeneratedRun, subject String, consumes execution GeneratedExecution, counts CountFile, mutates faults ast.StringList, mutates tally FuzzTally)
+	let check = executionCheck(execution, outcome: written)
+	if check.mismatch != "" 'otherwise'
+		faults.push("the coverage build of {subject} runs otherwise than the program: {check.mismatch}")
+		return
+	end 'otherwise'
+	if not check.ran then return
+	match counts 'counts'
+		read(data) then pushTallyFaults(options, source: source, written: written, subject: subject, data: data, faults: faults, tally: tally)
+		unreadable(why) then faults.push("the coverage build of {subject} leaves no counts that read: {why}")
+	end 'counts'
+end 'pushRunFaults'
+
+// judgeCovered fails the seed where the counts of a program of it do (coveredFaults).
+function judgeCovered(options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, written GeneratedRun, told String, mutates tally FuzzTally) throws ast.OutputRefusal
+	let faults = try coveredFaults(options, seed: seed, program: program, written: written, told: told, tally: tally)
+	if not faults.isEmpty() then fail(tally, options: options, seed: seed, message: faults.joined(separator: driver.newlineText))
+end 'judgeCovered'
+
+// pushTallyFaults checks and interprets the tallied form of source, which must run as written did, and adds to faults each
+// point whose counter in data differs from its tally. subject is what a fault calls source, the file it is kept in with it.
+function pushTallyFaults(options FuzzOptions, source String, written GeneratedRun, subject String, data mxdbg.MxcovData, mutates faults ast.StringList, mutates tally FuzzTally)
+	let talliedProgram = dev.fuzz.talliedProgram(source)
+	let outcome = runRecorded(options, program: dev.fuzz.GeneratedProgram.oneFile(talliedProgram.source.clone()), stem: "{written.recordedAs}{talliedMark}", everySchedule: false, runs: true)
+	if outcome.rejected 'refused'
+		faults.push("the checker refuses the tallied form of {subject}: {outcome.rejectedText}")
+		return
+	end 'refused'
+	try runFault(outcome, judged: outcome.oracleFailures, claims: false) otherwise (broken) 'broken'
+		faults.push("in the tallied form of {subject}: {broken.message()}")
+		return
+	end 'broken'
+	// The tallies take steps of their own, so a program that ran within the limit may pass it with them.
+	if outcome.timedOut 'outOfSteps'
+		tally.countUncovered()
+		return
+	end 'outOfSteps'
+	let run = talliedProgram.read(outcome.stderr)
+	let ownStderr = withoutLineNumbers(run.stderr)
+	if outcome.stdout != written.stdout or outcome.exitCode != written.exitCode or ownStderr != withoutLineNumbers(written.stderr) 'otherwise'
+		faults.push("the tallied form of {subject} runs otherwise than it: exit code {outcome.exitCode} against {written.exitCode}, standard output:\n{outcome.stdout}\nstandard error:\n{run.stderr}")
+		return
+	end 'otherwise'
+	for difference in tallyDifferences(talliedProgram, run: run, data: data) 'differences'
+		faults.push("the coverage build of {subject} counts otherwise than it runs: {difference}")
+	end 'differences'
+	tally.countCovered(talliedProgram.talliedPointCount())
+end 'pushTallyFaults'
+
+// withoutLineNumbers is text without the number after each ':', since a panic names the line it is at, which is another in
+// the tallied form.
+function withoutLineNumbers(text String) returns String
+	var out = ByteArray.create(0)
+	var numbering = false
+	for i in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(i)
+		if numbering and b >= firstDigitByte and b <= lastDigitByte then continue 'bytes'
+		numbering = b == lineNumberMark
+		out.push(b)
+	end 'bytes'
+	return String.from(out)
+end 'withoutLineNumbers'
+
+let firstDigitByte = 48 as Byte
+
+let lastDigitByte = 57 as Byte
+
+let lineNumberMark = 58 as Byte
+
+// coveringSummary is what a run says of the counts it held its covered programs to, nothing where it covers none.
+function coveringSummary(tally FuzzTally, options FuzzOptions) returns String
+	let divisor = try options.covering.seeds.divisor() otherwise return ""
+	return "{tally.asLine().coveredWords(divisor as Count)}\n"
+end 'coveringSummary'

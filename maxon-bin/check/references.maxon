@@ -196,7 +196,7 @@ function codeLines(t ast.Tree) returns CodeLines
 	var top = 0 as diag.U32
 	for line in t.lines 'lines'
 		let begin = line.begin as Count
-		let first = afterTabs(t.text, at: begin)
+		let first = ast.pastTabs(t.text, at: begin)
 		let word = ast.directiveWordAt(t.text, at: first)
 		if word != ast.DirectiveWord.absent 'directive'
 			if word == ast.DirectiveWord.opens then branches = table.successor(branches)
@@ -643,7 +643,7 @@ function memberExportsOf(t ast.Tree, lines CodeLines, members MemberExports, beg
 	for i in lineAt(lines, at: ast.textOffset(begin) as diag.U32) upto lines.count() 'lines'
 		let line = table.itemAt(lines, at: i)
 		if line.begin as Count >= until then break 'lines'
-		let first = afterTabs(t.text, at: line.begin as Count)
+		let first = ast.pastTabs(t.text, at: line.begin as Count)
 		if line.depth != 1 or not holdsAt(t.text, at: first, word: exportWord) then continue 'lines'
 		let word = exportAt(t, at: first)
 		if members == MemberExports.allButMessages and t.text.sliceBytes(word.until as Count, endPos: ast.wordEnd(t.text, at: word.until as Count)) == functionWord then continue 'lines'
@@ -716,27 +716,18 @@ function declarationUntil(t ast.Tree, begin Count) returns Count
 	return at
 end 'declarationUntil'
 
-// afterTabs is where the tabs that open the line that starts at at end.
-function afterTabs(text String, at Count) returns Count
-	var first = at
-	while first < text.byteLength() and text.byteAt(first) == tabByte 'indent'
-		first = table.successor(first)
-	end 'indent'
-	return first
-end 'afterTabs'
-
 function tabCount(text String, at Count) returns Count
-	return try afterTabs(text, at: at) - at otherwise panic("check: a line that starts after its own tabs")
+	return try ast.pastTabs(text, at: at) - at otherwise panic("check: a line that starts after its own tabs")
 end 'tabCount'
 
 // closesAt is whether the line that starts at at is the `end` of a declaration whose first line is depth tabs in.
 function closesAt(text String, at Count, depth Count) returns bool
-	return tabCount(text, at: at) == depth and holdsAt(text, at: afterTabs(text, at: at), word: endWord)
+	return tabCount(text, at: at) == depth and holdsAt(text, at: ast.pastTabs(text, at: at), word: endWord)
 end 'closesAt'
 
 // indentsPast is whether the line that starts at at stands further in than a line depth tabs in: a space counts as one more tab.
 function indentsPast(text String, at Count, depth Count) returns bool
-	let first = afterTabs(text, at: at)
+	let first = ast.pastTabs(text, at: at)
 	let tabs = tabCount(text, at: at)
 	return tabs > depth or (tabs == depth and first < text.byteLength() and text.byteAt(first) == spaceByte)
 end 'indentsPast'
@@ -782,7 +773,7 @@ end 'dropsNothing'
 function exposureOf(text String, line CodeLine, kind ast.DeclKind) returns Exposure
 	if line.depth == 0 then return Exposure.declared
 	if line.depth != 1 or kind == ast.DeclKind.funcDecl or kind == ast.DeclKind.constDecl then return Exposure.inside
-	let first = afterTabs(text, at: line.begin as Count)
+	let first = ast.pastTabs(text, at: line.begin as Count)
 	for word in visibleWords 'visible'
 		if holdsAt(text, at: first, word: word) then return Exposure.member
 	end 'visible'

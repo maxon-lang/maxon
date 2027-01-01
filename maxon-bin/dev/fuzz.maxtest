@@ -817,6 +817,23 @@ test 'a seed has its lane\'s limit or the one that --seed-limit names, which its
 	if fuzzRerunNote(own, first: 7, count: 1).contains(dev.fuzzwalk.seedLimitFlag) then panic("fuzz: a run with no limit of its own names one")
 end 'a seed has its lane\'s limit or the one that --seed-limit names, which its worker is watched by and reruns with'
 
+test 'the workers of a run are told which seeds are covered, and the standard and ownership lanes alone take the flag'
+	let covering = "{dev.fuzzwalk.coveredFlag}4"
+	if not readRefused(["fuzz", fuzzWaitsFlag, covering.clone()], sanitizes: false) then panic("fuzz: --waits takes --covered")
+	var process = driver.TestProcess.start()
+	let given = process.options(driver.checkoutHome())
+	let standard = try readFuzzOptions(["fuzz", covering.clone()], given: given) otherwise panic("fuzz: the standard lane refuses --covered")
+	let ownership = try readFuzzOptions(["fuzz", fuzzOwnershipFlag, covering.clone()], given: given) otherwise panic("fuzz: --ownership refuses --covered")
+	let plain = try readFuzzOptions(["fuzz"], given: given) otherwise panic("fuzz: a run with no flag is refused")
+	process.ended()
+	for options in [standard, ownership] 'covered'
+		if not seedArguments(options, first: 1, count: 1).contains(covering) or not workerArguments(options, first: 1, count: 1).contains(covering) then panic("fuzz: a worker or a rerun loses {covering}")
+	end 'covered'
+	for argument in workerArguments(plain, first: 1, count: 1) 'arguments'
+		if argument.startsWith(dev.fuzzwalk.coveredFlag) then panic("fuzz: a run that covers nothing tells its workers {argument}")
+	end 'arguments'
+end 'the workers of a run are told which seeds are covered, and the standard and ownership lanes alone take the flag'
+
 test 'two lane flags in one run are refused, the error naming both'
 	var flags = ast.StringList.create(0)
 	flags.push(fuzzProofsFlag.clone())
@@ -1408,14 +1425,21 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	let recorded = recordedPrograms(options.record)
 	requireTexts(recorded, kept: kept, beside: beside, variants: [exitingProgram(0), exitingProgram(1)], what: "the record of seed {seed} and its variants")
 	requireTexts(listedPrograms(recorded), kept: kept, beside: beside, variants: [exitingProgram(1)], what: "the report of seed {seed}")
+	// The tallied form of the variant compiled last is kept under that variant's name and is no program of the report.
+	keepProgram(options.record, stem: "{recordedStem}{variantMark}2{talliedMark}", program: dev.fuzz.GeneratedProgram.oneFile(exitingProgram(2)))
+	let tallied = recordedPrograms(options.record)
+	requireTexts(listedPrograms(tallied), kept: kept, beside: beside, variants: [exitingProgram(1)], what: "the report of seed {seed}, a variant of it tallied")
 	let dir = recordDirectory("kept")
-	// An earlier run that compiled one variant more.
+	// An earlier run that compiled one variant more, and tallied it.
 	for number in 1 upto 4 'earlier'
 		keepFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant{number}.maxon"), text: "")
 	end 'earlier'
+	keepFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant3{talliedMark}.maxon"), text: "")
 	let other = FilePath.joinedSpelling(dir, name: "notes.txt")
 	keepFile(other, text: "")
-	keepPrograms(dir, stem: "seed{seed}", programs: recorded)
+	keepPrograms(dir, stem: "seed{seed}", programs: tallied)
+	if keptText(dir, name: "seed{seed}-variant2{talliedMark}.maxon") != exitingProgram(2) then panic("fuzz: the tallied form of a variant is not kept under its name")
+	if project.isReadableFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant3{talliedMark}.maxon")) then panic("fuzz: a tallied variant of an earlier run is left beside this one's")
 	if keptText(dir, name: "seed{seed}.maxon") != kept or keptText(dir, name: "seed{seed}-variant2.maxon") != exitingProgram(1) then panic("fuzz: the seed's program and its variants are not kept")
 	for held in beside 'beside'
 		if keptText(dir, name: "seed{seed}{held.suffix}.maxon") != held.program.onlyText() then panic("fuzz: the program seed{seed}{held.suffix} is not kept")

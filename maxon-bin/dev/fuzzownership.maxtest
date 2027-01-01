@@ -457,3 +457,26 @@ test 'the destinations and conflicts of the table of forms and the enums of the 
 	end 'changed'
 	if faults != "" then panic("fuzz: {faults}")
 end 'the destinations and conflicts of the table of forms and the enums of the ownership pass answer each other'
+
+test 'a branched form that does not parse fails the seed, and nothing of it is taken back'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.lane = FuzzLane.ownership
+	let program = dev.fuzz.generateOwnership(1, library: checkoutLibrary(options), calmed: project.CountList.create(0), form: dev.fuzz.OwnershipForm.branched)
+	// A line that does not parse, inside a case: a refusal of a case's line is what takeBack calms.
+	let first = program.cases.get(0).firstLine()
+	var lines = program.source.split("\n")
+	lines.insert(first, value: "\tlet unparsed = (1")
+	let source = lines.joined(separator: "\n")
+	let refused = unitsRun(options, source: source, runs: false)
+	if not refused.syntaxFail then panic("fuzz: the program parses: {refused.rejectedText}")
+	let round = BranchedRound.make(source.clone(), outcome: refused.clone(), cases: program.cases.clone(), chosen: program.chosen.clone(), said: ast.StringList.create(0))
+	let forms = ComparedForms.make("branched", second: "branched awaited")
+	var calmed = project.CountList.create(0)
+	var unformed = project.CountList.create(0)
+	var faults = ast.StringList.create(0)
+	let answer = answerBranched(round, started: round.clone(), forms: forms, calmed: calmed, unformed: unformed, faults: faults)
+	let said = faults.joined(separator: driver.newlineText)
+	if answer != BranchedAnswer.faulted or not calmed.isEmpty() or not said.startsWith("the generator wrote a branched form that does not parse:") then panic("fuzz: a form that does not parse is answered {answer.name}, {calmed.count()} cases calmed: {said}")
+	process.ended()
+end 'a branched form that does not parse fails the seed, and nothing of it is taken back'

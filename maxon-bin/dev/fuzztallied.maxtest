@@ -1,0 +1,129 @@
+// The tallied form of a program counts each coverage point by running it under the interpreter. That its counts are those of a
+// coverage build of the program as written is fuzztallied.manual.maxtest's.
+
+// TalliedRun is a program that was tallied, and what the run of its tallied form came to.
+type TalliedRun
+	var program as dev.fuzz.TalliedProgram
+	var run as dev.fuzz.TallyRun
+	var written as GeneratedRun
+
+	static function make(consumes program dev.fuzz.TalliedProgram, consumes run dev.fuzz.TallyRun, consumes written GeneratedRun) returns TalliedRun
+		return TalliedRun{program: program, run: run, written: written}
+	end 'make'
+end 'TalliedRun'
+
+function talliedOptions(process driver.TestProcess) returns FuzzOptions
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.lane = FuzzLane.modules
+	options.pins = interpreterPins()
+	options.native = true
+	return options
+end 'talliedOptions'
+
+function userRun(options FuzzOptions, source String, form String) returns GeneratedRun
+	let outcome = runGenerated(dev.fuzz.GeneratedProgram.oneFile(source.clone()), options: options, schedules: 1, everySchedule: false, runs: true, form: form)
+	if outcome.rejected then panic("fuzz: the {form} program is refused: {outcome.rejectedText}\n{source}")
+	if outcome.violations.count() > 0 then panic("fuzz: the {form} program breaks a rule of memory:\n{source}")
+	return outcome
+end 'userRun'
+
+// coveringRuntime is what the coverage builds of a test link with.
+function coveringRuntime(options FuzzOptions) returns driver.SharedRuntime
+	var errs = diag.ErrorList.create(0)
+	let shared = askedRuntime(options, wanted: true, sanitizes: false, covers: true, keepsTyping: false, errs: errs)
+	if errs.count() > 0 then panic("fuzz: the runtime of the coverage builds does not build: {driver.joinErrors(errs)}")
+	return shared
+end 'coveringRuntime'
+
+// talliedRun runs source and its tallied form, which must print and end alike.
+function talliedRun(options FuzzOptions, source String) returns TalliedRun
+	let program = dev.fuzz.talliedProgram(source)
+	let written = userRun(options, source: source, form: "written")
+	let outcome = userRun(options, source: program.source, form: "tallied")
+	let run = program.read(outcome.stderr)
+	if outcome.stdout != written.stdout or outcome.exitCode != written.exitCode then panic("fuzz: the tallied program ends with {outcome.exitCode} where the program ends with {written.exitCode}:\n{outcome.stdout}{run.stderr}\n{program.source}")
+	return TalliedRun.make(program, run: run, written: written)
+end 'talliedRun'
+
+function listingOf(program dev.fuzz.TalliedProgram, run dev.fuzz.TallyRun) returns String
+	var listing = ""
+	for (at, point) in program.points.enumerated() 'points'
+		let count = "{try run.counts.get(at) otherwise panic("fuzz: a point with no tally")}" if point.tallied else "-"
+		listing = "{listing}{point.line} {point.kind.name} {count}\n"
+	end 'points'
+	return listing
+end 'listingOf'
+
+// talliedHolds holds the points of source to listing, a line, a kind and a count each, and what the tallied program says on
+// standard error to said. A panic names its line, which is another in the tallied program, so that is all that is held.
+function talliedHolds(source String, listing String, said String = "")
+	var process = driver.TestProcess.start()
+	let tallied = talliedRun(talliedOptions(process), source: source)
+	process.ended()
+	let listed = listingOf(tallied.program, run: tallied.run)
+	if listed != listing then panic("fuzz: the tallies are:\n{listed}of the program\n{tallied.program.source}")
+	let own = tallied.run.stderr.clone()
+	if not own.contains(said) or (said == "" and own != "") then panic("fuzz: the tallied program says on standard error:\n{own}")
+end 'talliedHolds'
+
+let branchesProgram = "function pick(n Count) returns Count\n\tvar total = 0 as Count\n\tif n > 1 'big'\n\t\ttotal = 1\n\tend 'big'\n\tif n > 2 'bigger'\n\t\ttotal = 2\n\tend 'bigger' else 'small'\n\t\ttotal = 3\n\tend 'small'\n\treturn total\nend 'pick'\n\nfunction main() returns ExitCode\n\tvar i = 0 as Count\n\twhile i < 4 'loop'\n\t\tprint(\"\{pick(i)\}\\n\")\n\t\ti = i + 1\n\tend 'loop'\n\tfor j in 0 upto 2 'each'\n\t\tprint(\"\{j\}\\n\")\n\tend 'each'\n\treturn 0\nend 'main'\n"
+
+test 'a statement, a then arm, a written else, an implicit else and a loop body are each tallied'
+	talliedHolds(branchesProgram, listing: "2 statement 4\n3 statement 4\n3 thenArm 2\n4 statement 2\n3 implicitElse 2\n6 statement 4\n6 thenArm 1\n7 statement 1\n8 elseArm 3\n9 statement 3\n11 statement 4\n15 statement 1\n16 statement 1\n17 statement 4\n18 statement 4\n20 statement 1\n21 statement 2\n23 statement 1\n")
+end 'a statement, a then arm, a written else, an implicit else and a loop body are each tallied'
+
+let lineProgram = "typealias Small = int(0 to 100)\n\nfunction check(n Count) returns Count\n\tif n == 0 then return 7\n\tvar kept = n\n\tif n > 1 then kept = 2\n\tif n > 2 then print(\"big\\n\") // a comment after the statement\n\treturn kept\nend 'check'\n\nfunction narrowed(n Count) returns Small\n\ttry 'cast'\n\t\treturn n as Small\n\tend 'cast' otherwise panic(\"wide\")\nend 'narrowed'\n\nfunction spread(n Count) returns Count\n\tif n > 2 then return (match n 'far'\n\t\t3 gives 30\n\t\tdefault gives 40\n\tend 'far')\n\treturn n\nend 'spread'\n\nfunction main() returns ExitCode\n\tfor i in 0 upto 5 'each'\n\t\tif i == 4 then break\n\t\tif i == 1 then continue\n\t\tprint(\"\{check(i)\} \{narrowed(i)\} \{spread(i)\}\\n\")\n\tend 'each'\n\treturn 0\nend 'main'\n"
+
+test 'a single-line if is opened so that its statement and both arms are tallied, and so is a terminal handler'
+	talliedHolds(lineProgram, listing: "4 statement 3\n4 thenArm 1\n4 statement 1\n4 implicitElse 2\n5 statement 2\n6 statement 2\n6 thenArm 2\n6 statement 2\n6 implicitElse 0\n7 statement 2\n7 thenArm 1\n7 statement 1\n7 implicitElse 1\n8 statement 2\n12 statement 3\n13 statement 3\n14 statement 0\n18 statement 3\n18 thenArm 1\n18 statement 1\n19 caseArm -\n20 caseArm -\n18 implicitElse 2\n22 statement 2\n26 statement 1\n27 statement 5\n27 thenArm 1\n27 statement 1\n27 implicitElse 4\n28 statement 4\n28 thenArm 1\n28 statement 1\n28 implicitElse 3\n29 statement 3\n31 statement 1\n")
+end 'a single-line if is opened so that its statement and both arms are tallied, and so is a terminal handler'
+
+let chainedProgram = "typealias Small = int(0 to 2)\n\nfunction word(n Count) returns String\n\tif n == 0 'zero'\n\t\treturn \"zero\"\n\tend 'zero' else if n == 1 'one'\n\t\treturn \"one\"\n\tend 'one' else if n == 2 'two'\n\t\treturn \"two\"\n\tend 'two'\n\tif n == 3 'three'\n\t\treturn \"three\"\n\tend 'three' else if n == 4 'four'\n\t\treturn \"four\"\n\tend 'four' else 'many'\n\t\treturn \"many\"\n\tend 'many'\nend 'word'\n\nfunction small(n Count) returns String\n\tif let v = try n as Small 'fits'\n\t\treturn \"\{v\}\"\n\tend 'fits' else (e) 'wide'\n\t\tprint(\"\{e\}\\n\")\n\tend 'wide'\n\tif let _ = try n as Small 'again'\n\t\treturn \"again\"\n\tend 'again'\n\treturn \"-\"\nend 'small'\n\nfunction main() returns ExitCode\n\tfor i in 0 upto 6 'each'\n\t\tprint(\"\{word(i)\} \{small(i)\}\\n\")\n\tend 'each'\n\treturn 0\nend 'main'\n"
+
+test 'each else-if of a chain, its implicit else and the arms of an if try are tallied'
+	talliedHolds(chainedProgram, listing: "4 statement 6\n4 thenArm 1\n5 statement 1\n6 elseArm 5\n6 thenArm 1\n7 statement 1\n8 elseArm 4\n8 thenArm 1\n9 statement 1\n8 implicitElse 3\n11 statement 3\n11 thenArm 1\n12 statement 1\n13 elseArm 2\n13 thenArm 1\n14 statement 1\n15 elseArm 1\n16 statement 1\n21 statement 6\n21 thenArm 3\n22 statement 3\n23 elseArm 3\n24 statement 3\n26 statement 3\n26 thenArm 0\n27 statement 0\n26 implicitElse 3\n29 statement 3\n33 statement 1\n34 statement 6\n36 statement 1\n")
+end 'each else-if of a chain, its implicit else and the arms of an if try are tallied'
+
+let matchedProgram = "union Shape\n\tdot\n\tline(length Count)\n\tbox(side Count)\nend 'Shape'\n\nenum Fault implements Error\n\todd\nend 'Fault'\n\nfunction size(s Shape) returns Count throws Fault\n\tmatch s 'shape'\n\t\tdot then return 0\n\t\tline(length) then return length\n\t\tbox(side) then throw Fault.odd\n\tend 'shape'\n\treturn 9\nend 'size'\n\nfunction main() returns ExitCode\n\tfor i in 0 upto 9 'each'\n\t\tvar shape = Shape.dot\n\t\tmatch i mod 3 'kind'\n\t\t\t0 then shape = Shape.line(i)\n\t\t\t1 or\n\t\t\t2 then shape = Shape.box(i)\n\t\t\tdefault panic(\"no kind\")\n\t\tend 'kind'\n\t\tif i == 8 then shape = Shape.dot\n\t\tlet named = match i mod 2 'parity'\n\t\t\t0 gives \"even\"\n\t\t\tdefault gives \"odd\"\n\t\tend 'parity'\n\t\tlet twice = function(n Count) gives n mod 10\n\t\tlet got = try size(shape) otherwise 5\n\t\tmatch got 'got'\n\t\t\t0 then continue 'each'\n\t\t\t1 then print(\"short \")\n\t\t\tdefault then break 'got'\n\t\tend 'got'\n\t\tprint(\"\{named\} \{twice(got)\}\\n\")\n\tend 'each'\n\treturn 0\nend 'main'\n"
+
+test 'the statement arms of a match are tallied, and the arms of a match that gives and the body of a closure are left out'
+	talliedHolds(matchedProgram, listing: "12 statement 9\n13 caseArm 1\n14 caseArm 3\n15 caseArm 5\n17 statement 0\n21 statement 1\n22 statement 9\n23 statement 9\n24 caseArm 3\n25 caseArm 6\n27 caseArm 0\n29 statement 9\n29 thenArm 1\n29 statement 1\n29 implicitElse 8\n30 statement 9\n31 caseArm -\n32 caseArm -\n34 statement 9\n34 statement -\n35 statement 9\n36 statement 9\n37 caseArm 2\n38 caseArm 0\n39 caseArm 7\n41 statement 7\n43 statement 1\n")
+end 'the statement arms of a match are tallied, and the arms of a match that gives and the body of a closure are left out'
+
+let boundProgram = "union Held\n\tnamed(name String)\n\tcounted(n Count)\nend 'Held'\n\nenum Fault implements Error\n\todd\nend 'Fault'\n\nfunction made(i Count) returns Held\n\tprint(\"made \{i\}\\n\")\n\tif i mod 2 == 0 then return Held.named(\"n\{i\}\")\n\treturn Held.counted(i)\nend 'made'\n\nenum Colour\n\tred\n\tgreen\nend 'Colour'\n\nfunction colour(i Count) returns Colour\n\tprint(\"colour \{i\}\\n\")\n\tif i mod 3 == 0 then return Colour.red\n\treturn Colour.green\nend 'colour'\n\nfunction refused(n Count) returns Count throws Fault\n\tmatch n 'n'\n\t\t3 then return 1\n\t\t4 to 5 then return 2\n\t\tdefault throws Fault.odd\n\tend 'n'\nend 'refused'\n\nfunction checked(n Count) returns Count throws Fault\n\ttry 'calls'\n\t\treturn try refused(n)\n\tend 'calls' otherwise throws Fault.odd\nend 'checked'\n\nfunction main() returns ExitCode\n\tfor i in 0 upto 6 'each'\n\t\tmatch made(i) 'made'\n\t\t\tnamed(name) then print(\"\{name\} \{try refused(i) otherwise 9\}\\n\")\n\t\t\tcounted(n) then print(\"\{n\}\\n\")\n\t\tend 'made'\n\t\tmatch colour(i) 'hue'\n\t\t\tred then print(\"r\\n\")\n\t\t\tgreen then print(\"g\\n\")\n\t\tend 'hue'\n\t\tvar held = made(i + 1)\n\t\tmatch held 'held'\n\t\t\tnamed(name) then print(\"\{name\}\\n\")\n\t\t\tcounted(mutates n) then n = i\n\t\tend 'held'\n\t\tmatch consumes held 'last'\n\t\t\tnamed(name) then print(\"\{name\}\\n\")\n\t\t\tcounted(n) then print(\"\{n\} \{try checked(n) otherwise 0\}\\n\")\n\t\tend 'last'\n\tend 'each'\n\treturn 0\nend 'main'\n"
+
+test 'a match on a call is bound once where no pattern binds a part of it, and else its arms are left out'
+	talliedHolds(boundProgram, listing: "11 statement 12\n12 statement 12\n12 thenArm 6\n12 statement 6\n12 implicitElse 6\n13 statement 6\n22 statement 6\n23 statement 6\n23 thenArm 2\n23 statement 2\n23 implicitElse 4\n24 statement 4\n28 statement 6\n29 caseArm 0\n30 caseArm 2\n31 caseArm 4\n36 statement 3\n37 statement 3\n38 statement 2\n42 statement 1\n43 statement 6\n44 caseArm -\n45 caseArm -\n47 statement 6\n48 caseArm 2\n49 caseArm 4\n51 statement 6\n52 statement 6\n53 caseArm 3\n54 caseArm 3\n56 statement 6\n57 caseArm 3\n58 caseArm 3\n61 statement 1\n")
+end 'a match on a call is bound once where no pattern binds a part of it, and else its arms are left out'
+
+let operatedProgram = "type Tag\n\tlet n as Count\n\n\tstatic function make(n Count) returns Self\n\t\treturn Self\{n: n\}\n\tend 'make'\n\n\tfunction equals(other Self) returns bool\n\t\tprint(\"equals \{self.n\}\\n\")\n\t\treturn self.n == other.n\n\tend 'equals'\nend 'Tag'\n\nfunction main() returns ExitCode\n\tlet one = Tag.make(1)\n\tfor i in 0 upto 3 'each'\n\t\tlet given = Tag.make(i)\n\t\tmatch given == one 'same'\n\t\t\ttrue then print(\"same\\n\")\n\t\t\tfalse then print(\"other\\n\")\n\t\tend 'same'\n\tend 'each'\n\treturn 0\nend 'main'\n"
+
+test 'a match on an operator of a type of the program runs the operator once'
+	talliedHolds(operatedProgram, listing: "5 statement -\n9 statement 3\n10 statement 3\n15 statement 1\n16 statement 1\n17 statement 3\n18 statement 3\n19 caseArm 1\n20 caseArm 2\n23 statement 1\n")
+end 'a match on an operator of a type of the program runs the operator once'
+
+let fallingProgram = "function main() returns ExitCode\n\tvar seen = 0 as Count\n\tfor i in 0 upto 6 'each'\n\t\tmatch i 'pick'\n\t\t\t0 then seen = seen mod 100 + 1 and fallthrough\n\t\t\t1 then seen = seen mod 100 + 10 and fallthrough\n\t\t\t2 then seen = seen mod 100 + 100\n\t\t\t3 then seen = seen mod 7\n\t\t\tdefault then print(\"other\\n\")\n\t\tend 'pick'\n\tend 'each'\n\tprint(\"\{seen\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'an arm that another falls into counts its dispatches alone'
+	talliedHolds(fallingProgram, listing: "2 statement 1\n3 statement 1\n4 statement 6\n5 caseArm 1\n6 caseArm 1\n7 caseArm 1\n8 caseArm 1\n9 caseArm 2\n12 statement 1\n13 statement 1\n")
+end 'an arm that another falls into counts its dispatches alone'
+
+let trappedProgram = "typealias Nums = Array with Count\n\nfunction read(at Count) returns Count\n\tlet nums = [10 as Count, 20]\n\tprint(\"at \{at\}\\n\")\n\tif at > 1 'past'\n\t\tpanic(\"past the end at \{at\}\")\n\tend 'past'\n\treturn try nums.get(at) otherwise panic(\"none\")\nend 'read'\n\nfunction main() returns ExitCode\n\tfor i in 0 upto 9 'each'\n\t\tlet got = read(i)\n\t\tprint(\"\{got\}\\n\")\n\tend 'each'\n\treturn 0\nend 'main'\n"
+
+test 'a trap part way leaves the tallies of what ran before it, and the program says on standard error what it said'
+	talliedHolds(trappedProgram, listing: "4 statement 3\n5 statement 3\n6 statement 3\n6 thenArm 1\n7 statement 1\n6 implicitElse 2\n9 statement 2\n13 statement 1\n14 statement 3\n15 statement 2\n17 statement 0\n", said: "past the end at 2")
+end 'a trap part way leaves the tallies of what ran before it, and the program says on standard error what it said'
+
+test 'a difference is told by its line, its kind and both counts'
+	let program = dev.fuzz.talliedProgram(branchesProgram)
+	let run = program.read("~tally:0~its own")
+	table.assertEqStr(run.stderr, expected: "its own", label: "the program's standard error")
+	var image = mxdbg.mxcovHeader(program.points.count())
+	for _ in 0 upto program.points.count() 'counters'
+		for _ in 0 upto 8 'bytes'
+			image.push(0)
+		end 'bytes'
+	end 'counters'
+	let data = try mxdbg.MxcovData.parse(image) otherwise panic("fuzz: a count file of zeros does not read")
+	table.assertEqStr(tallyDifferences(program, run: run, data: data).joined(separator: "\n"), expected: "line 2, statement: tallied 1, counted 0", label: "the differences")
+end 'a difference is told by its line, its kind and both counts'

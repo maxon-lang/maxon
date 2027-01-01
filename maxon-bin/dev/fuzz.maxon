@@ -317,6 +317,9 @@ end 'writtenAndRecorded'
 // variantsKept is what a failed seed of a lane that compiles variants of its program is kept as.
 let variantsKept = "seed<N>.maxon, each variant of it that the lane compiled as seed<N>-variant<K>.maxon"
 
+// talliedKept is what a lane that --covered applies to keeps of the programs it tallied.
+let talliedKept = ", and the tallied form of each program that --covered held to its counts under that program's name with -tallied"
+
 // What a run does with each lane. The lanes themselves and their flags stand with `help`, which lists them.
 extension FuzzLane
 	// libraryFile is the file beside the generators' source that holds the lane's library, the generic code that each of its
@@ -425,12 +428,12 @@ extension FuzzLane
 	// keptAs is what a failed seed of the lane is kept as.
 	function keptAs() returns String
 		return match self 'lane'
-			standard gives "seed<N>.maxon{besideKept(self)}"
+			standard gives "seed<N>.maxon{besideKept(self)}{talliedKept}"
 			proofs or
 			concurrent or
 			stacks gives "seed<N>.maxon"
 			waits gives variantsKept.clone()
-			ownership gives "{variantsKept}{besideKept(self)}"
+			ownership gives "{variantsKept}{besideKept(self)}{talliedKept}"
 			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after each edit K as the directory seed<N>-edited<K>/, or seed<N>-refused/ after the one that the checker refuses"
 			splits gives "seed<N>.maxon, its one-module form, with the form that differs beside it under its name, as seed<N>-reversed or seed<N>-placement<K> (a directory where it has modules), and every form where its worker died"
 			brands gives "seed<N>.maxon, or the directory seed<N>/ where its declarations are a module of their own, and as seed<N>-calmed what the lane checks with an `as` before each place of another brand"
@@ -624,6 +627,8 @@ type FuzzOptions
 	var awaitedEvery as DivisorCount
 	// branchedEvery is that of the seeds whose branched forms it judges (--branched).
 	var branchedEvery as DivisorCount
+	// covering is how programs of the standard and ownership lanes are held to coverage counts (--covered).
+	var covering as Covering
 	var seedLimit as SeedLimit
 	var keep as String
 	var dump as bool
@@ -671,7 +676,8 @@ type FuzzOptions
 
 	static function new(consumes base driver.Options) returns FuzzOptions
 		let pins = driver.HashPins.forRun(base.programName)
-		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), debugTwin: DebugTwin.unbuilt, base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, seedLimit: SeedLimit.ofLane, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, beside: BesideChoice.withTheLane, record: "", firstPart: SeedStart.whole, pins: pins}
+		let covering = Covering.none(base.scratches)
+		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), debugTwin: DebugTwin.unbuilt, base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, covering: covering, seedLimit: SeedLimit.ofLane, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, beside: BesideChoice.withTheLane, record: "", firstPart: SeedStart.whole, pins: pins}
 	end 'new'
 
 	// seedMs is how long a worker has for one seed before its supervisor ends it.
@@ -710,6 +716,7 @@ type FuzzOptions
 		end 'beside'
 		if awaitedEvery != 1 and lane != FuzzLane.ownership then throw driver.RunFault.failed("{fuzzAwaitedFlag}<n> applies to {fuzzOwnershipFlag} alone, whose programs have an awaited form")
 		if branchedEvery != 1 and lane != FuzzLane.ownership then throw driver.RunFault.failed("{fuzzBranchedFlag}<n> applies to {fuzzOwnershipFlag} alone, whose programs have branched forms")
+		if covering.seeds.isGiven() and lane != FuzzLane.standard and lane != FuzzLane.ownership then throw driver.RunFault.failed("{dev.fuzzwalk.coveredFlag}<n> applies to the standard lane and {fuzzOwnershipFlag} alone, whose programs are held to coverage counts")
 		if image.isNamed() and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{modelFlagPrefix}<arch>-<os> applies to {fuzzSchedulerFlag} alone")
 		if harness.isNamed() and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{fuzzHarnessFlag}<name> applies to {fuzzSchedulerFlag} alone, whose programs have names")
 		if listsRaces and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{listRacesFlag} applies to {fuzzSchedulerFlag} alone, whose runs are the machine model's")
@@ -775,7 +782,9 @@ function readFuzzOptions(args StringArray, given driver.Options) returns FuzzOpt
 			options.awaitedEvery = try divisorFlag(awaited, flag: "--awaited") otherwise throw FlagRefusal.said
 		end 'awaited' else if let branched = try fuzzFlagValue(args.get(i), prefix: fuzzBranchedFlag) 'branched'
 			options.branchedEvery = try divisorFlag(branched, flag: "--branched") otherwise throw FlagRefusal.said
-		end 'branched' else if let limit = try fuzzFlagValue(args.get(i), prefix: dev.fuzzwalk.seedLimitFlag) 'limit'
+		end 'branched' else if let covered = try fuzzFlagValue(args.get(i), prefix: dev.fuzzwalk.coveredFlag) 'covered'
+			options.covering.seeds = CoveredSeeds.dividedBy(try divisorFlag(covered, flag: "--covered") otherwise throw FlagRefusal.said)
+		end 'covered' else if let limit = try fuzzFlagValue(args.get(i), prefix: dev.fuzzwalk.seedLimitFlag) 'limit'
 			options.seedLimit = SeedLimit.named(try seedLimitValue(limit) otherwise throw FlagRefusal.said)
 		end 'limit' else if let moves = try fuzzFlagValue(args.get(i), prefix: moveStacksFlag) 'moves'
 			options.stackMoves = try fuzzNumber(moves, flag: "--move-stacks") otherwise throw FlagRefusal.said
@@ -855,7 +864,7 @@ function seedLimitValue(value String) returns dev.fuzzwalk.SeedLimitSeconds thro
 	end 'outOfRange'
 end 'seedLimitValue'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--seed-limit=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--every-target] [--scheduler] [--model=<arch>-<os>] [--harness=NAME] [--beside=NAME] [--list-races] [--dump]`: it runs
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--covered=N] [--seed-limit=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--every-target] [--scheduler] [--model=<arch>-<os>] [--harness=NAME] [--beside=NAME] [--list-races] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function ranFuzzCommand(args StringArray, given driver.Options) returns ExitCode throws ast.OutputRefusal
@@ -943,6 +952,8 @@ type GeneratedRun
 	// how the output of one differed from the first's, or nothing.
 	var everySchedule as bool
 	var scheduleMismatch as String
+	// recordedAs is the name under which a worker's record holds the program that ran, empty for a run that recorded none.
+	var recordedAs as String
 
 	// refuse is that the front end refused the program with errs, which are sorted.
 	function refuse(mutates self, errs diag.ErrorList)
@@ -957,7 +968,7 @@ type GeneratedRun
 	end 'refuse'
 
 	static function new() returns GeneratedRun
-		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", rejectedCodes: ast.StringList.create(0), rejectedLines: project.CountList.create(0), violations: dev.interp.ViolationReports.create(0), oracleFailures: dev.interp.OracleFailures.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", stderr: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: ""}
+		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", rejectedCodes: ast.StringList.create(0), rejectedLines: project.CountList.create(0), violations: dev.interp.ViolationReports.create(0), oracleFailures: dev.interp.OracleFailures.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", stderr: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: "", recordedAs: ""}
 	end 'new'
 end 'GeneratedRun'
 
@@ -1109,14 +1120,22 @@ end 'buildGenerated'
 // ExecutableBuild is what the compile of a generated program came to.
 union ExecutableBuild
 	compiled
-	refused(errors String)
+	refused(errors String, codes ast.StringList)
 
 	function errors() returns String throws driver.Miss
 		return match self 'build'
 			compiled throws driver.Miss.notFound
-			refused(errors) gives errors.clone()
+			refused(errors, _) gives errors.clone()
 		end 'build'
 	end 'errors'
+
+	// isRefusedOnlyWith is whether the compile refused the program, each of its errors with code.
+	function isRefusedOnlyWith(code String) returns bool
+		return match self 'build'
+			compiled gives false
+			refused(_, codes) gives not codes.containsWhere(function(said String) gives said != code)
+		end 'build'
+	end 'isRefusedOnlyWith'
 end 'ExecutableBuild'
 
 // BuiltExecutable is a generated program compiled to a temporary executable: its path, what the compile generated, what the
@@ -1141,7 +1160,15 @@ function builtTemporarily(shared driver.SharedRuntime, program dev.fuzz.Generate
 	let temporary = driver.TemporaryExecutable.registered(shared.scratches, exe: exe, options: options)
 	var errs = diag.ErrorList.create(0)
 	let generated = buildGenerated(shared, program: program, output: exe, options: options, errs: errs)
-	return BuiltExecutable.make(exe.clone(), temporary: temporary, generated: generated, build: ExecutableBuild.refused(driver.joinErrors(errs)) if errs.count() > 0 else ExecutableBuild.compiled)
+	var build = ExecutableBuild.compiled
+	if errs.count() > 0 'refused'
+		var codes = ast.StringList.create(0)
+		for error in errs 'errors'
+			codes.push(error.code.clone())
+		end 'errors'
+		build = ExecutableBuild.refused(driver.joinErrors(errs), codes: codes)
+	end 'refused'
+	return BuiltExecutable.make(exe.clone(), temporary: temporary, generated: generated, build: build)
 end 'builtTemporarily'
 
 // NativeCache is the build cache that a comparison with an executable compiles into.
@@ -1227,12 +1254,17 @@ end 'generatedExecution'
 // compareExecutable runs the executable of a generated program (executedGenerated) and compares it with the interpreter's
 // outcome.
 function compareExecutable(exe String, outcome GeneratedRun, pins driver.HashPins, serial Count, moves Count, mutates tally FuzzTally) returns NativeCheck
-	return match consumes executedGenerated(exe, pins: pins, serial: serial, environment: movedStacksAssignments(moves), tally: tally, deadlineMs: runDeadlineOf(moves)) 'run'
+	return executionCheck(executedGenerated(exe, pins: pins, serial: serial, environment: movedStacksAssignments(moves), tally: tally, deadlineMs: runDeadlineOf(moves)), outcome: outcome)
+end 'compareExecutable'
+
+// executionCheck is how what came of a run of an executable compares with the interpreter's outcome.
+function executionCheck(consumes execution GeneratedExecution, outcome GeneratedRun) returns NativeCheck
+	return match consumes execution 'execution'
 		ran(out) gives compareRun(out, outcome: outcome)
 		noOutput(why, started) gives NativeCheck.differs(why, ran: started)
 		overran gives NativeCheck.overran()
-	end 'run'
-end 'compareExecutable'
+	end 'execution'
+end 'executionCheck'
 
 // runDefect throws what the run of an executable says of itself that no program the checker accepted says: a report of
 // the sanitizer, or a heap box it did not free.
@@ -1336,6 +1368,14 @@ type FuzzTally
 	// takenStatements and takenDeclarations are what `lint --fix` took out of the programs held to it (lintFixFault).
 	var takenStatements as Count
 	var takenDeclarations as Count
+	// coveredPrograms is how many programs had the counts of a coverage build held to their tallies (fuzzcovered.maxon),
+	// comparedCounts how many counts that was, and uncoveredPrograms how many no user's build could be made of, ran out of steps
+	// with their tallies, or trapped beside a behaviour, whose schedule says what ran.
+	var coveredPrograms as Count
+	var uncoveredPrograms as Count
+	var comparedCounts as Count
+	// failedWith are the messages of the seeds that fail counted in this tally.
+	var failedWith as ast.StringList
 	// joins is what the placements of the joins lane came to.
 	var joins as JoinTally
 	var rejectedCodes as ast.StringList
@@ -1352,7 +1392,7 @@ type FuzzTally
 	var failedBefore as Count
 
 	static function new() returns FuzzTally
-		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, lintedSeeds: 0, sharedCompared: 0, debugTwins: 0, takenStatements: 0, takenDeclarations: 0, joins: JoinTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, findings: Findings.new(), left: dev.fuzzwalk.SeedSet.empty(), overrunReport: ExecutableOverrun.ranInTime, failedBefore: 0}
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, lintedSeeds: 0, sharedCompared: 0, debugTwins: 0, takenStatements: 0, takenDeclarations: 0, coveredPrograms: 0, uncoveredPrograms: 0, comparedCounts: 0, failedWith: ast.StringList.create(0), joins: JoinTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new(), slow: 0, findings: Findings.new(), left: dev.fuzzwalk.SeedSet.empty(), overrunReport: ExecutableOverrun.ranInTime, failedBefore: 0}
 	end 'new'
 
 	// ofSeed is the tally of one seed of a worker, after failedBefore of its seeds failed.
@@ -1413,6 +1453,15 @@ type FuzzTally
 		takenDeclarations = try takenDeclarations + taken.declarations otherwise panic("fuzz: more declarations than memory")
 	end 'countTakenOut'
 
+	function countCovered(mutates self, counts Count)
+		coveredPrograms = table.successor(coveredPrograms)
+		comparedCounts = try comparedCounts + counts otherwise panic("fuzz: more counts than memory")
+	end 'countCovered'
+
+	function countUncovered(mutates self)
+		uncoveredPrograms = table.successor(uncoveredPrograms)
+	end 'countUncovered'
+
 	function countWarmBuild(mutates self)
 		warmBuilds = table.successor(warmBuilds)
 	end 'countWarmBuild'
@@ -1449,6 +1498,9 @@ type FuzzTally
 		line.count(dev.fuzzwalk.TallyField.debugTwins, more: debugTwins)
 		line.count(dev.fuzzwalk.TallyField.takenStatements, more: takenStatements)
 		line.count(dev.fuzzwalk.TallyField.takenDeclarations, more: takenDeclarations)
+		line.count(dev.fuzzwalk.TallyField.coveredPrograms, more: coveredPrograms)
+		line.count(dev.fuzzwalk.TallyField.uncoveredPrograms, more: uncoveredPrograms)
+		line.count(dev.fuzzwalk.TallyField.comparedCounts, more: comparedCounts)
 		for code in rejectedCodes 'codes'
 			line.reject(code, programs: (try rejectedCounts.get(code) otherwise panic("table: no value was recorded for the key")))
 		end 'codes'
@@ -1492,6 +1544,9 @@ type FuzzTally
 		debugTwins = tallied(debugTwins, line: line, field: dev.fuzzwalk.TallyField.debugTwins)
 		takenStatements = tallied(takenStatements, line: line, field: dev.fuzzwalk.TallyField.takenStatements)
 		takenDeclarations = tallied(takenDeclarations, line: line, field: dev.fuzzwalk.TallyField.takenDeclarations)
+		coveredPrograms = tallied(coveredPrograms, line: line, field: dev.fuzzwalk.TallyField.coveredPrograms)
+		uncoveredPrograms = tallied(uncoveredPrograms, line: line, field: dev.fuzzwalk.TallyField.uncoveredPrograms)
+		comparedCounts = tallied(comparedCounts, line: line, field: dev.fuzzwalk.TallyField.comparedCounts)
 		for code in line.refusedCodes() 'codes'
 			self.reject(code, programs: line.refusedWith(code))
 		end 'codes'
@@ -1535,6 +1590,7 @@ end 'tallied'
 function fail(mutates tally FuzzTally, options FuzzOptions, seed Count, message String)
 	reportFailure(options, seed: seed, message: message, whole: tally.printsNextWhole())
 	tally.failures = table.successor(tally.failures)
+	tally.failedWith.push(message.clone())
 end 'fail'
 
 // reportFailure keeps the programs recorded of a seed that fails and prints why, with its program where whole says.
@@ -1617,20 +1673,20 @@ function generatedRuntime(consumes base driver.Options, sanitizes bool, mutates 
 	return runtimeSwitched(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: sanitizes, errs: errs)
 end 'generatedRuntime'
 
-// modulesRuntime is nativeRuntime for the compiles that only the modules lane makes: of executables that count their coverage, with
-// covers, with keepsTyping of what a build that compiles the runtime too is given (SharedRuntime.prepare), and at tier of those that
-// check its codes.
-function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool, mutates errs diag.ErrorList, tier diag.CodeTier = diag.CodeTier.build) returns driver.SharedRuntime
-	if not options.native or options.lane != FuzzLane.modules then return driver.SharedRuntime.none(options.base.scratches)
+// askedRuntime is, where wanted, a runtime for compiles that ask more of it than nativeRuntime's do: with sanitizes of the
+// sanitized build, with covers of executables that count their coverage, with keepsTyping of what a build that compiles the
+// runtime too is given (SharedRuntime.prepare), and at tier of those that check its codes.
+function askedRuntime(options FuzzOptions, wanted bool, sanitizes bool, covers bool, keepsTyping bool, mutates errs diag.ErrorList, tier diag.CodeTier = diag.CodeTier.build) returns driver.SharedRuntime
+	if not wanted then return driver.SharedRuntime.none(options.base.scratches)
 	let base = nativeBase(options)
 	var asked = driver.testOptions(base)
-	asked.runtimeSwitches.sanitizes = options.sanitizes
+	asked.runtimeSwitches.sanitizes = sanitizes
 	asked.verifyIr = base.verifyIr
 	asked.coverage = covers
 	asked.keepsTyping = keepsTyping
 	asked.checkedTier = tier
 	return driver.SharedRuntime.prepare(asked, errs: errs)
-end 'modulesRuntime'
+end 'askedRuntime'
 
 // JudgedProgram is a program as a run judges it: the program the checker took, and what the check, and the runs where there
 // were some, made of it.
@@ -1647,7 +1703,9 @@ end 'JudgedProgram'
 // record holds a program before the compiler does, so a worker that dies on it leaves it there.
 function runRecorded(options FuzzOptions, program dev.fuzz.GeneratedProgram, stem String, everySchedule bool, runs bool) returns GeneratedRun
 	keepProgram(options.record, stem: stem, program: program)
-	return runGenerated(program, options: options, schedules: options.schedules, everySchedule: everySchedule, runs: runs, form: stem)
+	var outcome = runGenerated(program, options: options, schedules: options.schedules, everySchedule: everySchedule, runs: runs, form: stem)
+	outcome.recordedAs = stem.clone()
+	return outcome
 end 'runRecorded'
 
 // judgedProgram fixes a program as the options' generator needs, and checks it and, with runs, runs it. form is the one of the
@@ -1770,9 +1828,11 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 	let shared = nativeRuntime(options, errs: errs)
 	if errs.count() > 0 then return driver.report(errs)
 	var twins = DebugTwins.of(options, errs: errs)
-	let covered = modulesRuntime(options, covers: true, keepsTyping: false, errs: errs)
-	let whole = modulesRuntime(options, covers: false, keepsTyping: true, errs: errs)
-	let linted = modulesRuntime(options, covers: false, keepsTyping: false, errs: errs, tier: diag.CodeTier.lint)
+	let ofModules = options.native and options.lane == FuzzLane.modules
+	let covered = askedRuntime(options, wanted: ofModules, sanitizes: options.sanitizes, covers: true, keepsTyping: false, errs: errs)
+	let whole = askedRuntime(options, wanted: ofModules, sanitizes: options.sanitizes, covers: false, keepsTyping: true, errs: errs)
+	let linted = askedRuntime(options, wanted: ofModules, sanitizes: options.sanitizes, covers: false, keepsTyping: false, errs: errs, tier: diag.CodeTier.lint)
+	options.covering.runtime = askedRuntime(options, wanted: options.covering.seeds.isGiven(), sanitizes: false, covers: true, keepsTyping: false, errs: errs)
 	if errs.count() > 0 then return driver.report(errs)
 	let libraries = workerLibraries(options)
 	let builds = mutantBuilds(options, errs: errs)
@@ -1871,6 +1931,7 @@ function judgeGeneratedProgram(options FuzzOptions, seed Count, consumes program
 		tally.countClean(outcome)
 		if options.lane == FuzzLane.proofs then tally.countAccesses(dev.fuzz.proofAccessTally(judged.program.onlyText()))
 		if options.native then try judgeExecutable(options, seed: seed, program: judged.program, outcome: outcome, shared: shared, told: "", counted: true, tally: tally)
+		if tally.failures == 0 then try judgeCovered(options, seed: seed, program: judged.program, written: outcome, told: writtenTold, tally: tally)
 	end 'accepted'
 end 'judgeGeneratedProgram'
 
@@ -1997,6 +2058,9 @@ function seedArguments(options FuzzOptions, first Count, count Count) returns St
 	args.push("{fuzzSchedulesFlag}{options.schedules}")
 	if options.awaitedEvery != 1 then args.push("{fuzzAwaitedFlag}{options.awaitedEvery}")
 	if options.branchedEvery != 1 then args.push("{fuzzBranchedFlag}{options.branchedEvery}")
+	if let covered = try options.covering.seeds.divisor() 'covered'
+		args.push("{dev.fuzzwalk.coveredFlag}{covered}")
+	end 'covered'
 	match options.seedLimit 'limit'
 		named(seconds) then args.push("{dev.fuzzwalk.seedLimitFlag}{seconds}")
 		ofLane then break
@@ -2331,6 +2395,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 			scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
 		end 'lane'
 	end 'whole'
+	print(coveringSummary(tally, options: options))
 	if tally.slow > 0 'slow'
 		print("seeds that were slow: {tally.slow}, each of which overran a deadline and then passed {secondRunsAlone} times alone and may be a rare hang\n")
 		if options.keep != "" then print("the programs of the slow seeds are in {options.keep}, each under timeout<N>\n")

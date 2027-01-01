@@ -1,0 +1,451 @@
+// The tallied form of a program of one file: the program as written with a statement at each coverage point that a statement
+// can stand at, which writes a marker of the point's index to standard error. The program counts by running, with no counter of
+// the compiler's, so its counts judge those of a coverage build of the program as written.
+
+let tallyOpening = "~tally:"
+
+let tallyClosing = "~"
+
+let zeroByte = 48 as Byte
+
+let throwsWord = "throws"
+
+let throwWord = "throw"
+
+// TalliedPoint is a coverage point of the program as written, at its index among them: the line a report names it at, and
+// whether the tallied program counts it. It counts none whose place holds no statement, which are an arm of a match that gives a
+// value and the body of a closure, and none that isWholeConstructor or tallyArms leaves out.
+export type TalliedPoint
+	export var kind as ast.PointKind
+	export var line as Count
+	export var tallied as bool
+
+	static function make(kind ast.PointKind, line Count, tallied bool) returns TalliedPoint
+		return TalliedPoint{kind: kind, line: line, tallied: tallied}
+	end 'make'
+end 'TalliedPoint'
+
+export typealias TalliedPoints = Array with TalliedPoint
+
+export typealias TallyCounts = Array with Count
+
+// TallyRun is what a run of a tallied program says: how often each point ran, and its standard error without the markers.
+export type TallyRun
+	export var counts as TallyCounts
+	export var stderr as String
+
+	static function make(consumes counts TallyCounts, consumes stderr String) returns TallyRun
+		return TallyRun{counts: counts, stderr: stderr}
+	end 'make'
+end 'TallyRun'
+
+export type TalliedProgram
+	export var source as String
+	export var points as TalliedPoints
+
+	static function make(consumes source String, consumes points TalliedPoints) returns TalliedProgram
+		return TalliedProgram{source: source, points: points}
+	end 'make'
+
+	export function talliedPointCount() returns Count
+		var tallied = 0 as Count
+		for point in points 'points'
+			if point.tallied then tallied = table.successor(tallied)
+		end 'points'
+		return tallied
+	end 'talliedPointCount'
+
+	// read takes the markers out of the standard error of a run of source.
+	export function read(stderr String) returns TallyRun
+		var counts = TallyCounts.filled(points.count(), value: 0)
+		var own = ByteArray.create(0)
+		let pieces = stderr.split(tallyOpening)
+		for (i, piece) in pieces.enumerated() 'pieces'
+			if i == 0 'first'
+				own.appendString(piece)
+				continue 'pieces'
+			end 'first'
+			let marked = ast.identEnd(piece, at: 0, stop: piece.byteLength())
+			countRun(counts, point: talliedIndex(piece.sliceBytes(0, endPos: marked)))
+			let kept = try marked + tallyClosing.byteLength() otherwise panic("fuzz: a marker past a Count")
+			own.appendString(piece.sliceBytes(kept, endPos: piece.byteLength()))
+		end 'pieces'
+		return TallyRun.make(counts, stderr: String.from(own))
+	end 'read'
+end 'TalliedProgram'
+
+function countRun(mutates counts TallyCounts, point Count)
+	let seen = try counts.get(point) otherwise panic("fuzz: a marker of no point")
+	try counts.set(point, value: table.successor(seen)) otherwise panic("fuzz: a marker of no point")
+end 'countRun'
+
+function talliedIndex(digits String) returns Count
+	var index = 0 as Count
+	for i in 0 upto digits.byteLength() 'digits'
+		let digit = try (digits.byteAt(i) - zeroByte) as Count otherwise panic("fuzz: '{digits}' is no point's index")
+		index = try index * 10 + digit otherwise panic("fuzz: a point's index past a Count")
+	end 'digits'
+	return index
+end 'talliedIndex'
+
+// TallyPiece is a part of what is put into the program at one place.
+union TallyPiece
+	written(text String)
+	// newLine starts a line at indent, inside the blocks that the tallied program adds around it.
+	newLine(indent String)
+	deeper
+	shallower
+	// passOver leaves out the program's text up to `until`.
+	passOver(until Count)
+end 'TallyPiece'
+
+typealias TallyPieces = Array with TallyPiece
+
+// TallyPhase orders what is put at one place.
+enum TallyPhase
+	closing
+	opening
+	counting
+	afterCounting
+end 'TallyPhase'
+
+// TallyWrap orders the ends of the constructs that start at one place and end at one place, the innermost first.
+enum TallyWrap
+	ownEnd
+	elseBlock
+end 'TallyWrap'
+
+type TallyEdit
+	var at as Count
+	var phase as TallyPhase
+	// start is where the construct that an end closes starts: of two that end at one place the later start is the inner.
+	var start as Count
+	var wrap as TallyWrap
+	var pieces as TallyPieces
+
+	static function closing(at Count, start Count, wrap TallyWrap, consumes pieces TallyPieces) returns TallyEdit
+		return TallyEdit{at: at, phase: TallyPhase.closing, start: start, wrap: wrap, pieces: pieces}
+	end 'closing'
+
+	static function make(at Count, phase TallyPhase, consumes pieces TallyPieces) returns TallyEdit
+		return TallyEdit{at: at, phase: phase, start: 0, wrap: TallyWrap.ownEnd, pieces: pieces}
+	end 'make'
+end 'TallyEdit'
+
+typealias TallyEdits = Array with TallyEdit
+
+function editOrder(a TallyEdit, b TallyEdit) returns Ordering
+	let byPhase = table.countOrderAfter(table.countOrder(a.at, b: b.at), a: a.phase.ordinal, b: b.phase.ordinal)
+	return table.countOrderAfter(table.countOrderAfter(byPhase, a: b.start, b: a.start), a: a.wrap.ordinal, b: b.wrap.ordinal)
+end 'editOrder'
+
+// CountedPoints are the points that the edits count.
+typealias CountedPoints = table.IntMap with bool
+
+type Tallier
+	var table as ast.PointTable
+	var counted as CountedPoints
+	var edits as TallyEdits
+
+	static function new(consumes pointTable ast.PointTable) returns Tallier
+		return Tallier{table: pointTable, counted: CountedPoints.new(), edits: TallyEdits.create(0)}
+	end 'new'
+end 'Tallier'
+
+// talliedProgram is the tallied form of source, a program that the check accepts.
+export function talliedProgram(source String) returns TalliedProgram
+	let m = generatedModule(source)
+	var w = Tallier.new(ast.mintPoints(m.tree, decls: m.decls))
+	var closureBodies = project.CountList.create(0)
+	for at in 0 upto m.tree.records.count() 'constructs'
+		let id = ast.nodeOf(at)
+		let kind = m.tree.kindOf(id)
+		if w.table.thenAt(id) != ast.noPoint 'branch'
+			tallyIf(m.tree, w: w, id: id)
+		end 'branch' else if kind == ast.NodeKind.matchStmt 'match'
+			tallyArms(m.tree, w: w, id: id)
+		end 'match' else if kind == ast.NodeKind.tryStmt 'try'
+			tallyTerminalHandler(m.tree, w: w, id: id)
+		end 'try' else if kind == ast.NodeKind.closureExpr 'closure'
+			let body = ast.closureExprBodyRef(m.tree, id: id)
+			for i in 0 upto m.tree.listLen(body) 'body'
+				closureBodies.push(m.tree.listAt(body, index: i) as Count)
+			end 'body'
+		end 'closure'
+	end 'constructs'
+	for at in 0 upto m.tree.records.count() 'statements'
+		let id = ast.nodeOf(at)
+		let point = w.table.statementAt(id)
+		if point == ast.noPoint or w.table.pointAt(point).kind != ast.PointKind.statement then continue 'statements'
+		if w.counted.has(point) or closureBodies.contains(at) or isWholeConstructor(m.tree, w: w, statement: id, point: point) then continue 'statements'
+		let start = m.tree.startOf(id) as Count
+		if ast.pastLineBlanks(m.tree.text, at: m.tree.lineTable.startOf(start)) != start then panic("fuzz: the statement of line {talliedLine(m.tree, place: start)} starts no line, and no construct that shares a line with one holds it")
+		tallyBefore(m.tree, w: w, point: point, at: start)
+	end 'statements'
+	var points = TalliedPoints.create(0)
+	for (at, point) in w.table.points.enumerated() 'points'
+		points.push(TalliedPoint.make(point.kind, line: talliedLine(m.tree, place: point.place as Count), tallied: w.counted.has(at as Count)))
+	end 'points'
+	return TalliedProgram.make(woven(m.tree.text, edits: w.edits), points: points)
+end 'talliedProgram'
+
+function talliedLine(t ast.Tree, place Count) returns Count
+	return table.successor(t.lineTable.indexOf(place))
+end 'talliedLine'
+
+// isWholeConstructor is whether statement, of point, is all of its function and returns a literal. The check takes such a function
+// as its literal, in a constant's initializer and in what the range analysis knows of its result, and no longer does with a
+// statement before the return.
+function isWholeConstructor(t ast.Tree, w Tallier, statement ast.NodeID, point Count) returns bool
+	if w.table.ownerAt(w.table.pointAt(point).owner).count != 1 or t.kindOf(statement) != ast.NodeKind.returnStmt then return false
+	let value = ast.returnStmtValue(t, id: statement)
+	return value != 0 and t.kindOf(value) == ast.NodeKind.structLitExpr
+end 'isWholeConstructor'
+
+function woven(text String, mutates edits TallyEdits) returns String
+	edits.sortBy(function(a TallyEdit, b TallyEdit) gives editOrder(a, b: b))
+	var out = ByteArray.create(0)
+	var next = 0 as Count
+	var depth = 0 as Count
+	var passed = 0 as Count
+	let length = text.byteLength()
+	for at in 0 to length 'bytes'
+		while next < edits.count() 'here'
+			if edits.get(next).at != at then break 'here'
+			for piece in edits.get(next).pieces 'pieces'
+				match piece 'piece'
+					written(said) then out.appendString(said)
+					newLine(indent) then startLine(out, depth: depth, indent: indent)
+					deeper then depth = table.successor(depth)
+					shallower then depth = table.predecessor(depth)
+					passOver(until) then passed = until
+				end 'piece'
+			end 'pieces'
+			next = table.successor(next)
+		end 'here'
+		if at == length or at < passed then continue 'bytes'
+		let b = text.byteAt(at)
+		out.push(b)
+		let after = table.successor(at)
+		if b == newline and after < length and text.byteAt(after) != newline then pushTabs(out, count: depth)
+	end 'bytes'
+	return String.from(out)
+end 'woven'
+
+function startLine(mutates out ByteArray, depth Count, indent String)
+	out.push(newline)
+	pushTabs(out, count: depth)
+	out.appendString(indent)
+end 'startLine'
+
+function tallyText(point Count) returns String
+	return "printError(\"{tallyOpening}{point}{tallyClosing}\")"
+end 'tallyText'
+
+// tallyLabel is the label of a block that the tallied program adds for a point, which no other block of it takes.
+function tallyLabel(point Count) returns String
+	return "'tly{point}'"
+end 'tallyLabel'
+
+// tallyBefore counts point on a line of its own before the one that starts at at.
+function tallyBefore(t ast.Tree, mutates w Tallier, point Count, at Count)
+	var pieces = TallyPieces.create(0)
+	pieces.push(TallyPiece.written(tallyText(point)))
+	pieces.push(TallyPiece.newLine(ast.indentOf(t, at: at)))
+	w.edits.push(TallyEdit.make(at, phase: TallyPhase.counting, pieces: pieces))
+	w.counted.insert(point, value: true)
+end 'tallyBefore'
+
+// openBlock opens a block at at, under the header that before writes, whose first statement counts point.
+function openBlock(mutates w Tallier, at Count, consumes before String, point Count, indent String, passedOver Count = 0)
+	var pieces = TallyPieces.create(0)
+	pieces.push(TallyPiece.written(before))
+	pieces.push(TallyPiece.deeper)
+	pieces.push(TallyPiece.newLine(indent.clone()))
+	pieces.push(TallyPiece.written(tallyText(point)))
+	pieces.push(TallyPiece.newLine(indent.clone()))
+	if passedOver > 0 then pieces.push(TallyPiece.passOver(passedOver))
+	w.edits.push(TallyEdit.make(at, phase: TallyPhase.opening, pieces: pieces))
+	w.counted.insert(point, value: true)
+end 'openBlock'
+
+function pushEnd(mutates pieces TallyPieces, indent String, consumes closing String)
+	pieces.push(TallyPiece.shallower)
+	pieces.push(TallyPiece.newLine(indent.clone()))
+	pieces.push(TallyPiece.written(closing))
+end 'pushEnd'
+
+// pushCountingBlock writes, after what stands before on its line, a block labelled for point that only counts it.
+function pushCountingBlock(mutates pieces TallyPieces, consumes opened String, point Count, indent String)
+	pieces.push(TallyPiece.written(opened))
+	pieces.push(TallyPiece.deeper)
+	pieces.push(TallyPiece.newLine(indent.clone()))
+	pieces.push(TallyPiece.written(tallyText(point)))
+	pushEnd(pieces, indent: indent, closing: "end {tallyLabel(point)}")
+end 'pushCountingBlock'
+
+function tallyIf(t ast.Tree, mutates w Tallier, id ast.NodeID)
+	let parts = ast.IfParts.of(t, id: id)
+	let thenPoint = w.table.thenAt(id)
+	let elsePoint = w.table.elseAt(id)
+	let start = t.startOf(id) as Count
+	let first = t.startOf(t.listAt(parts.thenRef, index: 0) as ast.NodeID) as Count
+	if parts.isLine 'line'
+		tallyLineIf(t, w: w, id: id, body: first)
+		return
+	end 'line'
+	tallyBefore(t, w: w, point: thenPoint, at: first)
+	if not parts.hasElse 'implicit'
+		var pieces = TallyPieces.create(0)
+		pushCountingBlock(pieces, opened: " else {tallyLabel(elsePoint)}", point: elsePoint, indent: ast.indentOf(t, at: start))
+		w.edits.push(TallyEdit.closing(ast.branchEnd(t, s: id), start: start, wrap: TallyWrap.ownEnd, pieces: pieces))
+		w.counted.insert(elsePoint, value: true)
+		return
+	end 'implicit'
+	let other = t.listAt(parts.elseRef, index: 0) as ast.NodeID
+	let elseStart = t.startOf(other) as Count
+	if not parts.elseIsIf() 'block'
+		tallyBefore(t, w: w, point: elsePoint, at: elseStart)
+		return
+	end 'block'
+	// An else-if holds no statement but the if, so the arm is a block that counts and then holds it.
+	let indent = ast.indentOf(t, at: elseStart)
+	openBlock(w, at: elseStart, before: tallyLabel(elsePoint), point: elsePoint, indent: indent)
+	var pieces = TallyPieces.create(0)
+	pushEnd(pieces, indent: indent, closing: "end {tallyLabel(elsePoint)}")
+	w.edits.push(TallyEdit.closing(ast.branchEnd(t, s: other), start: elseStart, wrap: TallyWrap.elseBlock, pieces: pieces))
+end 'tallyIf'
+
+// statementEnd is past the last token of statement, which shares its first line. One that holds a match or a handler ends on
+// the line of the last `end` in it.
+function statementEnd(t ast.Tree, statement ast.NodeID) returns Count
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(t, root: statement, out: nodes)
+	var last = t.startOf(statement) as Count
+	for node in nodes 'nodes'
+		let at = t.startOf(node) as Count
+		if at > last then last = at
+	end 'nodes'
+	return ast.codeEnd(t, from: last, until: ast.logicalLineEnd(t, at: last))
+end 'statementEnd'
+
+// tallyLineIf opens `if c then s` into the if of two blocks, so that each arm has a line to count on. body is where s starts.
+function tallyLineIf(t ast.Tree, mutates w Tallier, id ast.NodeID, body Count)
+	let thenPoint = w.table.thenAt(id)
+	let elsePoint = w.table.elseAt(id)
+	let start = t.startOf(id) as Count
+	let indent = ast.indentOf(t, at: start)
+	let thenWord = w.table.pointAt(thenPoint).span as Count
+	openBlock(w, at: thenWord, before: tallyLabel(thenPoint), point: thenPoint, indent: indent, passedOver: body)
+	let statement = t.listAt(ast.ifStmtThenRef(t, id: id), index: 0) as ast.NodeID
+	tallyBefore(t, w: w, point: w.table.statementAt(statement), at: body)
+	var pieces = TallyPieces.create(0)
+	pushEnd(pieces, indent: indent, closing: "end {tallyLabel(thenPoint)}")
+	pushCountingBlock(pieces, opened: " else {tallyLabel(elsePoint)}", point: elsePoint, indent: indent)
+	w.edits.push(TallyEdit.closing(statementEnd(t, statement: statement), start: start, wrap: TallyWrap.ownEnd, pieces: pieces))
+	w.counted.insert(elsePoint, value: true)
+end 'tallyLineIf'
+
+// tallyArms counts the arms of a match that is a statement. An arm holds one statement, and no block, so its tally is the arm
+// of a match of the same patterns put before it, which dispatches alike and falls through nowhere. A subject that is more than
+// names, members and literals is bound once, for both, where no pattern binds a part of it: what is bound keeps a borrow and
+// hides a range that the check follows through the subject itself, so the arms of such a match whose patterns bind are left out.
+function tallyArms(t ast.Tree, mutates w Tallier, id ast.NodeID)
+	let core = ast.matchStmtMatch(t, id: id)
+	let arms = ast.matchCoreArmsRef(t, id: core)
+	let first = w.table.caseAt(t.listAt(arms, index: 0) as ast.NodeID)
+	if first == ast.noPoint then return
+	let start = t.startOf(id) as Count
+	let indent = ast.indentOf(t, at: start)
+	var at = ast.wordEnd(t.text, at: start)
+	if ast.matchCoreConsumes(t, id: core) then at = ast.wordEnd(t.text, at: ast.pastLineBlanks(t.text, at: at))
+	let from = ast.pastLineBlanks(t.text, at: at)
+	let until = ast.codeEnd(t, from: from, until: t.labelStart(ast.matchCoreLabelRef(t, id: core)) as Count)
+	var subject = t.text.sliceBytes(from, endPos: until).clone()
+	var pieces = TallyPieces.create(0)
+	if not isRepeatable(t, expr: ast.matchCoreSubject(t, id: core)) 'bound'
+		if bindsParts(t, arms: arms) then return
+		let bound = "tlyS{first}"
+		pieces.push(TallyPiece.written("let {bound} = {subject}"))
+		pieces.push(TallyPiece.newLine(indent.clone()))
+		var replaced = TallyPieces.create(0)
+		replaced.push(TallyPiece.written(bound.clone()))
+		replaced.push(TallyPiece.passOver(until))
+		w.edits.push(TallyEdit.make(from, phase: TallyPhase.afterCounting, pieces: replaced))
+		subject = bound.clone()
+	end 'bound'
+	pieces.push(TallyPiece.written("match {subject} 'tlyM{first}'"))
+	for i in 0 upto t.listLen(arms) 'arms'
+		let arm = t.listAt(arms, index: i) as ast.NodeID
+		let point = w.table.caseAt(arm)
+		pieces.push(TallyPiece.newLine("{indent}\t"))
+		pieces.push(TallyPiece.written("{patternsOf(t, arm: arm)} then {tallyText(point)}"))
+		w.counted.insert(point, value: true)
+	end 'arms'
+	pieces.push(TallyPiece.newLine(indent.clone()))
+	pieces.push(TallyPiece.written("end 'tlyM{first}'"))
+	pieces.push(TallyPiece.newLine(indent.clone()))
+	w.edits.push(TallyEdit.make(start, phase: TallyPhase.afterCounting, pieces: pieces))
+end 'tallyArms'
+
+function bindsParts(t ast.Tree, arms diag.U32) returns bool
+	for i in 0 upto t.listLen(arms) 'arms'
+		let patterns = ast.matchArmPatternsRef(t, id: t.listAt(arms, index: i) as ast.NodeID)
+		for j in 0 upto t.listLen(patterns) 'patterns'
+			if t.listLen(ast.patternBindingsRef(t, id: t.listAt(patterns, index: j) as ast.NodeID)) > 0 then return true
+		end 'patterns'
+	end 'arms'
+	return false
+end 'bindsParts'
+
+// isRepeatable is whether reading expr a second time does nothing and gives what the first read gave. An operator may be a
+// method of a user's type, which the second read would run again.
+function isRepeatable(t ast.Tree, expr ast.NodeID) returns bool
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(t, root: expr, out: nodes)
+	for node in nodes 'nodes'
+		let kind = t.kindOf(node)
+		if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.memberExpr then continue 'nodes'
+		if kind == ast.NodeKind.intLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit then continue 'nodes'
+		return false
+	end 'nodes'
+	return true
+end 'isRepeatable'
+
+// patternsOf is the text of the patterns of an arm: what stands before its `then`, its `panic` or its `throws`.
+function patternsOf(t ast.Tree, arm ast.NodeID) returns String
+	let start = t.startOf(arm) as Count
+	let action = ast.matchArmAction(t, id: arm)
+	var until = t.startOf(action if action != 0 else ast.matchArmValue(t, id: arm)) as Count
+	if action != 0 and not startsThrows(t, at: until) then until = ast.lastTokenBetween(t, word: "then", from: start, until: until)
+	return t.text.sliceBytes(start, endPos: ast.codeEnd(t, from: start, until: until)).clone()
+end 'patternsOf'
+
+function startsThrows(t ast.Tree, at Count) returns bool
+	return t.text.sliceBytes(at, endPos: ast.wordEnd(t.text, at: at)) == throwsWord
+end 'startsThrows'
+
+// tallyTerminalHandler opens `otherwise panic(...)` and `otherwise throws E.x` of a try block into a handler's block.
+function tallyTerminalHandler(t ast.Tree, mutates w Tallier, id ast.NodeID)
+	if not ast.tryStmtHasOtherwise(t, id: id) or ast.tryStmtHandlerLabelRef(t, id: id) != 0 then return
+	let handled = t.listAt(ast.tryStmtHandlerRef(t, id: id), index: 0) as ast.NodeID
+	let point = w.table.statementAt(handled)
+	if point == ast.noPoint then return
+	let body = t.startOf(handled) as Count
+	let indent = ast.indentOf(t, at: body)
+	var opening = TallyPieces.create(0)
+	opening.push(TallyPiece.written(tallyLabel(point)))
+	opening.push(TallyPiece.deeper)
+	opening.push(TallyPiece.newLine(indent.clone()))
+	w.edits.push(TallyEdit.make(body, phase: TallyPhase.opening, pieces: opening))
+	tallyBefore(t, w: w, point: point, at: body)
+	if startsThrows(t, at: body) 'throws'
+		var replaced = TallyPieces.create(0)
+		replaced.push(TallyPiece.written(throwWord.clone()))
+		replaced.push(TallyPiece.passOver(ast.wordEnd(t.text, at: body)))
+		w.edits.push(TallyEdit.make(body, phase: TallyPhase.afterCounting, pieces: replaced))
+	end 'throws'
+	var pieces = TallyPieces.create(0)
+	pushEnd(pieces, indent: indent, closing: "end {tallyLabel(point)}")
+	w.edits.push(TallyEdit.closing(statementEnd(t, statement: handled), start: t.startOf(id) as Count, wrap: TallyWrap.ownEnd, pieces: pieces))
+end 'tallyTerminalHandler'

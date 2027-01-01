@@ -10469,11 +10469,30 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `--keep` holds that of a failed seed as `seed<N>-consumed.maxon`.
 
   `--seed=N --count=1` runs the seed alone and `--dump` prints its program in every form. The gate runs 200 seeds natively on the sanitized runtime
-  (`fuzz --ownership --native --sanitize --count=200 --awaited=8 --branched=32`), where `--awaited=N` has the awaited form
+  (`fuzz --ownership --native --sanitize --count=200 --awaited=8 --branched=32 --covered=16`), where `--awaited=N` has the awaited form
   and `--branched=N` the two branched ones judged of the programs whose seed N divides alone, since the awaited form takes as
   long as the program as written and the branched pair several times that; the nightly runs the lane over its range with
-  `--awaited=2 --branched=16`. A borrow that outlives the frame it points into shows in the interpreter's run alone, since the
+  `--awaited=2 --branched=16 --covered=16`. A borrow that outlives the frame it points into shows in the interpreter's run alone, since the
   sanitizer covers the heap ("The sanitizer").
+- **`fuzz --covered=N`** (`maxon-bin/dev/fuzzcovered.maxon`), which a run with no lane flag and `--ownership` take, with or without
+  `--native`, holds to coverage counts the programs of the seeds that N divides, so that a counter that the optimizer loses or
+  adds is found. Of such a seed it takes each program that the check accepted and that ran clean: with no lane flag the seed's
+  program and the programs of one file beside it, and with `--ownership` the program as written, its refused cases calmed, and, of
+  the seeds that `--branched` takes too, its branched form. Each is built with `--coverage` as a user's program and run, and must
+  print and end as before. A **tallied** form
+  of it, the same source with a statement at each coverage point that writes a marker (`maxon-bin/dev/fuzz/tallied.maxon`), is
+  checked and interpreted: it counts by running, with no counter of the compiler's, must print and end as the program does (the
+  line numbers of a panic apart), and gives each point the count that its counter must hold. The covered build is of the program as
+  written, since a marker in an arm makes the arm impure, and if-conversion and threading, which are what is fuzzed, would not
+  fire. A point where no statement can stand is not compared: an arm of a `match` that gives a value, the body of a closure, the
+  statement of a function that is only `return T{...}`, and the arms of a `match` whose patterns bind a part and whose subject is
+  more than names, members and literals. A program is counted as not covered where it names the raw surface (`E3185`), which makes
+  it no user's program, where it has behaviours and ends in a trap, since what ran before the trap is its schedule's, and where it
+  runs out of steps with its markers. The run says how many programs it covered, how many it could not and how many counts it
+  compared. A seed whose counter differs fails, naming the form, the file that `--keep` holds the program in, the line, the kind of
+  the point and both counts, and `--keep` holds the tallied form of each covered program of a failed seed under that file's name
+  with `-tallied`. `tools/fuzzshards` says what its shards came to over the whole range, and fails a run whose range holds 5 or
+  more seeds that N divides and in which no program of them was covered.
 - **`fuzz --modules`** writes programs of several modules (`maxon-bin/dev/fuzz/modules.maxon`, judged by
   `maxon-bin/dev/fuzzmodules.maxon`): `main`, `left` and `right`, and `shared` where a shape needs a module that both build from, with the
   program's one-module twin, the same program whose clashing names carry their side. Both are compiled as a user's project is, not staged in

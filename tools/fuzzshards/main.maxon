@@ -18,8 +18,11 @@
 // whole range was not, the command of the whole range. It is read from what the shards wrote, however they ended
 // (account.maxon).
 //
-// It exits 0 when every seed was judged and every shard passed, 1 when one failed, 2 when its arguments are wrong, and 3 when
-// the budget cut the run and nothing failed.
+// With --covered=<n> among the flags, a run whose shards all passed says what they came to over the range, and fails where the
+// range holds minCoveredSeeds seeds that n divides or more and no program of them was covered.
+//
+// It exits 0 when every seed was judged and every shard passed, 1 when one failed or nothing was covered so, 2 when its
+// arguments are wrong, and 3 when the budget cut the run and nothing failed.
 
 let exitPassed = 0 as ExitCode
 
@@ -30,7 +33,7 @@ let exitUsage = 2 as ExitCode
 // exitCut is how a run ends that the budget cut and in which nothing failed.
 let exitCut = walk.cutExitCode
 
-let usage = "usage: fuzzshards <compiler> <first seed> <count> [fuzz flag]...\n\nThe fuzz flags (the lane of the run, such as --waits or --ownership, and --native, --sanitize) go to every shard, which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The\nshards are FUZZ_SHARDS processes (default: the number of the machine's processors). Their output and kept programs go under\nFUZZ_OUT (default: a new temporary directory): shard<k>.log, shard<k>.err, keep<k>/, tmp<k>/ while they run, and failures/, which\nholds the failing programs and the outputs of the shards that failed or were cut. FUZZ_BUDGET_SECONDS, when set, ends the shards\nbefore that many seconds and writes the commands for the seeds left to left. When GITHUB_STEP_SUMMARY names a file, the report is\nappended to it too. It exits 0 when every seed was judged and every shard passed, 1 when one failed, 2 when its arguments are\nwrong, and 3 when the budget cut the run and nothing failed.\n"
+let usage = "usage: fuzzshards <compiler> <first seed> <count> [fuzz flag]...\n\nThe fuzz flags (the lane of the run, such as --waits or --ownership, and --native, --sanitize) go to every shard, which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The\nshards are FUZZ_SHARDS processes (default: the number of the machine's processors). Their output and kept programs go under\nFUZZ_OUT (default: a new temporary directory): shard<k>.log, shard<k>.err, keep<k>/, tmp<k>/ while they run, and failures/, which\nholds the failing programs and the outputs of the shards that failed or were cut. FUZZ_BUDGET_SECONDS, when set, ends the shards\nbefore that many seconds and writes the commands for the seeds left to left. When GITHUB_STEP_SUMMARY names a file, the report is\nappended to it too. With --covered=<n>, it says what the shards covered over the range, and fails where the range holds 5 or more\nseeds that <n> divides and no program of them was covered. It exits 0 when every seed was judged and every shard passed, 1 when\none failed or nothing was covered so, 2 when its arguments are wrong, and 3 when the budget cut the run and nothing failed.\n"
 
 let shardsVariable = "FUZZ_SHARDS"
 
@@ -56,6 +59,9 @@ let tailLines = 4
 let minProgramsForAcceptedShare = 100 as Count
 
 let minAcceptedDivisor = 10 as Count
+
+// minCoveredSeeds is how many seeds that --covered=<n> takes a range holds for a run that covered no program of them to fail.
+let minCoveredSeeds = 5 as Count
 
 // The line of counts reads `<count> programs: <accepted> accepted and clean (...), ..., <failures> failed`, with the marks
 // that fuzz writes it with (walk.TallyLine.countsWords); noneFailedCount stands before the last of them where none failed.
@@ -449,6 +455,67 @@ function unjudgedShares(accounts Accounts) returns StringArray
 	return lines
 end 'unjudgedShares'
 
+typealias CoveredDivisor = int(1 to i64.max)
+
+// CoveredRule is what the rule over the programs that --covered took comes to.
+union CoveredRule
+	kept
+	broken(why String)
+end 'CoveredRule'
+
+// coveredDivisor is the <n> of --covered=<n> among the flags, the last of which each shard's fuzz takes.
+function coveredDivisor(flags StringArray) returns CoveredDivisor throws Miss
+	var named = ""
+	for flag in flags 'flags'
+		let text = try flag.cutPrefix(walk.coveredFlag) otherwise continue 'flags'
+		named = text.clone()
+	end 'flags'
+	// The shard's fuzz refuses a value that is no divisor.
+	let number = try Count.fromDigits(named) otherwise throw Miss.notFound
+	let divisor = try number as CoveredDivisor otherwise throw Miss.notFound
+	return divisor
+end 'coveredDivisor'
+
+// coveredLine is the counts of the line of a log that says what fuzz covered.
+function coveredLine(log String) returns walk.TallyLine throws Miss
+	for line in log.lines() 'lines'
+		let counted = try walk.TallyLine.parsedCovered(line) otherwise continue 'lines'
+		return counted
+	end 'lines'
+	throw Miss.notFound
+end 'coveredLine'
+
+// coveredRule says what the shards, every one of which judged its seeds, came to over the range by their logs, and whether
+// that breaks the rule: no program covered, where the range holds minCoveredSeeds seeds that --covered takes or more.
+function coveredRule(settings Settings, logs StringArray, mutates report Report) returns CoveredRule throws Failure
+	let divisor = try coveredDivisor(settings.flags) otherwise return CoveredRule.kept
+	var total = walk.TallyLine.empty()
+	for (k, log) in logs.enumerated() 'logs'
+		let counted = try coveredLine(log) otherwise throw fail("shard {k} passed with no line of the programs it covered")
+		total.add(counted)
+	end 'logs'
+	let words = total.coveredWords(divisor as Count)
+	report.say("fuzzshards: over the range, {words}")
+	try appendSummary(settings.summary, text: "Over the range, {words}.\n\n")
+	if total.number(walk.TallyField.coveredPrograms) > 0 then return CoveredRule.kept
+	var taken = 0 as Count
+	let last = try settings.first + settings.count - 1 otherwise panic("fuzzshards: a range past the last seed")
+	for seed in settings.first to last 'seeds'
+		if seed mod (divisor as Count) == 0 then taken = try taken + 1 otherwise panic("fuzzshards: more seeds than a count holds")
+	end 'seeds'
+	if taken < minCoveredSeeds then return CoveredRule.kept
+	return CoveredRule.broken("{walk.coveredFlag}{divisor} takes {taken} seeds of the range, and no program of them was covered")
+end 'coveredRule'
+
+// failCoveredRule says why the rule over the covered programs fails a run whose shards all passed, and gives its exit code.
+function failCoveredRule(settings Settings, accounts Accounts, why String, mutates report Report) returns ExitCode throws Failure
+	let command = wholeShard(settings, accounts: accounts).command(settings.compiler, flags: settings.flags, out: settings.out)
+	annotate(settings.summary, title: walk.failedTitle, message: "{settings.lane()}: {why}", report: report)
+	report.say("fuzzshards: FAILED: {why}; reproduce with: {command}")
+	try appendSummary(settings.summary, text: "**FAILED**: {why}. Reproduce the range:\n\n{fenced([command])}")
+	return exitFailed
+end 'failCoveredRule'
+
 // conclude runs the whole range where a share is to be judged over it, and gives the run's verdict.
 function conclude(runner R, settings Settings, accounts Accounts, mutates report Report) uses R returns ExitCode throws Failure where R implements ShardRunner and Copyable
 	var judgement = Judgement.of(settings, accounts: accounts)
@@ -459,11 +526,13 @@ function conclude(runner R, settings Settings, accounts Accounts, mutates report
 		if account.failedByShare() then shareFailed = true
 	end 'shards'
 	if judgement.cut then judgement.shares = unjudgedShares(accounts)
+	var covered = CoveredRule.kept
 	if failed.count() == 0 and not judgement.cut 'whole'
 		var logs = StringArray.create(0)
 		for account in accounts 'logs'
 			logs.push(account.log.clone())
 		end 'logs'
+		covered = try coveredRule(settings, logs: logs, report: report)
 		if shareFailed or try acceptsTooFew(settings.flags, count: settings.count, logs: logs) 'judged'
 			try judgeWhole(runner, settings: settings, accounts: accounts, judgement: judgement, failed: failed, report: report)
 		end 'judged'
@@ -478,6 +547,10 @@ function conclude(runner R, settings Settings, accounts Accounts, mutates report
 		try reportVerdictFailed(settings, failed: failed, judgement: judgement, report: report)
 		return exitFailed
 	end 'failures'
+	match covered 'covered'
+		broken(why) then return try failCoveredRule(settings, accounts: accounts, why: why, report: report)
+		kept then break
+	end 'covered'
 	if judgement.cut 'cut'
 		try reportCut(settings, judgement: judgement, report: report)
 		return exitCut
@@ -805,17 +878,15 @@ function keptOf(name String) returns Kept
 end 'keptOf'
 
 // seedNamed is the seed of the name of a kept program: the prefix, the seed's number and, for a program kept beside the
-// generated one, `-` and the word of its form. Which words there are is fuzz's own, so any word is one. A program of one file
-// is kept as a `.maxon` file and one of several as a directory, whatever its form.
+// generated one, the words of its form, each after a `-`. Which words there are is fuzz's own, so any word is one. A program
+// of one file is kept as a `.maxon` file and one of several as a directory, whatever its form.
 function seedNamed(name String, prefix String) returns Count throws Miss
 	let afterPrefix = try name.cutPrefix(prefix) otherwise throw Miss.notFound
 	let stem = try afterPrefix.cutSuffix(".maxon") otherwise afterPrefix.clone()
 	let parts = stem.split("-")
-	if parts.count() > 2 then throw Miss.notFound
-	if parts.count() == 2 'formed'
-		let form = parts.get(1)
-		if form == "" or form.contains(".") then throw Miss.notFound
-	end 'formed'
+	for (i, word) in parts.enumerated() 'words'
+		if i > 0 and (word == "" or word.contains(".")) then throw Miss.notFound
+	end 'words'
 	let digits = try parts.get(0) otherwise panic("fuzzshards: a name split into no part")
 	let seed = try Count.fromDigits(digits) otherwise throw Miss.notFound
 	return seed

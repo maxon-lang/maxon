@@ -1,0 +1,34 @@
+// A coverage build of each program of fuzztallied.maxtest counts what the tallies of its tallied form count. Manual: the builds
+// share a runtime that takes seconds to make.
+
+// requireCounted panics unless the run of a coverage build prints what the program does and counts what tallied tallied.
+function requireCounted(tallied TalliedRun, consumes execution GeneratedExecution, counts CountFile)
+	let printed = match consumes execution 'execution'
+		ran(out) gives out.stdout.clone()
+		noOutput(why, _) panic("fuzz: the covered program did not run: {why}")
+		overran panic("fuzz: the covered program ran past its deadline")
+	end 'execution'
+	if printed != tallied.written.stdout then panic("fuzz: the covered program prints:\n{printed}")
+	let differences = match counts 'counts'
+		read(data) gives tallyDifferences(tallied.program, run: tallied.run, data: data)
+		unreadable(why) panic("fuzz: the counts of the run do not read: {why}")
+	end 'counts'
+	if differences.count() > 0 then panic("fuzz: the coverage build counts otherwise:\n{differences.joined(separator: "\n")}\n{tallied.program.source}")
+end 'requireCounted'
+
+test 'a coverage build of a program counts at each point what its tallied form tallies'
+	var process = driver.TestProcess.start()
+	var options = talliedOptions(process)
+	options.covering.runtime = coveringRuntime(options)
+	for source in [branchesProgram, lineProgram, chainedProgram, matchedProgram, boundProgram, operatedProgram, fallingProgram, trappedProgram] 'programs'
+		let tallied = talliedRun(options, source: source)
+		var tally = FuzzTally.new()
+		var covered = try coveredRun(options, program: dev.fuzz.GeneratedProgram.oneFile(source.clone()), tally: tally) otherwise panic("fuzz: no place for an executable")
+		match consumes covered 'build'
+			rawSurface panic("fuzz: the coverage build refuses the program for the raw surface it names")
+			refused(errors) panic("fuzz: the coverage build refuses the program: {errors}")
+			ran(execution, counts) then requireCounted(tallied, execution: execution, counts: counts)
+		end 'build'
+	end 'programs'
+	process.ended()
+end 'a coverage build of a program counts at each point what its tallied form tallies'

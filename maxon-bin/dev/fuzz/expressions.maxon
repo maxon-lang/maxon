@@ -20,6 +20,11 @@ let expressionTreeDepth = 4 as Count
 
 let expressionRows = 8 as Count
 
+let expressionUpdateSeedOffset = 433494437 as Count
+
+// expressionUpdateSpread is how many constants an update is drawn of (expressionUpdate).
+let expressionUpdateSpread = 64 as Count
+
 // expressionHeaviest is the most nodes of an operand that a form writes twice.
 let expressionHeaviest = 10 as Count
 
@@ -1590,8 +1595,25 @@ function drawnExpressions(mutates rng Rand, at Count) returns ExprMakers
 		_ = maker.drawn(expressionTreeDepth)
 		makers.push(maker)
 	end 'trees'
+	let updateSeed = try at + expressionUpdateSeedOffset otherwise panic("fuzz: a program of expressions past memory")
+	makers.push(expressionUpdate(Rand.new(updateSeed)))
 	return makers
 end 'drawnExpressions'
+
+// expressionUpdate is a variable, or where a comparison holds its update by a constant, which a function of one statement
+// makes. Once that is copied in, the branch is one that if-conversion takes, and in a coverage build its side holds the
+// function's counter.
+function expressionUpdate(consumes rng Rand) returns ExprMaker
+	var maker = ExprMaker.new(rng, kind: IntegerKind.natural)
+	let value = maker.variable()
+	let drawn = maker.rng.atLeast(1, extra: expressionUpdateSpread)
+	let by = maker.counted(drawn)
+	let updated = maker.add(ExprForm.operated(IntegerOperator.either, left: value, right: by), helped: true, weight: maker.heavier(value, second: by))
+	let relation = chosen(maker.rng, from: IntegerRelation.allCases)
+	let test = ExprTest.make(relation, turned: ExprTurnedTest.plain, helped: false)
+	_ = maker.add(ExprForm.chosen(test, left: value, right: by, yes: updated, no: value), helped: false, weight: maker.heavier(updated, second: value))
+	return maker
+end 'expressionUpdate'
 
 typealias ExprMakers = Array with ExprMaker
 

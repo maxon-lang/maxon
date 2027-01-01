@@ -893,8 +893,8 @@ end 'drawLevels'
 function generatedModule(source String) returns ast.ParsedModule
 	return match consumes syntax.parseFile(formedModule, path: "formed.maxon", text: source.clone(), everyBranch: false) 'parsed'
 		ok(m) gives m
-		recovered(_, _) gives panic("fuzz: a program of the ownership generator does not parse")
-		err(_, _) gives panic("fuzz: a program of the ownership generator does not parse")
+		recovered(_, _) gives panic("fuzz: a generated program does not parse")
+		err(_, _) gives panic("fuzz: a generated program does not parse")
 	end 'parsed'
 end 'generatedModule'
 
@@ -985,6 +985,13 @@ function choicePlace(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) retur
 	return ChoicePlace.part
 end 'choicePlace'
 
+// movedTo is text, written for a line of base tabs, on a line of indent tabs: the lines that it goes on over, those of a
+// handler's block among them, keep their depth below it.
+function movedTo(text String, base Count, indent Count) returns String
+	let deeper = try indent - base otherwise panic("fuzz: a call moved out of its line's depth")
+	return text.split("\n").joined(separator: "\n{tabs(deeper)}")
+end 'movedTo'
+
 // BranchWriter writes the text of a source with its calls branched. A call inside another is written branched in the value
 // of the outer call that runs, and as it stands in the twin.
 type BranchWriter
@@ -1032,23 +1039,25 @@ type BranchWriter
 			value = "({kwAsync} {own}).cancel()"
 			other = "({kwAsync} {call.twin}).cancel()"
 		end 'cancelled'
-		let chosen = self.levelsText(call.levels, upto: call.levels.count(), value: value, other: other, indent: leadingTabs(lineBefore(self.source, at: call.start)))
+		let base = leadingTabs(lineBefore(self.source, at: call.start))
+		let chosen = self.levelsText(call.levels, upto: call.levels.count(), value: value, other: other, indent: base, base: base)
 		if not self.awaits then return chosen
 		return "{chosen}.cancel()" if call.cancels else "({kwAwait} {chosen})"
 	end 'choice'
 
 	// levelsText writes the choice of the levels below upto, on a line of indent tabs: the innermost chooses between value
 	// and other, and each above it between the level below and other. The condition of each puts what runs in the value that
-	// it selects.
-	function levelsText(mutates self, levels ChoiceLevels, upto Count, value String, other String, indent Count) returns String
-		if upto == 0 then return value.clone()
+	// it selects. value and other are written for a line of base tabs.
+	function levelsText(mutates self, levels ChoiceLevels, upto Count, value String, other String, indent Count, base Count) returns String
+		if upto == 0 then return movedTo(value, base: base, indent: indent)
 		let level = (try levels.get(table.predecessor(upto)) otherwise panic("fuzz: a level past the last")).clone()
 		let inner = try indent + 1 otherwise panic("fuzz: an indent past memory")
 		// The arms of a match stand one tab deeper than the line it starts on.
 		let belowIndent = inner if level.matched else indent
-		let below = self.levelsText(levels, upto: table.predecessor(upto), value: value, other: other, indent: belowIndent)
-		let first = below.clone() if level.holds else other.clone()
-		let second = other.clone() if level.holds else below.clone()
+		let below = self.levelsText(levels, upto: table.predecessor(upto), value: value, other: other, indent: belowIndent, base: base)
+		let beside = movedTo(other, base: base, indent: belowIndent)
+		let first = below.clone() if level.holds else beside.clone()
+		let second = beside.clone() if level.holds else below.clone()
 		let condition = "{formConditionTrue if level.holds else formConditionFalse}()"
 		if not level.matched then return "({first} {kwIf} {condition} {kwElse} {second})"
 		self.labels = try self.labels + 1 otherwise panic("fuzz: more matches than memory holds")

@@ -82,6 +82,15 @@ export function isLineBlank(c Byte) returns bool
 	return c == spaceByte or c == tabByte or c == carriageReturnByte
 end 'isLineBlank'
 
+// pastTabs is the first byte at or after at that is no tab, or the end of the text.
+export function pastTabs(text String, at Count) returns Count
+	var i = at
+	while i < text.byteLength() and text.byteAt(i) == tabByte 'tabs'
+		i = table.successor(i)
+	end 'tabs'
+	return i
+end 'pastTabs'
+
 // pastLineBlanks is the first byte at or after at that is no blank inside a line, or the end of the text.
 export function pastLineBlanks(text String, at Count) returns Count
 	var i = at
@@ -600,6 +609,25 @@ export function blockStop(t Tree, closer NodeID, endLabel NodeID) returns Count
 	if endLabel == 0 then return wordEnd(t.text, at: t.startOf(closer) as Count)
 	return labelEnd(t.text, at: t.startOf(endLabel) as Count)
 end 'blockStop'
+
+// branchEnd is past the 'if' or the 'if try' s, its 'else' and the chain that follows that one with it.
+export function branchEnd(t Tree, s NodeID) returns Count
+	if t.kindOf(s) == NodeKind.ifStmt 'if'
+		if ifStmtIsLine(t, id: s) then return logicalLineEnd(t, at: t.startOf(s) as Count)
+		if not ifStmtHasElse(t, id: s) then return blockStop(t, closer: ifStmtCloser(t, id: s), endLabel: ifStmtEnd(t, id: s))
+		if ifStmtElseLabelRef(t, id: s) != 0 then return blockStop(t, closer: ifStmtElseCloser(t, id: s), endLabel: ifStmtElseEnd(t, id: s))
+		return branchEnd(t, s: t.listAt(ifStmtElseRef(t, id: s), index: 0) as NodeID)
+	end 'if'
+	if not ifTryStmtHasElse(t, id: s) then return blockStop(t, closer: ifTryStmtCloser(t, id: s), endLabel: ifTryStmtEnd(t, id: s))
+	if ifTryStmtElseLabelRef(t, id: s) != 0 then return blockStop(t, closer: ifTryStmtElseCloser(t, id: s), endLabel: ifTryStmtElseEnd(t, id: s))
+	return branchEnd(t, s: t.listAt(ifTryStmtElseRef(t, id: s), index: 0) as NodeID)
+end 'branchEnd'
+
+// indentOf is the tabs that start the line that holds at, as the lexer reads lines.
+export function indentOf(t Tree, at Count) returns String
+	let begin = logicalLineBegin(t, at: at)
+	return t.text.sliceBytes(begin, endPos: pastTabs(t.text, at: begin)).clone()
+end 'indentOf'
 
 function matchStop(t Tree, core NodeID) returns Count
 	return blockStop(t, closer: matchCoreCloser(t, id: core), endLabel: matchCoreEnd(t, id: core))

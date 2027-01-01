@@ -10,7 +10,8 @@
 // verdict on each case and print one output. The two branched forms of it, its calls written as conditionals and matches and
 // as the awaits and the cancels of those, have no truth of their own and are held to each other alone. --awaited and
 // --branched have those forms of some of the seeds judged alone: the awaited form takes as long as the program as written,
-// and the branched pair several times that, since it is checked again for each call that it leaves as written.
+// and the branched pair several times that, since it is checked again for each call that it leaves as written. --covered
+// holds the direct form, its refused cases calmed, and the branched one to coverage counts (fuzzcovered.maxon).
 
 // judgesAwaited is whether a run judges the program of the seed in its awaited form too.
 function judgesAwaited(options FuzzOptions, seed Count) returns bool
@@ -141,11 +142,12 @@ end 'faultUnmeant'
 // fails the run.
 type OwnershipRun
 	var calmed as project.CountList
+	var source as String
 	var outcome as GeneratedRun
 	var faults as ast.StringList
 
-	static function make(consumes calmed project.CountList, consumes outcome GeneratedRun, consumes faults ast.StringList) returns OwnershipRun
-		return OwnershipRun{calmed: calmed, outcome: outcome, faults: faults}
+	static function make(consumes calmed project.CountList, consumes source String, consumes outcome GeneratedRun, consumes faults ast.StringList) returns OwnershipRun
+		return OwnershipRun{calmed: calmed, source: source, outcome: outcome, faults: faults}
 	end 'make'
 end 'OwnershipRun'
 
@@ -164,7 +166,7 @@ end 'calmedFaults'
 function calmedOwnershipRun(options FuzzOptions, seed Count, library String, form dev.fuzz.OwnershipForm, calmed project.CountList, shared driver.SharedRuntime, mutates tally FuzzTally) returns OwnershipRun throws ast.OutputRefusal
 	var run = calmedProgram(options, seed: seed, library: library, form: form, calmed: calmed, runs: true)
 	let faults = try calmedFaults(options, run: run, shared: shared, tally: tally)
-	return OwnershipRun.make(calmed.clone(), outcome: exchange(run.outcome, value: GeneratedRun.new()), faults: faults)
+	return OwnershipRun.make(calmed.clone(), source: exchange(run.source, value: ""), outcome: exchange(run.outcome, value: GeneratedRun.new()), faults: faults)
 end 'calmedOwnershipRun'
 
 // codesSaid adds to said, for each error of the check that lies in a case, the case's number and the code.
@@ -381,6 +383,11 @@ function judgeOwnership(options FuzzOptions, seed Count, library String, shared 
 	let direct = try ownershipJudgement(options, seed: seed, library: library, form: dev.fuzz.OwnershipForm.direct, program: program, shared: shared, counted: counted, tally: tally)
 	tally.judged.add(counted)
 	var faults = direct.faults.clone()
+	if faults.isEmpty() 'sound'
+		if let run = try direct.calmed.run() 'ran'
+			faults.append(try coveredFaults(options, seed: seed, program: dev.fuzz.GeneratedProgram.oneFile(run.source.clone()), written: run.outcome, told: writtenTold, tally: tally))
+		end 'ran'
+	end 'sound'
 	if judgesAwaited(options, seed: seed) then try judgeAwaited(options, seed: seed, library: library, direct: direct, shared: shared, tally: tally, faults: faults)
 	if judgesBranched(options, seed: seed) then try judgeBranched(options, seed: seed, library: library, shared: shared, tally: tally, faults: faults)
 	judgedSeed(options, seed: seed, faults: faults, tally: tally)
@@ -456,6 +463,30 @@ function takeBack(round BranchedRound, mutates calmed project.CountList, mutates
 	return moved
 end 'takeBack'
 
+// BranchedAnswer is what a round of the branched forms comes to: both accepted, a fault that ends the judgement, or another
+// round, with what the check refused taken back.
+enum BranchedAnswer
+	accepted
+	faulted
+	again
+end 'BranchedAnswer'
+
+// answerBranched is what comes of a round, and adds to faults why where it is a fault. A form that does not parse is the
+// generator's, which nothing is taken back for.
+function answerBranched(chosen BranchedRound, started BranchedRound, forms ComparedForms, mutates calmed project.CountList, mutates unformed project.CountList, mutates faults ast.StringList) returns BranchedAnswer
+	if chosen.outcome.syntaxFail or started.outcome.syntaxFail 'unparsed'
+		faults.push("the generator wrote a branched form that does not parse:\n{chosen.outcome.rejectedText}\n{started.outcome.rejectedText}")
+		return BranchedAnswer.faulted
+	end 'unparsed'
+	if verdictsDiffer(chosen.said, second: started.said, cases: started.cases, forms: forms, faults: faults) then return BranchedAnswer.faulted
+	if not chosen.outcome.rejected and not started.outcome.rejected then return BranchedAnswer.accepted
+	if chosen.outcome.rejected != started.outcome.rejected or not takeBack(chosen, calmed: calmed, unformed: unformed) 'stuck'
+		faults.push("no calm of a case has the {forms.first} and the {forms.second} form accepted:\n{chosen.outcome.rejectedText}\n{started.outcome.rejectedText}")
+		return BranchedAnswer.faulted
+	end 'stuck'
+	return BranchedAnswer.again
+end 'answerBranched'
+
 // judgeBranched holds the branched form of the program of a seed and its branched awaited form to one verdict on each case
 // and one output, taking back what they refuse until both are accepted (takeBack): a case the direct form's fix calms may
 // still be refused branched, as a borrowed result is that a conditional would give.
@@ -466,22 +497,19 @@ function judgeBranched(options FuzzOptions, seed Count, library String, shared d
 	while true 'rounds'
 		let chosen = branchedRound(options, seed: seed, library: library, form: dev.fuzz.OwnershipForm.branched, calmed: calmed, unformed: unformed)
 		let started = branchedRound(options, seed: seed, library: library, form: dev.fuzz.OwnershipForm.branchedAwaited, calmed: calmed, unformed: unformed)
-		if verdictsDiffer(chosen.said, second: started.said, cases: started.cases, forms: forms, faults: faults) then return
-		if not chosen.outcome.rejected and not started.outcome.rejected 'accepted'
-			try judgeBranchedRuns(options, chosen: chosen, started: started, forms: forms, shared: shared, tally: tally, faults: faults)
-			return
-		end 'accepted'
-		if chosen.outcome.rejected != started.outcome.rejected or not takeBack(chosen, calmed: calmed, unformed: unformed) 'stuck'
-			faults.push("no calm of a case has the {forms.first} and the {forms.second} form accepted:\n{chosen.outcome.rejectedText}\n{started.outcome.rejectedText}")
-			return
-		end 'stuck'
+		match answerBranched(chosen, started: started, forms: forms, calmed: calmed, unformed: unformed, faults: faults) 'answer'
+			accepted then try judgeBranchedRuns(options, seed: seed, chosen: chosen, started: started, forms: forms, shared: shared, tally: tally, faults: faults)
+			faulted then return
+			again then continue 'rounds'
+		end 'answer'
+		return
 	end 'rounds'
 end 'judgeBranched'
 
 // judgeBranchedRuns holds the runs of the two accepted branched forms to the interpreter's oracles and to one output, and with
 // --native the executable of the awaited one to its run. A branch of a conditional drops its temporaries where it ends, so
 // what a case says of the order of its run is not the branched forms'.
-function judgeBranchedRuns(options FuzzOptions, chosen BranchedRound, started BranchedRound, forms ComparedForms, shared driver.SharedRuntime, mutates tally FuzzTally, mutates faults ast.StringList) throws ast.OutputRefusal
+function judgeBranchedRuns(options FuzzOptions, seed Count, chosen BranchedRound, started BranchedRound, forms ComparedForms, shared driver.SharedRuntime, mutates tally FuzzTally, mutates faults ast.StringList) throws ast.OutputRefusal
 	try cleanRunFault(chosen.outcome, judged: chosen.outcome.oracleFailures, claims: false) otherwise (plain) 'refused'
 		faults.push("in the {forms.first} form: {plain.message()}")
 	end 'refused'
@@ -493,6 +521,9 @@ function judgeBranchedRuns(options FuzzOptions, chosen BranchedRound, started Br
 	try outputDifference(chosen.outcome, second: started.outcome, forms: forms) otherwise (output) 'refused'
 		faults.push(output.message())
 	end 'refused'
+	if faults.isEmpty() 'sound'
+		faults.append(try coveredFaults(options, seed: seed, program: dev.fuzz.GeneratedProgram.oneFile(chosen.source.clone()), written: chosen.outcome, told: branchedTold, tally: tally))
+	end 'sound'
 	if not options.native or not startedClean then return
 	try pushExecutableDifference(options, source: started.source, outcome: started.outcome, saying: "in the {forms.second} form, the executable and the interpreter differ", shared: shared, faults: faults, tally: tally)
 end 'judgeBranchedRuns'
