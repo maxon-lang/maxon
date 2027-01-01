@@ -371,6 +371,8 @@ end 'arrayLoadProven'
 // __ManagedMemoryError that maxon's get throws, as raised says.
 union SlotRead
 	slotLent
+	// A half of the pair of the group group of a buffer of groups, whose index is then the pair's in that group.
+	pairLent(group Reg)
 	slotFailing(raised Raised)
 end 'SlotRead'
 
@@ -395,6 +397,7 @@ function requireFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	match read 'read'
 		slotFailing(raised) then failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot, raised: raised)
 		slotLent then panicUnlessFilled(l, p: p, ms: ms, site: site, filled: filled, index: index)
+		pairLent(group) then panicUnlessPairFilled(l, p: p, ms: ms, site: site, filled: filled, group: group, index: index)
 	end 'read'
 end 'requireFilled'
 
@@ -460,12 +463,27 @@ end 'emptyStringWord'
 // panicUnlessFilled goes on when the slot is filled, and panics with maxon's message of the slot otherwise.
 function panicUnlessFilled(mutates l Lowerer, p ast.Project, ms ast.ModuleState, site diag.Site, filled Reg, index Reg)
 	let ok = failUnlessBegin(l, cond: filled)
+	panicEmptySlot(l, p: p, ms: ms, site: site, index: index)
+	l.cur = ok
+end 'panicUnlessFilled'
+
+// panicUnlessPairFilled is panicUnlessFilled of a half of a pair, whose message names the pair by its index over every
+// group, computed where it panics alone.
+function panicUnlessPairFilled(mutates l Lowerer, p ast.Project, ms ast.ModuleState, site diag.Site, filled Reg, group Reg, index Reg)
+	let ok = failUnlessBegin(l, cond: filled)
+	let before = binConst(l, op: BinOp.binMul, a: group, value: countWord(ast.groupPairs), unsigned: true)
+	let slot = wrappingBin(l, op: BinOp.binAdd, a: before, b: index, unsigned: true)
+	panicEmptySlot(l, p: p, ms: ms, site: site, index: slot)
+	l.cur = ok
+end 'panicUnlessPairFilled'
+
+// panicEmptySlot ends the block being lowered with maxon's panic of a lent read of the empty slot at index.
+function panicEmptySlot(mutates l Lowerer, p ast.Project, ms ast.ModuleState, site diag.Site, index Reg)
 	let place = shownPlace(l, p: p, ms: ms, module: ast.modIndex(site.module), offset: site.offset)
 	let location = strReg(l, value: place)
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicEmptySlot, args: argsOf2(location, b: index), routine: ast.noFunc)
 	seal(l, t: newTrap())
-	l.cur = ok
-end 'panicUnlessFilled'
+end 'panicEmptySlot'
 
 // When the checker or an earlier check proves the index in bounds, primitive expansion can keep just the read.
 // It stays a call until then: a function's source form is its IR from before the expansion (opt.sourceOf), whose loops

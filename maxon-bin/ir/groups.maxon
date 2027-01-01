@@ -5,12 +5,11 @@
 // loads; only its drop and its copy, which go through each half by its own type (backend.ArrayColumns), are its own. A managed
 // half that holds nothing is 0, as an empty slot of an array is.
 
-let pairInGroupMask = 7 as Word
-
-let groupOfPairShift = 3 as Word
-
-// groupsOutOfRange is what a use of a pair or a group at or past the end of a buffer of groups panics with.
+// groupsOutOfRange is what a use of a group at or past the end of a buffer of groups panics with.
 let groupsOutOfRange = "index out of range: the buffer of groups is shorter"
+
+// groupsPastMemory is what making a buffer of more units than a word counts panics with.
+let groupsPastMemory = "a buffer of groups past memory"
 
 // firstHalf and secondHalf name the halves of a pair.
 let firstHalf = 1 as Word
@@ -42,6 +41,11 @@ type Groups
 		return self.units(layout.groupBytes())
 	end 'groupUnits'
 
+	// mostGroups is how many whole groups the units that a word counts hold.
+	function mostGroups() returns Word
+		return try (u64.max / (layout.groupBytes() / layout.unit)) as Word otherwise panic("ir: a group of no units")
+	end 'mostGroups'
+
 	// halfOffset is where a half is from the start of its pair's place in the group, which the control word comes before.
 	function halfOffset(index Word) returns Word
 		return self.units(layout.halfAt(0, half: 0 if index == firstHalf else 1))
@@ -69,20 +73,21 @@ end 'groupsOfCall'
 
 // groupCount is the number of whole groups of the buffer arr.
 function groupCount(mutates l Lowerer, p ast.Project, g Groups, arr Reg) returns Reg
-	let units = entry(l, p: p, site: g.site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(arr))
+	let units = unitCount(l, p: p, g: g, arr: arr)
 	return binConst(l, op: BinOp.binDiv, a: units, value: g.groupUnits(), unsigned: true)
 end 'groupCount'
 
-// groupsUnit is the address of what begins at the unit at index in the buffer arr, which is checked below the buffer's length.
-// A buffer holds whole groups and every unit an access names is inside its group, so the unit is inside the buffer
-// exactly when its group is one of the buffer's: the check needs no count of groups, which is a division of the length,
-// and the length it reads is the one every other access of the buffer reads, which the optimizer reads once.
-function groupsUnit(mutates l Lowerer, p ast.Project, g Groups, arr Reg, index Reg) returns Reg
-	let units = entry(l, p: p, site: g.site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(arr))
-	let inside = compare(l, op: CmpOp.cmpLt, a: index, b: units, unsigned: true)
-	requireOrTrap(l, cond: inside, message: groupsOutOfRange)
+// unitCount reads how many units the buffer arr holds. An accessor reads it ahead of its own tests: code motion lifts a
+// read out of a loop's header only from ahead of the first test that stays, which a test that the ranges drop later still
+// is when it runs (opt.licm), and lifts the buffer's read only with this one.
+function unitCount(mutates l Lowerer, p ast.Project, g Groups, arr Reg) returns Reg
+	return entry(l, p: p, site: g.site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(arr))
+end 'unitCount'
+
+// unitAddress is the address of what begins at the unit at index of the buffer arr, whose group the caller has tested or made.
+function unitAddress(mutates l Lowerer, p ast.Project, g Groups, arr Reg, index Reg) returns Reg
 	return elementEntry(l, p: p, site: g.site, symbol: unitEntry(g.layout.unit), args: argsOf2(arr, b: index), checked: false)
-end 'groupsUnit'
+end 'unitAddress'
 
 // unitEntry is the entry that finds a unit of unit bytes of a buffer of groups.
 function unitEntry(unit Count) returns Rt
@@ -103,28 +108,59 @@ export function groupUnitBytes(symbol Rt) returns Count
 	return 1 if symbol == Rt.rtGroupsByte else 0
 end 'groupUnitBytes'
 
-// firstUnit is the index of the first unit of a group, or how many units lie in as many groups.
-function firstUnit(mutates l Lowerer, g Groups, group Reg) returns Reg
+// firstUnit is the index of the first unit of a group, or how many units lie in as many groups. It panics with message
+// where the last unit of the group is past a word, before the product is made, since a wrapped one would pass a test of it.
+function firstUnit(mutates l Lowerer, g Groups, group Reg, message String) returns Reg
+	let most = konst(l, value: g.mostGroups())
+	let counted = compare(l, op: CmpOp.cmpLt, a: group, b: most, unsigned: true)
+	requireOrTrap(l, cond: counted, message: message)
 	return binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
 end 'firstUnit'
+
+// groupStart is the first unit of a group of a buffer of units units (unitCount), and panics for a group that the buffer
+// does not have. A buffer holds whole groups, so it has the group, and every unit of it, exactly where the group's last unit
+// is below that count. Every access of a group tests that one unit, whichever it reads, so that the optimizer can drop the
+// tests that the test of another dominates.
+function groupStart(mutates l Lowerer, g Groups, units Reg, group Reg) returns Reg
+	let start = firstUnit(l, g: g, group: group, message: groupsOutOfRange)
+	let toLast = try g.groupUnits() - 1 otherwise panic("ir: a group of no units")
+	let last = binConst(l, op: BinOp.binAdd, a: start, value: toLast, unsigned: true)
+	let inside = compare(l, op: CmpOp.cmpLt, a: last, b: units, unsigned: true)
+	requireOrTrap(l, cond: inside, message: groupsOutOfRange)
+	return start
+end 'groupStart'
 
 // controlWord is the address and the place of the control word of the group that a call of __GroupMemory names first, whose buffer is arr.
 function controlWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, arr Reg, args RegList) returns (Reg, Placed)
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let index = firstUnit(l, g: g, group: argAt(args, index: 0))
-	let addr = groupsUnit(l, p: p, g: g, arr: arr, index: index)
-	return (addr, controlPlace(l, p: p, ms: ms))
+	let units = unitCount(l, p: p, g: g, arr: arr)
+	let start = groupStart(l, g: g, units: units, group: argAt(args, index: 0))
+	return (unitAddress(l, p: p, g: g, arr: arr, index: start), controlPlace(l, p: p, ms: ms))
 end 'controlWord'
 
-// pairHalf is the address of a half of the pair at an index over every group.
-function pairHalf(mutates l Lowerer, p ast.Project, g Groups, arr Reg, at Reg, half Word) returns Reg
-	let group = binConst(l, op: BinOp.binShr, a: at, value: groupOfPairShift, unsigned: true)
-	let start = binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
-	let inGroup = binConst(l, op: BinOp.binAnd, a: at, value: pairInGroupMask, unsigned: true)
-	let offset = binConst(l, op: BinOp.binMul, a: inGroup, value: g.pairUnits(), unsigned: true)
+// pairStart is the first unit of the group of the pair at index of group. The index is tested against the pairs of a group,
+// and then the group, before any address is made.
+function pairStart(mutates l Lowerer, p ast.Project, g Groups, arr Reg, group Reg, index Reg) returns Reg
+	let units = unitCount(l, p: p, g: g, arr: arr)
+	let pairs = konst(l, value: countWord(ast.groupPairs))
+	let ofGroup = compare(l, op: CmpOp.cmpLt, a: index, b: pairs, unsigned: true)
+	requireOrTrap(l, cond: ofGroup, message: "index out of range: a group of a buffer of groups has {ast.groupPairs} pairs")
+	return groupStart(l, g: g, units: units, group: group)
+end 'pairStart'
+
+// halfAt is the address of a half of the pair at index of the group whose first unit is start, both tested by pairStart.
+function halfAt(mutates l Lowerer, p ast.Project, g Groups, arr Reg, start Reg, index Reg, half Word) returns Reg
+	let offset = binConst(l, op: BinOp.binMul, a: index, value: g.pairUnits(), unsigned: true)
 	let pair = wrappingBin(l, op: BinOp.binAdd, a: start, b: offset, unsigned: true)
-	let index = binConst(l, op: BinOp.binAdd, a: pair, value: g.halfOffset(half), unsigned: true)
-	return groupsUnit(l, p: p, g: g, arr: arr, index: index)
+	let unit = binConst(l, op: BinOp.binAdd, a: pair, value: g.halfOffset(half), unsigned: true)
+	return unitAddress(l, p: p, g: g, arr: arr, index: unit)
+end 'halfAt'
+
+// pairHalf is the address of a half of the pair that a call names.
+function pairHalf(mutates l Lowerer, p ast.Project, g Groups, arr Reg, args RegList, half Word) returns Reg
+	let index = argAt(args, index: 1)
+	let start = pairStart(l, p: p, g: g, arr: arr, group: argAt(args, index: 0), index: index)
+	return halfAt(l, p: p, g: g, arr: arr, start: start, index: index, half: half)
 end 'pairHalf'
 
 // lowerTrailingZeros is __Builtins.trailingZeros, by which a set of matches of a control word names its first slot.
@@ -158,7 +194,7 @@ end 'lowerLeadingZeros'
 // with 0, and then the control word is written at each group's start.
 function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let units = firstUnit(l, g: g, group: argAt(args, index: 0))
+	let units = firstUnit(l, g: g, group: argAt(args, index: 0), message: groupsPastMemory)
 	let unitBytes = countWord(g.layout.unit)
 	let out = newArrayOf(l, p: p, site: g.site, symbol: Rt.rtArrayNewWith, count: units, bytes: unitBytes)
 	let empty = konst(l, value: 0 as Word)
@@ -170,8 +206,8 @@ function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	end 'sized'
 	let groups = countedLoopBegin(l, limit: argAt(args, index: 0))
 	let group = countedLoopIndex(l, loop: groups)
-	let index = firstUnit(l, g: g, group: group)
-	let addr = elementEntry(l, p: p, site: g.site, symbol: unitEntry(g.layout.unit), args: argsOf2(out, b: index), checked: false)
+	let index = firstUnit(l, g: g, group: group, message: groupsPastMemory)
+	let addr = unitAddress(l, p: p, g: g, arr: out, index: index)
 	let place = controlPlace(l, p: p, ms: ms)
 	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: place))
 	countedLoopEnd(l, loop: groups)
@@ -199,13 +235,13 @@ function lowerGroupsSetControl(mutates l Lowerer, p ast.Project, mutates ms ast.
 	return konst(l, value: 0 as Word)
 end 'lowerGroupsSetControl'
 
-// pairLend lends a half of the pair at an index, which panics where the half is empty, as a lent element of an array does.
-function pairLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, at Reg, half Word) returns Reg
+// pairLend lends a half of the pair that a call names, which panics where the half is empty, as a lent element of an array does.
+function pairLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, half Word) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let addr = pairHalf(l, p: p, g: g, arr: recv, at: at, half: half)
+	let addr = pairHalf(l, p: p, g: g, arr: recv, args: args, half: half)
 	let place = formPlace(l, p: p, ms: ms, t: g.half(half))
 	let d = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: g.half(half)), place: place)
-	requireFilled(l, p: p, ms: ms, site: g.site, elem: g.half(half), element: d, index: at, read: SlotRead.slotLent)
+	requireFilled(l, p: p, ms: ms, site: g.site, elem: g.half(half), element: d, index: argAt(args, index: 1), read: SlotRead.pairLent(argAt(args, index: 0)))
 	// A half is lent at its address, with the caller's access to the buffer, as an array's element is (lendsElementPlace):
 	// the address of its word, or of a record a variable holds by the address of its words, those words, which the half
 	// points to.
@@ -222,11 +258,11 @@ function pairLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 end 'pairLend'
 
 function lowerGroupsFirst(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return pairLend(l, p: p, ms: ms, c: c, recv: recv, at: argAt(args, index: 0), half: firstHalf)
+	return pairLend(l, p: p, ms: ms, c: c, recv: recv, args: args, half: firstHalf)
 end 'lowerGroupsFirst'
 
 function lowerGroupsSecond(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return pairLend(l, p: p, ms: ms, c: c, recv: recv, at: argAt(args, index: 0), half: secondHalf)
+	return pairLend(l, p: p, ms: ms, c: c, recv: recv, args: args, half: secondHalf)
 end 'lowerGroupsSecond'
 
 // pairEmpty drops what a half whose address is addr held and leaves it empty, which a drop does to a managed half; a
@@ -248,7 +284,7 @@ function pairStore(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	emit(l, i: newStoreAt(addr, src: v, place: place))
 end 'pairStore'
 
-// PairPlaces are the addresses of the two halves of the pair at an index.
+// PairPlaces are the addresses of the two halves of a pair.
 type PairPlaces
 	var first as Reg
 	var second as Reg
@@ -258,34 +294,36 @@ type PairPlaces
 	end 'make'
 end 'PairPlaces'
 
-// pairPlaces takes the addresses of both halves of the pair at an index, and so checks them, before the caller writes either
-// half, so a pair is never left half written.
-function pairPlaces(mutates l Lowerer, p ast.Project, g Groups, arr Reg, at Reg) returns PairPlaces
-	let first = pairHalf(l, p: p, g: g, arr: arr, at: at, half: firstHalf)
-	let second = pairHalf(l, p: p, g: g, arr: arr, at: at, half: secondHalf)
+// pairPlaces takes the addresses of both halves of the pair that a call names, and so tests them, before the caller writes
+// either half, so a pair is never left half written.
+function pairPlaces(mutates l Lowerer, p ast.Project, g Groups, arr Reg, args RegList) returns PairPlaces
+	let index = argAt(args, index: 1)
+	let start = pairStart(l, p: p, g: g, arr: arr, group: argAt(args, index: 0), index: index)
+	let first = halfAt(l, p: p, g: g, arr: arr, start: start, index: index, half: firstHalf)
+	let second = halfAt(l, p: p, g: g, arr: arr, start: start, index: index, half: secondHalf)
 	return PairPlaces.make(first, second: second)
 end 'pairPlaces'
 
-// lowerGroupsPut moves a first and a second half into the pair at an index.
+// lowerGroupsPut moves a first and a second half into a pair.
 function lowerGroupsPut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let places = pairPlaces(l, p: p, g: g, arr: recv, at: argAt(args, index: 0))
-	pairStore(l, p: p, ms: ms, g: g, addr: places.first, half: firstHalf, v: argAt(args, index: 1))
-	pairStore(l, p: p, ms: ms, g: g, addr: places.second, half: secondHalf, v: argAt(args, index: 2))
+	let places = pairPlaces(l, p: p, g: g, arr: recv, args: args)
+	pairStore(l, p: p, ms: ms, g: g, addr: places.first, half: firstHalf, v: argAt(args, index: 2))
+	pairStore(l, p: p, ms: ms, g: g, addr: places.second, half: secondHalf, v: argAt(args, index: 3))
 	return konst(l, value: 0 as Word)
 end 'lowerGroupsPut'
 
 function lowerGroupsSetSecond(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let addr = pairHalf(l, p: p, g: g, arr: recv, at: argAt(args, index: 0), half: secondHalf)
-	pairStore(l, p: p, ms: ms, g: g, addr: addr, half: secondHalf, v: argAt(args, index: 1))
+	let addr = pairHalf(l, p: p, g: g, arr: recv, args: args, half: secondHalf)
+	pairStore(l, p: p, ms: ms, g: g, addr: addr, half: secondHalf, v: argAt(args, index: 2))
 	return konst(l, value: 0 as Word)
 end 'lowerGroupsSetSecond'
 
-// pairTake moves a half of the pair at an index out to the caller, and leaves the half empty.
-function pairTake(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, at Reg, half Word) returns Reg
+// pairTake moves a half of the pair that a call names out to the caller, and leaves the half empty.
+function pairTake(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, half Word) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let addr = pairHalf(l, p: p, g: g, arr: recv, at: at, half: half)
+	let addr = pairHalf(l, p: p, g: g, arr: recv, args: args, half: half)
 	let kind = holderKind(l, p: p, ms: ms, t: g.half(half))
 	let place = formPlace(l, p: p, ms: ms, t: g.half(half))
 	let d = takeAt(l, addr: addr, kind: kind, place: place)
@@ -293,17 +331,17 @@ function pairTake(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 end 'pairTake'
 
 function lowerGroupsTakeFirst(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return pairTake(l, p: p, ms: ms, c: c, recv: recv, at: argAt(args, index: 0), half: firstHalf)
+	return pairTake(l, p: p, ms: ms, c: c, recv: recv, args: args, half: firstHalf)
 end 'lowerGroupsTakeFirst'
 
 function lowerGroupsTakeSecond(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return pairTake(l, p: p, ms: ms, c: c, recv: recv, at: argAt(args, index: 0), half: secondHalf)
+	return pairTake(l, p: p, ms: ms, c: c, recv: recv, args: args, half: secondHalf)
 end 'lowerGroupsTakeSecond'
 
-// lowerGroupsClear drops both halves of the pair at an index and leaves them empty.
+// lowerGroupsClear drops both halves of a pair and leaves them empty.
 function lowerGroupsClear(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let places = pairPlaces(l, p: p, g: g, arr: recv, at: argAt(args, index: 0))
+	let places = pairPlaces(l, p: p, g: g, arr: recv, args: args)
 	pairEmpty(l, p: p, ms: ms, g: g, addr: places.first, half: firstHalf)
 	pairEmpty(l, p: p, ms: ms, g: g, addr: places.second, half: secondHalf)
 	return konst(l, value: 0 as Word)

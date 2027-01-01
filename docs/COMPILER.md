@@ -7502,6 +7502,11 @@ group takes 24. Lowering (`ir/groups.maxon`), the drop and copy routines (`Array
 another value reaches (`takeUnits`), go by that one layout, and the runtime's entries are given the unit as they are given an element's bytes. How many entries a table
 holds and in what order a walk meets them follow the hashes and the control words alone.
 
+A call names a group, and for a pair its index in the group too. The index is tested below `ast.groupPairs`, and the group by its last unit
+below the buffer's length, whatever the access reads of it: a buffer holds whole groups, so the one test says that every unit of the group is
+inside it, and the accesses of one group make the same test, which the optimizer makes once. A group whose units are past a word is refused before
+its first unit is computed, since a wrapped product would pass; where the group's range bounds it that test goes.
+
 A part of a generic type is laid out as what the owner's arguments make it: a part declared as a type parameter as its
 argument (`ast.boundType`), and a union over one (`Maybe with T`) by the form that the argument gives its payload
 (`ast.unionForm`, asked with the owner), which interns no instance, so that a holder of a slot it may not write asks it too.
