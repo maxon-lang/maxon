@@ -15,6 +15,25 @@ export function isWorkerCallbackSymbol(symbol String) returns bool
 	return symbol.startsWith(CallbackBody.arguments.rawValue) or symbol.startsWith(CallbackBody.result.rawValue)
 end 'isWorkerCallbackSymbol'
 
+// shownCallback is what a user is shown for a link name of one of the bodies, and throws for any other link name. The thunk's frame is where
+// a backtrace passes from the program's function to the C that called it.
+export function shownCallback(symbol String) returns String throws Miss
+	for body in CallbackBody.allCases 'bodies'
+		let start = "{body.rawValue} "
+		if not symbol.startsWith(start) then continue 'bodies'
+		// A type's link name is its own name, then `=` and what it stands for.
+		let named = symbol.sliceBytes(start.byteLength(), endPos: symbol.byteLength()).split("=")
+		let callback = try named.first() otherwise panic("ir: a split with no first part")
+		return match body 'body'
+			thunk gives "<C calls {callback}>"
+			arguments gives "<the arguments of {callback} from C>"
+			result gives "<the result of {callback} for C>"
+			drop gives "<the end of {callback}>"
+		end 'body'
+	end 'bodies'
+	throw Miss.notFound
+end 'shownCallback'
+
 // callbackTypeRecord writes, at the address record, what the runtime binds a function of the callback type t to a slot by (the foreignCallbackType... rows
 // of abi.tsv).
 function callbackTypeRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, record Reg)

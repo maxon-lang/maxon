@@ -365,11 +365,12 @@ type DebugTypes
 	end 'describeArray'
 
 	// describeRecord is a record's box, or its words held in place: its fields in their order, each after the words of the
-	// ones before it; a tuple's are named by their place.
+	// ones before it; a tuple's are named by their place, and a foreign pointer's are those of fieldsOwner.
 	function describeRecord(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String)
 		let t = typeOfRef(ref)
 		var types as ast.TypeIDList
 		var fieldNamesOf = ast.StringList.create(0)
+		let owner = fieldsOwner(p, ms: ms, t: t)
 		if ast.isTupleType(ms.types, reads: p.types, t: t) 'tuple'
 			types = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.clone()
 			for i in 0 upto types.count() 'places'
@@ -377,18 +378,19 @@ type DebugTypes
 			end 'places'
 		end 'tuple' else 'record'
 			types = ast.TypeIDList.create(0)
-			let origin = ast.originOf(ms.types, reads: p.types, t: t)
-			for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
-				types.push(ast.fieldType(ms.types, reads: p.types, owner: t, index: i))
+			let origin = ast.originOf(ms.types, reads: p.types, t: owner)
+			for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: owner) 'fields'
+				types.push(ast.fieldType(ms.types, reads: p.types, owner: owner, index: i))
 				fieldNamesOf.push(ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).name.clone())
 			end 'fields'
 		end 'record'
 		// The words of a record held in place are those its box would hold.
-		let layout = ast.emittedContents(p, tt: ms.types, t: t)
+		let layout = ast.emittedContents(p, tt: ms.types, t: owner)
 		let kind = mxdbg.MxdbgTypeKindInPlaceStruct if isInPlaceRef(ref) else mxdbg.MxdbgTypeKindStruct
-		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: layout.bytes, align: wordSize, flag: 0)
+		let flag = mxdbg.MxdbgTypeFlagAddress if ast.isForeignPointerAddress(p, ms: ms, t: owner) else 0
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: layout.bytes, align: wordSize, flag: flag)
 		for i in 0 upto types.count() 'fields'
-			let held = ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: types.get(i), holder: ast.Holder.inField(t, index: i))
+			let held = ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: types.get(i), holder: ast.Holder.inField(owner, index: i))
 			self.addField((try fieldNamesOf.get(i) otherwise panic("fieldNamesOf: index out of range")).clone(), offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: i), ref: entryOf(held, t: types.get(i)))
 		end 'fields'
 	end 'describeRecord'
@@ -463,6 +465,13 @@ type DebugTypes
 		end 'values'
 	end 'describeCaseValues'
 end 'DebugTypes'
+
+// fieldsOwner is the type whose fields lie in a record of the type t. A foreign pointer declares none, and its box holds the words of the
+// library's ForeignPointer (ast.foreignWords).
+function fieldsOwner(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if not ast.isForeignPointer(p, ms: ms, t: t) then return t
+	return try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.foreignPointer) otherwise panic("backend: a foreign pointer in a program without the library's ForeignPointer")
+end 'fieldsOwner'
 
 // payloadRef is the reference of the entry of the value at index of a case's payload, as the union's box holds it.
 function payloadRef(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, caseIndex Count, index Count) returns Count

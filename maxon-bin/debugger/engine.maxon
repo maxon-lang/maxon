@@ -1817,11 +1817,17 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return minus(pc, by: frameWalk.textBase)
 	end 'standingOffset'
 
-	// calledByProgram is whether a frame of the stopped thread's walk was called by one that stands in the program's own code.
-	function calledByProgram(frame PhysicalFrame) returns bool
-		let caller = try self.callerOf(frame) otherwise return false
-		return frameWalk.isOfProgram(self, frame: caller)
-	end 'calledByProgram'
+	// returningToProgram is the frame whose return leads from a frame of the stopped thread's walk to the program's own code: the frame itself,
+	// or the outermost of those between where the library or the runtime called it, as the runtime calls a function for C. A miss where no
+	// frame of the program's is below it.
+	function returningToProgram(frame PhysicalFrame) returns PhysicalFrame throws Miss
+		var trail = threadTrail(self, thread: thread)
+		trail.at = TrailPosition.frame(frame.clone())
+		frameWalk.goOn(host, code: self, trail: trail)
+		let search = frameWalk.programFrame(host, code: self, trail: trail)
+		if not search.isFound() then throw Miss.notFound
+		return try search.callee() otherwise frame.clone()
+	end 'returningToProgram'
 
 	// programReturn is where the walk's thread, in the runtime's code, returns to in the innermost frame of the program's own that
 	// called it, a miss where none did, as past the end of main.
@@ -1863,8 +1869,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			try self.walkOutOf(chosen)
 			return
 		end 'inlined'
-		let outer = self.throughStubs(chosen.frame)
-		if not self.calledByProgram(outer) then throw DebugFault.refused(noCallerFrame(frame))
+		let outer = try self.returningToProgram(self.throughStubs(chosen.frame)) otherwise throw DebugFault.refused(noCallerFrame(frame))
 		let back = try self.returnPointFrom(outer) otherwise throw DebugFault.refused("the return of frame {frame} cannot be found")
 		try self.runTo(RunTo.make(project.CountList.create(0), views: StopViews.create(0), back: AwaitedReturn.to(back)))
 	end 'finish'
@@ -1922,13 +1927,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		try self.runTo(RunTo.make(offsets.clone(), views: views.clone(), back: back))
 	end 'runUntil'
 
-	// returnOfInnermost is where the stopped thread's innermost frame returns to in the program's own code, a miss where the
-	// program did not call it or its return cannot be found.
+	// returnOfInnermost is where the stopped thread's innermost frame returns to in the program's own code, a miss where no frame of the
+	// program's is below it or its return cannot be found.
 	function returnOfInnermost() returns ReturnPoint throws Miss
 		let innermost = try threadTrail(self, thread: thread).at.reached() otherwise throw Miss.notFound
-		let outer = self.throughStubs(innermost)
-		if not self.calledByProgram(outer) then throw Miss.notFound
-		return try self.returnPointFrom(outer)
+		return try self.returnPointFrom(try self.returningToProgram(self.throughStubs(innermost)))
 	end 'returnOfInnermost'
 
 	function liftRunTargets(mutates self, offsets project.CountList)

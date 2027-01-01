@@ -1,0 +1,117 @@
+// What a debugger stops beside: a function that C calls, one below another, a record and pointers that C gave, a library value once it
+// is closed, and a task in a call of C.
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
+// napFor is in the unit of the function that napped names: a minute, which no session waits for.
+#if os(Windows)
+	let napFor = 60000
+#else
+	let napFor = 60
+#endif
+
+foreign pointer Room
+
+typealias Calls = int(0 to 1000)
+
+typealias CInts = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+type Divided
+	export var quot as CInt
+	export var rem as CInt
+end 'Divided'
+
+typealias Compare = function(mutates Crt, Cell, Cell) returns CInt
+
+foreign type Crt has library cLibrary
+	export var calls as Calls
+	foreign function qsort(mutates values CInts, count CSize, width CSize, compare Compare)
+	foreign function bsearch(key Cell, values CInts, count CSize, width CSize, compare Compare) returns ForeignPointer
+	foreign function div(numerator CInt, denominator CInt) returns Divided
+	foreign function malloc(size CSize) returns Room
+	foreign function free(consumes room Room)
+	#if os(Windows)
+		foreign function napped(time CUint32) has symbol "_sleep"
+	#else
+		foreign function napped(time CUint32) has symbol "sleep"
+	#endif
+end 'Crt'
+
+function order(mutates lib Crt, a Cell, b Cell) returns CInt
+	lib.calls = try lib.calls + 1 otherwise 0
+	let first = a.value
+	let second = b.value
+	print("order {first} {second}\n")
+	return -1 if first < second else 1
+end 'order'
+
+function searching(mutates lib Crt, a Cell, b Cell) returns CInt
+	let held = [7] as CInts
+	_ = try lib.bsearch(b, values: held, count: 1, width: 4, compare: order) otherwise panic("bsearch")
+	print("searched {held.count()}\n")
+	return -1 if a.value < b.value else 1
+end 'searching'
+
+function sorted(mutates lib Crt, compare Compare)
+	var values = [5, 3] as CInts
+	try lib.qsort(values, count: 2, width: 4, compare: compare) otherwise panic("qsort")
+	print("sorted {values.joined(" ")}\n")
+end 'sorted'
+
+function given(mutates lib Crt)
+	let parts = try lib.div(-17, denominator: 5) otherwise panic("div")
+	let room = try lib.malloc(16) otherwise panic("malloc")
+	let address = room.pointer()
+	let none = ForeignPointer.none
+	let constant = ForeignPointer.constant(-1)
+	let block = try lib.allocate(64) otherwise panic("allocate")
+	print("given\n")
+	print("{parts.quot} {parts.rem} {address == none} {address == constant} {none == constant} {lib.calls}\n")
+	try lib.freeBlock(block) otherwise panic("freeBlock")
+	try lib.free(room) otherwise panic("free")
+end 'given'
+
+function opened() returns Crt
+	return try Crt.open(0) otherwise panic("open")
+end 'opened'
+
+service Napper has stopPolicy Drain
+	var naps as Calls
+
+	static function create() returns Self
+		return Self{naps: 0}
+	end 'create'
+
+	export function nap(mutates self) returns Calls
+		var lib = opened()
+		try lib.napped(napFor) otherwise panic("nap")
+		lib.close()
+		naps = try naps + 1 otherwise 0
+		return naps
+	end 'nap'
+end 'Napper'
+
+function main() returns ExitCode
+	var lib = opened()
+	sorted(lib, compare: order)
+	sorted(lib, compare: searching)
+	given(lib)
+	lib.close()
+	print("closed\n")
+	let napper = spawn Napper.create()
+	let naps = await try napper.nap() otherwise panic("a running service takes the send")
+	print("napped {naps}\n")
+	napper.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

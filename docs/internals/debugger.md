@@ -95,7 +95,11 @@ function is in the backtrace. The walk goes through a signal trampoline to the c
 kernel's signal frame holds that code's registers. On x64 Linux a signal handler calling the runtime keeps the interrupted
 frame pointer. The walk finds the return to `rt.sigreturn` above the handler's stack space. On arm64 the interrupt handler
 reserves temporary storage while waking the hub, so the walk recovers its caller's stack pointer from the frame record.
-The walk continues below `rt.asyncPreempt` to the preempted code's caller. A thread stopped amid a switch of stacks is walked
+The walk continues below `rt.asyncPreempt` to the preempted code's caller. A function that C calls runs in the program, on the
+green thread that waits for the call of C, so its backtrace is whole: below it is the thunk of its callback type, which is shown as
+`<C calls export::Compare>` and stands for the C of the worker process, whose own frames the debugger does not see, and below that the runtime's frames and
+the foreign function that the program called. `finish` of a frame whose caller is not the program's runs to the return into the nearest frame
+below it that is, as `step` and `next` off its end do. A thread stopped amid a switch of stacks is walked
 on the one its stack pointer is in, by the registers its switch record holds. Every walk ends at its entry. A question about one frame walks as far as it takes, and a list of frames that ends before the stack does
 says so. A local's word is read from the register or the frame slot its record names, or taken from the record's constant or the
 sidecar's constant words. A known value that is an address (of a long String literal's bytes, of a constant's box) is a

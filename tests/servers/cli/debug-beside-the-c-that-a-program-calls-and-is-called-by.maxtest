@@ -1,0 +1,122 @@
+let ForeignSource = "tests/check/debug-info-foreign.maxon"
+
+let ForeignLocalsStart = "\{\"event\":\"locals\""
+
+let ForeignValueStart = "\{\"event\":\"value\""
+
+let CallbackBorder = "<C calls export::Compare>"
+
+let FinishedInQsort = "\"reason\":\"step\",\"function\":\"export::Crt.qsort\""
+
+let FinishedInBsearch = "\"reason\":\"step\",\"function\":\"export::Crt.bsearch\""
+
+let NullPointerShown = "<pointer 0x0>"
+
+// The napping call takes a minute, so a step over it ends at this timeout on every machine.
+let NapSessionTimeout = "--stop-timeout=5"
+
+// foreignSession is the output of a session of the commands, with the options, on the program that the extra arguments build.
+function foreignSession(caseDirName String, extraArguments StringArray, commands String, options StringArray) returns String
+	let executable = harness.debuggeeIn(caseDirName, source: harness.checkoutDocumentText(ForeignSource), extraArguments: extraArguments)
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	var arguments = [harness.DebugCommandName, "--batch", "--commands={commands}"]
+	arguments.append(options.clone())
+	arguments.push(executable.path.clone())
+	let session = harness.spawnCompiler(arguments, staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	if not session.succeeded() then panic("the session {session.status.description()}. stdout: {session.stdout}\nstderr: {session.stderr}")
+	if eventLines(session.stdout, start: "\{\"event\":\"error\"").count() != 0 then panic("a command was refused: {session.stdout}")
+	return session.stdout
+end 'foreignSession'
+
+function breakAtText(text String) returns String
+	return "main.maxon:{sourceLineStarting(harness.checkoutDocumentText(ForeignSource), text: text)}"
+end 'breakAtText'
+
+// programAndC are the frames of a backtrace that are the program's own, and the ones that C stands for.
+function programAndC(line String) returns String
+	var shown = StringArray.create(0)
+	for name in backtraceFunctions(line) 'frames'
+		if name.startsWith("export::") or name.startsWith("<") then shown.push(name.clone())
+	end 'frames'
+	return shown.joined(", ")
+end 'programAndC'
+
+// displayIn is what a `locals` event shows for the local of the name, of the type.
+function displayIn(line String, name String, typeName String) returns String
+	let start = "\{\"name\":\"{name}\",\"type\":\"{typeName}\",\"kind\":\"Struct\",\"display\":\""
+	let parts = line.split(start)
+	let rest = try parts.get(1) otherwise panic("no local {name} of the type {typeName} in {line}")
+	// Its next byte after the display ends the value, so it has no parts.
+	let words = rest.split("\"")
+	let display = try words.first() otherwise panic("a display that does not end: {line}")
+	if not rest.startsWith("{display}\"\}") then panic("{name} has more than its display in {line}")
+	return display.clone()
+end 'displayIn'
+
+function eventAt(lines StringArray, at Count) returns String
+	return (try lines.get(at) otherwise panic("only {lines.count()} events of a kind, and none at {at}")).clone()
+end 'eventAt'
+
+function expectBesideC(caseDirName String, extraArguments StringArray) throws TestFailure
+	if not (try harness.sessionsRun()) then return
+	let order = breakAtText("print(\"order")
+	let given = breakAtText("print(\"given")
+	let closed = breakAtText("print(\"closed")
+	let commands = "break {order};run;backtrace;clear {order};finish;break {order};continue;backtrace;clear {order};finish;break {given};break {closed};continue;locals;continue;print lib;print lib.calls;quit"
+	let output = foreignSession(caseDirName, extraArguments: extraArguments, commands: commands, options: StringArray.create(0))
+	let traces = eventLines(output, start: BacktraceEventStart)
+	try Expect.equal(traces.count(), expected: 2, message: output)
+	try Expect.equal(programAndC(eventAt(traces, at: 0)), expected: "export::order, {CallbackBorder}, export::Crt.qsort, export::sorted, export::main", message: output)
+	try Expect.equal(programAndC(eventAt(traces, at: 1)), expected: "export::order, {CallbackBorder}, export::Crt.bsearch, export::searching, {CallbackBorder}, export::Crt.qsort, export::sorted, export::main", message: output)
+	let stops = eventLines(output, start: StopEventStart)
+	try Expect.equal(stops.count(), expected: 6, message: output)
+	try Expect.contains(eventAt(stops, at: 1), needle: FinishedInQsort, message: "a function that C called finishes in the call of C: {output}")
+	try Expect.contains(eventAt(stops, at: 3), needle: FinishedInBsearch, message: "a function below another finishes in the inner call of C: {output}")
+	let shown = eventLines(output, start: ForeignLocalsStart)
+	try Expect.equal(shown.count(), expected: 1, message: output)
+	let locals = eventAt(shown, at: 0)
+	let room = displayIn(locals, name: "room", typeName: "Room")
+	try Expect.isTrue(room.startsWith("<pointer 0x") and room != NullPointerShown, message: locals)
+	try Expect.equal(displayIn(locals, name: "address", typeName: "ForeignPointer"), expected: room, message: locals)
+	try Expect.equal(displayIn(locals, name: "none", typeName: "ForeignPointer"), expected: NullPointerShown, message: locals)
+	try Expect.equal(displayIn(locals, name: "constant", typeName: "ForeignPointer"), expected: "<pointer 0xffffffffffffffff>", message: locals)
+	try Expect.contains(locals, needle: "\{\"name\":\"quot\",\"type\":\"CInt\",\"kind\":\"IntRanged\",\"display\":\"-3\"\},\{\"name\":\"rem\",\"type\":\"CInt\",\"kind\":\"IntRanged\",\"display\":\"-2\"\}", message: "what div filled: {locals}")
+	try Expect.contains(locals, needle: "\{\"name\":\"length\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"64\"\}", message: "the block: {locals}")
+	try Expect.contains(locals, needle: "\{\"name\":\"lib\",\"type\":\"Crt\",\"kind\":\"Struct\"", message: "the open value: {locals}")
+	let values = eventLines(output, start: ForeignValueStart)
+	try Expect.equal(values.count(), expected: 2, message: output)
+	for value in values 'closed'
+		try Expect.contains(value, needle: "\"unavailable\":\"not-live-here\"", message: "the closed value has no value and no field: {output}")
+	end 'closed'
+end 'expectBesideC'
+
+test 'a plain build shows the C below a function that C calls, a pointer of C by its address and a closed library value as none'
+	try expectBesideC("cli-debug-beside-c-of-plain-build", extraArguments: ["--verify-ir"])
+end 'a plain build shows the C below a function that C calls, a pointer of C by its address and a closed library value as none'
+
+test 'a sanitized build shows the C below a function that C calls, a pointer of C by its address and a closed library value as none'
+	try expectBesideC("cli-debug-beside-c-of-sanitized-build", extraArguments: ["--verify-ir", "--sanitize"])
+end 'a sanitized build shows the C below a function that C calls, a pointer of C by its address and a closed library value as none'
+
+test 'a coverage build shows the C below a function that C calls, a pointer of C by its address and a closed library value as none'
+	try expectBesideC("cli-debug-beside-c-of-coverage-build", extraArguments: ["--verify-ir", "--coverage"])
+end 'a coverage build shows the C below a function that C calls, a pointer of C by its address and a closed library value as none'
+
+// greenAt is the function that a green thread of a `threads` event stands in.
+function greenAt(rows ThreadRows, at Count) returns String
+	let row = try rows.get(at) otherwise panic("only {rows.count()} green threads, and none at {at}")
+	return row.name.clone()
+end 'greenAt'
+
+test 'a task in a call of C is listed at the foreign function that it called, and the one that awaits it at its await'
+	if not (try harness.sessionsRun()) then return
+	let output = foreignSession("cli-debug-a-task-in-a-call-of-c", extraArguments: ["--verify-ir"], commands: "break Crt.napped;run;next;pause;threads;quit", options: [NapSessionTimeout])
+	try Expect.contains(output, needle: "\{\"event\":\"timeout\",\"waitingFor\":\"a step\"\}", message: output)
+	let listed = eventLines(output, start: ThreadsEventStart)
+	try Expect.equal(listed.count(), expected: 1, message: output)
+	let greens = greenRows(eventAt(listed, at: 0))
+	try Expect.equal(greens.count(), expected: 2, message: output)
+	try Expect.equal(greenAt(greens, at: 0), expected: "export::main", message: output)
+	try Expect.equal(greenAt(greens, at: 1), expected: "export::Crt.napped", message: output)
+end 'a task in a call of C is listed at the foreign function that it called, and the one that awaits it at its await'

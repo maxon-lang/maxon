@@ -5510,7 +5510,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   held as its payload's String words those words (`unionString`, this compiler's, its cases at their case indexes, which a reader
   tells apart by the String niche), a union held as a pair those two words (`unionPair`, this compiler's, each case at the
   word that says it, which a reader compares with the second word, the number being the first), a union held as a tagged word that word (`unionTagged`, this compiler's, each case at its key, the
-  low bits of the word, as its offset: a reader reads the payload of a case that carries one from the word less its key), an enum
+  low bits of the word, as its offset: a reader reads the payload of a case that carries one from the word less its key), a pointer
+  that C gave a `struct` with a flag that says so (`MxdbgTypeFlagAddress`), its last field C's address (a `foreign pointer`, which declares no field, has those of the
+  library's `ForeignPointer`, whose words its box holds), an enum
   its case index (its cases' offsets), an integer alias signed when its range is, both in the bytes that the emitted layout gives them, a bool one byte. **The layout
   owner is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
   table asks `ast.holdingKind` for a value of a type in a holder (`ast.Holder`: a variable, a field, an
@@ -5894,7 +5896,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     bytes, escaped as `{text:q}` writes it; a record's box, or its words held in place, with its fields as children, an enum's case, a union's case with its
     payload (the values of a case that holds several as the fields of one child, each under its name), an array's count
     with its first 32 elements each at the array's stride, a double from its bits; a `byRef` parameter from the address its
-    location holds, or as far past it as its record says. A program's bytes need not be UTF-8: in a String's text, a line of its output and a line of its debug
+    location holds, or as far past it as its record says. A pointer that C gave is its address, `<pointer 0x...>`, which is of the library's worker
+    and is not followed. A local whose word is the address of its value has none where the word is 0 (`not-live-here`): the program gave the value away. A program's bytes need not be UTF-8: in a String's text, a line of its output and a line of its debug
     stream, a byte that starts no well-formed sequence is U+FFFD, and control characters in a String's text and in `log_text` lines of the debug stream are escaped as `{text:q}` writes them. Values are opened 8
     deep (`mostDepth`, as Delve's `MaxVariableRecurse` bounds a load): a value 8 values below the one asked for that has
     parts (a record with fields, a union's case with a payload, an array with elements) is `unavailable` (`too-deep`) and

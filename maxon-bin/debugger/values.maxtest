@@ -753,22 +753,67 @@ test 'a union held as a tagged word renders its case from the word masked, and i
 	end 'cases'
 end 'a union held as a tagged word renders its case from the word masked, and its payload from the box the rest addresses'
 
-test 'a union held as a tagged word renders a case with no payload by its name, the word 0 as no case, and an unnamed key as the tag it is'
+test 'a union held as a tagged word renders a case with no payload by its name, and an unnamed key as the tag it is, and a local of the word 0 has no value'
 	let reader = taggedSidecar()
-	for (name, display) in [("none", "empty"), ("vacant", nullDisplay), ("unnamed", "<tag {ast.taggedKeyMask}>")] 'locals'
+	for (name, display) in [("none", "empty"), ("unnamed", "<tag {ast.taggedKeyMask}>")] 'locals'
 		var tree = ValueTree.new()
 		let node = renderedNamed(tree, reader: reader, name: name)
 		expectNode(tree, index: node, display: display, unavailable: "")
 		expectNoChildren(name, count: tree.nodeAt(node).children.count())
 	end 'locals'
-end 'a union held as a tagged word renders a case with no payload by its name, the word 0 as no case, and an unnamed key as the tag it is'
+	var tree = ValueTree.new()
+	let vacant = renderedNamed(tree, reader: reader, name: "vacant")
+	expectNode(tree, index: vacant, display: "", unavailable: notLiveHereReason)
+end 'a union held as a tagged word renders a case with no payload by its name, and an unnamed key as the tag it is, and a local of the word 0 has no value'
+
+// addTwoWords adds a record of a Count and of a second word.
+function addTwoWords(mutates w mxdbg.MxdbgWriter, name String, flags mxdbg.MxdbgIndex, first String, second String, secondType mxdbg.MxdbgIndex)
+	w.addType(name, kind: mxdbg.MxdbgTypeKindStruct, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: flags)
+	w.addField(first, offset: 0, typeId: 0)
+	w.addField(second, offset: 8, typeId: secondType)
+end 'addTwoWords'
+
+let givenPointerAddress = 0x5000 as Count
+
+// pointerSidecar describes main with a pointer of C, held in a box, split and given away, and with a record that was given away.
+function pointerSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	addTwoWords(w, name: "Stream", flags: mxdbg.MxdbgTypeFlagAddress, first: "worker", second: "address", secondType: 0)
+	addStructType(w, name: "Pair", size: 8, inPlace: false)
+	w.addField("a", offset: 0, typeId: 0)
+	addOverMain(w, name: "boxed", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(givenPointerAddress), typeId: 1, flags: 0)
+	addOverMain(w, name: "split", kind: mxdbg.MxdbgLocKind.constant, value: 0x7000, typeId: 1, flags: 0, pieceOffset: 8)
+	addOverMain(w, name: "lost", kind: mxdbg.MxdbgLocKind.constant, value: 1, typeId: 1, flags: 0, pieceOffset: 0)
+	addOverMain(w, name: "closed", kind: mxdbg.MxdbgLocKind.constant, value: 0, typeId: 2, flags: 0)
+	return readSidecar(w)
+end 'pointerSidecar'
+
+test 'a pointer of C renders as its address, which is not followed, and one whose address is gone as none'
+	let reader = pointerSidecar()
+	let host = WordMemory.of(givenPointerAddress, words: [1, 0xABC0])
+	let reading = Reading.make(FrameRegisters.unheld, fp: 0)
+	var tree = ValueTree.new()
+	for (name, display) in [("boxed", "<pointer 0xabc0>"), ("split", "<pointer 0x7000>")] 'pointers'
+		let node = renderSplitLocal(tree, reader: reader, host: host, reading: reading, name: name, display: display)
+		expectNoChildren(name, count: tree.nodeAt(node).children.count())
+	end 'pointers'
+	let lost = renderLocal(tree, host: host, reader: reader, scope: bodyStartScope(), reading: reading, name: "lost")
+	expectNode(tree, index: lost, display: "", unavailable: optimizedOutReason)
+end 'a pointer of C renders as its address, which is not followed, and one whose address is gone as none'
+
+test 'a record that the program gave away has no value, and neither has a field of it'
+	let reader = pointerSidecar()
+	let host = WordMemory.of(givenPointerAddress, words: [1, 2])
+	let reading = Reading.make(FrameRegisters.unheld, fp: 0)
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["closed", "closed.a"], wanted: ["|not-live-here", "|not-live-here"])
+end 'a record that the program gave away has no value, and neither has a field of it'
 
 test 'a path steps into the payload of the case a tagged word holds, and into no other'
 	let reader = taggedSidecar()
 	let host = taggedMemory()
 	let reading = Reading.make(FrameRegisters.unheld, fp: 0)
-	expectSplitPaths(host, reader: reader, reading: reading, paths: ["one.first.a", "one.first.b", "two.second.b"], wanted: ["10|", "20|", "20|"])
-	for path in ["one.second", "two.first", "none.first", "none.empty", "vacant.first"] 'refused'
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["one.first.a", "one.first.b", "two.second.b", "vacant.first"], wanted: ["10|", "20|", "20|", "|not-live-here"])
+	for path in ["one.second", "two.first", "none.first", "none.empty"] 'refused'
 		if let summary = try splitPathSummary(host, reader: reader, reading: reading, path: path) 'accepted'
 			panic("{path} resolved: {summary}")
 		end 'accepted'
@@ -782,9 +827,7 @@ let chainRecordBytes = 16 as Count
 // chainSidecar describes main with the local head, a Node: its label and the next Node.
 function chainSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
-	addStructType(w, name: "Node", size: 16, inPlace: false)
-	w.addField("label", offset: 0, typeId: 0)
-	w.addField("next", offset: 8, typeId: 1)
+	addTwoWords(w, name: "Node", flags: 0, first: "label", second: "next", secondType: 1)
 	addOverMain(w, name: "head", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(chainAddress), typeId: 1, flags: 0)
 	return readSidecar(w)
 end 'chainSidecar'
