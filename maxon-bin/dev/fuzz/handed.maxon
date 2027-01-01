@@ -1,0 +1,307 @@
+// The door of the ownership lane for a large result that a call writes into the place it is for: a function gives a record of six
+// words, which the handler of a call that fails makes by a second call, and puts it whole, or in a field of a literal, of a box or
+// of a record that an earlier call gave. Every function calls itself in a branch that is not taken, so that none is copied into
+// its caller, and every word of every result is printed. The cells are taken in turn by the seeds, one by each.
+
+// HandedGiven is what the handler gives the second call.
+enum HandedGiven
+	itself = "the error itself"
+	boundWord = "a word that a match binds of the error"
+	boundRecord = "a record that a match binds of the error"
+	localWord = "a word read from a local"
+	earlierRecord = "a record out of what an earlier call gave"
+	nothing = "nothing"
+end 'HandedGiven'
+
+// HandedFailure is what the first call has written of its result where it fails.
+enum HandedFailure
+	unwritten = "with nothing written"
+	partway = "with part of its result written"
+end 'HandedFailure'
+
+// HandedPlace is where the result lies beside being returned whole.
+enum HandedPlace
+	whole = "nowhere else"
+	literal = "in a field of a literal that is returned"
+	boxed = "in a field of a literal in a box"
+	kept = "in a field of a record that an earlier call gave, of which the calls also read"
+end 'HandedPlace'
+
+// HandedCell is a cell of the door.
+type HandedCell
+	var given as HandedGiven
+	var failure as HandedFailure
+	var place as HandedPlace
+
+	static function make(given HandedGiven, failure HandedFailure, place HandedPlace) returns HandedCell
+		return HandedCell{given: given, failure: failure, place: place}
+	end 'make'
+
+	function text() returns String
+		return "a handler that gives {given.rawValue}, after a call that fails {failure.rawValue}, the result {place.rawValue}"
+	end 'text'
+end 'HandedCell'
+
+typealias HandedCells = Array with HandedCell
+
+function handedCells() returns HandedCells
+	var out = HandedCells.create(0)
+	for given in HandedGiven.allCases 'givens'
+		for failure in HandedFailure.allCases 'failures'
+			for place in HandedPlace.allCases 'places'
+				out.push(HandedCell.make(given, failure: failure, place: place))
+			end 'places'
+		end 'failures'
+	end 'givens'
+	return out
+end 'handedCells'
+
+function handedCellInTurn(turn Count) returns HandedCell
+	let cells = handedCells()
+	return table.itemAt(cells, at: placeInTurn(turn, count: cells.count())).clone()
+end 'handedCellInTurn'
+
+// The fields of the record of six words, in their order.
+let sixFields = ["a", "b", "c", "d", "e", "f"]
+
+// succeeds and fails are the numbers that a case calls its functions with, whose first call gives its result for one and throws
+// for the other.
+let succeeds = 0 as Count
+
+let fails = 1 as Count
+
+// HandedText writes the declarations of a cell, named after the case's helper. Every number of one is a whole word.
+type HandedText
+	var cell as HandedCell
+	var helper as String
+
+	static function make(cell HandedCell, helper String) returns HandedText
+		return HandedText{cell: cell.clone(), helper: helper.clone()}
+	end 'make'
+
+	function six() returns String
+		return "{helper}Six"
+	end 'six'
+
+	function kept() returns String
+		return "{helper}Kept"
+	end 'kept'
+
+	function boxed() returns String
+		return "{helper}Boxed"
+	end 'boxed'
+
+	function errorType() returns String
+		return "{helper}Fault"
+	end 'errorType'
+
+	function first() returns String
+		return "{helper}First"
+	end 'first'
+
+	function counted() returns String
+		return "{helper}Counted"
+	end 'counted'
+
+	function by() returns String
+		return "{helper}By"
+	end 'by'
+
+	// word is the type of every number of the case, which wraps, so that no sum of one needs a test.
+	function word() returns String
+		return "{helper}Word"
+	end 'word'
+
+	// errorDeclared is the error that the first call throws: a union where the handler binds what it holds.
+	function errorDeclared() returns StringList
+		return match cell.given 'given'
+			boundWord gives self.refusal("numbered(at {self.word()})")
+			boundRecord gives self.refusal("worded(six {self.six()})")
+			itself or
+			localWord or
+			earlierRecord or
+			nothing gives block("{kwEnum} {self.errorType()} {kwImplements} Error", label: self.errorType(), body: joined(["low", "high", ""], after: method(signature("weight", receiver: "", parameters: "", result: self.word()), name: "weight", body: labelled("{kwReturn} {kwMatch} {kwSelf}", label: "fault", body: ["low {kwGives} 7", "high {kwGives} 18"]))))
+		end 'given'
+	end 'errorDeclared'
+
+	function refusal(held String) returns StringList
+		let message = method(signature("message", receiver: "", parameters: "", result: "String"), name: "message", body: ["{kwReturn} {quoted("refused")}"])
+		return block("{kwUnion} {self.errorType()} {kwImplements} Error", label: self.errorType(), body: joined([held.clone(), "bare", ""], after: message))
+	end 'refusal'
+
+	// thrown is what the first call throws, made of the number n.
+	function thrown() returns String
+		return match cell.given 'given'
+			boundWord gives "{self.errorType()}.numbered({plus("n", by: 40)})"
+			boundRecord gives "{self.errorType()}.worded({self.six()}.of({plus("n", by: 60)}))"
+			itself or
+			localWord or
+			earlierRecord or
+			nothing gives "{self.errorType()}.high"
+		end 'given'
+	end 'thrown'
+
+	// sixDeclared is the record of six words and the calls that make one.
+	function sixDeclared() returns StringList
+		var fields = StringList.create(0)
+		for field in sixFields 'fields'
+			fields.push("{kwVar} {field} {kwAs} {self.word()}")
+		end 'fields'
+		var methods = [guardedStatic("of", parameters: "n {self.word()}", again: "Self.of(n - 1)", body: ["{kwReturn} Self{braced(self.counting("n", last: plus("n", by: 5)))}"])]
+		if cell.failure == HandedFailure.partway 'partly'
+			let body = ["{kwReturn} Self{braced(self.counting("n", last: "{kwTry} {self.counted()}(n)"))}"]
+			methods.push(guardedThrowing("{kwStatic} {signature("partly", receiver: "", parameters: "n {self.word()}", result: "Self")} {kwThrows} {self.errorType()}", name: "partly", again: "Self.partly(n - 1)", body: body))
+		end 'partly'
+		methods.push(guardedStatic("from", parameters: "x {self.word()}, n {self.word()}", again: "Self.from(x, n: n - 1)", body: ["{kwReturn} Self{braced("a: x, b: n, c: x + n, d: x, e: n, f: {plus("x", by: 2)}")}"]))
+		// Each field of these is read after the fields before it were written.
+		methods.push(guardedStatic("turned", parameters: "six Self, n {self.word()}", again: "Self.turned(six, n: n - 1)", body: ["{kwReturn} Self{braced("a: six.f, b: six.a, c: six.b, d: six.c, e: six.d, f: six.e + n")}"]))
+		if cell.given == HandedGiven.itself 'weighed'
+			methods.push(guardedStatic("ofFault", parameters: "fault {self.errorType()}, n {self.word()}", again: "Self.ofFault(fault, n: n - 1)", body: ["{kwReturn} Self{braced("a: fault.weight(), b: n, c: fault.weight() + n, d: n, e: 5, f: fault.weight()")}"]))
+		end 'weighed'
+		if cell.given == HandedGiven.nothing 'none'
+			let nines = method("{kwStatic} {signature("nines", receiver: "", parameters: "", result: "Self")}", name: "nines", body: ["{kwIf} formNo() {kwThen} {kwReturn} Self.nines()", "{kwReturn} Self{braced("a: 9, b: 8, c: 7, d: 6, e: 5, f: 4")}"])
+			methods.push(nines)
+		end 'none'
+		return typeDeclaration("{kwType} {self.six()}", name: self.six(), fields: fields, methods: methods)
+	end 'sixDeclared'
+
+	// counting is the fields of a literal of six words that count up from n, the last one given.
+	function counting(n String, last String) returns String
+		var given = ["a: {n}"] as StringList
+		for (at, field) in sixFields.enumerated() 'fields'
+			if at == 0 or at == table.predecessor(sixFields.count()) then continue 'fields'
+			given.push("{field}: {plus(n, by: at as Count)}")
+		end 'fields'
+		given.push("f: {last}")
+		return given.joined(separator: ", ")
+	end 'counting'
+
+	// firstDeclared is the first call, and what throws for it after part of its result is written.
+	function firstDeclared() returns Blocks
+		let head = "{kwFunction} {self.first()}(n {self.word()}) {kwReturns} {self.six()} {kwThrows} {self.errorType()}"
+		let throwing = "{kwIf} n == {fails} {kwThen} throw {self.thrown()}"
+		let again = "{self.first()}(n - 1)"
+		if cell.failure == HandedFailure.unwritten then return [guardedThrowing(head, name: self.first(), again: again, body: [throwing, "{kwReturn} {self.six()}.of(n)"])]
+		let partly = guardedThrowing(head, name: self.first(), again: again, body: ["{kwReturn} {kwTry} {self.six()}.partly(n)"])
+		let counts = "{kwFunction} {self.counted()}(n {self.word()}) {kwReturns} {self.word()} {kwThrows} {self.errorType()}"
+		return [guardedThrowing(counts, name: self.counted(), again: "{self.counted()}(n - 1)", body: [throwing, "{kwReturn} {plus("n", by: 5)}"]), partly]
+	end 'firstDeclared'
+
+	// byDeclared is the function whose result is the first call's, or where that fails the second's.
+	function byDeclared() returns StringList
+		let body = match cell.given 'before'
+			localWord gives ["{kwVar} k = {plus("n", by: 7)}", "k = {plus("k", by: 1)}"] as StringList
+			earlierRecord gives ["{kwLet} early = {self.kept()}.make(n)"] as StringList
+			itself or
+			boundWord or
+			boundRecord or
+			nothing gives StringList.create(0)
+		end 'before'
+		let binding = match cell.given 'binding'
+			itself gives " (fault)"
+			boundWord or
+			boundRecord gives " (refused)"
+			localWord or
+			earlierRecord or
+			nothing gives ""
+		end 'binding'
+		let handler = match cell.given 'second'
+			itself gives ["{kwReturn} {self.six()}.ofFault(fault, n: n)"] as StringList
+			boundWord gives self.matched("numbered(at)", call: "{self.six()}.from(at, n: n)")
+			boundRecord gives self.matched("worded(six)", call: "{self.six()}.turned(six, n: n)")
+			localWord gives ["{kwReturn} {self.six()}.from(k, n: n)"] as StringList
+			earlierRecord gives ["{kwReturn} {self.six()}.turned(early.block, n: n)"] as StringList
+			nothing gives ["{kwReturn} {self.six()}.nines()"] as StringList
+		end 'second'
+		let call = labelled("{kwReturn} {kwTry} {self.first()}(n) {kwOtherwise}{binding}", label: "failed", body: handler)
+		return guardedFunction("{kwFunction} {self.by()}(n {self.word()}) {kwReturns} {self.six()}", name: self.by(), again: "{self.by()}(n - 1)", body: joined(body, after: call))
+	end 'byDeclared'
+
+	// matched is the handler that gives the second call what its match binds of the error.
+	function matched(taken String, call String) returns StringList
+		return labelled("{kwMatch} refused", label: "kind", body: ["{taken} {kwThen} {kwReturn} {call}", "bare {kwThen} {panicking("nothing bound")}"])
+	end 'matched'
+
+	// keptDeclared is the record with two fields of six words, which an earlier call gives and a literal makes.
+	function keptDeclared() returns StringList
+		let fields = ["{kwVar} lead {kwAs} {self.word()}", "{kwVar} block {kwAs} {self.six()}", "{kwVar} second {kwAs} {self.six()}", "{kwVar} tail {kwAs} {self.word()}"]
+		let made = "lead: n, block: {self.six()}.of({plus("n", by: 20)}), second: {self.six()}.of({plus("n", by: 30)}), tail: {plus("n", by: 1)}"
+		var methods = [guardedStatic("make", parameters: "n {self.word()}", again: "Self.make(n - 1)", body: ["{kwReturn} Self{braced(made)}"])]
+		if cell.place == HandedPlace.literal 'literal'
+			let holding = "lead: n, block: {self.by()}(n), second: {self.six()}.of({plus("n", by: 50)}), tail: {plus("n", by: 2)}"
+			methods.push(guardedStatic("holding", parameters: "n {self.word()}", again: "Self.holding(n - 1)", body: ["{kwReturn} Self{braced(holding)}"]))
+		end 'literal'
+		if cell.place == HandedPlace.kept 'updated'
+			// The first call reads what it writes over, and where the second fails the record is returned with the field that it was for.
+			var body = ["{kwVar} kept = Self.make(n)", "kept.block = {self.six()}.turned(kept.block, n: n)"]
+			body.append(labelled("{kwLet} second = {kwTry} {self.first()}(n) {kwOtherwise}", label: "failed", body: ["{kwReturn} kept"]))
+			body.push("kept.second = second")
+			body.push("{kwReturn} kept")
+			methods.push(guardedStatic("updated", parameters: "n {self.word()}", again: "Self.updated(n - 1)", body: body))
+		end 'updated'
+		return typeDeclaration("{kwType} {self.kept()}", name: self.kept(), fields: fields, methods: methods)
+	end 'keptDeclared'
+
+	function boxedDeclared() returns StringList
+		let fields = ["{kwVar} name {kwAs} String", "{kwVar} block {kwAs} {self.six()}", "{kwVar} tail {kwAs} {self.word()}"]
+		let holding = "name: {quoted("{braced("n")}-named long enough to be on the heap")}, block: {self.by()}(n), tail: {plus("n", by: 3)}"
+		return typeDeclaration("{kwType} {self.boxed()}", name: self.boxed(), fields: fields, methods: [guardedStatic("holding", parameters: "n {self.word()}", again: "Self.holding(n - 1)", body: ["{kwReturn} Self{braced(holding)}"])])
+	end 'boxedDeclared'
+
+	function declarations() returns Blocks
+		var out = [[aliased(self.word(), to: "bits(64)")], self.errorDeclared(), self.sixDeclared()]
+		out.append(self.firstDeclared())
+		out.push(self.byDeclared())
+		out.push(self.keptDeclared())
+		if cell.place == HandedPlace.boxed then out.push(self.boxedDeclared())
+		return out
+	end 'declarations'
+
+	// wordsOf is what an interpolation writes of every word of the record of six words e.
+	function wordsOf(e String) returns String
+		var out = StringList.create(0)
+		for field in sixFields 'fields'
+			out.push(braced("{e}.{field}"))
+		end 'fields'
+		return out.joined(separator: " ")
+	end 'wordsOf'
+
+	// shown prints what the calls for the number n give.
+	function shown(n Count) returns StringList
+		var out = ["{kwLet} whole{n} = {self.by()}({n})", "{printCall}{quoted("{self.wordsOf("whole{n}")}\\n")}{printClose}"] as StringList
+		let held = "held{n}"
+		let words = "{braced("{held}.lead")} {self.wordsOf("{held}.block")} {self.wordsOf("{held}.second")} {braced("{held}.tail")}"
+		match cell.place 'place'
+			whole then break
+			literal then out.append(["{kwLet} {held} = {self.kept()}.holding({n})", "{printCall}{quoted("{words}\\n")}{printClose}"])
+			kept then out.append(["{kwLet} {held} = {self.kept()}.updated({n})", "{printCall}{quoted("{words}\\n")}{printClose}"])
+			boxed then out.append(["{kwLet} {held} = {self.boxed()}.holding({n})", "{printCall}{quoted("{braced("{held}.name")} {self.wordsOf("{held}.block")} {braced("{held}.tail")}\\n")}{printClose}"])
+		end 'place'
+		return out
+	end 'shown'
+end 'HandedText'
+
+// plus is the expression e, by more.
+function plus(e String, by Count) returns String
+	return "{e} + {by}"
+end 'plus'
+
+// guardedFunction is a function whose body follows a call of itself, again, which no run makes.
+function guardedFunction(head String, name String, again String, body StringList) returns StringList
+	return method(head, name: name, body: joined(["{kwIf} n == 999 {kwThen} {kwReturn} {again}"], after: body))
+end 'guardedFunction'
+
+function guardedStatic(name String, parameters String, again String, body StringList) returns StringList
+	return guardedFunction("{kwStatic} {signature(name, receiver: "", parameters: parameters, result: "Self")}", name: name, again: again, body: body)
+end 'guardedStatic'
+
+function guardedThrowing(head String, name String, again String, body StringList) returns StringList
+	return guardedFunction(head, name: name, again: "{kwTry} {again}", body: body)
+end 'guardedThrowing'
+
+function handedCase(cell HandedCell, helper String) returns CaseText
+	let text = HandedText.make(cell, helper: helper)
+	var body = text.shown(succeeds)
+	body.append(text.shown(fails))
+	return hookCase(body, helpers: text.declarations(), facts: cell.text(), verdict: HookVerdict.legal())
+end 'handedCase'

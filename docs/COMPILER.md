@@ -10404,6 +10404,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   So are those of a case whose message takes its reply with `reply.later()` and answers it (`maxon-bin/dev/fuzz/answered.maxon`), with
   a record, a tuple or a record of records of numbers, which are held in place, or a record with a String: at once, in either arm of
   an `if`, or from a later message out of the service's state; the sender awaits one reply, and awaits, discards or cancels another.
+  So are those of a case whose function gives a record of six words and makes it in the handler of a call that fails
+  (`maxon-bin/dev/fuzz/handed.maxon`), which gives the second call the error, what a match binds of it, a local, what an earlier call
+  gave or nothing, after a first call that wrote none or part of its result; the record is returned whole, and beside that put in a
+  field of a literal, of a box or of a record that an earlier call gave, of which the calls also read.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped, an array or the receiver of a method that consumes it, held in place or in a box, while a failure after
   it is handled, and leaves the handler each way, from a handler inside it and from the arguments of a call in it too, or
