@@ -186,14 +186,21 @@ extension Asm
 		encodeArm64CmpRegReg(code, left: left, right: right)
 	end 'arm64Cmp'
 
-	// arm64CmpImm compares with a constant that 12 bits hold, or whose negation they hold.
+	// arm64CmpImm compares with a constant: by the 12 bits of the compare where they hold it or its negation, and otherwise by
+	// the address scratch register.
 	function arm64CmpImm(mutates self, left target.Arm64Register, value FullRangeInt)
 		match arm64ImmWay(value) 'way'
 			plain then encodeArm64CmpRegImm(code, left: left, imm: try value as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
 			negated then encodeArm64CmnRegImm(code, left: left, imm: try arm64Negated(value) as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
-			neither then panic("backend: a comparison of the stub with a constant that no 12 bits hold")
+			neither then self.arm64CmpWide(left, value: value)
 		end 'way'
 	end 'arm64CmpImm'
+
+	function arm64CmpWide(mutates self, left target.Arm64Register, value FullRangeInt)
+		if left == arm64AddressScratch then panic("backend: a comparison of the address scratch register with a constant that needs it")
+		self.arm64MovImm(arm64AddressScratch, value: value)
+		self.arm64Cmp(left, right: arm64AddressScratch)
+	end 'arm64CmpWide'
 
 	// arm64Load and arm64Store move the word at base plus disp: by the scaled offset of the access where it holds disp, by
 	// the unscaled one where that does, and otherwise at the address that the address scratch register is given.

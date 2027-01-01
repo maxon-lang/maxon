@@ -1,6 +1,6 @@
-// The program of narrow numbers. Each holder of values (NarrowHolder) is a function of its own, whose steps write one part of
-// what it holds in one of the ways of NarrowWay, or read it, and then print every value of the holder beside what the generator
-// computed. It is written to be accepted and draws from a stream of its own.
+// The program of narrow numbers, and of the unions of at most one of them in each case (cased.maxon). Each holder of values
+// (NarrowHolder) is a function of its own, whose steps write one part of what it holds in one of the ways of NarrowWay, or read
+// it, and then print every value of the holder beside what the generator computed. It is written to be accepted and draws from a stream of its own.
 
 let narrowSeedOffset = 961748927 as Count
 
@@ -15,9 +15,6 @@ let narrowSingles = 3 as Count
 let narrowSeveral = 3 as Count
 
 let narrowNumberArrays = 3 as Count
-
-// narrowOptionals is how many variables of a program hold a union of a number and an empty case.
-let narrowOptionals = 3 as Count
 
 // narrowConstantSteps is how many steps a constant array of one width takes, the first of which writes the clone in place.
 let narrowConstantSteps = 2 as Count
@@ -60,8 +57,6 @@ let narrowFourPercent = 65 as Count
 
 let narrowLongTextPercent = 40 as Count
 
-let narrowAbsentPercent = 30 as Count
-
 let narrowOutsidePercent = 50 as Count
 
 let narrowThrowsPercent = 50 as Count
@@ -88,7 +83,8 @@ enum NarrowHolder
 	constant
 	table
 	payload
-	optional
+	// a variable that holds a union
+	cased
 
 	function isArray() returns bool
 		return match self 'holder'
@@ -100,7 +96,7 @@ enum NarrowHolder
 			tupled or
 			constant or
 			payload or
-			optional gives false
+			cased gives false
 		end 'holder'
 	end 'isArray'
 end 'NarrowHolder'
@@ -133,6 +129,20 @@ enum NarrowWay
 	matched
 	// a union thrown by a function that it is given to, and read by the handler
 	thrown
+	// a union given to a function that borrows it and one that consumes it
+	passed
+	// a union that a function returns, kept while the union takes another case
+	returned
+	// a union kept as the value of a Map
+	mapped
+	// a union held at a type argument
+	generic
+	// a union sent to a message and replied
+	sent
+	// a union that a send gives back where a stopped service refuses it
+	refused
+	// a union asked whether it is of one case
+	compared
 	// the whole value that holds it is replaced
 	replaced
 	// a copy is written, or the elements of an array move, swap or sort
@@ -154,12 +164,19 @@ enum NarrowWay
 			awaited or
 			closed or
 			stepped or
+			started gives part.isScalar()
 			captured or
-			started or
 			walked or
-			swept gives part.isScalar()
+			swept gives part.isLeaf()
 			matched or
-			thrown gives part.form() == NarrowForm.maybe
+			thrown or
+			passed or
+			returned or
+			mapped or
+			generic or
+			sent or
+			refused or
+			compared gives part.form() == NarrowForm.cased
 		end 'way'
 	end 'takes'
 
@@ -175,8 +192,15 @@ enum NarrowWay
 			captured or
 			started or
 			matched or
-			thrown gives true
-			cast gives not (holder.isArray() and element.isScalar())
+			thrown or
+			passed or
+			returned or
+			mapped or
+			generic or
+			sent or
+			refused or
+			compared gives true
+			cast gives not (holder.isArray() and element.isLeaf())
 			replaced gives element.holdsRecord() or holder == NarrowHolder.payload
 			copied gives holder != NarrowHolder.payload
 			walked or
@@ -284,10 +308,10 @@ type NarrowHolding
 		return "{self.elementRead(row)}{self.leafAt(leaf).access}"
 	end 'leafRead'
 
-	// isNumberArray is whether the holder is an array whose elements are the numbers themselves.
-	function isNumberArray() returns bool
-		return self.holder.isArray() and self.element.isScalar()
-	end 'isNumberArray'
+	// isLeafArray is whether the holder is an array whose elements are the numbers or the unions themselves.
+	function isLeafArray() returns bool
+		return self.holder.isArray() and self.element.isLeaf()
+	end 'isLeafArray'
 end 'NarrowHolding'
 
 // NarrowTarget is the part a step takes: its element, its leaf, how the step reaches it, and there the expression of the place and
@@ -346,11 +370,18 @@ type NarrowGen
 	var drawnHolders as NarrowHolderList
 	var drawnCopies as NarrowCopies
 	var drawnThrows as NarrowThrows
+	// the unions that the program declares
+	var unions as CasedUnions
+	var drawnPayloads as StringList
+	// where the number stands among the empty cases of each union that has it alone
+	var drawnPositions as CasedPositions
+	var drawnPokes as CasedPokes
+	var drawnRefusals as CasedRefusals
 	// drawnDefaults are the records that coroutines take as lazy defaults.
 	var drawnDefaults as NarrowShapes
 
 	static function new(seed Count) returns NarrowGen
-		return NarrowGen{rng: Rand.new((seed mod maxWord) + narrowSeedOffset), records: NarrowRecords.create(0), declared: StringList.create(0), declarations: StringList.create(0), functions: StringList.create(0), runs: StringList.create(0), ways: NarrowWays.create(0), dealt: 0, numbers: 0, drawnWays: NarrowWays.create(0), drawnShapes: NarrowShapes.create(0), drawnTypes: NarrowTypes.create(0), drawnHolders: NarrowHolderList.create(0), drawnCopies: NarrowCopies.create(0), drawnThrows: NarrowThrows.create(0), drawnDefaults: NarrowShapes.create(0)}
+		return NarrowGen{rng: Rand.new((seed mod maxWord) + narrowSeedOffset), records: NarrowRecords.create(0), declared: StringList.create(0), declarations: StringList.create(0), functions: StringList.create(0), runs: StringList.create(0), ways: NarrowWays.create(0), dealt: 0, numbers: 0, drawnWays: NarrowWays.create(0), drawnShapes: NarrowShapes.create(0), drawnTypes: NarrowTypes.create(0), drawnHolders: NarrowHolderList.create(0), drawnCopies: NarrowCopies.create(0), drawnThrows: NarrowThrows.create(0), unions: CasedUnions.create(0), drawnPayloads: StringList.create(0), drawnPositions: CasedPositions.create(0), drawnPokes: CasedPokes.create(0), drawnRefusals: CasedRefusals.create(0), drawnDefaults: NarrowShapes.create(0)}
 	end 'new'
 
 	function number(mutates self) returns Count
@@ -414,11 +445,28 @@ type NarrowGen
 			mixed then parts.append([self.narrowField(), self.wideField(), self.narrowField(), self.wideField(), self.narrowField()])
 			texted then parts.append([self.narrowField(), NarrowPart.text, self.narrowField()])
 			listed then parts.append([self.narrowField(), NarrowPart.listed(self.drawnType(NarrowUse.number)), self.narrowField()])
-			optional then parts.append([self.narrowField(), NarrowPart.maybe(NarrowType.byte), self.narrowField(), NarrowPart.maybe(NarrowType.spare), self.narrowField(), NarrowPart.maybe(self.drawnType(NarrowUse.ofWidth(NarrowWidth.four))), NarrowPart.maybe(self.drawnType(NarrowUse.ofWidth(NarrowWidth.eight)))])
+			cased then parts.append(self.casedFields())
 			nesting then parts.append([self.narrowField(), NarrowPart.record(NarrowShape.three), self.narrowField(), NarrowPart.record(NarrowShape.twelve), self.narrowField()])
 		end 'shape'
 		return parts
 	end 'partsOf'
+
+	// casedFields are narrow numbers beside unions: of a byte, of a byte with a spare pattern, of four bytes and of eight, each
+	// beside an empty case, and unions of three and more cases.
+	function casedFields(mutates self) returns NarrowParts
+		var parts = [self.narrowField(), self.optionalField(NarrowType.byte), self.narrowField(), self.optionalField(NarrowType.spare), self.narrowField()] as NarrowParts
+		parts.push(self.optionalField(self.drawnType(NarrowUse.ofWidth(NarrowWidth.four))))
+		parts.push(self.optionalField(self.drawnType(NarrowUse.ofWidth(NarrowWidth.eight))))
+		for shape in casedTour() 'unions'
+			parts.push(self.narrowField())
+			parts.push(NarrowPart.cased(self.drawnUnion(shape)))
+		end 'unions'
+		return parts
+	end 'casedFields'
+
+	function optionalField(mutates self, kind NarrowType) returns NarrowPart
+		return NarrowPart.cased(self.optionalUnion(CasedPayload.number(kind)))
+	end 'optionalField'
 
 	function recordAt(at Count) returns borrowed NarrowRecord
 		return try self.records.get(at) otherwise panic("fuzz: a record past the last")
@@ -466,7 +514,7 @@ type NarrowGen
 		var leaves = NarrowLeaves.create(0)
 		match element 'element'
 			scalar(kind) then leaves.push(NarrowLeaf.make("", part: NarrowPart.number(kind)))
-			maybe(kind) then leaves.push(NarrowLeaf.make("", part: NarrowPart.maybe(kind)))
+			cased(at) then leaves.push(NarrowLeaf.make("", part: NarrowPart.cased(at)))
 			record(shape) then self.leavesInto(shape, prefix: "", leaves: leaves)
 			tuple(first, shape, last) then self.tupleLeaves(first, shape: shape, last: last, leaves: leaves)
 		end 'element'
@@ -494,7 +542,7 @@ type NarrowGen
 			number(kind) gives NarrowHeld.number(narrowDrawn(self.rng, kind: kind))
 			text gives NarrowHeld.text(self.drawnText())
 			listed(kind) gives NarrowHeld.items(self.drawnItems(kind))
-			maybe(kind) gives NarrowHeld.absent if self.rng.chance(narrowAbsentPercent) else NarrowHeld.present(narrowDrawn(self.rng, kind: kind))
+			cased(at) gives self.casedHeld(at)
 			record(_) gives panic("fuzz: a record is no leaf")
 		end 'part'
 	end 'drawnHeld'
@@ -508,14 +556,6 @@ type NarrowGen
 	end 'drawnRow'
 
 	// Text
-	function maybeName(mutates self, kind NarrowType) returns String
-		let name = "NarrowMaybe_{kind.name}"
-		if not self.claim(name) then return name
-		let of = self.typeNamed(kind)
-		self.declareUnion(name, header: "{kwUnion} {name} {kwImplements} Error", cases: ["some(v {of})", "none"], shown: "narrowMaybeShown_{kind.name}", arms: ["some(v) {kwGives} \"some {braced("v")}\"", "none {kwGives} \"none\""])
-		return name
-	end 'maybeName'
-
 	// declareUnion declares a union and the function that shows a value of it, whose arms are those given.
 	function declareUnion(mutates self, name String, header String, cases StringList, shown String, arms StringList)
 		self.declare(block(header, label: name, body: cases))
@@ -539,8 +579,8 @@ type NarrowGen
 			number(value) gives part.scalarType().written(value)
 			text(value) gives quoted(value)
 			items(values) gives "[{self.itemsText(part.scalarType(), values: values, between: ", ")}] {kwAs} {self.arrayOfType(part.scalarType())}"
-			absent gives "{self.maybeName(part.scalarType())}.none"
-			present(value) gives "{self.maybeName(part.scalarType())}.some({part.scalarType().written(value)})"
+			bare or
+			carried gives self.casedWritten(part.unionIndex(), held: held)
 		end 'held'
 	end 'written'
 
@@ -558,8 +598,8 @@ type NarrowGen
 			number(value) gives part.scalarType().written(value)
 			text(value) gives value.clone()
 			items(values) gives self.itemsText(part.scalarType(), values: values, between: ".")
-			absent gives "none"
-			present(value) gives "some {part.scalarType().written(value)}"
+			bare or
+			carried gives self.casedShown(part.unionIndex(), held: held)
 		end 'held'
 	end 'shownHeld'
 
@@ -600,7 +640,7 @@ type NarrowGen
 	function literalOf(mutates self, element NarrowElement, row NarrowHelds) returns String
 		return match element 'element'
 			scalar(kind) gives kind.written(narrowHeldAt(row, at: 0).value())
-			maybe(kind) gives self.written(NarrowPart.maybe(kind), held: narrowHeldAt(row, at: 0))
+			cased(at) gives self.casedWritten(at, held: narrowHeldAt(row, at: 0))
 			record(shape) gives self.wholeLiteral(shape, row: row, from: 0)
 			tuple(first, shape, last) gives self.tupleLiteral(first, shape: shape, last: last, row: row)
 		end 'element'
@@ -656,7 +696,7 @@ type NarrowGen
 	function shownExpr(mutates self, element NarrowElement, name String) returns String
 		return match element 'element'
 			scalar(_) gives name.clone()
-			maybe(kind) gives "narrowMaybeShown_{kind.name}({name})"
+			cased(at) gives self.shownCall(at, e: name)
 			record(_) gives "{name}.shown()"
 			tuple(first, shape, last) gives "{self.tupleShown(first, shape: shape, last: last)}({name})"
 		end 'element'
@@ -681,7 +721,7 @@ type NarrowGen
 	function rowsOf(mutates self, element NarrowElement) returns String
 		return match element 'element'
 			scalar(kind) gives self.arrayOfType(kind)
-			maybe(kind) gives self.arrayOf("maybe_{kind.name}", of: self.maybeName(kind))
+			cased(at) gives self.arrayOf(self.unionAt(at).name(), of: self.unionAt(at).name())
 			record(shape) gives self.arrayOf(shape.typeName(), of: shape.typeName())
 			tuple(first, shape, last) gives self.arrayOf(self.tupleName(first, shape: shape, last: last), of: self.tupleName(first, shape: shape, last: last))
 		end 'element'
@@ -731,7 +771,7 @@ type NarrowGen
 		match holder 'holder'
 			single or
 			tupled or
-			optional then self.holdOne(h)
+			cased then self.holdOne(h)
 			several or
 			tuples then self.holdPushed(h)
 			scalars then self.holdListed(h)
@@ -787,7 +827,7 @@ type NarrowGen
 		var constants = StringList.create(0)
 		let tableName = "TABLE{self.number()}"
 		var source = ""
-		if h.element.isScalar() 'numbers'
+		if h.element.isLeaf() 'numbers'
 			for _ in 0 upto count 'elements'
 				let row = self.drawnRow(h.leaves)
 				constants.push(self.literalOf(h.element, row: row))
@@ -836,11 +876,13 @@ type NarrowGen
 	end 'carried'
 
 	// Steps
-	function helper(mutates self, helper NarrowHelper, kind NarrowType) returns String
-		let name = helper.calledOf(kind)
+	// helper is the function over the places of the payload's type, which the program declares once. Only a number of the
+	// program's has arrays that a helper sets.
+	function helper(mutates self, helper NarrowHelper, payload CasedPayload) returns String
+		let name = helper.calledOf(payload)
 		if not self.claim(name) then return name
-		let rows = self.arrayOfType(kind)
-		self.declare(helper.declared(kind, rows: rows))
+		let rows = self.arrayOfType(payload.narrowKind()) if helper == NarrowHelper.setAt else ""
+		self.declare(helper.declared(payload, rows: rows))
 		return name
 	end 'helper'
 
@@ -862,6 +904,11 @@ type NarrowGen
 		return found
 	end 'takenLeaves'
 
+	// pickedLeaf is one of the leaves that a step takes, which are not none.
+	function pickedLeaf(mutates self, taken project.CountList) returns Count
+		return try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
+	end 'pickedLeaf'
+
 	function pickedRow(mutates self, h NarrowHolding) returns Count
 		return self.rng.pick(h.rows.count())
 	end 'pickedRow'
@@ -869,14 +916,14 @@ type NarrowGen
 	// target draws the part that a step of the way takes, and says how the step reaches it.
 	function target(mutates self, h NarrowHolding, way NarrowWay) returns NarrowTarget
 		let taken = self.takenLeaves(way, h: h)
-		let leaf = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
+		let leaf = self.pickedLeaf(taken)
 		let row = self.pickedRow(h)
 		let part = h.leafAt(leaf).part.clone()
 		if h.holder == NarrowHolder.payload 'payload'
 			let binding = carryBinding(leaf)
 			return NarrowTarget.make(row, leaf: leaf, part: part, place: binding.clone(), read: binding.clone(), reach: NarrowReach.lentPayload)
 		end 'payload'
-		if h.isNumberArray() 'scalar'
+		if h.isLeafArray() 'scalar'
 			// A number of an array is lent only where its index is known to lie in it.
 			return NarrowTarget.make(row, leaf: leaf, part: part, place: "{h.name}.get({row})", read: h.leafRead(row, leaf: leaf), reach: NarrowReach.guarded("{row} < {h.name}.count()"))
 		end 'scalar'
@@ -926,7 +973,7 @@ type NarrowGen
 	function elementName(mutates self, element NarrowElement) returns String
 		return match element 'element'
 			scalar(kind) gives self.typeNamed(kind)
-			maybe(kind) gives self.maybeName(kind)
+			cased(at) gives self.unionAt(at).name()
 			record(shape) gives shape.typeName()
 			tuple(first, shape, last) gives self.tupleName(first, shape: shape, last: last)
 		end 'element'
@@ -934,7 +981,7 @@ type NarrowGen
 
 	// assigned is the statement that gives a scalar part of an element by its name the value, in the value named root.
 	function assigned(h NarrowHolding, row Count, leaf Count, root String, value String) returns String
-		if h.isNumberArray() then return "{kwTry} {root}.set(narrowAt({row}), value: {value}) {kwOtherwise} panic(\"narrow\")"
+		if h.isLeafArray() then return "{kwTry} {root}.set(narrowAt({row}), value: {value}) {kwOtherwise} panic(\"narrow\")"
 		if h.holder.isArray() then return "(try {root}.get(narrowAt({row})) otherwise panic(\"narrow\")){h.leafAt(leaf).access} = {value}"
 		return "{root}{h.leafAt(leaf).access} = {value}"
 	end 'assigned'
@@ -966,6 +1013,13 @@ type NarrowGen
 			started then self.started(h)
 			matched then self.matched(h)
 			thrown then self.thrown(h)
+			passed then self.passed(h)
+			returned then self.returned(h)
+			mapped then self.mapped(h)
+			generic then self.heldInGeneric(h)
+			sent then self.sent(h)
+			refused then self.refused(h)
+			compared then self.compared(h)
 			replaced then self.replaced(h)
 			copied then self.copied(h)
 			walked then self.looped(h, way: way)
@@ -1015,7 +1069,7 @@ type NarrowGen
 
 	function kept(mutates self, mutates h NarrowHolding)
 		let t = self.target(h, way: NarrowWay.kept)
-		let keep = self.helper(NarrowHelper.kept, kind: t.part.scalarType())
+		let keep = self.helper(NarrowHelper.kept, payload: CasedPayload.number(t.part.scalarType()))
 		let value = self.converted(h, t: t)
 		self.place(h, t: t, body: ["{keep}({t.place}, from: {value})"])
 	end 'kept'
@@ -1041,7 +1095,7 @@ type NarrowGen
 	function given(mutates self, mutates h NarrowHolding, way NarrowWay, helper NarrowHelper) returns NarrowGiven
 		let t = self.target(h, way: way)
 		let kind = t.part.scalarType()
-		let called = self.helper(helper, kind: kind)
+		let called = self.helper(helper, payload: CasedPayload.number(kind))
 		let value = self.scalarDrawn(t)
 		h.set(t.row, leaf: t.leaf, held: NarrowHeld.number(value))
 		return NarrowGiven.make(t, helper: called, value: kind.written(value))
@@ -1061,10 +1115,10 @@ type NarrowGen
 
 	// closed has a closure write the part: an element of an array of numbers by its array and index.
 	function closed(mutates self, mutates h NarrowHolding)
-		let g = self.given(h, way: NarrowWay.closed, helper: NarrowHelper.setAt if h.isNumberArray() else NarrowHelper.put)
-		let arguments = "{h.name}, at: narrowAt({g.target.row}), v: {g.value}" if h.isNumberArray() else "{g.target.place}, v: {g.value}"
+		let g = self.given(h, way: NarrowWay.closed, helper: NarrowHelper.setAt if h.isLeafArray() else NarrowHelper.put)
+		let arguments = "{h.name}, at: narrowAt({g.target.row}), v: {g.value}" if h.isLeafArray() else "{g.target.place}, v: {g.value}"
 		let statement = "narrowRun({kwFunction}() {kwGives} {g.helper}({arguments}))"
-		if h.isNumberArray() 'scalar'
+		if h.isLeafArray() 'scalar'
 			h.lines.push(statement)
 			return
 		end 'scalar'
@@ -1074,7 +1128,7 @@ type NarrowGen
 	function stepped(mutates self, mutates h NarrowHolding)
 		let t = self.target(h, way: NarrowWay.stepped)
 		let kind = t.part.scalarType()
-		let next = self.helper(NarrowHelper.stepped, kind: kind)
+		let next = self.helper(NarrowHelper.stepped, payload: CasedPayload.number(kind))
 		let turns = self.rng.atLeast(1, extra: narrowTurnsMost)
 		var value = narrowHeldAt(h.rowAt(t.row), at: t.leaf).value()
 		for _ in 0 upto turns 'turns'
@@ -1095,8 +1149,8 @@ type NarrowGen
 			if (h.leafAt(leaf).part.scalarType().lowest() < 0) != signed then others.push(leaf)
 		end 'taken'
 		if others.count() == 0 then others = taken.clone()
-		let other = try others.get(self.rng.pick(others.count())) otherwise panic("fuzz: a leaf past the last")
-		let otherRow = self.pickedRow(h) if h.isNumberArray() else t.row
+		let other = self.pickedLeaf(others)
+		let otherRow = self.pickedRow(h) if h.isLeafArray() else t.row
 		let otherRead = t.reach.read(h, row: otherRow, leaf: other)
 		let left = narrowHeldAt(h.rowAt(t.row), at: t.leaf).value()
 		let right = narrowHeldAt(h.rowAt(otherRow), at: other).value()
@@ -1114,15 +1168,15 @@ type NarrowGen
 	// thrown gives a union to a function that throws it, and prints what the handler reads.
 	function thrown(mutates self, mutates h NarrowHolding)
 		let t = self.target(h, way: NarrowWay.thrown)
-		let kind = t.part.scalarType()
-		let of = self.maybeName(kind)
+		let at = t.part.unionIndex()
+		let of = self.unionAt(at).name()
 		let form = try NarrowThrow.allCases.get(self.rng.pick(NarrowThrow.allCases.count())) otherwise panic("fuzz: a throw past the last")
 		if not self.drawnThrows.contains(form) then self.drawnThrows.push(form)
-		if self.claim(form.calledOf(kind)) then self.declare(form.declared(kind, of: of))
+		if self.claim(form.calledOf(of)) then self.declare(form.declared(of, reset: self.casedWritten(at, held: self.casedHeld(at))))
 		let n = self.number()
 		let wanted = self.shownHeld(t.part, held: narrowHeldAt(h.rowAt(t.row), at: t.leaf))
-		let handler = heldToLine(wanted, shown: [printedText(braced("narrowMaybeShown_{kind.name}(e{n})"))])
-		self.place(h, t: t.unguarded(), body: block("{kwTry} {form.called(kind, read: t.read)} {kwOtherwise} (e{n}) 'k{n}'", label: "k{n}", body: handler))
+		let handler = heldToLine(wanted, shown: [printedText(braced(self.shownCall(at, e: "e{n}")))])
+		self.place(h, t: t.unguarded(), body: block("{kwTry} {form.called(of, read: t.read)} {kwOtherwise} (e{n}) 'k{n}'", label: "k{n}", body: handler))
 	end 'thrown'
 
 	// captured holds a copy of the part, or of the whole element, in a closure, writes the part and calls the closure.
@@ -1132,14 +1186,16 @@ type NarrowGen
 		let n = self.number()
 		var body = StringList.create(0)
 		var captured = "k{n}"
-		if h.holder != NarrowHolder.payload and not h.element.isScalar() and self.rng.chance(narrowWholeCapturePercent) 'whole'
+		let isUnion = t.part.form() == NarrowForm.cased
+		if h.holder != NarrowHolder.payload and not h.element.isLeaf() and self.rng.chance(narrowWholeCapturePercent) 'whole'
 			body.push("{kwLet} c{n} = {t.reach.element(h, row: t.row)}.clone()")
 			captured = "c{n}{h.leafAt(t.leaf).access}"
 		end 'whole' else 'part'
-			body.push("{kwLet} k{n} = {t.read}")
+			body.push("{kwLet} k{n} = {t.read}{".clone()" if isUnion else ""}")
 		end 'part'
+		if isUnion then captured = self.shownCall(t.part.unionIndex(), e: captured)
 		body.push("{kwLet} say{n} = {kwFunction}() {kwReturns} String {kwGives} \"{braced(captured)}\"")
-		let held = NarrowHeld.number(self.scalarDrawn(t))
+		let held = self.drawnHeld(t.part)
 		body.push(self.assignedAt(h, t: t, held: held))
 		body.append(heldToLine(before, shown: [printedText(braced("say{n}()"))]))
 		self.place(h, t: t.unguarded(), body: body)
@@ -1158,8 +1214,8 @@ type NarrowGen
 			var leaf = t.leaf
 			var row = t.row
 			if i > 0 'other'
-				leaf = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
-				if h.isNumberArray() then row = self.pickedRow(h)
+				leaf = self.pickedLeaf(taken)
+				if h.isLeafArray() then row = self.pickedRow(h)
 			end 'other'
 			let read = t.reach.read(h, row: row, leaf: leaf)
 			let part = h.leafAt(leaf).part.clone()
@@ -1177,18 +1233,6 @@ type NarrowGen
 		body.append(heldToLine(wanted.joined(separator: " "), shown: [printedText(braced("{kwAwait} p{n}"))]))
 		self.place(h, t: t.unguarded(), body: body)
 	end 'started'
-
-	function matched(mutates self, mutates h NarrowHolding)
-		let t = self.target(h, way: NarrowWay.matched)
-		let kind = t.part.scalarType()
-		let fails = self.rng.chance(narrowThrowsPercent)
-		let put = self.helper(NarrowHelper.lent if fails else NarrowHelper.put, kind: kind)
-		let value = self.scalarDrawn(t)
-		let call = "{kwTry} {put}(v, v: {kind.written(value)}, fails: {kwTrue}) {kwOtherwise} {kwIgnore}" if fails else "{put}(v, v: {kind.written(value)})"
-		if not narrowIsAbsent(narrowHeldAt(h.rowAt(t.row), at: t.leaf)) then h.set(t.row, leaf: t.leaf, held: NarrowHeld.present(value))
-		let label = "m{self.number()}"
-		self.place(h, t: t, body: block("{kwMatch} {t.place} '{label}'", label: label, body: ["some({kwMutates} v) {kwThen} {call}", "none {kwThen} {printedText("none")}"]))
-	end 'matched'
 
 	// replaced gives the whole of an element new values, or a record within it, or a union another case.
 	function replaced(mutates self, mutates h NarrowHolding)
@@ -1342,27 +1386,42 @@ type NarrowGen
 		try h.rows.set(t.row, value: before) otherwise panic("fuzz: an element past the last")
 	end 'writeCopy'
 
-	// looped lends each element of an array in a loop, which steps a number of it and may write another by its name.
+	// looped lends each element of an array in a loop, which steps a number of it or changes the payload of a union in it, and may
+	// write another part by its name.
 	function looped(mutates self, mutates h NarrowHolding, way NarrowWay)
 		let taken = self.takenLeaves(way, h: h)
-		let leaf = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
-		let kind = h.leafAt(leaf).part.scalarType()
-		let next = self.helper(NarrowHelper.stepped, kind: kind)
-		var body = ["{next}(x{h.leafAt(leaf).access})"] as StringList
-		let other = try taken.get(self.rng.pick(taken.count())) otherwise panic("fuzz: a leaf past the last")
+		let leaf = self.pickedLeaf(taken)
+		let part = h.leafAt(leaf).part.clone()
+		let n = self.number()
+		var values = NarrowValues.create(0)
+		var body = StringList.create(0)
+		if part.form() == NarrowForm.cased 'union'
+			if self.claim("casedSkip") then self.declare(block("{kwFunction} casedSkip()", label: "casedSkip", body: [kwReturn.clone()]))
+			// The loop may be a parallel one, which prints nothing.
+			let arms = self.casedChange(part.unionIndex(), bareArm: "casedSkip()", values: values)
+			body.append(labelled("{kwMatch} x{h.leafAt(leaf).access}", label: "m{n}", body: arms))
+		end 'union' else 'number'
+			let next = self.helper(NarrowHelper.stepped, payload: CasedPayload.number(part.scalarType()))
+			body.push("{next}(x{h.leafAt(leaf).access})")
+		end 'number'
+		let other = self.pickedLeaf(taken)
 		var assigns = false
-		var value = 0 as NarrowValue
+		var written = NarrowHeld.number(0)
 		if other != leaf and self.rng.chance(narrowSecondWritePercent) 'assigns'
-			let part = h.leafAt(other).part.scalarType()
-			value = narrowDrawn(self.rng, kind: part)
+			let second = h.leafAt(other).part.clone()
+			written = self.drawnHeld(second)
 			assigns = true
-			body.push("x{h.leafAt(other).access} = {part.written(value)}")
+			body.push("x{h.leafAt(other).access} = {self.written(second, held: written)}")
 		end 'assigns'
 		for row in 0 upto h.rows.count() 'rows'
-			h.set(row, leaf: leaf, held: NarrowHeld.number(kind.stepped(narrowHeldAt(h.rowAt(row), at: leaf).value())))
-			if assigns then h.set(row, leaf: other, held: NarrowHeld.number(value))
+			let held = narrowHeldAt(h.rowAt(row), at: leaf).clone()
+			if part.form() == NarrowForm.cased 'union'
+				h.set(row, leaf: leaf, held: self.changed(part.unionIndex(), held: held, values: values))
+			end 'union' else 'number'
+				h.set(row, leaf: leaf, held: NarrowHeld.number(part.scalarType().stepped(held.value())))
+			end 'number'
+			if assigns then h.set(row, leaf: other, held: written.clone())
 		end 'rows'
-		let n = self.number()
 		let header = "{kwFor} {kwMutates} x {kwIn} {h.name}" if way == NarrowWay.walked else "{kwParallel} x {kwIn} {h.name}"
 		h.lines.append(labelled(header, label: "w{n}", body: body))
 	end 'looped'
@@ -1371,11 +1430,34 @@ type NarrowGen
 	function holding(mutates self, holder NarrowHolder, consumes element NarrowElement)
 		var h = self.held(holder, element: element)
 		self.check(h)
-		for _ in 0 upto self.rng.atLeast(narrowStepsLeast, extra: narrowStepsExtra) 'steps'
-			self.step(h)
-		end 'steps'
+		if holder == NarrowHolder.cased 'tour'
+			self.everyStep(h)
+		end 'tour' else 'dealt'
+			for _ in 0 upto self.rng.atLeast(narrowStepsLeast, extra: narrowStepsExtra) 'steps'
+				self.step(h)
+			end 'steps'
+		end 'dealt'
+		if h.holder.isArray() and h.element.isLeaf() and not h.element.isScalar() then self.copiedAndSwapped(h)
 		self.finished(h)
 	end 'holding'
+
+	// copiedAndSwapped writes a copy of an array of unions and swaps two of its elements, which every such array does whatever
+	// its dealt steps are.
+	function copiedAndSwapped(mutates self, mutates h NarrowHolding)
+		self.writeCopy(h, number: self.number())
+		self.check(h)
+		let i = self.pickedRow(h)
+		let j = self.pickedRow(h)
+		self.swapElements(h, i: i, j: j)
+		self.check(h)
+	end 'copiedAndSwapped'
+
+	// everyStep takes each step that the holder can, once, in the order the ways are dealt in.
+	function everyStep(mutates self, mutates h NarrowHolding)
+		for way in self.ways.clone() 'ways'
+			if way.appliesTo(h.holder, element: h.element) and self.takenLeaves(way, h: h).count() > 0 then self.stepBy(h, way: way)
+		end 'ways'
+	end 'everyStep'
 
 	// constantArray holds a constant array of the element: its clone is written in place first, and then as any holder is.
 	function constantArray(mutates self, consumes element NarrowElement)
@@ -1428,6 +1510,24 @@ type NarrowGen
 		return NarrowElement.tuple(self.drawnType(NarrowUse.any), shape: shape, last: self.drawnType(NarrowUse.any))
 	end 'tupleElement'
 
+	// unionHolders holds a union of each shape of casedTour and of one more in a variable, and unions in arrays.
+	function unionHolders(mutates self)
+		var last = CasedShape.many
+		if not self.rng.chance(casedManyPercent) then last = CasedShape.single if self.rng.chance(50) else CasedShape.optional
+		var shapes = casedTour()
+		shapes.push(last)
+		var drawn = project.CountList.create(0)
+		for shape in shapes 'variables'
+			let at = self.drawnUnion(shape)
+			drawn.push(at)
+			self.holding(NarrowHolder.cased, element: NarrowElement.cased(at))
+		end 'variables'
+		for holder in [NarrowHolder.several, NarrowHolder.scalars, NarrowHolder.table] 'arrays'
+			let at = try drawn.get(self.rng.pick(drawn.count())) otherwise panic("fuzz: a union past the last")
+			self.holding(holder, element: NarrowElement.cased(at))
+		end 'arrays'
+	end 'unionHolders'
+
 	// draw makes the holders of the program, each shape of a record held no more than once but in the constant arrays.
 	function draw(mutates self)
 		for at in self.rng.shuffled(NarrowWay.allCases.count()) 'ways'
@@ -1459,9 +1559,7 @@ type NarrowGen
 			self.holding(NarrowHolder.scalars, element: self.scalarElement())
 		end 'scalars'
 		self.holding(NarrowHolder.payload, element: self.scalarElement())
-		for _ in 0 upto narrowOptionals 'optionals'
-			self.holding(NarrowHolder.optional, element: NarrowElement.maybe(self.drawnType(NarrowUse.any)))
-		end 'optionals'
+		self.unionHolders()
 		self.constantArray(self.numberElement(NarrowWidth.one))
 		self.constantArray(self.numberElement(NarrowWidth.two))
 		self.constantArray(self.numberElement(NarrowWidth.four))
@@ -1524,7 +1622,7 @@ type NarrowGen
 			number(kind) gives self.typeNamed(kind)
 			text gives "String"
 			listed(kind) gives self.arrayOfType(kind)
-			maybe(kind) gives self.maybeName(kind)
+			cased(at) gives self.unionAt(at).name()
 			record(inner) gives inner.typeName()
 		end 'part'
 	end 'fieldTypeName'
@@ -1541,7 +1639,7 @@ type NarrowGen
 		for (i, part) in parts.enumerated() 'parts'
 			var show = "f{i}"
 			if part.form() == NarrowForm.listed then show = "f{i}.joined(separator: \".\")"
-			if part.form() == NarrowForm.maybe then show = "narrowMaybeShown_{part.scalarType().name}(f{i})"
+			if part.form() == NarrowForm.cased then show = self.shownCall(part.unionIndex(), e: "f{i}")
 			if part.form() == NarrowForm.record then show = "f{i}.shown()"
 			let of = self.fieldTypeName(part)
 			members.push("{kwExport} {kwVar} f{i} {kwAs} {of}")
@@ -1564,16 +1662,6 @@ type NarrowGen
 		return out
 	end 'recordDeclared'
 end 'NarrowGen'
-
-function narrowIsAbsent(held NarrowHeld) returns bool
-	return match held 'held'
-		number(_) gives false
-		text(_) gives false
-		items(_) gives false
-		absent gives true
-		present(_) gives false
-	end 'held'
-end 'narrowIsAbsent'
 
 // carryBindings are the names of the payload of a holder's union, and of what a match binds of it.
 function carryBindings() returns StringList

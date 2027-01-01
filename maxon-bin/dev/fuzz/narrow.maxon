@@ -232,7 +232,7 @@ enum NarrowShape
 	mixed
 	texted
 	listed
-	optional
+	cased
 	nesting
 
 	function typeName() returns String
@@ -247,7 +247,7 @@ enum NarrowShape
 			mixed gives "NarrowMixed"
 			texted gives "NarrowTexted"
 			listed gives "NarrowListed"
-			optional gives "NarrowOptional"
+			cased gives "NarrowCased"
 			nesting gives "NarrowNesting"
 		end 'shape'
 	end 'typeName'
@@ -260,7 +260,7 @@ enum NarrowForm
 	number
 	text
 	listed
-	maybe
+	cased
 	record
 end 'NarrowForm'
 
@@ -269,7 +269,8 @@ union NarrowPart
 	number(type NarrowType)
 	text
 	listed(type NarrowType)
-	maybe(type NarrowType)
+	// a union of the program's, by where it stands among them
+	cased(at Count)
 	record(shape NarrowShape)
 
 	function form() returns NarrowForm
@@ -277,7 +278,7 @@ union NarrowPart
 			number(_) gives NarrowForm.number
 			text gives NarrowForm.text
 			listed(_) gives NarrowForm.listed
-			maybe(_) gives NarrowForm.maybe
+			cased(_) gives NarrowForm.cased
 			record(_) gives NarrowForm.record
 		end 'part'
 	end 'form'
@@ -286,6 +287,11 @@ union NarrowPart
 	function isScalar() returns bool
 		return self.form() == NarrowForm.number
 	end 'isScalar'
+
+	// isLeaf is whether the part is a value that no step reaches into but through a match: a number, a bool or a union.
+	function isLeaf() returns bool
+		return self.isScalar() or self.form() == NarrowForm.cased
+	end 'isLeaf'
 
 	// isInteger is whether it is a whole number of an integer type.
 	function isInteger() returns bool
@@ -297,13 +303,13 @@ union NarrowPart
 		return self.isScalar() and self.scalarType().converts()
 	end 'isConverted'
 
-	// scalarType is the type of a part that isScalar, or of what a union or an array of the part holds.
+	// scalarType is the type of a part that isScalar, or of what an array of the part holds.
 	function scalarType() returns NarrowType
 		return match self 'part'
 			number(kind) gives kind
 			text panic("fuzz: a part with no type of a number")
 			listed(kind) gives kind
-			maybe(kind) gives kind
+			cased(_) panic("fuzz: a part with no type of a number")
 			record(_) panic("fuzz: a part with no type of a number")
 		end 'part'
 	end 'scalarType'
@@ -313,31 +319,52 @@ union NarrowPart
 			number(_) panic("fuzz: a part that is no record")
 			text panic("fuzz: a part that is no record")
 			listed(_) panic("fuzz: a part that is no record")
-			maybe(_) panic("fuzz: a part that is no record")
+			cased(_) panic("fuzz: a part that is no record")
 			record(shape) gives shape
 		end 'part'
 	end 'shape'
+
+	function unionIndex() returns Count
+		return match self 'part'
+			number or
+			text or
+			listed or
+			record gives panic("fuzz: a part that is no union")
+			cased(at) gives at
+		end 'part'
+	end 'unionIndex'
 end 'NarrowPart'
 
 typealias NarrowParts = Array with NarrowPart
 
-// NarrowHeld is the value of a leaf.
+// NarrowHeld is the value of a leaf: that of a union is the place of its case, with the payload where that carries one.
 union NarrowHeld
 	number(value NarrowValue)
 	text(value String)
 	items(values NarrowValues)
-	absent
-	present(value NarrowValue)
+	bare(slot Count)
+	carried(slot Count, value NarrowValue)
 
 	function value() returns NarrowValue
 		return match self 'held'
 			number(value) gives value
 			text(_) panic("fuzz: a leaf with no number")
 			items(_) panic("fuzz: a leaf with no number")
-			absent panic("fuzz: a leaf with no number")
-			present(value) gives value
+			bare(_) panic("fuzz: a leaf with no number")
+			carried(_, value) gives value
 		end 'held'
 	end 'value'
+
+	// slot is the place of the case that the value of a union is of.
+	function slot() returns Count
+		return match self 'held'
+			number or
+			text or
+			items gives panic("fuzz: a leaf with no union")
+			bare(slot) gives slot
+			carried(slot, _) gives slot
+		end 'held'
+	end 'slot'
 
 	// values are what the array of a leaf holds.
 	function values() returns NarrowValues
@@ -345,8 +372,8 @@ union NarrowHeld
 			number(_) panic("fuzz: a leaf with no array")
 			text(_) panic("fuzz: a leaf with no array")
 			items(values) gives values.clone()
-			absent panic("fuzz: a leaf with no array")
-			present(_) panic("fuzz: a leaf with no array")
+			bare(_) panic("fuzz: a leaf with no array")
+			carried(_, _) panic("fuzz: a leaf with no array")
 		end 'held'
 	end 'values'
 end 'NarrowHeld'
@@ -390,18 +417,18 @@ end 'NarrowRecord'
 
 typealias NarrowRecords = Array with NarrowRecord
 
-// NarrowElement is the type of a value that a holder keeps: a number, a union of a number and an empty case, a record, or a tuple of a
-// record between two numbers.
+// NarrowElement is the type of a value that a holder keeps: a number, a union of the program's, a record, or a tuple of a record
+// between two numbers.
 union NarrowElement
 	scalar(kind NarrowType)
-	maybe(kind NarrowType)
+	cased(at Count)
 	record(shape NarrowShape)
 	tuple(first NarrowType, shape NarrowShape, last NarrowType)
 
 	function typeName() returns String
 		return match self 'element'
 			scalar(kind) gives kind.typeName()
-			maybe(kind) gives "{kind.typeName()} or none"
+			cased(at) gives "union {at}"
 			record(shape) gives shape.typeName()
 			tuple(first, shape, last) gives "({first.typeName()}, {shape.typeName()}, {last.typeName()})"
 		end 'element'
@@ -410,17 +437,27 @@ union NarrowElement
 	function isScalar() returns bool
 		return match self 'element'
 			scalar(_) gives true
-			maybe(_) gives false
+			cased(_) gives false
 			record(_) gives false
 			tuple(_, _, _) gives false
 		end 'element'
 	end 'isScalar'
 
+	// isLeaf is whether the element is its own only leaf, a number or a union.
+	function isLeaf() returns bool
+		return match self 'element'
+			scalar(_) gives true
+			cased(_) gives true
+			record(_) gives false
+			tuple(_, _, _) gives false
+		end 'element'
+	end 'isLeaf'
+
 	// holdsRecord is whether the element is a record or holds one, which a step replaces whole.
 	function holdsRecord() returns bool
 		return match self 'element'
 			scalar(_) gives false
-			maybe(_) gives false
+			cased(_) gives false
 			record(_) gives true
 			tuple(_, _, _) gives true
 		end 'element'
@@ -430,7 +467,7 @@ union NarrowElement
 	function shape() returns NarrowShape
 		return match self 'element'
 			scalar(_) panic("fuzz: a number holds no record")
-			maybe(_) panic("fuzz: a union of a number holds no record")
+			cased(_) panic("fuzz: a union holds no record")
 			record(shape) gives shape
 			tuple(_, shape, _) gives shape
 		end 'element'
@@ -440,15 +477,15 @@ union NarrowElement
 	function within() returns String
 		return match self 'element'
 			scalar(_) panic("fuzz: a number holds no record")
-			maybe(_) panic("fuzz: a union of a number holds no record")
+			cased(_) panic("fuzz: a union holds no record")
 			record(_) gives ""
 			tuple(_, _, _) gives ".1"
 		end 'element'
 	end 'within'
 end 'NarrowElement'
 
-// NarrowThrow is what a function that throws a union of nothing and a number throws it as: each is another instruction's
-// value to the compiler, which has to know of it that it owns nothing where the throw takes none of it.
+// NarrowThrow is what a function that throws a union throws it as: each is another instruction's value to the compiler, which
+// has to know of it that it owns nothing where the throw takes none of it.
 enum NarrowThrow
 	// a clone of its parameter
 	cloned
@@ -463,26 +500,27 @@ enum NarrowThrow
 	// a clone of an element of an array
 	element
 
-	function calledOf(kind NarrowType) returns String
-		return "narrowThrow{self.name}_{kind.name}"
+	function calledOf(of String) returns String
+		return "narrowThrow{self.name}_{of}"
 	end 'calledOf'
 
 	// called is the call of the function on the union that read gives.
-	function called(kind NarrowType, read String) returns String
+	function called(of String, read String) returns String
 		let given = "{read}.clone()" if self == NarrowThrow.consumed else read.clone()
-		return "{self.calledOf(kind)}({given})"
+		return "{self.calledOf(of)}({given})"
 	end 'called'
 
-	// declared is the function, and the one it calls where it calls one, that throw a value of the union named of.
-	function declared(kind NarrowType, of String) returns StringList
-		let name = self.calledOf(kind)
+	// declared is the function, and the one it calls where it calls one, that throw a value of the union named of, into whose
+	// place an exchange puts reset.
+	function declared(of String, reset String) returns StringList
+		let name = self.calledOf(of)
 		let header = "{kwFunction} {name}({"{kwConsumes} " if self == NarrowThrow.consumed else ""}held {of}) {kwThrows} {of}"
 		var body = match self 'thrown'
 			cloned gives ["{kwThrow} held.clone()"] as StringList
 			local gives ["{kwLet} made = held.clone()", "{kwThrow} made"] as StringList
 			consumed gives ["{kwThrow} held"] as StringList
 			returned gives ["{kwThrow} {name}Same(held)"] as StringList
-			exchanged gives ["{kwVar} made = held.clone()", "{kwThrow} exchange(made, value: {of}.none)"] as StringList
+			exchanged gives ["{kwVar} made = held.clone()", "{kwThrow} exchange(made, value: {reset})"] as StringList
 			element gives ["{kwLet} made = [held.clone()]"] as StringList
 		end 'thrown'
 		if self == NarrowThrow.element then body.append(block("{kwFor} one {kwIn} made 'each'", label: "each", body: ["{kwThrow} one.clone()"]))
@@ -497,7 +535,8 @@ end 'NarrowThrow'
 
 typealias NarrowThrows = Array with NarrowThrow
 
-// NarrowHelper is a function over the places of one type, which a program declares where it calls it.
+// NarrowHelper is a function over the places of one type, which a program declares where it calls it. A type that is no number
+// of the program's has none that steps.
 enum NarrowHelper
 	put
 	stepped
@@ -506,17 +545,17 @@ enum NarrowHelper
 	late
 	setAt
 
-	function calledOf(kind NarrowType) returns String
-		return "narrow{self.name}_{kind.name}"
+	function calledOf(payload CasedPayload) returns String
+		return "narrow{self.name}_{payload.key()}"
 	end 'calledOf'
 
 	// declared is the function over the places of the type, whose arrays the program names rows.
-	function declared(kind NarrowType, rows String) returns StringList
-		let name = self.calledOf(kind)
-		let of = kind.typeName()
+	function declared(payload CasedPayload, rows String) returns StringList
+		let name = self.calledOf(payload)
+		let of = payload.typeName()
 		return match self 'helper'
 			put gives block("{kwFunction} {name}({kwMutates} x {of}, v {of})", label: name, body: ["x = v"])
-			stepped gives block("{kwFunction} {name}({kwMutates} x {of})", label: name, body: [narrowStepStatement(kind)])
+			stepped gives block("{kwFunction} {name}({kwMutates} x {of})", label: name, body: [narrowStepStatement(payload.narrowKind())])
 			kept gives block("{kwFunction} {name}({kwMutates} into {of}, from NarrowWhole)", label: name, body: narrowKeptBody(of))
 			lent gives block("{kwFunction} {name}({kwMutates} x {of}, v {of}, fails bool) {kwThrows} NarrowFault", label: name, body: ["x = v", "{kwIf} fails {kwThen} {kwThrow} NarrowFault.late"])
 			late gives block("{kwFunction} {name}({kwMutates} x {of}, v {of})", label: name, body: ["Scheduler.yield()", "x = v", "Scheduler.yield()"])

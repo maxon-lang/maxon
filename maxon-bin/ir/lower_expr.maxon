@@ -2009,37 +2009,69 @@ function requireCopyable(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	throw UncopyableCopy.copies(fn, typeName: ast.typeName(ms.types, reads: p.types, t: ty))
 end 'requireCopyable'
 
-// unionWord is a value of the union t that is held in no box (ast.UnionForm): the case's index, or the payload of the case
-// that carries one, or the niche for the case that does not.
+// unionWord is a value of the union t that is held in no box (ast.UnionForm), of the case caseIndex, whose payload, where
+// it carries one, is the expression in values.
 function unionWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
-	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
-		unionCases gives konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
-		unionNiche gives nicheCaseWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
-		unionNull or
-		unionString or
-		unionPair gives ownedCaseValue(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
-		unionBoxed gives panic("ir: a boxed union is no word")
-		unionTagged gives taggedCaseWord(l, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
-	end 'form'
+	var payloads = RegList.create(0)
+	if values.count() > 0 'payload'
+		let e = values.get(0)
+		let payload = match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+			unionNiche or
+			unionPair gives exprIn(l, p: p, ms: ms, e: e)
+			unionNull or
+			unionString or
+			unionTagged gives takenPayload(l, p: p, ms: ms, t: t, e: e)
+			unionCases gives panic("ir: a case with a payload of a union whose cases carry none")
+			unionBoxed gives panic("ir: a boxed union is no word")
+		end 'form'
+		payloads.push(payload)
+	end 'payload'
+	return caseValueOf(l, p: p, ms: ms, t: t, caseIndex: caseIndex, payloads: payloads)
 end 'unionWord'
 
-// ownedCaseValue is a value of the union t of two cases held in a managed word, a String's words or a pair: of the case that
-// carries its payload, the payload or the pair of it, and of the other, its empty case (emptyCaseValue).
-function ownedCaseValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
-	if caseIndex != payloadCase(ms.types, reads: p.types, t: t) then return emptyCaseValue(l, p: p, ms: ms, t: t)
-	if ast.unionForm(ms.types, reads: p.types, t: t) != ast.UnionForm.unionPair then return takenPayload(l, p: p, ms: ms, t: t, values: values)
-	let number = exprIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"))
-	return pairValue(l, number: number, caseIndex: caseIndex)
-end 'ownedCaseValue'
+// caseValueOf is the value of the case caseIndex of the union t, of the payloads in payloads, each held as a payload is: the
+// one way that a case's value is made from registers, however the union is held. It takes over what the payloads own.
+function caseValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, payloads RegList) returns Reg
+	let carries = payloads.count() > 0
+	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
+		unionCases gives konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
+		unionNiche gives carriedWord(l, p: p, ms: ms, t: t, payload: onlyPayload(payloads)) if carries else konst(l, value: emptyMarker(p, tt: ms.types, t: t))
+		unionNull or
+		unionString gives onlyPayload(payloads) if carries else emptyCaseValue(l, p: p, ms: ms, t: t)
+		unionPair gives pairCaseValue(l, caseIndex: caseIndex, payloads: payloads)
+		unionTagged gives taggedCaseValue(l, caseIndex: caseIndex, payloads: payloads)
+		unionBoxed gives boxedCaseValue(l, p: p, ms: ms, t: t, caseIndex: caseIndex, payloads: payloads)
+	end 'form'
+end 'caseValueOf'
 
-function emptyPair(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Reg
-	let zero = konst(l, value: 0 as Word)
-	return pairValue(l, number: zero, caseIndex: emptyCase(ms.types, reads: p.types, t: t))
-end 'emptyPair'
+function pairCaseValue(mutates l Lowerer, caseIndex Count, payloads RegList) returns Reg
+	let number = onlyPayload(payloads) if payloads.count() > 0 else konst(l, value: 0 as Word)
+	return pairValue(l, number: number, caseIndex: caseIndex)
+end 'pairCaseValue'
+
+function taggedCaseValue(mutates l Lowerer, caseIndex Count, payloads RegList) returns Reg
+	let payload = onlyPayload(payloads) if payloads.count() > 0 else konst(l, value: 0 as Word, kind: IrKind.kindManaged)
+	return taggedWord(l, payload: payload, key: ast.taggedKeyOf(caseIndex))
+end 'taggedCaseValue'
+
+function onlyPayload(payloads RegList) returns Reg
+	if payloads.count() != 1 then panic("ir: a case of a union held in no box of its own that carries {payloads.count()} values")
+	return payloads.get(0)
+end 'onlyPayload'
+
+// boxedCaseValue is a new box of the case caseIndex of the union t that holds the payloads, which it takes over.
+function boxedCaseValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, payloads RegList) returns Reg
+	let box = caseBox(l, p: p, ms: ms, t: t, caseIndex: caseIndex)
+	let layout = ast.emittedContents(p, tt: ms.types, t: t)
+	for (i, payload) in payloads.enumerated() 'payloads'
+		fillPayload(l, p: p, ms: ms, box: box, owner: t, layout: layout, caseIndex: caseIndex, index: i as Count, v: payload, borrow: false)
+	end 'payloads'
+	return box
+end 'boxedCaseValue'
 
 // pairValue is a value of a union held as a number and its case's word (ast.UnionForm.unionPair).
 function pairValue(mutates l Lowerer, number Reg, caseIndex Count) returns Reg
-	let word = konst(l, value: pairWord(caseIndex))
+	let word = konst(l, value: try pairCaseWord(caseIndex) as Word otherwise panic("ir: a case past a word"))
 	let d = newReg(l, kind: IrKind.kindString)
 	emit(l, i: newStrMake(d, bytes: number, word: word))
 	return d
@@ -2058,35 +2090,26 @@ function pairWordOf(mutates l Lowerer, v Reg) returns Reg
 	return word
 end 'pairWordOf'
 
-function pairWord(caseIndex Count) returns Word
-	return try pairCaseWord(caseIndex) as Word otherwise panic("ir: a case past a word")
-end 'pairWord'
+// pairPayload is the payload of the case caseIndex of v, a value of the union t held as a number and its case's word, read
+// as a register of kind. A call that a payload is lent to writes the payload's own bytes alone, at the start of the pair, so
+// a payload under a word is extended from them.
+function pairPayload(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count, kind IrKind) returns Reg
+	let number = pairNumberOf(l, v: v, kind: kind)
+	let payload = nichePayload(ms.types, reads: p.types, owner: t, caseIndex: caseIndex)
+	let access = accessOf(p, tt: ms.types, t: payload, holding: heldAs(p, ms: ms, t: payload), within: ast.noType)
+	if not movesUnderWord(access) then return number
+	if not accessSigned(access) then return binConst(l, op: BinOp.binAnd, a: number, value: wordOfBits(movedMask(access) as Count), unsigned: true)
+	return signedField(l, v: number, low: 0, bits: try accessBytes(access) * bitsOfByte otherwise panic("ir: a payload past a word"))
+end 'pairPayload'
 
-// pairEmptyWord is the word of the case without a payload of the union t held as a number and its case's word.
-function pairEmptyWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Word
-	return pairWord(emptyCase(ms.types, reads: p.types, t: t))
-end 'pairEmptyWord'
-
-// takenPayload is the one payload of a new value of the union t held in no box of its own, which the value takes over from
+// takenPayload is the payload e of a new value of the union t held in no box of its own, which the value takes over from
 // whatever would have dropped it.
-function takenPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values ExprRefList) returns Reg
+function takenPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, e ExprRef) returns Reg
 	let mark = l.pending.count()
-	let v = heldIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"), holder: t)
+	let v = heldIn(l, p: p, ms: ms, e: e, holder: t)
 	popPending(l, n: mark)
 	return v
 end 'takenPayload'
-
-// taggedCaseWord is a value of the union t held as a tagged word: the key of the case, added to the address of the payload's
-// box where the case carries one.
-function taggedCaseWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
-	let key = ast.taggedKeyOf(caseIndex)
-	if values.count() > 0 'payload'
-		let payload = takenPayload(l, p: p, ms: ms, t: t, values: values)
-		return taggedWord(l, payload: payload, key: key)
-	end 'payload'
-	let none = konst(l, value: 0 as Word, kind: IrKind.kindManaged)
-	return taggedWord(l, payload: none, key: key)
-end 'taggedCaseWord'
 
 // taggedWord is the tagged word of the case whose key is key, which takes over the box payload, 0 for a case that carries
 // none.
@@ -2104,18 +2127,18 @@ function untaggedPayload(mutates l Lowerer, word Reg, caseIndex Count) returns R
 	return payload
 end 'untaggedPayload'
 
-// emptyCaseValue is the case without a payload of the union t of two cases held in a managed word, a String's words or a
-// pair: the null form's 0, the String niche or the number 0 with that case's word, which owns nothing.
+// emptyCaseValue is the case without a payload of the union t of two cases held in a managed word or a String's words: the
+// null form's 0 or the String niche, which owns nothing.
 function emptyCaseValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Reg
 	let form = ast.unionForm(ms.types, reads: p.types, t: t)
 	match form 'form'
 		unionNull or
 		unionString then break
-		unionPair then return emptyPair(l, p: p, ms: ms, t: t)
 		unionBoxed or
 		unionCases or
 		unionNiche or
-		unionTagged panic("ir: a union not held in a managed word, a String's words or a pair")
+		unionPair or
+		unionTagged panic("ir: a union not held in a managed word or a String's words")
 	end 'form'
 	let d = newFormReg(l, form: formOfType(p, ms: ms, t: t))
 	if form == ast.UnionForm.unionNull 'null'
@@ -2125,12 +2148,6 @@ function emptyCaseValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t 
 	end 'niche'
 	return d
 end 'emptyCaseValue'
-
-function nicheCaseWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
-	if caseIndex != payloadCase(ms.types, reads: p.types, t: t) then return konst(l, value: emptyMarker(p, tt: ms.types, t: t))
-	let payload = exprIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"))
-	return carriedWord(l, p: p, ms: ms, t: t, payload: payload)
-end 'nicheCaseWord'
 
 // carriedWord is the union t of the payload payload, held as its payload's number: the payload itself, or the image that a register holds of
 // it with its case index (ast.CaseImage), of which carriedPayload is the payload again.
@@ -2146,11 +2163,16 @@ end 'carriedWord'
 function carriedPayload(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, word Reg) returns Reg
 	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) otherwise return word
 	if not image.signed then return binConst(l, op: BinOp.binShr, a: word, value: payloadBits(image.shift), unsigned: true)
-	let past = try wordBits - payloadBits(image.shift) - payloadBits(image.bits) otherwise panic("ir: a payload past a word")
-	let spare = try wordBits - payloadBits(image.bits) otherwise panic("ir: a payload past a word")
-	let high = binConst(l, op: BinOp.binShl, a: word, value: past, unsigned: true)
-	return binConst(l, op: BinOp.binShr, a: high, value: spare, unsigned: false)
+	return signedField(l, v: word, low: image.shift, bits: image.bits)
 end 'carriedPayload'
+
+// signedField is the signed number that the bits bits of v from bit low up are, whatever v holds above them and below.
+function signedField(mutates l Lowerer, v Reg, low Count, bits Count) returns Reg
+	let past = try wordBits - payloadBits(low) - payloadBits(bits) otherwise panic("ir: a payload past a word")
+	let spare = try wordBits - payloadBits(bits) otherwise panic("ir: a payload past a word")
+	let high = binConst(l, op: BinOp.binShl, a: v, value: past, unsigned: true)
+	return binConst(l, op: BinOp.binShr, a: high, value: spare, unsigned: false)
+end 'signedField'
 
 function payloadBits(bits Count) returns Word
 	return try bits as Word otherwise panic("ir: a payload past a word")
@@ -2189,7 +2211,7 @@ function unionPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		unionNiche or
 		unionNull or
 		unionString then return carriedPayload(l, p: p, ms: ms, t: applied, word: v)
-		unionPair then return pairNumberOf(l, v: v, kind: kind)
+		unionPair then return pairPayload(l, p: p, ms: ms, t: applied, v: v, caseIndex: caseIndex, kind: kind)
 		unionTagged then return untaggedPayload(l, word: v, caseIndex: caseIndex)
 		unionBoxed then break
 		unionCases panic("ir: a payload of a union whose cases carry none")

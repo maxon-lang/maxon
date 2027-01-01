@@ -44,7 +44,7 @@ that capture something, each stepped by one atomic add.
 - **A record of words**, whose every field is a scalar or such a record and which has no destructor, is held in place:
   as a local, a parameter, a result, a field or an array element it allocates nothing.
 - **Other records, collections and unions held in a box** live in a heap box that their one owner frees. A union
-  held as one word, or as its number or `String` ([Representation](/docs/language/enums-unions/#representation)), has no box of its own: its owner
+  held as one word, as numbers or as a `String` ([Representation](/docs/language/enums-unions/#representation)), has no box of its own: its owner
   frees what it holds on the heap.
 - **An array a function only reads and writes**, and lends no further than calls that leave it where it is, lives in
   the function's frame and allocates nothing.

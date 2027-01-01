@@ -59,12 +59,13 @@ type ValuePlaces
 	var stFixed as project.CountList
 	var piecesOf as table.Csr
 	var pieceSpot as project.CountList
-	// The pairs of a described value and the number of a value of the debug list that it is (ReachFlow.numberOf); and by block
-	// the numbers of those with a place at its start that is no slot's.
+	// The pairs of a described value and the number of a value of the debug list that it is (ReachFlow.numberOf); by the
+	// place of the first pair of each described value, the pairs (ReachFlow) of the numbers it is; and by block the pairs of
+	// the numbers with a place at its start that is no slot's. A register may be many numbers of the list, as the payload
+	// word that each arm of a match reads of one value is, so a block's are a set, which a piece adds to whole.
 	var namedKeys as project.CountList
-	var locatedBlock as project.CountList
-	var locatedValue as project.CountList
-	var located as table.Csr
+	var namedPairs as project.CountList
+	var located as project.CountList
 	var keys as project.CountList
 	var targets as project.CountList
 	var order as project.CountList
@@ -72,7 +73,7 @@ type ValuePlaces
 	var tally as project.CountList
 
 	static function new() returns ValuePlaces
-		return ValuePlaces{rootOf: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), familyOf: project.CountList.create(0), reloadsByRoot: table.Csr.new(), holdingsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), slots: SlotFlow.new(), outStamp: project.CountList.create(0), liveWalk: LiveWalk.new(), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), mark: 0, roots: project.CountList.create(0), rootKey: project.CountList.create(0), described: project.CountList.create(0), heldRoot: project.CountList.create(0), heldHolding: project.CountList.create(0), heldRank: project.CountList.create(0), heldOf: table.Csr.new(), ranks: 0, rankRoom: 0, stRoot: project.CountList.create(0), stRank: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), piecesOf: table.Csr.new(), pieceSpot: project.CountList.create(0), namedKeys: project.CountList.create(0), locatedBlock: project.CountList.create(0), locatedValue: project.CountList.create(0), located: table.Csr.new(), keys: project.CountList.create(0), targets: project.CountList.create(0), order: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+		return ValuePlaces{rootOf: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), familyOf: project.CountList.create(0), reloadsByRoot: table.Csr.new(), holdingsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), slots: SlotFlow.new(), outStamp: project.CountList.create(0), liveWalk: LiveWalk.new(), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), mark: 0, roots: project.CountList.create(0), rootKey: project.CountList.create(0), described: project.CountList.create(0), heldRoot: project.CountList.create(0), heldHolding: project.CountList.create(0), heldRank: project.CountList.create(0), heldOf: table.Csr.new(), ranks: 0, rankRoom: 0, stRoot: project.CountList.create(0), stRank: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), piecesOf: table.Csr.new(), pieceSpot: project.CountList.create(0), namedKeys: project.CountList.create(0), namedPairs: project.CountList.create(0), located: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), order: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
 	end 'new'
 
 	// findFamilies finds the value each spill slot holds, the value each reload reloads, the brackets and the copies.
@@ -326,7 +327,7 @@ type ValuePlaces
 	end 'stage'
 
 	// nameValues lists which described value each value of the debug list that has pairs in reach is.
-	function nameValues(mutates self, named MNamedList, s Spiller, c Colourer, reach ReachFlow)
+	function nameValues(mutates self, named MNamedList, fn MirFunction, s Spiller, c Colourer, reach ReachFlow, mutates pool SharedSets)
 		namedKeys.clear()
 		for entry in named 'named'
 			let v = noValue if entry.reg == noMReg else reach.numberOf(entry.value)
@@ -334,22 +335,29 @@ type ValuePlaces
 			if root != noValue then namedKeys.push(table.pairKey(root, value: v))
 		end 'named'
 		sortOnce(namedKeys, scratch: scratch)
-		locatedBlock.clear()
-		locatedValue.clear()
+		table.resetCounts(namedPairs, n: namedKeys.count())
+		table.resetCounts(located, n: fn.blocks.count())
 		for i in 0 upto stRoot.count() 'pieces'
 			let root = table.itemAt(stRoot, at: i)
-			for x in firstOfPair(namedKeys, first: root) upto firstOfPair(namedKeys, first: table.successor(root)) 'values'
-				self.locate(c, b: table.itemAt(stBlock, at: i), lo: table.itemAt(stLo, at: i), v: table.pairValue(table.itemAt(namedKeys, at: x)))
-			end 'values'
+			let first = firstOfPair(namedKeys, first: root)
+			let past = firstOfPair(namedKeys, first: table.successor(root))
+			if first == past then continue 'pieces'
+			var pairs = table.itemAt(namedPairs, at: first)
+			if pairs == emptySet 'unread'
+				for x in first upto past 'numbers'
+					pairs = withRow(pool, set: pairs, firsts: reach.pairFirst, row: table.pairValue(table.itemAt(namedKeys, at: x)))
+				end 'numbers'
+				table.setItemAt(namedPairs, at: first, value: pairs)
+			end 'unread'
+			self.locate(c, b: table.itemAt(stBlock, at: i), lo: table.itemAt(stLo, at: i), pairs: pairs, pool: pool)
 		end 'pieces'
 	end 'nameValues'
 
-	// locate notes that the value of the debug list numbered v has a piece in block b from lo, which gives it a place at b's
-	// start when lo is there.
-	function locate(mutates self, c Colourer, b Count, lo Count, v Count)
+	// locate notes that the values of the debug list whose pairs are pairs have a piece in block b from lo, which gives them a
+	// place at b's start when lo is there.
+	function locate(mutates self, c Colourer, b Count, lo Count, pairs Count, mutates pool SharedSets)
 		if lo > c.origBlockAt(b).first then return
-		locatedBlock.push(b)
-		locatedValue.push(v)
+		table.setItemAt(located, at: b, value: pool.union(table.itemAt(located, at: b), b: pairs))
 	end 'locate'
 
 	// findSlotPieces finds what the slots hold, stages the pieces of the values described there, and puts the pieces of each

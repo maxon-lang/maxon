@@ -1926,10 +1926,12 @@ export type TypeSlot implements SealedSlot
 	// it runs.
 	var layouts as LayoutViews
 	// carriesFunctionCache and holdsBorrowCache memoize carriesFunction and holdsBorrow per TypeID within this task's slot, and
-	// heldInPlaceCache keeps heldInPlace's answers for the records that rememberHeldInPlace was given.
+	// heldInPlaceCache keeps heldInPlace's answers for the records that rememberHeldInPlace was given, and unionFormCache
+	// unionForm's for the unions that rememberUnionForm was.
 	var carriesFunctionCache as table.IntMap with bool
 	var holdsBorrowCache as table.IntMap with bool
 	var heldInPlaceCache as table.IntMap with bool
+	var unionFormCache as table.IntMap with UnionForm
 	// scratchCleared is whether this slot's dead scratch maps were cleared before freezing into a shared prefix.
 	var scratchCleared as bool
 
@@ -1944,7 +1946,7 @@ export type TypeSlot implements SealedSlot
 	// none is a slot that holds nothing and makes nothing: what stands where a slot was lent, and what work that makes no type
 	// reads through, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: scratchSlot, parts: StagedParts.new(), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: scratchSlot, parts: StagedParts.new(), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), unionFormCache: table.IntMap.new(), scratchCleared: false}
 	end 'none'
 
 	function clearScratch(mutates self)
@@ -1956,6 +1958,7 @@ export type TypeSlot implements SealedSlot
 		carriesFunctionCache = table.IntMap.new()
 		holdsBorrowCache = table.IntMap.new()
 		heldInPlaceCache = table.IntMap.new()
+		unionFormCache = table.IntMap.new()
 		scratchCleared = true
 	end 'clearScratch'
 
@@ -1998,7 +2001,7 @@ export type TypeSlot implements SealedSlot
 
 	function besideOf(consumes held StagedParts with TypeEntryList, writing Count) returns TypeSlot
 		requireScratch("shapeIndex")
-		return TypeSlot{slot: slot, parts: held, phase: writing, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, parts: held, phase: writing, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), unionFormCache: table.IntMap.new(), scratchCleared: false}
 	end 'besideOf'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
@@ -2630,6 +2633,7 @@ function beginTypeSegment(mutates held TypeSlot, segment Count, reads TypeTable,
 	held.carriesFunctionCache = table.IntMap.new()
 	held.holdsBorrowCache = table.IntMap.new()
 	held.heldInPlaceCache = table.IntMap.new()
+	held.unionFormCache = table.IntMap.new()
 	held.seal(segmentList(segment, kind: nominalTypes))
 	importShapes(held, reads: reads, inputs: inputs)
 end 'beginTypeSegment'

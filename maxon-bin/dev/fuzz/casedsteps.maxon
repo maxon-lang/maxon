@@ -1,0 +1,399 @@
+// The unions of the program of narrow numbers as it declares them, and the steps that only a union takes: as a parameter and a
+// result, in a Map, as a generic type argument, over a message and back, given back by a send that a stopped service refuses,
+// and compared with a case. The other steps take a union as they take any part (narrowsteps.maxon).
+
+// casedCarriedPercent is how often a value of a union with empty cases is one of a case that carries.
+let casedCarriedPercent = 65 as Count
+
+let casedFailsPercent = 40 as Count
+
+// casedTour are the shapes of which every program holds a union in a variable, beside one more of another shape.
+function casedTour() returns CasedShapes
+	return [CasedShape.lone, CasedShape.several, CasedShape.mixed]
+end 'casedTour'
+
+// casedManyPercent is how often the one more is a union of more cases than a byte counts, which is large.
+let casedManyPercent = 30 as Count
+
+// CasedPoke is where the match that changes a union's payload stands.
+enum CasedPoke
+	inPlace
+	parameter
+	method
+end 'CasedPoke'
+
+typealias CasedPokes = Array with CasedPoke
+
+// CasedRefusal is which send gives a union back: one of a message that takes it, or of a generic service's at the union, which
+// takes a generic record of it.
+enum CasedRefusal
+	taken
+	boxed
+end 'CasedRefusal'
+
+typealias CasedRefusals = Array with CasedRefusal
+
+// casedAlternatives are the lines of a match arm of several cases, whose last line ends with ending.
+function casedAlternatives(cases StringList, ending String) returns StringList
+	var lines = StringList.create(0)
+	for (at, name) in cases.enumerated() 'cases'
+		let last = table.successor(at as Count) == cases.count()
+		let tail = ending.clone() if last else kwOr.clone()
+		lines.push("{name} {tail}")
+	end 'cases'
+	return lines
+end 'casedAlternatives'
+
+extension NarrowGen
+	function unionAt(at Count) returns borrowed CasedUnion
+		return try self.unions.get(at) otherwise panic("fuzz: a union past the last")
+	end 'unionAt'
+
+	// drawnUnion draws and declares a union of the shape, and says where it stands.
+	function drawnUnion(mutates self, shape CasedShape) returns Count
+		let position = try CasedPosition.allCases.get(self.rng.pick(CasedPosition.allCases.count())) otherwise panic("fuzz: a position past the last")
+		if shape == CasedShape.lone then self.drawnPositions.push(position)
+		let slots = casedSlots(self.rng, shape: shape, position: position)
+		let generic = shape.shares() and self.rng.chance(casedGenericPercent)
+		return self.declaredUnion(shape, slots: slots, generic: generic)
+	end 'drawnUnion'
+
+	// optionalUnion is a union of a value of the payload and an empty case.
+	function optionalUnion(mutates self, consumes payload CasedPayload) returns Count
+		let slots = casedSlotsOf(2, carriers: [0], payloads: [payload])
+		return self.declaredUnion(CasedShape.optional, slots: slots, generic: self.rng.chance(casedGenericPercent))
+	end 'optionalUnion'
+
+	function declaredUnion(mutates self, shape CasedShape, consumes slots CasedSlots, generic bool) returns Count
+		let u = CasedUnion.make(self.number(), shape: shape, slots: slots, generic: generic)
+		var arms = StringList.create(0)
+		for at in 0 upto u.slots.count() 'cases'
+			let name = u.caseName(at)
+			if not u.carries(at) 'bare'
+				arms.push("{name} {kwGives} {quoted(name)}")
+				continue 'cases'
+			end 'bare'
+			let payload = u.payloadAt(at)
+			self.declarePayload(payload)
+			arms.push("{name}(v) {kwGives} \"{name} {braced("v")}\"")
+		end 'cases'
+		let shown = u.shownFunction()
+		self.declare(u.declaration())
+		self.declare(block("{kwFunction} {shown}(u {u.name()}) {kwReturns} String", label: shown, body: block("{kwReturn} {kwMatch} u 'u'", label: "u", body: arms)))
+		self.unions.push(u)
+		return self.unions.count() - 1
+	end 'declaredUnion'
+
+	function declarePayload(mutates self, payload CasedPayload)
+		if not self.drawnPayloads.contains(payload.key()) then self.drawnPayloads.push(payload.key())
+		if not self.claim(payload.typeName()) then return
+		let lines = payload.declaration()
+		if lines.count() > 0 then self.declare(lines)
+	end 'declarePayload'
+
+	// casedHeld draws a value of the union at at.
+	function casedHeld(mutates self, at Count) returns NarrowHeld
+		let carriers = self.unionAt(at).carriers()
+		let empties = self.unionAt(at).empties()
+		if empties.count() > 0 and not self.rng.chance(casedCarriedPercent) then return NarrowHeld.bare(try empties.get(self.rng.pick(empties.count())) otherwise panic("fuzz: a case past the last"))
+		let carrier = try carriers.get(self.rng.pick(carriers.count())) otherwise panic("fuzz: a case past the last")
+		let payload = self.unionAt(at).payloadAt(carrier)
+		return NarrowHeld.carried(carrier, value: payload.drawn(self.rng))
+	end 'casedHeld'
+
+	// casedWritten writes a value of the union at at, and casedShown is what it prints.
+	function casedWritten(at Count, held NarrowHeld) returns String
+		let slot = held.slot()
+		let written = "{self.unionAt(at).name()}.{self.unionAt(at).caseName(slot)}"
+		if not self.unionAt(at).carries(slot) then return written
+		return "{written}({self.unionAt(at).payloadAt(slot).written(held.value())})"
+	end 'casedWritten'
+
+	function casedShown(at Count, held NarrowHeld) returns String
+		let slot = held.slot()
+		let name = self.unionAt(at).caseName(slot)
+		if not self.unionAt(at).carries(slot) then return name
+		return "{name} {self.unionAt(at).payloadAt(slot).shown(held.value())}"
+	end 'casedShown'
+
+	// shownCall is the call that shows the union at at which the expression e gives.
+	function shownCall(at Count, e String) returns String
+		return "{self.unionAt(at).shownFunction()}({e})"
+	end 'shownCall'
+
+	// wantedUnion prints the union that the name holds and holds it to the value.
+	function wantedUnion(at Count, name String, held NarrowHeld) returns StringList
+		return heldToLine(self.casedShown(at, held: held), shown: [printedText(braced(self.shownCall(at, e: name)))])
+	end 'wantedUnion'
+
+	// passed gives the union to a function that borrows it and one that consumes it.
+	function passed(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.passed).unguarded()
+		let at = t.part.unionIndex()
+		let name = self.unionAt(at).name()
+		let called = "casedPassed{self.unionAt(at).number}"
+		if self.claim(called) 'declare'
+			let body = "{kwReturn} \"{braced(self.shownCall(at, e: "u"))} {braced(self.shownCall(at, e: "owned"))}\""
+			self.declare(block("{kwFunction} {called}(u {name}, {kwConsumes} owned {name}) {kwReturns} String", label: called, body: [body]))
+		end 'declare'
+		let n = self.number()
+		let wanted = self.casedShown(at, held: narrowHeldAt(h.rowAt(t.row), at: t.leaf))
+		var body = ["{kwLet} s{n} = {called}({t.read}, owned: {t.read}.clone())"] as StringList
+		body.append(heldToLine("{wanted} {wanted}", shown: [printedText(braced("s{n}"))]))
+		self.place(h, t: t, body: body)
+	end 'passed'
+
+	// returned keeps what a function returns of the union while the union takes another value, and takes what a function makes.
+	function returned(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.returned).unguarded()
+		let at = t.part.unionIndex()
+		let name = self.unionAt(at).name()
+		let called = "casedReturned{self.unionAt(at).number}"
+		if self.claim(called) then self.declare(block("{kwFunction} {called}(u {name}) {kwReturns} {name}", label: called, body: ["{kwReturn} u.clone()"]))
+		let n = self.number()
+		let before = narrowHeldAt(h.rowAt(t.row), at: t.leaf).clone()
+		let made = self.casedHeld(at)
+		let maker = "casedMade{n}"
+		self.declare(block("{kwFunction} {maker}() {kwReturns} {name}", label: maker, body: ["{kwReturn} {self.casedWritten(at, held: made)}"]))
+		var body = ["{kwLet} r{n} = {called}({t.read})"] as StringList
+		body.push(self.assignedAt(h, t: t, held: self.casedHeld(at)))
+		body.append(self.wantedUnion(at, name: "r{n}", held: before))
+		body.push("{kwLet} m{n} = {maker}()")
+		body.append(self.wantedUnion(at, name: "m{n}", held: made))
+		self.place(h, t: t, body: body)
+	end 'returned'
+
+	// mapped keeps the union as the value of a Map, beside another that another case is put over.
+	function mapped(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.mapped).unguarded()
+		let at = t.part.unionIndex()
+		let map = "CasedMap{self.unionAt(at).number}"
+		if self.claim(map) then self.declare(["{kwTypealias} {map} = Map {kwWith} (NarrowWhole, {self.unionAt(at).name()})"])
+		let first = self.casedHeld(at)
+		let second = self.casedHeld(at)
+		let n = self.number()
+		var body = ["{kwVar} m{n} = {map}.create()", "m{n}.upsert(1, value: {t.read}.clone())", "m{n}.upsert(2, value: {self.casedWritten(at, held: first)})", "m{n}.upsert(2, value: {self.casedWritten(at, held: second)})"] as StringList
+		body.push("{kwLet} a{n} = {self.shownCall(at, e: tried("m{n}.get(1)", fallback: panicking("narrow")))}")
+		body.push("{kwLet} b{n} = {self.shownCall(at, e: tried("m{n}.get(2)", fallback: panicking("narrow")))}")
+		let wanted = "{self.casedShown(at, held: narrowHeldAt(h.rowAt(t.row), at: t.leaf))} | {self.casedShown(at, held: second)}"
+		body.append(heldToLine(wanted, shown: [printedText("{braced("a{n}")} | {braced("b{n}")}")]))
+		self.place(h, t: t, body: body)
+	end 'mapped'
+
+	// keptOf declares the generic record that holds a value, and is the typealias of it at the union at at.
+	function keptOf(mutates self, at Count) returns String
+		if self.claim("CasedKept") 'record'
+			let members = joined(["{kwExport} {kwVar} item {kwAs} T"], after: makeMethod("{kwConsumes} item T", fields: "item: item"))
+			self.declare(block("{kwType} CasedKept {kwUses} T", label: "CasedKept", body: members))
+		end 'record'
+		let kept = "CasedKept{self.unionAt(at).number}"
+		if self.claim(kept) then self.declare(["{kwTypealias} {kept} = CasedKept {kwWith} {self.unionAt(at).name()}"])
+		return kept
+	end 'keptOf'
+
+	// heldInGeneric puts the union in a generic record, whose item a generic function takes and gives back, or in a case of a
+	// generic union.
+	function heldInGeneric(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.generic).unguarded()
+		let at = t.part.unionIndex()
+		let n = self.number()
+		let held = narrowHeldAt(h.rowAt(t.row), at: t.leaf).clone()
+		var body = StringList.create(0)
+		if self.rng.chance(50) 'record'
+			let kept = self.keptOf(at)
+			if self.claim("casedPassedOn") then self.declare(block("{kwFunction} casedPassedOn({kwConsumes} v T) {kwUses} T {kwReturns} T", label: "casedPassedOn", body: ["{kwReturn} v"]))
+			body.push("{kwLet} g{n} = {kept}.make({t.read}.clone())")
+			body.push("{kwLet} c{n} = casedPassedOn(g{n}.item.clone())")
+			body.append(self.wantedUnion(at, name: "c{n}", held: held))
+		end 'record' else 'union'
+			let box = self.boxOf(at)
+			body.push("{kwLet} g{n} = {box}.held({t.read}.clone())")
+			body.append(heldToLine(self.casedShown(at, held: held), shown: [printedText(braced("casedUnboxed{self.unionAt(at).number}(g{n})"))]))
+		end 'union'
+		self.place(h, t: t, body: body)
+	end 'heldInGeneric'
+
+	// boxOf declares the generic union that holds a value, and is the typealias of it at the union at at.
+	function boxOf(mutates self, at Count) returns String
+		if self.claim("CasedBox") then self.declare(block("{kwUnion} CasedBox {kwUses} T", label: "CasedBox", body: ["held(v T)", "empty", "other(w T)"]))
+		let box = "CasedBox{self.unionAt(at).number}"
+		if not self.claim(box) then return box
+		self.declare(["{kwTypealias} {box} = CasedBox {kwWith} {self.unionAt(at).name()}"])
+		let unboxed = "casedUnboxed{self.unionAt(at).number}"
+		let arms = ["held(v) {kwGives} {self.shownCall(at, e: "v")}", "empty {kwGives} {quoted("empty")}", "other(w) {kwGives} {self.shownCall(at, e: "w")}"]
+		self.declare(block("{kwFunction} {unboxed}(b {box}) {kwReturns} String", label: unboxed, body: block("{kwReturn} {kwMatch} b 'b'", label: "b", body: arms)))
+		return box
+	end 'boxOf'
+
+	// serviceOf declares a service of the header, which counts what it was given, with its messages.
+	function serviceOf(mutates self, header String, name String, message StringList)
+		let create = block("{kwStatic} {kwFunction} create() {kwReturns} Self", label: "create", body: ["{kwReturn} Self{braced("count: 0")}"])
+		self.declare(typeDeclaration(header, name: name, fields: ["{kwVar} count {kwAs} NarrowWhole"], methods: [create, message.clone()]))
+	end 'serviceOf'
+
+	// sent gives the union to a message, which replies with a clone of it.
+	function sent(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.sent).unguarded()
+		let at = t.part.unionIndex()
+		let name = self.unionAt(at).name()
+		let sink = "CasedEcho{self.unionAt(at).number}"
+		if self.claim(sink) then self.serviceOf("{kwService} {sink} {drainClause}", name: sink, message: block("{kwExport} {kwFunction} echo(v {name}) {kwReturns} {name}", label: "echo", body: ["{kwReturn} v.clone()"]))
+		let n = self.number()
+		var body = ["{kwLet} s{n} = {kwSpawn} {sink}.create()", "{kwLet} r{n} = {tried("{kwAwait} s{n}.echo({t.read}.clone())", fallback: panicking("narrow"))}", "s{n}.stop()"] as StringList
+		body.append(self.wantedUnion(at, name: "r{n}", held: narrowHeldAt(h.rowAt(t.row), at: t.leaf)))
+		self.place(h, t: t, body: body)
+	end 'sent'
+
+	// ticket declares what cannot be dropped, so that a message which takes one beside a union gives both back.
+	function ticket(mutates self)
+		if not self.claim("CasedTicket") then return
+		let spent = block("{kwFunction} spent({kwDestructs} {kwSelf})", label: "spent", body: [printedText("spent {braced("{kwSelf}.id")}")])
+		let members = joined(["{kwVar} id {kwAs} NarrowWhole"], after: joined(makeMethod("id NarrowWhole", fields: "id: id"), after: member(spent)))
+		self.declare(block("{kwType} CasedTicket", label: "CasedTicket", body: members))
+	end 'ticket'
+
+	// givenBack declares the function that the handler of a refused send gives the union and the ticket that come back.
+	function givenBack(mutates self, at Count) returns String
+		let back = "casedBack{self.unionAt(at).number}"
+		if not self.claim(back) then return back
+		self.declare(block("{kwFunction} {back}(v {self.unionAt(at).name()}, {kwConsumes} ticket CasedTicket)", label: back, body: [printedText(braced(self.shownCall(at, e: "v"))), "ticket.spent()"]))
+		return back
+	end 'givenBack'
+
+	// takenSink declares the service of a message that takes the union and a ticket.
+	function takenSink(mutates self, at Count) returns String
+		let sink = "CasedSink{self.unionAt(at).number}"
+		if not self.claim(sink) then return sink
+		let header = "{kwExport} {kwFunction} keep({kwConsumes} v {self.unionAt(at).name()}, {kwConsumes} ticket CasedTicket)"
+		self.serviceOf("{kwService} {sink} {drainClause}", name: sink, message: block(header, label: "keep", body: [printedText(braced(self.shownCall(at, e: "v"))), "ticket.spent()"]))
+		return sink
+	end 'takenSink'
+
+	// boxedSink declares the generic service whose message takes a generic record, and is the typealias of it at the union.
+	function boxedSink(mutates self, at Count) returns String
+		if self.claim("CasedBoxed") 'generic'
+			let header = "{kwExport} {kwFunction} take({kwMutates} {kwSelf}, {kwConsumes} box CasedKept {kwWith} T, {kwConsumes} ticket CasedTicket) {kwWhere} T {kwImplements} Droppable"
+			self.serviceOf("{kwService} CasedBoxed {kwUses} T {drainClause}", name: "CasedBoxed", message: block(header, label: "take", body: ["{kwSelf}.count = 1", "ticket.spent()"]))
+		end 'generic'
+		let sink = "CasedBoxed{self.unionAt(at).number}"
+		if self.claim(sink) then self.declare(["{kwTypealias} {sink} = CasedBoxed {kwWith} {self.unionAt(at).name()}"])
+		return sink
+	end 'boxedSink'
+
+	// refused sends the union to a service that has been stopped, and shows what the handler of the refusal is given back.
+	function refused(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.refused).unguarded()
+		let at = t.part.unionIndex()
+		self.ticket()
+		let back = self.givenBack(at)
+		let refusal = try CasedRefusal.allCases.get(self.rng.pick(CasedRefusal.allCases.count())) otherwise panic("fuzz: a refusal past the last")
+		self.drawnRefusals.push(refusal)
+		var sink = ""
+		var message = ""
+		var value = "back"
+		if refusal == CasedRefusal.taken 'message'
+			sink = self.takenSink(at)
+			message = "keep({t.read}.clone()"
+		end 'message' else 'generic'
+			let kept = self.keptOf(at)
+			sink = self.boxedSink(at)
+			message = "take({kept}.make({t.read}.clone())"
+			value = "back.item"
+		end 'generic'
+		let n = self.number()
+		var body = ["{kwLet} s{n} = {kwSpawn} {sink}.create()", "{kwLet} h{n} = s{n}.handle", "s{n}.stop()"] as StringList
+		let arm = "(back, ticket) {kwThen} {back}({value}, ticket: ticket)"
+		let arms = labelled("{kwMatch} {kwConsumes} e{n}", label: "g{n}", body: ["serviceStopped{arm}", "cancelled{arm}"])
+		let send = block("{kwTry} h{n}.{message}, ticket: CasedTicket.make({n})) {kwOtherwise} (e{n}) 'f{n}'", label: "f{n}", body: arms)
+		body.append(heldToLine(self.casedShown(at, held: narrowHeldAt(h.rowAt(t.row), at: t.leaf)), shown: send))
+		self.place(h, t: t, body: body)
+	end 'refused'
+
+	// compared asks a clone of the union whether it is of one carrying case alone, and whether its case is that one.
+	function compared(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.compared).unguarded()
+		let at = t.part.unionIndex()
+		let carriers = self.unionAt(at).carriers()
+		let asked = try carriers.get(self.rng.pick(carriers.count())) otherwise panic("fuzz: a case past the last")
+		let name = self.unionAt(at).caseName(asked)
+		var others = StringList.create(0)
+		for slot in 0 upto self.unionAt(at).slots.count() 'cases'
+			if slot != asked then others.push(self.unionAt(at).caseName(slot))
+		end 'cases'
+		let n = self.number()
+		var arms = ["{name}(v) {kwThen} {printedText("{name} {braced("v")}")}"] as StringList
+		if others.count() > 0 then arms.append(casedAlternatives(others, ending: "{kwThen} {printedText("other")}"))
+		let held = narrowHeldAt(h.rowAt(t.row), at: t.leaf).clone()
+		let slot = held.slot()
+		let isAsked = slot == asked
+		var body = ["{kwLet} c{n} = {t.read}.clone()"] as StringList
+		body.append(heldToLine(self.casedShown(at, held: held) if isAsked else "other", shown: labelled("{kwMatch} c{n}", label: "m{n}", body: arms)))
+		let same = "{braced("c{n}.ordinal == {self.unionAt(at).declaredName()}.unionCases.{name}.ordinal")}"
+		body.append(heldToLine("{isAsked} {self.unionAt(at).caseName(slot)} {slot}", shown: [printedText("{same} {braced("c{n}.name")} {braced("c{n}.ordinal")}")]))
+		self.place(h, t: t, body: body)
+	end 'compared'
+
+	// putCall is the statement that writes the value into the payload bound as v, through a helper that may throw after it
+	// wrote.
+	function putCall(mutates self, payload CasedPayload, value NarrowValue) returns String
+		let fails = self.rng.chance(casedFailsPercent)
+		let put = self.helper(NarrowHelper.lent if fails else NarrowHelper.put, payload: payload)
+		if not fails then return "{put}(v, v: {payload.written(value)})"
+		return "{kwTry} {put}(v, v: {payload.written(value)}, fails: {kwTrue}) {kwOtherwise} {kwIgnore}"
+	end 'putCall'
+
+	// casedChange draws a new payload for each case that carries, and gives the arms of a match that writes them, of which
+	// bareArm is what a case with no payload does. The values are by the case's place among the carrying ones.
+	function casedChange(mutates self, at Count, bareArm String, mutates values NarrowValues) returns StringList
+		var arms = StringList.create(0)
+		for slot in self.unionAt(at).carriers() 'carriers'
+			let payload = self.unionAt(at).payloadAt(slot)
+			let value = payload.drawn(self.rng)
+			values.push(value)
+			arms.push("{self.unionAt(at).caseName(slot)}({kwMutates} v) {kwThen} {self.putCall(payload, value: value)}")
+		end 'carriers'
+		var bare = StringList.create(0)
+		for slot in self.unionAt(at).empties() 'empties'
+			bare.push(self.unionAt(at).caseName(slot))
+		end 'empties'
+		if bare.count() > 0 then arms.append(casedAlternatives(bare, ending: "{kwThen} {bareArm}"))
+		return arms
+	end 'casedChange'
+
+	// changed is what the union held holds after a match of the arms of casedChange.
+	function changed(at Count, held NarrowHeld, values NarrowValues) returns NarrowHeld
+		let slot = held.slot()
+		for (i, carrier) in self.unionAt(at).carriers().enumerated() 'carriers'
+			if carrier == slot then return NarrowHeld.carried(slot, value: try values.get(i as Count) otherwise panic("fuzz: a value past the last"))
+		end 'carriers'
+		return held.clone()
+	end 'changed'
+
+	// matched changes the payload of whatever case the union is of, where it lies: by a match in place, in a function that
+	// the union is lent to, or in a method of it.
+	function matched(mutates self, mutates h NarrowHolding)
+		let t = self.target(h, way: NarrowWay.matched)
+		let at = t.part.unionIndex()
+		var poke = try CasedPoke.allCases.get(self.rng.pick(CasedPoke.allCases.count())) otherwise panic("fuzz: a poke past the last")
+		// A method is added to a union by its own name, which a generic one's instance is not.
+		if poke == CasedPoke.method and self.unionAt(at).generic then poke = CasedPoke.parameter
+		self.drawnPokes.push(poke)
+		var values = NarrowValues.create(0)
+		let arms = self.casedChange(at, bareArm: printedText("bare"), values: values)
+		h.set(t.row, leaf: t.leaf, held: self.changed(at, held: narrowHeldAt(h.rowAt(t.row), at: t.leaf), values: values))
+		let n = self.number()
+		let name = self.unionAt(at).name()
+		let called = "casedPoke{n}"
+		let statement = match poke 'poke'
+			inPlace gives labelled("{kwMatch} {t.place}", label: "m{n}", body: arms)
+			parameter gives ["{called}({t.place})"]
+			method gives ["{t.place}.{called}()"]
+		end 'poke'
+		if poke == CasedPoke.parameter then self.declare(block("{kwFunction} {called}({kwMutates} u {name})", label: called, body: labelled("{kwMatch} u", label: "m{n}", body: arms)))
+		if poke == CasedPoke.method 'member'
+			let member = block("{kwExport} {kwFunction} {called}({kwMutates} {kwSelf})", label: called, body: labelled("{kwMatch} {kwSelf}", label: "m{n}", body: arms))
+			self.declare(block("{kwExtension} {name}", label: name, body: member))
+		end 'member'
+		self.place(h, t: t, body: statement)
+	end 'matched'
+end 'NarrowGen'

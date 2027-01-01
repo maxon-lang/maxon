@@ -51,9 +51,9 @@ uses a function-stamped open-addressed table for expression lookup, hashed throu
 | `unionNull` | 2-case union: one payload-free case, one managed pointer payload | Single word (0 for the empty case) |
 | `unionNiche` | 2-case union: one payload-free case, one scalar payload that `ast.scalarNiche` admits (`bool`, an enum, a `float32`, an integer of at most 4 bytes, or one of 8 bytes whose least value is from -2147483647 to 2147483647 and whose greatest is at most `i64.max`) | The payload, with the niche for the empty case; twice the payload's bytes where the payload's own have no spare pattern |
 | `unionString` | 2-case union: one payload-free case, one `String`, `Character`, or `cstring` payload | Two-word `String` using the string niche |
-| `unionPair` | 2-case union: one payload-free case, one number of a word (a `float` of 8 bytes, or an integer of 8 bytes that `ast.scalarNiche` does not admit, `bits(64)` among them) | Two words, with no box: the number (0 for the empty case) and a word that says the case |
+| `unionPair` | Any count of cases, each with at most one number (integer, `bits`, `bool`, enum, float), one of them wider than 4 bytes; but not one carrying case whose integer has a spare word below its values for each empty case | Two words, with no box: the payload (0 for a case without one) and a word that says the case |
 | `unionTagged` | 1 to 7 cases, not one of the forms above: every case carries no payload or one value that is a box's address (record, array, map groups, cursor, frozen, promise, service handle, function or interface value) | Single word: the payload's address with the case's key (declaration index + 1) in its low three bits, or the key alone |
-| `unionBoxed` | Message unions, a payload case in a union of more than 7 cases, a case with several payloads, or a payload no form above takes | Heap box holding the case index and payload |
+| `unionBoxed` | Message unions, a case with several payloads, a payload case in a union of more than 7 cases that is not a `unionPair`, or a payload no form above takes | Heap box holding the case index and payload |
 
 Flat records without destructors are held in place (`heldInPlace`) up to nesting depth 16
 (`maxon-bin/ast/holding.maxon`).

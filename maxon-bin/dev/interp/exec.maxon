@@ -232,7 +232,7 @@ function execLoadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if isPairNumberWord(vm.regRAt(vm.regAt(ir.loadAtAddr(x)))) 'number'
 		raceCell(vm, c: c, write: false)
 		let pair = try pairIn(vm, c: c, what: what)
-		vm.setNum(x.dst, n: ir.wordOfBits(vm.h.oDataAt(pair)))
+		vm.setNum(x.dst, n: ir.wordOfBits(ir.extendedAs(vm.h.oDataAt(pair) as Word64, access: ir.bitsMoved(x.placed())) as Count))
 		return
 	end 'number'
 	try requireWord(vm, c: c, what: what)
@@ -246,7 +246,7 @@ function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a write through an address"
 	let c = try target(vm, at: vm.regAt(ir.storeAtAddr(x)), what: what)
 	if isPairNumberWord(vm.regRAt(vm.regAt(ir.storeAtAddr(x)))) 'number'
-		try storePairNumber(vm, c: c, number: vm.num(ir.storeAtSrc(x)), what: what)
+		try storePairNumber(vm, c: c, number: vm.num(ir.storeAtSrc(x)), placed: x.placed(), what: what)
 		return
 	end 'number'
 	try requireWord(vm, c: c, what: what)
@@ -266,14 +266,16 @@ function pairIn(mutates vm Vm, c Count, what String) returns Count throws Halt
 	return o
 end 'pairIn'
 
-// storePairNumber writes number as the number of the pair at the place c: the place holds the pair of it and the word the
-// old one had.
-function storePairNumber(mutates vm Vm, c Count, number ir.Word, what String) throws Halt
+// storePairNumber writes the bytes of number that placed moves over those of the number of the pair at the place c: the place
+// holds the pair of the number so written and the word the old one had.
+function storePairNumber(mutates vm Vm, c Count, number ir.Word, placed ir.Placed, what String) throws Halt
 	try requireWritable(vm, c: c, what: what)
 	raceCell(vm, c: c, write: true)
 	try changed(vm, c: c, o: 0)
 	let old = try pairIn(vm, c: c, what: what)
-	let made = vm.h.newPair(number, word: ir.wordOfBits(vm.h.oSizeAt(old)), site: vm.site())
+	let mask = ir.movedMask(ir.bitsMoved(placed))
+	let merged = ((vm.h.oDataAt(old) as Word64) and not mask) or ((ir.bitsOfWord(number) as Word64) and mask)
+	let made = vm.h.newPair(ir.wordOfBits(merged as Count), word: ir.wordOfBits(vm.h.oSizeAt(old)), site: vm.site())
 	try adopt(vm, c: c, o: made, n: 0 as ir.Word, what: "the store")
 end 'storePairNumber'
 

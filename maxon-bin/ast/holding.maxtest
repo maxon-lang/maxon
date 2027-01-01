@@ -83,7 +83,7 @@ test 'a union of a few cases that carry nothing or one box is held as a tagged w
 	expectForm(p, name: "Seven", payloads: TypeIDList from [record, noType, noType, noType, noType, noType, noType], form: UnionForm.unionTagged)
 	expectForm(p, name: "Eight", payloads: TypeIDList from [record, noType, noType, noType, noType, noType, noType, noType], form: UnionForm.unionBoxed)
 	expectForm(p, name: "Named", payloads: TypeIDList from [text, noType, noType], form: UnionForm.unionBoxed)
-	expectForm(p, name: "Counted", payloads: TypeIDList from [count, noType, noType], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Counted", payloads: TypeIDList from [count, noType, noType], form: UnionForm.unionPair)
 	expectForm(p, name: "Outer", payloads: TypeIDList from [inner, noType, noType], form: UnionForm.unionBoxed)
 	expectForm(p, name: nestedAliasName("Mailbox", name: "Message"), payloads: TypeIDList from [record, noType, noType], form: UnionForm.unionBoxed)
 end 'a union of a few cases that carry nothing or one box is held as a tagged word'
@@ -115,3 +115,47 @@ test 'a union of a number and an empty case is held one way on every target, and
 		expectForm(p, name: "Double", payloads: TypeIDList from [p.builtins.fullRangeFloatTy, empty], form: UnionForm.unionPair)
 	end 'targets'
 end 'a union of a number and an empty case is held one way on every target, and no number of four bytes is boxed'
+
+test 'a union of numbers with one wider than four bytes that no spare word holds is a number and its case s word'
+	var p = moduleProject("holding")
+	let none = noType
+	let full = p.builtins.fullRangeIntTy
+	let double = p.builtins.fullRangeFloatTy
+	let level = rangeFrom(p, low: 0, high: 1000)
+	let byte = rangeFrom(p, low: 0, high: 255)
+	let whole = rangeFrom(p, low: 0, high: 9223372036854775807)
+	let record = recordOf(p, name: "Point")
+	let inner = unionOf(p, name: "Inner", payloads: TypeIDList from [full, none])
+	expectForm(p, name: "Reading", payloads: TypeIDList from [level, full, none], form: UnionForm.unionPair)
+	expectForm(p, name: "Mixed", payloads: TypeIDList from [double, whole, none], form: UnionForm.unionPair)
+	expectForm(p, name: "Both", payloads: TypeIDList from [double, whole], form: UnionForm.unionPair)
+	expectForm(p, name: "Wanted", payloads: TypeIDList from [full, none, none], form: UnionForm.unionPair)
+	expectForm(p, name: "Alone", payloads: TypeIDList from [full], form: UnionForm.unionPair)
+	expectForm(p, name: "Flags", payloads: TypeIDList from [p.builtins.boolTy, p.builtins.fullRangeFloat32Ty, byte, full], form: UnionForm.unionPair)
+	expectForm(p, name: "Nine", payloads: TypeIDList from [none, none, none, none, none, none, none, none, full], form: UnionForm.unionPair)
+	// Numbers of at most four bytes, a wide integer whose spare words hold the empty cases, and payloads that are no numbers
+	// keep the form they have.
+	expectForm(p, name: "Narrow", payloads: TypeIDList from [byte, level, none], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Spared", payloads: TypeIDList from [whole, none, none], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Single", payloads: TypeIDList from [level], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Owner", payloads: TypeIDList from [full, record], form: UnionForm.unionBoxed)
+	expectForm(p, name: "Nested", payloads: TypeIDList from [full, inner, none], form: UnionForm.unionBoxed)
+	expectForm(p, name: nestedAliasName("Mailbox", name: "Message"), payloads: TypeIDList from [full, double], form: UnionForm.unionBoxed)
+end 'a union of numbers with one wider than four bytes that no spare word holds is a number and its case s word'
+
+test 'the spare words below a wide integer end at the least word of 32 bits, whatever the count of empty cases'
+	var p = moduleProject("holding")
+	let none = noType
+	let full = p.builtins.fullRangeIntTy
+	let last = rangeFrom(p, low: -2147483647, high: 9223372036854775807)
+	let two = rangeFrom(p, low: -2147483646, high: 9223372036854775807)
+	let least = rangeFrom(p, low: -2147483648, high: 9223372036854775807)
+	let far = rangeFrom(p, low: 3000000000, high: 9223372036854775807)
+	expectForm(p, name: "One", payloads: TypeIDList from [last, none], form: UnionForm.unionNiche)
+	expectForm(p, name: "OneMore", payloads: TypeIDList from [last, none, none], form: UnionForm.unionPair)
+	expectForm(p, name: "Two", payloads: TypeIDList from [two, none, none], form: UnionForm.unionBoxed)
+	expectForm(p, name: "TwoMore", payloads: TypeIDList from [two, none, none, none], form: UnionForm.unionPair)
+	expectForm(p, name: "Least", payloads: TypeIDList from [least, none], form: UnionForm.unionPair)
+	expectForm(p, name: "Far", payloads: TypeIDList from [far, none], form: UnionForm.unionPair)
+	expectForm(p, name: "Wide", payloads: TypeIDList from [full, none], form: UnionForm.unionPair)
+end 'the spare words below a wide integer end at the least word of 32 bits, whatever the count of empty cases'

@@ -199,7 +199,7 @@ function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 		unionNiche or
 		unionNull gives markerTag(l, p: p, ms: ms, t: t, word: v, marker: emptyMarker(p, tt: ms.types, t: t))
 		unionString gives nicheTag(l, p: p, ms: ms, t: t, v: v)
-		unionPair gives pairTag(l, p: p, ms: ms, t: t, v: v)
+		unionPair gives pairTag(l, v: v)
 		unionBoxed gives boxedTag(l, t: t, v: v)
 		unionTagged gives taggedTag(l, v: v)
 	end 'form'
@@ -222,10 +222,11 @@ function nicheTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 	return tag
 end 'nicheTag'
 
-// pairTag is the tag of v, a union held as a number and its case's word.
-function pairTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+// pairTag is the tag of v, a union held as a number and its case's word: the case that the word says (pairCaseWord).
+function pairTag(mutates l Lowerer, v Reg) returns Reg
 	let word = pairWordOf(l, v: v)
-	return markerTag(l, p: p, ms: ms, t: t, word: word, marker: pairEmptyWord(p, ms: ms, t: t))
+	let key = binConst(l, op: BinOp.binShr, a: word, value: stringLengthShift as Word, unsigned: true)
+	return binConst(l, op: BinOp.binSub, a: key, value: 1 as Word, unsigned: true)
 end 'pairTag'
 
 // markerTag is the tag of a union of two cases that one word of it tells apart: the empty case where word is marker, and
@@ -279,18 +280,39 @@ function visitThrowStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let value = lowerExpr(l, p: p, ms: ms, e: valueNode)
 	// The throw takes the value: a failure from here on hands it to the caller or to a handler, and drops nothing of it.
 	popPending(l, n: mark)
-	throwValue(l, p: p, ms: ms, value: value, thrown: thrown, at: s)
+	let written = writtenCase(l, p: p, e: valueNode)
+	throwValue(l, p: p, ms: ms, value: value, thrown: thrown, written: written, at: s)
 end 'visitThrowStmt'
 
+// WrittenCase is the case that a thrown expression writes out, where it writes one.
+union WrittenCase
+	written(caseIndex Count)
+	unwritten
+end 'WrittenCase'
+
+// writtenCase is the case that the expression e writes out: a union's case by its name, or a case made with its payload.
+function writtenCase(l Lowerer, p ast.Project, e ast.NodeID) returns WrittenCase
+	let kind = p.moduleAt(l.mi).tree.kindOf(e)
+	if kind == ast.NodeKind.memberExpr 'named'
+		let member = memberInfoAt(p, module: l.module, node: e)
+		if member.kind == ast.MemberKind.memberUnionCase then return WrittenCase.written(member.enumCase)
+	end 'named'
+	if kind == ast.NodeKind.callExpr 'made'
+		let call = callInfoAt(p, module: l.module, node: e)
+		if call.kind == ast.CallKind.callUnionCtor then return WrittenCase.written(call.unionCase)
+	end 'made'
+	return WrittenCase.unwritten
+end 'writtenCase'
+
 // throwValue ends the block being lowered with the failure of the error value, of the type thrown as the body names it, which the
-// node at threw.
-function throwValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, thrown ast.TypeID, at ast.NodeID)
+// node at threw, of the case written.
+function throwValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, thrown ast.TypeID, written WrittenCase, at ast.NodeID)
 	var err = value
 	let applied = applyType(l, p: p, ms: ms, t: thrown)
 	if not errorOwned(ms.types, reads: p.types, t: applied) 'word'
 		err = binConst(l, op: BinOp.binAdd, a: value, value: errorBias(p, tt: ms.types, t: applied), unsigned: true)
 	end 'word' else 'owned'
-		err = wrappedError(l, p: p, ms: ms, value: value, t: applied)
+		err = wrappedError(l, p: p, ms: ms, value: value, t: applied, written: written, at: at)
 	end 'owned'
 	let added = enterPropagating(l)
 	let stub = thrownFailure(l, p: p, ms: ms, err: err, t: thrown, at: at)
@@ -351,16 +373,16 @@ export function errorBoxType(mutates ms ast.ModuleState, p ast.Project, t ast.Ty
 	return ast.tupleType(ms.types, reads: p.types, elems: elems)
 end 'errorBoxType'
 
-// isEmptyCase is 1 where v, a value of the union t of two cases held in no box of its own, is its case without a payload,
-// the null form's 0, the String niche or a pair with that case's word, and 0 where it is not.
+// isEmptyCase is 1 where v, a value of the union t of two cases held as its payload's managed word or String words, is its
+// case without a payload, the null form's 0 or the String niche, and 0 where it is not.
 function isEmptyCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionNull then return compareWith(l, op: CmpOp.cmpEq, a: v, value: 0 as Word, unsigned: false)
-		unionPair then return isEmptyPair(l, p: p, ms: ms, t: t, v: v)
 		unionString then break
 		unionBoxed or
 		unionCases or
 		unionNiche or
+		unionPair or
 		unionTagged panic("ir: a union not held as its payload's managed word or String words")
 	end 'form'
 	let niche = newReg(l, kind: IrKind.kindScalar)
@@ -368,31 +390,102 @@ function isEmptyCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast
 	return niche
 end 'isEmptyCase'
 
-function isEmptyPair(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
-	let word = pairWordOf(l, v: v)
-	return compareWith(l, op: CmpOp.cmpEq, a: word, value: pairEmptyWord(p, ms: ms, t: t), unsigned: false)
-end 'isEmptyPair'
-
-// wrappedError is the error that a throw of value, of the union t, hands on: the value, or, where it is no box of its own
-// (errorWrapped), the box that holds it: the one of the data where it is its case without a payload, a constant
-// (staticErrorBox), and a new one where it is not, or where t cannot be copied, as a union that may hold a promise cannot: the
-// constant is owned by a copy of it, and such a union has no routine for one.
-function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID) returns Reg
+// wrappedError is the error that a throw of value, of the union t and of the case written, hands on: the value, or, where
+// it is no box of its own (errorWrapped), the box that holds it: the one of the data where it is a case without a payload,
+// a constant (staticErrorBox), and a new one where it is not, or where t cannot be copied, as a union that may hold a
+// promise cannot: the constant is owned by a copy of it, and such a union has no routine for one.
+function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, written WrittenCase, at ast.NodeID) returns Reg
 	if not errorWrapped(ms.types, reads: p.types, t: t) then return value
 	if not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: t) then return errorBox(l, p: p, ms: ms, value: value, t: t)
-	let boxes = l.b.f.newSlot(IrKind.kindManaged)
+	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionPair then return wrappedPair(l, p: p, ms: ms, value: value, t: t, written: written, at: at)
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: value)
-	let constant = newReg(l, kind: IrKind.kindManaged)
 	let datum = datumReg(l, d: emptyErrorDatum(p, tt: ms.types, t: t))
-	emitCopy(l, dst: constant, src: datum, ty: errorBoxType(ms, p: p, t: t))
+	let constant = copiedError(l, p: p, ms: ms, box: datum, t: t)
+	return constantOrNewBox(l, p: p, ms: ms, constant: constant, made: paths.other, join: paths.join, value: value, t: t)
+end 'wrappedError'
+
+// constantOrNewBox is the error that the two ways of a throw of value, of the union t, hand on where they meet, at join:
+// constant, the box of the data that the way being lowered took, and on the way of the block made a new box of value.
+function constantOrNewBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, constant Reg, made BlockID, join BlockID, value Reg, t ast.TypeID) returns Reg
+	let boxes = l.b.f.newSlot(IrKind.kindManaged)
 	emit(l, i: newStoreSlot(boxes, src: constant, borrow: false))
-	goTo(l, target: paths.join)
-	l.cur = paths.other
+	goTo(l, target: join)
+	l.cur = made
 	let box = errorBox(l, p: p, ms: ms, value: value, t: t)
 	emit(l, i: newStoreSlot(boxes, src: box, borrow: false))
-	goTo(l, target: paths.join)
+	goTo(l, target: join)
 	return fetch(l, slot: boxes)
-end 'wrappedError'
+end 'constantOrNewBox'
+
+// wrappedPair is wrappedError of a union held as a number and its case's word: where every case carries a number, a new
+// box, and otherwise the box that the throw's written case says, or that only the value says.
+function wrappedPair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, written WrittenCase, at ast.NodeID) returns Reg
+	if emptyCasesOf(ms.types, reads: p.types, owner: t).isEmpty() then return errorBox(l, p: p, ms: ms, value: value, t: t)
+	return match written 'case'
+		written(caseIndex) gives writtenPair(l, p: p, ms: ms, value: value, t: t, caseIndex: caseIndex, at: at)
+		unwritten gives unwrittenPair(l, p: p, ms: ms, value: value, t: t, at: at)
+	end 'case'
+end 'wrappedPair'
+
+// writtenPair is wrappedPair of the case that the throw writes out: the case's box of the table (emptyErrorDatum) where it
+// carries nothing, and a new box where it carries a number, with no test of which case the value is.
+function writtenPair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, caseIndex Count, at ast.NodeID) returns Reg
+	if payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) > 0 then return errorBox(l, p: p, ms: ms, value: value, t: t)
+	let index = konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
+	let entry = errorEntry(l, p: p, ms: ms, t: t, index: index, at: at)
+	return replacedByStatic(l, p: p, ms: ms, value: value, box: entry, t: t)
+end 'writtenPair'
+
+// unwrittenPair is wrappedPair of a case that only the value says: the error is the box that the table (emptyErrorDatum)
+// has at the value's tag where that box holds a case's word, as one of a case without a payload does, and a new box where it
+// holds 0.
+function unwrittenPair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, at ast.NodeID) returns Reg
+	let tag = pairTag(l, v: value)
+	let entry = errorEntry(l, p: p, ms: ms, t: t, index: tag, at: at)
+	let tuple = errorBoxType(ms, p: p, t: t)
+	let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: 0)
+	let held = readField(l, obj: entry, offset: recordFieldOffset(p, tt: ms.types, owner: tuple, index: 0), kind: kindOfType(p, ms: ms, t: t), place: place)
+	let word = pairWordOf(l, v: held)
+	let carries = compareWith(l, op: CmpOp.cmpEq, a: word, value: 0 as Word, unsigned: false)
+	let made = l.b.newBlock()
+	let constant = l.b.newBlock()
+	let join = l.b.newBlock()
+	branch(l, cond: carries, ifTrue: made, ifFalse: constant, next: constant)
+	let taken = replacedByStatic(l, p: p, ms: ms, value: value, box: entry, t: t)
+	return constantOrNewBox(l, p: p, ms: ms, constant: taken, made: made, join: join, value: value, t: t)
+end 'unwrittenPair'
+
+// errorEntry is the box of the data of the case at index of a thrown error of the union t held as a number and its case's
+// word, lent by the union's table (emptyErrorDatum), which the function builds once however many throws of t it makes.
+function errorEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, at ast.NodeID) returns Reg
+	var item as Count
+	if let slot = try l.errorTables.find(t as Count) 'built'
+		item = l.errorTables.valueAt(slot)
+	end 'built' else 'first'
+		item = l.b.f.datumIndex(emptyErrorDatum(p, tt: ms.types, t: t))
+		l.errorTables.insert(t as Count, value: item)
+	end 'first'
+	let table = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newDatum(table, item: item))
+	let tuple = errorBoxType(ms, p: p, t: t)
+	let array = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: tuple)
+	// The index is a case's, and every slot of the table is filled, so the read tests nothing and its site is never reported.
+	let boxes = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: at), t: array)
+	return arrayLoadProven(l, p: p, ms: ms, box: boxes, arr: table, index: index)
+end 'errorEntry'
+
+// copiedError is the thrown error that a box of the data of the union t is: a copy of it, which is the box itself.
+function copiedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, t ast.TypeID) returns Reg
+	let constant = newReg(l, kind: IrKind.kindManaged)
+	emitCopy(l, dst: constant, src: box, ty: errorBoxType(ms, p: p, t: t))
+	return constant
+end 'copiedError'
+
+// replacedByStatic is the box of the data that holds the words of value, of the union t, which the throw ends.
+function replacedByStatic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, box Reg, t ast.TypeID) returns Reg
+	emitDropReg(l, p: p, ms: ms, src: value, ty: t)
+	return copiedError(l, p: p, ms: ms, box: box, t: t)
+end 'replacedByStatic'
 
 // errorBox is a new box that holds value, of the union t.
 function errorBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID) returns Reg
@@ -436,8 +529,15 @@ function unwrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let kind = kindOfType(p, ms: ms, t: t)
 	let offset = recordFieldOffset(p, tt: ms.types, owner: errDrop, index: 0)
 	let place = fieldOf(l, p: p, ms: ms, owner: errDrop, index: 0)
-	let values = l.b.f.newFormSlot(placedForm(kind, at: place))
 	let held = readField(l, obj: err, offset: offset, kind: kind, place: place)
+	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionPair 'pair'
+		// A pair owns nothing, so its copy is its words, whichever box holds them.
+		let copy = newFormReg(l, form: placedForm(kind, at: place))
+		emitCopy(l, dst: copy, src: held, ty: t)
+		emitDropReg(l, p: p, ms: ms, src: err, ty: errDrop)
+		return copy
+	end 'pair'
+	let values = l.b.f.newFormSlot(placedForm(kind, at: place))
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: held)
 	let empty = emptyCaseValue(l, p: p, ms: ms, t: t)
 	emit(l, i: newStoreSlot(values, src: empty, borrow: false))

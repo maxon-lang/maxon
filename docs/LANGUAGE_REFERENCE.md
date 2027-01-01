@@ -854,8 +854,8 @@ it is below 0:
 A record's fields lie in the order of their declaration, each at the next multiple of its alignment, and the record
 ends at a multiple of its own. A number's alignment is its bytes, and a record's or a tuple's is the greatest among its
 parts. A union that takes twice the bytes of its payload, to say which case it is (see [Representation](#representation)),
-has the payload's alignment: one of `int(0 to u32.max)` takes 8 bytes at a multiple of 4, and one of `float` or of
-`int(0 to u64.max)` 16 bytes at a multiple of 8. The elements of a tuple and
+has the payload's alignment: one of `int(0 to u32.max)` takes 8 bytes at a multiple of 4. One held in two words, as one of
+`float` or of `int(0 to u64.max)` is, takes 16 bytes at a multiple of 8. The elements of a tuple and
 the payloads of a union's case lie the same way. The bytes left between are padding, which no program reads. An array's
 elements lie one after another, each taking its value's bytes, padding included.
 
@@ -3623,20 +3623,29 @@ the value, in twice the value's bytes and at the value's alignment: 8 bytes at a
 Only the whole range of `float32` fills its bytes: one of a narrower range has patterns outside it, NaN among them, and
 the union does not use them.
 
-A number of 8 bytes is held in one word where it is an integer whose lower bound is from -2147483647 to 2147483647 and
-whose upper bound is at most `i64.max`. Any other, such as a `float`, a `bits(64)`, an `int(0 to u64.max)` or an
-`int(i64.min to i64.max)`, is held in two words, the number and the index of the union's case, in 16 bytes at a multiple
-of 8. This holds wherever the value is: a variable, a parameter, a result, an element, a field, a tuple, a capture, a
-message or a `Map` value. A thrown one is in a box while it is thrown.
+A number of 8 bytes beside one empty case is held in one word where it is an integer whose lower bound is from
+-2147483647 to 2147483647 and whose upper bound is at most `i64.max`. Any other, such as a `float`, a `bits(64)`, an
+`int(0 to u64.max)` or an `int(i64.min to i64.max)`, is held in two words, the number and the index of the union's case,
+in 16 bytes at a multiple of 8.
+
+A union of any count of cases, each carrying no payload or one number (an integer, a `bits(n)` pattern, a `bool`, an enum
+or a float), one of them wider than 4 bytes, is held in those two words too, where two or more of its cases carry a
+number, or where its one number has no spare values below its least for its empty cases: a number of 8 bytes as above, or
+one whose lower bound is less than that many above -2147483648. So `value(n Level) / sum(n int(0 to u64.max))` and
+`some(n int(0 to u64.max)) / missing / unknown` take 16 bytes and no box.
+
+This holds wherever the value is: a variable, a parameter, a result, an element, a field, a tuple, a capture, a
+message or a `Map` value. A thrown one is in a box while it is thrown, one shared value of the program's data for a case
+with no payload.
 
 Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), takes the bytes of one address: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
 and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
-holds the case and its payload: for example one with eight or more cases, one with a case of two payloads, or
-one whose payload is a number, a `bool`, an enum, a `String` or a `Character` beside two or more other cases, or one
-whose payload is another union. A case
+holds the case and its payload: for example one with eight or more cases that is not held in two words, one with a case
+of two payloads, or one whose payload is a number, a `bool`, an enum, a `String` or a `Character` beside two or more other
+cases that the forms above do not take, or one whose payload is another union. A case
 with no payload of such a union is one shared value in the program's data, so making it allocates nothing
 (a service's message union excepted, whose box is the queued message). An
 instance of a generic union is judged by its type arguments. The forms behave alike: the same ownership, the
@@ -4992,8 +5001,8 @@ Both take a **type** and produce a compile-time `Count`.
     value's bytes where they have a pattern to spare, and twice as many where the type fills them or the value is a
     `float32`: beside a case without a payload, a payload of `int(0 to 254)` makes a union of `1` byte, one of
     `int(0 to u8.max)` a union of `2`, one of `int(i32.min to 0)` a union of `4`, and one of `int(i32.min to i32.max)`
-    or of a `float32` a union of `8`. A number of 8 bytes held in two words, such as a `float` or an
-    `int(0 to u64.max)`, makes a union of `16`. Any other union is `8`.
+    or of a `float32` a union of `8`. A union of numbers held in two words, such as one of a `float`, or of an
+    `int(0 to u64.max)` beside any other number, is `16`. Any other union is `8`.
   - anything else, such as a `String`, an array or a function value, is `8`, whatever it takes in memory (an array
     element that is a `String` takes 16).
 - Inside a generic body, `sizeof` of any of its type parameters is the size of that parameter's argument: in
@@ -10146,7 +10155,7 @@ that capture something, each stepped by one atomic add.
 - **A record of words**, whose every field is a scalar or such a record and which has no destructor, is held in place:
   as a local, a parameter, a result, a field or an array element it allocates nothing.
 - **Other records, collections and unions held in a box** live in a heap box that their one owner frees. A union
-  held as one word, or as its number or `String` ([Representation](#representation)), has no box of its own: its owner
+  held as one word, as numbers or as a `String` ([Representation](#representation)), has no box of its own: its owner
   frees what it holds on the heap.
 - **An array a function only reads and writes**, and lends no further than calls that leave it where it is, lives in
   the function's frame and allocates nothing.

@@ -60,8 +60,11 @@ release's version as its heading when the release is cut.
   is a `float32`: one over `int(i32.min to 0)` is 4, and one over `int(i32.min to i32.max)`, `ExitCode` or a `float32`
   is 8. One over a `float`, a `bits(64)`, or an integer of 8 bytes whose lower bound is outside -2147483647 to
   2147483647 or whose upper bound is past `i64.max`, as `int(0 to u64.max)`, is 16: it is held as the
-  number and the index of its case. Neither is in a box where it is held, so making one allocates nothing; 0.8.0 put
-  each of these numbers of 8 bytes in one. A record of a union of 16 bytes and a `bool` is 24, where it was 16. A thrown
+  number and the index of its case. So is a union of any count of cases that each carry no payload or one number, one of
+  them wider than 4 bytes, where two or more cases carry or the one number has no spare values below its least for the
+  empty cases, as `value(n int(0 to 1000)) / sum(n int(0 to u64.max))` or
+  `some(n int(0 to u64.max)) / missing / unknown`. None of these is in a box where it is held, so making one allocates
+  nothing; 0.8.0 put each in one. A record of a union of 16 bytes and a `bool` is 24, where it was 16. A thrown
   one is in a box while it is thrown. A record or a tuple takes its parts at their
   natural alignment, in the order of their declaration, padding counted. 0.8.0 gave 8 for every integer alias, enum and
   union, and 8 for each field of a record and each element of a tuple. Values take those bytes in memory too: an array

@@ -1,0 +1,524 @@
+// The unions of the program of narrow numbers (narrowsteps.maxon), whose cases each carry at most one number, bits, bool, enum
+// or float: what a case may carry, the values at the edges of each payload, and the shapes a union is drawn in.
+
+// CasedWord is the bits of a value of any payload of whole numbers, which a value of 64 unsigned bits is written and printed by.
+typealias CasedWord = bits(64)
+
+// casedBorderPercent is how often a number of a narrow type is a border of a width or of a sign and not one at an end of its range.
+let casedBorderPercent = 25 as Count
+
+// casedEmptiesLeast is the fewest cases with no payload beside a number alone, and casedEmptiesExtra how many more counts of
+// them there are.
+let casedEmptiesLeast = 2 as Count
+
+let casedEmptiesExtra = 5 as Count
+
+let casedCarriersLeast = 2 as Count
+
+let casedSeveralExtra = 3 as Count
+
+let casedMixedExtra = 5 as Count
+
+let casedFewEmpties = 3 as Count
+
+// casedCasesMany is past the cases whose index a byte holds.
+let casedCasesMany = 257 as Count
+
+let casedCasesExtra = 44 as Count
+
+let casedGenericPercent = 30 as Count
+
+// casedFullSinglePrinted and casedFullRealPrinted are how the greatest float32 and float print.
+let casedFullSingleText = "340282346638528859811704183484516925440.0"
+
+let casedFullSinglePrinted = "340282350000000000000000000000000000000.0"
+
+let casedFullRealText = "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0"
+
+// casedFullRealZeros are the zeros that the greatest float prints after its significant digits.
+let casedFullRealZeros = 292 as Count
+
+// BitsWidth is how many bits a pattern takes.
+enum BitsWidth
+	one = 1
+	two = 2
+	four = 4
+	eight = 8
+	sixteen = 16
+	thirtyTwo = 32
+	sixtyFour = 64
+end 'BitsWidth'
+
+// CasedFloat is a value of a float payload: as the program writes it and as it prints it.
+type CasedFloat
+	var written as String
+	var shown as String
+
+	static function make(consumes written String, consumes shown String) returns CasedFloat
+		return CasedFloat{written: written, shown: shown}
+	end 'make'
+
+	static function same(text String) returns CasedFloat
+		return CasedFloat{written: text.clone(), shown: text.clone()}
+	end 'same'
+end 'CasedFloat'
+
+typealias CasedFloats = Array with CasedFloat
+
+// CasedPayload is the type of what a case of a drawn union carries. A value of it is a NarrowValue: the number itself, the bits
+// of an unsigned word, the place of an enum's case or of a float in the values of its type.
+union CasedPayload
+	number(kind NarrowType)
+	pattern(width BitsWidth)
+	// int(1 to 255), which leaves one pattern of its byte
+	nonzero
+	// int(0 to 250), which leaves as many as the empty cases that a lone number has at most, less one
+	few
+	// int(0 to u64.max)
+	whole
+	// an int of eight bytes whose lowest is next to the lowest of four
+	floored
+	hue
+	// a float32 of a narrow range, and one of the whole range
+	single
+	fullSingle
+	fullReal
+
+	// key names the type in the names of the program's helpers.
+	function key() returns String
+		return match self 'payload'
+			number(kind) gives kind.name
+			pattern(width) gives "bits{width.rawValue}"
+			nonzero gives "nonzero"
+			few gives "few"
+			whole gives "whole"
+			floored gives "floored"
+			hue gives "hue"
+			single gives "single"
+			fullSingle gives "fullSingle"
+			fullReal gives "fullReal"
+		end 'payload'
+	end 'key'
+
+	// narrowKind is the type of a payload that is a number of the program's.
+	function narrowKind() returns NarrowType
+		return match self 'payload'
+			number(kind) gives kind
+			pattern or
+			nonzero or
+			few or
+			whole or
+			floored or
+			hue or
+			single or
+			fullSingle or
+			fullReal gives panic("fuzz: a payload that is no narrow number")
+		end 'payload'
+	end 'narrowKind'
+
+	function typeName() returns String
+		return match self 'payload'
+			number(kind) gives kind.typeName()
+			pattern(width) gives "CasedBits{width.rawValue}"
+			nonzero gives "CasedNonzero"
+			few gives "CasedFew"
+			whole gives "CasedWhole"
+			floored gives "CasedFloored"
+			hue gives "CasedHue"
+			single gives "CasedSingle"
+			fullSingle gives "CasedFullSingle"
+			fullReal gives "CasedFullReal"
+		end 'payload'
+	end 'typeName'
+
+	// declaration is what declares the type, none where the program declares it whatever it draws.
+	function declaration() returns StringList
+		let name = self.typeName()
+		return match self 'payload'
+			number(_) gives StringList.create(0)
+			pattern(width) gives ["{kwTypealias} {name} = bits({width.rawValue})"]
+			nonzero gives ["{kwTypealias} {name} = int(1 {kwTo} 255)"]
+			few gives ["{kwTypealias} {name} = int(0 {kwTo} 250)"]
+			whole gives ["{kwTypealias} {name} = int(0 {kwTo} u64.max)"]
+			floored gives ["{kwTypealias} {name} = int(-2147483646 {kwTo} 5000000000)"]
+			hue gives block("{kwEnum} {name}", label: name, body: casedHues())
+			single gives ["{kwTypealias} {name} = float32(-128.0 {kwTo} 128.0)"]
+			fullSingle gives ["{kwTypealias} {name} = float32(f32.min {kwTo} f32.max)"]
+			fullReal gives ["{kwTypealias} {name} = float(f64.min {kwTo} f64.max)"]
+		end 'payload'
+	end 'declaration'
+
+	// floats are the values of a float type: the least and the greatest of its range first.
+	function floats() returns CasedFloats
+		return match self 'payload'
+			number or
+			pattern or
+			nonzero or
+			few or
+			whole or
+			floored or
+			hue gives panic("fuzz: a payload that is no float")
+			single gives [CasedFloat.same("-128.0"), CasedFloat.same("128.0"), CasedFloat.same("-0.0"), CasedFloat.same("0.0"), CasedFloat.same("0.1")]
+			fullSingle gives [CasedFloat.make("-{casedFullSingleText}", shown: "-{casedFullSinglePrinted}"), CasedFloat.make(casedFullSingleText.clone(), shown: casedFullSinglePrinted.clone()), CasedFloat.same("-0.0"), CasedFloat.same("0.0"), CasedFloat.same("0.1"), CasedFloat.same("16777216.0")]
+			fullReal gives casedFullReals()
+		end 'payload'
+	end 'floats'
+
+	// edges are the values at the ends of the type's range: the least, the greatest, and those next to them.
+	function edges(mutates rng Rand) returns NarrowValues
+		return match self 'payload'
+			number(kind) gives casedNumberEdges(rng, kind: kind)
+			pattern(width) gives casedPatternEdges(width)
+			nonzero gives [1, 255, 254, 2]
+			few gives [0, 250, 249, 1]
+			whole gives [0, -1, -2, 1, 4294967296]
+			floored gives [-2147483646, 5000000000, 4999999999, -2147483645, 0]
+			hue gives [0, 3, 2, 1]
+			single or
+			fullSingle or
+			fullReal gives casedPlaces(self.floats().count())
+		end 'payload'
+	end 'edges'
+
+	function drawn(mutates rng Rand) returns NarrowValue
+		let edges = self.edges(rng)
+		return narrowPicked(rng, values: edges)
+	end 'drawn'
+
+	function floatAt(value NarrowValue) returns CasedFloat
+		let all = self.floats()
+		return (try all.get(casedPlace(value)) otherwise panic("fuzz: a float past the last")).clone()
+	end 'floatAt'
+
+	// written is a value as the program writes it.
+	function written(value NarrowValue) returns String
+		return match self 'payload'
+			number(kind) gives kind.written(value)
+			pattern or
+			whole gives "{value as CasedWord}"
+			nonzero or
+			few or
+			floored gives "{value}"
+			hue gives "CasedHue.{casedHue(value)}"
+			single or
+			fullSingle or
+			fullReal gives self.floatAt(value).written.clone()
+		end 'payload'
+	end 'written'
+
+	// shown is what a value prints.
+	function shown(value NarrowValue) returns String
+		return match self 'payload'
+			number or
+			pattern or
+			nonzero or
+			few or
+			whole or
+			floored gives self.written(value)
+			hue gives casedHue(value)
+			single or
+			fullSingle or
+			fullReal gives self.floatAt(value).shown.clone()
+		end 'payload'
+	end 'shown'
+end 'CasedPayload'
+
+typealias CasedPayloads = Array with CasedPayload
+
+function casedHues() returns StringList
+	return ["red", "green", "blue", "violet"]
+end 'casedHues'
+
+function casedHue(value NarrowValue) returns String
+	let hues = casedHues()
+	return (try hues.get(casedPlace(value)) otherwise panic("fuzz: a hue past the last")).clone()
+end 'casedHue'
+
+// casedPlace is the place in the values of its type that a value of an enum or a float stands for.
+function casedPlace(value NarrowValue) returns Count
+	return try value as Count otherwise panic("fuzz: a place before the first")
+end 'casedPlace'
+
+function casedFullReals() returns CasedFloats
+	var zeros = ""
+	for _ in 0 upto casedFullRealZeros 'zeros'
+		zeros = "{zeros}0"
+	end 'zeros'
+	let printed = "17976931348623157{zeros}.0"
+	return [CasedFloat.make("-{casedFullRealText}", shown: "-{printed}"), CasedFloat.make(casedFullRealText.clone(), shown: printed.clone()), CasedFloat.same("-0.0"), CasedFloat.same("0.0"), CasedFloat.same("0.1"), CasedFloat.same("16777217.0")]
+end 'casedFullReals'
+
+function casedPlaces(count Count) returns NarrowValues
+	var places = NarrowValues.create(0)
+	for at in 0 upto count 'places'
+		places.push(try at as NarrowValue otherwise panic("fuzz: a place past a word"))
+	end 'places'
+	return places
+end 'casedPlaces'
+
+function casedNumberEdges(mutates rng Rand, kind NarrowType) returns NarrowValues
+	if rng.chance(casedBorderPercent) then return [narrowDrawn(rng, kind: kind)]
+	let lowest = kind.lowest()
+	let highest = kind.highest()
+	let below = try highest - 1 otherwise panic("fuzz: a range that ends at the bottom of a word")
+	let above = try lowest + 1 otherwise panic("fuzz: a range that starts at the top of a word")
+	return [lowest, highest, below, above]
+end 'casedNumberEdges'
+
+function casedPatternEdges(width BitsWidth) returns NarrowValues
+	if width == BitsWidth.sixtyFour then return [0, -1, -2, 1]
+	var top = 0 as NarrowValue
+	for _ in 0 upto width.rawValue 'bits'
+		top = try top * 2 + 1 otherwise panic("fuzz: a pattern of fewer than 64 bits past a word")
+	end 'bits'
+	let below = try top - 1 otherwise panic("fuzz: a pattern of no bits")
+	return [0, top, below, 1]
+end 'casedPatternEdges'
+
+// casedPayloads are all the types that a case may carry.
+function casedPayloads() returns CasedPayloads
+	var all = CasedPayloads.create(0)
+	for kind in NarrowType.allCases 'numbers'
+		all.push(CasedPayload.number(kind))
+	end 'numbers'
+	for width in BitsWidth.allCases 'patterns'
+		all.push(CasedPayload.pattern(width))
+	end 'patterns'
+	all.append([CasedPayload.nonzero, CasedPayload.few, CasedPayload.whole, CasedPayload.floored, CasedPayload.hue, CasedPayload.single, CasedPayload.fullSingle, CasedPayload.fullReal])
+	return all
+end 'casedPayloads'
+
+function casedPayload(mutates rng Rand) returns CasedPayload
+	let all = casedPayloads()
+	return (try all.get(rng.pick(all.count())) otherwise panic("fuzz: a payload past the last")).clone()
+end 'casedPayload'
+
+// CasedSlot is one case of a drawn union: whether it carries a value, and of what type.
+union CasedSlot
+	bare
+	carries(payload CasedPayload)
+end 'CasedSlot'
+
+typealias CasedSlots = Array with CasedSlot
+
+// CasedShape is how the cases of a drawn union carry.
+enum CasedShape
+	// a value and an empty case
+	optional
+	// a value in one case beside two or more empty ones
+	lone
+	// values of one type in several cases
+	several
+	// values of several types
+	mixed
+	// one case
+	single
+	// more cases than a byte counts
+	many
+
+	// shares is whether the cases of a union of the shape all carry one type, so that it can be declared generic.
+	function shares() returns bool
+		return match self 'shape'
+			optional or
+			lone or
+			several or
+			single or
+			many gives true
+			mixed gives false
+		end 'shape'
+	end 'shares'
+end 'CasedShape'
+
+typealias CasedShapes = Array with CasedShape
+
+// CasedPosition is where the case that carries stands among the empty ones.
+enum CasedPosition
+	first
+	middle
+	last
+
+	function of(mutates rng Rand, cases Count) returns Count
+		return match self 'position'
+			first gives 0
+			middle gives rng.atLeast(1, extra: try cases - 2 otherwise panic("fuzz: a union with no middle case"))
+			last gives try cases - 1 otherwise panic("fuzz: a union of no cases")
+		end 'position'
+	end 'of'
+end 'CasedPosition'
+
+typealias CasedPositions = Array with CasedPosition
+
+// CasedUnion is a union of a program.
+type CasedUnion
+	var number as Count
+	var shape as CasedShape
+	var slots as CasedSlots
+	// whether it is declared generic and made at the type that its values have
+	var generic as bool
+
+	static function make(number Count, shape CasedShape, consumes slots CasedSlots, generic bool) returns CasedUnion
+		return CasedUnion{number: number, shape: shape, slots: slots, generic: generic}
+	end 'make'
+
+	// name is the type that the program writes the union by, and declaredName the name of its declaration.
+	function name() returns String
+		return "Cased{self.number}"
+	end 'name'
+
+	function declaredName() returns String
+		return "CasedOf{self.number}" if self.generic else self.name()
+	end 'declaredName'
+
+	function shownFunction() returns String
+		return "casedShown{self.number}"
+	end 'shownFunction'
+
+	function caseName(at Count) returns String
+		if self.shape != CasedShape.optional then return "c{at}"
+		return "some" if at == 0 else "none"
+	end 'caseName'
+
+	function slotAt(at Count) returns borrowed CasedSlot
+		return try self.slots.get(at) otherwise panic("fuzz: a case past the last")
+	end 'slotAt'
+
+	function carries(at Count) returns bool
+		return match self.slotAt(at) 'slot'
+			bare gives false
+			carries(_) gives true
+		end 'slot'
+	end 'carries'
+
+	function payloadAt(at Count) returns CasedPayload
+		return match self.slotAt(at) 'slot'
+			bare gives panic("fuzz: a case with no payload")
+			carries(payload) gives payload.clone()
+		end 'slot'
+	end 'payloadAt'
+
+	function carriers() returns project.CountList
+		var found = project.CountList.create(0)
+		for at in 0 upto self.slots.count() 'slots'
+			if self.carries(at) then found.push(at)
+		end 'slots'
+		return found
+	end 'carriers'
+
+	// empties are the cases with no payload.
+	function empties() returns project.CountList
+		var found = project.CountList.create(0)
+		for at in 0 upto self.slots.count() 'slots'
+			if not self.carries(at) then found.push(at)
+		end 'slots'
+		return found
+	end 'empties'
+
+	// declaration is what declares the union, and the typealias it is written by where it is generic.
+	function declaration() returns StringList
+		var cases = StringList.create(0)
+		for at in 0 upto self.slots.count() 'slots'
+			let name = self.caseName(at)
+			if not self.carries(at) 'bare'
+				cases.push(name)
+				continue 'slots'
+			end 'bare'
+			let of = "T" if self.generic else self.payloadAt(at).typeName()
+			cases.push("{name}(v {of})")
+		end 'slots'
+		let declared = self.declaredName()
+		let parameter = " {kwUses} T" if self.generic else ""
+		var lines = block("{kwUnion} {declared}{parameter} {kwImplements} Error", label: declared, body: cases)
+		if self.generic 'instance'
+			let carrier = try self.carriers().get(0) otherwise panic("fuzz: a generic union that carries nothing")
+			lines.push("")
+			lines.push("{kwTypealias} {self.name()} = {declared} {kwWith} {self.payloadAt(carrier).typeName()}")
+		end 'instance'
+		return lines
+	end 'declaration'
+end 'CasedUnion'
+
+typealias CasedUnions = Array with CasedUnion
+
+// casedSlotsOf are count cases of which those at the places of carriers carry the payloads in their order, which are gone
+// round again where the carriers outnumber them.
+function casedSlotsOf(count Count, carriers project.CountList, payloads CasedPayloads) returns CasedSlots
+	var slots = CasedSlots.create(0)
+	for at in 0 upto count 'cases'
+		var slot = CasedSlot.bare
+		for (i, carrier) in carriers.enumerated() 'carriers'
+			if carrier != at then continue 'carriers'
+			let round = try i mod payloads.count() as Count otherwise panic("fuzz: a union with carriers and no payload")
+			slot = CasedSlot.carries((try payloads.get(round) otherwise panic("fuzz: a carrier with no payload")).clone())
+		end 'carriers'
+		slots.push(slot)
+	end 'cases'
+	return slots
+end 'casedSlotsOf'
+
+// casedScattered are cases of which so many carriers stand at places drawn, among drawn empty ones: three cases or more.
+function casedScattered(mutates rng Rand, carriers Count, payloads CasedPayloads) returns CasedSlots
+	let count = casedWithEmpties(rng, carriers: carriers)
+	var places = project.CountList.create(0)
+	let order = rng.shuffled(count)
+	for i in 0 upto carriers 'carriers'
+		places.push(try order.get(i) otherwise panic("fuzz: more carriers than cases"))
+	end 'carriers'
+	return casedSlotsOf(count, carriers: places, payloads: payloads)
+end 'casedScattered'
+
+// casedWithEmpties is how many cases a union of so many carriers has with drawn empty ones: three or more.
+function casedWithEmpties(mutates rng Rand, carriers Count) returns Count
+	var count = try carriers + rng.pick(casedFewEmpties) otherwise panic("fuzz: a union past memory")
+	if count < 3 then count = 3
+	return count
+end 'casedWithEmpties'
+
+// casedSlots draws the cases of a union of the shape, whose carrier stands at position where the shape has one among empty
+// cases.
+function casedSlots(mutates rng Rand, shape CasedShape, position CasedPosition) returns CasedSlots
+	return match shape 'shape'
+		optional gives casedSlotsOf(2, carriers: [0], payloads: [casedPayload(rng)])
+		lone gives casedLone(rng, position: position)
+		several gives casedSeveral(rng)
+		mixed gives casedMixed(rng)
+		single gives casedSlotsOf(1, carriers: [0], payloads: [casedPayload(rng)])
+		many gives casedMany(rng, position: position)
+	end 'shape'
+end 'casedSlots'
+
+function casedLone(mutates rng Rand, position CasedPosition) returns CasedSlots
+	let count = rng.atLeast(casedEmptiesLeast + 1, extra: casedEmptiesExtra)
+	let carrier = position.of(rng, cases: count)
+	return casedSlotsOf(count, carriers: [carrier], payloads: [casedPayload(rng)])
+end 'casedLone'
+
+function casedSeveral(mutates rng Rand) returns CasedSlots
+	let carriers = rng.atLeast(casedCarriersLeast, extra: casedSeveralExtra)
+	let payload = casedPayload(rng)
+	return casedScattered(rng, carriers: carriers, payloads: [payload])
+end 'casedSeveral'
+
+function casedMixed(mutates rng Rand) returns CasedSlots
+	let carriers = rng.atLeast(casedCarriersLeast, extra: casedMixedExtra)
+	let all = casedPayloads()
+	let order = rng.shuffled(all.count())
+	var payloads = CasedPayloads.create(0)
+	for i in 0 upto carriers 'carriers'
+		let at = try order.get(i) otherwise panic("fuzz: more carriers than payloads")
+		payloads.push((try all.get(at) otherwise panic("fuzz: a payload past the last")).clone())
+	end 'carriers'
+	return casedScattered(rng, carriers: carriers, payloads: payloads)
+end 'casedMixed'
+
+// casedMany are cases past a byte's count, one or two of which carry a value.
+function casedMany(mutates rng Rand, position CasedPosition) returns CasedSlots
+	let count = rng.atLeast(casedCasesMany, extra: casedCasesExtra)
+	let payload = casedPayload(rng)
+	let carrier = position.of(rng, cases: count)
+	var carriers = [carrier] as project.CountList
+	if rng.chance(50) 'second'
+		let other = rng.pick(count)
+		if other != carrier then carriers.push(other)
+	end 'second'
+	return casedSlotsOf(count, carriers: carriers, payloads: [payload])
+end 'casedMany'

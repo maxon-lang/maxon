@@ -124,7 +124,8 @@ export function nichePayload(tt ast.TypeSlot, reads ast.TypeTable, owner ast.Typ
 	return ast.boundType(tt, reads: reads, owner: owner, declared: declared)
 end 'nichePayload'
 
-// payloadCase is the case of a union in the niche form that carries the payload, and emptyCase the one the niche stands for.
+// payloadCase is the case of a union held as its payload (ast.heldAsPayload) that carries it, and emptyCase the one the
+// niche stands for.
 export function payloadCase(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
 	if payloadsOf(tt, reads: reads, owner: t, caseIndex: 0) == 1 then return 0
 	return 1
@@ -181,14 +182,24 @@ function errorWrapped(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) return
 	end 'form'
 end 'errorWrapped'
 
-// staticErrorBox is whether a box of the type box may be the box of the data that a thrown error is in its case without a
+// staticErrorBox is whether a box of the type box may be a box of the data that a thrown error is in a case without a
 // payload (emptyErrorDatum), a constant, so that its throw allocates nothing: the one-element tuple that errorBoxType makes of
-// a union errorWrapped says, a type that no program names, whose copy gives that box as it is and whose drop frees nothing
-// of it.
+// a union errorWrapped says that has such a case, a type that no program names, whose copy gives that box as it is and whose
+// drop frees nothing of it.
 export function staticErrorBox(tt ast.TypeSlot, reads ast.TypeTable, box ast.TypeID) returns bool
 	if not ast.isTupleType(tt, reads: reads, t: box) or ast.typeEntry(tt, reads: reads, t: box).typeArgs.count() != 1 then return false
-	return errorWrapped(tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: box).typeArgAt(0))
+	let t = ast.typeEntry(tt, reads: reads, t: box).typeArgAt(0)
+	return errorWrapped(tt, reads: reads, t: t) and not emptyCasesOf(tt, reads: reads, owner: t).isEmpty()
 end 'staticErrorBox'
+
+// emptyCasesOf are the cases of the union owner that carry nothing, in the order of their indexes.
+function emptyCasesOf(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns ast.CaseIndexList
+	var empties = ast.CaseIndexList.create(0)
+	for c in 0 upto casesOf(tt, reads: reads, owner: owner) 'cases'
+		if payloadsOf(tt, reads: reads, owner: owner, caseIndex: c) == 0 then empties.push(c)
+	end 'cases'
+	return empties
+end 'emptyCasesOf'
 
 // errorBias is what a thrown error of the union or enum t adds to its word, so that the word a failure hands on is
 // never 0, which says no failure: 1 for a case index, and past the least word of a union held as a word. It is 0 for a

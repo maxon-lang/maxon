@@ -2925,15 +2925,20 @@ function isBackPart(back BackEdge, offset Count) returns bool
 	end 'back'
 end 'isBackPart'
 
-// branchOnStaticErrorBox goes to label where the box that the argument is, of the type box, is the error box of the data
-// (ir.staticErrorBox), which the unit defines as every unit that reads a datum does.
+// branchOnStaticErrorBox goes to label where the box that the argument is, of the type box, is an error box of the data
+// (ir.staticErrorBox), which the unit defines as every unit that reads a datum does: those of one union lie in one run of
+// the data (ir.emptyErrorDatum), so the test is of one range.
 function branchOnStaticErrorBox(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, box ast.TypeID, label LabelID)
 	let datum = ir.emptyErrorDatum(p, tt: ms.types, t: ast.typeEntry(ms.types, reads: p.types, t: box).typeArgAt(0))
 	let symbol = datum.symbol.clone()
+	let run = imm32Of(ir.datumBytes(datum))
 	u.defineDatumOnce(datum)
-	RoutineOp.address(rSecond, symbol: symbol).emit(u, a: a)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg, holds: asAddress).emit(u, a: a)
-	RoutineOp.branchCompare(MCond.equal, left: rWork, right: rSecond, label: label, holds: asAddress).emit(u, a: a)
+	recastWork(u, a: a, was: asAddress, holds: asNumber)
+	RoutineOp.address(rSecond, symbol: symbol).emit(u, a: a)
+	if a == ast.TargetArch.wasm32 then RoutineOp.recast(rSecond, was: asAddress, holds: asNumber).emit(u, a: a)
+	RoutineOp.sub(rWork, src: rSecond, holds: asNumber).emit(u, a: a)
+	RoutineOp.branchCompareImm(MCond.below, left: rWork, imm: run, label: label).emit(u, a: a)
 end 'branchOnStaticErrorBox'
 
 // branchOnCase goes to label where the case the union box that the argument is holds compared with caseIndex meets cond.

@@ -30,11 +30,12 @@ end 'Niche'
 // with the case's index beside it where its layout has no spare pattern (CaseImage); where that one payload is
 // a managed word whose 0 no value of it is (nicheOf), the payload's address, with 0 standing for the other case; or,
 // where that one payload is held as a String's two words, those words, with the String niche standing for the other
-// case; where that one payload is a number of a word with no niche (isWordNumber), a String's two words that own nothing,
-// the number and then the case's word (ir.pairCaseWord), the number 0 in the other case; or, where every case carries nothing or one box's address (taggedPayload), one tagged word: the case's key,
-// its index plus 1, alone for a case that carries nothing and added to its payload's address otherwise, which the
-// address's low bits leave room for. The two word forms and the pair hold nothing to drop, the null and the String form
-// drop as their payload and the tagged form as its case's payload.
+// case; where, of any count of cases, each carries at most one number and one is too wide for the forms above
+// (heldAsNumberPair), a String's two words that own nothing, the payload and then the case's word (ir.pairCaseWord),
+// the first 0 in a case that carries nothing; or, where every case carries nothing or one box's address (taggedPayload),
+// one tagged word: the case's key, its index plus 1, alone for a case that carries nothing and added to its payload's
+// address otherwise, which the address's low bits leave room for. The two word forms and the pair hold nothing to drop,
+// the null and the String form drop as their payload and the tagged form as its case's payload.
 export enum UnionForm
 	unionBoxed
 	unionCases
@@ -368,90 +369,190 @@ end 'hasNativeDrop'
 // scalarNiche is the niche of a scalar of the type: the pattern that stands for the other case of a union held as it. An
 // integer's bounds are those over every system, so that a union has one form on every target. A number of at most
 // unboxedBytes has one, in its bytes or beside its case's index (CaseImage), as a float32 does; a wider integer only as
-// hasWordBelow says, and a float none.
+// hasWordsBelow says, and a float none.
 function scalarNiche(tt TypeSlot, reads TypeTable, t TypeID) returns Niche
 	let kind = typeKind(tt, reads: reads, t: t)
 	if kind == TypeKind.primBool then return Niche.nicheBool
 	if kind == TypeKind.enumTy then return Niche.nicheEnum
 	if kind == TypeKind.float32Range then return Niche.nicheHigh
 	if kind != TypeKind.intRange then return Niche.nicheNone
-	let bounds = IntBounds.make(typeEntry(tt, reads: reads, t: t).someTargetMin.clone(), hi: typeEntry(tt, reads: reads, t: t).someTargetMax.clone())
-	if storageHolds(unboxedBytes, signed: bounds.lo.isNeg(), bounds: bounds) or hasWordBelow(bounds) then return Niche.nicheBelow
+	if fitsUnboxed(tt, reads: reads, t: t) or hasWordsBelow(portableBounds(tt, reads: reads, t: t), count: 1) then return Niche.nicheBelow
 	return Niche.nicheNone
 end 'scalarNiche'
 
-// unboxedBytes are the bytes of the widest number that no union boxes.
+// portableBounds are the bounds of an integer over every system.
+function portableBounds(tt TypeSlot, reads TypeTable, t TypeID) returns IntBounds
+	return IntBounds.make(typeEntry(tt, reads: reads, t: t).someTargetMin.clone(), hi: typeEntry(tt, reads: reads, t: t).someTargetMax.clone())
+end 'portableBounds'
+
+// unboxedBytes are the bytes of the widest number that a union holds with a niche or beside its case's index.
 let unboxedBytes = 4 as Count
 
-// leastImmediate and greatestImmediate bound the least value of a wider integer that a union holds itself.
+// isNumberPayload is whether a payload of the type t is a scalar of nothing to drop: an integer, bits, a bool, an enum or a
+// float. A union and a type parameter are none, whatever they hold or bind.
+function isNumberPayload(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	let kind = typeKind(tt, reads: reads, t: t)
+	return match kind 'kind'
+		primBool or
+		intRange or
+		enumTy or
+		floatRange or
+		float32Range gives true
+		invalid or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		constInt or
+		constFloat or
+		record or
+		unionTy or
+		builtinArray or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinRawWord or
+		builtinVector128 or
+		builtinVector256 or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		typeParam or
+		interfaceTy or
+		funcTy gives false
+	end 'kind'
+end 'isNumberPayload'
+
+// fitsUnboxed is whether a number of the type t takes at most unboxedBytes on every system.
+function fitsUnboxed(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.floatRange then return false
+	if kind != TypeKind.intRange then return true
+	let bounds = portableBounds(tt, reads: reads, t: t)
+	return storageHolds(unboxedBytes, signed: bounds.lo.isNeg(), bounds: bounds)
+end 'fitsUnboxed'
+
+// leastImmediate and greatestImmediate bound the words that stand below a wider integer's values.
 let leastImmediate = -2147483648 as FullRangeInt
 
 let greatestImmediate = 2147483647 as FullRangeInt
 
-// hasWordBelow is whether an integer of a word is one that a union holds itself. A thrown union is its word counted from
-// below its least value (ir.errorBias), which wraps a value to 0, "no failure", only for a range that spans nearly a whole
-// word: a greatest value of at most i64.max keeps clear of that. The debug info says the empty case's word, one below the
-// least value, in an offset of 32 bits (backend markerOffset), which bounds the least.
-function hasWordBelow(bounds IntBounds) returns bool
-	return bounds.hi.le(I128.i64Max()) and bounds.lo.gt(I128.fromInt(leastImmediate)) and bounds.lo.le(I128.fromInt(greatestImmediate))
-end 'hasWordBelow'
+// hasWordsBelow is whether an integer of a word has count spare words below its least value that a union may stand its
+// empty cases for. A thrown union is its word counted from below its least value (ir.errorBias), which wraps a value to 0,
+// "no failure", only for a range that spans nearly a whole word: a greatest value of at most i64.max keeps clear of that.
+// The debug info says an empty case's word in an offset of 32 bits (backend markerOffset), which bounds the last spare word
+// and the least value.
+function hasWordsBelow(bounds IntBounds, count Count) returns bool
+	let lastSpare = bounds.lo.sub(I128.fromCount(count))
+	return bounds.hi.le(I128.i64Max()) and lastSpare.ge(I128.fromInt(leastImmediate)) and bounds.lo.le(I128.fromInt(greatestImmediate))
+end 'hasWordsBelow'
 
-// unionForm is how a value of the union t is held. A case that carries more than one value, or one value in a union of
-// more cases than a tagged word has keys, makes it a box at once. A union of nicheCases cases one of which carries a value is
+// CaseShapes is what one walk of the cases of a union finds of their payloads: whether some case carries more than one
+// value, which ends the walk; how many cases carry one and how many carry nothing; the payload of the one case that carries
+// any, noType where more than one does; whether every payload is a number (isNumberPayload); and a payload wider than
+// unboxedBytes, noType where there is none.
+type CaseShapes
+	var crowded as bool
+	var carriers as Count
+	var empties as Count
+	var sole as TypeID
+	var numbers as bool
+	var wide as TypeID
+
+	// none is what a walk that has seen no case finds.
+	static function none() returns CaseShapes
+		return CaseShapes{crowded: false, carriers: 0, empties: 0, sole: noType, numbers: true, wide: noType}
+	end 'none'
+end 'CaseShapes'
+
+// caseShapes walks the cases of the union t, declared as origin. within is as unionForm takes it.
+function caseShapes(tt TypeSlot, reads TypeTable, t TypeID, origin TypeID, within TypeID) returns CaseShapes
+	var shapes = CaseShapes.none()
+	for case in typeEntry(tt, reads: reads, t: origin).cases 'cases'
+		if case.payload.count() == 0 'empty'
+			shapes.empties = table.successor(shapes.empties)
+			continue 'cases'
+		end 'empty'
+		if case.payload.count() > 1 'several'
+			shapes.crowded = true
+			break 'cases'
+		end 'several'
+		shapes.carriers = table.successor(shapes.carriers)
+		if shapes.carriers > 1 'second'
+			shapes.sole = noType
+			// Nothing asks the type of a later payload once one of them is no number.
+			if not shapes.numbers then continue 'cases'
+		end 'second'
+		let payload = memberPayload(tt, reads: reads, member: t, declared: case.payloadAt(0).ty, within: within)
+		if shapes.carriers == 1 then shapes.sole = payload
+		if not isNumberPayload(tt, reads: reads, t: payload) 'other'
+			shapes.numbers = false
+		end 'other' else if not fitsUnboxed(tt, reads: reads, t: payload) 'past'
+			shapes.wide = payload
+		end 'past'
+	end 'cases'
+	return shapes
+end 'caseShapes'
+
+// heldAsNumberPair is whether a union of the shapes shapes, no case of which carries more than one value and one of which
+// at least carries one, is held as a number and its case's word (UnionForm.unionPair): every payload is a number, one at
+// least is wider than unboxedBytes, and it is not the one payload of a union whose empty cases that payload's own spare
+// words stand for.
+function heldAsNumberPair(tt TypeSlot, reads TypeTable, shapes CaseShapes) returns bool
+	if not shapes.numbers or shapes.wide == noType then return false
+	if shapes.carriers > 1 or typeKind(tt, reads: reads, t: shapes.wide) != TypeKind.intRange then return true
+	return not hasWordsBelow(portableBounds(tt, reads: reads, t: shapes.wide), count: shapes.empties)
+end 'heldAsNumberPair'
+
+// unionForm is how a value of the union t is held. A case that carries more than one value makes it a box at once. A union
+// of numbers may be a number and its case's word (heldAsNumberPair), whatever its count of cases; any other union of more
+// cases than a tagged word has keys with a payload is a box. A union of nicheCases cases one of which carries a value is
 // held as that value where it can be, before the tagged word, so that a boxed payload stays that box's address.
 // A message union is always a box, laid out as the words a message's behaviour holds after its case, so that a policy is
 // lent the queued message where it lies (docs/SUBSET.md, "Backlog policies").
 // t may be the declared type of a member of within that boundType leaves as it is, a union over within's type parameters
 // (Maybe with T): its payloads are then bound as within binds them (memberPayload).
 export function unionForm(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns UnionForm
+	if within == noType 'unbound'
+		if let slot = try tt.unionFormCache.find(t as Count) 'held'
+			return tt.unionFormCache.valueAt(slot)
+		end 'held'
+	end 'unbound'
 	let origin = originOf(tt, reads: reads, t: t)
 	if isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return UnionForm.unionBoxed
 	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
-	var carriers = 0 as Count
-	for c in 0 upto cases 'cases'
-		let payloads = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
-		if payloads > 1 or (payloads == 1 and cases > mostTaggedCases) then return UnionForm.unionBoxed
-		if payloads == 1 then carriers = table.successor(carriers)
-	end 'cases'
-	if carriers == 0 then return UnionForm.unionCases
-	let carried = carriedPayload(tt, reads: reads, t: t, within: within)
-	if carried == noType 'tagged'
+	let shapes = caseShapes(tt, reads: reads, t: t, origin: origin, within: within)
+	if shapes.crowded then return UnionForm.unionBoxed
+	if shapes.carriers == 0 then return UnionForm.unionCases
+	if heldAsNumberPair(tt, reads: reads, shapes: shapes) then return UnionForm.unionPair
+	if cases > mostTaggedCases then return UnionForm.unionBoxed
+	if cases != nicheCases or shapes.sole == noType 'tagged'
 		return UnionForm.unionTagged if taggedPayloads(tt, reads: reads, t: t, origin: origin, within: within) else UnionForm.unionBoxed
 	end 'tagged'
-	return match nicheOf(tt, reads: reads, t: carried) 'niche'
+	return match nicheOf(tt, reads: reads, t: shapes.sole) 'niche'
 		nicheNull gives UnionForm.unionNull
 		nicheBelow or
 		nicheEnum or
 		nicheBool or
 		nicheHigh gives UnionForm.unionNiche
 		nicheString gives UnionForm.unionString
-		nicheNone gives UnionForm.unionPair if isWordNumber(tt, reads: reads, t: carried) else UnionForm.unionBoxed
+		nicheNone gives UnionForm.unionBoxed
 	end 'niche'
 end 'unionForm'
 
-// isWordNumber is whether a payload of the type t, which has no niche, is a number of a word: an integer or bits(N) of 8
-// bytes, or a float. A handle of the runtime's is none, nor a view, whose words are several, nor a union or a type
-// parameter, which have no niche whatever they hold.
-function isWordNumber(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	let kind = typeKind(tt, reads: reads, t: t)
-	if kind == TypeKind.unionTy or kind == TypeKind.typeParam or kind == TypeKind.builtinView then return false
-	return match scalarKind(tt, reads: reads, t: t) 'kind'
-		integer or
-		pattern or
-		real gives true
-		handle or
-		vector gives false
-		boolean or
-		ordinal or
-		real32 or
-		reference or
-		tagged or
-		text or
-		parts or
-		cases or
-		opaque gives panic("ast: {typeName(tt, reads: reads, t: t)}, which has no niche, is a scalar that has one")
-	end 'kind'
-end 'isWordNumber'
+// rememberUnionForm keeps unionForm's answer for t, if a union, so that every later question of it costs no walk of its
+// cases: the lowering of a match or of a case's value asks once for each case. Only a task that runs when no declaration is
+// written any more may ask it (TypeSlot.layouts).
+export function rememberUnionForm(mutates tt TypeSlot, reads TypeTable, t TypeID)
+	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy or tt.unionFormCache.has(t as Count) then return
+	let answer = unionForm(tt, reads: reads, t: t)
+	tt.unionFormCache.insert(t as Count, value: answer)
+end 'rememberUnionForm'
 
 // nicheCases is how many cases a union held as its one payload's value has: the case that carries it and the case its
 // niche stands for.
@@ -462,13 +563,8 @@ let nicheCases = 2 as Count
 function carriedPayload(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns TypeID
 	let origin = originOf(tt, reads: reads, t: t)
 	if typeEntry(tt, reads: reads, t: origin).cases.count() != nicheCases or isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return noType
-	var carried = noType
-	for case in typeEntry(tt, reads: reads, t: origin).cases 'cases'
-		if case.payload.count() == 0 then continue 'cases'
-		if case.payload.count() > 1 or carried != noType then return noType
-		carried = memberPayload(tt, reads: reads, member: t, declared: case.payloadAt(0).ty, within: within)
-	end 'cases'
-	return carried
+	let shapes = caseShapes(tt, reads: reads, t: t, origin: origin, within: within)
+	return noType if shapes.crowded else shapes.sole
 end 'carriedPayload'
 
 // memberPayload is the type of a payload declared as declared of the union member, which is a type parameter's argument

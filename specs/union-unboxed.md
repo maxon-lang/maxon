@@ -16,18 +16,21 @@ A union with a payload is stored without a heap box of its own where one of thes
   `String` or a `Character` has a pattern of its two words. An enum, a `bool` and an integer of at most 4 bytes
   take the value's bytes where those have a pattern to spare, and the case's index and the value where they have
   none, as every `float32` does. An integer of 8 bytes is held so where its lower bound is from -2147483647 to
-  2147483647 and its upper bound at most `i64.max`. Any other integer of 8 bytes, a `bits(64)` and a `float` are
-  held as two words, the number and then the case's index;
+  2147483647 and its upper bound at most `i64.max`;
+- its cases each carry at most one number (an integer, `bits`, a `bool`, an enum or a float), at least one of them
+  carries one, and one is wider than 4 bytes: two words, the payload and then the case's index, whatever its count
+  of cases. One carrying case beside empty ones whose integer has spare values below its least for each of them
+  keeps the form above or the box;
 - otherwise, it has at most seven cases, each carrying no payload or exactly one value that is the address of
   a box (a record, an array, a map, a function value, an interface value, a frozen value, a service handle or a
   promise): one machine word holding the payload's address and, in its low three bits, the case's key, its
   declaration position counted from one. A case with no payload is the key alone.
 
 Making such a union allocates nothing but the payload; dropping one releases the payload it holds. A union with
-no payload at all is a bare tag. Any other union keeps the heap box: one with eight or more cases, one with a
-case of two payloads, one with a payload that is a number, a `bool`, an enum, a `String`, a `Character`, another
-union or a reply where the union is none of the two-case forms above, and the compiler's own request and reply unions. The forms behave alike: the same ownership,
-the same `match`, the same diagnostics.
+no payload at all is a bare tag. Any other union keeps the heap box: one with a case of two payloads, one with
+eight or more cases that is not held as two words, one with a payload that is a number, a `bool`, an enum, a
+`String`, a `Character`, another union or a reply where the union is none of the forms above, and the compiler's
+own request and reply unions. The forms behave alike: the same ownership, the same `match`, the same diagnostics.
 
 A match binding of a payload is a `let`; a union takes a new payload by being assigned a new case. Writing
 through the payload record in place (`c.n = c.n + 1`) is legal whatever the scrutinee is.
@@ -4414,6 +4417,1908 @@ end 'main'
 ```
 ```stdout
 7 7
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-numbers-of-many-cases-is-stored-without-an-allocation -->
+A union whose cases each carry at most one number, one of them wider than four bytes, is no box, whatever its count of cases: a thousand stored in an array that is already there allocate nothing, each case reads back its own payload at its own type, beside a float, a signed and an unsigned number, a bool, an enum and a `float32`, and its ordinal and name are its case's.
+```maxon
+// native-only: heapCounts
+typealias Level = int(0 to 1000)
+
+typealias Total = int(0 to u64.max)
+
+typealias Delta = int(i64.min to i64.max)
+
+typealias Whole = int(0 to i64.max)
+
+typealias Step = int(-5 to 5)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Port = int(0 to 65535)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Tally = int(0 to u64.max)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+union Reading
+	value(n Level)
+	sum(n Total)
+	missing
+end 'Reading'
+
+union Mixed
+	real(x Real)
+	whole(n Whole)
+	flag(on bool)
+	tint(c Color)
+	share(r Share)
+	step(d Step)
+	port(p Port)
+	delta(d Delta)
+	nothing
+	neither
+end 'Mixed'
+
+union Wanted
+	some(v Total)
+	missing
+	unknown
+end 'Wanted'
+
+union Both
+	high(x Real)
+	low(n Whole)
+end 'Both'
+
+union Alone
+	only(v Total)
+end 'Alone'
+
+typealias Readings = Array with Reading
+
+typealias Mixeds = Array with Mixed
+
+typealias Wanteds = Array with Wanted
+
+typealias Boths = Array with Both
+
+typealias Alones = Array with Alone
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function reading(r Reading) returns String
+	return match r 'kind'
+		value(n) gives "value {n}"
+		sum(n) gives "sum {n}"
+		missing gives "missing"
+	end 'kind'
+end 'reading'
+
+function mixed(m Mixed) returns String
+	return match m 'kind'
+		real(x) gives "real {x}"
+		whole(n) gives "whole {n}"
+		flag(on) gives "flag {on}"
+		tint(c) gives "tint {c.name}"
+		share(r) gives "share {r}"
+		step(d) gives "step {d}"
+		port(p) gives "port {p}"
+		delta(d) gives "delta {d}"
+		nothing gives "nothing"
+		neither gives "neither"
+	end 'kind'
+end 'mixed'
+
+function readings()
+	var list = Readings.filled(1000, value: Reading.missing)
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'fill'
+		let v = match i mod 3 'which'
+			0 gives Reading.value(1000)
+			1 gives Reading.sum(u64.max)
+			default gives Reading.missing
+		end 'which'
+		try list.set(i, value: v) otherwise panic("set")
+	end 'fill'
+	let made = since(before)
+	var held = 0 as Tally
+	for each in list 'read'
+		match each 'kind'
+			value(n) then held = try held + (1 if n == 1000 else 0) otherwise panic("tally")
+			sum(n) then held = try held + (1 if n == u64.max else 0) otherwise panic("tally")
+			missing then held = try held + 1 otherwise panic("tally")
+		end 'kind'
+	end 'read'
+	let first = try list.get(0) otherwise panic("get")
+	let second = try list.get(1) otherwise panic("get")
+	let third = try list.get(2) otherwise panic("get")
+	print("{made} {held}: {reading(first)}, {reading(second)}, {reading(third)}\n")
+	print("{first.ordinal} {second.ordinal} {third.ordinal} {first.name} {second.name} {third.name}\n")
+end 'readings'
+
+function mixeds()
+	var list = Mixeds.filled(10, value: Mixed.neither)
+	let before = HeapStats.threadAllocations()
+	try list.set(0, value: Mixed.real(-2.5)) otherwise panic("set")
+	try list.set(1, value: Mixed.whole(i64.max)) otherwise panic("set")
+	try list.set(2, value: Mixed.flag(true)) otherwise panic("set")
+	try list.set(3, value: Mixed.tint(Color.blue)) otherwise panic("set")
+	try list.set(4, value: Mixed.share(-0.5)) otherwise panic("set")
+	try list.set(5, value: Mixed.step(-3)) otherwise panic("set")
+	try list.set(6, value: Mixed.port(65535)) otherwise panic("set")
+	try list.set(7, value: Mixed.delta(i64.min)) otherwise panic("set")
+	try list.set(8, value: Mixed.nothing) otherwise panic("set")
+	let made = since(before)
+	print("{made}\n")
+	for each in list 'read'
+		print("{each.ordinal} {mixed(each)}\n")
+	end 'read'
+end 'mixeds'
+
+function others()
+	let before = HeapStats.threadAllocations()
+	var wanted = Wanted.some(u64.max)
+	var both = Both.high(1.5)
+	let alone = Alone.only(12345678901234)
+	let made = since(before)
+	var ws = Wanteds.create(0)
+	ws.push(wanted)
+	ws.push(Wanted.missing)
+	ws.push(Wanted.unknown)
+	var bs = Boths.create(0)
+	bs.push(both)
+	bs.push(Both.low(7))
+	var ones = Alones.create(0)
+	ones.push(alone)
+	wanted = Wanted.unknown
+	both = Both.low(9)
+	for w in ws 'wanted'
+		match w 'kind'
+			some(v) then print("some {v}\n")
+			missing then print("missing\n")
+			unknown then print("unknown\n")
+		end 'kind'
+	end 'wanted'
+	for b in bs 'both'
+		match b 'kind'
+			high(x) then print("high {x}\n")
+			low(n) then print("low {n}\n")
+		end 'kind'
+	end 'both'
+	for a in ones 'alone'
+		match a 'kind'
+			only(v) then print("only {v}\n")
+		end 'kind'
+	end 'alone'
+	print("{made} {wanted.name} {both.name}\n")
+end 'others'
+
+function main() returns ExitCode
+	readings()
+	mixeds()
+	others()
+	return 0
+end 'main'
+```
+```stdout
+0 1000: value 1000, sum 18446744073709551615, missing
+0 1 2 value sum missing
+0
+0 real -2.5
+1 whole 9223372036854775807
+2 flag true
+3 tint blue
+4 share -0.5
+5 step -3
+6 port 65535
+7 delta -9223372036854775808
+8 nothing
+9 neither
+some 18446744073709551615
+missing
+unknown
+high 1.5
+low 7
+only 12345678901234
+0 unknown low
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-numbers-of-many-cases-is-held-wherever-a-value-is -->
+Such a union is the same value as a constant of the module and in a constant array, as a variable, a parameter, a result, an element, a field, a map's value, a tuple's element, a capture and a generic argument, and a method that changes its `self` changes it where it lies.
+```maxon
+// native-only: heapCounts
+typealias Level = int(0 to 1000)
+
+typealias Total = int(0 to u64.max)
+
+typealias Step = int(-5 to 5)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Key = int(0 to 100)
+
+union Reading
+	value(n Level)
+	sum(n Total)
+	step(d Step)
+	real(x Real)
+	on(b bool)
+	missing
+	unknown
+
+	function doubled(mutates self)
+		match self 'own'
+			value(mutates n) then n = try n * 2 as Level otherwise panic("big")
+			sum(mutates n) then n = try n - 1 otherwise 0
+			step(mutates d) then d = -2
+			real(mutates x) then x = 0.5
+			on(mutates b) then b = not b
+			missing then return
+			unknown then return
+		end 'own'
+	end 'doubled'
+end 'Reading'
+
+union Maybe uses T
+	some(v T)
+	never
+	none
+end 'Maybe'
+
+typealias MaybeTotal = Maybe with Total
+
+typealias Readings = Array with Reading
+
+typealias ByKey = Map with (Key, Reading)
+
+typealias Read = function() returns String
+
+let highest = Reading.sum(u64.max)
+
+let lowest = Reading.step(-5)
+
+let half = Reading.real(0.5)
+
+let gone = Reading.unknown
+
+let table = [Reading.value(7), Reading.on(true), Reading.missing, Reading.step(-1)]
+
+type Holder
+	export var reading as Reading
+	export var maybe as MaybeTotal
+
+	static function make(consumes reading Reading) returns Self
+		return Self{reading: reading, maybe: MaybeTotal.none}
+	end 'make'
+end 'Holder'
+
+function shown(r Reading) returns String
+	return match r 'kind'
+		value(n) gives "value {n}"
+		sum(n) gives "sum {n}"
+		step(d) gives "step {d}"
+		real(x) gives "real {x}"
+		on(b) gives "on {b}"
+		missing gives "missing"
+		unknown gives "unknown"
+	end 'kind'
+end 'shown'
+
+function made(which Key) returns Reading
+	return match which 'which'
+		0 gives Reading.value(3)
+		1 gives Reading.sum(u64.max)
+		2 gives Reading.step(-3)
+		3 gives Reading.real(-1.5)
+		4 gives Reading.on(false)
+		5 gives Reading.missing
+		default gives Reading.unknown
+	end 'which'
+end 'made'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function constants()
+	print("{shown(highest)}, {shown(lowest)}, {shown(half)}, {shown(gone)}\n")
+	for each in table 'table'
+		print("{shown(each)}; ")
+	end 'table'
+	print("\n")
+end 'constants'
+
+function holders()
+	var list = Readings.filled(7, value: Reading.missing)
+	var map = ByKey.create()
+	map.upsert(1, value: Reading.missing)
+	var holder = Holder.make(Reading.missing)
+	let before = HeapStats.threadAllocations()
+	var local = Reading.value(9)
+	for i in 0 upto 7 'fill'
+		try list.set(i, value: made(i as Key)) otherwise panic("set")
+	end 'fill'
+	map.upsert(1, value: Reading.sum(5))
+	holder.reading = Reading.step(4)
+	holder.maybe = MaybeTotal.some(u64.max)
+	let pair = (Reading.real(2.5), Reading.on(true))
+	let copied = local.clone()
+	local.doubled()
+	holder.reading.doubled()
+	let count = since(before)
+	print("{count} {shown(local)} {shown(copied)} {shown(holder.reading)}\n")
+	for each in list 'read'
+		var changed = each.clone()
+		changed.doubled()
+		print("{shown(each)}>{shown(changed)}; ")
+	end 'read'
+	print("\n")
+	let found = try map.get(1) otherwise Reading.unknown
+	match holder.maybe 'maybe'
+		some(v) then print("{shown(found)} {shown(pair.0)} {shown(pair.1)} some {v}\n")
+		never then print("never\n")
+		none then print("none\n")
+	end 'maybe'
+	let read = function() gives "{shown(local)}, {shown(copied)}"
+	print("{read()}\n")
+end 'holders'
+
+function main() returns ExitCode
+	constants()
+	holders()
+	return 0
+end 'main'
+```
+```stdout
+sum 18446744073709551615, step -5, real 0.5, unknown
+value 7; on true; missing; step -1; 
+0 value 18 value 9 step -2
+value 3>value 6; sum 18446744073709551615>sum 18446744073709551614; step -3>step -2; real -1.5>real 0.5; on false>on true; missing>missing; unknown>unknown; 
+sum 5 real 2.5 on true some 18446744073709551615
+value 18, value 9
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-numbers-crosses-to-another-green-thread -->
+Such a union is a message and its reply, and is changed by a coroutine that yields before it writes the payload it is lent.
+```maxon
+typealias Level = int(0 to 1000)
+
+typealias Total = int(0 to u64.max)
+
+typealias Step = int(-5 to 5)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Share = float32(-8.0 to 8.0)
+
+typealias Key = int(0 to 100)
+
+union Reading
+	value(n Level)
+	sum(n Total)
+	step(d Step)
+	real(x Real)
+	on(b bool)
+	missing
+	unknown
+
+	function doubled(mutates self)
+		match self 'own'
+			value(mutates n) then n = try n * 2 as Level otherwise panic("big")
+			sum(mutates n) then n = try n - 1 otherwise 0
+			step(mutates d) then d = -2
+			real(mutates x) then x = 0.5
+			on(mutates b) then b = not b
+			missing then return
+			unknown then return
+		end 'own'
+	end 'doubled'
+end 'Reading'
+
+service Keeper has stopPolicy Drain
+	var held as Reading
+
+	static function create() returns Self
+		return Self{held: Reading.missing}
+	end 'create'
+
+	export function swap(mutates self, consumes r Reading) returns Reading
+		let was = self.held.clone()
+		self.held = r
+		return was
+	end 'swap'
+end 'Keeper'
+
+function shown(r Reading) returns String
+	return match r 'kind'
+		value(n) gives "value {n}"
+		sum(n) gives "sum {n}"
+		step(d) gives "step {d}"
+		real(x) gives "real {x}"
+		on(b) gives "on {b}"
+		missing gives "missing"
+		unknown gives "unknown"
+	end 'kind'
+end 'shown'
+
+function later(mutates d Step)
+	Scheduler.yield()
+	d = 4
+end 'later'
+
+function lentToACoroutine()
+	var reading = Reading.step(-2)
+	match reading 'awaited'
+		step(mutates d) then await async later(d)
+		value(_) then return
+		sum(_) then return
+		real(_) then return
+		on(_) then return
+		missing then return
+		unknown then return
+	end 'awaited'
+	print("{shown(reading)}\n")
+end 'lentToACoroutine'
+
+function messages()
+	let keeper = spawn Keeper.create()
+	let first = try await keeper.swap(Reading.sum(u64.max)) otherwise panic("stopped")
+	let second = try await keeper.swap(Reading.on(true)) otherwise panic("stopped")
+	let third = try await keeper.swap(Reading.step(-4)) otherwise panic("stopped")
+	let fourth = try await keeper.swap(Reading.real(1.25)) otherwise panic("stopped")
+	let fifth = try await keeper.swap(Reading.missing) otherwise panic("stopped")
+	print("{shown(first)}, {shown(second)}, {shown(third)}, {shown(fourth)}, {shown(fifth)}\n")
+	keeper.stop()
+end 'messages'
+
+function main() returns ExitCode
+	messages()
+	lentToACoroutine()
+	return 0
+end 'main'
+```
+```stdout
+missing, sum 18446744073709551615, on true, step -4, real 1.25
+step 4
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-numbers-is-held-by-generic-code-an-interface-a-frozen-box-and-a-loop -->
+Such a union is held by generic code at each instance, by an interface value, by a frozen box and by the iterations of a parallel loop. A union with a payload that owns something is still a box, which a number in it allocates.
+```maxon
+// native-only: heapCounts
+typealias Total = int(0 to u64.max)
+
+typealias Tally = int(0 to u64.max)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+interface Named
+	function label() returns String
+end 'Named'
+
+union Maybe uses T implements Named
+	some(v T)
+	never
+	none
+
+	function label() returns String
+		return match self 'kind'
+			some(_) gives "some"
+			never gives "never"
+			none gives "none"
+		end 'kind'
+	end 'label'
+end 'Maybe'
+
+union Number implements Named
+	whole(n Total)
+	part(x Real)
+	nothing
+
+	function label() returns String
+		return match self 'kind'
+			whole(n) gives "whole {n}"
+			part(x) gives "part {x}"
+			nothing gives "nothing"
+		end 'kind'
+	end 'label'
+end 'Number'
+
+union Owned
+	name(s String)
+	count(n Total)
+	empty
+end 'Owned'
+
+typealias MaybeTotal = Maybe with Total
+
+typealias MaybeReal = Maybe with Real
+
+typealias Numbers = Array with Number
+
+typealias Owneds = Array with Owned
+
+typealias Step = function() returns String
+
+typealias Labels = Array with Named
+
+type Shelf uses T
+	typealias Slot = Maybe with T
+	typealias Slots = Array with Slot
+
+	var slot as Maybe with T
+	var slots as Slots
+
+	static function make(x T) returns Self where T implements Copyable
+		var slots = Slots.create(0)
+		slots.push(Slot.some(x.clone()))
+		slots.push(Slot.never)
+		return Self{slot: Slot.some(x.clone()), slots: slots}
+	end 'make'
+
+	function show() returns String
+		var out = self.slot.label()
+		for each in self.slots 'each'
+			out = "{out} {each.label()}"
+		end 'each'
+		return out
+	end 'show'
+end 'Shelf'
+
+typealias TotalShelf = Shelf with Total
+
+type Box
+	export var held as Number
+
+	static function make(consumes held Number) returns Self
+		return Self{held: held}
+	end 'make'
+end 'Box'
+
+function wrap(x T) uses T returns Maybe with T where T implements Copyable
+	return Maybe.some(x.clone())
+end 'wrap'
+
+function passed(n Number) returns Number
+	return n.clone()
+end 'passed'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function generics()
+	let shelf = TotalShelf.make(u64.max)
+	print("{shelf.show()}\n")
+	match wrap(12345678901234) 'wrapped'
+		some(v) then print("wrapped {v}\n")
+		never then return
+		none then return
+	end 'wrapped'
+	match wrap(-2.5) 'real'
+		some(v) then print("wrapped {v}\n")
+		never then return
+		none then return
+	end 'real'
+end 'generics'
+
+function interfaces()
+	var labels = Labels.create(0)
+	labels.push(Number.whole(5))
+	labels.push(MaybeReal.some(1.5))
+	labels.push(Number.nothing)
+	labels.push(MaybeTotal.never)
+	for each in labels 'each'
+		print("{each.label()}; ")
+	end 'each'
+	print("\n")
+end 'interfaces'
+
+// A union with a payload that owns something is a box: a number in one allocates it.
+function owned()
+	var list = Owneds.filled(2, value: Owned.empty)
+	let before = HeapStats.threadAllocations()
+	try list.set(0, value: Owned.count(7)) otherwise panic("set")
+	let counted = since(before)
+	try list.set(1, value: Owned.name("a name the executable holds")) otherwise panic("set")
+	let named = since(before)
+	for each in list 'each'
+		match each 'kind'
+			name(s) then print("name {s}; ")
+			count(n) then print("count {n}; ")
+			empty then print("empty; ")
+		end 'kind'
+	end 'each'
+	print("\n{counted} {named}\n")
+end 'owned'
+
+function frozen()
+	let box = freeze(Box.make(Number.part(0.125)))
+	print("{box.held.label()}\n")
+end 'frozen'
+
+function parallelTotals() returns Tally
+	var list = Numbers.create(0)
+	for i in 0 upto 100 'fill'
+		list.push(Number.whole(i as Total))
+	end 'fill'
+	var seen = Numbers.filled(100, value: Number.nothing)
+	parallel (i, out) in seen.enumerated() 'copy'
+		let each = try list.get(i as Count) otherwise panic("get")
+		out = passed(each)
+	end 'copy'
+	var total = 0 as Tally
+	for each in seen 'sum'
+		match each 'kind'
+			whole(n) then total = try total + (n as Tally) otherwise panic("big")
+			part(_) then panic("part")
+			nothing then panic("nothing")
+		end 'kind'
+	end 'sum'
+	return total
+end 'parallelTotals'
+
+function captured()
+	var n = Number.whole(1)
+	let read = function() gives n.label()
+	print("{read()} ")
+	n = Number.part(2.0)
+	let again = function() gives n.label()
+	print("{again()}\n")
+end 'captured'
+
+function tuples() returns (Number, Maybe with Total)
+	return (Number.part(-0.5), MaybeTotal.some(3))
+end 'tuples'
+
+function main() returns ExitCode
+	generics()
+	interfaces()
+	owned()
+	frozen()
+	print("{parallelTotals()}\n")
+	captured()
+	let (a, b) = tuples()
+	print("{a.label()} {b.label()} {passed(a).name}\n")
+	return 0
+end 'main'
+```
+```stdout
+some some never
+wrapped 12345678901234
+wrapped -2.5
+whole 5; some; nothing; never; 
+count 7; name a name the executable holds; 
+1 2
+part 0.125
+4950
+whole 1 part 2.0
+part -0.5 some part
+```
+```exitcode
+0
+```
+
+<!-- test: a-payload-of-every-width-lent-from-a-union-of-numbers-is-changed-there -->
+A payload lent to be changed is written at the start of the union in the bytes of its own type, and reads back at that type: a signed number of one byte, a `bool`, an enum, a `float32` and a word alike, whether the call that is lent it returns or throws.
+```maxon
+// native-only: heapCounts
+typealias Total = int(0 to u64.max)
+
+typealias Wide = int(i64.min to i64.max)
+
+typealias Step = int(-5 to 5)
+
+typealias Byte8 = int(0 to 255)
+
+typealias Short = int(i16.min to i16.max)
+
+typealias Int32 = int(i32.min to i32.max)
+
+typealias Word32 = int(0 to u32.max)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Share = float32(-8.0 to 8.0)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+union Slot
+	total(n Total)
+	wide(w Wide)
+	step(d Step)
+	byte(b Byte8)
+	short(s Short)
+	int32(i Int32)
+	word32(u Word32)
+	real(x Real)
+	share(r Share)
+	flag(on bool)
+	tint(c Color)
+	vacant
+end 'Slot'
+
+typealias Slots = Array with Slot
+
+function setTotal(mutates n Total)
+	n = u64.max
+end 'setTotal'
+
+function setWide(mutates w Wide)
+	w = i64.min
+end 'setWide'
+
+function setStep(mutates d Step)
+	d = 5
+end 'setStep'
+
+function lowerStep(mutates d Step)
+	d = -5
+end 'lowerStep'
+
+function setByte(mutates b Byte8)
+	b = 200
+end 'setByte'
+
+function setShort(mutates s Short)
+	s = -300
+end 'setShort'
+
+function setInt32(mutates i Int32)
+	i = i32.min
+end 'setInt32'
+
+function setWord32(mutates u Word32)
+	u = u32.max
+end 'setWord32'
+
+function setReal(mutates x Real)
+	x = -0.25
+end 'setReal'
+
+function setShare(mutates r Share)
+	r = -1.5
+end 'setShare'
+
+function setFlag(mutates on bool)
+	on = not on
+end 'setFlag'
+
+function setColor(mutates c Color)
+	c = Color.blue
+end 'setColor'
+
+function stepThenThrow(mutates d Step) throws Oops
+	d = 3
+	throw Oops.bad
+end 'stepThenThrow'
+
+function shown(s Slot) returns String
+	return match s 'kind'
+		total(n) gives "total {n}"
+		wide(w) gives "wide {w}"
+		step(d) gives "step {d}"
+		byte(b) gives "byte {b}"
+		short(s2) gives "short {s2}"
+		int32(i) gives "int32 {i}"
+		word32(u) gives "word32 {u}"
+		real(x) gives "real {x}"
+		share(r) gives "share {r}"
+		flag(on) gives "flag {on}"
+		tint(c) gives "tint {c.name}"
+		vacant gives "vacant"
+	end 'kind'
+end 'shown'
+
+function change(mutates slot Slot)
+	match slot 'slot'
+		total(mutates n) then setTotal(n)
+		wide(mutates w) then setWide(w)
+		step(mutates d) then setStep(d)
+		byte(mutates b) then setByte(b)
+		short(mutates s) then setShort(s)
+		int32(mutates i) then setInt32(i)
+		word32(mutates u) then setWord32(u)
+		real(mutates x) then setReal(x)
+		share(mutates r) then setShare(r)
+		flag(mutates on) then setFlag(on)
+		tint(mutates c) then setColor(c)
+		vacant then return
+	end 'slot'
+end 'change'
+
+function twice(mutates slot Slot)
+	match slot 'slot'
+		step(mutates d) then lowerThenSet(d)
+		total(_) then return
+		wide(_) then return
+		byte(_) then return
+		short(_) then return
+		int32(_) then return
+		word32(_) then return
+		real(_) then return
+		share(_) then return
+		flag(_) then return
+		tint(_) then return
+		vacant then return
+	end 'slot'
+end 'twice'
+
+function lowerThenSet(mutates d Step)
+	lowerStep(d)
+	print("inside {d} ")
+	setStep(d)
+	print("then {d}\n")
+end 'lowerThenSet'
+
+function failing(mutates slot Slot) throws Oops
+	match slot 'slot'
+		step(mutates d) then try stepThenThrow(d)
+		total(_) then return
+		wide(_) then return
+		byte(_) then return
+		short(_) then return
+		int32(_) then return
+		word32(_) then return
+		real(_) then return
+		share(_) then return
+		flag(_) then return
+		tint(_) then return
+		vacant then return
+	end 'slot'
+end 'failing'
+
+// trade exchanges a payload of each of three widths where the union holds it.
+function trade(mutates slot Slot)
+	match slot 'slot'
+		total(mutates n) then print("was {exchange(n, value: u64.max)} ")
+		step(mutates d) then print("was {exchange(d, value: -5)} ")
+		share(mutates r) then print("was {exchange(r, value: 1.5)} ")
+		wide(_) then return
+		byte(_) then return
+		short(_) then return
+		int32(_) then return
+		word32(_) then return
+		real(_) then return
+		flag(_) then return
+		tint(_) then return
+		vacant then return
+	end 'slot'
+end 'trade'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function main() returns ExitCode
+	var slots = Slots.create(0)
+	slots.push(Slot.total(1))
+	slots.push(Slot.wide(1))
+	slots.push(Slot.step(-1))
+	slots.push(Slot.byte(1))
+	slots.push(Slot.short(-1))
+	slots.push(Slot.int32(-1))
+	slots.push(Slot.word32(1))
+	slots.push(Slot.real(1.0))
+	slots.push(Slot.share(1.0))
+	slots.push(Slot.flag(false))
+	slots.push(Slot.tint(Color.red))
+	slots.push(Slot.vacant)
+	let before = HeapStats.threadAllocations()
+	for mutates s in slots 'each'
+		change(s)
+	end 'each'
+	print("{since(before)}\n")
+	for each in slots 'read'
+		print("{shown(each)}\n")
+		var copy = each.clone()
+		change(copy)
+		print("{shown(copy)}\n")
+	end 'read'
+
+	var local = Slot.step(-1)
+	change(local)
+	print("{shown(local)} {local.ordinal}\n")
+	var negative = Slot.step(-2)
+	twice(negative)
+	print("{shown(negative)}\n")
+	var thrown = Slot.step(-2)
+	try failing(thrown) otherwise (e) 'failed'
+		print("{e.name} ")
+	end 'failed'
+	print("{shown(thrown)}\n")
+	var byHand = Slot.short(-1)
+	match byHand 'byHand'
+		short(mutates s) then setShort(s)
+		total(_) then return 1
+		wide(_) then return 1
+		byte(_) then return 1
+		step(_) then return 1
+		int32(_) then return 1
+		word32(_) then return 1
+		real(_) then return 1
+		share(_) then return 1
+		flag(_) then return 1
+		tint(_) then return 1
+		vacant then return 1
+	end 'byHand'
+	print("{shown(byHand)}\n")
+	var traded = Slots.create(0)
+	traded.push(Slot.total(7))
+	traded.push(Slot.step(-3))
+	traded.push(Slot.share(-2.5))
+	for mutates s in traded 'trade'
+		trade(s)
+		print("{shown(s)}\n")
+	end 'trade'
+	return 0
+end 'main'
+```
+```stdout
+0
+total 18446744073709551615
+total 18446744073709551615
+wide -9223372036854775808
+wide -9223372036854775808
+step 5
+step 5
+byte 200
+byte 200
+short -300
+short -300
+int32 -2147483648
+int32 -2147483648
+word32 4294967295
+word32 4294967295
+real -0.25
+real -0.25
+share -1.5
+share -1.5
+flag true
+flag false
+tint blue
+tint blue
+vacant
+vacant
+step 5 2
+inside -5 then 5
+step 5
+bad step 3
+short -300
+was 7 total 18446744073709551615
+was -3 step -5
+was -2.5 share 1.5
+```
+```exitcode
+0
+```
+
+<!-- test: a-thrown-union-of-numbers-allocates-for-a-number-alone -->
+A thrown union of this kind is a box while it is thrown: a case without a payload is a box the executable holds, so throwing it, catching it and throwing it again allocate nothing, and a case with a number allocates the box each time it is thrown.
+```maxon
+// native-only: heapCounts
+typealias Total = int(0 to u64.max)
+
+typealias Step = int(-5 to 5)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Which = int(0 to 100)
+
+typealias Tally = int(0 to u64.max)
+
+union Failure implements Error
+	first
+	big(n Total)
+	second
+	small(d Step)
+	close(x Real)
+	third
+end 'Failure'
+
+union Never implements Error
+	left(n Total)
+	right(x Real)
+end 'Never'
+
+function fail(which Which) throws Failure
+	match which 'which'
+		0 then throw Failure.first
+		1 then throw Failure.big(u64.max)
+		2 then throw Failure.second
+		3 then throw Failure.small(-4)
+		4 then throw Failure.close(-2.5)
+		5 then throw Failure.third
+		6 then throw Failure.big(0)
+		default then return
+	end 'which'
+end 'fail'
+
+function rethrow(which Which) throws Failure
+	try fail(which) otherwise (e) 'caught'
+		throw e
+	end 'caught'
+end 'rethrow'
+
+function passes(which Which) throws Failure
+	try rethrow(which)
+end 'passes'
+
+function throwHeld(e Failure) throws Failure
+	throw e.clone()
+end 'throwHeld'
+
+function plain(which Which) throws Never
+	if which == 0 'zero'
+		throw Never.left(7)
+	end 'zero'
+	throw Never.right(0.5)
+end 'plain'
+
+function shown(e Failure) returns String
+	return match e 'why'
+		first gives "first"
+		big(n) gives "big {n}"
+		second gives "second"
+		small(d) gives "small {d}"
+		close(x) gives "close {x}"
+		third gives "third"
+	end 'why'
+end 'shown'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function main() returns ExitCode
+	for which in 0 upto 8 'cases'
+		var said = "none"
+		let before = HeapStats.threadAllocations()
+		let freed = HeapStats.threadFrees()
+		try passes(which as Which) otherwise (e) 'caught'
+			said = shown(e)
+		end 'caught'
+		let made = since(before)
+		let dropped = try HeapStats.threadFrees() - freed otherwise panic("a counter only rises")
+		print("{which} {said} {made} {dropped}\n")
+	end 'cases'
+
+	let before = HeapStats.threadAllocations()
+	var tally = 0 as Tally
+	for i in 0 upto 1000 'many'
+		let which = match i mod 3 'pick'
+			0 gives 0 as Which
+			1 gives 2 as Which
+			default gives 5 as Which
+		end 'pick'
+		try passes(which) otherwise (e) 'empty'
+			match e 'why'
+				first or
+				second or
+				third then tally = try tally + 1 otherwise panic("tally")
+				big(_) then panic("a value")
+				small(_) then panic("a value")
+				close(_) then panic("a value")
+			end 'why'
+		end 'empty'
+		try passes(which) otherwise ignore
+	end 'many'
+	print("{since(before)} {tally}\n")
+
+	try throwHeld(Failure.second) otherwise (e) 'held'
+		print("{shown(e)}\n")
+	end 'held'
+	try throwHeld(Failure.big(3)) otherwise (e) 'heldBig'
+		print("{shown(e)}\n")
+	end 'heldBig'
+	for which in 0 upto 2 'plain'
+		try plain(which as Which) otherwise (e) 'never'
+			match e 'why'
+				left(n) then print("left {n}\n")
+				right(x) then print("right {x}\n")
+			end 'why'
+		end 'never'
+	end 'plain'
+	var kept = Failure.first
+	try fail(1) otherwise (e) 'keep'
+		kept = e
+	end 'keep'
+	print("{shown(kept)} {kept.name} {kept.ordinal}\n")
+	return 0
+end 'main'
+```
+```stdout
+0 first 0 0
+1 big 18446744073709551615 3 2
+2 second 0 0
+3 small -4 2 2
+4 close -2.5 3 3
+5 third 0 0
+6 big 0 2 2
+7 none 0 0
+0 1000
+second
+big 3
+left 7
+right 0.5
+big 18446744073709551615 big 1
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-numbers-fails-a-parallel-loop-and-an-awaited-call -->
+Such a union is the error a parallel loop fails with, the lowest iteration's, and the error an awaited call gives.
+```maxon
+// native-only: heapCounts
+typealias Total = int(0 to u64.max)
+
+typealias Tally = int(0 to u64.max)
+
+union Bad implements Error
+	low
+	at(n Total)
+	high
+end 'Bad'
+
+typealias Totals = Array with Total
+
+function check(i Total) returns Total throws Bad
+	if i == 30 'thirty'
+		throw Bad.low
+	end 'thirty'
+	if i == 60 'sixty'
+		throw Bad.at(i)
+	end 'sixty'
+	if i == 90 'ninety'
+		throw Bad.high
+	end 'ninety'
+	return i
+end 'check'
+
+function shown(e Bad) returns String
+	return match e 'why'
+		low gives "low"
+		at(n) gives "at {n}"
+		high gives "high"
+	end 'why'
+end 'shown'
+
+function loop(from Total) throws Bad
+	var out = Totals.filled(20, value: 0)
+	parallel (i, each) in out.enumerated() 'each'
+		each = try check(try from + (i as Total) otherwise 0)
+	end 'each'
+	print("all {out.count()} ")
+end 'loop'
+
+function started(i Total) returns Total throws Bad
+	Scheduler.yield()
+	return try check(i)
+end 'started'
+
+function awaited(i Total) returns String
+	let p = async started(i)
+	let v = try await p otherwise (e) 'failed'
+		return shown(e)
+	end 'failed'
+	return "{v}"
+end 'awaited'
+
+function main() returns ExitCode
+	for from in [20 as Total, 50, 80, 0] 'loops'
+		try loop(from) otherwise (e) 'caught'
+			print("{shown(e)} ")
+		end 'caught'
+	end 'loops'
+	print("\n{awaited(1)} {awaited(30)} {awaited(60)} {awaited(90)}\n")
+	return 0
+end 'main'
+```
+```stdout
+low at 60 high all 20 
+1 low at 60 high
+```
+```exitcode
+0
+```
+
+<!-- test: a-union-of-more-than-256-cases-with-one-number-is-held-in-place -->
+A union of three hundred cases, one of which carries a number of a word, is the number and the case's index: storing its values allocates nothing, and each case past the 256th is told apart, read and thrown.
+```maxon
+// native-only: heapCounts
+typealias Total = int(0 to u64.max)
+
+typealias Tally = int(0 to u64.max)
+
+union Code implements Error
+	c0
+	c1
+	c2
+	c3
+	c4
+	c5
+	c6
+	c7
+	c8
+	c9
+	c10
+	c11
+	c12
+	c13
+	c14
+	c15
+	c16
+	c17
+	c18
+	c19
+	c20
+	c21
+	c22
+	c23
+	c24
+	c25
+	c26
+	c27
+	c28
+	c29
+	c30
+	c31
+	c32
+	c33
+	c34
+	c35
+	c36
+	c37
+	c38
+	c39
+	c40
+	c41
+	c42
+	c43
+	c44
+	c45
+	c46
+	c47
+	c48
+	c49
+	c50
+	c51
+	c52
+	c53
+	c54
+	c55
+	c56
+	c57
+	c58
+	c59
+	c60
+	c61
+	c62
+	c63
+	c64
+	c65
+	c66
+	c67
+	c68
+	c69
+	c70
+	c71
+	c72
+	c73
+	c74
+	c75
+	c76
+	c77
+	c78
+	c79
+	c80
+	c81
+	c82
+	c83
+	c84
+	c85
+	c86
+	c87
+	c88
+	c89
+	c90
+	c91
+	c92
+	c93
+	c94
+	c95
+	c96
+	c97
+	c98
+	c99
+	c100
+	c101
+	c102
+	c103
+	c104
+	c105
+	c106
+	c107
+	c108
+	c109
+	c110
+	c111
+	c112
+	c113
+	c114
+	c115
+	c116
+	c117
+	c118
+	c119
+	c120
+	c121
+	c122
+	c123
+	c124
+	c125
+	c126
+	c127
+	c128
+	c129
+	c130
+	c131
+	c132
+	c133
+	c134
+	c135
+	c136
+	c137
+	c138
+	c139
+	c140
+	c141
+	c142
+	c143
+	c144
+	c145
+	c146
+	c147
+	c148
+	c149
+	c150
+	c151
+	c152
+	c153
+	c154
+	c155
+	c156
+	c157
+	c158
+	c159
+	c160
+	c161
+	c162
+	c163
+	c164
+	c165
+	c166
+	c167
+	c168
+	c169
+	c170
+	c171
+	c172
+	c173
+	c174
+	c175
+	c176
+	c177
+	c178
+	c179
+	c180
+	c181
+	c182
+	c183
+	c184
+	c185
+	c186
+	c187
+	c188
+	c189
+	c190
+	c191
+	c192
+	c193
+	c194
+	c195
+	c196
+	c197
+	c198
+	c199
+	c200
+	c201
+	c202
+	c203
+	c204
+	c205
+	c206
+	c207
+	c208
+	c209
+	c210
+	c211
+	c212
+	c213
+	c214
+	c215
+	c216
+	c217
+	c218
+	c219
+	c220
+	c221
+	c222
+	c223
+	c224
+	c225
+	c226
+	c227
+	c228
+	c229
+	c230
+	c231
+	c232
+	c233
+	c234
+	c235
+	c236
+	c237
+	c238
+	c239
+	c240
+	c241
+	c242
+	c243
+	c244
+	c245
+	c246
+	c247
+	c248
+	c249
+	c250
+	c251
+	c252
+	c253
+	c254
+	c255
+	c256
+	c257
+	c258
+	c259
+	c260
+	c261
+	c262
+	c263
+	c264
+	c265
+	c266
+	c267
+	c268
+	c269
+	big(n Total)
+	c271
+	c272
+	c273
+	c274
+	c275
+	c276
+	c277
+	c278
+	c279
+	c280
+	c281
+	c282
+	c283
+	c284
+	c285
+	c286
+	c287
+	c288
+	c289
+	c290
+	c291
+	c292
+	c293
+	c294
+	c295
+	c296
+	c297
+	c298
+	c299
+end 'Code'
+
+typealias Codes = Array with Code
+
+function number(c Code) returns Tally
+	return match c 'kind'
+		big(n) gives n
+		c0 gives 0
+		c1 gives 1
+		c2 gives 2
+		c3 gives 3
+		c4 gives 4
+		c5 gives 5
+		c6 gives 6
+		c7 gives 7
+		c8 gives 8
+		c9 gives 9
+		c10 gives 10
+		c11 gives 11
+		c12 gives 12
+		c13 gives 13
+		c14 gives 14
+		c15 gives 15
+		c16 gives 16
+		c17 gives 17
+		c18 gives 18
+		c19 gives 19
+		c20 gives 20
+		c21 gives 21
+		c22 gives 22
+		c23 gives 23
+		c24 gives 24
+		c25 gives 25
+		c26 gives 26
+		c27 gives 27
+		c28 gives 28
+		c29 gives 29
+		c30 gives 30
+		c31 gives 31
+		c32 gives 32
+		c33 gives 33
+		c34 gives 34
+		c35 gives 35
+		c36 gives 36
+		c37 gives 37
+		c38 gives 38
+		c39 gives 39
+		c40 gives 40
+		c41 gives 41
+		c42 gives 42
+		c43 gives 43
+		c44 gives 44
+		c45 gives 45
+		c46 gives 46
+		c47 gives 47
+		c48 gives 48
+		c49 gives 49
+		c50 gives 50
+		c51 gives 51
+		c52 gives 52
+		c53 gives 53
+		c54 gives 54
+		c55 gives 55
+		c56 gives 56
+		c57 gives 57
+		c58 gives 58
+		c59 gives 59
+		c60 gives 60
+		c61 gives 61
+		c62 gives 62
+		c63 gives 63
+		c64 gives 64
+		c65 gives 65
+		c66 gives 66
+		c67 gives 67
+		c68 gives 68
+		c69 gives 69
+		c70 gives 70
+		c71 gives 71
+		c72 gives 72
+		c73 gives 73
+		c74 gives 74
+		c75 gives 75
+		c76 gives 76
+		c77 gives 77
+		c78 gives 78
+		c79 gives 79
+		c80 gives 80
+		c81 gives 81
+		c82 gives 82
+		c83 gives 83
+		c84 gives 84
+		c85 gives 85
+		c86 gives 86
+		c87 gives 87
+		c88 gives 88
+		c89 gives 89
+		c90 gives 90
+		c91 gives 91
+		c92 gives 92
+		c93 gives 93
+		c94 gives 94
+		c95 gives 95
+		c96 gives 96
+		c97 gives 97
+		c98 gives 98
+		c99 gives 99
+		c100 gives 100
+		c101 gives 101
+		c102 gives 102
+		c103 gives 103
+		c104 gives 104
+		c105 gives 105
+		c106 gives 106
+		c107 gives 107
+		c108 gives 108
+		c109 gives 109
+		c110 gives 110
+		c111 gives 111
+		c112 gives 112
+		c113 gives 113
+		c114 gives 114
+		c115 gives 115
+		c116 gives 116
+		c117 gives 117
+		c118 gives 118
+		c119 gives 119
+		c120 gives 120
+		c121 gives 121
+		c122 gives 122
+		c123 gives 123
+		c124 gives 124
+		c125 gives 125
+		c126 gives 126
+		c127 gives 127
+		c128 gives 128
+		c129 gives 129
+		c130 gives 130
+		c131 gives 131
+		c132 gives 132
+		c133 gives 133
+		c134 gives 134
+		c135 gives 135
+		c136 gives 136
+		c137 gives 137
+		c138 gives 138
+		c139 gives 139
+		c140 gives 140
+		c141 gives 141
+		c142 gives 142
+		c143 gives 143
+		c144 gives 144
+		c145 gives 145
+		c146 gives 146
+		c147 gives 147
+		c148 gives 148
+		c149 gives 149
+		c150 gives 150
+		c151 gives 151
+		c152 gives 152
+		c153 gives 153
+		c154 gives 154
+		c155 gives 155
+		c156 gives 156
+		c157 gives 157
+		c158 gives 158
+		c159 gives 159
+		c160 gives 160
+		c161 gives 161
+		c162 gives 162
+		c163 gives 163
+		c164 gives 164
+		c165 gives 165
+		c166 gives 166
+		c167 gives 167
+		c168 gives 168
+		c169 gives 169
+		c170 gives 170
+		c171 gives 171
+		c172 gives 172
+		c173 gives 173
+		c174 gives 174
+		c175 gives 175
+		c176 gives 176
+		c177 gives 177
+		c178 gives 178
+		c179 gives 179
+		c180 gives 180
+		c181 gives 181
+		c182 gives 182
+		c183 gives 183
+		c184 gives 184
+		c185 gives 185
+		c186 gives 186
+		c187 gives 187
+		c188 gives 188
+		c189 gives 189
+		c190 gives 190
+		c191 gives 191
+		c192 gives 192
+		c193 gives 193
+		c194 gives 194
+		c195 gives 195
+		c196 gives 196
+		c197 gives 197
+		c198 gives 198
+		c199 gives 199
+		c200 gives 200
+		c201 gives 201
+		c202 gives 202
+		c203 gives 203
+		c204 gives 204
+		c205 gives 205
+		c206 gives 206
+		c207 gives 207
+		c208 gives 208
+		c209 gives 209
+		c210 gives 210
+		c211 gives 211
+		c212 gives 212
+		c213 gives 213
+		c214 gives 214
+		c215 gives 215
+		c216 gives 216
+		c217 gives 217
+		c218 gives 218
+		c219 gives 219
+		c220 gives 220
+		c221 gives 221
+		c222 gives 222
+		c223 gives 223
+		c224 gives 224
+		c225 gives 225
+		c226 gives 226
+		c227 gives 227
+		c228 gives 228
+		c229 gives 229
+		c230 gives 230
+		c231 gives 231
+		c232 gives 232
+		c233 gives 233
+		c234 gives 234
+		c235 gives 235
+		c236 gives 236
+		c237 gives 237
+		c238 gives 238
+		c239 gives 239
+		c240 gives 240
+		c241 gives 241
+		c242 gives 242
+		c243 gives 243
+		c244 gives 244
+		c245 gives 245
+		c246 gives 246
+		c247 gives 247
+		c248 gives 248
+		c249 gives 249
+		c250 gives 250
+		c251 gives 251
+		c252 gives 252
+		c253 gives 253
+		c254 gives 254
+		c255 gives 255
+		c256 gives 256
+		c257 gives 257
+		c258 gives 258
+		c259 gives 259
+		c260 gives 260
+		c261 gives 261
+		c262 gives 262
+		c263 gives 263
+		c264 gives 264
+		c265 gives 265
+		c266 gives 266
+		c267 gives 267
+		c268 gives 268
+		c269 gives 269
+		c271 gives 271
+		c272 gives 272
+		c273 gives 273
+		c274 gives 274
+		c275 gives 275
+		c276 gives 276
+		c277 gives 277
+		c278 gives 278
+		c279 gives 279
+		c280 gives 280
+		c281 gives 281
+		c282 gives 282
+		c283 gives 283
+		c284 gives 284
+		c285 gives 285
+		c286 gives 286
+		c287 gives 287
+		c288 gives 288
+		c289 gives 289
+		c290 gives 290
+		c291 gives 291
+		c292 gives 292
+		c293 gives 293
+		c294 gives 294
+		c295 gives 295
+		c296 gives 296
+		c297 gives 297
+		c298 gives 298
+		c299 gives 299
+	end 'kind'
+end 'number'
+
+function fail(which Tally) throws Code
+	match which 'which'
+		0 then throw Code.c0
+		1 then throw Code.c299
+		2 then throw Code.c256
+		3 then throw Code.big(u64.max)
+		default then return
+	end 'which'
+end 'fail'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter only rises")
+end 'since'
+
+function main() returns ExitCode
+	var list = Codes.filled(4, value: Code.c1)
+	let before = HeapStats.threadAllocations()
+	try list.set(0, value: Code.c299) otherwise panic("set")
+	try list.set(1, value: Code.big(18446744073709551000)) otherwise panic("set")
+	try list.set(2, value: Code.c271) otherwise panic("set")
+	print("{since(before)}\n")
+	for each in list 'read'
+		print("{each.ordinal} {each.name} {number(each)}\n")
+	end 'read'
+	for which in 0 upto 4 'thrown'
+		let thrownBefore = HeapStats.threadAllocations()
+		var at = 0 as Tally
+		var named = 0 as Tally
+		try fail(which) otherwise (e) 'caught'
+			at = e.ordinal as Tally
+			named = number(e)
+		end 'caught'
+		print("{at} {named} {since(thrownBefore)}\n")
+	end 'thrown'
+	return 0
+end 'main'
+```
+```stdout
+0
+299 c299 299
+270 big 18446744073709551000
+271 c271 271
+1 c1 1
+0 0 0
+299 299 0
+256 256 0
+270 18446744073709551615 1
 ```
 ```exitcode
 0

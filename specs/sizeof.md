@@ -1190,7 +1190,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-an-enum-and-of-each-form-of-a-union -->
-An enum takes what its count of cases needs, whatever its raw values. A union held as its one payload takes the payload's bytes where they have a pattern to spare and twice as many where they have none or the payload is a float32; any other union with a payload is 8. One of twice its payload's bytes lies at a multiple of the payload's.
+An enum takes what its count of cases needs, whatever its raw values. A union held as its one payload takes the payload's bytes where they have a pattern to spare and twice as many where they have none or the payload is a float32; a union held as a number and its case's index takes 16; any other union with a payload is 8. One of twice its payload's bytes lies at a multiple of the payload's.
 ```maxon
 typealias Byte8 = int(0 to 255)
 
@@ -1302,6 +1302,89 @@ end 'main'
 1 1 1
 1 2 2 4 8
 1 1 8 8 8 12
+```
+
+<!-- test: sizeof-of-a-union-of-numbers-of-any-count-of-cases -->
+A union whose cases each carry at most one number, one of them wider than four bytes, is the number and then the case's index, 16 bytes at a multiple of 8, whatever its count of cases, unless its one number has spare patterns below its values for every empty case. The second line is a record of each and a `bool`.
+```maxon
+typealias Level = int(0 to 1000)
+
+typealias Total = int(0 to u64.max)
+
+typealias Whole = int(0 to i64.max)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+union Reading
+	value(n Level)
+	sum(n Total)
+	missing
+end 'Reading'
+
+union Wanted
+	some(v Total)
+	missing
+	unknown
+end 'Wanted'
+
+union Mixed
+	a(x Real)
+	b(n Whole)
+	none
+end 'Mixed'
+
+union Alone
+	only(v Total)
+end 'Alone'
+
+union Wide
+	c0
+	c1
+	c2
+	c3
+	c4
+	c5
+	c6
+	c7
+	c8
+	big(n Total)
+end 'Wide'
+
+// An integer whose spare patterns hold every empty case, and numbers of at most four bytes, are a box beside two empty cases.
+union Spared
+	some(v Whole)
+	missing
+	unknown
+end 'Spared'
+
+union Narrow
+	value(n Level)
+	missing
+	unknown
+end 'Narrow'
+
+type ReadingBeside
+	export var a as Reading
+	export var b as bool
+end 'ReadingBeside'
+
+type SparedBeside
+	export var a as Spared
+	export var b as bool
+end 'SparedBeside'
+
+function main() returns ExitCode
+	print("{sizeof(Reading)} {sizeof(Wanted)} {sizeof(Mixed)} {sizeof(Alone)} {sizeof(Wide)} {sizeof(Spared)} {sizeof(Narrow)}\n")
+	print("{sizeof(ReadingBeside)} {sizeof(SparedBeside)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+16 16 16 16 16 8 8
+24 16
 ```
 
 <!-- test: sizeof-of-a-union-of-an-integer-at-each-border-of-what-it-holds-itself -->

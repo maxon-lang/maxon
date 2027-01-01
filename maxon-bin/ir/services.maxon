@@ -239,12 +239,13 @@ end 'sendFailure'
 let unnamedSendWord = "a send was refused with a word that names no case of its error"
 
 // returnedFailure is the block that fails a send of the message c with the case caseIndex of the error that gives the
-// arguments back, which takes them over.
+// arguments back, whose cases each hold every argument, each as a message holds it, and which takes them over.
 function returnedFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, caseIndex Count, captures RegList, mark Count) returns BlockID
 	let build = l.b.newBlock()
 	let resume = l.cur
 	l.cur = build
-	let error = returnedError(l, p: p, ms: ms, errTy: c.info(p).failure, caseIndex: caseIndex, captures: captures)
+	let errTy = applyType(l, p: p, ms: ms, t: c.info(p).failure)
+	let error = caseValueOf(l, p: p, ms: ms, t: errTy, caseIndex: caseIndex, payloads: captures)
 	// The arguments are the error's now, so the failure drops what else is in flight, and not them.
 	let moved = takePending(l, first: mark)
 	let errDrop = errorDropType(l, p: p, ms: ms, t: c.info(p).failure)
@@ -274,21 +275,6 @@ function sendFailed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let error = applyType(l, p: p, ms: ms, t: c.info(p).failure)
 	return failure(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, raised: Raised.errorOf(error, at: c.node))
 end 'sendFailed'
-
-// returnedError is the error of a send that gives its arguments back: the case caseIndex of the union errTy, whose cases each
-// hold every argument, which takes over the arguments captures, each held as a message holds it.
-function returnedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errTy ast.TypeID, caseIndex Count, captures RegList) returns Reg
-	let applied = applyType(l, p: p, ms: ms, t: errTy)
-	if ast.heldAsTagged(ms.types, reads: p.types, t: applied) 'tagged'
-		return taggedWord(l, payload: try captures.get(0) otherwise panic("captures: index out of range"), key: ast.taggedKeyOf(caseIndex))
-	end 'tagged'
-	let box = caseBox(l, p: p, ms: ms, t: applied, caseIndex: caseIndex)
-	let layout = ast.emittedContents(p, tt: ms.types, t: applied)
-	for (i, argument) in captures.enumerated() 'arguments'
-		fillPayload(l, p: p, ms: ms, box: box, owner: applied, layout: layout, caseIndex: caseIndex, index: i as Count, v: argument, borrow: false)
-	end 'arguments'
-	return box
-end 'returnedError'
 
 // The cases of the library's Admission that a send tells apart, and that of its StopDecision that runs a message.
 let admissionQueueCase = "queue"
