@@ -148,8 +148,7 @@ union CaseWritten
 end 'CaseWritten'
 
 // Going is a value of an enum, or a frozen one, that is one of those a join takes all of: writtenCase is the number of the
-// case that it writes where it is a whole value of the join, which alone it goes by where an alias is needed, and noType
-// otherwise. isLent is whether it is a whole argument of a `let` parameter of the type the join chooses, which is lent the
+// case that it writes where it is a whole value of the join, which alone it goes by where an alias is needed. isLent is whether it is a whole argument of a `let` parameter of the type the join chooses, which is lent the
 // contents of a frozen value (lendsContents).
 type Going
 	var ty as ast.TypeID
@@ -473,10 +472,10 @@ end 'standing'
 
 // joinDeclared is what declared arguments that give one type parameter parts join at, whatever their order: what joinWhole says.
 // Where they join at nothing one stands (standing), its messages filled from those it joins, until the call is refused
-// (refusesUnjoined) or, of a frozen value beside its contents, the argument that does not go into it is. It is noType where
-// there are none.
-function joinDeclared(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
-	if parts.isEmpty() then return ast.noType
+// (refusesUnjoined) or, of a frozen value beside its contents, the argument that does not go into it is. It misses where there
+// are none.
+function joinDeclared(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
+	if parts.isEmpty() then throw ast.Miss.notFound
 	var at = standing(p, ms: ms, parts: parts)
 	if areOne(parts) then return at
 	let given = eachOnce(parts)
@@ -515,10 +514,10 @@ end 'eachOnce'
 // again at what it joins. All that stand at one place are joined at once, those that a declaration gives before the numbers
 // that none does are fitted to them, so that no order of the literals chooses. An open part gives way. Parts that join at
 // nothing leave one standing (standing). What an instance is of is over a fixed part, whose declared types join at nothing but
-// themselves. It is noType where there are no parts. outer are the enum and frozen values among parts that are whole values;
+// themselves. It misses where there are no parts. outer are the enum and frozen values among parts that are whole values;
 // what is joined within them has none, so only a join with none is remembered.
-function joinWritten(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
-	if parts.isEmpty() then return ast.noType
+function joinWritten(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
+	if parts.isEmpty() then throw ast.Miss.notFound
 	let first = table.itemAt(parts, at: 0)
 	if areOne(parts) then return first
 	if outer.isEmpty() 'remembered'
@@ -627,7 +626,7 @@ function joinParts(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLi
 			column.push(arg)
 		end 'column'
 		join.at.push(i)
-		let at = joinWritten(p, ms: ms, parts: column, over: Joining.values if isWritten and isNested else Joining.fixed, outer: Goings.create(0), join: join, targetReads: targetReads)
+		let at = try joinWritten(p, ms: ms, parts: column, over: Joining.values if isWritten and isNested else Joining.fixed, outer: Goings.create(0), join: join, targetReads: targetReads) otherwise panic("joinParts: a column with no part")
 		join.at.truncate(table.predecessor(join.at.count()))
 		// A range that declared parts and numbers span is stored; that of numbers alone stays open in a form.
 		args.push(bareRange(p, ms: ms, t: at) if isDeclared else at)
@@ -804,8 +803,7 @@ function joinedForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		forms.push(formOfMet(c, p: p, ms: ms, node: value, own: own, meeting: meeting))
 	end 'values'
 	var join = GivenJoin.new(ofValues: true)
-	let form = joinWritten(p, ms: ms, parts: forms, over: Joining.values, outer: Goings.create(0), join: join, targetReads: c.reads)
-	return form if form != ast.noType else own
+	return try joinWritten(p, ms: ms, parts: forms, over: Joining.values, outer: Goings.create(0), join: join, targetReads: c.reads) otherwise own
 end 'joinedForm'
 
 // constructedForm is the open form of what the call gives, of the type own: that of a case of a generic union, or of a call of
@@ -850,9 +848,10 @@ function constructedForm(mutates c Checker, p ast.Project, mutates ms ast.Module
 		given.push(GivenArgument.make(i as Count, own: t, form: form, written: true, writtenCase: CaseWritten.noCase))
 	end 'arguments'
 	var forms = ast.TypeIDList.create(0)
-	for (i, form) in joinedEach(p, ms: ms, params: params, specs: specs, given: given, targetReads: c.reads).enumerated() 'params'
-		let isOpen = form != ast.noType and isOpenForm(p, ms: ms, t: form)
-		forms.push(form if isOpen else table.itemAt(fixed, at: i as Count))
+	for (i, joined) in joinedEach(p, ms: ms, params: params, specs: specs, given: given, targetReads: c.reads).enumerated() 'params'
+		let made = table.itemAt(fixed, at: i as Count)
+		let form = try joined.argument() otherwise made
+		forms.push(form if isOpenForm(p, ms: ms, t: form) else made)
 	end 'params'
 	let form = ast.substituteType(ms.types, reads: p.types, t: result, params: params, args: forms)
 	// What a message is an instance of is given or open, never a range beside another's.
@@ -899,9 +898,15 @@ function isStatable(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) ret
 	return kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy or ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.arrayOrigin
 end 'isStatable'
 
-// placedTypes are what where the result of a call goes, result being the type it gives, fixes params at, and noType for each
-// that it says nothing of. The type of a sibling places nothing (Checker.expectIsHint).
-function placedTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID) returns ast.TypeIDList
+// isStatedAt is whether arg is fixed at a type that its parameter is whatever else gives it one (isStatable).
+function isStatedAt(p ast.Project, mutates ms ast.ModuleState, arg FixedArg) returns bool
+	let t = try arg.argument() otherwise return false
+	return isStatable(p, ms: ms, t: t)
+end 'isStatedAt'
+
+// placedTypes are what where the result of a call goes, result being the type it gives, fixes params at. The type of a sibling places nothing
+// (Checker.expectIsHint).
+function placedTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID) returns FixedArgs
 	var placed = openArgs(params.count())
 	if not c.expect.isKnown() or c.expectIsHint then return placed
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: placed)
@@ -909,18 +914,18 @@ function placedTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'placedTypes'
 
 // statedTypes are those of placed that are their parameter's whatever else gives it one (isStatable), so that they are known
-// before an argument is read, and noType for any other.
-function statedTypes(p ast.Project, mutates ms ast.ModuleState, placed ast.TypeIDList) returns ast.TypeIDList
-	var known = placed.clone()
-	for i in 0 upto known.count() 'params'
-		if not isStatable(p, ms: ms, t: table.itemAt(known, at: i)) then table.setItemAt(known, at: i, value: ast.noType)
+// before an argument is read, with any other open.
+function statedTypes(p ast.Project, mutates ms ast.ModuleState, placed FixedArgs) returns FixedArgs
+	var known = FixedArgs.create(0)
+	for arg in placed 'params'
+		known.push(arg.clone() if isStatedAt(p, ms: ms, arg: arg) else FixedArg.open)
 	end 'params'
 	return known
 end 'statedTypes'
 
 // statedWant is the type of the parameter spec where it names one of params and known says every one that it names, and noType
 // otherwise.
-function statedWant(p ast.Project, mutates ms ast.ModuleState, spec ast.ParamSpec, params ast.TypeIDList, known ast.TypeIDList) returns ast.TypeID
+function statedWant(p ast.Project, mutates ms ast.ModuleState, spec ast.ParamSpec, params ast.TypeIDList, known FixedArgs) returns ast.TypeID
 	let declared = argumentWant(spec)
 	if declared == ast.noType then return ast.noType
 	for param in params 'params'
@@ -949,7 +954,7 @@ end 'readsAsStated'
 
 // GivenArgument is an argument given to a call at the parameter at slot: own is its type, form its open form, which is own
 // until a call needs it, written whether it is written for its place, so that it is built again as another type, and
-// writtenCase the number of the enum case it writes, or noType.
+// writtenCase the number of the enum case it writes.
 type GivenArgument
 	var slot as Count
 	var own as ast.TypeID
@@ -1027,7 +1032,7 @@ end 'goingsOf'
 // place. A form is what a type joins another by, so where args fixes each of params that is given more than one type at what joins no
 // other (isStatable) every argument keeps its own, and a literal in a call in a literal is walked once at each level only where the
 // calls join it.
-function takeForms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, mutates given GivenArguments, ordered ast.NodeIDList, args ast.TypeIDList)
+function takeForms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, mutates given GivenArguments, ordered ast.NodeIDList, args FixedArgs)
 	if not givesTwice(p, ms: ms, params: params, specs: specs, given: given, args: args) then return
 	// What the arguments that give each type parameter hold between them (mergedBeside).
 	var held = ast.TypeIDList.create(0)
@@ -1051,9 +1056,9 @@ end 'takeForms'
 
 // givesTwice is whether the arguments given give one of params, but those that args fixes at what joins no other, more than one
 // type.
-function givesTwice(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, args ast.TypeIDList) returns bool
+function givesTwice(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, args FixedArgs) returns bool
 	for (i, param) in params.enumerated() 'params'
-		if isStatable(p, ms: ms, t: table.itemAt(args, at: i as Count)) then continue 'params'
+		if isStatedAt(p, ms: ms, arg: table.itemAt(args, at: i as Count)) then continue 'params'
 		var isGiven = false
 		for each in given 'given'
 			for _ in partsGiven(p, ms: ms, param: param, declared: table.itemAt(specs, at: each.slot).ty, arg: each.own) 'parts'
@@ -1113,8 +1118,7 @@ function columnNumbers(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		forms.push(waitingNumbers(c, p: p, ms: ms, e: value, want: want))
 	end 'values'
 	var join = GivenJoin.new()
-	let at = joinWritten(p, ms: ms, parts: forms, over: Joining.values, outer: Goings.create(0), join: join, targetReads: c.reads)
-	return p.builtins.erasedTy if at == ast.noType else at
+	return try joinWritten(p, ms: ms, parts: forms, over: Joining.values, outer: Goings.create(0), join: join, targetReads: c.reads) otherwise p.builtins.erasedTy
 end 'columnNumbers'
 
 // constructedNumbers is waitingNumbers of a case of a generic union, payload by payload, where call constructs a case of
@@ -1151,17 +1155,17 @@ function constructedNumbers(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'payloads'
 	var args = ast.TypeIDList.create(0)
 	for at in joinedEach(p, ms: ms, params: params, specs: specs, given: given, targetReads: c.reads) 'params'
-		args.push(p.builtins.erasedTy if at == ast.noType else at)
+		args.push(try at.argument() otherwise p.builtins.erasedTy)
 	end 'params'
 	return ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
 end 'constructedNumbers'
 
-// joinedEach is the join of what given give each of params (joinedAt), or noType where they give it nothing.
-function joinedEach(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates targetReads ast.TargetReads) returns ast.TypeIDList
-	var joins = ast.TypeIDList.create(0)
+// joinedEach is the join of what given give each of params (joinedAt), open where they give it nothing.
+function joinedEach(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates targetReads ast.TargetReads) returns FixedArgs
+	var joins = FixedArgs.create(0)
 	for param in params 'params'
 		var join = GivenJoin.new()
-		joins.push(joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: ast.noType, outer: Goings.create(0), join: join, targetReads: targetReads))
+		joins.push(try FixedArg.fixed(try joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: FixedArg.open, outer: Goings.create(0), join: join, targetReads: targetReads)) otherwise FixedArg.open)
 	end 'params'
 	return joins
 end 'joinedEach'
@@ -1219,7 +1223,7 @@ end 'wholeWords'
 
 // fixDeclared fixes each of params, at args, that an argument with a declared type names, at what all of them join at, whatever
 // their order. refused takes each that they join at nothing.
-function fixDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates args ast.TypeIDList, mutates refused RefusedParams)
+function fixDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates args FixedArgs, mutates refused RefusedParams)
 	for (pi, param) in params.enumerated() 'params'
 		var join = GivenJoin.new()
 		var types = ast.TypeIDList.create(0)
@@ -1229,9 +1233,9 @@ function fixDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				if nameable(p, ms: ms, t: t) then types.push(storedType(p, ms: ms, t: t))
 			end 'parts'
 		end 'given'
-		let at = joinDeclared(p, ms: ms, parts: types, outer: goingsOf(p, ms: ms, param: param, specs: specs, given: given), join: join, targetReads: c.reads)
+		let at = try joinDeclared(p, ms: ms, parts: types, outer: goingsOf(p, ms: ms, param: param, specs: specs, given: given), join: join, targetReads: c.reads) otherwise continue 'params'
 		noteRefused(param, join: join, refused: refused)
-		table.setItemAt(args, at: pi as Count, value: at)
+		table.setItemAt(args, at: pi as Count, value: FixedArg.fixed(at))
 	end 'params'
 end 'fixDeclared'
 
@@ -1239,12 +1243,12 @@ end 'fixDeclared'
 // a float, at what placed says of it, what the place of the call's result takes (placedTypes), where each of those arguments
 // goes there as it is: an instance over the one is no value of an instance over the other. A result that is the parameter itself
 // goes to its place whichever of the two it is, so such a call keeps what its arguments give.
-function fixUnnamed(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, placed ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
+function fixUnnamed(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, placed FixedArgs, mutates args FixedArgs, mutates targetReads ast.TargetReads)
 	for (pi, param) in params.enumerated() 'params'
-		let want = table.itemAt(placed, at: pi as Count)
-		let at = table.itemAt(args, at: pi as Count)
-		if want == ast.noType or at == ast.noType or at == want then continue 'params'
-		if isUnnamed(p, ms: ms, t: at) and allGo(p, ms: ms, param: param, specs: specs, given: given, want: want, targetReads: targetReads) then table.setItemAt(args, at: pi as Count, value: want)
+		let want = try table.itemAt(placed, at: pi as Count).argument() otherwise continue 'params'
+		let at = try table.itemAt(args, at: pi as Count).argument() otherwise continue 'params'
+		if at == want then continue 'params'
+		if isUnnamed(p, ms: ms, t: at) and allGo(p, ms: ms, param: param, specs: specs, given: given, want: want, targetReads: targetReads) then table.setItemAt(args, at: pi as Count, value: FixedArg.fixed(want))
 	end 'params'
 end 'fixUnnamed'
 
@@ -1271,7 +1275,7 @@ function clashingPair(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeI
 	for i in 0 upto parts.count() 'firsts'
 		for j in table.successor(i) upto parts.count() 'seconds'
 			var join = GivenJoin.new(ofValues: true)
-			_ = joinWritten(p, ms: ms, parts: ast.TypeIDList from [table.itemAt(parts, at: i), table.itemAt(parts, at: j)], over: over, outer: outer, join: join, targetReads: targetReads)
+			_ = try joinWritten(p, ms: ms, parts: ast.TypeIDList from [table.itemAt(parts, at: i), table.itemAt(parts, at: j)], over: over, outer: outer, join: join, targetReads: targetReads) otherwise panic("clashingPair: two parts that are none")
 			if join.hasRefusal() then return (i, j)
 		end 'seconds'
 	end 'firsts'
@@ -1361,7 +1365,7 @@ function withoutHeldFrozen(p ast.Project, mutates ms ast.ModuleState, met MetVal
 	end 'values'
 	if held.count() == met.count() then return held
 	var again = GivenJoin.new()
-	_ = joinWritten(p, ms: ms, parts: rest, over: join.over, outer: Goings.create(0), join: again, targetReads: targetReads)
+	_ = try joinWritten(p, ms: ms, parts: rest, over: join.over, outer: Goings.create(0), join: again, targetReads: targetReads) otherwise return MetValues.create(0)
 	return held if again.hasRefusal() else MetValues.create(0)
 end 'withoutHeldFrozen'
 
@@ -1409,10 +1413,10 @@ end 'argumentNamed'
 // is of a type that no alias names, which gives way where it goes there as it is. A value that the place converts, in an
 // interface's box say, keeps its own type, and result is converted there, as it is where it is a parameter that an argument
 // fixes alone (isFixedAlone).
-function fixPlaced(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, ordered ast.NodeIDList, result ast.TypeID, placed ast.TypeIDList, mutates args ast.TypeIDList)
+function fixPlaced(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, ordered ast.NodeIDList, result ast.TypeID, placed FixedArgs, mutates args FixedArgs)
 	for (pi, param) in params.enumerated() 'params'
-		var want = table.itemAt(placed, at: pi as Count)
-		if want == ast.noType or table.itemAt(args, at: pi as Count) != ast.noType then continue 'params'
+		var want = try table.itemAt(placed, at: pi as Count).argument() otherwise continue 'params'
+		if table.itemAt(args, at: pi as Count).isFixed() then continue 'params'
 		// A place that takes a view of an array borrows the array that the literal is.
 		if typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.builtinView) then want = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: expectedElement(p, ms: ms, want: want))
 		for each in given 'given'
@@ -1422,7 +1426,7 @@ function fixPlaced(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 				if not goes and isUnnamed(p, ms: ms, t: own) and assignable(p, ms: ms, src: own, dst: want, targetReads: c.reads) 'unnamed'
 					goes = param != result or not isFixedAlone(c, p: p, ms: ms, param: param, specs: specs, ordered: ordered, isRead: true)
 				end 'unnamed'
-				if goes then table.setItemAt(args, at: pi as Count, value: want)
+				if goes then table.setItemAt(args, at: pi as Count, value: FixedArg.fixed(want))
 			end 'parts'
 		end 'given'
 	end 'params'
@@ -1494,19 +1498,23 @@ end 'readsAs'
 // arguments give it (openDefault). One that they give a bare number alone is left to the bounds and to where the result
 // goes, and one that declared arguments fixed holds what the literals declare of it too (widenedDeclared). Those of parts
 // that give a parameter which they fix alone are joined there.
-function fixWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates parts JoinedParts, mutates args ast.TypeIDList, mutates refused RefusedParams)
+function fixWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates parts JoinedParts, mutates args FixedArgs, mutates refused RefusedParams)
 	for (pi, param) in params.enumerated() 'params'
 		let index = pi as Count
-		if isWhollyFixed(p, ms: ms, arg: table.itemAt(args, at: index)) 'fixed'
-			table.setItemAt(args, at: index, value: widenedDeclared(p, ms: ms, param: param, specs: specs, given: given, arg: table.itemAt(args, at: index), targetReads: c.reads))
-			continue 'params'
+		let from = table.itemAt(args, at: index).clone()
+		if let arg = try from.argument() 'fixed'
+			if isWhollyFixed(p, ms: ms, arg: arg) 'whole'
+				table.setItemAt(args, at: index, value: FixedArg.fixed(widenedDeclared(p, ms: ms, param: param, specs: specs, given: given, arg: arg, targetReads: c.reads)))
+				continue 'params'
+			end 'whole'
 		end 'fixed'
 		var join = GivenJoin.new()
-		let at = openDefault(p, ms: ms, param: param, specs: specs, given: given, from: table.itemAt(args, at: index), join: join, targetReads: c.reads)
+		let joined = try FixedArg.fixed(try openDefault(p, ms: ms, param: param, specs: specs, given: given, from: from, join: join, targetReads: c.reads)) otherwise FixedArg.open
 		noteRefused(param, join: join, refused: refused)
-		if at == ast.noType or not nameable(p, ms: ms, t: at) then continue 'params'
+		let at = try joined.argument() otherwise continue 'params'
+		if not nameable(p, ms: ms, t: at) then continue 'params'
 		holdFilled(p, ms: ms, given: given, at: at)
-		table.setItemAt(args, at: index, value: bareRange(p, ms: ms, t: at))
+		table.setItemAt(args, at: index, value: FixedArg.fixed(bareRange(p, ms: ms, t: at)))
 		markJoined(p, ms: ms, parts: parts, specs: specs, param: param)
 	end 'params'
 end 'fixWritten'
@@ -1514,12 +1522,13 @@ end 'fixWritten'
 // narrowSpanned fixes each of params, at args, that is a float which no alias names at the alias that the array literal of
 // what the arguments give it is of: a float that is computed or chosen among the arguments of declared types is fitted to
 // that alias where it holds every number that no alias names.
-function narrowSpanned(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
+function narrowSpanned(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates args FixedArgs, mutates targetReads ast.TargetReads)
 	for (pi, param) in params.enumerated() 'params'
-		if not typeIsAnonFloat(ms.types, reads: p.types, t: table.itemAt(args, at: pi as Count)) then continue 'params'
+		let arg = try table.itemAt(args, at: pi as Count).argument() otherwise continue 'params'
+		if not typeIsAnonFloat(ms.types, reads: p.types, t: arg) then continue 'params'
 		var join = GivenJoin.new(ofValues: true)
-		let at = joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: ast.noType, outer: goingsOf(p, ms: ms, param: param, specs: specs, given: given), join: join, targetReads: targetReads)
-		if not join.isRefused() and not join.hasRefusal() and typeIsNamedFloat(ms.types, reads: p.types, t: at) then table.setItemAt(args, at: pi as Count, value: at)
+		let at = try joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: FixedArg.open, outer: goingsOf(p, ms: ms, param: param, specs: specs, given: given), join: join, targetReads: targetReads) otherwise continue 'params'
+		if not join.isRefused() and not join.hasRefusal() and typeIsNamedFloat(ms.types, reads: p.types, t: at) then table.setItemAt(args, at: pi as Count, value: FixedArg.fixed(at))
 	end 'params'
 end 'narrowSpanned'
 
@@ -1582,38 +1591,38 @@ end 'holdFilled'
 
 // isWhollyFixed is whether a type argument is fixed in every part.
 function isWhollyFixed(p ast.Project, ms ast.ModuleState, arg ast.TypeID) returns bool
-	return arg != ast.noType and not ast.mentionsType(ms.types, reads: p.types, t: arg, target: p.builtins.erasedTy)
+	return not ast.mentionsType(ms.types, reads: p.types, t: arg, target: p.builtins.erasedTy)
 end 'isWhollyFixed'
 
 // bareSpans is, for each of params that args leaves open, the type that the bare numbers given it have together (openDefault),
-// and noType for one that a named type reaches, or none, or numbers that no one type holds (docs/DIFFERENCES.md, "Where it
+// with one open that a named type reaches, or none, or numbers that no one type holds (docs/DIFFERENCES.md, "Where it
 // differs from Maxon"). An argument that names the parameter where it gives no type, in what a closure takes say, leaves it
 // open: the argument is held to what the numbers would choose.
-function bareSpans(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, args ast.TypeIDList) returns ast.TypeIDList
+function bareSpans(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, args FixedArgs) returns FixedArgs
 	var spans = openArgs(params.count())
 	for (pi, param) in params.enumerated() 'params'
-		if table.itemAt(args, at: pi as Count) != ast.noType then continue 'params'
+		if table.itemAt(args, at: pi as Count).isFixed() then continue 'params'
 		var join = GivenJoin.new()
-		let at = openDefault(p, ms: ms, param: param, specs: specs, given: given, from: ast.noType, join: join, targetReads: c.reads)
-		if at == ast.noType or join.isRefused() or not isBareNumber(p, ms: ms, t: at) then continue 'params'
+		let at = try openDefault(p, ms: ms, param: param, specs: specs, given: given, from: FixedArg.open, join: join, targetReads: c.reads) otherwise continue 'params'
+		if join.isRefused() or not isBareNumber(p, ms: ms, t: at) then continue 'params'
 		for each in given 'given'
 			let declared = table.itemAt(specs, at: each.slot).ty
 			if declared == ast.noType or not ast.mentionsType(ms.types, reads: p.types, t: declared, target: param) then continue 'given'
 			if partsGiven(p, ms: ms, param: param, declared: declared, arg: each.own).isEmpty() then continue 'params'
 		end 'given'
-		table.setItemAt(spans, at: pi as Count, value: bareRange(p, ms: ms, t: at) if ast.isIntType(ms.types, reads: p.types, t: at) else fullRangeOf(p, family: ast.floatPrimitive(precisionOf(p, ms: ms, t: at))))
+		table.setItemAt(spans, at: pi as Count, value: FixedArg.fixed(bareRange(p, ms: ms, t: at) if ast.isIntType(ms.types, reads: p.types, t: at) else fullRangeOf(p, family: ast.floatPrimitive(precisionOf(p, ms: ms, t: at)))))
 	end 'params'
 	return spans
 end 'bareSpans'
 
 // openDefault is what the arguments give the type parameter param, which from gives as far as it is fixed: the join of their
-// open forms, and at the parts that every one leaves open what the arguments have there by themselves (defaultOf). It is noType
+// open forms, and at the parts that every one leaves open what the arguments have there by themselves (defaultOf). It misses
 // where none names it and where they give it numbers that no one type holds.
-function openDefault(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, given GivenArguments, from ast.TypeID, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
+function openDefault(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, given GivenArguments, from FixedArg, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	let outer = goingsOf(p, ms: ms, param: param, specs: specs, given: given)
-	let form = joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: from, outer: outer, join: join, targetReads: targetReads)
-	if join.isRefused() then return ast.noType
-	if form == ast.noType or not isOpenForm(p, ms: ms, t: form) then return form
+	let form = try joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: from, outer: outer, join: join, targetReads: targetReads)
+	if join.isRefused() then throw ast.Miss.notFound
+	if not isOpenForm(p, ms: ms, t: form) then return form
 	let fixes = ast.TypeIDList from [param]
 	let forms = ast.TypeIDList from [form]
 	var filled = ast.TypeIDList.create(0)
@@ -1629,7 +1638,7 @@ function openDefault(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID
 		let numbered = filledForm(p, ms: ms, form: each.form, own: own, spansWords: true)
 		written.append(partsGiven(p, ms: ms, param: param, declared: declared, arg: numbered))
 	end 'given'
-	return defaultOf(p, ms: ms, filled: filled, written: WrittenArguments.written(written), outer: outer, join: join, targetReads: targetReads)
+	return try defaultOf(p, ms: ms, filled: filled, written: WrittenArguments.written(written), outer: outer, join: join, targetReads: targetReads)
 end 'openDefault'
 
 // WrittenArguments are the arguments as they are written, kept where a number of the filled ones is narrower than a word
@@ -1642,11 +1651,11 @@ end 'WrittenArguments'
 // defaultOf is what values whose open forms join at an open type have there by themselves: filled is each one's own type at the
 // open parts (filledForm), and written the same with what it writes in place of a whole word, which spans a number that one of
 // them has as a whole word, as a literal in another has it, and another does not. written may be unwritten where no number of
-// filled is narrower than a word (holdsNarrowRange), since nothing is spanned then. It is noType where no one type holds the
-// numbers. outer are the enum values among whole values.
-function defaultOf(p ast.Project, mutates ms ast.ModuleState, filled ast.TypeIDList, consumes written WrittenArguments, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
-	let at = joinWritten(p, ms: ms, parts: filled, over: Joining.values, outer: outer, join: join, targetReads: targetReads)
-	if join.isRefused() then return ast.noType
+// filled is narrower than a word (holdsNarrowRange), since nothing is spanned then. It misses where no one type holds the
+// numbers and where filled are none. outer are the enum values among whole values.
+function defaultOf(p ast.Project, mutates ms ast.ModuleState, filled ast.TypeIDList, consumes written WrittenArguments, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
+	let at = try joinWritten(p, ms: ms, parts: filled, over: Joining.values, outer: outer, join: join, targetReads: targetReads)
+	if join.isRefused() then throw ast.Miss.notFound
 	if filled.count() == 1 then return at
 	match consumes written 'arguments'
 		written(asWritten) then return spannedDefault(p, ms: ms, at: at, filled: filled, asWritten: asWritten, outer: outer, targetReads: targetReads)
@@ -1658,7 +1667,7 @@ end 'defaultOf'
 function spannedDefault(p ast.Project, mutates ms ast.ModuleState, at ast.TypeID, filled ast.TypeIDList, asWritten ast.TypeIDList, outer Goings, mutates targetReads ast.TargetReads) returns ast.TypeID
 	if not isOpenForm(p, ms: ms, t: at) then return at
 	var spanned = GivenJoin.new()
-	let span = joinWritten(p, ms: ms, parts: asWritten, over: Joining.values, outer: outer, join: spanned, targetReads: targetReads)
+	let span = try joinWritten(p, ms: ms, parts: asWritten, over: Joining.values, outer: outer, join: spanned, targetReads: targetReads) otherwise return at
 	return at if spanned.isRefused() else spannedBeside(p, ms: ms, at: at, span: span, parts: filled)
 end 'spannedDefault'
 
@@ -1675,18 +1684,21 @@ function holdsNarrowRange(p ast.Project, ms ast.ModuleState, types ast.TypeIDLis
 	return false
 end 'holdsNarrowRange'
 
-// joinedAt is the join of the open forms that the arguments give the type parameter param, beside from, which is noType or what
-// declared arguments fixed in all but the parts that a message left open, which alone give way.
-function joinedAt(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, given GivenArguments, from ast.TypeID, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
-	let over = Joining.values if from == ast.noType else Joining.fixed
+// joinedAt is the join of the open forms that the arguments give the type parameter param, beside from, what declared arguments
+// fixed in all but the parts that a message left open, which alone give way, where they did. It misses where nothing gives it any.
+function joinedAt(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, given GivenArguments, from FixedArg, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
+	var over = Joining.values
 	var forms = ast.TypeIDList.create(0)
-	if from != ast.noType then forms.push(from)
+	if let fixed = try from.argument() 'fixed'
+		over = Joining.fixed
+		forms.push(fixed)
+	end 'fixed'
 	for each in given 'given'
 		for t in partsGiven(p, ms: ms, param: param, declared: table.itemAt(specs, at: each.slot).ty, arg: each.form) 'parts'
 			forms.push(rangeOfNumber(p, ms: ms, t: t))
 		end 'parts'
 	end 'given'
-	return joinWritten(p, ms: ms, parts: forms, over: over, outer: outer, join: join, targetReads: targetReads)
+	return try joinWritten(p, ms: ms, parts: forms, over: over, outer: outer, join: join, targetReads: targetReads)
 end 'joinedAt'
 
 // spannedBeside is at, what parts, which arguments give a type parameter, join at, with the range of span at each number that one

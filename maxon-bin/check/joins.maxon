@@ -797,8 +797,11 @@ function refusesArgumentsApart(mutates c Checker, p ast.Project, mutates ms ast.
 			let index = pi as Count
 			var join = GivenJoin.new()
 			var types = partsGiven(p, ms: ms, param: param, declared: table.itemAt(specs, at: i).ty, arg: form)
-			if table.itemAt(before, at: index) != ast.noType then types.insert(0, value: table.itemAt(before, at: index))
-			table.setItemAt(before, at: index, value: joinWritten(p, ms: ms, parts: types, over: Joining.values, outer: Goings.create(0), join: join, targetReads: c.reads))
+			if let earlier = try table.itemAt(before, at: index).argument() 'before'
+				types.insert(0, value: earlier)
+			end 'before'
+			let joined = try joinWritten(p, ms: ms, parts: types, over: Joining.values, outer: Goings.create(0), join: join, targetReads: c.reads) otherwise continue 'params'
+			table.setItemAt(before, at: index, value: FixedArg.fixed(joined))
 		end 'params'
 	end 'given'
 	return false
@@ -820,14 +823,13 @@ function inSourceOrder(c Checker, p ast.Project, ms ast.ModuleState, ordered ast
 	return places
 end 'inSourceOrder'
 
-// atFixed is t with each of params that args fixes, those that are not noType there, replaced by what fixes it.
-function atFixed(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeID
+// atFixed is t with each of params that args fixes replaced by what fixes it.
+function atFixed(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, params ast.TypeIDList, args FixedArgs) returns ast.TypeID
 	var fixed = ast.TypeIDList.create(0)
 	var given = ast.TypeIDList.create(0)
 	for (i, arg) in args.enumerated() 'args'
-		if arg == ast.noType then continue 'args'
+		given.push(try arg.argument() otherwise continue 'args')
 		fixed.push(table.itemAt(params, at: i as Count))
-		given.push(arg)
 	end 'args'
 	return ast.substituteType(ms.types, reads: p.types, t: t, params: fixed, args: given)
 end 'atFixed'
@@ -854,16 +856,16 @@ function hintAt(hints ast.TypeIDList, index Count) returns ast.TypeID
 end 'hintAt'
 
 // atKnown is the type declared with params replaced by args, or noType where args leaves open one that it names.
-function atKnown(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeID
+function atKnown(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, params ast.TypeIDList, args FixedArgs) returns ast.TypeID
 	if declared == ast.noType then return ast.noType
 	for (i, arg) in args.enumerated() 'args'
-		if arg == ast.noType and ast.mentionsType(ms.types, reads: p.types, t: declared, target: table.itemAt(params, at: i as Count)) then return ast.noType
+		if not arg.isFixed() and ast.mentionsType(ms.types, reads: p.types, t: declared, target: table.itemAt(params, at: i as Count)) then return ast.noType
 	end 'args'
 	return atFixed(p, ms: ms, t: declared, params: params, args: args)
 end 'atKnown'
 
 // hintOf is atKnown where that holds messages, or noType.
-function hintOf(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeID
+function hintOf(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, params ast.TypeIDList, args FixedArgs) returns ast.TypeID
 	let hint = atKnown(p, ms: ms, declared: declared, params: params, args: args)
 	return hint if holdsMessages(p, ms: ms, t: hint) else ast.noType
 end 'hintOf'

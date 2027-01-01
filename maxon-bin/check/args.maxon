@@ -881,7 +881,7 @@ end 'indexOfType'
 
 // unifyType fixes the type parameters that the type of an argument gives, where the parameter's type mentions them. isBound is
 // whether param is a bound and arg the binding of its interface, whose type arguments say those of the bound.
-function unifyType(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads, isBound bool = false)
+function unifyType(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args FixedArgs, mutates targetReads ast.TargetReads, isBound bool = false)
 	for (i, open) in params.enumerated() 'params'
 		for part in partsGiven(p, ms: ms, param: open, declared: param, arg: arg, isBound: isBound) 'parts'
 			fixArg(p, ms: ms, arg: part, index: i as Count, args: args, targetReads: targetReads)
@@ -946,15 +946,15 @@ end 'isViewOf'
 // fixArg fixes the type argument at index at arg, which a bound or the place of the result gives, where nothing fixed it. One
 // that a message left open gives way to another, and two that messages keep apart are joined (joinOpen); otherwise the first
 // stands.
-function fixArg(p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, index Count, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
+function fixArg(p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, index Count, mutates args FixedArgs, mutates targetReads ast.TargetReads)
 	if not nameable(p, ms: ms, t: arg) then return
-	let fixed = try args.get(index) otherwise panic("args: index out of range")
 	let given = storedType(p, ms: ms, t: arg)
-	if fixed == given then return
-	let open = fixed == ast.noType or fixed == p.builtins.erasedTy
 	var joined = given
-	if not open then joined = try joinOpen(p, ms: ms, a: fixed, b: given, targetReads: targetReads) otherwise return
-	try args.set(index, value: joined) otherwise panic("check: no element {index} in args")
+	if let fixed = try table.itemAt(args, at: index).argument() 'fixed'
+		if fixed == given then return
+		if fixed != p.builtins.erasedTy then joined = try joinOpen(p, ms: ms, a: fixed, b: given, targetReads: targetReads) otherwise return
+	end 'fixed'
+	table.setItemAt(args, at: index, value: FixedArg.fixed(joined))
 end 'fixArg'
 
 // An Undecided is a bound whose associated types the conformances that the module sees bind two ways, as first and second
@@ -978,15 +978,15 @@ typealias Undecideds = Array with Undecided
 // already fixed is no candidate. One candidate fixes the parameters; two or more leave them open, and are the bounds that
 // are returned undecided. The bounds are unified until no pass fixes another parameter, so that the order of the 'where'
 // clauses never decides.
-function unifyBounds(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads) returns Undecideds
+function unifyBounds(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, params ast.TypeIDList, mutates args FixedArgs, mutates targetReads ast.TargetReads) returns Undecideds
 	var undecided = Undecideds.create(0)
 	var changed = true
 	while changed 'passes'
 		changed = false
 		undecided = Undecideds.create(0)
 		for i in 0 upto params.count() 'each'
-			let arg = try args.get(i) otherwise panic("args: index out of range")
-			if arg == ast.noType or not typeIsNominal(ms.types, reads: p.types, t: arg) then continue 'each'
+			let arg = try table.itemAt(args, at: i).argument() otherwise continue 'each'
+			if not typeIsNominal(ms.types, reads: p.types, t: arg) then continue 'each'
 			let bounds = ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.clone()
 			for bi in 0 upto bounds.count() 'bounds'
 				let bound = bounds.get(bi).ifaceTy
@@ -1003,15 +1003,18 @@ function unifyBounds(p ast.Project, mutates ms ast.ModuleState, from diag.Module
 end 'unifyBounds'
 
 // unifiedBound is whether unifying the bound with the binding that the argument's conformance gives fixed another parameter.
-function unifiedBound(p ast.Project, mutates ms ast.ModuleState, bound ast.TypeID, binding ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads) returns bool
+function unifiedBound(p ast.Project, mutates ms ast.ModuleState, bound ast.TypeID, binding ast.TypeID, params ast.TypeIDList, mutates args FixedArgs, mutates targetReads ast.TargetReads) returns bool
 	let before = args.clone()
 	unifyType(p, ms: ms, param: bound, arg: binding, params: params, args: args, targetReads: targetReads, isBound: true)
-	return not before.equals(args)
+	for (i, arg) in args.enumerated() 'args'
+		if not arg.equals(table.itemAt(before, at: i as Count)) then return true
+	end 'args'
+	return false
 end 'unifiedBound'
 
 // agreeingBindings are the bindings of the bound's interface that the declarations the module from sees give arg, which agree with
 // the arguments already fixed: where the bound names a parameter that is fixed, the binding says the same type there.
-function agreeingBindings(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, arg ast.TypeID, bound ast.TypeID, params ast.TypeIDList, args ast.TypeIDList, mutates targetReads ast.TargetReads) returns ast.ConformanceList
+function agreeingBindings(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, arg ast.TypeID, bound ast.TypeID, params ast.TypeIDList, args FixedArgs, mutates targetReads ast.TargetReads) returns ast.ConformanceList
 	var out = ast.ConformanceList.create(0)
 	for candidate in ast.seenBindings(p, ms: ms, from: from, t: arg, origin: ast.originOf(ms.types, reads: p.types, t: bound)) 'each'
 		var trial = args.clone()
@@ -1023,29 +1026,57 @@ end 'agreeingBindings'
 
 // bindingAgrees is whether the binding says, at each associated type of the bound, the type the bound names there where the
 // parameters it mentions are all fixed here.
-function bindingAgrees(p ast.Project, mutates ms ast.ModuleState, bound ast.TypeID, binding ast.TypeID, params ast.TypeIDList, fixed ast.TypeIDList) returns bool
+function bindingAgrees(p ast.Project, mutates ms ast.ModuleState, bound ast.TypeID, binding ast.TypeID, params ast.TypeIDList, fixed FixedArgs) returns bool
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgs.count() 'each'
 		let named = ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgAt(i)
 		var unfixed = false
 		for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: named) 'mentioned'
 			if let k = try indexOfType(params, t: param) 'index'
-				unfixed = unfixed or (try fixed.get(k) otherwise panic("args: index out of range")) == ast.noType
+				unfixed = unfixed or not table.itemAt(fixed, at: k).isFixed()
 			end 'index' else 'owner'
 				// A parameter of the type whose static is called is fixed by the instance the call names, which the bound is judged against later.
 				unfixed = true
 			end 'owner'
 		end 'mentioned'
 		if unfixed then continue 'each'
-		let substituted = ast.substituteType(ms.types, reads: p.types, t: named, params: params, args: fixed)
+		let substituted = atFixed(p, ms: ms, t: named, params: params, args: fixed)
 		if not ast.sameType(ms.types, reads: p.types, a: substituted, b: ast.typeEntry(ms.types, reads: p.types, t: binding).typeArgAt(i)) then return false
 	end 'each'
 	return true
 end 'bindingAgrees'
 
-function openArgs(count Count) returns ast.TypeIDList
-	var args = ast.TypeIDList.create(0)
+// FixedArg is what the type argument of a call is fixed at, where anything has fixed it.
+union FixedArg
+	open
+	fixed(ty ast.TypeID)
+
+	function argument() returns ast.TypeID throws ast.Miss
+		return match self 'arg'
+			open throws ast.Miss.notFound
+			fixed(ty) gives ty
+		end 'arg'
+	end 'argument'
+
+	function isFixed() returns bool
+		return match self 'arg'
+			open gives false
+			fixed(_) gives true
+		end 'arg'
+	end 'isFixed'
+
+	function equals(other FixedArg) returns bool
+		let mine = try argument() otherwise return not other.isFixed()
+		let theirs = try other.argument() otherwise return false
+		return mine == theirs
+	end 'equals'
+end 'FixedArg'
+
+typealias FixedArgs = Array with FixedArg
+
+function openArgs(count Count) returns FixedArgs
+	var args = FixedArgs.create(0)
 	for _ in 0 upto count 'each'
-		args.push(ast.noType)
+		args.push(FixedArg.open)
 	end 'each'
 	return args
 end 'openArgs'
@@ -1086,21 +1117,19 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
 	if undecided.count() > 0 then undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
 	let spans = bareSpans(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args)
-	let chosen = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentAdvice(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, args: args), spans: spans, undecided: undecided, erasable: erasable, code: code, errs: errs)
-	args = chosen
-	if failedSince(errs, mark: mark) 'unfixed'
+	let chosen = try inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentAdvice(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, args: args), spans: spans, undecided: undecided, erasable: erasable, code: code, errs: errs) otherwise 'unfixed'
 		refuseWaitingLiteral(c, p: p, ms: ms, call: node, parts: parts, mark: mark, errs: errs)
 		throw Miss.notFound
 	end 'unfixed'
 	for (i, param) in params.enumerated() 'spanned'
-		if table.itemAt(spans, at: i as Count) != ast.noType then markJoined(p, ms: ms, parts: parts, specs: specs, param: param)
+		if table.itemAt(spans, at: i as Count).isFixed() then markJoined(p, ms: ms, parts: parts, specs: specs, param: param)
 	end 'spanned'
-	for arg in args 'args'
+	for arg in chosen 'args'
 		if not holdsMessages(p, ms: ms, t: arg) then continue 'args'
 		if refusesArgumentsApart(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, given: given, errs: errs) then throw Miss.notFound
 		break 'args'
 	end 'args'
-	return args
+	return chosen
 end 'infer'
 
 // isNamedNumber is whether t is a typealias of an integer or a float range, which joins another at an alias they both
@@ -1111,15 +1140,15 @@ end 'isNamedNumber'
 
 // unifyExpected fixes the type parameters that the type the context expects of the call's result gives, where the result's
 // type mentions them.
-function unifyExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID, mutates args ast.TypeIDList)
+function unifyExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID, mutates args FixedArgs)
 	let want = try c.expect.known() otherwise return
 	unifyType(p, ms: ms, param: result, arg: want, params: params, args: args, targetReads: c.reads)
 	if c.expectIsHint or params.contains(result) then return
 	// What a type argument of the place is, a range that no alias names too, only that type is.
 	for (i, param) in params.enumerated() 'params'
-		if table.itemAt(args, at: i as Count) != ast.noType then continue 'params'
+		if table.itemAt(args, at: i as Count).isFixed() then continue 'params'
 		for part in partsGiven(p, ms: ms, param: param, declared: result, arg: want) 'parts'
-			if typeIsAnonInt(ms.types, reads: p.types, t: part) then table.setItemAt(args, at: i as Count, value: part)
+			if typeIsAnonInt(ms.types, reads: p.types, t: part) then table.setItemAt(args, at: i as Count, value: FixedArg.fixed(part))
 		end 'parts'
 	end 'params'
 end 'unifyExpected'
@@ -1128,7 +1157,7 @@ let openArgumentHow = "pass an argument whose type names it, use the result wher
 
 // openArgumentAdvice is how a call that left a type parameter open is mended: by an argument whose type names it, and, when a
 // parameter takes a frozen value of it and its argument is not frozen, by a frozen one, which says what the parameter takes.
-function openArgumentAdvice(c Checker, p ast.Project, ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, args ast.TypeIDList) returns String
+function openArgumentAdvice(c Checker, p ast.Project, ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, args FixedArgs) returns String
 	for i in 0 upto specs.count() 'each'
 		let node = try ordered.get(i) otherwise panic("ordered: index out of range")
 		let declared = specs.get(i).ty
@@ -1137,7 +1166,7 @@ function openArgumentAdvice(c Checker, p ast.Project, ms ast.ModuleState, params
 		let given = ast.nodeType(c.typing, node: node)
 		if given == ast.noType or isFrozenType(p, ms: ms, t: given) then continue 'each'
 		for pi in 0 upto params.count() 'params'
-			if params.get(pi) != held or (try args.get(pi) otherwise panic("args: index out of range")) != ast.noType then continue 'params'
+			if params.get(pi) != held or table.itemAt(args, at: pi).isFixed() then continue 'params'
 			return "the parameter takes '{nameOfType(p, ms: ms, t: declared)}' but the argument is a '{nameOfType(p, ms: ms, t: given)}', which is not frozen: pass a frozen value, which 'freeze(...)' makes"
 		end 'params'
 	end 'each'
@@ -1150,30 +1179,41 @@ end 'openArgumentAdvice'
 // static is called through the type's bare name and whose signature never names it, and the body is judged where the
 // instance is found (ir.requireGiven), or one of a message union a case of which is made where nothing chooses it
 // (openParams).
-function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, args ast.TypeIDList, advice String, spans ast.TypeIDList, undecided Undecideds, erasable ast.TypeIDList, code String, mutates errs diag.ErrorList) returns ast.TypeIDList
+function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, args FixedArgs, advice String, spans FixedArgs, undecided Undecideds, erasable ast.TypeIDList, code String, mutates errs diag.ErrorList) returns ast.TypeIDList throws Miss
 	var chosen = ast.TypeIDList.create(0)
 	for i in 0 upto args.count() 'each'
-		var arg = args.get(i)
 		let param = try params.get(i) otherwise panic("params: index out of range")
+		let span = table.itemAt(spans, at: i)
 		let left = try LeftOpen.ambiguous(try leftOpenBy(p, ms: ms, undecided: undecided, param: param)) otherwise LeftOpen.unambiguous
-		if arg == ast.noType and not left.isAmbiguous() then arg = try spans.get(i) otherwise ast.noType
-		if arg == ast.noType and erasable.contains(param) then arg = p.builtins.erasedTy
-		if arg == ast.noType 'open'
+		let arg = try restingArg(p, fixed: table.itemAt(args, at: i), span: FixedArg.open if left.isAmbiguous() else span.clone(), isErasable: erasable.contains(param)) otherwise 'open'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: param).name.clone()
 			var literalNote = ""
-			if (try spans.get(i) otherwise ast.noType) != ast.noType then literalNote = " (a literal has no type of its own, and chooses no conformance)"
+			if span.isFixed() then literalNote = " (a literal has no type of its own, and chooses no conformance)"
 			var msg = "the type argument '{name}' of '{callee}' is fixed neither by the arguments nor by where the result goes: {advice}"
 			match consumes left 'ambiguous'
 				ambiguous(why) then msg = "the type argument '{name}' of '{callee}' is fixed by no argument's type{literalNote}, and {ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: nameOfType(p, ms: ms, t: why.subject), ifaceName: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: why.bound)), first: why.first, second: why.second, what: "where the result goes", fix: "use the result where its type is declared (a return, an argument, an assignment), or pass an argument whose type names '{name}'")}"
 				unambiguous then break
 			end 'ambiguous'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: code.clone(), msg: msg, errs: errs)
-			return args.clone()
+			throw Miss.notFound
 		end 'open'
 		chosen.push(arg)
 	end 'each'
 	return chosen
 end 'inferRest'
+
+// restingArg is the type argument that fixed is at last: what it is fixed at, else what span gives it, else the erased type
+// where isErasable.
+function restingArg(p ast.Project, fixed FixedArg, span FixedArg, isErasable bool) returns ast.TypeID throws ast.Miss
+	if let ty = try fixed.argument() 'fixed'
+		return ty
+	end 'fixed'
+	if let ty = try span.argument() 'spanned'
+		return ty
+	end 'spanned'
+	if not isErasable then throw ast.Miss.notFound
+	return p.builtins.erasedTy
+end 'restingArg'
 
 // LeftOpen is whether two bindings left a type parameter open, by why.
 union LeftOpen

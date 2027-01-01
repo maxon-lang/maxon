@@ -971,16 +971,17 @@ function instantiateInferred(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let own = ast.selfType(ms.types, reads: p.types, declTy: ut)
 	let callee = "{nameOfType(p, ms: ms, t: ut)}.{member}"
 	var args = openArgs(params.count())
-	return instantiateExpected(c, p: p, ms: ms, node: node, orig: ut, callee: callee, params: params, result: own, args: args, errs: errs)
+	let (instance, _) = try instantiateExpected(c, p: p, ms: ms, node: node, orig: ut, callee: callee, params: params, result: own, args: args, errs: errs) otherwise return ast.failedType
+	return instance
 end 'instantiateInferred'
 
 // instantiateExpected is the instance of the generic type orig over the arguments of the type parameters params of callee,
-// written at node: those args holds already, and those that what expects the result of callee gives, which args then holds
-// too. One that neither gives is refused. It is none, with an error, where there is no such instance.
-function instantiateExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, orig ast.TypeID, callee String, params ast.TypeIDList, result ast.TypeID, mutates args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
-	let mark = errs.count()
+// written at node, and those arguments: those args holds already, and those that what expects the result of callee gives. One
+// that neither gives is refused. It misses, with an error, where there is no such instance.
+function instantiateExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, orig ast.TypeID, callee String, params ast.TypeIDList, result ast.TypeID, mutates args FixedArgs, mutates errs diag.ErrorList) returns (ast.TypeID, ast.TypeIDList) throws Miss
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
-	args = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentHow, spans: openArgs(params.count()), undecided: Undecideds.create(0), erasable: openParams(p, ms: ms, t: orig), code: diag.errCannotInfer, errs: errs)
-	if failedSince(errs, mark: mark) then return ast.failedType
-	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: node), orig: orig, args: args, errs: errs)
+	let chosen = try inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentHow, spans: openArgs(params.count()), undecided: Undecideds.create(0), erasable: openParams(p, ms: ms, t: orig), code: diag.errCannotInfer, errs: errs)
+	let instance = instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: node), orig: orig, args: chosen, errs: errs)
+	if instance == ast.failedType then throw Miss.notFound
+	return (instance, chosen)
 end 'instantiateExpected'
