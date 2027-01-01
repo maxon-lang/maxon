@@ -1,0 +1,69 @@
+// The arms of a conditional and of a match may each write the place that the whole is for, in a coroutine that sleeps in one of them, between
+// two and behind their join.
+// unsupported-targets: wasm32-wasi
+//> s2 22,23,24,25,26,27,28,29 2,3,4,5,6,7,8,9
+//> s3 23,24,25,26,27,28,29,30 33,34,35,36,37,38,39,40
+//> s5 5,6,7,8,9,10,11,12 35,36,37,38,39,40,41,42
+
+typealias Word = bits(64)
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		if n == 999 then return Self.of(n + 1)
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e},{f},{g},{h}"
+	end 'text'
+end 'Octet'
+
+type Named
+	export var name as String
+	export var one as Octet
+	export var two as Octet
+
+	static function slept(n Word) returns Octet
+		let made = Octet.of(n)
+		sleep(1)
+		noteWord(made.a)
+		return made
+	end 'slept'
+
+	static function asleep(n Word) returns Self
+		let one = Self.slept(n) if n > 3 else Octet.of(n + 20)
+		sleep(1)
+		return Self{name: "s{n}", one: one, two: match n 'pick'
+			2 gives Octet.of(n)
+			default gives Self.slept(n + 30)
+		end 'pick'}
+	end 'asleep'
+
+	function text() returns String
+		return "{name} {one.text()} {two.text()}"
+	end 'text'
+end 'Named'
+
+function noteWord(n Word)
+	if n == 999999 then noteWord(n + 1)
+	if n == 999998 then print("never\n")
+end 'noteWord'
+
+function main() returns ExitCode
+	for n in [2, 3, 5] as Words 'each'
+		let asleep = await async Named.asleep(n)
+		print("{asleep.text()}\n")
+	end 'each'
+	return 0
+end 'main'
+
+typealias Words = Array with Word

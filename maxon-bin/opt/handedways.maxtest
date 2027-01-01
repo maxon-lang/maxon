@@ -97,6 +97,19 @@ function shapeSteps(ofBlocks ShapeBlocks, mutates seed ShapeSeed) returns String
 	return steps.joined(separator: "; ")
 end 'shapeSteps'
 
+// armsDrawn is how many things the touches of a random function are for, the first anything and the others the arms of a join.
+let armsDrawn = 3 as Count
+
+// toucherOf is the one of them numbered n.
+function toucherOf(n Count) returns Toucher
+	return Toucher.anything if n == 0 else Toucher.arms(n)
+end 'toucherOf'
+
+// touchPlace is the place of a segment and of arms in a list that has one for each two of them.
+function touchPlace(s Count, arms Count) returns Count
+	return try s * armsDrawn + arms otherwise panic("opt: more segments than can be counted")
+end 'touchPlace'
+
 // BetweenWalk is what lies between a join and its dominator as every path is followed: the segments there, and whether some go round.
 type BetweenWalk
 	var seen as Array with bool
@@ -123,12 +136,15 @@ type BetweenWalk
 		table.setItemAt(open, at: at, value: false)
 	end 'climb'
 
-	// passes is whether the join whose dominator is over leaves every place made there or further out, of which outermost says the number of the
-	// outermost that a segment touches, as it was.
-	function passes(ways Ways, over Count, outermost PlaceList) returns bool
+	// passes is whether the join whose dominator is over leaves every place made there or further out as it was, but for what is
+	// done for own, where that is the arms of a join. outermost says, by segment for each of those and for what is no arm, the number of the outermost place touched.
+	function passes(ways Ways, over Count, own Toucher, outermost PlaceList) returns bool
 		if loops then return false
 		for (at, isThere) in seen.enumerated() 'segments'
-			if isThere and table.itemAt(outermost, at: at as Count) <= ways.placeNumber(over) then return false
+			for arms in 0 upto armsDrawn 'arms'
+				if not isThere or own.isOf(arms as Count) then continue 'arms'
+				if table.itemAt(outermost, at: touchPlace(at as Count, arms: arms as Count)) <= ways.placeNumber(over) then return false
+			end 'arms'
 		end 'segments'
 		return true
 	end 'passes'
@@ -144,22 +160,27 @@ test 'the joins passed are those that a walk of every path finds'
 		let f = HandedTrial.of("words", steps: steps).fn.b.clone().finish()
 		var ways = Ways.new()
 		ways.begin(f)
-		var outermost = PlaceList.filled(ways.flow.segCount(), value: ways.untouched())
-		for _ in 0 upto drawn(seed, n: 4) 'touches'
+		var outermost = PlaceList.filled(touchPlace(ways.flow.segCount(), arms: 0), value: ways.untouched())
+		for s in 0 upto ways.flow.segCount() 'arms'
+			ways.passArms(s, arms: toucherOf(drawn(seed, n: 3) as Count))
+		end 'arms'
+		for _ in 0 upto drawn(seed, n: 6) 'touches'
 			let at = ways.flow.graph.orderAt(drawn(seed, n: try ways.flow.graph.order.count() as ShapeChoices otherwise panic("opt: a function of no segment")) as Count)
 			var home = at
 			for _ in 0 upto drawn(seed, n: 6) 'outwards'
 				home = ways.flow.graph.idomAt(home)
 			end 'outwards'
-			ways.touch(sum(f.instrs.count(), b: ways.flow.segBlockAt(at)), home: home)
-			table.setItemAt(outermost, at: at, value: min(table.itemAt(outermost, at: at), ways.placeNumber(home)))
+			let arms = drawn(seed, n: 3) as Count
+			ways.touch(sum(f.instrs.count(), b: ways.flow.segBlockAt(at)), home: home, toucher: toucherOf(arms))
+			let place = touchPlace(at, arms: arms)
+			table.setItemAt(outermost, at: place, value: min(table.itemAt(outermost, at: place), ways.placeNumber(home)))
 		end 'touches'
 		ways.find()
 		for i in 1 upto ways.flow.graph.order.count() 'segments'
 			let s = ways.flow.graph.orderAt(i)
 			let over = ways.flow.graph.idomAt(s)
 			let isPassed = table.itemAt(ways.wayOf, at: s) == table.itemAt(ways.wayOf, at: over)
-			let want = BetweenWalk.of(ways.flow.graph, s: s).passes(ways, over: over, outermost: outermost)
+			let want = BetweenWalk.of(ways.flow.graph, s: s).passes(ways, over: over, own: table.itemAt(ways.armsAt, at: s), outermost: outermost)
 			if isPassed != want then panic("opt: segment {s} of the function {steps} is {"" if isPassed else "not "}passed")
 			if ways.flow.graph.pred.rowLength(s) == 1 then continue 'segments'
 			passed = sum(passed, b: 1 if isPassed else 0)
