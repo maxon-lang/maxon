@@ -31,7 +31,7 @@ end 'HeldIndex'
 // DebugHeld is a held element over a stretch of a unit's code, from start up to stop: offset bytes into the buffer whose
 // address is base, in the bytes that bits says (ir.DebugEntry), its word is element. With an index, the address of the buffer is
 // itself offset bytes past base, and the element is at the index in it. A figure that is inData is an offset into
-// CodeUnit.debugData.
+// CodeUnit.debugData. overwritten is ir.DebugEntry's.
 export type DebugHeld
 	export var start as Count
 	export var stop as Count
@@ -40,9 +40,10 @@ export type DebugHeld
 	export var base as LocalFold
 	export var element as LocalFold
 	export var index as HeldIndex
+	export var overwritten as bool
 
-	static function make(start Count, stop Count, offset Count, bits ir.AccessCode, consumes base LocalFold, consumes element LocalFold, consumes index HeldIndex) returns DebugHeld
-		return DebugHeld{start: start, stop: stop, offset: offset, bits: bits, base: base, element: element, index: index}
+	static function make(start Count, stop Count, offset Count, bits ir.AccessCode, consumes base LocalFold, consumes element LocalFold, consumes index HeldIndex, overwritten bool = false) returns DebugHeld
+		return DebugHeld{start: start, stop: stop, offset: offset, bits: bits, base: base, element: element, index: index, overwritten: overwritten}
 	end 'make'
 end 'DebugHeld'
 
@@ -286,14 +287,14 @@ type HeldHarvest
 				let address = self.pieceAt(base, pieces: pieces, at: at, next: next)
 				let word = self.pieceAt(value, pieces: pieces, at: at, next: next)
 				if index == noElement 'fixed'
-					pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.none))
+					pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.none, overwritten: element.overwritten))
 					at = next
 					continue 'records'
 				end 'fixed'
 				var place = self.pieceAt(which, pieces: pieces, at: at, next: next)
 				// A constant past the bits of a record's figure is the index of no element.
 				if place.inData then place = nowhere()
-				pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.at(place)))
+				pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.at(place), overwritten: element.overwritten))
 				at = next
 			end 'records'
 		end 'spans'
@@ -460,7 +461,7 @@ function pushHeld(mutates records DebugHeldList, consumes held DebugHeld)
 	let n = records.count()
 	if n > 0 'extends'
 		let last = try records.get(table.predecessor(n)) otherwise panic("backend: a held record past the list")
-		if last.stop == held.start and last.offset == held.offset and last.bits == held.bits and last.base.equals(held.base) and last.element.equals(held.element) and last.index.equals(held.index) 'same'
+		if last.stop == held.start and last.offset == held.offset and last.bits == held.bits and last.base.equals(held.base) and last.element.equals(held.element) and last.index.equals(held.index) and last.overwritten == held.overwritten 'same'
 			(try records.get(table.predecessor(n)) otherwise panic("backend: a held record past the list")).stop = held.stop
 			return
 		end 'same'

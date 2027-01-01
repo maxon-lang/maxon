@@ -302,10 +302,18 @@ test 'a held element at an index is followed by where the index is, over the sam
 	w.addHeld(0, codeEnd: 8, baseKind: MxdbgLocKind.optimizedOut, baseValue: 0, offset: 0, elementKind: MxdbgLocKind.register, elementValue: 5, elementFlags: MxdbgHeldFlagIndex)
 	let r = readOf(built(w))
 	if not r.heldIsIndexed(0) or r.heldIsIndex(0) or r.heldBytes(0) != 1 or r.heldIsIndexed(1) or not r.heldIsIndex(1) then panic("the element or its index")
-	for (record, field, value, want) in [(1 as Count, MxdbgHeldCodeEnd, 9 as MxdbgIndex, "held element 1 is the index of no element right before it"), (0, MxdbgHeldOffset, 12, "held element 0 finds its buffer at offset 12, which is not a multiple of 8")] 'broken'
+	for (record, field, value, want) in [(1 as Count, MxdbgHeldCodeEnd, 9 as MxdbgIndex, "held element 1 is the index of no element right before it"), (0, MxdbgHeldOffset, 12, "held element 0 finds its buffer at offset 12, which is not a multiple of 8"), (1, MxdbgHeldElementFlags, MxdbgHeldFlagIndex or MxdbgHeldFlagOverwritten, "held element 1 has flags 1536, which say both an element and an index")] 'broken'
 		requireRefusedIn(w, i: record, field: field, value: value, want: want)
 	end 'broken'
 end 'a held element at an index is followed by where the index is, over the same code'
+
+test 'a held element says whether a removed store wrote it'
+	var w = writerOfMain()
+	addLentElement(w, offset: 16, flags: MxdbgHeldFlagOverwritten or mxdbgHeldWidthFlags(2, signed: false))
+	addLentElement(w, offset: 24, flags: 0)
+	let r = readOf(built(w))
+	if not r.heldIsOverwritten(0) or r.heldBytes(0) != 2 or r.heldIsOverwritten(1) then panic("the record of a removed store")
+end 'a held element says whether a removed store wrote it'
 
 test 'an odd offset is refused of a held element that takes more bytes than one'
 	var w = writerOfMain()
@@ -327,7 +335,7 @@ test 'an invalid held element is refused by the reader'
 	for flags in [48 as MxdbgIndex, 112, 128, 176] 'widths'
 		requireHeldRefused(0, field: MxdbgHeldElementFlags, value: flags, want: "held element 0 has flags {flags}, which name no bytes that a value takes")
 	end 'widths'
-	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: 1024, want: "held element 0 has flags 1024 that its value cannot carry")
+	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: 2048, want: "held element 0 has flags 2048 that its value cannot carry")
 	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: MxdbgHeldFlagIndex, want: "held element 0 is the index of no element right before it")
 	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: MxdbgHeldFlagIndexed, want: "held element 1 stands where the index of the one before it does")
 	requireHeldRefused(1, field: MxdbgHeldElementFlags, value: MxdbgHeldFlagIndexed or MxdbgLocalFlagConstantWords, want: "the last of 2 held elements has its index past the table")

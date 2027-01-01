@@ -1,0 +1,45 @@
+// A loop that stores an element twice a turn stores it once, through either of the two addresses made of one array and
+// index, and the check of the index, which stands before the first store, stays.
+// expect-ir: proven has 1 storeat
+// expect-ir: proven has 0 bounds
+// expect-ir: checked has 1 storeat
+// expect-ir: checked has 1 bounds
+
+typealias Word = bits(64)
+
+typealias Fixed = FixedArray with 64 Word
+
+typealias Words = Array with Word
+
+function proven(mutates xs Fixed, rounds Count)
+	for i in 0 upto rounds 'round'
+		let w = i as Word
+		let k = w and 63
+		xs.set(k as ElementIndex, value: (w shl 3) xor (w shr 7))
+		xs.set(k as ElementIndex, value: w xor 0x5555)
+	end 'round'
+	// A call of itself keeps the function from being copied into main.
+	if rounds == 0 then proven(xs, rounds: 1)
+end 'proven'
+
+function checked(mutates xs Words, rounds Count)
+	for i in 0 upto rounds 'round'
+		let w = i as Word
+		let k = w and 63
+		try xs.set(k as ElementIndex, value: (w shl 3) xor (w shr 7)) otherwise panic("past the elements")
+		try xs.set(k as ElementIndex, value: w xor 0x3333) otherwise panic("past the elements")
+	end 'round'
+	if rounds == 0 then checked(xs, rounds: 1)
+end 'checked'
+
+function main() returns ExitCode
+	var fixed = Fixed.create()
+	var words = Words.filled(64, value: 0 as Word)
+	proven(fixed, rounds: 100)
+	checked(words, rounds: 100)
+	let first = try words.get(35) otherwise panic("no element")
+	print("{fixed.get(35)} {first}\n")
+	return 0
+end 'main'
+
+//> 21814 13136

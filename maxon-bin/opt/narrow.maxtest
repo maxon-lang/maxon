@@ -181,14 +181,14 @@ end 'a copy of a field is a move out of it only where nothing between writes a b
 // keepsElement is whether the element of 1 shl shift bytes that a loop reads, with its sign where signed says so, and stores, as place
 // says, stays in a slot through the loop, which every read that the pass leaves is then to extend as the loop's does, and to name the place that
 // the loop's names.
-function keepsElement(shift Count, place ir.Placed, signed bool = false, named ir.PlaceNumber = 1) returns bool
+function keepsElement(shift Count, place ir.Placed, signed bool = false, named ir.PlaceNumber = 1, at ir.Word = 1) returns bool
 	var p = ir.irProject()
 	var fn = narrowFn(p)
 	let entry = ir.block(0)
 	let body = fn.block()
 	let exit = fn.block()
 	let data = fn.loadedParam(entry, param: 0)
-	let index = fn.konst(entry, value: 1)
+	let index = fn.konst(entry, value: at)
 	fn.b.terminate(entry, t: ir.newJump(body))
 	let read = fn.b.f.newReg(ir.IrKind.kindScalar)
 	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false, signed: signed, place: named))
@@ -219,6 +219,12 @@ test 'an element that a loop keeps in a slot is stored whole, and reads back as 
 	if keepsElement(1, place: rawAs(2)) then panic("the low bytes of a register are taken for all of it")
 	if keepsElement(ir.wordElementShift, place: ir.rawAccess(), named: ir.rawPlace) then panic("a word that no access of the loop names the place of is read before it")
 end 'an element that a loop keeps in a slot is stored whole, and reads back as it was stored'
+
+test 'an element past the offsets that a held word may lie at stays in memory'
+	let farthest = ir.greatestHeldOffset as ir.Word
+	if not keepsElement(0, place: typedAs(1, signed: false), at: farthest) then panic("the farthest byte that can be held stays in memory")
+	if keepsElement(0, place: typedAs(1, signed: false), at: farthest + 1) then panic("a byte at the offset that names an index is held")
+end 'an element past the offsets that a held word may lie at stays in memory'
 
 function elementCallIn(mutates fn ir.BpFn, array ir.Reg, at ir.Word, symbol ir.Rt) returns ir.Reg
 	let index = fn.konst(ir.block(0), value: at)

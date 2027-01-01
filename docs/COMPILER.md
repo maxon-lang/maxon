@@ -5555,7 +5555,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   is the variable's address, which `byAddress` (this compiler's) says. `payload` (this compiler's) says of a union that its location has
   the payload of the case that carries one, as a call has it, from which the debugger makes the word (`carryingWord`). `parameter` (this compiler's) marks each record of a
   parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 24: a 184-byte header (the target, the
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 25: a 184-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -5576,7 +5576,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   slot that holds the address of the array's buffer, or that it is optimized out, the byte offset in that buffer of an element, or of one word of
   it, a multiple of the bytes it takes there, which the flags say where they are 1, 2 or 4, with whether they are read with their sign, and which are 8 where the flags say nothing (`mxdbgHeldWidthFlags`), or, for an element at an index, of the word of
   the array's box that is the buffer's address, the record right behind saying where the index is (`MxdbgHeldFlagIndexed`, `MxdbgHeldFlagIndex`), and the register, slot or constant that holds the word, as a local's record says it, that a call has it
-  (`lent`), or that it is optimized out; over a call, a word of any place that the call has), the inline
+  (`lent`), or that it is optimized out; over a call, a word of any place that the call has, and from where a store that is gone stood up
+  to past the store over it, the word that it wrote, which the flags mark (`MxdbgHeldFlagOverwritten`)), the inline
   sites and the disjoint code ranges under each, the constant words (4 bytes each and little-endian: the constant data, which
   holds each word past its record's figure and what each constant address names, laid out as the executable's data would
   hold it, with each address in it a constant address), the coverage points of a `--coverage` build (one 44-byte record each, with the names of its module and its owner, in the order
@@ -5603,7 +5604,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   String's second word as such, one by reference `(by reference)`, one by address `(by address)` too, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
   constant address as `constant-address +0x<offset>`, an address made again as `remade [rbx+0x0010]+rcx*8 *`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
-  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`, with ` [<index>]` behind the offset of one at an index and ` as i16` or the like behind that of one that takes fewer bytes than a word), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
+  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`, with ` [<index>]` behind the offset of one at an index and ` as i16` or the like behind that of one that takes fewer bytes than a word, and ` overwritten` behind the word of one whose store is gone), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
   `0x<offset>  <file:line:column>`, `[behind the instruction]`, `[branch taken]` or `[branch not taken]` and its unsettled locals), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info (as is one that states the calls of a `Stack trace:`, "Tests") and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
@@ -5936,13 +5937,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     it is. The register is `in-register` where that ends with nothing: one that the call may change, which is never read, and one below
     `rt.stackSwitch` in the middle of it, or below code of the system's that may keep it where it likes. An array's element that a held record of the stopped code covers is read from where the record says, never from
     the buffer's memory, which the loop has not written yet, and what lies past the bytes that the record gives it is read from memory: a record that says optimized out makes the element
-    `optimized-out`, and one at an index that cannot be told makes its whole array so. Where the record cannot tell the buffer's address, so is every element over those bytes of any array,
+    `optimized-out`, and one at an index that cannot be told makes its whole array so, and, since another name may reach the element, hides every value that memory holds. Where the record cannot tell the buffer's address, so is every element over those bytes of any array,
     since none can be told from the one the loop holds. Where the address of a held word that a frame's own call has is only in a register that the
     call preserves, it is found as a local's is (`FrameWalk.registerOf`). Where it cannot be told, that word may be any value that the
     program's memory holds, so each number, `bool`, enum, float, union held as a word and handle that no other record places is
     `not-live-here` for as long as the call runs, and never what the call was passed; addresses, lengths, case indices and Strings, which
-    nothing has, are still read (`WordUse`). An element that a register says the index of, whose buffer's address cannot be told, hides
-    them all the same way, as `optimized-out`: its place in its buffer cannot be told either. The words that the calls of every other green thread have count too: a coroutine that was lent a place changes it on a stack of
+    nothing has, are still read (`WordUse`). An element that a register says the index of, and the word that a store that is gone wrote
+    (`MxdbgHeldFlagOverwritten`), whose address cannot be told, hide them all the same way, as `optimized-out`: no offset in a buffer
+    says where either lies. The words that the calls of every other green thread have count too: a coroutine that was lent a place changes it on a stack of
     its own. One that stands between the return of such a call and the store of the word has it in a register: a running thread's, or, for one
     that was preempted there, as the frame of `rt.asyncPreempt` keeps it.
     A `lent` local, and a held word that is, is what the function called holds for its parameter where the frame below stands,
@@ -5988,9 +5990,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   The outer program (`tests/check/debug-info-outer.maxon`) has such a session read, in the frames around a stop and in those of a parked green thread, a
   word, a String, a float and a record that a caller goes on with after its call.
   The sidecar of a target the host does not run is held by the dump alone. `maxon-bin/dev/heldwidths.maxtest` has such a session read
-  the held programs (`tests/check/debug-info-held-*.maxon`), built in today's layout and in the one of narrow numbers, where a call
+  the held programs (`tests/check/debug-info-held-*.maxon` and `debug-info-overwritten.maxon`), built in today's layout and in the one of narrow numbers, where a call
   or a loop has a value of 1, 2, 4 or 8 bytes out of a field, an element, a tuple, a union's payload, a capture or a variable, and where loops
-  lend each element of an array, each with what lies beside it, and where a loop, a call or an arm of a match lends a record whose address nothing reads any more. A program's own text says what the session is asked at each stop and what it shows. The
+  lend each element of an array, each with what lies beside it, where a loop, a call or an arm of a match lends a record whose address nothing reads any more, and where a store that a later one overwrites has gone. A program's own text says what the session is asked at each stop and what it shows. The
   sidecar is the only debug info any target writes (no PDB or CodeView, no DWARF). A closure's body names what the closure
   captured, at its place in the environment, while code still has the environment; a parallel loop's chunk names none. The
   parameters and locals of a function copied into its
@@ -6775,7 +6777,17 @@ what a later pass such as reference counting or an optimization changes.
     the header of a loop that writes end the way back. A plain store says what it leaves: a read of the same bytes with the same extension takes the
     register stored, where that is a scalar, however the two spell the address, and a store of the number that its place already holds goes,
     as a call gives back a word that it did not change. A store back stays where a call, a point where the
-    thread may stop, an allocation, a read of what other threads write or a store of an element stands between, and an atomic, a release or a raw store always stays. An operand that a constant
+    thread may stop, an allocation, a read of what other threads write or a store of an element stands between, and an atomic, a release or a raw store always stays. A store that a later store of the same bytes with the same extension
+    overwrites in the same segment of its block, or in a later one where the walk removed every check between, which an earlier
+    identical one had passed, goes too: between the two may stand constants, addresses, arithmetic that cannot
+    fail or divide, counters, reads that the walk has removed and plain stores that `opt.mayTouch` proves apart from the place.
+    A read that stays ends it, of another place too, and so do a check, a division, a drop, a call, a point where the thread may
+    stop, an allocation and every ordered, atomic or raw operation. Only a number, a bool or an enum stored at a typed place goes
+    (`opt.heldForm`), and a build that writes debug info holds it as a held word until past the store over it, with the same code
+    as one without. A store stays where it owns or borrows what it writes or writes an address, where its own address is a
+    constant or a sum that no address operation of the IR makes, where it writes a part of an element whose index is in a
+    register, and where it writes a slot of the frame, since the held word has no form for a slot's own bytes. At most
+    `mostOverwritable` stores of a segment wait for one over them at a time. An operand that a constant
     gives is keyed by its number, since constants are never merged and two uses of one number read two registers, and an
     operand that an address folding into its access gives is keyed by the address's computation, since such an address is
     never merged either: the reads through two equal addresses are one. A block that only one side of a branch enters knows the branch's condition everywhere it dominates, so a branch below it
@@ -10721,15 +10733,27 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   One seed in four also has a program of its own (`maxon-bin/dev/fuzz/aliased.maxon`), drawn from a stream of its own, of spots
   that two names reach. It has a function for each place where a spot can lie: a field of a boxed record or of a record of words
   lent `mutates`, of a box made in the function and lent to a call, of a record in a box, of a record of words in a box or in
-  another record, and an array element at an index that is written or given. Each function stores the spot and reads it back, by
+  another record, and an array element at an index that is written or given, of an `Array` or, in half the programs, of a
+  `FixedArray`, whose given index is of a range that proves it. Each function stores the spot and reads it back, by
   its field or element or by another name of it (the `mutates` parameter of a helper that is copied in, or a `mutates self`
   method; for an element, another index, which is the same as the first where the program runs or not), with drawn between them a
   store of another field or element, a store by the other name, a store of the end of a narrow range, a call that is not copied in
   and writes the spot on a flag, a throw that the caller catches before it prints every field, a store on one arm of an `if`, or a
-  store of a whole record, of new values or of a literal that reads the record it replaces; a function may run its statements in a loop of a few turns. No two values stored at a spot are one
+  store of a whole record, of new values or of a literal that reads the record it replaces; a function may run its statements in a loop of a few turns (but that of a `FixedArray`, whose loop
+  would hold more values than x64 has registers). No two values stored at a spot are one
   value but at the ends of a narrow range, and each read prints the value that the generator says it has to give beside what it
-  gave, so a read that takes another store's value prints another line. One more function reads a word of two, four or eight
-  bytes of a byte array around a store of one byte: the word's first, another of it, or one outside it. It is written to be
+  gave, so a read that takes another store's value prints another line. Beside each of those functions stands one of pairs: two
+  stores of the spot with one thing between them and a read after, twice, each time with another thing. It is nothing, a store of
+  another field or element, a store by the other name, a read of the spot, of the element that may be it or of another field or
+  element, a cast that may fail, whose failure a call that reads the spot handles, a throw that the caller catches before it
+  prints every field (not of a record made in the function), a call that writes the spot on a flag, a call that reads it, a
+  function value that has captured the record or the array and reads it (not a record made in the function, which it would own),
+  a coroutine that sleeps and then reads it, or, for an element, a parallel loop that reads the array. One of an element's two
+  pairs is always the read of the element that may be it: with a `FixedArray` no check stands between the stores, so there the
+  read between is all that keeps the first. Such a function may run
+  its pairs in a loop of a few turns too, whose turns store the same values. Where the thing between sees the spot it takes the
+  first value, so a first store wrongly left out prints another line. One more function reads a word of two, four or eight bytes
+  of a byte array around two stores of one byte, which is the word's first, another of it, or one outside it. It is written to be
   accepted, and runs as an executable as the lane runs the others. `--keep` holds that of a failed seed as
   `seed<N>-aliased.maxon`.
 

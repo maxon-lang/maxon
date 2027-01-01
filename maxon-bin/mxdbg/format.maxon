@@ -390,6 +390,10 @@ export let MxdbgHeldFlagIndexed = 256 as MxdbgIndex
 
 export let MxdbgHeldFlagIndex = 512 as MxdbgIndex
 
+// A held element that a store wrote which is gone, a later one of its place making it needless: its place is no offset in a buffer alone,
+// so that where its address cannot be told it may be any value that memory holds.
+export let MxdbgHeldFlagOverwritten = 1024 as MxdbgIndex
+
 // mxdbgHeldWidthFlags are the flags of a held element that takes the bytes, fewer than a word's.
 export function mxdbgHeldWidthFlags(bytes Count, signed bool) returns MxdbgIndex
 	let width = mxdbgWord(try bytes * (MxdbgHeldFlagByteUnit as Count) otherwise panic("mxdbg: a held element of {bytes} bytes"))
@@ -652,11 +656,12 @@ function mxdbgHeldRefusal(i Count, held MxdbgHeldWords, startBefore MxdbgIndex, 
 	end 'width'
 	let both = MxdbgHeldFlagIndexed or MxdbgHeldFlagIndex
 	let part = held.elementFlags and both
-	if part == both or (part == MxdbgHeldFlagIndex and width != 0) then throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags}, which say both an element and an index")
+	let overwritten = held.elementFlags and MxdbgHeldFlagOverwritten
+	if part == both or (part == MxdbgHeldFlagIndex and (width != 0 or overwritten != 0)) then throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags}, which say both an element and an index")
 	if part == MxdbgHeldFlagIndexed and held.offset as Count mod machineWordBytes != 0 then throw MxdbgFlaw.broken("held element {i} finds its buffer at offset {held.offset}, which is not a multiple of {machineWordBytes}")
 	if table.alignUp(held.offset as Count, alignment: bytes) != held.offset as Count then throw MxdbgFlaw.broken("held element {i} has offset {held.offset}, which is not a multiple of {bytes}")
 	if not mxdbgNamesHeldElement(held.elementKind) then throw MxdbgFlaw.broken("held element {i} names location kind {held.elementKind} for its value, which none is")
-	let flags = held.elementFlags - width - part
+	let flags = held.elementFlags - width - part - overwritten
 	if flags != 0 and (flags != MxdbgLocalFlagConstantWords or held.elementKind != mxdbgLocKindWord(MxdbgLocKind.constant)) 'flags'
 		throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags} that its value cannot carry")
 	end 'flags'

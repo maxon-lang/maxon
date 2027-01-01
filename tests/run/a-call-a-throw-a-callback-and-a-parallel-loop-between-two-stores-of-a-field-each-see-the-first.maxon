@@ -1,0 +1,101 @@
+// A field stored twice, with something between the two stores that looks at the record or leaves the function: a call, a throw,
+// a function value and a parallel loop. Each finds what the first store wrote.
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+typealias Look = function(Rec) returns Word
+
+type Rec
+	export var x as Word
+	export var name as String
+
+	static function make(x Word, consumes name String) returns Rec
+		return Rec{x: x, name: name}
+	end 'make'
+end 'Rec'
+
+enum Refused implements Error
+	stopped
+
+	function message() returns String
+		return "stopped"
+	end 'message'
+end 'Refused'
+
+// Each that stores calls itself, so that its call stays one, and so does what it calls. A record that a function made is in one
+// register from the first store to the second, whatever is called between.
+function peek(r Rec, mutates seen Words, depth Count)
+	seen.push(r.x)
+	if depth > 0 then peek(r, seen: seen, depth: depth - 1)
+end 'peek'
+
+function aroundCall(a Word, mutates seen Words, depth Count) returns Word
+	if depth > 0 then return aroundCall(a, seen: seen, depth: depth - 1)
+	var r = Rec.make(1, name: "a record with a box of its own")
+	r.x = a
+	peek(r, seen: seen, depth: 2)
+	r.x = a + 1
+	return r.x
+end 'aroundCall'
+
+function aroundThrow(mutates r Rec, a Word, stops bool, depth Count) throws Refused
+	if depth > 0 'deeper'
+		try aroundThrow(r, a: a, stops: stops, depth: depth - 1) otherwise throw Refused.stopped
+		return
+	end 'deeper'
+	r.x = a
+	if stops then throw Refused.stopped
+	r.x = a + 1
+end 'aroundThrow'
+
+function aroundCallback(a Word, look Look, mutates seen Words, depth Count) returns Word
+	if depth > 0 then return aroundCallback(a, look: look, seen: seen, depth: depth - 1)
+	var r = Rec.make(1, name: "a record with a box of its own")
+	r.x = a
+	seen.push(look(r))
+	r.x = a + 1
+	return r.x
+end 'aroundCallback'
+
+function aroundParallel(a Word, mutates seen Words, depth Count) returns Word
+	if depth > 0 then return aroundParallel(a, seen: seen, depth: depth - 1)
+	var r = Rec.make(1, name: "a record with a box of its own")
+	r.x = a
+	parallel (i, word) in seen.enumerated() 'each'
+		word = r.x + (i as Word)
+	end 'each'
+	r.x = a + 1
+	return r.x
+end 'aroundParallel'
+
+function main() returns ExitCode
+	var peeked = Words.create(0)
+	let afterCall = aroundCall(10, seen: peeked, depth: 1)
+	let first = try peeked.get(0) otherwise panic("nothing was peeked")
+	print("call: {first} then {afterCall}\n")
+	var r = Rec.make(1, name: "a record with a box of its own")
+	for stops in [true, false] 'each'
+		try aroundThrow(r, a: 20, stops: stops, depth: 1) otherwise 'caught'
+			print("thrown\n")
+		end 'caught'
+		print("throw: {r.x}\n")
+	end 'each'
+	var looked = Words.create(0)
+	let afterCallback = aroundCallback(30, look: function(of Rec) gives of.x, seen: looked, depth: 1)
+	let found = try looked.get(0) otherwise panic("nothing was looked at")
+	print("callback: {found} then {afterCallback}\n")
+	var words = Words.filled(4, value: 0 as Word)
+	let afterParallel = aroundParallel(40, seen: words, depth: 1)
+	let low = try words.get(0) otherwise panic("no first word")
+	let high = try words.get(3) otherwise panic("no last word")
+	print("parallel: {low} {high} then {afterParallel}\n")
+	return 0
+end 'main'
+
+//> call: 10 then 11
+//> thrown
+//> throw: 20
+//> throw: 21
+//> callback: 30 then 31
+//> parallel: 40 43 then 41

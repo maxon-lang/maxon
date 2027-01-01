@@ -1,0 +1,169 @@
+// Exercises debug info for a store that a later store of the same place overwrites, which the optimizer removes: maxon-bin/dev/heldwidths.maxtest
+// stops a build of each layout between the two and behind the second. Between them what the removed store wrote is shown where a register or a
+// constant has it and optimized-out where nothing does, never what memory still holds: each place starts with a value that no stop may show. The
+// places are fields of a record with a box of its own, of one in the frame, of one that the function is lent, and elements of an array.
+typealias Half = int(-20000 to 20000)
+
+typealias Tiny = int(-100 to 100)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Word = bits(64)
+
+typealias Cells = FixedArray with 8 Half
+
+enum Tone
+	low
+	mid
+	high
+end 'Tone'
+
+union Maybe
+	nothing
+	some(value Tiny)
+
+	function shown() returns String
+		return match self 'maybe'
+			nothing gives "nothing"
+			some(value) gives "{value}"
+		end 'maybe'
+	end 'shown'
+end 'Maybe'
+
+type Row
+	export var kept as Half
+	export var spare as Half
+	export var flag as bool
+	export var tone as Tone
+	export var real as Real
+	export var choice as Maybe
+	export var wide as Word
+	export var name as String
+
+	static function make(consumes name String) returns Row
+		return Row{kept: -7, spare: -8, flag: false, tone: Tone.low, real: -0.5, choice: Maybe.nothing, wide: 9, name: name}
+	end 'make'
+end 'Row'
+
+type Flat
+	export var kept as Half
+	export var spare as Half
+	export var wide as Word
+
+	static function make() returns Flat
+		return Flat{kept: -7, spare: -8, wide: 9}
+	end 'make'
+end 'Flat'
+
+// boxed stores into a record with a box of its own.
+function boxed(seed Word, first Half, second Half)
+	var row = Row.make("a row with a String of its own")
+	print("{row.kept} {row.spare} {row.flag} {row.tone} {row.real} {row.choice.shown()} {row.wide}\n")
+	row.kept = first
+	row.spare = ((seed xor 85) and 255) as Half
+	row.wide = seed * 999
+	row.flag = true
+	row.tone = Tone.high
+	row.real = 0.25
+	row.choice = Maybe.some(5)
+	let spun = (seed * 12345) xor (seed shl 3) // stop
+	row.wide = spun
+	row.kept = second
+	row.spare = second
+	row.flag = false
+	row.tone = Tone.mid
+	row.real = 0.75
+	row.choice = Maybe.some(6)
+	row.wide = spun xor 1 // stop
+	print("{row.kept} {row.spare} {row.flag} {row.tone} {row.real} {row.choice.shown()} {row.wide} {first} {row.name}\n") // stop
+end 'boxed'
+
+function flatRead(flat Flat, depth Count)
+	print("{flat.kept} {flat.spare} {flat.wide}\n")
+	if depth > 0 then flatRead(flat, depth: depth - 1)
+end 'flatRead'
+
+// framed stores into a record that the frame holds, which a call is lent.
+function framed(seed Word, first Half, second Half)
+	var flat = Flat.make()
+	flatRead(flat, depth: 0)
+	flat.kept = first
+	flat.spare = ((seed xor 85) and 255) as Half
+	flat.wide = 111
+	let spun = (seed * 12345) xor (seed shl 3) // stop
+	flat.wide = spun
+	flat.kept = second
+	flat.spare = second
+	flat.wide = spun xor 1 // stop
+	flatRead(flat, depth: 0) // stop
+	print("{first}\n")
+end 'framed'
+
+// lent stores into a record of its caller's.
+function lent(mutates flat Flat, seed Word, first Half, second Half)
+	flat.kept = first
+	flat.spare = ((seed xor 85) and 255) as Half
+	flat.wide = 111
+	let spun = (seed * 999) xor (seed shl 5) // stop
+	flat.wide = spun
+	flat.kept = second
+	flat.spare = second
+	flat.wide = spun xor 1 // stop
+	print("{flat.kept} {flat.spare} {flat.wide} {first}\n") // stop
+	if seed == 99999 then lent(flat, seed: seed, first: first, second: second)
+end 'lent'
+
+// indexed stores into elements of an array of its frame, at an index that a register holds and at a constant one. The array is read behind
+// them, so that its address is held across the stores.
+function indexed(seed Word, first Half, second Half)
+	var cells = Cells.create()
+	cells.set(1, value: -8)
+	cells.set(4, value: -7)
+	let at = (seed and 7) as ElementIndex
+	cells.set(at, value: first)
+	let spun = (seed * 77) xor (seed shl 2) // stop
+	cells.set(at, value: second)
+	cells.set(1, value: first)
+	let turned = (spun * 5) xor (seed shl 7) // stop
+	cells.set(1, value: second)
+	print("{cells.get(at)} {cells.get(1)} {turned} {first}\n") // stop
+	if seed == 99999 then indexed(seed, first: first, second: second)
+end 'indexed'
+
+function main() returns ExitCode
+	let seed = "four".count() as Word
+	let first = try (("seven".count() as Half) + 104) as Half otherwise return 1
+	let second = try (("six".count() as Half) + 219) as Half otherwise return 1
+	boxed(seed, first: first, second: second)
+	framed(seed, first: first, second: second)
+	var flat = Flat.make()
+	lent(flat, seed: seed, first: first, second: second)
+	indexed(seed, first: first, second: second)
+	return 0
+end 'main'
+
+// What a debug session is asked at each stop, and what it shows (maxon-bin/dev/heldwidths.maxtest).
+//: print row
+//= row={…} kept=109 spare=optimized-out flag=true tone=high real=0.25 choice=some some=5 wide=optimized-out name='a row with a String of its own' (len=30)
+//: print row
+//= row={…} kept=222 spare=222 flag=false tone=mid real=0.75 choice=some some=6 wide=49348 name='a row with a String of its own' (len=30)
+//: print row
+//= row={…} kept=222 spare=222 flag=false tone=mid real=0.75 choice=some some=6 wide=49349 name='a row with a String of its own' (len=30)
+//: print flat
+//= flat={…} kept=109 spare=optimized-out wide=111
+//: print flat
+//= flat={…} kept=222 spare=222 wide=49348
+//: print flat
+//= flat={…} kept=222 spare=222 wide=49349
+//: print flat
+//= flat={…} kept=109 spare=optimized-out wide=111
+//: print flat
+//= flat={…} kept=222 spare=222 wide=3868
+//: print flat
+//= flat={…} kept=222 spare=222 wide=3869
+//: print cells
+//= cells=[8] [0]=0 [1]=-8 [2]=0 [3]=0 [4]=109 [5]=0 [6]=0 [7]=0
+//: print cells
+//= cells=[8] [0]=0 [1]=109 [2]=0 [3]=0 [4]=222 [5]=0 [6]=0 [7]=0
+//: print cells
+//= cells=[8] [0]=0 [1]=222 [2]=0 [3]=0 [4]=222 [5]=0 [6]=0 [7]=0

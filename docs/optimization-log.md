@@ -4335,3 +4335,22 @@ passes as a constant. With that one jump retargeted in the executable the row re
 the branch becomes, which the copies only bring to light: `h = h + 1` under a test that holds once in 1,000 passes, on a chain of 26 cycles.
 The branch put back in the executable reads 0.993, and the source copied by hand loses 1.035 before the change. Nothing in the IR says that the
 branch is predictable, so the select stays.
+
+### Result — 2027-01-01, a store that the next one overwrites goes (#947)
+
+Of two stores of one place with nothing between them that could see the first, the first now goes. Both are in one stretch with no check, call, failure, suspension, loop poll or kept read between them, they write a number, a `bool` or an enum of one width and kind to a place of a type, and an element's two stores are of one base and index. A read that the forwarding has already answered, and a store proved apart, may stand between. A store that owns what it writes, a borrowed, ordered or atomic one, one to a global and one of a whole frame slot stay. The second check of one index, which the same walk removes, does not part an `Array` element's two stores.
+
+**The figures are upper bounds.** They were taken before the pass was written, by leaving the first store of each pair out of the source by hand, on x64-linux at f8c64072, in loops that hold little besides the shape. Each cell is both stores against the first left out: user time, the median of 9 ratios of runs taken in turn, and after the slash the instructions a turn, by callgrind. A cheap first value is there already. The computation of a computed one goes with its store: a constant, a multiplication, a shift and an `xor`.
+
+| Loop | cheap, 1 pair | 2 | 4 | computed, 1 pair | 2 | 4 |
+|---|---|---|---|---|---|---|
+| field of a boxed record | 1.50 / 1.20 | 1.98 / 1.29 | 1.34 / 1.36 | 2.32 / 2.20 | 2.76 / 2.71 | 2.59 / 3.18 |
+| field of a record in a frame area | 1.50 / 1.20 | 2.00 / 1.29 | 1.99 / 1.36 | 2.30 / 2.20 | 2.78 / 2.71 | 2.60 / 3.18 |
+| array element, index proven | 1.46 / 1.17 | 0.73 / 1.17 | 1.00 / 1.20 | 2.42 / 2.00 | 1.32 / 2.00 | 1.62 / 2.20 |
+| array element, index checked | 1.19 / 1.12 | 1.19 / 1.12 | 1.09 / 1.14 | 2.02 / 1.75 | 1.88 / 1.75 | 1.74 / 1.86 |
+| `mutates` field, one call a turn | 1.06 / 1.04 | 1.14 / 1.07 | 1.32 / 1.12 | 1.25 / 1.23 | 1.27 / 1.43 | 1.74 / 1.75 |
+| `mutates` field, the loop in the function | 1.94 / 1.25 | 1.82 / 1.25 | 2.00 / 1.33 | 3.26 / 2.50 | 2.52 / 2.50 | 2.66 / 3.00 |
+
+**Code placement moves the times.** The two forms of the boxed record and of the record in a frame area run the same loop at 4 pairs and measured 1.34 and 1.99. Single runs spread up to 1.4 times. A time ratio under about 1.3 is not to be trusted to a few percent, and the instruction counts have no such noise.
+
+**An array element with a cheap first value gains nothing in time at 2 and 4 pairs**, and there is no special case for it. The 0.73 of 2 pairs is placement: the two loops, assembled by hand at 8 offsets within 64 bytes, give 0.76 to 1.15 at 2 pairs with a geometric mean of 1.03, and 1.00 to 1.09 at 4 with a mean of 1.02. The code with both stores has the extra `mov`s to memory and `lea`s and nothing else.

@@ -34,6 +34,13 @@
 // read and a store of one spot find each other however each spells its address (Reading). A store of the number that its spot holds goes
 // (storesBack), unless an allocation, a wait, a read of what other threads write or a store of an element stands between.
 //
+// A store that a later store of its spot and bits overwrites in the same segment, or past checks that the walk removed (runsOn),
+// goes too, where the debugger can show what it wrote meanwhile (motion.maxon, heldForm). Between the two stands only what neither fails nor looks at memory
+// (mayStandBetween), reads that the walk has removed, and plain stores that cannot touch the spot: a read that stays ends it,
+// of another spot too. A look back that passes the removed store's version stays sound, since that version says no more than
+// that memory there differs from its parent in that store's bytes at most. The removed store's register still answers the reads
+// between the two, which the walk reaches first.
+//
 // A segment that starts a block which only one side of a branch enters knows the branch's condition, true or false,
 // everywhere it dominates, as the table knows what was computed: a branch below it on the same condition becomes a jump to
 // the side it takes, and the editor leaves out the blocks that only the other side reached. A read of a condition known there,
@@ -60,12 +67,31 @@ let noStore = 0 as Count
 // farthestLook is how many stores and drops a read looks back past, which keeps the cost of a read in a long run of them constant.
 let farthestLook = 8 as Count
 
+// mostOverwritable is how many stores are kept as ones that a later store may overwrite, the oldest given up first, which keeps
+// the cost of a store in a long run of them constant.
+let mostOverwritable = 16 as Count
+
 // Reading is what a keyed instruction is found by: what it computes, or, for a read or a plain store of one spot, the spot and the bits
 // moved (spotBits), whatever operation spells them.
 union Reading
 	computation
 	memory(spot Spot, moved ir.AccessCode)
 end 'Reading'
+
+// Overwritable is a plain store of the segment being walked that a later store of its spot may still overwrite.
+type Overwritable
+	var k as Count
+	var spot as Spot
+	var moved as ir.AccessCode
+	// Where the debug info holds what the store wrote (HeldForm.held).
+	var base as ir.Reg
+	var piece as Count
+	var index as HeldAtIndex
+
+	static function make(k Count, consumes spot Spot, moved ir.AccessCode, base ir.Reg, piece Count, consumes index HeldAtIndex) returns Overwritable
+		return Overwritable{k: k, spot: spot, moved: moved, base: base, piece: piece, index: index}
+	end 'make'
+end 'Overwritable'
 
 // noEntry is a table slot that holds nothing, and a register with no replacement found yet.
 let noEntry = 0 as Count
@@ -99,6 +125,9 @@ export type Cse
 	var calm as Count
 	var calms as Count
 	var calmExit as Array with Count
+	// The stores that a later store of their spot may overwrite, in the order they stand, and the segment the walk entered last.
+	var overwritable as Array with Overwritable
+	var lastEntered as Count
 	// The register each register is read as, and whether any is read as another.
 	var repl as ir.RegList
 	var replaced as bool
@@ -144,7 +173,7 @@ export type Cse
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Cse
-		return Cse{arch: arch, decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, parent: Array.create(0), madeBy: Array.create(0), calm: 0, calms: 0, calmExit: Array.create(0), repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotCalm: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), writesKnown: false, knownTerms: Array.create(0), knownStarts: Array.create(0), knownRegs: ir.RegList.create(0), knownWords: ir.WordList.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp)}
+		return Cse{arch: arch, decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, parent: Array.create(0), madeBy: Array.create(0), calm: 0, calms: 0, calmExit: Array.create(0), overwritable: Array.create(0), lastEntered: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotCalm: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), writesKnown: false, knownTerms: Array.create(0), knownStarts: Array.create(0), knownRegs: ir.RegList.create(0), knownWords: ir.WordList.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
@@ -535,6 +564,8 @@ export type Cse
 		self.startCalm(s, analysis: analysis)
 		let last = facts.clobberAt(s)
 		let lastOutside = facts.lastOutsideAt(s)
+		if not self.runsOn(f, s: s, analysis: analysis) then overwritable.clear()
+		lastEntered = s
 		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 			if replaced then f.renameReadsAt(k, names: repl)
 			if opAt(f, k: k) == ir.Opcode.opCmp then self.decideCompare(f, x: f.instrAt(k), analysis: analysis)
@@ -559,13 +590,17 @@ export type Cse
 					merged = table.successor(merged)
 				end 'unchanged'
 				if not byStore or storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k)) then self.stir()
+				if not goes then self.overwrite(f, s: s, k: k, reading: reading, analysis: analysis, facts: facts)
 				if byStore and not goes and forwardable(f, x: f.instrAt(k)) and not self.isFolded(storedValue(f.instrAt(k))) 'holds'
 					self.record(f, k: k, reading: reading, v: w if beyond else v)
 				end 'holds'
 				continue 'instrs'
 			end 'clobber'
 			if not standsAside(m) then self.stir()
-			if not keyed(m) or self.isFolded(f.instrAt(k).dst) then continue 'instrs'
+			if not keyed(m) or self.isFolded(f.instrAt(k).dst) 'unmerged'
+				if not mayStandBetween(m) then overwritable.clear()
+				continue 'instrs'
+			end 'unmerged'
 			let reading = self.readingOf(f, x: f.instrAt(k), analysis: analysis)
 			var seen = noVersion
 			if m == Motion.read 'readVersion'
@@ -597,9 +632,10 @@ export type Cse
 					if f.isPassedOn(ir.regIndex(dst)) then f.passOn(kept)
 					replaced = true
 				end 'value'
-			end 'redundant' else if not ir.instrCanFail(f.instrAt(k)) 'record'
-				self.record(f, k: k, reading: reading, v: seen)
-			end 'record'
+			end 'redundant' else 'stays'
+				if not mayStandBetween(m) then overwritable.clear()
+				if not ir.instrCanFail(f.instrAt(k)) then self.record(f, k: k, reading: reading, v: seen)
+			end 'stays'
 		end 'instrs'
 		table.setItemAt(calmExit, at: s, value: calm)
 		// Every read of a replaced register is dominated by what it replaced, so it comes later in the walk: the walk
@@ -613,6 +649,56 @@ export type Cse
 		self.takeKnownSide(f, b: analysis.flow.segBlockAt(s))
 		if writesKnown then self.noteKnownTerm(f, b: analysis.flow.segBlockAt(s), analysis: analysis)
 	end 'enter'
+
+	// runsOn is whether segment s goes on from the one the walk entered last, of its block, past a check that the walk removed, so
+	// that nothing fails between the two.
+	function runsOn(f ir.IrFunction, s Count, analysis Analysis) returns bool
+		let check = try passedCheck(f, flow: analysis.flow, s: s) otherwise return false
+		return editor.isRemoved(check) and lastEntered == table.predecessor(s)
+	end 'runsOn'
+
+	// overwrite is what the clobber k of segment s, found by reading, and no store back, does to the stores of the segment that a
+	// later one may overwrite: one of the spot and the bits of k goes where k is a store that could go itself, any other that k
+	// may write over stays, and a clobber that is no plain store of a spot ends them all.
+	function overwrite(mutates self, mutates f ir.IrFunction, s Count, k Count, reading Reading, analysis Analysis, facts LoopFacts)
+		match reading 'reading'
+			computation then overwritable.clear()
+			memory(spot, moved) then self.overwriteSpot(f, s: s, k: k, spot: spot, moved: moved, analysis: analysis, facts: facts)
+		end 'reading'
+	end 'overwrite'
+
+	function overwriteSpot(mutates self, mutates f ir.IrFunction, s Count, k Count, spot Spot, moved ir.AccessCode, analysis Analysis, facts LoopFacts)
+		let form = heldForm(f, defs: analysis.flow.defs, x: f.instrAt(k), spot: spot)
+		let overwrites = match form 'form'
+			stays gives false
+			held(_, _, _) gives true
+		end 'form'
+		var i = overwritable.count()
+		while i > 0 'open'
+			i = i - 1
+			if not mayTouch(f, defs: analysis.flow.defs, own: facts.own, write: spot, read: (try overwritable.get(i) otherwise panic("opt: a store past the list")).spot) then continue 'open'
+			let before = try overwritable.remove(i) otherwise panic("opt: a store past the list")
+			// A store of a segment before this one may stand replaced by now (readKnown), and stays as replaced.
+			if overwrites and not editor.isRemoved(before.k) and before.moved == moved and before.spot.sameAs(f, defs: analysis.flow.defs, other: spot) then self.removeOverwritten(f, s: s, gone: before, over: k, analysis: analysis)
+		end 'open'
+		match form 'opens'
+			stays then return
+			held(base, piece, index) then self.keepOpen(Overwritable.make(k, spot: spot.clone(), moved: moved, base: base, piece: piece, index: index.clone()))
+		end 'opens'
+	end 'overwriteSpot'
+
+	// keepOpen keeps store as one that a later store may overwrite.
+	function keepOpen(mutates self, consumes store Overwritable)
+		if overwritable.count() == mostOverwritable then _ = overwritable.remove(0)
+		overwritable.push(store)
+	end 'keepOpen'
+
+	// removeOverwritten removes the store gone of segment s, which the store over overwrites.
+	function removeOverwritten(mutates self, mutates f ir.IrFunction, s Count, gone Overwritable, over Count, analysis Analysis)
+		editor.remove(gone.k)
+		merged = table.successor(merged)
+		if f.keepsSpans then holdRemoved(f, base: gone.base, piece: gone.piece, index: gone.index, b: analysis.flow.segBlockAt(s), k: gone.k, over: over)
+	end 'removeOverwritten'
 
 	// knownWord is the number that the path says the register r is, where it says.
 	function knownWord(f ir.IrFunction, r ir.Reg, analysis Analysis) returns ir.Word throws Miss
@@ -930,6 +1016,51 @@ function standsAside(m Motion) returns bool
 		clobber gives false
 	end 'motion'
 end 'standsAside'
+
+// mayStandBetween is whether an instruction of the motion m that stays may lie between a store that goes and the store that
+// overwrites it: one that cannot fail and reads no memory, so that nothing can see what the first one left unwritten.
+function mayStandBetween(m Motion) returns bool
+	return match m 'motion'
+		constant or
+		address or
+		pure or
+		counts gives true
+		divides or
+		check or
+		read or
+		sharedRead or
+		quiet or
+		clobber gives false
+	end 'motion'
+end 'mayStandBetween'
+
+// holdRemoved holds, for the debug info, the word that the removed store k of block b wrote, from where it stood until past the
+// store over, which overwrites it, since memory does not have it there. base, piece and index say where the word is (HeldForm).
+function holdRemoved(mutates f ir.IrFunction, base ir.Reg, piece Count, index HeldAtIndex, b Count, k Count, over Count)
+	let first = f.blockAt(b).first
+	let from = try k - first otherwise panic("opt: a store before its block")
+	let past = try table.successor(over) - first otherwise panic("opt: a store before its block")
+	let wrote = f.instrAt(k).clone()
+	let (address, word) = ir.heldEntries(f, offset: piece, bits: ir.slotBitsOf(ir.bitsMoved(wrote.placed()), wholeBytes: ir.wordBytes), overwritten: true)
+	match index 'index'
+		none then break
+		inRegister(r) then holdIndex(f, word: word, r: r, block: b, from: from, past: past)
+	end 'index'
+	holdOver(f, binding: address, r: base, block: b, from: from, past: past)
+	holdOver(f, binding: word, r: storedValue(wrote), block: b, from: from, past: past)
+end 'holdRemoved'
+
+// holdIndex is holdOver of the index of the held element word, which is the entry made last.
+function holdIndex(mutates f ir.IrFunction, word Count, r ir.Reg, block Count, from Count, past Count)
+	let entry = ir.heldIndexEntry(f, word: word)
+	holdOver(f, binding: entry, r: r, block: block, from: from, past: past)
+end 'holdIndex'
+
+// holdOver holds binding, an entry of a held word, in the register r from instruction from of block up to instruction past.
+function holdOver(mutates f ir.IrFunction, binding Count, r ir.Reg, block Count, from Count, past Count)
+	ir.holdIn(f, binding: binding, r: r, block: block, offset: from)
+	f.debug.push(ir.DebugEntry.release(binding, block: block, offset: past))
+end 'holdOver'
 
 // settleVersion gives segment s the version of one view of memory it starts with, in entries, and ends with, in exits: the
 // one the segments before it agree on, or a new one of versions, and a new one after it where writes says it changes it.

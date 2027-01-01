@@ -83,8 +83,9 @@
 // stops on (an unchecked division or remainder, which a guard before it makes safe) runs only where it ran: it is merged
 // with an earlier identical one, which already passed, and moved only to a point where it ran first anyway.
 //
-// A pass that defers a store, leaving memory stale while another name still reaches it, records the word it holds out of
-// memory in the debug list (ir.DebugKind.debugHeld, as elements.maxon does), or the debugger shows what memory still holds.
+// A pass that defers or removes a store, leaving memory stale while another name still reaches it, records the word it holds
+// out of memory in the debug list (ir.DebugKind.debugHeld, as elements.maxon and cse.maxon do), or the debugger shows what
+// memory still holds. Whether a store that another overwrites may go is heldForm's to say.
 
 // Motion is what may be done with an operation.
 enum Motion
@@ -667,6 +668,42 @@ function spotOf(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Spot throws M
 	let address = try accessedAddress(x)
 	return Spot.of(f, defs: defs, address: address, offset: 0, bytes: accessBytes(f, x: x))
 end 'spotOf'
+
+// HeldForm is how the debug info holds what a plain store wrote, where a later store of its spot takes its place and it goes
+// (cse.maxon), or that it stays.
+union HeldForm
+	stays
+	// held is the word piece bytes past the address in base, or, with an index in a register, the element at that index of the
+	// buffer whose own address is there.
+	held(base ir.Reg, piece Count, index HeldAtIndex)
+end 'HeldForm'
+
+union HeldAtIndex
+	none
+	inRegister(r ir.Reg)
+end 'HeldAtIndex'
+
+// heldForm is the HeldForm of x, a plain store of spot, and the one answer to whether such a store may go: only where the
+// debugger can show what it wrote until the store that overwrites it has run. A slot has no such form, nor has a part of an
+// element whose index is in a register. What owns, borrows or is an address stays, since only a number, a bool or an enum can
+// be shown as optimized out where its holder cannot be read. It asks nothing of the debug info, so that a build makes the same
+// code with it and without.
+function heldForm(f ir.IrFunction, defs ir.Defs, x ir.Instr, spot Spot) returns HeldForm
+	if spot.inSlot then return HeldForm.stays
+	if x.place() == ir.rawPlace or ir.movesReference(x.placed()) or (x.op == ir.Opcode.opStoreField and ir.storeFieldBorrow(x)) then return HeldForm.stays
+	let src = storedValue(x)
+	if f.kindAt(src) != ir.IrKind.kindScalar or f.holdsAt(src) != ir.Representation.word then return HeldForm.stays
+	if spot.summed or spot.bytes == ir.wideBytes or definedByConstant(f, defs: defs, r: spot.root) then return HeldForm.stays
+	if spot.index == ir.noReg 'placed'
+		let piece = try spot.offset as Count otherwise return HeldForm.stays
+		if piece > ir.greatestHeldOffset or table.alignUp(piece, alignment: spot.bytes) != piece then return HeldForm.stays
+		return HeldForm.held(spot.root, piece: piece, index: HeldAtIndex.none)
+	end 'placed'
+	if spot.offset != 0 or spot.stride != spot.bytes or not definedBy(f, defs: defs, r: spot.root, op: ir.Opcode.opBuffer) then return HeldForm.stays
+	let box = ir.bufferSrc(f.instrAt(defOf(defs, r: spot.root)))
+	if definedByConstant(f, defs: defs, r: box) then return HeldForm.stays
+	return HeldForm.held(box, piece: ast.arrayDataOffset, index: HeldAtIndex.inRegister(spot.index))
+end 'heldForm'
 
 // bytesIn is a number of bytes of one object, as the distance that a spot counts in.
 function bytesIn(bytes Count) returns SpotOffset

@@ -20,6 +20,9 @@ export let noPiece = 4294967295 as Count
 // indexPiece is the piece of the held entry that says which element a held word is, where no constant does.
 let indexPiece = 4294967294 as Count
 
+// greatestHeldOffset is how far past its buffer's address a held word may lie: its piece is below the ones that name no offset.
+export let greatestHeldOffset = 4294967293 as Count
+
 // closureEnvParam is the place of the parameter that a closure's body is passed its environment at.
 export let closureEnvParam = 0 as Count
 
@@ -67,7 +70,8 @@ end 'DebugKind'
 // entry (binding), in the slot it is held in until SSA construction, and so a word of any place that a call has (holdLent). Where an
 // entry of the piece indexPiece names it as its binding, that entry's register is its index: the word at piece is then the address of the
 // buffer, in the box whose address the buffer's entry has, and the element is as many times its own bytes past it. Its bits
-// are how memory keeps it where that is in fewer bytes than a word, as IrFunction.slotBits says it of a slot. It is defined and
+// are how memory keeps it where that is in fewer bytes than a word, as IrFunction.slotBits says it of a slot. One is
+// overwritten where the store that wrote it is gone, a later store of its place making it needless (opt/cse.maxon). It is defined and
 // ended as a local is, and its memory is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
 // say in between. For debugStatement, the span of the statement (call), the anchor, whether the statement is a loop (loops), whose way back to its head
 // runs it again, and whether the anchor is on a way that goes past a block that ran the statement (bypassed), which needs a
@@ -113,10 +117,11 @@ export type DebugEntry
 	export var byAddress as bool
 	export var isPayload as bool
 	export var lentForScope as bool
+	export var overwritten as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, bits: wholeSlot, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0, loops: false, ofParam: false, captured: false, byAddress: false, isPayload: false, lentForScope: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, bits: wholeSlot, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0, loops: false, ofParam: false, captured: false, byAddress: false, isPayload: false, lentForScope: false, overwritten: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -222,11 +227,12 @@ export type DebugEntry
 		return entry
 	end 'capturedLocal'
 
-	export static function held(slot Count, piece Count, binding Count, bits AccessCode = wholeSlot) returns DebugEntry
+	export static function held(slot Count, piece Count, binding Count, bits AccessCode = wholeSlot, overwritten bool = false) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugHeld)
 		entry.slot = slot
 		entry.piece = piece
 		entry.bits = bits
+		entry.overwritten = overwritten
 		entry.binding = binding
 		return entry
 	end 'held'
@@ -1910,7 +1916,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if callee.debugAt(i).slot != noBinding then slot = try at.slots + callee.debugAt(i).slot otherwise panic("ir: a slot past memory")
 		if callee.debugAt(i).kind == DebugKind.debugHeld 'held'
 			// Its memory is held wherever the code of the copy goes, in no body's scope.
-			var held = DebugEntry.held(slot, piece: callee.debugAt(i).piece, binding: noBinding, bits: callee.debugAt(i).bits)
+			var held = DebugEntry.held(slot, piece: callee.debugAt(i).piece, binding: noBinding, bits: callee.debugAt(i).bits, overwritten: callee.debugAt(i).overwritten)
 			if callee.debugAt(i).binding != noBinding then held.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
 			f.debug.push(held)
 			continue 'locals'

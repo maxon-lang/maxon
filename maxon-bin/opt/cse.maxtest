@@ -952,18 +952,361 @@ test 'a store back of a field goes, past a check and past stores of other fields
 	end 'apart'
 end 'a store back of a field goes, past a check and past stores of other fields too, and leaves what is known of the box'
 
-test 'a field stored twice with one value is stored once'
+test 'a field stored twice with one value is stored once, and in a typed field a later value takes the place of both'
+	var p = ir.irProject()
+	for typed in [true, false] 'typed'
+		var s = TwoWords.start(p)
+		let at = typedWord(s, p: p) if typed else ir.rawAccess()
+		fieldWrite(s, offset: 8, src: s.y, at: at)
+		fieldWrite(s, offset: 8, src: s.y, at: at)
+		fieldWrite(s, offset: 8, src: s.x, at: at)
+		s.returnsSum(s.x, right: s.y)
+		var f = s.b.b.finish()
+		_ = eliminated(f)
+		let stores = countOps(f, op: ir.Opcode.opStoreField)
+		let want = 1 as Count if typed else 2 as Count
+		if stores != want then panic("typed {typed}: {stores} stores stand, not {want}")
+	end 'typed'
+end 'a field stored twice with one value is stored once, and in a typed field a later value takes the place of both'
+
+// Overwriting is what stands between two stores of one place, or what kind of stores or place they are.
+enum Overwriting
+	boxField
+	parameterWord
+	indexedElement
+	repeatedCheck
+	otherCheck
+	constantValue
+	pastForwardedRead
+	pastApartStore
+	pastArithmetic
+	elementPart
+	narrowerSecond
+	slot
+	keptRead
+	check
+	drop
+	call
+	safepoint
+	touchingStore
+	ownedValue
+	borrowedValue
+	addressValue
+	rawStore
+	releaseStore
+	global
+	rawPlace
+end 'Overwriting'
+
+// typedWord is the access of a word at a typed place, the first place that s makes.
+function typedWord(mutates s TwoWords, p ast.Project) returns ir.Placed
+	return held(s, p: p, kind: ir.StoragePlaceKind.part, holding: ast.HoldingKind.word)
+end 'typedWord'
+
+// TwoStores is a function of two stores of one place, being built: the values stored, the access of the place, the box or the
+// buffer that the stores address, the slot they are of where they are of one, and the sum it returns with its left operand.
+type TwoStores
+	var s as TwoWords
+	var shape as Overwriting
+	var first as ir.Reg
+	var second as ir.Reg
+	var typed as ir.Placed
+	var address as ir.Reg
+	var slot as Count
+	var returned as ir.Reg
+
+	static function build(mutates p ast.Project, shape Overwriting) returns TwoStores
+		var s = TwoWords.start(p)
+		let typed = typedWord(s, p: p)
+		var t = TwoStores{s: s, shape: shape, first: ir.noReg, second: ir.noReg, typed: typed, address: ir.noReg, slot: 0, returned: ir.noReg}
+		t.makesOperands()
+		t.stores(t.first, isSecond: false)
+		let read = t.between()
+		t.stores(t.second, isSecond: true)
+		let (entry, y) = (t.s.entry, t.s.y)
+		t.returned = returnsReads(t.s, block: entry, left: read, right: y)
+		return t
+	end 'build'
+
+	function makesValue(mutates self, number ir.Word) returns ir.Reg
+		let entry = s.entry
+		if shape == Overwriting.ownedValue 'owned'
+			let box = s.b.b.f.newReg(ir.IrKind.kindManaged)
+			s.b.b.emit(entry, i: ir.newAlloc(box, bytes: 8, ty: 0, drop: 0))
+			return box
+		end 'owned'
+		if shape == Overwriting.addressValue 'address'
+			let taken = s.b.b.f.newFormReg(ir.RegForm.address)
+			let of = s.b.b.f.newSlot(ir.IrKind.kindScalar)
+			s.b.b.emit(entry, i: ir.newSlotAddr(taken, slot: of))
+			return taken
+		end 'address'
+		return s.b.konst(entry, value: number)
+	end 'makesValue'
+
+	function makesOperands(mutates self)
+		let entry = s.entry
+		first = self.makesValue(5)
+		second = self.makesValue(7)
+		address = s.x
+		if shape == Overwriting.global 'global'
+			address = s.b.b.f.newReg(ir.IrKind.kindScalar)
+			s.b.b.emit(entry, i: ir.newGlobalAddr(address, symbol: ir.Rt.rtForeignSlots))
+		end 'global'
+		if shape == Overwriting.slot then slot = s.b.b.f.newSlot(ir.IrKind.kindScalar)
+		if self.storesElements() 'elements'
+			address = s.b.b.f.newReg(ir.IrKind.kindScalar)
+			s.b.b.emit(entry, i: ir.newBuffer(address, src: s.x))
+			sumsBounds(s.b.b, block: entry, index: s.y, length: s.x)
+		end 'elements'
+		if shape == Overwriting.drop 'dropped'
+			address = s.b.b.f.newReg(ir.IrKind.kindScalar)
+			s.b.b.emit(entry, i: ir.newAlloc(address, bytes: 16, ty: 0, drop: 0))
+		end 'dropped'
+	end 'makesOperands'
+
+	function storesElements() returns bool
+		return shape == Overwriting.indexedElement or shape == Overwriting.elementPart or shape == Overwriting.repeatedCheck or shape == Overwriting.otherCheck
+	end 'storesElements'
+
+	function stores(mutates self, src ir.Reg, isSecond bool)
+		let entry = s.entry
+		let at = ir.rawScalar(4) or ir.placedAt(ir.placeOf(typed), access: 0) if isSecond and shape == Overwriting.narrowerSecond else typed
+		if self.storesElements() 'element'
+			let (data, index) = (address, s.y)
+			let isPart = shape == Overwriting.elementPart
+			let element = strideAddressOf(s, data: data, index: index, stride: 2 * ir.wordBytes if isPart else ir.wordBytes)
+			if isPart 'part'
+				storesField(s, block: entry, obj: element, offset: ir.wordBytes, src: src, at: at)
+				return
+			end 'part'
+			s.b.b.emit(entry, i: ir.newStoreAt(element, src: src, place: at))
+			return
+		end 'element'
+		s.b.b.emit(entry, i: self.store(src, at: at))
+	end 'stores'
+
+	function store(src ir.Reg, at ir.Placed) returns ir.Instr
+		if shape == Overwriting.parameterWord then return ir.newStoreAt(address, src: src, place: at)
+		if shape == Overwriting.slot then return ir.newStoreSlot(slot, src: src, borrow: false)
+		if shape == Overwriting.rawStore then return ir.newStoreRaw(address, src: src, width: ir.RawWidth.width64)
+		if shape == Overwriting.releaseStore then return ir.newStoreRelease(address, src: src)
+		if shape == Overwriting.global then return ir.newStoreAt(address, src: src, place: at)
+		let borrow = shape == Overwriting.borrowedValue
+		return ir.newStoreField(s.x, offset: 8, src: src, borrow: borrow, place: ir.rawAccess() if shape == Overwriting.rawPlace else at)
+	end 'store'
+
+	// between emits what the shape names between the two stores, and gives the left operand of the sum returned: what a read
+	// between them gives, where there is one, and else the box.
+	function between(mutates self) returns ir.Reg
+		let (entry, x, y) = (s.entry, s.x, s.y)
+		if shape == Overwriting.pastForwardedRead then return loadsField(s, block: entry, obj: x, offset: 8, at: typed)
+		if shape == Overwriting.keptRead then return loadsField(s, block: entry, obj: x, offset: 24, at: typed)
+		if shape == Overwriting.pastApartStore then fieldWrite(s, offset: 16, src: first, at: typed)
+		if shape == Overwriting.pastArithmetic then _ = s.b.bin(entry, op: ir.BinOp.binAdd, left: y, right: y, fail: ir.noBlock)
+		if shape == Overwriting.check or shape == Overwriting.repeatedCheck then sumsBounds(s.b.b, block: entry, index: y, length: x)
+		if shape == Overwriting.otherCheck then sumsBounds(s.b.b, block: entry, index: x, length: y)
+		if shape == Overwriting.drop then s.b.b.emit(entry, i: ir.newDrop(address, ty: 0, shell: false))
+		if shape == Overwriting.call then emitWordCall(s.b, block: entry, callee: writer, args: ir.regs1(y))
+		if shape == Overwriting.safepoint then s.b.b.emit(entry, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
+		if shape == Overwriting.touchingStore then storesThrough(s, address: y, src: first)
+		return x
+	end 'between'
+end 'TwoStores'
+
+// storeCount is how many stores of any kind f holds.
+function storeCount(f ir.IrFunction) returns Count
+	var count = 0 as Count
+	for op in [ir.Opcode.opStoreField, ir.Opcode.opStoreAt, ir.Opcode.opStoreByteAt, ir.Opcode.opStoreSlot, ir.Opcode.opStoreRaw, ir.Opcode.opStoreRelease] 'ops'
+		count = sum(count, b: countOps(f, op: op))
+	end 'ops'
+	return count
+end 'storeCount'
+
+test 'a store that a later one of its spot overwrites goes, and stays where something between can fail or see memory'
+	var p = ir.irProject()
+	for shape in Overwriting.allCases 'shapes'
+		var t = TwoStores.build(p, shape: shape)
+		var f = t.s.b.b.finish()
+		let before = storeCount(f)
+		_ = eliminated(f)
+		let goes = match shape 'shape'
+			boxField or
+			parameterWord or
+			indexedElement or
+			repeatedCheck or
+			constantValue or
+			pastForwardedRead or
+			pastApartStore or
+			pastArithmetic gives true
+			otherCheck or
+			elementPart or
+			narrowerSecond or
+			slot or
+			keptRead or
+			check or
+			drop or
+			call or
+			safepoint or
+			touchingStore or
+			ownedValue or
+			borrowedValue or
+			addressValue or
+			rawStore or
+			releaseStore or
+			global or
+			rawPlace gives false
+		end 'shape'
+		let want = table.predecessor(before) if goes else before
+		if storeCount(f) != want then panic("{shape.name}: {storeCount(f)} stores stand, not {want}")
+		if (shape == Overwriting.indexedElement or shape == Overwriting.repeatedCheck) and countOps(f, op: ir.Opcode.opBounds) != 1 then panic("{shape.name}: the check before the stores went, or the one between stays")
+		if shape == Overwriting.pastForwardedRead and ir.binLeft(instrOf(f, r: t.returned)) != t.first then panic("{shape.name}: the read between is not the value of the store that went")
+	end 'shapes'
+end 'a store that a later one of its spot overwrites goes, and stays where something between can fail or see memory'
+
+test 'a store that the walk rewrote to the number it stores, before a check it then removed, stays with nothing held for it'
 	var p = ir.irProject()
 	var s = TwoWords.start(p)
-	fieldWrite(s, offset: 8, src: s.y)
-	fieldWrite(s, offset: 8, src: s.y)
-	fieldWrite(s, offset: 8, src: s.x)
-	s.returnsSum(s.x, right: s.y)
+	let at = typedWord(s, p: p)
+	let holds = s.b.block()
+	let fails = s.b.block()
+	let (entry, x, y) = (s.entry, s.x, s.y)
+	branches(s, at: entry, cond: y, ifTrue: holds, ifFalse: fails)
+	s.b.b.terminate(holds, t: ir.newRet(x))
+	let other = s.b.konst(fails, value: 7)
+	sumsBounds(s.b.b, block: fails, index: other, length: x)
+	storesField(s, block: fails, obj: x, offset: 8, src: y, at: at)
+	sumsBounds(s.b.b, block: fails, index: other, length: x)
+	storesField(s, block: fails, obj: x, offset: 8, src: other, at: at)
+	_ = returnsReads(s, block: fails, left: x, right: y)
 	var f = s.b.b.finish()
+	withSpans(f, keeps: true)
 	_ = eliminated(f)
 	let stores = countOps(f, op: ir.Opcode.opStoreField)
 	if stores != 2 then panic("{stores} stores stand, not 2")
-end 'a field stored twice with one value is stored once'
+	if f.debug.count() != 0 then panic("{f.debug.count()} entries hold the word of a store that stays")
+end 'a store that the walk rewrote to the number it stores, before a check it then removed, stays with nothing held for it'
+
+// Fields are the words of a box that a function stores in turn, by their place in it.
+typealias Fields = Array with Count
+
+// standingStores is how many stores stand once the pass ran on a function that stores a number of its own in a typed place at each of
+// the fields in turn.
+function standingStores(mutates p ast.Project, fields Fields) returns Count
+	var s = TwoWords.start(p)
+	let at = typedWord(s, p: p)
+	var number = 0 as ir.Word
+	for field in fields 'stores'
+		number = try number + 1 otherwise panic("a number past a word")
+		let value = s.b.konst(s.entry, value: number)
+		fieldWrite(s, offset: try field * ir.wordBytes otherwise panic("an offset past memory"), src: value, at: at)
+	end 'stores'
+	s.returnsSum(s.x, right: s.y)
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	return countOps(f, op: ir.Opcode.opStoreField)
+end 'standingStores'
+
+test 'a store of several that each overwrite the one before it leaves the last alone'
+	var p = ir.irProject()
+	let stores = standingStores(p, fields: [1, 2, 1, 2, 1])
+	if stores != 2 then panic("{stores} stores stand, not 2")
+end 'a store of several that each overwrite the one before it leaves the last alone'
+
+test 'of more stores than are kept open, the oldest is the one that no later store removes'
+	var p = ir.irProject()
+	for opened in [16 as Count, 17 as Count] 'opened'
+		for again in [0 as Count, 1 as Count] 'again'
+			var fields = Fields.create(0)
+			for field in 0 upto opened 'fields'
+				fields.push(field)
+			end 'fields'
+			fields.push(again)
+			let stores = standingStores(p, fields: fields)
+			let want = table.successor(opened) if opened == 17 and again == 0 else opened
+			if stores != want then panic("{opened} open, the field {again} again: {stores} stores stand, not {want}")
+		end 'again'
+	end 'opened'
+end 'of more stores than are kept open, the oldest is the one that no later store removes'
+
+// HeldOver is where an entry of a held word is defined, to which register, and where it is released.
+type HeldOver
+	var reg as ir.Reg
+	var from as Count
+	var past as Count
+
+	static function of(f ir.IrFunction, binding Count) returns HeldOver
+		var held = HeldOver{reg: ir.noReg, from: 0, past: 0}
+		for entry in f.debug 'entries'
+			if entry.binding != binding then continue 'entries'
+			if entry.holdsRegister() 'defined'
+				held.reg = entry.reg
+				held.from = entry.offset
+			end 'defined'
+			if entry.released then held.past = entry.offset
+		end 'entries'
+		return held
+	end 'of'
+
+	// expect panics unless the entry is in reg from instruction from up to instruction past.
+	function expect(label String, wantReg ir.Reg, wantFrom Count, wantPast Count)
+		if reg != wantReg or from != wantFrom or past != wantPast then panic("{label}: held in %{reg} from {from} past {past}, not in %{wantReg} from {wantFrom} past {wantPast}")
+	end 'expect'
+end 'HeldOver'
+
+// storeOffset is how many instructions of the block of the last store of f stand before it.
+function storeOffset(f ir.IrFunction) returns Count
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let op = f.instrAt(k).op
+			if op == ir.Opcode.opStoreField or op == ir.Opcode.opStoreAt then return try k - f.blockAt(b).first otherwise panic("a store before its block")
+		end 'instrs'
+	end 'blocks'
+	panic("no store stands")
+end 'storeOffset'
+
+// withSpans is f, which keeps the spans of its instructions where keeps says so, as a build that writes debug info does.
+function withSpans(mutates f ir.IrFunction, keeps bool)
+	if not keeps then return
+	f.keepsSpans = true
+	f.spans = ir.SpanList.filled(f.instrs.count(), value: ir.noSpan)
+end 'withSpans'
+
+test 'a store that goes holds its word for the debugger until the store over it has run, and the code is the same without debug info'
+	var p = ir.irProject()
+	for shape in [Overwriting.boxField, Overwriting.parameterWord, Overwriting.indexedElement, Overwriting.repeatedCheck, Overwriting.constantValue] 'shape'
+		var plain = TwoStores.build(p, shape: shape)
+		var bare = plain.s.b.b.finish()
+		_ = eliminated(bare)
+		var t = TwoStores.build(p, shape: shape)
+		var f = t.s.b.b.finish()
+		withSpans(f, keeps: true)
+		_ = eliminated(f)
+		if orderedText(p, f: f) != orderedText(p, f: bare) then panic("{shape.name}: the code with debug info is\n{orderedText(p, f: f)}and without\n{orderedText(p, f: bare)}")
+		let isElement = shape == Overwriting.indexedElement or shape == Overwriting.repeatedCheck
+		let piece = ast.arrayDataOffset if isElement else (0 as Count if shape == Overwriting.parameterWord else 8 as Count)
+		let box = t.s.x
+		let store = storeOffset(f)
+		// The element's address of the store that stays is made between the two.
+		let from = table.predecessor(store) if isElement else store
+		var words = 0 as Count
+		var indexes = 0 as Count
+		for i in 0 upto f.debug.count() 'entries'
+			let entry = f.debugAt(i)
+			if entry.isHeldElement() 'word'
+				words = words + 1
+				if entry.piece != piece then panic("{shape.name}: the word is held at {entry.piece}, not {piece}")
+				HeldOver.of(f, binding: i).expect("{shape.name}, the word", wantReg: t.first, wantFrom: from, wantPast: table.successor(store))
+				HeldOver.of(f, binding: entry.binding).expect("{shape.name}, its address", wantReg: box, wantFrom: from, wantPast: table.successor(store))
+			end 'word'
+			if entry.isHeldIndex() 'index'
+				indexes = indexes + 1
+				HeldOver.of(f, binding: i).expect("{shape.name}, its index", wantReg: t.s.y, wantFrom: from, wantPast: table.successor(store))
+			end 'index'
+		end 'entries'
+		if words != 1 or indexes != (1 if isElement else 0) then panic("{shape.name}: {words} held words and {indexes} indexes")
+	end 'shape'
+end 'a store that goes holds its word for the debugger until the store over it has run, and the code is the same without debug info'
 
 // Holder is where a word lies that says where a value lies, in a test of the reads around a store into that value.
 enum Holder

@@ -77,7 +77,7 @@ enum LostWords
 	none
 	// toCall is a word that a call has.
 	toCall
-	// unplaced is one that nothing but memory's address would place: an element at an index.
+	// unplaced is one that nothing but memory's address would place: an element at an index, or what a store that is gone wrote.
 	unplaced
 
 	function reason() returns String
@@ -356,8 +356,8 @@ type Reading
 	end 'hold'
 
 	// holdAt adds to what the view holds the held element i of func, which is at the address, or is one, at the index that the record behind it
-	// says, of the buffer whose own address is there. Where that cannot be read, any of the buffer may be the one: the view then holds the
-	// buffer's address.
+	// says, of the buffer whose own address is there. Where that or the index cannot be read, any of the buffer may be the one: the view then
+	// holds the buffer's address, and, since another name may reach the element, loses the word.
 	function holdAt(host M, reader mxdbg.MxdbgReader, func Count, i Count, address Count, mutates view HeldElements) uses M where M implements ProgramMemory
 		let word = self.heldValue(host, reader: reader, func: func, i: i)
 		if not reader.heldIsIndexed(i) 'placed'
@@ -372,6 +372,7 @@ type Reading
 			end 'indexed'
 		end 'buffer'
 		view.add(address, width: wordBytes, word: ProgramWord.unread(optimizedOutReason.clone()))
+		view.lose(LostWords.unplaced)
 	end 'holdAt'
 
 	function heldValue(host M, reader mxdbg.MxdbgReader, func Count, i Count) uses M returns ProgramWord where M implements ProgramMemory
@@ -437,7 +438,7 @@ end 'missPlace'
 // lies at its offset in some buffer.
 function lostBy(reader mxdbg.MxdbgReader, func Count, i Count) returns LostWords
 	if isLentRecord(reader, i: i) or isBehindCall(reader, func: func, i: i) then return LostWords.toCall
-	return LostWords.unplaced if reader.heldIsIndexed(i) else LostWords.none
+	return LostWords.unplaced if reader.heldIsIndexed(i) or reader.heldIsOverwritten(i) else LostWords.none
 end 'lostBy'
 
 // isBehindCall is whether the record i of a held element in func goes on from one that a call has: the call has given the word back, and it is

@@ -111,8 +111,15 @@ view, from the frames its walk marks as stopped where their registers are (no ca
 frame is in one), and `recordedBytes` reads a covered word from the register, the slot or the constant of its record and
 never from memory. A record that says the word is optimized out makes the element so; one that cannot tell the address of
 the buffer hides every word at its offset in every array, since the debugger cannot tell which array it was. A word that no offset
-places, as one that a call has or an element at an index in a register, may then be anywhere: no number, `bool`, enum, float, word
-union or handle is read from memory, while the addresses, lengths, case indices and Strings that lead to values are.
+places, as one that a call has, an element at an index in a register or what a removed store wrote, may then be anywhere: no number,
+`bool`, enum, float, word union or handle is read from memory, while the addresses, lengths, case indices and Strings that lead to
+values are. So too where the array of an element at an index is found and the index is not: the array shows nothing, and a name
+that reaches the element by another way reads nothing either.
+
+**A removed store.** A store that a later store of the same bytes overwrites does not run ([COMPILER](../COMPILER.md), the common
+subexpression pass). Its record holds the word from where it stood until past the later store and is marked overwritten: a stop
+between the two shows that value where a register or a constant still has it and `optimized-out` where nothing does, never the
+older value in memory.
 The rendering is eager and bounded: an array shows its first 32 elements, a
 String the whole characters of its first 256 bytes, and a value 8 values below the one asked for that has parts of its own is marked `too-deep` and not
 opened, so a chain in the program's memory costs neither a deep recursion nor a large tree. A path (`print a.b.c`) is rendered
