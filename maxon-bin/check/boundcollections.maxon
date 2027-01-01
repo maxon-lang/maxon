@@ -1,0 +1,338 @@
+typealias CollectionParents = Array with table.Places
+
+// A cycle is clean only after every outgoing edge is known. Earlier batches are closed, so only
+// the new parents of an already productive owner can gain a finding.
+type CollectionGraph
+	var byType as table.IntMap with Count
+	var owners as ast.TypeIDList
+	var parents as CollectionParents
+	var productive as Marks
+	var leads as table.Places
+	var closes as Marks
+	var pending as table.Places
+
+	static function new() returns Self
+		return Self{byType: table.IntMap.new(), owners: ast.TypeIDList.create(0), parents: CollectionParents.create(0), productive: Marks.create(0), leads: table.Places.create(0), closes: Marks.create(0), pending: table.Places.create(0)}
+	end 'new'
+
+	function enter(mutates self, ty ast.TypeID) returns Count
+		let place = table.placeFor(byType, key: ty as Count, fresh: owners.count())
+		if place == owners.count() 'fresh'
+			owners.push(ty)
+			parents.push(table.Places.create(0))
+			productive.push(false)
+			leads.push(place)
+			closes.push(false)
+		end 'fresh'
+		return place
+	end 'enter'
+
+	// The first reachable finding or promise supplies the lead. Distinct leads require the
+	// owner's own DFS order. Each owner can make each transition only once, even in a cycle.
+	function reach(mutates self, place Count, lead Count)
+		if table.itemAt(productive, at: place) 'known'
+			let held = table.itemAt(leads, at: place)
+			if held == place or held == lead then return
+			table.setItemAt(leads, at: place, value: place)
+		end 'known' else 'first'
+			table.setItemAt(productive, at: place, value: true)
+			table.setItemAt(leads, at: place, value: lead)
+		end 'first'
+		pending.push(place)
+	end 'reach'
+
+	function close(mutates self, place Count)
+		if table.itemAt(closes, at: place) then return
+		table.setItemAt(closes, at: place, value: true)
+		pending.push(place)
+	end 'close'
+
+	function inheritMarks(mutates self, parent Count, child Count)
+		if table.itemAt(productive, at: child) 'productive'
+			let lead = table.itemAt(leads, at: child)
+			self.reach(parent, lead: lead)
+		end 'productive'
+		if table.itemAt(closes, at: child) then self.close(parent)
+	end 'inheritMarks'
+
+	function link(mutates self, parent Count, ty ast.TypeID) returns Count
+		let child = self.enter(ty)
+		self.inheritMarks(parent, child: child)
+		(try parents.get(child) otherwise panic("check: missing collection owner")).push(parent)
+		return child
+	end 'link'
+
+	function settle(mutates self)
+		while pending.count() != 0 'work'
+			let child = pending.pop()
+			for i in 0 upto table.itemAt(parents, at: child).count() 'edges'
+				let parent = table.itemAt(table.itemAt(parents, at: child), at: i)
+				self.inheritMarks(parent, child: child)
+			end 'edges'
+		end 'work'
+	end 'settle'
+end 'CollectionGraph'
+
+union DeclaredCollection
+	element(ty ast.TypeID, inArray bool)
+	owner(ty ast.TypeID, origin Count)
+end 'DeclaredCollection'
+
+typealias DeclaredCollections = Array with DeclaredCollection
+
+typealias CollectionDeclarations = Array with DeclaredCollections
+
+union BoundCollection
+	saving(place Count)
+	child(place Count)
+	promise(ty ast.TypeID)
+end 'BoundCollection'
+
+typealias CollectionSteps = Array with BoundCollection
+
+typealias CollectionPlans = Array with CollectionSteps
+
+function collectionIndex(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns Count throws Miss
+	let inArray = ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin
+	if not inArray and not isLibraryMap(p, ms: ms, t: ty) then throw Miss.notFound
+	return 0 as Count if inArray else 1 as Count
+end 'collectionIndex'
+
+function hasFixedArgument(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns bool
+	for arg in ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs 'args'
+		if arg == ast.failedType or not ast.mentionsTypeParam(ms.types, reads: p.types, t: arg) then return true
+	end 'args'
+	return false
+end 'hasFixedArgument'
+
+// Only a parameter can change kind on substitution. Fixed elements belong to their own declaration.
+function declaredCollections(p ast.Project, ms ast.ModuleState, mutates graph CollectionGraph, parent Count, mutates linked ast.TypesWalked, ty ast.TypeID, mutates parts DeclaredCollections)
+	if ty == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count() == 0 then return
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: ty) then return
+	let origin = ast.originOf(ms.types, reads: p.types, t: ty)
+	if let index = try collectionIndex(p, ms: ms, ty: ty) 'collection'
+		let element = try collectionPartAt(p, ms: ms, ty: ty, index: index) otherwise ast.failedType
+		if element != ast.failedType and ast.mentionsTypeParam(ms.types, reads: p.types, t: element) 'dependent'
+			let kind = ast.typeKind(ms.types, reads: p.types, t: element)
+			if kind == ast.TypeKind.typeParam or kind == ast.TypeKind.unionTy 'possible'
+				graph.reach(parent, lead: parent)
+				parts.push(DeclaredCollection.element(element, inArray: index == 0))
+			end 'possible'
+		end 'dependent'
+	end 'collection' else if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl 'nested'
+		if linked.enters(ty) 'first'
+			let child = graph.link(parent, ty: origin)
+			if hasFixedArgument(p, ms: ms, ty: ty) then graph.close(parent)
+			parts.push(DeclaredCollection.owner(ty, origin: child))
+		end 'first'
+	end 'nested'
+	for arg in ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs 'args'
+		declaredCollections(p, ms: ms, graph: graph, parent: parent, linked: linked, ty: arg, parts: parts)
+	end 'args'
+end 'declaredCollections'
+
+type BoundCollections
+	var origins as CollectionGraph
+	var declarations as CollectionDeclarations
+	var growing as Marks
+	var instances as CollectionGraph
+	var plans as CollectionPlans
+	var arrays as table.IntMap with Count
+	var maps as table.IntMap with Count
+	var elements as CollectionSavings
+
+	static function new() returns Self
+		return Self{origins: CollectionGraph.new(), declarations: CollectionDeclarations.create(0), growing: Marks.create(0), instances: CollectionGraph.new(), plans: CollectionPlans.create(0), arrays: table.IntMap.new(), maps: table.IntMap.new(), elements: CollectionSavings.create(0)}
+	end 'new'
+
+	function cost(mutates self, p ast.Project, ms ast.ModuleState, element ast.TypeID, inArray bool) returns Count throws Miss
+		let place = table.placeFor(arrays, key: element as Count, fresh: elements.count()) if inArray else table.placeFor(maps, key: element as Count, fresh: elements.count())
+		if place == elements.count() 'fresh'
+			elements.push(CollectionSaving.make(element, saving: ast.elementSaving(ms.types, reads: p.types, t: element, inArray: inArray)))
+		end 'fresh'
+		match table.itemAt(elements, at: place).saving 'saving'
+			none then throw Miss.notFound
+			bytes(_, _, _, _) then return place
+			flatten or
+			record or
+			recordWithCase then return place
+		end 'saving'
+	end 'cost'
+
+	// Lint follows even arguments the owner never holds. A growing loop must lie wholly in this
+	// batch, since older batches are closed and a promise already stops at its first binding.
+	function markGrowth(mutates self, p ast.Project, ms ast.ModuleState, first Count)
+		var graph = GrowthGraph.new()
+		for place in first upto declarations.count() 'owners'
+			let origin = table.itemAt(origins.owners, at: place)
+			let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
+			growing.push(entry.nestsByPromise)
+			if entry.nestsByPromise or not table.itemAt(origins.productive, at: place) then continue 'owners'
+			graph.addType(origin, count: entry.typeParams.count(), owner: GrowthOwner.foreign, parts: HeldParts.create(0))
+		end 'owners'
+		for index in 0 upto graph.types.count() 'holders'
+			let holder = table.itemAt(graph.types, at: index).origin
+			let place = origins.byType.expect(holder as Count, what: "collection declaration")
+			for (i, part) in table.itemAt(declarations, at: place).enumerated() 'parts'
+				match part 'part'
+					element(_, _) then continue 'parts'
+					owner(ty, child) then collectionSteps(p, ms: ms, graph: graph, visit: GrowthVisit.make(index, part: i as Count, ty: ty), origin: table.itemAt(origins.owners, at: child))
+				end 'part'
+			end 'parts'
+		end 'holders'
+		if graph.steps.count() == 0 then return
+		for index in graph.growingHolders(p, ms: ms) 'loops'
+			let origin = table.itemAt(graph.types, at: index).origin
+			table.setItemAt(growing, at: origins.byType.expect(origin as Count, what: "collection declaration"), value: true)
+		end 'loops'
+	end 'markGrowth'
+
+	function possible(mutates self, p ast.Project, ms ast.ModuleState, origin ast.TypeID, instance ast.TypeID) returns bool
+		let root = origins.enter(origin)
+		let first = declarations.count()
+		while declarations.count() < origins.owners.count() 'owners'
+			let parent = declarations.count()
+			let ty = table.itemAt(origins.owners, at: parent)
+			let entry = ast.typeEntry(ms.types, reads: p.types, t: ty)
+			var parts = DeclaredCollections.create(0)
+			var linked = ast.TypesWalked.new()
+			for field in entry.fields 'fields'
+				declaredCollections(p, ms: ms, graph: origins, parent: parent, linked: linked, ty: field.ty, parts: parts)
+			end 'fields'
+			for arm in entry.cases 'cases'
+				for field in arm.payload 'payloads'
+					declaredCollections(p, ms: ms, graph: origins, parent: parent, linked: linked, ty: field.ty, parts: parts)
+				end 'payloads'
+			end 'cases'
+			declarations.push(parts)
+		end 'owners'
+		origins.settle()
+		if first < declarations.count() then self.markGrowth(p, ms: ms, first: first)
+		if not table.itemAt(origins.productive, at: root) then return false
+		// If every argument on every edge stays open, so does every dependent element. Only the
+		// root can use this proof: an open child can still claim a promise before a closed sibling.
+		return table.itemAt(origins.closes, at: root) or hasFixedArgument(p, ms: ms, ty: instance)
+	end 'possible'
+
+	function bindElement(mutates self, p ast.Project, mutates ms ast.ModuleState, parent Count, element ast.TypeID, inArray bool, mutates steps CollectionSteps)
+		let owner = table.itemAt(instances.owners, at: parent)
+		let bound = ast.atInstance(ms.types, reads: p.types, instance: owner, t: element)
+		let saving = try self.cost(p, ms: ms, element: bound, inArray: inArray) otherwise return
+		steps.push(BoundCollection.saving(saving))
+		instances.reach(parent, lead: parent)
+	end 'bindElement'
+
+	function bindOwner(mutates self, p ast.Project, mutates ms ast.ModuleState, parent Count, nested ast.TypeID, child Count, mutates steps CollectionSteps)
+		if not table.itemAt(origins.productive, at: child) then return
+		let owner = table.itemAt(instances.owners, at: parent)
+		let bound = ast.atInstance(ms.types, reads: p.types, instance: owner, t: nested)
+		if table.itemAt(growing, at: child) 'promise'
+			steps.push(BoundCollection.promise(bound))
+			instances.reach(parent, lead: parent)
+		end 'promise' else 'edge'
+			steps.push(BoundCollection.child(instances.link(parent, ty: bound)))
+		end 'edge'
+	end 'bindOwner'
+
+	function expand(mutates self, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns Count
+		let root = instances.enter(ty)
+		let first = plans.count()
+		while plans.count() < instances.owners.count() 'owners'
+			let parent = plans.count()
+			let owner = table.itemAt(instances.owners, at: parent)
+			let origin = ast.originOf(ms.types, reads: p.types, t: owner)
+			let declared = origins.byType.expect(origin as Count, what: "collection declaration")
+			var steps = CollectionSteps.create(0)
+			for i in 0 upto table.itemAt(declarations, at: declared).count() 'parts'
+				match table.itemAt(table.itemAt(declarations, at: declared), at: i) 'part'
+					element(element, inArray) then self.bindElement(p, ms: ms, parent: parent, element: element, inArray: inArray, steps: steps)
+					owner(nested, child) then self.bindOwner(p, ms: ms, parent: parent, nested: nested, child: child, steps: steps)
+				end 'part'
+			end 'parts'
+			plans.push(steps)
+		end 'owners'
+		if first != plans.count() then self.compress(first)
+		return root
+	end 'expand'
+
+	// A child that gains a second lead can make a parent with no other productive child
+	// look like a branch. Resolve these chains after all productive edges are known.
+	function compress(mutates self, first Count)
+		instances.settle()
+		for place in first upto plans.count() 'owners'
+			if table.itemAt(instances.leads, at: place) != place then continue 'owners'
+			let lead = collectionLead(table.itemAt(plans, at: place), productive: instances.productive, place: place)
+			table.setItemAt(instances.leads, at: place, value: lead)
+		end 'owners'
+		for root in first upto plans.count() 'roots'
+			var place = root
+			while table.itemAt(instances.leads, at: place) != place 'find'
+				place = table.itemAt(instances.leads, at: place)
+			end 'find'
+			var at = root
+			while table.itemAt(instances.leads, at: at) != place 'shorten'
+				let next = table.itemAt(instances.leads, at: at)
+				table.setItemAt(instances.leads, at: at, value: place)
+				at = next
+			end 'shorten'
+		end 'roots'
+	end 'compress'
+
+	function replay(mutates self, p ast.Project, mutates ms ast.ModuleState, root Count, mutates walked ast.TypesWalked, mutates savings table.Places)
+		if not table.itemAt(instances.productive, at: root) then return
+		let place = table.itemAt(instances.leads, at: root)
+		if not walked.enters(table.itemAt(instances.owners, at: place)) then return
+		for i in 0 upto table.itemAt(plans, at: place).count() 'steps'
+			match table.itemAt(table.itemAt(plans, at: place), at: i) 'step'
+				saving(cost) then savings.push(cost)
+				child(child) then self.replay(p, ms: ms, root: child, walked: walked, savings: savings)
+				promise(ty) then self.follow(p, ms: ms, ty: ty, walked: walked, savings: savings)
+			end 'step'
+		end 'steps'
+	end 'replay'
+
+	function follow(mutates self, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates walked ast.TypesWalked, mutates savings table.Places)
+		let origin = ast.originOf(ms.types, reads: p.types, t: ty)
+		let declared = origins.byType.expect(origin as Count, what: "collection declaration")
+		if table.itemAt(growing, at: declared) and not walked.enters(origin) then return
+		let root = self.expand(p, ms: ms, ty: ty)
+		self.replay(p, ms: ms, root: root, walked: walked, savings: savings)
+	end 'follow'
+
+	function collect(mutates self, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates savings table.Places)
+		if let index = try collectionIndex(p, ms: ms, ty: ty) 'collection'
+			let element = try collectionPartAt(p, ms: ms, ty: ty, index: index) otherwise return
+			let cost = try self.cost(p, ms: ms, element: element, inArray: index == 0) otherwise return
+			savings.push(cost)
+			return
+		end 'collection'
+		let origin = ast.originOf(ms.types, reads: p.types, t: ty)
+		if not ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl then return
+		if not self.possible(p, ms: ms, origin: origin, instance: ty) then return
+		var walked = ast.TypesWalked.new()
+		self.follow(p, ms: ms, ty: ty, walked: walked, savings: savings)
+	end 'collect'
+end 'BoundCollections'
+
+function collectionSteps(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit, origin ast.TypeID)
+	let slot = try graph.byOrigin.find(origin as Count) otherwise return
+	let to = graph.byOrigin.valueAt(slot)
+	argumentSteps(p, ms: ms, graph: graph, visit: visit, to: to, args: ast.typeEntry(ms.types, reads: p.types, t: visit.ty).typeArgs, byPromise: false, follow: false)
+end 'collectionSteps'
+
+// A silent owner with a single productive successor has the same effect on every visit as that
+// successor. Promise boundaries must still choose their first binding in each root's DFS order.
+function collectionLead(steps CollectionSteps, productive Marks, place Count) returns Count
+	var lead = place
+	for step in steps 'steps'
+		let next = match step 'step'
+			saving(_) gives place
+			promise(_) gives place
+			child(child) gives child
+		end 'step'
+		if not table.itemAt(productive, at: next) then continue 'steps'
+		if lead != place or next == place then return place
+		lead = next
+	end 'steps'
+	return lead
+end 'collectionLead'

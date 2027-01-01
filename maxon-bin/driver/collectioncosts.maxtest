@@ -102,3 +102,38 @@ test 'each acceptance consumes one warning only at its adjacent declaration'
 	let source = measuredCollections("{hashCases}{twice}{detached}{accepted}", names: "Hashes More Values")
 	_ = collectionFindings(source, codes: "E3230 E3230 W3001", target: hostTarget())
 end 'each acceptance consumes one warning only at its adjacent declaration'
+
+test 'a cycle reports shared owners once in each root order and retains repeated fields'
+	let shapes = "typealias Octet = int(0 to 255)\nunion MaybeOctet\n\tsome(n Octet)\n\tnone\nend 'MaybeOctet'\n"
+	let left = "type Left uses T, U\n\tvar first as Array with T\n\tvar next as Array with (Right with (T, U))\n\tvar last as Array with T\nend 'Left'\n"
+	let right = "type Right uses T, U\n\tvar items as Array with U\n\tvar next as Array with (Left with (T, U))\nend 'Right'\n"
+	let pair = "type Pair uses T, U\n\tvar left as Left with (T, U)\n\tvar right as Right with (T, U)\nend 'Pair'\n"
+	let aliases = "// lint: accept W3001\ntypealias Both = Pair with MaybeHash, MaybeOctet\n// lint: accept W3001\ntypealias Reverse = Right with MaybeHash, MaybeOctet\n"
+	let source = measuredCollections("{hashCases}{shapes}{left}{right}{pair}{aliases}", names: "Both Reverse")
+	let found = collectionFindings(source, codes: "W3001 W3001 W3001 W3001", target: hostTarget())
+	var octets = 0 as Count
+	for e in found 'warnings'
+		if not e.message.contains("Octet") then continue 'warnings'
+		if not e.message.contains("Both") then panic("the wrong owner took the first acceptance")
+		octets = table.successor(octets)
+	end 'warnings'
+	if octets != 1 then panic("a shared owner must contribute once")
+end 'a cycle reports shared owners once in each root order and retains repeated fields'
+
+test 'the first binding of a promise cycle belongs to each root'
+	let node = "type Box uses T\n\tvar item as T\nend 'Box'\nunion Nest uses T\n\titems(values Array with T)\n\tnode(next Promise with (Nest with (Box with T)))\nend 'Nest'\n"
+	let pair = "type Pair uses T, U\n\tvar first as Nest with T\n\tvar second as Nest with U\nend 'Pair'\n"
+	let aliases = "typealias Quiet = Pair with String, MaybeHash\ntypealias Loud = Pair with MaybeHash, String\n"
+	let source = measuredCollections("{hashCases}{node}{pair}{aliases}", names: "Quiet Loud")
+	let found = collectionFindings(source, codes: "W3001", target: hostTarget())
+	if not found.get(0).message.contains("Loud") then panic("wrong promise binding")
+end 'the first binding of a promise cycle belongs to each root'
+
+test 'an open root can reach a fixed argument through a partial binding'
+	let store = "type Store uses T, U\n\tvar items as Array with T\n\tvar other as U\nend 'Store'\n"
+	let wrapper = "type Wrapper uses T\n\tvar inner as Store with (MaybeHash, T)\nend 'Wrapper'\n"
+	let holder = "type Holder uses T\n\tvar outer as Wrapper with T\nend 'Holder'\n"
+	let source = measuredCollections("{hashCases}{store}{wrapper}{holder}typealias Root = Holder with String\n", names: "Root")
+	let found = collectionFindings(source, codes: "W3001 W3001 W3001", target: hostTarget())
+	if not found.get(0).message.contains("inner") or not found.get(1).message.contains("outer") then panic("missing partial binding")
+end 'an open root can reach a fixed argument through a partial binding'

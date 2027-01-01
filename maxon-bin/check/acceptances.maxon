@@ -12,14 +12,29 @@ end 'Acceptance'
 
 typealias Acceptances = Array with Acceptance
 
+type AcceptanceQueue
+	var indices as table.Places
+	var taken as Count
+
+	static function new() returns Self
+		return Self{indices: table.Places.create(0), taken: 0}
+	end 'new'
+end 'AcceptanceQueue'
+
+typealias AcceptanceQueues = Array with AcceptanceQueue
+
 // Several parameters and a result may share a line. Each comment above it pays for just one finding of its code.
 type AcceptanceSites
 	var lint as bool
 	var comments as Acceptances
 	var first as table.IntMap with Count
+	var codes as table.StringMap with Count
+	var byBlockAndCode as table.IntMap with Count
+	var queues as AcceptanceQueues
+	var probes as Count
 
 	static function make(lint bool) returns Self
-		return Self{lint: lint, comments: Acceptances.create(0), first: table.IntMap.new()}
+		return Self{lint: lint, comments: Acceptances.create(0), first: table.IntMap.new(), codes: table.StringMap.new(), byBlockAndCode: table.IntMap.new(), queues: AcceptanceQueues.create(0), probes: 0}
 	end 'make'
 
 	function checks(t ast.Tree, at Count) returns bool
@@ -29,13 +44,17 @@ type AcceptanceSites
 	function accepts(mutates self, t ast.Tree, warning diag.CompileError) returns bool
 		let line = t.lineTable.startOf(warning.site.offset as Count)
 		let from = try first.get(line) otherwise return false
-		for i in from upto comments.count() 'markers'
-			if comments.get(i).at as Count >= line then break
-			if comments.get(i).used or comments.get(i).code != warning.code then continue 'markers'
-			comments.get(i).used = true
-			return true
-		end 'markers'
-		return false
+		let code = try codes.get(warning.code) otherwise return false
+		let q = try byBlockAndCode.get(table.pairKey(from, value: code)) otherwise return false
+		if q >= queues.count() then panic("acceptance queue missing")
+		let taken = queues.get(q).taken
+		let i = try queues.get(q).indices.get(taken) otherwise return false
+		if i >= comments.count() then panic("acceptance comment missing")
+		probes = table.successor(probes)
+		if comments.get(i).at as Count >= line then return false
+		queues.get(q).taken = table.successor(taken)
+		comments.get(i).used = true
+		return true
 	end 'accepts'
 
 	function note(mutates self, t ast.Tree, at Count, consumes code String)
@@ -44,6 +63,12 @@ type AcceptanceSites
 		if next < t.text.byteLength() and not t.lineTable.isFirstOfFile(next) 'sameFile'
 			let start = first.getOr(line, fallback: comments.count())
 			first.insert(next, value: start)
+			let id = codes.getOr(code, fallback: codes.count())
+			if id == codes.count() then codes.insert(code.clone(), value: id)
+			let q = table.placeFor(byBlockAndCode, key: table.pairKey(start, value: id), fresh: queues.count())
+			if q == queues.count() then queues.push(AcceptanceQueue.new())
+			if q >= queues.count() then panic("acceptance queue missing")
+			queues.get(q).indices.push(comments.count())
 		end 'sameFile'
 		comments.push(Acceptance.make(at, code: code))
 	end 'note'

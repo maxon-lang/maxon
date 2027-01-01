@@ -354,6 +354,7 @@ union Settle
 	unmoved
 end 'Settle'
 
+// lint: accept W3001, clearing the spare array must release its copy of the wide union
 typealias SettleArray = Array with Settle
 
 type Holder

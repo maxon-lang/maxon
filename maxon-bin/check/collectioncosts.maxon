@@ -23,10 +23,11 @@ end 'CollectionRange'
 
 type CollectionJudgments
 	var known as table.IntMap with CollectionRange
-	var savings as CollectionSavings
+	var bound as BoundCollections
+	var savings as table.Places
 
 	static function new() returns Self
-		return Self{known: table.IntMap.new(), savings: CollectionSavings.create(0)}
+		return Self{known: table.IntMap.new(), bound: BoundCollections.new(), savings: table.Places.create(0)}
 	end 'new'
 
 	function judge(mutates self, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns (Count, Count, bool)
@@ -45,7 +46,7 @@ type CollectionJudgments
 			end 'costly'
 		end 'args'
 		let first = savings.count()
-		if count != 0 then collectionShape(p, ms: ms, ty: ty, savings: savings)
+		if count != 0 then bound.collect(p, ms: ms, ty: ty, savings: savings)
 		let past = savings.count()
 		known.insert(ty as Count, value: CollectionRange.make(first, past: past, nested: nested))
 		return (first, past, nested)
@@ -53,7 +54,7 @@ type CollectionJudgments
 
 	function report(p ast.Project, ms ast.ModuleState, id ast.NodeID, name String, first Count, past Count, mutates errs diag.ErrorList)
 		for i in first upto past 'costs'
-			elementWarning(p, ms: ms, id: id, name: name, cost: try savings.get(i) otherwise panic("check: missing collection saving"), errs: errs)
+			elementWarning(p, ms: ms, id: id, name: name, cost: table.itemAt(bound.elements, at: table.itemAt(savings, at: i)), errs: errs)
 		end 'costs'
 	end 'report'
 end 'CollectionJudgments'
@@ -316,21 +317,6 @@ function writtenCollection(p ast.Project, mutates ms ast.ModuleState, sites Acce
 	collectionParts(p, ms: ms, judgments: judgments, id: id, name: name, tr: tr, ty: ty, errs: errs)
 end 'writtenCollection'
 
-function collectionShape(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates savings CollectionSavings)
-	let count = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgs.count()
-	let origin = ast.originOf(ms.types, reads: p.types, t: ty)
-	if origin == p.builtins.arrayOrigin or isLibraryMap(p, ms: ms, t: ty) 'collection'
-		let inArray = origin == p.builtins.arrayOrigin
-		let index = 0 as Count if inArray else 1 as Count
-		if index >= count then return
-		let element = ast.typeArgAt(ms.types, reads: p.types, t: ty, index: index)
-		elementCost(p, ms: ms, element: element, inArray: inArray, savings: savings)
-	end 'collection' else if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl 'instance'
-		var walked = ast.TypesWalked.new()
-		boundCollections(p, ms: ms, ty: ty, walked: walked, savings: savings)
-	end 'instance'
-end 'collectionShape'
-
 function collectionParts(p ast.Project, mutates ms ast.ModuleState, mutates judgments CollectionJudgments, id ast.NodeID, name String, tr ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
 	if ty == ast.failedType then return
 	let (first, past, nested) = judgments.judge(p, ms: ms, ty: ty)
@@ -349,60 +335,6 @@ function collectionParts(p ast.Project, mutates ms ast.ModuleState, mutates judg
 		collectionParts(p, ms: ms, judgments: judgments, id: id, name: name, tr: written, ty: arg, errs: errs)
 	end 'parts'
 end 'collectionParts'
-
-// A field written as Array with T has no concrete element at the field. The declaration that binds T
-// owns its cost. Fields with a fixed element already had their own check.
-function boundCollections(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates walked ast.TypesWalked, mutates savings CollectionSavings)
-	let origin = ast.originOf(ms.types, reads: p.types, t: ty)
-	let key = origin if ast.typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise else ty
-	if not walked.enters(key) then return
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).fields.count() 'fields'
-		let declared = ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).ty
-		boundCollection(p, ms: ms, owner: ty, declared: declared, walked: walked, savings: savings)
-	end 'fields'
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'cases'
-		for j in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).payload.count() 'payloads'
-			let declared = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).payloadAt(j).ty
-			boundCollection(p, ms: ms, owner: ty, declared: declared, walked: walked, savings: savings)
-		end 'payloads'
-	end 'cases'
-end 'boundCollections'
-
-function boundCollection(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, declared ast.TypeID, mutates walked ast.TypesWalked, mutates savings CollectionSavings)
-	if declared == ast.failedType or ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() == 0 then return
-	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: declared) then return
-	let origin = ast.originOf(ms.types, reads: p.types, t: declared)
-	let inArray = origin == p.builtins.arrayOrigin
-	if inArray or isLibraryMap(p, ms: ms, t: declared) 'collection'
-		let index = 0 as Count if inArray else 1 as Count
-		if index < ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() 'element'
-			let element = ast.typeArgAt(ms.types, reads: p.types, t: declared, index: index)
-			if element != ast.failedType and ast.mentionsTypeParam(ms.types, reads: p.types, t: element) 'bind'
-				let bound = ast.atInstance(ms.types, reads: p.types, instance: owner, t: element)
-				elementCost(p, ms: ms, element: bound, inArray: inArray, savings: savings)
-			end 'bind'
-		end 'element'
-	end 'collection' else if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl 'nested'
-		let bound = ast.atInstance(ms.types, reads: p.types, instance: owner, t: declared)
-		boundCollections(p, ms: ms, ty: bound, walked: walked, savings: savings)
-	end 'nested'
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() 'args'
-		let arg = ast.typeArgAt(ms.types, reads: p.types, t: declared, index: i)
-		boundCollection(p, ms: ms, owner: owner, declared: arg, walked: walked, savings: savings)
-	end 'args'
-end 'boundCollection'
-
-function elementCost(p ast.Project, ms ast.ModuleState, element ast.TypeID, inArray bool, mutates savings CollectionSavings)
-	let saving = ast.elementSaving(ms.types, reads: p.types, t: element, inArray: inArray)
-	let useful = match saving 'cost'
-		none gives false
-		bytes(_, _, _, _) gives true
-		flatten or
-		record or
-		recordWithCase gives true
-	end 'cost'
-	if useful then savings.push(CollectionSaving.make(element, saving: saving))
-end 'elementCost'
 
 function elementWarning(p ast.Project, ms ast.ModuleState, id ast.NodeID, name String, cost CollectionSaving, mutates errs diag.ErrorList)
 	let element = cost.element

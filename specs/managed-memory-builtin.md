@@ -520,8 +520,10 @@ end 'Close'
 
 typealias SparedBytes = Array with SparedByte
 
+// lint: accept W3001, the stride measures a full byte plus the empty case
 typealias FullBytes = Array with FullByte
 
+// lint: accept W3001, the stride measures a full halfword plus the empty case
 typealias FullHalves = Array with FullHalf
 
 typealias PaddedRecords = Array with Padded

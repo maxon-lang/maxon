@@ -74,6 +74,10 @@ type ArgStep
 	function precedes(other ArgStep) returns bool
 		return at.holder < other.at.holder or (at.holder == other.at.holder and at.part < other.at.part)
 	end 'precedes'
+
+	function growsIn(loops table.Places) returns bool
+		return grows and table.itemAt(loops, at: from) == table.itemAt(loops, at: to)
+	end 'growsIn'
 end 'ArgStep'
 
 typealias ArgSteps = Array with ArgStep
@@ -107,6 +111,12 @@ type GrowthGraph
 		return Self{types: GrowthTypes.create(0), byOrigin: GrowthTypeMap.new(), steps: ArgSteps.create(0), params: 0 as Count, work: GrowthWork.new()}
 	end 'new'
 
+	function addType(mutates self, origin ast.TypeID, count Count, consumes owner GrowthOwner, consumes parts HeldParts)
+		byOrigin.insert(origin as Count, value: types.count())
+		types.push(GrowthType.make(origin, owner: owner, parts: parts, first: params))
+		params = try params + count otherwise panic("check: too many type parameters")
+	end 'addType'
+
 	// openParam notes that the type parameter numbered param is one whose values its type holds, or has a promise give.
 	function openParam(mutates self, param Count, promised bool)
 		if not promised then work.open(heldKey(param))
@@ -116,7 +126,9 @@ type GrowthGraph
 	// growing is the first step, in the order the module declares its types, that a loop of steps grows by which no promise makes.
 	function growing() returns ArgStep throws ast.Miss
 		var first = EarliestStep.unmet
-		for step in growingSteps(false) 'steps'
+		let loops = self.loopsOf(false)
+		for step in steps 'steps'
+			if step.byPromise or not step.growsIn(loops) then continue 'steps'
 			if first.yieldsTo(step) then first = EarliestStep.met(step.clone())
 		end 'steps'
 		match first 'found'
@@ -125,16 +137,32 @@ type GrowthGraph
 		end 'found'
 	end 'growing'
 
-	// growingSteps are the steps that a loop of steps grows by, those that only a promise makes among them where promises.
-	function growingSteps(promises bool) returns ArgSteps
-		var found = ArgSteps.create(0)
-		let loops = self.loopsOf(promises)
-		for step in steps 'loops'
-			if not step.grows or (step.byPromise and not promises) then continue 'loops'
-			if table.itemAt(loops, at: step.from) == table.itemAt(loops, at: step.to) then found.push(step.clone())
-		end 'loops'
+	function growingHolders(p ast.Project, ms ast.ModuleState) returns table.Places
+		var found = table.Places.create(0)
+		var wraps = false
+		for step in steps 'arguments'
+			if step.grows 'wrapped'
+				wraps = true
+				break 'arguments'
+			end 'wrapped'
+		end 'arguments'
+		if not wraps then return found
+		let loops = self.loopsOf(true)
+		var grown = GrowthTypeMap.new()
+		for step in steps 'steps'
+			if step.growsIn(loops) then grown.insert(table.itemAt(loops, at: step.from), value: step.from)
+		end 'steps'
+		if grown.count() == 0 then return found
+		for (i, holder) in types.enumerated() 'holders'
+			for j in 0 upto ast.typeEntry(ms.types, reads: p.types, t: holder.origin).typeParams.count() 'params'
+				let number = try holder.first + j otherwise panic("check: too many type parameters")
+				if not grown.has(table.itemAt(loops, at: number)) then continue 'params'
+				found.push(i as Count)
+				break 'params'
+			end 'params'
+		end 'holders'
 		return found
-	end 'growingSteps'
+	end 'growingHolders'
 
 	// loopsOf is, by type parameter, the number of the component of the steps it is in, those that only a promise makes among them
 	// where promises: two of one component are in a loop.
@@ -188,22 +216,11 @@ end 'refuseGrowingTypes'
 // it holds or has a promise give (ast.TypeEntry.nestsByPromise). It marks each type of such a loop, for a step that grows in the
 // loop leads to every one of them.
 function markNestingTypes(p ast.Project, mutates ms ast.ModuleState, graph GrowthGraph)
-	let steps = graph.growingSteps(true)
-	if steps.count() == 0 then return
-	let loops = graph.loopsOf(true)
-	var grown = GrowthTypeMap.new()
-	for step in steps 'steps'
-		grown.insert(table.itemAt(loops, at: step.from), value: step.from)
-	end 'steps'
-	for holder in graph.types 'types'
+	for place in graph.growingHolders(p, ms: ms) 'types'
+		let holder = table.itemAt(graph.types, at: place)
 		// A type of another module that nests was marked there.
 		if ast.typeEntry(ms.types, reads: p.types, t: holder.origin).nestsByPromise then continue 'types'
 		let own = ast.typeEntry(ms.types, reads: p.types, t: holder.origin).typeParams.clone()
-		var nests = false
-		for i in 0 upto own.count() 'loops'
-			nests = nests or grown.has(table.itemAt(loops, at: try holder.first + i otherwise panic("check: too many type parameters")))
-		end 'loops'
-		if not nests then continue 'types'
 		ms.types.openEntry(holder.origin).nestsByPromise = true
 		for (i, param) in own.enumerated() 'params'
 			let number = try holder.first + (i as Count) otherwise panic("check: too many type parameters")
@@ -242,13 +259,11 @@ function addGrowthType(p ast.Project, ms ast.ModuleState, mutates graph GrowthGr
 		return graph.byOrigin.valueAt(slot)
 	end 'held'
 	let at = graph.types.count()
-	graph.byOrigin.insert(origin as Count, value: at)
 	let parts = growthParts(p, ms: ms, origin: origin, owner: owner)
 	for (i, part) in parts.enumerated() 'parts'
 		graph.work.add(GrowthVisit.make(at, part: i as Count, ty: part.ty))
 	end 'parts'
-	graph.types.push(GrowthType.make(origin, owner: owner, parts: parts, first: graph.params))
-	graph.params = try graph.params + ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() otherwise panic("check: too many type parameters")
+	graph.addType(origin, count: ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count(), owner: owner, parts: parts)
 	return at
 end 'addGrowthType'
 
@@ -329,16 +344,22 @@ function followInstance(p ast.Project, ms ast.ModuleState, mutates graph GrowthG
 	if args.count() == 0 then return
 	let to = addGrowthType(p, ms: ms, graph: graph, origin: ast.originOf(ms.types, reads: p.types, t: visit.ty), owner: GrowthOwner.foreign)
 	let byPromise = visit.promised and not nestsAsMember(p, ms: ms, graph: graph, visit: visit, to: to, args: args)
+	argumentSteps(p, ms: ms, graph: graph, visit: visit, to: to, args: args, byPromise: byPromise, follow: true)
+end 'followInstance'
+
+function argumentSteps(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit, to Count, args ast.TypeIDList, byPromise bool, follow bool)
 	for (j, arg) in args.enumerated() 'args'
 		let toParam = try table.itemAt(graph.types, at: to).first + (j as Count) otherwise panic("check: too many type parameters")
-		if not visit.promised then graph.work.addBehind(heldKey(toParam), work: visit.within(arg, inPromise: false))
-		graph.work.addBehind(givenKey(toParam), work: visit.within(arg, inPromise: true))
+		if follow 'gated'
+			if not visit.promised then graph.work.addBehind(heldKey(toParam), work: visit.within(arg, inPromise: false))
+			graph.work.addBehind(givenKey(toParam), work: visit.within(arg, inPromise: true))
+		end 'gated'
 		for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: arg) 'params'
 			let from = try paramNumber(p, ms: ms, graph: graph, holder: visit.holder, param: param) otherwise continue 'params'
 			graph.steps.push(ArgStep.make(from, to: toParam, grows: arg != param, byPromise: byPromise, at: visit))
 		end 'params'
 	end 'args'
-end 'followInstance'
+end 'argumentSteps'
 
 // nestsAsMember is whether the instance of the type at the place to, over args, that visit is, in what a promise gives, is in a
 // field of its own type over a larger argument. Such a field is refused where it is declared, as one that holds the instance

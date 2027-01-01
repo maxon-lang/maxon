@@ -298,12 +298,12 @@ Every payload of `Step` is `let`, so a `Step` is a value type exactly as an all-
 is pushed into a mutable array and nothing can write it.
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Distance = int(0 to 100)
 
 typealias StepArray = Array with Step
 
 union Step
-	move(distance Integer)
+	move(distance Distance)
 	stop
 	wait
 end 'Step'
@@ -328,15 +328,23 @@ end 'main'
 ```
 
 <!-- test: a-union-with-a-var-payload-is-pushed-anywhere -->
-The same union with one payload that is not `let` is not a value type, and the `route.first` is pushed into the mutable array all the same: the `let` field only fixes the name, and the array shares the union.
+Here the payload holds a `var` field. The `let` field fixes the name `route.first` and still allows a push into a mutable array.
 
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Distance = int(0 to 100)
 
 typealias StepArray = Array with Step
 
+type Move
+	export var distance as Distance
+
+	static function create(distance Distance) returns Self
+		return Self{distance: distance}
+	end 'create'
+end 'Move'
+
 union Step
-	move(distance Integer)
+	move(data Move)
 	stop
 	wait
 end 'Step'
@@ -345,7 +353,7 @@ type Route
 	export let first as Step
 
 	static function create() returns Self
-		return Self{first: Step.move(3)}
+		return Self{first: Step.move(Move.create(3))}
 	end 'create'
 end 'Route'
 

@@ -117,6 +117,7 @@ union IrOp
 	arith(value Integer)
 end 'IrOp'
 
+// lint: accept W3002, nested cases must survive adjacent pushes
 typealias IrOpArray = Array with IrOp
 
 function checkFirst(ops IrOpArray) returns Integer
@@ -179,6 +180,7 @@ union IrOp
 	arith(value Integer)
 end 'IrOp'
 
+// lint: accept W3002, dropping the block must walk the boxed elements
 typealias IrOpArray = Array with IrOp
 
 type Block

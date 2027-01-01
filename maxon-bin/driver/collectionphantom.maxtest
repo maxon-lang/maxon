@@ -1,0 +1,26 @@
+let collectionTag = "type Tag uses T\n\tvar n as Count\nend 'Tag'\n"
+
+test 'collectionphantom takes the first binding of a growing unused argument per root'
+	let node = "type Node uses T\n\tvar values as Array with T\n\tvar next as Tag with (Node with (Array with T))\nend 'Node'\n"
+	let aliases = "typealias Quiet = Node with String\ntypealias Loud = Node with MaybeHash\n"
+	let source = measuredCollections("{hashCases}{collectionTag}{node}{aliases}", names: "Quiet Loud")
+	let found = collectionFindings(source, codes: "W3001 W3001", target: hostTarget())
+	for warning in found 'warnings'
+		if not warning.message.contains("Loud") then panic("wrong growing binding")
+	end 'warnings'
+end 'collectionphantom takes the first binding of a growing unused argument per root'
+
+test 'collectionphantom follows a finite rebinding through an unused argument'
+	let node = "type Node uses T, U, V\n\tvar values as Array with T\n\tvar next as Tag with (Node with (U, U, Tag with U))\nend 'Node'\n"
+	let alias = "typealias Root = Node with String, MaybeHash, String\n"
+	let source = measuredCollections("{hashCases}{collectionTag}{node}{alias}", names: "Root")
+	_ = collectionFindings(source, codes: "W3001", target: hostTarget())
+end 'collectionphantom follows a finite rebinding through an unused argument'
+
+test 'collectionphantom recognizes growth across a field and a case payload'
+	let left = "type Left uses T\n\tvar next as Tag with (Right with T)\nend 'Left'\n"
+	let right = "union Right uses U\n\tvalues(items Array with U)\n\tlink(next Tag with (Left with (Tag with U)))\nend 'Right'\n"
+	let alias = "typealias Root = Left with MaybeHash\n"
+	let source = measuredCollections("{hashCases}{collectionTag}{left}{right}{alias}", names: "Root")
+	_ = collectionFindings(source, codes: "W3001", target: hostTarget())
+end 'collectionphantom recognizes growth across a field and a case payload'

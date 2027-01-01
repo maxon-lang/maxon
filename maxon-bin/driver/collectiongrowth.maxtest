@@ -1,0 +1,75 @@
+let collectionRoots = 128 as Count
+
+enum CollectionShape
+	shared
+	ring
+	dependentRing
+end 'CollectionShape'
+
+function collectionProject(roots Count, shape CollectionShape) returns String
+	var declarations = ""
+	var names = StringArray.create(0)
+	if shape == CollectionShape.shared 'shared'
+		declarations = "{hashCases}type Leaf uses T\n\tvar items as Array with T\nend 'Leaf'\ntype Shared uses T\n"
+		for i in 0 upto roots 'fields'
+			declarations = "{declarations}\tvar items{i} as Array with (Leaf with T)\n"
+		end 'fields'
+		declarations = "{declarations}end 'Shared'\n"
+	end 'shared'
+	let values = match shape 'shape'
+		shared or
+		ring gives ""
+		dependentRing gives "\tvar values as Array with T\n"
+	end 'shape'
+	let bound = "MaybeHash" if shape == CollectionShape.shared else "String"
+	for i in 0 upto roots 'holders'
+		let after = table.successor(i)
+		let next = after if after < roots else 0 as Count
+		let element = "(Shared with T)" if shape == CollectionShape.shared else "(Holder{next} with T)"
+		declarations = "{declarations}type Holder{i} uses T\n\tvar next as Array with {element}\n{values}end 'Holder{i}'\ntypealias Root{i} = Holder{i} with {bound}\n"
+		names.push("Root{i}")
+	end 'holders'
+	return measuredCollections(declarations, names: names.joined(separator: " "))
+end 'collectionProject'
+
+function collectionAllocations(given Options, source String, tier diag.CodeTier, warnings Count) returns Count
+	let before = HeapStats.allocationsMade()
+	let checked = checkedSource("roots.maxon", text: source, tier: tier, checks: Checks.first, lanes: CheckLanes.ownLane, given: given, libraries: noFixLibraries())
+	let made = allocationsSince(before)
+	if checked.errs.count() != warnings then panic("expected {warnings} collection warnings, got {checked.errs.count()}: {joinErrors(checked.errs)}")
+	for (i, e) in checked.errs.enumerated() 'warnings'
+		if e.code != "W3001" or not e.message.contains("Root{i} ") then panic("expected W3001 for Root{i}, got {e.code} {e.message}")
+	end 'warnings'
+	return made
+end 'collectionAllocations'
+
+// Subtract checking the same program so the library and the rest of the front end cannot hide a walk per root.
+function extraCollectionAllocations(given Options, roots Count, shape CollectionShape) returns Count
+	let source = collectionProject(roots, shape: shape)
+	let build = collectionAllocations(given, source: source, tier: diag.CodeTier.build, warnings: 0)
+	let lint = collectionAllocations(given, source: source, tier: diag.CodeTier.lint, warnings: roots if shape == CollectionShape.shared else 0)
+	return try lint - build otherwise panic("lint allocated {lint} after checking allocated {build}")
+end 'extraCollectionAllocations'
+
+function requireCollectionGrowth(shape CollectionShape)
+	var process = TestProcess.start()
+	let given = process.options(checkoutHome())
+	let small = extraCollectionAllocations(given, roots: collectionRoots, shape: shape)
+	let large = extraCollectionAllocations(given, roots: 2 * collectionRoots, shape: shape)
+	process.ended()
+	let lhs = try large * linearGrowthDenominator otherwise panic("collection growth overflow")
+	let rhs = try small * linearGrowthNumerator otherwise panic("collection bound overflow")
+	if lhs > rhs then panic("doubling the collection roots grew lint allocations from {small} to {large}")
+end 'requireCollectionGrowth'
+
+test 'collection lint scales with declarations sharing one wide element'
+	requireCollectionGrowth(CollectionShape.shared)
+end 'collection lint scales with declarations sharing one wide element'
+
+test 'collection lint scales with open and concrete roots of a generic ring'
+	requireCollectionGrowth(CollectionShape.ring)
+end 'collection lint scales with open and concrete roots of a generic ring'
+
+test 'collection lint scales with a generic ring holding arrays of its parameter'
+	requireCollectionGrowth(CollectionShape.dependentRing)
+end 'collection lint scales with a generic ring holding arrays of its parameter'

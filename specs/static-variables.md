@@ -2374,6 +2374,7 @@ is released exactly once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+// lint: accept W3001, the pushes must share the boxed sentinel
 typealias BoxedArray = Array with Boxed
 
 union Boxed
@@ -2633,7 +2634,7 @@ error E2073: <fragment>:9:13: type 'Box' has no static member named 'min'
 A union case's payload operand is read only by the enum-construct op, so a dead-op scan that
 cannot see that read deletes the literal the case was built from.
 ```maxon
-typealias Val = int(i64.min to i64.max)
+typealias Val = int(-100 to 100)
 
 union Op
 	add(value Val)
@@ -2661,7 +2662,7 @@ A module-level `let` map keyed by byte strings whose values are records a litera
 ```maxon
 typealias Kind = int(0 to 100)
 
-typealias Val = int(i64.min to i64.max)
+typealias Val = int(-100 to 100)
 
 type KeywordInfo
 	export var kind as Kind
@@ -2701,7 +2702,7 @@ end 'main'
 The enum-construct sits directly inside the map literal's value buffer, so the payload read and
 the map's element-assign chain are pruned by one and the same pass.
 ```maxon
-typealias Val = int(i64.min to i64.max)
+typealias Val = int(-100 to 100)
 
 union Op
 	add(value Val)

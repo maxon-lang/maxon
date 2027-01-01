@@ -2801,6 +2801,7 @@ typealias MaybeAny = Maybe with FullRangeFloat32
 
 typealias MaybeLevel = Maybe with Level
 
+// lint: accept W3001, the allocation check needs a separate case index for the full signed range
 typealias Signed32s = Array with MaybeSigned32
 
 typealias ToZeros = Array with MaybeToZero
@@ -2981,6 +2982,7 @@ union Share
 	none
 end 'Share'
 
+// lint: accept W3001, Signed spans both signed endpoints and the array must also hold none
 typealias Signeds = Array with Signed
 
 typealias Zeros = Array with Zero
@@ -3257,16 +3259,20 @@ typealias MaybeFloat = Maybe with FullRangeFloat
 
 typealias MaybePattern = Maybe with Pattern
 
+// lint: accept W3001, pushing the largest word tests allocation with a separate case index
 typealias Words = Array with Word
 
+// lint: accept W3001, the signed minimum tests the same allocation bound with none first
 typealias Longs = Array with Long
 
 typealias Reals = Array with Real
 
 typealias Raws = Array with Raw
 
+// lint: accept W3001, generic pushes must exercise the same two-word layout as Word
 typealias MaybeWholes = Array with MaybeWhole
 
+// lint: accept W3001, generic pushes must exercise the same two-word layout as Long
 typealias MaybeSigneds = Array with MaybeSigned
 
 typealias MaybeFloats = Array with MaybeFloat
@@ -3558,18 +3564,22 @@ typealias MaybePattern = Maybe with Pattern
 
 typealias MaybeMaybe = Maybe with MaybeWhole
 
+// lint: accept W3001, constant and dynamic arrays hold both unsigned endpoints and none
 typealias Words = Array with Word
 
+// lint: accept W3001, constant and dynamic arrays hold both signed endpoints and none
 typealias Longs = Array with Long
 
 typealias Reals = Array with Real
 
 typealias Raws = Array with Raw
 
+// lint: accept W3001, the generic array must exercise the same two-word layout as Word
 typealias Maybes = Array with MaybeWhole
 
 typealias Ids = int(0 to 1000)
 
+// lint: accept W3001, map entries must distinguish both unsigned endpoints from none
 typealias WordMap = Map with (Ids, Word)
 
 typealias RealMap = Map with (Ids, Real)
@@ -4024,6 +4034,7 @@ union Real
 	some(value FullRangeFloat)
 end 'Real'
 
+// lint: accept W3001, parallel iterations receive both unsigned endpoints and none
 typealias Words = Array with Word
 
 typealias Reals = Array with Real
@@ -4488,6 +4499,7 @@ typealias Readings = Array with Reading
 
 typealias Mixeds = Array with Mixed
 
+// lint: accept W3001, the largest word and both empty cases must keep separate case indices
 typealias Wanteds = Array with Wanted
 
 typealias Boths = Array with Both
@@ -4988,6 +5000,7 @@ type Shelf uses T
 	end 'show'
 end 'Shelf'
 
+// lint: accept W3001, the generic slots hold the largest word alongside an empty case
 typealias TotalShelf = Shelf with Total
 
 type Box
@@ -5965,6 +5978,7 @@ union Code implements Error
 	c299
 end 'Code'
 
+// lint: accept W3001, the full word forces a separate index for cases beyond one byte
 typealias Codes = Array with Code
 
 function number(c Code) returns Tally

@@ -494,7 +494,7 @@ error E3144: <fragment>:11:31: case 'values' of `union TwoParts` has no payload 
 <!-- test: associated-value-array-push -->
 ```maxon
 
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(-127 to 127)
 
 union Item
 	empty
@@ -522,7 +522,7 @@ end 'main'
 <!-- test: associated-value-for-iterator -->
 ```maxon
 
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(-127 to 127)
 
 union Item
 	empty
@@ -553,7 +553,7 @@ end 'main'
 <!-- test: associated-value-for-iterator-mixed -->
 ```maxon
 
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(-127 to 127)
 
 union Slot
 	none
@@ -584,7 +584,7 @@ end 'main'
 <!-- test: associated-value-for-iterator-single -->
 ```maxon
 
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(-127 to 127)
 
 union Box
 	empty

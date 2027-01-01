@@ -1,0 +1,68 @@
+typealias HolderCount = int(1 to 1024)
+
+function replaySavings(mutates bound BoundCollections, mutates p ast.Project, root Count, mutates walked ast.TypesWalked) returns table.Places
+	var savings = table.Places.create(0)
+	var ms = ast.lendProject(p)
+	bound.replay(p, ms: ms, root: root, walked: walked, savings: savings)
+	ast.giveBack(p, ms: ms)
+	return savings
+end 'replaySavings'
+
+function sharedCollectionReplay(holders HolderCount, cycle bool)
+	let size = holders as Count
+	var bound = BoundCollections.new()
+	let leaf = size as ast.TypeID
+	for i in 0 upto size + 1 'slots'
+		_ = bound.instances.enter(i as ast.TypeID)
+	end 'slots'
+	for i in 0 upto size 'holders'
+		var steps = CollectionSteps.create(0)
+		let next = i + 1
+		if next < size or cycle 'edge'
+			let ty = next as ast.TypeID if next < size else 0 as ast.TypeID
+			steps.push(BoundCollection.child(bound.instances.link(i, ty: ty)))
+		end 'edge'
+		steps.push(BoundCollection.child(bound.instances.link(i, ty: leaf)))
+		bound.plans.push(steps)
+	end 'holders'
+	bound.plans.push(CollectionSteps from [BoundCollection.saving(0)])
+	bound.instances.reach(size, lead: size)
+	bound.compress(0)
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	for root in 0 upto size 'roots'
+		var walked = ast.TypesWalked.new()
+		if table.itemAt(bound.instances.leads, at: root) != size then panic("a holder still traverses the chain")
+		let savings = replaySavings(bound, p: p, root: root, walked: walked)
+		if walked.has(root as ast.TypeID) or not walked.has(leaf) then panic("replay must visit only the shared leaf")
+		if not savings.equals([0]) then panic("each binding must warn once")
+	end 'roots'
+end 'sharedCollectionReplay'
+
+test 'collection replay visits only the shared leaf of branching holders'
+	sharedCollectionReplay(16, cycle: false)
+	sharedCollectionReplay(1024, cycle: false)
+	sharedCollectionReplay(1024, cycle: true)
+end 'collection replay visits only the shared leaf of branching holders'
+
+test 'collection replay keeps distinct owners in the order each root reaches them'
+	var bound = BoundCollections.new()
+	let left = bound.instances.enter(0)
+	let right = bound.instances.enter(1)
+	bound.plans.push(CollectionSteps from [BoundCollection.saving(0), BoundCollection.saving(1)])
+	bound.plans.push(CollectionSteps from [BoundCollection.saving(1)])
+	bound.instances.reach(left, lead: left)
+	bound.instances.reach(right, lead: right)
+	bound.compress(0)
+	let a = bound.instances.enter(2)
+	let b = bound.instances.enter(3)
+	bound.plans.push(CollectionSteps from [BoundCollection.child(bound.instances.link(a, ty: 3)), BoundCollection.child(bound.instances.link(a, ty: 0))])
+	bound.plans.push(CollectionSteps from [BoundCollection.child(bound.instances.link(b, ty: 2)), BoundCollection.child(bound.instances.link(b, ty: 1))])
+	bound.compress(a)
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	var walked = ast.TypesWalked.new()
+	let first = replaySavings(bound, p: p, root: a, walked: walked)
+	if not first.equals([1, 0, 1]) then panic("the first root must reach the right owner first")
+	walked = ast.TypesWalked.new()
+	let second = replaySavings(bound, p: p, root: b, walked: walked)
+	if not second.equals([0, 1, 1]) then panic("the second root must reach the left owner first")
+end 'collection replay keeps distinct owners in the order each root reaches them'

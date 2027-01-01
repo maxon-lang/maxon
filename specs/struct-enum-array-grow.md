@@ -139,6 +139,7 @@ union IrOp
 	arith(value Integer)
 end 'IrOp'
 
+// lint: accept W3002, the block must hold an array of nested operations during growth
 typealias IrOpArray = Array with IrOp
 
 type IrBlock
@@ -288,6 +289,7 @@ union IrOp
 	cf(op CfOp)
 end 'IrOp'
 
+// lint: accept W3002, the returned block keeps the nested operation type of its terminator
 typealias OpArray = Array with IrOp
 
 type Block
@@ -585,6 +587,7 @@ union IrOp
 	cf(op CfOp)
 end 'IrOp'
 
+// lint: accept W3002, the returned block keeps the nested operation type of its terminator
 typealias OpArray = Array with IrOp
 
 type Block

@@ -1,0 +1,67 @@
+function acceptanceProbes(pairs Count) returns Count
+	var source = ByteArray.create(0)
+	for _ in 0 upto pairs 'pairs'
+		source.appendString("// lint: accept W3001\n// lint: accept W3002\n")
+	end 'pairs'
+	let target = source.count()
+	source.appendString("declaration\n")
+	let text = String.from(source)
+	let t = ast.Tree.new(0 as diag.ModuleID, text: text.clone(), lineTable: ast.LineTable.ofText(text))
+	var sites = AcceptanceSites.make(false)
+	var errs = diag.ErrorList.create(0)
+	let lines = t.lineTable.indexOf(target)
+	for i in 0 upto lines 'markers'
+		let at = t.lineTable.startAt(i)
+		readAcceptance(sites, t: t, at: at, until: t.lineTable.endAt(i), errs: errs)
+	end 'markers'
+	if sites.comments.count() != lines or not sites.checks(t, at: target) then panic("missing stacked acceptances")
+	for code in ProgramLines from [diag.warnElementBytes, diag.warnElementBox] 'codes'
+		let warning = diag.siteError(code.clone(), message: "", module: t.module, offset: ast.textOffset(target))
+		for i in 0 upto lines 'warnings'
+			if sites.accepts(t, warning: warning) != (i < pairs) then panic("wrong acceptance for {code} at {i}")
+		end 'warnings'
+	end 'codes'
+	sites.reportUnused(t, errs: errs)
+	if not errs.isEmpty() then panic("a matching acceptance went unused")
+	return sites.probes
+end 'acceptanceProbes'
+
+test 'stacked acceptances inspect each comment once across mixed and excess warnings'
+	let small = acceptanceProbes(64)
+	let large = acceptanceProbes(128)
+	if small != 128 or large != 256 then panic("stacked acceptances inspected {small} and {large} comments")
+end 'stacked acceptances inspect each comment once across mixed and excess warnings'
+
+test 'stacked acceptances preserve unused order and stop at declaration and file boundaries'
+	let bytes = "// lint: accept W3001\n"
+	let box = "// lint: accept W3002\n"
+	let first = "{bytes}{box}{bytes}decl\n{box}decl\n{bytes}"
+	let text = "{first}decl\n"
+	var files = ast.FileSpanList.create(0)
+	let boundary = ast.textOffset(first.byteLength())
+	files.push(ast.FileSpan.make("a.maxon", start: 0, endOff: boundary, place: 0))
+	files.push(ast.FileSpan.make("b.maxon", start: boundary, endOff: ast.textOffset(text.byteLength()), place: 1))
+	let t = ast.Tree.new(0 as diag.ModuleID, text: text.clone(), lineTable: ast.LineTable.of(text, files: files))
+	var sites = AcceptanceSites.make(false)
+	var errs = diag.ErrorList.create(0)
+	for i in 0 upto t.lineTable.count() 'lines'
+		let at = t.lineTable.startAt(i)
+		if t.text.sliceBytes(at, endPos: t.lineTable.endAt(i)).startsWith("//") 'marker'
+			readAcceptance(sites, t: t, at: at, until: t.lineTable.endAt(i), errs: errs)
+		end 'marker'
+	end 'lines'
+	if sites.checks(t, at: first.byteLength()) then panic("acceptance crossed a file boundary")
+	let later = diag.siteError(diag.warnElementBytes, message: "", module: t.module, offset: ast.textOffset(t.lineTable.startAt(5)))
+	if sites.accepts(t, warning: later) then panic("acceptance crossed a declaration")
+	let earlier = diag.siteError(diag.warnElementBytes, message: "", module: t.module, offset: ast.textOffset(t.lineTable.startAt(3)))
+	if not sites.accepts(t, warning: earlier) then panic("first acceptance missing")
+	sites.reportUnused(t, errs: errs)
+	let unused = table.Places from [1, 2, 4, 6]
+	if errs.count() != unused.count() then panic("wrong number of unused acceptances")
+	for i in 0 upto errs.count() 'unused'
+		let line = unused.get(i)
+		if errs.get(i).code != diag.errLintAcceptance or errs.get(i).site.offset as Count != t.lineTable.startAt(line) 'wrong'
+			panic("unused acceptance out of order")
+		end 'wrong'
+	end 'unused'
+end 'stacked acceptances preserve unused order and stop at declaration and file boundaries'

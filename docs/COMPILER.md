@@ -3464,7 +3464,18 @@ is an internal error. A row whose tier column says `unused` is a lint code whose
 The collection warnings run in `check.moduleVerify` after typing. `check.collectionCosts` visits declarations
 that fix the element type of an array or the value type of a map. `ast.elementSaving` compares the union's size
 with the layout after freeing a pattern for each empty case (`W3001`), or checks that an alternative shape can
-avoid an allocation on every element (`W3002`). Each leading acceptance consumes one matching finding.
+avoid an allocation on every element (`W3002`). The checker shares the layout decision for an element and collection kind
+across declarations in the module. For a generic owner it first follows the declared fields and case payloads, marking
+which generic types can reach a collection whose element cost depends on a type argument. A recursive group with no such
+collection needs no walk of its instances. When several paths reach only one owner with findings, the checker
+visits that owner directly. Distinct owners keep their field and payload order.
+
+Lint follows written type arguments even when the type holds no value of that argument. It applies the generic
+growth check to those edges too. For each declaration it visits a growing owner at its first binding, as for
+cycles through promises. Finite substitutions keep their distinct instances.
+
+Each leading acceptance consumes one matching finding. A block of adjacent comments has a queue per warning code.
+The checker consumes the earliest matching comment and reports unused comments in source order.
 In a `fix` run only marked sites need the layout check. An active comment that is malformed or names no warning
 gets `E3230` in the lint tier and has no edit.
 
