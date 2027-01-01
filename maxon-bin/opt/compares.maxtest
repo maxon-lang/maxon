@@ -61,15 +61,21 @@ test 'a comparison with a constant that the branches of two blocks read is made 
 	let isThree = s.b.cmp(s.entry, op: ir.CmpOp.cmpEq, left: s.x, right: three)
 	s.b.branchWith(s.entry, cond: isThree, ifTrue: first, trueArgs: ir.RegList.create(0), ifFalse: second, falseArgs: ir.RegList.create(0))
 	s.b.b.terminate(first, t: ir.newBranch(isThree, ifTrue: yes, ifFalse: no))
+	s.b.b.pos = ir.spanAtOrigin(0, delta: 40)
 	s.b.b.terminate(second, t: ir.newBranch(isThree, ifTrue: no, ifFalse: yes))
 	s.b.returnsConstant(yes, value: 7)
 	s.b.returnsConstant(no, value: 9)
 	var f = s.b.b.finish()
+	f.keepsSpans = true
+	f.spans = ir.SpanList.filled(f.instrs.count(), value: ir.spanAtOrigin(0, delta: 10))
 	var sinking = CompareSinking.new()
 	if not sinking.sink(f) then panic("the pass sank nothing")
 	if comparesOf(f) != 3 then panic("{comparesOf(f)} comparisons, not one for each branch")
 	for b in [0 as Count, 1, 2] 'branches'
 		if not ownCompare(f, b: b) then panic("the branch of block {b} reads a comparison made elsewhere")
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'copies'
+			if f.instrAt(k).op == ir.Opcode.opCmp and ir.spanAt(f, k: k) != f.blockAt(b).term.span then panic("the comparison of block {b} is code of another statement than its branch")
+		end 'copies'
 	end 'branches'
 end 'a comparison with a constant that the branches of two blocks read is made again in each'
 

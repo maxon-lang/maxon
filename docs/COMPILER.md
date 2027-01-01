@@ -6723,8 +6723,9 @@ what a later pass such as reference counting or an optimization changes.
   - **Comparisons sunk to their branches** (`maxon-bin/opt/compares.maxon`, LLVM's `sinkCmpExpression`) run after copy
     elision, the last pass before carry pairs: a comparison of words that only branches read is written again right before
     each of them, one copy a block, and the original goes, so each branch is a compare and a conditional branch with no truth
-    made in a register. It is done where one operand is a constant (the copy gets constants of its own), since the copy
-    then holds no more registers than the truth did: the other operand takes the truth's register. A comparison of two
+    made in a register. The copy has the branch's span: where something stands between the two, as the tests of
+    `--sanitize` do, its code is the branch's statement's, which a breakpoint stops in once. It is done where one operand
+    is a constant (the copy gets constants of its own), since the copy then holds no more registers than the truth did: the other operand takes the truth's register. A comparison of two
     words neither of which is a constant is written again before the branch of its own block, its one reader, past
     instructions that would have left the two apart and call nothing (a drop calls): over those it may hold one register
     more than the truth. Otherwise it is written again before every branch that reads it where both words are held past
