@@ -9,8 +9,10 @@ Never landed: delete this file before landing. Surveyed at 3eaa15c7.
   Passed before the rebase: tests of opt and resolve, heldwidths, sanitizeinterp, 50 ownership seeds plain and 50 native sanitized, 540 affected programs compiled under --verify-ir --debug-info. Passed on the rebased commit: the new IR test, the step `debug info`, the gate of an earlier landing.
 - **Ruled:** order is Open 1, then non-leaf inlining into bodies as its own piece where the boxed case needs it. Handlers are struck out. Records of 2 to 4 words in registers become an issue of their own once the areas of #1261 have settled; its figures are below (count, most frequent callees, tuple timing 21 against 32 instructions).
 - **Left, in order:**
-  1. Non-leaf inlining into bodies: `inlineLeavesInto` in `maxon-bin/opt/inline.maxon` passes `bodies: false`. Not started. Case: `handover-programs/a3_closure.maxon`, 124 instructions against 25.
-  2. The last landing of the task: `gate land --completes=7fbe626b,...`, with its one review over all landings, and the self build counted by the coordinator.
+  1. Non-leaf inlining into bodies: written, one commit over main on the branch `wip/1097-final` (40d75e3e). It builds through C1. Boxed closure by a factory: 124 to 25 instructions a call, 0.673 s to 0.158 s.
+     Passed on it: tests of opt and resolve, tests/ir compiled with their claims, 540 affected programs under --verify-ir --debug-info.
+     Under way, no result yet: 50 ownership seeds plain and sanitized, 50 plain seeds, heldwidths, sanitizeinterp, and the one review over both landings.
+  2. Then the last landing: `gate land --completes=7fbe626b` from that commit, after the review's findings are fixed and the step `debug info` has passed on it.
 
 ## State of the survey
 
