@@ -1,46 +1,78 @@
 // CapWalk is where a walk of lacksCap is. entered are the types whose parts it is walking and those it found lacking nothing
-// that it keeps. A drop's walk that comes to an instance of a generic type which nests without end by promises
+// that it keeps, each with whether that was settled whatever the way to it (hangs). A drop's walk that comes to an instance of a generic type which nests without end by promises
 // (TypeEntry.nestsByPromise) starts again over every path: it refuses a second instance of the generic on a way, so what
 // it finds past a type that leads to such a generic depends on the way it came there, and it keeps none of those. onWay are
-// the nesting generics on the way.
+// the nesting generics on the way. hangs is whether what the walk has found of the type it is at may be otherwise on another way
+// there: a part was cut as one that the walk had entered, or a generic that nests without end was met or refused.
 type CapWalk
 	var entered as table.IntMap with bool
 	var onWay as table.IntMap with bool
 	var everyPath as bool
 	var restarts as bool
+	var hangs as bool
 
 	static function new() returns Self
-		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), everyPath: false, restarts: false}
+		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), everyPath: false, restarts: false, hangs: false}
 	end 'new'
 
 	static function overEveryPath() returns Self
-		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), everyPath: true, restarts: false}
+		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), everyPath: true, restarts: false, hangs: false}
 	end 'overEveryPath'
 
 	function isEmpty() returns bool
 		return entered.isEmpty()
 	end 'isEmpty'
 
-	function has(t TypeID) returns bool
-		return entered.has(t as Count)
-	end 'has'
+	// cuts is whether the walk entered t before, so that it takes t to lack nothing.
+	function cuts(mutates self, t TypeID) returns bool
+		let slot = try entered.find(t as Count) otherwise return false
+		if not entered.valueAt(slot) then hangs = true
+		return true
+	end 'cuts'
 
-	function isOnWay(origin TypeID) returns bool
-		return onWay.has(origin as Count)
-	end 'isOnWay'
+	// refuses is whether an instance of origin, which nests without end, is a second one on the way.
+	function refuses(mutates self, origin TypeID) returns bool
+		if not onWay.has(origin as Count) then return false
+		hangs = true
+		return true
+	end 'refuses'
 
-	// enter begins the walk of the parts of t, an instance of origin, which nests without end where nests.
-	function enter(mutates self, t TypeID, origin TypeID, nests bool)
-		entered.insert(t as Count, value: true)
+	// enter begins the walk of the parts of t, an instance of origin, which nests without end where nests. It gives whether what
+	// was found before hangs on the way, which leave takes back.
+	function enter(mutates self, t TypeID, origin TypeID, nests bool) returns bool
+		entered.insert(t as Count, value: false)
 		if nests then onWay.insert(origin as Count, value: true)
+		let before = hangs
+		hangs = nests
+		return before
 	end 'enter'
 
-	// leave ends the walk that enter began, and forgets t where forgets.
-	function leave(mutates self, t TypeID, origin TypeID, nests bool, forgets bool)
-		if forgets then try entered.remove(t as Count) otherwise ignore
+	// leave ends the walk that enter began, and forgets t where forgets. It gives whether what was found of t is so on every way.
+	function leave(mutates self, t TypeID, origin TypeID, nests bool, forgets bool, before bool) returns bool
+		let settled = not hangs
+		if forgets 'forgotten'
+			try entered.remove(t as Count) otherwise ignore
+		end 'forgotten' else if settled 'kept'
+			entered.insert(t as Count, value: true)
+		end 'kept'
 		if nests then try onWay.remove(origin as Count) otherwise ignore
+		hangs = hangs or before
+		return settled
 	end 'leave'
 end 'CapWalk'
+
+// KnownLack is what was found of a type. everywhere is whether a walk of another type finds the same where it comes to this one:
+// what is not so answers a question about the type itself alone.
+type KnownLack
+	var info as LackInfo
+	var everywhere as bool
+
+	static function make(consumes info LackInfo, everywhere bool) returns Self
+		return Self{info: info, everywhere: everywhere}
+	end 'make'
+end 'KnownLack'
+
+typealias LackMap = table.StringMap with KnownLack
 
 // CapSearch is what lacksCap keeps: what it found of each type, for as long as its asker lets it stand, and where its walk is.
 export type CapSearch

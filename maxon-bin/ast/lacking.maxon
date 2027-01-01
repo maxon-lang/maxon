@@ -2,8 +2,6 @@
 // a body or a declaration drops or copies, and it and the lowering ask it of the state of a generic service at an instance
 // (instanceStateRefusal).
 
-typealias LackMap = table.StringMap with LackInfo
-
 export type LackStep
 	export var owner as TypeID
 	export var partTy as TypeID
@@ -184,9 +182,9 @@ end 'givesCapability'
 // lacksCap is why a value of the type t lacks need, or that it does not, in the code of the function boundedFn, whose bounds
 // a type parameter's answer reads. Every drop that a body or a declaration makes is allowed by it, or refused, so it is the
 // one walk that meets a type which nests without end by promises: it refuses such a type where it comes to a second instance
-// of it, unless a part it asked before lacks need itself. It keeps what it found of each type until the outermost call
-// returns (CapWalk), and caches what it found of a part only where that is a lack: a part found to lack nothing may have
-// assumed that of a type still being walked, which a later part refutes.
+// of it, unless a part it asked before lacks need itself. What it answers is a property of t, whatever was asked before: it
+// caches what it found of a part only where that is a lack which hangs on no way to the part (CapWalk.hangs), and gives what
+// it found of t itself to the walk of another type only where that walk would find the same.
 export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
 	if t == noType then return LackInfo.ok()
 	match ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
@@ -203,15 +201,14 @@ export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSe
 		noDestructor gives "N"
 		boundedNoDestructor gives "B"
 	end 'tag'
-	if search.walk.has(t) then return LackInfo.ok()
+	if search.walk.cuts(t) then return LackInfo.ok()
 	let key = "{capTag}|{t}|{boundedFn}"
+	let outermost = search.walk.isEmpty()
 	if let hitSlot = try search.known.find(key) 'foundHit'
-		let l = search.known.valueAt(hitSlot)
-		return l.clone()
+		if outermost or search.known.valueAt(hitSlot).everywhere then return search.known.valueAt(hitSlot).info.clone()
 	end 'foundHit'
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	let nests = need.asksDrop() and typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise
-	let outermost = search.walk.isEmpty()
 	if nests 'nesting'
 		if not search.walk.everyPath 'kept'
 			if not outermost 'within'
@@ -220,9 +217,9 @@ export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSe
 			end 'within'
 			search.walk = CapWalk.overEveryPath()
 		end 'kept'
-		if search.walk.isOnWay(origin) then return LackInfo.fail(LackStep.root(t, reason: LackReason.lackNesting))
+		if search.walk.refuses(origin) then return LackInfo.fail(LackStep.root(t, reason: LackReason.lackNesting))
 	end 'nesting'
-	search.walk.enter(t, origin: origin, nests: nests)
+	let before = search.walk.enter(t, origin: origin, nests: nests)
 	var res = LackInfo.ok()
 	for i in 0 upto capPartCount(ms.types, reads: p.types, t: t) 'parts'
 		let partTy = capPartType(ms.types, reads: p.types, t: t, index: i)
@@ -233,13 +230,15 @@ export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSe
 		end 'miss'
 	end 'parts'
 	let forgets = search.walk.everyPath and holdsNesting(ms.types, reads: p.types, t: t)
-	search.walk.leave(t, origin: origin, nests: nests, forgets: forgets)
+	let settled = search.walk.leave(t, origin: origin, nests: nests, forgets: forgets, before: before)
 	if search.walk.restarts 'again'
 		if not outermost then return res
 		search.walk = CapWalk.overEveryPath()
 		return lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
 	end 'again'
-	if res.missing or outermost then search.known.insert(key, value: res.clone())
+	// A walk that lacks nothing and met no generic that nests without end took nothing for granted that another way refutes.
+	let everywhere = settled or not res.missing and not search.walk.everyPath
+	if outermost or res.missing and everywhere then search.known.insert(key, value: KnownLack.make(res.clone(), everywhere: everywhere))
 	if outermost then search.walk = CapWalk.new()
 	return res
 end 'lacksCap'
