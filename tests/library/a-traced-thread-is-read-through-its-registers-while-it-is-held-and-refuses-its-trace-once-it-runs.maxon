@@ -31,6 +31,8 @@ let byteBits = 8
 
 let byteMask = 0xFF
 
+let turnMs = 10
+
 // ByteShift is how far a byte of a word lies from its low end.
 typealias ByteShift = int(0 to 56)
 
@@ -44,6 +46,8 @@ function spinWithVector(value FullRangeFloat) returns FullRangeFloat
 end 'spinWithVector'
 
 function spinner() returns ExitCode
+	// The trace holds the first thread of the child, which the blocking write of the line below could otherwise leave without the loop.
+	if not Scheduler.pinToMachine() then panic("the child has no thread of its own")
 	let pages = __ManagedPages.reserve(pageBytes)
 	let base = try pages.base() as Count otherwise panic("a base is no negative word")
 	__Builtins.profileWriteWord(base, 0, markerWord)
@@ -107,14 +111,16 @@ function heldNow(trace ProcessTrace, thread DebuggeeThreadId)
 	if not hasStop(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))) then panic("the thread {thread} did not stop within {boundMs} ms")
 end 'heldNow'
 
-// heldInTheSpin holds the thread, and lets it run on and holds it again until its loop has the value in a register.
+// heldInTheSpin holds the thread, and lets it run on and holds it again until its loop has the value in a register. The wait between
+// the two gives the thread a turn where it shares its processor with this one: a hold right after the resume would stop it before its
+// next instruction, each time.
 function heldInTheSpin(trace ProcessTrace, thread DebuggeeThreadId) returns bool
 	let started = Clock.nowMs()
 	heldNow(trace, thread: thread)
 	while not vectorHasMarker(trace, thread: thread) 'elsewhere'
 		if Clock.elapsedMs(started) >= boundMs then return false
 		if not trace.resume(thread, signal: 0, stepping: false) then panic("the held thread {thread} did not run on")
-		heldNow(trace, thread: thread)
+		if not hasStop(trace.wait(turnMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))) then heldNow(trace, thread: thread)
 	end 'elsewhere'
 	return true
 end 'heldInTheSpin'
