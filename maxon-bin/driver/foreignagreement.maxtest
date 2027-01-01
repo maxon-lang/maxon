@@ -448,9 +448,11 @@ type StagedDisk implements LibraryFileSystem, cheader.HeaderFiles
 	var named as table.StringMap with String
 	var held as table.StringMap with ByteArray
 	var links as table.StringMap with bool
+	// vast are the sizes of files that are longer than the bytes held of them, which are never to be read whole.
+	var vast as table.StringMap with Count
 
 	static function make() returns Self
-		return Self{named: table.StringMap.new(), held: table.StringMap.new(), links: table.StringMap.new()}
+		return Self{named: table.StringMap.new(), held: table.StringMap.new(), links: table.StringMap.new(), vast: table.StringMap.new()}
 	end 'make'
 
 	// place puts at path a file, which the file system names physicalName.
@@ -465,8 +467,30 @@ type StagedDisk implements LibraryFileSystem, cheader.HeaderFiles
 		links.insert(path.clone(), value: true)
 	end 'placeLink'
 
+	// placeVast puts at path a file of a size that no test holds, of which the start is.
+	function placeVast(mutates self, path String, start ByteArray, size Count)
+		self.place(path, physicalName: path, bytes: start)
+		vast.insert(path.clone(), value: size)
+	end 'placeVast'
+
+	function startAt(path String, bytes Count) returns LibraryBytes
+		let physical = try self.physicalNameOf(path) otherwise return LibraryBytes.absent
+		let whole = self.bytesNamed(physical)
+		if whole.count() <= bytes then return LibraryBytes.read(whole)
+		return LibraryBytes.read(whole.slice(0, endIndex: bytes).toArray())
+	end 'startAt'
+
+	function sizeAt(path String) returns Count
+		if let slot = try vast.find(path) 'vast'
+			return vast.valueAt(slot)
+		end 'vast'
+		let physical = try self.physicalNameOf(path) otherwise return 0
+		return self.bytesNamed(physical).count()
+	end 'sizeAt'
+
 	function bytesAt(path String) returns LibraryBytes
-		let physical = try self.physicalNameOf(path) otherwise return LibraryBytes.unread("nothing is there")
+		if vast.has(path) then panic("{path} is read whole")
+		let physical = try self.physicalNameOf(path) otherwise return LibraryBytes.absent
 		return LibraryBytes.read(self.bytesNamed(physical))
 	end 'bytesAt'
 

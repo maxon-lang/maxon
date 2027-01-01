@@ -14,6 +14,8 @@ union DebugReading
 	none
 	// notRead is a form that no reader reads, which leaves the records to the header.
 	notRead(reason String)
+	// refused is a debug file of another build.
+	refused(reason String)
 	damaged(reason String)
 
 	function name() returns String
@@ -21,6 +23,7 @@ union DebugReading
 			read gives "read"
 			none gives "none"
 			notRead gives "notRead"
+			refused gives "refused"
 			damaged gives "damaged"
 		end 'reading'
 	end 'name'
@@ -30,19 +33,31 @@ union DebugReading
 			read gives true
 			none or
 			notRead or
+			refused or
 			damaged gives false
 		end 'reading'
 	end 'isRead'
 
-	// line is what the report says of the library called name.
-	function line(library String) returns String
+	function isNone() returns bool
 		return match self 'reading'
-			read(format) gives "layouts read from the debug information of {library} ({format})\n"
-			none gives "{library} has no debug information: no layout is compared\n"
-			notRead(reason) gives "{library}'s debug information is not read: {reason}\n"
-			damaged(reason) gives "{library}'s debug information is damaged: {reason}\n"
+			none gives true
+			read or
+			notRead or
+			refused or
+			damaged gives false
 		end 'reading'
-	end 'line'
+	end 'isNone'
+
+	// mayBeApart is whether a file without this reading leaves the records to another file. It is what fails nothing, too.
+	function mayBeApart() returns bool
+		return match self 'reading'
+			none or
+			notRead gives true
+			read or
+			refused or
+			damaged gives false
+		end 'reading'
+	end 'mayBeApart'
 end 'DebugReading'
 
 // DebugLibrary is a library's file, whose debug information was asked for.
@@ -52,11 +67,47 @@ type DebugLibrary
 	// file is the path as the report of the libraries has it.
 	var file as String
 	var reading as DebugReading
+	// apart are the files that hold its debug information but for its own, and supplements those of dwz that they name.
+	var apart as DebugPlaces
+	var supplements as DebugPlaces
+	// missing is the PDB that it names and that is not there.
+	var missing as String
 
-	static function make(consumes name String, consumes file String, consumes reading DebugReading) returns Self
-		return Self{name: name, file: file, reading: reading}
+	static function make(name String, consumes file String, found DebugFound) returns Self
+		return Self{name: objects.shownName(name), file: file, reading: found.reading.clone(), apart: found.files.clone(), supplements: found.supplements.clone(), missing: found.missing.clone()}
 	end 'make'
+
+	// line is what the report says of it. A failure is that of the one file apart that it is said of, or of the library's own.
+	function line() returns String
+		let failed = "" if apart.count() == 0 else apart.first().shown.clone()
+		let at = "" if failed.isEmpty() else " in {failed}"
+		return match reading 'reading'
+			read(format) gives "layouts read from the debug information of {name} ({format}{shownPlaces("in", places: apart)}{shownPlaces("with", places: supplements)})\n"
+			none gives "{name} has no debug information: {"no" if missing.isEmpty() else "{self.missingReason()}, and no"} layout is compared\n"
+			notRead(reason) gives "{name}'s debug information{at} is not read: {reason}\n"
+			refused(reason) gives "{failed} is not read: {reason}\n"
+			damaged(reason) gives "{name}'s debug information{at} is damaged: {reason}\n"
+		end 'reading'
+	end 'line'
+
+	function missingReason() returns String
+		return "its PDB {missing} is not there"
+	end 'missingReason'
+
+	function addMissing(mutates fields JsonFields, mutates doc JsonDoc)
+		if not missing.isEmpty() then fields.text(doc, key: "reason", value: self.missingReason())
+	end 'addMissing'
 end 'DebugLibrary'
+
+// shownPlaces are the names of files after a comma and a word, and nothing where there are none.
+function shownPlaces(word String, places DebugPlaces) returns String
+	if places.isEmpty() then return ""
+	var names = StringArray.create(0)
+	for place in places 'places'
+		names.push(place.shown.clone())
+	end 'places'
+	return ", {word} {names.joined(separator: ", ")}"
+end 'shownPlaces'
 
 typealias DebugLibraries = Array with DebugLibrary
 
@@ -99,10 +150,11 @@ type LayoutReport
 		return Self{libraries: DebugLibraries.create(0), types: TypeLayouts.create(0), beside: TypeLayouts.create(0)}
 	end 'none'
 
-	// complete is whether no record is known to differ and no debug information is damaged.
+	// complete is whether no record is known to differ and no debug information is damaged or of another build.
 	function complete() returns bool
 		for library in libraries 'libraries'
 			match library.reading 'reading'
+				refused or
 				damaged then return false
 				read or
 				none or
@@ -125,7 +177,7 @@ type LayoutReport
 	function libraryLines() returns String
 		var lines = StringArray.create(0)
 		for library in libraries 'libraries'
-			lines.push(library.reading.line(library.name))
+			lines.push(library.line())
 		end 'libraries'
 		return lines.joined(separator: "")
 	end 'libraryLines'
@@ -152,10 +204,12 @@ type LayoutReport
 			held.text(doc, key: "library", value: library.name)
 			held.text(doc, key: "file", value: library.file)
 			held.text(doc, key: "status", value: library.reading.name())
+			if library.apart.count() > 0 then held.text(doc, key: "debugFile", value: library.apart.first().reported)
 			match library.reading 'reading'
 				read(format) then held.text(doc, key: "format", value: format)
-				none then break
+				none then library.addMissing(held, doc: doc)
 				notRead(reason) then held.text(doc, key: "reason", value: reason)
+				refused(reason) then held.text(doc, key: "reason", value: reason)
 				damaged(reason) then held.text(doc, key: "reason", value: reason)
 			end 'reading'
 			var answers = LayoutAnswers.create(0)
@@ -224,14 +278,14 @@ typealias LibraryTypesList = Array with LibraryTypes
 // LayoutCheck reads the debug information of libraries, each file once, as the types that are declared for them are added.
 type LayoutCheck
 	var platform as ast.Target
-	var disk as LibraryDisk
+	var disk as DebugDisk
 	var report as LayoutReport
 	// opened are the types of each library of the report, by its place.
 	var opened as LibraryTypesList
 	var places as table.StringMap with Count
 
 	static function of(platform ast.Target) returns Self
-		return Self{platform: platform.clone(), disk: LibraryDisk.new(), report: LayoutReport.none(), opened: LibraryTypesList.create(0), places: table.StringMap.new()}
+		return Self{platform: platform.clone(), disk: DebugDisk.of(platform), report: LayoutReport.none(), opened: LibraryTypesList.create(0), places: table.StringMap.new()}
 	end 'of'
 
 	// answersFor are those for the types of program, of which findings say in which file each function is, type by type.
@@ -280,30 +334,13 @@ type LayoutCheck
 		end 'known'
 		let place = report.libraries.count()
 		places.insert(path.clone(), value: place)
+		let found = disk.debugOf(HeldPath.make(path.clone(), file: file.clone(), name: name.clone()))
+		report.libraries.push(DebugLibrary.make(name.clone(), file: file.clone(), found: found))
 		var types = LibraryTypes.nothing
-		var reading as DebugReading
-		try 'reading'
-			let read = try self.typesAt(path)
-			reading = readingOf(read.format)
-			if reading.isRead() then types = LibraryTypes.held(cheader.CDebugTypes.of(read, cTarget: cheader.cTargetOf(platform)), run: run.clone())
-		end 'reading' otherwise (fault) 'fault'
-			reading = match fault 'why'
-				damaged gives DebugReading.damaged(fault.describe())
-				unread(reason) gives DebugReading.notRead(reason.clone())
-			end 'why'
-		end 'fault'
+		if found.reading.isRead() then types = LibraryTypes.held(cheader.CDebugTypes.of(found.takenTypes(), cTarget: cheader.cTargetOf(platform)), run: run.clone())
 		opened.push(types)
-		report.libraries.push(DebugLibrary.make(name.clone(), file: file.clone(), reading: reading))
 		return place
 	end 'placeOfFile'
-
-	function typesAt(mutates self, path String) returns objects.DebugTypes throws objects.DebugFault
-		return match self.disk.bytes(path) 'bytes'
-			read(bytes) gives try objects.readDebugTypes(bytes, platform: platform)
-			absent throws objects.DebugFault.unread(objects.noFileThere.clone())
-			unread(reason) throws objects.DebugFault.unread(reason.clone())
-		end 'bytes'
-	end 'typesAt'
 end 'LayoutCheck'
 
 // declaredReport is the report of the library that a type declares by a name.
@@ -313,14 +350,6 @@ function declaredReport(name String, libraries project.CountList, reports Librar
 	end 'libraries'
 	panic("driver: a function is found in {name}, which its type does not declare")
 end 'declaredReport'
-
-function readingOf(format objects.DebugFormat) returns DebugReading
-	return match format 'format'
-		noUnits gives DebugReading.none
-		dwarf(version) gives DebugReading.read("DWARF {version}")
-		codeview gives DebugReading.read("CodeView")
-	end 'format'
-end 'readingOf'
 
 function layoutIn(mutates opened LibraryTypes, here ComparedFunction, declared PlacedName, library Count, name String) returns FunctionLayout
 	return match opened 'opened'

@@ -86,6 +86,13 @@ SUP8="clang -Qunused-arguments --target=x86_64-linux-gnu -c sup8.S"
 $SUP8 -o $E/sup8.o
 $SUP8 -DSUPPLEMENT -o $E/sup8.sup
 
+# functions by another name than their own, in a library that has its debug information and in one whose debug file has it. ld.lld makes
+# one of two functions of the same code.
+$CLANG -gdwarf-5 $SO -fuse-ld=lld -ffunction-sections -Wl,--icf=all -Wl,--version-script=alias.map -Wl,--build-id=sha1 -o $E/alias.so alias.c alias_other.c
+objcopy --only-keep-debug $E/alias.so $E/alias-stripped.so.debug
+objcopy --strip-all $E/alias.so $E/alias-stripped.so
+(cd $E && objcopy --add-gnu-debuglink=alias-stripped.so.debug alias-stripped.so)
+
 # ---- ELF aarch64 (clang and ld.lld; no aarch64 gcc here)
 AC="$CLANG --target=aarch64-linux-gnu -gdwarf-5"
 $AC -fPIC -c shapes.c -o $A/clang-dw5-shapes.o

@@ -1,0 +1,91 @@
+// The debug files that are apart from a library, found beside it: those of tests/support/objects/debug, which are read on every host.
+// The places of a system's debug files are for maxon-bin/driver/debugdisk.maxtest, which gives the disk.
+
+let StrippedFixture = "elf-x64/stripped.so"
+
+let ApartDsym = "libshapes.so.dSYM/Contents/Resources/DWARF/libshapes.so"
+
+let DsymFixture = "macho/dw5.dylib.dSYM/Contents/Resources/DWARF/dw5.dylib"
+
+// stageDebugFile puts a file at a path from the directory of the library of a case.
+function stageDebugFile(checking SafeffiCase, name String, content ByteArray)
+	let path = checking.treeCase.root.join(name)
+	let directory = try path.parent() otherwise panic("the gate could not run — {name} is in no directory")
+	try Directory.createAll(directory) otherwise panic("the gate could not run — the directory of {name} cannot be made")
+	harness.writeStagedBytes(path, content: content)
+end 'stageDebugFile'
+
+// expectApart holds `safeffi check` of a record that is as C has it, over a library with a debug file beside it, to code and to what
+// it says of the debug information.
+function expectApart(name String, fixture String, beside String, debugFixture String, targetFlag String, code Count, said String)
+	let checking = stagedShapes(name, fixture: fixture, functions: ["use_padded(mutates r Padded)"])
+	stageDebugFile(checking, name: beside, content: checkedLibraryBytes("debug/{debugFixture}"))
+	checking.expect(checking.run([librarySpelledBeside(ShapesLibrary)], target: targetFlag), exitCode: code, stdout: "{ShapesLibrary} (../{ShapesLibrary}): 1 of 1 function found\n{said}", stderr: "", what: "`maxon safeffi check` of {name}")
+	checking.discard()
+end 'expectApart'
+
+function readApart(format String) returns String
+	return "layouts read from the debug information of libshapes.so ({format})\nlayouts: 1 agrees\n"
+end 'readApart'
+
+test 'safeffi check reads the debug file that is beside a library'
+	expectApart("debug-link", fixture: StrippedFixture, beside: "stripped.so.debug", debugFixture: "elf-x64/stripped.so.debug", targetFlag: ShapesTargetFlag, code: 0, said: readApart("DWARF 5, in stripped.so.debug"))
+	expectApart("debug-directory", fixture: StrippedFixture, beside: ".debug/stripped.so.debug", debugFixture: "elf-x64/stripped.so.debug", targetFlag: ShapesTargetFlag, code: 0, said: readApart("DWARF 5, in .debug/stripped.so.debug"))
+	expectApart("dwz4", fixture: "elf-x64/dwz4.so", beside: "dwz4.sup", debugFixture: "elf-x64/dwz4.sup", targetFlag: ShapesTargetFlag, code: 0, said: readApart("DWARF 4, with dwz4.sup"))
+	expectApart("dwz5", fixture: "elf-x64/dwz5.so", beside: "dwz5.sup", debugFixture: "elf-x64/dwz5.sup", targetFlag: ShapesTargetFlag, code: 0, said: readApart("DWARF 5, with dwz5.sup"))
+	expectApart("dsym", fixture: "macho/dw5.dylib", beside: ApartDsym, debugFixture: DsymFixture, targetFlag: MachoTargetFlag, code: 0, said: readApart("DWARF 5, in libshapes.so.dSYM"))
+	expectApart("pdb", fixture: "msvc/x64/z7/shapes.dll", beside: "shapes.pdb", debugFixture: "msvc/x64/z7/shapes.pdb", targetFlag: X64WindowsFlag, code: 0, said: readApart("CodeView, in shapes.pdb"))
+end 'safeffi check reads the debug file that is beside a library'
+
+test 'safeffi check refuses the debug file of another build with both identities and exits 1'
+	expectApart("other-dsym", fixture: "macho/dw4.dylib", beside: ApartDsym, debugFixture: DsymFixture, targetFlag: MachoTargetFlag, code: 1, said: "libshapes.so.dSYM is not read: its UUID is 4C4C447D-5555-3144-A1ED-6BF6DFD90351 and that of libshapes.so is 4C4C44D6-5555-3144-A1FF-CD07C9F1E099\n")
+	expectApart("other-pdb", fixture: "msvc/x64/z7/shapes.dll", beside: "shapes.pdb", debugFixture: "msvc/x64/other/shapes.pdb", targetFlag: X64WindowsFlag, code: 1, said: "shapes.pdb is not read: its GUID and age is \{F2758E43-1E70-6569-0A48-F784DF843112\}, 1 and that of libshapes.so is \{5F94B707-ED71-3CFA-E71B-629E91D76051\}, 1\n")
+	expectApart("other-build-id", fixture: StrippedFixture, beside: "stripped.so.debug", debugFixture: "elf-x64/gcc-dw5-shapes.o", targetFlag: ShapesTargetFlag, code: 1, said: "stripped.so.debug is not read: its build id is none and that of libshapes.so is 0d512fbd76d17482bc35ab8148809ff0b6304ac1\n")
+end 'safeffi check refuses the debug file of another build with both identities and exits 1'
+
+test 'safeffi check says damage of a debug file with its name and exits 1'
+	let checking = stagedShapes("damaged-apart", fixture: StrippedFixture, functions: ["use_padded(mutates r Padded)"])
+	let whole = checkedLibraryBytes("debug/elf-x64/stripped.so.debug")
+	stageDebugFile(checking, name: "stripped.so.debug", content: withLongFirstUnit(whole, isDwarf5: true))
+	checking.expect(checking.run([librarySpelledBeside(ShapesLibrary)], target: ShapesTargetFlag), exitCode: 1, stdout: "libshapes.so (../libshapes.so): 1 of 1 function found\nlibshapes.so's debug information in stripped.so.debug is damaged: at offset 4 of .debug_info, past the end of what holds it: a unit\n", stderr: "", what: "`maxon safeffi check` of a damaged debug file")
+	checking.discard()
+end 'safeffi check says damage of a debug file with its name and exits 1'
+
+test 'safeffi check reads the type server of cl /Zi beside the library, and says where it is not'
+	expectStaticShapes("zi.lib", fixture: "msvc/x64/zi/shapes.lib", targetFlag: X64WindowsFlag, format: "CodeView, in compiler.pdb", definedAt: "", source: "C:/fixtures/shapes.c", beside: "compiler.pdb", besideFixture: "msvc/x64/zi/compiler.pdb")
+	let checking = SafeffiCase.staged("{ShapesCaseDirName}-zi-alone", program: shapesProgram("../zi.lib", functions: ["use_padded(mutates r Padded)"]), libraries: StringArray.create(0))
+	checking.stageBeside("zi.lib", content: checkedLibraryBytes("debug/msvc/x64/zi/shapes.lib"))
+	checking.expect(checking.run(StringArray.create(0), target: X64WindowsFlag), exitCode: 0, stdout: "../zi.lib (../zi.lib): 1 of 1 function found\n../zi.lib's debug information is not read: its types are in the type server C:/fixtures/x64/zi/compiler.pdb, which is not there\n", stderr: "", what: "`maxon safeffi check` of a library whose type server is gone")
+	checking.discard()
+end 'safeffi check reads the type server of cl /Zi beside the library, and says where it is not'
+
+test 'safeffi check --json has the path of the debug file, and its status refused where it is of another build'
+	let read = "\"status\":\"read\",\"debugFile\":\"../stripped.so.debug\",\"format\":\"DWARF 5\",\"summary\":\"1 agrees\""
+	let refused = "\"status\":\"refused\",\"debugFile\":\"../stripped.so.debug\",\"reason\":\"its build id is none and that of libshapes.so is 0d512fbd76d17482bc35ab8148809ff0b6304ac1\""
+	for (fixture, code, said) in [("elf-x64/stripped.so.debug", 0 as ExitInt, read), ("elf-x64/gcc-dw5-shapes.o", 1, refused)] 'files'
+		let checking = stagedShapes("json-apart", fixture: StrippedFixture, functions: ["use_padded(mutates r Padded)"])
+		stageDebugFile(checking, name: "stripped.so.debug", content: checkedLibraryBytes("debug/{fixture}"))
+		let ran = checking.run([librarySpelledBeside(ShapesLibrary), JsonOutputFlag], target: ShapesTargetFlag)
+		try Expect.isTrue(ran.status.exitedWith(code), message: "`maxon safeffi check --json` {ran.status.description()}: {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: "\"layouts\":[\{\"library\":\"libshapes.so\",\"file\":\"../libshapes.so\",{said}\}]")
+		checking.discard()
+	end 'files'
+end 'safeffi check --json has the path of the debug file, and its status refused where it is of another build'
+
+// The functions of alias.c, whose debug information has them by other names than those that a program calls.
+test 'safeffi check compares a function by the name that the library exports, whatever its own is'
+	let functions = ["use_alias(mutates r Point)", "use_version(mutates r Point)", "use_folded(mutates r Point)", "use_resolved(mutates r Point)"]
+	var lines = ["type Point", "\texport var x as CInt", "\texport var y as CInt64", "end 'Point'", "", "foreign type Aliases has library \"{ShapesLibrary}\""]
+	for declared in functions 'functions'
+		lines.push("\tforeign function {declared} returns CInt")
+	end 'functions'
+	lines.append(["end 'Aliases'", ""])
+	for (fixture, debugFixture, format) in [("elf-x64/alias.so", "", "DWARF 5"), ("elf-x64/alias-stripped.so", "elf-x64/alias-stripped.so.debug", "DWARF 5, in alias-stripped.so.debug")] 'libraries'
+		let checking = SafeffiCase.staged("{ShapesCaseDirName}-aliases", program: safeffiProgram(lines.clone()), libraries: StringArray.create(0))
+		checking.stageBeside(ShapesLibrary, content: checkedLibraryBytes("debug/{fixture}"))
+		if not debugFixture.isEmpty() then checking.stageBeside("alias-stripped.so.debug", content: checkedLibraryBytes("debug/{debugFixture}"))
+		let undecided = "window.maxon:9:2: 'use_folded' is not decided by the debug information of libshapes.so: it is defined 2 times (alias.c:20, alias.c:21), and what it passes is not the same in each\n"
+		checking.expect(checking.run([librarySpelledBeside(ShapesLibrary)], target: ShapesTargetFlag), exitCode: 0, stdout: "libshapes.so (../libshapes.so): 4 of 4 functions found\nlayouts read from the debug information of libshapes.so ({format})\n{undecided}window.maxon:10:2: 'use_resolved' is in no debug information of libshapes.so\nlayouts: 2 agree; 1 not decided; 1 in no debug information\n", stderr: "", what: "`maxon safeffi check` of aliases")
+		checking.discard()
+	end 'libraries'
+end 'safeffi check compares a function by the name that the library exports, whatever its own is'

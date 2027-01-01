@@ -1,0 +1,316 @@
+// Where debug files are looked for and which is taken, on a disk that the test gives: the libraries of tests/support/objects/debug, and
+// for the debug files of a system a directory of that disk.
+
+let strippedLibrary = "elf-x64/stripped.so"
+
+let strippedDebug = "elf-x64/stripped.so.debug"
+
+let strippedId = "0d512fbd76d17482bc35ab8148809ff0b6304ac1"
+
+// gcc-dw4.so stands for the debug file of another build.
+let otherDebug = "elf-x64/gcc-dw4.so"
+
+let dsymName = "dw5.dylib.dSYM/Contents/Resources/DWARF/dw5.dylib"
+
+let dsymBytes = "macho/dw5.dylib.dSYM/Contents/Resources/DWARF/dw5.dylib"
+
+function debugBytes(name String) returns ByteArray
+	return fileBytes("{checkedLibraries}/debug/{name}")
+end 'debugBytes'
+
+// system is the directory of the system's debug files on the disk of a test.
+function system() returns String
+	return stagedPath("system", name: "debug")
+end 'system'
+
+// withBytesAt is a file with bytes written some way into the first place of those sought.
+function withBytesAt(file ByteArray, sought ByteArray, into Count, written ByteArray) returns ByteArray
+	var bytes = file.clone()
+	let last = try bytes.count() - sought.count() otherwise panic("the file is shorter than what is sought in it")
+	for at in 0 upto last 'places'
+		if (try bytes.slice(at, endIndex: at + sought.count()) otherwise panic("a byte past the file")).toArray() != sought then continue 'places'
+		target.copyInto(bytes, at: target.sum(at, b: into), src: written)
+		return bytes
+	end 'places'
+	panic("the file does not hold what is sought in it")
+end 'withBytesAt'
+
+// StagedDebug is a library in the directory `lib` of a staged disk, and the files that are put on it.
+type StagedDebug
+	var disk as StagedDisk
+	var name as String
+
+	// of is the library called name, of the bytes of a fixture.
+	static function of(name String, fixture String) returns Self
+		var made = Self{disk: StagedDisk.make(), name: name.clone()}
+		made.put(made.beside(name), fixture: fixture)
+		return made
+	end 'of'
+
+	function beside(file String) returns String
+		return stagedPath("lib", name: file)
+	end 'beside'
+
+	function put(mutates self, path String, fixture String)
+		self.putBytes(path, bytes: debugBytes(fixture))
+	end 'put'
+
+	function putBytes(mutates self, path String, bytes ByteArray)
+		disk.place(path, physicalName: path, bytes: bytes)
+	end 'putBytes'
+
+	// putBeside puts a fixture at a path from the library's directory.
+	function putBeside(mutates self, file String, fixture String)
+		self.put(self.beside(file), fixture: fixture)
+	end 'putBeside'
+
+	// said is debugSaidOf of the library.
+	function said(platform ast.Target, systemRoot String = system()) returns String
+		return debugSaidOf(disk, path: self.beside(name), platform: platform, systemRoot: systemRoot)
+	end 'said'
+end 'StagedDebug'
+
+// stagedMost is the longest debug file that the disk of a test has read.
+let stagedMost = 1000000 as Count
+
+// debugSaidOf is the line of the report on the library at a path and, after ` | `, the path of the debug file in the document, each without
+// the directories.
+function debugSaidOf(disk StagedDisk, path String, platform ast.Target, systemRoot String = system()) returns String
+	let name = ast.lastComponent(path).clone()
+	var debug = DebugDisk.on(LibraryDisk.on(disk.clone()), platform: platform, host: hostTarget(), systemRoot: systemRoot, most: stagedMost)
+	let found = debug.debugOf(HeldPath.make(path.clone(), file: "../{name}", name: name.clone()))
+	let library = DebugLibrary.make(name.clone(), file: "../{name}", found: found)
+	let at = "-" if library.apart.count() == 0 else library.apart.first().reported.clone()
+	return "{library.line().trimEnd()} | {at}".replace(system(), with: "<system>").replace(project.parentDir(path), with: "<lib>").replace("\\", with: "/")
+end 'debugSaidOf'
+
+function expectSaid(staged StagedDebug, platform ast.Target, said String, label String)
+	table.assertEqStr(staged.said(platform), expected: said, label: label)
+end 'expectSaid'
+
+let noneSaid = "has no debug information: no layout is compared | -"
+
+test 'a stripped ELF library takes the file of its build id, wherever it is looked for'
+	let linux = ast.Target.linuxX64()
+	let byId = pathIn(system(), name: ".build-id/0d/512fbd76d17482bc35ab8148809ff0b6304ac1.debug")
+	var bare = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	expectSaid(bare, platform: linux, said: "lib.so {noneSaid}", label: "no debug file")
+	bare.put(byId, fixture: strippedDebug)
+	expectSaid(bare, platform: linux, said: "layouts read from the debug information of lib.so (DWARF 5, in <system>/.build-id/0d/512fbd76d17482bc35ab8148809ff0b6304ac1.debug) | <system>/.build-id/0d/512fbd76d17482bc35ab8148809ff0b6304ac1.debug", label: "by build id")
+	table.assertEqStr(bare.said(linux, systemRoot: ""), expected: "lib.so {noneSaid}", label: "a host without a directory of debug files")
+	for name in ["stripped.so.debug", ".debug/stripped.so.debug"] 'places'
+		var linked = StagedDebug.of("lib.so", fixture: strippedLibrary)
+		linked.putBeside(name, fixture: strippedDebug)
+		expectSaid(linked, platform: linux, said: "layouts read from the debug information of lib.so (DWARF 5, in {name}) | ../{name}", label: name)
+	end 'places'
+	var packaged = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	let directory = packaged.beside("stripped.so.debug")
+	let below = directory.sliceBytes(FilePath.rootLengthOf(directory) as Count, endPos: directory.byteLength()).clone()
+	packaged.put(pathIn(system(), name: below), fixture: strippedDebug)
+	let packagedSaid = packaged.said(linux)
+	mustHold(packagedSaid.startsWith("layouts read from the debug information of lib.so (DWARF 5, in <system>") and packagedSaid.endsWith("/stripped.so.debug"), what: packagedSaid)
+end 'a stripped ELF library takes the file of its build id, wherever it is looked for'
+
+test 'a debug file of another build is refused with both identities, and ends no search'
+	let linux = ast.Target.linuxX64()
+	var staged = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	staged.putBeside("stripped.so.debug", fixture: otherDebug)
+	let said = staged.said(linux)
+	mustHold(said.startsWith("stripped.so.debug is not read: its build id is ") and said.endsWith(" and that of lib.so is {strippedId} | ../stripped.so.debug"), what: said)
+	staged.putBeside(".debug/stripped.so.debug", fixture: strippedDebug)
+	expectSaid(staged, platform: linux, said: "layouts read from the debug information of lib.so (DWARF 5, in .debug/stripped.so.debug) | ../.debug/stripped.so.debug", label: "the right one at a later place")
+end 'a debug file of another build is refused with both identities, and ends no search'
+
+test 'a library that is a link has its debug files beside the file that the link leads to, too'
+	var staged = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	let real = stagedPath("real", name: "lib.so.1")
+	staged.put(real, fixture: strippedLibrary)
+	staged.disk.placeLink(staged.beside("lib.so"), target: real)
+	staged.put(stagedPath("real", name: "stripped.so.debug"), fixture: strippedDebug)
+	let said = staged.said(ast.Target.linuxX64())
+	mustHold(said.startsWith("layouts read from the debug information of lib.so (DWARF 5, in ") and said.endsWith("staged-real/stripped.so.debug"), what: said)
+end 'a library that is a link has its debug files beside the file that the link leads to, too'
+
+test 'a library whose entries dwz moved takes them from the supplementary file that it names'
+	let linux = ast.Target.linuxX64()
+	for (version, identity, names) in [("4", "build id", "its build id is "), ("5", ".debug_sup checksum", "its .debug_sup checksum is ")] 'versions'
+		let library = "dwz{version}.so"
+		let supplement = "dwz{version}.sup"
+		var staged = StagedDebug.of(library, fixture: "elf-x64/{library}")
+		expectSaid(staged, platform: linux, said: "{library}'s debug information is not read: its types are in the supplementary file '{supplement}', which is not there | -", label: "no supplement, {identity}")
+		staged.putBeside(supplement, fixture: "elf-x64/{supplement}")
+		expectSaid(staged, platform: linux, said: "layouts read from the debug information of {library} (DWARF {version}, with {supplement}) | -", label: supplement)
+		staged.putBeside(supplement, fixture: otherDebug)
+		let said = staged.said(linux)
+		mustHold(said.startsWith("{supplement} is not read: {names}") and said.contains(" and the one that {library} names is ") and said.endsWith(" | ../{supplement}"), what: said)
+	end 'versions'
+end 'a library whose entries dwz moved takes them from the supplementary file that it names'
+
+// withoutEntries is an ELF file whose entries of DWARF have a name that no reader takes, as of a stripped library.
+function withoutEntries(file ByteArray) returns ByteArray
+	return withBytesAt(file, sought: ".debug_info\0".toByteArray(), into: 1, written: "x".toByteArray())
+end 'withoutEntries'
+
+test 'a debug file takes its supplementary file from its own directory'
+	let linux = ast.Target.linuxX64()
+	let whole = debugBytes("elf-x64/dwz4.so")
+	var id = ""
+	match (try (try objects.separateFilesOf(whole, platform: linux) otherwise panic("the library says no debug file")).get(0) otherwise panic("the library has no build id")).place 'place'
+		elfDebugFile(buildId, _) then id = buildId.clone()
+		dsym or
+		pdb or
+		supplement then panic("an ELF library says another debug file")
+	end 'place'
+	let directory = pathIn(system(), name: ".build-id/{id.sliceBytes(0, endPos: 2)}")
+	let file = "{id.sliceBytes(2, endPos: id.byteLength())}.debug"
+	let shown = "<system>/.build-id/{id.sliceBytes(0, endPos: 2)}/{file}"
+	var staged = StagedDebug.of("lib.so", fixture: otherDebug)
+	staged.putBytes(staged.beside("lib.so"), bytes: withoutEntries(whole))
+	staged.put(pathIn(directory, name: file), fixture: "elf-x64/dwz4.so")
+	expectSaid(staged, platform: linux, said: "lib.so's debug information in {shown} is not read: its types are in the supplementary file 'dwz4.sup', which is not there | {shown}", label: "no supplement")
+	staged.put(pathIn(directory, name: "dwz4.sup"), fixture: "elf-x64/dwz4.sup")
+	expectSaid(staged, platform: linux, said: "layouts read from the debug information of lib.so (DWARF 4, in {shown}, with dwz4.sup) | {shown}", label: "both")
+end 'a debug file takes its supplementary file from its own directory'
+
+test 'damage of a file that was found is said with its name, and yields to the right one at a later place'
+	let linux = ast.Target.linuxX64()
+	let whole = debugBytes(strippedDebug)
+	var staged = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	let cut = (try whole.slice(0, endIndex: whole.count() / 2) otherwise panic("half a file")).toArray()
+	staged.putBytes(staged.beside("stripped.so.debug"), bytes: cut)
+	let said = staged.said(linux)
+	mustHold(said.startsWith("lib.so's debug information in stripped.so.debug is damaged: at offset ") and said.endsWith(" | ../stripped.so.debug"), what: said)
+	staged.putBeside(".debug/stripped.so.debug", fixture: strippedDebug)
+	expectSaid(staged, platform: linux, said: "layouts read from the debug information of lib.so (DWARF 5, in .debug/stripped.so.debug) | ../.debug/stripped.so.debug", label: "a whole one")
+	var moved = StagedDebug.of("dwz4.so", fixture: "elf-x64/dwz4.so")
+	moved.putBytes(moved.beside("dwz4.sup"), bytes: cut)
+	let supplementSaid = moved.said(linux)
+	mustHold(supplementSaid.startsWith("dwz4.so's debug information in dwz4.sup is damaged: at offset "), what: supplementSaid)
+	var linked = StagedDebug.of("a.dll", fixture: "msvc/x64/z7/shapes.dll")
+	let pdb = debugBytes("msvc/x64/z7/shapes.pdb")
+	linked.putBytes(linked.beside("shapes.pdb"), bytes: (try pdb.slice(0, endIndex: pdb.count() / 2) otherwise panic("half a file")).toArray())
+	let pdbSaid = linked.said(ast.Target.windowsX64())
+	mustHold(pdbSaid.startsWith("a.dll's debug information in shapes.pdb is damaged: at offset 40 of the first block of the PDB"), what: pdbSaid)
+end 'damage of a file that was found is said with its name, and yields to the right one at a later place'
+
+test 'a dylib takes the dSYM beside it, by its UUID'
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	var staged = StagedDebug.of("dw5.dylib", fixture: "macho/dw5.dylib")
+	expectSaid(staged, platform: macos, said: "dw5.dylib's debug information is not read: its debug map names object files; make a dSYM beside it with `dsymutil dw5.dylib` | -", label: "no dSYM")
+	staged.putBeside(dsymName, fixture: dsymBytes)
+	expectSaid(staged, platform: macos, said: "layouts read from the debug information of dw5.dylib (DWARF 5, in dw5.dylib.dSYM) | ../{dsymName}", label: "its dSYM")
+	var other = StagedDebug.of("dw5.dylib", fixture: "macho/dw4.dylib")
+	other.putBeside(dsymName, fixture: dsymBytes)
+	expectSaid(other, platform: macos, said: "dw5.dylib.dSYM is not read: its UUID is 4C4C447D-5555-3144-A1ED-6BF6DFD90351 and that of dw5.dylib is 4C4C44D6-5555-3144-A1FF-CD07C9F1E099 | ../{dsymName}", label: "another build's dSYM")
+end 'a dylib takes the dSYM beside it, by its UUID'
+
+test 'a DLL takes the PDB of its GUID and age beside it'
+	let windows = ast.Target.windowsX64()
+	var staged = StagedDebug.of("a.dll", fixture: "msvc/x64/z7/shapes.dll")
+	expectSaid(staged, platform: windows, said: "a.dll has no debug information: its PDB shapes.pdb is not there, and no layout is compared | -", label: "no PDB")
+	staged.putBeside("shapes.pdb", fixture: "msvc/x64/z7/shapes.pdb")
+	expectSaid(staged, platform: windows, said: "layouts read from the debug information of a.dll (CodeView, in shapes.pdb) | ../shapes.pdb", label: "its PDB")
+	staged.putBeside("shapes.pdb", fixture: "msvc/x64/other/shapes.pdb")
+	expectSaid(staged, platform: windows, said: "shapes.pdb is not read: its GUID and age is \{F2758E43-1E70-6569-0A48-F784DF843112\}, 1 and that of a.dll is \{5F94B707-ED71-3CFA-E71B-629E91D76051\}, 1 | ../shapes.pdb", label: "another build's PDB")
+end 'a DLL takes the PDB of its GUID and age beside it'
+
+test 'the objects of cl /Zi take their types from the PDB beside the library, whose GUID alone decides'
+	let windows = ast.Target.windowsX64()
+	var staged = StagedDebug.of("a.lib", fixture: "msvc/x64/zi/shapes.lib")
+	expectSaid(staged, platform: windows, said: "a.lib's debug information is not read: its types are in the type server C:/fixtures/x64/zi/compiler.pdb, which is not there | -", label: "no PDB")
+	staged.putBeside("compiler.pdb", fixture: "msvc/x64/zi/compiler.pdb")
+	expectSaid(staged, platform: windows, said: "layouts read from the debug information of a.lib (CodeView, in compiler.pdb) | ../compiler.pdb", label: "its PDB, of a later age")
+	staged.putBeside("compiler.pdb", fixture: "msvc/x64/z7/shapes.pdb")
+	expectSaid(staged, platform: windows, said: "compiler.pdb is not read: its GUID is \{5F94B707-ED71-3CFA-E71B-629E91D76051\} and the one that a.lib names is \{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF\} | ../compiler.pdb", label: "another PDB")
+end 'the objects of cl /Zi take their types from the PDB beside the library, whose GUID alone decides'
+
+test 'a path that a file names is followed on the drives of the host alone'
+	let linux = ast.Target.linuxX64()
+	let windows = ast.Target.windowsX64()
+	for (path, host, holds) in [("C:\\out\\a.pdb", windows.clone(), true), ("c:/out/a.pdb", windows.clone(), true), ("\\\\server\\share\\a.pdb", windows.clone(), false), ("//server/share/a.pdb", windows.clone(), false), ("\\\\?\\UNC\\server\\share\\a.pdb", windows.clone(), false), ("C:a.pdb", windows.clone(), false), ("a.pdb", windows.clone(), false), ("/usr/lib/debug/.dwz/a", windows.clone(), false), ("/usr/lib/debug/.dwz/a", linux.clone(), true), ("C:\\out\\a.pdb", linux.clone(), false), ("", linux.clone(), false)] 'paths'
+		mustHold(isOnThisMachine(path, host: host) == holds, what: "{path} on {host.name()}")
+	end 'paths'
+	for (path, name) in [("C:\\out\\a.pdb", "a.pdb"), ("../x/b.debug", "b.debug"), ("c", "c"), ("x/..", ""), ("x/", "")] 'names'
+		table.assertEqStr(lastNameOf(path), expected: name, label: path)
+	end 'names'
+end 'a path that a file names is followed on the drives of the host alone'
+
+// The library of Yocto: a link to the file of its version, whose .gnu_debuglink is that file's own name, and its debug file in .debug/.
+test 'a file that belongs but holds no debug information is passed over, be it the library itself or a copy'
+	let linux = ast.Target.linuxX64()
+	let real = "stripped.so.debug"
+	for named in [strippedLibraryBytes(), withoutBuildIdNote(strippedLibraryBytes())] 'libraries'
+		var staged = StagedDebug.of("lib.so", fixture: strippedLibrary)
+		staged.putBytes(staged.beside(real), bytes: named)
+		staged.disk.placeLink(staged.beside("lib.so"), target: staged.beside(real))
+		expectSaid(staged, platform: linux, said: "lib.so {noneSaid}", label: "the library alone")
+		staged.putBeside(".debug/{real}", fixture: strippedDebug)
+		expectSaid(staged, platform: linux, said: "layouts read from the debug information of lib.so (DWARF 5, in .debug/{real}) | ../.debug/{real}", label: "its debug file")
+	end 'libraries'
+	var copied = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	copied.putBeside(real, fixture: strippedLibrary)
+	expectSaid(copied, platform: linux, said: "lib.so {noneSaid}", label: "a stripped copy alone")
+	copied.putBeside(".debug/{real}", fixture: strippedDebug)
+	expectSaid(copied, platform: linux, said: "layouts read from the debug information of lib.so (DWARF 5, in .debug/{real}) | ../.debug/{real}", label: "a stripped copy first")
+end 'a file that belongs but holds no debug information is passed over, be it the library itself or a copy'
+
+function strippedLibraryBytes() returns ByteArray
+	return debugBytes(strippedLibrary)
+end 'strippedLibraryBytes'
+
+// withoutBuildIdNote is a library whose build id is a note of another type.
+function withoutBuildIdNote(library ByteArray) returns ByteArray
+	return withBytesAt(library, sought: [4 as Byte, 0, 0, 0, 20, 0, 0, 0, 3, 0, 0, 0, 'G', 'N', 'U', 0], into: 8, written: [0 as Byte])
+end 'withoutBuildIdNote'
+
+test 'a file that a library names is known by its first bytes and its size before it is read whole'
+	for (platform, library, name, kind) in [(ast.Target.linuxX64(), strippedLibrary, "stripped.so.debug", "an ELF file"), (ast.Target.linuxX64(), "elf-x64/dwz4.so", "dwz4.sup", "an ELF file"), (ast.Target.windowsX64(), "msvc/x64/z7/shapes.dll", "shapes.pdb", "a PDB"), (ast.Target.windowsX64(), "msvc/x64/zi/shapes.lib", "compiler.pdb", "a PDB"), (ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), "macho/dw5.dylib", "lib.so.dSYM/Contents/Resources/DWARF/lib.so", "a Mach-O file")] 'files'
+		let shown = name.replace("/Contents/Resources/DWARF/lib.so", with: "")
+		var staged = StagedDebug.of("lib.so", fixture: library)
+		// Of these files nothing but the first bytes may be asked for.
+		staged.disk.placeVast(staged.beside(name), start: "zeros of a disk".toByteArray(), size: 12884901888)
+		expectSaid(staged, platform: platform, said: "lib.so's debug information in {shown} is not read: it is not {kind} | ../{name}", label: "{name} of another kind")
+	end 'files'
+	var vast = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	vast.disk.placeVast(vast.beside("stripped.so.debug"), start: debugBytes(strippedDebug), size: 12884901888)
+	expectSaid(vast, platform: ast.Target.linuxX64(), said: "lib.so's debug information in stripped.so.debug is not read: it has 12884901888 bytes, more than the 1000000 that Maxon reads of such a file on this machine | ../stripped.so.debug", label: "a size past the bound")
+	vast.putBeside(".debug/stripped.so.debug", fixture: strippedDebug)
+	expectSaid(vast, platform: ast.Target.linuxX64(), said: "layouts read from the debug information of lib.so (DWARF 5, in .debug/stripped.so.debug) | ../.debug/stripped.so.debug", label: "a right one at a later place")
+end 'a file that a library names is known by its first bytes and its size before it is read whole'
+
+test 'an eighth of the free memory bounds such a file, and 4 GiB where the system does not say it'
+	Expect.equal(mostDebugBytesBy("MemTotal:       16473216 kB\nMemFree:         6887568 kB\nMemAvailable:   16000000 kB\n"), expected: 2048000000)
+	for unsaid in ["", "MemTotal: 5 kB\n", "MemAvailable: many kB\n", "MemAvailable: 99999999999999999999 kB\n", "MemAvailable:\n"] 'texts'
+		Expect.equal(mostDebugBytesBy(unsaid), expected: 4294967296, message: unsaid)
+	end 'texts'
+end 'an eighth of the free memory bounds such a file, and 4 GiB where the system does not say it'
+
+// withLinkName is a library whose .gnu_debuglink has another name of the same length.
+function withLinkName(library ByteArray, name String) returns ByteArray
+	let old = "stripped.so.debug"
+	if name.byteLength() != old.byteLength() then panic("{name} is of another length")
+	return withBytesAt(library, sought: old.toByteArray(), into: 0, written: name.toByteArray())
+end 'withLinkName'
+
+test 'a name that a library gives its debug file can write no line of the report'
+	let name = "a\n\x1b[31mlib: agree"
+	var staged = StagedDebug.of("lib.so", fixture: strippedLibrary)
+	staged.putBytes(staged.beside("lib.so"), bytes: withLinkName(strippedLibraryBytes(), name: name))
+	staged.put(staged.beside(name), fixture: otherDebug)
+	let said = staged.said(ast.Target.linuxX64())
+	mustHold(said.startsWith("a??[31mlib: agree is not read: its build id is "), what: said)
+	staged.put(staged.beside(name), fixture: strippedDebug)
+	mustHold(staged.said(ast.Target.linuxX64()).startsWith("layouts read from the debug information of lib.so (DWARF 5, in a??[31mlib: agree)"), what: staged.said(ast.Target.linuxX64()))
+end 'a name that a library gives its debug file can write no line of the report'
+
+test 'a library of a merged /usr has its debug files under the directory without it, too'
+	let linux = ast.Target.linuxX64()
+	let named = "/usr/lib/t/lib.so"
+	var disk = StagedDisk.make()
+	disk.place(named, physicalName: named, bytes: withoutBuildIdNote(strippedLibraryBytes()))
+	let debugAt = pathIn(system(), name: "lib/t/stripped.so.debug")
+	disk.place(debugAt, physicalName: debugAt, bytes: debugBytes(strippedDebug))
+	table.assertEqStr(debugSaidOf(disk, path: named, platform: linux), expected: "lib.so {noneSaid}", label: "/lib of its own")
+	disk.place("/lib/t/lib.so", physicalName: named, bytes: withoutBuildIdNote(strippedLibraryBytes()))
+	table.assertEqStr(debugSaidOf(disk, path: named, platform: linux), expected: "layouts read from the debug information of lib.so (DWARF 5, in <system>/lib/t/stripped.so.debug) | <system>/lib/t/stripped.so.debug", label: "/lib that is /usr/lib")
+end 'a library of a merged /usr has its debug files under the directory without it, too'

@@ -13,7 +13,8 @@ end 'safeffi check names the nearest of each function that the library does not 
 		let checking = SafeffiCase.staged("{NearestCaseDirName}-user32", program: program, libraries: StringArray.create(0))
 		let systemRoot = try Process.environmentVariable("SystemRoot") otherwise panic("the gate could not run — SystemRoot is not set")
 		let found = FilePath.toSlash("{systemRoot}/System32/user32.dll")
-		checking.expect(checking.run(StringArray.create(0)), exitCode: 1, stdout: "window.maxon:4:2: user32.dll has no 'MessageBox'; it has 'MessageBoxA', 'MessageBoxW'\nuser32.dll ({found}): 3 of 4 functions found\n1 missing\n{noLayouts(["user32.dll"])}", stderr: "", what: "`maxon safeffi check` of MessageBox")
+		let ran = checking.run(StringArray.create(0))
+		checking.expect(ran, exitCode: 1, stdout: "window.maxon:4:2: user32.dll has no 'MessageBox'; it has 'MessageBoxA', 'MessageBoxW'\nuser32.dll ({found}): 3 of 4 functions found\n1 missing\n{withoutSystemPdb(ran.stdout, library: "user32.dll")}", stderr: "", what: "`maxon safeffi check` of MessageBox")
 		checking.discard()
 	end 'safeffi check of user32 names MessageBoxA and MessageBoxW for MessageBox'
 #endif
@@ -24,7 +25,7 @@ end 'safeffi check names the nearest of each function that the library does not 
 		let checking = SafeffiCase.staged("{NearestCaseDirName}-libm", program: program, libraries: StringArray.create(0))
 		let ran = checking.run(StringArray.create(0), target: "--target={harness.hostTarget()}")
 		// The directory of the library is the distribution's.
-		let parts = ran.stdout.split("libm.so.6 (")
+		let parts = ran.stdout.split("\nlibm.so.6 (")
 		if parts.count() != 2 then panic("no line names the file of libm: {ran.stdout}{ran.stderr}")
 		let found = parts.get(1).split(")").get(0).clone()
 		if not found.startsWith("/") or not found.endsWith("/libm.so.6") then panic("libm was read from {found}")
@@ -39,7 +40,12 @@ end 'safeffi check names the nearest of each function that the library does not 
 			if line.startsWith("  needs ") and line.contains(" (/") then needed.push("{line}\n")
 		end 'lines'
 		if needed.isEmpty() then panic("no library that libm needs is read: {ran.stdout}{ran.stderr}")
-		checking.expect(ran, exitCode: 1, stdout: "{report}{needed.joined(separator: "")}1 missing\n{noLayouts(["libm.so.6"])}", stderr: "", what: "`maxon safeffi check` of libm")
+		// The debug file of the library is in a package of its own, which a host may have.
+		var layouts = noLayouts(["libm.so.6"])
+		for line in lines 'layouts'
+			if line.startsWith("layouts read from the debug information of libm.so.6 (DWARF ") and line.contains(", in /usr/lib/debug/") then layouts = "{line}\n"
+		end 'layouts'
+		checking.expect(ran, exitCode: 1, stdout: "{report}{needed.joined(separator: "")}1 missing\n{layouts}", stderr: "", what: "`maxon safeffi check` of libm")
 		checking.discard()
 	end 'safeffi check of the system libm finds cos and names it for cosz'
 #endif

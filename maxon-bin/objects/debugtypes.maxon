@@ -289,6 +289,25 @@ type DebugNameIndex
 	end 'named'
 end 'DebugNameIndex'
 
+// DebugNameEntries are the names and the entries that an index is made of.
+type DebugNameEntries
+	var names as Array with Count
+	var listed as Array with Count
+
+	static function none() returns Self
+		return Self{names: Array.create(0), listed: Array.create(0)}
+	end 'none'
+
+	function add(mutates self, name DebugNameID, at Count)
+		names.push(name as Count)
+		listed.push(at)
+	end 'add'
+
+	function indexed() returns DebugNameIndex
+		return DebugNameIndex.of(names, listed: listed)
+	end 'indexed'
+end 'DebugNameEntries'
+
 // appendedAt adds an item to a list and is its place.
 function appendedAt(mutates list Array with T, consumes item T) uses T returns Count
 	list.push(item)
@@ -341,7 +360,7 @@ export type DebugTypes
 	var recordsByName as DebugNameIndex
 	var enumsByName as DebugNameIndex
 
-	static function empty() returns DebugTypes
+	export static function empty() returns DebugTypes
 		var made = DebugTypes{format: DebugFormat.noUnits, names: DebugTexts.empty(), files: DebugTexts.empty(), types: DebugTypeList.create(0), records: DebugRecords.create(0), fields: DebugFields.create(0), enums: DebugEnums.create(0), typedefs: DebugTypedefs.create(0), signatures: DebugSignatures.create(0), parameters: DebugParameters.create(0), functions: DebugFunctions.create(0), units: DebugUnits.create(0), functionsByName: DebugNameIndex.empty(), recordsByName: DebugNameIndex.empty(), enumsByName: DebugNameIndex.empty()}
 		made.types.push(DebugType.void)
 		_ = made.nameId("")
@@ -483,23 +502,23 @@ export type DebugTypes
 
 	// index builds the lookups by name, of what is in the tables now.
 	function index(mutates self)
-		var keys = Array.create(0) as Array with Count
-		var listed = Array.create(0) as Array with Count
-		for (at, held) in functions.enumerated() 'functions'
-			keys.push(held.name as Count)
-			listed.push(at as Count)
-		end 'functions'
-		functionsByName = DebugNameIndex.of(keys, listed: listed)
+		self.indexFunctions(DebugNameEntries.none())
 		self.indexRecords()
-		keys.clear()
-		listed.clear()
+		var entries = DebugNameEntries.none()
 		for (at, held) in enums.enumerated() 'enums'
-			if not held.isDefinition or held.isLocal or held.name == debugNoName then continue 'enums'
-			keys.push(held.name as Count)
-			listed.push(at as Count)
+			if held.isDefinition and not held.isLocal and held.name != debugNoName then entries.add(held.name, at: at as Count)
 		end 'enums'
-		enumsByName = DebugNameIndex.of(keys, listed: listed)
+		enumsByName = entries.indexed()
 	end 'index'
+
+	// indexFunctions files each function under its name, and under those of other, which has more names of functions.
+	function indexFunctions(mutates self, consumes other DebugNameEntries)
+		var entries = other
+		for (at, held) in functions.enumerated() 'functions'
+			entries.add(held.name, at: at as Count)
+		end 'functions'
+		functionsByName = entries.indexed()
+	end 'indexFunctions'
 
 	// indexRecords files each definition under its tag, and one without a tag under the first typedef that names it.
 	function indexRecords(mutates self)
@@ -508,8 +527,7 @@ export type DebugTypes
 			let record = try self.recordBehindQualifiers(held.to) otherwise continue 'typedefs'
 			if not aliases.has(record as Count) then aliases.insert(record as Count, value: held.name)
 		end 'typedefs'
-		var keys = Array.create(0) as Array with Count
-		var listed = Array.create(0) as Array with Count
+		var entries = DebugNameEntries.none()
 		for (at, held) in records.enumerated() 'records'
 			if not held.isDefinition or held.isLocal then continue 'records'
 			var name = held.name
@@ -517,10 +535,9 @@ export type DebugTypes
 				let slot = try aliases.find(at as Count) otherwise continue 'records'
 				name = aliases.valueAt(slot)
 			end 'unnamed'
-			keys.push(name as Count)
-			listed.push(at as Count)
+			entries.add(name, at: at as Count)
 		end 'records'
-		recordsByName = DebugNameIndex.of(keys, listed: listed)
+		recordsByName = entries.indexed()
 	end 'indexRecords'
 
 	function recordBehindQualifiers(id DebugTypeID) returns DebugRecordID throws Miss
@@ -544,15 +561,13 @@ export type DebugTypes
 
 	// keepTaken leaves each name the definitions in the member of an archive that a link takes it from.
 	function keepTaken(mutates self, archive ObjectArchive)
-		var keys = Array.create(0) as Array with Count
-		var listed = Array.create(0) as Array with Count
+		var entries = DebugNameEntries.none()
 		for (at, held) in functions.enumerated() 'functions'
 			let member = try archive.definerOf(self.nameText(held.name)) otherwise self.unitAt(held.unit).member
 			if self.unitAt(held.unit).member != member then continue 'functions'
-			keys.push(held.name as Count)
-			listed.push(at as Count)
+			entries.add(held.name, at: at as Count)
 		end 'functions'
-		functionsByName = DebugNameIndex.of(keys, listed: listed)
+		functionsByName = entries.indexed()
 	end 'keepTaken'
 
 	// functionsNamed are the definitions of a function, several where several units define one name.

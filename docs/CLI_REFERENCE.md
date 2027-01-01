@@ -867,7 +867,7 @@ that is not there, cannot be read to its end or declares nothing that is compare
 the entries of a project file are taken it is 1 for their E3937, E3938 and E3939 too. A function of an entry that may come
 from a library that the entry's one needs, and a declaration that the header does not decide, are then warnings, as in
 `maxon check`, and fail nothing. A record that [differs](#comparing-with-debug-information) from the debug information of
-its library, and debug information that is damaged, make it 1 as well.
+its library, and debug information that is damaged or of another build, make it 1 as well.
 
 #### Comparing with C Headers
 
@@ -1010,8 +1010,8 @@ names. Each function that a condition is about has it in its `conditions`; where
 #### Comparing with Debug Information
 
 A header says what C's author wrote; the debug information of a library says what its compiler made of it. `safeffi check`
-compares each record that a function of the program passes with the debug information in the library's own file, with a header
-or without one. It prints, after what it says of the headers, a line for each library read, a line for each finding, and a count:
+compares each record that a function of the program passes with the debug information in the library's own file, or in the file
+that holds it [apart](#debug-files-apart-from-a-library), with a header or without one. It prints, after what it says of the headers, a line for each library read, a line for each finding, and a count:
 
 ```text
 layouts read from the debug information of libshapes.so (DWARF 5)
@@ -1038,27 +1038,66 @@ through a function that C calls, is not compared, and neither is a record that i
 units give two layouts is the defining unit's. A record that this unit only declares is found by its tag, or by its typedef where it
 has none, among the library's definitions: where they have one layout it is that one, and where they have several the function is not
 decided, and the line names the places. In a static library the function is that of the member that a link takes it from. A name of
-Maxon's is never compared with C's.
+Maxon's is never compared with C's. Where an ELF library exports a function by a name that its debug information has not, as glibc
+does `asctime`, the function is the one whose symbol has the same value; where the linker made several of the same code one, and they
+pass different records, it is not decided.
 
 **Alignment** is said by debug information only where the source asks for one. Otherwise it is the greatest of the fields' own, where each
 field stands at a multiple of its own. A record of which that is not so is packed, and one with more room than its fields need has an
 alignment that the source asked for, or bit fields with no name: neither has a known alignment, and neither is decided where a call
 passes it by value. A `#pragma pack`, or an `__declspec(align)` in CodeView, that moves no field cannot be seen.
 
-What is read is the DWARF, 2 to 5, of ELF files, its zlib compression included, and of the objects and static libraries of Mach-O,
-and the CodeView of the objects in a static library of COFF, as `cl /Z7` and Clang write it. A library that holds none gets the line
-`<library> has no debug information: no layout is compared`. That is so of every DLL of MSVC, whose debug information is in its PDB. A
-form that is not read gets `<library>'s debug information is not read: <why>`: compression with zstd, split DWARF, DWARF in a COFF
-file, a dylib that only names the object files which hold its DWARF, and the objects of `cl /Zi`, which only name their PDB. Neither
-line fails anything, nor does what is not decided or in no debug information. Debug information that is damaged gets `<library>'s
-debug information is damaged:` with the place in its section, and fails, as a record that differs does.
+What is read is the DWARF, 2 to 5, of ELF files, its zlib compression included, and of the objects, static libraries and dSYMs of
+Mach-O, and the CodeView of PDBs and of the objects in a static library of COFF, as `cl /Z7`, `cl /Zi` and Clang write it. A library
+that holds none, and beside which no debug file is found, gets the line `<library> has no debug information: no layout is compared`,
+in which a DLL's names the PDB that is not there.
+A form that is not read gets `<library>'s debug information is not read: <why>`: compression with zstd, split DWARF, DWARF in a COFF
+file, a dylib that only names the object files which hold its DWARF, and a file that it takes types from and that is not there.
+Neither line fails anything, nor does what is not decided or in no debug information. Debug information that is damaged gets
+`<library>'s debug information is damaged:` with the place in its section, and fails, as a record that differs does. Each of these
+lines names the file where it is not the library's own: `<library>'s debug information in <file> is damaged:`.
+
+##### Debug Files Apart from a Library
+
+Where a library holds no debug information that is read, the file that has it is looked for at these places, in this order:
+
+| Library | Places | It is the right one by |
+|---|---|---|
+| ELF | on a Linux host, `/usr/lib/debug/.build-id/ab/cdef….debug`, by the library's build id; the name in its `.gnu_debuglink` beside the library and in the directory `.debug` there; on a Linux host, that name in `/usr/lib/debug/<directory of the library>`, and without the `/usr` of that directory where the system has merged the two | the build id, or, where the library has none, the CRC-32 in its `.gnu_debuglink` |
+| Mach-O | `<library>.dSYM/Contents/Resources/DWARF/<library>` beside the library | the `LC_UUID` of the same processor |
+| PE | the path of the PDB in the DLL's `RSDS` record; the PDB's name beside the DLL | the GUID, and the age that the PDB's list of modules has |
+
+A library that is a link is looked beside at both ends of it. Two forms of debug information take types from another file, which is
+looked for too:
+
+- DWARF that `dwz` made smaller names a supplementary file, by a path from the directory of the file that names it or by a whole one. It
+  has the build id, or the checksum of DWARF 5, that it is named by.
+- The objects of `cl /Zi` name the PDB that the compiler wrote, which is looked for at its path, then by its name beside the library. Its
+  GUID alone decides, since its age grows with each compilation. `cl /Brepro` gives every such PDB one GUID, so that of another build of
+  that kind is not told from the right one.
+
+A whole path that a file names is looked at only where it is on a drive of this machine, so no path leads to a server, and nothing is
+asked of a symbol server. Such a file is read only where its first bytes are those of its format, and where it is no longer than an
+eighth of the memory that a Linux system says is available, or than 4 GiB on another host: reading one takes some five to ten times
+its size. A file that holds no debug information, as the library itself or a stripped copy of it, one that is not read and one of
+another build are passed over where a later place has the right one. Where none has, one of another build gets a line and fails the
+command:
+
+```text
+layouts read from the debug information of libshapes.so (DWARF 5, in libshapes.so.debug)
+layouts read from the debug information of libsmall.so (DWARF 4, with libsmall.sup)
+libshapes.so.debug is not read: its build id is 1f2e… and that of libshapes.so is 9a8b…
+```
+
+In the first lines `in` is before the files that hold the debug information apart, and `with` before those of `dwz`.
 
 No other command reads debug information: a build, `check`, `lint` and the language server rest on the header alone.
 
 `--json` adds to a function that passes a record `layoutStatus` (`agrees`, `differs`, `notDecided` or `notInDebugInformation`), the
 `layoutFile` and `layoutLine` of its definition, which CodeView does not say, and `layoutDifferences` and `layoutUndecided`, lists of findings as those of the
-headers are. A top-level `layouts` has an object for each library: `library`, the `file`, its `status` (`read`, `none`, `notRead` or
-`damaged`), and where it has them the `format`, the `reason` and a `summary` of its functions. A line about a function of a type
+headers are. A top-level `layouts` has an object for each library: `library`, the `file`, its `status` (`read`, `none`, `notRead`,
+`refused` of a debug file of another build, or `damaged`), and where it has them the path of the `debugFile` where that is not the library, the
+`format`, the `reason` and a `summary` of its functions. A line about a function of a type
 that an entry of a project file covers, which the document does not list, goes to standard error.
 
 ### Writing Foreign Declarations

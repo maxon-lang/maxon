@@ -1,0 +1,458 @@
+// Where the debug information of a library is looked for on the disk: in its own file, then in the file that holds it apart, which is
+// taken only where its identity is the one that the library says. Nothing is asked of a network: a path that a file names on another
+// machine is not followed.
+
+// Where the packages of a Linux system put debug files.
+let systemDebugDirectory = "/usr/lib/debug"
+
+let dsymContents = ".dSYM/Contents/Resources/DWARF/"
+
+let dsymEnding = ".dSYM"
+
+// How a Linux system says its memory, and the line of what a program may take of it without swapping.
+let memoryFile = "/proc/meminfo"
+
+let freeMemoryLine = "MemAvailable:"
+
+// The reading of a debug file takes some five times its size, and ten times that of a compressed one.
+let debugShareOfMemory = 8 as Count
+
+// The offsets of Mach-O and of a PDB of blocks of 4 KB reach no further, so this is no bound to a file that a tool made.
+let mostDebugBytesUnsaid = 4294967296 as Count
+
+let bytesPerKilobyte = 1024 as Count
+
+function memoryOfHost(host ast.Target) returns String
+	if host.system != ast.TargetSystem.linux then return ""
+	let path = try FilePath.from(memoryFile) otherwise return ""
+	return try File.readText(path) otherwise return ""
+end 'memoryOfHost'
+
+// mostDebugBytesBy is how long a debug file may be that is named by a file from outside: what the machine can hold of it, where the
+// system's own text of its memory says so. A browser's has some GB, and a path may lead to a disk.
+function mostDebugBytesBy(memory String) returns Count
+	for line in memory.split("\n") 'lines'
+		let rest = try line.cutPrefix(freeMemoryLine) otherwise continue 'lines'
+		let kilobytes = try Count.fromString(rest.replace("kB", with: "").trim()) otherwise return mostDebugBytesUnsaid
+		return (try kilobytes * bytesPerKilobyte otherwise return mostDebugBytesUnsaid) / debugShareOfMemory
+	end 'lines'
+	return mostDebugBytesUnsaid
+end 'mostDebugBytesBy'
+
+// DebugPlace is a path that a debug file is looked for at: shown is the name that the lines of the report have, and reported the path
+// that the JSON document has, as the report has the library's.
+type DebugPlace
+	var path as String
+	var shown as String
+	var reported as String
+
+	static function make(consumes path String, shown String, consumes reported String) returns Self
+		return Self{path: path, shown: objects.shownPath(shown), reported: reported}
+	end 'make'
+end 'DebugPlace'
+
+typealias DebugPlaces = Array with DebugPlace
+
+// HeldPath is the file that names a debug file: the path that it is read by, and the one that the report has.
+type HeldPath
+	var path as String
+	var file as String
+	// name is what the report calls it.
+	var name as String
+
+	static function make(consumes path String, consumes file String, name String) returns Self
+		return Self{path: path, file: file, name: objects.shownPath(name)}
+	end 'make'
+end 'HeldPath'
+
+// SoughtFile is a file that was found to be the one that another names.
+type SoughtFile
+	var bytes as ByteArray
+	var place as DebugPlace
+
+	static function make(consumes bytes ByteArray, consumes place DebugPlace) returns Self
+		return Self{bytes: bytes, place: place}
+	end 'make'
+end 'SoughtFile'
+
+// SearchFault is why a file that another names is not read.
+union SearchFault implements Error
+	// Nothing is at any of its places.
+	nowhere
+	// The file is not the one that is meant, or does not say whether it is.
+	failed(reading DebugReading, place DebugPlace)
+
+	// rank is greater for what the report has before another of the places.
+	function rank() returns Count
+		return match self 'fault'
+			nowhere gives 0
+			failed(reading, _) gives 1 if reading.mayBeApart() else 2
+		end 'fault'
+	end 'rank'
+
+	// worse is the one of two that the report has, this one where neither goes before the other.
+	function worse(other SearchFault) returns SearchFault
+		return other.clone() if other.rank() > self.rank() else self.clone()
+	end 'worse'
+end 'SearchFault'
+
+// DebugFound is what became of a library's debug information, with its types where it was read.
+type DebugFound
+	var reading as DebugReading
+	var types as objects.DebugTypes
+	// files are those that hold it but for the library's own, of which the first is the separate one, and supplements those of dwz.
+	var files as DebugPlaces
+	var supplements as DebugPlaces
+	// missing is the PDB that a library without debug information names and that is not there.
+	var missing as String
+
+	static function none() returns Self
+		return Self.unread(DebugReading.none)
+	end 'none'
+
+	static function unread(consumes reading DebugReading) returns Self
+		return Self.make(reading, types: objects.DebugTypes.empty())
+	end 'unread'
+
+	static function make(consumes reading DebugReading, consumes types objects.DebugTypes) returns Self
+		return Self{reading: reading, types: types, files: DebugPlaces.create(0), supplements: DebugPlaces.create(0), missing: ""}
+	end 'make'
+
+	// failedAt is a reading that failed at a file.
+	static function failedAt(consumes reading DebugReading, consumes place DebugPlace) returns Self
+		var made = Self.unread(reading)
+		made.files.push(place)
+		return made
+	end 'failedAt'
+
+	function takenTypes(consumes self) returns objects.DebugTypes
+		return self.types
+	end 'takenTypes'
+end 'DebugFound'
+
+type DebugDisk
+	var platform as ast.Target
+	var host as ast.Target
+	var disk as LibraryDisk
+	// systemRoot is the directory of the system's debug files, empty where the host has none.
+	var systemRoot as String
+	// most is how many bytes a file may have that another names.
+	var most as Count
+
+	static function of(platform ast.Target) returns Self
+		let host = hostTarget()
+		return Self.on(LibraryDisk.new(), platform: platform, host: host, systemRoot: systemDebugDirectory if host.system == ast.TargetSystem.linux else "", most: mostDebugBytesBy(memoryOfHost(host)))
+	end 'of'
+
+	static function on(consumes disk LibraryDisk, platform ast.Target, host ast.Target, systemRoot String, most Count) returns Self
+		return Self{platform: platform.clone(), host: host.clone(), disk: disk, systemRoot: systemRoot.clone(), most: most}
+	end 'on'
+
+	// debugOf reads the debug information of a library.
+	function debugOf(mutates self, library HeldPath) returns DebugFound
+		return match disk.bytes(library.path) 'bytes'
+			read(bytes) gives self.debugIn(bytes, library: library)
+			absent gives DebugFound.unread(DebugReading.notRead(objects.noFileThere.clone()))
+			unread(reason) gives DebugFound.unread(DebugReading.notRead(reason.clone()))
+		end 'bytes'
+	end 'debugOf'
+
+	function debugIn(mutates self, bytes ByteArray, library HeldPath) returns DebugFound
+		let own = self.typesIn(bytes, holder: library, library: bytes)
+		if not own.reading.mayBeApart() then return own
+		let wanted = try objects.separateFilesOf(bytes, platform: platform) otherwise (fault) 'unsaid'
+			return own if not own.reading.isNone() else DebugFound.unread(readingOfFault(fault))
+		end 'unsaid'
+		if wanted.count() == 0 then return own
+		let named = disk.physicalPath(library.path)
+		var failure = SearchFault.nowhere
+		for place in self.placesOf(wanted.first().place, holder: library) 'places'
+			// A library may have the very name that it gives its debug file, and is then at a place of it.
+			if disk.physicalPath(place.path) == named then continue 'places'
+			let found = try self.judged(place, wanted: wanted.first(), named: bytes, other: "that of {library.name}") otherwise (why) 'passed'
+				failure = failure.worse(why)
+				continue 'places'
+			end 'passed'
+			let apart = self.typesApart(found, library: bytes)
+			if apart.reading.isRead() then return apart
+			// A stripped copy of the library has its identity too, and answers nothing.
+			if apart.reading.isNone() then continue 'places'
+			failure = failure.worse(SearchFault.failed(apart.reading.clone(), place: (try apart.files.get(0) otherwise panic("driver: a debug file that is not read has no place")).clone()))
+		end 'places'
+		return match failure 'failure'
+			nowhere gives self.ownAlone(own, wanted: wanted.first().place)
+			failed(reading, place) gives DebugFound.failedAt(reading.clone(), place: place.clone())
+		end 'failure'
+	end 'debugIn'
+
+	// ownAlone is what the library's own file holds, where there is no other, with the name of the PDB that is not there.
+	function ownAlone(consumes own DebugFound, wanted objects.DebugFilePlace) returns DebugFound
+		var made = own
+		match wanted 'wanted'
+			pdb(path) then made.missing = objects.shownPath(path)
+			elfDebugFile or
+			dsym or
+			supplement then break
+		end 'wanted'
+		return made
+	end 'ownAlone'
+
+	// typesApart are the types of a file that holds a library's debug information.
+	function typesApart(mutates self, found SoughtFile, library ByteArray) returns DebugFound
+		let place = found.place.clone()
+		var read = self.typesIn(found.bytes, holder: HeldPath.make(place.path.clone(), file: place.reported.clone(), name: place.shown.clone()), library: library)
+		// A file that it takes types from failed in its stead.
+		if not read.reading.isRead() and not read.files.isEmpty() then return read
+		var files = [place]
+		files.append(read.files)
+		read.files = files
+		return read
+	end 'typesApart'
+
+	// typesIn are the types of a file, which are those of a library, and of the files that it takes types from. One of these that is nowhere is for the reader to name.
+	function typesIn(mutates self, bytes ByteArray, holder HeldPath, library ByteArray) returns DebugFound
+		var found = DebugFound.none()
+		var given = objects.DebugFilesGiven.create(0)
+		let companions = try objects.companionFilesOf(bytes, platform: platform) otherwise (fault) 'unsaid'
+			return DebugFound.unread(readingOfFault(fault))
+		end 'unsaid'
+		for wanted in companions 'companions'
+			let held = try self.sought(wanted, holder: holder, named: bytes, other: "the one that {holder.name} names") otherwise (why) 'unfound'
+				match why 'why'
+					nowhere then continue 'companions'
+					failed(reading, place) then return DebugFound.failedAt(reading.clone(), place: place.clone())
+				end 'why'
+			end 'unfound'
+			if isSupplement(wanted) 'supplement'
+				found.supplements.push(held.place.clone())
+			end 'supplement' else 'types'
+				found.files.push(held.place.clone())
+			end 'types'
+			given.push(objects.DebugFileGiven.make(wanted.clone(), bytes: held.bytes.clone()))
+		end 'companions'
+		found.types = try objects.readDebugTypes(bytes, platform: platform, given: given, library: library) otherwise (fault) 'refused'
+			return DebugFound.unread(readingOfFault(fault))
+		end 'refused'
+		found.reading = readingOf(found.types.format)
+		return found
+	end 'typesIn'
+
+	// sought is the first file at the places of the one wanted that is that one. Where none is, the first that is of another build or is
+	// damaged says why, and else the first that could not be read. other is what a refusal calls the identity that is wanted.
+	function sought(mutates self, wanted objects.DebugFileWanted, holder HeldPath, named ByteArray, other String) returns SoughtFile throws SearchFault
+		var failure = SearchFault.nowhere
+		for place in self.placesOf(wanted.place, holder: holder) 'places'
+			return try self.judged(place, wanted: wanted, named: named, other: other) otherwise (why) 'passed'
+				failure = failure.worse(why)
+				continue 'places'
+			end 'passed'
+		end 'places'
+		throw failure
+	end 'sought'
+
+	// judged is the file at a place, where it is the one wanted.
+	function judged(mutates self, place DebugPlace, wanted objects.DebugFileWanted, named ByteArray, other String) returns SoughtFile throws SearchFault
+		// The path is from a file of outside and may lead to anything, so a file is read whole only once its start is that of its format.
+		let start = try heldBytes(disk.start(place.path, bytes: objects.debugStartBytes), place: place)
+		try wanted.requireStart(start) otherwise (fault) 'otherFormat'
+			throw SearchFault.failed(readingOfFault(fault), place: place.clone())
+		end 'otherFormat'
+		let size = disk.size(place.path)
+		if size > most then throw SearchFault.failed(DebugReading.notRead("it has {size} bytes, more than the {most} that Maxon reads of such a file on this machine"), place: place.clone())
+		let bytes = try heldBytes(disk.bytes(place.path), place: place)
+		let answer = try wanted.matchOf(bytes, library: named, arch: platform.arch) otherwise (fault) 'unsaid'
+			throw SearchFault.failed(readingOfFault(fault), place: place.clone())
+		end 'unsaid'
+		match answer 'answer'
+			belongs then return SoughtFile.make(bytes, place: place.clone())
+			differs(identity, ofFile, meant) then throw SearchFault.failed(DebugReading.refused("its {identity} is {ofFile} and {other} is {meant}"), place: place.clone())
+		end 'answer'
+	end 'judged'
+
+	// placesOf are the places of a file by what the file at holder says of it, in the order in which they are looked at.
+	function placesOf(place objects.DebugFilePlace, holder HeldPath) returns DebugPlaces
+		let homes = self.homesOf(holder)
+		return match place 'place'
+			elfDebugFile(buildId, name) gives self.elfPlaces(homes, buildId: buildId, name: name)
+			dsym gives dsymPlaces(homes)
+			pdb(path) gives self.pdbPlaces(homes, path: path)
+			supplement(path) gives self.supplementPlaces(homes, path: path)
+		end 'place'
+	end 'placesOf'
+
+	// homesOf are the file at holder by its own path, and by that of the file which links lead to.
+	function homesOf(holder HeldPath) returns Homes
+		var homes = [Home.make(holder.path, reported: holder.file, isNamed: true)]
+		let physical = disk.physicalPath(holder.path)
+		if physical != project.absolutePath(holder.path) then homes.push(Home.make(physical, reported: physical, isNamed: false))
+		return homes
+	end 'homesOf'
+
+	function elfPlaces(homes Homes, buildId String, name String) returns DebugPlaces
+		var places = DebugPlaces.create(0)
+		if not systemRoot.isEmpty() and buildId.byteLength() > buildIdDirectoryDigits 'byId'
+			let directory = buildId.sliceBytes(0, endPos: buildIdDirectoryDigits)
+			let file = buildId.sliceBytes(buildIdDirectoryDigits, endPos: buildId.byteLength())
+			places.push(placeAt(pathIn(systemRoot, name: ".build-id/{directory}/{file}.debug")))
+		end 'byId'
+		let linked = lastNameOf(name)
+		if linked.isEmpty() then return places
+		for home in homes 'homes'
+			// A library that was stripped in place may be named as its own debug file.
+			if linked != ast.lastComponent(home.path) then places.push(home.placeOf(linked))
+			places.push(home.placeOf(".debug/{linked}"))
+		end 'homes'
+		if systemRoot.isEmpty() then return places
+		for home in homes 'system'
+			let directory = project.absolutePath(project.parentDir(home.path))
+			let below = directory.sliceBytes(FilePath.rootLengthOf(directory) as Count, endPos: directory.byteLength()).clone()
+			places.push(self.systemPlace(below, name: linked))
+			// A system that merged its directories into /usr has one directory by both names, and packages of debug files for either.
+			let short = try below.cutPrefix(mergedDirectory) otherwise continue 'system'
+			let other = "/{short}/{ast.lastComponent(home.path)}"
+			if disk.physicalPath(other) == disk.physicalPath(home.path) then places.push(self.systemPlace(short, name: linked))
+		end 'system'
+		return places
+	end 'elfPlaces'
+
+	// systemPlace is the place of a name below a directory of the system's debug files.
+	function systemPlace(directory String, name String) returns DebugPlace
+		return placeAt(pathIn(pathIn(systemRoot, name: directory), name: name))
+	end 'systemPlace'
+
+	function pdbPlaces(homes Homes, path String) returns DebugPlaces
+		var places = DebugPlaces.create(0)
+		if isOnThisMachine(path, host: host) then places.push(placeAt(path))
+		let name = lastNameOf(path)
+		if name.isEmpty() then return places
+		for home in homes 'homes'
+			places.push(home.placeOf(name))
+		end 'homes'
+		return places
+	end 'pdbPlaces'
+
+	// supplementPlaces are those of a path from the directory of the file which names it, whichever links lead to that.
+	function supplementPlaces(homes Homes, path String) returns DebugPlaces
+		if isOnThisMachine(path, host: host) then return [placeAt(path)]
+		var places = DebugPlaces.create(0)
+		if isRooted(path) then return places
+		for home in homes 'homes'
+			places.push(home.placeOf(path))
+		end 'homes'
+		return places
+	end 'supplementPlaces'
+end 'DebugDisk'
+
+// heldBytes are the bytes of the file at a place.
+function heldBytes(held LibraryBytes, place DebugPlace) returns ByteArray throws SearchFault
+	return match held 'held'
+		read(bytes) gives bytes.clone()
+		absent throws SearchFault.nowhere
+		unread(reason) throws SearchFault.failed(DebugReading.notRead(reason.clone()), place: place.clone())
+	end 'held'
+end 'heldBytes'
+
+let mergedDirectory = "usr/"
+
+// How many digits of a build id name the directory that its debug file is in.
+let buildIdDirectoryDigits = 2 as Count
+
+// Home is a path of the file that names another.
+type Home
+	var path as String
+	// reported is that path as the report has it.
+	var reported as String
+	// isNamed is whether the report has the file by this path, so that what is beside it goes by its path from there.
+	var isNamed as bool
+
+	static function make(path String, reported String, isNamed bool) returns Self
+		return Self{path: path.clone(), reported: reported.clone(), isNamed: isNamed}
+	end 'make'
+
+	// placeOf is the place of a path from the directory of the file, written with `/`.
+	function placeOf(name String, shown String = "") returns DebugPlace
+		let full = pathIn(project.parentDir(path), name: name)
+		if not isNamed then return placeAt(full)
+		return DebugPlace.make(full, shown: name.clone() if shown.isEmpty() else shown.clone(), reported: self.reportedBeside(name))
+	end 'placeOf'
+
+	// reportedBeside is a path from the directory of the file, after that directory as the report writes it.
+	function reportedBeside(name String) returns String
+		let directory = reported.sliceBytes(0, endPos: try reported.byteLength() - ast.lastComponent(reported).byteLength() otherwise panic("driver: a path shorter than its last name"))
+		if directory.isEmpty() or directory.contains(portableSeparator) then return "{directory}{name}"
+		return "{directory}{name.replace(portableSeparator, with: FilePath.separator())}"
+	end 'reportedBeside'
+end 'Home'
+
+typealias Homes = Array with Home
+
+// placeAt is a path that the report has as it is.
+function placeAt(path String) returns DebugPlace
+	return DebugPlace.make(path.clone(), shown: path.clone(), reported: path.clone())
+end 'placeAt'
+
+function dsymPlaces(homes Homes) returns DebugPlaces
+	var places = DebugPlaces.create(0)
+	for home in homes 'homes'
+		let name = ast.lastComponent(home.path).clone()
+		places.push(home.placeOf("{name}{dsymContents}{name}", shown: "{name}{dsymEnding}"))
+	end 'homes'
+	return places
+end 'dsymPlaces'
+
+// lastNameOf is the name of the file at a path that a tool of any system wrote, empty where the path names none.
+function lastNameOf(path String) returns String
+	var start = path.byteLength()
+	while start > 0 'back'
+		let before = start - 1
+		if isAnySeparator(path.byteAt(before)) then break 'back'
+		start = before
+	end 'back'
+	let name = path.sliceBytes(start, endPos: path.byteLength()).clone()
+	return "" if name == "." or name == ".." else name
+end 'lastNameOf'
+
+function isAnySeparator(b Byte) returns bool
+	return b == '/' or b == '\\'
+end 'isAnySeparator'
+
+// isRooted is whether a path that a tool of any system wrote starts at a root or a drive.
+function isRooted(path String) returns bool
+	return path.byteLength() > 0 and (isAnySeparator(path.byteAt(0)) or hasDrive(path))
+end 'isRooted'
+
+function hasDrive(path String) returns bool
+	return path.byteLength() > 1 and path.byteAt(1) == ':'
+end 'hasDrive'
+
+// isOnThisMachine is whether a path is a whole one of a drive of the host. On Windows one that starts with two separators may name
+// another machine, which a file from outside must not make the command ask.
+function isOnThisMachine(path String, host ast.Target) returns bool
+	if host.system == ast.TargetSystem.windows then return hasDrive(path) and path.byteLength() > 2 and isAnySeparator(path.byteAt(2))
+	return path.byteLength() > 0 and path.byteAt(0) == '/'
+end 'isOnThisMachine'
+
+// isSupplement is whether a file is one of dwz, which holds a part of the types alone.
+function isSupplement(wanted objects.DebugFileWanted) returns bool
+	return match wanted.place 'place'
+		supplement gives true
+		elfDebugFile or
+		dsym or
+		pdb gives false
+	end 'place'
+end 'isSupplement'
+
+function readingOf(format objects.DebugFormat) returns DebugReading
+	return match format 'format'
+		noUnits gives DebugReading.none
+		dwarf(version) gives DebugReading.read("DWARF {version}")
+		codeview gives DebugReading.read("CodeView")
+	end 'format'
+end 'readingOf'
+
+function readingOfFault(fault objects.DebugFault) returns DebugReading
+	return match fault 'why'
+		damaged gives DebugReading.damaged(fault.describe())
+		unread(reason) gives DebugReading.notRead(reason.clone())
+	end 'why'
+end 'readingOfFault'

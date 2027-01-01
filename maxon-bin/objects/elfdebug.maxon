@@ -98,7 +98,7 @@ function elfDebugTypes(file ByteArray, supplement SupplementFile = SupplementFil
 		for (at, member) in members.enumerated() 'members'
 			if member.span.length < magicBytes then continue 'members'
 			if target.readLittle(file, at: member.span.start, width: magicBytes) != target.elfMagic then continue 'members'
-			try addElfDwarf(file, image: member.span, within: " in {member.name}", supplement: supplement, member: at as Count, types: types)
+			try addElfDwarf(file, image: member.span, within: " in {shownName(member.name)}", supplement: supplement, member: at as Count, types: types)
 		end 'members'
 	end 'archive' else 'file'
 		try addElfDwarf(file, image: whole, within: "", supplement: supplement, member: 0, types: types)
@@ -114,21 +114,26 @@ function addElfDwarf(file ByteArray, image target.FileSpan, within String, suppl
 	try addDwarf(try elfDwarfSections(file, image: image, within: within), member: member, types: types, supplement: supplied)
 end 'addElfDwarf'
 
-// supplementSectionsOf are the sections of the supplementary file that a link names, which must be the one that it says.
-function supplementSectionsOf(link SupplementLink, supplement SupplementFile) returns DwarfSupplement throws DebugFault
-	let path = match link 'link'
+// supplementPath is the path that a link says, empty where there is none.
+function supplementPath(link SupplementLink) returns String
+	return match link 'link'
 		unnamed gives ""
 		byBuildId(path, _) gives path.clone()
 		byChecksum(path, _) gives path.clone()
 	end 'link'
+end 'supplementPath'
+
+// supplementSectionsOf are the sections of the supplementary file that a link names, which must be the one that it says.
+function supplementSectionsOf(link SupplementLink, supplement SupplementFile) returns DwarfSupplement throws DebugFault
+	let path = supplementPath(link)
 	if path.isEmpty() then return DwarfSupplement.notGiven
 	let bytes = match supplement 'supplement'
-		notGiven throws DebugFault.unread("its types are in the supplementary file '{path}', which is not given")
+		notGiven throws DebugFault.unread("its types are in the supplementary file '{shownPath(path)}', which is not there")
 		given(bytes) gives bytes.clone()
 	end 'supplement'
 	match try supplementMatch(link, supplement: bytes) 'match'
 		belongs then break
-		differs(identity, ofFile, wanted) then throw DebugFault.unread("the supplementary file '{path}' is of another build: its {identity} is {ofFile}, and the debug information names {wanted}")
+		differs(identity, ofFile, wanted) then throw DebugFault.unread("the supplementary file '{shownPath(path)}' is of another build: its {identity} is {ofFile}, and the debug information names {wanted}")
 	end 'match'
 	return DwarfSupplement.given(try elfDwarfSections(bytes, image: target.wholeFile(bytes), within: " in the supplementary file"))
 end 'supplementSectionsOf'
@@ -191,7 +196,7 @@ type ElfDebugFile
 	// contentOf is a section ready to be read: its bytes decompressed, and then relocated.
 	function contentOf(mutates self, file ByteArray, number Count, name String) returns DebugSection throws DebugFault
 		let section = table.itemAt(object.table.sections, at: number).clone()
-		let said = "{name}{within}"
+		let said = "{shownName(name)}{within}"
 		if section.kind == elfSectionNoBytes then return DebugSection.absent(said)
 		let span = try self.take(section.offset, length: section.size, at: section.at)
 		var content = DebugSection.make(said, bytes: spanBytes(file, span: span))

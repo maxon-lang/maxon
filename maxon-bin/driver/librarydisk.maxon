@@ -27,6 +27,9 @@ end 'libraryContentIn'
 // LibraryFileSystem is what a LibraryDisk asks about a path.
 interface LibraryFileSystem requires service
 	function bytesAt(path String) returns LibraryBytes
+	// startAt is bytesAt of the first bytes alone, and sizeAt how many the system gives the file, 0 where it gives none.
+	function startAt(path String, bytes Count) returns LibraryBytes
+	function sizeAt(path String) returns Count
 	function isFileAt(path String) returns bool
 	// isAnythingAt is whether something stands at path: anything but what the system says is not there, as a link to nothing is not.
 	function isAnythingAt(path String) returns bool
@@ -37,6 +40,9 @@ interface LibraryFileSystem requires service
 	function isLinkAt(path String) returns bool
 end 'LibraryFileSystem'
 
+// MostFileBytes is more than any file has.
+let MostFileBytes = 18446744073709551615 as Count
+
 // HostLibraryFileSystem is the file system of the host.
 type HostLibraryFileSystem implements LibraryFileSystem
 	static function make() returns Self
@@ -46,17 +52,30 @@ type HostLibraryFileSystem implements LibraryFileSystem
 	// bytesAt reads the file at path, no further than the size that the system gives of it. A FIFO and a device have none, and
 	// the open of one can wait, or its read not end, so such a file is refused unopened.
 	function bytesAt(path String) returns LibraryBytes
+		return self.readAt(path, most: MostFileBytes)
+	end 'bytesAt'
+
+	function startAt(path String, bytes Count) returns LibraryBytes
+		return self.readAt(path, most: bytes)
+	end 'startAt'
+
+	function sizeAt(path String) returns Count
+		let info = try File.info(try FilePath.from(path) otherwise return 0) otherwise return 0
+		return 0 if info.isDirectory else info.size as Count
+	end 'sizeAt'
+
+	function readAt(path String, most Count) returns LibraryBytes
 		let named = try FilePath.from(path) otherwise return LibraryBytes.unread("it is no path of this system")
 		let info = try File.info(named) otherwise (e) 'unseen'
 			return unreadBytes(e)
 		end 'unseen'
 		if info.isDirectory then return LibraryBytes.unread("it is a directory")
 		if info.size == 0 then return LibraryBytes.unread("it is empty or no ordinary file")
-		let bytes = try File.readRange(named, offset: 0, length: info.size as Count) otherwise (e) 'unread'
+		let bytes = try File.readRange(named, offset: 0, length: min(info.size as Count, most)) otherwise (e) 'unread'
 			return unreadBytes(e)
 		end 'unread'
 		return LibraryBytes.read(bytes)
-	end 'bytesAt'
+	end 'readAt'
 
 	function isFileAt(path String) returns bool
 		return fileIsThere(path)
@@ -149,6 +168,15 @@ type LibraryDisk
 		asked.note(path, held: libraryHeldIn(system, path: path, found: found))
 		return found
 	end 'bytes'
+
+	// start is the first bytes of a file, and size how many it has, of which neither is an answer that a lookup rests on.
+	function start(path String, bytes Count) returns LibraryBytes
+		return system.startAt(path, bytes: bytes)
+	end 'start'
+
+	function size(path String) returns Count
+		return system.sizeAt(path)
+	end 'size'
 
 	function content(mutates self, path String) returns LibraryContent
 		return match self.bytes(path) 'bytes'

@@ -1,0 +1,34 @@
+// The functions of alias.c, which a program calls by names that the debug information has not.
+
+// definitionsText is where the functions are defined that a name is of, by their names there.
+function definitionsText(types DebugTypes, name String) returns String
+	var words = StringArray.create(0)
+	for at in types.functionsNamed(name) 'definitions'
+		words.push(types.nameText(types.functionAt(at as DebugFunctionID).name))
+	end 'definitions'
+	words.sort()
+	return words.joined(separator: " ")
+end 'definitionsText'
+
+test 'an exported name without a definition has those of the functions at its value'
+	let linux = ast.Target.linuxX64()
+	let whole = debugFixture("elf-x64/alias.so")
+	let own = try readDebugTypes(whole, platform: linux) otherwise panic("alias.so is not read")
+	let apart = try readDebugTypes(debugFixture("elf-x64/alias-stripped.so.debug"), platform: linux, library: debugFixture("elf-x64/alias-stripped.so")) otherwise panic("alias-stripped.so.debug is not read")
+	for (name, said) in [("use_alias", "own_use"), ("use_version", "newer_use"), ("use_folded", "first_fold second_fold"), ("use_plain", "use_plain"), ("use_resolved", ""), ("use_shared", ""), ("use_assembly", ""), ("own_use", "own_use"), ("nothing", "")] 'names'
+		table.assertEqStr(definitionsText(own, name: name), expected: said, label: "{name} in the library")
+		table.assertEqStr(definitionsText(apart, name: name), expected: said, label: "{name} in the debug file")
+	end 'names'
+end 'an exported name without a definition has those of the functions at its value'
+
+test 'a damaged copy of a library with other names ends in types or a refusal'
+	let whole = debugFixture("elf-x64/alias.so")
+	var random = table.DamageRandom.seeded(1251)
+	var read = 0 as Count
+	for _ in 0 upto 2000 'copies'
+		let copy = table.bytesChanged(whole, random: random)
+		let types = try readDebugTypes(copy, platform: ast.Target.linuxX64()) otherwise continue 'copies'
+		if definitionsText(types, name: "use_alias") == "own_use" then read = table.successor(read)
+	end 'copies'
+	if read == 0 or read == 2000 then panic("{read} copies are read")
+end 'a damaged copy of a library with other names ends in types or a refusal'

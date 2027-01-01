@@ -89,6 +89,36 @@ test 'what the debug information leaves open fails nothing'
 	table.assertEqStr(said, expected: "'move_packed' is not decided by the debug information of libshapes.so: parameter 1 'r' is consumes Twin here, and struct packed is packed, and nothing states the alignment that a call passes it by (shapes.c:1)\n'use_twin' is not decided by the debug information of libshapes.so: it has 2 layouts of struct twin (shapes_other.c:6, shapes_third.c:7) and does not say which 'use_twin' passes\n'use_opaque' is not decided by the debug information of libshapes.so: parameter 1 'r' is mutates Twin here, and it has no definition of struct opaque\n'use_asm' is in no debug information of libshapes.so\nlayouts: 3 not decided; 1 in no debug information\nholds", label: "what is left open")
 end 'what the debug information leaves open fails nothing'
 
+// A name of debug information is whatever bytes the file has, which may end a line or drive a terminal.
+test 'no name of debug information writes a line of the report or a control character'
+	let forged = "x\n\x1b[31mlayouts"
+	var model = objects.DebugModel.dwarf()
+	model.record("rec{forged}", bytes: 32, members: "a{forged} char 0, b{forged} int 4, c char 8, d{forged} long long int 16, e short 24")
+	model.record("bits{forged}", bytes: 8, members: "tag char 0, a{forged} int 8+4, b{forged} int 12+12, last int 4")
+	model.record("open{forged}", bytes: 5, members: "a{forged} char 0, b{forged} int 1")
+	model.declared("twin{forged}", tag: "twin{forged}")
+	model.declared("none{forged}", tag: "none{forged}")
+	model.enumeration("kind{forged}", isDefinition: true, bytes: 3)
+	model.record("kinded{forged}", bytes: 8, members: "a{forged} kind{forged} 0, b int 4")
+	model.callback("call{forged}", takes: "rec{forged}*")
+	for name in ["rec", "bits", "twin", "none", "kinded"] 'pointed'
+		model.addFunction("use_{name}", takes: "{name}{forged}*")
+	end 'pointed'
+	model.addFunction("use_open", takes: "open{forged}")
+	model.addFunction("use_call", takes: "call{forged}*")
+	model.enter("other{forged}.c")
+	model.records(["twin{forged} 8: a{forged} int 0, b char 4"])
+	model.enter("third{forged}.c")
+	model.records(["twin{forged} 16: a{forged} double 0, b char 8"])
+	model.addFunction("use_rec", takes: "twin{forged}*")
+	let functions = ["use_rec(mutates r Moved) returns CInt", "use_bits(mutates r Tagged) returns CInt", "use_twin(mutates r Twin) returns CInt", "use_none(mutates r Twin) returns CInt", "use_kinded(mutates r Twin) returns CInt", "use_open(consumes r Twin) returns CInt", "use_call(c Visit)"]
+	let said = layoutLines(model, functions: functions)
+	for line in said.split("\n") 'lines'
+		mustHold(line.startsWith("'use_") or line.startsWith("layouts: ") or line == "fails" or line == "holds", what: "{line}\n\n{said}")
+	end 'lines'
+	mustHold(not said.contains("\x1b") and said.contains("?"), what: said)
+end 'no name of debug information writes a line of the report or a control character'
+
 // filesNaming are the sources of the driver that hold the words, in order.
 function filesNaming(words String) returns String
 	var names = StringArray.create(0)
@@ -104,6 +134,7 @@ end 'filesNaming'
 
 // comparedEntry, which a build, `check`, `lint` and the language server compare by, is in none of these.
 test 'debug information is read by safeffi check alone'
-	table.assertEqStr(filesNaming("objects.readDebugTypes("), expected: "safeffilayouts.maxon", label: "who reads it")
+	table.assertEqStr(filesNaming("objects.readDebugTypes("), expected: "debugdisk.maxon", label: "who reads it")
+	table.assertEqStr(filesNaming("DebugDisk.of("), expected: "safeffilayouts.maxon", label: "who looks for it")
 	table.assertEqStr(filesNaming("LayoutCheck.of("), expected: "safeffi.maxon", label: "who asks for it")
 end 'debug information is read by safeffi check alone'

@@ -1,0 +1,106 @@
+// The other names of a library's functions. A program calls glibc's `asctime`, and the debug information has it as `__GI_asctime`, its
+// own name: the symbols of both have one value. The symbols that a library exports say the value of the name that is called, and the
+// table of symbols beside the debug information says which functions stand there.
+
+// ElfFunctionSymbol is a name of a function and its value.
+type ElfFunctionSymbol
+	var name as String
+	var value as Count
+
+	static function make(name String, value Count) returns Self
+		return Self{name: name.clone(), value: value}
+	end 'make'
+end 'ElfFunctionSymbol'
+
+typealias ElfFunctionSymbolList = Array with ElfFunctionSymbol
+
+// ElfFunctionSymbols are the functions of a library by their symbols.
+type ElfFunctionSymbols
+	// exported are those that a program finds by the name alone: of a name of several versions, the one of the default version.
+	var exported as ElfFunctionSymbolList
+	// all are those of the table of symbols, the library's inner ones too, chained by their values: lastOf has the number after that of the
+	// last with a value, and before that of the one before each, 0 for none.
+	var all as ElfFunctionSymbolList
+	var lastOf as table.IntMap with Count
+	var before as Array with Count
+	// values are those of the names, and several the names that functions of different values have.
+	var values as table.StringMap with Count
+	var several as table.StringMap with bool
+
+	static function none() returns Self
+		return Self{exported: ElfFunctionSymbolList.create(0), all: ElfFunctionSymbolList.create(0), lastOf: table.IntMap.new(), before: Array.create(0), values: table.StringMap.new(), several: table.StringMap.new()}
+	end 'none'
+
+	// of is those that library exports, and those of the file that holds its debug information. A library whose exported symbols are not
+	// read is for the look-up of functions to refuse, and has none here.
+	static function of(library ByteArray, debugFile ByteArray) returns Self throws DebugFault
+		var made = Self.none()
+		var budget = NameBudget.forFile(library.count())
+		let exports = try elfExportsOf(library, budget: budget) otherwise return made
+		for definition in exports 'exports'
+			if definition.isFunction then made.exported.push(ElfFunctionSymbol.make(definition.name, value: definition.value))
+		end 'exports'
+		try made.takeAll(debugFile) otherwise (fault) 'damaged'
+			throw DebugFault.damaged(fault, section: "the file")
+		end 'damaged'
+		return made
+	end 'of'
+
+	function takeAll(mutates self, file ByteArray) throws target.FieldError
+		let object = try ElfObject.read(file, image: target.wholeFile(file))
+		var budget = NameBudget.forObjects(file.count())
+		for i in 0 upto object.symbolCount() 'symbols'
+			let symbol = try object.symbolAt(file, index: i)
+			// The value of one that a resolver chooses is the resolver's.
+			if symbol.kind != elfSymbolFunction or symbol.section == elfSectionUndefined then continue 'symbols'
+			self.add(try object.symbolName(file, symbol: symbol, budget: budget), value: symbol.value)
+		end 'symbols'
+	end 'takeAll'
+
+	function add(mutates self, name String, value Count)
+		if let slot = try values.find(name) 'known'
+			if values.valueAt(slot) != value then several.insert(name.clone(), value: true)
+		end 'known' else 'new'
+			values.insert(name.clone(), value: value)
+		end 'new'
+		before.push(try lastOf.copied(value) otherwise 0)
+		all.push(ElfFunctionSymbol.make(name, value: value))
+		lastOf.insert(value, value: all.count())
+	end 'add'
+
+	// namesAt are the names of the functions at a value, without those that a function elsewhere has too: which of the two a definition
+	// of the name is, the name does not say.
+	function namesAt(value Count) returns ast.StringList
+		var found = ast.StringList.create(0)
+		var next = try lastOf.copied(value) otherwise 0
+		while next != 0 'chain'
+			let at = table.predecessor(next)
+			let name = table.itemAt(all, at: at).name.clone()
+			if not several.has(name) then found.push(name)
+			next = table.itemAt(before, at: at)
+		end 'chain'
+		return found
+	end 'namesAt'
+end 'ElfFunctionSymbols'
+
+extension DebugTypes
+	// followAliases files the definitions of each function that the library exports by a name which none has under that name: those whose
+	// own name stands at its value. Several are there where the linker made functions of the same code one.
+	function followAliases(mutates self, symbols ElfFunctionSymbols)
+		var entries = DebugNameEntries.none()
+		for exported in symbols.exported 'exported'
+			if self.functionsNamed(exported.name).count() > 0 then continue 'exported'
+			var taken = Array.create(0) as Array with Count
+			for name in symbols.namesAt(exported.value) 'names'
+				for at in self.functionsNamed(name) 'definitions'
+					if not taken.contains(at) then taken.push(at)
+				end 'definitions'
+			end 'names'
+			taken.sort()
+			for at in taken 'taken'
+				entries.add(self.nameId(exported.name), at: at)
+			end 'taken'
+		end 'exported'
+		if not entries.listed.isEmpty() then self.indexFunctions(entries)
+	end 'followAliases'
+end 'DebugTypes'

@@ -1,0 +1,86 @@
+// Which other files the debug information of a library is in, and whether a file is one of them.
+
+let arm64Macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+
+function wantedPlacesText(wanted DebugFilesWanted) returns String
+	var words = StringArray.create(0)
+	for each in wanted 'files'
+		words.push(match each.place 'place'
+			elfDebugFile(buildId, name) gives "id {buildId} name {name}"
+			dsym gives "a dSYM"
+			pdb(path) gives "PDB {path}"
+			supplement(path) gives "supplement {path}"
+		end 'place')
+	end 'files'
+	return words.joined(separator: "; ")
+end 'wantedPlacesText'
+
+// filesText is the file apart that a library says, and the ones that it takes types from.
+function filesText(name String, platform ast.Target) returns String
+	let file = fixture(name)
+	let apart = try separateFilesOf(file, platform: platform) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	let companions = try companionFilesOf(file, platform: platform) otherwise (fault) 'unsaid'
+		return fault.describe()
+	end 'unsaid'
+	return "apart [{wantedPlacesText(apart)}] with [{wantedPlacesText(companions)}]"
+end 'filesText'
+
+test 'a library says the file that holds its debug information, and the files that this takes types from'
+	let linux = ast.Target.linuxX64()
+	let windows = ast.Target.windowsX64()
+	for (platform, name, said) in [(linux.clone(), "debug/elf-x64/stripped.so", "apart [id {strippedBuildId} name stripped.so.debug] with []"), (linux.clone(), "debug/elf-x64/clang-dw5.a", "apart [] with []"), (linux.clone(), "debug/elf-x64/dwz4.so", "apart [id {buildIdText("elf-x64/dwz4.so")} name ] with [supplement dwz4.sup]"), (linux.clone(), "debug/elf-x64/dwz5.so", "apart [id {buildIdText("elf-x64/dwz5.so")} name ] with [supplement dwz5.sup]"), (arm64Macos.clone(), "debug/macho/dw5.dylib", "apart [a dSYM] with []"), (arm64Macos.clone(), "debug/macho/dw4.a", "apart [] with []"), (arm64Macos.clone(), "libtotal-v4.tbd", "apart [] with []"), (windows.clone(), "debug/msvc/x64/z7/shapes.dll", "apart [PDB shapes.pdb] with []"), (windows.clone(), "debug/msvc/x64/z7/shapes.lib", "apart [] with []"), (windows.clone(), "debug/msvc/x64/zi/shapes.lib", "apart [] with [PDB C:\\fixtures\\x64\\zi\\compiler.pdb]"), (windows.clone(), "total.dll", "apart [] with []"), (windows.clone(), "total.lib", "apart [] with []")] 'libraries'
+		table.assertEqStr(filesText(name, platform: platform), expected: said, label: name)
+	end 'libraries'
+end 'a library says the file that holds its debug information, and the files that this takes types from'
+
+// pdbMatchText is whether a PDB is that of a library: the one that holds its debug information, or the one that it takes types from.
+function pdbMatchText(library ByteArray, found ByteArray) returns String
+	let windows = ast.Target.windowsX64()
+	var wanted = try separateFilesOf(library, platform: windows) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	wanted.append(try companionFilesOf(library, platform: windows) otherwise (fault) 'unsaid'
+		return fault.describe()
+	end 'unsaid')
+	let first = try wanted.get(0) otherwise return "no PDB"
+	return matchedText(try first.matchOf(found, library: library, arch: windows.arch) otherwise (fault) 'unread'
+		return fault.describe()
+	end 'unread')
+end 'pdbMatchText'
+
+test 'the PDB of a DLL has its GUID and its age, and a type server the GUID alone'
+	let dll = debugFixture("msvc/x64/z7/shapes.dll")
+	let pdb = debugFixture("msvc/x64/z7/shapes.pdb")
+	let guid = "\{5F94B707-ED71-3CFA-E71B-629E91D76051\}"
+	table.assertEqStr(pdbMatchText(dll, found: pdb), expected: "belongs", label: "its own")
+	table.assertEqStr(pdbMatchText(dll, found: debugFixture("msvc/x64/other/shapes.pdb")), expected: "GUID and age: \{F2758E43-1E70-6569-0A48-F784DF843112\}, 1 for {guid}, 1", label: "another build's")
+	let later = patched(pdb, at: target.sum(streamAt(pdb, stream: pdbModuleStream), b: dbiAgeAt), width: 4, value: 2)
+	table.assertEqStr(pdbMatchText(dll, found: later), expected: "GUID and age: {guid}, 2 for {guid}, 1", label: "a later link's")
+	let server = debugFixture("msvc/x64/zi/compiler.pdb")
+	table.assertEqStr(pdbMatchText(dll, found: server), expected: "GUID and age: \{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF\}, none for {guid}, 1", label: "a type server")
+	let objects = debugFixture("msvc/x64/zi/shapes.lib")
+	table.assertEqStr(pdbMatchText(objects, found: server), expected: "belongs", label: "the type server, whose age is a later one")
+	table.assertEqStr(pdbMatchText(objects, found: pdb), expected: "GUID: {guid} for \{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF\}", label: "another PDB")
+	table.assertEqStr(pdbMatchText(dll, found: dll), expected: "at offset 0 of the first block of the PDB, not as a file can have it: the magic number of a PDB", label: "no PDB")
+end 'the PDB of a DLL has its GUID and its age, and a type server the GUID alone'
+
+let damagedNamings = 2000 as Count
+
+let namingDamageSeed = 1251 as Count
+
+test 'what a damaged library or PDB says of its files ends in an answer'
+	let server = debugFixture("msvc/x64/zi/compiler.pdb")
+	let pdb = debugFixture("msvc/x64/z7/shapes.pdb")
+	for (library, found, isLibrary) in [("zi/shapes.lib", server.clone(), true), ("z7/shapes.dll", pdb.clone(), true), ("zi/shapes.lib", server.clone(), false), ("z7/shapes.dll", pdb.clone(), false)] 'pairs'
+		var random = table.DamageRandom.seeded(namingDamageSeed)
+		let whole = debugFixture("msvc/x64/{library}")
+		var belong = 0 as Count
+		for _ in 0 upto damagedNamings 'copies'
+			let said = pdbMatchText(table.bytesChanged(whole, random: random) if isLibrary else whole.clone(), found: found.clone() if isLibrary else table.bytesChanged(found, random: random))
+			if said == "belongs" then belong = table.successor(belong)
+		end 'copies'
+		if belong == 0 or belong == damagedNamings then panic("{library}: {belong} copies of {damagedNamings} belong")
+	end 'pairs'
+end 'what a damaged library or PDB says of its files ends in an answer'

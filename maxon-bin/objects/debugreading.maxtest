@@ -10,7 +10,7 @@ end 'debugAnswer'
 test 'a library has the units of its debug information, none where it holds none, or why a form of it is not read'
 	let elf = [("debug/elf-x64/gcc-dw4.so", "2 units"), ("debug/elf-x64/clang-dw5.a", "2 units"), ("debug/elf-x64/gcc-dw5-gz-zstd.so", "it is compressed with zstd, which Maxon does not read"), ("libtotal-elf-x64.so", "0 units")]
 	let elfArm64 = [("debug/elf-arm64/clang-dw5.so", "2 units"), ("libtotal-elf-arm64-no-sections.so", "0 units")]
-	let coff = [("debug/coff/shapes.lib", "2 units"), ("debug/coff/shapes.obj", "1 units"), ("debug/msvc/x64/z7/shapes.lib", "2 units"), ("debug/coff/shapes.pdb", "3 units"), ("debug/msvc/x64/z7/shapes.dll", "0 units"), ("debug/msvc/x64/zi/shapes.lib", "its types are in the type server C:\\fixtures\\x64\\zi\\compiler.pdb"), ("debug/coff/dwarf.obj", "it is DWARF in a COFF file, which Maxon does not read"), ("debug/coff/dwarf.dll", "it is DWARF in a COFF file, which Maxon does not read"), ("total.dll", "0 units"), ("total.lib", "0 units"), ("static/gl.lib", "0 units"), ("static/glue_md.lib", "0 units")]
+	let coff = [("debug/coff/shapes.lib", "2 units"), ("debug/coff/shapes.obj", "1 units"), ("debug/msvc/x64/z7/shapes.lib", "2 units"), ("debug/coff/shapes.pdb", "3 units"), ("debug/msvc/x64/z7/shapes.dll", "0 units"), ("debug/msvc/x64/zi/shapes.lib", "its types are in the type server C:\\fixtures\\x64\\zi\\compiler.pdb, which is not there"), ("debug/coff/dwarf.obj", "it is DWARF in a COFF file, which Maxon does not read"), ("debug/coff/dwarf.dll", "it is DWARF in a COFF file, which Maxon does not read"), ("total.dll", "0 units"), ("total.lib", "0 units"), ("static/gl.lib", "0 units"), ("static/glue_md.lib", "0 units")]
 	let macho = [("debug/macho/dw4.a", "2 units"), ("debug/macho/universal.a", "2 units"), ("debug/macho/dw4.dylib", "its debug map names object files; make a dSYM beside it with `dsymutil dw4.dylib`"), ("libtotal-macho-arm64.dylib", "0 units"), ("libtotal-macho-universal.a", "0 units"), ("libtotal-v4.tbd", "0 units")]
 	for (platform, files) in [(ast.Target.linuxX64(), elf), (ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), elfArm64), (ast.Target.windowsX64(), coff), (ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), macho)] 'containers'
 		for (name, answer) in files 'files'
@@ -43,3 +43,17 @@ test 'a function of an archive is that of the member that a link takes it from, 
 		end 'functions'
 	end 'archives'
 end 'a function of an archive is that of the member that a link takes it from, in each container'
+
+test 'a name that a file has for another, or for a part of it, can write no line of a refusal'
+	let escape = "\n\x1b[31m"
+	let linux = ast.Target.linuxX64()
+	table.assertEqStr(debugAnswer(replaced(debugFixture("elf-x64/dwz4.so"), old: "dwz4.sup".toByteArray(), new: "{escape}dw".toByteArray()), platform: linux), expected: "its types are in the supplementary file '??[31mdw', which is not there", label: "a supplementary file")
+	table.assertEqStr(debugAnswer(replaced(debugFixture("msvc/x64/zi/shapes.obj"), old: "compiler.pdb".toByteArray(), new: "{escape}er.pdb".toByteArray()), platform: ast.Target.windowsX64()), expected: "its types are in the type server C:\\fixtures\\x64\\zi\\??[31mer.pdb, which is not there", label: "a type server")
+	for (platform, name) in [(linux.clone(), "elf-x64/clang-dw4-shapes.o"), (ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), "macho/dw4-shapes.o")] 'members'
+		let object = debugFixture(name)
+		var archive = "!<arch>\n".toByteArray()
+		appendMember(archive, name: "a{escape}.o/", data: (try object.slice(0, endIndex: object.count() / 2) otherwise panic("half an object")).toArray())
+		let said = debugAnswer(archive, platform: platform)
+		Expect.isTrue(said.startsWith("at offset ") and said.contains(" in a??[31m.o, ") and not said.contains("\n"), message: "{name}: {said}")
+	end 'members'
+end 'a name that a file has for another, or for a part of it, can write no line of a refusal'

@@ -1,0 +1,180 @@
+// The other files that a library's debug information is in: the one that holds all of it, and those that it takes types from. Each is
+// told by what the file that names it says of it, its identity among it. Where it is looked for is for the caller to say.
+
+let pdbGuidIdentity = "GUID"
+
+let pdbGuidAndAgeIdentity = "GUID and age"
+
+// DebugFilePlace is what the file that names another says of where it is.
+export union DebugFilePlace
+	// A file beside an ELF library or in a directory of debug files: the library's build id, in hexadecimal, and the name that its
+	// .gnu_debuglink holds, each empty where the library has none.
+	elfDebugFile(buildId String, name String)
+	// The DWARF of a bundle that dsymutil makes of a dylib, which the dylib does not name.
+	dsym
+	// A PDB, by the path that the linker or the compiler wrote.
+	pdb(path String)
+	// A supplementary file of dwz, by its path from the file that names it.
+	supplement(path String)
+end 'DebugFilePlace'
+
+// WantedIdentity is how a file shows that it is the one that is meant.
+union WantedIdentity
+	// It has the library's own, or the one that the library's link to it says (debugFileMatch).
+	ofLibrary
+	ofPdb(guid PdbGuid, age Count)
+	typeServer(name CvServerName)
+	supplement(link SupplementLink)
+end 'WantedIdentity'
+
+// DebugFileWanted is a file that another names for its debug information.
+export type DebugFileWanted
+	export var place as DebugFilePlace
+	var identity as WantedIdentity
+
+	static function make(consumes place DebugFilePlace, consumes identity WantedIdentity) returns Self
+		return Self{place: place, identity: identity}
+	end 'make'
+
+	// requireStart is that a file's first bytes, debugStartBytes of them or the whole of a shorter one, are those of the format that it
+	// is to have.
+	export function requireStart(start ByteArray) throws DebugFault
+		match place 'place'
+			elfDebugFile or
+			supplement then try requireForm(isElfFile(start), form: "an ELF file")
+			dsym then try requireForm(isMachoFile(start), form: "a Mach-O file")
+			pdb then try requireForm(isPdb(start), form: "a PDB")
+		end 'place'
+	end 'requireStart'
+
+	// matchOf is whether a file is the one that library, for a processor, names. The GUID of a PDB decides, with the age of its modules
+	// for the PDB of an image. A type server's own age grows with each compilation into it, so it says nothing.
+	export function matchOf(found ByteArray, library ByteArray, arch ast.TargetArch) returns DebugMatch throws DebugFault
+		return match identity 'identity'
+			ofLibrary gives try debugFileMatch(library, debugFile: found, arch: arch)
+			ofPdb(guid, age) gives pdbMatch(try pdbIdentityOf(found), guid: guid, age: age)
+			typeServer(name) gives typeServerMatch(try pdbIdentityOf(found), guid: name.guid)
+			supplement(link) gives try supplementMatch(link, supplement: found)
+		end 'identity'
+	end 'matchOf'
+end 'DebugFileWanted'
+
+// The longest start of a format: the magic number of a PDB of format 2.00 has 44 bytes.
+export let debugStartBytes = 64 as Count
+
+function requireForm(holds bool, form String) throws DebugFault
+	if not holds then throw DebugFault.unread("it is not {form}")
+end 'requireForm'
+
+export typealias DebugFilesWanted = Array with DebugFileWanted
+
+// DebugFileGiven is a file that was found to be the one wanted.
+export type DebugFileGiven
+	var wanted as DebugFileWanted
+	var bytes as ByteArray
+
+	export static function make(consumes wanted DebugFileWanted, consumes bytes ByteArray) returns Self
+		return Self{wanted: wanted, bytes: bytes}
+	end 'make'
+end 'DebugFileGiven'
+
+export typealias DebugFilesGiven = Array with DebugFileGiven
+
+function pdbMatch(held PdbIdentity, guid PdbGuid, age Count) returns DebugMatch
+	let heldAge = match held.dbiAge 'age'
+		noModules gives "none"
+		aged(its) gives "{its}"
+	end 'age'
+	if held.guid.bytes == guid.bytes and heldAge == "{age}" then return DebugMatch.belongs
+	return DebugMatch.differs(pdbGuidAndAgeIdentity, ofFile: "{held.guid.text()}, {heldAge}", wanted: "{guid.text()}, {age}")
+end 'pdbMatch'
+
+function typeServerMatch(held PdbIdentity, guid PdbGuid) returns DebugMatch
+	return DebugMatch.belongs if held.guid.bytes == guid.bytes else DebugMatch.differs(pdbGuidIdentity, ofFile: held.guid.text(), wanted: guid.text())
+end 'typeServerMatch'
+
+// separateFilesOf is the file that holds the debug information of a library which holds none itself, where the library says which it is.
+// An archive's objects hold their own.
+export function separateFilesOf(library ByteArray, platform ast.Target) returns DebugFilesWanted throws DebugFault
+	var wanted = DebugFilesWanted.create(0)
+	if isTextStub(library) or isArchive(library, image: target.wholeFile(library)) then return wanted
+	match linkedFormatOf(platform) 'format'
+		elf then try addElfDebugFile(wanted, library: library)
+		macho then try addDsym(wanted, library: library, arch: platform.arch)
+		coff then try addLinkedPdb(wanted, library: library)
+	end 'format'
+	return wanted
+end 'separateFilesOf'
+
+function addElfDebugFile(mutates wanted DebugFilesWanted, library ByteArray) throws DebugFault
+	let buildId = match try elfBuildIdOf(library) 'id'
+		stated(bytes) gives Hex.encode(bytes)
+		unstated gives ""
+	end 'id'
+	let name = match try elfDebugLinkOf(library) 'link'
+		linked(name, _) gives name.clone()
+		unlinked gives ""
+	end 'link'
+	if buildId.isEmpty() and name.isEmpty() then return
+	wanted.push(DebugFileWanted.make(DebugFilePlace.elfDebugFile(buildId, name: name), identity: WantedIdentity.ofLibrary))
+end 'addElfDebugFile'
+
+function addDsym(mutates wanted DebugFilesWanted, library ByteArray, arch ast.TargetArch) throws DebugFault
+	match try machoUuidOf(library, arch: arch) 'uuid'
+		stated then wanted.push(DebugFileWanted.make(DebugFilePlace.dsym, identity: WantedIdentity.ofLibrary))
+		unstated then return
+	end 'uuid'
+end 'addDsym'
+
+function addLinkedPdb(mutates wanted DebugFilesWanted, library ByteArray) throws DebugFault
+	match try peDebugLinkOf(library) 'link'
+		linked(guid, age, path) then wanted.push(DebugFileWanted.make(DebugFilePlace.pdb(path.clone()), identity: WantedIdentity.ofPdb(guid.clone(), age: age)))
+		unlinked then return
+	end 'link'
+end 'addLinkedPdb'
+
+// companionFilesOf are the files that the debug information in a file takes types from: a supplementary file of dwz, or the type servers
+// of objects compiled with /Zi, each once.
+export function companionFilesOf(file ByteArray, platform ast.Target) returns DebugFilesWanted throws DebugFault
+	var wanted = DebugFilesWanted.create(0)
+	if isTextStub(file) then return wanted
+	match linkedFormatOf(platform) 'format'
+		elf then try addSupplement(wanted, file: file)
+		coff then try addTypeServers(wanted, file: file)
+		macho then break
+	end 'format'
+	return wanted
+end 'companionFilesOf'
+
+function addSupplement(mutates wanted DebugFilesWanted, file ByteArray) throws DebugFault
+	// No tool gives the objects of an archive one.
+	if isArchive(file, image: target.wholeFile(file)) then return
+	let link = try elfSupplementLinkOf(file)
+	let path = supplementPath(link)
+	if path.isEmpty() then return
+	wanted.push(DebugFileWanted.make(DebugFilePlace.supplement(path), identity: WantedIdentity.supplement(link)))
+end 'addSupplement'
+
+function addTypeServers(mutates wanted DebugFilesWanted, file ByteArray) throws DebugFault
+	if isPdb(file) then return
+	var seen = table.StringMap.new() as table.StringMap with bool
+	for image in try coffImagesOf(file) 'images'
+		match try codeViewServerOf(file, image: image) 'types'
+			ownTypes then continue 'images'
+			server(name) then addTypeServer(wanted, seen: seen, name: name)
+		end 'types'
+	end 'images'
+end 'addTypeServers'
+
+function addTypeServer(mutates wanted DebugFilesWanted, mutates seen table.StringMap with bool, name CvServerName)
+	let key = "{name.guid.text()} {name.path}"
+	if seen.has(key) then return
+	seen.insert(key, value: true)
+	wanted.push(DebugFileWanted.make(DebugFilePlace.pdb(name.path.clone()), identity: WantedIdentity.typeServer(name.clone())))
+end 'addTypeServer'
+
+// supplementIn is the supplementary file among those that are given for a file of ELF.
+function supplementIn(given DebugFilesGiven) returns SupplementFile
+	let first = try given.get(0) otherwise return SupplementFile.notGiven
+	return SupplementFile.given(first.bytes.clone())
+end 'supplementIn'

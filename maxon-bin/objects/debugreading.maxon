@@ -8,12 +8,14 @@ let dwarfSectionPrefix = ".debug_"
 typealias FileImages = Array with target.FileSpan
 
 // readDebugTypes are the types of the debug information of a file for a target: an image, an object, an archive of objects, whose
-// functions are those that a link takes from it, or a PDB. A file without debug information has no units.
-export function readDebugTypes(file ByteArray, platform ast.Target) returns DebugTypes throws DebugFault
+// functions are those that a link takes from it, or a PDB. library is the one whose debug information file holds, where that is apart,
+// and empty where file is the library. given are the files that it takes types from, as companionFilesOf says. A file
+// without debug information has no units.
+export function readDebugTypes(file ByteArray, platform ast.Target, given DebugFilesGiven = DebugFilesGiven.create(0), library ByteArray = ByteArray.create(0)) returns DebugTypes throws DebugFault
 	if isTextStub(file) then return DebugTypes.empty()
 	var types = match linkedFormatOf(platform) 'format'
-		elf gives try elfDebugTypes(file)
-		coff gives try coffDebugTypes(file)
+		elf gives try elfLibraryTypes(file, given: given, library: library)
+		coff gives try coffDebugTypes(file, given: given)
 		macho gives try machoDebugTypes(file, arch: platform.arch)
 	end 'format'
 	if types.unitCount() == 0 then return types
@@ -23,16 +25,29 @@ export function readDebugTypes(file ByteArray, platform ast.Target) returns Debu
 	return types
 end 'readDebugTypes'
 
+// elfLibraryTypes are the types of an ELF file, whose functions go by the names that the library exports them by, too.
+function elfLibraryTypes(file ByteArray, given DebugFilesGiven, library ByteArray) returns DebugTypes throws DebugFault
+	var types = try elfDebugTypes(file, supplement: supplementIn(given))
+	if types.unitCount() == 0 or isArchive(file, image: target.wholeFile(file)) then return types
+	types.followAliases(try ElfFunctionSymbols.of(file, debugFile: file) if library.isEmpty() else try ElfFunctionSymbols.of(library, debugFile: file))
+	return types
+end 'elfLibraryTypes'
+
 // coffDebugTypes are the types of the CodeView of a PDB, of an object, or of the members of an archive, each by its place among
 // them. An image holds none: it names the PDB that does.
-function coffDebugTypes(file ByteArray) returns DebugTypes throws DebugFault
-	let whole = target.wholeFile(file)
-	if startsAt(file, span: whole, at: 0, prefix: msfMagic) or startsAt(file, span: whole, at: 0, prefix: msf2Magic) then return try pdbDebugTypes(file)
-	let images = try coffImagesOf(file) otherwise (fault) 'damaged'
-		throw DebugFault.damaged(fault, section: "the archive")
-	end 'damaged'
+function coffDebugTypes(file ByteArray, given DebugFilesGiven) returns DebugTypes throws DebugFault
+	if isPdb(file) then return try pdbDebugTypes(file)
+	let images = try coffImagesOf(file)
 	var reader = CodeViewReader.new()
-	let servers = CvTypeServers.new()
+	var servers = CvTypeServers.new()
+	for each in given 'servers'
+		match each.wanted.identity 'identity'
+			typeServer(name) then try addCodeViewTypeServer(reader, servers: servers, file: each.bytes, path: name.path)
+			ofLibrary or
+			ofPdb or
+			supplement then panic("objects: a file given to objects of COFF that is no type server")
+		end 'identity'
+	end 'servers'
 	var isRead = false
 	for (at, image) in images.enumerated() 'images'
 		// An object without types has no debug information, though MSVC names itself in the symbols of each, and the members of an import
@@ -48,8 +63,13 @@ function coffDebugTypes(file ByteArray) returns DebugTypes throws DebugFault
 	return DebugTypes.empty()
 end 'coffDebugTypes'
 
+function isPdb(file ByteArray) returns bool
+	let whole = target.wholeFile(file)
+	return startsAt(file, span: whole, at: 0, prefix: msfMagic) or startsAt(file, span: whole, at: 0, prefix: msf2Magic)
+end 'isPdb'
+
 // coffImagesOf are the members of an archive, or the whole of another file.
-function coffImagesOf(file ByteArray) returns FileImages throws target.FieldError
+function coffImagesOf(file ByteArray) returns FileImages throws DebugFault
 	let whole = target.wholeFile(file)
 	var images = FileImages.create(0)
 	if not isArchive(file, image: whole) 'image'
@@ -57,7 +77,10 @@ function coffImagesOf(file ByteArray) returns FileImages throws target.FieldErro
 		return images
 	end 'image'
 	var budget = NameBudget.forObjects(whole.length)
-	for member in try archiveMembersOf(file, image: whole, budget: budget) 'members'
+	let members = try archiveMembersOf(file, image: whole, budget: budget) otherwise (fault) 'damaged'
+		throw DebugFault.damaged(fault, section: "the archive")
+	end 'damaged'
+	for member in members 'members'
 		images.push(member.span.clone())
 	end 'members'
 	return images

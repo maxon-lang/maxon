@@ -64,10 +64,11 @@ end 'safeffi check of a record with a field that moved differs and exits 1, and 
 
 // expectStaticShapes holds `safeffi check` to one difference and one record that agrees, in the objects of a library for a target. CodeView
 // gives a function no line, and MSVC gives a file its whole path.
-function expectStaticShapes(library String, fixture String, targetFlag String, format String, definedAt String, source String)
+function expectStaticShapes(library String, fixture String, targetFlag String, format String, definedAt String, source String, beside String = "", besideFixture String = "")
 	let declared = "../{library}"
 	let checking = SafeffiCase.staged("{ShapesCaseDirName}-{library}", program: shapesProgram(declared, functions: ["use_padded(mutates r Moved)", "use_other_twin(mutates r OtherTwin)"]), libraries: StringArray.create(0))
 	checking.stageBeside(library, content: checkedLibraryBytes("debug/{fixture}"))
+	if not beside.isEmpty() then checking.stageBeside(beside, content: checkedLibraryBytes("debug/{besideFixture}"))
 	let differs = "{shapesPlace(0)}'use_padded' differs from the debug information of {declared}{definedAt}: parameter 1 'r' is mutates Moved here and struct padded * there: field 4 'd' is CInt at byte 12 here and long long at byte 16 there ({source}:21)\n"
 	checking.expect(checking.run(StringArray.create(0), target: targetFlag), exitCode: 1, stdout: "{declared} ({declared}): 2 of 2 functions found\nlayouts read from the debug information of {declared} ({format})\n{differs}layouts: 1 agrees; 1 differs\n", stderr: "", what: "`maxon safeffi check` of {fixture}")
 	checking.discard()
@@ -86,7 +87,7 @@ test 'safeffi check says why no record is compared, and fails only where the deb
 	expectShapes("stripped", fixture: "elf-x64/stripped.so", functions: functions, code: 0, said: noLayouts([ShapesLibrary.clone()]))
 	expectShapes("zstd", fixture: "elf-x64/gcc-dw5-gz-zstd.so", functions: functions, code: 0, said: "libshapes.so's debug information is not read: it is compressed with zstd, which Maxon does not read\n")
 	expectShapes("debug-map", fixture: "macho/dw4.dylib", functions: functions, code: 0, said: "libshapes.so's debug information is not read: its debug map names object files; make a dSYM beside it with `dsymutil dw4.dylib`\n", targetFlag: MachoTargetFlag)
-	expectShapes("dll", fixture: "msvc/x64/z7/shapes.dll", functions: functions, code: 0, said: noLayouts([ShapesLibrary.clone()]), targetFlag: X64WindowsFlag)
+	expectShapes("dll", fixture: "msvc/x64/z7/shapes.dll", functions: functions, code: 0, said: "libshapes.so has no debug information: its PDB shapes.pdb is not there, and no layout is compared\n", targetFlag: X64WindowsFlag)
 	let checking = stagedShapes("damaged", fixture: "elf-x64/gcc-dw4.so", functions: functions)
 	checking.stageBeside(ShapesLibrary, content: withLongFirstUnit(checkedLibraryBytes("{ShapesDir}/gcc-dw4.so")))
 	checking.expect(checking.run([librarySpelledBeside(ShapesLibrary)], target: ShapesTargetFlag), exitCode: 1, stdout: "libshapes.so (../libshapes.so): 1 of 1 function found\nlibshapes.so's debug information is damaged: at offset 4 of .debug_info, past the end of what holds it: a unit\n", stderr: "", what: "`maxon safeffi check` of damaged debug information")
