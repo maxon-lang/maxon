@@ -54,6 +54,11 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- `v.clone()` of a value over a type parameter, such as an `Array with T`, is refused (`E3918`) in each function without
+  `where T implements Copyable`, also where an earlier function of the module has that bound. 0.8.0 took the bound of the first
+  function that asked for that of the others, so it accepted the clone, which copied values that are not `Copyable`.
+  Fix: add `where T implements Copyable` to the function, or move the value instead of copying it.
+
 - A `bits(n)` variable that a loop may step past an end of its width, where it wraps, has no bound from the loop: an index
   or a divisor that leaned on that bound is `E3057`. 0.8.0 took the steps in a `for` loop, and those of the counter of a
   `while` loop, for an integer's, which cannot wrap, and compiled the operation with no check. With `at = at - 1` in three

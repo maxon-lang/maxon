@@ -1,0 +1,190 @@
+// Whether a value of a type is or holds something, asked of each declaration once: what the parts of a record or a union answer
+// whatever its type arguments are, and which of its type parameters those parts come to. An instance is answered from its
+// declaration and its arguments, so none of the instances that it holds is made, and a program of many generic types that hold
+// each other asks in time that the declarations bound, where a walk of the instances takes each type at each other's parameter.
+
+// ReachStep is what a type's own kind and declaration answer to a question, before its parts are asked.
+enum ReachStep
+	found
+	nothing
+	// param is a type parameter, which the asker judges where it is not given an argument.
+	param
+	// args is a type whose type arguments answer for it.
+	args
+	// parts is a record or a union, whose fields and payloads answer for it.
+	parts
+end 'ReachStep'
+
+// ReachQuestion is what is asked of a type and its parts.
+union ReachQuestion
+	borrow
+	kind(held Held)
+	// lacking is whether a part lacks a capability by itself, where copyable is the built-in interface Copyable.
+	lacking(need CapNeed, copyable TypeID)
+
+	// place is the question's own among the questions that a slot keeps answers to.
+	function place() returns Count
+		return match self 'question'
+			borrow gives 0 as Count
+			kind(held) gives table.successor(held.ordinal as Count)
+			lacking(need, _) gives try need.ordinal + Held.allCases.count() + 1 otherwise panic("ast: more questions than a Count")
+		end 'question'
+	end 'place'
+
+	function step(tt TypeSlot, reads TypeTable, t TypeID) returns ReachStep
+		return match self 'question'
+			borrow gives borrowStep(tt, reads: reads, t: t)
+			kind(held) gives heldStep(tt, reads: reads, t: t, held: held)
+			lacking(need, copyable) gives lackingStep(tt, reads: reads, t: t, need: need, copyable: copyable)
+		end 'question'
+	end 'step'
+end 'ReachQuestion'
+
+// lackingStep is ownCap as a step, of a part: a drop goes through a promise to its result and its error (partLacks).
+function lackingStep(tt TypeSlot, reads TypeTable, t TypeID, need CapNeed, copyable TypeID) returns ReachStep
+	let kind = typeKind(tt, reads: reads, t: t)
+	if need.asksDrop() and kind == TypeKind.builtinPromise then return ReachStep.args
+	return match ownCap(tt, reads: reads, copyable: copyable, need: need, t: t) 'own'
+		has gives ReachStep.nothing
+		lacks(_) gives ReachStep.found
+		param gives ReachStep.param
+		parts gives ReachStep.parts if kind == TypeKind.record or kind == TypeKind.unionTy else ReachStep.args
+	end 'own'
+end 'lackingStep'
+
+// PartsAnswer is the answer to a question: found is whether it is yes whatever the type parameters are, and where it is not, params
+// are those that the values hold one of, each once.
+type PartsAnswer
+	var found as bool
+	var params as TypeIDList
+
+	static function none() returns Self
+		return Self{found: false, params: TypeIDList.create(0)}
+	end 'none'
+
+	// holdsMore is whether it says more than other, an earlier answer to the same question.
+	function holdsMore(other PartsAnswer) returns bool
+		return found != other.found or params.count() > other.params.count()
+	end 'holdsMore'
+end 'PartsAnswer'
+
+typealias AskerPlaces = Array with Count
+
+typealias ReachMap = table.IntMap with PartsAnswer
+
+// ReachMaps are the answers that a slot keeps, by the question's place.
+typealias ReachMaps = Array with ReachMap
+
+// ReachWalk answers a question of the type asked and of each declaration that the answer rests on. Each answer starts as none
+// and grows with those it rests on, whose askers are asked again, until none grows.
+type ReachWalk
+	var question as ReachQuestion
+	var asked as TypeID
+	var open as ReachMap
+	// order are the declarations of open in the order they were met.
+	var order as TypeIDList
+	// askers are the declarations whose answers rest on another's, chained by it: lastAsker is the place past its latest in
+	// askers, and askedBefore that past the one before each, 0 for none.
+	var askers as TypeIDList
+	var askedBefore as AskerPlaces
+	var lastAsker as table.IntMap with Count
+	var waiting as TypeIDList
+
+	static function make(question ReachQuestion, asked TypeID) returns Self
+		var walk = Self{question: question.clone(), asked: asked, open: ReachMap.new(), order: TypeIDList.create(0), askers: TypeIDList.create(0), askedBefore: AskerPlaces.create(0), lastAsker: table.IntMap.new(), waiting: TypeIDList.create(0)}
+		walk.meet(noType)
+		return walk
+	end 'make'
+
+	function meet(mutates self, origin TypeID)
+		open.insert(origin as Count, value: PartsAnswer.none())
+		lastAsker.insert(origin as Count, value: 0)
+		order.push(origin)
+		waiting.push(origin)
+	end 'meet'
+
+	// run settles every answer. The type asked stands as noType, which is no declaration.
+	function run(mutates self, tt TypeSlot, reads TypeTable)
+		while true 'waiting'
+			let origin = try waiting.pop() otherwise break 'waiting'
+			var made = PartsAnswer.none()
+			var entered = TypesWalked.new()
+			if origin == noType 'asked'
+				self.ask(tt, reads: reads, t: asked, asker: origin, entered: entered, made: made)
+			end 'asked' else 'declared'
+				var group = 0 as Count
+				var index = 0 as Count
+				while not made.found 'parts'
+					let part = try nextPart(tt, reads: reads, t: origin, made: PartSource.declared, group: group, index: index) otherwise break 'parts'
+					self.ask(tt, reads: reads, t: part, asker: origin, entered: entered, made: made)
+				end 'parts'
+			end 'declared'
+			if not made.holdsMore(open.expect(origin as Count, what: "the answer of a declaration met")) then continue 'waiting'
+			open.insert(origin as Count, value: made)
+			var at = lastAsker.expect(origin as Count, what: "the askers of a declaration met")
+			while at > 0 'askers'
+				let place = table.predecessor(at)
+				waiting.push(table.itemAt(askers, at: place))
+				at = table.itemAt(askedBefore, at: place)
+			end 'askers'
+		end 'waiting'
+	end 'run'
+
+	// ask adds to made what the type t, written in asker, answers by what is known so far.
+	function ask(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker TypeID, mutates entered TypesWalked, mutates made PartsAnswer)
+		if made.found or t == noType or not entered.enters(t) then return
+		match question.step(tt, reads: reads, t: t) 'step'
+			found then made.found = true
+			nothing then return
+			param then made.params.push(t)
+			args then self.askArguments(tt, reads: reads, t: t, asker: asker, entered: entered, made: made)
+			parts then self.askDeclared(tt, reads: reads, t: t, asker: asker, entered: entered, made: made)
+		end 'step'
+	end 'ask'
+
+	// askArguments is ask of each type argument of t.
+	function askArguments(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker TypeID, mutates entered TypesWalked, mutates made PartsAnswer)
+		for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
+			self.ask(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), asker: asker, entered: entered, made: made)
+		end 'each'
+	end 'askArguments'
+
+	// askDeclared is ask of a record or a union: what its declaration answers, and where that comes to a type parameter, the
+	// argument of t for it.
+	function askDeclared(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker TypeID, mutates entered TypesWalked, mutates made PartsAnswer)
+		let origin = originOf(tt, reads: reads, t: t)
+		let answer = self.answerOf(tt, origin: origin, asker: asker)
+		if answer.found 'found'
+			made.found = true
+			return
+		end 'found'
+		for param in answer.params 'params'
+			self.ask(tt, reads: reads, t: boundType(tt, reads: reads, owner: t, declared: param), asker: asker, entered: entered, made: made)
+		end 'params'
+	end 'askDeclared'
+
+	// answerOf is what is known of the declaration origin: what the slot keeps, or what the walk found so far, which asker is asked
+	// again after.
+	function answerOf(mutates self, tt TypeSlot, origin TypeID, asker TypeID) returns PartsAnswer
+		if let kept = try tt.keptReach(question.place(), origin: origin) 'kept'
+			return kept
+		end 'kept'
+		if not open.has(origin as Count) then self.meet(origin)
+		let before = lastAsker.expect(origin as Count, what: "the askers of a declaration met")
+		if before == 0 or table.itemAt(askers, at: table.predecessor(before)) != asker 'another'
+			askers.push(asker)
+			askedBefore.push(before)
+			lastAsker.insert(origin as Count, value: askers.count())
+		end 'another'
+		return open.expect(origin as Count, what: "the answer of a declaration met").clone()
+	end 'answerOf'
+end 'ReachWalk'
+
+// answerOfParts is the answer to question of a value of the type t. It is kept of each declaration it rests on while no type
+// changes (TypeSlot.keepsReaches).
+function answerOfParts(mutates tt TypeSlot, reads TypeTable, question ReachQuestion, t TypeID) returns PartsAnswer
+	var walk = ReachWalk.make(question, asked: t)
+	walk.run(tt, reads: reads)
+	if tt.keepsReaches then tt.keepReaches(walk)
+	return walk.open.expect(noType as Count, what: "the answer of the type asked").clone()
+end 'answerOfParts'
