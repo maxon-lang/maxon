@@ -1,8 +1,18 @@
 # Handover: closures and handlers get the promotions of ordinary functions; a pair in registers (#440)
 
-Never landed: delete this file before landing. Base: 3eaa15c7. This branch holds no code change yet.
+Never landed: delete this file before landing. Surveyed at 3eaa15c7.
 
-## State
+## Where it stands
+
+- **Open 1 landed: 7fbe626b (parent 11c54199), as an earlier landing.** The four promotions run on each body, with SSA construction of each body right after its own promotion (Ssa.partSlots holds one function's slots). The code on this branch is the same change on an older base: go on from main, not from here.
+  Measured against 3eaa15c7: two-arm record closure 25.5 to 19 instructions a call (0.725 s to 0.497 s); the sort with a two-arm factory 168M to 127M; boxed closure by a factory unchanged at 124.
+  Passed before the rebase: tests of opt and resolve, heldwidths, sanitizeinterp, 50 ownership seeds plain and 50 native sanitized, 540 affected programs compiled under --verify-ir --debug-info. Passed on the rebased commit: the new IR test, the step `debug info`, the gate of an earlier landing.
+- **Ruled:** order is Open 1, then non-leaf inlining into bodies as its own piece where the boxed case needs it. Handlers are struck out. Records of 2 to 4 words in registers become an issue of their own once the areas of #1261 have settled; its figures are below (count, most frequent callees, tuple timing 21 against 32 instructions).
+- **Left, in order:**
+  1. Non-leaf inlining into bodies: `inlineLeavesInto` in `maxon-bin/opt/inline.maxon` passes `bodies: false`. Not started. Case: `handover-programs/a3_closure.maxon`, 124 instructions against 25.
+  2. The last landing of the task: `gate land --completes=7fbe626b,...`, with its one review over all landings, and the self build counted by the coordinator.
+
+## State of the survey
 
 - Survey of both parts: done (read from the code, nothing run), whole below.
 - Measurements: done on the base, whole at the end; the programs are in `handover-programs/` (never landed either).
