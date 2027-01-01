@@ -2362,6 +2362,12 @@ let passingWidth = 12
 // as the edge of a parameter in memory does.
 function mirPassingLoop() returns MirFunction
 	var fn = newTestMir("passing", arch: ast.TargetArch.x64)
+	mirAppendPassingLoop(fn)
+	return fn
+end 'mirPassingLoop'
+
+// mirAppendPassingLoop appends the loops of mirPassingLoop to the block being written, and ends the function after them.
+function mirAppendPassingLoop(mutates fn MirFunction)
 	fn.spillSlots = passingAccs
 	let zero = mirConst(fn, value: 0)
 	let starts = accStartArgs(fn, first: MRegList from [zero], count: passingAccs)
@@ -2386,8 +2392,7 @@ function mirPassingLoop() returns MirFunction
 	_ = fn.startBlock()
 	mirReturnMasked(fn, value: step)
 	fn.endBlock()
-	return fn
-end 'mirPassingLoop'
+end 'mirAppendPassingLoop'
 
 // mirInnerLoop appends a loop over the passingWidth values from the slot `from` on, loaded before it and stored after it.
 function mirInnerLoop(mutates fn MirFunction, from Count)
@@ -2665,3 +2670,25 @@ test 'a walk answers no for a piece that a split of its round made'
 	_ = spillUnder("pieces", fn: fn, convs: Conventions.keeping(ast.Target.windowsX64(), calleeSaved: 0), rule: HotLoops.spill)
 	runSpilledMir(p, fns: [fn, mirDouble()], entry: entry, name: "maxon_spill_pieces.exe", expectedCode: passedPiecesExpected())
 end 'a walk answers no for a piece that a split of its round made'
+
+// The sweep that takes the address out of a register in the first block makes a register for its read in the last, and
+// goes on to the second, which is over the pool while the address is live across it.
+test 'a block is swept where an address of the area was split since the test of the hot loops'
+	var fn = newTestMir("area", arch: ast.TargetArch.x64)
+	let base = fn.newAreaBase()
+	fn.emit(newAreaBaseRead(base))
+	for _ in 0 upto 2 'full'
+		let values = mirIdleValues(fn, count: x64Pool)
+		_ = mirSum(fn, first: table.itemAt(values, at: 0), values: values)
+		mirContinue(fn, target: blockIdOf(fn.blocks.count()))
+	end 'full'
+	let reads = table.predecessor(fn.blocks.count())
+	_ = mirAddImm(fn, left: base, imm: 1)
+	mirAppendPassingLoop(fn)
+	_ = spillOf("area", fn: fn)
+	var made = 0 as Count
+	for k in fn.blockFirst(reads) upto fn.blockEnd(reads) 'read'
+		if fn.instrAt(k).kind == MKind.areaBase then made = table.successor(made)
+	end 'read'
+	expectCount("area", what: "addresses of the area made in the block that reads it", got: made, want: 1)
+end 'a block is swept where an address of the area was split since the test of the hot loops'

@@ -1,0 +1,81 @@
+// `settle` remakes a record on its stack in each round of a hot loop that is not refused, from records that it borrows,
+// and files others in a list. Spilling takes the address of a record of its stack out of a register in one block, after
+// it has tested the loop, and goes on to the next block.
+//> 2 62 60 68 70 31
+//> 0 0 31
+typealias Word = bits(64)
+
+typealias Byte = int(0 to 255)
+
+typealias Ledgers = Array with Ledger
+
+type Stamp
+	export var day as Word
+	export var shift as Byte
+	export var hour as Word
+
+	static function of(day Word, hour Word) returns Self
+		return Self{day: day, shift: 1, hour: hour}
+	end 'of'
+end 'Stamp'
+
+type Ledger
+	export var debits as Word
+	export var credits as Word
+	export var fees as Word
+	export var page as Byte
+	export var opening as Word
+	export var limit as Word
+	export var stamp as Stamp
+	export var carried as Word
+	export var balance as Word
+	export var column as Byte
+	export var rate as Word
+	export var total as Word
+	export var pending as Word
+	export var interest as Word
+	export var line as Byte
+	export var flagged as bool
+
+	static function of(n Word) returns Self
+		return Self{opening: n, debits: n + 1, credits: n + 2, fees: n + 3, balance: n + 4, limit: n + 5, pending: n + 6, interest: n + 7, rate: n + 8, carried: n + 9, total: n + 10, stamp: Stamp.of(n, hour: n + 11), page: 2, line: 3, column: 4, flagged: false}
+	end 'of'
+
+	static function reopen(mutates account Self) returns Word
+		account = Self{balance: 0, flagged: false, rate: 0, line: 0, column: 0, fees: 0, stamp: account.stamp.clone(), opening: 0, interest: 0, total: 0, debits: 0, limit: 0, page: 0, pending: 0, carried: 0, credits: 0}
+		return account.balance
+	end 'reopen'
+
+	static function settle(mutates account Self, other Self, mutates history Ledgers, day Word) returns Self
+		var draft = Self{stamp: account.stamp.clone(), balance: 0, opening: 0, rate: day, limit: 0, total: 0, column: 0, pending: 0, flagged: false, page: 0, line: 0, interest: 0, credits: 0, debits: 0, carried: 0, fees: 0}
+		for round in 0 upto 3 'rounds'
+			draft = Self{balance: other.rate, stamp: account.stamp.clone(), page: ((Self.reopen(account)) and 255) as Byte, pending: totalOf(draft), column: (other.debits and 255) as Byte, debits: 0, total: 0, line: (account.total and 255) as Byte, opening: draft.carried, limit: account.fees, carried: other.credits, rate: account.debits, credits: other.credits, fees: 0, flagged: other.rate > (round as Word), interest: draft.carried}
+			_ = Self{limit: 0, stamp: other.stamp.clone(), pending: 0, interest: 0, balance: 0, rate: account.credits, carried: 0, debits: (other.rate - accrue(account, amount: day)), line: 0, column: 0, opening: 0, credits: 0, page: 0, flagged: false, fees: 0, total: 0}
+			try history.set(2, value: Self{credits: 0, total: 0, rate: 0, page: 0, pending: 0, opening: 0, interest: 0, flagged: account.fees > Self.reopen(draft), limit: 0, column: 0, line: 0, debits: 0, stamp: account.stamp.clone(), balance: 0, fees: 0, carried: 0}) otherwise ignore
+		end 'rounds'
+		account = draft.clone()
+		return Self{opening: day, debits: draft.debits, credits: draft.credits, fees: draft.interest, balance: draft.balance, limit: other.credits, pending: account.fees, interest: other.opening, rate: account.limit, carried: other.rate, total: other.total, stamp: account.stamp.clone(), page: 0, line: 0, column: 0, flagged: false}
+	end 'settle'
+end 'Ledger'
+
+// accrue calls itself, so that it stays a call.
+function accrue(mutates ledger Ledger, amount Word) returns Word
+	if amount == 999999 then return accrue(ledger, amount: amount + 1)
+	ledger.rate = ledger.limit * 3 + amount
+	return ledger.balance
+end 'accrue'
+
+function totalOf(mutates ledger Ledger) returns Word
+	return ledger.total
+end 'totalOf'
+
+function main() returns ExitCode
+	var account = Ledger.of(20)
+	let other = Ledger.of(60)
+	var history = Ledgers from [Ledger.of(1), Ledger.of(2), Ledger.of(3), Ledger.of(4)]
+	let settled = Ledger.settle(account, other: other, history: history, day: 2)
+	let filed = try history.get(2) otherwise panic("the history has four ledgers")
+	print("{settled.opening} {settled.limit} {settled.interest} {settled.carried} {settled.total} {settled.stamp.hour}\n")
+	print("{settled.balance} {account.balance} {filed.stamp.hour}\n")
+	return 0
+end 'main'
