@@ -24,6 +24,7 @@ function emitMaxon(t Table) returns String throws insn.Problem
 	end 'sequences'
 	b = emitFormEnum(b, t: t)
 	b = try emitAlloc(b, t: t)
+	b = emitIndexedTwins(b, t: t)
 	return "{b.trimEnd(CharacterSet.newlines)}\n"
 end 'emitMaxon'
 
@@ -354,6 +355,65 @@ function emitAlloc(consumes b String, t Table) returns String throws insn.Proble
 	end 'forms'
 	return "{w}\t\tdefault then panic(\"backend: a machine instruction of a form of no x64 form\")\n\tend 'form'\nend 'encodeMachineForm'\n"
 end 'emitAlloc'
+
+// addressesFirst is whether a form reads or writes memory at a base and a displacement, and of its registers, in machine
+// order, that base comes before each other one it reads and no one is both read and written.
+function addressesFirst(f Form) returns bool
+	if not f.core.effects.readsMemory and not f.core.effects.writesMemory then return false
+	var addresses = 0 as Count
+	for o in f.operands 'ops'
+		if o.kind == Kind.memIndex then return false
+		if o.kind == Kind.mem then addresses = try addresses + 1 otherwise panic("x64: operands past a word")
+		if o.kind != Kind.reg then continue 'ops'
+		if o.access.holds(insn.Access.readWrite) or (addresses == 0 and not o.access.holds(insn.Access.write)) then return false
+	end 'ops'
+	return addresses == 1
+end 'addressesFirst'
+
+// takesIndexOf is whether g is the form f with an index scaled by scale beside the base of its memory operand.
+function takesIndexOf(g Form, f Form, scale FullRangeInt) returns bool
+	if g.mnemonic != f.mnemonic or encodingText(g) != encodingText(f) or g.operands.count() != f.operands.count() then return false
+	for (i, o) in f.operands.enumerated() 'ops'
+		let other = try g.operands.get(i) otherwise panic("x64: an operand past a form's")
+		if o.kind != Kind.mem 'plain'
+			if other.kind != o.kind or other.name != o.name or other.vector != o.vector then return false
+			continue 'ops'
+		end 'plain'
+		if other.kind != Kind.memIndex then return false
+		let isScaled = match other.scale 'scale'
+			unscaled gives false
+			scaled(by) gives by == scale
+		end 'scale'
+		if not isScaled then return false
+	end 'ops'
+	return true
+end 'takesIndexOf'
+
+// indexShifts are the shifts that an index of an x64 address is scaled by.
+let indexShifts = 4 as Count
+
+// emitIndexedTwins writes which form reaches at a base, a scaled index and a displacement what a load or a store reaches at a
+// base and a displacement.
+function emitIndexedTwins(consumes b String, t Table) returns String
+	var w = "{b}\n// x64IndexedTwin is the form that reaches, at a base plus an index scaled by 1 shl shift and a displacement, what the load\n// or the store form reaches at a base and a displacement. It misses for a form that has none at that scale.\nfunction x64IndexedTwin(form FormID, shift Count) returns X64Form throws Miss\n\tmatch form 'form'\n"
+	for (i, f) in t.forms.enumerated() 'forms'
+		if not addressesFirst(f) then continue 'forms'
+		var arms = StringArray.create(0)
+		var scale = 1 as FullRangeInt
+		for shift in 0 upto indexShifts 'shifts'
+			for g in t.forms 'twins'
+				if not takesIndexOf(g, f: f, scale: scale) then continue 'twins'
+				arms.push("\t\t\t{shift} gives X64Form.{output.lowerFirst(g.core.name)}\n")
+				break 'twins'
+			end 'twins'
+			scale = try scale * 2 otherwise panic("x64: a scale past a word")
+		end 'shifts'
+		if arms.isEmpty() then continue 'forms'
+		let name = output.lowerFirst(f.core.name)
+		w = "{w}\t\t{i} then return match shift '{name}'\n{arms.joined()}\t\t\tdefault throws Miss.notFound\n\t\tend '{name}'\n"
+	end 'forms'
+	return "{w}\t\tdefault then throw Miss.notFound\n\tend 'form'\nend 'x64IndexedTwin'\n\n"
+end 'emitIndexedTwins'
 
 // emitFixupKind writes the kind of the fixup of the field that a reference patches of a form (hasByteAfterPatchField).
 function emitFixupKind(consumes b String, t Table) returns String

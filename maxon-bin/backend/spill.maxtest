@@ -2692,3 +2692,68 @@ test 'a block is swept where an address of the area was split since the test of 
 	end 'read'
 	expectCount("area", what: "addresses of the area made in the block that reads it", got: made, want: 1)
 end 'a block is swept where an address of the area was split since the test of the hot loops'
+
+// bracketedAccess is a loop that reads the word at an address in its hot block, and in a cold block that comes back sets
+// fixed argument registers, reads the word again and calls, with held values live through the loop.
+function bracketedAccess(held Count, fixed Count) returns MirFunction
+	var fn = newTestMir("bracketed", arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let exit = 3 as MBlockID
+	let cold = 4 as MBlockID
+	let rejoin = 5 as MBlockID
+	let base = mirValue(fn, n: 1000)
+	let index = mirValue(fn, n: 3)
+	var values = MRegList.create(0)
+	for j in 0 upto held 'held'
+		values.push(mirValue(fn, n: accStart(j)))
+	end 'held'
+	let bound = mirValue(fn, n: 50)
+	let zero = mirConst(fn, value: 0)
+	let start = mirConst(fn, value: 0)
+	let head = CountedEntry.enter(fn, target: header, args: mirArgs2(zero, b: start))
+	let i = head.counter
+	let total = try head.accs.get(0) otherwise panic("no total")
+	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: 2 as MBlockID)
+	var sum = total
+	for v in values 'each'
+		sum = mirAdd(fn, left: sum, right: v)
+	end 'each'
+	let address = mirDef(fn, form: X64Form.leaRegBaseIndex8Disp, b: base, c: index, imm: 0)
+	let word = mirDef(fn, form: X64Form.loadRegBaseDisp, b: address, c: noMReg, imm: 0)
+	sum = mirAdd(fn, left: sum, right: word)
+	mirBranchOnZero(fn, value: word, cond: MCond.notEqual, target: cold)
+	mirJump(fn, target: rejoin, args: MRegList.create(0))
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: total)
+	_ = fn.startBlock()
+	fn.blockAt(cold as Count).likelihood = Likelihood.cold
+	for j in 0 upto fixed 'fixed'
+		mirCopyIn(fn, dst: x64InternalArg(j), src: i)
+	end 'fixed'
+	let junk = [mirAddImm(fn, left: i, imm: 1), mirAddImm(fn, left: i, imm: 2), mirAddImm(fn, left: i, imm: 3)]
+	var more = mirDef(fn, form: X64Form.loadRegBaseDisp, b: address, c: noMReg, imm: 0)
+	for j in junk 'junk'
+		more = mirAdd(fn, left: more, right: j)
+	end 'junk'
+	mirCopyIn(fn, dst: x64InternalArg(1), src: more)
+	let callee = fn.addSymbol(mirDoubleSymbol, addend: 0)
+	fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: regMaskOf(x64InternalArg(0)) or regMaskOf(x64InternalArg(1))))
+	mirJump(fn, target: rejoin, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let step = mirAddImm(fn, left: i, imm: 1)
+	mirJump(fn, target: header, args: mirArgs2(step, b: sum))
+	fn.endBlock()
+	return fn
+end 'bracketedAccess'
+
+// A bracket lends the register of a value to the instructions between its spill and its restore, which an access folded
+// there would read in the value's place. The checker of the colouring judges each of the functions as it is written.
+test 'an address is not folded into an access at which its base or its index is out of its register'
+	// 8 values held are more than the loop has registers for.
+	for at in 0 upto 32 as Count 'shapes'
+		let held = at mod 8
+		let fixed = at / 8 + 1
+		var fn = bracketedAccess(held, fixed: fixed)
+		_ = colourUnder("{held} values held, {fixed} arguments set", fn: fn, convs: Conventions.make(ast.Target.linuxX64()), arch: ast.TargetArch.x64, spilled: false)
+	end 'shapes'
+end 'an address is not folded into an access at which its base or its index is out of its register'

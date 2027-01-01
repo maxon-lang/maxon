@@ -147,33 +147,25 @@ end 'x64LoadOfWidth'
 
 // x64IndexedLoad is x64LoadOfWidth at a base plus an index of elements of 1 shl shift bytes, fewer than a word's.
 function x64IndexedLoad(width ir.RawWidth, signed bool, shift Count) returns X64Form
-	return match width 'width'
-		width8 gives x64OfScale(shift, one: X64Form.movsxRegByteBaseIndex1Disp, two: X64Form.movsxRegByteBaseIndex2Disp, four: X64Form.movsxRegByteBaseIndex4Disp) if signed else x64OfScale(shift, one: X64Form.movzxRegByteBaseIndex1Disp, two: X64Form.movzxRegByteBaseIndex2Disp, four: X64Form.movzxRegByteBaseIndex4Disp)
-		width16 gives x64OfScale(shift, one: X64Form.movsxRegWordBaseIndex1Disp, two: X64Form.movsxRegWordBaseIndex2Disp, four: X64Form.movsxRegWordBaseIndex4Disp) if signed else x64OfScale(shift, one: X64Form.movzxRegWordBaseIndex1Disp, two: X64Form.movzxRegWordBaseIndex2Disp, four: X64Form.movzxRegWordBaseIndex4Disp)
-		width32 gives x64OfScale(shift, one: X64Form.movsxdRegBaseIndex1Disp, two: X64Form.movsxdRegBaseIndex2Disp, four: X64Form.movsxdRegBaseIndex4Disp) if signed else x64OfScale(shift, one: X64Form.loadReg32BaseIndex1Disp, two: X64Form.loadReg32BaseIndex2Disp, four: X64Form.loadReg32BaseIndex4Disp)
-		width64 gives panic("backend: a load of a word among those of fewer bytes")
-	end 'width'
+	if width == ir.RawWidth.width64 then panic("backend: a load of a word among those of fewer bytes")
+	return x64IndexedAccessOf(x64LoadOfWidth(width, signed: signed), shift: shift)
 end 'x64IndexedLoad'
 
 // x64IndexedStore is the x64 store of the low bytes of a register that width holds at a base plus an index, as x64IndexedLoad's.
 function x64IndexedStore(width ir.RawWidth, shift Count) returns X64Form
-	return match width 'width'
-		width8 gives x64OfScale(shift, one: X64Form.storeBaseIndex1DispReg8, two: X64Form.storeBaseIndex2DispReg8, four: X64Form.storeBaseIndex4DispReg8)
-		width16 gives x64OfScale(shift, one: X64Form.storeBaseIndex1DispReg16, two: X64Form.storeBaseIndex2DispReg16, four: X64Form.storeBaseIndex4DispReg16)
-		width32 gives x64OfScale(shift, one: X64Form.storeBaseIndex1DispReg32, two: X64Form.storeBaseIndex2DispReg32, four: X64Form.storeBaseIndex4DispReg32)
+	let form = match width 'width'
+		width8 gives X64Form.storeBaseDispReg8
+		width16 gives X64Form.storeBaseDispReg16
+		width32 gives X64Form.storeBaseDispReg32
 		width64 gives panic("backend: a store of a word among those of fewer bytes")
 	end 'width'
+	return x64IndexedAccessOf(form, shift: shift)
 end 'x64IndexedStore'
 
-// x64OfScale is which of three forms scales its index by the bytes of an element, 1 shl shift.
-function x64OfScale(shift Count, one X64Form, two X64Form, four X64Form) returns X64Form
-	return match shift 'shift'
-		0 gives one
-		1 gives two
-		2 gives four
-		default panic("backend: an index of elements of a word or more in an access of fewer bytes")
-	end 'shift'
-end 'x64OfScale'
+// x64IndexedAccessOf is the indexed form of a load or a store that has one at the scale of elements of 1 shl shift bytes.
+function x64IndexedAccessOf(form X64Form, shift Count) returns X64Form
+	return try x64IndexedTwin(x64FormID(form), shift: shift) otherwise panic("backend: an access with no indexed form at its elements' scale")
+end 'x64IndexedAccessOf'
 
 // arm64LoadForms are the arm64 loads of the bits that width says, extended to the word, at the scaled offset, at the unscaled one and at a
 // register index of elements as wide, and arm64StoreForms the stores. held is the class of the register that takes or gives the

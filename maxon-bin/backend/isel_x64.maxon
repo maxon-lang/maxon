@@ -206,20 +206,21 @@ extension Selector
 	// x64ElementAddress scales the index by a word or not at all, so any other element's index is shifted up to words or to bytes first.
 	function x64ElementAddress(mutates self, base MReg, index MReg, shift Count, disp ir.Word) returns MReg
 		let bytes = try elementDisp(disp, shift: shift) as Imm32 otherwise panic("backend: an element past the displacements")
-		if shift == wordElementShift 'word'
-			return self.define(X64Form.leaRegBaseIndex8Disp, b: base, c: index, aux: bytes, imm: 0)
-		end 'word'
-		if shift == byteElementShift 'byte'
-			return self.define(X64Form.leaRegBaseIndex1Disp, b: base, c: index, aux: bytes, imm: 0)
-		end 'byte'
-		let scaled = self.newTemp()
-		if shift < wordElementShift 'narrow'
-			self.x64ShiftLeftInto(scaled, src: index, count: shift)
-			return self.define(X64Form.leaRegBaseIndex1Disp, b: base, c: scaled, aux: bytes, imm: 0)
-		end 'narrow'
-		self.x64ShiftLeftInto(scaled, src: index, count: shift - wordElementShift)
-		return self.define(X64Form.leaRegBaseIndex8Disp, b: base, c: scaled, aux: bytes, imm: 0)
+		let words = shift >= wordElementShift
+		let scaleShift = wordElementShift if words else byteElementShift
+		let scaled = self.x64ShiftedIndex(index, count: try shift - scaleShift otherwise panic("backend: an index scaled past its shift"))
+		return self.define(X64Form.leaRegBaseIndex8Disp if words else X64Form.leaRegBaseIndex1Disp, b: base, c: scaled, aux: bytes, imm: 0)
 	end 'x64ElementAddress'
+
+	// x64ShiftedIndex is a register that index shifted left by count defines, or index for a count of 0. An index doubled is a lea of
+	// it with itself, which writes a register of its own where a shift needs the index copied first.
+	function x64ShiftedIndex(mutates self, index MReg, count Count) returns MReg
+		if count == 0 then return index
+		if count == 1 then return self.define(X64Form.leaRegBaseIndex1Disp, b: index, c: index, aux: 0, imm: 0)
+		let scaled = self.newTemp()
+		self.x64ShiftLeftInto(scaled, src: index, count: count)
+		return scaled
+	end 'x64ShiftedIndex'
 
 	function x64MulImm(mutates self, src MReg, value Count) returns MReg
 		return self.define(X64Form.imulRegRegImm32, b: src, c: noMReg, aux: 0, imm: try value as FullRangeInt otherwise panic("backend: a factor past the word"))

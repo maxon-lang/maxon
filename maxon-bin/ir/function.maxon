@@ -500,6 +500,10 @@ export type IrFunction
 	// inside a loop that has no room for it before it decides that the loop needs more registers than the target has
 	// (E5001 and the optimizations). A register past its end was not lengthened.
 	export var lengthened as Array with bool
+	// passedOn is, by register, whether it is an address that the code as lowered uses as a value (markPassedOn, oweAt): the
+	// debugger may find a local, or what a call holds of a place, by it, so x64 makes the address in a register and does not
+	// fold it into the accesses. A register past its end was not.
+	export var passedOn as Array with bool
 	// rereads is, by register, whether the value is a plain read's whose place holds it at every use of it, the instruction that uses it
 	// included, and at every use of a value that another plain read gives and whose address is made of it: register allocation may read the
 	// place again instead of keeping the value, there and as the base of such a read. It is a fact of the code as instruction selection
@@ -518,7 +522,7 @@ export type IrFunction
 	export var loweredAs as LoweredForm
 
 	export static function new(decl ast.FuncID, consumes name String, paramCount Count) returns IrFunction
-		return IrFunction{decl: decl, name: name, declIsEnclosing: false, paramCount: paramCount, slots: RegFormList.create(0), slotBits: AccessCodes.create(0), regs: RegFormList.create(0), frameBoxes: 0, instrs: InstrList.create(0), blocks: BlockList.create(0), args: RegList.create(0), blockParams: RegList.create(0), types: ast.TypeIDList.create(0), callees: ast.FuncIDList.create(0), strings: ast.StringList.create(0), cases: CaseList.create(0), tables: WitnessTableList.create(0), datums: DatumList.create(0), places: StoragePlaceList.create(0), refusals: RefusalList.create(0), lazyRegions: LazyRegionList.create(0), usesArrays: false, usesBytes: false, usesOs: false, showsPlace: false, bodies: IrFunctionList.create(0), captureTypes: ast.TypeIDList.create(0), captureOwned: Array.create(0), selfCapture: 0, received: ast.GivenBox.none, serviceType: ast.noType, borrowsReply: false, endsState: false, runsUnrun: false, threadStart: GreenStart.notStart, startBody: StartBody.none(), callbackType: ast.noType, foundByName: false, level: ast.CpuLevel.baseline, standsForC: false, clauseFacts: ClauseFactList.create(0), lendsResult: false, takesArea: false, passesTupleWords: false, conversions: Conversions.none, floatParams: table.noArgs, floatResult: false, passes: Signature.numbers(), ownedParams: table.noArgs, lentWords: table.noArgs, callStarts: Array.create(0), callMasks: Array.create(0), signedStarts: Array.create(0), signatures: SignatureList.create(0), wideArgs: table.WideArgs.none, failStarts: Array.create(0), failTexts: Array.create(0), keepsSpans: false, spans: SpanList.create(0), origins: SpanOrigins.create(0), debug: DebugList.create(0), edgeEntries: Array.create(0), inlineSites: 0, lengthened: Array.create(0), rereads: Array.create(0), letReads: Array.create(0), letFields: LetFieldList.create(0), removedConstants: InstrList.create(0), loweredAs: LoweredForm.sole}
+		return IrFunction{decl: decl, name: name, declIsEnclosing: false, paramCount: paramCount, slots: RegFormList.create(0), slotBits: AccessCodes.create(0), regs: RegFormList.create(0), frameBoxes: 0, instrs: InstrList.create(0), blocks: BlockList.create(0), args: RegList.create(0), blockParams: RegList.create(0), types: ast.TypeIDList.create(0), callees: ast.FuncIDList.create(0), strings: ast.StringList.create(0), cases: CaseList.create(0), tables: WitnessTableList.create(0), datums: DatumList.create(0), places: StoragePlaceList.create(0), refusals: RefusalList.create(0), lazyRegions: LazyRegionList.create(0), usesArrays: false, usesBytes: false, usesOs: false, showsPlace: false, bodies: IrFunctionList.create(0), captureTypes: ast.TypeIDList.create(0), captureOwned: Array.create(0), selfCapture: 0, received: ast.GivenBox.none, serviceType: ast.noType, borrowsReply: false, endsState: false, runsUnrun: false, threadStart: GreenStart.notStart, startBody: StartBody.none(), callbackType: ast.noType, foundByName: false, level: ast.CpuLevel.baseline, standsForC: false, clauseFacts: ClauseFactList.create(0), lendsResult: false, takesArea: false, passesTupleWords: false, conversions: Conversions.none, floatParams: table.noArgs, floatResult: false, passes: Signature.numbers(), ownedParams: table.noArgs, lentWords: table.noArgs, callStarts: Array.create(0), callMasks: Array.create(0), signedStarts: Array.create(0), signatures: SignatureList.create(0), wideArgs: table.WideArgs.none, failStarts: Array.create(0), failTexts: Array.create(0), keepsSpans: false, spans: SpanList.create(0), origins: SpanOrigins.create(0), debug: DebugList.create(0), edgeEntries: Array.create(0), inlineSites: 0, lengthened: Array.create(0), rereads: Array.create(0), letReads: Array.create(0), letFields: LetFieldList.create(0), removedConstants: InstrList.create(0), loweredAs: LoweredForm.sole, passedOn: Array.create(0)}
 	end 'new'
 
 	// standIn holds the place of decl among the functions of a module whose code is kept without it.
@@ -557,12 +561,22 @@ export type IrFunction
 	// isLengthened is whether a pass made the value of the register numbered r live where the program as written did not
 	// hold it.
 	export function isLengthened(r Count) returns bool
-		return hasFlag(lengthened, r: r)
+		return table.flagAt(lengthened, at: r)
 	end 'isLengthened'
+
+	// passOn records that the address in r is used as a value.
+	export function passOn(mutates self, r Reg)
+		table.setPadded(passedOn, at: regIndex(r), value: true, filler: false)
+	end 'passOn'
+
+	// isPassedOn is whether the register numbered r holds an address that is used as a value (passedOn).
+	export function isPassedOn(r Count) returns bool
+		return table.flagAt(passedOn, at: r)
+	end 'isPassedOn'
 
 	// isReread is whether a use of the register numbered r may read its place again (rereads).
 	export function isReread(r Count) returns bool
-		return hasFlag(rereads, r: r)
+		return table.flagAt(rereads, at: r)
 	end 'isReread'
 
 	// markLetField records that r is the value or the address of the let field.
@@ -730,10 +744,13 @@ export type IrFunction
 		return self.newFormReg(RegForm.address)
 	end 'newAddress'
 
-	// newRegLike is a new register for what r holds.
+	// newRegLike is a new register for what r holds, whose address is used as a value where that of r is (passedOn): a copy of
+	// the code that defines r, as of a loop's body, names the same local.
 	export function newRegLike(mutates self, r Reg) returns Reg
 		let form = self.formAt(r)
-		return self.newFormReg(form)
+		let made = self.newFormReg(form)
+		if self.isPassedOn(regIndex(r)) then self.passOn(made)
+		return made
 	end 'newRegLike'
 
 	// remake says that the register r, of which no code is left, is made as form.

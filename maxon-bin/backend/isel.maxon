@@ -2578,6 +2578,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.classes.choose(f, fn: sel.mir)
 	sel.mir.lengthened = f.lengthened.clone()
 	sel.mir.rereads = f.rereads.clone()
+	sel.mir.passedOn.clear()
 	sel.pairStrings(f)
 	match sel.arch 'arch'
 		x64 then sel.sharedWords.clear()
@@ -2725,15 +2726,25 @@ end 'siteCallees'
 // selectInstruction writes the machine instructions of an instruction by the selection of the architecture compiled
 // for, which its rules generate (lower_x64_gen.maxon, lower_arm64_gen.maxon).
 function selectInstruction(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let first = sel.mir.instrs.count()
 	match sel.arch 'arch'
 		x64 then x64SelectInstr(sel, fn: fn, ins: ins)
 		arm64 then arm64SelectInstr(sel, fn: fn, ins: ins)
 		wasm32 then panic("backend: wasm32 has no selectInstruction")
 	end 'arch'
+	if (ins.op == ir.Opcode.opElemAddr or ins.op == ir.Opcode.opElemAddrAt) and fn.isPassedOn(ir.regIndex(ins.dst)) then markAddressesMade(sel, from: first)
 	// Each acquire rule ends in the load. Its destination can be a fresh temporary, and on x64 its form alone
 	// cannot distinguish it from an ordinary load.
 	if ins.op == ir.Opcode.opLoadAcquire then sel.dead.acquires.push(sel.mir.instrAt(table.predecessor(sel.mir.instrs.count())).a)
 end 'selectInstruction'
+
+// markAddressesMade marks every register that the machine instructions from from on define, those of the address of an element
+// that the program uses as a value. The address is defined by one of them, which copies that are taken out leave unsaid.
+function markAddressesMade(mutates sel Selector, from Count)
+	for k in from upto sel.mir.instrs.count() 'instrs'
+		if defines(sel.mir.instrAt(k)) and isVirtual(sel.mir.instrAt(k).a) then sel.mir.passOn(sel.mir.instrAt(k).a)
+	end 'instrs'
+end 'markAddressesMade'
 
 // selectTerminator writes the machine instructions of a terminator by the selection of the architecture compiled for.
 function selectTerminator(mutates sel Selector, fn ir.IrFunction, ins ir.Term)

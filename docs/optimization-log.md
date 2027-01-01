@@ -4118,3 +4118,38 @@ noise there: the gain is x64's. A build of the compiler takes 0.46% more instruc
 Two rules keep it from costing anything. A value goes over only where its store runs at least as often as its reloads: reads that had left
 the loop, and were read again in it, made the loops that write a field late 7 to 8% slower at L of 12 and 16. And no mark chooses what leaves a register:
 taking marked values first spared the product of matrices 3 stores and 3 loads and cost it 22 loads, and made no loop measured here faster.
+
+### Result — 2027-01-01, x64 reads a String or a pair in an array at its index, with no instruction for its address (#1249)
+
+An element of 16 bytes, a String or a pair (a union of a number and an empty case), is at twice its index scaled by the word. Selection made
+its address in three instructions, `mov i,a ; shl $1,a ; lea (p,a,8),a`, ahead of the reads `(a)` and `8(a)`. The index is now doubled by a
+`lea` of it with itself, and once a function is spilled, a `lea` of a base and a scaled index that at most four loads and stores alone read is
+folded into them (`backend/foldedaddresses.maxon`), where the base or the index lives past each access anyway. So no point holds more
+registers than before, and spilling and E5001 judge what they judged.
+
+Milliseconds on x64 Linux, the median of 5 runs of each, alternating, with a load of under 1 at the start, on 14a042e6 before the last
+rebase. `sum` walks 1,000 elements
+200,000 times and `reverse` swaps them end for end as often; `byteLength` adds up the lengths of 1,000 Strings as often.
+
+| Loop | Element | Before | After |
+|---|---|---|---|
+| `sum` | a pair of a number | 156 | 96 |
+| `reverse` | the same | 148 | 141 |
+| `sum` | a pair of a float | 128 | 122 |
+| `reverse` | the same | 151 | 143 |
+| `byteLength` | a String | 249 | 189 |
+| `sum` | a record of two words, by its loop variable | 157 | 110 |
+| `reverse` | the same | 126 | 125 |
+
+Single runs of `reverse` of the pairs spread from 117 to 166 ms before and after alike.
+
+**An address that the debugger reads is still made** (`IrFunction.passedOn`), with debug info and without it alike: that of the variable of
+a `for` over records held in place, of a `let`'s loan of one, and of a place that a call writes back through. The debugger makes an address
+again from its operands only for a binding lent for its whole scope (5120a7ae). With every address folded, `heldwidths` gives 5 wrong
+answers: `old` of `debug-info-held-lent`, a `let`'s loan, and three of `debug-info-held-unions`, where a call has the payload. The
+variables of `debug-info-held-rows`, each that of a `for`, are all shown: telling their addresses from the others is left to do. Until
+then such a loop gains only the `lea` that doubles the index, which is what the record's `sum` above has: one instruction of its loop less.
+
+The greatest number of words that a loop of #1249 compiles with is the same before and after, on 14a042e6, for records of 16 bytes and for
+Strings on x64 and arm64. arm64 already reads such an element by an `add` of the shifted index and an `ldp`, and wasm32 by
+`data + (index shl 4)`; neither changes.

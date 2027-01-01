@@ -291,7 +291,7 @@ function nicheAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let value = carriedPayload(l, p: p, ms: ms, t: subject.ty, word: word)
 	emit(l, i: newStoreSlot(slot, src: value, borrow: false))
 	let place = variablePlace(l, p: p, ms: ms, t: subject.ty)
-	l.writeBacks.push(WriteBack.word(at, slot: slot, place: place, carrying: subject.ty))
+	oweAt(l, owed: WriteBack.word(at, slot: slot, place: place, carrying: subject.ty), at: at)
 	for w in subject.writeBacks 'owed'
 		l.writeBacks.push(w.clone())
 	end 'owed'
@@ -305,12 +305,19 @@ function untaggedAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleState, s
 	let slot = l.b.f.newSlot(IrKind.kindManaged)
 	let given = newAddress(l)
 	// The write-backs run in this order: the word is made before what the subject's place owes is stored.
-	l.writeBacks.push(WriteBack.retag(at, slot: slot, given: given, caseIndex: caseIndex, place: place))
+	oweAt(l, owed: WriteBack.retag(at, slot: slot, given: given, caseIndex: caseIndex, place: place), at: at)
 	for w in subject.writeBacks 'owed'
 		l.writeBacks.push(w.clone())
 	end 'owed'
 	return given
 end 'untaggedAddress'
+
+// oweAt adds the write-back owed, which stores through the address at. The debugger reads what a call holds of such a place
+// through that address, so the address counts as used as a value (IrFunction.passedOn), in a build with no debug info too.
+function oweAt(mutates l Lowerer, consumes owed WriteBack, at Reg)
+	l.b.f.passOn(at)
+	l.writeBacks.push(owed)
+end 'oweAt'
 
 // fillPlaces moves out, for the places taken since mark that are given what is in another, what the call changes: just
 // before it, so that a failure of a later argument leaves every place whole.

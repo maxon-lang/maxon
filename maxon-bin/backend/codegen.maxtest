@@ -560,6 +560,88 @@ test 'an element read at a displaced index is the read and one add on arm64'
 	expectDisplacedGrowth(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), disp: -3, growth: instructionBytes, what: "less 3", more: "one instruction")
 end 'an element read at a displaced index is the read and one add on arm64'
 
+// pairReader adds the two words of the element of 16 bytes at the index it is given of the buffer it is given: a String by an
+// elemat where string says so, and a record's fields at an elemaddrat otherwise. Where bufferRead, it reads the buffer once more
+// after them, which then lives past the element's words.
+function pairReader(decl ast.FuncID, string bool, bufferRead bool, passedOn bool) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 2)
+	let buffer = loadedParam(b, param: 0)
+	let index = loadedParam(b, param: 1)
+	let stride = 2 * ir.wordBytes
+	var first = b.reg()
+	var second = b.reg()
+	if string 'element'
+		let text = b.regOf(ir.IrKind.kindString)
+		b.emit(ir.newElemAt(text, data: buffer, index: index, shift: ir.elementShiftOf(ir.wordBytes * 2), disp: ir.noDisplacement, filled: false, signed: false, place: ir.rawPlace))
+		b.emit(ir.newStrPtr(first, src: text))
+		b.emit(ir.newStrWord(second, src: text))
+	end 'element' else 'record'
+		let address = b.reg()
+		b.emit(ir.newElemAddrAt(address, data: buffer, index: index, stride: stride, disp: ir.noDisplacement, units: false))
+		if passedOn then b.f.passOn(address)
+		b.emit(ir.newLoadField(first, obj: address, offset: 0, place: ir.rawAccess()))
+		b.emit(ir.newLoadField(second, obj: address, offset: ir.wordBytes, place: ir.rawAccess()))
+	end 'record'
+	var sum = b.add(first, right: second)
+	if bufferRead 'after'
+		let more = b.reg()
+		b.emit(ir.newLoadField(more, obj: buffer, offset: 0, place: ir.rawAccess()))
+		sum = b.add(sum, right: more)
+	end 'after'
+	b.finish(ir.newRet(sum))
+	return b.f
+end 'pairReader'
+
+// x64HoldsIndexed is whether code holds an instruction of the form of three registers with the displacement, whatever they are.
+function x64HoldsIndexed(code ByteArray, form X64Form, aux Imm32) returns bool
+	for first in 0 upto target.x64FirstVector as Count 'first'
+		for second in 0 upto target.x64FirstVector as Count 'second'
+			for third in 0 upto target.x64FirstVector as Count 'third'
+				let index = target.x64RegisterOf(regNumOfCount(third))
+				if index == target.X64Register.rsp then continue 'third'
+				var piece = ByteArray.create(0)
+				encodeMachineForm(piece, form: x64FormID(form), a: target.x64RegisterOf(regNumOfCount(first)), b: target.x64RegisterOf(regNumOfCount(second)), c: index, aux: aux, imm: 0, cond: MCond.overflow)
+				if holdsBytes(code, piece: piece) then return true
+			end 'third'
+		end 'second'
+	end 'first'
+	return false
+end 'x64HoldsIndexed'
+
+function pairReaderCode(string bool, bufferRead bool, passedOn bool = false) returns ByteArray
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	let reader = addFunction(p, name: "reader", errTy: ast.noType)
+	return storingCode(p, f: pairReader(reader, string: string, bufferRead: bufferRead, passedOn: passedOn))
+end 'pairReaderCode'
+
+// An index scales by at most a word, so an element of 16 bytes is at its index doubled and scaled by the word, which both
+// reads of its words take into their own address.
+test 'the words of an element of 16 bytes are read at its index doubled, with no instruction for its address'
+	for string in [false, true] 'kinds'
+		let code = pairReaderCode(string, bufferRead: true)
+		for disp in [0 as Imm32, 8] 'words'
+			if not x64HoldsIndexed(code, form: X64Form.loadRegBaseIndex8Disp, aux: disp) then panic("a string: {string}: no read at the base and the doubled index plus {disp}")
+		end 'words'
+		if x64HoldsIndexed(code, form: X64Form.leaRegBaseIndex8Disp, aux: 0) then panic("a string: {string}: the element's address is made by an instruction of its own")
+		if not x64HoldsIndexed(code, form: X64Form.leaRegBaseIndex1Disp, aux: 0) then panic("a string: {string}: the index is not doubled by a lea")
+	end 'kinds'
+end 'the words of an element of 16 bytes are read at its index doubled, with no instruction for its address'
+
+// Reads that take the buffer and the index hold both where the address held one register, so an element whose buffer and index
+// nothing reads past its words keeps its address.
+test 'the address of an element is kept in a register where its buffer and its index die with it'
+	for string in [false, true] 'kinds'
+		let code = pairReaderCode(string, bufferRead: false)
+		if not x64HoldsIndexed(code, form: X64Form.leaRegBaseIndex8Disp, aux: 0) or x64HoldsIndexed(code, form: X64Form.loadRegBaseIndex8Disp, aux: 0) then panic("a string: {string}: the element's words are not read at its address")
+	end 'kinds'
+end 'the address of an element is kept in a register where its buffer and its index die with it'
+
+// The debugger finds a local that an element's address names in the register that holds it, so such an address is made.
+test 'the address of an element that the program uses as a value is kept in a register'
+	let code = pairReaderCode(false, bufferRead: true, passedOn: true)
+	if not x64HoldsIndexed(code, form: X64Form.leaRegBaseIndex8Disp, aux: 0) or x64HoldsIndexed(code, form: X64Form.loadRegBaseIndex8Disp, aux: 0) then panic("the element's words are not read at its address")
+end 'the address of an element that the program uses as a value is kept in a register'
+
 // replacer stores the value that the second box it is given holds over the first box's, and the first's, which it takes out
 // of its place where taken and only read otherwise, in the second.
 function replacer(decl ast.FuncID, kind ir.IrKind, taken bool) returns ir.IrFunction

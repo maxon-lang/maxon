@@ -1,0 +1,218 @@
+// An element of 16 bytes lies twice a word past the one before it, which no instruction's index scales by: a String, and a
+// record held in place whose fields are of every width.
+//> 11 -3 250 -300 | 18 -3 250 -300
+//> 40000 -70000 4000000000 | 40007 -70000 4000000000
+//> 1.5 2.5 -8.25 | 8.5 2.5 -8.25
+//> 900 901 | 1800 901
+//> a longer name that lives on the heap / z
+//> first last
+//> 23
+//> -335 35999730171 24.75 24309
+
+typealias Count = int(0 to u64.max)
+
+typealias Total = int(i64.min to i64.max)
+
+typealias Single = float32(-1000.0 to 1000.0)
+
+typealias Real = float(-1000.0 to 1000.0)
+
+typealias Tiny = int(-128 to 127)
+
+typealias Half = int(-32768 to 32767)
+
+typealias UnsignedHalf = int(0 to 65535)
+
+typealias Signed = int(-2147483648 to 2147483647)
+
+typealias Unsigned = int(0 to 4294967295)
+
+// Each record takes 16 bytes.
+type Bytes
+	export var head as Count
+	export var tiny as Tiny
+	export var byte as Byte
+	export var half as Half
+
+	static function make(head Count) returns Self
+		return Self{head: head, tiny: -3, byte: 250, half: -300}
+	end 'make'
+end 'Bytes'
+
+type Quarters
+	export var half as UnsignedHalf
+	export var signed as Signed
+	export var unsigned as Unsigned
+	export var filler as Unsigned
+
+	static function make(half UnsignedHalf) returns Self
+		return Self{half: half, signed: -70000, unsigned: 4000000000, filler: 0}
+	end 'make'
+end 'Quarters'
+
+type Reals
+	export var single as Single
+	export var other as Single
+	export var double as Real
+
+	static function make(single Single) returns Self
+		return Self{single: single, other: 2.5, double: -8.25}
+	end 'make'
+end 'Reals'
+
+type Words
+	export var left as Count
+	export var right as Count
+
+	static function make(left Count) returns Self
+		return Self{left: left, right: left xor 1}
+	end 'make'
+end 'Words'
+
+typealias ByteRows = Array with Bytes
+
+typealias QuarterRows = Array with Quarters
+
+typealias RealRows = Array with Reals
+
+typealias WordRows = Array with Words
+
+typealias Names = Array with String
+
+function changeBytes(mutates rows ByteRows)
+	for mutates row in rows 'each'
+		row.head = row.head xor 25
+		row.tiny = -3
+	end 'each'
+end 'changeBytes'
+
+function changeQuarters(mutates rows QuarterRows)
+	for mutates row in rows 'each'
+		row.half = try row.half + 7 otherwise panic("a half past its range")
+		row.filler = 12
+	end 'each'
+end 'changeQuarters'
+
+function changeReals(mutates rows RealRows)
+	for mutates row in rows 'each'
+		row.single = try (row.single + 7.0) as Single otherwise panic("a single past its range")
+		row.other = 2.5
+	end 'each'
+end 'changeReals'
+
+function changeWords(mutates rows WordRows)
+	for mutates row in rows 'each'
+		row.left = try row.left * 2 otherwise panic("a word past its range")
+	end 'each'
+end 'changeWords'
+
+function shownBytes(rows ByteRows, at ElementIndex) returns String
+	let row = try rows.get(at) otherwise panic("no row")
+	return "{row.head} {row.tiny} {row.byte} {row.half}"
+end 'shownBytes'
+
+function shownQuarters(rows QuarterRows, at ElementIndex) returns String
+	let row = try rows.get(at) otherwise panic("no row")
+	return "{row.half} {row.signed} {row.unsigned}"
+end 'shownQuarters'
+
+function shownReals(rows RealRows, at ElementIndex) returns String
+	let row = try rows.get(at) otherwise panic("no row")
+	return "{row.single} {row.other} {row.double}"
+end 'shownReals'
+
+function shownWords(rows WordRows, at ElementIndex) returns String
+	let row = try rows.get(at) otherwise panic("no row")
+	return "{row.left} {row.right}"
+end 'shownWords'
+
+// Each loop reads every width of its records' fields, in place.
+function sumBytes(rows ByteRows) returns Total
+	var total = 0 as Total
+	for row in rows 'each'
+		let head = try row.head as Total otherwise panic("a head past a total")
+		total = try total + head + row.tiny + row.byte + row.half otherwise panic("the sum overflowed")
+	end 'each'
+	return total
+end 'sumBytes'
+
+function sumQuarters(rows QuarterRows) returns Total
+	var total = 0 as Total
+	for row in rows 'each'
+		total = try total + (row.half as Total) + row.signed + row.unsigned + row.filler otherwise panic("the sum overflowed")
+	end 'each'
+	return total
+end 'sumQuarters'
+
+function sumReals(rows RealRows) returns Real
+	var total = 0.0 as Real
+	for row in rows 'each'
+		total = try (total + (row.single as Real) + (row.other as Real) + row.double) as Real otherwise panic("the sum overflowed")
+	end 'each'
+	return total
+end 'sumReals'
+
+function sumWords(rows WordRows) returns Count
+	var total = 0 as Count
+	for row in rows 'each'
+		total = try total + row.left + row.right otherwise panic("the sum overflowed")
+	end 'each'
+	return total
+end 'sumWords'
+
+function lengths(names Names) returns Count
+	var total = 0 as Count
+	for name in names 'each'
+		total = try total + (name.byteLength() as Count) otherwise panic("the sum overflowed")
+	end 'each'
+	return total
+end 'lengths'
+
+function swapped(mutates names Names)
+	var low = 0 as ElementIndex
+	var high = try names.count() - 1 otherwise panic("empty")
+	while low < high 'reversal'
+		names.swap(low, j: high)
+		low = low + 1
+		high = high - 1
+	end 'reversal'
+end 'swapped'
+
+function main() returns ExitCode
+	let size = CommandLine.args().count() + 8
+	let last = (size - 1) as ElementIndex
+	var bytes = ByteRows.create(0)
+	var quarters = QuarterRows.create(0)
+	var reals = RealRows.create(0)
+	var words = WordRows.create(0)
+	var names = Names.create(0)
+	for i in 0 upto size 'filling'
+		bytes.push(Bytes.make(i + 11))
+		quarters.push(Quarters.make(40000))
+		reals.push(Reals.make(1.5))
+		words.push(Words.make(900))
+		names.push("n{i}")
+	end 'filling'
+	let bytesBefore = shownBytes(bytes, at: 0)
+	changeBytes(bytes)
+	print("{bytesBefore} | {shownBytes(bytes, at: 0)}\n")
+	let quartersBefore = shownQuarters(quarters, at: last)
+	changeQuarters(quarters)
+	print("{quartersBefore} | {shownQuarters(quarters, at: last)}\n")
+	let realsBefore = shownReals(reals, at: last)
+	changeReals(reals)
+	print("{realsBefore} | {shownReals(reals, at: last)}\n")
+	let wordsBefore = shownWords(words, at: 0)
+	changeWords(words)
+	print("{wordsBefore} | {shownWords(words, at: 0)}\n")
+	try names.set(0, value: "z") otherwise panic("no first name")
+	try names.set(last, value: "a longer name that lives on the heap") otherwise panic("no last name")
+	swapped(names)
+	print("{try names.get(0) otherwise panic("no first name")} / {try names.get(last) otherwise panic("no last name")}\n")
+	try names.set(0, value: "first") otherwise panic("no first name")
+	try names.set(last, value: "last") otherwise panic("no last name")
+	print("{try names.get(0) otherwise panic("no first name")} {try names.get(last) otherwise panic("no last name")}\n")
+	print("{lengths(names)}\n")
+	print("{sumBytes(bytes)} {sumQuarters(quarters)} {sumReals(reals)} {sumWords(words)}\n")
+	return 0
+end 'main'

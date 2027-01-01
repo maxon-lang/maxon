@@ -486,6 +486,9 @@ type MirFunction
 	// (reread.maxon). It says so of the uses of the IR alone: what gives the value a use elsewhere takes the mark away
 	// (withdrawReread), or the read there gives whatever was written since. A register past its end has none.
 	var rereads as Array with bool
+	// passedOn is, by virtual register, whether it is the address of an element that the program uses as a value
+	// (ir.IrFunction.passedOn), which stays in its register (foldedaddresses).
+	var passedOn as Array with bool
 	// wide is, by virtual register, whether it holds a 256-bit vector (ir.IrKind.kindVector256) in an xmm register: the one class
 	// stays, and the width changes only the room a spill takes, the instructions that move the register to and from the frame and
 	// between registers, and the exchange of two. holdsWide is whether any register is wide, which the function's copies and exchanges
@@ -498,13 +501,23 @@ type MirFunction
 	var areaBases as MRegList
 
 	static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), rereads: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaAt: Array.create(0), areaBases: MRegList.create(0)}
+		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), rereads: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaAt: Array.create(0), areaBases: MRegList.create(0), passedOn: Array.create(0)}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
 	function noteBelowFrame(mutates self, bytes Count)
 		belowFrame = maxOf(belowFrame, b: bytes)
 	end 'noteBelowFrame'
+
+	// passOn records that the address in r, a virtual register, is used as a value (passedOn).
+	function passOn(mutates self, r MReg)
+		table.setPadded(passedOn, at: vregIndex(r), value: true, filler: false)
+	end 'passOn'
+
+	// isPassedOn is whether the virtual register numbered v holds an address that is used as a value.
+	function isPassedOn(v Count) returns bool
+		return table.flagAt(passedOn, at: v)
+	end 'isPassedOn'
 
 	function newVReg(mutates self, class RegClass) returns MReg
 		let r = try (firstVirtual as Count + classes.count()) as MReg otherwise panic("backend: more virtual registers than an operand names")
@@ -545,7 +558,7 @@ type MirFunction
 	end 'areaPlaceIn'
 
 	function isReread(v Count) returns bool
-		return ir.hasFlag(rereads, r: v)
+		return table.flagAt(rereads, at: v)
 	end 'isReread'
 
 	// mayReadMarked is whether x may read a value with a mark: one of its operands has one and is no definition, or it reads more registers

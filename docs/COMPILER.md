@@ -12630,6 +12630,30 @@ into an x64 Linux executable and not run.
   hot block lies only in loops that define or read its value (a slot is one value). So a store runs where the definition
   does and a reload no deeper than its uses. A register is the piece of every slot it is stored to or loaded from: the value
   a loop defines and reads after it is in a slot of its own and, if it is passed on to a memory parameter, in that one too.
+- **An element's address as its accesses' own** (`foldedaddresses.maxon`, x64, once a function is spilled without a
+  refusal): a `lea` of a base and an index scaled by a byte or a word that at most four reads use, each the address of a
+  load or a store, is deleted, and each of them takes the base, the index and the `lea`'s displacement as its own address
+  operand, by the form that takes an index in the table of forms (`x64IndexedTwin`, generated from `x64.tsv`). No
+  access is folded where a spill has lent the register of its base or index to other instructions and the restore comes
+  after it. An address that one access alone reads is taken into it by selection (the rules that ask `sel.fuses`); this
+  takes the `lea`s of a base and an index that are left, which several accesses read or whose index selection scaled
+  first. An index scales by at most a word, so selection doubles it for an element of 16 bytes (a `lea` of it with
+  itself, `x64ShiftedIndex`), and the two words of a String or of a pair are read as `mov (%p,%i2,8)` and
+  `mov 8(%p,%i2,8)`. Each access then reads two registers where it read one, so it is folded only where the base or the
+  index lives past it anyway, as the buffer that a loop took out of itself does: no point of the function holds more
+  registers than before, and what spilling judged stands. An address keeps its register where its base and index both
+  die with it, where a call or another instruction reads it, where more than four accesses read it (each is a byte
+  longer, and the `lea` four), and where the program uses it as a value (`IrFunction.passedOn`). The debugger finds a
+  local, and what a call holds of a place it is lent, by the register that holds the address. It makes an address again
+  from its operands where none does (`remakes.maxon`) for a binding lent for its whole scope, not for the loan of a
+  `let`, nor for the place that a call writes back through, so those addresses and that of the variable of a `for` over
+  records held in place are all made. `markPassedOn` (`ir/passedon.maxon`) says so of the code as lowered, of every
+  address that a runtime entry gives and that anything reads as more than the address of an access, and `oweAt` of the
+  address that a write-back stores through; a register made like another (`IrFunction.newRegLike`), as the copies of an
+  unrolled loop's body are, holds such an address where that one does. None of them asks whether there is debug info, so
+  the machine code is the same with it and without. arm64's register-offset access takes no displacement beside its
+  index, so there an element of 16 bytes is an `add` of the shifted index and accesses at that address, adjacent ones one
+  `ldp` or `stp`.
 - **E5001** (`refuseHotLoops`, a `PressureRefusal` per loop nest and class, which the emit stage reports as a compile error
   at the function's declaration, since the IR keeps no place of a loop, and an instance's at its generic's): after tiers 1
   to 6, a point of a loop's hot path over its class's whole pool where the program does work, in a loop that is over in each

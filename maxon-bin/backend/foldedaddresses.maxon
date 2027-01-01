@@ -1,0 +1,208 @@
+// An element's address that x64's loads and stores alone read is their own address operand, the base plus the index scaled, and no
+// instruction makes it. It is folded once spilling is done, where what is live is what is in registers: an access then reads the
+// base and the index in the address's place, so one of the two has to be live past it anyway, or the fold would hold a register
+// more than the address does. An address that the program uses as a value stays in its register, where the debugger finds the local
+// that is named by it (ir.markPassedOn). Selection takes an address that one access alone reads into that access (the rules that ask
+// sel.fuses), so what is folded here is what several read, or whose index selection scaled first.
+
+// mostFoldedAccesses is the most accesses an address is folded into: each is a byte longer for its index, and the address takes
+// four to make.
+let mostFoldedAccesses = 4 as Count
+
+// FoldedAddress is an address to fold, if every read of it turns out to allow it: the lea at at, which adds disp to base and the
+// index scaled by 1 shl shift into address.
+type FoldedAddress
+	var at as Count
+	var address as MReg
+	var base as MReg
+	var index as MReg
+	var shift as Count
+	var disp as Imm32
+
+	static function make(at Count, x MInstr, shift Count) returns FoldedAddress
+		return FoldedAddress{at: at, address: x.a, base: x.b, index: x.c, shift: shift, disp: x.aux}
+	end 'make'
+end 'FoldedAddress'
+
+typealias FoldedAddressList = Array with FoldedAddress
+
+// FoldedAccess is the load or the store at at of the address that the candidate numbered address makes, as the fold writes it:
+// by form, at disp from the base and the index.
+type FoldedAccess
+	var at as Count
+	var address as Count
+	var form as X64Form
+	var disp as Imm32
+
+	static function make(at Count, address Count, form X64Form, disp Imm32) returns FoldedAccess
+		return FoldedAccess{at: at, address: address, form: form, disp: disp}
+	end 'make'
+end 'FoldedAccess'
+
+typealias FoldedAccessList = Array with FoldedAccess
+
+// AddressFold is what the folding of a function's element addresses keeps, once it is spilled, with room it uses again for each.
+type AddressFold
+	var addresses as FoldedAddressList
+	// allowed is, by candidate, how many of the reads of its address were seen to allow the fold.
+	var allowed as project.CountList
+	var accesses as FoldedAccessList
+	// deleted are the instructions that made the addresses that were folded.
+	var deleted as project.CountList
+	// addressOf is, by virtual register, the candidate that makes it, and noDef for every other register.
+	var addressOf as IndexList
+	// readBlock is, by virtual register, the last block walked that reads it further down than the walk is, and outBlock the
+	// last where a bracket has it out of its register there.
+	var readBlock as IndexList
+	var outBlock as IndexList
+
+	static function new() returns AddressFold
+		return AddressFold{addresses: FoldedAddressList.create(0), allowed: project.CountList.create(0), accesses: FoldedAccessList.create(0), deleted: project.CountList.create(0), addressOf: IndexList.create(0), readBlock: IndexList.create(0), outBlock: IndexList.create(0)}
+	end 'new'
+
+	// findAddresses finds the candidates of fn, and is whether there is one.
+	function findAddresses(mutates self, fn MirFunction, lv Liveness) returns bool
+		addresses.clear()
+		allowed.clear()
+		accesses.clear()
+		deleted.clear()
+		for k in 0 upto fn.instrs.count() 'instrs'
+			let x = fn.instrAt(k).clone()
+			let shift = try x64AddressShift(x) otherwise continue 'instrs'
+			if not isVirtual(x.a) or not isVirtual(x.c) or x.ref != MRef.none or fn.isPassedOn(vregIndex(x.a)) then continue 'instrs'
+			let reads = lv.usesOf.rowLength(vregIndex(x.a))
+			if reads == 0 or reads > mostFoldedAccesses then continue 'instrs'
+			addresses.push(FoldedAddress.make(k, x: x, shift: shift))
+			allowed.push(0)
+		end 'instrs'
+		if addresses.isEmpty() then return false
+		addressOf.clear()
+		readBlock.clear()
+		outBlock.clear()
+		for _ in 0 upto fn.vregCount() 'regs'
+			addressOf.push(noDef)
+			readBlock.push(noDef)
+			outBlock.push(noDef)
+		end 'regs'
+		for n in 0 upto addresses.count() 'made'
+			table.setItemAt(addressOf, at: vregIndex(addresses.get(n).address), value: indexOfCount(n))
+		end 'made'
+		return true
+	end 'findAddresses'
+
+	// holdReads walks block b for the reads of the candidates' addresses, each of which has to be the address of a load or a
+	// store that takes an index, past which the base or the index stays live. It walks the block from its end, so that at each
+	// instruction it knows what is read further down, and what a bracket has out of its register.
+	function holdReads(mutates self, fn MirFunction, lv Liveness, mutates ops Operands, b Count)
+		var k = fn.blockAt(b).endAt
+		while k > fn.blockAt(b).first 'back'
+			k = table.predecessor(k)
+			// A restore closes a bracket that a spill further up opens (MKind.restore): the value is out between the two.
+			if fn.kindAt(k) == MKind.restore then table.setItemAt(outBlock, at: vregIndex(fn.instrAt(k).a), value: indexOfCount(b))
+			if fn.kindAt(k) == MKind.spill then table.setItemAt(outBlock, at: vregIndex(fn.instrAt(k).a), value: noDef)
+			ops.load(lv, k: k)
+			for i in 0 upto ops.readLen 'reads'
+				let c = table.itemAt(addressOf, at: vregIndex(ops.readAt(i)))
+				if c == noDef then continue 'reads'
+				let n = countOfIndex(c)
+				let access = try self.accessOf(fn, lv: lv, n: n, b: b, k: k, slot: ops.slotAt(i)) otherwise continue 'reads'
+				table.countUp(allowed, at: n)
+				accesses.push(access)
+			end 'reads'
+			for i in 0 upto ops.readLen 'noted'
+				table.setItemAt(readBlock, at: vregIndex(ops.readAt(i)), value: indexOfCount(b))
+			end 'noted'
+		end 'back'
+	end 'holdReads'
+
+	// accessOf is what the read in slot of instruction k of block b becomes where the candidate n folds, and none where that
+	// read keeps the address in its register.
+	function accessOf(fn MirFunction, lv Liveness, n Count, b Count, k Count, slot Count) returns FoldedAccess throws Miss
+		let address = (try addresses.get(n) otherwise panic("AddressFold: an address past the end")).clone()
+		let x = fn.instrAt(k).clone()
+		if x.kind != MKind.target or slot != addressSlot(x) then throw Miss.notFound
+		let form = try x64IndexedTwin(x.form, shift: address.shift)
+		let disp = try (x.aux as FullRangeInt + address.disp as FullRangeInt) as Imm32 otherwise throw Miss.notFound
+		// A bracket around the access has lent the register of the base or of the index to other instructions there.
+		if self.isOut(address.base, b: b) or self.isOut(address.index, b: b) then throw Miss.notFound
+		if not self.livesPast(lv, r: address.base, b: b) and not self.livesPast(lv, r: address.index, b: b) then throw Miss.notFound
+		return FoldedAccess.make(k, address: n, form: form, disp: disp)
+	end 'accessOf'
+
+	// isOut is whether a bracket of block b has r out of its register where the walk of the block is.
+	function isOut(r MReg, b Count) returns bool
+		return isVirtual(r) and table.itemAt(outBlock, at: vregIndex(r)) == indexOfCount(b)
+	end 'isOut'
+
+	// livesPast is whether r holds its value past the instruction of block b that the walk is at: a physical base is the
+	// frame's, which holds it always.
+	function livesPast(lv Liveness, r MReg, b Count) returns bool
+		if not isVirtual(r) then return true
+		let v = vregIndex(r)
+		return table.itemAt(readBlock, at: v) == indexOfCount(b) or lv.leaves(b, v: v)
+	end 'livesPast'
+
+	// isFolded is whether every read of the address of the candidate n allows the fold.
+	function isFolded(lv Liveness, n Count) returns bool
+		let address = (try addresses.get(n) otherwise panic("AddressFold: an address past the end")).clone()
+		return table.itemAt(allowed, at: n) == lv.usesOf.rowLength(vregIndex(address.address))
+	end 'isFolded'
+
+	// fold writes each access of an address that is folded with its base and index, and lists in deleted the instructions that
+	// made those addresses.
+	function fold(mutates self, mutates fn MirFunction, lv Liveness)
+		for access in accesses 'accesses'
+			if not self.isFolded(lv, n: access.address) then continue 'accesses'
+			foldAccess(fn.instrAt(access.at), address: try addresses.get(access.address) otherwise panic("AddressFold: an address past the end"), access: access)
+		end 'accesses'
+		for n in 0 upto addresses.count() 'made'
+			if self.isFolded(lv, n: n) then deleted.push(addresses.get(n).at)
+		end 'made'
+	end 'fold'
+end 'AddressFold'
+
+// addressSlot is the operand of a load or a store that its address is in.
+function addressSlot(x MInstr) returns Count
+	return 1 if defines(x) else 0
+end 'addressSlot'
+
+// foldAccess gives x, a load or a store at an address's register, that address's base and index as its own.
+function foldAccess(mutates x MInstr, address FoldedAddress, access FoldedAccess)
+	if defines(x) 'load'
+		x.b = address.base
+		x.c = address.index
+	end 'load' else 'store'
+		x.c = x.b
+		x.a = address.base
+		x.b = address.index
+	end 'store'
+	x.form = x64FormID(access.form)
+	x.aux = access.disp
+end 'foldAccess'
+
+// x64AddressShift is how far the lea x shifts its index, where it is one of a base and a scaled index.
+function x64AddressShift(x MInstr) returns Count throws Miss
+	if isX64Form(x, form: X64Form.leaRegBaseIndex8Disp) then return wordElementShift
+	if isX64Form(x, form: X64Form.leaRegBaseIndex1Disp) then return byteElementShift
+	throw Miss.notFound
+end 'x64AddressShift'
+
+// x64FoldElementAddresses folds the addresses of fn, which s has spilled without a refusal, and has s analyze what is left.
+function x64FoldElementAddresses(mutates fn MirFunction, mutates s Spiller)
+	s.analyze(fn)
+	if not s.folds.findAddresses(fn, lv: s.lv) then return
+	for b in 0 upto fn.blocks.count() 'blocks'
+		s.folds.holdReads(fn, lv: s.lv, ops: s.ops, b: b)
+	end 'blocks'
+	s.folds.fold(fn, lv: s.lv)
+	if s.folds.deleted.isEmpty() then return
+	for i in 0 upto s.folds.deleted.count() 'made'
+		s.deleteAt(table.itemAt(s.folds.deleted, at: i))
+	end 'made'
+	s.apply(fn)
+	// The accesses rewritten in place read other registers than the liveness gathered, so none of it is taken over.
+	for i in 0 upto s.movedFrom.count() 'gathered'
+		table.setItemAt(s.movedFrom, at: i, value: noDef)
+	end 'gathered'
+	s.analyze(fn)
+end 'x64FoldElementAddresses'

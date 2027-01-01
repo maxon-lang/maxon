@@ -1,0 +1,47 @@
+// Which addresses of elements the program uses as values. A local may be named by such an address, and the debugger
+// finds the local in the register that holds it, so the machine code keeps that address in a register and does not fold it into the
+// accesses that read it (backend/foldedaddresses). Debug info plays no part: the code is the same with it and without.
+
+// markPassedOn marks, in f and the bodies it holds, each address that a runtime entry gives (entryGivesAddress) and that the code as
+// lowered reads as more than the address of an access: a variable that holds it, a slot or a call that is given it. It is asked before any pass has taken a local out of its slot.
+function markPassedOn(mutates f IrFunction)
+	var elements as Array with bool
+	elements = Array.create(0)
+	elements.resize(f.regs.count())
+	var any = false
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op != Opcode.opCallRuntime or x.dst == noReg or not entryGivesAddress(callRuntimeSymbol(x)) then continue 'instrs'
+		table.setItemAt(elements, at: regIndex(x.dst), value: true)
+		any = true
+	end 'instrs'
+	if any 'elements'
+		var reads = RegList.create(0)
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'reads'
+				reads.clear()
+				instrReads(f, x: f.instrAt(k), out: reads)
+				passOnRead(f, reads: reads, elements: elements, from: 1 if readsAtFirst(f.instrAt(k).op) else 0)
+			end 'reads'
+			reads.clear()
+			termReads(f, t: f.blockAt(b).term, out: reads)
+			passOnRead(f, reads: reads, elements: elements, from: 0)
+		end 'blocks'
+	end 'elements'
+	for i in 0 upto f.bodies.count() 'bodies'
+		markPassedOn(f.bodies.get(i))
+	end 'bodies'
+end 'markPassedOn'
+
+// readsAtFirst is whether the first register an instruction of the opcode op reads is the address it accesses memory at.
+function readsAtFirst(op Opcode) returns bool
+	return op == Opcode.opLoadField or op == Opcode.opLoadAt or op == Opcode.opStoreField or op == Opcode.opStoreAt or op == Opcode.opLoadByteAt or op == Opcode.opStoreByteAt or op == Opcode.opVecLoad or op == Opcode.opVecStore or op == Opcode.opCopy
+end 'readsAtFirst'
+
+// passOnRead marks each register of elements among reads, from the place from on.
+function passOnRead(mutates f IrFunction, reads RegList, elements Array with bool, from Count)
+	for i in from upto reads.count() 'reads'
+		let r = reads.get(i)
+		if table.itemAt(elements, at: regIndex(r)) then f.passOn(r)
+	end 'reads'
+end 'passOnRead'
