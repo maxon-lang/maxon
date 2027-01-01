@@ -1694,8 +1694,15 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	end 'target'
 	if k == OwnProjectionKind.projectCapture and not byChange 'movedCapture'
 		let moved = "it" if text == held else "'{text}'"
-		let t = fieldPathType(o, p: p, ms: ms, path: path)
-		failAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: "'{held}' is borrowed by {pr.holder}, a function value that reads it when it is called, so {moved} cannot be moved while that lives", t: t, ifCopyable: "move a copy, '{text}.clone()'", fallback: "move it after the function value's scope ends", fix: diag.Fix.none())
+		let lead = "'{held}' is borrowed by {pr.holder}, a function value that reads it when it is called, so {moved} cannot be moved while that lives"
+		let copied = "move a copy, '{text}.clone()'"
+		let later = "move it after the function value's scope ends"
+		// A place of no type is advised as one that can be copied.
+		let t = try fieldPathType(o, p: p, ms: ms, path: path) otherwise 'untyped'
+			fail(o, p: p, site: site, code: diag.errExclusivity, msg: "{lead}; {copied}, or {later}")
+			return
+		end 'untyped'
+		failAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: lead, t: t, ifCopyable: copied, fallback: later, fix: diag.Fix.none())
 		return
 	end 'movedCapture'
 	if k == OwnProjectionKind.projectCapture 'capture'
@@ -1743,8 +1750,7 @@ function borrowRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 			beforeLoop = true
 		end 'around'
 	end 'parallel'
-	let t = fieldPathType(o, p: p, ms: ms, path: source)
-	if t == ast.noType then return "{lead}make {pr.holder} from a copy of what it borrows{", made before the loop" if beforeLoop else ""}, or {after}"
+	let t = try fieldPathType(o, p: p, ms: ms, path: source) otherwise return "{lead}make {pr.holder} from a copy of what it borrows{", made before the loop" if beforeLoop else ""}, or {after}"
 	if not canCopy(o, p: p, ms: ms, t: t) then return after
 	let place = "both loops" if pr.walked and beforeLoop else "the loop" if pr.walked or beforeLoop else "it"
 	let copied = "{lead}make {pr.holder} from a copy: 'let copy = {pathText(o, p: p, ms: ms, path: source)}.clone()' before {place}, and 'copy' in place of '{pathText(o, p: p, ms: ms, path: pr.madeFrom)}'"
