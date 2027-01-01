@@ -94,3 +94,44 @@ Each removal is behaviour-identical: the entry of type 0 answers the guarded tes
 - The guards in `args`, `expr.refusesFallbackKind` and `services` that my commit first removed are not in it: the rebase took main's form.
 
 `localHasMember` in the list above is done since: e410a5ce.
+
+## The review, first half: the guards that 484dd0ce took out
+
+No defect. Base and final compiler gave the same exit code and text for about 17000 spec programs, some 12000 of them with one name broken.
+
+### Review of half1.diff (484dd0ce)
+
+Defects: none found.
+
+#### What type 0 answers (read)
+ast/types.maxon TypeTable.new pushes the entry at handle 0 into sharedSlot: kind `invalid`, no args, params, decl, fields; originOf(0)=0.
+- typeKind(0)=invalid (ordinal 0 of the handle's kind bits); typeEntry(0) is a pure read; no noteX, `reads` or dependency is filed by either.
+- isNumber/isFloat/isFloatRange/hasParts of invalid: false. forks(0): false; mentionsTypeParam(0): false; mentionsType(0,a): only a==0.
+- statesCount, comparesInPlace, isGrowOnlyTable, isPlainRecord, isBrandable, isTupleType, typeIsNominal, hasExtensionKey (ineligible), isConstantResult: false.
+- lacksWithin(0) returns ok before the search cache; lendsPlace(0): false; enumNumber(0): none before rawsNumber.
+
+#### Judged right (read): every guard of the diff
+Guards that gave `true` or left early first: checkElementsComparable, messagesAt, brandOfType, literalItemBrand, numberPrecision, placePolicy,
+takesSingle, markSignature, mentionedPlaces, holdsNull, refusesHeldVector, noteDroppedTemporary (unsettledMember is a pure read), holdFallback
+(lendingCall is a pure read, returns before lentTries.insert), requireConformance (still ends in failBound), failVoidSend, hiddenDeclIn.
+followsTable now puts key 0 -> false in known.tables: harmless (IntMap takes key 0, nothing walks the map).
+
+#### Ran
+- p1/fuzz.py: 12060 spec programs with a type or a value name broken, `check` by base and land: same exit code and text in all (11872 refused).
+- p1/plain.py: 5000 spec programs unbroken: same in all.
+- p1/absent/main.maxon: clause on a free function, failed fields, constants, tries, matches: same text.
+No compiler panic seen. Compared `check` only, not builds, caches or digests.
+
+#### Callers that hand over an ABSENT type (read)
+- check/functions.maxon:339 -> placePolicy `nt`: the function has no owner type (misplaced clause, E3946).
+- check/reads.maxon:123 -> markSignature `entry.errTy`: the function throws nothing.
+- check/interfaces.maxon unclaimedIn: `at.thrown`, the requirement throws nothing (`named` holds it as an element).
+- check/deeds.maxon:377 -> namesParam `info.receiverTy`: a call with no receiver (calls.maxon:708, 1594, 1794, 2124 and others).
+- check/deeds.maxon:220, 236, 252, 337 and judgeMatched: nodeType of a node that may carry no type (suspected, not shown by a run).
+Not absent but failed: field.ty, param.ty, retTy (FuncEntry.make starts it at failedType), local.ty, noteConstantType's owner (calls.maxon callSibling uses failedType).
+
+#### Nit
+check/floats.maxon takesSingle keeps `t == ast.failedType`, which the tests after it answer alike too; not wrong.
+
+#### Not covered
+Output of builds, cache and digest bytes, other targets, multi-file programs in the fuzz; not every caller of typeHasKind (too many) was traced for absent types.
