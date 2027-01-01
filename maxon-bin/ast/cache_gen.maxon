@@ -1558,7 +1558,7 @@ function storeCallInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v C
 	storeTypePlace(w, held: held, v: v.receiverTy, field: "ast.CallInfo.receiverTy")
 	storeArrayOfNodeID(w, held: held, v: v.ordered, field: "ast.CallInfo.ordered")
 	storeFuncPlace(w, held: held, v: v.method, field: "ast.CallInfo.method")
-	storeTypePlace(w, held: held, v: v.unionTy, field: "ast.CallInfo.unionTy")
+	storeConstructedUnion(w, held: held, v: v.constructed)
 	w.word64(v.unionCase as Word64)
 	w.word16(v.intrinsic.ordinal as Word64)
 	w.word8(v.result.ordinal as Word64)
@@ -1577,14 +1577,14 @@ extension CallInfo
 		let theReceiverTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theOrdered = loadArrayOfNodeID(r)
 		let theMethod = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
-		let theUnionTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theConstructed = loadConstructedUnion(r)
 		let theUnionCase = r.word64() as Count
 		let theIntrinsic = try Intrinsic.fromRawValue(r.word16() as Count) otherwise panic("cache: a stored Intrinsic is out of its range")
 		let theResult = try ResultConv.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ResultConv is out of its range")
 		let theBody = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		let theReplyKept = r.flag()
 		let theFailure = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		return CallInfo{kind: theKind, fn: theFn, typeArgs: theTypeArgs, paramSpecs: theParamSpecs, selfConv: theSelfConv, receiverTy: theReceiverTy, ordered: theOrdered, method: theMethod, unionTy: theUnionTy, unionCase: theUnionCase, intrinsic: theIntrinsic, result: theResult, body: theBody, replyKept: theReplyKept, failure: theFailure}
+		return CallInfo{kind: theKind, fn: theFn, typeArgs: theTypeArgs, paramSpecs: theParamSpecs, selfConv: theSelfConv, receiverTy: theReceiverTy, ordered: theOrdered, method: theMethod, constructed: theConstructed, unionCase: theUnionCase, intrinsic: theIntrinsic, result: theResult, body: theBody, replyKept: theReplyKept, failure: theFailure}
 	end 'cacheLoad'
 end 'CallInfo'
 
@@ -1858,6 +1858,33 @@ extension ConstValue
 		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instancing: theInstancing, form: theForm, data: theData, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'ConstValue'
+
+function storeConstructedUnion(mutates w table.CacheWriter, mutates held HeldPlaces, v ConstructedUnion)
+	let start = w.length()
+	match v 'v'
+		noCase then w.word8(0 as Word64)
+		caseOf(p0) then storeConstructedUnionCaseOf(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeConstructedUnion'
+
+function storeConstructedUnionCaseOf(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.ConstructedUnion.caseOf.ty")
+end 'storeConstructedUnionCaseOf'
+
+function loadConstructedUnion(mutates r table.CacheReader) returns ConstructedUnion
+	let tag = r.word8()
+	if tag == 0 'noCase'
+		r.skip(8)
+		return ConstructedUnion.noCase
+	end 'noCase'
+	if tag == 1 'caseOf'
+		let theTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return ConstructedUnion.caseOf(theTy)
+	end 'caseOf'
+	panic("cache: a stored ConstructedUnion has no case {tag}")
+end 'loadConstructedUnion'
 
 function storeCountSource(mutates w table.CacheWriter, mutates held HeldPlaces, v CountSource)
 	let start = w.length()
