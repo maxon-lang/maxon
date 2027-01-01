@@ -207,7 +207,7 @@ end 'a static library of Linux is read at its path from the source, on any host,
 test 'a static library has a function before a dynamic one that the type names first'
 	let declared = declaring(["nowhere.dll", "../static/glue_md.lib"], functions: ["glue_sort", "nowhere_at_all"], file: "{checkedLibraries}/sources/app.maxon")
 	let found = checkedFor(ast.Target.windowsX64(), types: declared, named: StringArray.create(0), places: StringArray.create(0))
-	Expect.contains(found, needle: "../static/glue_md.lib ({checkedLibraries}/sources/../static/glue_md.lib): 1 of 1 function found\n")
+	Expect.contains(found, needle: "../static/glue_md.lib ({checkedLibraries}/sources/../static/glue_md.lib): 1 function found\n")
 	Expect.contains(found, needle: "'nowhere_at_all' is not checked: it is not in ../static/glue_md.lib, and nowhere.dll was not read")
 	Expect.equal(found.contains("'glue_sort' is not checked"), expected: false)
 end 'a static library has a function before a dynamic one that the type names first'
@@ -733,7 +733,7 @@ end
 test 'a library that was not read fails the check though every function is found'
 	for other in ["libnowhere.so", "libtotal-elf-arm64.so"] 'others'
 		let findings = linuxFindings(["libtotal-elf-x64.so", other.clone()], functions: ["total"], places: [checkedLibraries.clone()])
-		mustHold(findings.text(noHeaders()).startsWith("libtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 1 function found\n"), what: findings.text(noHeaders()))
+		mustHold(findings.text(noHeaders()).startsWith("libtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 function found\n"), what: findings.text(noHeaders()))
 		mustHold(not findings.complete(), what: "{other} was not read")
 	end 'others'
 end
@@ -1007,7 +1007,7 @@ test 'a function that no library read has is not found where a needed library wa
 	let versions = copyOf("libtotal-elf-arm64-versions.so", directory: made.path, name: "libversions.so")
 	let findings = armFindings([first.clone(), versions.clone()], functions: ["total_default", "nothing"])
 	let gone = "  needs libgone.so, which was not read: it is not at hand\n"
-	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'nothing' is not found in {first} or {versions}; it may come from libgone.so, which was not read\n{first} ({first}): no function was found in it\n{gone}{versions} ({versions}): 1 of 1 function found\n1 not found; 1 needed library not read\n")
+	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'nothing' is not found in {first} or {versions}; it may come from libgone.so, which was not read\n{first} ({first}): no function was found in it\n{gone}{versions} ({versions}): 1 function found\n1 not found; 1 needed library not read\n")
 	mustHold(not findings.complete(), what: "a function in no library that was read")
 	let two = armFindings([first.clone(), second.clone()], functions: ["nothing"])
 	mustHold(two.text(noHeaders()).startsWith("window.maxon:2:2: 'nothing' is not found in {first} or {second}; it may come from libgone.so or libaway.so, which were not read\n"), what: two.text(noHeaders()))
@@ -1015,6 +1015,21 @@ test 'a function that no library read has is not found where a needed library wa
 	mustHold(behindThenGone.text(noHeaders()).startsWith("window.maxon:2:2: 'nothing' is not checked: it is not in {first}, and libnowhere.so was not read\n"), what: behindThenGone.text(noHeaders()))
 	made.ended()
 end
+
+test 'a library of a type with several says how many functions it has, and of how many once a type has it alone'
+	let linux = ast.Target.linuxX64()
+	let places = [checkedLibraries.clone()]
+	let none = StringArray.create(0)
+	let library = "libtotal-elf-x64.so"
+	var types = declaring([library.clone(), "libnowhere.so"], functions: ["total"], file: farFile)
+	let several = checkedFor(linux, types: types, named: none, places: places)
+	mustHold(several.contains("/{library}): 1 function found\n"), what: several)
+	for alone in declaring([library.clone()], functions: ["total", "nothing"], file: farFile) 'alone'
+		types.push(alone.clone())
+	end 'alone'
+	let both = checkedFor(linux, types: types, named: none, places: places)
+	mustHold(both.contains("/{library}): 2 of 3 functions found\n"), what: both)
+end 'a library of a type with several says how many functions it has, and of how many once a type has it alone'
 
 test 'a cycle of needed libraries is followed once'
 	var made = TestDirectory.make("safeffi", of: "cycle")

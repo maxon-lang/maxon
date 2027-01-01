@@ -1123,17 +1123,18 @@ union HadInstead
 end 'HadInstead'
 
 // LibraryReport is what a report says of a declared library: what answers for it, whether a function was looked up in it, the
-// functions counted against it and those found. A function of a type with several libraries is counted once, against the one
-// that has it, and against none where none does.
+// functions counted against it and those found, and whether a type has it as its only library. A function of a type with several
+// libraries is counted once, against the one that has it, and against none where none does, so there all that are counted are found.
 type LibraryReport
 	var declared as String
 	var answer as LibraryAnswer
 	var lookedIn as bool
 	var asked as Count
 	var found as Count
+	var isOnly as bool
 
 	static function make(consumes declared String, consumes answer LibraryAnswer) returns Self
-		return Self{declared: declared, answer: answer, lookedIn: false, asked: 0, found: 0}
+		return Self{declared: declared, answer: answer, lookedIn: false, asked: 0, found: 0, isOnly: false}
 	end 'make'
 
 	function lackingSlices(name String) returns String throws Miss
@@ -1152,9 +1153,10 @@ function reportAt(reports LibraryReports, place Count) returns borrowed LibraryR
 	return try reports.get(place) otherwise panic("driver: a place past the reports of the libraries")
 end 'reportAt'
 
-function countAnswer(mutates report LibraryReport, has bool, isCounted bool)
+function countAnswer(mutates report LibraryReport, has bool, isOnly bool)
 	report.lookedIn = true
-	if isCounted then report.asked = table.successor(report.asked)
+	if isOnly then report.isOnly = true
+	if has or isOnly then report.asked = table.successor(report.asked)
 	if has then report.found = table.successor(report.found)
 end 'countAnswer'
 
@@ -2005,12 +2007,13 @@ type Lookup
 		var asked = StringArray.create(0)
 		var unread = StringArray.create(0)
 		var placed = StringArray.create(0)
+		let isOnly = libraries.count() == 1
 		for place in libraries 'libraries'
 			let declared = reportAt(reports, place: place).declared.clone()
 			match reportAt(reports, place: place).answer.holdingOf(name, declared: declared, asker: search.asker) 'holding'
-				itself then return self.foundAs(place, verdict: LibraryVerdict.found(declared))
-				needed(file) then return self.foundAs(place, verdict: LibraryVerdict.foundNeeded(declared, file: file.clone()))
-				nowhere then self.lookedThrough(place, isOnly: libraries.count() == 1, asked: asked, unread: unread, placed: placed)
+				itself then return self.foundAs(place, isOnly: isOnly, verdict: LibraryVerdict.found(declared))
+				needed(file) then return self.foundAs(place, isOnly: isOnly, verdict: LibraryVerdict.foundNeeded(declared, file: file.clone()))
+				nowhere then self.lookedThrough(place, isOnly: isOnly, asked: asked, unread: unread, placed: placed)
 				unlooked(why) then return LibraryVerdict.notChecked(declared, why: unlookedText(asked, why: why))
 			end 'holding'
 		end 'libraries'
@@ -2032,17 +2035,17 @@ type Lookup
 		return HadInstead.nearest(objects.nearestNames(name, known: known.listed))
 	end 'hadInstead'
 
-	function countLookUp(mutates self, place Count, has bool, isCounted bool)
-		countAnswer(try reports.get(place) otherwise panic("driver: a place past the reports of the libraries"), has: has, isCounted: isCounted)
+	function countLookUp(mutates self, place Count, has bool, isOnly bool)
+		countAnswer(try reports.get(place) otherwise panic("driver: a place past the reports of the libraries"), has: has, isOnly: isOnly)
 	end 'countLookUp'
 
-	function foundAs(mutates self, place Count, consumes verdict LibraryVerdict) returns LibraryVerdict
-		self.countLookUp(place, has: true, isCounted: true)
+	function foundAs(mutates self, place Count, isOnly bool, consumes verdict LibraryVerdict) returns LibraryVerdict
+		self.countLookUp(place, has: true, isOnly: isOnly)
 		return verdict
 	end 'foundAs'
 
 	function lookedThrough(mutates self, place Count, isOnly bool, mutates asked StringArray, mutates unread StringArray, mutates placed StringArray)
-		self.countLookUp(place, has: false, isCounted: isOnly)
+		self.countLookUp(place, has: false, isOnly: isOnly)
 		asked.push(reportAt(reports, place: place).declared.clone())
 		reportAt(reports, place: place).answer.addMayComeFrom(unread, placed: placed)
 	end 'lookedThrough'
@@ -2317,7 +2320,10 @@ end 'libraryReportText'
 function readReportText(entry LibraryReport, file String, dependencies Dependencies) returns String
 	var looked = "no function was looked up in it"
 	if entry.lookedIn then looked = "no function was found in it"
-	if entry.asked > 0 then looked = "{entry.found} of {counted(entry.asked, one: "function", many: "functions")} found"
+	if entry.asked > 0 'counted'
+		let functions = counted(entry.asked, one: "function", many: "functions")
+		looked = "{entry.found} of {functions} found" if entry.isOnly else "{functions} found"
+	end 'counted'
 	var lines = "{entry.declared} ({file}): {looked}\n"
 	for dependency in dependencies 'dependencies'
 		let line = match dependency 'dependency'
