@@ -8,11 +8,19 @@
 // A slot holds a register whole, and a part of fewer bytes than a word is read back as its low ones, extended. The two agree where the
 // register that was stored is what such a read gives (readsAsStored), which each store of a part is held to.
 
-// noPart is what Parts.first and Parts.next hold where a holder has no part, or no more.
+// noPart is what Parts.first and Parts.next hold where a holder has no part, or no more, and Parts.head and Parts.coverNext
+// where a granule has no cover, or no more.
 let noPart = 0 as Count
 
+// A holder is divided into granules of this many bytes, by which a part is found: one whose holder has very many parts is
+// found without a look at the others.
+let granuleBytes = 8 as Count
+
+// The bits of a granule's key that say which of its holder's granules it is; the holder is above them.
+let granuleBits = 32 as Count
+
 type Parts
-	// By holder: the part, plus 1, at its least offset.
+	// By holder: the part, plus 1, at its least offset. It and next are chained by link.
 	var first as Array with Count
 	// By part, in the order they were met: the one of its holder at the next offset, plus 1; the holder; where it lies, how its bits are
 	// moved and in registers made as what; and the slot that it becomes.
@@ -22,9 +30,16 @@ type Parts
 	var bits as ir.AccessCodes
 	var form as ir.RegFormList
 	var slot as Array with Count
+	// The parts with a byte in a granule are a chain of covers: head is, by granule (granuleKey), its first cover plus 1, and
+	// of each cover coverPart is the part and coverNext the granule's next cover plus 1.
+	var head as table.IntMap with Count
+	var coverPart as Array with Count
+	var coverNext as Array with Count
+	// looked is how many covers add has read: its work, which a test holds to the parts.
+	var looked as Count
 
 	static function new() returns Parts
-		return Parts{first: Array.create(0), next: Array.create(0), holder: Array.create(0), offset: Array.create(0), bits: ir.AccessCodes.create(0), form: ir.RegFormList.create(0), slot: Array.create(0)}
+		return Parts{first: Array.create(0), next: Array.create(0), holder: Array.create(0), offset: Array.create(0), bits: ir.AccessCodes.create(0), form: ir.RegFormList.create(0), slot: Array.create(0), head: table.IntMap.new(), coverPart: Array.create(0), coverNext: Array.create(0), looked: 0}
 	end 'new'
 
 	// begin forgets the parts, for so many other holders.
@@ -36,6 +51,10 @@ type Parts
 		bits.clear()
 		form.clear()
 		slot.clear()
+		if not head.isEmpty() then head = table.IntMap.new()
+		coverPart.clear()
+		coverNext.clear()
+		looked = 0
 	end 'begin'
 
 	function count() returns Count
@@ -47,30 +66,55 @@ type Parts
 	function add(mutates self, h Count, at Count, moved ir.Placed, made ir.RegForm) returns bool
 		if ir.isVectorKind(made.kind()) then return false
 		let way = ir.bitsMoved(moved)
-		var before = noPart
-		var after = self.startOf(h)
-		while after != noPart and self.offsetAt(after - 1) < at 'ahead'
-			before = after
-			after = self.nextOf(after - 1)
-		end 'ahead'
-		if after != noPart and self.offsetAt(after - 1) == at 'known'
-			return table.itemAt(bits, at: after - 1) == way and self.formAt(after - 1) == made
-		end 'known'
-		if before != noPart and self.endOf(before - 1) > at then return false
-		if after != noPart and sum(at, b: ir.placedBytes(moved)) > self.offsetAt(after - 1) then return false
+		let past = sum(at, b: ir.placedBytes(moved))
+		let firstGranule = at / granuleBytes
+		// An access of no bytes is found by its offset alone.
+		let lastGranule = (past - 1) / granuleBytes if past > at else firstGranule
+		for granule in firstGranule upto lastGranule + 1 'shared'
+			var cover = self.headOf(h, granule: granule)
+			while cover != noPart 'covers'
+				looked = table.successor(looked)
+				let other = table.itemAt(coverPart, at: cover - 1)
+				// A part of the same bytes shares them with no other, so this is met before any that would refuse the access.
+				if self.offsetAt(other) == at then return table.itemAt(bits, at: other) == way and self.formAt(other) == made
+				if self.offsetAt(other) < past and self.endOf(other) > at then return false
+				cover = table.itemAt(coverNext, at: cover - 1)
+			end 'covers'
+		end 'shared'
+		let part = holder.count()
 		holder.push(h)
 		offset.push(at)
 		bits.push(way)
 		form.push(made)
 		slot.push(0)
-		next.push(after)
-		if before == noPart 'first'
-			table.setItemAt(first, at: h, value: holder.count())
-		end 'first' else 'between'
-			table.setItemAt(next, at: before - 1, value: holder.count())
-		end 'between'
+		next.push(noPart)
+		for granule in firstGranule upto lastGranule + 1 'covered'
+			coverNext.push(self.headOf(h, granule: granule))
+			coverPart.push(part)
+			head.insert(granuleKey(h, granule: granule), value: coverPart.count())
+		end 'covered'
 		return true
 	end 'add'
+
+	// link chains each holder's parts in the order of their offsets, which startOf and nextOf walk: they are met in any.
+	function link(mutates self)
+		var order = table.placesUpTo(holder.count())
+		order.sortBy(function(a Count, b Count) gives partOrder(holder, offset: offset, a: a, b: b))
+		var at = order.count()
+		while at > 0 'chain'
+			at = at - 1
+			let part = table.itemAt(order, at: at)
+			let h = self.holderAt(part)
+			table.setItemAt(next, at: part, value: table.itemAt(first, at: h))
+			table.setItemAt(first, at: h, value: sum(part, b: 1))
+		end 'chain'
+	end 'link'
+
+	// headOf is the first cover of a granule of the holder h, plus 1, or noPart.
+	function headOf(h Count, granule Count) returns Count
+		let found = try head.find(granuleKey(h, granule: granule)) otherwise return noPart
+		return head.valueAt(found)
+	end 'headOf'
 
 	// addAccess is add of the bytes that x, an access of a field of f (isFieldAccess), reaches in the holder h.
 	function addAccess(mutates self, h Count, f ir.IrFunction, x ir.Instr) returns bool
@@ -90,11 +134,12 @@ type Parts
 
 	// partAt is the part of the holder h that starts at at.
 	function partAt(h Count, at Count) returns Count throws Miss
-		var part = self.startOf(h)
-		while part != noPart 'parts'
-			if self.offsetAt(part - 1) == at then return part - 1
-			part = self.nextOf(part - 1)
-		end 'parts'
+		var cover = self.headOf(h, granule: at / granuleBytes)
+		while cover != noPart 'covers'
+			let part = table.itemAt(coverPart, at: cover - 1)
+			if self.offsetAt(part) == at then return part
+			cover = table.itemAt(coverNext, at: cover - 1)
+		end 'covers'
 		throw Miss.notFound
 	end 'partAt'
 
@@ -149,6 +194,15 @@ type Parts
 		split.record(f, ssa: ssa)
 	end 'describe'
 end 'Parts'
+
+function granuleKey(h Count, granule Count) returns Count
+	return try (h shl granuleBits) + granule otherwise panic("opt: a part past the key of a granule")
+end 'granuleKey'
+
+function partOrder(holder Array with Count, offset Array with Count, a Count, b Count) returns Ordering
+	let byHolder = table.countOrder(table.itemAt(holder, at: a), b: table.itemAt(holder, at: b))
+	return table.countOrderAfter(byHolder, a: table.itemAt(offset, at: a), b: table.itemAt(offset, at: b))
+end 'partOrder'
 
 // isFieldAccess is whether x reads or writes the bytes at an offset from an address whole, or makes the array they hold its own.
 function isFieldAccess(x ir.Instr) returns bool

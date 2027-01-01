@@ -7,30 +7,31 @@
 // each by its parameter, field or payload, 0 for one left out: the ones written are computed as the source orders them, and
 // then the defaults of the rest, in place order.
 export function evaluationOrder(t Tree, parts NodeIDList) returns ParamIndexList
-	var order = ParamIndexList.create(parts.count())
-	var placed = 0 as Count
+	var order = ParamIndexList.create(parts.count(), zeroed: false)
+	var inSourceOrder = true
+	var last = 0 as diag.U32
 	for at in 0 upto parts.count() 'written'
 		let part = parts.get(at)
 		if part == 0 then continue 'written'
-		var before = placed
-		while before > 0 and writtenAfter(t, parts: parts, at: table.itemAt(order, at: table.predecessor(before)), part: part) 'later'
-			table.setItemAt(order, at: before, value: table.itemAt(order, at: table.predecessor(before)))
-			before = table.predecessor(before)
-		end 'later'
-		table.setItemAt(order, at: before, value: at)
-		placed = table.successor(placed)
+		let start = t.startOf(part)
+		if start < last then inSourceOrder = false
+		last = start
+		order.push(at)
 	end 'written'
+	// Only parts written out of place order are sorted, and by a sort that does not move each past all those before it.
+	if not inSourceOrder then order.sortBy(function(a Count, b Count) gives sourceOrder(t, parts: parts, a: a, b: b))
 	for at in 0 upto parts.count() 'omitted'
-		if parts.get(at) != 0 then continue 'omitted'
-		table.setItemAt(order, at: placed, value: at)
-		placed = table.successor(placed)
+		if parts.get(at) == 0 then order.push(at)
 	end 'omitted'
 	return order
 end 'evaluationOrder'
 
-function writtenAfter(t Tree, parts NodeIDList, at Count, part NodeID) returns bool
-	return t.startOf(table.itemAt(parts, at: at)) > t.startOf(part)
-end 'writtenAfter'
+// sourceOrder orders two written parts, named by their places in parts, as the source does, and two of one start by those
+// places.
+function sourceOrder(t Tree, parts NodeIDList, a Count, b Count) returns Ordering
+	let byStart = table.countOrder(t.startOf(table.itemAt(parts, at: a)) as Count, b: t.startOf(table.itemAt(parts, at: b)) as Count)
+	return table.countOrderAfter(byStart, a: a, b: b)
+end 'sourceOrder'
 
 // collectionParts are the expressions of the array or map literal at e in the order the program computes them: each element,
 // or each key and then its value.
