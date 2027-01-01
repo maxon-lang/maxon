@@ -358,28 +358,35 @@ function namesToTheLast(source String, last String, past String) returns bool
 	return source.contains(last) and not source.contains(past)
 end 'namesToTheLast'
 
+// sizeAtRungThree is the size of the knob at rung 3, which is 8 times its base.
+function sizeAtRungThree(knob Knob) returns KnobSize
+	let size = RungShape.make(Growth.every, rung: 3).of(knob)
+	if size != knob.base() * 8 then panic("rung 3 is 8 times the base: {size}")
+	return size
+end 'sizeAtRungThree'
+
+// checkMembers fails unless source declares members as far as last and none past it, and holds used, the code that uses the
+// last one.
+function checkMembers(source String, what String, last String, past String, used String)
+	if not namesToTheLast(source, last: last, past: past) then panic("{what} do not end at the knob's size:\n{source}")
+	if not source.contains(used) then panic("the last of {what} is not used:\n{source}")
+end 'checkMembers'
+
 test 'each width knob writes one declaration of as many members as its size and names every one'
-	let shape = RungShape.make(Growth.every, rung: 3)
-	let width = shape.of(Knob.wideStruct)
-	if width != Knob.wideStruct.base() * 8 then panic("rung 3 is 8 times the base: {width}")
-	if shape.of(Knob.wideEnum) != width or shape.of(Knob.wideUnionCase) != width or shape.of(Knob.wideInterface) != width then panic("the four width knobs start at one base")
+	let width = sizeAtRungThree(Knob.wideStruct)
+	if sizeAtRungThree(Knob.wideEnum) != width or sizeAtRungThree(Knob.wideUnionCase) != width or sizeAtRungThree(Knob.wideInterface) != width then panic("the four width knobs start at one base")
 	let structSource = wideStructSource(width)
-	if not namesToTheLast(structSource, last: "export var w127 as ScaleInt", past: "export var w128 as ScaleInt") then panic("the struct has not {width} fields")
-	if not structSource.contains("w127: a + 1500000127") then panic("the struct's literal does not name its last field")
+	checkMembers(structSource, what: "the struct's fields", last: "export var w127 as ScaleInt", past: "export var w128 as ScaleInt", used: "w127: a + 1500000127")
 	let enumSource = wideEnumSource(width)
-	if not namesToTheLast(enumSource, last: "\n\twc127\n", past: "\n\twc128\n") then panic("the enum has not {width} cases")
-	if not enumSource.contains("\t\twc127 then acc = acc + 1500000127\n") then panic("the enum's match does not name its last case")
+	checkMembers(enumSource, what: "the enum's cases", last: "\n\twc127\n", past: "\n\twc128\n", used: "\t\twc127 then acc = acc + 1500000127\n")
 	let unionSource = wideUnionCaseSource(width)
-	if not namesToTheLast(unionSource, last: "p127 ScaleInt)", past: "p128 ScaleInt") then panic("the union case has not {width} payloads")
-	if not unionSource.contains(", p127: a + 1500000127)") then panic("the union case's construction does not name its last payload")
+	checkMembers(unionSource, what: "the union case's payloads", last: "p127 ScaleInt)", past: "p128 ScaleInt", used: ", p127: a + 1500000127)")
 	let interfaceSource = wideInterfaceSource(width)
-	if not namesToTheLast(interfaceSource, last: "function m127() returns ScaleInt\n", past: "function m128() returns ScaleInt") then panic("the interface has not {width} requirements")
-	if not interfaceSource.contains("wi.m127() - a - 1500000127\n") then panic("the driver does not call the last requirement")
+	checkMembers(interfaceSource, what: "the interface's requirements", last: "function m127() returns ScaleInt\n", past: "function m128() returns ScaleInt", used: "wi.m127() - a - 1500000127\n")
 end 'each width knob writes one declaration of as many members as its size and names every one'
 
 test 'the wide tuple writes one item of its own literal for each index and reads every one back'
-	let width = RungShape.make(Growth.every, rung: 3).of(Knob.wideTuple)
-	if width != Knob.wideTuple.base() * 8 then panic("rung 3 is 8 times the base: {width}")
+	let width = sizeAtRungThree(Knob.wideTuple)
 	let source = wideTupleSource(width)
 	var items = 0 as Count
 	let expected = width as Count
@@ -392,26 +399,20 @@ test 'the wide tuple writes one item of its own literal for each index and reads
 end 'the wide tuple writes one item of its own literal for each index and reads every one back'
 
 test 'the knobs that take apart, write, pass and lend name every member as far as their size'
-	let shape = RungShape.make(Growth.every, rung: 3)
-	let width = shape.of(Knob.destructuredTuple)
-	if width != Knob.destructuredTuple.base() * 8 then panic("rung 3 is 8 times the base: {width}")
-	if shape.of(Knob.wideStructWrites) != width or shape.of(Knob.wideParameters) != width or shape.of(Knob.lentPayloads) != width then panic("the four knobs start at one base")
+	let width = sizeAtRungThree(Knob.destructuredTuple)
+	if sizeAtRungThree(Knob.wideStructWrites) != width or sizeAtRungThree(Knob.lentPayloads) != width then panic("the three knobs start at one base")
 	let taken = destructuredTupleSource(width)
-	if not namesToTheLast(taken, last: "tk127) = scaleTakenTupleOf(a)", past: "tk128") then panic("the tuple is not taken apart into {width} names")
-	if not taken.contains("acc = acc + tk127 - a - 1500000127\n") then panic("the driver does not read the last name")
+	checkMembers(taken, what: "the names the tuple is taken apart into", last: "tk127) = scaleTakenTupleOf(a)", past: "tk128", used: "acc = acc + tk127 - a - 1500000127\n")
 	let written = wideStructWritesSource(width)
 	if not namesToTheLast(written, last: "rs.rw127 = rs.rw127 - 1500000127\n", past: "rw128") then panic("the driver does not write {width} fields")
-	let params = wideParametersSource(width)
-	if not namesToTheLast(params, last: ", q127 ScaleInt) returns", past: "q128") then panic("the function has not {width} parameters")
-	if not params.contains(", q127: a + 1500000127)") then panic("the call does not pass the last parameter")
+	let params = wideParametersSource(sizeAtRungThree(Knob.wideParameters))
+	checkMembers(params, what: "the function's parameters", last: ", q63 ScaleInt) returns", past: "q64", used: ", q63: a + 1500000063)")
 	let lent = lentPayloadsSource(width)
-	if not namesToTheLast(lent, last: "mutates lb127) then", past: "lb128") then panic("the arm does not lend {width} payloads")
-	if not lent.contains(" + (lb127 - a - 1500000127)\n") then panic("the arm does not read the last payload")
+	checkMembers(lent, what: "the payloads the arm lends", last: "mutates lb127) then", past: "lb128", used: " + (lb127 - a - 1500000127)\n")
 end 'the knobs that take apart, write, pass and lend name every member as far as their size'
 
 test 'the field-ifs knob writes one if for each field, each narrowing its own'
-	let count = RungShape.make(Growth.every, rung: 3).of(Knob.fieldIfs)
-	if count != Knob.fieldIfs.base() * 8 then panic("rung 3 is 8 times the base: {count}")
+	let count = sizeAtRungThree(Knob.fieldIfs)
 	let source = fieldIfsSource(count)
 	if not namesToTheLast(source, last: "\tif narrowed.nf799 > 799 'n799'\n", past: "nf800") then panic("the driver does not narrow {count} fields")
 end 'the field-ifs knob writes one if for each field, each narrowing its own'
