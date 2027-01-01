@@ -2529,6 +2529,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 08:48:53 | e033b4b1 | The last cases that the typed addresses and the places of statements left red | 511041 | 9004 | 7601 | 6602 | 22217920 | 1442.2 | 1459.6 | eric-pc x64-windows | Lint +1.0% since c769412a | 4325 | 128250 | 5.0 | 2.3 | 0.6 | 27763 | — | 235076259073 (index 87.618809, per 1000 lines) |
 | 2027-01-01 08:51:29 | 74a08a60 | An exception past a function that C called is told as one that nothing catches | 511063 | 8676 | 8148 | 6379 | 22218944 | 1443.8 | 1463.7 | eric-pc x64-windows | Lint +1.3% since c769412a | 4331 | 128253 | 0.6 | 0.7 | 0.9 | 27842 | — | 235863073379 (index 87.389729, e033b4b1) |
 | 2027-01-01 08:55:08 | 7a0c4937 | MAXON_FOREIGN_DEBUGGER has the workers of a foreign type wait for a C debugger (#995) | 511195 | 8975 | 8030 | 6411 | 22233920 | 1449.8 | 1471.7 | eric-pc x64-windows |  | 4328 | 128607 | 5.6 | 2.6 | 1.1 | 27518 | — | 237086818287 (index 87.776413, per 1000 lines) |
+| 2027-01-01 08:57:42 | 413560f7 | A build given --sanitize writes the same executable with debug info and without | 511212 | 8992 | 7700 | 6438 | 22234880 | 1443.9 | 1463.0 | eric-pc x64-windows | Lint +1.3% | 4347 | 128607 | 6.9 | 2.5 | 2.8 | 27884 | — | 234287861368 (index 86.898211, 7a0c4937) |
 
 ## Accepted rises
 
@@ -4258,6 +4259,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 08:48:53 | e033b4b1 | eric-pc x64-windows | 6 | 39463980 | 9675.1 | 15796 | 1092.8 | 1.995 | 2.28 | 1.82 | steps BENT: 414264, 1019906 and 2800873 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26139729 | 2.000 |
 | 2027-01-01 08:51:29 | 74a08a60 | eric-pc x64-windows | 6 | 39463915 | 9675.1 | 16203 | 1087.6 | 1.995 | 2.41 | 1.84 | steps BENT: 414264, 1019906 and 2800873 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26139729 | 2.000 |
 | 2027-01-01 08:55:08 | 7a0c4937 | eric-pc x64-windows | 6 | 39487596 | 9678.5 | 16265 | 1090.8 | 1.995 | 2.11 | 1.80 | steps BENT: 414264, 1019906 and 2800873 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26139897 | 2.000 |
+| 2027-01-01 08:57:42 | 413560f7 | eric-pc x64-windows | 6 | 39487599 | 9678.5 | 15781 | 1109.9 | 1.995 | 2.36 | 1.82 | steps BENT: 414264, 1019906 and 2800873 statement place steps at the top rungs, an increase more than 2.05 times the one below it: a walk grows faster than the program | 26139897 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
