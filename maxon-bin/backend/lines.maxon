@@ -33,8 +33,10 @@ type CodeLines
 	var locals as DebugLocalList
 	var localFunctions as project.CountList
 	var held as DebugHeldList
-	// places are where a breakpoint stands on the statements that have no row, at their places in the code.
+	// places are where a breakpoint stands on the statements that have no row, at their places in the code, and unsettled
+	// the names that they leave unsettled, of which each takes a window.
 	var places as DebugPlaceList
+	var unsettled as UnsettledNames
 	var types as DebugTypeMerge
 	// constData are the pieces of the units' debugData that the locals kept name, one after another, which the value of a
 	// local that is inData is then an offset of. Each starts on a word boundary, as in its unit, so a tagged word's key
@@ -47,7 +49,7 @@ type CodeLines
 	var globalBytes as project.CountList
 
 	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
-		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowArrivals: RowArrivalList.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), siteResumed: Array.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), held: DebugHeldList.create(0), places: DebugPlaceList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowArrivals: RowArrivalList.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), siteResumed: Array.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), held: DebugHeldList.create(0), places: DebugPlaceList.create(0), unsettled: UnsettledNames.new(), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
 	end 'new'
 
 	static function none() returns CodeLines
@@ -71,6 +73,11 @@ type CodeLines
 		locals.append(exchange(from.locals, value: DebugLocalList.create(0)))
 		localFunctions.append(exchange(from.localFunctions, value: project.CountList.create(0)))
 		held.append(exchange(from.held, value: DebugHeldList.create(0)))
+		let unsettledBase = unsettled.count()
+		for mutates place in from.places 'windows'
+			place.unsettledFirst = try place.unsettledFirst + unsettledBase otherwise panic("backend: more unsettled names than memory")
+		end 'windows'
+		unsettled.append(from.unsettled)
 		places.append(exchange(from.places, value: DebugPlaceList.create(0)))
 	end 'addUnit'
 
@@ -190,8 +197,9 @@ type UnitLines
 			if held.element.inData then held.element.value = self.movedFigure(held.element.value)
 		end 'held'
 		for mutates place in lines.places 'places'
-			place.renumber(originBase, siteBase: siteBase)
+			place.renumber(originBase)
 		end 'places'
+		lines.unsettled.renumber(siteBase)
 	end 'renumber'
 
 	// movedFigure is a figure that names constant data by its offset in the unit's, as one that names it in the executable's.
@@ -382,13 +390,42 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 		let at = try section.standing(l, offset: place.at) otherwise continue 'placed'
 		var placed = DebugPlace.make(at, span: globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
 		placed.elements = place.elements
-		for i in 0 upto place.names.count() 'unsettled'
-			let body = try describedSite(siteAt, site: table.itemAt(place.bodies, at: i)) otherwise continue 'unsettled'
-			placed.unsettle(place.names.get(i), body: body)
-		end 'unsettled'
+		placed.unsettledFirst = place.unsettledFirst
+		placed.unsettledCount = place.unsettledCount
 		unit.lines.places.push(placed)
 	end 'placed'
+	keepUnsettled(unit, u: u, siteAt: siteAt)
 end 'describeUnit'
+
+// keepUnsettled adds to unit's list the names of u's that a window of one of unit's places holds and whose body the
+// description keeps, and makes those windows, which are of u's list, windows of unit's.
+function keepUnsettled(mutates unit UnitLines, u CodeUnit, siteAt SiteIndexes)
+	let total = u.debugUnsettled.count()
+	var starting = project.CountList.filled(table.successor(total), value: 0)
+	var ending = project.CountList.filled(table.successor(total), value: 0)
+	for place in unit.lines.places 'windows'
+		let stop = try place.unsettledFirst + place.unsettledCount otherwise panic("backend: a window of unsettled names past memory")
+		table.setItemAt(starting, at: place.unsettledFirst, value: table.successor(table.itemAt(starting, at: place.unsettledFirst)))
+		table.setItemAt(ending, at: stop, value: table.successor(table.itemAt(ending, at: stop)))
+	end 'windows'
+	// before is, by place in u's list, how many of the names before it the unit's list holds.
+	var before = project.CountList.create(0)
+	var open = 0 as Count
+	for i in 0 upto total 'names'
+		open = try open + table.itemAt(starting, at: i) - table.itemAt(ending, at: i) otherwise panic("backend: a window of unsettled names that ends before it starts")
+		before.push(unit.lines.unsettled.count())
+		if open == 0 then continue 'names'
+		let body = try describedSite(siteAt, site: u.debugUnsettled.bodyAt(i)) otherwise continue 'names'
+		unit.lines.unsettled.add(u.debugUnsettled.nameAt(i), body: body)
+	end 'names'
+	before.push(unit.lines.unsettled.count())
+	for mutates place in unit.lines.places 'moved'
+		let first = table.itemAt(before, at: place.unsettledFirst)
+		let stop = table.itemAt(before, at: try place.unsettledFirst + place.unsettledCount otherwise panic("backend: a window of unsettled names past memory"))
+		place.unsettledFirst = first
+		place.unsettledCount = try stop - first otherwise panic("backend: a window of unsettled names that ends before it starts")
+	end 'moved'
+end 'keepUnsettled'
 
 // placeLocal makes a record of u's one of the unit's lines, but for moving it there: its code where the link l places the section s,
 // which holds it, its site body, and its owner among the functions, of which first is the section's first.

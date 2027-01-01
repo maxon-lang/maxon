@@ -2,7 +2,50 @@
 // (statements.maxon). Each place names each local once, in the order that the events say them, and many places lie over
 // long runs of the same events: N statements that wrote no code, over their N definitions. So a run of events is not
 // read: an event is taken only where no earlier one of the run says as much (Reach), which is found in time that grows
-// with the events taken.
+// with the events taken. The names of such places are the names of one another but for those at the start, so the places
+// of a unit take windows of one list of names (UnsettledNames), and the run of a place that ends where that of the last
+// one did is not taken again where its names are the end of the last one's.
+
+// UnsettledNames are the names that the places of a unit leave unsettled, each with the body that declares it. A place has
+// a window of them (DebugPlace), which places that leave the same names, or the end of another's, share.
+export type UnsettledNames
+	export var names as ast.StringList
+	export var bodies as project.CountList
+
+	export static function new() returns UnsettledNames
+		return UnsettledNames{names: ast.StringList.create(0), bodies: project.CountList.create(0)}
+	end 'new'
+
+	export function count() returns Count
+		return names.count()
+	end 'count'
+
+	export function nameAt(at Count) returns borrowed String
+		return try names.get(at) otherwise panic("backend: an unsettled name past the list")
+	end 'nameAt'
+
+	export function bodyAt(at Count) returns Count
+		return table.itemAt(bodies, at: at)
+	end 'bodyAt'
+
+	export function add(mutates self, name String, body Count)
+		names.push(name.clone())
+		bodies.push(body)
+	end 'add'
+
+	// append adds the names of next, after those held.
+	export function append(mutates self, mutates next UnsettledNames)
+		names.append(exchange(next.names, value: ast.StringList.create(0)))
+		bodies.append(exchange(next.bodies, value: project.CountList.create(0)))
+	end 'append'
+
+	// renumber makes the bodies those of a list that the inline sites of these were added to past siteBase.
+	export function renumber(mutates self, siteBase Count)
+		for mutates body in bodies 'bodies'
+			body = ir.movedSite(body, siteBase: siteBase, copySite: ir.ownBody)
+		end 'bodies'
+	end 'renumber'
+end 'UnsettledNames'
 
 // noEvent is no event, and the bound of an event that no run takes.
 let noEvent = 4294967295 as Count
@@ -83,9 +126,28 @@ type UnsettledEvents
 	var bodyPlace as project.CountList
 	var bodyFrom as project.CountList
 	var ended as project.CountList
+	// nextSame is, by event, the next one of the same local, or noEvent, and scopesFrom the first end of scopes from each
+	// event on, or noEvent.
+	var nextSame as project.CountList
+	var scopesFrom as project.CountList
+	// What the place being named has so far: the keys of its names and the event that gave each, and the event that gave
+	// its held elements, noEvent where none did.
+	var found as project.CountList
+	var foundAt as project.CountList
+	var heldAt as Count
+	// The place named last: its keys and their events, of which those from lastHead on are its, where its window starts in
+	// the unit's list, the event that gave its held elements, and the run of events that it was named from, if from one.
+	var lastKeys as project.CountList
+	var lastAt as project.CountList
+	var lastHead as Count
+	var lastFirst as Count
+	var lastHeldAt as Count
+	var lastFrom as Count
+	var lastTo as Count
+	var lastOneRun as bool
 
 	static function new() returns UnsettledEvents
-		return UnsettledEvents{built: false, reach: project.CountList.create(0), lows: RunLows.new(), names: table.StringMap.new(), keys: table.IntMap.new(), keyLocal: project.CountList.create(0), keyOf: project.CountList.create(0), scopedAt: project.CountList.create(0), scopedLocal: project.CountList.create(0), scopedLocalKey: project.CountList.create(0), place: 0, keyPlace: project.CountList.create(0), bodies: table.IntMap.new(), bodyPlace: project.CountList.create(0), bodyFrom: project.CountList.create(0), ended: project.CountList.create(0)}
+		return UnsettledEvents{built: false, reach: project.CountList.create(0), lows: RunLows.new(), names: table.StringMap.new(), keys: table.IntMap.new(), keyLocal: project.CountList.create(0), keyOf: project.CountList.create(0), scopedAt: project.CountList.create(0), scopedLocal: project.CountList.create(0), scopedLocalKey: project.CountList.create(0), place: 0, keyPlace: project.CountList.create(0), bodies: table.IntMap.new(), bodyPlace: project.CountList.create(0), bodyFrom: project.CountList.create(0), ended: project.CountList.create(0), nextSame: project.CountList.create(0), scopesFrom: project.CountList.create(0), found: project.CountList.create(0), foundAt: project.CountList.create(0), heldAt: noEvent, lastKeys: project.CountList.create(0), lastAt: project.CountList.create(0), lastHead: 0, lastFirst: 0, lastHeldAt: noEvent, lastFrom: 0, lastTo: 0, lastOneRun: false}
 	end 'new'
 
 	function forget(mutates self)
@@ -109,6 +171,10 @@ type UnsettledEvents
 		table.resetCounts(keyPlace, n: keyLocal.count())
 		place = 0
 		lows.build(reach)
+		lastKeys.clear()
+		lastAt.clear()
+		lastHead = 0
+		lastOneRun = false
 	end 'ready'
 
 	function keyFor(mutates self, f ir.IrFunction, local Count) returns Count
@@ -159,6 +225,10 @@ type UnsettledEvents
 		let total = flow.eventsOf.rowEnd(table.predecessor(rows)) if rows > 0 else 0
 		reach.clear()
 		keyOf.clear()
+		table.resetCounts(nextSame, n: total)
+		for x in 0 upto total 'unfollowed'
+			table.setItemAt(nextSame, at: x, value: noEvent)
+		end 'unfollowed'
 		// last is, by key, one more than the last event of it; lastEnd, by body, one more than the end of scopes that the
 		// next is held against, and under, by event, the one of the same body before it that ends from no deeper.
 		var last = table.IntMap.new() as table.IntMap with Count
@@ -186,40 +256,181 @@ type UnsettledEvents
 			end 'joined'
 			let binding = f.debugAt(e).binding
 			let key = heldKey if f.debugAt(binding).kind == ir.DebugKind.debugHeld else self.keyFor(f, local: binding)
-			reach.push(last.getOr(key, fallback: 0))
+			let earlier = last.getOr(key, fallback: 0)
+			if earlier != 0 then table.setItemAt(nextSame, at: table.predecessor(earlier), value: x)
+			reach.push(earlier)
 			last.insert(key, value: table.successor(x))
 			keyOf.push(key)
 		end 'events'
+		self.findScopes(f, flow: flow, total: total)
 	end 'reachEvents'
 
-	// begin starts the naming of a place, which has had nothing.
-	function begin(mutates self)
-		place = table.successor(place)
-	end 'begin'
+	// findScopes lists in scopesFrom the first end of scopes from each of the total events on.
+	function findScopes(mutates self, f ir.IrFunction, flow ReachFlow, total Count)
+		table.resetCounts(scopesFrom, n: table.successor(total))
+		var next = noEvent
+		table.setItemAt(scopesFrom, at: total, value: next)
+		var x = total
+		while x > 0 'events'
+			x = table.predecessor(x)
+			if f.debugAt(flow.eventsOf.entryAt(x)).endsScopes() then next = x
+			table.setItemAt(scopesFrom, at: x, value: next)
+		end 'events'
+	end 'findScopes'
 
-	// name adds to into what the events from from up to to, which lie in one block, say that the place has not had, and is
-	// how many of the definitions and ends of a binding that it read for that said nothing new. What is read of the ends of
-	// scopes is left out: it is as much as the names are many, and they grow with the square of some programs.
-	function name(mutates self, mutates into DebugPlace, u CodeUnit, f ir.IrFunction, flow ReachFlow, from Count, to Count) returns Count
+	// leave gives the place what the events of the runs from and to, each of one block, say, in the window of u's list that
+	// holds it, and is how many events and names it read for that.
+	function leave(mutates self, mutates into DebugPlace, mutates u CodeUnit, f ir.IrFunction, flow ReachFlow, from project.CountList, to project.CountList) returns Count
+		if from.count() == 1 'one'
+			let start = table.itemAt(from, at: 0)
+			if self.endsTheLast(start, to: table.itemAt(to, at: 0)) 'end'
+				let read = self.dropBefore(start, to: lastTo)
+				into.unsettledFirst = lastFirst
+				into.unsettledCount = try lastKeys.count() - lastHead otherwise panic("backend: a window that ends before it starts")
+				into.elements = lastHeldAt != noEvent and lastHeldAt >= start
+				return read
+			end 'end'
+		end 'one'
+		place = table.successor(place)
+		found.clear()
+		foundAt.clear()
+		heldAt = noEvent
+		var idle = 0 as Count
+		for n in 0 upto from.count() 'runs'
+			idle = addCounts(idle, b: self.nameRun(f, flow: flow, from: table.itemAt(from, at: n), to: table.itemAt(to, at: n)))
+		end 'runs'
+		into.elements = heldAt != noEvent
+		lastHeldAt = heldAt
+		lastOneRun = from.count() == 1
+		if lastOneRun 'run'
+			lastFrom = table.itemAt(from, at: 0)
+			lastTo = table.itemAt(to, at: 0)
+		end 'run'
+		let read = addCounts(idle, b: found.count())
+		self.share(into, u: u, f: f)
+		return read
+	end 'leave'
+
+	// endsTheLast is whether what the run from from up to to says is the end of what the run of the last place says: the last
+	// one ends there too, no scope ends between the two starts, and of the names that the last one has for events before
+	// from, those that have no event from from on are at its start, and the others have theirs in the same order, before
+	// those of the names that stay and before any scope ends. Where a scope ends later, which may name a local again, none
+	// of them is gone.
+	function endsTheLast(from Count, to Count) returns bool
+		if not lastOneRun or to != lastTo or from < lastFrom then return false
+		let scope = table.itemAt(scopesFrom, at: from)
+		if table.itemAt(scopesFrom, at: lastFrom) != scope then return false
+		var again = false
+		var latest = 0 as Count
+		var n = lastHead
+		while n < lastAt.count() and table.itemAt(lastAt, at: n) < from 'before'
+			let next = self.firstFrom(table.itemAt(lastAt, at: n), from: from)
+			if next < to 'again'
+				if next > scope or (again and next < latest) then return false
+				again = true
+				latest = next
+			end 'again' else if again or scope < to 'gone'
+				return false
+			end 'gone'
+			n = table.successor(n)
+		end 'before'
+		return not again or n == lastAt.count() or latest < table.itemAt(lastAt, at: n)
+	end 'endsTheLast'
+
+	// firstFrom is the first event of the local of the event x that is at from or past it, or noEvent.
+	function firstFrom(x Count, from Count) returns Count
+		var next = x
+		while next != noEvent and next < from 'earlier'
+			next = table.itemAt(nextSame, at: next)
+		end 'earlier'
+		return next
+	end 'firstFrom'
+
+	// dropBefore makes the last place's names those of the run from from up to to, which endsTheLast, and is how many names
+	// it read for that.
+	function dropBefore(mutates self, from Count, to Count) returns Count
+		var read = 0 as Count
+		while lastHead < lastAt.count() and table.itemAt(lastAt, at: lastHead) < from 'gone'
+			if self.firstFrom(table.itemAt(lastAt, at: lastHead), from: from) < to then break 'gone'
+			lastHead = table.successor(lastHead)
+			lastFirst = table.successor(lastFirst)
+			read = table.successor(read)
+		end 'gone'
+		var n = lastHead
+		while n < lastAt.count() and table.itemAt(lastAt, at: n) < from 'again'
+			table.setItemAt(lastAt, at: n, value: self.firstFrom(table.itemAt(lastAt, at: n), from: from))
+			n = table.successor(n)
+			read = table.successor(read)
+		end 'again'
+		if lastHeldAt != noEvent and lastHeldAt < from 'held'
+			let next = self.firstFrom(lastHeldAt, from: from)
+			lastHeldAt = next if next < to else noEvent
+		end 'held'
+		lastFrom = from
+		return read
+	end 'dropBefore'
+
+	// nameRun adds to what the place being named has what the events from from up to to, which lie in one block, say that
+	// it has not had, and is how many of the definitions and ends of a binding that it read for that said nothing new.
+	function nameRun(mutates self, f ir.IrFunction, flow ReachFlow, from Count, to Count) returns Count
 		var idle = 0 as Count
 		var x = lows.next(from, to: to, bound: from)
 		while x < to 'events'
 			let e = flow.eventsOf.entryAt(x)
 			if f.debugAt(e).endsScopes() 'scopes'
-				self.nameScope(into, u: u, f: f, body: f.debugAt(e).body, depth: f.debugAt(e).depth)
+				self.nameScope(f, body: f.debugAt(e).body, depth: f.debugAt(e).depth, at: x)
 			end 'scopes' else 'binding'
 				let key = table.itemAt(keyOf, at: x)
 				if table.itemAt(keyPlace, at: key) == place then idle = table.successor(idle)
-				self.nameKey(into, u: u, f: f, key: key)
+				self.nameKey(key, at: x)
 			end 'binding'
 			x = lows.next(table.successor(x), to: to, bound: from)
 		end 'events'
 		return idle
-	end 'name'
+	end 'nameRun'
+
+	// share gives the place the window of u's list that holds the names found: the end of the last place's, the last
+	// place's with more after it where that ends the list, or names added to the list.
+	function share(mutates self, mutates into DebugPlace, mutates u CodeUnit, f ir.IrFunction)
+		let had = try lastKeys.count() - lastHead otherwise panic("backend: a window that ends before it starts")
+		let named = found.count()
+		var first = u.debugUnsettled.count()
+		var held = 0 as Count
+		if named > 0 and named <= had 'within'
+			let past = had - named
+			if self.lastHolds(addCounts(lastHead, b: past), count: named) 'end'
+				first = addCounts(lastFirst, b: past)
+				held = named
+			end 'end'
+		end 'within' else if had > 0 and named > had and addCounts(lastFirst, b: had) == first and self.lastHolds(lastHead, count: had) 'start'
+			first = lastFirst
+			held = had
+		end 'start'
+		for n in held upto named 'new'
+			let local = table.itemAt(keyLocal, at: table.itemAt(found, at: n))
+			u.debugUnsettled.add(f.debugAt(local).name, body: u.unitBody(f.debugAt(local).body))
+		end 'new'
+		into.unsettledFirst = first
+		into.unsettledCount = named
+		lastKeys.clear()
+		lastKeys.append(found.clone())
+		lastAt.clear()
+		lastAt.append(foundAt.clone())
+		lastHead = 0
+		lastFirst = first
+	end 'share'
+
+	// lastHolds is whether the last place's keys from at on are the first count of those found.
+	function lastHolds(at Count, count Count) returns bool
+		for n in 0 upto count 'keys'
+			if table.itemAt(lastKeys, at: addCounts(at, b: n)) != table.itemAt(found, at: n) then return false
+		end 'keys'
+		return true
+	end 'lastHolds'
 
 	// nameScope adds the locals of body declared at depth or deeper, as the debug list has them, but for those from the depth
 	// that the place has them from already.
-	function nameScope(mutates self, mutates into DebugPlace, u CodeUnit, f ir.IrFunction, body Count, depth Count)
+	function nameScope(mutates self, f ir.IrFunction, body Count, depth Count, at Count)
 		var slot = bodies.getOr(body, fallback: bodyPlace.count())
 		if slot == bodyPlace.count() 'new'
 			bodies.insert(body, value: slot)
@@ -239,7 +450,7 @@ type UnsettledEvents
 		// One depth's locals are as the list has them already.
 		if table.itemAt(scopedAt, at: first) == table.itemAt(scopedAt, at: table.predecessor(stop)) 'level'
 			for n in first upto stop 'locals'
-				self.nameKey(into, u: u, f: f, key: table.itemAt(scopedLocalKey, at: n))
+				self.nameKey(table.itemAt(scopedLocalKey, at: n), at: at)
 			end 'locals'
 		end 'level' else 'levels'
 			ended.clear()
@@ -249,19 +460,20 @@ type UnsettledEvents
 			ended.sort()
 			for n in 0 upto ended.count() 'named'
 				let key = table.pairValue(table.itemAt(ended, at: n))
-				self.nameKey(into, u: u, f: f, key: key)
+				self.nameKey(key, at: at)
 			end 'named'
 		end 'levels'
 	end 'nameScope'
 
-	function nameKey(mutates self, mutates into DebugPlace, u CodeUnit, f ir.IrFunction, key Count)
+	// nameKey adds the local of key, which the event at names, to what the place being named has, where it has it not.
+	function nameKey(mutates self, key Count, at Count)
 		if table.itemAt(keyPlace, at: key) == place then return
 		table.setItemAt(keyPlace, at: key, value: place)
 		if key == heldKey 'held'
-			into.elements = true
+			heldAt = at
 			return
 		end 'held'
-		let local = table.itemAt(keyLocal, at: key)
-		into.unsettle(f.debugAt(local).name, body: u.unitBody(f.debugAt(local).body))
+		found.push(key)
+		foundAt.push(at)
 	end 'nameKey'
 end 'UnsettledEvents'

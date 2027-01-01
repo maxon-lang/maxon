@@ -34,28 +34,19 @@ export type DebugPlace
 	export var at as Count
 	export var span as ir.Word
 	export var when as mxdbg.MxdbgPlaceWhen
-	export var names as ast.StringList
-	export var bodies as project.CountList
+	// The locals that are unsettled there are a window of the unit's list of them (CodeUnit.debugUnsettled).
+	export var unsettledFirst as Count
+	export var unsettledCount as Count
 	export var elements as bool
 
 	static function make(at Count, span ir.Word, when mxdbg.MxdbgPlaceWhen) returns DebugPlace
-		return DebugPlace{at: at, span: span, when: when, names: ast.StringList.create(0), bodies: project.CountList.create(0), elements: false}
+		return DebugPlace{at: at, span: span, when: when, unsettledFirst: 0, unsettledCount: 0, elements: false}
 	end 'make'
 
-	// renumber makes the place's span and bodies those of a list that its unit's origins and inline sites were added to past
-	// originBase and siteBase.
-	function renumber(mutates self, originBase Count, siteBase Count)
+	// renumber makes the place's span that of a list that its unit's origins were added to past originBase.
+	function renumber(mutates self, originBase Count)
 		span = ir.movedSpan(span, base: originBase)
-		for mutates body in bodies 'bodies'
-			body = ir.movedSite(body, siteBase: siteBase, copySite: ir.ownBody)
-		end 'bodies'
 	end 'renumber'
-
-	// unsettle adds the local of name that body declares, which the place does not have.
-	function unsettle(mutates self, name String, body Count)
-		names.push(name.clone())
-		bodies.push(body)
-	end 'unsettle'
 end 'DebugPlace'
 
 export typealias DebugPlaceList = Array with DebugPlace
@@ -213,9 +204,8 @@ type StatementPlaces
 	// openedAt and openedSpans are the rows that the function's code gets to resume a statement at.
 	var openedAt as project.CountList
 	var openedSpans as ir.SpanList
-	// steps counts what the walks from the statements and the stops have read, which gate scale and a test hold to linear.
-	// What is read for a name that a place gets is not counted (UnsettledEvents.name): the names are as many as they are, and
-	// grow with the square of a function whose statements with no code lie ahead of as many locals.
+	// steps counts what the walks from the statements and the stops have read, and what the naming of their places read
+	// (UnsettledEvents.leave), which gate scale and a test hold to linear.
 	var steps as Count
 
 	static function new() returns StatementPlaces
@@ -1138,10 +1128,7 @@ type StatementPlaces
 	// add gives u a place of the statement of span at at, with what lies between as unsettled there.
 	function add(mutates self, mutates u CodeUnit, f ir.IrFunction, reach ReachFlow, span ir.Word, at Count, when mxdbg.MxdbgPlaceWhen)
 		var place = DebugPlace.make(at, span: span, when: when)
-		unsettled.begin()
-		for n in 0 upto betweenFrom.count() 'runs'
-			steps = addCounts(steps, b: unsettled.name(place, u: u, f: f, flow: reach, from: table.itemAt(betweenFrom, at: n), to: table.itemAt(betweenTo, at: n)))
-		end 'runs'
+		steps = addCounts(steps, b: unsettled.leave(place, u: u, f: f, flow: reach, from: betweenFrom, to: betweenTo))
 		u.debugPlaces.push(place)
 		placedBy.push(placing)
 		placedApart.push(blocksApart)
