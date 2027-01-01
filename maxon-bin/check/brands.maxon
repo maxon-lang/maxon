@@ -1730,12 +1730,9 @@ end 'argumentsBrand'
 function bringArgument(c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, t ast.TypeID, value ast.NodeID, mutates brought Brought)
 	if value == 0 or t == ast.noType then return
 	if ms.tree().kindOf(value) == ast.NodeKind.collectionLitExpr 'literal'
-		// The type's arguments are what it holds of each: its elements, or its keys and its values.
-		let held = ast.typeArgsOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
-		let key = try held.get(0) otherwise return
-		bringEntries(c, p: p, ms: ms, params: params, t: key, entries: ast.collectionLitExprElemsRef(ms.tree(), id: value), brought: brought)
-		let mapped = try held.get(1) otherwise return
-		bringEntries(c, p: p, ms: ms, params: params, t: mapped, entries: ast.collectionLitExprValuesRef(ms.tree(), id: value), brought: brought)
+		for column in literalColumns(p, ms: ms, literal: value, place: t) 'columns'
+			bringEntries(c, p: p, ms: ms, params: params, t: column.place, entries: column.entries, brought: brought)
+		end 'columns'
 		return
 	end 'literal'
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) 'function'
@@ -1995,20 +1992,44 @@ function refusesTupleLiteralBrands(mutates c Checker, p ast.Project, mutates ms 
 	return true
 end 'refusesTupleLiteralBrands'
 
+// PlacedColumn is the entries of a collection literal that go into one argument of the type of its place, and that argument.
+type PlacedColumn
+	export let entries as diag.U32
+	export let place as ast.TypeID
+
+	static function make(entries diag.U32, place ast.TypeID) returns Self
+		return Self{entries: entries, place: place}
+	end 'make'
+end 'PlacedColumn'
+
+typealias PlacedColumns = Array with PlacedColumn
+
+// literalColumns is what the collection literal puts where at a place of the type place: its elements, or its keys and its
+// values. It is empty at a place of another shape, a map's for an array literal among them, where the literal is refused by its type.
+function literalColumns(p ast.Project, ms ast.ModuleState, literal ast.NodeID, place ast.TypeID) returns PlacedColumns
+	let held = ast.contentType(ms.types, reads: p.types, t: place)
+	let args = ast.typeArgsOf(ms.types, reads: p.types, t: held)
+	let values = ast.collectionLitExprValuesRef(ms.tree(), id: literal)
+	let isMap = ms.tree().listLen(values) > 0
+	var columns = PlacedColumns.create(0)
+	if isMap != isLibraryMap(p, ms: ms, t: held) then return columns
+	let first = try args.get(0) otherwise return columns
+	columns.push(PlacedColumn.make(ast.collectionLitExprElemsRef(ms.tree(), id: literal), place: first))
+	if isMap then columns.push(PlacedColumn.make(values, place: table.itemAt(args, at: 1)))
+	return columns
+end 'literalColumns'
+
 // refusesElementBrands refuses an element of the collection literal, at a place of the brand collection, that carries another
 // brand than the place's elements, or than its keys and values for a map's: a literal carries no brand of its own, and maxon
 // judges each element as `push` judges the value it stores.
 function refusesElementBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID, collection ast.Branding, place ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let expected = elemBrandOf(p, ms: ms, through: Through.make(collection, ty: place))
-	let held = ast.contentType(ms.types, reads: p.types, t: place)
-	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: literal)
-	let values = ast.collectionLitExprValuesRef(ms.tree(), id: literal)
-	let isMap = ms.tree().listLen(values) > 0
-	let label = "key" if isMap else elementParamName
-	if refusesColumnBrands(c, p: p, ms: ms, column: elems, label: label, expected: expected, place: ast.typeArgAt(ms.types, reads: p.types, t: held, index: 0), errs: errs) then return true
-	if not isMap or not collection.isBranded() then return false
-	let value = declaredPartBrand(p, ms: ms, b: collection, index: 1)
-	return refusesColumnBrands(c, p: p, ms: ms, column: values, label: elementParamName, expected: value, place: ast.typeArgAt(ms.types, reads: p.types, t: held, index: 1), errs: errs)
+	let columns = literalColumns(p, ms: ms, literal: literal, place: place)
+	for (i, column) in columns.enumerated() 'columns'
+		let expected = elemBrandOf(p, ms: ms, through: Through.make(collection, ty: place)) if i == 0 else declaredPartBrand(p, ms: ms, b: collection, index: i as Count)
+		let label = "key" if i == 0 and columns.count() > 1 else elementParamName
+		if refusesColumnBrands(c, p: p, ms: ms, column: column.entries, label: label, expected: expected, place: column.place, errs: errs) then return true
+	end 'columns'
+	return false
 end 'refusesElementBrands'
 
 // refusesColumnBrands refuses an element of column that carries another brand than expected, judged as an argument is
