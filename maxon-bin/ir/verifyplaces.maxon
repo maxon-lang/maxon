@@ -33,9 +33,10 @@ type LaidPlaces
 	var accesses as Array with Count
 	var starts as Array with Count
 	var offsets as ast.LayoutOffsets
+	var inPlace as PartsInPlace
 
 	static function of(f IrFunction) returns LaidPlaces
-		return LaidPlaces{accesses: Array.filled(f.places.count(), value: 0), starts: Array.filled(f.places.count(), value: 0), offsets: ast.LayoutOffsets.create(0)}
+		return LaidPlaces{accesses: Array.filled(f.places.count(), value: 0), starts: Array.filled(f.places.count(), value: 0), offsets: ast.LayoutOffsets.create(0), inPlace: PartsInPlace.new()}
 	end 'of'
 
 	// access is how the layout has the place number of f read and written (laidAccess), and how it is where it is kept as the place says.
@@ -355,7 +356,7 @@ function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, captured ast.G
 	let offset = try accessOffset(x) otherwise return
 	let at = laid.start(p, tt: tt, f: f, number: number)
 	if place.kind == StoragePlaceKind.nested 'nested'
-		if offset < at or not holdsAt(p, tt: tt, t: place.around, held: place.owner, at: offset - at) then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which keeps none in place there")
+		if offset < at or not laid.inPlace.holds(p, tt: tt, t: place.around, held: place.owner, at: offset - at) then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which keeps none in place there")
 		return
 	end 'nested'
 	if offset != at then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at}")
@@ -386,21 +387,79 @@ function holdElement(p ast.Project, tt ast.TypeSlot, f IrFunction, defs Defs, x 
 	if read != movedBits(kept) then throw PlaceFault.broken("reads {placeWords(p, tt: tt, place: place)} as {extensionText(read)}, which its layout keeps as {accessWords(kept)}")
 end 'holdElement'
 
-// holdsAt is whether the layout has a value of the type held in place at the byte at of a value of the type t, in one of its parts or in what
-// a part keeps so.
-function holdsAt(p ast.Project, tt ast.TypeSlot, t ast.TypeID, held ast.TypeID, at Count) returns bool
-	if ast.typeKind(tt, reads: p.types, t: t) != ast.TypeKind.record then return false
-	var offsets = ast.LayoutOffsets.create(0)
-	ast.emittedPlaces(p, tt: tt, t: t, run: ast.ContentRun.parts, places: offsets)
-	for i in 0 upto fieldsOf(tt, reads: p.types, owner: t) 'parts'
-		let part = ast.fieldTypeIn(tt, reads: p.types, owner: t, index: i)
-		let start = table.itemAt(offsets, at: i)
-		if start > at or ast.fieldKind(tt, reads: p.types, t: part, owner: t, index: i) != ast.HoldingKind.inPlace then continue 'parts'
-		var met = ast.TypeIDList.create(0)
-		if (start == at and isLaidAs(p, tt: tt, part: part, held: held, met: met)) or holdsAt(p, tt: tt, t: part, held: held, at: at - start) then return true
-	end 'parts'
-	return false
-end 'holdsAt'
+// PartsInPlace says what the layout has values of a type keep in place, and where (holds). A function may ask it of one type as often as the
+// type has parts, so each type is laid out once, and a question reads the part that lies at its byte.
+export type PartsInPlace
+	// By type asked of, where its row in entryAt starts: how many bytes a value takes, and for each of them the entry of the part that begins
+	// there or last before it, plus 1, or 0. By entry: the part, where it starts, and the entry of one that starts there too, plus 1, or 0.
+	var rows as table.IntMap with Count
+	var entryAt as Array with Count
+	var parts as Array with Count
+	var starts as Array with Count
+	var alike as Array with Count
+	var offsets as ast.LayoutOffsets
+
+	export static function new() returns PartsInPlace
+		return PartsInPlace{rows: table.IntMap.new(), entryAt: Array.create(0), parts: Array.create(0), starts: Array.create(0), alike: Array.create(0), offsets: ast.LayoutOffsets.create(0)}
+	end 'new'
+
+	// holds is whether a value of the type t has one of the type held in place at the byte at, in one of its parts or in what a part keeps so.
+	export function holds(mutates self, p ast.Project, tt ast.TypeSlot, t ast.TypeID, held ast.TypeID, at Count) returns bool
+		let row = self.rowOf(p, tt: tt, t: t)
+		if at >= table.itemAt(entryAt, at: row) then return false
+		var entry = table.itemAt(entryAt, at: byteIn(row, at: at))
+		while entry != 0 'parts'
+			let i = table.predecessor(entry)
+			let part = ast.fieldTypeIn(tt, reads: p.types, owner: t, index: table.itemAt(parts, at: i))
+			let inside = try at - table.itemAt(starts, at: i) otherwise panic("ir: a part that starts past the byte it lies at")
+			var met = ast.TypeIDList.create(0)
+			if (inside == 0 and isLaidAs(p, tt: tt, part: part, held: held, met: met)) or self.holds(p, tt: tt, t: part, held: held, at: inside) then return true
+			entry = table.itemAt(alike, at: i)
+		end 'parts'
+		return false
+	end 'holds'
+
+	// rowOf is where the row of t starts, which it makes for a type that it was not asked of.
+	function rowOf(mutates self, p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Count
+		if let made = try rows.get(t as Count) 'made'
+			return made
+		end 'made'
+		let row = entryAt.count()
+		rows.insert(t as Count, value: row)
+		if ast.typeKind(tt, reads: p.types, t: t) != ast.TypeKind.record 'noParts'
+			entryAt.push(0)
+			return row
+		end 'noParts'
+		offsets.clear()
+		ast.emittedPlaces(p, tt: tt, t: t, run: ast.ContentRun.parts, places: offsets)
+		let fields = fieldsOf(tt, reads: p.types, owner: t)
+		let bytes = table.itemAt(offsets, at: fields)
+		entryAt.push(bytes)
+		for _ in 0 upto bytes 'bytes'
+			entryAt.push(0)
+		end 'bytes'
+		for i in 0 upto fields 'parts'
+			let start = table.itemAt(offsets, at: i)
+			let part = ast.fieldTypeIn(tt, reads: p.types, owner: t, index: i)
+			// A part that starts at the end takes no byte.
+			if start == bytes or ast.fieldKind(tt, reads: p.types, t: part, owner: t, index: i) != ast.HoldingKind.inPlace then continue 'parts'
+			let at = byteIn(row, at: start)
+			alike.push(table.itemAt(entryAt, at: at))
+			parts.push(i)
+			starts.push(start)
+			table.setItemAt(entryAt, at: at, value: parts.count())
+		end 'parts'
+		for at in byteIn(row, at: 1) upto entryAt.count() 'insides'
+			if table.itemAt(entryAt, at: at) == 0 then table.setItemAt(entryAt, at: at, value: table.itemAt(entryAt, at: table.predecessor(at)))
+		end 'insides'
+		return row
+	end 'rowOf'
+end 'PartsInPlace'
+
+// byteIn is the place of the byte at in the row of a type that starts at row (PartsInPlace).
+function byteIn(row Count, at Count) returns Count
+	return try row + 1 + at otherwise panic("ir: a byte past memory")
+end 'byteIn'
 
 // isLaidAs is whether a part that a record keeps in place, whose type it gives as part, is laid out as a value of the type held: one of the
 // type, or, where part is an instance over the type parameters of a record around it, one of its generic whose arguments are laid out as

@@ -24,9 +24,10 @@
 // buffer and the addresses that the two before leave, switch lowering (switches.maxon), which needs the loads that the tests
 // of a chain make merged into one register, if-conversion (select.maxon), which makes choices of branches that every pass
 // before it reads for what they prove, copy elision (copies.maxon), which needs the reads of one place merged to see that a
-// copy of it is a move, and last the sinking of comparisons to the branches that read them (compares.maxon), which undoes
+// copy of it is a move, the sinking of comparisons to the branches that read them (compares.maxon), which undoes
 // for them what motion and elimination did, and
-// runs after every pass that would merge the copies again. Code motion, elimination and the sinking record each value they
+// runs after every pass that would merge the copies again, and last the calls given the place that their result is copied to (handed.maxon),
+// which then stays in memory. Code motion, elimination and the sinking record each value they
 // make live where the program did not hold it (ir.IrFunction.lengthened), which register allocation reloads in a loop that
 // has no room for it.
 
@@ -72,6 +73,8 @@ export enum OptPhase
 	copies
 	// compares is the comparisons sunk to their branches (compares.maxon).
 	compares
+	// handing is the calls given the place of their result (handed.maxon).
+	handing
 	// sanitize is the checks of --sanitize (sanitize.maxon).
 	sanitize
 	// carries is the pass that puts carry pairs and their chains in the backend's order (carries.maxon).
@@ -126,6 +129,7 @@ export type Optimizer
 	export var copies as Copies
 	var compares as CompareSinking
 	export var carries as CarryPairs
+	var handOver as HandOver
 	export var sanitizer as Sanitizer
 	var layout as FrameLayout
 	var rereads as Rereads
@@ -159,7 +163,7 @@ export type Optimizer
 	// new is the passes of a build for arch, which verifies what they leave where it says so, of a module whose drops of registers end
 	// the reads that reach says.
 	export static function new(verifies bool, arch ast.TargetArch, reach DropReach = DropReach.endsNone) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(reach), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(reach), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(reach), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(reach), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile), floats: Array.create(0)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(arch), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(reach), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(reach), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), ranges: ValueRanges.new(), elements: ElementSlots.new(), copies: Copies.new(reach), compares: CompareSinking.new(), carries: CarryPairs.new(), handOver: HandOver.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), rereads: Rereads.new(arch), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(reach), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile), floats: Array.create(0)}
 	end 'new'
 
 	export function plantCounterFault(mutates self, fault CounterPlant)
@@ -504,10 +508,10 @@ end 'convertBranches'
 
 // refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function
 // with a refusal is never compiled, so it is left as it is.
-function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable)
+function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState)
 	if f.refusals.count() > 0 then return
 	for i in 0 upto f.bodies.count() 'bodies'
-		refine(o, f: f.bodies.get(i), p: p, tt: tt, ft: ft, funcReads: funcReads)
+		refine(o, f: f.bodies.get(i), p: p, ms: ms)
 	end 'bodies'
 	if f.blocks.count() == 0 then return
 	// An inlined `a and b` that a branch tests is a join until its edges are threaded, and what b says or computes dominates nothing
@@ -560,16 +564,22 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt 
 	o.checked(f, phase: OptPhase.switches)
 	// After every pass that reads a branch for what it proves, which a choice says nothing of, and after the switches are
 	// lowered, so that no chain of tests loses one of its own.
-	convertBranches(o, f: f, p: p, tt: tt, ft: ft, funcReads: funcReads)
+	convertBranches(o, f: f, p: p, tt: ms.types, ft: ms.funcs, funcReads: p.funcs)
 	// Conversion, rotation, licm, the branches that cse decides and the lowering of switches can each leave a block that
 	// only a jump enters, which the fold merges into the block it follows. What comes after edits no terminator, so the IR
 	// leaves with no such block. A fold of every function here would be about a third of the build's folding, so only one
 	// with such a block is folded.
 	if o.lone.any(f) then threadAndFold(o, f: f, raises: true)
-	if o.copies.elide(f, tt: tt, types: p.types, b: p.builtins, ft: ft, funcReads: funcReads) then o.checked(f, phase: OptPhase.copies)
+	if o.copies.elide(f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs) then o.checked(f, phase: OptPhase.copies)
 	o.lap(OptPhase.copies)
 	if o.compares.sink(f) then o.checked(f, phase: OptPhase.compares)
 	o.lap(OptPhase.compares)
+	// Last of what changes the code: a place whose address a call is given stays in memory, and a pass may yet make registers of one.
+	if o.handOver.find(f, p: p, ms: ms) 'handed'
+		o.handOver.give(f, p: p, ms: ms)
+		o.checked(f, phase: OptPhase.handing)
+	end 'handed'
+	o.lap(OptPhase.handing)
 	backendOrder(o, f: f)
 end 'refine'
 
@@ -639,7 +649,7 @@ end 'emittedCodeOfEach'
 
 // finishFunction makes f, a function of a module's inline source, what the module's emit compiles (emittedCode).
 function finishFunction(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, sanitizes bool)
-	refine(o, f: f, p: p, tt: ms.types, ft: ms.funcs, funcReads: p.funcs)
+	refine(o, f: f, p: p, ms: ms)
 	if sanitizes then sanitizeFunction(o, p: p, ms: ms, f: f)
 	settleRereads(o, f: f)
 end 'finishFunction'
@@ -649,7 +659,7 @@ end 'finishFunction'
 export function uncheckedCode(p ast.Project, ms ast.ModuleState, f ir.IrFunction, arch ast.TargetArch) returns ir.IrFunction
 	var o = Optimizer.new(false, arch: arch, reach: DropReach.endsFreed)
 	var code = f.clone()
-	refine(o, f: code, p: p, tt: ms.types, ft: ms.funcs, funcReads: p.funcs)
+	refine(o, f: code, p: p, ms: ms)
 	removeShiftTests(code)
 	settleRereads(o, f: code)
 	return code

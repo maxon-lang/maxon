@@ -1,0 +1,137 @@
+// A call writes its record where the record is wanted while another one is awaited for the field beside it: in a function that starts both,
+// in a service whose turn replaces what it holds, and in the body of a parallel loop, whose pass has an element of its own to write.
+// unsupported-targets: wasm32-wasi
+//> [11,12,true,14,15 1 1,2,true,4,5] [113,114,true,116,117 103 103,104,true,106,107] [4,5,false,7,8 4 5,6,true,8,9]
+//> [50,51,false,53,54 5 1,2,true,4,5] [60,61,false,63,64 5 50,51,false,53,54] [70,71,false,73,74 5 70,71,false,73,74]
+//> [9,10,true,12,13 2 2,3,false,5,6] [10,11,false,13,14 3 3,4,true,6,7] 3,4,true,6,7
+//> [1365592465436,1365592465437,false,1365592465439,1365592465440 0 1365592465437,1365592465438,true,1365592465440,1365592465441]
+
+typealias Word = bits(64)
+
+typealias Index = int(0 to 1000000)
+
+typealias Halves = Array with Half
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as bool
+	export var d as Word
+	export var e as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: (n and 1) == 1, d: n + 3, e: n + 4}
+	end 'of'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e}"
+	end 'text'
+end 'Octet'
+
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function slow(n Word) returns Octet
+	if n == 999999 then return slow(n + 1)
+	sleep(2)
+	return Octet.of(n)
+end 'slow'
+
+function sluggish(n Word) returns Octet throws Fault
+	if n == 999999 then return try sluggish(n + 1)
+	sleep(2)
+	if (n and 1) == 1 then throw Fault.past
+	return Octet.of(n)
+end 'sluggish'
+
+type Half
+	export var one as Octet
+	export var n as Word
+	export var two as Octet
+
+	static function awaited(n Word) returns Self
+		let p = async slow(n)
+		let q = async slow(n + 10)
+		return Self{one: await q, n: n, two: await p}
+	end 'awaited'
+
+	static function nested(n Word) returns Self
+		return Self{two: octet(n + 1), one: (try sluggish(n) otherwise return Self.awaited(n + 100)), n: n}
+	end 'nested'
+
+	static function server(k Keeper.handle, n Word) returns Self
+		let pending = try k.take(n) otherwise panic("stopped")
+		return Self{one: octet(n), n: 5, two: await pending}
+	end 'server'
+
+	static function parallelSum(n Word) returns Self
+		var list = Halves.create(0)
+		for i in 0 upto 8 'fill'
+			list.push(Self{one: octet(n), n: i as Word, two: octet(n + 1)})
+		end 'fill'
+		parallel (i, each) in list.enumerated() 'p'
+			let m = (try i as Index otherwise panic("short")) as Word
+			if m == 3 then each = Self.awaited(m)
+			if m == 4 then each.two = slow(m * 100)
+			if m == 5 then each = Self{one: octet(m), n: m, two: each.one.clone()}
+			if m == 6 then each = Self{one: each.two.clone(), n: m, two: octet(each.one.a)}
+		end 'p'
+		var s = 0 as Word
+		for h in list 'sum'
+			s = s * 31 + h.one.a + h.two.d * 3 + h.n
+		end 'sum'
+		return Self{one: octet(s), n: 0, two: octet(s + 1)}
+	end 'parallelSum'
+
+	function text() returns String
+		return "[{one.text()} {n} {two.text()}]"
+	end 'text'
+end 'Half'
+
+service Keeper has stopPolicy Drain
+	var held as Octet
+	var half as Half
+	var turns as Word
+
+	static function create() returns Self
+		return Self{held: octet(1), half: Half.awaited(2), turns: 0}
+	end 'create'
+
+	export function take(mutates self, n Word) returns Octet
+		let old = self.held.clone()
+		self.held = slow(n)
+		self.turns = self.turns + 1
+		if self.turns == 3 then return self.held.clone()
+		return old
+	end 'take'
+
+	export function all(mutates self) returns Half
+		self.half.one = octet(self.half.two.a + 7)
+		let h = self.half.clone()
+		self.half = Half.awaited(self.turns)
+		return h
+	end 'all'
+
+	export function direct() returns Octet
+		return slow(self.turns)
+	end 'direct'
+end 'Keeper'
+
+function main() returns ExitCode
+	print("{Half.awaited(1).text()} {Half.nested(3).text()} {Half.nested(4).text()}\n")
+	let k = spawn Keeper.create()
+	print("{Half.server(k, n: 50).text()} {Half.server(k, n: 60).text()} {Half.server(k, n: 70).text()}\n")
+	let a = try await k.all() otherwise panic("stopped")
+	let b = try await k.all() otherwise panic("stopped")
+	let c = try await k.direct() otherwise panic("stopped")
+	print("{a.text()} {b.text()} {c.text()}\n")
+	k.stop()
+	print("{Half.parallelSum(9).text()}\n")
+	return 0
+end 'main'

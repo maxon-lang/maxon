@@ -1,0 +1,195 @@
+// A place that a call writes its result into stays where it is and stays the program's own for as long as the call runs:
+// while a coroutine sleeps between two fields of the record it makes, or at the bottom of a recursion that holds the
+// place's address all the way down and grows its stack, and when a cancel makes a later field fail, which drops the record
+// that was being made. The functions whose results are written this way call themselves, or call one that does, so that
+// their calls stay calls.
+//> napping s3 3,4,5,6,7,8,9,10 13 30,31,32,33,34,35,36,37 3
+//> napping s4 4,5,6,7,8,9,10,11 14 40,41,42,43,44,45,46,47 4
+//> napped half 5,6,7,8,9,10,11,12 15 50,51,52,53,54,55,56,57
+//> awaited fields: true 61,62,63,64,65,66,67,68 69 610,611,612,613,614,615,616,617
+//> cancelled: record dropped half dropped
+//> cancelled with its result: asked
+//> deep on main: 700,701,702,703,704,705,706,707 20000 g800,801,802,803,804,805,806,807 800
+//> deep in a coroutine: 720,721,722,723,724,725,726,727 30000 g820,821,822,823,824,825,826,827 820
+//> turned on the way up: 731,732,733,734,735,736,737,730
+
+typealias Word = bits(64)
+
+typealias Index = int(0 to 1000000)
+
+enum Fault implements Error
+	cancelled
+end 'Fault'
+
+let hourMs = 3600000 as Milliseconds
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	static function turned(o Self) returns Self
+		if o.a == 999999 then return Self.turned(o)
+		return Self{a: o.b, b: o.c, c: o.d, d: o.e, e: o.f, f: o.g, g: o.h, h: o.a}
+	end 'turned'
+
+	// The place for the result is passed down every level, and the bottom writes it.
+	static function sunk(depth Index, n Word) returns Self
+		if depth == 0 'bottom'
+			sleep(1)
+			return octet(n)
+		end 'bottom'
+		return Self.sunk(depth - 1, n: n)
+	end 'sunk'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e},{f},{g},{h}"
+	end 'text'
+end 'Octet'
+
+type Half
+	export var block as Octet
+	export var tail as Word
+
+	static function napping(n Word) returns Self
+		return Self{block: octet(n), tail: napped(n + 10)}
+	end 'napping'
+
+	static function stalled(n Word) returns Self throws Fault
+		return Self{block: octet(n), tail: try stall(n)}
+	end 'stalled'
+
+	function text() returns String
+		return "{block.text()} {tail}"
+	end 'text'
+end 'Half'
+
+type Named
+	export var name as String
+	export var block as Octet
+	export var mid as Word
+	export var other as Octet
+	export var n as Word
+
+	static function napping(n Word) returns Self
+		return Self{name: "s{n}", block: octet(n), mid: napped(n + 10), other: octet(n * 10), n: n}
+	end 'napping'
+
+	static function awaiting(n Word) returns Self
+		return Self{name: "true", block: await async octet(n), mid: n + 8, other: await async octet(n * 10), n: n}
+	end 'awaiting'
+
+	static function stalled(n Word) returns Self throws Fault
+		return Self{name: "stalled{n}", block: octet(n), mid: try stall(n), other: octet(n), n: n}
+	end 'stalled'
+
+	static function deep(depth Index, n Word) returns Self
+		return Self{name: "g", block: Octet.sunk(depth, n: n), mid: depth as Word, other: octet(n + 100), n: n + 100}
+	end 'deep'
+end 'Named'
+
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function napped(n Word) returns Word
+	if n == 999999 then return napped(n + 1)
+	sleep(1)
+	return n
+end 'napped'
+
+// stall sleeps until a cancel ends the sleep, and fails then.
+function stall(n Word) returns Word throws Fault
+	if n == 999999 then return try stall(n + 1)
+	let start = Clock.nowMs()
+	sleep(hourMs)
+	let took = try Clock.nowMs() - start otherwise 0
+	if took < hourMs then throw Fault.cancelled
+	return n
+end 'stall'
+
+function risen(depth Index, n Word) returns Octet
+	if depth == 0 'bottom'
+		sleep(1)
+		return octet(n)
+	end 'bottom'
+	let below = risen(depth - 1, n: n)
+	return below.clone()
+end 'risen'
+
+function turnedOnTheWayUp(n Word) returns Octet
+	return Octet.turned(risen(1000, n: n))
+end 'turnedOnTheWayUp'
+
+function deepNamed(depth Index, n Word) returns String
+	let named = Named.deep(depth, n: n)
+	return "{named.block.text()} {named.mid} {named.name}{named.other.text()} {named.n}"
+end 'deepNamed'
+
+function sleeping()
+	let first = async Named.napping(3)
+	let second = async Named.napping(4)
+	let half = async Half.napping(5)
+	let one = await first
+	let two = await second
+	let three = await half
+	print("napping {one.name} {one.block.text()} {one.mid} {one.other.text()} {one.n}\n")
+	print("napping {two.name} {two.block.text()} {two.mid} {two.other.text()} {two.n}\n")
+	print("napped half {three.text()} {Octet.sunk(1, n: 50).text()}\n")
+	let waiting = async Named.awaiting(61)
+	let got = await waiting
+	print("awaited fields: {got.name} {got.block.text()} {got.mid} {got.other.text()}\n")
+end 'sleeping'
+
+function cancelling()
+	let record = async Named.stalled(3)
+	let half = async Half.stalled(4)
+	Scheduler.yield()
+	record.requestCancel()
+	half.requestCancel()
+	var outcome = "cancelled:"
+	outcome = "{outcome}{recordOutcome(record)}{halfOutcome(half)}"
+	print("{outcome}\n")
+	let kept = async Named.napping(6)
+	Scheduler.yield()
+	kept.cancel()
+	print("cancelled with its result: asked\n")
+end 'cancelling'
+
+function recordOutcome(consumes promise Promise with (Named, Fault)) returns String
+	let named = try await promise otherwise return " record dropped"
+	return " record {named.name}"
+end 'recordOutcome'
+
+function halfOutcome(consumes promise Promise with (Half, Fault)) returns String
+	let half = try await promise otherwise return " half dropped"
+	return " half {half.tail}"
+end 'halfOutcome'
+
+function recursing()
+	print("deep on main: {deepNamed(20000, n: 700)}\n")
+	let below = async deepNamed(30000, n: 720)
+	print("deep in a coroutine: {await below}\n")
+	let turned = async turnedOnTheWayUp(730)
+	let got = await turned
+	print("turned on the way up: {got.text()}\n")
+end 'recursing'
+
+function main() returns ExitCode
+	sleeping()
+	cancelling()
+	recursing()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

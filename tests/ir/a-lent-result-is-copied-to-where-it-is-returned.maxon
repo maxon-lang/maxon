@@ -1,0 +1,68 @@
+// A call that lends its result may leave the area that it is given for it unwritten and give back the address of where the value is
+// held. What it lends is copied from there to where the function returns it: the call is never given the function's own result area,
+// by its name or through an interface value. What runs shows it only where that area held other words before, so the copy is counted:
+// six stores of it, beside the six of the other return.
+// Each method calls itself, so that the call stays a call.
+// expect-ir: throughTable has 1 framearea
+// expect-ir: throughTable has 12 setfield
+// expect-ir: throughTable has 6 field
+// expect-ir: byName has 1 framearea
+// expect-ir: byName has 12 setfield
+// expect-ir: byName has 6 field
+
+typealias Word = bits(64)
+
+typealias Six = (Word, Word, Word, Word, Word, Word)
+
+interface Lender
+	function tuple() returns borrowed Six
+end 'Lender'
+
+type Keeper implements Lender
+	export var name as String
+	export var six as Six
+
+	static function make(n Word) returns Self
+		return Self{name: "k", six: (n, n + 1, n + 2, n + 3, n + 4, n + 5)}
+	end 'make'
+
+	function tuple() returns borrowed Six
+		if self.name.count() == 99 then return self.tuple()
+		return self.six
+	end 'tuple'
+end 'Keeper'
+
+type Other implements Lender
+	export var six as Six
+
+	static function make(n Word) returns Self
+		return Self{six: (n, n, n, n, n, n)}
+	end 'make'
+
+	function tuple() returns borrowed Six
+		if self.six.0 == 999 then return self.tuple()
+		return self.six
+	end 'tuple'
+end 'Other'
+
+function mixed(n Word) returns Word
+	return n xor 77
+end 'mixed'
+
+function throughTable(lender Lender, n Word) returns Six
+	if mixed(n) == 5 then return (n, n, n, n, n, n)
+	return lender.tuple().clone()
+end 'throughTable'
+
+function byName(keeper Keeper, n Word) returns Six
+	if mixed(n) == 5 then return (n, n, n, n, n, n)
+	return keeper.tuple().clone()
+end 'byName'
+
+function main() returns ExitCode
+	let keeper = Keeper.make(4)
+	let other = Other.make(70)
+	let named = byName(keeper, n: 1)
+	print("{throughTable(keeper, n: 9).5} {throughTable(other, n: 9).5} {throughTable(other, n: 72).5} {named.5}\n")
+	return 0
+end 'main'

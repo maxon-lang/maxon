@@ -1,0 +1,248 @@
+// The fields of a literal wait, fail, are cancelled, change what a closure captured, run again by recursion and by the next turn of
+// a loop, and read the record that the literal replaces, a service's state or an element that a parallel loop writes. Each record
+// is whole when it is read, and what a literal that failed was for is as it was.
+//> <77 10 [174 true 87] 10 87 [22 true 11]> <1 1 [22 true 11] 77 10 [22 true 11]> <77 9 [24 false 12] 10 12 [22 true 11]>
+//> <77 10 [24 false 12] 10 0 [22 true 11]>
+//> failed
+//> <11 10 [22 true 11] 77 20 [24 false 12]> 6
+//> <10 10 [22 true 11] 10 20 [20 false 10]>
+//> <10 10 [22 true 11] 10 245 [470 true 235]>
+//> <11 11 [24 false 12] 11 249 [476 false 238]>
+//> <12 12 [26 true 13] 12 253 [482 true 241]>
+//> <13 13 [28 false 14] 13 257 [488 false 244]>
+//> <14 14 [30 true 15] 14 261 [494 true 247]>
+//> <312 1 [80 false 40] 77 158 [316 false 158]> <77 10 [24 false 12] 87 10 [24 false 12]> 1814752137
+//> <77 3 [20 false 10] 10 45 [22 true 11]> 10 <10 10 [22 true 11] 77 10 [24 false 12]>
+//> 2 <2 2 [6 true 3] 77 45 [8 false 4]> <1 1 [4 false 2] 77 45 [6 true 3]>
+//> <77 8 [170 true 85] 8 85 [18 true 9]> <77 8 [170 true 85] 8 85 [170 true 85]>
+//> <77 10 [24 false 12] 10 2 [22 true 11]> <77 10 [174 true 87] 10 87 [22 true 11]>
+typealias Word = bits(64)
+
+typealias Tiny = int(0 to 255)
+
+typealias Index = int(0 to 1000000)
+
+typealias Recs = Array with Rec
+
+typealias Step = function(Word) returns Word mutates captures
+
+typealias Make = function(Word) returns Rec
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type In
+	export var a as Word
+	export var f as bool
+	export var b as Word
+
+	static function of(n Word) returns Self
+		return Self{b: n, f: (n and 1) == 1, a: n * 2}
+	end 'of'
+end 'In'
+
+type Rec
+	export var x as Word
+	export var t as Tiny
+	export var i as In
+	export var y = 77 as Word
+	export var z = 45 as Word
+	export var j as In
+
+	static function of(n Word) returns Self
+		return Self{x: n, t: (n and 127) as Tiny, i: In.of(n + 1), j: In.of(n + 2)}
+	end 'of'
+
+	static function slept(r Self, n Word) returns Self
+		return Self{x: r.y, y: nap(r.x), t: r.t, z: r.x + r.y, j: r.i.clone(), i: In.of(nap(r.x + r.y))}
+	end 'slept'
+
+	static function stalled(r Self, n Word) returns Self throws Fault
+		return Self{x: r.y, y: r.x, t: r.t, i: r.j.clone(), z: try halt(n), j: r.i.clone()}
+	end 'stalled'
+
+	static function orOther(r Self, n Word) returns Self
+		return Self{x: r.y, y: r.x, t: 9, i: r.j.clone(), z: (try fail(n + r.x) otherwise return Self{x: 1, t: 1, i: r.i.clone(), y: r.y, z: r.x, j: r.i.clone()}), j: r.i.clone()}
+	end 'orOther'
+
+	static function shared(r Self, mutates list Recs, n Word) returns Self
+		let a = Self{x: r.x + list.count() as Word, t: r.t, i: r.i.clone(), y: r.y, z: r.x, j: r.j.clone()}
+		list.push(Self{x: r.x + list.count() as Word, t: r.t, i: a.i.clone(), y: n, z: a.x + list.count() as Word, j: r.j.clone()})
+		return Self{x: r.x + list.count() as Word, t: a.t, i: r.i.clone(), y: r.y, z: grown(list, n: r.x) + r.x, j: a.j.clone()}
+	end 'shared'
+
+	static function stepped(mutates f Step, r Self) returns Self
+		return Self{x: f(r.x), t: r.t, i: In.of(f(r.x)), y: f(r.x) + r.x, z: r.x, j: In.of(r.x + f(1))}
+	end 'stepped'
+
+	static function counting(n Word) returns Self
+		var c = Self.of(n)
+		c = Self{x: c.y, t: 1, i: In.of(turn(c, n: n)), y: c.x, z: c.x + turn(c, n: 2) + c.x, j: c.i.clone()}
+		let d = stepping(c, n: n)
+		c = Self{z: d.x + c.x, x: d.y, t: c.t, i: c.j.clone(), y: c.x, j: d.i.clone()}
+		return c
+	end 'counting'
+
+	static function turn(mutates c Self, n Word) returns Word
+		if n == 999999 then return Self.turn(c, n: n + 1)
+		c.x = c.x * 3 + 1
+		c.i = In.of(c.x)
+		return c.y
+	end 'turn'
+
+	static function recurse(r Self, depth Index) returns Self
+		if depth == 0 then return r.clone()
+		return Self{x: r.y, t: r.t, i: r.j.clone(), y: Self.recurse(r, depth: depth - 1).x + r.x, z: r.x, j: Self.recurse(Self{x: r.x, t: r.t, i: r.i.clone(), y: r.z, z: r.x, j: r.j.clone()}, depth: depth - 1).i.clone()}
+	end 'recurse'
+
+	// Each turn reads the area that the turn before filled.
+	static function turning(r Self, n Index) returns Word
+		var last = r.clone()
+		var s = 0 as Word
+		for k in 0 upto n 'k'
+			let cur = Self{x: last.y, t: last.t, i: last.j.clone(), y: last.x + r.x, z: r.x + (k as Word), j: last.i.clone()}
+			s = s * 7 + peek(cur) + r.x
+			let two = Self{x: cur.x + r.x, t: cur.t, i: cur.i.clone(), y: cur.y, z: cur.z, j: last.i.clone()}
+			last = two.clone()
+			if (k and 1) == 1 then last = Self{x: cur.y, t: two.t, i: two.j.clone(), y: two.x, z: s, j: cur.j.clone()}
+			s = s + peek(last) + last.y + two.z
+		end 'k'
+		return s + last.x + last.z
+	end 'turning'
+
+	static function nested(r Self) returns (Self, Word, Self)
+		return (Self{x: r.y, t: 3, i: In.of(nap(r.x)), y: r.x, z: r.z, j: r.i.clone()}, r.x, Self{x: r.x, t: r.t, i: r.i.clone(), y: nap(r.y), z: r.x, j: r.j.clone()})
+	end 'nested'
+
+	static function elements(mutates list Recs, n Word)
+		parallel (k, e) in list.enumerated() 'p'
+			let m = (try k as Index otherwise panic("short")) as Word
+			e = Self{x: e.y + m, t: e.t, i: e.j.clone(), y: nap(e.x), z: e.x + e.y, j: e.i.clone()}
+			e.i = In.of(e.i.a + e.j.a)
+		end 'p'
+		for mutates e in list 'e'
+			e = Self{x: e.y, t: e.t, i: e.j.clone(), y: Self.turn(e, n: n), z: e.x + e.y, j: e.i.clone()}
+		end 'e'
+	end 'elements'
+
+	function text() returns String
+		return "<{x} {t} [{i.a} {i.f} {i.b}] {y} {z} [{j.a} {j.f} {j.b}]>"
+	end 'text'
+end 'Rec'
+
+type Cell uses T where T implements Droppable and Copyable
+	export var n as Word
+	export var v as T
+	export var w as T
+
+	static function swapped(c Self) returns Self
+		return Self{w: c.v.clone(), n: nap(c.n) + c.n, v: c.w.clone()}
+	end 'swapped'
+end 'Cell'
+
+typealias RecCell = Cell with Rec
+
+extension Cell
+	static function of(consumes a T, consumes b T) returns Self
+		return Self{n: 1, v: a, w: b}
+	end 'of'
+end 'Cell'
+
+service Keep has stopPolicy Drain
+	var r as Rec
+	var n as Word
+
+	static function create() returns Self
+		return Self{r: Rec.of(8), n: 0}
+	end 'create'
+
+	export function next(mutates self, k Word) returns Rec
+		self.n = self.n + k
+		self.r = Rec.slept(self.r, n: self.n)
+		let old = exchange(self.r, value: Rec.slept(self.r, n: k))
+		return old
+	end 'next'
+end 'Keep'
+
+function stepping(c Rec, n Word) returns Rec
+	var k = n
+	return through(function(m Word) gives added(k, m: m), c: c)
+end 'stepping'
+
+function through(mutates f Step, c Rec) returns Rec
+	return Rec.stepped(f, r: c)
+end 'through'
+
+function added(mutates k Word, m Word) returns Word
+	k = k + m
+	return k
+end 'added'
+
+function peek(r Rec) returns Word
+	if r.x == 999999 then return peek(r)
+	return r.x + r.i.a + r.j.b
+end 'peek'
+
+function grown(mutates list Recs, n Word) returns Word
+	if n == 999999 then return grown(list, n: n + 1)
+	for k in 0 upto 5 'k'
+		list.push(Rec.of(n + k as Word))
+	end 'k'
+	return n
+end 'grown'
+
+function nap(n Word) returns Word
+	if n == 999999 then return nap(n + 1)
+	sleep(1)
+	return n
+end 'nap'
+
+function halt(n Word) returns Word throws Fault
+	sleep(1)
+	if (n and 1) == 1 then throw Fault.past
+	return n
+end 'halt'
+
+function fail(n Word) returns Word throws Fault
+	if n == 999999 then return try fail(n + 1)
+	if (n and 1) == 1 then throw Fault.past
+	return n
+end 'fail'
+
+function main() returns ExitCode
+	let r = Rec.of(10)
+	print("{Rec.slept(r, n: 1).text()} {Rec.orOther(r, n: 1).text()} {Rec.orOther(r, n: 2).text()}\n")
+	for n in 0 upto 2 's'
+		let s = try Rec.stalled(r, n: n as Word) otherwise 'bad'
+			print("failed\n")
+			continue 's'
+		end 'bad'
+		print("{s.text()}\n")
+	end 's'
+	var list = Recs.create(0)
+	print("{Rec.shared(r, list: list, n: 3).text()} {list.count()}\n")
+	Rec.elements(list, n: 4)
+	for e in list 'e'
+		print("{e.text()}\n")
+	end 'e'
+	print("{Rec.counting(4).text()} {Rec.recurse(r, depth: 5).text()} {Rec.turning(r, n: 9)}\n")
+	let (a, b, c) = Rec.nested(r)
+	print("{a.text()} {b} {c.text()}\n")
+	let cell = RecCell.swapped(RecCell.of(Rec.of(1), b: Rec.of(2)))
+	print("{cell.n} {cell.v.text()} {cell.w.text()}\n")
+	let k = spawn Keep.create()
+	let p = try k.next(3) otherwise panic("stopped")
+	let q = try k.next(4) otherwise panic("stopped")
+	print("{(await p).text()} {(await q).text()}\n")
+	k.stop()
+	let one = async Rec.stalled(r, n: 2)
+	let two = async Rec.slept(r, n: 2)
+	Scheduler.yield()
+	one.requestCancel()
+	let got = try await one otherwise Rec.of(0)
+	print("{got.text()} {(await two).text()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

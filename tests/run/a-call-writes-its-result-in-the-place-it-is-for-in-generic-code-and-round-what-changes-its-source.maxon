@@ -1,0 +1,332 @@
+// A call writes a record where that record is wanted also where the code does not say which record it is: in a field of a type parameter's
+// type, through a function value and for a value that a generic function passes on. A record that is made from one that the same call, or
+// the next one, changes is what that one held before: each result is read whole before its source is written again.
+//> [51 52 true|1,1,3,4,true|9] [52 53 true|7,7,9,10,true|77] [12 13 true|3,3,5,6,true|3]
+//> [56 57 true|6,6,8,9,false|200]
+//> 3 6,6,8,9,false 7
+//> 4 8,8,10,11,false 9
+//> 4 8 9
+//> 4 [61 62 true|11,11,13,14,true|9] 10
+//> none 3,3,5,6,true
+//> two 5 10 15,15,17,18,true
+//> held 6,6,8,9,false 6 6,6,8,9,false
+//> held 7,7,9,10,true 7 7,7,9,10,true
+//> 10,10,12,13,false [60 61 true|10,10,12,13,false|9]
+//> 10,10,12,13,false 0,0,2,3,false 30,30,32,33,false 20,20,22,23,false 40,40,42,43,false
+//> 31,30,32,33,false 32,30,64,33,false 32,30,128,33,false
+//> 5,5,7,8,true 5,5,7,8,true
+//> 7,7,9,10,true 24,24,26,27,false 17,17,19,20,true
+//>  0/3 11/14 22/25 33/36 44/47 no5
+
+typealias Word = bits(64)
+
+typealias Tiny = int(0 to 255)
+
+typealias Index = int(0 to 1000000)
+
+typealias Octets = Array with Octet
+
+typealias OctetCell = Cell with Octet
+
+typealias OneCell = Cell with One
+
+typealias DeepCell = Cell with Deep
+
+typealias OctetMap = Map with (Index, Octet)
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Tiny
+	export var c as Word
+	export var d as Word
+	export var e as bool
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: (n and 127) as Tiny, c: n + 2, d: n + 3, e: (n and 1) == 1}
+	end 'of'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e}"
+	end 'text'
+end 'Octet'
+
+type One
+	export var x as Word
+
+	static function of(n Word) returns Self
+		return Self{x: n}
+	end 'of'
+end 'One'
+
+type Ones
+	export var p as One
+	export var q as One
+	export var flag as bool
+
+	static function of(n Word) returns Self
+		return Self{q: one(n + 1), flag: true, p: one(n)}
+	end 'of'
+end 'Ones'
+
+type Deep
+	export var ones as Ones
+	export var octet as Octet
+	export var tail as Tiny
+
+	static function of(n Word) returns Self
+		let h = ones(n + 50)
+		return Self{tail: 9, octet: octet(n), ones: h}
+	end 'of'
+
+	static function partial(n Word) returns Self
+		let d = deep(n)
+		return Self{ones: d.ones.clone(), tail: 77, octet: octet(n + 5)}
+	end 'partial'
+
+	static function partial2(n Word) returns Self
+		let d = deep(n)
+		let t = d.octet.b
+		return Self{ones: ones(n + 9), octet: d.octet.clone(), tail: t}
+	end 'partial2'
+
+	static function tailFirst(n Word) returns Self
+		var r = Self{tail: 200, ones: ones(n), octet: octet(n)}
+		let d = deep(n + 1)
+		r.ones = d.ones.clone()
+		r.octet = d.octet.clone()
+		return r
+	end 'tailFirst'
+
+	function text() returns String
+		return "[{ones.p.x} {ones.q.x} {ones.flag}|{octet.text()}|{tail}]"
+	end 'text'
+end 'Deep'
+
+type Cell uses T where T implements Droppable
+	typealias Making = function(Word) returns T
+	export var before as Tiny
+	export var value as T
+	export var after as Word
+
+	static function make(consumes value T, n Word) returns Self
+		return Self{before: 3, value: value, after: n}
+	end 'make'
+
+	static function making(f Making, n Word) returns Self
+		return Self{before: 4, value: f(n), after: n + 1}
+	end 'making'
+
+	static function remade(f Making, n Word) returns Self
+		var s = Self{before: 4, value: f(n), after: n + 1}
+		for i in 0 upto 3 'l'
+			s.value = f(n + (i as Word))
+		end 'l'
+		return s
+	end 'remade'
+end 'Cell'
+
+union Some
+	none
+	held(o Octet, n Word)
+	two(a One, b One)
+end 'Some'
+
+type Counter
+	export var n as Word
+	export var last as Octet
+
+	static function make() returns Self
+		return Self{n: 0, last: octet(0)}
+	end 'make'
+
+	// The result is made from self while self changes.
+	function next(mutates self) returns Octet
+		self.n = self.n + 1
+		let old = self.last.clone()
+		self.last = octet(self.n * 10)
+		if self.n == 999999 then return self.next()
+		return old
+	end 'next'
+end 'Counter'
+
+type Pairs
+	export var l as Octet
+	export var r as Octet
+
+	static function pull(mutates c Counter) returns Self
+		if c.n == 999999 then return Self.pull(c)
+		return Self{r: c.next(), l: c.next()}
+	end 'pull'
+
+	static function by(mutates f Shifting, n Word) returns Self
+		return Self{l: f(n), r: f(n * 2)}
+	end 'by'
+
+	static function echo(mutates p Self) returns Self
+		if p.l.a == 999999 then return Self.echo(p)
+		return Self{l: bump(p.l), r: bump(p.l)}
+	end 'echo'
+end 'Pairs'
+
+function bump(mutates o Octet) returns Octet
+	if o.a == 999999 then return bump(o)
+	o.a = o.a + 1
+	let was = o.clone()
+	o.c = o.c * 2
+	return was
+end 'bump'
+
+function one(n Word) returns One
+	if n == 999999 then return one(n + 1)
+	return One.of(n)
+end 'one'
+
+function ones(n Word) returns Ones
+	if n == 999999 then return ones(n + 1)
+	return Ones.of(n)
+end 'ones'
+
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function deep(n Word) returns Deep
+	if n == 999999 then return deep(n + 1)
+	return Deep.of(n)
+end 'deep'
+
+function risky(n Word) returns Octet throws Fault
+	if n == 999999 then return try risky(n + 1)
+	if (n and 3) == 0 then throw Fault.past
+	return Octet.of(n)
+end 'risky'
+
+function some(n Word) returns Some
+	if n == 999999 then return some(n + 1)
+	if (n and 3) == 0 then return Some.none
+	if (n and 3) == 1 then return Some.two(one(n), b: one(n * 2))
+	return Some.held(octet(n), n: n)
+end 'some'
+
+function someText(s Some) returns String
+	return match s 'c'
+		none gives "none"
+		held(o, n) gives "held {o.text()} {n}"
+		two(a, b) gives "two {a.x} {b.x}"
+	end 'c'
+end 'someText'
+
+function inner(s Some, n Word) returns Octet
+	if n == 999999 then return inner(s, n: n + 1)
+	match s 'c'
+		held(o, k) then return o.clone()
+		two(a, b) then return octet(a.x + b.x)
+		none then return octet(n)
+	end 'c'
+end 'inner'
+
+function ident(consumes v T, n Word) uses T returns T where T implements Droppable
+	if n == 999999 then return ident(v, n: n + 1)
+	return v
+end 'ident'
+
+function retried(n Word) returns Octet
+	var k = n
+	while true 'again'
+		let o = try risky(k) otherwise 'bad'
+			k = k + 1
+			continue 'again'
+		end 'bad'
+		return o
+	end 'again'
+end 'retried'
+
+function mixed(x Octet, y Octet) returns Octet
+	if x.a == 999999 then return mixed(y, y: x)
+	return octet(x.a + y.a)
+end 'mixed'
+
+function captured(n Word) returns Octet
+	var kept = octet(n)
+	let mine = kept.clone()
+	let f = function(k Word) gives mixed(mine, y: octet(k))
+	let first = f(1)
+	kept = octet(first.a + 1)
+	return kept
+end 'captured'
+
+function shift(mutates kept Octet, k Word) returns Octet
+	if k == 999999 then return shift(kept, k: k + 1)
+	kept.a = kept.a + k
+	let was = octet(kept.a)
+	kept.c = 0
+	return was
+end 'shift'
+
+typealias Shifting = function(Word) returns Octet mutates captures
+
+function twice(mutates f Shifting, n Word) returns Pairs
+	return Pairs.by(f, n: n)
+end 'twice'
+
+function mutating(n Word) returns Octet
+	var kept = octet(n)
+	let p = twice(function(k Word) gives shift(kept, k: k), n: 3)
+	return mixed(p.l, y: kept)
+end 'mutating'
+
+function selfWritten(n Word) returns Octet
+	var kept = octet(n)
+	kept = shift(kept, k: 7)
+	kept = shift(kept, k: 9)
+	return kept
+end 'selfWritten'
+
+function mapped() returns String
+	var m = OctetMap.create()
+	for i in 0 upto 5 'f'
+		try m.insert(i as Index, value: octet((i * 11) as Word)) otherwise ignore
+	end 'f'
+	try m.insert(2, value: retried(100)) otherwise ignore
+	var s = ""
+	for i in 0 upto 6 'g'
+		let o = try m.get(i as Index) otherwise 'no'
+			s = "{s} no{i}"
+			continue 'g'
+		end 'no'
+		s = "{s} {o.a}/{o.d}"
+	end 'g'
+	return s
+end 'mapped'
+
+function main() returns ExitCode
+	print("{deep(1).text()} {Deep.partial(2).text()} {Deep.partial2(3).text()}\n")
+	print("{Deep.tailFirst(5).text()}\n")
+	let c = Cell.make(octet(6), n: 7)
+	print("{c.before} {c.value.text()} {c.after}\n")
+	let c2 = OctetCell.making(octet, n: 8)
+	print("{c2.before} {c2.value.text()} {c2.after}\n")
+	let c3 = OneCell.making(one, n: 8)
+	print("{c3.before} {c3.value.x} {c3.after}\n")
+	let c4 = DeepCell.remade(deep, n: 9)
+	print("{c4.before} {c4.value.text()} {c4.after}\n")
+	for i in 4 upto 8 's'
+		print("{someText(some(i as Word))} {inner(some(i as Word), n: 3).text()}\n")
+	end 's'
+	print("{ident(octet(10), n: 2).text()} {ident(deep(10), n: 2).text()}\n")
+	var counter = Counter.make()
+	let p = Pairs.pull(counter)
+	var q = Pairs.pull(counter)
+	print("{p.l.text()} {p.r.text()} {q.l.text()} {q.r.text()} {counter.last.text()}\n")
+	let e = Pairs.echo(q)
+	print("{e.l.text()} {e.r.text()} {q.l.text()}\n")
+	print("{retried(4).text()} {retried(5).text()}\n")
+	print("{captured(5).text()} {mutating(6).text()} {selfWritten(1).text()}\n")
+	print("{mapped()}\n")
+	return 0
+end 'main'

@@ -1,0 +1,200 @@
+// A place that a call writes its result into is the program's own for as long as the call runs: while the iterations of a
+// parallel loop make records at once, in boxes and in areas of their own, and give them to elements of a list, and at the
+// bottom of a recursion that holds the place's address all the way down. The functions whose results are written this way
+// call themselves, or call one that does, so that their calls stay calls.
+//> fields of elements: 64 records, each as made
+//> elements: 64 records, each as made
+//> literals of boxes: 64 records, each as made
+//> literals of areas: 64 sums, each as made
+//> after a parallel loop: 900,901,902,903,904,905,906,907
+//> deep: 700,701,702,703,704,705,706,707 5000 g800,801,802,803,804,805,806,807 800
+//> turned on the way up: 731,732,733,734,735,736,737,730
+
+typealias Word = bits(64)
+
+typealias Index = int(0 to 1000000)
+
+typealias Nameds = Array with Named
+
+typealias Words = Array with Word
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	static function turned(o Self) returns Self
+		if o.a == 999999 then return Self.turned(o)
+		return Self{a: o.b, b: o.c, c: o.d, d: o.e, e: o.f, f: o.g, g: o.h, h: o.a}
+	end 'turned'
+
+	// The place for the result is passed down every level, and the bottom writes it.
+	static function sunk(depth Index, n Word) returns Self
+		if depth == 0 then return octet(n)
+		return Self.sunk(depth - 1, n: n)
+	end 'sunk'
+
+	static function matches(o Self, n Word) returns bool
+		return o.a == n and o.b == n + 1 and o.c == n + 2 and o.d == n + 3 and o.e == n + 4 and o.f == n + 5 and o.g == n + 6 and o.h == n + 7
+	end 'matches'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e},{f},{g},{h}"
+	end 'text'
+end 'Octet'
+
+type Half
+	export var before as Word
+	export var block as Octet
+	export var after as Word
+
+	static function whole(n Word) returns Self
+		if n == 999999 then return Self.whole(n + 1)
+		return Self{before: n + 1, block: octet(n), after: n + 2}
+	end 'whole'
+
+	// Each iteration makes a literal in an area of its own.
+	static function sumsOfLiterals(mutates sums Words)
+		parallel (i, sum) in sums.enumerated() 'each'
+			let n = (try i as Index otherwise panic("the list is short")) as Word
+			let half = Self{before: n, block: octet(n * 100), after: n + 3}
+			sum = weigh(half)
+		end 'each'
+	end 'sumsOfLiterals'
+end 'Half'
+
+type Named
+	export var name as String
+	export var block as Octet
+	export var mid as Word
+	export var other as Octet
+	export var n as Word
+
+	static function make(i Index) returns Self
+		return Self{name: "p{i}", block: octet((i * 100) as Word), mid: (i + 5) as Word, other: octet((i * 100 + 50) as Word), n: i as Word}
+	end 'make'
+
+	// Each iteration makes a literal in a box of its own.
+	static function remake(mutates list Nameds)
+		parallel (i, item) in list.enumerated() 'each'
+			let index = try i as Index otherwise panic("the list is short")
+			item = Self{name: "p{index}", block: octet((index * 100) as Word), mid: (index + 5) as Word, other: octet((index * 100 + 50) as Word), n: index as Word}
+		end 'each'
+	end 'remake'
+
+	static function deep(depth Index, n Word) returns Self
+		return Self{name: "g", block: Octet.sunk(depth, n: n), mid: depth as Word, other: octet(n + 100), n: n + 100}
+	end 'deep'
+
+	function made(i Index) returns bool
+		let base = (i * 100) as Word
+		return name == "p{i}" and Octet.matches(block, n: base) and mid == (i + 5) as Word and Octet.matches(other, n: base + 50) and n == i as Word
+	end 'made'
+end 'Named'
+
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function weigh(half Half) returns Word
+	if half.before == 999999 then return weigh(half)
+	if not Octet.matches(half.block, n: half.before * 100) then panic("a chunk reads what another writes")
+	return half.block.h + half.after
+end 'weigh'
+
+function risen(depth Index, n Word) returns Octet
+	if depth == 0 then return octet(n)
+	let below = risen(depth - 1, n: n)
+	return below.clone()
+end 'risen'
+
+// madeOf is how many records the list holds, each of which must be as its place says it was made.
+function madeOf(list Nameds) returns Index
+	var count = 0 as Index
+	for item in list 'check'
+		if not item.made(count) then panic("an element is not as made")
+		count = try count + 1 otherwise panic("the list is short")
+	end 'check'
+	return count
+end 'madeOf'
+
+function unmade(count Index) returns Nameds
+	var list = Nameds.create(0)
+	for _ in 0 upto count 'passes'
+		list.push(Named.make(0))
+	end 'passes'
+	return list
+end 'unmade'
+
+function fieldsOfElements()
+	var list = Nameds.create(0)
+	for i in 0 upto 64 'passes'
+		list.push(Named.make(i as Index))
+	end 'passes'
+	parallel (i, item) in list.enumerated() 'each'
+		let index = try i as Index otherwise panic("the list is short")
+		let base = (index * 100) as Word
+		item.block = octet(base)
+		item.other = octet(base + 50)
+		if not Named.make(index).made(index) then panic("a chunk reads what another writes")
+	end 'each'
+	print("fields of elements: {madeOf(list)} records, each as made\n")
+end 'fieldsOfElements'
+
+function elements()
+	var list = unmade(64)
+	parallel (i, item) in list.enumerated() 'each'
+		item = Named.make(try i as Index otherwise panic("the list is short"))
+	end 'each'
+	print("elements: {madeOf(list)} records, each as made\n")
+end 'elements'
+
+function literals()
+	var list = unmade(64)
+	Named.remake(list)
+	print("literals of boxes: {madeOf(list)} records, each as made\n")
+	var sums = Words.filled(64, value: 0)
+	Half.sumsOfLiterals(sums)
+	var i = 0 as Word
+	for sum in sums 'check'
+		if sum != i * 100 + 7 + i + 3 then panic("a sum is not as made")
+		i = i + 1
+	end 'check'
+	print("literals of areas: {sums.count()} sums, each as made\n")
+end 'literals'
+
+function afterALoop(n Word) returns Octet
+	var seen = Words.filled(16, value: 0)
+	parallel slot in seen 'each'
+		let made = Half.whole(n)
+		if not Octet.matches(made.block, n: n) then panic("a chunk reads what another writes")
+		slot = 1
+	end 'each'
+	var total = 0 as Word
+	for slot in seen 'count'
+		total = total + slot
+	end 'count'
+	if total != 16 then panic("not every chunk ran")
+	return octet(n)
+end 'afterALoop'
+
+function main() returns ExitCode
+	fieldsOfElements()
+	elements()
+	literals()
+	print("after a parallel loop: {afterALoop(900).text()}\n")
+	let named = Named.deep(5000, n: 700)
+	print("deep: {named.block.text()} {named.mid} {named.name}{named.other.text()} {named.n}\n")
+	print("turned on the way up: {Octet.turned(risen(1000, n: 730)).text()}\n")
+	return 0
+end 'main'

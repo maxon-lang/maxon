@@ -1,0 +1,135 @@
+// A call that consumes a record held in place is passed the address of its words and reads them there, so the place that it writes its result
+// into is another one for as long as it reads: where the result is given to the variable that was consumed, by a direct call and by a method on
+// its own record, where one call consumes what another gives, and where both are one element of an array. Each of the calls gives the words in
+// another order, so that one written over the words that it reads prints other ones. A factory that consumes a record writes it in the box.
+//> direct: 2,3,4,5,6,7,8,1 4,5,6,7,8,1,2,3
+//> method: 8,1,2,3,4,5,6,7 6,7,8,1,2,3,4,5
+//> nested: 3,4,5,6,7,8,1,2 1,2,3,4,5,6,7,8 3,4,5,6,7,8,1,2
+//> element: 12,13,14,15,16,17,18,11 22,23,24,25,26,27,28,21 / 18,11,12,13,14,15,16,17 28,21,22,23,24,25,26,27
+//> returned: 33,34,35,36,37,38,31,32
+//> kept: x 41,42,43,44,45,46,47,48 9 y 42,43,44,45,46,47,48,41 9
+
+typealias Word = bits(64)
+
+typealias Octets = Array with Octet
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	function back(consumes self) returns Self
+		if a == 999999 then return self.back()
+		return Self{a: h, b: a, c: b, d: c, e: d, f: e, g: f, h: g}
+	end 'back'
+
+	static function turn(o Self) returns Self
+		return Self{a: o.b, b: o.c, c: o.d, d: o.e, e: o.f, f: o.g, g: o.h, h: o.a}
+	end 'turn'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e},{f},{g},{h}"
+	end 'text'
+end 'Octet'
+
+type Named
+	export var name as String
+	export var block as Octet
+	export var n as Word
+
+	static function make(consumes name String, consumes block Octet) returns Self
+		return Self{name: name, block: block, n: 9}
+	end 'make'
+
+	function text() returns String
+		return "{name} {block.text()} {n}"
+	end 'text'
+end 'Named'
+
+// These functions call themselves, so that a call of one stays a call.
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function turned(consumes o Octet) returns Octet
+	if o.a == 999999 then return turned(o)
+	return Octet.turn(o)
+end 'turned'
+
+function direct() returns String
+	var r = octet(1)
+	r = turned(r)
+	let once = r.text()
+	r = turned(r)
+	r = turned(r)
+	return "{once} {r.text()}"
+end 'direct'
+
+function byMethod() returns String
+	var r = octet(1)
+	r = r.back()
+	let once = r.text()
+	r = r.back()
+	r = r.back()
+	return "{once} {r.text()}"
+end 'byMethod'
+
+function nested() returns String
+	var r = octet(1)
+	r = turned(turned(r))
+	let twice = r.text()
+	r = turned(r.back())
+	r = r.back().back()
+	let restored = r.text()
+	r = turned(turned(r).back().back())
+	r = turned(turned(r))
+	return "{twice} {restored} {r.text()}"
+end 'nested'
+
+function elements() returns String
+	var list = [octet(11), octet(21)] as Octets
+	for mutates each in list 'each'
+		each = turned(each.clone())
+	end 'each'
+	let once = textOf(list)
+	for mutates each in list 'back'
+		each = exchange(each, value: octet(5)).back().back()
+	end 'back'
+	return "{once} /{textOf(list)}"
+end 'elements'
+
+function textOf(list Octets) returns String
+	var text = ""
+	for each in list 'each'
+		text = "{text} {each.text()}"
+	end 'each'
+	return text
+end 'textOf'
+
+function returned(n Word) returns Octet
+	if n == 999999 then return returned(n + 1)
+	let o = octet(n)
+	return turned(turned(o))
+end 'returned'
+
+function main() returns ExitCode
+	print("direct: {direct()}\n")
+	print("method: {byMethod()}\n")
+	print("nested: {nested()}\n")
+	print("element:{elements()}\n")
+	print("returned: {returned(31).text()}\n")
+	let plain = Named.make("x", block: octet(41))
+	let second = Named.make("y", block: turned(octet(41)))
+	print("kept: {plain.text()} {second.text()}\n")
+	return 0
+end 'main'

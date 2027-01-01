@@ -1,0 +1,155 @@
+// A call's result is made in an area of its own and copied where the place it is for may be read by the call, is not all of
+// what the call writes, or is no place of this function's to give: a local assigned from its own value in a loop, the value
+// of a conditional or of a handler's value, a field of a record that was given, a field already written, a result that an
+// argument borrows as well, the elements of a tuple in another order, and two elements of a longer tuple that make a record.
+// Each count is of the stores that are left, those of the copies among them, which is the property.
+// Every function that a pinned one calls calls itself, so that the call stays a call.
+// expect-ir: again has 16 setfield
+// expect-ir: joined has 8 setfield
+// expect-ir: handledByAValue has 8 setfield
+// expect-ir: assignedField has 8 setfield
+// expect-ir: assignedFromItself has 8 setfield
+// expect-ir: Tagged.rewritten has 25 setfield
+// expect-ir: lentElsewhere has 8 setfield
+// expect-ir: reordered has 5 setfield
+// expect-ir: Duo.firstTwo has 2 setfield
+
+typealias Word = bits(64)
+
+typealias Five = (Word, Word, Word, Word, Word)
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	static function turned(o Self) returns Self
+		if o.a == 999 then return Self.turned(o)
+		return Self{a: o.b, b: o.c, c: o.d, d: o.e, e: o.f, f: o.g, g: o.h, h: o.a}
+	end 'turned'
+end 'Octet'
+
+type Tagged
+	export var block as Octet
+	export var n as Word
+
+	static function make(n Word) returns Self
+		if n == 999 then return Self.make(n + 1)
+		return Self{block: Octet.of(n), n: n}
+	end 'make'
+
+	// The field is written from the given record first, so the call that is assigned to it finds it written.
+	static function rewritten(given Octet, n Word) returns Word
+		var tagged = Self{block: given.clone(), n: n}
+		tagged.block = octet(n)
+		return weigh(tagged)
+	end 'rewritten'
+end 'Tagged'
+
+type Duo
+	export var a as Word
+	export var b as Word
+
+	// The record is smaller than the tuple, which must therefore be made in an area of its own.
+	static function firstTwo(n Word) returns Self
+		let (a, b, _, _, _) = five(n)
+		return Self{a: a, b: b}
+	end 'firstTwo'
+end 'Duo'
+
+function octet(n Word) returns Octet
+	if n == 999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function maybe(n Word) returns Octet throws Fault
+	if n == 999 then return try maybe(n + 1)
+	if n >= 50 then throw Fault.past
+	return Octet.of(n)
+end 'maybe'
+
+function five(n Word) returns Five
+	if n == 999 then return five(n + 1)
+	return (n, n + 1, n + 2, n + 3, n + 4)
+end 'five'
+
+function weigh(o Tagged) returns Word
+	if o.n == 999 then return weigh(o)
+	note(o.n)
+	return o.n + o.block.a + o.block.h
+end 'weigh'
+
+function sum(o Octet) returns Word
+	if o.a == 999 then return sum(o)
+	note(o.a)
+	return o.a + o.h
+end 'sum'
+
+function note(n Word)
+	if n == 999 'again'
+		note(n + 1)
+	end 'again'
+	print("noted {n}\n")
+end 'note'
+
+function again(n Word) returns Octet
+	var turning = octet(n)
+	var i = 0 as Word
+	while i < n 'turns'
+		turning = Octet.turned(turning)
+		i = i + 1
+	end 'turns'
+	return turning
+end 'again'
+
+function joined(n Word) returns Octet
+	return octet(n) if n > 3 else octet(n + 8)
+end 'joined'
+
+function handledByAValue(n Word) returns Octet
+	return try maybe(n) otherwise octet(4)
+end 'handledByAValue'
+
+function assignedField(mutates tagged Tagged, n Word)
+	tagged.block = octet(n)
+end 'assignedField'
+
+function assignedFromItself(mutates tagged Tagged)
+	tagged.block = Octet.turned(tagged.block)
+end 'assignedFromItself'
+
+function lentElsewhere(n Word) returns Octet
+	let kept = octet(n)
+	note(sum(kept))
+	return kept
+end 'lentElsewhere'
+
+function reordered(n Word) returns Five
+	let (a, b, c, d, e) = five(n)
+	return (b, a, c, d, e)
+end 'reordered'
+
+function main() returns ExitCode
+	var total = sum(again(2)) + sum(joined(5)) + sum(handledByAValue(60)) + sum(lentElsewhere(6))
+	var tagged = Tagged.make(7)
+	assignedField(tagged, n: 8)
+	assignedFromItself(tagged)
+	total = total + weigh(tagged) + Tagged.rewritten(octet(9), n: 10)
+	let (a, b, c, d, e) = reordered(11)
+	let duo = Duo.firstTwo(12)
+	print("{total} {a} {b} {c} {d} {e} {duo.a} {duo.b}\n")
+	return 0
+end 'main'

@@ -1,0 +1,306 @@
+// A field that is given another record by a call that fails holds what it held, in every word: the call writes its first words before it fails,
+// so it writes them somewhere else than in the record, which the handler reads and may return. Round that, records are made of calls that wait
+// for others of their fields, of copies and in a loop, and are changed once they are whole.
+//> 1
+//> 1
+//> 1
+//> 52
+//> 1
+//> 28050
+//> 55
+//> 1
+//> 1
+//> 28
+//> 1
+//> 1
+//> 1
+//> 1
+//> 1
+//> 27
+//> 7152
+//> 40
+//> 2
+//> 2
+//> 2
+//> 2
+//> 2
+//> 58
+//> 2
+//> 149
+//> 49
+//> 2
+//> 2
+//> 37
+//> 2
+//> 2
+//> 2
+//> 2
+//> 2
+//> 43
+//> 154
+//> 154
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 64
+//> 3
+//> 28062
+//> 67
+//> 3
+//> 3
+//> 46
+//> 3
+//> 3
+//> 3
+//> 3
+//> 3
+//> 59
+//> 7164
+//> 55
+//> 4
+//> 4
+//> 4
+//> 4
+//> 70
+//> 4
+//> 153
+//> 53
+//> 4
+//> 4
+//> 55
+//> 4
+//> 4
+//> 4
+//> 4
+//> 4
+//> 75
+//> 166
+//> 166
+//> 5
+//> 5
+//> 5
+//> 5
+//> 76
+//> 5
+//> 28074
+//> 79
+//> 5
+//> 5
+//> 64
+//> 5
+//> 5
+//> 5
+//> 5
+//> 5
+//> 91
+//> 7176
+//> 52
+//> 6
+//> 6
+//> 6
+//> 6
+//> 6
+//> 6
+//> 82
+//> 6
+//> 173
+//> 57
+//> 6
+//> 6
+//> 73
+//> 6
+//> 6
+//> 6
+//> 6
+//> 6
+//> 107
+//> 178
+//> 178
+
+typealias Word = bits(64)
+
+typealias Tiny = int(0 to 255)
+
+typealias Frames = Array with Framed
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Tiny
+	export var c as Word
+	export var d as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: (n and 127) as Tiny, c: n + 2, d: n + 3}
+	end 'of'
+
+	// Fails with its first fields written.
+	static function late(n Word) returns Self throws Fault
+		return Self{a: n + 7000, b: 99, c: try number(n), d: n + 7003}
+	end 'late'
+end 'Octet'
+
+function number(n Word) returns Word throws Fault
+	if n == 999999 then return try number(n + 1)
+	if (n and 1) == 1 then throw Fault.past
+	return n
+end 'number'
+
+function tardy(n Word) returns Octet throws Fault
+	if n == 999999 then return try tardy(n + 1)
+	return try Octet.late(n)
+end 'tardy'
+
+function lateFramed(n Word) returns Framed throws Fault
+	if n == 999999 then return try lateFramed(n + 1)
+	return try Framed.late(n)
+end 'lateFramed'
+
+function total(o Octet) returns Word
+	if o.a == 999999 then return total(o)
+	return o.a * 3 + (o.b as Word) + o.c * 5 + o.d
+end 'total'
+
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function risky(n Word) returns Octet throws Fault
+	if n == 999999 then return try risky(n + 1)
+	if (n and 3) == 1 then throw Fault.past
+	return Octet.of(n)
+end 'risky'
+
+function spoil(mutates o Framed)
+	if o.n == 999999 then spoil(o)
+	o.block.a = o.block.a + 1000
+	o.other.c = 5
+	o.n = o.n + 1
+end 'spoil'
+
+function read(o Framed) returns Word
+	if o.n == 999999 then return read(o)
+	return o.block.a + o.other.d * 3 + o.block.c + o.n
+end 'read'
+
+function note(n Word)
+	if n == 999999 then note(n + 1)
+	print("{n}\n")
+end 'note'
+
+type Framed
+	export var n as Word
+	export var block as Octet
+	export var other as Octet
+
+	static function late(n Word) returns Self throws Fault
+		return Self{n: 8888, block: octet(n + 400), other: try tardy(n)}
+	end 'late'
+
+	static function f0(n Word) returns Self
+		if n == 999999 then return Self.f0(n + 1)
+		if (n and 1) != 0 'i1'
+			var r2 = Self{n: n + 2, block: octet(n + 14), other: octet(n + 39)}
+			let v3 = octet(n * 3)
+			r2.other = v3.clone()
+		end 'i1'
+		note(n)
+		if (n and 4) != 0 'i6'
+			note(n)
+			var v8 = octet(n + 8)
+		end 'i6'
+		note(n)
+		note(n)
+		if (n and 2) != 0 'i11'
+			note(n)
+			for k13 in 0 upto 3 'k13'
+				var r15 = Self{n: n + 15, block: octet(n + 48), other: octet(n + 30)}
+				if k13 == 7 then note(1)
+			end 'k13'
+			note(n)
+		end 'i11'
+		var r17 = Self{n: n + 17, block: octet(n + 32), other: octet(n + 33)}
+		spoil(r17)
+		r17.other = octet(n + 23)
+		r17.block.d = n + 2000
+		return Self{n: n, block: octet(n + 7), other: octet(n + 7)}
+	end 'f0'
+
+	static function f1(n Word) returns Self
+		if n == 999999 then return Self.f1(n + 1)
+		var v1 = (try risky(n + 1) otherwise octet(1))
+		note(n)
+		v1 = v1.clone()
+		var r4 = Self{n: n + 4, block: v1.clone(), other: octet(n + 40)}
+		r4.block = try tardy(n + 5) otherwise 'h5'
+			note(read(r4))
+			return Self{n: 9, block: (try tardy(n + 1) otherwise octet(n + 8)), other: octet(3)}
+		end 'h5'
+		var r6 = Self{n: n + 6, block: v1.clone(), other: octet(n + 9)}
+		r4.other = try tardy(n + 7) otherwise 'h7'
+			return Self{n: 1, block: octet(2), other: octet(3)}
+		end 'h7'
+		note(read(r4))
+		let v8 = octet(n + 8)
+		var v9 = octet(n + 9)
+		return Self{n: n, block: octet(n + 7), other: v8.clone()}
+	end 'f1'
+
+	static function f2(n Word) returns Self
+		if n == 999999 then return Self.f2(n + 1)
+		note(n)
+		let v2 = octet(n * 2)
+		note(n)
+		let v4 = octet(n + 4)
+		var r5 = Self{n: n + 5, block: v2.clone(), other: v4.clone()}
+		return Self{n: n, block: v4.clone(), other: v2.clone()}
+	end 'f2'
+
+	static function f3(n Word) returns Self
+		if n == 999999 then return Self.f3(n + 1)
+		note(n)
+		note(n)
+		let v3 = octet(n * 3)
+		note(n)
+		note(n)
+		note(n)
+		return Self{n: n, block: v3.clone(), other: v3.clone()}
+	end 'f3'
+
+	static function f4(n Word) returns Self
+		if n == 999999 then return Self.f4(n + 1)
+		var r1 = Self{n: n + 1, block: octet(n + 27), other: octet(n + 42)}
+		let v2 = octet(n + 2)
+		r1.block = v2.clone()
+		let v4 = (try risky(n + 4) otherwise octet(4))
+		r1.block = try tardy(n + 5) otherwise 'h5'
+			note(read(r1))
+			return r1.clone()
+		end 'h5'
+		note(read(r1))
+		let v6 = (try risky(n + 6) otherwise octet(6))
+		return Self{n: n, block: octet(n + 7), other: v4.clone()}
+	end 'f4'
+end 'Framed'
+
+function main() returns ExitCode
+	for i in 1 upto 7 'i'
+		let a0 = Framed.f0(i as Word)
+		note(read(a0))
+		let a1 = Framed.f1(i as Word)
+		note(read(a1))
+		let a2 = Framed.f2(i as Word)
+		note(read(a2))
+		let a3 = Framed.f3(i as Word)
+		note(read(a3))
+		let a4 = Framed.f4(i as Word)
+		note(read(a4))
+	end 'i'
+	return 0
+end 'main'

@@ -1,0 +1,937 @@
+// A call given the place that its result is for. Lowering gives every call whose result is held in place a frame area of its own, and what
+// the call wrote there is then copied to where the program keeps it: the area that the function's own caller gave it (`return f()`), a box
+// (`Named{name: n, block: f()}`), or the area of a record held in place. Where the copy is all that is done with the area, and nothing can
+// tell the place from the area until the copy has run, the call is given the place, and the copy and the area go.
+//
+// It runs on the copy of a function that the module's emit compiles, after every pass that makes registers of memory, and never on the
+// inline source, which other functions copy: a box or an area of whose part a call has the address stays memory, so a copy of a changed
+// function would keep in its caller what the copy of the unchanged one leaves in registers.
+//
+// The destination is the function's own result area, a box or a frame area. Of each it is held that the way from the call to the last store
+// of the copy enters no block from two places (isOneWay), that it neither writes nor names the bytes that the call is to write (isTouched),
+// and that those bytes are the ones that the copy writes, or padding among them (coversEvery, keepsType). A box and an area are made on that
+// way too, before the call, so that nothing else has a name of them. A frame area that a loop makes again lies where it lay, and what names
+// it from the pass before is out of scope by then: no local outlives what it is lent (E3927).
+//
+// Two calls are never given one byte where either stands on the way of the other (holdApart). A function's own area may be returned on a way
+// that leaves the one of the call, so a call is only given bytes of it that no store has written by then: what a return there gives in
+// those bytes was nothing before, and every other byte is as it was. Each store that may have run is then one that every path to the call
+// takes (findStrayed), whose marks say its bytes (isTouched).
+//
+// A function may have any number of such calls, for one destination or on one way, so no call is held against the others or against what
+// else the function does one by one: what happens to each byte of a destination is marked down the tree of dominators (WayMarks), and a call
+// asks the marks of its own bytes.
+
+// Destination is what the words of a call's result are copied into.
+enum Destination
+	ownArea
+	area
+	box
+end 'Destination'
+
+// Handed is a call whose result is copied to one place: the call and the instruction that makes the area it is given now, by their places;
+// the register that says where the destination starts, which for the function's own area is any that holds it; the bytes of it that the call
+// writes, from base on; the instruction that starts the way, and the last store of the copy, which ends it. stands is whether the call is to
+// be given the place, which nothing else there may then write.
+type Handed
+	let call as Count
+	let made as Count
+	let kind as Destination
+	let into as ir.Reg
+	let base as Count
+	let bytes as Count
+	let start as Count
+	let last as Count
+	var stands as bool
+
+	static function make(call Count, made Count, kind Destination, into ir.Reg, base Count, bytes Count, start Count, last Count) returns Handed
+		return Handed{call: call, made: made, kind: kind, into: into, base: base, bytes: bytes, start: start, last: last, stands: true}
+	end 'make'
+end 'Handed'
+
+typealias HandedList = Array with Handed
+
+// noMark ends the marks of a cell, which are linked by their places plus 1; otherMark is what a mark says that is of none of the calls found,
+// which number themselves from 1.
+let noMark = 0 as Count
+
+let otherMark = 0 as Count
+
+// WayMarks is, by cell, the marks made on the way to a segment, where a walk takes the segments in an order that has each one right before all
+// that it dominates: a mark holds in these and nowhere else, so the last mark of a cell that holds is the last one made on every path.
+type WayMarks
+	// By cell: its last mark. By mark: what it says, the segment it was made in, and the mark of its cell before it.
+	var last as PlaceList
+	var says as PlaceList
+	var home as PlaceList
+	var before as PlaceList
+	// looks is how many marks were made and read, which a test holds to linear growth.
+	var looks as Count
+
+	static function new() returns WayMarks
+		return WayMarks{last: PlaceList.create(0), says: PlaceList.create(0), home: PlaceList.create(0), before: PlaceList.create(0), looks: 0}
+	end 'new'
+
+	function begin(mutates self, cells Count)
+		table.resetCounts(last, n: cells)
+		says.clear()
+		home.clear()
+		before.clear()
+	end 'begin'
+
+	// lastOf is the last mark of cell that holds in the segment s, where the walk is, or noMark. One that holds there no longer holds nowhere
+	// that the walk has yet to come to.
+	function lastOf(mutates self, cell Count, graph ir.Graph, s Count) returns Count
+		var at = table.itemAt(last, at: cell)
+		while at != noMark and not graph.dominates(table.itemAt(home, at: table.predecessor(at)), b: s) 'past'
+			at = self.markBefore(at)
+		end 'past'
+		table.setItemAt(last, at: cell, value: at)
+		looks = table.successor(looks)
+		return at
+	end 'lastOf'
+
+	function mark(mutates self, cell Count, what Count, graph ir.Graph, s Count)
+		let under = self.lastOf(cell, graph: graph, s: s)
+		before.push(under)
+		says.push(what)
+		home.push(s)
+		table.setItemAt(last, at: cell, value: says.count())
+	end 'mark'
+
+	function markBefore(mutates self, at Count) returns Count
+		looks = table.successor(looks)
+		return table.itemAt(before, at: table.predecessor(at))
+	end 'markBefore'
+
+	function saysAt(at Count) returns Count
+		return table.itemAt(says, at: table.predecessor(at))
+	end 'saysAt'
+
+	// isOf is whether the last mark of cell that holds in s is one of the call found numbered number.
+	function isOf(mutates self, cell Count, number Count, graph ir.Graph, s Count) returns bool
+		let at = self.lastOf(cell, graph: graph, s: s)
+		return at != noMark and self.saysAt(at) == number
+	end 'isOf'
+end 'WayMarks'
+
+// HandOver finds the calls of one function that are to be given the place of their result (find) and changes them (give).
+//
+// A user of a register is the instruction that reads it, by its place, or past the last one the block whose terminator does.
+type HandOver
+	var flow as ir.Flow
+	// By user: its segment.
+	var segmentOf as PlaceList
+	// The users of the segments that the function's entry reaches, each segment's in their order and right before those of all it dominates.
+	var downwards as PlaceList
+	// By segment: the one that the only way to it starts at, each one past that being entered from the one before alone.
+	var wayOf as PlaceList
+	// usersOf is, by register, its users, each once for each read; readAt and userAt are its edges.
+	var usersOf as table.Csr
+	var readAt as PlaceList
+	var userAt as PlaceList
+	var reads as ir.RegList
+	// By register: whether it holds the address of a frame area whose boxes no second instruction names, and whether a call given it was looked at.
+	var isArea as Array with bool
+	var isLooked as Array with bool
+	// By frame box: how many instructions name it.
+	var boxNames as PlaceList
+	// The registers that hold the function's own area, by register, and one of them; whether anything else but a store to it or a return uses
+	// it; and by segment how many stores to it stand there and in those that dominate it, and whether another one may have run before it.
+	var holdsOwn as Array with bool
+	var own as Count
+	var ownIsUsed as bool
+	var ownStoresTo as PlaceList
+	var isStrayed as Array with bool
+	var work as PlaceList
+	// Of the call looked at: the loads of its area and the store of each, and by byte of the area whether a load read it.
+	var loads as PlaceList
+	var stores as PlaceList
+	// usesSeen is how many users of the areas and results of calls were looked at, which a test holds to linear growth with the marks.
+	var usesSeen as Count
+	var isRead as Array with bool
+	var inPlace as ir.PartsInPlace
+	// handed are the calls found, in the order of downwards, and partOf is, by user, the number of the one whose copy it is a part of, or 0.
+	var handed as HandedList
+	var partOf as PlaceList
+	// By register that stands for a destination (standsFor): its first cell, which is its address, the ones of its bytes following it, as many
+	// as heldBytes says, or 0 for none; and how many cells the destinations have.
+	var cellOf as PlaceList
+	var heldBytes as PlaceList
+	var cells as Count
+	var marks as WayMarks
+	// The debug info as it is changed. By register: the number of the call found whose area's address it held, and whether it held a word of a
+	// copy. By user: the definitions and ends of bindings right before it, and their edges. By call found, the last definition by its area, plus
+	// 1, and by definition the one before it, one of each binding that holds the area in turn; and by binding, how many such definitions it has,
+	// the call that the last one is of, and whether anything but such an area gives it a value.
+	var addressOf as PlaceList
+	var isCopied as Array with bool
+	var changesAt as table.Csr
+	var changedAt as PlaceList
+	var changes as PlaceList
+	var lastGiven as PlaceList
+	var givenBefore as PlaceList
+	var timesGiven as PlaceList
+	var givenBy as PlaceList
+	var isElsewhere as Array with bool
+	// Where each call found writes, once its address is made.
+	var written as ir.RegList
+	var editor as Editor
+
+	static function new() returns HandOver
+		return HandOver{flow: ir.Flow.new(), segmentOf: PlaceList.create(0), downwards: PlaceList.create(0), wayOf: PlaceList.create(0), usersOf: table.Csr.new(), readAt: PlaceList.create(0), userAt: PlaceList.create(0), reads: ir.RegList.create(0), isArea: Array.create(0), isLooked: Array.create(0), boxNames: PlaceList.create(0), holdsOwn: Array.create(0), own: 0, ownIsUsed: false, ownStoresTo: PlaceList.create(0), isStrayed: Array.create(0), work: PlaceList.create(0), loads: PlaceList.create(0), stores: PlaceList.create(0), usesSeen: 0, isRead: Array.create(0), inPlace: ir.PartsInPlace.new(), handed: HandedList.create(0), partOf: PlaceList.create(0), cellOf: PlaceList.create(0), heldBytes: PlaceList.create(0), cells: 0, marks: WayMarks.new(), addressOf: PlaceList.create(0), isCopied: Array.create(0), changesAt: table.Csr.new(), changedAt: PlaceList.create(0), changes: PlaceList.create(0), lastGiven: PlaceList.create(0), givenBefore: PlaceList.create(0), timesGiven: PlaceList.create(0), givenBy: PlaceList.create(0), isElsewhere: Array.create(0), written: ir.RegList.create(0), editor: Editor.new()}
+	end 'new'
+
+	// find finds the calls of f, and of none of the bodies in it, that are to be given the place of their result, and is whether there are any.
+	function find(mutates self, f ir.IrFunction, p ast.Project, ms ast.ModuleState) returns bool
+		handed.clear()
+		marks.looks = 0
+		usesSeen = 0
+		if f.refusals.count() > 0 or f.frameBoxes == 0 or not self.givesArea(f) then return false
+		flow.build(f)
+		self.findWays(f)
+		self.findUses(f)
+		self.findAreas(f)
+		self.findOwn(f)
+		table.resetCounts(partOf, n: segmentOf.count())
+		ir.resetFlags(isLooked, n: f.regs.count())
+		inPlace = ir.PartsInPlace.new()
+		for i in 0 upto downwards.count() 'calls'
+			let user = table.itemAt(downwards, at: i)
+			if user < f.instrs.count() then self.look(f, k: user, p: p, ms: ms)
+		end 'calls'
+		if handed.count() == 0 then return false
+		self.findCells(f)
+		self.holdUntouched(f)
+		self.holdApart()
+		for found in handed 'handed'
+			if found.stands then return true
+		end 'handed'
+		return false
+	end 'find'
+
+	// givesArea is whether a call of f is given a frame area of f as its last argument.
+	function givesArea(mutates self, f ir.IrFunction) returns bool
+		if not ir.markDefs(isArea, f: f, op: ir.Opcode.opFrameArea) then return false
+		for k in 0 upto f.instrs.count() 'instrs'
+			let last = try lastArgument(f.instrAt(k)) otherwise continue 'instrs'
+			if table.itemAt(isArea, at: ir.regIndex(f.argAt(last))) then return true
+		end 'instrs'
+		return false
+	end 'givesArea'
+
+	// findWays finds the segments of the users, the order of the walks and the ways.
+	function findWays(mutates self, f ir.IrFunction)
+		segmentsByInstr(flow, count: f.instrs.count(), segmentOf: segmentOf)
+		for b in 0 upto f.blocks.count() 'terms'
+			segmentOf.push(table.predecessor(flow.segBaseAt(table.successor(b))))
+		end 'terms'
+		table.resetCounts(wayOf, n: flow.segCount())
+		table.resetCounts(work, n: flow.graph.order.count())
+		for i in 0 upto flow.graph.order.count() 'ways'
+			let s = flow.graph.orderAt(i)
+			table.setItemAt(work, at: flow.graph.treeInAt(s), value: s)
+			let first = flow.graph.pred.rowStart(s)
+			table.setItemAt(wayOf, at: s, value: table.itemAt(wayOf, at: flow.graph.pred.entryAt(first)) if s != 0 and flow.graph.pred.rowLength(s) == 1 else s)
+		end 'ways'
+		downwards.clear()
+		for i in 0 upto work.count() 'order'
+			let s = table.itemAt(work, at: i)
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				downwards.push(k)
+			end 'instrs'
+			if not flow.endsInFailure(s) then downwards.push(sum(f.instrs.count(), b: flow.segBlockAt(s)))
+		end 'order'
+	end 'findWays'
+
+	// findUses finds the users of every register.
+	function findUses(mutates self, f ir.IrFunction)
+		readAt.clear()
+		userAt.clear()
+		for user in 0 upto segmentOf.count() 'users'
+			self.findReads(f, user: user)
+			for i in 0 upto reads.count() 'reads'
+				readAt.push(ir.regIndex(table.itemAt(reads, at: i)))
+				userAt.push(user)
+			end 'reads'
+		end 'users'
+		usersOf.build(readAt, targets: userAt, nodes: f.regs.count())
+	end 'findUses'
+
+	// findReads leaves in reads the registers that user reads.
+	function findReads(mutates self, f ir.IrFunction, user Count)
+		reads.clear()
+		if user < f.instrs.count() 'instr'
+			ir.instrReads(f, x: f.instrAt(user), out: reads)
+		end 'instr' else 'term'
+			ir.termReads(f, t: f.blockAt(user - f.instrs.count()).term, out: reads)
+		end 'term'
+	end 'findReads'
+
+	// findAreas leaves in isArea those frame areas whose boxes no second instruction names.
+	function findAreas(mutates self, f ir.IrFunction)
+		table.resetCounts(boxNames, n: f.frameBoxes)
+		for x in f.instrs 'names'
+			let (first, count) = try ir.instrFrameBoxes(f, x: x) otherwise continue 'names'
+			for b in first upto sum(first, b: count) 'boxes'
+				table.countUp(boxNames, at: b)
+			end 'boxes'
+		end 'names'
+		for x in f.instrs 'areas'
+			if x.op != ir.Opcode.opFrameArea then continue 'areas'
+			let (first, count) = try ir.instrFrameBoxes(f, x: x) otherwise panic("opt: a frame area with no boxes")
+			for b in first upto sum(first, b: count) 'boxes'
+				if table.itemAt(boxNames, at: b) != 1 then table.setItemAt(isArea, at: ir.regIndex(x.dst), value: false)
+			end 'boxes'
+		end 'areas'
+	end 'findAreas'
+
+	// findOwn finds the area that the caller of f gives it for its result, where f owns what it writes there.
+	function findOwn(mutates self, f ir.IrFunction)
+		ir.resetFlags(holdsOwn, n: f.regs.count())
+		table.resetCounts(ownStoresTo, n: flow.segCount())
+		ownIsUsed = f.lendsResult
+		let word = try f.resultArea() otherwise return
+		flagParam(holdsOwn, f: f, word: word)
+		for r in 0 upto f.regs.count() 'registers'
+			if not table.itemAt(holdsOwn, at: r) then continue 'registers'
+			own = r
+			for u in usersOf.rowStart(r) upto usersOf.rowEnd(r) 'uses'
+				let user = usersOf.entryAt(u)
+				if user < f.instrs.count() and storesInto(f, k: user, r: ir.regOf(r)) 'store'
+					table.countUp(ownStoresTo, at: table.itemAt(segmentOf, at: user))
+				end 'store' else if user < f.instrs.count() or f.blockAt(user - f.instrs.count()).term.kind != ir.TermKind.termRet 'other'
+					ownIsUsed = true
+				end 'other'
+			end 'uses'
+		end 'registers'
+		self.findStrayed()
+	end 'findOwn'
+
+	// findStrayed finds the segments that a store to the function's own area may have run before without dominating them: where a path brings
+	// one to a join, or round a loop, that stands below the join's own dominator, and whatever follows there.
+	function findStrayed(mutates self)
+		ir.resetFlags(isStrayed, n: flow.segCount())
+		work.clear()
+		for i in 1 upto flow.graph.order.count() 'dominating'
+			let s = flow.graph.orderAt(i)
+			table.setItemAt(ownStoresTo, at: s, value: sum(table.itemAt(ownStoresTo, at: s), b: table.itemAt(ownStoresTo, at: flow.graph.idomAt(s))))
+		end 'dominating'
+		for i in 0 upto flow.graph.order.count() 'joins'
+			let s = flow.graph.orderAt(i)
+			let dominating = (0 as Count) if s == 0 else table.itemAt(ownStoresTo, at: flow.graph.idomAt(s))
+			for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'ways'
+				let before = flow.graph.pred.entryAt(e)
+				if not flow.graph.reachedAt(before) or table.itemAt(isStrayed, at: s) or table.itemAt(ownStoresTo, at: before) <= dominating then continue 'ways'
+				table.setItemAt(isStrayed, at: s, value: true)
+				work.push(s)
+			end 'ways'
+		end 'joins'
+		while work.count() > 0 'walk'
+			let s = work.pop()
+			enterAlong(work, edges: flow.graph.succ, s: s, seen: isStrayed, mark: true)
+		end 'walk'
+	end 'findStrayed'
+
+	// look adds the instruction k of f to the calls found, where it is a call whose result is copied to one place, as the call may write it.
+	function look(mutates self, f ir.IrFunction, k Count, p ast.Project, ms ast.ModuleState)
+		let last = try lastArgument(f.instrAt(k)) otherwise return
+		let given = ir.regIndex(f.argAt(last))
+		// An area that a second call is given is the result of neither (isCopiedOnce).
+		if not table.itemAt(isArea, at: given) or table.itemAt(isLooked, at: given) then return
+		table.setItemAt(isLooked, at: given, value: true)
+		let defined = flow.defs.instrAt(given)
+		if defined == ir.noDef then return
+		let made = defined as Count
+		if not self.isCopiedOnce(f, k: k, area: made) or not givesResultIn(f, x: f.instrAt(k), last: last, p: p, ms: ms) then return
+		let first = table.itemAt(stores, at: 0)
+		let (kind, start) = try self.destination(f, into: ir.storeFieldObj(f.instrAt(first)), call: k) otherwise return
+		let bytes = ir.frameAreaBytes(f.instrAt(made))
+		let base = try ir.storeFieldOffset(f.instrAt(first)) - ir.loadFieldOffset(f.instrAt(table.itemAt(loads, at: 0))) otherwise return
+		let found = Handed.make(k, made: made, kind: kind, into: ir.storeFieldObj(f.instrAt(first)), base: base, bytes: bytes, start: start, last: self.lastStore())
+		if not self.isOneWay(found) then return
+		if not self.coversEvery(f, bytes: bytes) and not keepsType(f, loads: loads, stores: stores, base: base, bytes: bytes, p: p, tt: ms.types, inPlace: inPlace) then return
+		handed.push(found)
+		for i in 0 upto loads.count() 'copy'
+			table.setItemAt(partOf, at: table.itemAt(loads, at: i), value: handed.count())
+			table.setItemAt(partOf, at: table.itemAt(stores, at: i), value: handed.count())
+		end 'copy'
+	end 'look'
+
+	// isCopiedOnce leaves in loads and stores the copy of what the call k of f wrote in the area that the instruction area makes, and is
+	// whether the function does nothing else with the area or with the result of the call, which is its address: each scalar read there is
+	// stored once, moved as it was read, and all of them as far from where they lay.
+	function isCopiedOnce(mutates self, f ir.IrFunction, k Count, area Count) returns bool
+		loads.clear()
+		stores.clear()
+		let result = f.instrAt(k).dst
+		if not self.readsAlone(f, r: f.instrAt(area).dst, call: k) then return false
+		if result != ir.noReg and not self.readsAlone(f, r: result, call: k) then return false
+		for load in loads 'loads'
+			let x = f.instrAt(load)
+			if f.kindAt(x.dst) != ir.IrKind.kindScalar or usersOf.rowLength(ir.regIndex(x.dst)) != 1 then return false
+			let store = usersOf.entryAt(usersOf.rowStart(ir.regIndex(x.dst)))
+			if store >= f.instrs.count() or f.instrAt(store).op != ir.Opcode.opStoreField then return false
+			let y = f.instrAt(store)
+			if ir.storeFieldSrc(y) != x.dst or ir.storeFieldBorrow(y) or ir.bitsMoved(y.placed()) != ir.bitsMoved(x.placed()) then return false
+			stores.push(store)
+			let first = f.instrAt(table.itemAt(stores, at: 0))
+			if not self.isOnePlace(ir.storeFieldObj(first), b: ir.storeFieldObj(y)) then return false
+			if sum(ir.storeFieldOffset(first), b: ir.loadFieldOffset(x)) != sum(ir.storeFieldOffset(y), b: ir.loadFieldOffset(f.instrAt(table.itemAt(loads, at: 0)))) then return false
+		end 'loads'
+		return loads.count() > 0
+	end 'isCopiedOnce'
+
+	// readsAlone adds to loads the reads of a field at the address r, and is whether nothing else uses it but the call call, once.
+	function readsAlone(mutates self, f ir.IrFunction, r ir.Reg, call Count) returns bool
+		var given = false
+		for u in usersOf.rowStart(ir.regIndex(r)) upto usersOf.rowEnd(ir.regIndex(r)) 'uses'
+			let user = usersOf.entryAt(u)
+			usesSeen = table.successor(usesSeen)
+			if user == call and not given 'given'
+				given = true
+				continue 'uses'
+			end 'given'
+			if user >= f.instrs.count() or f.instrAt(user).op != ir.Opcode.opLoadField then return false
+			loads.push(user)
+		end 'uses'
+		return true
+	end 'readsAlone'
+
+	// isOnePlace is whether the registers a and b hold the address of one destination.
+	function isOnePlace(a ir.Reg, b ir.Reg) returns bool
+		return a == b or (table.itemAt(holdsOwn, at: ir.regIndex(a)) and table.itemAt(holdsOwn, at: ir.regIndex(b)))
+	end 'isOnePlace'
+
+	// destination is what the copy of the result of the call is stored into at into, and the instruction from which on nothing may touch the
+	// bytes that the call is to write. An address that is read from memory, a block's parameter and what else the caller gave are no
+	// destination.
+	function destination(f ir.IrFunction, into ir.Reg, call Count) returns (Destination, Count) throws Miss
+		if table.itemAt(holdsOwn, at: ir.regIndex(into)) 'own'
+			if ownIsUsed or table.itemAt(isStrayed, at: table.itemAt(segmentOf, at: call)) then throw Miss.notFound
+			return (Destination.ownArea, call)
+		end 'own'
+		let made = flow.defs.instrAt(ir.regIndex(into))
+		if made == ir.noDef then throw Miss.notFound
+		if table.itemAt(isArea, at: ir.regIndex(into)) then return (Destination.area, made as Count)
+		if f.instrAt(made as Count).op == ir.Opcode.opAlloc then return (Destination.box, made as Count)
+		throw Miss.notFound
+	end 'destination'
+
+	// lastStore is the store that every other one runs before, where they stand on one way.
+	function lastStore() returns Count
+		var last = table.itemAt(stores, at: 0)
+		for store in stores 'stores'
+			if self.runsAhead(last, b: store) then last = store
+		end 'stores'
+		return last
+	end 'lastStore'
+
+	// runsAhead is whether the instruction b runs only where a, another one or itself, has run before it.
+	function runsAhead(a Count, b Count) returns bool
+		let from = table.itemAt(segmentOf, at: a)
+		let to = table.itemAt(segmentOf, at: b)
+		return a <= b if from == to else flow.graph.reachedAt(to) and flow.graph.dominates(from, b: to)
+	end 'runsAhead'
+
+	// isOnWay is whether the instruction k stands on the way from start to last, which isOneWay holds of.
+	function isOnWay(k Count, start Count, last Count) returns bool
+		return self.runsAhead(start, b: k) and self.runsAhead(k, b: last)
+	end 'isOnWay'
+
+	// isOneWay is whether each segment from the start of the way of found to its end is entered from the one before alone, the call and the
+	// whole copy standing on the way, in their order.
+	function isOneWay(found Handed) returns bool
+		if not self.isOnWay(found.call, start: found.start, last: found.last) then return false
+		if table.itemAt(wayOf, at: table.itemAt(segmentOf, at: found.start)) != table.itemAt(wayOf, at: table.itemAt(segmentOf, at: found.last)) then return false
+		for i in 0 upto loads.count() 'copy'
+			let load = table.itemAt(loads, at: i)
+			if load == found.call or not self.isOnWay(load, start: found.call, last: found.last) then return false
+			if not self.isOnWay(table.itemAt(stores, at: i), start: found.call, last: found.last) then return false
+		end 'copy'
+		return true
+	end 'isOneWay'
+
+	// standsFor is the register that stands for the destination whose address r holds: r, but one for all that hold the function's own area.
+	function standsFor(r ir.Reg) returns Count
+		return own if table.itemAt(holdsOwn, at: ir.regIndex(r)) else ir.regIndex(r)
+	end 'standsFor'
+
+	// findCells gives the destinations of the calls found their cells.
+	function findCells(mutates self, f ir.IrFunction)
+		table.resetCounts(cellOf, n: f.regs.count())
+		table.resetCounts(heldBytes, n: f.regs.count())
+		cells = 1
+		for found in handed 'bytes'
+			let r = self.standsFor(found.into)
+			table.setItemAt(heldBytes, at: r, value: max(table.itemAt(heldBytes, at: r), sum(found.base, b: found.bytes)))
+		end 'bytes'
+		for found in handed 'cells'
+			let r = self.standsFor(found.into)
+			if table.itemAt(cellOf, at: r) != 0 then continue 'cells'
+			table.setItemAt(cellOf, at: r, value: cells)
+			cells = table.successor(sum(cells, b: table.itemAt(heldBytes, at: r)))
+		end 'cells'
+	end 'findCells'
+
+	// writtenCells is the first of the cells that found writes and the one past the last.
+	function writtenCells(found Handed) returns (Count, Count)
+		let first = sum(table.successor(table.itemAt(cellOf, at: self.standsFor(found.into))), b: found.base)
+		return (first, sum(first, b: found.bytes))
+	end 'writtenCells'
+
+	// touchedCells is the same of the cells that user touches by reading r: where it stores to the destination at r, those of the bytes it
+	// stores, and otherwise the one of its address.
+	function touchedCells(f ir.IrFunction, user Count, r ir.Reg) returns (Count, Count) throws Miss
+		let of = self.standsFor(r)
+		let address = table.itemAt(cellOf, at: of)
+		if address == 0 then throw Miss.notFound
+		if user >= f.instrs.count() or not storesInto(f, k: user, r: r) then return (address, table.successor(address))
+		let x = f.instrAt(user)
+		let held = table.itemAt(heldBytes, at: of)
+		let from = min(ir.storeFieldOffset(x), held)
+		let past = min(sum(ir.storeFieldOffset(x), b: ir.placedBytes(x.placed())), held)
+		return (sum(table.successor(address), b: from), sum(table.successor(address), b: past))
+	end 'touchedCells'
+
+	// holdUntouched leaves standing the calls found whose destination nothing touches on their way.
+	function holdUntouched(mutates self, f ir.IrFunction)
+		marks.begin(cells)
+		for i in 0 upto downwards.count() 'users'
+			let user = table.itemAt(downwards, at: i)
+			let s = table.itemAt(segmentOf, at: user)
+			let number = table.itemAt(partOf, at: user)
+			self.findReads(f, user: user)
+			for j in 0 upto reads.count() 'reads'
+				let (from, past) = try self.touchedCells(f, user: user, r: table.itemAt(reads, at: j)) otherwise continue 'reads'
+				for cell in from upto past 'cells'
+					marks.mark(cell, what: number, graph: flow.graph, s: s)
+				end 'cells'
+			end 'reads'
+			if number == 0 or self.foundAt(number).last != user then continue 'users'
+			if self.isTouched(number, s: s) then self.refuse(number)
+		end 'users'
+	end 'holdUntouched'
+
+	function foundAt(number Count) returns Handed
+		return table.itemAt(handed, at: table.predecessor(number)).clone()
+	end 'foundAt'
+
+	function refuse(mutates self, number Count)
+		(try handed.get(table.predecessor(number)) otherwise panic("opt: a call past the calls found")).stands = false
+	end 'refuse'
+
+	// isTouched is whether anything but the copy of the call found numbered number, whose way ends in the segment s, writes one of the bytes
+	// that the call is to write before its last store, or, of a box or an area, names it otherwise than to store to it. For the function's own
+	// area that is a store before the way of the call as well as one on it.
+	function isTouched(mutates self, number Count, s Count) returns bool
+		let found = self.foundAt(number)
+		let (first, past) = self.writtenCells(found)
+		if marks.lastOf(table.itemAt(cellOf, at: self.standsFor(found.into)), graph: flow.graph, s: s) != noMark then return true
+		for cell in first upto past 'bytes'
+			var at = marks.lastOf(cell, graph: flow.graph, s: s)
+			while at != noMark and marks.saysAt(at) == number 'copy'
+				at = marks.markBefore(at)
+			end 'copy'
+			if at != noMark then return true
+		end 'bytes'
+		return false
+	end 'isTouched'
+
+	// holdApart leaves standing, of the calls found that are to write one byte of one destination where one stands on the way of the other, the
+	// one that comes first.
+	function holdApart(mutates self)
+		marks.begin(cells)
+		for i in 0 upto handed.count() 'handed'
+			let number = table.successor(i)
+			let found = self.foundAt(number)
+			if not found.stands then continue 'handed'
+			if self.standsInWay(found) 'second'
+				self.refuse(number)
+				continue 'handed'
+			end 'second'
+			let (first, past) = self.writtenCells(found)
+			for cell in first upto past 'bytes'
+				marks.mark(cell, what: number, graph: flow.graph, s: table.itemAt(segmentOf, at: found.call))
+			end 'bytes'
+		end 'handed'
+	end 'holdApart'
+
+	// standsInWay is whether a call that is given one of the bytes that found is to write has found on its way, or stands on that of found. All
+	// that stand before found are on the way of a box or an area. For the function's own area the last one alone may have it on its way: the
+	// ones before did not have that one.
+	function standsInWay(mutates self, found Handed) returns bool
+		let (first, past) = self.writtenCells(found)
+		for cell in first upto past 'bytes'
+			let at = marks.lastOf(cell, graph: flow.graph, s: table.itemAt(segmentOf, at: found.call))
+			if at == noMark then continue 'bytes'
+			if found.kind != Destination.ownArea or self.runsAhead(found.call, b: self.foundAt(marks.saysAt(at)).last) then return true
+		end 'bytes'
+		return false
+	end 'standsInWay'
+
+	// coversEvery is whether the loads of the copy read each of the bytes of the area once.
+	function coversEvery(mutates self, f ir.IrFunction, bytes Count) returns bool
+		var total = 0 as Count
+		for load in loads 'total'
+			total = sum(total, b: ir.placedBytes(f.instrAt(load).placed()))
+		end 'total'
+		if total != bytes then return false
+		ir.resetFlags(isRead, n: bytes)
+		for load in loads 'loads'
+			let first = ir.loadFieldOffset(f.instrAt(load))
+			let past = sum(first, b: ir.placedBytes(f.instrAt(load).placed()))
+			if past > bytes then return false
+			for at in first upto past 'bytes'
+				if table.itemAt(isRead, at: at) then return false
+				table.setItemAt(isRead, at: at, value: true)
+			end 'bytes'
+		end 'loads'
+		return true
+	end 'coversEvery'
+
+	// give gives each call that find found of f the place of its result, and removes the copies and the areas.
+	function give(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState)
+		editor.begin(f)
+		written.clear()
+		for i in 0 upto handed.count() 'calls'
+			let found = self.foundAt(table.successor(i))
+			if not found.stands 'stays'
+				written.push(ir.noReg)
+				continue 'calls'
+			end 'stays'
+			let place = self.placeFor(f, found: found, p: p, ms: ms)
+			written.push(place)
+			editor.remove(found.made)
+		end 'calls'
+		for k in 0 upto f.instrs.count() 'copies'
+			if self.goes(k) then editor.remove(k)
+		end 'copies'
+		if f.debug.count() > 0 then self.describe(f)
+		for (i, found) in handed.enumerated() 'arguments'
+			if not found.stands then continue 'arguments'
+			let last = try lastArgument(f.instrAt(found.call)) otherwise panic("opt: a call found that is given nothing")
+			table.setItemAt(f.args, at: last, value: table.itemAt(written, at: i as Count))
+		end 'arguments'
+		editor.finish(f)
+	end 'give'
+
+	// goes is whether user is a part of the copy of a call that is given its place.
+	function goes(user Count) returns bool
+		let number = table.itemAt(partOf, at: user)
+		return number != 0 and self.foundAt(number).stands
+	end 'goes'
+
+	// placeFor is the address that the call of found is given, made in front of it where no register holds it there. The start of the
+	// destination is given itself only where the call writes all of it: the address of the whole of a place says how large the place is.
+	function placeFor(mutates self, mutates f ir.IrFunction, found Handed, p ast.Project, ms ast.ModuleState) returns ir.Reg
+		if found.kind == Destination.ownArea then self.makeAhead(f, r: found.into, k: found.call)
+		var place = found.into
+		if not self.isWhole(f, found: found, p: p, ms: ms) 'part'
+			place = f.newAddress()
+			editor.replace(found.call, x: ir.newFieldAddr(place, obj: found.into, offset: found.base, place: ir.rawArea()))
+		end 'part'
+		if editor.isRemoved(found.call) then editor.replace(found.call, x: f.instrAt(found.call).clone())
+		return place
+	end 'placeFor'
+
+	// makeAhead has the address of the function's own area read into r in front of the call k, where it is read behind it. The calls whose
+	// results are stored at r all stand before that read, on one way, and the first is given its place first.
+	function makeAhead(mutates self, f ir.IrFunction, r ir.Reg, k Count)
+		let defined = flow.defs.instrAt(ir.regIndex(r))
+		if defined == ir.noDef then panic("opt: a result handed to an area whose address nothing reads")
+		let made = defined as Count
+		if self.runsAhead(made, b: k) or editor.isRemoved(made) then return
+		editor.remove(made)
+		editor.replace(k, x: ir.newLoadParam(r, param: try f.resultArea() otherwise panic("opt: a result handed to an area that no caller gives")))
+	end 'makeAhead'
+
+	// isWhole is whether the call of found writes the whole of its destination. One that begins past the start does not, and the size of the
+	// function's own result, which may have as many parts as the function has calls, is asked for none of those.
+	function isWhole(f ir.IrFunction, found Handed, p ast.Project, ms ast.ModuleState) returns bool
+		if found.base > 0 then return false
+		return match found.kind 'kind'
+			ownArea gives givesBytes(f, bytes: found.bytes, p: p, ms: ms)
+			area gives ir.frameAreaBytes(f.instrAt(found.start)) == found.bytes
+			box gives false
+		end 'kind'
+	end 'isWhole'
+
+	// lendPlaces says of each local of f whose values all lie in places that calls are given that its place is its own for its scope
+	// (ir.DebugEntry.lentForScope), so that the debugger makes the address of one again that no register holds: past each change of a
+	// place the local has no value (endShown). Where another local of its name is in scope too, the debugger would show one for the other.
+	function lendPlaces(mutates self, mutates f ir.IrFunction)
+		var depths = table.StringMap.new() as table.StringMap with Count
+		var isShared = table.StringMap.new() as table.StringMap with bool
+		for binding in 0 upto timesGiven.count() 'names'
+			if f.debugAt(binding).kind != ir.DebugKind.debugLocal then continue 'names'
+			let name = "{f.debugAt(binding).body} {f.debugAt(binding).name}"
+			if depths.has(name) and depths.getOr(name, fallback: 0) != f.debugAt(binding).depth then isShared.insert(name.clone(), value: true)
+			depths.insert(name, value: f.debugAt(binding).depth)
+		end 'names'
+		for binding in 0 upto timesGiven.count() 'locals'
+			if table.itemAt(timesGiven, at: binding) == 0 or table.itemAt(isElsewhere, at: binding) or isShared.has("{f.debugAt(binding).body} {f.debugAt(binding).name}") then continue 'locals'
+			(try f.debug.get(binding) otherwise panic("opt: a binding past the debug list")).lentForScope = true
+		end 'locals'
+	end 'lendPlaces'
+
+	// describe has the debug info of f follow the calls found. A local that held the area's address holds that of the place, from the call up to
+	// where something else may change what lies there, which the area kept. A word of the copy is in no register any more.
+	function describe(mutates self, mutates f ir.IrFunction)
+		let entries = f.debug.count()
+		self.findHolders(f)
+		self.findGiven(f)
+		self.findChanges(f)
+		marks.begin(sum(sum(cells, b: handed.count()), b: entries))
+		var calls = 0 as Count
+		for i in 0 upto downwards.count() 'users'
+			let user = table.itemAt(downwards, at: i)
+			self.follow(f, user: user)
+			if not self.goes(user) then self.endTouched(f, user: user)
+			if calls >= handed.count() or table.itemAt(handed, at: calls).call != user then continue 'users'
+			calls = table.successor(calls)
+			if self.foundAt(calls).stands then self.startHeld(f, number: calls)
+		end 'users'
+		for e in 0 upto f.debug.count() 'entries'
+			if not f.debugAt(e).holdsRegister() then continue 'entries'
+			let r = ir.regIndex(f.debugAt(e).reg)
+			if table.itemAt(isCopied, at: r) or table.itemAt(addressOf, at: r) != 0 then ir.endValue(f, i: e)
+		end 'entries'
+		self.lendPlaces(f)
+	end 'describe'
+
+	// findHolders finds the registers that held the address of an area that goes, or a word of a copy.
+	function findHolders(mutates self, f ir.IrFunction)
+		table.resetCounts(addressOf, n: f.regs.count())
+		for i in 0 upto handed.count() 'addresses'
+			let found = self.foundAt(table.successor(i))
+			let result = f.instrAt(found.call).dst
+			if not found.stands then continue 'addresses'
+			table.setItemAt(addressOf, at: ir.regIndex(f.instrAt(found.made).dst), value: table.successor(i))
+			if result != ir.noReg then table.setItemAt(addressOf, at: ir.regIndex(result), value: table.successor(i))
+		end 'addresses'
+		ir.resetFlags(isCopied, n: f.regs.count())
+		for k in 0 upto f.instrs.count() 'words'
+			if self.goes(k) and f.instrAt(k).op == ir.Opcode.opLoadField then table.setItemAt(isCopied, at: ir.regIndex(f.instrAt(k).dst), value: true)
+		end 'words'
+	end 'findHolders'
+
+	// findGiven finds the locals that may hold the place of each call found, by their definitions: a walk comes to what follows a join before it
+	// comes to the ways that meet there.
+	function findGiven(mutates self, f ir.IrFunction)
+		table.resetCounts(lastGiven, n: handed.count())
+		table.resetCounts(givenBefore, n: f.debug.count())
+		table.resetCounts(timesGiven, n: f.debug.count())
+		table.resetCounts(givenBy, n: f.debug.count())
+		ir.resetFlags(isElsewhere, n: f.debug.count())
+		for e in 0 upto f.debug.count() 'entries'
+			if not saysOfBinding(f.debugAt(e)) or not f.debugAt(e).holdsRegister() then continue 'entries'
+			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg))
+			let binding = f.debugAt(e).binding
+			if number == otherMark 'elsewhere'
+				table.setItemAt(isElsewhere, at: binding, value: true)
+				continue 'entries'
+			end 'elsewhere'
+			table.countUp(timesGiven, at: binding)
+			if table.itemAt(givenBy, at: binding) == number then continue 'entries'
+			table.setItemAt(givenBy, at: binding, value: number)
+			table.setItemAt(givenBefore, at: e, value: table.itemAt(lastGiven, at: table.predecessor(number)))
+			table.setItemAt(lastGiven, at: table.predecessor(number), value: table.successor(e))
+		end 'entries'
+	end 'findGiven'
+
+	// findChanges finds the definitions and ends of bindings right before each user, those of the edges that enter its block first. One of
+	// several edges is no one way from a call, so what happens there gives a local no place (follow).
+	function findChanges(mutates self, f ir.IrFunction)
+		changedAt.clear()
+		changes.clear()
+		// The block whose edges were read last, which the entries of its other edges come right behind.
+		var read = ir.noAnchor
+		for e in f.edgeEntries 'onEdges'
+			// One whose edge a pass dropped stays listed.
+			if not saysOfBinding(f.debugAt(e)) or f.debugAt(e).edge == ir.noAnchor then continue 'onEdges'
+			if f.debugAt(e).block != read then ir.visitBlock(editor.edges, f: f, b: f.debugAt(e).block)
+			read = f.debugAt(e).block
+			let to = ir.blockIndex(editor.edges.outAt(f.debugAt(e).edge))
+			changedAt.push(userAtPlace(f, b: to, offset: 0))
+			changes.push(e)
+		end 'onEdges'
+		for e in 0 upto f.debug.count() 'inBlocks'
+			if not saysOfBinding(f.debugAt(e)) or f.debugAt(e).edge != ir.noAnchor then continue 'inBlocks'
+			changedAt.push(userAtPlace(f, b: f.debugAt(e).block, offset: f.debugAt(e).offset))
+			changes.push(e)
+		end 'inBlocks'
+		changesAt.build(changedAt, targets: changes, nodes: segmentOf.count())
+	end 'findChanges'
+
+	// heldCell is the cell that says whether the place of the call found numbered number still holds its result.
+	function heldCell(number Count) returns Count
+		return sum(cells, b: table.predecessor(number))
+	end 'heldCell'
+
+	// bindingCell is the cell that says what the local binding of the debug list holds.
+	function bindingCell(binding Count) returns Count
+		return sum(sum(cells, b: handed.count()), b: binding)
+	end 'bindingCell'
+
+	// follow gives each definition before user that names the area of a call found the call's place, where the place holds its result: on the one
+	// way from the call, as long as nothing else was written there.
+	function follow(mutates self, mutates f ir.IrFunction, user Count)
+		let s = table.itemAt(segmentOf, at: user)
+		for at in changesAt.rowStart(user) upto changesAt.rowEnd(user) 'changes'
+			let e = changesAt.entryAt(at)
+			let binding = f.debugAt(e).binding
+			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg)) if f.debugAt(e).holdsRegister() else otherMark
+			let isHeld = number != otherMark and marks.isOf(self.heldCell(number), number: number, graph: flow.graph, s: s) and table.itemAt(wayOf, at: s) == table.itemAt(wayOf, at: table.itemAt(segmentOf, at: self.foundAt(number).call))
+			marks.mark(self.bindingCell(binding), what: number if isHeld else otherMark, graph: flow.graph, s: s)
+			if not isHeld then continue 'changes'
+			// What starts where the destination does is known by its address, which the function goes on using.
+			let found = self.foundAt(number)
+			(try f.debug.get(e) otherwise panic("opt: a definition past the debug list")).reg = found.into if found.base == 0 else table.itemAt(written, at: table.predecessor(number))
+		end 'changes'
+	end 'follow'
+
+	// startHeld says that the call found numbered number has written its result, over what was held there.
+	function startHeld(mutates self, mutates f ir.IrFunction, number Count)
+		let found = self.foundAt(number)
+		let s = table.itemAt(segmentOf, at: found.call)
+		let (first, past) = self.writtenCells(found)
+		let address = table.itemAt(cellOf, at: self.standsFor(found.into))
+		for cell in first upto past 'bytes'
+			self.endHeld(f, cell: cell, user: found.call)
+			marks.mark(cell, what: number, graph: flow.graph, s: s)
+		end 'bytes'
+		marks.mark(address, what: number, graph: flow.graph, s: s)
+		marks.mark(self.heldCell(number), what: number, graph: flow.graph, s: s)
+	end 'startHeld'
+
+	// endTouched ends what the places that user touches are known to hold. A load of a word changes nothing and gives no name of a place, and
+	// nothing follows the end of the function.
+	function endTouched(mutates self, mutates f ir.IrFunction, user Count)
+		if user < f.instrs.count() 'instr'
+			if f.instrAt(user).op == ir.Opcode.opLoadField and f.kindAt(f.instrAt(user).dst) == ir.IrKind.kindScalar then return
+		end 'instr' else if flow.graph.succ.rowLength(table.itemAt(segmentOf, at: user)) == 0 'end'
+			return
+		end 'end'
+		self.findReads(f, user: user)
+		for j in 0 upto reads.count() 'reads'
+			let (from, past) = try self.touchedCells(f, user: user, r: table.itemAt(reads, at: j)) otherwise continue 'reads'
+			for cell in from upto past 'cells'
+				self.endHeld(f, cell: cell, user: user)
+				marks.mark(cell, what: otherMark, graph: flow.graph, s: table.itemAt(segmentOf, at: user))
+			end 'cells'
+		end 'reads'
+	end 'endTouched'
+
+	// endHeld ends, before user, what the calls that wrote cell last are known to have left in their places.
+	function endHeld(mutates self, mutates f ir.IrFunction, cell Count, user Count)
+		var at = marks.lastOf(cell, graph: flow.graph, s: table.itemAt(segmentOf, at: user))
+		while at != noMark and marks.saysAt(at) != otherMark 'held'
+			self.endShown(f, number: marks.saysAt(at), user: user)
+			at = marks.markBefore(at)
+		end 'held'
+	end 'endHeld'
+
+	// endShown ends, before user, the values of the locals that hold the place of the call found numbered number. One that is given such places
+	// by several definitions may hold one behind a join of their ways, which no mark says.
+	function endShown(mutates self, mutates f ir.IrFunction, number Count, user Count)
+		let s = table.itemAt(segmentOf, at: user)
+		if not marks.isOf(self.heldCell(number), number: number, graph: flow.graph, s: s) then return
+		marks.mark(self.heldCell(number), what: otherMark, graph: flow.graph, s: s)
+		let b = flow.segBlockAt(s)
+		let past = user if user < f.instrs.count() else f.blockAt(b).endAt
+		var given = table.itemAt(lastGiven, at: table.predecessor(number))
+		while given != 0 'locals'
+			let binding = f.debugAt(table.predecessor(given)).binding
+			if table.itemAt(timesGiven, at: binding) > 1 or marks.isOf(self.bindingCell(binding), number: number, graph: flow.graph, s: s) 'holds'
+				f.debug.push(ir.DebugEntry.valueEnd(binding, block: b, offset: try past - f.blockAt(b).first otherwise panic("opt: an instruction before its block")))
+				marks.mark(self.bindingCell(binding), what: otherMark, graph: flow.graph, s: s)
+			end 'holds'
+			given = table.itemAt(givenBefore, at: table.predecessor(given))
+		end 'locals'
+	end 'endShown'
+end 'HandOver'
+
+// lastArgument is the place among the arguments of a function of the last one of x, a call that may be given an area for its result.
+function lastArgument(x ir.Instr) returns Count throws Miss
+	if x.op == ir.Opcode.opCall and ir.callArgsCount(x) > 0 then return sum(ir.callArgsStart(x), b: table.predecessor(ir.callArgsCount(x)))
+	if x.op == ir.Opcode.opCallValue then return sum(ir.callValueArgsStart(x), b: table.predecessor(ir.callValueArgsCount(x)))
+	if x.op == ir.Opcode.opCallWitness then return sum(ir.callWitnessArgsStart(x), b: table.predecessor(ir.callWitnessArgsCount(x)))
+	throw Miss.notFound
+end 'lastArgument'
+
+// givesResultIn is whether x, a call of f, gives a result that is its caller's to own in the place that its last argument, the one at last
+// among the arguments of f, says. A function that lends its result by address leaves the place as it was, and one that lends a tuple writes
+// borrows there. A call of a function value or through a table has no declaration that says what its last argument is. Where that is a value
+// that lies in the area, something has written it there, which names the area too, and isCopiedOnce refuses an area that has any other name.
+function givesResultIn(f ir.IrFunction, x ir.Instr, last Count, p ast.Project, ms ast.ModuleState) returns bool
+	if x.op != ir.Opcode.opCall then return not ir.lendsItsResult(x)
+	let callee = ir.callCallee(f, x: x)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).result == ast.ResultConv.resultBorrowed then return false
+	let word = try ir.resultAreaWord(p, ms: ms, fid: callee) otherwise return false
+	if sum(ir.callArgsStart(x), b: word) != last then panic("opt: {ir.panicName(f)} passes an argument behind the area of a call's result")
+	return true
+end 'givesResultIn'
+
+// userAtPlace is the user that an entry of the debug list at offset of the block b of f stands right before.
+function userAtPlace(f ir.IrFunction, b Count, offset Count) returns Count
+	let at = sum(f.blockAt(b).first, b: offset)
+	return at if at < f.blockAt(b).endAt else sum(f.instrs.count(), b: b)
+end 'userAtPlace'
+
+// saysOfBinding is whether entry says what one binding holds from a place of the function on.
+function saysOfBinding(entry ir.DebugEntry) returns bool
+	return entry.changesBinding() and entry.binding != ir.noBinding and entry.block != ir.noAnchor
+end 'saysOfBinding'
+
+// storesInto is whether the instruction k of f stores a value to a field of what lies at r, and not r itself.
+function storesInto(f ir.IrFunction, k Count, r ir.Reg) returns bool
+	return f.instrAt(k).op == ir.Opcode.opStoreField and ir.storeFieldObj(f.instrAt(k)) == r and ir.storeFieldSrc(f.instrAt(k)) != r
+end 'storesInto'
+
+// givesBytes is whether the result of f takes bytes in the area that its caller gives. A body of no declaration of its own, such as a closure's,
+// has nothing that says what its result is.
+function givesBytes(f ir.IrFunction, bytes Count, p ast.Project, ms ast.ModuleState) returns bool
+	let declared = try f.ownDecl() otherwise return false
+	return ast.emittedStrideRead(p, tt: ms.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared).retTy, holding: ast.HoldingKind.inPlace) == bytes
+end 'givesBytes'
+
+// keepsType is whether the copy of f's loads and stores moves parts of a value of one type, which the area holds, to a place of that type:
+// the bytes that such a copy leaves out are that value's padding, or parts of it, in the place as in the area. A word of raw memory among
+// them, a foreign one, goes with them.
+function keepsType(f ir.IrFunction, loads PlaceList, stores PlaceList, base Count, bytes Count, p ast.Project, tt ast.TypeSlot, mutates inPlace ir.PartsInPlace) returns bool
+	var held = ast.noType
+	var around = ast.noType
+	for i in 0 upto loads.count() 'copy'
+		let from = f.instrAt(table.itemAt(loads, at: i)).place()
+		let to = f.instrAt(table.itemAt(stores, at: i)).place()
+		if from == ir.rawPlace and to == ir.rawPlace then continue 'copy'
+		if from == ir.rawPlace or to == ir.rawPlace then return false
+		let read = f.placeAt(from).clone()
+		let stored = f.placeAt(to).clone()
+		if read.owner != stored.owner or read.index != stored.index then return false
+		let whole = try holderOf(read) otherwise return false
+		let into = try holderOf(stored) otherwise return false
+		if held == ast.noType 'first'
+			held = whole
+			around = into
+		end 'first'
+		if held != whole or around != into then return false
+	end 'copy'
+	if held == ast.noType or bytes > ast.emittedStrideRead(p, tt: tt, t: held, holding: ast.HoldingKind.inPlace) then return false
+	return (base == 0 and around == held) or inPlace.holds(p, tt: tt, t: around, held: held, at: base)
+end 'keepsType'
+
+// holderOf is the type of the value that an access of place goes from the start of, where place is a part of one.
+function holderOf(place ir.StoragePlace) returns ast.TypeID throws Miss
+	return match place.kind 'kind'
+		part gives place.owner
+		nested gives place.around
+		payload or
+		caseTag or
+		capture or
+		environment or
+		content or
+		whole throws Miss.notFound
+	end 'kind'
+end 'holderOf'

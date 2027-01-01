@@ -1,0 +1,175 @@
+// A call that gives a record of its caller's own writes it where the record is wanted, and one that lends a place leaves the field that the
+// place is copied to alone, both through an interface and in one record. A record that a loop makes again, from the one of the pass before or
+// over it, holds what its own pass gave it, and one with fields of no bytes the others.
+//> [5,6,7,8,9 1 5,6,7,8,9] [25,26,27,28,29 5 5,6,7,8,9]
+//> [107,108,109,110,111 107 208,209,210,211,212]
+//> (0 0 0 4)(0 1 4 8)(2 2 4 8)(4 3 8 12)(4 4 8 12)(8 5 12 16)(6 6 12 16)
+//> [85,86,87,88,89 9 85,86,87,88,89]
+//> [4,5,6,7,8 4 6,7,8,9,10]
+//> [5,6,7,8,9 5 7,8,9,10,11]
+//> [6,7,8,9,10 6 7,8,9,10,11]
+//> [7,8,9,10,11 6 8,9,10,11,12]
+//> [9,10,11,12,13 7 8,9,10,11,12]
+//> 3,4,5,6,7
+
+typealias Word = bits(64)
+
+typealias Octets = Array with Octet
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4}
+	end 'of'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e}"
+	end 'text'
+end 'Octet'
+
+type Empty
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Empty'
+
+type Holed
+	export var hole as Empty
+	export var o as Octet
+	export var hole2 as Empty
+
+	static function make(n Word) returns Self
+		return Self{hole: empty(n), o: octet(n), hole2: empty(n)}
+	end 'make'
+end 'Holed'
+
+function empty(n Word) returns Empty
+	if n == 999999 then return empty(n + 1)
+	return Empty.make()
+end 'empty'
+
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+interface Peeks
+	function peek() returns borrowed Octet
+	function pair() returns borrowed (Octet, Word)
+	function own(n Word) returns Octet
+	function change(mutates self, mutates out Octet)
+end 'Peeks'
+
+type Keep implements Peeks
+	export var o as Octet
+	export var t as (Octet, Word)
+
+	static function make(n Word) returns Self
+		return Self{o: octet(n), t: (octet(n + 20), n)}
+	end 'make'
+
+	function peek() returns borrowed Octet
+		if self.o.a == 999999 then return self.peek()
+		return self.o
+	end 'peek'
+
+	function pair() returns borrowed (Octet, Word)
+		if self.o.a == 999999 then return self.pair()
+		return self.t
+	end 'pair'
+
+	function own(n Word) returns Octet
+		if self.o.a == 999999 then return self.own(n)
+		return self.peek().clone()
+	end 'own'
+
+	function change(mutates self, mutates out Octet)
+		if self.o.a == 999999 then self.change(out)
+		out = self.o.clone()
+		self.o = octet(out.b + 100)
+	end 'change'
+end 'Keep'
+
+type Both
+	export var l as Octet
+	export var n as Word
+	export var r as Octet
+
+	static function peeked(k Peeks) returns Self
+		return Self{l: k.peek().clone(), n: 1, r: k.own(3)}
+	end 'peeked'
+
+	static function generic(k K) uses K returns Self where K implements Peeks
+		let (o, n) = k.pair()
+		return Self{r: k.peek().clone(), n: n, l: o.clone()}
+	end 'generic'
+
+	static function changed(mutates k Peeks) returns Self
+		var got = k.own(1)
+		k.change(got)
+		let first = k.own(2)
+		k.change(got)
+		return Self{l: first, n: got.a, r: k.own(4)}
+	end 'changed'
+
+	static function reused(passes Word) returns String
+		var s = ""
+		var last = octet(0)
+		var i = 0 as Word
+		while i < passes 'w'
+			var b = Self{l: octet(i), n: i, r: octet(i * 2)}
+			if (i and 1) == 1 'odd'
+				b.l = last.clone()
+				b.r = octet(b.l.e)
+			end 'odd'
+			last = b.r.clone()
+			s = "{s}({b.l.a} {b.n} {b.r.a} {last.e})"
+			i = i + 1
+		end 'w'
+		return s
+	end 'reused'
+
+	static function rotate(n Word) returns Self
+		var x = Self{l: octet(n), n: 0, r: octet(n + 10)}
+		var y = Self{l: octet(n + 20), n: 1, r: octet(n + 30)}
+		for i in 0 upto 5 'r'
+			let t = Self{l: y.r.clone(), n: (i as Word) + 5, r: octet(x.l.a + y.l.b)}
+			x = y.clone()
+			y = t
+		end 'r'
+		return Self{l: x.r.clone(), n: y.n, r: y.l.clone()}
+	end 'rotate'
+
+	static function bySwitch(n Word) returns Self
+		let o = octet(n)
+		if n > 5 'big'
+			let q = octet(n + 1)
+			if n > 7 then return Self{l: q, n: 7, r: o}
+			return Self{l: o, n: 6, r: q}
+		end 'big'
+		let z = octet(n + 2)
+		return Self{r: z, n: o.a, l: o}
+	end 'bySwitch'
+
+	function text() returns String
+		return "[{l.text()} {n} {r.text()}]"
+	end 'text'
+end 'Both'
+
+function main() returns ExitCode
+	let k = Keep.make(5)
+	print("{Both.peeked(k).text()} {Both.generic(k).text()}\n")
+	var p = Keep.make(6) as Peeks
+	print("{Both.changed(p).text()}\n")
+	print("{Both.reused(7)}\n{Both.rotate(3).text()}\n")
+	for i in 4 upto 9 's'
+		print("{Both.bySwitch(i as Word).text()}\n")
+	end 's'
+	print("{Holed.make(3).o.text()}\n")
+	return 0
+end 'main'

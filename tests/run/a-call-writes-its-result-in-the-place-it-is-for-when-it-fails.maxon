@@ -1,0 +1,389 @@
+// A call that writes its result in the place it is for may fail with part of it written, and so may a later field of the
+// record that is being made there. Nothing reads what a failure leaves: a field that held a value holds it still, a handler
+// that returns another call gives all of that call's result, and a record that was being made is dropped once, its name
+// with it, by a failure and by a handler that returns. Where only some elements of a tuple are taken, or in another order,
+// the tuple is made whole somewhere else, so that no other field and no other record is written. The functions whose
+// results are written this way call themselves, or call one that does, so that their calls stay calls.
+//> into a field: refused keep0 7 70,71,72,73,74,75,76,77 70 8
+//> into a field: taken keep0 7 9,10,11,12,13,14,15,16 9 8
+//> into a field of a record made here: refused r5 1 5,6,7,8,9,10,11,12 5 2
+//> into a local: kept 3,4,5,6,7,8,9,10 3
+//> a handler returns: whole 21,22,23,24,25,26,27,28 21 failed none 20,21,22,23,24,25,26,27 20
+//> a handler's value: 602,603,604,605,606,607,608,609 602 30,31,32,33,34,35,36,37 30
+//> a handler returns another record: 4,5,6,7,8,9,10,11 50,51,52,53,54,55,56,57
+//> passed up: dropped
+//> passed up: 40,41,42,43,44,45,46,47 40
+//> a later field: dropped dropped dropped dropped dropped
+//> a later field: n1 1,2,3,4,5,6,7,8 1
+//> a later field: two 2,3,4,5,6,7,8,9 10,11,12,13,14,15,16,17 2
+//> a later field: s3 3 3,4,5,6,7,8,9,10 3 4
+//> a later field: 4,5,6,7,8,9,10,11 12,13,14,15,16,17,18,19 4
+//> a later field: 5,6,7,8,9,10,11,12 5
+//> between numbers: 6 6,7,8,9,10,11,12,13 7 14,15,16,17,18,19,20,21 8 6
+//> between numbers: 9 109,110,111,112,113,114,115,116 9 509,510,511,512,513,514,515,516 9 9
+//> a record is returned instead: none 0 0,1,2,3,4,5,6,7 0 0
+//> a record is returned instead: s6 6 6,7,8,9,10,11,12,13 6 7
+//> in a loop: 3 kept s0 0 0,1,2,3,4,5,6,7 0 1 | s2 2 2,3,4,5,6,7,8,9 2 3 | s4 4 4,5,6,7,8,9,10,11 4 5
+//> in a loop of literals: past 400,401,402,403,404,405,406,407 400
+//> two of five: tag90 90 91 90
+//> two of five: dropped
+//> two of five: 95 96
+//> in another order: 81 80 82 83 84
+//> one of them twice: 70 70 72 73 74
+//> neighbours: s10 10 10,11,12,13,14,15,16,17 10 11 | s20 20 20,21,22,23,24,25,26,27 20 21
+
+typealias Word = bits(64)
+
+typealias Index = int(0 to 1000000)
+
+typealias Five = (Word, Word, Word, Word, Word)
+
+typealias Shelves = Array with Shelf
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e},{f},{g},{h}"
+	end 'text'
+end 'Octet'
+
+// risky writes its first field and then fails from 500 up.
+type Half
+	export var block as Octet
+	export var tail as Word
+
+	static function risky(n Word) returns Self throws Fault
+		return Self{block: octet(n), tail: try number(n)}
+	end 'risky'
+
+	static function whole(n Word) returns Self
+		if n == 999999 then return Self.whole(n + 1)
+		return Self{block: octet(n), tail: n}
+	end 'whole'
+
+	static function looped(passes Index) returns String
+		var kept = Self.whole(0)
+		try 'tries'
+			for i in 0 upto passes 'passes'
+				let each = Self{block: octet((i * 100) as Word), tail: try number((i * 100) as Word)}
+				kept = each.clone()
+			end 'passes'
+		end 'tries' otherwise 'past'
+			return "past {kept.text()}"
+		end 'past'
+		return "all {kept.text()}"
+	end 'looped'
+
+	function text() returns String
+		return "{block.text()} {tail}"
+	end 'text'
+end 'Half'
+
+type Trio
+	export var one as Octet
+	export var two as Octet
+	export var three as Word
+
+	static function make(n Word) returns Self throws Fault
+		return Self{one: octet(n), two: octet(n + 8), three: try number(n)}
+	end 'make'
+end 'Trio'
+
+type Between
+	export var first as Word
+	export var one as Octet
+	export var middle as Word
+	export var two as Octet
+	export var next as Word
+	export var last as Word
+
+	static function make(n Word) returns Self throws Fault
+		return Self{first: n, one: octet(n), middle: n + 1, two: octet(n + 8), next: n + 2, last: try number(n)}
+	end 'make'
+
+	static function orKnown(n Word) returns Self
+		return try Self.make(n) otherwise Self{first: 9, one: octet(n - 400), middle: 9, two: octet(n), next: 9, last: 9}
+	end 'orKnown'
+
+	function text() returns String
+		return "{first} {one.text()} {middle} {two.text()} {next} {last}"
+	end 'text'
+end 'Between'
+
+type Shelf
+	export var name as String
+	export var before as Word
+	export var half as Half
+	export var after as Word
+
+	static function make(n Word) returns Self
+		return Self{name: "keep{n}", before: 7, half: Half.whole(n + 70), after: 8}
+	end 'make'
+
+	static function stocked(n Word) returns Self throws Fault
+		return Self{name: "s{n}", before: n, half: try Half.risky(n), after: n + 1}
+	end 'stocked'
+
+	static function orNone(n Word) returns Self
+		return Self{name: "s{n}", before: n, half: try Half.risky(n) otherwise return Self.none(), after: n + 1}
+	end 'orNone'
+
+	static function none() returns Self
+		return Self{name: "none", before: 0, half: Half.whole(0), after: 0}
+	end 'none'
+
+	// The field of the record made here holds a value when the call that is to replace it fails.
+	static function refusedHere(n Word) returns String
+		var made = Self{name: "r{n}", before: 1, half: Half.whole(n), after: 2}
+		made.half = try Half.risky(n + 600) otherwise return "refused {made.text()}"
+		return "taken {made.text()}"
+	end 'refusedHere'
+
+	function text() returns String
+		return "{name} {before} {half.text()} {after}"
+	end 'text'
+end 'Shelf'
+
+type Named
+	export var name as String
+	export var block as Octet
+	export var n as Word
+
+	static function lateNumber(n Word) returns Self throws Fault
+		return Self{name: "n{n}", block: octet(n), n: try number(n)}
+	end 'lateNumber'
+
+	static function lateBlock(n Word) returns Self throws Fault
+		return Self{name: "n{n}", block: try maybe(n), n: n}
+	end 'lateBlock'
+
+	function text() returns String
+		return "{name} {block.text()} {n}"
+	end 'text'
+end 'Named'
+
+type Twin
+	export var name as String
+	export var left as Octet
+	export var right as Octet
+	export var n as Word
+
+	static function make(n Word) returns Self throws Fault
+		return Self{name: "two", left: octet(n), right: octet(n + 8), n: try number(n)}
+	end 'make'
+
+	function text() returns String
+		return "{name} {left.text()} {right.text()} {n}"
+	end 'text'
+end 'Twin'
+
+// The record is smaller than the tuple whose first elements make it.
+type Duo
+	export var a as Word
+	export var b as Word
+
+	static function firstTwo(n Word) returns Self
+		let (a, b, _, _, _) = five(n)
+		return Self{a: a, b: b}
+	end 'firstTwo'
+end 'Duo'
+
+// The name is made before the field that takes part of a tuple and is held after it.
+type Tagged
+	export var low as Duo
+	export var name as String
+	export var count as Word
+
+	static function make(n Word) returns Self throws Fault
+		return Self{name: "tag{n}", low: Duo.firstTwo(n), count: try number(n)}
+	end 'make'
+end 'Tagged'
+
+function number(n Word) returns Word throws Fault
+	if n == 999999 then return try number(n + 1)
+	if n >= 500 then throw Fault.past
+	return n
+end 'number'
+
+function octet(n Word) returns Octet
+	if n == 999999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function maybe(n Word) returns Octet throws Fault
+	if n == 999999 then return try maybe(n + 1)
+	if n >= 500 then throw Fault.past
+	return Octet.of(n)
+end 'maybe'
+
+function five(n Word) returns Five
+	if n == 999999 then return five(n + 1)
+	return (n, n + 1, n + 2, n + 3, n + 4)
+end 'five'
+
+function swapped(n Word) returns Five
+	let (a, b, c, d, e) = five(n)
+	return (b, a, c, d, e)
+end 'swapped'
+
+function doubled(n Word) returns Five
+	let (a, _, c, d, e) = five(n)
+	return (a, a, c, d, e)
+end 'doubled'
+
+function orWhole(n Word) returns Half
+	return try Half.risky(n) otherwise return Half.whole(n - 580)
+end 'orWhole'
+
+function orValue(n Word) returns Half
+	return try Half.risky(n) otherwise Half.whole(n - 570)
+end 'orValue'
+
+function orOctet(n Word) returns Octet
+	return try maybe(n) otherwise return octet(50)
+end 'orOctet'
+
+function propagated(n Word) returns Half throws Fault
+	return try Half.risky(n)
+end 'propagated'
+
+// The field keeps its old value where the call that is to replace it fails.
+function replace(mutates shelf Shelf, n Word) returns String
+	shelf.half = try Half.risky(n) otherwise return "refused"
+	return "taken"
+end 'replace'
+
+function intoAField()
+	var shelf = Shelf.make(0)
+	let refused = replace(shelf, n: 600)
+	print("into a field: {refused} {shelf.text()}\n")
+	let taken = replace(shelf, n: 9)
+	print("into a field: {taken} {shelf.text()}\n")
+	print("into a field of a record made here: {Shelf.refusedHere(5)}\n")
+	var held = Half.whole(3)
+	held = try Half.risky(600) otherwise 'refused'
+		print("into a local: kept {held.text()}\n")
+		return
+	end 'refused'
+	print("into a local: taken {held.text()}\n")
+end 'intoAField'
+
+function handlers()
+	let written = Half.whole(20)
+	print("a handler returns: whole {orWhole(601).text()} failed none {written.text()}\n")
+	print("a handler's value: {orValue(1172).text()} {orValue(30).text()}\n")
+	print("a handler returns another record: {orOctet(4).text()} {orOctet(700).text()}\n")
+end 'handlers'
+
+function passedUp(n Word)
+	let half = try propagated(n) otherwise 'refused'
+		print("passed up: dropped\n")
+		return
+	end 'refused'
+	print("passed up: {half.text()}\n")
+end 'passedUp'
+
+function lateNumber(n Word) returns String
+	let named = try Named.lateNumber(n) otherwise return "dropped"
+	return named.text()
+end 'lateNumber'
+
+function lateBlock(n Word) returns String
+	let named = try Named.lateBlock(n) otherwise return "dropped"
+	return named.text()
+end 'lateBlock'
+
+function lateTwin(n Word) returns String
+	let twin = try Twin.make(n) otherwise return "dropped"
+	return twin.text()
+end 'lateTwin'
+
+function lateShelf(n Word) returns String
+	let shelf = try Shelf.stocked(n) otherwise return "dropped"
+	return shelf.text()
+end 'lateShelf'
+
+function lateTrio(n Word) returns String
+	let trio = try Trio.make(n) otherwise return "dropped"
+	return "{trio.one.text()} {trio.two.text()} {trio.three}"
+end 'lateTrio'
+
+function lateTagged(n Word) returns String
+	let tagged = try Tagged.make(n) otherwise return "dropped"
+	return "{tagged.name} {tagged.low.a} {tagged.low.b} {tagged.count}"
+end 'lateTagged'
+
+function laterFields()
+	print("a later field: {lateNumber(600)} {lateBlock(600)} {lateTwin(600)} {lateShelf(600)} {lateTrio(600)}\n")
+	let named = try Named.lateNumber(1) otherwise return
+	print("a later field: {named.text()}\n")
+	let twin = try Twin.make(2) otherwise return
+	print("a later field: {twin.text()}\n")
+	let shelf = try Shelf.stocked(3) otherwise return
+	print("a later field: {shelf.text()}\n")
+	let trio = try Trio.make(4) otherwise return
+	print("a later field: {trio.one.text()} {trio.two.text()} {trio.three}\n")
+	let half = try Half.risky(5) otherwise return
+	print("a later field: {half.text()}\n")
+	print("between numbers: {Between.orKnown(6).text()}\n")
+	print("between numbers: {Between.orKnown(509).text()}\n")
+	print("a record is returned instead: {Shelf.orNone(600).text()}\n")
+	print("a record is returned instead: {Shelf.orNone(6).text()}\n")
+end 'laterFields'
+
+function looped()
+	var kept = Shelves.create(0)
+	for i in 0 upto 6 'passes'
+		let n = (i if i mod 2 == 0 else i + 600) as Word
+		let shelf = try Shelf.stocked(n) otherwise continue 'passes'
+		kept.push(shelf)
+	end 'passes'
+	var all = ""
+	for shelf in kept 'shelves'
+		all = shelf.text() if all.count() == 0 else "{all} | {shelf.text()}"
+	end 'shelves'
+	print("in a loop: {kept.count()} kept {all}\n")
+	print("in a loop of literals: {Half.looped(8)}\n")
+end 'looped'
+
+function partsOfATuple()
+	print("two of five: {lateTagged(90)}\n")
+	print("two of five: {lateTagged(600)}\n")
+	let two = Duo.firstTwo(95)
+	print("two of five: {two.a} {two.b}\n")
+	let (a, b, c, d, e) = swapped(80)
+	print("in another order: {a} {b} {c} {d} {e}\n")
+	let (f, g, h, i, j) = doubled(70)
+	print("one of them twice: {f} {g} {h} {i} {j}\n")
+end 'partsOfATuple'
+
+// Boxes made around the ones above are read at the end, past every write.
+function main() returns ExitCode
+	let before = try Shelf.stocked(10) otherwise return 1
+	let after = try Shelf.stocked(20) otherwise return 1
+	intoAField()
+	handlers()
+	passedUp(600)
+	passedUp(40)
+	laterFields()
+	looped()
+	partsOfATuple()
+	print("neighbours: {before.text()} | {after.text()}\n")
+	return 0
+end 'main'

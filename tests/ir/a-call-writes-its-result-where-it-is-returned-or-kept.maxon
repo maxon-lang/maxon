@@ -1,0 +1,202 @@
+// A call writes its result into the place it is for. A record of eight words that a function returns as a call gives it, and
+// one that it keeps in a field of the record it makes, is written there by the call, with no area of the frame between them and
+// no copy: the function's own result area for a returned call, its handler's and a local that is returned, and for the fields
+// of a record held in place; the box of a heap record, past a failure of that field's call or of a later field; and the area of
+// a literal held in place that is passed on, which stays. A count is the number of what is left: a fieldaddr for each field a
+// call writes, a setfield for each field that no call writes, and the one area of the literal.
+// Every function that a pinned one calls calls itself, or calls another that does, so that the call stays a call.
+// expect-ir: chain has no framearea
+// expect-ir: chain has no setfield
+// expect-ir: chain has no field
+// expect-ir: propagates has no framearea
+// expect-ir: propagates has no setfield
+// expect-ir: propagates has no field
+// expect-ir: viaTable has no framearea
+// expect-ir: viaTable has no setfield
+// expect-ir: viaTable has no field
+// expect-ir: viaValue has no framearea
+// expect-ir: viaValue has no setfield
+// expect-ir: viaValue has no field
+// expect-ir: leaves has no framearea
+// expect-ir: leaves has no setfield
+// expect-ir: leaves has no field
+// expect-ir: localReturned has no framearea
+// expect-ir: localReturned has no setfield
+// expect-ir: localReturned has no field
+// expect-ir: Pair.pair has no framearea
+// expect-ir: Pair.pair has no setfield
+// expect-ir: Pair.pair has 2 fieldaddr
+// expect-ir: Named.named has no framearea
+// expect-ir: Named.named has 2 setfield
+// expect-ir: Named.named has 1 fieldaddr
+// expect-ir: Named.failing has no framearea
+// expect-ir: Named.failing has 2 setfield
+// expect-ir: Named.failing has 1 fieldaddr
+// expect-ir: Named.two has no framearea
+// expect-ir: Named.two has 2 setfield
+// expect-ir: Named.two has 1 fieldaddr
+// expect-ir: Tagged.passedOn has 1 framearea
+// expect-ir: Tagged.passedOn has 1 setfield
+
+typealias Word = bits(64)
+
+typealias Making = function(Word) returns Octet
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+end 'Octet'
+
+type Pair
+	export var one as Octet
+	export var two as Octet
+
+	static function pair(n Word) returns Self
+		return Self{one: octet(n), two: octet(n + 8)}
+	end 'pair'
+end 'Pair'
+
+type Tagged
+	export var block as Octet
+	export var n as Word
+
+	static function passedOn(n Word) returns Word
+		let tagged = Self{block: octet(n), n: n}
+		return weigh(tagged)
+	end 'passedOn'
+end 'Tagged'
+
+type Named
+	export var name as String
+	export var block as Octet
+	export var n as Word
+
+	static function named(n Word) returns Self
+		return Self{name: "a", block: octet(n), n: n}
+	end 'named'
+
+	static function failing(n Word) returns Self throws Fault
+		return Self{name: "a", block: try maybe(n), n: n}
+	end 'failing'
+
+	static function two(n Word) returns Self throws Fault
+		return Self{name: "a", block: octet(n), n: try number(n)}
+	end 'two'
+end 'Named'
+
+interface Maker
+	function produce(n Word) returns Octet
+end 'Maker'
+
+type Rising implements Maker
+	var step as Word
+
+	static function make(step Word) returns Self
+		return Self{step: step}
+	end 'make'
+
+	function produce(n Word) returns Octet
+		return octet(n + self.step)
+	end 'produce'
+end 'Rising'
+
+type Falling implements Maker
+	var step as Word
+
+	static function make(step Word) returns Self
+		return Self{step: step}
+	end 'make'
+
+	function produce(n Word) returns Octet
+		return octet(n - self.step)
+	end 'produce'
+end 'Falling'
+
+function octet(n Word) returns Octet
+	if n == 999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function maybe(n Word) returns Octet throws Fault
+	if n == 999 then return try maybe(n + 1)
+	if n >= 50 then throw Fault.past
+	return Octet.of(n)
+end 'maybe'
+
+function number(n Word) returns Word throws Fault
+	if n == 999 then return try number(n + 1)
+	if n >= 50 then throw Fault.past
+	return n
+end 'number'
+
+function weigh(o Tagged) returns Word
+	if o.n == 999 then return weigh(o)
+	note(o.n)
+	return o.n + o.block.a + o.block.h
+end 'weigh'
+
+function note(n Word)
+	if n == 999 'again'
+		note(n + 1)
+	end 'again'
+	print("noted {n}\n")
+end 'note'
+
+function chain(n Word) returns Octet
+	if n == 999 then return chain(n + 1)
+	return octet(n + 1)
+end 'chain'
+
+function propagates(n Word) returns Octet throws Fault
+	return try maybe(n)
+end 'propagates'
+
+function viaTable(maker Maker, n Word) returns Octet
+	return maker.produce(n)
+end 'viaTable'
+
+function viaValue(making Making, n Word) returns Octet
+	return making(n)
+end 'viaValue'
+
+function leaves(n Word) returns Octet
+	return try maybe(n) otherwise return octet(4)
+end 'leaves'
+
+function localReturned(n Word) returns Octet
+	let kept = octet(n)
+	note(n)
+	return kept
+end 'localReturned'
+
+function sum(o Octet) returns Word
+	return o.a + o.h
+end 'sum'
+
+function main() returns ExitCode
+	var total = sum(chain(1)) + sum(leaves(2)) + sum(localReturned(3))
+	let propagated = try propagates(4) otherwise return 1
+	total = total + sum(propagated)
+	total = total + sum(viaTable(Rising.make(1) as Maker, n: 5)) + sum(viaTable(Falling.make(1) as Maker, n: 6))
+	total = total + sum(viaValue(function(n Word) gives octet(n), n: 7))
+	let pair = Pair.pair(8)
+	let named = Named.named(9)
+	let failing = try Named.failing(10) otherwise return 2
+	let two = try Named.two(11) otherwise return 3
+	print("{total} {pair.one.a} {pair.two.h} {named.block.h} {failing.n} {two.block.a} {Tagged.passedOn(12)}\n")
+	return 0
+end 'main'

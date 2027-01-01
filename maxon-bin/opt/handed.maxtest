@@ -1,0 +1,707 @@
+// Which calls are given the place that their result is for (handed.maxon), on IR built by hand. Each case is the steps that build
+// the function, and what is left of its calls, each with what it is given for its result, and of its loads and stores of fields, a
+// store with where it goes.
+//
+// A step names the registers it makes and reads by words of its own. Those of a function that gives a value of the type result in the
+// area that its caller gives:
+//   own A | param A N | area A BYTES | again A       the function's area, its parameter word N, a new frame area, and another name of the
+//                                                    first one, of 24 bytes
+//   box A | drop A                                   a new record of a String, a words and a number, and the end of one
+//   number V                                         a number
+//   call V A [TYPE] | table V A | value V A          V is what a call by its name, through a table or of a function value gives, which is
+//   lent V A | lenttable V A                         given A for its result, and a lent result of the first two
+//   early V A N                                      call of a function that is given the number N behind A
+//   turns V A D                                     a call by its name that consumes the words at D and is given A for its result
+//   takes V                                          a call that is given V, a number or the address of a words that it reads
+//   copy FROM INTO [BASE [AT,..]]                    the words at AT, all three of a words where none are said, each loaded before the first
+//                                                    is stored BASE past where it lay
+//   load V FROM AT | store INTO AT V                 a word, and likewise one that owns something (loadbox), one that is stored as a borrow
+//   loadbox .. | borrow .. | narrow ..               (borrow) or in 4 bytes (narrow)
+//   spot N FROM INTO BASE WHOLE AROUND [OWNER PAST]  the part N of a spots: that of one at FROM, or of the spots that a WHOLE there begins
+//                                                    with, to one at INTO, or BASE bytes into an AROUND, `-` standing for none of either;
+//                                                    the store says that it is part N + PAST of an OWNER
+//                                                    `raw` in place of a WHOLE or an AROUND makes that access one of raw memory
+//   loadplace V FROM AT                              an address that lies there
+//   local N V [EDGE]                                 the local N of the program holds V from here on, or from the edge of the block's end on,
+//                                                    and where EDGE is `dropped`, from here on since a pass dropped its edge
+//   another N V DEPTH                                another local N, which is declared behind DEPTH others around it, and holds V from here on
+//   block N [V] | to N [V] | if N M                  the block N goes on, V its parameter; the block ends in a jump, which passes V, or a
+//                                                    branch
+//   ret [A]                                          the block returns A, and where none is said the function's area
+
+// fieldsOf are the types of the fields of a type that a step names. A spots takes 5 bytes and 3 of padding, and a tuple has more numbers than
+// come back in registers on any target.
+function fieldsOf(named String) returns ast.StringList
+	return match named 'name'
+		"words" gives ["count", "count", "count"]
+		"holder" gives ["count", "words"]
+		"spots" gives ["wide", "small"]
+		"keeper" gives ["count", "spots"]
+		"close" gives ["wide", "small", "small"]
+		"pair" gives ["count", "count"]
+		"double" gives ["words", "words"]
+		"two" gives ["spots", "spots"]
+		"left" gives ["spots", "small"]
+		"right" gives ["spots", "wide"]
+		"box" gives ["string", "words", "count"]
+		default panic("opt: a type named {named}")
+	end 'name'
+end 'fieldsOf'
+
+let tupleOffsets = "0,8,16,24,32,40,48,56,64,72,80,88"
+
+// What is left says of a local where it gets a value, and of which place, as `held=own`, or none that is known, as `held=?`, each before the
+// call or the access that it stands before.
+
+// expectHanded holds what the pass leaves of the function that the steps build to want, and what it was given and what it leaves to the
+// verifiers, but where keepsRules says that the function breaks a rule of theirs, to show that the pass does not rest on it. result is the
+// type of what the function gives.
+function expectHanded(label String, steps String, want String, result String = "words", keepsRules bool = true)
+	var trial = HandedTrial.of(result, steps: steps)
+	var f = trial.fn.b.clone().finish()
+	if keepsRules then trial.holds(f, label: "{label}, before the pass")
+	_ = trial.handOver(f)
+	table.assertEqStr(leftText(f), expected: want, label: label)
+	if not keepsRules then return
+	trial.holds(f, label: "{label}, past the pass")
+	var flow = ir.Flow.new()
+	table.assertEqStr(ir.strayDefinitions(f, flow: flow, ordered: true).joined(separator: "\n"), expected: "", label: "{label}, the definitions of debug")
+end 'expectHanded'
+
+// HandedTrial is the function of a case as its steps build it, with the types and the registers that they name.
+type HandedTrial
+	var p as ast.Project
+	var fn as ir.BpFn
+	var types as table.StringMap with ast.TypeID
+	var registers as table.StringMap with ir.Reg
+	var locals as table.StringMap with Count
+	// at is the block that the steps build, of the blocks made.
+	var at as ir.BlockID
+	var blocks as Count
+
+	static function of(gives String, steps String) returns Self
+		var p = ir.irProject()
+		p.switches.emittedLayout = ast.LayoutPurpose.numeric
+		let numbers = ir.NarrowNumbers.of(p)
+		var types as table.StringMap with ast.TypeID
+		types = table.StringMap.new()
+		types.insert("count", value: p.builtins.countTy)
+		types.insert("string", value: p.builtins.stringTy)
+		types.insert("small", value: numbers.small)
+		types.insert("wide", value: numbers.wide)
+		types.insert("tuple", value: wideTuple(p))
+		let fn = ir.BpFn.new(p)
+		var trial = Self{p: p, fn: fn, types: types, registers: table.StringMap.new(), locals: table.StringMap.new(), at: ir.block(0), blocks: 1}
+		let result = trial.typeNamed(gives)
+		let decl = trial.giver("gives", result: result)
+		var b = ir.Builder.new()
+		b.keepsSpans = true
+		b.start(decl, name: "", paramCount: 1)
+		b.f.takesArea = true
+		b.f.passes.result = ir.Representation.dataAddress
+		trial.fn = ir.BpFn.of(b, decl: decl)
+		_ = trial.fn.block()
+		for step in steps.split("; ") 'steps'
+			trial.step(step.split(" "))
+		end 'steps'
+		return trial
+	end 'of'
+
+	function typeNamed(mutates self, name String) returns ast.TypeID
+		if types.has(name) then return types.getOr(name, fallback: ast.noType)
+		var fields = ast.TypeIDList.create(0)
+		for field in fieldsOf(name) 'fields'
+			fields.push(self.typeNamed(field))
+		end 'fields'
+		let made = ir.plainRecord(p, name: name.clone(), fields: fields)
+		types.insert(name.clone(), value: made)
+		return made
+	end 'typeNamed'
+
+	// giver is a function named name that gives a value of the type result, and that consumes one of the type taken, where that is a type.
+	function giver(mutates self, name String, result ast.TypeID, lends bool = false, taken ast.TypeID = ast.noType) returns ast.FuncID
+		var entry = ir.interpEntry(p, name: name, convs: ir.convs0())
+		entry.retTy = result
+		if taken != ast.noType 'taken'
+			ir.lets(entry, name: "taken", t: taken)
+			(try entry.params.get(0) otherwise panic("opt: a parameter past the function's")).conv = ast.Convention.convConsumes
+		end 'taken'
+		if lends then entry.result = ast.ResultConv.resultBorrowed
+		return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	end 'giver'
+
+	function named(name String) returns ir.Reg
+		return try registers.copied(name) otherwise panic("opt: a step reads {name}, which none makes")
+	end 'named'
+
+	// make is a new register that the steps name name.
+	function make(mutates self, name String, form ir.RegForm = ir.RegForm.number) returns ir.Reg
+		let r = fn.b.f.newFormReg(form)
+		registers.insert(name.clone(), value: r)
+		return r
+	end 'make'
+
+	function step(mutates self, words StringArray)
+		let first = wordAt(words, at: 1, fallback: "")
+		let second = wordAt(words, at: 2, fallback: "")
+		match wordAt(words, at: 0) 'named'
+			"own" then self.loadsParam(first, word: 0)
+			"param" then self.loadsOther(first, word: stepNumber(words, at: 2))
+			"area" then self.makesArea(first, bytes: stepNumber(words, at: 2), box: fn.b.f.newFrameBoxes(ir.frameBoxesOf(stepNumber(words, at: 2))))
+			"again" then self.makesArea(first, bytes: 24, box: 0)
+			"box" then self.makesBox(first)
+			"drop" then self.dropsBox(first)
+			"number" then _ = self.number(first)
+			"call" then self.calls(first, area: second, t: wordAt(words, at: 3, fallback: "words"), lends: false)
+			"early" then self.callsEarly(first, area: second, number: wordAt(words, at: 3))
+			"turns" then self.callsTurning(first, area: second, from: wordAt(words, at: 3))
+			"lent" then self.calls(first, area: second, t: "tuple", lends: true)
+			"table" then self.callsTable(first, area: second, lends: false)
+			"lenttable" then self.callsTable(first, area: second, lends: true)
+			"value" then self.callsValue(first, area: second)
+			"takes" then self.passes(first)
+			"copy" then self.copies(first, into: second, base: stepNumber(words, at: 3, fallback: "0"), offsets: wordAt(words, at: 4, fallback: "0,8,16"))
+			"load" then self.loads(first, from: second, offset: stepNumber(words, at: 3), form: ir.RegForm.number)
+			"loadplace" then self.loads(first, from: second, offset: stepNumber(words, at: 3), form: ir.RegForm.address)
+			"loadbox" then self.loads(first, from: second, offset: stepNumber(words, at: 3), form: ir.RegForm.managed)
+			"store" then self.stores(first, offset: stepNumber(words, at: 2), src: wordAt(words, at: 3), borrow: false)
+			"borrow" then self.stores(first, offset: stepNumber(words, at: 2), src: wordAt(words, at: 3), borrow: true)
+			"narrow" then self.storesAs(ir.rawScalar(4), into: first, offset: stepNumber(words, at: 2), src: wordAt(words, at: 3), borrow: false)
+			"spot" then self.copiesSpot(words)
+			"local" then self.holdsLocal(first, r: second, edge: wordAt(words, at: 3, fallback: ""))
+			"another" then self.holdsAnother(first, r: second, depth: stepNumber(words, at: 3))
+			"block" then self.goesOnAt(stepNumber(words, at: 1), param: wordAt(words, at: 2, fallback: ""))
+			"to" then self.jumps(stepNumber(words, at: 1), passed: wordAt(words, at: 2, fallback: ""))
+			"if" then self.branches(stepNumber(words, at: 1), ifFalse: stepNumber(words, at: 2))
+			"ret" then self.returns(wordAt(words, at: 1, fallback: ""))
+			default panic("opt: a step named {wordAt(words, at: 0)}")
+		end 'named'
+	end 'step'
+
+	function loadsParam(mutates self, name String, word Count)
+		let r = fn.loadedParam(at, param: word, form: ir.RegForm.address)
+		registers.insert(name.clone(), value: r)
+	end 'loadsParam'
+
+	// loadsOther is loadsParam of a function that is passed two words, its area the second.
+	function loadsOther(mutates self, name String, word Count)
+		fn.b.f.paramCount = 2
+		self.loadsParam(name, word: word)
+	end 'loadsOther'
+
+	function makesArea(mutates self, name String, bytes Count, box Count)
+		let r = self.make(name, form: ir.RegForm.address)
+		fn.b.emit(at, i: ir.newFrameArea(r, bytes: bytes, box: box))
+	end 'makesArea'
+
+	function number(mutates self, name String) returns ir.Reg
+		let r = self.make(name)
+		fn.b.emit(at, i: ir.newConst(r, value: 7))
+		return r
+	end 'number'
+
+	function makesBox(mutates self, name String)
+		let record = self.typeNamed("box")
+		let ty = fn.b.typed(record)
+		let r = self.make(name, form: ir.RegForm.managed)
+		fn.b.emit(at, i: ir.newAlloc(r, bytes: 48, ty: ty, drop: 0))
+	end 'makesBox'
+
+	function dropsBox(mutates self, name String)
+		let record = self.typeNamed("box")
+		let r = self.named(name)
+		let x = fn.b.drop(r, ty: record, shell: true)
+		fn.b.emit(at, i: x)
+	end 'dropsBox'
+
+	function calls(mutates self, result String, area String, t String, lends bool)
+		let given = self.typeNamed(t)
+		let callee = self.giver("fills", result: given, lends: lends)
+		let args = ir.regs1(self.named(area))
+		let r = self.make(result, form: ir.RegForm.address)
+		emitWordCall(fn, block: at, callee: callee, args: args, result: r)
+	end 'calls'
+
+	function callsEarly(mutates self, result String, area String, number String)
+		let given = self.typeNamed("words")
+		let callee = self.giver("fills", result: given)
+		let args = ir.regs2(self.named(area), b: self.named(number))
+		let r = self.make(result, form: ir.RegForm.address)
+		emitWordCall(fn, block: at, callee: callee, args: args, result: r)
+	end 'callsEarly'
+
+	function callsTurning(mutates self, result String, area String, from String)
+		let words = self.typeNamed("words")
+		let callee = self.giver("turned", result: words, taken: words)
+		let args = ir.regs2(self.named(from), b: self.named(area))
+		let r = self.make(result, form: ir.RegForm.address)
+		emitWordCall(fn, block: at, callee: callee, args: args, result: r)
+	end 'callsTurning'
+
+	function callsTable(mutates self, result String, area String, lends bool)
+		let receiver = fn.nothing(at, form: ir.RegForm.managed)
+		let args = ir.regs1(self.named(area))
+		let r = self.make(result, form: ir.RegForm.address)
+		fn.callFirstMethod(at, recv: receiver, args: args, dst: r, lends: lends)
+	end 'callsTable'
+
+	function callsValue(mutates self, result String, area String)
+		let target = fn.nothing(at, form: ir.RegForm.managed)
+		let args = ir.regs1(self.named(area))
+		let r = self.make(result, form: ir.RegForm.address)
+		let sig = ir.signatureAsMade(fn.b.f, holder: target, args: args, dst: r)
+		let x = fn.b.callValueInstr(r, target: target, args: args, sig: sig, owns: table.noArgs)
+		fn.b.emit(at, i: x)
+	end 'callsValue'
+
+	function passes(mutates self, name String)
+		let passed = self.named(name)
+		let taken = self.typeNamed("count" if fn.b.f.formAt(passed) == ir.RegForm.number else "words")
+		var entry = ir.interpEntry(p, name: "takes", convs: ir.convs0())
+		ir.lets(entry, name: "taken", t: taken)
+		let callee = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+		let args = ir.regs1(passed)
+		emitWordCall(fn, block: at, callee: callee, args: args)
+	end 'passes'
+
+	function copies(mutates self, from String, into String, base Count, offsets String)
+		let places = offsets.split(",")
+		for i in 0 upto places.count() 'loads'
+			self.loads("word{i}", from: from, offset: stepNumber(places, at: i), form: ir.RegForm.number)
+		end 'loads'
+		for i in 0 upto places.count() 'stores'
+			self.stores(into, offset: sum(base, b: stepNumber(places, at: i)), src: "word{i}", borrow: false)
+		end 'stores'
+	end 'copies'
+
+	function loads(mutates self, name String, from String, offset Count, form ir.RegForm)
+		let source = self.named(from)
+		let r = self.make(name, form: form)
+		fn.b.emit(at, i: ir.newLoadField(r, obj: source, offset: offset, place: ir.rawForm(form)))
+	end 'loads'
+
+	function stores(mutates self, into String, offset Count, src String, borrow bool)
+		self.storesAs(ir.rawForm(fn.b.f.formAt(self.named(src))), into: into, offset: offset, src: src, borrow: borrow)
+	end 'stores'
+
+	function storesAs(mutates self, place ir.Placed, into String, offset Count, src String, borrow bool)
+		let v = self.named(src)
+		let to = self.named(into)
+		fn.b.emit(at, i: ir.newStoreField(to, offset: offset, src: v, borrow: borrow, place: place))
+	end 'storesAs'
+
+	function copiesSpot(mutates self, words StringArray)
+		let index = stepNumber(words, at: 1)
+		let offset = 0 as Count if index == 0 else 4
+		let bytes = 4 as Count if index == 0 else 1
+		let read = self.spotPlace("spots", index: index, bytes: bytes, around: wordAt(words, at: 5))
+		let stored = self.spotPlace(wordAt(words, at: 7, fallback: "spots"), index: sum(index, b: stepNumber(words, at: 8, fallback: "0")), bytes: bytes, around: wordAt(words, at: 6))
+		let from = self.named(wordAt(words, at: 2))
+		let v = self.make("spot")
+		fn.b.emit(at, i: ir.newLoadField(v, obj: from, offset: offset, place: read))
+		self.storesAs(stored, into: wordAt(words, at: 3), offset: sum(stepNumber(words, at: 4), b: offset), src: "spot", borrow: false)
+	end 'copiesSpot'
+
+	function spotPlace(mutates self, owner String, index Count, bytes Count, around String) returns ir.Placed
+		if around == "raw" then return ir.placedAt(ir.rawPlace, access: ir.scalarAccess(bytes, signed: false))
+		let isPart = around == "-"
+		let outer = ast.noType if isPart else self.typeNamed(around)
+		let inner = self.typeNamed(owner)
+		let place = ir.StoragePlace.make(ir.StoragePlaceKind.part if isPart else ir.StoragePlaceKind.nested, owner: inner, holding: ast.HoldingKind.word, index: index, around: outer)
+		return ir.placedAt(fn.b.placeNumber(place), access: ir.scalarAccess(bytes, signed: false))
+	end 'spotPlace'
+
+	function declares(mutates self, name String, depth Count) returns Count
+		let binding = ir.declaredLocal(fn.b.f, name: name, slot: ir.noBinding)
+		(try fn.b.f.debug.get(binding) otherwise panic("opt: a local past the debug list")).depth = depth
+		return binding
+	end 'declares'
+
+	function holdsAnother(mutates self, name String, r String, depth Count)
+		let held = self.named(r)
+		let binding = self.declares(name, depth: depth)
+		ir.holdIn(fn.b.f, binding: binding, r: held, block: ir.blockIndex(at), offset: fn.b.sizeOf(at))
+	end 'holdsAnother'
+
+	function holdsLocal(mutates self, name String, r String, edge String)
+		let held = self.named(r)
+		if not locals.has(name) 'declared'
+			let declared = self.declares(name, depth: 0)
+			locals.insert(name.clone(), value: declared)
+		end 'declared'
+		let binding = try locals.copied(name) otherwise panic("opt: no local {name}")
+		var entry = ir.DebugEntry.value(binding, reg: held, block: ir.blockIndex(at), offset: fn.b.sizeOf(at))
+		if edge != "" then entry.edge = 0 if edge == "dropped" else try Count.fromString(edge) otherwise panic("opt: no edge {edge}")
+		let listed = fn.b.f.debug.count()
+		ir.pushDebug(fn.b.f, entry: entry)
+		if edge == "dropped" then (try fn.b.f.debug.get(listed) otherwise panic("opt: a local without its value")).edge = ir.noAnchor
+	end 'holdsLocal'
+
+	// reaches is the block n, made with those before it.
+	function reaches(mutates self, n Count) returns ir.BlockID
+		while blocks <= n 'made'
+			_ = fn.block()
+			blocks = table.successor(blocks)
+		end 'made'
+		return ir.blockOf(n)
+	end 'reaches'
+
+	function goesOnAt(mutates self, n Count, param String)
+		at = self.reaches(n)
+		if param == "" then return
+		let r = fn.addressParam(at)
+		registers.insert(param.clone(), value: r)
+	end 'goesOnAt'
+
+	function jumps(mutates self, to Count, passed String)
+		let target = self.reaches(to)
+		let args = ir.RegList.create(0) if passed == "" else ir.regs1(self.named(passed))
+		fn.jumpTo(at, target: target, args: args)
+	end 'jumps'
+
+	function branches(mutates self, ifTrue Count, ifFalse Count)
+		let cond = self.number("cond")
+		let left = self.reaches(ifTrue)
+		let right = self.reaches(ifFalse)
+		fn.b.terminate(at, t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
+	end 'branches'
+
+	function returns(mutates self, name String)
+		if name == "" then self.loadsParam("", word: 0)
+		let r = self.named(name)
+		fn.b.terminate(at, t: ir.newRet(r))
+	end 'returns'
+
+	// handOver runs the pass on f, and is whether it found a call to change.
+	function handOver(mutates self, mutates f ir.IrFunction) returns bool
+		let ms = ast.lendProject(p)
+		var pass = HandOver.new()
+		let any = pass.find(f, p: p, ms: ms)
+		if any then pass.give(f, p: p, ms: ms)
+		ast.giveBack(p, ms: ms)
+		return any
+	end 'handOver'
+
+	function holds(f ir.IrFunction, label String)
+		ir.expectVerified(label, p: p, f: f, optimized: false)
+		expectBroken(p, f: f, label: label, want: ast.StringList.create(0))
+	end 'holds'
+end 'HandedTrial'
+
+// wordAt is the word at a place of a step, or fallback where it has none there.
+function wordAt(words StringArray, at Count, fallback String = "?") returns String
+	if at < words.count() then return words.get(at).clone()
+	if fallback == "?" then panic("opt: the step {words.joined(separator: " ")} has no word {at}")
+	return fallback.clone()
+end 'wordAt'
+
+// stepNumber is wordAt of a number.
+function stepNumber(words StringArray, at Count, fallback String = "?") returns Count
+	return try Count.fromString(wordAt(words, at: at, fallback: fallback)) otherwise panic("opt: the step {words.joined(separator: " ")} has no number {at}")
+end 'stepNumber'
+
+function wideTuple(mutates p ast.Project) returns ast.TypeID
+	var shared = ast.lendProject(p)
+	let tuple = ast.tupleType(shared.types, reads: p.types, elems: ast.TypeIDList.filled(tupleOffsets.split(",").count(), value: p.builtins.countTy))
+	ast.giveBack(p, ms: shared)
+	return tuple
+end 'wideTuple'
+
+// leftText is what the instructions of f say of its calls and its fields, and what the debug info says of its locals.
+function leftText(f ir.IrFunction) returns String
+	var said = ast.StringList.create(0)
+	for b in 0 upto f.blocks.count() 'blocks'
+		let first = f.blockAt(b).first
+		for k in first upto f.blockAt(b).endAt 'instrs'
+			sayLocals(f, b: b, offset: k - first, said: said)
+			let x = f.instrAt(k)
+			if let last = try lastArgument(x) 'call'
+				said.push("call({givenText(f, r: f.argAt(last))})")
+			end 'call'
+			if x.op == ir.Opcode.opLoadField then said.push("field")
+			if x.op == ir.Opcode.opStoreField then said.push("set{ir.storeFieldOffset(x)}")
+		end 'instrs'
+		sayLocals(f, b: b, offset: try f.blockAt(b).endAt - first otherwise panic("opt: a block that ends before it starts"), said: said)
+	end 'blocks'
+	return said.joined(separator: " ")
+end 'leftText'
+
+function sayLocals(f ir.IrFunction, b Count, offset Count, mutates said ast.StringList)
+	for entry in f.debug 'entries'
+		if not entry.changesBinding() or entry.block != b or entry.offset != offset then continue 'entries'
+		let edge = "" if entry.edge == ir.noAnchor else "~{entry.edge}"
+		said.push("{f.debugAt(entry.binding).name}{edge}={givenText(f, r: entry.reg) if entry.holdsRegister() else "?"}")
+	end 'entries'
+end 'sayLocals'
+
+// givenText is what the address r is one of, by what makes it.
+function givenText(f ir.IrFunction, r ir.Reg) returns String
+	for x in f.instrs 'makers'
+		if x.dst != r then continue 'makers'
+		if x.op == ir.Opcode.opFrameArea then return "area"
+		if x.op == ir.Opcode.opLoadParam then return "own"
+		if x.op == ir.Opcode.opAlloc then return "box"
+		if x.op == ir.Opcode.opFieldAddr then return "{givenText(f, r: ir.fieldAddrObj(x))}+{ir.fieldAddrOffset(x)}{"" if x.place() == ir.rawPlace else " of a type"}"
+	end 'makers'
+	return "word"
+end 'givenText'
+
+let keptWhole = "call(area) field field field set0 set8 set16"
+
+let keptSpots = "call(area) field set0 field set4"
+
+test 'a call whose result is returned is given the area of the function itself, by each form of call'
+	for form in ["call", "table", "value"] 'forms'
+		expectHanded("a result returned, {form}", steps: "area a 24; {form} v a; own o; copy v o; ret o", want: "call(own)")
+		expectHanded("a local returned, {form}", steps: "area a 24; own o; {form} v a; copy a o; ret o", want: "call(own)")
+	end 'forms'
+end 'a call whose result is returned is given the area of the function itself, by each form of call'
+
+test 'a call for a field is given the address of the field, as a part of raw memory, and a place that it writes whole by its own, but for a box'
+	expectHanded("the own area", result: "holder", steps: "own o; number n; area a 24; call v a; copy v o 8; store o 0 n; ret o", want: "call(own+8) set0")
+	expectHanded("a new area", steps: "area d 32; area a 24; call v a; copy v d 8; number n; store d 0 n; takes d; ret", want: "call(area+8) set0 call(area)")
+	expectHanded("a new box", steps: "box d; number n; store d 40 n; area a 24; call v a; copy v d 16; drop d; ret", want: "set40 call(box+16)")
+	expectHanded("the whole of an area", steps: "area d 24; area a 24; call v a; copy v d; takes d; ret", want: "call(area) call(area)")
+	expectHanded("the start of the own area", result: "holder", steps: "own o; area a 24; call v a; copy v o; ret o", want: "call(own+0)")
+	expectHanded("the start of a box", steps: "box d; area a 24; call v a; copy v d; drop d; ret", want: "call(box+0)")
+	expectHanded("two fields", steps: "area d 48; area a 24; call v a; area b 24; call w b; copy v d; copy w d 24; takes d; ret", want: "call(area+0) call(area+24) call(area)")
+	expectHanded("two returns", steps: "area a 24; call v a; if 1 2; block 1; own o; copy v o; ret o; block 2; area b 24; call w b; own q; copy w q; ret q", want: "call(own) call(own)")
+	expectHanded("two fields of an area read behind both calls", result: "double", steps: "area a 24; call v a; area b 24; call w b; own o; copy v o; copy w o 24; ret o", want: "call(own+0) call(own+24)")
+	expectHanded("the words of a tuple, for fields of their own", steps: "area d 104; area a 96; call v a tuple; copy v d 8 {tupleOffsets}; takes d; ret", want: "call(area+8) call(area)")
+end 'a call for a field is given the address of the field, as a part of raw memory, and a place that it writes whole by its own, but for a box'
+
+test 'a value with padding is written where one of its type is kept, whole or in a record around it'
+	expectHanded("a whole spots", result: "spots", steps: "own o; area a 8; call v a spots; spot 0 v o 0 - -; spot 1 v o 0 - -; ret o", want: "call(own)")
+	expectHanded("a spots in a keeper", result: "keeper", steps: "own o; area a 8; call v a spots; spot 0 v o 8 - keeper; spot 1 v o 8 - keeper; ret o", want: "call(own+8)")
+end 'a value with padding is written where one of its type is kept, whole or in a record around it'
+
+test 'R1: a result that is lent, which its call may leave unwritten or write borrows to, stays a copy'
+	var kept = ast.StringList from ["call(area)"]
+	for _ in tupleOffsets.split(",") 'loads'
+		kept.push("field")
+	end 'loads'
+	for offset in tupleOffsets.split(",") 'stores'
+		kept.push("set{offset}")
+	end 'stores'
+	for form in ["lent", "lenttable"] 'forms'
+		expectHanded("a result that is {form}", result: "tuple", steps: "own o; area a 96; {form} v a; copy v o 0 {tupleOffsets}; ret o", want: kept.joined(separator: " "))
+	end 'forms'
+end 'R1: a result that is lent, which its call may leave unwritten or write borrows to, stays a copy'
+
+test 'R1: an area that is no result of its call, or that something else names or reads, stays'
+	expectHanded("the last argument of a call that gives no value in place", steps: "area a 24; takes a; own o; copy a o; ret o", want: keptWhole)
+	expectHanded("an argument before the last", keepsRules: false, steps: "area a 24; number n; early v a n; own o; copy a o; ret o", want: "call(word) field field field set0 set8 set16")
+	for form in ["table", "value"] 'given'
+		expectHanded("an area that holds an argument, {form}", steps: "area a 24; number n; store a 0 n; {form} v a; own o; copy a o; ret o", want: "set0 {keptWhole}")
+	end 'given'
+	expectHanded("an area that a second call is given", steps: "area a 24; call v a; takes a; own o; copy a o; ret o", want: "call(area) {keptWhole}")
+	expectHanded("an area with two names", steps: "area a 24; call v a; again b; takes b; own o; copy a o; ret o", want: "call(area) {keptWhole}")
+	expectHanded("an area that nothing reads", steps: "area a 24; call v a; ret", want: "call(area)")
+	expectHanded("a result passed on", steps: "area a 24; call v a; to 1 v; block 1 p; own o; copy p o; ret o", want: keptWhole)
+end 'R1: an area that is no result of its call, or that something else names or reads, stays'
+
+test 'R2: a word that is read twice, copied to two places, borrowed, no scalar, moved in another width or read ahead of the call stays with the others'
+	expectHanded("a word read twice", steps: "own o; area a 24; call v a; load w v 0; store o 0 w; copy v o 0 8,16; takes w; ret o", want: "call(area) field set0 field field set8 set16 call(word)")
+	expectHanded("a word read before it is stored", steps: "own o; area a 24; call v a; load w v 0; takes w; store o 0 w; copy v o 0 8,16; ret o", want: "call(area) field call(word) set0 field field set8 set16")
+	expectHanded("two destinations", steps: "area d 24; area e 24; area a 24; call v a; copy v d 0 0,8; copy v e 0 16; takes d; takes e; ret", want: "call(area) field field set0 set8 field set16 call(area) call(area)")
+	expectHanded("a borrow stored", steps: "own o; area a 24; call v a; load w v 0; borrow o 0 w; copy v o 0 8,16; ret o", want: "call(area) field set0 field field set8 set16")
+	expectHanded("a word that owns something", keepsRules: false, steps: "box d; area a 24; call v a; loadbox w v 0; store d 16 w; copy v d 16 8,16; ret", want: "call(area) field set16 field field set24 set32")
+	expectHanded("a word stored in fewer bytes", steps: "own o; area a 24; call v a; load w v 0; narrow o 0 w; copy v o 0 8,16; ret o", want: "call(area) field set0 field field set8 set16")
+	expectHanded("a load ahead of the call", steps: "area a 24; to 1; block 1; load w a 0; call v a; area d 24; store d 0 w; takes d; if 1 2; block 2; ret", want: "field call(area) set0 call(area)")
+	expectHanded("one word of three ahead of the call", steps: "own o; area a 24; to 1; block 1; load w a 0; call v a; if 1 2; block 2; store o 0 w; copy a o 0 8,16; ret o", want: "field call(area) set0 field field set8 set16")
+end 'R2: a word that is read twice, copied to two places, borrowed, no scalar, moved in another width or read ahead of the call stays with the others'
+
+test 'R3: words of which some are left out, or lie in another order, stay a copy'
+	expectHanded("a place with no room for the third word", steps: "area d 16; area a 24; call v a; copy v d 0 0,8; takes d; ret", want: "call(area) field field set0 set8 call(area)")
+	expectHanded("another field where the third word would lie", steps: "area d 24; area a 24; call v a; copy v d 0 0,8; number n; store d 16 n; takes d; ret", want: "call(area) field field set0 set8 set16 call(area)")
+	expectHanded("a word copied in place of another", steps: "own o; area a 24; call v a; copy v o 0 0,8; copy v o 0 8; ret o", want: "call(area) field field set0 set8 field set8")
+	expectHanded("two words exchanged", steps: "own o; area a 24; call v a; load w v 0; load x v 8; store o 0 x; store o 8 w; copy v o 0 16; ret o", want: "call(area) field field set0 set8 field set16")
+end 'R3: words of which some are left out, or lie in another order, stay a copy'
+
+test 'R3: a value with padding stays a copy where the place keeps none of its type, or the loads and stores do not say so'
+	expectHanded("a place of another type of as many bytes", steps: "area d 8; area a 8; call v a spots; spot 0 v d 0 - -; spot 1 v d 0 - - close; takes d; ret", want: "{keptSpots} call(area)")
+	expectHanded("loads of two types", steps: "area d 16; area a 16; call v a two; spot 0 v d 0 two two; spot 1 v d 0 - two; takes d; ret", want: "{keptSpots} call(area)")
+	expectHanded("an area larger than the type", steps: "area d 16; area a 16; call v a pair; spot 0 v d 0 - -; spot 1 v d 0 - -; takes d; ret", want: "{keptSpots} call(area)")
+	expectHanded("loads of raw memory for a typed place", steps: "area d 8; area a 8; call v a spots; spot 0 v d 0 raw -; spot 1 v d 0 raw -; takes d; ret", want: "{keptSpots} call(area)")
+	expectHanded("loads of a typed place for raw memory", steps: "area d 8; area a 8; call v a spots; spot 0 v d 0 - raw; spot 1 v d 0 - raw; takes d; ret", want: "{keptSpots} call(area)")
+	expectHanded("a place that keeps no value of the type", steps: "area d 12; area a 12; call v a left; spot 0 v d 0 left right; spot 1 v d 0 left right; takes d; ret", want: "{keptSpots} call(area)")
+	expectHanded("a place said to be of two types", steps: "area d 12; area a 8; call v a spots; spot 0 v d 0 - right; spot 1 v d 0 - left; takes d; ret", want: "{keptSpots} call(area)")
+	expectHanded("a store that names another part", result: "spots", keepsRules: false, steps: "own o; area a 8; call v a spots; spot 0 v o 0 - - spots 1; ret o", want: "call(area) field set0")
+end 'R3: a value with padding stays a copy where the place keeps none of its type, or the loads and stores do not say so'
+
+test 'R4: a place that is made behind the call, or a copy that a join, a loop or a branch parts from it, keeps the copy'
+	expectHanded("a place made behind the call", steps: "area a 24; call v a; area d 24; copy v d; takes d; ret", want: "{keptWhole} call(area)")
+	expectHanded("a copy behind a join", steps: "own o; area a 24; call v a; if 1 2; block 1; to 3; block 2; to 3; block 3; copy v o; ret o", want: keptWhole)
+	expectHanded("a join between the place and the call, stored to on one side", steps: "area d 24; if 1 2; block 1; number n; store d 8 n; to 3; block 2; to 3; block 3; area a 24; call v a; copy v d; takes d; ret", want: "set8 {keptWhole} call(area)")
+	expectHanded("a copy in a loop behind the call", steps: "own o; area a 24; call v a; to 1; block 1; copy v o; if 1 2; block 2; ret o", want: keptWhole)
+	expectHanded("a copy on two ways", steps: "own o; area a 24; call v a; load w v 0; load x v 8; load y v 16; if 1 2; block 1; store o 0 w; store o 8 x; ret o; block 2; store o 16 y; ret o", want: keptWhole)
+end 'R4: a place that is made behind the call, or a copy that a join, a loop or a branch parts from it, keeps the copy'
+
+test 'R5: a place that is stored to before the call, or between it and the copy, in a byte that the call is to write, keeps the copy'
+	expectHanded("a box stored to before", steps: "box d; number n; store d 24 n; area a 24; call v a; copy v d 16; drop d; ret", want: "set24 call(area) field field field set16 set24 set32")
+	expectHanded("the own area stored to between", steps: "own o; area a 24; call v a; number n; store o 8 n; copy v o; ret o", want: "call(area) set8 field field field set0 set8 set16")
+	expectHanded("the own area stored to on one of two ways far before the call", steps: "own o; if 1 2; block 1; number n; store o 8 n; to 3; block 2; to 3; block 3; if 4 5; block 4; area a 24; call v a; copy v o; ret o; block 5; ret o", want: "set8 {keptWhole}")
+	expectHanded("the own area stored to behind the call, in a loop", steps: "own o; to 1; block 1; area a 24; call v a; if 2 3; block 2; copy v o; ret o; block 3; number n; store o 8 n; to 1", want: "{keptWhole} set8")
+	expectHanded("the own area stored to on one of two ways to the call", steps: "own o; if 1 2; block 1; number n; store o 8 n; to 3; block 2; to 3; block 3; area a 24; call v a; if 4 5; block 4; copy v o; ret o; block 5; ret o", want: "set8 {keptWhole}")
+	expectHanded("a store in the block of the call", steps: "own o; number n; store o 8 n; area a 24; call v a; if 1 2; block 1; copy v o; ret o; block 2; ret o", want: "set8 {keptWhole}")
+	expectHanded("a store in a block before", steps: "own o; number n; store o 8 n; to 1; block 1; area a 24; call v a; if 2 3; block 2; copy v o; ret o; block 3; ret o", want: "set8 {keptWhole}")
+end 'R5: a place that is stored to before the call, or between it and the copy, in a byte that the call is to write, keeps the copy'
+
+test 'R5: the own area is given to a call where each store that ran before wrote other bytes, which a return beside the copy gives as it did'
+	expectHanded("a store before", result: "holder", steps: "own o; number n; store o 0 n; area a 24; call v a; copy v o 8; ret o", want: "set0 call(own+8)")
+	expectHanded("a store before, and a return with no copy", result: "holder", steps: "own o; number n; store o 0 n; area a 24; call v a; if 1 2; block 1; copy v o 8; ret o; block 2; ret o", want: "set0 call(own+8)")
+	expectHanded("a store in a block before", result: "holder", steps: "own o; number n; store o 0 n; to 1; block 1; area a 24; call v a; copy v o 8; ret o", want: "set0 call(own+8)")
+	expectHanded("two calls, each copied at once", result: "double", steps: "own o; {heldWhole}; copy v o; area b 24; call w b; copy w o 24; ret o", want: "call(own+0) held=own call(own+24)")
+end 'R5: the own area is given to a call where each store that ran before wrote other bytes, which a return beside the copy gives as it did'
+
+test 'R5: a place that is named before the copy, as an argument, as a stored value, on an edge or by a second area, keeps the copy'
+	expectHanded("a place that a call is given before", steps: "area d 24; takes d; area a 24; call v a; copy v d; ret", want: "call(area) {keptWhole}")
+	expectHanded("a place whose words the call itself consumes", steps: "area d 24; area a 24; turns v a d; copy v d; takes d; ret", want: "{keptWhole} call(area)")
+	expectHanded("the own area, whose words the call itself consumes", steps: "own o; area a 24; turns v a o; copy v o; ret o", want: keptWhole)
+	expectHanded("a place beside the one whose words the call consumes", steps: "area e 24; area d 24; area a 24; turns v a e; copy v d; takes d; ret", want: "call(area) call(area)")
+	expectHanded("a place whose address is stored", steps: "area d 24; area e 24; store e 0 d; area a 24; call v a; copy v d; takes e; ret", want: "set0 {keptWhole} call(area)")
+	expectHanded("a place whose address is stored in itself", steps: "area d 32; store d 0 d; area a 24; call v a; copy v d 8; takes d; ret", want: "set0 call(area) field field field set8 set16 set24 call(area)")
+	expectHanded("a place that an edge passes on", steps: "area d 24; to 1 d; block 1 p; takes p; area a 24; call v a; copy v d; ret", want: "call(word) {keptWhole}")
+	expectHanded("a place with a second name", steps: "area d 24; again e; takes e; area a 24; call v a; copy v d; ret", want: "call(area) {keptWhole}")
+end 'R5: a place that is named before the copy, as an argument, as a stored value, on an edge or by a second area, keeps the copy'
+
+test 'R5: the own area is no place for a function that reads it, or gives its address away'
+	expectHanded("the own area read", steps: "own o; area a 24; call v a; copy v o; load w o 0; takes w; ret o", want: "{keptWhole} field call(word)")
+	expectHanded("the own area given to a call", steps: "own o; takes o; area a 24; call v a; copy v o; ret o", want: "call(own) {keptWhole}")
+	expectHanded("the own area passed on", steps: "own o; area a 24; call v a; copy v o; to 1 o; block 1 p; ret p", want: keptWhole)
+end 'R5: the own area is no place for a function that reads it, or gives its address away'
+
+test 'R5: of two calls that stand on one way, one is given the place that either may be for'
+	expectHanded("the first of the two", steps: "area a 24; call v a; area b 24; call w b; if 1 2; block 1; own o; copy v o; ret o; block 2; own q; copy w q; ret q", want: "call(own) {keptWhole}")
+	expectHanded("a call further on the way of the first", steps: "area a 24; call v a; if 1 2; block 1; area b 24; call w b; if 3 4; block 3; own o; copy v o; ret o; block 4; own q; copy w q; ret q; block 2; ret", want: "call(own) {keptWhole}")
+	expectHanded("two calls for one area", steps: "area d 24; area a 24; call v a; if 1 2; block 1; copy v d; takes d; ret; block 2; area b 24; call w b; copy w d; takes d; ret", want: "call(area) call(area) {keptWhole} call(area)")
+end 'R5: of two calls that stand on one way, one is given the place that either may be for'
+
+test 'R6: an address read from memory, a parameter of a block, another one of the function and the area of a lent result are no place'
+	expectHanded("an address read from memory", steps: "own o; loadplace d o 0; area a 24; call v a; copy v d; ret d", want: "field {keptWhole}")
+	expectHanded("a block's parameter", steps: "area d 24; to 1 d; block 1 p; area a 24; call v a; copy v p; ret", want: keptWhole)
+	expectHanded("another parameter", keepsRules: false, steps: "param d 0; area a 24; call v a; copy v d; ret d", want: keptWhole)
+	var lends = HandedTrial.of("words", steps: "own o; area a 24; call v a; copy v o; ret o")
+	lends.fn.b.f.lendsResult = true
+	var f = lends.fn.b.clone().finish()
+	_ = lends.handOver(f)
+	table.assertEqStr(leftText(f), expected: keptWhole, label: "the area of a lent result")
+end 'R6: an address read from memory, a parameter of a block, another one of the function and the area of a lent result are no place'
+
+let heldWhole = "area a 24; call v a; local held v"
+
+test 'a local that lay in the area of a call lies in the place, and a word of the copy and what the area held before the call nowhere'
+	expectHanded("the whole own area", steps: "own o; {heldWhole}; copy v o; ret o", want: "call(own) held=own")
+	expectHanded("the address of the area, for a part of a place", result: "holder", steps: "own o; area a 24; call v a; local held a; copy v o 8; ret o", want: "call(own+8) held=own+8")
+	expectHanded("a place read behind the call", result: "holder", steps: "{heldWhole}; own o; copy v o; ret o", want: "call(own+0) held=own")
+	expectHanded("a word of the copy", steps: "own o; area a 24; call v a; load w v 0; local word w; store o 0 w; copy v o 0 8,16; ret o", want: "call(own) word=?")
+	expectHanded("an area before the call", steps: "own o; area a 24; local early a; call v a; copy v o; ret o", want: "early=? call(own)")
+	expectHanded("a call that stays", steps: "area a 24; local held a; takes a; ret", want: "held=area call(area)")
+end 'a local that lay in the area of a call lies in the place, and a word of the copy and what the area held before the call nowhere'
+
+test 'a local in a place has its value up to where something else may change it, on each way from the call, and no further'
+	expectHanded("a store to the place", steps: "own o; {heldWhole}; copy v o; number n; store o 8 n; ret o", want: "call(own) held=own held=? set8")
+	expectHanded("a store beside it", result: "holder", steps: "own o; area a 24; call v a; local held v; copy v o 8; number n; store o 0 n; ret o", want: "call(own+8) held=own+8 set0")
+	expectHanded("another call given the place", steps: "{heldWhole}; if 1 2; block 1; own o; copy v o; ret o; block 2; area b 24; call w b; local next w; own q; copy w q; ret q", want: "call(own) held=own held=? call(own) next=own")
+	expectHanded("a read of the place, and a name", steps: "area d 24; {heldWhole}; copy v d; load w d 0; takes w; takes d; takes d; ret", want: "call(area) held=area field call(word) held=? call(area) call(area)")
+	expectHanded("a name that a jump passes on", steps: "area d 24; {heldWhole}; copy v d; to 1 d; block 1 p; takes p; ret", want: "call(area) held=area held=? call(word)")
+	expectHanded("a name on one of two ways", steps: "area d 24; {heldWhole}; copy v d; if 1 2; block 1; takes d; to 3; block 2; to 3; block 3; local again v; ret", want: "call(area) held=area held=? call(area) again=?")
+	expectHanded("a local that holds something else by then", steps: "area d 24; {heldWhole}; copy v d; number n; local held n; takes d; ret", want: "call(area) held=area held=word call(area)")
+end 'a local in a place has its value up to where something else may change it, on each way from the call, and no further'
+
+// expectLent holds the locals of the function that the steps build whose address the debugger may make again, once the pass ran, to want.
+function expectLent(label String, steps String, want String)
+	var trial = HandedTrial.of("holder", steps: steps)
+	var f = trial.fn.b.clone().finish()
+	_ = trial.handOver(f)
+	var lent = ast.StringList.create(0)
+	for entry in f.debug 'locals'
+		if entry.lentForScope then lent.push(entry.name.clone())
+	end 'locals'
+	table.assertEqStr(lent.joined(separator: " "), expected: want, label: label)
+end 'expectLent'
+
+test 'the address of a local that only lies in places may be made again, but for one that another local of its name in scope would be taken for'
+	let held = "own o; area a 24; call v a; local held v; copy v o 8"
+	expectLent("a later field", steps: "{held}; ret o", want: "held")
+	expectLent("a local that holds something else too", steps: "{held}; number n; local held n; ret o", want: "")
+	expectLent("a local that lies in no place", steps: "{held}; area b 24; local other b; takes b; ret o", want: "held")
+	expectLent("one of its name in a scope inside", steps: "{held}; number n; another held n 1; ret o", want: "")
+	expectLent("one of its name in a scope beside", steps: "{held}; number n; another held n 0; ret o", want: "held")
+end 'the address of a local that only lies in places may be made again, but for one that another local of its name in scope would be taken for'
+
+test 'a local that gets its value on an edge has it in the place where no other edge enters the block, and one of two ways its end behind both'
+	expectHanded("an edge alone", steps: "area d 24; area a 24; call v a; copy v d; to 1; local held v 0; block 1; takes d; ret", want: "call(area) held~0=area held=? call(area)")
+	expectHanded("an edge of two", steps: "area d 24; area a 24; call v a; copy v d; if 1 2; block 1; to 3; local held v 0; block 2; to 3; local held v 0; block 3; takes d; ret", want: "call(area) held~0=? held~0=? held=? call(area)")
+	expectHanded("an edge that a pass dropped", steps: "area d 24; area a 24; call v a; copy v d; local held v dropped; takes d; ret", want: "call(area) held=area held=? call(area)")
+	expectHanded("a value on each of two ways", steps: "area d 24; area a 24; call v a; copy v d; if 1 2; block 1; local held v; to 3; block 2; local held v; to 3; block 3; takes d; ret", want: "call(area) held=area held=area held=? call(area)")
+end 'a local that gets its value on an edge has it in the place where no other edge enters the block, and one of two ways its end behind both'
+
+// HandedCalls is how many calls a function that holds the pass to linear growth has.
+typealias HandedCalls = int(0 to 1000)
+
+// handingWork is how many marks the pass makes and reads, and how many uses of areas it looks at, of the function that the steps build, of
+// which it gives calls calls their places.
+function handingWork(steps String, calls HandedCalls) returns Count
+	var trial = HandedTrial.of("words", steps: steps)
+	var f = trial.fn.b.clone().finish()
+	let ms = ast.lendProject(trial.p)
+	var pass = HandOver.new()
+	if not pass.find(f, p: trial.p, ms: ms) then panic("opt: no call is found")
+	var given = 0 as Count
+	for found in pass.handed 'handed'
+		if found.stands then given = table.successor(given)
+	end 'handed'
+	if given != calls as Count then panic("opt: {given} calls of {calls} are given their places")
+	pass.give(f, p: trial.p, ms: ms)
+	ast.giveBack(trial.p, ms: ms)
+	return sum(pass.marks.looks, b: pass.usesSeen)
+end 'handingWork'
+
+// StepsOfNumber makes the steps of one number: of a part of a function, or of how many parts it has.
+typealias StepsOfNumber = function(HandedCalls) returns String
+
+// stepsOf joins, for each number below n, the steps that made makes of it.
+function stepsOf(n HandedCalls, made StepsOfNumber) returns String
+	var steps = ast.StringList.create(0)
+	for i in 0 upto n 'steps'
+		steps.push(made(i))
+	end 'steps'
+	return steps.joined(separator: "; ")
+end 'stepsOf'
+
+// expectSteady holds the work of the function that shaped makes of a number of calls to grow as that does.
+function expectSteady(label String, shaped StepsOfNumber)
+	let calls = 40 as HandedCalls
+	let small = handingWork(shaped(calls), calls: calls)
+	let large = handingWork(shaped(calls * 4), calls: calls * 4)
+	// A call reads and makes each mark of its 24 bytes a few times.
+	if small > calls * 24 * 12 then panic("{label}: {small} marks for {calls} calls")
+	if large / maxStepGrowth > small then panic("{label}: {small} marks for {calls} calls, and {large} for four times as many")
+end 'expectSteady'
+
+// callsInTurn are the steps of a function of n calls, each of them in the steps that part makes of its number.
+function callsInTurn(n HandedCalls, part StepsOfNumber, before String = "number start") returns String
+	return "{before}; {stepsOf(n, made: part)}; ret"
+end 'callsInTurn'
+
+function partsOfOneResult(n HandedCalls) returns String
+	let calls = stepsOf(n, made: function(i) gives "area a 24; call v{i} a; local held{i} v{i}")
+	let copies = stepsOf(n, made: function(i) gives "copy v{i} o {i * 24}")
+	return "{calls}; own o; {copies}; ret o"
+end 'partsOfOneResult'
+
+function callsOfOneArea(n HandedCalls) returns String
+	let reads = stepsOf(n, made: function(_) gives "load w s 0")
+	let calls = stepsOf(n, made: function(_) gives "call u s; area d 24; area a 24; call v a; copy v d")
+	return "area s 24; {reads}; {calls}; ret"
+end 'callsOfOneArea'
+
+test 'the work for the calls of a function grows as their number, however many share a destination, a way or a chain of branches'
+	expectSteady("a return behind each of many branches", shaped: function(n) gives callsInTurn(n, part: function(i) gives "if {i * 2 + 1} {i * 2 + 2}; block {i * 2 + 1}; area a 24; call v a; local held v; own o; copy v o; ret o; block {i * 2 + 2}"))
+	expectSteady("many parts of one result", shaped: partsOfOneResult)
+	expectSteady("many parts of one area, each stored at once", shaped: function(n) gives callsInTurn(n, part: function(i) gives "area a 24; call v a; local held{i} v; copy v d {i * 24}", before: "area d {n * 24}"))
+	expectSteady("many parts of one result, each stored at once", shaped: function(n) gives callsInTurn(n, part: function(i) gives "area a 24; call v a; local held{i} v; copy v o {i * 24}", before: "own o"))
+	expectSteady("one area read and given to a call over and over", shaped: callsOfOneArea)
+	expectSteady("many boxes", shaped: function(n) gives callsInTurn(n, part: function(i) gives "box d; area a 24; call v a; local held{i} v; copy v d 16"))
+end 'the work for the calls of a function grows as their number, however many share a destination, a way or a chain of branches'

@@ -3980,3 +3980,34 @@ arm64-macos, the best of 3, a load of 45 to 53:
 
 None of the 63 loops that the results above were surveyed by changes, nor any function of the compiler, as none has 17 such stores. The
 self compile takes 274.7 thousand million instructions against 274.8, and a function of 1,000 such loops 15.59 against 15.48.
+
+### Result — 2027-01-01, a call writes its result into the place it is for (#1252)
+
+A call wrote a result held in place into an area of its caller's frame, and the caller copied it to where it belonged: its own caller's area (`return f()`) or a field of a record it was making (`Holder{block: f()}`). A chain of functions that each return the next one's result copied the value once in each. The call is now given the address of the place itself (`opt/handed`).
+
+x64-linux, a cloud machine of 4 cores that did other work too, the best of 5 runs by turns with the base. Every callee stays out of line. The change in the time of the whole program, by the words of the record:
+
+| program | 8 words | 16 words | 32 words |
+|---|---:|---:|---:|
+| 1 return of a call's result | −45% | −42% | −17% |
+| 2 returns, one in the other | −49% | −48% | −43% |
+| 4 returns | −60% | −63% | −66% |
+| 8 returns | −61% | −72% | −76% |
+| an array filled with heap records that hold the result | −8% | | −10% |
+| an array filled with records held in place that hold it | −11% | | −13% |
+| a heap record with two calls and a third field that throws at times | −16% | | −18% |
+| the same held in place | −27% | | −43% |
+
+Chains of records of 1, 2 and 4 words gain 24% to 52%.
+
+**What it does not touch.** Ten programs whose callees are copied into their callers compile to the same bytes as before. In that run their times still differed by up to 13%, so no smaller difference of a row above or below is a finding by itself. An assignment that the call may read (`p = f(p)`) and a conditional keep their copies: within 1.2% in 21 runs.
+
+**The one loser found.** An array filled with records held in place round a record of one word: +2.4% in 21 runs, and +2.8% on an earlier state of the change. A heap record round records of one word was 0.3% to 9% slower in that earlier state, in eleven variants of the program, and is 5% faster now. On a Ryzen 7 5800X under Windows the earlier state was not slower in three of the variants. The slower code has fewer instructions, and the cause is not known. A call across a 32-byte boundary was tried as the cause and was not it.
+
+**Registers.** No loop that compiled is refused (`E5001`). In ten kinds of loops that compute n words from 1 to 5 records, the greatest n that x64 compiles is the same as before in each. The place lies in memory already, and the words of the copy no longer wait in registers.
+
+**The compiler.** Its own build takes as many instructions as before (+0.2%, inside the spread of the runs) and as much memory, and its executable is 0.3% smaller. The search of a function costs its size: 16,000 such calls in one take at most 127 ms.
+
+**Why so late, and on the compiled code alone.** A box or a frame area whose field's address goes to a call stays memory. Handed over in lowering, or in the form of a function that other modules copy, a call would undo what the optimizer gains after it has copied the function: a loop that reads one number of a record made by another module's function would allocate the record on every pass.
+
+**Not taken.** *The arms of a conditional, a match or `try f() otherwise value`* meet in one value and keep one copy. *A literal held in place inside another* is still made in an area of its own, though a call in it writes straight to that area. *`await`* gives a box that the promise owned, and *a foreign function* is given no area.

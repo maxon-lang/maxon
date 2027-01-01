@@ -1,0 +1,46 @@
+let PlacedLocalCaseDirName = "cli-debug-local-that-lies-where-the-function-returns-it"
+
+let PlacedLocalProgramSource = "typealias Word = bits(64)\n\ntype Quad\n\texport var a as Word\n\texport var b as Word\n\texport var c as Word\n\texport var d as Word\n\n\tstatic function of(n Word) returns Self\n\t\treturn Self\{a: n, b: n, c: n, d: n\}\n\tend 'of'\nend 'Quad'\n\ntype Both\n\texport var left as Quad\n\texport var n as Word\n\texport var right as Quad\n\n\tstatic function made(n Word) returns Self\n\t\tlet first = quad(n)\n\t\tprint(\"made\\n\")\n\t\treturn Self\{left: first, n: n, right: quad(n + 1)\}\n\tend 'made'\n\n\tstatic function later(n Word) returns Self\n\t\tlet first = quad(n)\n\t\tlet second = quad(n + 1)\n\t\tprint(\"later\\n\")\n\t\tprint(\"still\\n\")\n\t\treturn Self\{left: first, n: n, right: second\}\n\tend 'later'\nend 'Both'\n\ntype Kept\n\texport var name as String\n\texport var block as Quad\n\n\tstatic function boxed(n Word) returns Self\n\t\tlet first = quad(n)\n\t\tprint(\"boxed\\n\")\n\t\treturn Self\{name: \"k\", block: first\}\n\tend 'boxed'\nend 'Kept'\n\nfunction quad(n Word) returns Quad\n\tif n == 9999 then return quad(n + 1)\n\treturn Quad.of(n)\nend 'quad'\n\nfunction either(n Word) returns Quad\n\tlet first = quad(n)\n\tprint(\"one\\n\")\n\tif n == 5 then return first\n\tlet next = quad(n + 1)\n\tprint(\"two\\n\")\n\treturn next\nend 'either'\n\nfunction main() returns ExitCode\n\tprint(\"\{Both.made(5).left.c\} \{either(5).c\} \{either(6).c\} \{Both.later(8).right.c\} \{Kept.boxed(3).block.d\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let PlacedLocalMadeLine = "print(\"made"
+
+let PlacedLocalFirstLine = "print(\"one"
+
+let PlacedLocalNextLine = "print(\"two"
+
+let PlacedLocalLaterLine = "print(\"later"
+
+let PlacedLocalBoxedLine = "print(\"boxed"
+
+let PlacedLocalEventStart = "\{\"event\":\"value\""
+
+let PlacedLocalUnknown = "\{\"event\":\"value\",\"value\":\{\"name\":\"first\",\"type\":\"\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"not-live-here\"\}\}"
+
+// Each function has its calls write their results in the area that it returns its own in: one as the first field of a record, one the first
+// and the last, whose address nothing reads behind the call, and one the whole, where its second call writes too, behind the branch that
+// returns the first result. A record in a box is made behind the call, which keeps an area of its own.
+test 'a local that a call wrote where the function returns it holds its value until the place is written again'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(PlacedLocalCaseDirName, source: PlacedLocalProgramSource, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(PlacedLocalCaseDirName)
+	let made = sourceLineStarting(PlacedLocalProgramSource, text: PlacedLocalMadeLine)
+	let first = sourceLineStarting(PlacedLocalProgramSource, text: PlacedLocalFirstLine)
+	let next = sourceLineStarting(PlacedLocalProgramSource, text: PlacedLocalNextLine)
+	let later = sourceLineStarting(PlacedLocalProgramSource, text: PlacedLocalLaterLine)
+	let boxed = sourceLineStarting(PlacedLocalProgramSource, text: PlacedLocalBoxedLine)
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break main.maxon:{made};break main.maxon:{first};break main.maxon:{next};break main.maxon:{later};break main.maxon:{boxed};run;print first.a;next;print first.a;continue;print first.a;continue;print first.a;continue;print first;print next.a;continue;print first.a;print second.a;next;print second.a;next;print first.a;print second.a;continue;print first.a;next;print first.a;continue", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let shown = eventLines(session.stdout, start: PlacedLocalEventStart)
+	let expected = [placedWord("first", number: "5"), placedWord("first", number: "5"), placedWord("first", number: "5"), placedWord("first", number: "6"), PlacedLocalUnknown, placedWord("next", number: "7"), placedWord("first", number: "8"), placedWord("second", number: "9"), placedWord("second", number: "9"), placedWord("first", number: "8"), placedWord("second", number: "9"), placedWord("first", number: "3"), placedWord("first", number: "3")]
+	try Expect.equal(shown.count(), expected: expected.count(), message: "the session did not answer at each stop. {said}")
+	for at in 0 upto expected.count() 'events'
+		try Expect.equal(shown.get(at), expected: expected.get(at), message: "the local at print {at}. {said}")
+	end 'events'
+end 'a local that a call wrote where the function returns it holds its value until the place is written again'
+
+// placedWord is what a session says of the first field of local where that holds number.
+function placedWord(local String, number String) returns String
+	return "\{\"event\":\"value\",\"value\":\{\"name\":\"{local}.a\",\"type\":\"Word\",\"kind\":\"IntRanged\",\"display\":\"{number}\"\}\}"
+end 'placedWord'
