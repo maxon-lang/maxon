@@ -5938,9 +5938,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     the buffer's memory, which the loop has not written yet, and what lies past the bytes that the record gives it is read from memory: a record that says optimized out makes the element
     `optimized-out`, and one at an index that cannot be told makes its whole array so. Where the record cannot tell the buffer's address, so is every element over those bytes of any array,
     since none can be told from the one the loop holds. Where the address of a held word that a frame's own call has is only in a register that the
-    call preserves, it is found as a local's is (`FrameWalk.registerOf`). Where it cannot be told, that word may be any number, `bool` or enum of the
-    program's memory, so each that no other record places is `not-live-here` for as long as the call runs, and never what the call was
-    passed. The words that the calls of every other green thread have count too: a coroutine that was lent a place changes it on a stack of
+    call preserves, it is found as a local's is (`FrameWalk.registerOf`). Where it cannot be told, that word may be any value that the
+    program's memory holds, so each number, `bool`, enum, float, union held as a word and handle that no other record places is
+    `not-live-here` for as long as the call runs, and never what the call was passed; addresses, lengths, case indices and Strings, which
+    nothing has, are still read (`WordUse`). An element that a register says the index of, whose buffer's address cannot be told, hides
+    them all the same way, as `optimized-out`: its place in its buffer cannot be told either. The words that the calls of every other green thread have count too: a coroutine that was lent a place changes it on a stack of
     its own. One that stands between the return of such a call and the store of the word has it in a register: a running thread's, or, for one
     that was preempted there, as the frame of `rt.asyncPreempt` keeps it.
     A `lent` local, and a held word that is, is what the function called holds for its parameter where the frame below stands,

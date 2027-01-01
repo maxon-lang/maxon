@@ -110,7 +110,9 @@ records name the buffer's address and each word of it at the stopped code. The s
 view, from the frames its walk marks as stopped where their registers are (no call lies inside such a loop, so no other
 frame is in one), and `recordedBytes` reads a covered word from the register, the slot or the constant of its record and
 never from memory. A record that says the word is optimized out makes the element so; one that cannot tell the address of
-the buffer hides every word at its offset in every array, since the debugger cannot tell which array it was.
+the buffer hides every word at its offset in every array, since the debugger cannot tell which array it was. A word that no offset
+places, as one that a call has or an element at an index in a register, may then be anywhere: no number, `bool`, enum, float, word
+union or handle is read from memory, while the addresses, lengths, case indices and Strings that lead to values are.
 The rendering is eager and bounded: an array shows its first 32 elements, a
 String the whole characters of its first 256 bytes, and a value 8 values below the one asked for that has parts of its own is marked `too-deep` and not
 opened, so a chain in the program's memory costs neither a deep recursion nor a large tree. A path (`print a.b.c`) is rendered

@@ -1027,13 +1027,14 @@ test 'a held element of a buffer whose address the view cannot read hides the wo
 end 'a held element of a buffer whose address the view cannot read hides the word at its offset of every buffer'
 
 test 'a held element at an index is the one of its array, and where nothing says the index, or which array, each shows what may be it'
-	for (indexKind, index, boxKind, wanted) in [(mxdbg.MxdbgLocKind.constant, 2, mxdbg.MxdbgLocKind.register, "10 20 99"), (mxdbg.MxdbgLocKind.constant, 0, mxdbg.MxdbgLocKind.register, "99 20 30"), (mxdbg.MxdbgLocKind.optimizedOut, 0, mxdbg.MxdbgLocKind.register, ""), (mxdbg.MxdbgLocKind.constant, 2, mxdbg.MxdbgLocKind.optimizedOut, "10 20 30")] 'kinds'
+	let gone = "{optimizedOutReason} {optimizedOutReason} {optimizedOutReason}"
+	for (indexKind, index, boxKind, wanted, other) in [(mxdbg.MxdbgLocKind.constant, 2, mxdbg.MxdbgLocKind.register, "10 20 99", "40 50 60"), (mxdbg.MxdbgLocKind.constant, 0, mxdbg.MxdbgLocKind.register, "99 20 30", "40 50 60"), (mxdbg.MxdbgLocKind.optimizedOut, 0, mxdbg.MxdbgLocKind.register, "", "40 50 60"), (mxdbg.MxdbgLocKind.constant, 2, mxdbg.MxdbgLocKind.optimizedOut, gone.clone(), gone.clone())] 'kinds'
 		var w = heldArrays()
 		w.addHeld(4, codeEnd: 8, baseKind: boxKind, baseValue: 3, offset: 16, elementKind: mxdbg.MxdbgLocKind.register, elementValue: 2, elementFlags: mxdbg.MxdbgHeldFlagIndexed)
 		w.addHeld(4, codeEnd: 8, baseKind: mxdbg.MxdbgLocKind.optimizedOut, baseValue: 0, offset: 0, elementKind: indexKind, elementValue: index as mxdbg.MxdbgRecordFigure, elementFlags: mxdbg.MxdbgHeldFlagIndex)
 		let reader = readSidecar(w)
 		expectAt(reader, offset: 4, name: "a", wanted: wanted)
-		expectAt(reader, offset: 4, name: "b", wanted: "40 50 60")
+		expectAt(reader, offset: 4, name: "b", wanted: other)
 	end 'kinds'
 end 'a held element at an index is the one of its array, and where nothing says the index, or which array, each shows what may be it'
 
@@ -1061,6 +1062,39 @@ test 'a word that a call has given back and that is not stored yet is in its reg
 	expectLent(reader, kept: Array.create(0), word: inRegisterReason)
 	expectLent(reader, kept: [KeptRegister.make(2, word: 98)], word: "98")
 end 'a word that a call has given back and that is not stored yet is in its register, and any number where its place is not told'
+
+// anyKindSidecar is the sidecar of main with a number, a float, a union held as a word and a handle by the addresses of the words from
+// heldBox on, and holder, the box of a record of one such union in the word behind them. Over the offsets 4 to 8 a call has a word whose
+// buffer's address nothing tells.
+function anyKindSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addType(voidPayloadName, kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addType("Real", kind: mxdbg.MxdbgTypeKindFloatRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: mxdbg.MxdbgTypeFlagSigned)
+	addWordUnion(w, name: "Result", size: 8, flags: 0, carried: 0, empty: 4294967295)
+	w.addType("Handle", kind: mxdbg.MxdbgTypeKindManagedRecord, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	addStructType(w, name: "Holder", size: 8, inPlace: false)
+	w.addField("result", offset: 0, typeId: 3)
+	for (name, at, typeId) in [("n", heldBox, 0), ("real", heldBox + 8, 2), ("result", heldBox + 16, 3), ("handle", heldBox + 24, 4)] 'places'
+		addOverMain(w, name: name, kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(at), typeId: try typeId as mxdbg.MxdbgIndex otherwise panic("a type past the index"), flags: mxdbg.MxdbgLocalFlagByRef)
+	end 'places'
+	addOverMain(w, name: "holder", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(heldBox + 32), typeId: 5, flags: 0)
+	let copied = try mxdbg.mxdbgCopiedWord(0) as mxdbg.MxdbgRecordFigure otherwise panic("a word's number past a figure")
+	w.addHeld(4, codeEnd: 8, baseKind: mxdbg.MxdbgLocKind.optimizedOut, baseValue: 0, offset: 0, elementKind: mxdbg.MxdbgLocKind.lent, elementValue: copied, elementFlags: 0)
+	return readSidecar(w)
+end 'anyKindSidecar'
+
+test 'a word whose address the view cannot tell may be any value that memory holds, of whatever kind'
+	let reader = anyKindSidecar()
+	let host = WordMemory.of(heldBox, words: [42, 0x3FE0000000000000, 7, 0xABC0, 7])
+	let clear = interruptedAt(host, reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: 0)
+	expectSplitPaths(host, reader: reader, reading: clear, paths: ["n", "real", "result", "result.some", "handle", "holder.result.some"], wanted: ["42|", "0.5|", "some|", "7|", "<record 0xabc0>|", "7|"])
+	let lost = interruptedAt(host, reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: 4)
+	let gone = "|{notLiveHereReason}"
+	for path in ["n", "real", "result", "result.some", "handle", "holder.result", "holder.result.some"] 'lost'
+		expectSplitPaths(host, reader: reader, reading: lost, paths: [path.clone()], wanted: ["{gone}"])
+	end 'lost'
+	if splitVerdict(host, reader: reader, reading: lost, spelled: "n == 42") != ConditionVerdict.unreadable then panic("a condition on a number that may be the lost word reads memory")
+end 'a word whose address the view cannot tell may be any value that memory holds, of whatever kind'
 
 function expectWord(consumes read ProgramWord, wanted String, what String)
 	let got = match read 'read'
