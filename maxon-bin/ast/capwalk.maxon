@@ -1,23 +1,35 @@
 // CapWalk is where a walk of lacksCap is. entered are the types whose parts it is walking and those it found lacking nothing
-// that it keeps, each with whether that was settled whatever the way to it (hangs). A drop's walk that comes to an instance of a generic type which nests without end by promises
-// (TypeEntry.nestsByPromise) starts again over every path: it refuses a second instance of the generic on a way, so what
-// it finds past a type that leads to such a generic depends on the way it came there, and it keeps none of those. onWay are
-// the nesting generics on the way. hangs is whether what the walk has found of the type it is at may be otherwise on another way
-// there: a part was cut as one that the walk had entered, or a generic that nests without end was met or refused.
+// that it keeps. A drop's walk that comes to an instance of a generic type which nests without end by promises
+// (TypeEntry.nestsByPromise) starts again over every path: it refuses a second instance of the generic on a way, so what it
+// finds past a type that leads to such a generic depends on the way it came there, and it keeps that for the ways it is so on
+// alone (Entered.held). onWay are the nesting generics on the way, and walking the numbers of the types on it, each by when it
+// was entered.
 type CapWalk
-	var entered as table.IntMap with bool
+	var entered as table.IntMap with Entered
 	var onWay as table.IntMap with bool
+	var walking as table.IntMap with bool
+	var enters as Count
+	// cutAt are the numbers of the types on the way that the parts walked so far were cut at, and met the nesting generics that they
+	// led to, both of a walk over every path alone. What a type adds stands past what was there when it was entered.
+	var cutAt as table.Places
+	var met as TypeIDList
 	var everyPath as bool
 	var restarts as bool
+	// hangs is whether what the walk has found of the type it is at may be otherwise on another way there: a part was cut as one
+	// that the walk had entered, or a generic that nests without end was met or refused.
 	var hangs as bool
 
 	static function new() returns Self
-		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), everyPath: false, restarts: false, hangs: false}
+		return Self.over(false)
 	end 'new'
 
 	static function overEveryPath() returns Self
-		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), everyPath: true, restarts: false, hangs: false}
+		return Self.over(true)
 	end 'overEveryPath'
+
+	static function over(everyPath bool) returns Self
+		return Self{entered: table.IntMap.new(), onWay: table.IntMap.new(), walking: table.IntMap.new(), enters: 0, cutAt: table.Places.create(0), met: TypeIDList.create(0), everyPath: everyPath, restarts: false, hangs: false}
+	end 'over'
 
 	function isEmpty() returns bool
 		return entered.isEmpty()
@@ -26,9 +38,34 @@ type CapWalk
 	// cuts is whether the walk entered t before, so that it takes t to lack nothing.
 	function cuts(mutates self, t TypeID) returns bool
 		let slot = try entered.find(t as Count) otherwise return false
-		if not entered.valueAt(slot) then hangs = true
-		return true
+		let known = entered.valueAt(slot).clone()
+		if known.isSettled() then return true
+		let isCut = match known 'known'
+			settled gives true
+			passed gives true
+			walked(number) gives not everyPath or self.takes(FoundPast.at(number))
+			held(past) gives self.takes(past)
+		end 'known'
+		hangs = hangs or isCut
+		return isCut
 	end 'cuts'
+
+	// takes is whether what was found past a type is so on the way that the walk is on, and if so adds it to what the walk found.
+	function takes(mutates self, past FoundPast) returns bool
+		for number in past.cutAt 'cuts'
+			if not walking.has(number) then return false
+		end 'cuts'
+		for origin in past.met 'met'
+			if onWay.has(origin as Count) then return false
+		end 'met'
+		for number in past.cutAt 'addCuts'
+			if not cutAt.contains(number) then cutAt.push(number)
+		end 'addCuts'
+		for origin in past.met 'addMet'
+			if not met.contains(origin) then met.push(origin)
+		end 'addMet'
+		return true
+	end 'takes'
 
 	// refuses is whether an instance of origin, which nests without end, is a second one on the way.
 	function refuses(mutates self, origin TypeID) returns bool
@@ -37,29 +74,95 @@ type CapWalk
 		return true
 	end 'refuses'
 
-	// enter begins the walk of the parts of t, an instance of origin, which nests without end where nests. It gives whether what
-	// was found before hangs on the way, which leave takes back.
-	function enter(mutates self, t TypeID, origin TypeID, nests bool) returns bool
-		entered.insert(t as Count, value: false)
+	// enter begins the walk of the parts of t, an instance of origin, which nests without end where nests. It gives what leave takes
+	// back.
+	function enter(mutates self, t TypeID, origin TypeID, nests bool) returns WayBefore
+		enters = table.successor(enters)
+		let before = WayBefore.make(hangs, number: enters, cutAt: cutAt.clone(), met: met.clone())
+		cutAt = table.Places.create(0)
+		met = TypeIDList.create(0)
+		entered.insert(t as Count, value: Entered.walked(enters))
+		if everyPath then walking.insert(enters, value: true)
 		if nests then onWay.insert(origin as Count, value: true)
-		let before = hangs
 		hangs = nests
 		return before
 	end 'enter'
 
-	// leave ends the walk that enter began, and forgets t where forgets. It gives whether what was found of t is so on every way.
-	function leave(mutates self, t TypeID, origin TypeID, nests bool, forgets bool, before bool) returns bool
-		let settled = not hangs
-		if forgets 'forgotten'
-			try entered.remove(t as Count) otherwise ignore
-		end 'forgotten' else if settled 'kept'
-			entered.insert(t as Count, value: true)
-		end 'kept'
-		if nests then try onWay.remove(origin as Count) otherwise ignore
-		hangs = hangs or before
-		return settled
+	// leave ends the walk that enter began, of a type that leads to a generic which nests without end where leads. It gives whether
+	// what was found of t is so on every way.
+	function leave(mutates self, t TypeID, origin TypeID, nests bool, leads bool, consumes before WayBefore) returns bool
+		let isSettled = not hangs
+		if nests 'nesting'
+			try onWay.remove(origin as Count) otherwise ignore
+			if not met.contains(origin) then met.push(origin)
+		end 'nesting'
+		try walking.remove(before.number) otherwise ignore
+		let past = FoundPast.make(cutAt, met: met.clone(), number: before.number)
+		hangs = hangs or before.hangs
+		cutAt = before.cutAt
+		met = before.met
+		entered.insert(t as Count, value: Entered.settled if isSettled else Entered.passed)
+		// What leads to no such generic is never refused for one, whatever it was cut at.
+		if isSettled or not everyPath or not leads then return isSettled
+		_ = self.takes(past)
+		entered.insert(t as Count, value: Entered.held(past))
+		return isSettled
 	end 'leave'
 end 'CapWalk'
+
+// Entered is what a walk knows of a type that it entered.
+union Entered
+	// walked is one whose parts are being walked, which was entered as the one of that number.
+	walked(number Count)
+	// passed is one found to lack nothing on every way that the walk still takes.
+	passed
+	// held is one found to lack nothing on the ways that past is so on (CapWalk.takes).
+	held(past FoundPast)
+	// settled is one found to lack nothing on any way.
+	settled
+
+	function isSettled() returns bool
+		return match self 'entered'
+			walked(_) gives false
+			passed gives false
+			held(_) gives false
+			settled gives true
+		end 'entered'
+	end 'isSettled'
+end 'Entered'
+
+// FoundPast is what the walk of a type that lacks nothing rests on: the types on the way that it was cut at, which have to be on the
+// way still, and the nesting generics it led to, none of which may be.
+type FoundPast
+	var cutAt as table.Places
+	var met as TypeIDList
+
+	// at is what a cut at the type on the way of that number rests on.
+	static function at(number Count) returns Self
+		return Self{cutAt: table.Places from [number], met: TypeIDList.create(0)}
+	end 'at'
+
+	// make leaves out the type's own number, since a walk that comes to it again is cut there again.
+	static function make(cutAt table.Places, consumes met TypeIDList, number Count) returns Self
+		var others = table.Places.create(0)
+		for at in cutAt 'cuts'
+			if at != number then others.push(at)
+		end 'cuts'
+		return Self{cutAt: others, met: met}
+	end 'make'
+end 'FoundPast'
+
+// WayBefore is what a walk had found of a type before it entered a part of that type, and the number of the part.
+type WayBefore
+	var hangs as bool
+	var number as Count
+	var cutAt as table.Places
+	var met as TypeIDList
+
+	static function make(hangs bool, number Count, consumes cutAt table.Places, consumes met TypeIDList) returns Self
+		return Self{hangs: hangs, number: number, cutAt: cutAt, met: met}
+	end 'make'
+end 'WayBefore'
 
 // KnownLack is what was found of a type. everywhere is whether a walk of another type finds the same where it comes to this one:
 // what is not so answers a question about the type itself alone.
@@ -78,9 +181,11 @@ typealias LackMap = table.StringMap with KnownLack
 export type CapSearch
 	var known as LackMap
 	var walk as CapWalk
+	// assumesBounds is whether each type parameter is taken to have what is asked of it.
+	var assumesBounds as bool
 
 	export static function new() returns Self
-		return Self{known: LackMap.new(), walk: CapWalk.new()}
+		return Self{known: LackMap.new(), walk: CapWalk.new(), assumesBounds: false}
 	end 'new'
 
 	// forget drops what was found, which a type that has since been given cases may answer otherwise.

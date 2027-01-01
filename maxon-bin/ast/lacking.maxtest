@@ -58,7 +58,8 @@ end 'Lacking'
 // stepsOf is what a lack says, step by step, and nothing for a type that lacks nothing.
 function stepsOf(info LackInfo) returns String
 	var text = ""
-	for step in info.steps 'steps'
+	for at in 0 upto info.stepCount() 'steps'
+		let step = info.stepAt(at)
 		if step.reason != LackReason.lackNone 'root'
 			text = "{text}{step.owner}!{step.reason.name}"
 		end 'root' else 'part'
@@ -132,7 +133,7 @@ test 'a capability of a graph of more paths than any walk could take is asked on
 		for (need, steps) in [(CapNeed.copyable, uncopied), (CapNeed.oneOwner, uncopied), (CapNeed.droppable, undropped), (CapNeed.droppableButOwners, undropped)] 'needs'
 			let top = try records.first() otherwise panic("walked: a graph of no records")
 			let first = lacksCap(p, ms: ms, search: caps, boundedFn: BoundsInForce.unbounded, need: need, t: top)
-			if first.steps.count() != steps then panic("{need.name}: {first.steps.count()} steps, not {steps}")
+			if first.stepCount() != steps then panic("{need.name}: {first.stepCount()} steps, not {steps}")
 			for record in records 'records'
 				let lack = lacksCap(p, ms: ms, search: caps, boundedFn: BoundsInForce.unbounded, need: need, t: record)
 				if lack.missing != (steps > 0) then panic("{need.name} of a record of the graph is {lack.missing}")
@@ -279,3 +280,41 @@ test 'a drop of a type that nests without end by promises is refused after any n
 	if not copy.missing or copy.nests() then panic("copyable of a nesting type: {stepsOf(copy)}")
 	giveBack(p, ms: ms)
 end 'a drop of a type that nests without end by promises is refused after any number of other paths'
+
+// nestingLadderOf is count generic records marked as nesting without end by promises, each with two fields of the next one's instance
+// and one of that of the one past it, the last ones with the first's, and the first, where grows, with one of its own at a larger argument.
+function nestingLadderOf(mutates ms ModuleState, p Project, count Count, grows bool) returns TypeIDList
+	var families = TypeIDList.create(0)
+	var rungs = TypeIDList.create(0)
+	for i in 0 upto count 'declare'
+		let (family, _) = genericType(ms, kind: TypeKind.record, name: "Rung{i}")
+		ms.types.openEntry(family).nestsByPromise = true
+		families.push(family)
+		rungs.push(instantiateType(ms.types, reads: p.types, origin: family, args: oneType(p.builtins.countTy)))
+	end 'declare'
+	let first = try rungs.first() otherwise panic("walked: a ladder of no rungs")
+	for (i, family) in families.enumerated() 'fill'
+		let after = i as Count
+		let next = try rungs.get(table.successor(after)) otherwise first
+		holdField(ms, record: family, held: next)
+		holdField(ms, record: family, held: next)
+		holdField(ms, record: family, held: try rungs.get(table.successor(table.successor(after))) otherwise first)
+	end 'fill'
+	let top = try families.first() otherwise panic("walked: a ladder of no rungs")
+	let larger = instantiateType(ms.types, reads: p.types, origin: top, args: oneType(first))
+	if grows then holdField(ms, record: top, held: larger)
+	return rungs
+end 'nestingLadderOf'
+
+test 'a drop walks the ways back to a type that nests without end by promises once'
+	for grows in [false, true] 'graphs'
+		var p = Project.new("", home: Home.none(), target: Target.host())
+		var ms = lendProject(p)
+		for rung in nestingLadderOf(ms, p: p, count: 40, grows: grows) 'asks'
+			var caps = CapSearch.new()
+			let lack = lacksCap(p, ms: ms, search: caps, boundedFn: BoundsInForce.unbounded, need: CapNeed.droppable, t: rung)
+			if lack.missing != grows or lack.nests() != grows then panic("droppable of {typeName(ms.types, reads: p.types, t: rung)}: {stepsOf(lack)}")
+		end 'asks'
+		giveBack(p, ms: ms)
+	end 'graphs'
+end 'a drop walks the ways back to a type that nests without end by promises once'

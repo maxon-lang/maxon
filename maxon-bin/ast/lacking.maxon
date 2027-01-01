@@ -31,43 +31,49 @@ export type LackStep
 	end 'partTy'
 end 'LackStep'
 
+// LackInfo is whether a type lacks a capability, and the way from it to what lacks it by itself, which a walk finds from that
+// end: upward holds its steps last first, so that each type on the way adds its own and copies none.
 export type LackInfo
 	export var missing as bool
-	export var steps as Array with LackStep
+	var upward as Array with LackStep
 
 	export static function ok() returns LackInfo
-		return LackInfo{missing: false, steps: Array.create(0)}
+		return LackInfo{missing: false, upward: Array.create(0)}
 	end 'ok'
 
 	export static function fail(consumes rootStep LackStep) returns LackInfo
-		var xs as Array with LackStep
-		xs = Array.create(0)
-		xs.push(rootStep)
-		return LackInfo{missing: true, steps: xs}
+		return LackInfo{missing: true, upward: Array from [rootStep]}
 	end 'fail'
 
+	// wrap puts step before those of inner.
 	export static function wrap(consumes step LackStep, consumes inner LackInfo) returns LackInfo
-		var xs as Array with LackStep
-		xs = Array.create(0)
-		xs.push(step)
-		for i in 0 upto inner.steps.count() 'cp'
-			xs.push(inner.steps.get(i).clone())
-		end 'cp'
-		return LackInfo{missing: true, steps: xs}
+		var whole = inner
+		whole.upward.push(step)
+		return whole
 	end 'wrap'
 
+	export function stepCount() returns Count
+		return upward.count()
+	end 'stepCount'
+
 	export function stepAt(at Count) returns borrowed LackStep
-		return try steps.get(at) otherwise panic("LackInfo.steps: an index past the end")
+		let past = table.successor(at)
+		return try upward.get(try upward.count() - past otherwise panic("LackInfo.stepAt: a step past the last")) otherwise panic("LackInfo.stepAt: a step past the last")
 	end 'stepAt'
+
+	// lastStep is the one that says why, of a type that lacks the capability by itself.
+	export function lastStep() returns borrowed LackStep
+		return try upward.first() otherwise panic("LackInfo.lastStep: nothing is lacking")
+	end 'lastStep'
 
 	// nests is whether what lacks the capability does because it nests without end (LackReason.lackNesting).
 	export function nests() returns bool
-		return missing and stepAt(table.predecessor(steps.count())).reason == LackReason.lackNesting
+		return missing and lastStep().reason == LackReason.lackNesting
 	end 'nests'
 
 	// unbounded is whether what lacks the capability does only because a type parameter is not bounded to have it.
 	export function unbounded() returns bool
-		return missing and stepAt(table.predecessor(steps.count())).reason == LackReason.lackUnbounded
+		return missing and lastStep().reason == LackReason.lackUnbounded
 	end 'unbounded'
 end 'LackInfo'
 
@@ -194,17 +200,33 @@ export function givesCapability(p Project, ms ModuleState, ifaces TypeIDList, wa
 end 'givesCapability'
 
 // lacksCap is why a value of the type t lacks need, or that it does not, in the code of the function boundedFn, whose bounds
-// a type parameter's answer reads. Every drop that a body or a declaration makes is allowed by it, or refused, so it is the
+// a type parameter's answer reads. It says that a type parameter is not bounded only where nothing else is lacking.
+export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
+	let lacking = lacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+	return lackPastBounds(p, ms: ms, search: search, boundedFn: boundedFn, need: need, lacking: lacking)
+end 'lacksCap'
+
+// lackPastBounds is lacking, or where that ends at a type parameter without a bound, what the type lacks need for with every
+// parameter bounded, which a bound would not mend.
+function lackPastBounds(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, lacking LackInfo) returns LackInfo
+	if not lacking.unbounded() or lacking.stepCount() == 1 then return lacking.clone()
+	search.assumesBounds = true
+	let other = partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: lacking.stepAt(0).owner)
+	search.assumesBounds = false
+	return other if other.missing else lacking.clone()
+end 'lackPastBounds'
+
+// lacksWithin is the walk of lacksCap. Every drop that a body or a declaration makes is allowed by it, or refused, so it is the
 // one walk that meets a type which nests without end by promises: it refuses such a type where it comes to a second instance
 // of it, unless a part it asked before lacks need itself. What it answers is a property of t, whatever was asked before: it
 // caches what it found of a part only where that is a lack which hangs on no way to the part (CapWalk.hangs), and gives what
 // it found of t itself to the walk of another type only where that walk would find the same.
-export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
+function lacksWithin(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
 	if t == noType then return LackInfo.ok()
 	match ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
 		has then return LackInfo.ok()
 		lacks(reason) then return LackInfo.fail(LackStep.root(t, reason: reason))
-		param then return paramLacks(p, ms: ms, boundedFn: boundedFn, need: need, t: t)
+		param then return LackInfo.ok() if search.assumesBounds else paramLacks(p, ms: ms, boundedFn: boundedFn, need: need, t: t)
 		parts then break
 	end 'own'
 	let capTag = match need 'tag'
@@ -216,7 +238,7 @@ export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSe
 		boundedNoDestructor gives "B"
 	end 'tag'
 	if search.walk.cuts(t) then return LackInfo.ok()
-	let key = "{capTag}|{t}|{boundedFn}"
+	let key = "{capTag}{"+" if search.assumesBounds else ""}|{t}|{boundedFn}"
 	let outermost = search.walk.isEmpty()
 	if let hitSlot = try search.known.find(key) 'foundHit'
 		if outermost or search.known.valueAt(hitSlot).everywhere then return search.known.valueAt(hitSlot).info.clone()
@@ -237,25 +259,25 @@ export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSe
 	var res = LackInfo.ok()
 	for i in 0 upto capPartCount(ms.types, reads: p.types, t: t) 'parts'
 		let partTy = capPartType(ms.types, reads: p.types, t: t, index: i)
-		let sub = partLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: partTy)
+		let sub = partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: partTy)
 		if sub.missing 'miss'
 			res = LackInfo.wrap(LackStep.part(t, partTy: partTy, place: capPartPlace(ms.types, reads: p.types, t: t, index: i)), inner: sub)
 			break 'parts'
 		end 'miss'
 	end 'parts'
-	let forgets = search.walk.everyPath and holdsNesting(ms.types, reads: p.types, t: t)
-	let settled = search.walk.leave(t, origin: origin, nests: nests, forgets: forgets, before: before)
+	let leads = search.walk.everyPath and holdsNesting(ms.types, reads: p.types, t: t)
+	let settled = search.walk.leave(t, origin: origin, nests: nests, leads: leads, before: before)
 	if search.walk.restarts 'again'
 		if not outermost then return res
 		search.walk = CapWalk.overEveryPath()
-		return lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+		return lacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
 	end 'again'
 	// A walk that lacks nothing and met no generic that nests without end took nothing for granted that another way refutes.
 	let everywhere = settled or not res.missing and not search.walk.everyPath
 	if outermost or res.missing and everywhere then search.known.insert(key, value: KnownLack.make(res.clone(), everywhere: everywhere))
 	if outermost then search.walk = CapWalk.new()
 	return res
-end 'lacksCap'
+end 'lacksWithin'
 
 // Copying is whether `clone()` copies a value of a type, and where it does not, why.
 export union Copying
@@ -304,15 +326,21 @@ end 'boundLacks'
 // its function gave, so a promise there is Droppable where its result and its error are. A promise of its own, in a local, is
 // must-use whatever it gives (E3213).
 export function partLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
-	if not need.asksDrop() or not hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.builtinPromise) then return lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+	let lacking = partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+	return lackPastBounds(p, ms: ms, search: search, boundedFn: boundedFn, need: need, lacking: lacking)
+end 'partLacks'
+
+// partLacksWithin is partLacks within the walk of lacksCap.
+function partLacksWithin(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, t TypeID) returns LackInfo
+	if not need.asksDrop() or not hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.builtinPromise) then return lacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
 	let given = outcomeLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, promise: t, outcome: promiseResult(ms.types, reads: p.types, t: t), place: "as its result")
 	if given.missing then return given
 	return outcomeLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, promise: t, outcome: promiseError(ms.types, reads: p.types, t: t), place: "as its error")
-end 'partLacks'
+end 'partLacksWithin'
 
 // outcomeLacks is why the outcome of a promise, its result or its error as place says, lacks need, a droppable one.
 function outcomeLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn BoundsInForce, need CapNeed, promise TypeID, outcome TypeID, consumes place String) returns LackInfo
-	let lacking = partLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: outcome)
+	let lacking = partLacksWithin(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: outcome)
 	if not lacking.missing then return lacking
 	return LackInfo.wrap(LackStep.part(promise, partTy: outcome, place: place), inner: lacking)
 end 'outcomeLacks'
@@ -320,7 +348,7 @@ end 'outcomeLacks'
 // lackWhyText is why the type that info is of lacks the capability capName, step by step.
 export function lackWhyText(p Project, ms ModuleState, info LackInfo, capName String) returns String
 	var buf = ByteArray.create(0)
-	let n = info.steps.count()
+	let n = info.stepCount()
 	for i in 0 upto n 'each'
 		if i > 0 then buf.appendString("; ")
 		let step = info.stepAt(i)

@@ -2436,7 +2436,7 @@ end 'otherwiseEnded'
 // endOrMove names the ends of a value that info says cannot be dropped besides its own fix: the destructors of what info ends
 // at, where that has one, and its move.
 function endOrMove(p ast.Project, ms ast.ModuleState, boundedFn ast.BoundsInForce, info ast.LackInfo) returns String
-	let last = info.stepAt(table.predecessor(info.steps.count()))
+	let last = info.lastStep()
 	// The ends of a foreign value are those that its own fix names.
 	if last.reason == ast.LackReason.lackDestructor and ast.foreignKindOf(p, ms: ms, t: last.owner) != ast.ForeignKind.ordinary then return "or move it on"
 	let callable = match last.reason 'reason'
@@ -2506,7 +2506,7 @@ end 'endingAdvice'
 
 // nestingAdvice is how a program does without the drop of a type that nests without end, which info ends at.
 function nestingAdvice(p ast.Project, ms ast.ModuleState, info ast.LackInfo) returns String
-	let origin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: info.stepAt(table.predecessor(info.steps.count())).owner))
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: info.lastStep().owner))
 	var params = ast.StringList.create(0)
 	for param in origin.typeParams 'params'
 		params.push(ast.typeEntry(ms.types, reads: p.types, t: param).name.clone())
@@ -2536,25 +2536,25 @@ end 'endsEmpty'
 
 // lacksByPromise is whether a value lacks a capability for what a promise it is or holds gives.
 function lacksByPromise(p ast.Project, ms ast.ModuleState, info ast.LackInfo) returns bool
-	for step in info.steps 'steps'
+	for at in 0 upto info.stepCount() 'steps'
+		let step = info.stepAt(at)
 		if step.reason == ast.LackReason.lackNone and ast.hasTypeKind(ms.types, reads: p.types, t: step.owner, kind: ast.TypeKind.builtinPromise) then return true
 	end 'steps'
 	return false
 end 'lacksByPromise'
 
 function lackFixText(p ast.Project, ms ast.ModuleState, info ast.LackInfo, capName String) returns String
-	let lastIdx = try info.steps.count() - 1 otherwise 0 as Count
-	let oName = nameOfType(p, ms: ms, t: info.stepAt(lastIdx).owner)
-	let r = info.stepAt(lastIdx).reason
+	let oName = nameOfType(p, ms: ms, t: info.lastStep().owner)
+	let r = info.lastStep().reason
 	let byPromise = r != ast.LackReason.lackDeclared and r != ast.LackReason.lackUnbounded and not info.nests() and lacksByPromise(p, ms: ms, info: info)
 	if byPromise then return awaitAdvice.clone()
 	return match r 'reason'
 		lackNesting gives nestingAdvice(p, ms: ms, info: info)
 		lackDeclared gives "remove 'is noncopyable' from '{oName}' if its values can be copied"
-		lackDestructor gives destructorFix(p, ms: ms, owner: info.stepAt(lastIdx).owner, held: lastIdx > 0, capName: capName)
+		lackDestructor gives destructorFix(p, ms: ms, owner: info.lastStep().owner, held: info.stepCount() > 1, capName: capName)
 		lackUnbounded gives "add the bound 'where {oName} implements {capName}'"
 		lackMutatesCaptures gives "pass it 'mutates' to share its use"
-		lackInterface gives "declare 'interface {sourceOfType(p, ms: ms, t: info.stepAt(lastIdx).owner)} extends Copyable', so that only a Copyable type implements it"
+		lackInterface gives "declare 'interface {sourceOfType(p, ms: ms, t: info.lastStep().owner)} extends Copyable', so that only a Copyable type implements it"
 		lackPromise gives "'await' the promise, and copy or drop a value that holds its result"
 		lackReply gives "answer the reply once, where it is held, with 'answer(value)'"
 		lackOwner gives "take a handle of the service with '.{ast.serviceHandleMember}' of the owner, which a handle sends to as the owner does"
@@ -2567,9 +2567,8 @@ end 'lackFixText'
 // known to have it: the bound on that parameter, written in the header of fn, the function whose body needs it. A closure
 // has no header of its own, and any other lack names another change.
 function lackBoundFix(p ast.Project, ms ast.ModuleState, within ast.WithinFunction, info ast.LackInfo, capName String) returns diag.Fix
-	let n = info.steps.count()
-	if n == 0 then return diag.Fix.none()
-	let last = info.steps.get(n - 1).clone()
+	if not info.missing then return diag.Fix.none()
+	let last = info.lastStep().clone()
 	if last.reason != ast.LackReason.lackUnbounded then return diag.Fix.none()
 	return paramBoundFix(p, ms: ms, within: within, param: last.owner, bound: capName)
 end 'lackBoundFix'
