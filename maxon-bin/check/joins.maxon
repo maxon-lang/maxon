@@ -60,9 +60,7 @@ end 'Joining'
 function joinOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	if a == b then return a
 	if not holdsMessages(p, ms: ms, t: a) or not holdsMessages(p, ms: ms, t: b) then throw ast.Miss.notFound
-	let joined = joinShaped(p, ms: ms, parts: ast.TypeIDList from [a, b], over: Joining.values, targetReads: targetReads)
-	if joined == ast.noType then throw ast.Miss.notFound
-	return joined
+	return try joinShaped(p, ms: ms, parts: ast.TypeIDList from [a, b], over: Joining.values, targetReads: targetReads)
 end 'joinOpen'
 
 function joinsOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns bool
@@ -71,39 +69,39 @@ function joinsOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b as
 end 'joinsOpen'
 
 // joinShaped is joinShapes of whole types, nothing of which is joined yet.
-function joinShaped(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates targetReads ast.TargetReads) returns ast.TypeID
+function joinShaped(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	var met = MetJoins.create(0)
-	return joinShapes(p, ms: ms, parts: parts, over: over, met: met, targetReads: targetReads)
+	return try joinShapes(p, ms: ms, parts: parts, over: over, met: met, targetReads: targetReads)
 end 'joinShaped'
 
-// joinShapes is joinOpen of a part of each of several types at once, over what they are the types of, or noType where they are
+// joinShapes is joinOpen of a part of each of several types at once, over what they are the types of. It misses where they are
 // not of one shape. It walks them argument by argument to any depth, all the types that stand at one place at once, so that
 // what they join at does not depend on their order. Two function types are of one shape where their values are called alike
 // (joinedCalls), and their arguments are their parameters' types and their result's. met holds the lists joined already: a
 // type that names a part twice at each level would be walked twice as often at each.
-function joinShapes(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
+function joinShapes(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	let given = eachOnce(parts)
 	let first = table.itemAt(given, at: 0)
 	if given.count() == 1 then return first
 	for part in given 'shapes'
-		if part != first and not isOneShape(p, ms: ms, a: first, b: part) then return ast.noType
+		if part != first and not isOneShape(p, ms: ms, a: first, b: part) then throw ast.Miss.notFound
 	end 'shapes'
 	for made in met 'met'
-		if made.over == over and made.parts.equals(given) then return made.at
+		if made.over == over and made.parts.equals(given) then return try made.at.ty()
 	end 'met'
-	var at as ast.TypeID
+	var at as JoinedAt
 	if isFunction(p, ms: ms, t: first) 'function'
-		at = joinCalls(p, ms: ms, parts: given, over: over, met: met, targetReads: targetReads)
+		at = try JoinedAt.oneType(try joinCalls(p, ms: ms, parts: given, over: over, met: met, targetReads: targetReads)) otherwise JoinedAt.nothing
 	end 'function' else 'other'
-		at = joinArgs(p, ms: ms, parts: given, over: over, met: met, targetReads: targetReads)
+		at = try JoinedAt.oneType(try joinArgs(p, ms: ms, parts: given, over: over, met: met, targetReads: targetReads)) otherwise JoinedAt.nothing
 	end 'other'
-	met.push(MetJoin.make(given.clone(), over: over, at: at))
-	return at
+	met.push(MetJoin.make(given.clone(), over: over, at: at.clone()))
+	return try at.ty()
 end 'joinShapes'
 
 // joinArgs is joinShapes of instances of one generic declaration. Only a message union, and an open form (openForm), names the
 // erased type.
-function joinArgs(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
+function joinArgs(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	let first = table.itemAt(parts, at: 0)
 	let within = Joining.fixed if isMessages(p, ms: ms, t: first) else over
 	var args = ast.TypeIDList.create(0)
@@ -114,8 +112,7 @@ function joinArgs(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLis
 			if arg != p.builtins.erasedTy then column.push(arg)
 		end 'column'
 		var arg = p.builtins.erasedTy
-		if not column.isEmpty() then arg = joinShapes(p, ms: ms, parts: column, over: within, met: met, targetReads: targetReads)
-		if arg == ast.noType then return ast.noType
+		if not column.isEmpty() then arg = try joinShapes(p, ms: ms, parts: column, over: within, met: met, targetReads: targetReads)
 		args.push(arg)
 	end 'args'
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: first), args: args)
@@ -123,8 +120,8 @@ end 'joinArgs'
 
 // joinCalls is joinShapes of function types. One may give a narrower parameter and another the instance: each parameter and
 // the result is joined by itself.
-function joinCalls(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
-	let called = try joinedCalls(p, ms: ms, types: parts) otherwise return ast.noType
+function joinCalls(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
+	let called = try joinedCalls(p, ms: ms, types: parts) otherwise throw ast.Miss.notFound
 	var params = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
 	var isCalled = true
@@ -135,8 +132,7 @@ function joinCalls(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLi
 			taken.push(ast.funcParamType(ms.types, reads: p.types, t: part, index: i))
 		end 'taken'
 		let wanted = ast.funcParamType(ms.types, reads: p.types, t: called, index: i)
-		let param = joinPosition(p, ms: ms, types: taken, preferred: wanted, isTaken: true, over: Joining.fixed if ast.isByAddress(conv) else over, met: met, targetReads: targetReads)
-		if param == ast.noType then return ast.noType
+		let param = try joinPosition(p, ms: ms, types: taken, preferred: wanted, isTaken: true, over: Joining.fixed if ast.isByAddress(conv) else over, met: met, targetReads: targetReads)
 		isCalled = isCalled and ast.sameType(ms.types, reads: p.types, a: param, b: wanted)
 		params.push(param)
 		convs.push(conv)
@@ -146,8 +142,7 @@ function joinCalls(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLi
 		given.push(ast.funcResult(ms.types, reads: p.types, t: part))
 	end 'given'
 	let wanted = ast.funcResult(ms.types, reads: p.types, t: called)
-	let result = joinPosition(p, ms: ms, types: given, preferred: wanted, isTaken: false, over: over, met: met, targetReads: targetReads)
-	if result == ast.noType then return ast.noType
+	let result = try joinPosition(p, ms: ms, types: given, preferred: wanted, isTaken: false, over: over, met: met, targetReads: targetReads)
 	// A brand is of its own parameters and result alone.
 	if isCalled and ast.sameType(ms.types, reads: p.types, a: result, b: wanted) then return called
 	return ast.internFuncType(ms.types, reads: p.types, params: params, shape: ast.FuncShape.make(convs, mutatesCaptures: ast.funcMutatesCaptures(ms.types, reads: p.types, t: called)), result: result)
@@ -155,17 +150,19 @@ end 'joinCalls'
 
 // joinPosition is what the join of function types takes, or gives, at one of their positions, where each of them takes, or
 // gives, the one of types: what those join at, or the one of them that is taken whose every value each of them takes, or
-// that is given and holds every value of each, preferred where it is one such and else the first by name; or noType. What is
+// that is given and holds every value of each, preferred where it is one such and else the first by name. What is
 // passed by address is joined over a fixed part.
-function joinPosition(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, preferred ast.TypeID, isTaken bool, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID
+function joinPosition(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, preferred ast.TypeID, isTaken bool, over Joining, mutates met MetJoins, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	let first = table.itemAt(types, at: 0)
 	var isSame = true
 	for t in types 'same'
 		isSame = isSame and ast.sameType(ms.types, reads: p.types, a: t, b: first)
 	end 'same'
 	if isSame then return first
-	let joined = joinShapes(p, ms: ms, parts: types, over: Joining.fixed if isTaken else over, met: met, targetReads: targetReads)
-	if joined != ast.noType or over == Joining.fixed or types.contains(p.builtins.voidTy) then return joined
+	if let joined = try joinShapes(p, ms: ms, parts: types, over: Joining.fixed if isTaken else over, met: met, targetReads: targetReads) 'joined'
+		return joined
+	end 'joined'
+	if over == Joining.fixed or types.contains(p.builtins.voidTy) then throw ast.Miss.notFound
 	var fitting = ast.TypeIDList.create(0)
 	for candidate in types 'candidates'
 		var fits = true
@@ -176,7 +173,7 @@ function joinPosition(p ast.Project, mutates ms ast.ModuleState, types ast.TypeI
 		end 'others'
 		if fits then fitting.push(candidate)
 	end 'candidates'
-	if fitting.isEmpty() then return ast.noType
+	if fitting.isEmpty() then throw ast.Miss.notFound
 	if fitting.contains(preferred) then return preferred
 	fitting.sortBy(function(a ast.TypeID, b ast.TypeID) gives nameOfType(p, ms: ms, t: a).compare(nameOfType(p, ms: ms, t: b)))
 	return table.itemAt(fitting, at: 0)

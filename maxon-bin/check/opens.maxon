@@ -162,14 +162,34 @@ end 'Going'
 
 typealias Goings = Array with Going
 
+// JoinedAt is what the parts of a join join at, where one type holds them all.
+union JoinedAt
+	nothing
+	oneType(ty ast.TypeID)
+
+	function ty() returns ast.TypeID throws ast.Miss
+		return match self 'join'
+			nothing throws ast.Miss.notFound
+			oneType(ty) gives ty
+		end 'join'
+	end 'ty'
+
+	function isOneType() returns bool
+		return match self 'join'
+			nothing gives false
+			oneType(_) gives true
+		end 'join'
+	end 'isOneType'
+end 'JoinedAt'
+
 // MetJoin is a list of parts that joinWritten or joinShapes joined and what they joined at: a type that names a part twice at
 // each level would be joined twice as often at each.
 type MetJoin
 	var parts as ast.TypeIDList
 	var over as Joining
-	var at as ast.TypeID
+	var at as JoinedAt
 
-	static function make(consumes parts ast.TypeIDList, over Joining, at ast.TypeID) returns Self
+	static function make(consumes parts ast.TypeIDList, over Joining, consumes at JoinedAt) returns Self
 		return Self{parts: parts, over: over, at: at}
 	end 'make'
 end 'MetJoin'
@@ -312,12 +332,12 @@ function rangeOfNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) 
 	return ast.internUntypedFloats(ms.types, reads: p.types, lo: number, hi: number)
 end 'rangeOfNumber'
 
-// joinWhole is what parts, the types of whole values, join at all at once without being taken apart, or noType. Numbers join at
+// joinWhole is what parts, the types of whole values, join at all at once without being taken apart. Numbers join at
 // the nearest alias that all implement, and floats among them at the range that all span (joinNumbers); function values, and
 // values that all hold messages, at what each of their parts joins at (joinShapes); and any others at the one among them that
 // all the others go into (coveringPart). Where a number is among parts that no type holds, what the numbers join at stands for
-// all of them. outer are the enum and frozen values among whole values.
-function joinWhole(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, isChosen bool, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
+// all of them. outer are the enum and frozen values among whole values. It misses where they join at nothing.
+function joinWhole(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, isChosen bool, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	var isNumbers = true
 	var isFunctions = true
 	var isMessageValues = true
@@ -328,11 +348,13 @@ function joinWhole(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLi
 	end 'kinds'
 	if not isNumbers 'others'
 		if isFunctions or isMessageValues 'shaped'
-			let joined = joinShaped(p, ms: ms, parts: parts, over: Joining.values, targetReads: targetReads)
-			if joined != ast.noType then return joined
+			if let joined = try joinShaped(p, ms: ms, parts: parts, over: Joining.values, targetReads: targetReads) 'joined'
+				return joined
+			end 'joined'
 		end 'shaped'
-		let covering = coveringPart(p, ms: ms, parts: parts, outer: outer, targetReads: targetReads)
-		if covering != ast.noType then return covering
+		if let covering = try coveringPart(p, ms: ms, parts: parts, outer: outer, targetReads: targetReads) 'covered'
+			return covering
+		end 'covered'
 		// An interface value goes into no other interface, so two that meet join at nothing: the first stands until the join
 		// is refused, and no number is taken for what they join at.
 		for part in parts 'interfaces'
@@ -341,16 +363,16 @@ function joinWhole(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLi
 			return part
 		end 'interfaces'
 	end 'others'
-	let joined = joinNumbers(p, ms: ms, parts: parts, isChosen: isChosen, join: join, targetReads: targetReads)
-	if join.apart.isClashed() or (joined != ast.noType and not isNumbers) then join.noteClash(parts, over: Joining.values)
-	return joined
+	let joined = try JoinedAt.oneType(try joinNumbers(p, ms: ms, parts: parts, isChosen: isChosen, join: join, targetReads: targetReads)) otherwise JoinedAt.nothing
+	if join.apart.isClashed() or (joined.isOneType() and not isNumbers) then join.noteClash(parts, over: Joining.values)
+	return try joined.ty()
 end 'joinWhole'
 
 // joinNumbers is what the numbers among parts join at: the nearest alias that all implement, and for floats that no alias
-// names beside those of aliases that alias where it holds them all, else the range that all span. It is noType where there are
+// names beside those of aliases that alias where it holds them all, else the range that all span. It misses where there are
 // no numbers, and for numbers that share no alias, which join notes. Where a literal chooses, isChosen, an integer of an alias
 // beside a float is read as the float, and the alias that the numbers share is the join of parts that have others too.
-function joinNumbers(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, isChosen bool, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
+function joinNumbers(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, isChosen bool, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	var numbers = ast.TypeIDList.create(0)
 	var floats = ast.TypeIDList.create(0)
 	var computed = ast.TypeIDList.create(0)
@@ -359,64 +381,72 @@ function joinNumbers(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeID
 		if isNamedNumber(p, ms: ms, t: part) then numbers.push(part)
 		if typeIsAnonFloat(ms.types, reads: p.types, t: part) then computed.push(part)
 	end 'kinds'
-	var typed = ast.noType
+	var typed = ast.TypeIDList.create(0)
 	for part in parts 'precisions'
 		if numberPrecision(p, ms: ms, t: part) == NumberPrecision.ungiven then continue 'precisions'
-		if typed == ast.noType then typed = part
-		if not mixesPrecisions(p, ms: ms, a: typed, b: part) then continue 'precisions'
-		join.noteApart(ast.TypeIDList from [typed, part])
-		return ast.noType
+		typed.push(part)
+		let first = table.itemAt(typed, at: 0)
+		if not mixesPrecisions(p, ms: ms, a: first, b: part) then continue 'precisions'
+		join.noteApart(ast.TypeIDList from [first, part])
+		throw ast.Miss.notFound
 	end 'precisions'
 	if isChosen and not floats.isEmpty() then numbers = floats.clone()
-	let common = commonAlias(p, ms: ms, numbers: numbers)
-	let isFloat = not computed.isEmpty() and floats.count() == numbers.count()
-	if common == ast.noType and not numbers.isEmpty() and not isFloat 'apart'
-		join.noteApart(numbers)
-		return ast.noType
-	end 'apart'
-	if isFloat 'computed'
-		var isHeld = common != ast.noType
+	if computed.isEmpty() or floats.count() != numbers.count() 'named'
+		if numbers.isEmpty() then throw ast.Miss.notFound
+		let common = try commonAlias(p, ms: ms, numbers: numbers) otherwise 'apart'
+			join.noteApart(numbers)
+			throw ast.Miss.notFound
+		end 'apart'
+		if numbers.count() != parts.count() and not isChosen then throw ast.Miss.notFound
+		return common
+	end 'named'
+	if let common = try commonAlias(p, ms: ms, numbers: numbers) 'common'
+		var isHeld = true
 		for part in computed 'each'
 			isHeld = isHeld and assignable(p, ms: ms, src: part, dst: common, targetReads: targetReads)
 		end 'each'
 		if isHeld then return common
-		var span = table.itemAt(computed, at: 0)
-		for part in computed 'spanned'
-			span = spanningFloat(p, ms: ms, a: span, b: part)
-		end 'spanned'
-		for part in floats 'named'
-			span = spanningFloat(p, ms: ms, a: span, b: part)
-		end 'named'
-		return span
-	end 'computed'
-	if numbers.isEmpty() then return ast.noType
-	return common if numbers.count() == parts.count() or isChosen else ast.noType
+	end 'common'
+	var span = table.itemAt(computed, at: 0)
+	for part in computed 'spanned'
+		span = spanningFloat(p, ms: ms, a: span, b: part)
+	end 'spanned'
+	for part in floats 'floats'
+		span = spanningFloat(p, ms: ms, a: span, b: part)
+	end 'floats'
+	return span
 end 'joinNumbers'
 
-// commonAlias is the nearest alias that each of numbers is or implements, or noType where there is none.
-function commonAlias(p ast.Project, ms ast.ModuleState, numbers ast.TypeIDList) returns ast.TypeID
-	var at = try numbers.get(0) otherwise return ast.noType
+// commonAlias is the nearest alias that each of numbers is or implements.
+function commonAlias(p ast.Project, ms ast.ModuleState, numbers ast.TypeIDList) returns ast.TypeID throws ast.Miss
+	var at = try numbers.get(0) otherwise throw ast.Miss.notFound
 	for i in 1 upto numbers.count() 'rest'
-		at = try ast.commonSupertype(ms.types, reads: p.types, a: at, b: numbers.get(i)) otherwise return ast.noType
+		at = try ast.commonSupertype(ms.types, reads: p.types, a: at, b: numbers.get(i))
 	end 'rest'
 	return at
 end 'commonAlias'
 
 // coveringPart is the one of parts that every other goes into (goesInto), the alias that the numbers of aliases among them share
-// standing for those, or noType. A number that no alias names is none: it is fitted to what the others join at.
-function coveringPart(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, outer Goings, mutates targetReads ast.TargetReads) returns ast.TypeID
+// standing for those. A number that no alias names is none: it is fitted to what the others join at.
+function coveringPart(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, outer Goings, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	var numbers = ast.TypeIDList.create(0)
 	for part in parts 'numbers'
 		if isNamedNumber(p, ms: ms, t: part) then numbers.push(part)
 	end 'numbers'
-	var wider = commonAlias(p, ms: ms, numbers: numbers)
-	for part in parts 'widest'
-		if isBareNumber(p, ms: ms, t: part) then continue 'widest'
-		if wider == ast.noType or not goesInto(p, ms: ms, t: part, target: wider, outer: outer, targetReads: targetReads) and goesInto(p, ms: ms, t: wider, target: part, outer: outer, targetReads: targetReads) then wider = part
+	var candidates = ast.TypeIDList.create(0)
+	if let shared = try commonAlias(p, ms: ms, numbers: numbers) 'shared'
+		candidates.push(shared)
+	end 'shared'
+	for part in parts 'typed'
+		if not isBareNumber(p, ms: ms, t: part) then candidates.push(part)
+	end 'typed'
+	var wider = try candidates.get(0) otherwise throw ast.Miss.notFound
+	for i in 1 upto candidates.count() 'widest'
+		let part = table.itemAt(candidates, at: i)
+		if not goesInto(p, ms: ms, t: part, target: wider, outer: outer, targetReads: targetReads) and goesInto(p, ms: ms, t: wider, target: part, outer: outer, targetReads: targetReads) then wider = part
 	end 'widest'
-	if wider == ast.noType then return ast.noType
 	for part in parts 'held'
-		if part != wider and not goesInto(p, ms: ms, t: part, target: wider, outer: outer, targetReads: targetReads) then return ast.noType
+		if part != wider and not goesInto(p, ms: ms, t: part, target: wider, outer: outer, targetReads: targetReads) then throw ast.Miss.notFound
 	end 'held'
 	return wider
 end 'coveringPart'
@@ -479,8 +509,9 @@ function joinDeclared(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeI
 	var at = standing(p, ms: ms, parts: parts)
 	if areOne(parts) then return at
 	let given = eachOnce(parts)
-	let whole = joinWhole(p, ms: ms, parts: given, isChosen: false, outer: outer, join: join, targetReads: targetReads)
-	if whole != ast.noType then return whole
+	if let whole = try joinWhole(p, ms: ms, parts: given, isChosen: false, outer: outer, join: join, targetReads: targetReads) 'whole'
+		return whole
+	end 'whole'
 	join.noteClash(given, over: Joining.values)
 	for part in given 'parts'
 		at = keptOpen(p, ms: ms, a: at, b: part, targetReads: targetReads)
@@ -522,7 +553,7 @@ function joinWritten(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeID
 	if areOne(parts) then return first
 	if outer.isEmpty() 'remembered'
 		for made in join.met 'met'
-			if made.over == over and made.parts.equals(parts) then return made.at
+			if made.over == over and made.parts.equals(parts) then return try made.at.ty()
 		end 'met'
 	end 'remembered'
 	var declared = ast.TypeIDList.create(0)
@@ -548,7 +579,7 @@ function joinWritten(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeID
 		if bare != ast.noType then at = joinBeside(p, ms: ms, other: at, bare: bare, over: over, join: join, targetReads: targetReads)
 	end 'declared'
 	if at == ast.noType then at = p.builtins.erasedTy
-	if outer.isEmpty() then join.met.push(MetJoin.make(parts.clone(), over: over, at: at))
+	if outer.isEmpty() then join.met.push(MetJoin.make(parts.clone(), over: over, at: JoinedAt.oneType(at)))
 	return at
 end 'joinWritten'
 
@@ -592,14 +623,16 @@ function joinParts(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLi
 	let first = standing(p, ms: ms, parts: parts)
 	if parts.count() == 1 then return first
 	if over == Joining.values 'values'
-		let whole = joinWhole(p, ms: ms, parts: parts, isChosen: true, outer: outer, join: join, targetReads: targetReads)
-		if whole != ast.noType then return whole
+		if let whole = try joinWhole(p, ms: ms, parts: parts, isChosen: true, outer: outer, join: join, targetReads: targetReads) 'whole'
+			return whole
+		end 'whole'
 	end 'values'
 	if isFunction(p, ms: ms, t: first) 'functions'
 		// Where they are values joinWhole has tried the join already.
 		if over == Joining.fixed 'fixed'
-			let joined = joinShaped(p, ms: ms, parts: parts, over: over, targetReads: targetReads)
-			if joined != ast.noType then return joined
+			if let joined = try joinShaped(p, ms: ms, parts: parts, over: over, targetReads: targetReads) 'joined'
+				return joined
+			end 'joined'
 		end 'fixed'
 		join.noteClash(parts, over: over)
 		return first
@@ -1571,12 +1604,13 @@ function widenedDeclared(p ast.Project, mutates ms ast.ModuleState, param ast.Ty
 		// them, which is refused where it is written.
 		if part == held or typeIsAnonInt(ms.types, reads: p.types, t: part) then continue 'parts'
 		var join = GivenJoin.new()
-		if joinWhole(p, ms: ms, parts: ast.TypeIDList from [held, part], isChosen: false, outer: outer, join: join, targetReads: targetReads) != ast.noType then types.push(part)
+		_ = try joinWhole(p, ms: ms, parts: ast.TypeIDList from [held, part], isChosen: false, outer: outer, join: join, targetReads: targetReads) otherwise continue 'parts'
+		types.push(part)
 	end 'parts'
 	if types.count() == 1 then return held
 	var join = GivenJoin.new()
-	let wider = joinWhole(p, ms: ms, parts: types, isChosen: false, outer: outer, join: join, targetReads: targetReads)
-	return bareRange(p, ms: ms, t: wider) if wider != ast.noType else held
+	let wider = try joinWhole(p, ms: ms, parts: types, isChosen: false, outer: outer, join: join, targetReads: targetReads) otherwise return held
+	return bareRange(p, ms: ms, t: wider)
 end 'widenedDeclared'
 
 // holdFilled panics where at, what literals gave a type parameter, is open where the type of none of given is: a form is no
