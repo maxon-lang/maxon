@@ -233,8 +233,18 @@ function summaryOf(found FunctionFinding) returns String
 	for arm in found.arms 'arms'
 		arms.push("{arm.kind.rawValue} {arm.standing.rawValue} {arm.deed.rawValue} [{arm.text}]")
 	end 'arms'
-	return "{found.standing.rawValue}; {found.deed.rawValue}; blocks {found.blocks}; other target {found.otherTarget}; {arms.joined(separator: ", ")}"
+	return "{found.standing.rawValue}; {found.deed.rawValue}; reached by {reachingText(found)}; other target {found.otherTarget}; {arms.joined(separator: ", ")}"
 end 'summaryOf'
+
+function reachingText(found FunctionFinding) returns String
+	var blocks = StringArray.create(0)
+	for run in found.reachedBy 'runs'
+		blocks.push(run.text())
+	end 'runs'
+	return blocks.joined(separator: " / ")
+end 'reachingText'
+
+let twoStandardBlocks = "standard block 1, seeds 1 to 50 / standard block 2, seeds 51 to 100"
 
 function runsWith(ran StringArray, word String) returns StringArray
 	var found = StringArray.create(0)
@@ -252,9 +262,9 @@ end 'requireRuns'
 test 'the lanes are joined, and each point stands by what reaches it'
 	var fake = hostWith()
 	let measured = measuredOn("arm64-macos", fake: fake)
-	try Expect.equal(summaryOf(functionOf(measured, key: "opt:expand")), expected: "programs; decides; blocks 2; other target false; then nothing panics [if x == 0 'zero'], else programs decides [end 'zero' else 'some']")
-	try Expect.equal(summaryOf(functionOf(measured, key: "opt:unused")), expected: "programs; decides; blocks 1; other target false; ")
-	try Expect.equal(summaryOf(functionOf(measured, key: "backend:writePe")), expected: "nothing; decides; blocks 0; other target true; ")
+	try Expect.equal(summaryOf(functionOf(measured, key: "opt:expand")), expected: "programs; decides; reached by {twoStandardBlocks}; other target false; then nothing panics [if x == 0 'zero'], else programs decides [end 'zero' else 'some']")
+	try Expect.equal(summaryOf(functionOf(measured, key: "opt:unused")), expected: "programs; decides; reached by waits block 1, seeds 1 to 10; other target false; ")
+	try Expect.equal(summaryOf(functionOf(measured, key: "backend:writePe")), expected: "nothing; decides; reached by ; other target true; ")
 	try Expect.equal(functionOf(measured, key: "opt:expand").path, expected: expandName)
 end 'the lanes are joined, and each point stands by what reaches it'
 
@@ -316,7 +326,7 @@ test 'what only the runtime\'s tests reach stands as the machine model\'s alone'
 	var fake = hostWith()
 	let measured = measuredOn("x64-linux", fake: fake)
 	try Expect.equal(functionOf(measured, key: "backend:writePe").standing.rawValue, expected: Standing.model.rawValue)
-	try Expect.equal(functionOf(measured, key: "backend:writePe").blocks, expected: 0)
+	try Expect.equal(reachingText(functionOf(measured, key: "backend:writePe")), expected: "scheduler block 1, seeds 1 to 10")
 end 'what only the runtime\'s tests reach stands as the machine model\'s alone'
 
 // lanesWhereNothingJudges is testLanes where the lane of the name judges nothing.
@@ -339,11 +349,18 @@ end 'measuredWith'
 test 'the blocks of a function are those of lanes that judge it'
 	var fake = hostWith()
 	let judged = measuredWith(testLanes(), fake: fake)
-	try Expect.equal(functionOf(judged, key: "opt:expand").blocks, expected: 2)
+	try Expect.equal(reachingText(functionOf(judged, key: "opt:expand")), expected: twoStandardBlocks)
 	fake = hostWith()
 	let unjudged = measuredWith(lanesWhereNothingJudges("standard"), fake: fake)
-	try Expect.equal(functionOf(unjudged, key: "opt:expand").blocks, expected: 0)
+	try Expect.equal(reachingText(functionOf(unjudged, key: "opt:expand")), expected: "")
 end 'the blocks of a function are those of lanes that judge it'
+
+test 'a finding names the first three blocks that reach its function, where they reach it only as the library does too'
+	var fake = nightHost()
+	fake.reports.upsert("standard/0", value: reportOfPoints([5]))
+	let measured = nightOn("x64-linux", fake: fake)
+	try Expect.equal(reachingText(functionOf(measured, key: "opt:expand")), expected: "{twoStandardBlocks} / standard block 3, seeds 101 to 150")
+end 'a finding names the first three blocks that reach its function, where they reach it only as the library does too'
 
 test 'what only programs that nothing judges reach is listed, functions and arms'
 	var fake = hostWith()
@@ -442,7 +459,7 @@ end 'every run that counts has the same hash seed and tier'
 test 'what a counted run\'s programs add to a count tells the seed\'s reach where the library reaches too'
 	var fake = countedHost(unseededCounts.clone(), second: unseededCounts.clone(), run: seededCounts.clone())
 	let measured = countedOn(fake)
-	try Expect.equal(summaryOf(functionOf(measured, key: "opt:expand")), expected: "programs; decides; blocks 2; other target false; then nothing panics [if x == 0 'zero'], else programs decides [end 'zero' else 'some']")
+	try Expect.equal(summaryOf(functionOf(measured, key: "opt:expand")), expected: "programs; decides; reached by {twoStandardBlocks}; other target false; then nothing panics [if x == 0 'zero'], else programs decides [end 'zero' else 'some']")
 	let counting = repoPath("counting").path.clone()
 	let unseeded = "{counting} fuzz --seed=1 --count=2 --run-time=1,1000000,0 --worker="
 	let runs = fakeOut().join("counted").join("standard")
@@ -461,7 +478,7 @@ function armsOf(module String, name String, standing Standing, otherTarget bool,
 	for arm in arms 'arms'
 		found.push(ArmFinding.make(PointKind.thenArm, line: 2, col: 2, standing: arm, deed: Deed.decides, text: "if x 'x'"))
 	end 'arms'
-	return FunctionFinding.make(module.clone(), name: name.clone(), path: "maxon-bin/{module}/{name}.maxon", standing: standing, deed: Deed.decides, blocks: 0, otherTarget: otherTarget, arms: found)
+	return FunctionFinding.make(module.clone(), name: name.clone(), path: "maxon-bin/{module}/{name}.maxon", standing: standing, deed: Deed.decides, reachedBy: ReachingBlocks.create(0), otherTarget: otherTarget, arms: found)
 end 'armsOf'
 
 typealias StandingList = Array with Standing

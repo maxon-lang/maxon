@@ -4,12 +4,12 @@ function armOf(standing Standing, deed Deed) returns ArmFinding
 	return ArmFinding.make(PointKind.thenArm, line: 3, col: 2, standing: standing, deed: deed, text: "if x 'x'")
 end 'armOf'
 
-function found(name String, standing Standing, deed Deed = Deed.decides, blocks Count = 0, module String = "opt", arms ArmStandings = ArmStandings.create(0)) returns FunctionFinding
+function found(name String, standing Standing, deed Deed = Deed.decides, consumes reachedBy ReachingBlocks = ReachingBlocks.create(0), module String = "opt", arms ArmStandings = ArmStandings.create(0)) returns FunctionFinding
 	var findings = ArmFindings.create(0)
 	for arm in arms 'arms'
 		findings.push(armOf(arm, deed: Deed.decides))
 	end 'arms'
-	return FunctionFinding.make(module.clone(), name: name.clone(), path: "maxon-bin/opt/{name}.maxon", standing: standing, deed: deed, blocks: blocks, otherTarget: false, arms: findings)
+	return FunctionFinding.make(module.clone(), name: name.clone(), path: "maxon-bin/opt/{name}.maxon", standing: standing, deed: deed, reachedBy: reachedBy, otherTarget: false, arms: findings)
 end 'found'
 
 typealias ArmStandings = Array with Standing
@@ -69,20 +69,25 @@ test 'a function that only the runtime\'s tests reach is covered'
 	try expectNothing(judgementOf([found("model", standing: Standing.model)], rows: noRows()))
 end 'a function that only the runtime\'s tests reach is covered'
 
-// usedIn judges a function that judged seeds reach in that many blocks, against a row that says none do.
-function usedIn(blocks Count) returns Judgement
-	return judgementOf([found("used", standing: Standing.seeds, blocks: blocks)], rows: ["opt:used\tfunction\treason: none\t-"])
-end 'usedIn'
+function blockOf(lane String, block Count, first Count) returns ReachingBlock
+	return ReachingBlock.make(lane.clone(), block: block, seeds: SeedStretch.make(first, count: seedsPerBlock))
+end 'blockOf'
 
-test 'a row of a whole function that many blocks of seeds reach fails, and fewer are listed'
-	let many = usedIn(manySeedsBlocks)
-	try Expect.equal(many.failures.joined(separator: "; "), expected: "opt.tsv:3: {manySeedsBlocks} blocks of judged seeds reach opt:used: take the row out")
-	for blocks in [0, 1, manySeedsBlocks - 1] 'fewer'
-		let few = usedIn(blocks)
-		try Expect.equal(few.failures.count(), expected: 0)
-		try Expect.equal(few.differences.joined(separator: "; "), expected: "opt.tsv:3: the row says no judged run reaches opt:used, and this measure does, with {blocks} blocks of judged seeds past the library's own compiles: under {manySeedsBlocks}, so the row stands")
-	end 'fewer'
-end 'a row of a whole function that many blocks of seeds reach fails, and fewer are listed'
+// usedBy judges a function of the standing that the blocks reach, against a row that says no judged run does.
+function usedBy(standing Standing, consumes reachedBy ReachingBlocks) returns Judgement
+	return judgementOf([found("used", standing: standing, reachedBy: reachedBy)], rows: ["opt:used\tfunction\treason: none\t-"])
+end 'usedBy'
+
+test 'a row of a whole function that one block of judged seeds reaches fails, naming the block and its seeds'
+	let judgement = usedBy(Standing.seeds, reachedBy: [blockOf("standard", block: 2, first: 51)])
+	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "opt.tsv:3: judged runs reach opt:used, so take the row out: standard block 2, seeds 51 to 100")
+	try Expect.equal(judgement.differences.count(), expected: 0)
+end 'a row of a whole function that one block of judged seeds reaches fails, naming the block and its seeds'
+
+test 'a row of a function that the library reaches as well as judged runs fails, naming each block'
+	let judgement = usedBy(Standing.libraryToo, reachedBy: [blockOf("standard", block: 1, first: 1), blockOf("proofs", block: 1, first: 1)])
+	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "opt.tsv:3: judged runs reach opt:used, so take the row out: standard block 1, seeds 1 to 50; proofs block 1, seeds 1 to 50")
+end 'a row of a function that the library reaches as well as judged runs fails, naming each block'
 
 test 'a row of a whole function that is not there fails, and one of arms is listed'
 	let gone = judgementOf([found("used", standing: Standing.seeds)], rows: ["opt:gone\tfunction\treason: none\t-"])

@@ -164,7 +164,7 @@ function referenceReading(request MeasureRequest, exe FilePath, mutates host H) 
 	return reading
 end 'referenceReading'
 
-typealias BlockCounts = Array with Count
+typealias FunctionBlocks = Array with ReachingBlocks
 
 // LaneSets are the points that lanes of programs reach, those of the lanes that judge their runs apart from the others'.
 type LaneSets
@@ -196,39 +196,41 @@ type Tally
 	var tests as PointSet
 	// counted is what the programs of the counted runs add to their preparations.
 	var counted as PointSet
-	// blocks is, for each function, how many blocks of the lanes of programs that judge it reached a point of it that the
-	// reference does not.
-	var blocks as BlockCounts
+	// reaching is, for each function, the blocks that its finding names (FunctionFinding.reachedBy).
+	var reaching as FunctionBlocks
 
 	static function start(consumes reference Reading) returns Self
 		let size = reference.shape.points.count()
-		var blocks = BlockCounts.create(0)
+		var reaching = FunctionBlocks.create(0)
 		for _ in reference.shape.functions 'functions'
-			blocks.push(0)
+			reaching.push(ReachingBlocks.create(0))
 		end 'functions'
-		return Self{reference: reference, programs: LaneSets.empty(size), tests: PointSet.empty(size), counted: PointSet.empty(size), blocks: blocks}
+		return Self{reference: reference, programs: LaneSets.empty(size), tests: PointSet.empty(size), counted: PointSet.empty(size), reaching: reaching}
 	end 'start'
 
-	function takes(mutates self, makes LaneMakes, block PointSet, judges bool)
+	function takes(mutates self, makes LaneMakes, block PointSet, judges bool, run ReachingBlock)
 		match makes 'makes'
-			programs then self.takesPrograms(block, judges: judges)
+			programs then programs.takes(block, judges: judges)
 			tests then tests.unite(block)
 		end 'makes'
+		self.takesReaching(block, judges: judges, run: run)
 	end 'takes'
 
-	function takesPrograms(mutates self, block PointSet, judges bool)
-		programs.takes(block, judges: judges)
+	function takesReaching(mutates self, block PointSet, judges bool, run ReachingBlock)
 		let lane = ByLanes.judged if judges else ByLanes.unjudged
 		for (i, entry) in reference.shape.functions.enumerated() 'functions'
 			if lane.within(packageOf(entry.module)) != ByLanes.judged then continue 'functions'
 			for at in entry.first upto entry.past() 'points'
-				if not block.holds(at) or reference.reached.holds(at) then continue 'points'
-				let held = try blocks.get(i) otherwise panic("reach: a function with no count of blocks")
-				try blocks.set(i, value: plus(held, b: 1)) otherwise panic("reach: a function with no count of blocks")
+				if not block.holds(at) then continue 'points'
+				var named = (try reaching.get(i) otherwise panic("reach: a function with no list of blocks")).clone()
+				if named.count() < namedBlocks 'room'
+					named.push(run.clone())
+					try reaching.set(i, value: named) otherwise panic("reach: a function with no list of blocks")
+				end 'room'
 				break 'points'
 			end 'points'
 		end 'functions'
-	end 'takesPrograms'
+	end 'takesReaching'
 end 'Tally'
 
 // timedRun runs a job of a lane, and says how it ended and after how long.
@@ -270,12 +272,17 @@ function countingRun(consumes arguments StringArray, consumes environment EnvMap
 end 'countingRun'
 
 // laneRun runs the lane once, and is what it reached.
-function laneRun(lane ReachLane, number Count, consumes seeds StringArray, request MeasureRequest, exe FilePath, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns PointSet throws ReachFault where H implements ReachHost
+function laneRun(lane ReachLane, number Count, seeds SeedStretch, request MeasureRequest, exe FilePath, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns PointSet throws ReachFault where H implements ReachHost
 	let laneDirectory = request.out.join(lane.name)
 	let directory = laneDirectory.join("{number}")
 	try host.makeFresh(directory)
 	var arguments = lane.flags.clone()
-	arguments.append(seeds)
+	match lane.sampling 'seeding'
+		blocks or
+		seededOnce then arguments.push("--seed={seeds.first}")
+		seedlessOnce then break
+	end 'seeding'
+	arguments.push("--count={seeds.count}")
 	arguments.push("--seed-limit={laneSeedLimitSeconds}")
 	arguments.push("--keep={laneDirectory.join("keep").path}")
 	let run = try countingRun(arguments, environment: countingEnvironment(directory.join(dataDirectory)), directory: directory, label: "lane {lane.name}", exe: exe, host: host)
@@ -283,7 +290,8 @@ function laneRun(lane ReachLane, number Count, consumes seeds StringArray, reque
 	let reading = try matchingReport(request, exe: exe, directory: directory, shape: tally.reference.shape, host: host)
 	record.aborted = plus(record.aborted, b: reading.aborted)
 	record.withoutCounts = plus(record.withoutCounts, b: reading.withoutCounts)
-	tally.takes(lane.makes, block: reading.reached, judges: lane.judgesRuns)
+	let block = try number + 1 otherwise panic("reach: a lane of more blocks than a Count")
+	tally.takes(lane.makes, block: reading.reached, judges: lane.judgesRuns, run: ReachingBlock.make(lane.name.clone(), block: block, seeds: seeds.clone()))
 	return reading.reached.clone()
 end 'laneRun'
 
@@ -314,7 +322,7 @@ function blockRuns(lane ReachLane, request MeasureRequest, exe FilePath, mutates
 	var ran = 0 as Count
 	while ran < extent.most 'blocks'
 		let first = try request.firstSeed + ran * seedsPerBlock otherwise throw ReachFault.failed("the seeds pass a word: give a lower --first-seed")
-		let reached = try laneRun(lane, number: ran, seeds: ["--seed={first}", "--count={seedsPerBlock}"], request: request, exe: exe, record: record, tally: tally, host: host)
+		let reached = try laneRun(lane, number: ran, seeds: SeedStretch.make(first, count: seedsPerBlock), request: request, exe: exe, record: record, tally: tally, host: host)
 		let added = armsAdded(tally.reference.shape, block: reached, reference: tally.reference.reached, earlier: seen)
 		seen.unite(reached)
 		ran = ran + 1
@@ -324,19 +332,22 @@ function blockRuns(lane ReachLane, request MeasureRequest, exe FilePath, mutates
 	return ran
 end 'blockRuns'
 
+// The seed that fuzz starts at where a run gives it none.
+let fuzzFirstSeed = 1 as Count
+
+// onceRun runs a lane that has one run, and is that count.
+function onceRun(lane ReachLane, seeds SeedStretch, request MeasureRequest, exe FilePath, mutates reached PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns Count throws ReachFault where H implements ReachHost
+	reached.unite(try laneRun(lane, number: 0, seeds: seeds, request: request, exe: exe, record: record, tally: tally, host: host))
+	return 1
+end 'onceRun'
+
 // sampledRuns runs the lane as its sampling says.
 function sampledRuns(lane ReachLane, request MeasureRequest, exe FilePath, mutates reached PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H throws ReachFault where H implements ReachHost
-	var seeds = StringArray.create(0)
-	var ran = 0 as Count
-	match lane.sampling 'sampling'
-		blocks then ran = try blockRuns(lane, request: request, exe: exe, seen: reached, record: record, tally: tally, host: host)
-		seededOnce(count) then seeds = ["--seed={request.firstSeed}", "--count={count}"]
-		seedlessOnce(count) then seeds = ["--count={count}"]
+	let ran = match lane.sampling 'sampling'
+		blocks gives try blockRuns(lane, request: request, exe: exe, seen: reached, record: record, tally: tally, host: host)
+		seededOnce(count) gives try onceRun(lane, seeds: SeedStretch.make(request.firstSeed, count: count), request: request, exe: exe, reached: reached, record: record, tally: tally, host: host)
+		seedlessOnce(count) gives try onceRun(lane, seeds: SeedStretch.make(fuzzFirstSeed, count: count), request: request, exe: exe, reached: reached, record: record, tally: tally, host: host)
 	end 'sampling'
-	if not seeds.isEmpty() 'once'
-		reached.unite(try laneRun(lane, number: 0, seeds: seeds, request: request, exe: exe, record: record, tally: tally, host: host))
-		ran = 1
-	end 'once'
 	record.state = LaneState.ran(ran)
 end 'sampledRuns'
 
@@ -406,8 +417,8 @@ function findingsOf(request MeasureRequest, tally Tally, mutates host H) uses H 
 			end 'arm'
 		end 'points'
 		if not hasCode then continue 'functions'
-		let blocks = try tally.blocks.get(i) otherwise panic("reach: a function with no count of blocks")
-		findings.push(FunctionFinding.make(entry.module.clone(), name: entry.name.clone(), path: try relativeTo(entry.path, root: request.root), standing: standing, deed: deed, blocks: blocks, otherTarget: isAnotherTargets(entry.module, path: entry.path, host: request.host), arms: arms))
+		let reachedBy = (try tally.reaching.get(i) otherwise panic("reach: a function with no list of blocks")).clone()
+		findings.push(FunctionFinding.make(entry.module.clone(), name: entry.name.clone(), path: try relativeTo(entry.path, root: request.root), standing: standing, deed: deed, reachedBy: reachedBy, otherTarget: isAnotherTargets(entry.module, path: entry.path, host: request.host), arms: arms))
 	end 'functions'
 	return findings
 end 'findingsOf'

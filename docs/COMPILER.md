@@ -6216,9 +6216,11 @@ run of the sample reaches (`function`), and for each that one reaches but that h
 (`shape:`, `unreachable:` or `reason:`); a row of arms says how many, counting those that decide alone, so not one that only
 refuses, panics or prints. `check` exits 1 where a function of `opt` that decides is
 reached by no judged run and has no row, or where a row of a whole function names no function of `opt` that decides, or one
-that judged lanes reach in three blocks or more. Listed, and failing nothing, are the arms that differ from the ledger, in
-number or for want of a row, and a row of a whole function that is reached in fewer blocks. Given `GITHUB_STEP_SUMMARY`, it
-puts the failures and the differences there too, and says an `::error` line where it fails.
+that a judged run reaches, whether or not the library's own compiles reach it too: such a function has a row or is reached,
+never both. The failure of a reached row names the blocks that reach the function, three at most, each by its lane, its
+number in the lane, and its first and last seed, which the record holds. Listed, and failing nothing, are the arms that
+differ from the ledger, in number or for want of a row. Given `GITHUB_STEP_SUMMARY`, it puts the failures and the
+differences there too, and says an `::error` line where it fails.
 
 The ledger stands for that sample alone, so `check` refuses every other record: that of a measure without `--night`, which
 only reports, and a night's record with another first seed, or other lanes or runs than the sample's, with a run that failed

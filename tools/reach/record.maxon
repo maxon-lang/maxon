@@ -15,6 +15,26 @@ end 'ArmFinding'
 
 typealias ArmFindings = Array with ArmFinding
 
+// ReachingBlock is a run of a lane that reaches a function: its number in the lane, the first being 1, and its seeds.
+type ReachingBlock
+	var lane as String
+	var block as Count
+	var seeds as SeedStretch
+
+	static function make(consumes lane String, block Count, consumes seeds SeedStretch) returns Self
+		return Self{lane: lane, block: block, seeds: seeds}
+	end 'make'
+
+	function text() returns String
+		return "{lane} block {block}, seeds {seeds.first} to {seeds.last()}"
+	end 'text'
+end 'ReachingBlock'
+
+typealias ReachingBlocks = Array with ReachingBlock
+
+// namedBlocks is the most blocks that a finding names of those that reach its function.
+let namedBlocks = 3 as Count
+
 type FunctionFinding
 	var module as String
 	var name as String
@@ -22,13 +42,13 @@ type FunctionFinding
 	var path as String
 	var standing as Standing
 	var deed as Deed
-	// blocks is how many blocks of the lanes that judge it reached a point of it that the library's own compiles do not.
-	var blocks as Count
+	// reachedBy are the first blocks of the lanes that judge it that reach a point of it, at most namedBlocks of them.
+	var reachedBy as ReachingBlocks
 	var otherTarget as bool
 	var arms as ArmFindings
 
-	static function make(consumes module String, consumes name String, consumes path String, standing Standing, deed Deed, blocks Count, otherTarget bool, consumes arms ArmFindings) returns Self
-		return Self{module: module, name: name, path: path, standing: standing, deed: deed, blocks: blocks, otherTarget: otherTarget, arms: arms}
+	static function make(consumes module String, consumes name String, consumes path String, standing Standing, deed Deed, consumes reachedBy ReachingBlocks, otherTarget bool, consumes arms ArmFindings) returns Self
+		return Self{module: module, name: name, path: path, standing: standing, deed: deed, reachedBy: reachedBy, otherTarget: otherTarget, arms: arms}
 	end 'make'
 
 	// key is how the ledger names the function.
@@ -113,7 +133,7 @@ type Measured
 end 'Measured'
 
 // The version of reach.json's shape.
-let recordSchema = 2
+let recordSchema = 3
 
 function quotedText(text String) returns String
 	return try Json.quote(text) otherwise panic("reach: a text that is no UTF-8")
@@ -131,12 +151,20 @@ function armJson(arm ArmFinding) returns String
 	return "\{\"kind\":{quotedText(arm.kind.rawValue)},\"line\":{arm.line},\"col\":{arm.col},\"standing\":{quotedText(arm.standing.rawValue)},\"deed\":{quotedText(arm.deed.rawValue)},\"text\":{quotedText(arm.text)}\}"
 end 'armJson'
 
+function blockJson(run ReachingBlock) returns String
+	return "\{\"lane\":{quotedText(run.lane)},\"block\":{run.block},\"first\":{run.seeds.first},\"count\":{run.seeds.count}\}"
+end 'blockJson'
+
 function functionJson(found FunctionFinding) returns String
 	var arms = StringArray.create(0)
 	for arm in found.arms 'arms'
 		arms.push(armJson(arm))
 	end 'arms'
-	return "\{\"module\":{quotedText(found.module)},\"name\":{quotedText(found.name)},\"path\":{quotedText(found.path)},\"standing\":{quotedText(found.standing.rawValue)},\"deed\":{quotedText(found.deed.rawValue)},\"blocks\":{found.blocks},\"otherTarget\":{found.otherTarget},\"arms\":[{arms.joined(separator: ",")}]\}"
+	var reaching = StringArray.create(0)
+	for run in found.reachedBy 'runs'
+		reaching.push(blockJson(run))
+	end 'runs'
+	return "\{\"module\":{quotedText(found.module)},\"name\":{quotedText(found.name)},\"path\":{quotedText(found.path)},\"standing\":{quotedText(found.standing.rawValue)},\"deed\":{quotedText(found.deed.rawValue)},\"reachedBy\":[{reaching.joined(separator: ",")}],\"otherTarget\":{found.otherTarget},\"arms\":[{arms.joined(separator: ",")}]\}"
 end 'functionJson'
 
 function laneJson(lane LaneRecord) returns String
@@ -218,6 +246,14 @@ function readLane(json NamedJson, at JsonNodeId) returns LaneRecord throws Reach
 	return lane
 end 'readLane'
 
+function readBlocks(json NamedJson, at JsonNodeId) returns ReachingBlocks throws ReachFault
+	var runs = ReachingBlocks.create(0)
+	for run in try json.itemsOf(at, key: "reachedBy") 'runs'
+		runs.push(ReachingBlock.make(try json.textOf(run, key: "lane"), block: try json.countOf(run, key: "block"), seeds: SeedStretch.make(try json.countOf(run, key: "first"), count: try json.countOf(run, key: "count"))))
+	end 'runs'
+	return runs
+end 'readBlocks'
+
 function readRecord(text String) returns MeasureRecord throws ReachFault
 	let json = try NamedJson.parse(text, name: recordName)
 	let root = json.doc.root
@@ -233,7 +269,7 @@ function readRecord(text String) returns MeasureRecord throws ReachFault
 		for arm in try json.itemsOf(at, key: "arms") 'arms'
 			arms.push(ArmFinding.make(try pointKindOf(json, at: arm), line: try json.countOf(arm, key: "line"), col: try json.countOf(arm, key: "col"), standing: try standingNamed(try json.textOf(arm, key: "standing")), deed: try deedNamed(try json.textOf(arm, key: "deed")), text: try json.textOf(arm, key: "text")))
 		end 'arms'
-		functions.push(FunctionFinding.make(try json.textOf(at, key: "module"), name: try json.textOf(at, key: "name"), path: try json.textOf(at, key: "path"), standing: try standingNamed(try json.textOf(at, key: "standing")), deed: try deedNamed(try json.textOf(at, key: "deed")), blocks: try json.countOf(at, key: "blocks"), otherTarget: try json.flagOf(at, key: "otherTarget"), arms: arms))
+		functions.push(FunctionFinding.make(try json.textOf(at, key: "module"), name: try json.textOf(at, key: "name"), path: try json.textOf(at, key: "path"), standing: try standingNamed(try json.textOf(at, key: "standing")), deed: try deedNamed(try json.textOf(at, key: "deed")), reachedBy: try readBlocks(json, at: at), otherTarget: try json.flagOf(at, key: "otherTarget"), arms: arms))
 	end 'functions'
 	return MeasureRecord.make(try json.flagOf(root, key: "night"), firstSeed: try json.countOf(root, key: "firstSeed"), lanes: lanes, functions: functions)
 end 'readRecord'
