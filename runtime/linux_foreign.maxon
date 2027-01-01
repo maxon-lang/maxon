@@ -542,6 +542,38 @@
 		return 0 if failed(pages) else pages
 	end 'servedPages'
 
+	// debuggersAllowed has any process of the user's that may trace its processes trace this one too, or none any more but an ancestor, where
+	// the Yama module, as distributions set it, lets an ancestor alone. A kernel without the module refuses it, and needs none. A tracer that
+	// is attached stays.
+	function debuggersAllowed(allowed bool)
+		_ = __Raw.syscall2(linuxSysPrctl, arg1: linuxPrSetPtracer, arg2: linuxPrSetPtracerAny if allowed else 0)
+	end 'debuggersAllowed'
+
+	function isDebugged() returns bool
+		let status = __Raw.frameBuffer(ownStatusBytes)
+		let path = __Raw.frameBuffer(procPathBytes)
+		let pathLength = __Raw.stringLength(ownStatusPath)
+		servedCopied(__Raw.stringBytes(ownStatusPath), target: path, count: pathLength)
+		__Raw.storeByte(path, offset: pathLength, value: 0)
+		let length = readSmallFileAt(path, buffer: status, room: ownStatusBytes)
+		var tracer = 0 as Count
+		return not failed(length) and statusValue(status, length: length, key: statusTracerKey, valueAddress: __Raw.addressOf(tracer)) and tracer != 0
+	end 'isDebugged'
+
+	let ownStatusPath = "/proc/self/status"
+
+	// Past the line of the tracer, which comes eighth, with the longest name of a process.
+	let ownStatusBytes = 512 as Count
+
+	// servedSocketPolled waits for a byte or the end of a socket, for a time at the most.
+	function servedSocketPolled(socket Count, millis Count)
+		let polls = __Raw.frameBuffer(linuxPollFdBytes)
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		pollSet(polls, index: 0, fd: socket)
+		storeTimespec(time, nanos: sleepNanos(millis))
+		_ = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: 1, arg3: time, arg4: 0, arg5: linuxSignalMaskBytes)
+	end 'servedSocketPolled'
+
 	// foreignByteSent sends a byte and never waits: a library may keep the worker's thread and answer by itself, and then nobody reads the
 	// program's wakes.
 	function foreignByteSent(socket Count, byte Count) returns Count

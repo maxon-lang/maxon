@@ -163,6 +163,8 @@ release's version as its heading when the release is cut.
 - `Rec.layoutInC` is C's layout of a record that crosses to C, for the target the program is compiled for: a
   `ForeignLayout` of its `size`, its `alignment` and the `offsets` of its fields.
 - `value.workerId()` of a foreign value is the id of the process in which its C code runs, for a debugger of C to attach to.
+- `MAXON_FOREIGN_DEBUGGER=Libc` has each worker of the foreign type `Libc` wait for a debugger of C before it loads a library,
+  and the program write the id of the process to attach to.
 - A green thread that waits for C is listed with the call that it waits in, `waits for a foreign call of Libc.qsort`, in the
   dump of a program that hangs and by the `threads` of `maxon debug`.
 

@@ -1420,7 +1420,7 @@ never started again: the value still has to be closed, and `open` makes another.
 
 | `ForeignOpenError` | When |
 |--------------------|------|
-| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` names each place where the system looked and why the library did not open there |
+| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` names the places where the runtime looked for the library itself, with why it did not open there, and holds what the system's loader said |
 | `symbolNotFound(name)` | no library of the type has a function of this name, or, where a static library of the type uses the name, neither one of the type's dynamic libraries nor the system has it |
 | `workerNotStarted(reason)` | the worker could not be started, it died while it loaded a library, looked up a function or started the static libraries of the type, or the system refused what they need; on Linux also where a library of the system's that they use cannot be loaded, and the reason is then the loader's text |
 
@@ -1646,6 +1646,49 @@ end 'main'
 `workerId()` only borrows the value, cannot fail and asks the worker nothing. After the worker's end it gives the id that the
 process had, which the system may give to another process once the value is closed. A debugger that holds the worker stops the
 time of no call: a [deadline](#deadlines) that passes meanwhile ends the worker.
+
+**Attaching a C debugger.** Start the program with `MAXON_FOREIGN_DEBUGGER` set to the name of the foreign type, as its
+declaration writes it. Each worker of that type then waits, before any library that the type names is loaded, and the `open`
+with it, while the program says which process to attach to:
+
+```text
+$ MAXON_FOREIGN_DEBUGGER=Libc ./program
+Libc: the worker, process 4242, waits for a debugger (MAXON_FOREIGN_DEBUGGER)
+```
+
+The worker looks for a debugger several times a second and goes on by itself once it sees one. These debuggers stop the worker as
+they attach, so a breakpoint that is set then, before the worker runs on, also stops in what the library does as it is loaded:
+
+| Debugger | 1. Attach | 2. Set a breakpoint in a library that is yet to be loaded | 3. Go on |
+|----------|-----------|-----------------------------------------------------------|----------|
+| lldb | `lldb -p 4242` | `breakpoint set --name parse_line` | `continue` |
+| gdb | `gdb -p 4242` | `set breakpoint pending on`, then `break parse_line` | `continue` |
+| WinDbg | `windbg -p 4242` | `bu parser!parse_line` | `g` |
+
+In Visual Studio set the breakpoint first, by Debug, New Breakpoint, Function Breakpoint, and then attach to the process 4242 by
+Debug, Attach to Process, with the kind of code left to Visual Studio: the worker may run on as soon as it is attached to.
+
+These are commands of other programs, which their manuals describe and which may change with them. The row of WinDbg is taken from
+its manual alone.
+
+- The wait has no limit of time, and ends with the program: one that ends or is killed leaves no worker behind. Where standard
+  error is closed, the worker waits all the same and nothing says so.
+- A debugger that attaches and leaves again before the worker has run on may go unseen. The worker then still waits, without
+  a new line, and a debugger can attach again.
+- Every `open` of the type waits. Where two modules each declare a foreign type of the name, those of both do. A name that no
+  foreign type has does nothing.
+- The program's own clocks go on. While the debugger holds the worker, a [deadline](#deadlines) that passes ends it, and
+  `close` ends a worker that does not answer within 5 seconds.
+- A program that this one starts inherits the variable, unless it is given another environment.
+- On Linux and macOS a program that is set-user-ID or set-group-ID, or on Linux has file capabilities, does not obey the variable
+  where that gives it other rights than who started it has. The programs that it starts inherit the variable and may obey it.
+- **On Linux** the worker lets any process of the same user attach while it waits, also where the system lets only a process's
+  parent do so (Yama's `ptrace_scope` of 1), and no longer once a debugger is attached. Detached, a debugger needs that right of the
+  system to attach again. Where only an administrator may attach (`ptrace_scope` of 2) the debugger has to run as one, and
+  where nobody may (`ptrace_scope` of 3) the worker waits until its program ends. A debugger outside of the worker's container is
+  not seen.
+- **On macOS** a program that is signed with the hardened runtime lets a debugger attach only with the entitlement
+  `com.apple.security.get-task-allow`.
 
 A green thread that waits for C is listed with the call that it waits in, `waits for a foreign call of Libc.qsort`, the names
 of the type and of the member as the program declares them: in the [dump of a program that hangs](/docs/cli/#stack-traces),

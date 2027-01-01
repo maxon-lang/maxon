@@ -39,7 +39,7 @@
 //     foreignEndCode, foreignEndingOf, foreignGivenBack, foreignReplyMalformed, and of an ender foreignKillKept, foreignKillSent,
 //     foreignKillBytes and foreignKillEnding;
 //   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
-//     servedUnlessForked, servedSection, foreignLibraryIn, foreignFunctionIn, notFoundTold, servedRefusalWritten, servedEnded,
+//     servedUnlessForked, debuggersAllowed, isDebugged, debuggerPaused, servedSection, foreignLibraryIn, foreignFunctionIn, notFoundTold, servedRefusalWritten, servedEnded,
 //     foreignMemoryTaken and foreignMemoryGiven, and what foreignpart.maxon asks of the system of a program with a static library;
 //   - in both: foreignBacked, servedPages and servedPagesFreed;
 //   - the words of the two records that come before the shared ones, the section first.
@@ -76,6 +76,9 @@
 
 	let foreignSpareRoom = 112 as Count
 
+	// foreignDebuggerAwaited for a worker that is to wait for a debugger, which the section has before the worker starts (foreignVersioned).
+	let foreignDebugger = 120 as Count
+
 	// The record of every request that is no call of a C function: none of them is made while another runs.
 	let foreignOwnRequest = 128 as Count
 
@@ -109,14 +112,28 @@
 	// A reply's error codes have 32 bits: what lies above them in the section is no part of the code.
 	let foreignErrorBits = 0xFFFFFFFF as Count
 
-	// foreignOpen is a new record of a worker that has answered its start, or of none, whose every request gets foreignNotStarted, whose
-	// detail is the system's error of the step that failed or the code that the worker ended with, and whose text is the reason, or
+	// foreignOpen is a new record of a worker, of the foreign type of a name, that has answered its start, or of none, whose every request gets
+	// foreignNotStarted, whose detail is the system's error of the step that failed or the code that the worker ended with, and whose text is the reason, or
 	// empty where the detail says it all. The caller gives it back with foreignClose either way.
-	function foreignOpen() returns Count
+	function foreignOpen(owner String = "") returns Count
 		let worker = foreignRecord()
+		let debugged = foreignDebuggerAsked(owner)
+		if debugged then __Raw.storeWord(worker, offset: foreignDebugger, value: foreignDebuggerAwaited)
 		foreignGreeted(worker, refused: foreignStarted(worker))
+		if debugged and wordAt(worker, offset: foreignState) == foreignOk then write(standardErrorStream, text: "{owner}: the worker, process {foreignProcessId(worker)}, waits for a debugger ({foreignDebuggerVariable})\n")
 		return worker
 	end 'foreignOpen'
+
+	// foreignDebuggerAsked is whether the environment asks that the workers of the foreign type of a name wait for a debugger. As every variable of
+	// the runtime that a starter without the program's privileges may have set, it is not obeyed then.
+	function foreignDebuggerAsked(owner String) returns bool
+		let value = environmentText(foreignDebuggerVariable)
+		if value == __Raw.nullAddress() then return false
+		let length = terminatedLength(__Raw.addressBits(value))
+		let named = length != 0 and bytesAreText(value, length: length, text: owner)
+		freeUncounted(value)
+		return named and not secureExecution()
+	end 'foreignDebuggerAsked'
 
 	// foreignRecordPlain is a new record of a worker that is not started, with its number.
 	function foreignRecordPlain() returns Count
@@ -199,13 +216,14 @@
 	// Room for the decimal digits of any word.
 	let foreignDigitsBytes = 24
 
-	// foreignVersioned writes the version of the section's layout and the build of the program's image in the view that the record holds,
-	// and is false where the system had no memory for them.
+	// foreignVersioned writes the version of the section's layout, the build of the program's image and whether the worker is to wait for a
+	// debugger in the view that the record holds, and is false where the system had no memory for them.
 	function foreignVersioned(worker Count) returns bool
 		let view = wordAt(worker, offset: foreignView)
 		if not foreignRoomIn(worker, until: foreignAreaOffset) then return false
 		__Raw.storeWord(view, offset: foreignVersionOffset, value: foreignLayoutVersion)
 		__Raw.storeWord(view, offset: foreignStampOffset, value: foreignImageStamp())
+		__Raw.storeWord(view, offset: foreignIndexOffset, value: wordAt(worker, offset: foreignDebugger))
 		return true
 	end 'foreignVersioned'
 
@@ -1160,15 +1178,31 @@
 	end 'servedRoomIn'
 
 	// serveRequests answers the start and then serves requests until one asks for the end. It keeps the record where a callback and a refusal
-	// find it before the first library is loaded.
+	// find it before the first library is loaded. What the start asks for is read before the answer, after which the program writes its first
+	// request there.
 	function serveRequests(served Count)
 		servingBegun(served)
+		let debugged = wordAt(wordAt(served, offset: servedView), offset: foreignIndexOffset) == foreignDebuggerAwaited
+		if debugged then debuggersAllowed(true)
 		requestReplied(served, number: 0, status: foreignOk)
 		__Raw.storeWord(__Raw.foreignWorkersAddress(), offset: 0, value: served)
+		if debugged then debuggerAwaited(served)
 		while true 'requests'
 			requestServed(served)
 		end 'requests'
 	end 'serveRequests'
+
+	// debuggerAwaited waits until a debugger is attached, for as long as that takes, and ends the worker with its program meanwhile. The
+	// system may say that the debugger is there a moment before that stops the worker, which is to be stopped before it loads a library.
+	function debuggerAwaited(served Count)
+		while not isDebugged() 'alone'
+			debuggerPaused(served)
+		end 'alone'
+		debuggerPaused(served)
+		debuggersAllowed(false)
+	end 'debuggerAwaited'
+
+	let debuggerLookMillis = 100 as Count
 
 	// requestServed serves the next request, from the wait for it to its reply.
 	function requestServed(served Count)

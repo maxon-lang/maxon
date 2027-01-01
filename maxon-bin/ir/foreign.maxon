@@ -104,18 +104,19 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	for (i, param) in entry.params.enumerated() 'params'
 		owned.push(adoptOwned(l, p: p, ms: ms, index: i as Count, t: param.ty) if ast.ownsValue(param.conv) else noSlot)
 	end 'params'
-	let worker = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.opened, args: RegList.create(0))
+	let name = strReg(l, value: ast.nameOfOrigin(p, ms: ms, t: owner))
+	let worker = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.opened, args: argsOf1(name))
 	var hasPart = false
 	for library in declaredLibraries(p, ms: ms, owner: owner) 'libraries'
 		if library.isStatic 'static'
 			hasPart = true
 			continue 'libraries'
 		end 'static'
-		let name = match library.name 'name'
+		let file = match library.name 'name'
 			known(text) gives strReg(l, value: text)
 			undetermined gives panic("ir: a dynamic foreign library has no name")
 		end 'name'
-		_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.loaded, args: argsOf2(worker, b: name))
+		_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.loaded, args: argsOf2(worker, b: file))
 	end 'libraries'
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: owner))
 	// After the libraries, in which the part looks up names, and before the look ups, which find its functions first.
@@ -422,8 +423,7 @@ end 'enterForeign'
 
 // memberName is the name of a member with its type's, the one that is declared.
 function memberName(p ast.Project, ms ast.ModuleState, entry ast.FuncEntry) returns String
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).name.clone()
-	return "{owner}.{entry.name}"
+	return "{ast.nameOfOrigin(p, ms: ms, t: entry.ownerTy)}.{entry.name}"
 end 'memberName'
 
 // lowerForeignCall begins the request of a call, gives it each argument, makes the call, and gives its result and what C wrote for its

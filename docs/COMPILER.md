@@ -8513,6 +8513,12 @@ with an ID of its code and of their bytes: a program that is linked again with a
 another version of the program, and is no check against a file that someone has changed. A worker that refuses writes why as the answer to
 request 0, and `open` fails with `workerNotStarted`.
 
+Where `MAXON_FOREIGN_DEBUGGER` names the type (`foreignDebuggerAsked`, one look at the environment for each `open`), the program writes
+`foreignDebuggerAwaited` at `foreignIndexOffset` before the worker starts, which reads it before it answers the start. After its answer, and so
+before the first request, it looks every 100 ms whether it is traced (`isDebugged`: `IsDebuggerPresent`, `TracerPid` of `/proc/self/status`, or the flag of
+`proc_pidinfo`), and ends with its program meanwhile, by the job on Windows and by the end of its socket elsewhere (`debuggerPaused`). A wake that it
+takes from the socket there is the first request's, and it says that it took it, as every sleeper does.
+
 A worker that cannot go on ends with the code 127 and a line that says why. It writes the line to its standard error itself only until
 it has answered the start (`servedRefusalWritten`). From then on a library may have put a file of its own under that number, so the worker
 writes nothing: it puts the reason in the section (`servedRefused`), and the program writes the reason's line to its own standard error as

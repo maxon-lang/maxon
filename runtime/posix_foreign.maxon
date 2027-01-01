@@ -6,7 +6,7 @@
 // foreign.maxon asks of it:
 //   - in the program: foreignImageLost, foreignStartedAs, foreignPolled, foreignKilled,
 //     foreignMade, foreignProcessLimits and foreignChildSignal;
-//   - in the worker: loaderReason and servedSection, and foreignThread for callbacks;
+//   - in the worker: loaderReason, servedSection, debuggersAllowed, isDebugged and servedSocketPolled, and foreignThread for callbacks;
 //   - in both: foreignSized, foreignSectionMapped, foreignByteSent and foreignBytesReceived, and foreignTicks, in nanoseconds, for callbacks.
 
 #if os(Linux) or os(macOS)
@@ -401,6 +401,17 @@
 	function requestAwaited(served Count)
 		servedUnlessGone(foreignWakesTaken(servedSocketKept(served), waits: true))
 	end 'requestAwaited'
+
+	// debuggerPaused passes the time between two looks for a debugger, or ends the worker where the program is gone. It takes the wake of the
+	// first request where that comes, and says so, or the wait for the request would wait for the wake.
+	function debuggerPaused(served Count)
+		let socket = servedSocketKept(served)
+		servedSocketPolled(socket, millis: debuggerLookMillis)
+		let taken = foreignWakesTaken(socket, waits: false)
+		if failed(taken) and errnoOf(taken) == eagain then return
+		servedUnlessGone(taken)
+		foreignWakeTaken(wordAt(served, offset: servedView), sleeper: foreignWorkerSleepOffset)
+	end 'debuggerPaused'
 
 	// programWoken wakes the program for the reply that lies in the section.
 	function programWoken(served Count)

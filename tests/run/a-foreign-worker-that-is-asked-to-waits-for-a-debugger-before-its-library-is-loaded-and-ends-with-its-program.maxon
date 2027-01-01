@@ -1,0 +1,266 @@
+// MAXON_FOREIGN_DEBUGGER names a foreign type whose every worker waits for a debugger before it loads a library, and the program says on
+// standard error which process that is. A worker of another type does not wait, nor does any where the value names no type. The wait has
+// no end of its own but the debugger and the program: a worker of a program that is killed or that ends meanwhile ends with it. The debugger
+// is the worker of a foreign library too, C's own, which attaches as each system has a debugger do it. The programs are copies of this one.
+// with: foreigners
+// with: macos_tracer
+// with: looks
+// unsupported-targets: wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+//> the open waits: true
+//> with a debugger there: opened, and C answers
+//> let go: closed
+//> nothing else was said: true
+//> killed as its worker waits, the worker has ended: true
+//> ended as its worker waits, the worker has ended: true
+//> a value that names no type: opened, and C answers, closed, and said nothing
+
+#if os(Windows)
+	let libraries = ["kernel32.dll"]
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
+#else
+	let libraries = ["libc.so.6"]
+#endif
+
+foreign type Goes has library libraries
+	#if os(Windows)
+		foreign function ownId() returns CUint32 has symbol "GetCurrentProcessId"
+	#else
+		foreign function ownId() returns CInt has symbol "getpid"
+	#endif
+end 'Goes'
+
+foreign type Waits has library libraries
+	#if os(Windows)
+		foreign function ownId() returns CUint32 has symbol "GetCurrentProcessId"
+	#else
+		foreign function ownId() returns CInt has symbol "getpid"
+	#endif
+end 'Waits'
+
+let variable = "MAXON_FOREIGN_DEBUGGER"
+
+let waitingType = "Waits"
+
+let noType = "Wait"
+
+let openMode = "open"
+
+let endMode = "end"
+
+let goLine = "go"
+
+let openedLine = "opened, and C answers"
+
+let closedLine = "closed"
+
+let lineStart = "Waits: the worker, process "
+
+let lineEnd = ", waits for a debugger (MAXON_FOREIGN_DEBUGGER)"
+
+// Several times what passes between two looks of a worker for a debugger.
+let quietMs = 500 as Milliseconds
+
+let boundMs = 20000 as WaitDeadlineMs
+
+#if os(Windows)
+	typealias EventWords = Array with CUint32
+
+	foreign type Debugger has library "kernel32.dll"
+		foreign function DebugActiveProcess(process CUint32) returns CInt
+		foreign function WaitForDebugEvent(mutates event EventWords, milliseconds CUint32) returns CInt
+		foreign function ContinueDebugEvent(process CUint32, thread CUint32, status CUint32) returns CInt
+		foreign function DebugActiveProcessStop(process CUint32) returns CInt
+	end 'Debugger'
+
+	// More than the 176 bytes of a DEBUG_EVENT, whose second and third words are the process and the thread.
+	let eventWords = 64
+
+	let eventLookMs = 50 as CUint32
+
+	// DBG_CONTINUE.
+	let goOn = 0x10002 as CUint32
+
+	// attachedUntil attaches to a process, which then stands still at each event until that is taken, until a file is there.
+	function attachedUntil(pid Pid, there FilePath)
+		var debugger = try Debugger.open() otherwise panic("the debugger did not start")
+		let id = pid as CUint32
+		if (try debugger.DebugActiveProcess(id) otherwise 0) == 0 then panic("Windows refused the debugger")
+		var event = EventWords.create(0)
+		for _ in 0 upto eventWords 'words'
+			event.push(0)
+		end 'words'
+		while not File.exists(there) 'events'
+			if (try debugger.WaitForDebugEvent(event, milliseconds: eventLookMs) otherwise 0) == 0 then continue 'events'
+			let process = try event.get(1) otherwise panic("the event has no process")
+			let thread = try event.get(2) otherwise panic("the event has no thread")
+			if (try debugger.ContinueDebugEvent(process, thread: thread, status: goOn) otherwise 0) == 0 then panic("the process did not go on")
+		end 'events'
+		if (try debugger.DebugActiveProcessStop(id) otherwise 0) == 0 then panic("the process was not let go")
+		debugger.close()
+	end 'attachedUntil'
+#elseif os(Linux)
+	foreign type Debugger has library "libc.so.6"
+		foreign function ptrace(request CInt64, process CInt, address CSize, data CSize) returns CInt64
+	end 'Debugger'
+
+	// PTRACE_SEIZE, which stops nothing.
+	let seize = 0x4206 as CInt64
+
+	// attachedTracer is a debugger that is attached to a process, which it lets go as its worker ends.
+	function attachedTracer(pid Pid) returns Debugger
+		var debugger = try Debugger.open() otherwise panic("the debugger did not start")
+		let id = try pid as CInt otherwise panic("the id is no number of C's")
+		if (try debugger.ptrace(seize, process: id, address: 0, data: 0) otherwise -1) != 0 then panic("Linux refused the debugger: {debugger.lastError().errno}")
+		return debugger
+	end 'attachedTracer'
+#else
+	let restWithinMs = 10000 as DurationMs
+
+	function rested(pid Pid) returns bool
+		return lookUntil(UnsignalledState.stoppedAtRest(pid, look: restedNow), withinMs: restWithinMs)
+	end 'rested'
+#endif
+
+// child opens a worker of each type and says so, by a file too, and closes them once it is told to or is told nothing more.
+function child(there FilePath) returns ExitCode
+	var goes = try Goes.open() otherwise panic("a worker did not start")
+	var waits = try Waits.open() otherwise panic("a worker did not start")
+	try File.writeText(there, content: openedLine) otherwise panic("the file was not written")
+	let answered = try waits.ownId() otherwise panic("C did not answer")
+	print("{openedLine if "{answered}" == "{waits.workerId()}" else "another process answers"}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the standard input failed")
+	waits.close()
+	goes.close()
+	print("{closedLine}\n")
+	return 0
+end 'child'
+
+// Ender ends the program once that is told to, on a green thread of its own, which runs as main waits in the open.
+service Ender has stopPolicy Drain
+	var code as ExitCode
+
+	static function create(code ExitCode) returns Self
+		return Self{code: code}
+	end 'create'
+
+	export function endsWhenTold(mutates self) returns bool
+		var input = Console.stdin()
+		_ = try input.readLine() otherwise panic("the standard input failed")
+		Process.exit(code)
+	end 'endsWhenTold'
+end 'Ender'
+
+function endedAsItOpens() returns ExitCode
+	let ender = spawn Ender.create(0)
+	let told = try ender.endsWhenTold() otherwise panic("a service took no message")
+	var waits = try Waits.open() otherwise panic("a worker did not start")
+	waits.close()
+	_ = await told
+	ender.stop()
+	return 1
+end 'endedAsItOpens'
+
+function namedToWait(value String) returns Environment
+	return Environment.inheritUpdating([variable.clone(): value.clone()])
+end 'namedToWait'
+
+function started(own FilePath, mode String, there FilePath) returns StreamingSubprocess
+	return try StreamingSubprocess.spawnWithEnvironment(Executable.path(own.clone()), arguments: [mode.clone(), there.path.clone()], workingDirectory: WorkingDirectory.inherit, environment: namedToWait(waitingType)) otherwise panic("the program did not start")
+end 'started'
+
+function lineOf(mutates reader ChildOutputReader) returns String
+	let said = try reader.readLine() otherwise return "the read failed"
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'lineOf'
+
+// workerIn is the id that the line on standard error gives of the worker that waits.
+function workerIn(line String) returns Pid
+	if not line.startsWith(lineStart) or not line.endsWith(lineEnd) then panic("the program said: {line}")
+	return try Pid.fromString(line.replace(lineStart, with: "").replace(lineEnd, with: "")) otherwise panic("the program said no id: {line}")
+end 'workerIn'
+
+function attachedTo(own FilePath, there FilePath)
+	var program = started(own, mode: openMode, there: there)
+	var output = try program.takeStdout() otherwise panic("the program has no output")
+	var errors = try program.takeStderr() otherwise panic("the program has no standard error")
+	let worker = workerIn(lineOf(errors))
+	sleep(quietMs)
+	print("the open waits: {not File.exists(there)}\n")
+	#if os(macOS)
+		var tracer = openedTracer(rested)
+		attached(tracer, pid: worker)
+	#elseif os(Linux)
+		var tracer = attachedTracer(worker)
+	#else
+		attachedUntil(worker, there: there)
+	#endif
+	print("with a debugger there: {lineOf(output)}\n")
+	try program.writeStdinLine(goLine) otherwise panic("the program was not told to go on")
+	#if os(macOS)
+		endKept(tracer, pid: worker)
+		taken(tracer, pid: worker)
+		tracer.close()
+	#elseif os(Linux)
+		tracer.close()
+	#endif
+	print("let go: {lineOf(output)}\n")
+	print("nothing else was said: {lineOf(errors) == ""}\n")
+	_ = try program.wait(WaitDeadline.within(boundMs)) otherwise panic("the program did not end")
+	program.release()
+end 'attachedTo'
+
+function endedInTime(worker ProcessHandle) returns bool
+	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise return false
+	return try worker.hasEnded() otherwise false
+end 'endedInTime'
+
+// endedWaiting is whether the worker ends with a program that ends as the worker waits: by a kill, or by itself.
+function endedWaiting(own FilePath, mode String, there FilePath) returns bool
+	var program = started(own, mode: mode, there: there)
+	var errors = try program.takeStderr() otherwise panic("the program has no standard error")
+	let worker = try Process.open(workerIn(lineOf(errors))) otherwise panic("the worker does not run")
+	if mode == endMode 'told'
+		try program.writeStdinLine(goLine) otherwise panic("the program was not told to end")
+	end 'told' else 'killed'
+		try program.kill() otherwise panic("the program was not killed")
+	end 'killed'
+	_ = try program.wait(WaitDeadline.within(boundMs)) otherwise panic("the program did not end")
+	program.release()
+	let ended = endedInTime(worker)
+	if not ended 'left'
+		try worker.kill() otherwise ignore
+	end 'left'
+	worker.close()
+	return ended
+end 'endedWaiting'
+
+function unasked(own FilePath, there FilePath) returns String
+	var config = Configuration.create(Executable.path(own.clone()), deadline: boundMs)
+	config.arguments = [openMode.clone(), there.path.clone()]
+	config.environment = namedToWait(noType)
+	let ran = try config.run() otherwise (e) 'unrun'
+		panic("the program that is asked nothing: {e.displayReason()}")
+	end 'unrun'
+	let lines = ran.stdout.trim().split("\n")
+	return "{lines.joined(separator: ", ")}, and said {"nothing" if ran.stderr == "" else ran.stderr}"
+end 'unasked'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return endedAsItOpens() if args.get(1) == endMode else child(try FilePath.from(args.get(2)) otherwise panic("no path"))
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let top = try Directory.createTemporary("mx-foreign-debugger-*") otherwise panic("no directory to work in")
+	attachedTo(own, there: top.join("attached"))
+	print("killed as its worker waits, the worker has ended: {endedWaiting(own, mode: openMode, there: top.join("killed"))}\n")
+	print("ended as its worker waits, the worker has ended: {endedWaiting(own, mode: endMode, there: top.join("ended"))}\n")
+	print("a value that names no type: {unasked(own, there: top.join("unasked"))}\n")
+	_ = Directory.removeTree(top)
+	return 0
+end 'main'
