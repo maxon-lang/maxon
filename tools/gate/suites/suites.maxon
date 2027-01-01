@@ -6,7 +6,7 @@
 // first, `checks` the compiler's own suites and the generated programs, `selftest` the tests of the compiler's modules, `fuzz`
 // the fuzz steps, `builds` what is compiled and not run here, `cross` the compiles for the targets whose executables the host
 // does not run, but for one that `builds` has (compileLane), `debug-info` the debug info, which runs the host's own program that
-// overflows its stack, `specs` the spec tests, and a lane for each other target whose executables the host runs. Every step runs
+// overflows its stack, `specs` and `specs-unshared` the spec tests, and a lane for each other target whose executables the host runs. Every step runs
 // in this process, one at a time, in the order of the list here, and the first that fails stops the run.
 //
 // The lanes are grouped in two phases, for the table of the times, which says what a run of a phase's lanes at once would take.
@@ -49,6 +49,8 @@ let libraryLane = "library"
 let debugInfoLane = "debug-info"
 
 let specsLane = "specs"
+
+let specsUnsharedLane = "specs-unshared"
 
 let nativeLane = "native"
 
@@ -114,6 +116,8 @@ let partCrossSecond = "cross2"
 
 let partSpecs = "specs"
 
+let partSpecsUnshared = "specs-unshared"
+
 // partRunFirst and partRunSecond are the parts that halve the corpus (corpusParts).
 let partRunFirst = "run1"
 
@@ -143,14 +147,16 @@ end 'crossBuiltOnlyWhy'
 
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
-	return [partMain, partSelftest, partServers, partBehaviours, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond, partWasm]
+	var parts = everyLaneParts()
+	parts.push(partWasm)
+	return parts
 end 'allParts'
 
 // everyLaneParts are the parts that each lane of CI runs, but one that has no lane on its host. A part of allParts that is not one of them is run by
 // the jobs of one lane alone, the row of targets.tsv that names it: its work needs no more of a host than any
 // native one has, and one host's run of it is every host's.
 function everyLaneParts() returns StringArray
-	return [partMain, partSelftest, partServers, partBehaviours, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond]
+	return [partMain, partSelftest, partServers, partBehaviours, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partSpecsUnshared, partRunFirst, partRunSecond]
 end 'everyLaneParts'
 
 // corpusParts are the parts that share the corpus of the host's own target, each running the shard of it that its place here gives
@@ -199,6 +205,7 @@ function laneParts(lane String, host Host) returns StringArray
 	if lane == serversLane then return [partServers]
 	if lane == "{nativeLane}{behavioursSuffix}" then return [partBehaviours]
 	if lane == specsLane then return [partSpecs]
+	if lane == specsUnsharedLane then return [partSpecsUnshared]
 	if lane == nativeLane then return corpusParts()
 	if lane == wasmLane then return [partWasm]
 	for t in otherRunTargets(host) 'others'
@@ -313,7 +320,7 @@ export type Host
 		var h = Host{target: target.clone(), limited: false, lanes: StringArray.create(0), lanesWhy: "", hostOnly: false, part: part.clone(), table: table.clone()}
 		if h.crossBuilt() 'crossBuilt'
 			h.limited = true
-			h.lanes = crossBuiltLanes()
+			h.lanes = ownLanes(true)
 			h.lanesWhy = crossBuiltWhy.clone()
 		end 'crossBuilt'
 		if hostOnly then h.ownTargetOnly()
@@ -325,7 +332,7 @@ export type Host
 		hostOnly = true
 		if limited then return
 		limited = true
-		lanes = ownLanes()
+		lanes = ownLanes(false)
 		lanesWhy = hostOnlyWhy.clone()
 	end 'ownTargetOnly'
 
@@ -354,19 +361,20 @@ export type Host
 	end 'runsLane'
 end 'Host'
 
-// ownLanes are the lanes of the host's own target: a lane for another target is left out of a host-only run.
-function ownLanes() returns StringArray
-	return [checksLane, selftestLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
-end 'ownLanes'
+function firstHostLanes(crossBuilt bool) returns StringArray
+	var lanes = [checksLane, selftestLane, serversLane, fuzzLane]
+	// The host that built the compiler already covered the compiles that run no target code.
+	if not crossBuilt then lanes.append([buildsLane, crossLane])
+	lanes.append([libraryLane, debugInfoLane, specsLane, specsUnsharedLane, nativeLane])
+	return lanes
+end 'firstHostLanes'
 
-// crossBuiltLanes are the lanes run natively by a host with the cross-built-compiler CI role: the compiler's
-// own suites, the library carried through code generation for its target, the debug info (whose fault line of its target's program
-// only such a host runs), the spec tests (held to the rows of specs/passed.txt that are unscoped, as a host that does not record is),
-// and the corpus and the reruns of the programs that schedule behaviours for its target. What is compiled and not run (the lanes builds and cross) is the building host's. No other
-// host runs its target's executables: the gate uses no emulator.
-function crossBuiltLanes() returns StringArray
-	return [checksLane, selftestLane, serversLane, fuzzLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
-end 'crossBuiltLanes'
+// ownLanes are the lanes of the host's own target: a lane for another target is left out of a host-only run.
+function ownLanes(crossBuilt bool) returns StringArray
+	var lanes = firstHostLanes(crossBuilt)
+	lanes.push("{nativeLane}{behavioursSuffix}")
+	return lanes
+end 'ownLanes'
 
 // makesModelRuns is whether the corpus step of the host runs the tests of the runtime on the machine model. That run is x64
 // Linux's and the same on every host, so of CI's jobs those of x64 Linux alone make it.
@@ -803,7 +811,7 @@ export type Suite
 		all.push(Step.make("specs", lane: specsLane, work: Work.specs))
 		// The step above compiles every test on one library that it parsed whole, which a run of a hundred tests or more does, so
 		// that the reach a user's program gets from the library's scan never applies to it: this one gives each test its own.
-		all.push(Step.make(specsUnsharedStep, lane: specsLane, work: Work.specsUnshared))
+		all.push(Step.make(specsUnsharedStep, lane: specsUnsharedLane, work: Work.specsUnshared))
 		// Test programs inherit stdin, so one that reads it would wait until the runner's deadline ends it: run gives none.
 		all.push(Step.make("corpus", lane: nativeLane, work: Work.corpus))
 		all.push(Step.make("behaviours", lane: "{nativeLane}{behavioursSuffix}", work: Work.behaviours))
@@ -841,8 +849,8 @@ export type Suite
 
 	// phases are the lanes of each phase that the run has: the second's are those that no other lane is to run beside.
 	export function phases() returns Phases
-		var first = StringArray.create(0)
-		first.append([checksLane, selftestLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, wasmLane])
+		var first = firstHostLanes(host.crossBuilt())
+		first.push(wasmLane)
 		var second = StringArray.create(0)
 		second.push("{nativeLane}{behavioursSuffix}")
 		for t in otherRunTargets(host) 'others'

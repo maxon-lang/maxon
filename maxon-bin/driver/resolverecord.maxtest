@@ -327,11 +327,12 @@ test 'a build after an edit that uses a member which a loaded module adds is ref
 	let zuser = "extension String\n\tpublic function zuse() returns Count\n\t\treturn 1\n\tend 'zuse'\nend 'String'\n\npublic function usemark() returns Count\n\treturn 4\nend 'usemark'\n"
 	let root = "function main() returns ExitCode\n\tprint(\"\{hostmark()\} \{usemark()\} \{\"ab\".zuse()\}\\n\")\n\treturn 0\nend 'main'\n"
 	expectResolves("resolve-lacks-library", modules: [BesideModule.make(layeredMain, text: root)], steps: [ResolveStep.make("a member that another module of the library adds", edits: [replacing("stdlib/zuser", before: "\t\treturn 1\n", after: "\t\treturn tinted()\n")], again: ResolvedAgain.every), ResolveStep.make("the body as it was", edits: [replacing("stdlib/zuser", before: "\t\treturn tinted()\n", after: "\t\treturn 1\n")], again: ResolvedAgain.none)], library: [tintedAtHome("zhost"), BesideModule.make("zuser", text: zuser)])
-	let user = "function held(s String) returns Count\n\treturn s.byteLength()\nend 'held'\n\nexport function told() returns Count\n\treturn held(\"ab\")\nend 'told'\n"
-	expectResolves("resolve-lacks-program", modules: [tintedAtHome("aside"), BesideModule.make("user", text: user), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("a member that another module of the program adds", edits: [replacing("user", before: "s.byteLength()", after: "s.tinted()")], again: ResolvedAgain.every)])
+	expectResolves("resolve-lacks-program", modules: [tintedAtHome("aside"), BesideModule.make("user", text: extensionUser), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("a member that another module of the program adds", edits: [replacing("user", before: "s.byteLength()", after: "s.tinted()")], again: ResolvedAgain.every)])
 end 'a build after an edit that uses a member which a loaded module adds is refused as one that keeps nothing refuses it'
 
-test 'a build that took records and reports an error is done again, and one that took none is not'
+let extensionUser = "function held(s String) returns Count\n\treturn s.byteLength()\nend 'held'\n\nexport function told() returns Count\n\treturn held(\"ab\")\nend 'told'\n"
+
+test 'an ordinary refusal compiles once with or without resolve records'
 	var fixture = smallProgram("resolve-redone")
 	_ = fixture.built(fixture.kept)
 	fixture.make(replacing("low", before: "return n\nend 'hidden'", after: "return \"n\"\nend 'hidden'"))
@@ -339,9 +340,10 @@ test 'a build that took records and reports an error is done again, and one that
 	fixture.make(replacing("low", before: "export function run", after: "export function ran"))
 	let anotherOutline = fixture.built(fixture.kept)
 	fixture.made.ended()
-	if after.compiles != 2 then panic("a refused build that took records ran {after.compiles} compiles, not two")
+	if after.compiles != 1 then panic("a refused build that took records ran {after.compiles} compiles, not one")
+	if after.resolved >= anotherOutline.resolved then panic("the body edit resolved {after.resolved} modules, the outline edit {anotherOutline.resolved}, so the test shows no reuse")
 	if anotherOutline.compiles != 1 then panic("a refused build that took no record ran {anotherOutline.compiles} compiles, not one")
-end 'a build that took records and reports an error is done again, and one that took none is not'
+end 'an ordinary refusal compiles once with or without resolve records'
 
 // RecordDamage is what a test makes of the records of resolves that a cache holds: the last byte of each changed, or the segments that
 // hold them cut within the first of each.

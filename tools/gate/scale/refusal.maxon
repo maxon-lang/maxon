@@ -1,0 +1,47 @@
+let refusedSource = "function main() returns ExitCode\n\tprint(\" scale \".trim())\n\treturn \"wrong\"\nend 'main'\n"
+
+let refusedCode = "E3005"
+
+let executableTiming = "compile timings, goal executable:"
+
+let executableMetrics = "compile\texecutable\t"
+
+let resolvedMetric = "count\tmodulesResolved\t"
+
+function checkRefusedBuild(work String, compiler String) throws sys.Failure
+	let dir = FilePath.joinedSpelling(work, name: "refusal")
+	try sys.makeDirectories(dir)
+	try sys.writeText("{dir}/main.maxon", text: refusedSource)
+	var env = sys.noEnvironment()
+	env.upsert(selftouch.cacheVariable.clone(), value: FilePath.joinedSpelling(work, name: "cache"))
+	let cold = try refusedBuild(dir, compiler: compiler, env: env, cache: "cold")
+	let warm = try refusedBuild(dir, compiler: compiler, env: env, cache: "warm")
+	if warm >= cold then throw sys.fail("scale: the refused build resolved {warm} modules warm and {cold} cold, so it showed no reuse of resolve records")
+end 'checkRefusedBuild'
+
+function refusedBuild(dir String, compiler String, env EnvMap, cache String) returns Count throws sys.Failure
+	let metrics = FilePath.joinedSpelling(dir, name: "{cache}.tsv")
+	let args = ["build", dir.clone(), timingsFlag, "--metrics={metrics}"] as StringArray
+	let out = try compilers.ran((try sys.workingDirectory()).path, env: env, name: compiler, args: args, directory: compilers.Working.inDirectory(dir.clone()))
+	let output = out.programOutput()
+	if not out.exitedWith(1) or not output.contains(refusedCode) then throw sys.fail("scale: the {cache} build expected {refusedCode} and exit 1, got {out.ending}\n{out.output}")
+	var attempts = 0 as Count
+	for line in output.lines() 'lines'
+		if line.startsWith(executableTiming) then attempts = try attempts + 1 otherwise panic("more reports than bytes")
+	end 'lines'
+	let resolved = try executableResolves(try sys.readText(metrics))
+	if attempts != 1 then throw sys.fail("scale: the {cache} build refused with {refusedCode} ran {attempts} executable compiles, expected one. The first resolved {resolved} modules.\n{out.output}")
+	return resolved
+end 'refusedBuild'
+
+// A cold build can also report the runtime's units, whose resolves say nothing about the program's cache hits.
+function executableResolves(metrics String) returns Count throws sys.Failure
+	var executable = false
+	for line in metrics.lines() 'rows'
+		if line.startsWith("compile\t") then executable = line.startsWith(executableMetrics)
+		if not executable then continue 'rows'
+		let count = try line.cutPrefix(resolvedMetric) otherwise continue 'rows'
+		return try Count.fromString(count) otherwise throw sys.fail("scale: invalid resolve count in {line}")
+	end 'rows'
+	throw sys.fail("scale: no modulesResolved count for the executable in --metrics\n{metrics}")
+end 'executableResolves'

@@ -2313,19 +2313,29 @@ end 'removalOf'
 // stamp, one in the build cache's directory for every compiler's, is written first, so that the compiles that end meanwhile
 // find the trim done. A compile whose cache directory is no root's (a run's own, which that run deletes) trims nothing.
 function trimWhenDue(setup CacheSetup)
-	var now = 0 as Count
+	var started as Count
 	match setup.now 'n'
-		stamped(t) then now = t
+		stamped(t) then started = t
 		unknown then return
 	end 'n'
 	let root = try rootOfCompilers(setup.dir) otherwise return
-	let stamp = FilePath.joinedSpelling(project.parentDir(setup.dir), name: trimStampName)
-	let last = try CacheClock.stamped(try fileTime(stamp)) otherwise CacheClock.unknown
+	trimRootWhenDue(root, dir: setup.dir, started: started)
+end 'trimWhenDue'
+
+function trimRootWhenDue(root String, dir String, started Count)
+	var now = started
+	let stamp = FilePath.joinedSpelling(project.parentDir(dir), name: trimStampName)
+	var last = CacheClock.unknown
+	if let written = try fileTime(stamp) 'stamped'
+		last = CacheClock.stamped(written)
+		// Only a stamp ahead of a fresh clock distinguishes a rollback from a trim during this compile.
+		if written > started then now = try fileSystemNow(dir) otherwise return
+	end 'stamped'
 	if not trimDue(last, now: now) then return
 	let at = try FilePath.from(stamp) otherwise return
 	try File.writeText(at, content: "") otherwise return
 	_ = trimTree(root, tree: cacheTree(root), now: now)
-end 'trimWhenDue'
+end 'trimRootWhenDue'
 
 // boundWhenWritten asks the process's writer of the store, at the end of a compile that used the cache, to hold the store to its
 // bound where a writer has written since its last check (SegmentStore.checkBound). The ask is a message, so that it comes after

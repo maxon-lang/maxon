@@ -8,7 +8,7 @@ typealias FunctionLists = Array with ir.IrFunctionList
 // that main is: linkProgram of the modules' units, by the link name of entry. With mapsSymbols the result also holds the map of the code's symbols.
 function buildProgram(mutates p ast.Project, modules FunctionLists, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool) returns Linked
 	let units = emittedUnits(p, modules: modules)
-	return linkProgram(p, modules: units, ready: ready, entry: ast.funcLinkName(p, fid: entry), options: options, mapsSymbols: mapsSymbols, describes: false, foreignParts: ForeignParts.create(0))
+	return linkProgram(p, modules: units, ready: ready, entry: ast.funcLinkName(p, fid: entry), options: options, mapsSymbols: mapsSymbols, describesLines: false, describes: false, foreignParts: ForeignParts.create(0))
 end 'buildProgram'
 
 // emittedUnits are the units of the functions of every module, in module order, as a compile without the driver makes them.
@@ -31,21 +31,22 @@ function emittedUnits(mutates p ast.Project, modules FunctionLists) returns Unit
 end 'emittedUnits'
 
 // linkProgram is the executable image of the units of every module, in module order, with entry as the link name of the
-// function that main is, in memory, with its parts where describes asks for them (Linked). The units are in the order the link lays them out in:
+// function that main is, in memory, with lines for linkedSidecar where describesLines asks for them and parts where
+// describes asks for them (Linked). The units are in the order the link lays them out in:
 // the entry stub, the ready-made units (the ones that the build cache has, and any that are not made from IR), the modules,
 // and the routines. The ready units are frozen and only read, so that many programs, at once, can be linked with the same ones.
-export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
+export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, mapsSymbols bool, describesLines bool, describes bool, consumes foreignParts ForeignParts) returns Linked
 	if p.coverage then panic("backend: a coverage build is linked by compileProgram, which names the file of its counts")
 	if p.switches.profilesHeap then panic("backend: a build given --heap-profile is linked by compileProgram, which names its .mxheap file")
 	var shares = table.Shares.make(options.forcedSharing)
-	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: CoveragePlan.off, heapProfile: HeapProfiling.off, shares: shares, mapsSymbols: mapsSymbols, describes: describes, foreignParts: foreignParts)
+	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: CoveragePlan.off, heapProfile: HeapProfiling.off, shares: shares, mapsSymbols: mapsSymbols, describesLines: describesLines, describes: describes, foreignParts: foreignParts)
 	// The caller may keep and copy what this gives.
 	linked.leavings = LinkLeavings.none()
 	return linked
 end 'linkProgram'
 
 // linkStamped is linkProgram of an image stamped with stamp, which lays out coverage's .mxcov image when there is one.
-function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, stamp ImageStamp, consumes coverage CoveragePlan, consumes heapProfile HeapProfiling, mutates shares table.Shares, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
+function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, stamp ImageStamp, consumes coverage CoveragePlan, consumes heapProfile HeapProfiling, mutates shares table.Shares, mapsSymbols bool, describesLines bool, describes bool, consumes foreignParts ForeignParts) returns Linked
 	var stub = UnitList.create(0)
 	let covers = coverage.counts()
 	var unrecorded = ast.TargetReads.none()
@@ -68,7 +69,7 @@ function linkStamped(mutates p ast.Project, consumes modules UnitList, ready fro
 		_ = emitForeignSlots(slots, platform: p.targetReadBy(unrecorded))
 		units.add([slots] as UnitList)
 	end 'foreign'
-	var linked = link(units, entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(options.honoursHashEnvironment, countsBoundsTests: options.countsBoundsTests, covers: covers, forModel: options.forModel, keepsEntryChecks: options.keepsEntryChecks), platform: p.targetReadBy(unrecorded), stamp: stamp, shares: shares, mapsSymbols: mapsSymbols, describesLines: p.keepsSpans, describes: describes, countsCopies: options.countsInstanceCopies, foreignParts: foreignParts, addressBytes: ast.emittedAddressBytes(p))
+	var linked = link(units, entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(options.honoursHashEnvironment, countsBoundsTests: options.countsBoundsTests, covers: covers, forModel: options.forModel, keepsEntryChecks: options.keepsEntryChecks), platform: p.targetReadBy(unrecorded), stamp: stamp, shares: shares, mapsSymbols: mapsSymbols, describesLines: describesLines, describes: describes, countsCopies: options.countsInstanceCopies, foreignParts: foreignParts, addressBytes: ast.emittedAddressBytes(p))
 	linked.countsAllocations = options.countAllocations
 	return linked
 end 'linkStamped'
@@ -81,7 +82,8 @@ end 'linkStamped'
 export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry String, options RuntimeOptions, delivery ast.Delivery, version project.CountList, consumes foreignParts ForeignParts) returns LinkFacts
 	// Read before the link, so that a source changed since it was read leaves nothing linked.
 	var shells = ShellSources.none()
-	if delivery.sidecar.isPlaced() 'described'
+	let describesLines = delivery.sidecar.isPlaced()
+	if describesLines 'described'
 		match consumes ShellSources.of(p) 'shells'
 			current(found) then shells = found
 			stale(paths) then return LinkFacts.stale(paths)
@@ -92,7 +94,7 @@ export function compileProgram(mutates p ast.Project, consumes modules UnitList,
 	var heapProfile = HeapProfiling.off
 	if p.switches.profilesHeap then heapProfile = HeapProfiling.recording(mxdbg.mxheapPathOf(project.absolutePath(delivery.executable)))
 	var shares = table.Shares.make(options.forcedSharing)
-	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, heapProfile: heapProfile, shares: shares, mapsSymbols: delivery.symbolMap.isPlaced(), describes: false, foreignParts: foreignParts)
+	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, heapProfile: heapProfile, shares: shares, mapsSymbols: delivery.symbolMap.isPlaced(), describesLines: describesLines, describes: false, foreignParts: foreignParts)
 	if linked.refused.count() > 0 then return LinkFacts.refusing(exchange(linked.refused, value: ast.StringList.create(0)), copies: exchange(linked.copies, value: InstanceCopies.make(false)))
 	match consumes exchange(linked.refusedPart, value: PartPlacementResult.accepted) 'placement'
 		refused(part) then return LinkFacts.refusingPart(part, copies: exchange(linked.copies, value: InstanceCopies.make(false)))
@@ -100,7 +102,7 @@ export function compileProgram(mutates p ast.Project, consumes modules UnitList,
 	end 'placement'
 	stampBuildId(linked.image.file)
 	var sidecar = ast.DeliveryContent.omitted
-	if delivery.sidecar.isPlaced() then sidecar = ast.DeliveryContent.includeBytes(sidecarBytes(p, modules: options.parsedModules, shells: shells, lines: exchange(linked.lines, value: CodeLines.none()), shares: shares))
+	if describesLines then sidecar = ast.DeliveryContent.includeBytes(sidecarBytes(p, modules: options.parsedModules, shells: shells, lines: exchange(linked.lines, value: CodeLines.none()), shares: shares))
 	var symbolMap = ast.DeliveryContent.omitted
 	if delivery.symbolMap.isPlaced() then symbolMap = ast.DeliveryContent.includeBytes(linked.symbolMap.toByteArray())
 	let contents = deliveredBytesOf(linked.image, delivery: delivery, attachable: options.attachable, sidecar: sidecar, symbolMap: symbolMap)

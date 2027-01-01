@@ -775,6 +775,7 @@ type Run
 	var earlierErrors as Count
 	// entryPlan is what the order decided about the program's entry function, which the entry task reports on.
 	var entryPlan as check.EntryPlan
+	var needsResolve as bool
 	// checksStarted is whether the order started the check of each module.
 	var checksStarted as bool
 	var checked as check.Checked
@@ -827,21 +828,17 @@ type Run
 		scannedTexts = Array.create(0)
 		var noLists as opt.LoweredLists
 		noLists = Array.create(0)
-		return Run{compile: compile, graph: graph, marksFrom: 0, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, codeRefused: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: ModelOutput.unlinked, pending: backend.DeliveryState.idle, irText: "", interpreted: noLists, interpretedPlaces: ast.ModuleIndexes.create(0), products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: ReachedModules.all, statics: StaticLibraries.none()}
+		return Run{compile: compile, graph: graph, marksFrom: 0, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, needsResolve: false, checksStarted: false, checked: check.Checked.none(), generates: false, codeRefused: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: ModelOutput.unlinked, pending: backend.DeliveryState.idle, irText: "", interpreted: noLists, interpretedPlaces: ast.ModuleIndexes.create(0), products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: ReachedModules.all, statics: StaticLibraries.none()}
 	end 'make'
 
-	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
+	// A diagnostic may need a binding of an extension in a module that no task reached.
 	function doneAgain() returns bool
+		if needsResolve then return true
 		for entry in work 'modules'
 			if isWorkDoneAgain(entry) then return true
 		end 'modules'
 		return false
 	end 'doneAgain'
-
-	// lastKnown is what the run's last task knew.
-	function lastKnown() returns borrowed Known
-		return (try outcomes.get(table.predecessor(outcomes.count())) otherwise panic("driver: a run of no task")).known
-	end 'lastKnown'
 
 	// generated is what the generate stage lowered, which is nothing when the check did not end without errors: the IR as
 	// lowered of a compile that keeps it or that makes no code.
@@ -1021,9 +1018,9 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	putHomes(run, p: p)
 	if run.timings.enabled then run.timed.push(timingReportOf(exchange(run.timings, value: Timings.off()), options: options, p: p, goal: goal, compiled: compiled))
 	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, options: options, judges: judgesDiscards(run.compile.goal, options: run.compile.options), errs: errs)
-	// A run that took a record of a resolve is done again where it reports an error (erredOnRecords): its messages are not made, as they
-	// ask the resolves of modules that nothing it compiled reaches.
-	if not tookRecord(run.lastKnown()) then nameUnnamedModules(p, memory: memory, errs: errs)
+	try nameUnnamedModules(p, memory: memory, errs: errs) otherwise 'unreached'
+		run.needsResolve = true
+	end 'unreached'
 	endUnchecked(run, p: p)
 	endCheck(run)
 	return run

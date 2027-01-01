@@ -1,0 +1,44 @@
+// Each service build starts its own runtime compile.
+enum ResolveRunner
+	direct
+	services
+
+	function build(fixture ResolvedProgram) returns PathBuild
+		let options = fixture.program.measured(fixture.kept)
+		return match self 'runner'
+			direct gives buildCacheEdit(fixture.program, runtime: fixture.runtime, options: options)
+			services gives settledBuild(fixture.program.root.path, output: fixture.program.exe, options: options)
+		end 'runner'
+	end 'build'
+end 'ResolveRunner'
+
+function expectExtensionHint(use String, consumes hosts BesideModules, hint String, attempts Count)
+	var modules = hosts
+	modules.push(BesideModule.make("user", text: extensionUser))
+	modules.push(BesideModule.make(layeredMain, text: toldUser))
+	for runner in ResolveRunner.allCases 'runners'
+		let what = "resolve-lacks-{use}-{runner.name}"
+		var fixture = ResolvedProgram.of(what, modules: modules, library: BesideModules.create(0))
+		let cold = runner.build(fixture)
+		if not cold.errors.isEmpty() then panic("{what} cold build reports {joinErrors(cold.errors)}")
+		fixture.make(replacing("user", before: "s.byteLength()", after: "s.tinted()"))
+		let warm = runner.build(fixture)
+		let resolved = countedByCompile(fixture.program.metrics, name: metricsModulesResolved)
+		let clean = fixture.built(fixture.anew)
+		fixture.made.ended()
+		if not clean.answer.contains(hint) then panic("{what} expected {hint}, got {clean.answer}")
+		if joinErrors(warm.errors) != clean.answer then panic("{what} warm reports {joinErrors(warm.errors)}, clean reports {clean.answer}")
+		if resolved.count() != attempts or clean.compiles != 1 then panic("{what} ran {resolved.count()} warm compiles and {clean.compiles} clean, expected {attempts} and one")
+		let first = try resolved.get(0) otherwise panic("{what} ran no warm compile")
+		if first >= clean.resolved then panic("{what} first resolved {first} modules warm and {clean.resolved} clean, so it showed no reuse")
+		if resolved.count() > 1 and resolved.get(1) != clean.resolved then panic("{what} retry resolved {resolved.get(1)} modules and clean resolved {clean.resolved}")
+	end 'runners'
+end 'expectExtensionHint'
+
+test 'an unseen extension hint retries only for a single host whose implements clause needs resolving'
+	let home = tintedAtHome("aside")
+	let plain = BesideModule.make("aside", text: home.text.replace(" implements Tinted", with: ""))
+	expectExtensionHint("program", hosts: [home.clone()], hint: "modules that reach aside; name aside here", attempts: 2)
+	expectExtensionHint("plain", hosts: [plain], hint: "modules that name aside; name aside here", attempts: 1)
+	expectExtensionHint("several", hosts: [home, tintedAtHome("other")], hint: "name aside or other here, for the one whose member is meant", attempts: 1)
+end 'an unseen extension hint retries only for a single host whose implements clause needs resolving'

@@ -135,7 +135,7 @@ end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one but the corpus, which corpusParts share, and the steps that make CI's jobs long are where
 // the parts put them: `selftest` alone in `selftest`, the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets and what is
-// compiled and not run in `cross1` and `cross2`, the spec tests in `specs`, the corpus in `run1` and `run2`, the server tests in `servers`, the corpus's reruns in `behaviours`,
+// compiled and not run in `cross1` and `cross2`, the spec tests in `specs` and `specs-unshared`, the corpus in `run1` and `run2`, the server tests in `servers`, the corpus's reruns in `behaviours`,
 // everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
@@ -149,6 +149,11 @@ test 'the parts of the gate are the whole of it'
 			if runBy != wantBy then panic("{h.target}: the lane {lane} is run by {runBy} parts, want {wantBy}")
 		end 'lanes'
 		if inPart(suite, part: partSelftest) != [selftestStep.clone(), sameCompilerStep.clone()] then panic("{h.target}: the selftest part is {inPart(suite, part: partSelftest).joined(separator: ",")}")
+		let both = "{partSpecs}+{partSpecsUnshared}"
+		for (part, want) in [(partSpecs, ["specs"]), (partSpecsUnshared, [specsUnsharedStep.clone()]), (both, ["specs", specsUnsharedStep.clone()])] 'specParts'
+			let got = inPart(suite, part: part)
+			if got != want then panic("{h.target}: the part {part} is {got.joined(separator: ",")}")
+		end 'specParts'
 		if h.crossBuilt() then continue 'hosts'
 		let wantBuilds = [stressProgramsStep.clone(), "lint tools/stress", "benchmarks compile", examplesStep.clone(), "self compiles for arm64", "cache", cacheRerunStep.clone()]
 		var wantCross = StringArray.create(0)
@@ -167,8 +172,6 @@ test 'the parts of the gate are the whole of it'
 		for (part, want) in [(partCrossFirst, wantCross), (partCrossSecond, wantCrossSecond)] 'halves'
 			if inPart(suite, part: part) != want then panic("{h.target}: the part {part} is {inPart(suite, part: part).joined(separator: ",")}")
 		end 'halves'
-		let wantSpecs = ["specs", specsUnsharedStep.clone()]
-		if inPart(suite, part: partSpecs) != wantSpecs then panic("{h.target}: the specs part is {inPart(suite, part: partSpecs).joined(separator: ",")}")
 		var wantRun = words("corpus")
 		for t in otherRunTargets(h) 'others'
 			if not reached(suite).contains(t) then continue 'others'
@@ -189,7 +192,7 @@ test 'the parts of the gate are the whole of it'
 		let rest = inPart(suite, part: partMain)
 		if not rest.contains("debug info") then panic("{h.target}: the main part has no step debug info")
 		for name in rest 'names'
-			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantBuilds.contains(name) or wantSpecs.contains(name) or wantRun.contains(name) or name == selftestStep or name == serverTestsStep or name == "behaviours" or name == memcheckStep then panic("{h.target}: the main part has the step {name}")
+			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantBuilds.contains(name) or name == "specs" or name == specsUnsharedStep or wantRun.contains(name) or name == selftestStep or name == serverTestsStep or name == "behaviours" or name == memcheckStep then panic("{h.target}: the main part has the step {name}")
 		end 'names'
 	end 'hosts'
 end 'the parts of the gate are the whole of it'
@@ -229,6 +232,7 @@ test 'a lane is in the part the table names'
 		end 'main'
 		expectPart(h, lane: selftestLane, part: partSelftest)
 		expectPart(h, lane: specsLane, part: partSpecs)
+		expectPart(h, lane: specsUnsharedLane, part: partSpecsUnshared)
 		if placedParts(nativeLane, host: h) != corpusParts() then panic("{h.target}: the corpus is in the parts {placedParts(nativeLane, host: h).joined(separator: ",")}")
 		expectPart(h, lane: wasmLane, part: partWasm)
 		for t in otherRunTargets(h) 'others'
@@ -259,7 +263,7 @@ test 'the parts of the corpus run each of its shards once, and a run of them all
 end 'the parts of the corpus run each of its shards once, and a run of them all the whole'
 
 test 'a part that is no part fails'
-	for name in ["main+fuzz", "fuzz+specs", "run1+run2", ""] 'accepted'
+	for name in ["main+fuzz", "fuzz+specs", "specs+specs-unshared", "run1+run2", ""] 'accepted'
 		let accepted = match try checkedPart(name) otherwise panic("{name} is refused") 'part'
 			every gives name == ""
 			selected(names) gives name != "" and names == name
@@ -268,7 +272,7 @@ test 'a part that is no part fails'
 	end 'accepted'
 	for refused in ["main+fast", "fuzz,specs", "run", "cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, selftest, servers, behaviours, fuzz, cross1, cross2, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, selftest, servers, behaviours, fuzz, cross1, cross2, specs, specs-unshared, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")

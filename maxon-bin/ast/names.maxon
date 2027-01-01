@@ -223,6 +223,10 @@ export type ProjectNames
 	end 'isRequirement'
 end 'ProjectNames'
 
+export enum NeedsResolve
+	unreached
+end 'NeedsResolve'
+
 // An UnseenExtension is an extension of module, its declaration at place, that adds a member to owner and that the module which
 // lacks the member does not see (ExtensionSource).
 export type UnseenExtension
@@ -237,11 +241,11 @@ export type UnseenExtension
 	// isAtHome is whether a module that reaches module sees the extension (check.extensionAtHome of the declarations alone, where the
 	// extended type is owner). It asks the resolve of module, which the build cache may stand for: a module that the compile
 	// checks asks it of those it reaches alone, and a refusal's message of any (driver, nameUnnamedModules).
-	export function isAtHome(p Project) returns bool
+	export function isAtHome(p Project) returns bool throws NeedsResolve
 		if owner.declaredIn == module then return true
 		let host = moduleWithId(p, modID: module)
 		match host.declAt(place) 'd'
-			extensionDecl(xd) then return clauseNamesOwnInterface(p, module: module, tree: host.tree, xd: xd)
+			extensionDecl(xd) then return try self.namesHomeInterface(p, tree: host.tree, xd: xd)
 			funcDecl or
 			constDecl or
 			typeDecl or
@@ -251,6 +255,12 @@ export type UnseenExtension
 			interfaceDecl panic("ast: the extension kept at {place} is another declaration")
 		end 'd'
 	end 'isAtHome'
+
+	function namesHomeInterface(p Project, tree Tree, xd ExtensionDecl) returns bool throws NeedsResolve
+		if tree.listLen(xd.conforms) == 0 then return false
+		if p.heldResolutionAt(modIndex(module)).source == ResolutionSource.recalled then throw NeedsResolve.unreached
+		return clauseNamesOwnInterface(p, module: module, tree: tree, xd: xd)
+	end 'namesHomeInterface'
 end 'UnseenExtension'
 
 export typealias UnseenExtensions = Array with UnseenExtension
@@ -288,7 +298,7 @@ end 'collectUnseen'
 function addUnseen(p Project, host Module, xd ExtensionDecl, place Count, lacked diag.LackedMember, isStatic bool, reached bool, mutates found UnseenExtensions)
 	if not addsWritable(xd, member: lacked.name, isStatic: isStatic) then return
 	let candidate = UnseenExtension.make(host.id, owner: try ownerExtended(host, xd: xd, owners: lacked.owners) otherwise return, place: place)
-	if not (reached and candidate.isAtHome(p)) then found.push(candidate)
+	if not (reached and (try candidate.isAtHome(p) otherwise panic("ast: a reached extension has no resolution"))) then found.push(candidate)
 end 'addUnseen'
 
 // unseenExtensionOf is unseenExtension of the member lacked, as a value may have it and as a type may.

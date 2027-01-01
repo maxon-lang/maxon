@@ -703,7 +703,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 			return
 		end 'stopped'
 		// A compile done again ran every task, and its report counts as a compile of the build, as execute's does (runStages).
-		if doneAgain(known) or erredOnRecords(known, errors: errors, errs: errs) 'again'
+		if doneAgain(known) 'again'
 			_ = self.endedTimings(ctx, shown: true)
 			answer(ctx, given: CompileEnd.redo(timings.checkedKept))
 			return
@@ -739,18 +739,17 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 		var kept = KeptChecks.none()
 		if ctx.compile.taker.rechecks() or ctx.compile.taker.takesVerdict() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), facts: everyModuleFacts(ctx.compile, known: known, reached: reached), published: publishedIn(ctx.compile, known: known))
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
-		nameUnnamedModules(p, memory: ctx.memory, errs: errs)
-		let checkedKept = timings.checkedKept
+		try nameUnnamedModules(p, memory: ctx.memory, errs: errs) otherwise 'unreached'
+			_ = self.endedTimings(ctx, shown: true)
+			answer(ctx, given: CompileEnd.redo(timings.checkedKept))
+			return
+		end 'unreached'
 		let undelivered = self.endedTimings(ctx, shown: true)
 		var foreign = ForeignInputs.untold
 		if errs.isEmpty() 'compared'
 			foreign = comparedDeclarations(p, options: ctx.compile.options, known: known, errs: errs)
 			// Nothing of the output is on disk yet, so the one before it stays as it is.
 			if not errs.isEmpty() then pending = backend.DeliveryState.idle
-			if not errs.isEmpty() and tookRecord(known) 'again'
-				answer(ctx, given: CompileEnd.redo(checkedKept))
-				return
-			end 'again'
 		end 'compared'
 		// A replay is told of by its marks alone: it places nothing, keeps no record and runs nothing that it built. A
 		// runner's compile, which gives its errors back, goes on, for the replay to reach what follows it.

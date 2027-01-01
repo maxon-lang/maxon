@@ -195,6 +195,26 @@ test 'a trim is due once a day'
 	end 'ahead'
 end 'a trim is due once a day'
 
+test 'a trim during a compile stands unless the file system clock went back'
+	let root = storeDir("trim-during-compile")
+	let dir = identityStoreDir(root)
+	let now = try fileSystemNow(dir) otherwise panic("the file system of {dir} gives no time")
+	let started = try now - 2 * hour otherwise panic("cache test: a start before the epoch")
+	let trimmed = try now - hour otherwise panic("cache test: a trim before the epoch")
+	let stamp = FilePath.joinedSpelling(project.parentDir(dir), name: trimStampName)
+	let stale = FilePath.joinedSpelling(root, name: "stale")
+	plantedFile(stamp, bytes: 0, written: trimmed)
+	plantedFile(stale, bytes: 1, written: try started - trimLimitSeconds - day otherwise panic("cache test: a file before the epoch"))
+	trimRootWhenDue(root, dir: dir, started: started)
+	if not project.isOnDisk(stale) then panic("cache test: the compile repeated a concurrent trim")
+	let left = try fileTime(stamp) otherwise panic("cache test: the trim stamp is missing")
+	if left != trimmed then panic("cache test: the compile rewrote a concurrent trim stamp")
+	setWritten(stamp, seconds: try now + hour otherwise panic("cache test: a stamp beyond the clock"))
+	trimRootWhenDue(root, dir: dir, started: started)
+	if project.isOnDisk(stale) then panic("cache test: the compile did not trim after a clock rollback")
+	_ = Directory.removeTree(try FilePath.from(root) otherwise panic("cache test: {root} is not a path"))
+end 'a trim during a compile stands unless the file system clock went back'
+
 test 'a use is written down at most once an hour'
 	let now = 100 * day
 	if needsRefresh(now - hour, now: now) then panic("a use within the hour is written down")
