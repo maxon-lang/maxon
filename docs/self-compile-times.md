@@ -2497,6 +2497,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 01:25:43 | 43c85937 | The block that no branch reads from has its row among the reserved values | 499429 | 8585 | 7640 | 6491 | 22309696 | 1507.3 | 1545.4 | eric-pc x64-windows | Peak MB +1.0% since 6b006e4d, Lint +1.8% since 9a6f79d9, Instructions +0.58% | 4231 | 127850 | 0.8 | 1.6 | 0.5 | 27696 | — | 236341308093 (index 90.034406, 6b006e4d) |
 | 2027-01-01 01:35:53 | 9ed08292 | A plain read says whether its place holds as long as its value is used (#1253) | 499696 | 8755 | 7767 | 6544 | 22321792 | 1512.4 | 1545.5 | eric-pc x64-windows | Peak MB +1.3% since 6b006e4d, Instructions +1.07% since 43c85937 | 4277 | 127850 | 1.1 | 1.6 | 0.1 | 27419 | — | 238542536325 (index 90.480660, 6b006e4d) |
 | 2027-01-01 01:42:24 | 47f09d66 | A literal held in place stores its fields as they are made, so a loop that makes a large record compiles | 499774 | 8992 | 7654 | 6614 | 22325376 | 1508.5 | 1543.4 | eric-pc x64-windows | Peak MB +1.0% since 6b006e4d, Instructions +0.94% since 43c85937 | 4272 | 127850 | 4.6 | 1.5 | 0.4 | 27301 | — | 239063242146 (index 90.359775, 6b006e4d) |
+| 2027-01-01 01:53:37 | 440f6b71 | A branch whose short, cheap sides only choose a value is a select: a conditional move, with no branch to mispredict | 500832 | 8620 | 7805 | 6662 | 22317760 | 1539.2 | 1573.1 | eric-pc x64-windows | Peak MB +2.9%, Lint +0.7%, Instructions +3.57% | 4294 | 127850 | 1.9 | 1.4 | 0.4 | 27657 | — | 245465229988 (index 92.711731, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4190,6 +4191,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 01:25:43 | 43c85937 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 64156 | 1010.5 | 1.994 | 5.56 | 4.25 | — | 31412680 | 2.001 |
 | 2027-01-01 01:35:53 | 9ed08292 | eric-pc x64-windows | 6 | 50812797 | 9191.7 | 64500 | 1014.7 | 1.994 | 5.99 | 4.41 | — | 31412680 | 2.001 |
 | 2027-01-01 01:42:24 | 47f09d66 | eric-pc x64-windows | 6 | 50809615 | 9190.4 | 63234 | 1013.9 | 1.994 | 6.05 | 4.40 | — | 31412671 | 2.001 |
+| 2027-01-01 01:53:37 | 440f6b71 | eric-pc x64-windows | 6 | 51844948 | 9191.0 | 65734 | 1000.4 | 1.994 | 6.29 | 4.47 | — | 31414443 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
