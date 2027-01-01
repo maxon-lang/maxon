@@ -50,8 +50,13 @@ end 'ifWork'
 // smaller.
 function assertLinear(small Count, large Count, sites GrowthSize, perSite Count, what String)
 	if small > (try (sites as Count) * perSite otherwise panic("growth: a count past memory")) then panic("growth: {what} of {sites} sites made {small} steps, more than {perSite} a site")
-	if (try large * 2 otherwise panic("growth: a count past memory")) > (try small * 5 otherwise panic("growth: a count past memory")) then panic("growth: {what} made {small} steps for {sites} sites and {large} for twice as many")
+	assertDoubles(small, large: large, sites: sites, what: what)
 end 'assertLinear'
+
+// assertDoubles requires that twice the sites made at most about twice the steps.
+function assertDoubles(small Count, large Count, sites GrowthSize, what String)
+	if (try large * 2 otherwise panic("growth: a count past memory")) > (try small * 5 otherwise panic("growth: a count past memory")) then panic("growth: {what} made {small} steps for {sites} sites and {large} for twice as many")
+end 'assertDoubles'
 
 test 'the range states of a function grow with the locals that change'
 	assertLinear(tryWork(growthLocals), large: tryWork(growthLocals * 2), sites: growthLocals * 2, perSite: trieWidth * 3, what: "checked operations in a try")
@@ -99,53 +104,104 @@ test 'a join of states gives what a dense union of their spans gives'
 	if states.listAt(again).root != states.listAt(joined).root then panic("growth: a join with a state it holds made new spans")
 end 'a join of states gives what a dense union of their spans gives'
 
-// ownWith is the state whose facts are moves of the locals from 0 below n that step divides, and whose emptied arrays are
-// those locals too.
-function ownWith(n GrowthSize, step GrowthStep) returns OwnState
+// movedWith is the state whose facts are moves of the locals from 0 below n that step divides.
+function movedWith(mutates tree OwnFactTree, n GrowthSize, step GrowthStep) returns OwnState
 	var s = OwnState.clean()
 	var l = n
 	while l > 0 'locals'
 		l = l - 1
-		if l mod (step as GrowthSize) == 0 'taken'
-			s = withFact(s, fact: OwnFact.make(l as ast.LocalID, site: 0 as diag.U32, kind: OwnFactKind.factMoved, dest: OwnDest.of(OwnDestKind.destVariable)))
-			s = emptiedAt(s, path: AccessPath.at(l as ast.LocalID))
-		end 'taken'
+		if l mod (step as GrowthSize) == 0 then s = withFact(tree, s: s, fact: OwnFact.make(l as ast.LocalID, site: 0 as diag.U32, kind: OwnFactKind.factMoved, dest: OwnDest.of(OwnDestKind.destVariable)))
+	end 'locals'
+	return s
+end 'movedWith'
+
+// ownWith is movedWith whose emptied arrays are those locals too.
+function ownWith(mutates tree OwnFactTree, n GrowthSize, step GrowthStep) returns OwnState
+	var s = movedWith(tree, n: n, step: step)
+	for l in 0 upto n 'locals'
+		if l mod (step as GrowthSize) == 0 then s = emptiedAt(s, path: AccessPath.at(l as ast.LocalID))
 	end 'locals'
 	return s
 end 'ownWith'
 
+// factLocals are the locals of the facts of the tree at node, in its order.
+function factLocals(tree OwnFactTree, node Count, mutates out ast.LocalIDList)
+	if node == noFacts then return
+	factLocals(tree, node: tree.leftOf(node), out: out)
+	out.push(tree.valueOf(node).local)
+	factLocals(tree, node: tree.rightOf(node), out: out)
+end 'factLocals'
+
 test 'a merge of ownership states keeps the facts of either and the emptied arrays of both, in order'
 	let n = 600 as GrowthSize
 	var steps = 0 as Count
-	let merged = mergeOwn(ownWith(n, step: 2 as GrowthStep), b: ownWith(n, step: 3 as GrowthStep), steps: steps)
+	var tree = OwnFactTree.new()
+	let twos = ownWith(tree, n: n, step: 2 as GrowthStep)
+	let threes = ownWith(tree, n: n, step: 3 as GrowthStep)
+	let merged = mergeOwn(tree, a: twos, b: threes, steps: steps)
 	var facts = 0 as Count
 	var emptied = 0 as Count
 	for l in 0 upto n 'locals'
 		let id = l as ast.LocalID
-		if merged.has(id) != (l mod 2 == 0 or l mod 3 == 0) then panic("growth: local {l} has a fact after the merge: {merged.has(id)}")
+		if merged.has(tree, l: id) != (l mod 2 == 0 or l mod 3 == 0) then panic("growth: local {l} has a fact after the merge: {merged.has(tree, l: id)}")
 		if merged.isEmptied(AccessPath.at(id)) != (l mod 6 == 0) then panic("growth: local {l} is emptied after the merge: {merged.isEmptied(AccessPath.at(id))}")
-		if merged.has(id) then facts = facts + 1
+		if merged.has(tree, l: id) then facts = facts + 1
 		if l mod 6 == 0 then emptied = emptied + 1
 	end 'locals'
-	if merged.facts.count() != facts or merged.emptied.count() != emptied then panic("growth: the merge holds {merged.facts.count()} facts and {merged.emptied.count()} emptied arrays, not {facts} and {emptied}")
-	for i in 1 upto merged.facts.count() 'order'
-		if merged.facts.get(i - 1).local >= merged.facts.get(i).local then panic("growth: the merged facts are out of order at {i}")
+	var locals = ast.LocalIDList.create(0)
+	factLocals(tree, node: merged.facts, out: locals)
+	if locals.count() != facts or merged.emptied.count() != emptied then panic("growth: the merge holds {locals.count()} facts and {merged.emptied.count()} emptied arrays, not {facts} and {emptied}")
+	for i in 1 upto locals.count() 'order'
+		if locals.get(i - 1) >= locals.get(i) then panic("growth: the merged facts are out of order at {i}")
 		if i < merged.emptied.count() and not pathBefore(merged.emptied.get(i - 1), b: merged.emptied.get(i)) then panic("growth: the merged emptied arrays are out of order at {i}")
 	end 'order'
 end 'a merge of ownership states keeps the facts of either and the emptied arrays of both, in order'
 
-// mergeWork is the steps that a merge takes of the states of n locals whose facts and emptied arrays are the locals that
-// two and three divide.
-function mergeWork(n GrowthSize) returns Count
+function touchedSince(tree OwnFactTree, built Count) returns Count
+	return try tree.touched - built otherwise panic("growth: a tree touched fewer nodes than before")
+end 'touchedSince'
+
+// mergeWork is what a merge takes of the states of n locals whose facts and emptied arrays are the locals that two and
+// three divide: the facts and emptied arrays it walks, and the nodes of the tree of facts that it touches.
+function mergeWork(n GrowthSize) returns (Count, Count)
 	var steps = 0 as Count
-	_ = mergeOwn(ownWith(n, step: 2 as GrowthStep), b: ownWith(n, step: 3 as GrowthStep), steps: steps)
-	return steps
+	var tree = OwnFactTree.new()
+	let twos = ownWith(tree, n: n, step: 2 as GrowthStep)
+	let threes = ownWith(tree, n: n, step: 3 as GrowthStep)
+	let built = tree.touched
+	_ = mergeOwn(tree, a: twos, b: threes, steps: steps)
+	return (steps, touchedSince(tree, built: built))
 end 'mergeWork'
+
+// branchWork is the steps of one branch and its join over a state with n facts, whose two sides change a fact each.
+function branchWork(n GrowthSize) returns Count
+	var steps = 0 as Count
+	var tree = OwnFactTree.new()
+	let entry = movedWith(tree, n: n, step: 1 as GrowthStep)
+	let built = tree.touched
+	let thenSide = without(tree, s: entry.clone(), l: 1 as ast.LocalID)
+	let elseSide = without(tree, s: entry.clone(), l: 2 as ast.LocalID)
+	let joined = mergeOwn(tree, a: thenSide, b: elseSide, steps: steps)
+	if not joined.has(tree, l: 1 as ast.LocalID) or not joined.has(tree, l: 2 as ast.LocalID) then panic("growth: the join lost a fact of one side")
+	if not sameState(tree, a: joined, b: entry) then panic("growth: the join of two sides that drop a fact each is not the entry's state")
+	return touchedSince(tree, built: built)
+end 'branchWork'
 
 test 'a merge of ownership states grows with the facts and emptied arrays they hold'
 	let n = 3000 as GrowthSize
-	assertLinear(mergeWork(n), large: mergeWork(n * 2), sites: n, perSite: 2 as Count, what: "ownership merges")
+	let (walked, touched) = mergeWork(n)
+	let (walkedTwice, touchedTwice) = mergeWork(n * 2)
+	assertLinear(walked, large: walkedTwice, sites: n, perSite: 2 as Count, what: "ownership merges")
+	// The nodes are more than the facts, by the ways down to them, and are held by their growth.
+	assertDoubles(touched, large: touchedTwice, sites: n, what: "the nodes of ownership merges")
 end 'a merge of ownership states grows with the facts and emptied arrays they hold'
+
+// A branch and its join cost what the two sides changed: the ways down to it, which grow with the logarithm of the facts.
+test 'a branch and its join visit the facts that the sides changed, not all that the state holds'
+	let small = branchWork(1000 as GrowthSize)
+	let large = branchWork(8000 as GrowthSize)
+	if large > 400 or large > small * 3 then panic("growth: a branch and its join touched {small} nodes over 1000 facts and {large} over 8000")
+end 'a branch and its join visit the facts that the sides changed, not all that the state holds'
 
 // joinedBorrows is what the last of n values borrows, each of which may be either of two that borrow what the one before does: a place
 // that is read, one of its fields, one that a frozen value holds, one that is changed, and what a parameter borrows.

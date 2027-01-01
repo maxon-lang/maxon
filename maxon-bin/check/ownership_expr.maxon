@@ -69,18 +69,18 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	let state = rereadConstant(o, l: l, s: s)
 	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: state)
 	if state.refused.count() > 0 and state.refused.contains(l) then return refusedMove(o, e: node, s: state)
-	if not state.has(l) then return state
+	if not state.has(o.factTree, l: l) then return state
 	o.refusedValue = RefusedValue.refused(node)
-	let fact = state.factOf(l)
+	let fact = state.factOf(o.factTree, l: l)
 	if fact.said then return state
 	if fact.kind == OwnFactKind.factLentChanged 'stale'
 		let refusal = staleRead(o, p: p, ms: ms, l: l, site: site, fact: fact)
 		keepRefusal(o, p: p, ms: ms, node: node, l: l, refusal: refusal, site: fact.site, s: state)
-		return saidOf(state, l: l)
+		return saidOf(o.factTree, s: state, l: l)
 	end 'stale'
 	let name = o.c.typing.localAt(l as Count).name.clone()
 	if fact.kind == OwnFactKind.factMoved and promiseUsedAgain(o, p: p, site: site, fact: fact) 'awaited'
-		return without(state, l: l)
+		return without(o.factTree, s: state, l: l)
 	end 'awaited'
 	if fact.kind == OwnFactKind.factMoved 'moved'
 		// Either way the fix copies the value where it moved, which then stays where it was for the use.
@@ -95,14 +95,14 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			end 'other'
 		end 'unsaid'
 		// A value that must be ended stays moved: given back, its scope's end would refuse to drop what the program moved.
-		if isObliged(o, l: l) then return saidOf(state, l: l)
+		if isObliged(o, l: l) then return saidOf(o.factTree, s: state, l: l)
 	end 'moved' else if fact.kind == OwnFactKind.factUninitialised 'uninitialised'
 		fail(o, p: p, site: site, code: diag.errUseBeforeInit, msg: uninitialisedText(name))
 	end 'uninitialised' else 'partly'
 		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: partlyMovedText(o, p: p, ms: ms, name: name, root: l, fact: fact))
 		return state
 	end 'partly'
-	return without(state, l: l)
+	return without(o.factTree, s: state, l: l)
 end 'readRoot'
 
 // readSelf is a read of 'self' at node, which names it or a field of it.
@@ -190,19 +190,17 @@ function copiesOut(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 end 'copiesOut'
 
 // saidOf is s with the use of the moved value in l reported.
-function saidOf(consumes s OwnState, l ast.LocalID) returns OwnState
+function saidOf(mutates tree OwnFactTree, consumes s OwnState, l ast.LocalID) returns OwnState
 	var out = s
-	let j = try out.find(l) otherwise panic("ownership: a moved local has no fact")
-	out.factAt(j).said = true
-	return out
+	var fact = out.factOf(tree, l: l)
+	fact.said = true
+	return withFact(tree, s: out, fact: fact)
 end 'saidOf'
 
 // isObliged is whether the local holds a value that must be ended rather than dropped, which its scope's end requires.
 function isObliged(o Ownership, l ast.LocalID) returns bool
-	for ob in o.obliged 'each'
-		if ob.local == l then return true
-	end 'each'
-	return false
+	let at = try o.obligedPlaces.get(l as Count) otherwise return false
+	return isObligedAt(o, at: at, l: l as Count)
 end 'isObliged'
 
 // movedCloneFix is the fix of a use of a local after it moved into a consumes parameter, a field of a record literal or a
@@ -415,7 +413,8 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	let released = releaseHolder(o, p: p, root: path.rootLocal(), site: site, dest: dest, s: out)
 	var copied = 0 as ast.NodeID
 	if copiesAtMove(dest.kind) and canCopy(o, p: p, ms: ms, t: t) then copied = e
-	let moved = withFact(withChanges(o, s: released), fact: OwnFact.movedAt(path.rootLocal(), site: site, e: copied, dest: dest))
+	let changing = withChanges(o, s: released)
+	let moved = withFact(o.factTree, s: changing, fact: OwnFact.movedAt(path.rootLocal(), site: site, e: copied, dest: dest))
 	return moveMade(o, p: p, ms: ms, mark: staleMark, s: moved)
 end 'consume'
 
@@ -449,7 +448,7 @@ end 'constantMustCopy'
 // rereadConstant is a use of the local l, which a take emptied, whole or in part: where it holds a constant, it keeps the
 // value for the use, and each take of it copies instead.
 function rereadConstant(mutates o Ownership, l ast.LocalID, consumes s OwnState) returns OwnState
-	if not s.has(l) then return s
+	if not s.has(o.factTree, l: l) then return s
 	var taken = false
 	for take in o.constantTakes 'takes'
 		if take.local != l then continue 'takes'
@@ -457,14 +456,14 @@ function rereadConstant(mutates o Ownership, l ast.LocalID, consumes s OwnState)
 		taken = true
 	end 'takes'
 	if not taken then return s
-	return without(s, l: l)
+	return without(o.factTree, s: s, l: l)
 end 'rereadConstant'
 
 // rereadConstantPart is rereadConstant for a read of the field e, where a move took a part that the read overlaps.
 function rereadConstantPart(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let path = pathOf(o, p: p, ms: ms, e: e)
-	if not path.isPlace() or not s.hasPartial(path.rootLocal()) then return s
-	let fact = s.factOf(path.rootLocal())
+	if not path.isPlace() or not s.hasPartial(o.factTree, l: path.rootLocal()) then return s
+	let fact = s.factOf(o.factTree, l: path.rootLocal())
 	for i in 0 upto fact.moves.count() 'each'
 		if fact.moves.get(i).overlapsPath(path) then return rereadConstant(o, l: path.rootLocal(), s: s)
 	end 'each'
@@ -1531,9 +1530,9 @@ end 'endLiteral'
 
 // madeStale is the state s after change, which leaves its let stale.
 function madeStale(mutates o Ownership, change OwnStale, consumes s OwnState) returns OwnState
-	if s.dead or (s.has(change.local) and s.factOf(change.local).kind == OwnFactKind.factLentChanged) then return s
+	if s.dead or (s.has(o.factTree, l: change.local) and s.factOf(o.factTree, l: change.local).kind == OwnFactKind.factLentChanged) then return s
 	noteParallelChange(o, change: change)
-	return withFact(s, fact: lentChangedFact(change))
+	return withFact(o.factTree, s: s, fact: lentChangedFact(change))
 end 'madeStale'
 
 // lentChangedFact is the fact that the let of change is stale.
@@ -2393,13 +2392,13 @@ end 'lazyReadTwiceText'
 function lazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
 	if s.dead then return s
 	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: s)
-	if s.has(l) and s.factOf(l).kind == OwnFactKind.factMoved 'again'
-		if s.factOf(l).said then return s
+	if s.has(o.factTree, l: l) and s.factOf(o.factTree, l: l).kind == OwnFactKind.factMoved 'again'
+		if s.factOf(o.factTree, l: l).said then return s
 		let twice = lazyReadTwiceText(o, p: p, ms: ms, l: l)
 		fail(o, p: p, site: site, code: diag.errLazyReadTwice, msg: twice)
-		return saidOf(s, l: l)
+		return saidOf(o.factTree, s: s, l: l)
 	end 'again'
-	return withFact(s, fact: OwnFact.movedAt(l, site: site, e: 0 as ast.NodeID, dest: OwnDest.make(OwnDestKind.destParameter, name: lazyReadDest)))
+	return withFact(o.factTree, s: s, fact: OwnFact.movedAt(l, site: site, e: 0 as ast.NodeID, dest: OwnDest.make(OwnDestKind.destParameter, name: lazyReadDest)))
 end 'lazyRead'
 
 // lazyReadDest names what a lazy parameter's read spends it into.
@@ -2424,8 +2423,8 @@ function refuseChangesOfLazyReads(mutates o Ownership, p ast.Project, mutates ms
 	for i in mark upto o.lazyReads.count() 'lent'
 		// A let that is lent what changed reads the change too.
 		let local = try o.lazyReadAt(i).path.root.local() otherwise continue 'lent'
-		if not s.has(local) then continue 'lent'
-		let fact = s.factOf(local)
+		if not s.has(o.factTree, l: local) then continue 'lent'
+		let fact = s.factOf(o.factTree, l: local)
 		if fact.kind != OwnFactKind.factLentChanged or fact.said then continue 'lent'
 		fail(o, p: p, site: fact.site, code: diag.errLazyArgumentChanges, msg: lazyReadChange(fact.dest.name))
 		return
@@ -2591,7 +2590,7 @@ end 'closureCaptures'
 // refusesUndroppableCapture refuses the capture of a local that the closure would own and drop where its type cannot be dropped,
 // and is whether it did. A local that holds no value is refused as a use of one, but where another refused capture left it so.
 function refusesUndroppableCapture(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, capture ast.Capture, s OwnState) returns bool
-	if s.has(capture.outerLocal) and not s.factOf(capture.outerLocal).isRefusedCapture() then return false
+	if s.has(o.factTree, l: capture.outerLocal) and not s.factOf(o.factTree, l: capture.outerLocal).isRefusedCapture() then return false
 	let t = ownType(o, node: capture.refNode)
 	if not ast.isManagedType(ms.types, reads: p.types, t: t) or ast.dropSettles(ms.types, reads: p.types, t: t) then return false
 	let lacking = droppableLack(o, p: p, ms: ms, t: t)
@@ -2615,7 +2614,8 @@ end 'undroppableCaptureAdvice'
 function captureRefused(mutates o Ownership, p ast.Project, ms ast.ModuleState, capture ast.Capture, consumes s OwnState) returns OwnState
 	if s.dead then return s
 	let moved = OwnFact.movedAt(capture.outerLocal, site: offsetOfOwn(o, p: p, ms: ms, node: capture.refNode), e: 0, dest: OwnDest.of(OwnDestKind.destClosure))
-	return saidOf(withFact(s, fact: moved), l: capture.outerLocal)
+	let refused = withFact(o.factTree, s: s, fact: moved)
+	return saidOf(o.factTree, s: refused, l: capture.outerLocal)
 end 'captureRefused'
 
 // settledCaptures are the captures of the closure, whose body is checked by now, where each variable that a mutating closure could
@@ -2969,9 +2969,9 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(i).name.clone()
 			if factory 'deferrable'
 				if let hidden = try deferredLocalAt(o, node: part) 'hidden'
-					if out.has(hidden) 'unassigned'
+					if out.has(o.factTree, l: hidden) 'unassigned'
 						unassigned = unassigned.with(name.clone())
-						out = without(out, l: hidden)
+						out = without(o.factTree, s: out, l: hidden)
 					end 'unassigned'
 				end 'hidden'
 			end 'deferrable'

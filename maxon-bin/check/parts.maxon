@@ -158,15 +158,16 @@ function movePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'refused'
 	let m = OwnMove.make(fieldsOf(path), ty: MovedType.taken(ownType(o, node: e)), site: site, dest: dest)
 	var moves = OwnMoves.create(0)
-	if s.hasPartial(path.rootLocal()) 'earlier'
-		let fact = s.factOf(path.rootLocal())
+	if s.hasPartial(o.factTree, l: path.rootLocal()) 'earlier'
+		let fact = s.factOf(o.factTree, l: path.rootLocal())
 		for i in 0 upto fact.moves.count() 'each'
 			if not m.covers(fact.moves.get(i).fields) then moves.push(fact.moves.get(i).clone())
 		end 'each'
 	end 'earlier'
 	moves.insert(0, value: m)
 	o.partials = table.successor(o.partials)
-	return withFact(withChanges(o, s: s), fact: OwnFact.partly(path.rootLocal(), site: site, moves: moves))
+	let changing = withChanges(o, s: s)
+	return withFact(o.factTree, s: changing, fact: OwnFact.partly(path.rootLocal(), site: site, moves: moves))
 end 'movePart'
 
 // movedPartRefusal is the message of a use of path, a part of the local that move m took a part out of: how path lies to the
@@ -185,8 +186,8 @@ end 'movedPartRefusal'
 function readPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState) returns bool
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() or path.crossesElement() then return false
-	if not s.hasPartial(path.rootLocal()) then return false
-	let fact = s.factOf(path.rootLocal())
+	if not s.hasPartial(o.factTree, l: path.rootLocal()) then return false
+	let fact = s.factOf(o.factTree, l: path.rootLocal())
 	for i in 0 upto fact.moves.count() 'each'
 		if fact.moves.get(i).overlapsPath(path) 'gone'
 			o.refusedValue = RefusedValue.refused(e)
@@ -204,8 +205,8 @@ end 'readPart'
 // dropped in its remaining parts. It misses when the local has lost nothing that the assignment touches.
 function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, path AccessPath, s OwnState) returns OwnState throws ast.Miss
 	if o.partials == 0 or s.dead or path.crossesElement() then throw ast.Miss.notFound
-	if not s.hasPartial(path.rootLocal()) then throw ast.Miss.notFound
-	let fact = s.factOf(path.rootLocal())
+	if not s.hasPartial(o.factTree, l: path.rootLocal()) then throw ast.Miss.notFound
+	let fact = s.factOf(o.factTree, l: path.rootLocal())
 	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
 	var kept = OwnMoves.create(0)
 	var partlyGone = false
@@ -227,8 +228,8 @@ function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
 		if not partlyGone then return s.clone()
 	end 'kept'
-	if kept.count() == 0 then return whole(s.clone(), l: path.rootLocal())
-	return withFact(s.clone(), fact: OwnFact.partly(path.rootLocal(), site: fact.site, moves: kept))
+	if kept.count() == 0 then return whole(o.factTree, s: s.clone(), l: path.rootLocal())
+	return withFact(o.factTree, s: s.clone(), fact: OwnFact.partly(path.rootLocal(), site: fact.site, moves: kept))
 end 'assignPart'
 
 // requireRemainder is the drop of what a value of type ty keeps when the moves have taken their fields out of it: each
@@ -299,27 +300,27 @@ function requireHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let name = o.c.typing.localAt(ob.local as Count).name.clone()
 	let ty = o.c.typing.localAt(ob.local as Count).ty
 	let promise = ast.hasTypeKind(ms.types, reads: p.types, t: ty, kind: ast.TypeKind.builtinPromise)
-	if not heldAtExit(s, l: ob.local) then return
+	if not heldAtExit(o.factTree, s: s, l: ob.local) then return
 	if promise 'promise'
 		heldPromiseDropped(o, p: p, ms: ms, site: site, t: ty, holder: ob.local, name: name, s: s)
 		return
 	end 'promise'
-	let gone = nothingLeftIn(s, l: ob.local)
+	let gone = nothingLeftIn(o.factTree, s: s, l: ob.local)
 	requireRemainder(o, p: p, ms: ms, site: site, ty: ty, depth: 0 as Count, moves: gone, name: name, kind: kind, destroys: ob.destroys)
 end 'requireHeld'
 
 // nothingLeftIn are the fields of the local l that hold nothing to drop in the state s, moved out or left empty by a drain, as moves.
-function nothingLeftIn(s OwnState, l ast.LocalID) returns OwnMoves
+function nothingLeftIn(tree OwnFactTree, s OwnState, l ast.LocalID) returns OwnMoves
 	var out = emptiedMoves(s, l: l)
-	if s.hasPartial(l) then out.append(s.factOf(l).moves.clone())
+	if s.hasPartial(tree, l: l) then out.append(s.factOf(tree, l: l).moves.clone())
 	return out
 end 'nothingLeftIn'
 
 // nothingLeftInside are those of nothingLeftIn that lie inside the place path, a part of a local.
-function nothingLeftInside(s OwnState, path AccessPath) returns OwnMoves
+function nothingLeftInside(tree OwnFactTree, s OwnState, path AccessPath) returns OwnMoves
 	var out = OwnMoves.create(0)
 	if not path.isPlace() then return out
-	for move in nothingLeftIn(s, l: path.rootLocal()) 'moves'
+	for move in nothingLeftIn(tree, s: s, l: path.rootLocal()) 'moves'
 		if move.fields.count() > path.steps.count() and move.overlapsPath(path) then out.push(move.clone())
 	end 'moves'
 	return out
@@ -327,21 +328,23 @@ end 'nothingLeftInside'
 
 // heldAtExit is whether the local l still holds what an exit with the state s drops, and an assignment to it: a value that is
 // not emptied and is held whole or in part, on some path where only some have spent it (OwnFact.maybe).
-function heldAtExit(s OwnState, l ast.LocalID) returns bool
+function heldAtExit(tree OwnFactTree, s OwnState, l ast.LocalID) returns bool
 	if s.refused.contains(l) or s.isEmptied(AccessPath.at(l)) then return false
-	return not s.has(l) or s.hasPartial(l) or s.factOf(l).maybe
+	// One look, and no copy of the fact: each exit asks this of every obliged local.
+	let node = try ownFactFind(tree, root: s.facts, l: l as Count) otherwise return true
+	return tree.valueOf(node).isPartial() or tree.valueOf(node).maybe
 end 'heldAtExit'
 
 // lostOnOnePath is E3919 for what the path with the fact lost and the other path still holds: the merged state says it
 // is gone, so nothing would drop it where the other path holds it, unless what it holds can be dropped. A refused
 // capture says nothing more.
 function lostOnOnePath(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ob OwnObliged, lost OwnState, other OwnState)
-	if not lost.has(ob.local) then return
-	let fact = lost.factOf(ob.local)
+	if not lost.has(o.factTree, l: ob.local) then return
+	let fact = lost.factOf(o.factTree, l: ob.local)
 	if fact.isRefusedCapture() then return
-	let hasOther = other.has(ob.local)
-	if other.isEmptied(AccessPath.at(ob.local)) or (hasOther and not other.hasPartial(ob.local)) then return
-	let gone = nothingLeftIn(other, l: ob.local)
+	let hasOther = other.has(o.factTree, l: ob.local)
+	if other.isEmptied(AccessPath.at(ob.local)) or (hasOther and not other.hasPartial(o.factTree, l: ob.local)) then return
+	let gone = nothingLeftIn(o.factTree, s: other, l: ob.local)
 	let name = o.c.typing.localAt(ob.local as Count).name.clone()
 	let ty = o.c.typing.localAt(ob.local as Count).ty
 	if fact.isPartial() 'partly'

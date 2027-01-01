@@ -1,0 +1,84 @@
+// The ownership pass holds, for each point of a function, why each local that holds no value does not. A function of twice the
+// locals with twice the branches has it walk a little over twice as much, where walking every such local at each join walks
+// four times as much.
+
+// OwnShape is where the ifs of a function stand that each move a local of their own.
+enum OwnShape
+	sequence
+	// bothArms has the other arm move the same local, so that the two sides of each join make facts of their own.
+	bothArms
+	nested
+	inLoop
+	// mustEnd has each local be one that must be ended, which both arms of its if do.
+	mustEnd
+end 'OwnShape'
+
+typealias MovedCount = int(1 to 100000)
+
+typealias MovedCounts = Array with MovedCount
+
+// movedLocals are the rungs of the ladder of a shape. Nested ifs are each indented a level further, so that their source
+// grows as the square of their count, and their ladder is lower.
+function movedLocals(shape OwnShape) returns MovedCounts
+	return match shape 'shape'
+		sequence or
+		bothArms or
+		inLoop or
+		mustEnd gives [500, 1000, 2000, 4000] as MovedCounts
+		nested gives [250, 500, 1000] as MovedCounts
+	end 'shape'
+end 'movedLocals'
+
+// ownShapeSource is a function of count locals and as many ifs, as the shape places them.
+function ownShapeSource(shape OwnShape, moved MovedCount) returns String
+	let count = moved as Count
+	let mustEnd = shape == OwnShape.mustEnd
+	var out = "export typealias Small = int(0 to 1000000)\n\n"
+	out = "{out}type Held\n\tvar id as Small\n\n\tstatic function begin() returns Held\n\t\treturn Held\{id: 1\}\n\tend 'begin'\n\n\tfunction done(destructs self)\n\t\tprint(\"done\")\n\tend 'done'\nend 'Held'\n\n" if mustEnd else "{out}function take(consumes s String)\n\tprint(s)\nend 'take'\n\n"
+	var first = StringArray.create(0)
+	if shape == OwnShape.inLoop then first.push("print(\"\{lap\}\")")
+	var conditions = StringArray.create(0)
+	var thens = StringArray.create(0)
+	var elses = StringArray.create(0)
+	for i in 0 upto count 'locals'
+		first.push("let s{i} = Held.begin()" if mustEnd else "let s{i} = \"item \{flag\}\"")
+		let move = "s{i}.done()" if mustEnd else "take(s{i})"
+		conditions.push("flag > {i mod 7}")
+		thens.push(move.clone())
+		if shape == OwnShape.bothArms or mustEnd then elses.push(move)
+	end 'locals'
+	let ifs = ifLadder(first, conditions: conditions, thens: thens, elses: elses, nested: shape == OwnShape.nested, looped: shape == OwnShape.inLoop)
+	return "{out}export function moving(flag Small)\n{ifs}end 'moving'\n"
+end 'ownShapeSource'
+
+// movingSteps is what the ownership pass walked of the shape's function, for each rung.
+function movingSteps(shape OwnShape) returns ShapeSteps
+	var files = nestHost()
+	var names = StringArray.create(0)
+	for count in movedLocals(shape) 'write'
+		names.push("moved{count}")
+		addNest(files, name: "moved{count}", source: ownShapeSource(shape, moved: count))
+	end 'write'
+	let p = compiledClean(files)
+	var steps = ShapeSteps.create(0)
+	for name in names 'read'
+		steps.push(p.typingAt(modulePlace(p, path: name)).ownershipSteps)
+	end 'read'
+	return steps
+end 'movingSteps'
+
+test 'the ownership pass takes the ifs that each move a local of their own in steps near linear in their count'
+	var steep = ""
+	for shape in OwnShape.allCases 'shapes'
+		let steps = movingSteps(shape)
+		var before = 0 as Count
+		for (i, rung) in movedLocals(shape).enumerated() 'rungs'
+			let moved = rung as Count
+			let now = try steps.get(i) otherwise panic("ownershipsteps: no count {i}")
+			// Fewer than one a local is a walk the count does not see.
+			if now < moved or (before != 0 and now > before * 3) then steep = "{steep}\n{shape}: {now} steps for {moved} locals, after {before} for half as many"
+			before = now
+		end 'rungs'
+	end 'shapes'
+	if steep != "" then panic("ownershipsteps: moving a local in each of many ifs takes more than near linear steps:{steep}")
+end 'the ownership pass takes the ifs that each move a local of their own in steps near linear in their count'

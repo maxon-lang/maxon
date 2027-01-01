@@ -1,0 +1,261 @@
+// The facts of the states of the ownership pass, which share a tree (OwnFactTree), are checked against the model of them: a
+// list of facts sorted by local, which is changed and joined one fact at a time. Random facts, removals, branches and joins,
+// over a loop's back edge among them, must leave each state with the model's facts and every state made before as it was,
+// and sameState and the tree's differences must say what the lists say.
+
+// FactList are the model's facts of one state, in the order of their locals.
+typealias FactList = Array with OwnFact
+
+// Drawn is a number a run draws, which fits every number that a fact holds.
+typealias Drawn = int(0 to 1000000)
+
+// OwnDraws is a seeded linear congruential sequence.
+type OwnDraws
+	var state as Word64
+
+	static function seeded(seed Word64) returns OwnDraws
+		return OwnDraws{state: seed}
+	end 'seeded'
+
+	function below(mutates self, n Count) returns Count
+		state = state * 6364136223846793005 + 1442695040888963407
+		return try ((state shr 33) as Count) mod n otherwise panic("ownfacts: nothing to draw from")
+	end 'below'
+
+	// drawn is below of a number that a fact holds.
+	function drawn(mutates self, n Count) returns Drawn
+		return try self.below(n) as Drawn otherwise panic("ownfacts: a number past the most a fact of a run holds")
+	end 'drawn'
+end 'OwnDraws'
+
+function drawnFields(mutates d OwnDraws) returns PathSteps
+	var steps = PathSteps.create(0)
+	for _ in 0 upto table.successor(d.below(2)) 'steps'
+		steps.push(PathStep.fieldOf(ast.noType, field: d.below(3)))
+	end 'steps'
+	return steps
+end 'drawnFields'
+
+function drawnDest(mutates d OwnDraws) returns OwnDest
+	let kind = d.below(3)
+	var dest = OwnDest.of(OwnDestKind.destVariable)
+	if kind == 1 then dest = OwnDest.make(OwnDestKind.destAwait, name: "cancel")
+	if kind == 2 then dest = OwnDest.of(OwnDestKind.destClosure)
+	dest.ownerAsked = d.below(3) == 0
+	return dest
+end 'drawnDest'
+
+// drawnMoves are one or two moves, none inside another.
+function drawnMoves(mutates d OwnDraws) returns OwnMoves
+	var moves = OwnMoves.create(0)
+	for _ in 0 upto table.successor(d.below(2)) 'moves'
+		let move = OwnMove.make(drawnFields(d), ty: MovedType.drained, site: d.drawn(3 as Count) as diag.U32, dest: OwnDest.of(OwnDestKind.destVariable))
+		var apart = true
+		for held in moves 'held'
+			if held.covers(move.fields) or move.covers(held.fields) then apart = false
+		end 'held'
+		if apart then moves.push(move)
+	end 'moves'
+	return moves
+end 'drawnMoves'
+
+// drawnFact is any fact of the local l, with few sites, so that two drawn of one local are often alike.
+function drawnFact(mutates d OwnDraws, l Drawn) returns OwnFact
+	let local = l as ast.LocalID
+	let site = d.drawn(3 as Count) as diag.U32
+	let kind = d.below(8)
+	var fact = OwnFact.movedAt(local, site: site, e: d.drawn(2 as Count) as ast.NodeID, dest: drawnDest(d))
+	if kind == 0 then fact = OwnFact.make(local, site: site, kind: OwnFactKind.factUninitialised, dest: OwnDest.of(OwnDestKind.destVariable))
+	if kind == 1 'stale'
+		fact = OwnFact.make(local, site: site, kind: OwnFactKind.factLentChanged, dest: drawnDest(d))
+		fact.changedIn(d.drawn(3 as Count) as ast.LocalID)
+	end 'stale'
+	if kind == 2 or kind == 3 then fact = OwnFact.partly(local, site: site, moves: drawnMoves(d))
+	fact.maybe = d.below(4) == 0
+	fact.said = d.below(4) == 0
+	fact.aroundLoop = d.below(6) == 0
+	return fact
+end 'drawnFact'
+
+// factListAt is how many facts of the model are of a local before l, and factListHolds whether the next is l's.
+function factListAt(facts FactList, l ast.LocalID) returns Count
+	var at = 0 as Count
+	while at < facts.count() and table.itemAt(facts, at: at).local < l 'before'
+		at = table.successor(at)
+	end 'before'
+	return at
+end 'factListAt'
+
+function factListHolds(facts FactList, at Count, l ast.LocalID) returns bool
+	return at < facts.count() and table.itemAt(facts, at: at).local == l
+end 'factListHolds'
+
+function factListPut(facts FactList, fact OwnFact) returns FactList
+	var out = facts.clone()
+	let at = factListAt(out, l: fact.local)
+	if factListHolds(out, at: at, l: fact.local) then _ = try out.remove(at) otherwise panic("ownfacts: no fact to replace")
+	out.insert(at, value: fact.clone())
+	return out
+end 'factListPut'
+
+function factListRemoved(facts FactList, l ast.LocalID) returns FactList
+	var out = facts.clone()
+	let at = factListAt(out, l: l)
+	if factListHolds(out, at: at, l: l) then _ = try out.remove(at) otherwise panic("ownfacts: no fact to remove")
+	return out
+end 'factListRemoved'
+
+// factListJoined is the union of a and b, a local of both in what mergeFacts says of the two, b's facts coming over a loop's
+// back edge where later.
+function factListJoined(a FactList, b FactList, later bool) returns FactList
+	var out = a.clone()
+	for fact in b 'facts'
+		var theirs = fact.clone()
+		if later then theirs.aroundLoop = true
+		let at = factListAt(out, l: fact.local)
+		if factListHolds(out, at: at, l: fact.local) 'both'
+			theirs = mergeFacts(table.itemAt(out, at: at), b: theirs)
+			_ = try out.remove(at) otherwise panic("ownfacts: no fact to merge")
+		end 'both'
+		out.insert(at, value: theirs)
+	end 'facts'
+	return out
+end 'factListJoined'
+
+// modelApart are the locals that the two lists say different things of (sameFact), or that only one has a fact of.
+function modelApart(a FactList, b FactList) returns ast.LocalIDList
+	var out = ast.LocalIDList.create(0)
+	for fact in a 'mine'
+		let at = factListAt(b, l: fact.local)
+		if not factListHolds(b, at: at, l: fact.local) or not sameFact(fact, b: table.itemAt(b, at: at)) then out.push(fact.local)
+	end 'mine'
+	for fact in b 'theirs'
+		if not factListHolds(a, at: factListAt(a, l: fact.local), l: fact.local) then out.push(fact.local)
+	end 'theirs'
+	return out
+end 'modelApart'
+
+function factsUnder(tree OwnFactTree, node Count, mutates out FactList)
+	if node == noFacts then return
+	factsUnder(tree, node: tree.leftOf(node), out: out)
+	out.push(tree.valueOf(node).clone())
+	factsUnder(tree, node: tree.rightOf(node), out: out)
+end 'factsUnder'
+
+// changedText writes where the change that left a let stale lies, for comparing two facts.
+function changedText(changed ChangedRoot) returns String
+	return match changed 'changed'
+		unrecorded gives "unrecorded"
+		lies(root) gives "{root}"
+	end 'changed'
+end 'changedText'
+
+// identical is whether two facts say the same in all that they hold.
+function identical(a OwnFact, b OwnFact) returns bool
+	return sameFact(a, b: b) and a.dest.viaCast == b.dest.viaCast and a.moved == b.moved and a.aroundLoop == b.aroundLoop and changedText(a.changed) == changedText(b.changed)
+end 'identical'
+
+function assertState(tree OwnFactTree, s OwnState, model FactList, what String)
+	var held = FactList.create(0)
+	factsUnder(tree, node: s.facts, out: held)
+	if held.count() != model.count() then panic("ownfacts: {what} holds {held.count()} facts, its model {model.count()}")
+	for (i, fact) in model.enumerated() 'facts'
+		if not identical(table.itemAt(held, at: i as Count), b: fact) then panic("ownfacts: {what} has another fact than its model as fact {i}")
+		if not s.has(tree, l: fact.local) or not identical(s.factOf(tree, l: fact.local), b: fact) then panic("ownfacts: {what} does not find fact {i}")
+		if s.hasPartial(tree, l: fact.local) != fact.isPartial() then panic("ownfacts: {what} is wrong of whether fact {i} is partial")
+	end 'facts'
+end 'assertState'
+
+// assertApart holds the differences of the two states to name, in the order of the locals, every local that the models say
+// different things of, and sameState to say whether there is none.
+function assertApart(mutates tree OwnFactTree, a OwnState, b OwnState, ofA FactList, ofB FactList, what String)
+	var pairs = OwnFactPairs.create(0)
+	ownFactsApart(tree, a: a.facts, b: b.facts, pairs: pairs)
+	var named = ast.LocalIDList.create(0)
+	for pair in pairs 'pairs'
+		let node = pair.mine if pair.mine != noFacts else pair.theirs
+		let local = tree.valueOf(node).local
+		if not named.isEmpty() and named.get(named.count() - 1) >= local then panic("ownfacts: {what} names the differences out of order")
+		named.push(local)
+	end 'pairs'
+	let apart = modelApart(ofA, b: ofB)
+	for local in apart 'apart'
+		if not named.contains(local) then panic("ownfacts: {what} does not name the local {local}, which differs")
+	end 'apart'
+	if sameState(tree, a: a, b: b) != apart.isEmpty() then panic("ownfacts: {what} is wrong of whether the states are the same")
+end 'assertApart'
+
+// Path is a state made by a run and its model.
+type Path
+	var state as OwnState
+	var model as FactList
+
+	static function make(consumes state OwnState, consumes model FactList) returns Path
+		return Path{state: state, model: model}
+	end 'make'
+end 'Path'
+
+typealias PathList = Array with Path
+
+// checkedBranches gives the most facts that a join of the run held.
+function checkedBranches(seed Word64, locals Count, ops Count) returns Count
+	var d = OwnDraws.seeded(seed)
+	var tree = OwnFactTree.new()
+	var paths = PathList.create(0)
+	paths.push(Path.make(OwnState.clean(), model: FactList.create(0)))
+	var joinedMost = 0 as Count
+	for step in 0 upto ops 'ops'
+		// Most steps go on from one of the newest states, so that a join's sides share what came before they forked.
+		var from = try paths.count() - table.successor(d.below(4)) otherwise 0 as Count
+		if d.below(10) == 0 then from = d.below(paths.count())
+		let state = table.itemAt(paths, at: from).state.clone()
+		let model = table.itemAt(paths, at: from).model.clone()
+		let what = "step {step} of seed {seed}"
+		let kind = d.below(10)
+		var made = state.clone()
+		var expected = model.clone()
+		if kind < 6 'put'
+			let l = d.drawn(locals)
+			let fact = drawnFact(d, l: l)
+			expected = factListPut(model, fact: fact)
+			made = withFact(tree, s: made, fact: fact)
+		end 'put' else if kind < 8 'remove'
+			var l = d.drawn(locals) as ast.LocalID
+			if not model.isEmpty() and d.below(2) == 0 then l = table.itemAt(model, at: d.below(model.count())).local
+			expected = factListRemoved(model, l: l)
+			made = without(tree, s: made, l: l)
+		end 'remove' else 'join'
+			let beside = d.below(paths.count())
+			let other = table.itemAt(paths, at: beside).state.clone()
+			let otherModel = table.itemAt(paths, at: beside).model.clone()
+			assertApart(tree, a: state, b: other, ofA: model, ofB: otherModel, what: what)
+			let later = d.below(3) == 0
+			var steps = 0 as Count
+			expected = factListJoined(model, b: otherModel, later: later)
+			made = mergeOwn(tree, a: made, b: other, steps: steps, later: later)
+			if expected.count() > joinedMost then joinedMost = expected.count()
+		end 'join'
+		assertState(tree, s: made, model: expected, what: what)
+		paths.push(Path.make(made, model: expected))
+	end 'ops'
+	for (i, path) in paths.enumerated() 'kept'
+		assertState(tree, s: path.state, model: path.model, what: "state {i} of seed {seed}, at the end,")
+	end 'kept'
+	return joinedMost
+end 'checkedBranches'
+
+function mostJoined(first Word64, past Word64, locals Count, ops Count) returns Count
+	var most = 0 as Count
+	for seed in first upto past 'seeds'
+		let held = checkedBranches(seed, locals: locals, ops: ops)
+		if held > most then most = held
+	end 'seeds'
+	return most
+end 'mostJoined'
+
+test 'the states of the ownership pass hold what sorted lists of facts hold, through branches and joins'
+	let few = mostJoined(1 as Word64, past: 60 as Word64, locals: 4 as Count, ops: 200 as Count)
+	let many = mostJoined(100 as Word64, past: 106 as Word64, locals: 200 as Count, ops: 1500 as Count)
+	// A run whose joins hold few facts would test little.
+	if few < 3 or many < 50 then panic("ownfacts: the joins of the runs hold {few} and {many} facts at most")
+end 'the states of the ownership pass hold what sorted lists of facts hold, through branches and joins'

@@ -1,0 +1,78 @@
+// What the ownership pass knows of why each local holds no value, or only some of one (OwnState.facts), is a tree by the
+// local's place (PlaceTree). These are the joins and looks at it that only that pass makes.
+
+typealias OwnFactTree = PlaceTree with OwnFact
+
+// ownFactFind is the node of the tree at root that holds the fact of the local l. It makes no Place to look with, as the
+// pass looks at every read of a local: every place of such a tree is a local, which factOrder orders by their numbers.
+function ownFactFind(tree OwnFactTree, root Count, l Count) returns Count throws ast.Miss
+	var node = root
+	while node != noFacts 'down'
+		let held = tree.placeOf(node).root
+		if held == l then return node
+		node = tree.leftOf(node) if l < held else tree.rightOf(node)
+	end 'down'
+	throw ast.Miss.notFound
+end 'ownFactFind'
+
+// ownFactsJoined is the tree of the facts of either of the trees at a and b, a local of both in what mergeFacts says of the
+// two, b's coming over a loop's back edge where later. It gives back a's node wherever its children and its fact stay its
+// own, so that what is shared stays shared through a join. steps gains each fact that it walks.
+function ownFactsJoined(mutates tree OwnFactTree, a Count, b Count, later bool, mutates steps Count) returns Count
+	// A fact that both sides hold as one is what mergeFacts says of it and itself, marked as come around a loop or not.
+	if a == b then return a
+	if a == noFacts then return ownFactsLater(tree, node: b) if later else b
+	if b == noFacts then return a
+	tree.touch()
+	let (less, held, greater) = tree.split(b, entry: tree.word(a, k: nodeEntry))
+	steps = try steps + (1 if held == noFacts else 2) otherwise panic("ownership: a count of merge steps past memory")
+	let left = ownFactsJoined(tree, a: tree.leftOf(a), b: less, later: later, steps: steps)
+	let right = ownFactsJoined(tree, a: tree.rightOf(a), b: greater, later: later, steps: steps)
+	if held == noFacts then return tree.rebuilt(a, left: left, right: right)
+	var theirs = tree.valueOf(held).clone()
+	if later then theirs.aroundLoop = true
+	let merged = mergeFacts(tree.valueOf(a), b: theirs)
+	if sameFact(merged, b: tree.valueOf(a)) then return tree.rebuilt(a, left: left, right: right)
+	return tree.replaced(a, value: merged, left: left, right: right)
+end 'ownFactsJoined'
+
+// ownFactsLater is the tree at node with each fact as it comes over a loop's back edge.
+function ownFactsLater(mutates tree OwnFactTree, node Count) returns Count
+	if node == noFacts then return node
+	tree.touch()
+	let left = ownFactsLater(tree, node: tree.leftOf(node))
+	let right = ownFactsLater(tree, node: tree.rightOf(node))
+	var fact = tree.valueOf(node).clone()
+	fact.aroundLoop = true
+	return tree.replaced(node, value: fact, left: left, right: right)
+end 'ownFactsLater'
+
+// OwnFactPair is a local that two trees do not share a fact of: the node of each that holds one, noFacts for a tree that
+// holds none.
+type OwnFactPair
+	export var mine as Count
+	export var theirs as Count
+
+	static function make(mine Count, theirs Count) returns OwnFactPair
+		return OwnFactPair{mine: mine, theirs: theirs}
+	end 'make'
+end 'OwnFactPair'
+
+typealias OwnFactPairs = Array with OwnFactPair
+
+// ownFactsApart pushes on pairs, in the order of the locals, each that the trees at a and b do not share a fact of.
+function ownFactsApart(mutates tree OwnFactTree, a Count, b Count, mutates pairs OwnFactPairs)
+	if a == b then return
+	if a == noFacts 'onlyB'
+		tree.touch()
+		ownFactsApart(tree, a: noFacts, b: tree.leftOf(b), pairs: pairs)
+		pairs.push(OwnFactPair.make(noFacts, theirs: b))
+		ownFactsApart(tree, a: noFacts, b: tree.rightOf(b), pairs: pairs)
+		return
+	end 'onlyB'
+	tree.touch()
+	let (less, held, greater) = tree.split(b, entry: tree.word(a, k: nodeEntry))
+	ownFactsApart(tree, a: tree.leftOf(a), b: less, pairs: pairs)
+	if held == noFacts or tree.word(held, k: nodeEntry) != tree.word(a, k: nodeEntry) then pairs.push(OwnFactPair.make(a, theirs: held))
+	ownFactsApart(tree, a: tree.rightOf(a), b: greater, pairs: pairs)
+end 'ownFactsApart'

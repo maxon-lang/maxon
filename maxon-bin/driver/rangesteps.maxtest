@@ -245,14 +245,20 @@ function comparesSource(shape CompareShape, locals LocalCount) returns String
 	return "{out}\treturn v0\nend 'compares'\n"
 end 'comparesSource'
 
-// moduleSteps is how many nodes and relations the range analysis looked at in each of the modules of names, which the program of
-// files holds and which compile clean.
-function moduleSteps(files project.SourceFiles, names StringArray) returns ShapeSteps
+// compiledClean is the program of files, which compiles with no error.
+function compiledClean(files project.SourceFiles) returns ast.Project
 	var errs = diag.ErrorList.create(0)
 	let p = compiledOnCheckout(files, errs: errs)
 	for e in errs 'errors'
-		panic("rangesteps: unexpected error {e.format()}")
+		panic("steps: unexpected error {e.format()}")
 	end 'errors'
+	return p
+end 'compiledClean'
+
+// moduleSteps is how many nodes and relations the range analysis looked at in each of the modules of names, which the program of
+// files holds and which compile clean.
+function moduleSteps(files project.SourceFiles, names StringArray) returns ShapeSteps
+	let p = compiledClean(files)
 	var steps = ShapeSteps.create(0)
 	for name in names 'read'
 		steps.push(p.typingAt(modulePlace(p, path: name)).rangeSteps)
@@ -311,38 +317,60 @@ function narrowedFields(shape NarrowShape) returns NarrowCounts
 	end 'shape'
 end 'narrowedFields'
 
-// narrowingSource is a function of count ifs, as the shape places them.
-function narrowingSource(shape NarrowShape, fields NarrowCount) returns String
-	let count = fields as Count
-	var out = "export typealias Small = int(0 to 1000000)\n\nexport type Rec\n"
-	for i in 0 upto count 'fields'
-		out = "{out}\texport var f{i} as Small\n"
-	end 'fields'
-	out = "{out}end 'Rec'\n\nexport function narrowed(r Rec) returns Small\n\tvar acc = 0 as Small\n"
+// ifLadder is the lines of first and then an if for each of conditions, over the line of thens at its place and, where
+// elses has as many, an else over that of elses. Where nested, each if stands in the one before; where looped, all of it is
+// the body of a loop.
+function ifLadder(first StringArray, conditions StringArray, thens StringArray, elses StringArray, nested bool, looped bool) returns String
+	var out = ""
 	var tabs = "\t"
-	if shape == NarrowShape.inLoop 'openLoop'
-		out = "{out}\tfor lap in 0 upto 3 'laps'\n\t\tacc = lap\n"
+	if looped 'openLoop'
+		out = "\tfor lap in 0 upto 3 'laps'\n"
 		tabs = "\t\t"
 	end 'openLoop'
+	for line in first 'first'
+		out = "{out}{tabs}{line}\n"
+	end 'first'
 	var open = StringArray.create(0)
-	for i in 0 upto count 'ifs'
-		out = "{out}{tabs}if r.f{i} > {i} 'c{i}'\n{tabs}\tacc = {i}\n"
-		if shape == NarrowShape.nested 'deeper'
+	for (i, condition) in conditions.enumerated() 'ifs'
+		let thenLine = try thens.get(i) otherwise panic("steps: no then line for if {i}")
+		out = "{out}{tabs}if {condition} 'c{i}'\n{tabs}\t{thenLine}\n"
+		if nested 'deeper'
 			open.push("{tabs}end 'c{i}'\n")
 			tabs = "{tabs}\t"
 			continue
 		end 'deeper'
 		out = "{out}{tabs}end 'c{i}'"
-		if shape == NarrowShape.bothArms then out = "{out} else 'e{i}'\n{tabs}\tacc = 0\n{tabs}end 'e{i}'"
+		if elses.count() == conditions.count() 'otherArm'
+			let elseLine = try elses.get(i) otherwise panic("steps: no else line for if {i}")
+			out = "{out} else 'e{i}'\n{tabs}\t{elseLine}\n{tabs}end 'e{i}'"
+		end 'otherArm'
 		out = "{out}\n"
 	end 'ifs'
 	while not open.isEmpty() 'closes'
 		let close = open.pop()
 		out = "{out}{close}"
 	end 'closes'
-	if shape == NarrowShape.inLoop then out = "{out}\tend 'laps'\n"
-	out = "{out}\treturn acc\nend 'narrowed'\n"
+	if looped then out = "{out}\tend 'laps'\n"
 	return out
+end 'ifLadder'
+
+// narrowingSource is a function of count ifs, as the shape places them.
+function narrowingSource(shape NarrowShape, fields NarrowCount) returns String
+	let count = fields as Count
+	var out = "export typealias Small = int(0 to 1000000)\n\nexport type Rec\n"
+	var first = StringArray.create(0)
+	if shape == NarrowShape.inLoop then first.push("acc = lap")
+	var conditions = StringArray.create(0)
+	var thens = StringArray.create(0)
+	var elses = StringArray.create(0)
+	for i in 0 upto count 'fields'
+		out = "{out}\texport var f{i} as Small\n"
+		conditions.push("r.f{i} > {i}")
+		thens.push("acc = {i}")
+		if shape == NarrowShape.bothArms then elses.push("acc = 0")
+	end 'fields'
+	let ifs = ifLadder(first, conditions: conditions, thens: thens, elses: elses, nested: shape == NarrowShape.nested, looped: shape == NarrowShape.inLoop)
+	return "{out}end 'Rec'\n\nexport function narrowed(r Rec) returns Small\n\tvar acc = 0 as Small\n{ifs}\treturn acc\nend 'narrowed'\n"
 end 'narrowingSource'
 
 // narrowSteps is the steps of the shape's function, for each rung.
